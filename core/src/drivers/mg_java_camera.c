@@ -780,6 +780,51 @@ void mg_jcamera_torch(mg_jcamera *c, bool on)
 }
 
 /* Stopped and closed with the shell. The memory stays when `keep`: a thread of the app's may still hold the handle. */
+int mg_jcamera_photo_sizes(mg_jcamera *c, megler_camera_size *out, int most)
+{
+    int n = 0;
+    if (!c || !g_host.photo_sizes || !g_host.photo || most <= 0) return 0;
+    mg_lock_acquire(&c->host_lock);
+    if (c->cam) n = g_host.photo_sizes(g_host.user, c->cam, out, most);
+    mg_lock_release(&c->host_lock);
+    return n < 0 ? 0 : n > most ? most : n;
+}
+
+typedef struct photo_taken {
+    u8 *data;
+    size_t size;
+} photo_taken;
+
+static MEGLER_CB void on_photo(void *core, const u8 *jpeg, size_t size)
+{
+    photo_taken *p = (photo_taken *)core;
+    if (p->data || !jpeg || !size) return;
+    p->data = (u8 *)malloc(size);
+    if (!p->data) return;
+    memcpy(p->data, jpeg, size);
+    p->size = size;
+}
+
+u8 *mg_jcamera_photo(mg_jcamera *c, int width, int height, int quality, int flash, size_t *size)
+{
+    photo_taken p = { NULL, 0 };
+    u64 began = mg_time_monotonic_ns();
+    bool ok = false;
+    *size = 0;
+    if (!c || !g_host.photo) return NULL;
+    mg_lock_acquire(&c->host_lock);
+    if (c->cam && c->streaming) ok = g_host.photo(g_host.user, c->cam, width, height, quality, flash, on_photo, &p);
+    mg_lock_release(&c->host_lock);
+    if (!ok || !p.data) {
+        free(p.data);
+        mg_warn("camera: camera %d took no photo of %dx%d: the stream's picture is given", c->index, width, height);
+        return NULL;
+    }
+    mg_info("camera: camera %d's photo of %dx%d: %zu KB in %.0f ms", c->index, width, height, p.size >> 10, (double)(mg_time_monotonic_ns() - began) / 1e6);
+    *size = p.size;
+    return p.data;
+}
+
 static void close_camera(mg_jcamera *c, bool keep)
 {
     void *cam;
@@ -854,7 +899,7 @@ N(Camera_refused) { c->ret.i = mg_jcamera_refused(c->args[0].i) ? 1 : 0; }
 /* open(int index) -> a handle, 0 when the camera could not be opened (the log says why) */
 N(Camera_open) { c->ret.j = (i64)(mg_addr)mg_jcamera_open(c->args[0].i, NULL); }
 
-/* caps(long h) -> { focus, macro, torch, n, then width, height, min fps, max fps for each of the n sizes } */
+/* caps(long h) -> { focus, macro, torch (1) and flash (2), n, then width, height, min fps, max fps for each of the n sizes } */
 N(Camera_caps)
 {
     const megler_camera_caps *k = mg_jcamera_caps(CAMERA);
@@ -868,7 +913,7 @@ N(Camera_caps)
     v = (i32 *)a->u.arr.data;
     v[0] = k->focus;
     v[1] = k->macro;
-    v[2] = k->torch;
+    v[2] = (k->torch ? 1 : 0) | (k->flash ? 2 : 0);
     v[3] = k->size_count;
     for (i = 0; i < k->size_count; i++) {
         v[4 + 4 * i] = k->sizes[i].width;
@@ -965,6 +1010,34 @@ N(Camera_focus) { c->ret.i = mg_jcamera_focus(CAMERA, c->args[1].i) ? 1 : 0; }
 N(Camera_torch) { mg_jcamera_torch(CAMERA, c->args[1].i != 0); }
 N(Camera_close) { mg_jcamera_close(CAMERA); }
 
+/* photoSizes(long h) -> { width, height of each size the shell takes a photo at, the largest first }; none: it takes none */
+N(Camera_photoSizes)
+{
+    megler_camera_size sizes[64];
+    int n = mg_jcamera_photo_sizes(CAMERA, sizes, (int)MG_COUNT(sizes)), i;
+    mg_jobj *a = mg_dvm_new_array("[I", 2 * n);
+    c->ret.l = a;
+    if (!a) return;
+    for (i = 0; i < n; i++) {
+        ((i32 *)a->u.arr.data)[2 * i] = sizes[i].width;
+        ((i32 *)a->u.arr.data)[2 * i + 1] = sizes[i].height;
+    }
+}
+
+/* photo(long h, int width, int height, int quality, int flash) -> the JPEG file, null where the shell took none; it may take seconds */
+N(Camera_photo)
+{
+    size_t size = 0;
+    u8 *data = mg_jcamera_photo(CAMERA, c->args[1].i, c->args[2].i, c->args[3].i, c->args[4].i, &size);
+    mg_jobj *a;
+    c->ret.l = NULL;
+    if (!data) return;
+    a = size <= 0x7fffffff ? mg_dvm_new_array("[B", (i32)size) : NULL;
+    if (a) memcpy(a->u.arr.data, data, size);
+    free(data);
+    c->ret.l = a;
+}
+
 static const mg_jhle k_camera[] = {
     { "megler/CameraNative", "count", NULL, Camera_count },
     { "megler/CameraNative", "info", NULL, Camera_info },
@@ -987,6 +1060,8 @@ static const mg_jhle k_camera[] = {
     { "megler/CameraNative", "focus", NULL, Camera_focus },
     { "megler/CameraNative", "torch", NULL, Camera_torch },
     { "megler/CameraNative", "close", NULL, Camera_close },
+    { "megler/CameraNative", "photoSizes", NULL, Camera_photoSizes },
+    { "megler/CameraNative", "photo", NULL, Camera_photo },
     { NULL, NULL, NULL, NULL },
 };
 

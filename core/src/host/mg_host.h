@@ -1629,6 +1629,8 @@ typedef struct mg_netif {
     u32 mtu;
     u8 hw[8];
     int hw_len;                        /* 0: no hardware address said */
+    bool gateway4, gateway6;           /* it has a way beyond its link, by IPv4 and by IPv6; both false where the host does not say */
+    u32 metric4, metric6;              /* and what that costs: the least is taken first */
     int naddrs;
     struct {
         mg_sockaddr addr;

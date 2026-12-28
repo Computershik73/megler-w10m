@@ -8739,7 +8739,7 @@ static int interfaces_now(mg_netif *out, int max)
     int n = 0, tries;
     for (tries = 0; tries < 4 && r == ERROR_BUFFER_OVERFLOW; tries++) {
         list = (IP_ADAPTER_ADDRESSES *)mg_realloc(list, size);
-        r = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME, NULL, list, &size);
+        r = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME | GAA_FLAG_INCLUDE_GATEWAYS, NULL, list, &size);
     }
     if (r != NO_ERROR) {
         free(list);
@@ -8747,6 +8747,7 @@ static int interfaces_now(mg_netif *out, int max)
     }
     for (ad = list; ad; ad = ad->Next) {
         IP_ADAPTER_UNICAST_ADDRESS *u;
+        IP_ADAPTER_GATEWAY_ADDRESS *g;
         mg_netif *f;
         if (n >= max) {
             n++;
@@ -8773,6 +8774,13 @@ static int interfaces_now(mg_netif *out, int max)
             memcpy(f->hw, ad->PhysicalAddress, ad->PhysicalAddressLength);
             f->hw_len = (int)ad->PhysicalAddressLength;
         }
+        for (g = ad->FirstGatewayAddress; g; g = g->Next) {
+            if (!g->Address.lpSockaddr) continue;
+            if (g->Address.lpSockaddr->sa_family == AF_INET) f->gateway4 = true;
+            else if (g->Address.lpSockaddr->sa_family == AF_INET6) f->gateway6 = true;
+        }
+        f->metric4 = ad->Ipv4Metric;
+        f->metric6 = ad->Ipv6Metric;
         for (u = ad->FirstUnicastAddress; u && f->naddrs < MG_NETIF_ADDRS; u = u->Next) {
             mg_sockaddr a;
             addr_from_native(u->Address.lpSockaddr, u->Address.iSockaddrLength, &a);

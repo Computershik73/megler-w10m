@@ -48,7 +48,10 @@ import java.util.concurrent.Executor;
  * the last of a capture's requests onCaptureSequenceCompleted. Focus follows CONTROL_AF_MODE and CONTROL_AF_TRIGGER and is
  * said in CONTROL_AF_STATE; exposure and white balance are the camera's, always CONVERGED; FLASH_MODE TORCH lights the torch.
  *
- * Not here: reprocessing, constrained high-speed and custom sessions (refused, onConfigureFailed), JPEG pictures, manual
+ * A photo (a request with the surface of an ImageReader of JPEG) is taken on the camera's thread when its turn comes, by the shell at
+ * the reader's size, or made of the picture there is (megler.Photo): turned by JPEG_ORIENTATION, of JPEG_QUALITY, at JPEG_GPS_LOCATION.
+ *
+ * Not here: reprocessing, constrained high-speed and custom sessions (refused, onConfigureFailed), manual
  * sensor control, regions, zoom (the crop region is said back, the picture is the whole).
  */
 public final class MeglerCameraDevice extends CameraDevice {
@@ -271,8 +274,8 @@ public final class MeglerCameraDevice extends CameraDevice {
 
     /**
      * The size to stream at: a session's ImageReader's that takes YUV pictures (the largest, if more than one), else the camera's
-     * nearest to 1280 x 720. A reader of JPEG or another format gets no pictures here (it would have been CameraX's ImageCapture
-     * beside its ImageAnalysis, 1024 x 768 against 640 x 480: the analysis then had none), so its size is not the stream's.
+     * nearest to 1280 x 720. A reader of JPEG takes photos, whose size is their own (CameraX's ImageCapture is beside its
+     * ImageAnalysis, 1024 x 768 against 640 x 480: the analysis had none, where the stream took the photo's size).
      */
     private Size wantedSize(Session s) {
         Size want = null;
@@ -426,7 +429,8 @@ public final class MeglerCameraDevice extends CameraDevice {
                 continue;
             }
             try {
-                give(h, target, fw, fh, timestamp);
+                if (target.meglerImageReader.getImageFormat() == ImageFormat.JPEG) photo(h, target.meglerImageReader, p.request, timestamp);
+                else give(h, target, fw, fh, timestamp);
             } catch (RuntimeException e) {
                 Log.e(TAG, "camera " + mId + ": a picture could not be given to a surface", e);
             }
@@ -444,6 +448,33 @@ public final class MeglerCameraDevice extends CameraDevice {
             }
             if (empty && s.callback != null) s.executor.execute(() -> ss.callback.onReady(ss));
         }
+    }
+
+    /** Whether the light flashes for a photo: as the exposure's mode says, or, where that leaves it to the flash's own, a single flash. */
+    private static int flash(CaptureRequest r) {
+        final Object ae = r.get(CaptureRequest.CONTROL_AE_MODE), mode = r.get(CaptureRequest.FLASH_MODE);
+        final int m = ae instanceof Integer ? (Integer) ae : CameraMetadata.CONTROL_AE_MODE_ON;
+        if (m == CameraMetadata.CONTROL_AE_MODE_ON_ALWAYS_FLASH) return megler.CameraNative.FLASH_ON;
+        if (m == CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH || m == CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH_REDEYE) return megler.CameraNative.FLASH_AUTO;
+        return mode instanceof Integer && (Integer) mode == CameraMetadata.FLASH_MODE_SINGLE ? megler.CameraNative.FLASH_ON : megler.CameraNative.FLASH_OFF;
+    }
+
+    /** A photo, of the reader's size, as the request has it. */
+    private void photo(long h, ImageReader reader, CaptureRequest r, long timestamp) {
+        final Object quality = r.get(CaptureRequest.JPEG_QUALITY), turned = r.get(CaptureRequest.JPEG_ORIENTATION), where = r.get(CaptureRequest.JPEG_GPS_LOCATION);
+        megler.Photo.Place place = null;
+        if (where instanceof android.location.Location) {
+            final android.location.Location l = (android.location.Location) where;
+            place = new megler.Photo.Place(l.getLatitude(), l.getLongitude(), l.getAltitude(), l.getTime());
+        }
+        final byte[] jpeg = megler.Photo.take(h, reader.getWidth(), reader.getHeight(), quality instanceof Number ? ((Number) quality).intValue() & 0xff : 95,
+                turned instanceof Integer ? ((Integer) turned % 360 + 360) % 360 : 0, place, flash(r));
+        if (jpeg == null) {
+            Log.e(TAG, "camera " + mId + ": a photo of " + reader.getWidth() + "x" + reader.getHeight() + " was not taken");
+            return;
+        }
+        Log.i(TAG, "camera " + mId + ": a photo of " + reader.getWidth() + "x" + reader.getHeight() + ", " + (jpeg.length >> 10) + " KB");
+        reader.meglerPhoto(jpeg, timestamp);
     }
 
     private static boolean takesYuv(ImageReader r) { return r.getImageFormat() == ImageFormat.YUV_420_888 || r.getImageFormat() == ImageFormat.NV21; }

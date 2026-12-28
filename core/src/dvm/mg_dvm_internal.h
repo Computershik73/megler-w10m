@@ -956,7 +956,7 @@ void mg_dvm_stacks_trace_start(void);
 void mg_dvm_stacks_say(void);
 /* The main thread standing in a wait for `seconds`: its stack said, with what it waits on, and those of the threads that wait
    to enter a monitor (mg_dvm_object.c); true when said. False when the wait is its looper's, for its next message: then
-   `idle_on` is the queue it waits on. From the main thread's sampler (mg_java.c, hot_main), never from the main thread. */
+   `idle_on` is the queue it waits on; and when it is in no wait any more. From the main thread's sampler (mg_java.c, hot_main), never from the main thread. */
 bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **idle_on);
 /* The Java name of the runtime's thread whose host thread id is `id` (mg_dvm_thread.id), into out; false when none is known. */
 bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap);

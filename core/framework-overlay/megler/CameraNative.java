@@ -24,7 +24,7 @@ public final class CameraNative {
     public static native boolean refused(int index);
     /** 0 when it cannot be opened; the log says why. */
     public static native long open(int index);
-    /** { focus, macro, torch, n, then width, height, min fps, max fps of each of the n sizes, the largest first }. */
+    /** { focus, macro, torch (1) and flash (2), n, then width, height, min fps, max fps of each of the n sizes, the largest first }. */
     public static native int[] caps(long h);
     public static native boolean start(long h, int width, int height, int fps);
     public static native void stop(long h);
@@ -51,4 +51,9 @@ public final class CameraNative {
     public static native boolean focus(long h, int mode);
     public static native void torch(long h, boolean on);
     public static native void close(long h);
+    /** { width, height of each size a photo is taken at, the largest first }; empty where the shell takes none (megler.Photo makes one of the stream's then). */
+    public static native int[] photoSizes(long h);
+    public static final int FLASH_OFF = 0, FLASH_ON = 1, FLASH_AUTO = 2;
+    /** A photo of one of those sizes: a JPEG file as the sensor sees it; null where none was taken. It may take seconds; while streaming. */
+    public static native byte[] photo(long h, int width, int height, int quality, int flash);
 }

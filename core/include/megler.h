@@ -834,6 +834,20 @@ typedef struct megler_codec_host {
  *   torch        the light on or off. While streaming; the shell turns it off
  *                when streaming stops.
  *   close        the handle is done with (the layer stops it first).
+ *   photo_sizes  the sizes a photo may be taken at (width and height alone),
+ *                the largest first: at most `most` of them into `sizes`; how
+ *                many. NULL, or none: a photo is a picture of the stream then,
+ *                which the layer makes a JPEG file of itself.
+ *   photo        a photo, now, while streaming: `width` x `height` (one of
+ *                those), a JPEG file of about `quality` in 100, as the
+ *                camera's sensor sees it, not turned; `flash`: whether its
+ *                light flashes for it, MEGLER_CAMERA_FLASH_OFF, _ON or, where it
+ *                is dark, _AUTO (caps' flash: it has one). `photo` is called once
+ *                before this returns, with `core` and the file's bytes, which
+ *                are the shell's for the call alone; not at all where none was
+ *                taken, and this is false (the layer makes one of the
+ *                stream's then). It may take seconds; the stream's pictures may
+ *                stop meanwhile and go on after it.
  *
  * A picture is NV12: `width` x `height`, as the camera's sensor sees it (not
  * turned: `orientation` says how far the layer turns it), `y` the luma of the
@@ -849,6 +863,7 @@ typedef struct megler_codec_host {
 enum { MEGLER_CAMERA_BACK = 0, MEGLER_CAMERA_FRONT = 1 };
 enum { MEGLER_CAMERA_OK = 0, MEGLER_CAMERA_DENIED, MEGLER_CAMERA_BUSY, MEGLER_CAMERA_FAILED };
 enum { MEGLER_CAMERA_FOCUS_NONE = 0, MEGLER_CAMERA_FOCUS_ONCE, MEGLER_CAMERA_FOCUS_MACRO, MEGLER_CAMERA_FOCUS_CONTINUOUS };
+enum { MEGLER_CAMERA_FLASH_OFF = 0, MEGLER_CAMERA_FLASH_ON, MEGLER_CAMERA_FLASH_AUTO };
 #define MEGLER_CAMERA_MAX_SIZES 24
 
 typedef struct megler_camera_info {
@@ -869,6 +884,7 @@ typedef struct megler_camera_caps {
     bool focus;                        /* focuses once and continuously */
     bool macro;                        /* focuses close up */
     bool torch;
+    bool flash;                        /* its light flashes for a photo */
     char why[256];                     /* open failed: why, for the log */
 } megler_camera_caps;
 
@@ -881,6 +897,7 @@ typedef struct megler_camera_frame {
 
 typedef void (MEGLER_CB *megler_camera_frame_fn)(void *core, const megler_camera_frame *frame);
 typedef void (MEGLER_CB *megler_camera_focus_fn)(void *core, bool focused);
+typedef void (MEGLER_CB *megler_camera_photo_fn)(void *core, const uint8_t *jpeg, size_t size);
 
 typedef struct megler_camera_host {
     void *user;
@@ -892,6 +909,8 @@ typedef struct megler_camera_host {
     bool (MEGLER_CB *focus)(void *user, void *camera, int mode, megler_camera_focus_fn done, void *core);
     void (MEGLER_CB *torch)(void *user, void *camera, bool on);
     void (MEGLER_CB *close)(void *user, void *camera);
+    int (MEGLER_CB *photo_sizes)(void *user, void *camera, megler_camera_size *sizes, int most);
+    bool (MEGLER_CB *photo)(void *user, void *camera, int width, int height, int quality, int flash, megler_camera_photo_fn photo, void *core);
 } megler_camera_host;
 
 /*

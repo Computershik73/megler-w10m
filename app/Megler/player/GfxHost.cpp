@@ -355,6 +355,7 @@ struct State {
     int recoveries = 0;                  // devices made after a loss, in the process (lossMutex)
     uint64_t lostAtTicks = 0;            // when the device last was found lost (lossMutex)
     uint32_t recoveryUnitMs = 1000;      // the unit the waits between tries are in (GfxHost::setRecoveryDelays)
+    std::atomic<bool> refuseNext{false}; // for a test (GfxHost::refuseWindowDrawing)
     bool videoUnder = true;              // a TextureView's video drawn on the window's canvas goes under the views (setVideoUnder)
     std::atomic<bool> wipeWhole{false};  // a picture is wiped whole by one Clear, as before (Surface::wipe; setWipeWhole)
 #if !MG_MOBILE_GRAPHICS
@@ -4283,15 +4284,18 @@ Ref<ID2D1Bitmap1> backBitmapFor(const GpuDevice* d, ID3D11Texture2D* texture, bo
 }
 
 /// The parts the last two pictures that went straight into the swap chain's buffers changed, newest first (present's and
-/// showComposed's, under windowMutex).
+/// showComposed's, under windowMutex). `gDirectWhole`: direct frames still to be drawn whole after a failed EndDraw
+/// without device loss, so none of the three swap-chain buffers keeps an older frame's pixels.
 Box gDirectParts[2];
+int gDirectWhole = 0;
 
 Box directDamage(const Box& part, const Box& all, int age, bool fresh) {
     State& s = G();
     std::lock_guard<std::mutex> lock(s.windowMutex);
     Box draw = part;
-    if (age < 3 || fresh || !s.windowDirect.load()) {
+    if (age < 3 || fresh || !s.windowDirect.load() || gDirectWhole > 0) {
         draw = all;
+        if (gDirectWhole > 0) --gDirectWhole;
     } else {
         draw.include(gDirectParts[0]);
         draw.include(gDirectParts[1]);
@@ -4304,8 +4308,19 @@ Box directDamage(const Box& part, const Box& all, int age, bool fresh) {
 void noteDirectWhole(const Box& all) {
     State& s = G();
     std::lock_guard<std::mutex> lock(s.windowMutex);
+    if (gDirectWhole > 0) --gDirectWhole;
     gDirectParts[1] = gDirectParts[0];
     gDirectParts[0] = all;
+}
+
+/// A picture of the window's that Direct2D refused, the device not lost: what changed in it is nowhere, though it was counted.
+/// Straight into the swap chain (`direct`), its buffer is drawn into again by the next, and the two after that lack a part
+/// older than the two gDirectParts has: three are drawn whole. Into the window host's target, the next is.
+void resetDirectDamage(bool direct = true) {
+    State& s = G();
+    std::lock_guard<std::mutex> lock(s.windowMutex);
+    if (direct) gDirectWhole = 3;
+    else s.windowDirect = true; // (as where pictures went past the target: it gets the whole of the next)
 }
 
 /// The bitmap over the swap chain's back buffer let go of (no context keeps it as its target between pictures, present):
@@ -4316,6 +4331,7 @@ void releaseBack() {
     s.backBitmap.reset();
     s.backTexture = nullptr;
     s.backDev = nullptr;
+    gDirectWhole = 0;
 }
 
 // MARK: The window composed of OpenGL ES frames and the views (megler_gfx_host.gl_frame, gl_place)
@@ -4671,6 +4687,13 @@ bool boxCovers(const Box& outer, const Box& inner) {
     return outer.l <= inner.l && outer.t <= inner.t && outer.r >= inner.r && outer.b >= inner.b;
 }
 
+/// The end of a drawing of the window's picture. (For a test, GfxHost::refuseWindowDrawing: a clip pushed and never popped has
+/// Direct2D itself refuse the drawing, with the device as it was.)
+HRESULT endWindowDrawing(ID2D1DeviceContext* dc) {
+    if (G().refuseNext.exchange(false)) dc->PushAxisAlignedClip(D2D1::RectF(0, 0, 1, 1), D2D1_ANTIALIAS_MODE_ALIASED);
+    return dc->EndDraw();
+}
+
 /// With the composition's lock held: `part` of the window (the views'
 /// pixels, rows top first) composed into the window host's texture, whose
 /// rows are bottom first: the views copied in, turned over; and in each
@@ -4808,7 +4831,7 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
         dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
     }
     dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-    const HRESULT hr = dc->EndDraw();
+    const HRESULT hr = endWindowDrawing(dc);
     if (FAILED(hr)) {
         gpuFailed("ID2D1DeviceContext::EndDraw", hr, c.dev);
         return false;
@@ -5001,10 +5024,11 @@ bool showStraight(const GfxHost::Window& window) {
     drawFrameAt(dc, only->frame.get(), only->rect, c.height, framePart(*only, only->frame.get(), src));
     dc->PopAxisAlignedClip();
     dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-    const HRESULT hr = dc->EndDraw();
+    const HRESULT hr = endWindowDrawing(dc);
     // (No context keeps the buffer as its target between pictures: resizing the swap chain's buffers wants every reference gone.)
     dc->SetTarget(nullptr);
     if (FAILED(hr)) {
+        resetDirectDamage();
         gpuFailed("ID2D1DeviceContext::EndDraw", hr, c.dev);
         return false;
     }
@@ -5077,6 +5101,7 @@ bool showComposed(Box part, bool fresh) {
     const Box draw = direct ? directDamage(part, all, age, fresh || newTexture) : part;
     if (!composeWindow(onto.get(), draw)) {
         if (direct && c.dc) c.dc->SetTarget(nullptr);
+        resetDirectDamage(direct);
         return false;
     }
     const uint64_t ended = s.drawingsEnded.load();
@@ -5625,9 +5650,10 @@ bool windowFrame(void*, void* handle, int width, int height) {
         D2D1_RECT_F src;
         drawFrameAt(dc, n.layer.frame.get(), boxOf(0, 0, width, height), height, framePart(n.layer, n.layer.frame.get(), src));
         dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-        const HRESULT hr = dc->EndDraw();
+        const HRESULT hr = endWindowDrawing(dc);
         dc->SetTarget(nullptr);
         if (FAILED(hr)) {
+            if (back) resetDirectDamage();
             gpuFailed("ID2D1DeviceContext::EndDraw", hr, d);
             return;
         }
@@ -6095,7 +6121,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
         }
         g.inDraw = false;
         const uint64_t ending = ticksNow();
-        const HRESULT hr = g.dc->EndDraw();
+        const HRESULT hr = endWindowDrawing(g.dc.get());
         const uint64_t took = ticksNow() - ending;
         s.endTicks += took;
         s.endsBy[State::endPresent]++;
@@ -6113,6 +6139,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
             g.target = nullptr;
         }
         if (FAILED(hr)) {
+            resetDirectDamage(direct);
             gpuFailed("ID2D1DeviceContext::EndDraw", hr, d);
             return;
         }
@@ -9923,6 +9950,8 @@ void GfxHost::loseDevice() {
     if (!s.gpu) return;
     deviceLost(gpuDev(), "", S_OK, S_OK, true);
 }
+
+void GfxHost::refuseWindowDrawing() { G().refuseNext = true; }
 
 void GfxHost::setRecoveryDelays(unsigned unitMs) {
     State& s = G();

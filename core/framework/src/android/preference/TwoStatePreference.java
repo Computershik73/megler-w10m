@@ -18,7 +18,8 @@ public abstract class TwoStatePreference extends Preference {
         super(context, attrs, defStyleAttr, defStyleRes);
         if (attrs != null) {
             TypedArray a = context.obtainStyledAttributes(attrs, new int[] { android.R.attr.summaryOn, android.R.attr.summaryOff, android.R.attr.disableDependentsState });
-            mSummaryOn = a.getText(0); mSummaryOff = a.getText(1); mDisableDependentsState = a.getBoolean(2, false);
+            /* (By the setters, as Android's two classes: a class of an app's may have its own, as of View.readViewAttributes.) */
+            setSummaryOn(a.getString(0)); setSummaryOff(a.getString(1)); setDisableDependentsState(a.getBoolean(2, false));
             a.recycle();
         }
     }

@@ -276,7 +276,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         /* Its size is one it had measured before (measure): what is in it is measured for that size as it is laid out. */
         PFLAG_MEASURE_BEFORE_LAYOUT = 0x40000,
         /* What an app says of it to a screen reader. */
-        PFLAG_ACCESSIBILITY_HEADING = 0x80000, PFLAG_SCREEN_READER_FOCUSABLE = 0x100000;
+        PFLAG_ACCESSIBILITY_HEADING = 0x80000, PFLAG_SCREEN_READER_FOCUSABLE = 0x100000,
+        /* The insets are on their way through it (dispatchApplyWindowInsets), and that because the app called its fitSystemWindows. */
+        PFLAG_APPLYING_INSETS = 0x200000, PFLAG_FITTING_SYSTEM_WINDOWS = 0x400000,
+        /* It draws itself at the strength it was given (onSetAlpha). */
+        PFLAG_ALPHA_SET = 0x800000;
     /* An app for Android 8.1 or earlier: something in a window has the focus whenever something can, and what has no size can have it. */
     static boolean focusBeforeP() { return megler.Manifest.targetSdk < 28; }
     /* What the measure is for older apps, by the Android they were written for (see measure and MeasureSpec); read as the first view is made. */
@@ -396,16 +400,26 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     /* The attributes a view reads: the platform's own table of them, with those that are not public. (android:enabled is none of them: a text's alone, TextView.) */
     private static final int[] sViewAttrs = com.android.internal.R.styleable.View;
+    /*
+     * What Android's constructor gives the view by a setter it is given so here, in the same order: a class of an app's may have one of its own, and hears of
+     * what its layout says as of anything else. Signal's bubble of a message (ConversationItemBodyBubble) makes the drawable it draws with in its own
+     * setBackground, which its layout's background brings about; the background went into the field here, and every chat ended the app (megler-reports' 384
+     * and 385): the bubble's exception cut the layout of the list short, and the list's next change met a layout that had never ended.
+     */
     private void readViewAttributes(TypedArray a) {
         int pad = -1, pl = -1, pt = -1, pr = -1, pb = -1, ph = -1, pv = -1, ps = Integer.MIN_VALUE, pe = Integer.MIN_VALUE;
-        float tx = 0, ty = 0, tz = 0, rot = 0, rx = 0, ry = 0, sx = 1, sy = 1;
-        boolean edges = false;
+        float tx = 0, ty = 0, tz = 0, up = 0, rot = 0, rx = 0, ry = 0, sx = 1, sy = 1;
+        int x = 0, y = 0, over = mOverScrollMode;
+        boolean edges = false, placed = false, container = false;
+        Drawable background = null;
+        /* (An app older than Android 6 has a foreground on a FrameLayout alone.) */
+        final boolean fore = megler.Manifest.targetSdk >= android.os.Build.VERSION_CODES.M || this instanceof android.widget.FrameLayout;
         for (int i = 0, n = a.getIndexCount(); i < n; i++) {
             int at = a.getIndex(i);
             switch (at) {
             case com.android.internal.R.styleable.View_id: mID = a.getResourceId(at, NO_ID); break;
             case com.android.internal.R.styleable.View_tag: mTag = a.getText(at); break;
-            case com.android.internal.R.styleable.View_background: mBackground = a.getDrawable(at); break;
+            case com.android.internal.R.styleable.View_background: background = a.getDrawable(at); break;
             case com.android.internal.R.styleable.View_padding: pad = a.getDimensionPixelSize(at, -1); break;
             case com.android.internal.R.styleable.View_paddingLeft: pl = a.getDimensionPixelSize(at, -1); break;
             case com.android.internal.R.styleable.View_paddingTop: pt = a.getDimensionPixelSize(at, -1); break;
@@ -416,7 +430,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             case com.android.internal.R.styleable.View_paddingHorizontal: ph = a.getDimensionPixelSize(at, -1); break;
             case com.android.internal.R.styleable.View_paddingVertical: pv = a.getDimensionPixelSize(at, -1); break;
             case com.android.internal.R.styleable.View_visibility: { int v = a.getInt(at, 0); mVisibility = v == 1 ? INVISIBLE : v == 2 ? GONE : VISIBLE; break; }
-            case com.android.internal.R.styleable.View_alpha: mAlpha = a.getFloat(at, 1); break;
+            case com.android.internal.R.styleable.View_alpha: setAlpha(a.getFloat(at, 1)); break;
             case com.android.internal.R.styleable.View_nestedScrollingEnabled: setNestedScrollingEnabled(a.getBoolean(at, false)); break;
             case com.android.internal.R.styleable.View_clickable: mClickable = a.getBoolean(at, false); break;
             case com.android.internal.R.styleable.View_longClickable: mLongClickable = a.getBoolean(at, false); break;
@@ -429,27 +443,27 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
                 break;
             }
             case com.android.internal.R.styleable.View_focusableInTouchMode: if (a.getBoolean(at, false)) { mFocusableAuto = false; mFocusable = mFocusableInTouchMode = true; } break;
-            case com.android.internal.R.styleable.View_focusedByDefault: mFocusedByDefault = a.getBoolean(at, false); break;
-            case com.android.internal.R.styleable.View_defaultFocusHighlightEnabled: mHighlightEnabled = a.getBoolean(at, true); break;
-            case com.android.internal.R.styleable.View_keyboardNavigationCluster: mKeyboardCluster = a.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.View_focusedByDefault: setFocusedByDefault(a.getBoolean(at, true)); break;
+            case com.android.internal.R.styleable.View_defaultFocusHighlightEnabled: setDefaultFocusHighlightEnabled(a.getBoolean(at, true)); break;
+            case com.android.internal.R.styleable.View_keyboardNavigationCluster: setKeyboardNavigationCluster(a.getBoolean(at, true)); break;
             case com.android.internal.R.styleable.View_nextClusterForward: mNextClusterForward = a.getResourceId(at, NO_ID); break;
             case com.android.internal.R.styleable.View_nextFocusForward: mNextFocusForward = a.getResourceId(at, NO_ID); break;
             case com.android.internal.R.styleable.View_minWidth: mMinWidth = a.getDimensionPixelSize(at, 0); break;
             case com.android.internal.R.styleable.View_minHeight: mMinHeight = a.getDimensionPixelSize(at, 0); break;
-            case com.android.internal.R.styleable.View_translationX: tx = a.getDimension(at, 0); break;
-            case com.android.internal.R.styleable.View_translationY: ty = a.getDimension(at, 0); break;
-            case com.android.internal.R.styleable.View_translationZ: tz = a.getDimension(at, 0); break;
-            case com.android.internal.R.styleable.View_elevation: mElevation = a.getDimension(at, 0); break;
+            case com.android.internal.R.styleable.View_translationX: tx = a.getDimension(at, 0); placed = true; break;
+            case com.android.internal.R.styleable.View_translationY: ty = a.getDimension(at, 0); placed = true; break;
+            case com.android.internal.R.styleable.View_translationZ: tz = a.getDimension(at, 0); placed = true; break;
+            case com.android.internal.R.styleable.View_elevation: up = a.getDimension(at, 0); placed = true; break;
             case com.android.internal.R.styleable.View_outlineAmbientShadowColor: setOutlineAmbientShadowColor(a.getColor(at, 0xFF000000)); break;
             case com.android.internal.R.styleable.View_outlineSpotShadowColor: setOutlineSpotShadowColor(a.getColor(at, 0xFF000000)); break;
-            case com.android.internal.R.styleable.View_rotation: rot = a.getFloat(at, 0); break;
-            case com.android.internal.R.styleable.View_rotationX: rx = a.getFloat(at, 0); break;
-            case com.android.internal.R.styleable.View_rotationY: ry = a.getFloat(at, 0); break;
-            case com.android.internal.R.styleable.View_scaleX: sx = a.getFloat(at, 1); break;
-            case com.android.internal.R.styleable.View_scaleY: sy = a.getFloat(at, 1); break;
+            case com.android.internal.R.styleable.View_rotation: rot = a.getFloat(at, 0); placed = true; break;
+            case com.android.internal.R.styleable.View_rotationX: rx = a.getFloat(at, 0); placed = true; break;
+            case com.android.internal.R.styleable.View_rotationY: ry = a.getFloat(at, 0); placed = true; break;
+            case com.android.internal.R.styleable.View_scaleX: sx = a.getFloat(at, 1); placed = true; break;
+            case com.android.internal.R.styleable.View_scaleY: sy = a.getFloat(at, 1); placed = true; break;
             case com.android.internal.R.styleable.View_transformPivotX: setPivotX(a.getDimension(at, 0)); break;
             case com.android.internal.R.styleable.View_transformPivotY: setPivotY(a.getDimension(at, 0)); break;
-            case com.android.internal.R.styleable.View_contentDescription: mContentDescription = a.getText(at); break;
+            case com.android.internal.R.styleable.View_contentDescription: setContentDescription(a.getString(at)); break;
             case com.android.internal.R.styleable.View_tooltipText: setTooltipText(a.getText(at)); break;
             case com.android.internal.R.styleable.View_pointerIcon: {
                 final int icon = a.getResourceId(at, 0), type = a.getInt(at, 1 /* PointerIcon.TYPE_NOT_SPECIFIED */);
@@ -458,16 +472,29 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
                 break;
             }
             case com.android.internal.R.styleable.View_accessibilityHeading: setAccessibilityHeading(a.getBoolean(at, false)); break;
+            case com.android.internal.R.styleable.View_accessibilityPaneTitle: setAccessibilityPaneTitle(a.getString(at)); break;
+            case com.android.internal.R.styleable.View_accessibilityLiveRegion: setAccessibilityLiveRegion(a.getInt(at, ACCESSIBILITY_LIVE_REGION_NONE)); break;
+            case com.android.internal.R.styleable.View_accessibilityTraversalBefore: setAccessibilityTraversalBefore(a.getResourceId(at, NO_ID)); break;
+            case com.android.internal.R.styleable.View_accessibilityTraversalAfter: setAccessibilityTraversalAfter(a.getResourceId(at, NO_ID)); break;
+            case com.android.internal.R.styleable.View_accessibilityDataSensitive: setAccessibilityDataSensitive(a.getInt(at, 0)); break;
+            case com.android.internal.R.styleable.View_allowClickWhenDisabled: setAllowClickWhenDisabled(a.getBoolean(at, false)); break;
+            case com.android.internal.R.styleable.View_forceHasOverlappingRendering: forceHasOverlappingRendering(a.getBoolean(at, true)); break;
+            case com.android.internal.R.styleable.View_importantForAutofill: setImportantForAutofill(a.getInt(at, IMPORTANT_FOR_AUTOFILL_AUTO)); break;
+            case com.android.internal.R.styleable.View_importantForContentCapture: setImportantForContentCapture(a.getInt(at, 0)); break;
+            case com.android.internal.R.styleable.View_isCredential: setIsCredential(a.getBoolean(at, false)); break;
+            case com.android.internal.R.styleable.View_preferKeepClear: setPreferKeepClear(a.getBoolean(at, false)); break;
+            case com.android.internal.R.styleable.View_autoHandwritingEnabled: setAutoHandwritingEnabled(a.getBoolean(at, false)); break;
+            case com.android.internal.R.styleable.View_autofillHints: setAutofillHints(autofillHints(a, at)); break;
             case com.android.internal.R.styleable.View_screenReaderFocusable: setScreenReaderFocusable(a.getBoolean(at, false)); break;
-            case com.android.internal.R.styleable.View_foreground: mForeground = a.getDrawable(at); break;
+            case com.android.internal.R.styleable.View_foreground: if (fore) setForeground(a.getDrawable(at)); break;
             case com.android.internal.R.styleable.View_stateListAnimator: { int r = a.getResourceId(at, 0); if (r != 0) setStateListAnimator(android.animation.AnimatorInflater.loadStateListAnimator(mContext, r)); break; }
-            case com.android.internal.R.styleable.View_foregroundGravity: mForegroundGravity = a.getInt(at, Gravity.FILL); break;
-            case com.android.internal.R.styleable.View_foregroundTint: foregroundTint().colours(a.getColorStateList(at)); break;
-            case com.android.internal.R.styleable.View_foregroundTintMode: foregroundTint().mode(Drawable.parseBlendMode(a.getInt(at, -1), null)); break;
+            case com.android.internal.R.styleable.View_foregroundGravity: if (fore) setForegroundGravity(a.getInt(at, Gravity.NO_GRAVITY)); break;
+            case com.android.internal.R.styleable.View_foregroundTint: if (fore) setForegroundTintList(a.getColorStateList(at)); break;
+            case com.android.internal.R.styleable.View_foregroundTintMode: if (fore) setForegroundTintBlendMode(Drawable.parseBlendMode(a.getInt(at, -1), null)); break;
             case com.android.internal.R.styleable.View_backgroundTint: backgroundTint().colours(a.getColorStateList(at)); break;
             case com.android.internal.R.styleable.View_backgroundTintMode: backgroundTint().mode(Drawable.parseBlendMode(a.getInt(at, -1), null)); break;
             case com.android.internal.R.styleable.View_fitsSystemWindows: mFitsSystemWindows = a.getBoolean(at, false); break;
-            case com.android.internal.R.styleable.View_clipToOutline: if (a.getBoolean(at, false)) mPrivateFlags |= PFLAG_CLIP_TO_OUTLINE; break;
+            case com.android.internal.R.styleable.View_clipToOutline: setClipToOutline(a.getBoolean(at, false)); break;
             case com.android.internal.R.styleable.View_keepScreenOn: mKeepScreenOn = a.getBoolean(at, false); break;
             case com.android.internal.R.styleable.View_soundEffectsEnabled: mSoundEnabled = a.getBoolean(at, true); break;
             case com.android.internal.R.styleable.View_hapticFeedbackEnabled: mHapticEnabled = a.getBoolean(at, true); break;
@@ -476,15 +503,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             case com.android.internal.R.styleable.View_textAlignment: mTextAlignment = a.getInt(at, TEXT_ALIGNMENT_GRAVITY); break;      // (a parent's only where it says "inherit")
             case com.android.internal.R.styleable.View_transitionName: mTransitionName = a.getString(at); break;
             case com.android.internal.R.styleable.View_layerType: setLayerType(a.getInt(at, LAYER_TYPE_NONE), null); break;
-            case com.android.internal.R.styleable.View_isScrollContainer: mMeglerScrollContainer = a.getBoolean(at, false); break;
-            case com.android.internal.R.styleable.View_labelFor: mLabelFor = a.getResourceId(at, NO_ID); break;
+            case com.android.internal.R.styleable.View_isScrollContainer: container = true; if (a.getBoolean(at, false)) setScrollContainer(true); break;
+            case com.android.internal.R.styleable.View_labelFor: setLabelFor(a.getResourceId(at, NO_ID)); break;
             case com.android.internal.R.styleable.View_filterTouchesWhenObscured: setFilterTouchesWhenObscured(a.getBoolean(at, false)); break;
             case com.android.internal.R.styleable.View_layoutDirection: mLayoutDirection = a.getInt(at, LAYOUT_DIRECTION_INHERIT); break;
             case com.android.internal.R.styleable.View_textDirection: mTextDirection = a.getInt(at, 0); break;
-            case com.android.internal.R.styleable.View_overScrollMode: mOverScrollMode = a.getInt(at, OVER_SCROLL_IF_CONTENT_SCROLLS); break;
-            case com.android.internal.R.styleable.View_importantForAccessibility: mImportantForAccessibility = a.getInt(at, 0); break;
-            case com.android.internal.R.styleable.View_scrollX: mScrollX = a.getDimensionPixelOffset(at, 0); break;
-            case com.android.internal.R.styleable.View_scrollY: mScrollY = a.getDimensionPixelOffset(at, 0); break;
+            case com.android.internal.R.styleable.View_overScrollMode: over = a.getInt(at, OVER_SCROLL_IF_CONTENT_SCROLLS); break;
+            case com.android.internal.R.styleable.View_importantForAccessibility: setImportantForAccessibility(a.getInt(at, IMPORTANT_FOR_ACCESSIBILITY_AUTO)); break;
+            case com.android.internal.R.styleable.View_scrollX: x = a.getDimensionPixelOffset(at, 0); break;
+            case com.android.internal.R.styleable.View_scrollY: y = a.getDimensionPixelOffset(at, 0); break;
             case com.android.internal.R.styleable.View_scrollbars: { int s = a.getInt(at, 0); mHorizontalScrollBar = (s & 0x100) != 0; mVerticalScrollBar = (s & 0x200) != 0; edges |= s != 0; break; }
             case com.android.internal.R.styleable.View_scrollbarStyle: mScrollBarStyle = a.getInt(at, SCROLLBARS_INSIDE_OVERLAY); break;
             case com.android.internal.R.styleable.View_verticalScrollbarPosition: mScrollBarPosition = a.getInt(at, SCROLLBAR_POSITION_DEFAULT); break;
@@ -500,7 +527,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
                 if (handler != null) setOnClickListener(new DeclaredOnClickListener(this, handler));
                 break;
             }
-            case com.android.internal.R.styleable.View_outlineProvider: { int o = a.getInt(at, 0); mOutlineProvider = o == 1 ? null : o == 2 ? ViewOutlineProvider.BOUNDS : o == 3 ? ViewOutlineProvider.PADDED_BOUNDS : ViewOutlineProvider.BACKGROUND; break; }
+            case com.android.internal.R.styleable.View_outlineProvider: { int o = a.getInt(at, 0); setOutlineProvider(o == 1 ? null : o == 2 ? ViewOutlineProvider.BOUNDS : o == 3 ? ViewOutlineProvider.PADDED_BOUNDS : ViewOutlineProvider.BACKGROUND); break; }
             }
         }
         if (edges) mEdges = new MeglerEdges(this, a);
@@ -509,14 +536,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (pad >= 0) ph = pv = pad;
         if (ph >= 0) pl = pr = ph;
         if (pv >= 0) pt = pb = pv;
+        setOverScrollMode(over);
         mUserPaddingStart = ps;
         mUserPaddingEnd = pe;
-        if (mBackground != null) {
-            mBackground.setLayoutDirection(getLayoutDirection());
-            backgroundPadding(mBackground);
-            applyBackgroundTint();
-            mBackground.setCallback(this);
-        }
+        if (background != null) setBackground(background);
         mLeftPaddingDefined = pl >= 0;
         mRightPaddingDefined = pr >= 0;
         if (isRtlCompatibilityMode()) {
@@ -527,9 +550,35 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (pl >= 0) mUserPaddingLeftInitial = pl;
         if (pr >= 0) mUserPaddingRightInitial = pr;
         internalSetPadding(mUserPaddingLeftInitial, pt >= 0 ? pt : mPaddingTop, mUserPaddingRightInitial, pb >= 0 ? pb : mPaddingBottom);
-        if (mForeground != null) { applyForegroundTint(); mForeground.setCallback(this); }
-        mTranslationX = tx; mTranslationY = ty; mTranslationZ = tz; mRotation = rot; mRotationX = rx; mRotationY = ry; mScaleX = sx; mScaleY = sy;
+        if (x != 0 || y != 0) scrollTo(x, y);
         mMatrixDirty = true;
+        if (placed) {
+            setTranslationX(tx);
+            setTranslationY(ty);
+            setTranslationZ(tz);
+            setElevation(up);
+            setRotation(rot);
+            setRotationX(rx);
+            setRotationY(ry);
+            setScaleX(sx);
+            setScaleY(sy);
+        }
+        if (!container && mVerticalScrollBar) setScrollContainer(true);
+    }
+    /* android:autofillHints: an array of texts, or one text with commas. */
+    private String[] autofillHints(TypedArray a, int at) {
+        CharSequence[] raw = null;
+        String one = null;
+        if (a.getType(at) == android.util.TypedValue.TYPE_REFERENCE) {
+            try { raw = a.getTextArray(at); } catch (Resources.NotFoundException e) { one = getResources().getString(a.getResourceId(at, 0)); }
+        } else one = a.getString(at);
+        if (raw == null) {
+            if (one == null) throw new IllegalArgumentException("Could not resolve autofillHints");
+            raw = one.split(",");
+        }
+        final String[] hints = new String[raw.length];
+        for (int i = 0; i < hints.length; i++) hints[i] = raw[i].toString().trim();
+        return hints;
     }
     private static final class DeclaredOnClickListener implements OnClickListener {
         private final View mHost; private final String mName; private java.lang.reflect.Method mMethod; private Context mCtx;
@@ -664,6 +713,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         }
         if (mPrivateFlags != 0 && (mPrivateFlags & PFLAG_DRAWABLE_STATE_DIRTY) != 0) refreshDrawableState();
         if (mKeepScreenOn) root.keepScreenOn(true);
+        if (mSystemUiVisibility != 0) root.systemUiChanged();
         if (mOverlay != null) mOverlay.meglerAttached(root);
     }
     /** Megler: while a window that is still to be seen going is taken away: its views, whose lists are let go once it has gone (megler.ViewRoot). */
@@ -675,6 +725,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mMeglerNode != null) { if (sMeglerKept != null) sMeglerKept.add(this); else mMeglerNode.discardDisplayList(); }
         mMeglerListValid = false;
         stopNestedScroll();
+        if (mSystemUiVisibility != 0) mRoot.systemUiLater();        /* (once it is out of its parent) */
         if (mOverlay != null) mOverlay.meglerDetached();
         if (mTooltip != null) mTooltip.hide();
         // (Its View.animate() animation runs on, as on Android: see the top of this file.)
@@ -766,6 +817,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         invalidateParent();
         if (mParent != null) mParent.onChildVisibilityChanged(this, old, v);
         dispatchVisibilityChanged(this, v);
+        if (mRoot != null && mRoot.systemUi() != 0 | mSystemUiVisibility != 0) mRoot.systemUiChanged();
         // In a window, where the parent is shown (or as the window's root): the subtree hears whether it is shown now (as
         // Android's setFlags). Not a view out of its parent for a while (RecyclerView's scrap): it hears it once it is back.
         if (mRoot != null && (mParent != null ? mParent.isShown() : mRoot.getView() == this)) dispatchVisibilityAggregated(v == VISIBLE);
@@ -841,7 +893,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setSaveEnabled(boolean e) { if (e) mPrivateFlags &= ~PFLAG_SAVE_DISABLED; else mPrivateFlags |= PFLAG_SAVE_DISABLED; }
     public void setSaveFromParentEnabled(boolean e) {}
     public boolean isSaveFromParentEnabled() { return true; }
-    public boolean isOpaque() { return mBackground != null && mBackground.getOpacity() == PixelFormat.OPAQUE && mAlpha * mTransitionAlpha >= 1; }
+    public boolean isOpaque() { return mBackground != null && mBackground.getOpacity() == PixelFormat.OPAQUE && meglerStrength() >= 1; }
     public boolean isDirty() { return (mPrivateFlags & PFLAG_DIRTY) != 0; }
     public boolean isLayoutRequested() { return (mPrivateFlags & PFLAG_FORCE_LAYOUT) != 0; }
     public boolean isInLayout() { return mRoot != null && mRoot.isInLayout(); }
@@ -1050,14 +1102,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setImportantForAccessibility(int m) { mImportantForAccessibility = m; }
     public int getImportantForAccessibility() { return mImportantForAccessibility; }
     public boolean isImportantForAccessibility() { return mImportantForAccessibility != IMPORTANT_FOR_ACCESSIBILITY_NO; }
-    public void setAccessibilityLiveRegion(int m) {}
-    public int getAccessibilityLiveRegion() { return 0; }
+    public void setAccessibilityLiveRegion(int m) { meglerFill = megler.Fill.put(meglerFill, "AccessibilityLiveRegion", Integer.valueOf(m)); }
+    public int getAccessibilityLiveRegion() { return meglerNumber("AccessibilityLiveRegion", ACCESSIBILITY_LIVE_REGION_NONE); }
     private void flag(int f, boolean on) { if (on) mPrivateFlags |= f; else mPrivateFlags &= ~f; }
     public void setAccessibilityHeading(boolean h) { flag(PFLAG_ACCESSIBILITY_HEADING, h); }
     public void setScreenReaderFocusable(boolean f) { flag(PFLAG_SCREEN_READER_FOCUSABLE, f); }
-    public void setAccessibilityPaneTitle(CharSequence t) {}
-    public void setAccessibilityTraversalBefore(int id) {}
-    public void setAccessibilityTraversalAfter(int id) {}
+    public void setAccessibilityPaneTitle(CharSequence t) { meglerFill = megler.Fill.put(meglerFill, "AccessibilityPaneTitle", t); }
+    public void setAccessibilityTraversalBefore(int id) { meglerFill = megler.Fill.put(meglerFill, "AccessibilityTraversalBefore", Integer.valueOf(id)); }
+    public void setAccessibilityTraversalAfter(int id) { meglerFill = megler.Fill.put(meglerFill, "AccessibilityTraversalAfter", Integer.valueOf(id)); }
     public void setLabelFor(int id) { mLabelFor = id; }
     public int getLabelFor() { return mLabelFor; }
     /*
@@ -1439,7 +1491,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         invalidate();
     }
     public int getForegroundGravity() { return mForegroundGravity; }
-    public void setForegroundGravity(int g) { mForegroundGravity = g; invalidate(true); }
+    public void setForegroundGravity(int g) {
+        if (g == mForegroundGravity) return;
+        if ((g & Gravity.RELATIVE_HORIZONTAL_GRAVITY_MASK) == 0) g |= Gravity.START;
+        if ((g & Gravity.VERTICAL_GRAVITY_MASK) == 0) g |= Gravity.TOP;
+        mForegroundGravity = g;
+        requestLayout();
+        invalidate(true);
+    }
     private megler.Tint foregroundTint() { if (mForegroundTint == null) mForegroundTint = new megler.Tint(); return mForegroundTint; }
     public void setForegroundTintList(ColorStateList t) { foregroundTint().colours(t); applyForegroundTint(); }
     public ColorStateList getForegroundTintList() { return megler.Tint.colours(mForegroundTint); }
@@ -1709,7 +1768,16 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         return v != v ? 0 : v < 0 ? -Float.MAX_VALUE : Float.MAX_VALUE;
     }
     public float getAlpha() { return mAlpha; }
-    public void setAlpha(float a) { if (a != mAlpha) { mAlpha = a; invalidateParent(); } }
+    public void setAlpha(float a) {
+        if (a == mAlpha) return;
+        mAlpha = a;
+        /* (One that says it draws itself at that strength is drawn as it draws itself.) */
+        if (onSetAlpha((int) (a * 255))) { mPrivateFlags |= PFLAG_ALPHA_SET; invalidate(true); }
+        else mPrivateFlags &= ~PFLAG_ALPHA_SET;
+        invalidateParent();
+    }
+    /* What the view is drawn at by whoever draws it. */
+    private float meglerStrength() { return (mPrivateFlags & PFLAG_ALPHA_SET) != 0 ? mTransitionAlpha : mAlpha * mTransitionAlpha; }
     /** What a transition makes of its alpha, beside its own: androidx's Fade sets it, and leaves the view's own as it is. */
     public void setTransitionAlpha(float a) { if (a != mTransitionAlpha) { mTransitionAlpha = a; invalidateParent(); } }
     public float getTransitionAlpha() { return mTransitionAlpha; }
@@ -1979,23 +2047,43 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void dispatchConfigurationChanged(android.content.res.Configuration c) { onConfigurationChanged(c); }
 
     // ---- insets
+    /*
+     * As Android's: a view that has a fitSystemWindows of its own, the insets' way before Android 5, is asked by that, and
+     * what the app calls by that name goes the newer way, through the listener and onApplyWindowInsets. It was called by
+     * nothing here, and a page that made room for the bars or the keyboard in it made none.
+     */
     public WindowInsets onApplyWindowInsets(WindowInsets i) {
-        if (mFitsSystemWindows && !meglerOptionalFitsNot()) {
-            setPadding(i.getSystemWindowInsetLeft(), i.getSystemWindowInsetTop(), i.getSystemWindowInsetRight(), i.getSystemWindowInsetBottom());
-            return i.consumeSystemWindowInsets();
-        }
-        return i;
+        final Rect r = i.getSystemWindowInsetsAsRect();
+        return ((mPrivateFlags & PFLAG_FITTING_SYSTEM_WINDOWS) == 0 ? fitSystemWindows(r) : fitSystemWindowsInt(r)) ? i.consumeSystemWindowInsets() : i;
     }
     public WindowInsets dispatchApplyWindowInsets(WindowInsets i) {
         mLastInsets = i;
-        return mOnApplyInsets != null ? mOnApplyInsets.onApplyWindowInsets(this, i) : onApplyWindowInsets(i);
+        mPrivateFlags |= PFLAG_APPLYING_INSETS;
+        try {
+            return mOnApplyInsets != null ? mOnApplyInsets.onApplyWindowInsets(this, i) : onApplyWindowInsets(i);
+        } finally {
+            mPrivateFlags &= ~PFLAG_APPLYING_INSETS;
+        }
     }
     public void setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener l) { mOnApplyInsets = l; }
     public WindowInsets getRootWindowInsets() { return mRoot != null ? mRoot.insets() : null; }
     public WindowInsets computeSystemWindowInsets(WindowInsets in, Rect outLocal) { outLocal.set(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(), in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom()); return in.consumeSystemWindowInsets(); }
     public void requestApplyInsets() { if (mRoot != null) mRoot.requestApplyInsets(); }
     @Deprecated public void requestFitSystemWindows() { requestApplyInsets(); }
-    protected boolean fitSystemWindows(Rect insets) { return false; }
+    @Deprecated protected boolean fitSystemWindows(Rect insets) {
+        if ((mPrivateFlags & PFLAG_APPLYING_INSETS) != 0) return fitSystemWindowsInt(insets);
+        if (insets == null) return false;
+        mPrivateFlags |= PFLAG_FITTING_SYSTEM_WINDOWS;
+        try { return dispatchApplyWindowInsets(new WindowInsets(insets)).isConsumed(); } finally { mPrivateFlags &= ~PFLAG_FITTING_SYSTEM_WINDOWS; }
+    }
+    private boolean fitSystemWindowsInt(Rect r) {
+        if (!mFitsSystemWindows || meglerOptionalFitsNot()) return false;
+        mUserPaddingStart = mUserPaddingEnd = UNDEFINED_PADDING;
+        mUserPaddingLeftInitial = r.left;
+        mUserPaddingRightInitial = r.right;
+        internalSetPadding(r.left, r.top, r.right, r.bottom);
+        return true;
+    }
     /*
      * The view's callback of inset animations (the keyboard's coming and going, megler.ViewRoot), and its part of their
      * dispatch, as Android's: the callback's own answer, which a ViewGroup then hands its children unless the callback's
@@ -2028,7 +2116,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         ViewParent p = getParent();
         return p instanceof View ? ((View) p).getWindowInsetsController() : null;
     }
-    public void setSystemUiVisibility(int v) { mSystemUiVisibility = v; if (mRoot != null) mRoot.systemUiChanged(v); }
+    /*
+     * The window's are those of every view of it that is seen, put together (meglerSystemUi), as Android's collectViewAttributes
+     * has them, asked again as a view with some of its own comes into the window, leaves it, or is shown or hidden. They were
+     * the last ones given while the view was in a window: an activity that gives its decor's in onCreate, before its window is
+     * there, kept its bars and was laid out beside them.
+     */
+    public void setSystemUiVisibility(int v) { if (v == mSystemUiVisibility) return; mSystemUiVisibility = v; if (mRoot != null) mRoot.systemUiChanged(); }
+    int meglerSystemUi() { return mVisibility == VISIBLE ? mSystemUiVisibility : 0; }
+    public final int meglerSystemUiOfAll() { return meglerSystemUi(); }
     public int getSystemUiVisibility() { return mSystemUiVisibility; }
     public int getWindowSystemUiVisibility() { return mRoot != null ? mRoot.systemUi() : mSystemUiVisibility; }
     public void setOnSystemUiVisibilityChangeListener(OnSystemUiVisibilityChangeListener l) { mOnSystemUi = l; }
@@ -2219,7 +2315,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mForeground != null) {
             Rect b = new Rect(0, 0, getWidth(), getHeight()), out = new Rect();
             if (mForegroundGravity == Gravity.FILL) out.set(b);
-            else Gravity.apply(mForegroundGravity, mForeground.getIntrinsicWidth(), mForeground.getIntrinsicHeight(), b, out);
+            else Gravity.apply(mForegroundGravity, mForeground.getIntrinsicWidth(), mForeground.getIntrinsicHeight(), b, out, getLayoutDirection());
             mForeground.setBounds(out);
             c.save(); c.translate(mScrollX, mScrollY);
             mForeground.draw(c);
@@ -2331,13 +2427,22 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         meglerDrawIn(c, parent, a != null ? mAnimTx : parent.meglerStaticTransformation(this));
         if (a != null && !more) parent.meglerFinishAnimating(this, a);
     }
+    /** The view that draws this one elsewhere, over all of its window, while a transition moves it (android.transition.ChangeTransform), or null. */
+    GhostView mGhostView;
+    /** For it: the view drawn as its parent would draw it, which does not while the ghost does. */
+    final void meglerDrawGhost(Canvas c) {
+        if (mParent == null) return;
+        final int was = mVisibility;
+        mVisibility = VISIBLE;
+        try { meglerDrawIn(c, mParent, null); } finally { mVisibility = was; }
+    }
     /* (drawFromParent's drawing, with what the view's animation makes of it in this frame, if it has one.) */
     private void meglerDrawIn(Canvas c, ViewGroup parent, Transformation animated) {
         int save = c.save();
         c.translate(mLeft, mTop);
         if (mMeglerAnimationMatrix != null) c.concat(mMeglerAnimationMatrix);
         if (!hasIdentityMatrix()) c.concat(getMatrix());
-        float alpha = mAlpha * mTransitionAlpha;
+        float alpha = meglerStrength();
         if (animated != null) { if (!animated.getMatrix().isIdentity()) c.concat(animated.getMatrix()); alpha *= animated.getAlpha(); }
         if (alpha <= 0.002f) {
             if (sMeglerTraceDraw) meglerTraceDraw(c, parent, alpha, "not drawn: its alpha is " + alpha);
@@ -2497,7 +2602,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      */
     final void meglerDrawShadow(Canvas c, Transformation animated, float alpha) {
         int w = getWidth(), h = getHeight();
-        alpha *= mAlpha * mTransitionAlpha;
+        alpha *= meglerStrength();
         if (animated != null) alpha *= animated.getAlpha();
         if (w <= 0 || h <= 0 || mOutlineProvider == null || alpha <= 0.002f) return;
         android.graphics.RenderNode n = meglerNode();
@@ -2975,7 +3080,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void releasePointerCapture() {}
     public void requestPointerCapture() {}
     public boolean hasPointerCapture() { return false; }
-    public void setAllowClickWhenDisabled(boolean b) {}
+    public void setAllowClickWhenDisabled(boolean b) { meglerFill = megler.Fill.put(meglerFill, "AllowClickWhenDisabled", Boolean.valueOf(b)); }
 
     // ---- input
     public void setOnTouchListener(OnTouchListener l) { mOnTouch = l; }
@@ -3240,7 +3345,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         float x = e.getX(), y = e.getY();
         int action = e.getActionMasked();
         boolean clickable = mClickable || mLongClickable || mContextClickable;
-        if (!mEnabled) {
+        if (!mEnabled && !meglerYes("AllowClickWhenDisabled")) {
             if (action == MotionEvent.ACTION_UP && isPressed()) setPressed(false);
             return clickable;
         }
@@ -3377,10 +3482,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void autofill(android.view.autofill.AutofillValue v) {}
     public void autofill(android.util.SparseArray<android.view.autofill.AutofillValue> values) {}
     public void setTooltip(CharSequence t) { setTooltipText(t); }
-    public void setScrollCaptureHint(int h) {}
-    public void setPreferKeepClear(boolean b) {}
+    public void setScrollCaptureHint(int h) { meglerFill = megler.Fill.put(meglerFill, "ScrollCaptureHint", Integer.valueOf(h)); }
+    public void setPreferKeepClear(boolean b) { meglerFill = megler.Fill.put(meglerFill, "PreferKeepClear", Boolean.valueOf(b)); }
     public void setHandwritingDelegatorCallback(Runnable r) {}
-    public void setAutoHandwritingEnabled(boolean b) {}
+    public void setAutoHandwritingEnabled(boolean b) { meglerFill = megler.Fill.put(meglerFill, "AutoHandwritingEnabled", Boolean.valueOf(b)); }
     public void setKeyboardNavigationClusterMegler(boolean b) {}
     public boolean dispatchNestedPrePerformAccessibilityAction(int a, Bundle b) { return false; }
     public boolean onTouchEventMegler(MotionEvent e) { return onTouchEvent(e); }
@@ -3424,6 +3529,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
+    private int meglerNumber(String key, int none) { final Object v = megler.Fill.get(meglerFill, key); return v instanceof Integer ? (Integer) v : none; }
+    private boolean meglerYes(String key) { return megler.Fill.get(meglerFill, key) == Boolean.TRUE; }
     public static final int ACCESSIBILITY_CURSOR_POSITION_UNDEFINED = -1;
     public static final int ACCESSIBILITY_DATA_SENSITIVE_AUTO = 0;
     public static final int ACCESSIBILITY_DATA_SENSITIVE_NO = 2;
@@ -3538,7 +3645,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean canHaveDisplayList() { return false; }
     public boolean canNotifyAutofillEnterExitEvent() { return false; }
     protected boolean canReceivePointerEvents() { return mVisibility == VISIBLE || getAnimation() != null; }
-    public void captureTransitioningViews(java.util.List p0) {}
+    @SuppressWarnings("unchecked") public void captureTransitioningViews(java.util.List to) { if (getVisibility() == VISIBLE) to.add(this); }
     public void clearAccessibilityFocus() {}
     public void clearPendingCredentialRequest() {}
     public void clearTranslationState() {}
@@ -3570,7 +3677,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void dispatchProvideAutofillStructure(android.view.ViewStructure p0, int p1) {}
     public void dispatchProvideStructure(android.view.ViewStructure p0) {}
     public void dispatchScrollCaptureSearch(android.graphics.Rect p0, android.graphics.Point p1, java.util.function.Consumer p2) {}
-    public void dispatchWindowSystemUiVisiblityChanged(int p0) {}
+    public void dispatchWindowSystemUiVisiblityChanged(int v) { onWindowSystemUiVisibilityChanged(v); }
     protected boolean drawsWithRenderNode(android.graphics.Canvas p0) { return false; }
     public void encode(android.view.ViewHierarchyEncoder p0) {}
     protected void encodeProperties(android.view.ViewHierarchyEncoder p0) {}
@@ -3586,11 +3693,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public android.view.View findViewByAutofillIdTraversal(int p0) { return this; }
     public void finishMovingTask() {}
     public void generateDisplayHash(java.lang.String p0, android.graphics.Rect p1, java.util.concurrent.Executor p2, android.view.displayhash.DisplayHashResultCallback p3) {}
-    public java.lang.CharSequence getAccessibilityPaneTitle() { return null; }
+    public java.lang.CharSequence getAccessibilityPaneTitle() { return (java.lang.CharSequence) megler.Fill.get(meglerFill, "AccessibilityPaneTitle"); }
     public int getAccessibilitySelectionEnd() { return getAccessibilitySelectionStart(); }
     public int getAccessibilitySelectionStart() { return -1; }
-    public int getAccessibilityTraversalAfter() { return 0; }
-    public int getAccessibilityTraversalBefore() { return 0; }
+    public int getAccessibilityTraversalAfter() { return meglerNumber("AccessibilityTraversalAfter", NO_ID); }
+    public int getAccessibilityTraversalBefore() { return meglerNumber("AccessibilityTraversalBefore", NO_ID); }
     public int getAccessibilityViewId() { return 0; }
     public int getAccessibilityWindowId() { return 0; }
     public java.lang.String getAllowedHandwritingDelegatePackageName() { return null; }
@@ -3646,7 +3753,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public float getRequestedFrameRate() { return (megler.Fill.get(meglerFill, "RequestedFrameRate") instanceof Float ? (Float) megler.Fill.get(meglerFill, "RequestedFrameRate") : 0f); }
     protected int getRightPaddingOffset() { return 0; }
     public android.view.AttachedSurfaceControl getRootSurfaceControl() { return null; }
-    public int getScrollCaptureHint() { return 0; }
+    public int getScrollCaptureHint() { return meglerNumber("ScrollCaptureHint", 0); }
     public int getSourceLayoutResId() { return 0; }
     public CharSequence getStateDescription() { return mStateDescription; }
     public java.lang.CharSequence getSupplementalDescription() { return (java.lang.CharSequence) megler.Fill.get(meglerFill, "SupplementalDescription"); }
@@ -3679,10 +3786,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean isAccessibilitySelectionExtendable() { return false; }
     public boolean isActionableForAccessibility() { return isClickable() || isLongClickable() || isFocusable(); }
     public boolean isAssistBlocked() { return (megler.Fill.get(meglerFill, "AssistBlocked") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "AssistBlocked") : false); }
-    public boolean isAutoHandwritingEnabled() { return false; }
+    public boolean isAutoHandwritingEnabled() { return meglerYes("AutoHandwritingEnabled"); }
     public boolean isAutofilled() { return (megler.Fill.get(meglerFill, "Autofilled") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "Autofilled") : false); }
     public boolean isContentSensitive() { return false; }
-    public boolean isCredential() { return false; }
+    public boolean isCredential() { return meglerYes("IsCredential"); }
     public boolean isForceDarkAllowed() { return false; }
     /* (Android's, but for a layout of the platform's own that says otherwise: a FrameLayout is padded by the larger of its own padding and the foreground's, not by both.) */
     public boolean isForegroundInsidePadding() { return true; }
@@ -3691,7 +3798,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean isImportantForAutofill() { return false; }
     public boolean isImportantForContentCapture() { return false; }
     protected boolean isPaddingOffsetRequired() { return false; }
-    public boolean isPreferKeepClear() { return false; }
+    public boolean isPreferKeepClear() { return meglerYes("PreferKeepClear"); }
     public boolean isScreenReaderFocusable() { return (mPrivateFlags & PFLAG_SCREEN_READER_FOCUSABLE) != 0; }
     public boolean isStylusHandwritingAvailable() { return false; }
     protected boolean isVerticalScrollBarHidden() { return false; }
@@ -3792,7 +3899,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setHandwritingBoundsOffsets(float p0, float p1, float p2, float p3) {}
     public void setHandwritingDelegateFlags(int p0) { meglerFill = megler.Fill.put(meglerFill, "HandwritingDelegateFlags", Integer.valueOf(p0)); }
     public void setHasTranslationTransientState(boolean p0) {}
-    public void setIsCredential(boolean p0) {}
+    public void setIsCredential(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "IsCredential", Boolean.valueOf(p0)); }
     public void setIsHandwritingDelegate(boolean p0) {}
     public void setNotifyAutofillManagerOnClick(boolean p0) {}
     public void setOpticalInsets(android.graphics.Insets p0) { meglerFill = megler.Fill.put(meglerFill, "OpticalInsets", p0); }
@@ -3817,7 +3924,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setScrollCaptureCallback(android.view.ScrollCaptureCallback p0) {}
     public void setShowingLayoutBounds(boolean p0) {}
     public void setSupplementalDescription(java.lang.CharSequence p0) { meglerFill = megler.Fill.put(meglerFill, "SupplementalDescription", p0); }
-    public void setTagInternal(int p0, java.lang.Object p1) {}
+    /** A tag of the platform's own, under an id of the platform's (a scene's of the view it is in, a view a transition has laid over its own). */
+    public void setTagInternal(int key, Object t) {
+        if (key >>> 24 != 1) throw new IllegalArgumentException("The key must be a framework-specific resource id.");
+        setTag(key, t);
+    }
     public void setUnrestrictedPreferKeepClearRects(java.util.List p0) { meglerFill = megler.Fill.put(meglerFill, "UnrestrictedPreferKeepClearRects", p0); }
     public void setUsageHint(int p0) {}
     public void setViewTranslationCallback(android.view.translation.ViewTranslationCallback p0) { meglerFill = megler.Fill.put(meglerFill, "ViewTranslationCallback", p0); }

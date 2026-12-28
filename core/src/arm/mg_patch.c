@@ -283,7 +283,8 @@ static size_t word_next(const u8 *b, size_t i, size_t size)
     return size;
 }
 
-size_t mg_patch_test_next(const u8 *b, size_t i, size_t size, bool words) { return words ? word_next(b, i, size) : site_next(b, i, size); }
+static size_t plt_next(const u8 *b, size_t i, size_t size);
+size_t mg_patch_test_next(const u8 *b, size_t i, size_t size, int what) { return what == 2 ? plt_next(b, i, size) : what ? word_next(b, i, size) : site_next(b, i, size); }
 
 /*
  * Island space the loader keeps for a library (ld/mg_ld.c, island_estimate, 16 bytes for each one counted): a thread
@@ -549,19 +550,42 @@ static bool plt_entry_slot(const u8 *p, size_t left, mg_addr *slot)
     u32 w0, w1, w2;
     if (left < 12) return false;
     w0 = mg_rd32(p);
-    w1 = mg_rd32(p + 4);
-    w2 = mg_rd32(p + 8);
     /* add ip, pc, #a ; add ip, ip, #b ; ldr pc, [ip, #c]! */
-    if ((w0 & 0xFFFFF000u) == 0xE28FC000u && (w1 & 0xFFFFF000u) == 0xE28CC000u && (w2 & 0xFFFFF000u) == 0xE5BCF000u) {
+    if ((w0 & 0xFFFFF000u) == 0xE28FC000u) {
+        w1 = mg_rd32(p + 4);
+        w2 = mg_rd32(p + 8);
+        if ((w1 & 0xFFFFF000u) != 0xE28CC000u || (w2 & 0xFFFFF000u) != 0xE5BCF000u) return false;
         *slot = (mg_addr)p + 8 + arm_imm(w0) + arm_imm(w1) + (w2 & 0xFFF);
         return true;
     }
     /* ldr ip, [pc, #4] ; add ip, ip, pc (or add ip, pc, ip) ; ldr pc, [ip] ; .word offset */
-    if (left >= 16 && w0 == 0xE59FC004u && (w1 == 0xE08CC00Fu || w1 == 0xE08FC00Cu) && w2 == 0xE59CF000u) {
+    if (left >= 16 && w0 == 0xE59FC004u) {
+        w1 = mg_rd32(p + 4);
+        w2 = mg_rd32(p + 8);
+        if ((w1 != 0xE08CC00Fu && w1 != 0xE08FC00Cu) || w2 != 0xE59CF000u) return false;
         *slot = (mg_addr)p + 12 + mg_rd32(p + 12);
         return true;
     }
     return false;
+}
+
+/* The next word in the code that may begin such an entry (plt_entry_slot's first ones), `i` at a word: none does in [i, what is given). Only as many words are looked through
+   at a time as leave an entry's twelve bytes behind them. */
+static size_t plt_next(const u8 *b, size_t i, size_t size)
+{
+#if PATCH_NEON
+    const uint32x4_t high = vdupq_n_u32(0xFFFFF000u), add = vdupq_n_u32(0xE28FC000u), ldr = vdupq_n_u32(0xE59FC004u);
+    for (; i + 40 <= size; i += 32) {
+        const uint32x4_t a = vreinterpretq_u32_u8(vld1q_u8(b + i)), c = vreinterpretq_u32_u8(vld1q_u8(b + i + 16));
+        const uint32x4_t r = vorrq_u32(vceqq_u32(vandq_u32(a, high), add), vceqq_u32(a, ldr)), s = vorrq_u32(vceqq_u32(vandq_u32(c, high), add), vceqq_u32(c, ldr));
+        if (any_set(vorrq_u32(r, s))) break;
+    }
+#endif
+    for (; i + 12 <= size; i += 4) {
+        const u32 w = mg_rd32(b + i);
+        if ((w & 0xFFFFF000u) == 0xE28FC000u || w == 0xE59FC004u) return i;
+    }
+    return size;
 }
 
 static void patch_plt(mg_lib *lib, u8 *seg, size_t size)
@@ -580,7 +604,7 @@ static void patch_plt(mg_lib *lib, u8 *seg, size_t size)
         if (ELF_R_TYPE(lib->jmprel[i].r_info) == R_ARM_JUMP_SLOT) slots[count++] = lib->jmprel[i].r_offset;
     qsort(slots, count, sizeof(u32), by_u32);
     off = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg);
-    for (; off + 12 <= size; off += 4) {
+    for (off = plt_next(seg, off, size); off + 12 <= size; off = plt_next(seg, off + 4, size)) {
         u8 *p = seg + off;
         mg_addr slot;
         u8 *th;

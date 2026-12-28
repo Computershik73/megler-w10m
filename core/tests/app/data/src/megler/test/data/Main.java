@@ -3388,6 +3388,16 @@ public class Main extends Activity {
         step("bundle-stream", () -> (detail = NeverNull.bundle()).equals("5 [1, 1099511627776] a <b> & \"c\""));
         step("never-null", () -> (detail = NeverNull.others(this)).equals("devices 1[1,2][3,4] true /storage true ru_RU ru-RU 1truenull true InvocationTargetException"));
         step("own-renderer", () -> (detail = NeverNull.renderer()).equals("0 204060"));
+        step("view-told", () -> (detail = Told.heard(this)).equals("after true; alpha 0.5; autofillHints name|phone; background; before true; blocksFocus true; clipChildren false; "
+                + "clipToPadding false; cluster true; contentDescription said; descendants 60000; elevation 3.0; focusedByDefault true; foreground 40102030; foregroundGravity 11; "
+                + "foregroundTint ff112233; highlight false; importantForAccessibility 1; labelFor true; liveRegion 1; outline true; overScrollMode 2; paneTitle pane; pivotX 5.0; "
+                + "rotation 90.0; rotationX 0.0; rotationY 0.0; scaleX 2.0; scaleY 1.0; scrollContainer true; scrollTo 7,8; split false; tooltip tip; transitionGroup false; "
+                + "translationX 2.0; translationY 0.0; translationZ 0.0; true 1 pane true true 3,3 false"));
+        step("view-told-plain", () -> (detail = Told.plain(this)).equals("[overScrollMode 1] null -1 -1 0 false"));
+        step("view-told-bubble", () -> (detail = Told.bubble(this)).equals("-1 true"));
+        step("transition-groups", () -> (detail = Told.groups(this)).equals("falsetruefalse truetruefalsetrue"));
+        step("fit-system-windows", () -> (detail = Heed.fits(this)).equals("false [1,2][3,4] [1,2][3,4] 0; 0 [1,2][3,4] ; 1234; listener 9 true"));
+        step("own-strength", () -> (detail = Heed.strength(this)).equals("127 0.5 true; 127 0.5 true;"));
         step("apk-optimization", () -> {
             Object info = Class.forName("dalvik.system.ApplicationRuntime")
                     .getMethod("getBaseApkOptimizationInfo").invoke(null);
@@ -20300,6 +20310,9 @@ public class Main extends Activity {
             Thread.sleep(2100);
             android.net.wifi.WifiInfo w = ((android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo();
             String told = w.getFrequency() + " " + w.getRssi() + " " + android.net.wifi.WifiInfo.class.getMethod("getWifiStandard").invoke(w) + " " + w.getSSID() + " " + w.getBSSID() + " " + w.getNetworkId();
+            // (its band and its two rates as well, and that its name is no hidden one's: a7ex-turcan's checks)
+            told += " " + android.net.wifi.WifiInfo.class.getMethod("is5GHz").invoke(w) + " " + android.net.wifi.WifiInfo.class.getMethod("is24GHz").invoke(w) + " " + w.getLinkSpeed() + " "
+                    + w.getRxLinkSpeedMbps() + " " + w.getHiddenSSID();
             int wrong = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "not-it"), missing = (Integer) join.invoke(null, "Nowhere".getBytes(utf8), null);
             int right = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "megler-test");
             c = (Object[]) connection.invoke(null, new long[2], true);
@@ -20310,7 +20323,7 @@ public class Main extends Activity {
             int onState = (Integer) state.invoke(null, false);
             detail = "open " + open + " joined " + joined + ", wrong " + wrong + ", missing " + missing + ", right " + right + " back " + back + ", off " + off + "/" + offState
                      + ", on " + on + "/" + onState + ", told " + told;
-            return "5180 -67 5 <unknown ssid> 02:00:00:00:00:00 -1".equals(told) && open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
+            return "5180 -67 5 <unknown ssid> 02:00:00:00:00:00 -1 true false 130 144 false".equals(told) && open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
                    && on && onState == 1;
         });
     }

@@ -70,11 +70,11 @@ public class Toolbar extends ViewGroup {
         mContentInsetStart = a.getDimensionPixelOffset(megler.S.Toolbar_contentInsetStart, (int) (16 * mD));
         mContentInsetEnd = a.getDimensionPixelOffset(megler.S.Toolbar_contentInsetEnd, 0);
         mTitleMargin = a.getDimensionPixelOffset(megler.S.Toolbar_titleMargin, 0);
-        mPopupTheme = a.getResourceId(megler.S.Toolbar_popupTheme, 0);
+        setPopupTheme(a.getResourceId(megler.S.Toolbar_popupTheme, 0));
         CharSequence title = a.getText(megler.S.Toolbar_title);
         CharSequence subtitle = a.getText(megler.S.Toolbar_subtitle);
-        if (a.hasValue(megler.S.Toolbar_titleTextColor)) { mTitleTextColor = a.getColor(megler.S.Toolbar_titleTextColor, 0xFFFFFFFF); mTitleColorSet = true; }
-        if (a.hasValue(megler.S.Toolbar_subtitleTextColor)) { mSubtitleTextColor = a.getColor(megler.S.Toolbar_subtitleTextColor, 0xFFFFFFFF); mSubtitleColorSet = true; }
+        if (a.hasValue(megler.S.Toolbar_titleTextColor)) setTitleTextColor(a.getColor(megler.S.Toolbar_titleTextColor, 0xFFFFFFFF));
+        if (a.hasValue(megler.S.Toolbar_subtitleTextColor)) setSubtitleTextColor(a.getColor(megler.S.Toolbar_subtitleTextColor, 0xFFFFFFFF));
         Drawable nav = null, logo = null;
         try { nav = a.getDrawable(megler.S.Toolbar_navigationIcon); } catch (RuntimeException e) {}
         try { logo = a.getDrawable(megler.S.Toolbar_logo); } catch (RuntimeException e) {}

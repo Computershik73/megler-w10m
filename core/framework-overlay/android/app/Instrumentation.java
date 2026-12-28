@@ -79,8 +79,8 @@ public class Instrumentation {
     public void callActivityOnRestart(Activity activity) { activity.onRestart(); }
     public void callActivityOnResume(Activity activity) { activity.onResume(); }
     public void callActivityOnStop(Activity activity) { activity.onStop(); }
-    public void callActivityOnSaveInstanceState(Activity activity, Bundle outState) { activity.onSaveInstanceState(outState); }
-    public void callActivityOnSaveInstanceState(Activity activity, Bundle outState, android.os.PersistableBundle outPersistentState) { activity.onSaveInstanceState(outState); }
+    public void callActivityOnSaveInstanceState(Activity activity, Bundle outState) { activity.meglerPerformSave(outState, null); }
+    public void callActivityOnSaveInstanceState(Activity activity, Bundle outState, android.os.PersistableBundle outPersistentState) { activity.meglerPerformSave(outState, outPersistentState); }
     public void callActivityOnPause(Activity activity) { activity.meglerPerformPause(); }
     public void callActivityOnUserLeaving(Activity activity) { activity.onUserInteraction(); activity.onUserLeaveHint(); }
     /** As Android's: false, the exception is not handled here (an app's own may say otherwise of its components'). */

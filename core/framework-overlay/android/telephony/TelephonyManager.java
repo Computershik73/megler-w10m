@@ -52,7 +52,13 @@ public class TelephonyManager {
     public int getCallState() { return megler.Phone.callState(); } public int getDataState() { megler.Connectivity.State s = megler.Connectivity.now(); return s.connected() && s.transport == megler.Connectivity.CELLULAR ? DATA_CONNECTED : DATA_DISCONNECTED; } public boolean isNetworkRoaming() { return simReady() && "1".equals(sim()[4]); }
     public String getLine1Number() { return null; } public String getDeviceId() { return null; } public String getImei() { return null; } public String getSubscriberId() { return null; }
     public boolean isVoiceCapable() { return true; } public boolean isSmsCapable() { return true; } public boolean hasCarrierPrivileges() { return false; }
-    public int getPhoneCount() { return 1; } public int getActiveModemCount() { return 1; } public void listen(PhoneStateListener l, int events) { megler.Phone.listen(l, null, (events & PhoneStateListener.LISTEN_CALL_STATE) != 0); }
+    public int getPhoneCount() { return 1; } public int getActiveModemCount() { return 1; } 
+    public void listen(PhoneStateListener l, int events) {
+        if (l == null) return;
+        megler.Phone.listen(l, null, (events & PhoneStateListener.LISTEN_CALL_STATE) != 0);
+        megler.PhoneStates.listen(l, events, null, this);
+    }
+
     public TelephonyManager createForSubscriptionId(int id) { return this; }
     /*
      * Android 10's request for the cells around the phone, answered as Android answers it: the callback told on its Executor
@@ -830,7 +836,11 @@ public class TelephonyManager {
     public void refreshUiccProfile() {}
     public void registerCarrierPrivilegesCallback(int p0, java.util.concurrent.Executor p1, android.telephony.TelephonyManager.CarrierPrivilegesCallback p2) {}
     public void registerTelephonyCallback(int p0, java.util.concurrent.Executor p1, android.telephony.TelephonyCallback p2) { registerTelephonyCallback(p1, p2); }
-    public void registerTelephonyCallback(java.util.concurrent.Executor p0, android.telephony.TelephonyCallback p1) { if (p1 instanceof TelephonyCallback.CallStateListener) megler.Phone.listen(p1, p0, true); }
+    public void registerTelephonyCallback(java.util.concurrent.Executor p0, android.telephony.TelephonyCallback p1) {
+        if (p0 == null || p1 == null) throw new IllegalArgumentException("TelephonyCallback and executor must be non-null");
+        if (p1 instanceof TelephonyCallback.CallStateListener) megler.Phone.listen(p1, p0, true);
+        megler.PhoneStates.listen(p1, megler.PhoneStates.events(p1), p0, this);
+    }
     public void reportDefaultNetworkStatus(boolean p0) {}
     public void requestModemActivityInfo(java.util.concurrent.Executor p0, android.os.OutcomeReceiver p1) {}
     public android.telephony.NetworkScan requestNetworkScan(int p0, android.telephony.NetworkScanRequest p1, java.util.concurrent.Executor p2, android.telephony.TelephonyScanManager.NetworkScanCallback p3) { return null; }
@@ -939,7 +949,7 @@ public class TelephonyManager {
     public boolean switchSlots(int[] p0) { return false; }
     public void toggleRadioOnOff() {}
     public void unregisterCarrierPrivilegesCallback(android.telephony.TelephonyManager.CarrierPrivilegesCallback p0) {}
-    public void unregisterTelephonyCallback(android.telephony.TelephonyCallback p0) { megler.Phone.listen(p0, null, false); }
+    public void unregisterTelephonyCallback(android.telephony.TelephonyCallback p0) { megler.Phone.listen(p0, null, false); megler.PhoneStates.listen(p0, 0, null, this); }
     public void updateAvailableNetworks(java.util.List p0, java.util.concurrent.Executor p1, java.util.function.Consumer p2) {}
     public void updateOtaEmergencyNumberDbFilePath(android.os.ParcelFileDescriptor p0) {}
     public void updateServiceLocation() {}

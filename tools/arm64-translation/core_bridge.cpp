@@ -874,6 +874,11 @@ void CoreBridge::bindHost(GuestImports& imports) {
             throw std::runtime_error("invalid guest rename error pointer");
         return false;
     });
+    imports.bind("mg_file_copy", [this](const auto& a) -> Address {
+        const auto from = hostPath(a[0]);
+        const auto to = hostPath(a[1]);
+        return CopyFileW(from.c_str(), to.c_str(), FALSE) ? 1 : 0;
+    });
     imports.bind("mg_path_mkdirs", [this](const auto& a) {
         const auto path = hostPath(a[0]);
         std::error_code error;

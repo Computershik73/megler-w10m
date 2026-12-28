@@ -2688,11 +2688,12 @@ static void test_small_reads(const char *scratch)
  * mg_fd_seek): TikTok's player asks a file with some of its own, 0x7000 and others, between two reads of it.
  */
 #if MG_ARCH_ARM32
-/* Whether an instruction the patcher's walks look for begins at `p` (`word`: at a word's edge). */
-static bool patch_site_here(const u8 *p, bool word)
+/* Whether an instruction the patcher's walks look for begins at `p` (mg_patch_test_next's `what`: at a word's edge but for 0). */
+static bool patch_site_here(const u8 *p, int what)
 {
     const u32 h = mg_rd16(p), w = mg_rd32(p);
-    if (!word) return (h == 0xEE1D && (w >> 16 & 0x0FFF) == 0x0F70) || h == 0xDF00 || (w & 0xFFFF0FFFu) == 0xEE1D0F70u;
+    if (what == 2) return (w & 0xFFFFF000u) == 0xE28FC000u || w == 0xE59FC004u;
+    if (!what) return (h == 0xEE1D && (w >> 16 & 0x0FFF) == 0x0F70) || h == 0xDF00 || (w & 0xFFFF0FFFu) == 0xEE1D0F70u;
     return w == 0xEF000000u || w >> 8 == 0xFFFF0Fu || (w & 0x0FB00FF0u) == 0x01000090u;
 }
 
@@ -2703,17 +2704,18 @@ static bool patch_site_here(const u8 *p, bool word)
 static void test_patch_walk(void)
 {
     enum { SIZE = 40000 };
-    static const u32 planted[] = { 0x0F70EE1D, 0x3F70EE1D, 0xEE1D0F70, 0xEE1D2F70, 0xEF000000, 0xFFFF0FC0, 0xFFFF0FA0, 0xE1012093, 0x11432095, 0x0000DF00, 0xDF00BF00 };
+    static const u32 planted[] = { 0x0F70EE1D, 0x3F70EE1D, 0xEE1D0F70, 0xEE1D2F70, 0xEF000000, 0xFFFF0FC0, 0xFFFF0FA0, 0xE1012093, 0x11432095, 0x0000DF00, 0xDF00BF00,
+                                   0xE28FC600, 0xE28FC000, 0xE59FC004 };
     u8 *b = (u8 *)mg_alloc(SIZE + 8), *at = (u8 *)MG_ALIGN_UP((mg_addr)b, 4);
     u32 seed = 12345;
     int round, passed = 0, found = 0, stops = 0;
     size_t i, k;
-    unsigned speed[2];
+    unsigned speed[3];
     u64 t;
-    for (round = 0; round < 24; round++) {
+    for (round = 0; round < 36; round++) {
         const size_t size = SIZE - 2 * (size_t)(round % 7);
-        const bool words = round & 1;
-        const size_t step = words ? 4 : 2;
+        const int words = round % 3;
+        const size_t step = words ? 4 : 2, whole = words == 2 ? 12 : 4;       /* (an entry of a PLT is three words) */
         for (i = 0; i + 2 <= SIZE; i += 2) mg_wr16(at + i, (u16)((seed = seed * 1103515245u + 12345u) >> 13));
         for (k = 0; k < 300; k++) {
             seed = seed * 1103515245u + 12345u;
@@ -2724,10 +2726,10 @@ static void test_patch_walk(void)
         }
         mg_wr32(at + (size & ~(size_t)3) - 4, planted[round % MG_COUNT(planted)]);
         i = 0;
-        while (i + 4 <= size) {
+        while (i + whole <= size) {
             const size_t next = mg_patch_test_next(at, i, size, words);
-            for (k = i; k < next && k + 4 <= size; k += step) passed += patch_site_here(at + k, words);
-            if (next + 4 > size) break;
+            for (k = i; k < next && k + whole <= size; k += step) passed += patch_site_here(at + k, words);
+            if (next + whole > size) break;
             if (words && (next & 3)) passed++;
             found += patch_site_here(at + next, words);
             stops++;
@@ -2735,16 +2737,16 @@ static void test_patch_walk(void)
         }
     }
     CHECK_INT(passed, 0);
-    CHECK(found > 24 * 60 && found <= stops);
+    CHECK(found > 36 * 30 && found <= stops);
     memset(at, 0x47, SIZE);
-    for (k = 0; k < 2; k++) {
+    for (k = 0; k < 3; k++) {
         t = mg_time_monotonic_ns();
-        for (round = 0; round < 100; round++) passed += mg_patch_test_next(at, 4 * (size_t)(round & 3), SIZE, k != 0) != SIZE;
+        for (round = 0; round < 100; round++) passed += mg_patch_test_next(at, 4 * (size_t)(round & 3), SIZE, (int)k) != SIZE;
         speed[k] = (unsigned)(100ull * SIZE * 1000 / (mg_time_monotonic_ns() - t + 1));
     }
     CHECK_INT(passed, 0);
-    say("the patcher's walk: %d places to patch in %d looked at of %d halfwords, none passed over; where there is nothing %u MB/s by halfwords, %u by words", found, stops, 24 * SIZE / 2,
-        speed[0], speed[1]);
+    say("the patcher's walk: %d places to patch in %d looked at of %d halfwords, none passed over; where there is nothing %u MB/s by halfwords, %u by words, %u by a PLT's", found, stops, 36 * SIZE / 2,
+        speed[0], speed[1], speed[2]);
     free(b);
 }
 #endif
@@ -17293,6 +17295,28 @@ static void test_pristine_sites(void)
     }
     /* A count alone, with no room given. */
     CHECK_INT(mg_patch_pristine_sites(&anywhere, (const u8 *)code, sizeof(thumb) + sizeof(arm), NULL, 0), MG_COUNT(want));
+    /* mg_patch_count_tp_reads across every 16-byte NEON alignment offset (Thumb TP, ARM TP, ARM svc 0, decoys). */
+    {
+        u8 buf[64];
+        size_t off;
+        for (off = 0; off <= 14; off += 2) {
+            /* Thumb TP read (EE1D 0F70) at every even offset, including across the 16-byte boundary at off=14. */
+            memset(buf, 0x11, sizeof(buf));
+            mg_wr16(buf + off, 0xEE1Du);
+            mg_wr16(buf + off + 2, 0x0F70u);
+            CHECK_INT(mg_patch_count_tp_reads(buf, sizeof(buf)), 1);
+            /* Decoy EE1D followed by non-TP halfword must not match. */
+            mg_wr16(buf + off + 2, 0x0F10u);
+            CHECK_INT(mg_patch_count_tp_reads(buf, sizeof(buf)), 0);
+        }
+        for (off = 0; off <= 12; off += 4) {
+            /* ARM TP read (EE1D 2F70) and ARM svc 0 (EF000000, counted as 2) at every 4-byte offset. */
+            memset(buf, 0x11, sizeof(buf));
+            mg_wr32(buf + off, 0xEE1D2F70u);
+            mg_wr32(buf + off + 16, 0xEF000000u);
+            CHECK_INT(mg_patch_count_tp_reads(buf, sizeof(buf)), 3);
+        }
+    }
 }
 
 /*

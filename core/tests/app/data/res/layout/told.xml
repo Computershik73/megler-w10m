@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Every attribute that Android's constructor of a view gives it by a setter (Told). -->
+<megler.test.data.Told xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="40px" android:layout_height="20px"
+    android:background="#ff204060" android:foreground="#40102030" android:foregroundGravity="center" android:foregroundTint="#ff112233"
+    android:alpha="0.5" android:contentDescription="said" android:labelFor="@android:id/text1"
+    android:importantForAccessibility="yes" android:accessibilityLiveRegion="polite" android:accessibilityPaneTitle="pane"
+    android:accessibilityTraversalBefore="@android:id/text2" android:accessibilityTraversalAfter="@android:id/icon"
+    android:overScrollMode="never" android:translationX="2px" android:elevation="3px" android:rotation="90" android:scaleX="2"
+    android:transformPivotX="5px" android:scrollX="7px" android:scrollY="8px" android:scrollbars="vertical"
+    android:keyboardNavigationCluster="true" android:focusedByDefault="true" android:defaultFocusHighlightEnabled="false"
+    android:autofillHints="name, phone" android:outlineProvider="bounds" android:tooltipText="tip"
+    android:clipToPadding="false" android:clipChildren="false" android:transitionGroup="false" android:splitMotionEvents="false"
+    android:descendantFocusability="blocksDescendants" android:touchscreenBlocksFocus="true" />

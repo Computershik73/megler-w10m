@@ -4136,8 +4136,10 @@ static void hot_say(u32 samples, u32 outside, u32 collecting)
  * Whether the main thread is in a wait: Object.wait (a lock's, a latch's, Thread.join's, LockSupport's here), or waiting to
  * enter a monitor. One it stands in for STUCK_AFTER_NS on one object, with no more than 250 ms out of it at a time (a wait in a
  * loop of short ones), is said with the stacks once each time (mg_dvm_stuck_say), three times a run at most: an app whose
- * screen stays black or frozen with its main thread waiting says on what. Its looper's wait for the next message is not one:
- * the first that stands so long is found to be the looper's (its queue is then known, `idle_on`, and its waits are passed by).
+ * screen stays black or frozen with its main thread waiting says on what. Its looper's wait for the next message is not one: the
+ * object of the first such is its queue (`idle_on`), whose waits are passed by. (That was found out only when a wait had stood so
+ * long, by its stack: and where the thread had left it for a frame by the time it was stopped, a main thread that drew all the
+ * while was said to stand, twice a run at times, and the one that stood for good later was not said any more.)
  */
 #define STUCK_AFTER_NS 5000000000ull
 static bool main_waits(const mg_dvm_thread *t, const mg_dvm_method *m)
@@ -4810,7 +4812,10 @@ static MG_HOSTCB void hot_main(void *arg)
                 slot = -1;
             }
             /* Idle: in wait() from MessageQueue.next, its looper's wait for the next message (main_idle). */
-            if (waits && now_on && !t->waiting_monitor && main_idle(t)) idle_before = true;
+            if (waits && now_on && !t->waiting_monitor && main_idle(t)) {
+                idle_before = true;
+                idle_on = now_on;
+            }
             if (waits && now_on) {
                 const bool enter = t->waiting_monitor != NULL;
                 const int i = wait_slot(t->waiting_cls, t->waiting_caller, enter);
@@ -4843,6 +4848,7 @@ static MG_HOSTCB void hot_main(void *arg)
                         stuck_said_at = at;
                         if (mg_dvm_stuck_say((mg_dvm_thread *)t, (double)(at - wait_since) / 1e9, &idle)) stuck_said++;
                         else if (idle) idle_on = idle;
+                        else wait_since = 0;                 /* out of it by the time it was stopped */
                     }
                 }
             } else if (wait_since && at - wait_last > 250000000ull) {

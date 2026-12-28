@@ -1581,8 +1581,11 @@ static bool record_edits(mg_ld_text *t, const mg_lib *lib, const lib_source *src
             while (k < n) {
                 size_t start, end, gap;
                 if (mem[k] == buf[k]) {
-                    k++;
-                    continue;
+                    /* Fast-skip unchanged pages and 64-byte blocks (almost all of a large .so is untouched by the patcher). */
+                    while (n - k >= MG_PAGE && !memcmp(mem + k, buf + k, MG_PAGE)) k += MG_PAGE;
+                    while (n - k >= 64 && !memcmp(mem + k, buf + k, 64)) k += 64;
+                    while (k < n && mem[k] == buf[k]) k++;
+                    if (k >= n) break;
                 }
                 start = k;
                 end = k + 1;

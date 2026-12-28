@@ -427,6 +427,7 @@ public final class Connectivity {
         boolean sent = broadcast(was, now);
         android.util.Log.i(TAG, "the network is now " + now + " (it was " + was + "): " + available + " callback(s) told it is available, " + lost + " that one was lost, "
                            + capabilities + " its capabilities" + (sent ? "; CONNECTIVITY_ACTION sent" : ""));
+        PhoneStates.networkChanged();
         try { android.app.job.JobScheduler.Impl.conditionsChanged(); } catch (Throwable t) { android.util.Log.w(TAG, "the jobs that wait for a network were not looked at again", t); }
     }
 

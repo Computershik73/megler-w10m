@@ -223,9 +223,26 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         fragmentHost(FragmentManager.HOST_STARTED);
         if (mLoaders != null) { mLoaders.doStart(); mLoaders.doReportStart(); }
         each(c -> c.onActivityPostStarted(this));
+        mEnters = true;
+    }
+    /* It has come onto the screen since it was started, and has not been told that it is there (onEnterAnimationComplete), or that it is the first of all (onTopResumedActivityChanged). */
+    private boolean mEnters, mTopResumed;
+    /*
+     * Android tells an activity once its window has come in (Activity.dispatchEnterAnimationComplete), at every coming, with an animation or without: some
+     * begin what they show, or put the focus somewhere, only then. Here once the frame it is first seen in is drawn.
+     */
+    private void entered() {
+        final View decor = mWindow != null ? mWindow.peekDecorView() : null;
+        if (decor == null) return;
+        android.view.Choreographer.getInstance().postFrameCallback(t -> decor.post(() -> {
+            if (!mStarted || mDestroyed) return;
+            onEnterAnimationComplete();
+            decor.getViewTreeObserver().dispatchOnEnterAnimationComplete();
+        }));
     }
     public final void meglerRestart() { instrumentation().callActivityOnRestart(this); }
     public final void meglerResume() {
+        onStateNotSaved();                 /* as ActivityThread.performResumeActivity: what the fragments saved is not their last word any more */
         each(c -> c.onActivityPreResumed(this));
         mLastNonConfig = null;             /* as Activity.performResume: only onCreate and onStart had it */
         mCalled = false;
@@ -234,11 +251,16 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         fragmentHost(FragmentManager.HOST_RESUMED);
         onPostResume();
         each(c -> c.onActivityPostResumed(this));
+        if (mParent == null) { mTopResumed = true; onTopResumedActivityChanged(true); }
         // (A child's decor is no window of its own: its group's TabHost shows it, android.app.LocalActivityManager.)
-        if (mParent == null && mVisibleFromClient && !mStartedActivity) makeVisible();
+        if (mParent == null && mVisibleFromClient && !mStartedActivity) {
+            makeVisible();
+            if (mEnters) { mEnters = false; entered(); }
+        }
         mStartedActivity = false;
     }
     public final void meglerPause() {
+        if (mTopResumed) { mTopResumed = false; onTopResumedActivityChanged(false); }
         instrumentation().callActivityOnPause(this);
         android.content.MeglerSharedPreferences.flushAll();      /* as QueuedWork after onPause */
     }
@@ -408,6 +430,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivitySaveInstanceState(this, out);
     }
     public void onSaveInstanceState(Bundle out, android.os.PersistableBundle p) { onSaveInstanceState(out); }
+    /* Android's performSaveInstanceState, which Instrumentation calls: with what is told before and after. */
+    final void meglerPerformSave(Bundle out, android.os.PersistableBundle p) {
+        each(c -> c.onActivityPreSaveInstanceState(this, out));
+        if (p != null) onSaveInstanceState(out, p); else onSaveInstanceState(out);
+        each(c -> c.onActivityPostSaveInstanceState(this, out));
+    }
     protected void onRestoreInstanceState(Bundle state) {
         Bundle views = state != null ? state.getBundle(WINDOW_HIERARCHY_TAG) : null;
         if (views != null) meglerRestoreViews(views);
@@ -440,6 +468,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         i = megler.Processes.forLoader(i, getClass().getClassLoader());
         boolean up = isResumedMegler();
         if (up) meglerPause();
+        onStateNotSaved();
         // The new intent's referrer while it hears it, as Instrumentation.callActivityOnNewIntent has it: the app's, which sent it.
         String was = mReferrer;
         mReferrer = megler.Native.packageName();
