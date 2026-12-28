@@ -19,7 +19,7 @@ final class Heed {
     private Heed() {}
     private static void said(String name, String got, String wanted) { android.util.Log.i("DataTest", name + (wanted.equals(got) ? " ok" : " FAILED: " + got)); }
 
-    /** Those that take their time or the screen, one after another (steps activity-stages, system-ui-flags, audio-focus, told-at-once, transitions); then `then`. */
+    /** Those that take their time or the screen, one after another (steps activity-stages, system-ui-flags, audio-focus, told-at-once, transitions, animated-picture-plays); then `then`. */
     static void start(Activity a, Runnable then) {
         stages(a, got -> {
             said("activity-stages", got, "create start unsaved resume first there | not-first pause stop before-save save after-save destroy create start unsaved resume first there | "
@@ -31,7 +31,10 @@ final class Heed {
                     try {
                         first(a, told -> {
                             said("told-at-once", told, "0; 11; null; service true call 0 data true; xy");
-                            Moves.start(a, moved -> { said("transitions", moved, Moves.WANTED); then.run(); });
+                            Moves.start(a, moved -> {
+                                said("transitions", moved, Moves.WANTED);
+                                Pictures.play(a, played -> { said("animated-picture-plays", played, Pictures.PLAYED); then.run(); });
+                            });
                         });
                     } catch (Exception e) {
                         said("told-at-once", e.toString(), "");

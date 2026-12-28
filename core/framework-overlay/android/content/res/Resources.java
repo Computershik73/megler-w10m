@@ -1000,7 +1000,9 @@ public class Resources {
     public Drawable meglerInflateDrawable(org.xmlpull.v1.XmlPullParser p, Theme t) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException {
         return megler.ResInflate.drawable(this, p, t);
     }
-    public android.graphics.Movie getMovie(int id) { return null; }
+    public android.graphics.Movie getMovie(int id) {
+        try (java.io.InputStream in = openRawResource(id)) { return android.graphics.Movie.decodeStream(in); } catch (java.io.IOException e) { return null; }
+    }
 
     // ---- files
     /** The bytes of a file in the APK that holds resource id (res/...). */
