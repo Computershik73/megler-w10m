@@ -6169,16 +6169,18 @@ void beginLayer(Canvas* cv, const float* bounds, int alpha, int blend, float sig
             level.clip.box = wide;
             touchClip(level.clip);
         }
+        Box box;
         if (bounds && !sane(bounds[0], bounds[1], bounds[2], bounds[3])) bounds = nullptr;
         if (bounds) {
             double x0, y0, x1, y1;
             mappedBounds(cv->matrix, bounds[0], bounds[1], bounds[2], bounds[3], &x0, &y0, &x1, &y1);
-            Box box;
             box.l = pixelEdge(x0);
             box.t = pixelEdge(y0);
             box.r = pixelEdge(x1);
             box.b = pixelEdge(y1);
-            level.clip.box.intersect(box);
+            // (One whose edge is carried on is there whole: Direct2D's blur makes another edge of a part's, if by little.)
+            if (reach && clamp && !level.clip.box.empty()) level.clip.box = box;
+            else level.clip.box.intersect(box);
             touchClip(level.clip);
         }
         // The layer's extent: the clip at the save, within the bounds, and no more than the picture it will be put onto.
@@ -6187,6 +6189,13 @@ void beginLayer(Canvas* cv, const float* bounds, int alpha, int blend, float sig
             Box most = outer->bounds();
             most.inflate(reach);
             extent.intersect(most);
+            // (Direct2D's blur works on a smaller copy where it is wide: a part of a layer begins where the whole's copy has a pixel too.)
+            if (reach && !clamp && bounds && !extent.empty()) {
+                extent.l -= (extent.l - box.l) % 16;
+                extent.t -= (extent.t - box.t) % 16;
+                extent.r = std::min(box.r, extent.r + (16 - (extent.r - box.l) % 16) % 16);
+                extent.b = std::min(box.b, extent.b + (16 - (extent.b - box.t) % 16) % 16);
+            }
         } else {
             extent.r = extent.l;
         }
