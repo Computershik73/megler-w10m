@@ -4814,7 +4814,13 @@ static const char *region_label(vm_address_t at, vm_size_t size, const vm_region
         char path[1024];
         /* (Its 64-bit argument laid out as iOS lays it out: host/darwin/mg_darwin_sys.c.) */
         if (mg_sys_region_filename((uint32_t)at, path, sizeof(path)) > 0 && (label = map_name(path, "(view)")) != NULL) return label;
-        return "views of files";
+        /* (A file with no name any more, or a device's memory: IOSurface's, a decoder's. Its tag says whose.) */
+        {
+            static char other[256][44];
+            char *const l = other[info->user_tag & 255];
+            if (!l[0]) snprintf(l, sizeof(other[0]), "views of files or a device's, tag %u", (unsigned)(info->user_tag & 255));
+            return l;
+        }
     }
     if ((label = tag_label(info->user_tag)) != NULL) {
         if (info->user_tag == CORE_TAG && info->protection == VM_PROT_NONE) return "the core's, no name, no access";
