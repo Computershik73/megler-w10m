@@ -55,6 +55,12 @@ final class Stuck {
         Log.w("Megler", "stuck: " + resting + " more threads have nothing to do: " + idle);
     }
 
+    /** What the main thread stands waiting to enter the monitor of; null: it does not. */
+    static Object mainEnters() {
+        final Thread main = Looper.getMainLooper().getThread();
+        return main.getState() == Thread.State.BLOCKED ? look(main).on : null;
+    }
+
     private static Found look(Thread t) {
         final Found f = new Found();
         f.thread = t;

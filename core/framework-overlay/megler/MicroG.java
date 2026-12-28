@@ -891,6 +891,23 @@ public final class MicroG {
      * seconds. On Android the provider answers while the app's main thread is busy, and the binding comes before the check.
      */
     private boolean saidMainWaits, saidAttachedHere;
+    /*
+     * Whether the main thread waits to enter a monitor that this thread holds, and whether it stands in a wait outside its message queue. The core knows both of Dalvik's threads (Native.mainWaitsForMe,
+     * mainStands); on ART its own account of a thread's stack says what the thread is blocked on.
+     */
+    private static boolean mainWaitsForMe() {
+        if (!Native.art()) return Native.mainWaitsForMe();
+        Object on = Stuck.mainEnters();
+        return on != null && Thread.holdsLock(on);
+    }
+    private static boolean mainStands(Object queue) {
+        if (!Native.art()) return Native.mainStands(queue) != 0;
+        Thread main = Looper.getMainLooper().getThread();
+        Thread.State s = main.getState();
+        if (s != Thread.State.WAITING && s != Thread.State.TIMED_WAITING) return false;
+        for (StackTraceElement e : main.getStackTrace()) if ("android.os.MessageQueue".equals(e.getClassName())) return false;
+        return true;
+    }
     private void attachOnMain() {
         if (attached != null || attachingOn == Thread.currentThread()) return;
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -920,7 +937,7 @@ public final class MicroG {
                     here = "the main thread has not attached their Application in ten seconds";
                     break;
                 }
-                if (Native.mainWaitsForMe()) {
+                if (mainWaitsForMe()) {
                     if (!saidMainWaits) {
                         saidMainWaits = true;
                         android.util.Log.i("MicroG", "Google Play services' provider is asked by a thread (" + Thread.currentThread().getName()
@@ -930,7 +947,7 @@ public final class MicroG {
                 }
                 // (One attaching it already, the main thread or another, is waited for: it is attached once.)
                 if (attachingOn == null && now - asked >= 250) {
-                    here = Native.mainStands(queue) != 0 ? "the main thread stands in a wait outside its message queue"
+                    here = mainStands(queue) ? "the main thread stands in a wait outside its message queue"
                                                          : "the main thread, busy with the app's own work, has not begun attaching it in a quarter of a second";
                     break;
                 }
