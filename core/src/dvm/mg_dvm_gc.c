@@ -511,7 +511,7 @@ static bool found_add(mg_jobj *r)
     return false;
 }
 
-static void scan_words(marker *k, mg_addr from, mg_addr to)
+static MG_READS_STACKS void scan_words(marker *k, mg_addr from, mg_addr to)
 {
     mg_addr p;
     from = MG_ALIGN_UP(from, sizeof(mg_addr));

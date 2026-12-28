@@ -50,6 +50,22 @@ typedef int64_t i64;
 #endif
 
 /*
+ * For a function that reads a thread's stack on purpose, word by word: under AddressSanitizer (the core's tests) each such
+ * read is taken for one past a variable's end, and is not looked at.
+ */
+#if defined(__SANITIZE_ADDRESS__) && !defined(_MSC_VER)
+#define MG_READS_STACKS __attribute__((no_sanitize_address))
+#endif
+#if defined(__has_feature) && !defined(MG_READS_STACKS)
+#if __has_feature(address_sanitizer)
+#define MG_READS_STACKS __attribute__((no_sanitize_address))
+#endif
+#endif
+#if !defined(MG_READS_STACKS)
+#define MG_READS_STACKS
+#endif
+
+/*
  * The processor, which is the guest's as well: nothing here runs code of one
  * processor on another. Android's ABI of each: armeabi-v7a, arm64-v8a, x86_64,
  * x86.

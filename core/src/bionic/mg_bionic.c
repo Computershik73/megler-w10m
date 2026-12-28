@@ -837,7 +837,7 @@ static bool code_at(mg_addr a, char *out, size_t size)
 }
 
 /* One round: at most `most` threads (stacks has room for them), said while *lines is under `limit`. */
-static void stacks_round(native_stack *stacks, int most, int *lines, int limit)
+static MG_READS_STACKS void stacks_round(native_stack *stacks, int most, int *lines, int limit)
 {
     int n = 0, i, k;
 #if !MG_HOST_WINDOWS

@@ -1066,7 +1066,7 @@ static void where_name(mg_addr a, char *out, size_t size)
  * ways back into code, as a fault's report says them. 2GIS ended in abort() right after its updater had fetched a file
  * (HP Elite x3, 0.1.0.803), and the log said "guest: abort()" and nothing of who had asked.
  */
-void mg_core_stack_said(mg_addr caller, char *out, size_t size)
+MG_READS_STACKS void mg_core_stack_said(mg_addr caller, char *out, size_t size)
 {
     void *lo = NULL, *hi = NULL;
     volatile mg_addr here = 0;

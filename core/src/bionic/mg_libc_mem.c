@@ -589,7 +589,7 @@ static bool relay_lib(const mg_lib *lib)
  * thread's stack above, up to `hi` -- not an unwinding, but it usually names who asked, as a fault's report does. `via`:
  * the runtime the block was asked for through, or NULL. NULL: none found (the platform's own code).
  */
-static const mg_lib *asker(mg_addr caller, const mg_lib **via, const void *lo, const void *hi)
+static MG_READS_STACKS const mg_lib *asker(mg_addr caller, const mg_lib **via, const void *lo, const void *hi)
 {
     volatile mg_addr here = 0;
     const mg_lib *lib = mg_ld_lib_of((const void *)MG_CODE_ADDR(caller)), *found;
