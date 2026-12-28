@@ -47,6 +47,14 @@ static void clock_flag(const char *rest, void *user)
     mg_time_ahead((i64)hours * 3600 * 1000000000);
     mg_info("run: the app's clock is %ld hours ahead of the phone's (the flag clock-ahead-%ld)", hours, hours);
 }
+
+/* known-folders-at-<n> (mg_path_known_at): a folder of Megler's own is read whole at the nth question about it, 0 and 1 the first. */
+static void known_at_flag(const char *rest, void *user)
+{
+    const long n = strtol(rest, NULL, 10);
+    (void)user;
+    if (n >= 0 && n <= 100000) mg_path_known_at((u32)n);
+}
 #endif
 
 static megler_run_config g_config;
@@ -1406,6 +1414,9 @@ static void files_begin(const megler_run_config *config)
     mg_path_lasting(config->apk_path);
     if (config->splits_dir) mg_path_lasting(config->splits_dir);
     if (mg_flag("no-known-folders")) return;
+#if defined(__QNXNTO__)
+    mg_flags_each("known-folders-at-", known_at_flag, NULL);
+#endif
     if (slash > config->apk_path) {
         /* (ART looks for code beside each APK. Megler puts another app there while this one runs.) */
         char *folder = mg_sprintf("%.*s", (int)(slash - config->apk_path), config->apk_path);
