@@ -4507,6 +4507,15 @@ stamped:
         /* dex2oat's threads, heap and swap file by the phone's memory (mg_aot.c, mg_aot_plan_for). */
         mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
         if (level != MG_AOT_FULL) plan.together = false; /* (light: with little memory) */
+        if (plan.swap && !plan.swap_always && level == MG_AOT_FULL) {
+            const u64 room = mg_mem_room();
+            if (!dex_bytes) dex_bytes = apk_dex_bytes(host_apk);
+            if (dex_bytes >= SWAP_DEX && mg_aot_room_for_code(room, dex_bytes, filter == speed)) {
+                const size_t n = strlen(plan_said);
+                plan.swap = false;
+                snprintf(plan_said + n, sizeof(plan_said) - n, ", but not now, with room for %u MB more in the phone's memory", (unsigned)(room >> 20));
+            }
+        }
         mg_info("art: dex2oat by %s", plan_said);
         /*
          * (The swap file for an app of 20 MB of DEX or more, as installd's dex2oat takes it, said by Megler: dex2oat's own

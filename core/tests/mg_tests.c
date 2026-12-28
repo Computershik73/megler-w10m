@@ -7215,6 +7215,10 @@ static void test_aot_plan(void)
     CHECK(p.threads == 2);
     mg_aot_plan_for(3277 * mb, 0, &p);
     CHECK(p.threads == 4);
+    /* (No swap file where the code has room in memory, as a BlackBerry says it; as ever where the host does not say.) */
+    CHECK(!mg_aot_room_for_code(~(u64)0, 0, false) && !mg_aot_room_for_code(~(u64)0, 60 * mb, true));
+    CHECK(mg_aot_room_for_code(300 * mb, 60 * mb, false) && !mg_aot_room_for_code(300 * mb - 1, 60 * mb, false));
+    CHECK(mg_aot_room_for_code(480 * mb, 60 * mb, true) && !mg_aot_room_for_code(480 * mb - 1, 60 * mb, true) && !mg_aot_room_for_code(0, 0, true));
 }
 
 /*

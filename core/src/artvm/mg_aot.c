@@ -100,6 +100,17 @@ void mg_aot_plan_here(mg_aot_plan *out, char *said, size_t cap)
                         : "a swap file for its code");
 }
 
+/*
+ * The swap file is written to the phone's flash as the code is made, and once more as it goes: of Play Store's compile on a BlackBerry Leap that was 13 s of 115, and of 47
+ * where the code of its last compile was taken. Without, it took 268 MB at the most for 215 (60 MB of DEX by a profile, an image of its classes). A whole compile makes up to four
+ * times its DEX (Telegram's 96 MB of 26, Play Store 53.7's 187 of 49).
+ */
+#define BESIDE_CODE_MB 240u
+bool mg_aot_room_for_code(u64 room, u64 dex, bool whole)
+{
+    return room != ~(u64)0 && room >= ((u64)BESIDE_CODE_MB << 20) + (whole ? 4 * dex : dex);
+}
+
 /* ------------------------------------------------------------------------------------- the cut-off compiles */
 
 static bool ends_with(const char *text, size_t n, const char *tail)
