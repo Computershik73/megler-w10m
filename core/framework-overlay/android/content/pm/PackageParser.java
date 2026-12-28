@@ -6,7 +6,7 @@
 // AssetManager natives (ApkAssets, the platform's styleables), which Megler's framework has not: this one reads the APK's
 // binary manifest itself, as megler.ArchiveInfo does, into the fields and classes Android's Package, Activity, Service,
 // Provider and IntentInfo have. What it does not read: the APK's resources (a label or a <data> that names a string
-// resource stays the resource's number), its signatures, its splits. And an APK read lightly, as installers read it before
+// resource stays the resource's number, but for a provider's authorities), its signatures, its splits. And an APK read lightly, as installers read it before
 // they install it (parsePackageLite, parseApkLite: PackageLite and ApkLite), from the manifest alone.
 package android.content.pm;
 
@@ -427,7 +427,7 @@ public class PackageParser {
         }
         case "provider": {
             ProviderInfo pi = new ProviderInfo();
-            pi.authority = p.getAttributeValue(NS, "authorities");
+            pi.authority = megler.ArchiveInfo.authorities(p, app.sourceDir);
             String permission = p.getAttributeValue(NS, "permission");
             pi.readPermission = p.getAttributeValue(NS, "readPermission");
             pi.writePermission = p.getAttributeValue(NS, "writePermission");
