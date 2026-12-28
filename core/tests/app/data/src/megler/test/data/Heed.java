@@ -40,7 +40,7 @@ final class Heed {
                                         said("tones", heard, "true true seen half false released 0");
                                         Sounds.panel(a, panel -> {
                                             said("equalizer-panel", panel, Sounds.PANEL);
-                                            ActionBars.start(a, bars -> { said("action-bars", bars, ActionBars.WANTED); then.run(); });
+                                            ActionBars.start(a, bars -> { said("action-bars", bars, ActionBars.wanted(a)); then.run(); });
                                         });
                                     });
                                 });

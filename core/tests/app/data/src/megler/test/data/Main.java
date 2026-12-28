@@ -66,7 +66,7 @@ public class Main extends Activity {
         }
         Log.i("DataTest", "only-steps over");
     }
-    private void actionBars() { ActionBars.start(this, said -> Log.i("DataTest", "action-bars " + (said.equals(ActionBars.WANTED) ? "ok" : "FAILED: " + said))); }
+    private void actionBars() { ActionBars.start(this, said -> Log.i("DataTest", "action-bars " + (said.equals(ActionBars.wanted(this)) ? "ok" : "FAILED: " + said))); }
     /** The steps to run, a name a line in the file "only" among the app's files: for a phone, where all of them take minutes. Without it, all. */
     private java.util.List<String> only;
 

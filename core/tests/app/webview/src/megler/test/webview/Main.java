@@ -865,10 +865,20 @@ public class Main extends Activity {
 
     /**
      * Run a moment after the page's first picture. Chromium takes no touch of a page before that (DropInputEventsBeforeFirstPaint), and on a busy
-     * machine it comes well after onPageFinished: the test's tap on the file input was lost there, one run in some.
+     * machine it comes well after onPageFinished: the test's tap on the file input was lost there, one run in some. The renderer lets touches in once it is
+     * told that the picture was shown, which is later than the visual state's word that it is ready to be: 800 ms after that were too few for a renderer in a
+     * process of its own beside a busy machine. The page knows (its first-contentful-paint has a time then), and is asked.
      */
     private void painted(WebView view, Runnable then) {
-        view.postVisualStateCallback(1, new WebView.VisualStateCallback() { @Override public void onComplete(long id) { main.postDelayed(then, 800); } });
+        view.postVisualStateCallback(1, new WebView.VisualStateCallback() { @Override public void onComplete(long id) { shown(view, then, android.os.SystemClock.uptimeMillis()); } });
+    }
+    private void shown(WebView view, Runnable then, long since) {
+        view.evaluateJavascript("performance.getEntriesByName('first-contentful-paint').length", n -> {
+            final long waited = android.os.SystemClock.uptimeMillis() - since;
+            if ("0".equals(n) && waited < 60000) { main.postDelayed(() -> shown(view, then, since), 200); return; }
+            Log.i(T, "painted " + n + ", shown " + waited + " ms after it was ready");
+            main.postDelayed(then, 800);
+        });
     }
 
     /** Where the element `id` of the page of `view` is on the screen, its middle: logged as "<what> x,y". */
