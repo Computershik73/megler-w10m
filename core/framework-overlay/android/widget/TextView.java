@@ -12409,6 +12409,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
 
                 // The above condition ensures that the mEditor is not null
                 mEditor.onTouchUpEvent(event);
+                // Megler: the cursor goes to the touch only now, after the keyboard was asked for.
+                megler.InputMethods.touched(this);
 
                 handled = true;
             }

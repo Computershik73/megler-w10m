@@ -222,6 +222,13 @@ public final class InputMethods {
         left();
         Native.showKeyboard(true, type, ime);
     }
+    /**
+     * A finger has come up in a text field, and its cursor is where that puts it. Android's text view asks for the keyboard before it moves the cursor: asked for once more as
+     * it was, with the field still as the keyboard left it, the host's keyboard went on composing a word at a place the cursor had just left. Where it moved, it is asked afresh.
+     */
+    public static void touched(View v) {
+        if (sShown && sConn != null && v == sFocused && sAsked == sConn && !asLeft()) ask(true);
+    }
     /** The edited field's selection, length and text, noted: what the host's keyboard knows of the field from now on. */
     private static void left() {
         if (sFocused instanceof android.widget.TextView) {
