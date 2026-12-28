@@ -255,9 +255,9 @@ if [ "$XBOX" = 1 ] && [ "$ARCH" != x64 ]; then echo "--xbox goes with x64" >&2; 
 EDGE=0
 [ "$XBOX" = 1 ] && EDGE=1
 case "${MEGLER_XBOX_EDGE_IDENTITY:-$EDGE}" in
-  0|"") ;;
+  0) EDGE=0 ;;
   1) EDGE=1 ;;
-  *) echo "MEGLER_XBOX_EDGE_IDENTITY is 1 or nothing, not \"$MEGLER_XBOX_EDGE_IDENTITY\"" >&2; exit 2 ;;
+  *) echo "MEGLER_XBOX_EDGE_IDENTITY must be 0 or 1" >&2; exit 2 ;;
 esac
 if [ "$EDGE" = 1 ]; then
   [ "$XBOX" = 1 ] || { echo "MEGLER_XBOX_EDGE_IDENTITY=1 goes with x64 --xbox" >&2; exit 2; }
@@ -743,8 +743,7 @@ if [ "$XBOX" = 1 ]; then
 import re, sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
-# Megler's own identity and publisher, as every other package has them; Microsoft Edge's and Microsoft's only when asked
-# for (MEGLER_XBOX_EDGE_IDENTITY=1, docs/XBOX.md): an Xbox gives a mouse's input to Edge alone.
+# Xbox defaults to Edge for mouse input. An explicit 0 keeps the original publisher.
 if sys.argv[2] == "1":
     text, n = re.subn(r'(<Identity\b[^>]*?\sName=")Megler"', r'\1Microsoft.MicrosoftEdge.Megler"', text)
     assert n == 1, "Xbox package identity"
