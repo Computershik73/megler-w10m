@@ -864,6 +864,10 @@ static struct {
 
 MEGLER_API void mg_tests_drawn_by(const megler_gfx_host *shell) { g_shell_gfx = shell; }
 
+/* And its decoders and encoders in place of the stand-in's, as MG_TEST_DECODED_BY=shell asks: a film is seen as Windows decodes it. */
+static const megler_codec_host *g_shell_codec;
+MEGLER_API void mg_tests_decoded_by(const megler_codec_host *shell) { g_shell_codec = shell; }
+
 static MEGLER_CB void *shell_canvas_new(void *user, void *pixels, int width, int height, int stride)
 {
     void *canvas = g_shell_gfx->canvas_new(user, pixels, width, height, stride);
@@ -2588,7 +2592,7 @@ static bool start(const char *apk, const char *android_root)
     g_permissions_asked[0] = 0;
     cfg.apps_dir = phone_apps_fixture();
     /* Decoders for MediaCodec that decode nothing but take samples only as a real one must have them (mg_codec_standin.c). */
-    cfg.codec = *mg_codec_standin();
+    cfg.codec = g_shell_codec ? *g_shell_codec : *mg_codec_standin();
     /* And the pictures an app's own decoder draws in memory, kept as a phone's shell keeps them; `natives`' second run's keeps none. */
     if (!AT.on && !GL.refuse) cfg.codec.put_planes = standin_put_planes;
     /* (The pickers app has them too: the package manager answers a camera app's intents where the device has a camera.) */

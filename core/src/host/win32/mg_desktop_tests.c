@@ -24,7 +24,10 @@
 /*
  * The shell's own drawing (core/tests/mg_gfx_windows.cpp, app/Megler/player/GfxHost.cpp), in this program where it was built with MEGLER_TESTS_SHELL=1: for the Java
  * apps of the tests as MG_TEST_DRAWN_BY asks -- shell: in memory, by Direct2D's software rasterizer; shell-gpu: on the graphics processor.
+ * And its decoders and encoders (core/tests/mg_codec_windows.cpp, app/Megler/player/CodecHost.cpp: Windows' own), where MG_TEST_DECODED_BY=shell asks.
  */
+struct megler_codec_host;
+const struct megler_codec_host *mg_codec_windows_host(void);
 struct megler_gfx_host;
 const struct megler_gfx_host *mg_gfx_windows_host(void (*line)(const char *text, void *user), void *user, int way);
 static void shell_line(const char *text, void *user)
@@ -36,7 +39,10 @@ static void drawn_by_shell(void)
 {
     const char *by = getenv("MG_TEST_DRAWN_BY");
     void (*give)(const struct megler_gfx_host *) = (void (*)(const struct megler_gfx_host *))mg_core_sym("mg_tests_drawn_by");
+    const char *decoded = getenv("MG_TEST_DECODED_BY");
+    void (*decodes)(const struct megler_codec_host *) = (void (*)(const struct megler_codec_host *))mg_core_sym("mg_tests_decoded_by");
     if (by && give && (!strcmp(by, "shell") || !strcmp(by, "shell-gpu"))) give(mg_gfx_windows_host(shell_line, NULL, strcmp(by, "shell") ? 0 : 2));
+    if (decoded && decodes && !strcmp(decoded, "shell")) decodes(mg_codec_windows_host());
 }
 #endif
 

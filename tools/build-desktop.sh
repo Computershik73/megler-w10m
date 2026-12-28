@@ -171,7 +171,7 @@ HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_fork_win32.c core
            core/src/host/mg_kmt_probe.c core/src/host/mg_tpm_probe.c "${GLUE#"$ROOT/"}")
 [ "$WHAT" = tests ] && HOST_SRCS+=(core/src/host/win32/mg_desktop_tests.c)
 # (MEGLER_TESTS_SHELL=1: the shell's own drawing in the test program, Direct2D and DirectWrite, which MG_TEST_DRAWN_BY=shell has a Java app of
-# the tests drawn by: core/tests/mg_java_tests.c.)
+# the tests drawn by, and its decoders, which MG_TEST_DECODED_BY=shell has its films decoded by: core/tests/mg_java_tests.c.)
 TESTS_SHELL=0
 [ "$WHAT" = tests ] && [ "${MEGLER_TESTS_SHELL:-0}" = 1 ] && TESTS_SHELL=1
 for s in core/src/appx/*.c; do HOST_SRCS+=("$s"); done
@@ -206,7 +206,16 @@ if [ "$TESTS_SHELL" = 1 ]; then
     fi
     objs+=("$(w "$o")")
   done
-  SHELL_LIBS=(d2d1.lib dwrite.lib windowscodecs.lib dxguid.lib user32.lib gdi32.lib)
+  for s in app/Megler/player/{StorageHost,CodecHost,PictureEncoder,MediaHost}.cpp app/Megler/shell/Strings.cpp core/tests/mg_{storage,codec}_windows.cpp; do
+    o="$OUT/shell/$(basename "$s" .cpp).obj"
+    if [ ! -f "$o" ] || [ "$s" -nt "$o" ] || [ core/include/megler.h -nt "$o" ]; then
+      INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
+        "$MEGLER_VC/bin/Hostx64/$VCARCH/cl.exe" /nologo /c /O1 /MT /W3 /EHsc /GR /permissive- /std:c++20 /utf-8 /Zc:__cplusplus /bigobj /DUNICODE /D_UNICODE /DNOMINMAX \
+        /D_CRT_SECURE_NO_WARNINGS /DWINAPI_FAMILY=WINAPI_FAMILY_APP "/I$(w "$ROOT/app/Megler")" "/I$(w "$ROOT/core/include")" "/Fo$(w "$o")" "$(w "$ROOT/$s")" || exit 1
+    fi
+    objs+=("$(w "$o")")
+  done
+  SHELL_LIBS=(d2d1.lib dwrite.lib windowscodecs.lib dxguid.lib user32.lib gdi32.lib mfplat.lib mfreadwrite.lib mfuuid.lib mf.lib runtimeobject.lib)
 fi
 # What the core's ELF asks of its program has to be in Megler.exe too, which has every one of these files but mg_desktop_tests.c: so nothing
 # of it may be there alone. (A function of the tests was, on 2026-12-27: the test program linked, and none of the desktop packages.)
