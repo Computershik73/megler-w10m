@@ -10,8 +10,27 @@
 #include "pch.h"
 
 #include "player/WifiHost.h"
+#include "shell/Platform.h"
 
 #include <cstdio>
+
+#include <winrt/Windows.System.Profile.h>
+
+namespace megler::app::platform {
+
+/// Which Windows this is, as shell/Platform.cpp says it (WifiHost asks: from Windows 11 24H2 the Wi-Fi's name is asked for another way).
+std::string osVersion() {
+    try {
+        const uint64_t v = std::stoull(winrt::to_string(winrt::Windows::System::Profile::AnalyticsInfo::VersionInfo().DeviceFamilyVersion()));
+        char s[64];
+        snprintf(s, sizeof(s), "%u.%u.%u.%u", unsigned(v >> 48), unsigned((v >> 32) & 0xFFFF), unsigned((v >> 16) & 0xFFFF), unsigned(v & 0xFFFF));
+        return s;
+    } catch (...) {
+        return "unknown";
+    }
+}
+
+} // namespace megler::app::platform
 
 extern "C" {
 
