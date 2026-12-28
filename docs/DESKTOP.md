@@ -823,7 +823,7 @@ turned").
   `sw720dp`...), else its views are laid out again where they are. A window
   moved to a screen of another scale gives the app that screen's density.
 - **A game's surface** is the window's pixels within the Render Size setting
-  (the render cap; a PC's default is Native, no cap), however large the window grows: the
+  (the render cap; a PC's default is Native, no cap, Windows RT's 1280), however large the window grows: the
   swap chain scales it up to the window. Its window is made again at the new
   size (docs/ARCHITECTURE.md, "Graphics").
 - **An app that asks for an orientation.** Its window is resized when it is
