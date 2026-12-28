@@ -593,6 +593,7 @@ MG_HOSTAPI bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out);
  * without a word, and its record stays.
  */
 MG_HOSTAPI bool mg_thread_there(mg_thread *t);
+/* One of these for each mg_thread_suspend that said true, and none else: the thread's record is kept from ending, and from being freed, from the one to the other. */
 MG_HOSTAPI void mg_thread_resume(mg_thread *t);
 /*
  * Where another thread that runs, or is ready to, is: its pc and sp, for the processor's profile, without stopping it. 2 one that runs, on
