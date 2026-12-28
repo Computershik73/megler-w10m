@@ -1069,6 +1069,20 @@ descriptor's position, grown through another descriptor, with a page
 unmapped, and through a writable mapping's `msync`; with the copies not kept
 in step six of its checks fail.
 
+And it is the file's still when `mremap` makes it longer (`file_remap`,
+`bionic/mg_libc_mem.c`): mapped anew with its new length, what the app wrote
+into the old one in the file by then. SQLite with `mmap_size` makes its
+mapping of a database longer so as the database grows (`unixRemapfile`).
+Until 0.1.0.1029 the longer one was memory of its own, a copy of the old
+part with zeros behind it, which nothing kept in step: SQLite read its own
+last commits as old pages and zeros and wrote the next ones over them. Opera
+93.2, whose SQLite is Chromium's, ended soon after every start: the
+file of its tabs had two of the five tables made in it, and a page of a lost
+one. The test is `t_mremap_file`. (Viber asks its own SQLite for such a
+mapping, `PRAGMA mmap_size=`, and that library, `libsqliteX.so` 3.45.1,
+calls `mremap`: its "database disk image is malformed", below, is likely
+this. Not tried with an account.)
+
 **Names Windows refuses.** Android allows any character in a file's name but
 '/', and apps use that: MX Player's Amazon SDK names a database after an ARN,
 `arn:aws:remote-config:us-west-2:...:apiz0o87_ConfigurationCache.db`, and on
@@ -6643,7 +6657,9 @@ in the log ("I/EventLog: sqlite_db_corrupt: <path>"), and the core's lines of
 what goes wrong with a database's file -- a write cut short, a flush refused,
 two libraries' locks on it -- now come for a file SQLite locks whatever its
 name, where they came only for names that end in `.db`, `.sqlite` or
-`.sqlite3` (`sqlite_lock_at`, bionic/mg_libc_io.c).
+`.sqlite3` (`sqlite_lock_at`, bionic/mg_libc_io.c). (What Megler gave it was
+likely not what the file held: a mapping of the database made longer by
+`mremap`, "A file mapped shared shows what is written to it" above.)
 
 Each such process has a list of security providers of its own, as on Android,
 where `java.security.Security`'s list is the process's: what `insertProviderAt`,

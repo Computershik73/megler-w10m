@@ -16167,6 +16167,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(const char *), "t_dirfd")(buf), 3);
     /* Realm's reader view: a file mapped shared over a reservation (MAP_FIXED) is kept in step with its commits (bionic/mg_libc_mem.c, fixed_file_join). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_realm_view")(buf), 7);
+    /* SQLite's view of a database that grows (mremap) stays the file's (bionic/mg_libc_mem.c, file_remap). */
+    CHECK_INT(FN(lib, int (*)(const char *), "t_mremap_file")(buf), 6);
     /* (No Android root here, so no /system/fonts: an empty iterator, opened and closed; the fonts themselves under the apps' runs.) */
     CHECK(FN(lib, int (*)(void), "t_fonts")() >= 0);
     CHECK_INT(FN(lib, int (*)(void), "t_timerfd")(), 8);
