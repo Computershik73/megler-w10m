@@ -8740,7 +8740,7 @@ bool mg_egl_gpu_memory(u32 *used_mb, u32 *budget_mb) { return g_d3d_device && mg
 /*
  * What the OpenGL ES that is current has of how pixels are taken from memory: 2 all of 3.0's (a buffer to take them from, rows longer than the picture, what is skipped),
  * 1 the rows and what is skipped alone (2.0 with GL_EXT_unpack_subimage), 0 neither. To ask for what is not there, or to set it, is an error (GL_INVALID_ENUM) that whoever asks
- * for errors next is told: a BlackBerry's 2.0 had every film's frame said not to have come, and it was not shown (codec-gl of the data app).
+ * for errors next is told: with a BlackBerry's 2.0 every film's frame was said not to have come, though it had, and the app was left an error of the layer's to find.
  */
 static int unpack_kinds(void)
 {
