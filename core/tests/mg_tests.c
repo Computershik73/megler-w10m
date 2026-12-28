@@ -20977,6 +20977,33 @@ int mg_tests_ipc_ask(const char *path)
     return 0;
 }
 
+/* What other apps ask of this one before it runs or between two turns of its main loop: every request out of sight is kept, once each, and of activities the latest. */
+static void test_requests(void)
+{
+    char name[200];
+    int i;
+    while (mg_java_request_take(name, sizeof(name))) { }
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "a");
+    megler_start_activity("app.First");
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "b");
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "c");
+    megler_start_activity("app.Second");
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "a");
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, "app.Second"));
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "b"));
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "c"));
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "a"));
+    CHECK(!mg_java_request_take(name, sizeof(name)));
+    /* (More than there is room for: the oldest go.) */
+    for (i = 0; i < 20; i++) {
+        snprintf(name, sizeof(name), MEGLER_BACKGROUND_PREFIX "%d", i);
+        megler_start_activity(name);
+    }
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "4"));
+    for (i = 0; mg_java_request_take(name, sizeof(name)); i++) { }
+    CHECK_INT(i, 15);
+}
+
 static void test_ipc(const char *scratch)
 {
     char *path = mg_sprintf("%s/ipc-test.chan", scratch), *path2 = mg_sprintf("%s/ipc-other.chan", scratch);
@@ -22059,6 +22086,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("zip", test_zip(scratch));
     GROUP("place_libs", test_place_libs(scratch));
     GROUP("sqlite", test_sqlite(scratch));
+    GROUP("requests", test_requests());
     GROUP("ipc", test_ipc(scratch));
     GROUP("textures", test_textures());
     GROUP("media", test_media(scratch));

@@ -1359,19 +1359,54 @@ static void media_volume_news(void)
 
 /*
  * An activity another app asked for (megler_start_activity, from the shell's thread): kept until the main loop next asks
- * for input, which hands it to megler.AppRunner.startRequested on the app's main thread. The latest ask wins.
+ * for input, which hands it to megler.AppRunner.startRequested on the app's main thread. Of activities the latest ask wins;
+ * requests for the app out of sight (MEGLER_BACKGROUND_PREFIX) are each another app's, and every one is kept: Google Play
+ * services started for three apps at once took one's channel up and left the others waiting for a minute.
  */
-static char g_requested_activity[200];
-static volatile i32 g_activity_requested;
+#define REQUESTS_MOST 16
+static char g_requests[REQUESTS_MOST][200];
+static int g_nrequests;                      /* the oldest first */
+static volatile i32 g_activity_requested;    /* there is one */
 static mg_lock g_requested_lock = MG_LOCK_INIT;
+
+static bool out_of_sight(const char *request) { return !strncmp(request, MEGLER_BACKGROUND_PREFIX, sizeof(MEGLER_BACKGROUND_PREFIX) - 1); }
+
+static void request_drop(int i)
+{
+    memmove(g_requests[i], g_requests[i + 1], sizeof(g_requests[0]) * (size_t)(g_nrequests - i - 1));
+    g_nrequests--;
+}
+
+/* The next one taken: an activity before what is asked out of sight, as an app started for one of its own starts with that. */
+bool mg_java_request_take(char *name, size_t size)
+{
+    int i;
+    bool any = false;
+    if (!g_activity_requested) return false;
+    mg_lock_acquire(&g_requested_lock);
+    for (i = 0; i < g_nrequests && out_of_sight(g_requests[i]); i++) { }
+    if (i == g_nrequests) i = 0;
+    if (g_nrequests) {
+        mg_strlcpy(name, g_requests[i], size);
+        request_drop(i);
+        any = true;
+    }
+    mg_atomic_xchg(&g_activity_requested, g_nrequests ? 1 : 0);
+    mg_lock_release(&g_requested_lock);
+    return any;
+}
 
 void mg_java_start_activity(const char *activity_class)
 {
+    int i;
     if (!activity_class || !activity_class[0]) return;
     mg_lock_acquire(&g_requested_lock);
-    mg_strlcpy(g_requested_activity, activity_class, sizeof(g_requested_activity));
-    mg_lock_release(&g_requested_lock);
+    for (i = g_nrequests - 1; i >= 0; i--)
+        if (out_of_sight(activity_class) ? !strcmp(g_requests[i], activity_class) : !out_of_sight(g_requests[i])) request_drop(i);
+    if (g_nrequests == REQUESTS_MOST) request_drop(0);
+    mg_strlcpy(g_requests[g_nrequests++], activity_class, sizeof(g_requests[0]));
     mg_atomic_xchg(&g_activity_requested, 1);
+    mg_lock_release(&g_requested_lock);
     main_wake();
     mg_info("java: another app asks for the activity %s", activity_class);
 }
@@ -1380,10 +1415,7 @@ static void requested_activity(void)
 {
     char name[200];
     mg_jvalue arg;
-    if (!g_activity_requested || mg_atomic_cas(&g_activity_requested, 1, 0) != 1) return;
-    mg_lock_acquire(&g_requested_lock);
-    mg_strlcpy(name, g_requested_activity, sizeof(name));
-    mg_lock_release(&g_requested_lock);
+    if (!mg_java_request_take(name, sizeof(name))) return;
     arg.j = 0;
     arg.l = mg_dvm_new_string(name);
     if (!mg_dvm_call_static("megler/AppRunner", "startRequested", "(Ljava/lang/String;)V", &arg, NULL)) {
@@ -2211,10 +2243,7 @@ N(Native_requestedActivity)
 {
     char name[200];
     c->ret.l = NULL;
-    if (!g_activity_requested || mg_atomic_cas(&g_activity_requested, 1, 0) != 1) return;
-    mg_lock_acquire(&g_requested_lock);
-    mg_strlcpy(name, g_requested_activity, sizeof(name));
-    mg_lock_release(&g_requested_lock);
+    if (!mg_java_request_take(name, sizeof(name))) return;
     c->ret.l = mg_dvm_new_string(name);
 }
 
