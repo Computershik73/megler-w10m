@@ -433,6 +433,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mManagedDialogs != null) {
             for (int i = 0; i < mManagedDialogs.size(); i++) { Dialog d = mManagedDialogs.valueAt(i); if (d.isShowing()) d.dismiss(); }
             mManagedDialogs = null;
+            mManagedArgs = null;
         }
         if (mSearchManager != null) mSearchManager.stopSearch();
         for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivityDestroyed(this);
@@ -451,7 +452,13 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     final void meglerPerformSave(Bundle out, android.os.PersistableBundle p) {
         each(c -> c.onActivityPreSaveInstanceState(this, out));
         if (p != null) onSaveInstanceState(out, p); else onSaveInstanceState(out);
+        saveManagedDialogs(out);
         each(c -> c.onActivityPostSaveInstanceState(this, out));
+    }
+    /* And its performRestoreInstanceState: the activity's, then the dialogs it manages. */
+    final void meglerPerformRestore(Bundle state) {
+        onRestoreInstanceState(state);
+        restoreManagedDialogs(state);
     }
     protected void onRestoreInstanceState(Bundle state) {
         Bundle views = state != null ? state.getBundle(WINDOW_HIERARCHY_TAG) : null;
@@ -704,8 +711,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void setTaskDescription(ActivityManager.TaskDescription d) {}
     public void setRecentsScreenshotEnabled(boolean e) {}
     public void reportFullyDrawn() {}
-    public void setVolumeControlStream(int stream) {}
-    public final int getVolumeControlStream() { return 3; }
+    public final void setVolumeControlStream(int stream) { getWindow().setVolumeControlStream(stream); }
+    public final int getVolumeControlStream() { return getWindow().getVolumeControlStream(); }
     public final void setDefaultKeyMode(int m) {}
     public void overridePendingTransition(int a, int b) {}
     public void overridePendingTransition(int a, int b, int c) {}
@@ -889,18 +896,60 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
      * The activity's managed dialogs (showDialog, dismissDialog, removeDialog), as Android keeps them: made once by
      * onCreateDialog(id, args), kept by id, prepared (onPrepareDialog) and shown at each showDialog. They did nothing here:
      * WhatsApp asks "is this the right number?" through showDialog(21) when one taps Next on its phone number, and nothing
-     * came up, so the registration went no further.
+     * came up, so the registration went no further. And saved with the activity, each as it is and with the arguments it was
+     * asked for with, and made again in the one that takes its place: a dialog was gone once the screen had been turned, until
+     * 2026-12-29.
      */
     private android.util.SparseArray<Dialog> mManagedDialogs;
+    private android.util.SparseArray<Bundle> mManagedArgs;
+    private static final String SAVED_DIALOGS_TAG = "android:savedDialogs", SAVED_DIALOG_IDS_KEY = "android:savedDialogIds", SAVED_DIALOG_KEY_PREFIX = "android:dialog_",
+            SAVED_DIALOG_ARGS_KEY_PREFIX = "android:dialog_args_";
+    private Dialog createDialog(int id, Bundle state, Bundle args) {
+        final Dialog d = onCreateDialog(id, args);
+        if (d != null) d.dispatchOnCreate(state);
+        return d;
+    }
+    private void saveManagedDialogs(Bundle out) {
+        if (mManagedDialogs == null || mManagedDialogs.size() == 0) return;
+        final Bundle all = new Bundle();
+        final int[] ids = new int[mManagedDialogs.size()];
+        for (int i = 0; i < ids.length; i++) {
+            ids[i] = mManagedDialogs.keyAt(i);
+            all.putBundle(SAVED_DIALOG_KEY_PREFIX + ids[i], mManagedDialogs.valueAt(i).onSaveInstanceState());
+            final Bundle args = mManagedArgs != null ? mManagedArgs.get(ids[i]) : null;
+            if (args != null) all.putBundle(SAVED_DIALOG_ARGS_KEY_PREFIX + ids[i], args);
+        }
+        all.putIntArray(SAVED_DIALOG_IDS_KEY, ids);
+        out.putBundle(SAVED_DIALOGS_TAG, all);
+    }
+    private void restoreManagedDialogs(Bundle state) {
+        final Bundle all = state.getBundle(SAVED_DIALOGS_TAG);
+        final int[] ids = all != null ? all.getIntArray(SAVED_DIALOG_IDS_KEY) : null;
+        if (ids == null) return;
+        mManagedDialogs = new android.util.SparseArray<>();
+        for (int id : ids) {
+            final Bundle its = all.getBundle(SAVED_DIALOG_KEY_PREFIX + id), args = all.getBundle(SAVED_DIALOG_ARGS_KEY_PREFIX + id);
+            final Dialog d = its != null ? createDialog(id, its, args) : null;
+            if (d == null) continue;
+            kept(id, d, args);
+            onPrepareDialog(id, d, args);
+            d.onRestoreInstanceState(its);
+        }
+    }
+    private void kept(int id, Dialog d, Bundle args) {
+        mManagedDialogs.put(id, d);
+        if (args != null && mManagedArgs == null) mManagedArgs = new android.util.SparseArray<>();
+        if (mManagedArgs != null) mManagedArgs.put(id, args);
+    }
     public final void showDialog(int id) { showDialog(id, null); }
     public final boolean showDialog(int id, Bundle args) {
         if (mManagedDialogs == null) mManagedDialogs = new android.util.SparseArray<>();
         Dialog d = mManagedDialogs.get(id);
         if (d == null) {
-            d = onCreateDialog(id, args);
+            d = createDialog(id, null, args);
             if (d == null) return false;
-            mManagedDialogs.put(id, d);
         }
+        kept(id, d, args);
         onPrepareDialog(id, d, args);
         d.show();
         return true;
@@ -915,6 +964,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (d == null) return;
         d.dismiss();
         mManagedDialogs.remove(id);
+        if (mManagedArgs != null) mManagedArgs.remove(id);
     }
     protected Dialog onCreateDialog(int id) { return null; }
     protected Dialog onCreateDialog(int id, Bundle args) { return onCreateDialog(id); }
@@ -938,7 +988,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void startSearch(String initialQuery, boolean selectInitialQuery, Bundle appSearchData, boolean globalSearch) {
         searchManager().startSearch(initialQuery, selectInitialQuery, getComponentName(), appSearchData, globalSearch);
     }
-    public void takeKeyEvents(boolean b) {}
+    public void takeKeyEvents(boolean b) { getWindow().takeKeyEvents(b); }
     public void registerScreenCaptureCallback(java.util.concurrent.Executor e, ScreenCaptureCallback cb) {}
     public void unregisterScreenCaptureCallback(ScreenCaptureCallback cb) {}
 
@@ -960,11 +1010,11 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (getWindow().superDispatchTouchEvent(e)) return true;
         return onTouchEvent(e);
     }
-    public boolean dispatchTrackballEvent(MotionEvent e) { return onTrackballEvent(e); }
+    public boolean dispatchTrackballEvent(MotionEvent e) { onUserInteraction(); return getWindow().superDispatchTrackballEvent(e) || onTrackballEvent(e); }
     public boolean dispatchGenericMotionEvent(MotionEvent e) { if (getWindow().superDispatchGenericMotionEvent(e)) return true; return onGenericMotionEvent(e); }
     public boolean dispatchPopulateAccessibilityEvent(AccessibilityEvent e) { return false; }
     public boolean onTouchEvent(MotionEvent e) {
-        if (getWindow().shouldCloseOnTouchMegler() && e.getActionMasked() == MotionEvent.ACTION_DOWN) { finish(); return true; }
+        if (getWindow().shouldCloseOnTouch(this, e)) { finish(); return true; }
         return false;
     }
     public boolean onTrackballEvent(MotionEvent e) { return false; }
@@ -1166,7 +1216,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             public void setContentTransitionManager(android.transition.TransitionManager p0) { meglerFill = megler.Fill.put(meglerFill, "ContentTransitionManager", p0); }
             public void setFeatureDrawableAlpha(int p0, int p1) {}
             public void setFeatureDrawableUri(int p0, android.net.Uri p1) {}
-            public void setFinishOnTouchOutside(boolean p0) {}
+            public void setFinishOnTouchOutside(boolean finish) { getWindow().setCloseOnTouchOutside(finish); }
             public void setForceSendResultForMediaProjection() {}
             public void setHandoffEnabled(boolean p0, boolean p1) {}
             public void setIntent(android.content.Intent p0, android.app.ComponentCaller p1) {}

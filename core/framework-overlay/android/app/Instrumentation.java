@@ -69,8 +69,8 @@ public class Instrumentation {
     public void callActivityOnCreate(Activity activity, Bundle icicle) { activity.meglerPerformCreate(icicle); }
     public void callActivityOnCreate(Activity activity, Bundle icicle, android.os.PersistableBundle persistentState) { activity.meglerPerformCreate(icicle); }
     public void callActivityOnDestroy(Activity activity) { activity.meglerPerformDestroy(); }
-    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState) { activity.onRestoreInstanceState(savedInstanceState); }
-    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState, android.os.PersistableBundle persistentState) { activity.onRestoreInstanceState(savedInstanceState); }
+    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState) { activity.meglerPerformRestore(savedInstanceState); }
+    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState, android.os.PersistableBundle persistentState) { activity.meglerPerformRestore(savedInstanceState); }
     public void callActivityOnPostCreate(Activity activity, Bundle savedInstanceState) { activity.onPostCreate(savedInstanceState); }
     public void callActivityOnPostCreate(Activity activity, Bundle savedInstanceState, android.os.PersistableBundle persistentState) { activity.onPostCreate(savedInstanceState); }
     public void callActivityOnNewIntent(Activity activity, Intent intent) { activity.onNewIntent(intent); }
