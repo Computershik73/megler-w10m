@@ -1549,7 +1549,10 @@ ANGLE's functions. This layer adds the display, the window, and the float adapte
   and presents. The shell owns the swap chain because it has to live on a
   `SwapChainPanel` in the app's XAML.
 - `ANativeWindow_setBuffersGeometry` sets the size frames are rendered at, as on
-  Android.
+  Android, and `ANativeWindow_getWidth` and `getHeight` say the window's own size
+  still. ijkplayer has buffers of 16x16 for a first black picture and asks the
+  window then for the size its films are to have: told 16x16 until 0.1.0.1033, every
+  picture it decoded itself had 16x16 points (Bilibili, issue #165).
 - The surface can change size while the app runs (`megler_set_surface`: a PC's
   window resized, a phone turned; `run/mg_run.c` keeps it as `mg_run_surface`,
   which every driver reads). A pbuffer over the shell's texture cannot grow, so
