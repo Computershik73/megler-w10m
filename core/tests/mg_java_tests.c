@@ -8805,6 +8805,20 @@ static int run_wifi(void)
 /* ----------------------------------------------------------------- actions */
 
 /*
+ * `gsettings` (core/tests/app/gsettings), with Google Services Framework beside it (MG_JAVA_GSF_APK: the stand-in gsfstand, or Google's own): Google's settings asked for by names and by their
+ * beginnings, held against what was written (the app says what it asked). They are answered out of the database itself, but for the first question of all, which finds none: the framework's
+ * provider makes it. As that provider is made it reads and digests them all, which every app that uses Google Play services waited for at each of its starts, 0.16 s of a BlackBerry Leap's processor.
+ */
+static int run_gsettings(void)
+{
+    const int at = wait_line("I/GSettings: ", 0, 300), read = find_line("I/MeglerGservices: changed: read again in ", 0);
+    CHECK(at >= 0 && strstr(line_at(at), "GSettings: PASS: ") != NULL);
+    CHECK(read >= 0 && find_line(", by its own provider", 0) < 0);
+    say("  %s", at >= 0 ? line_at(at) : "Google's settings: nothing said");
+    return g_failed;
+}
+
+/*
  * `actions` (core/tests/app/actions): the toolbar that floats beside what is selected, in a view and in text fields, the
  * contextual bar in the action bar's place, a list that chooses several rows, a Toolbar whose menu changes while it is shown.
  * The app touches itself as the shell would and looks at what came of it; here its steps are waited for in their order, the
@@ -10790,6 +10804,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "screen")) run_screen();
         else if (!strcmp(which, "scroll")) run_scroll();
         else if (!strcmp(which, "actions")) run_actions();
+        else if (!strcmp(which, "gsettings")) run_gsettings();
         else if (!strcmp(which, "bluetooth")) run_bluetooth();
         else if (!strcmp(which, "nfc")) run_nfc();
         else if (!strcmp(which, "wifi")) run_wifi();
