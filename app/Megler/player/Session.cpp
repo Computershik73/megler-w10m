@@ -674,6 +674,9 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
             config.host_font_count = int(fontsGiven.size());
         }
         config.gles = gles.c_str();
+        // (Kept by the core: what an app's data notes of a failed run is for this Megler alone.)
+        const std::string version = platform::packageVersion();
+        config.package_version = version.c_str();
         config.on_exit = &onExit;
         config.user = nullptr;
         if (early) megler_app_waits(true);

@@ -166,6 +166,7 @@ void mg_run_ended(int status, const char *reason)
     mg_info("run: the app has ended (status %d%s%s)", status, reason ? ", " : "", reason ? reason : "");
     /* (A fault of a thread that runs on as the process ends after a clean exit is then no crash of the app's: mg_core.h.) */
     if (status == 0 && !reason) mg_core_app_ended_cleanly();
+    if (status && reason) mg_apart_faulted();
     /* An app that ended for want of addresses is started again at once, its next run another than this one was: mg_apart.h. */
     if (status && reason && !mg_run_restart_wanted() && mg_apart_starts_again()) mg_run_restart_asked("Google Play services to be in a process of their own");
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
@@ -1575,6 +1576,7 @@ bool mg_run_start(const megler_run_config *config)
     g_config.apk_path = g_apk_path;
     g_config.gms_apk_path = config->gms_apk_path ? mg_strdup(config->gms_apk_path) : NULL;
     g_config.code_dir = config->code_dir && config->code_dir[0] ? mg_strdup(config->code_dir) : NULL;
+    g_config.package_version = config->package_version && config->package_version[0] ? mg_strdup(config->package_version) : NULL;
     g_config.gms_splits_dir = config->gms_apk_path && config->gms_splits_dir && config->gms_splits_dir[0] ? mg_strdup(config->gms_splits_dir) : NULL;
     g_config.gms_package = config->gms_package && config->gms_package[0] ? mg_strdup(config->gms_package) : NULL;
     /*

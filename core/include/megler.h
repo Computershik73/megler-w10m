@@ -2922,6 +2922,11 @@ typedef struct megler_run_config {
      * the same ones in all of them, and looking through the WebView's takes 15 s on BlackBerry 10. NULL: each app its own, beside its data.
      */
     const char *ld_records_dir;
+    /*
+     * Megler's own number, as its package has it ("0.1.0.1035"): what an app's data keeps of a run that failed is kept for that Megler alone, and another
+     * tries again. NULL: megler_version(), which is one for all.
+     */
+    const char *package_version;
 } megler_run_config;
 
 /*
