@@ -11,6 +11,7 @@
 #include "shell/Platform.h"
 #include "shell/Report.h"
 #include "shell/ReportText.h"
+#include "shell/ShareSheet.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "shell/Text.h"
@@ -29,22 +30,6 @@ using namespace winrt::Windows::UI::Xaml;
 using namespace winrt::Windows::UI::Xaml::Controls;
 
 namespace {
-
-/// Whether Windows has Share here: an Xbox's says it has not (DataTransferManager.IsSupported, of 1803); a phone's 1703,
-/// which has Share but not that question, has.
-bool shareable() {
-    static const bool can = [] {
-        try {
-            using winrt::Windows::Foundation::Metadata::ApiInformation;
-            if (ApiInformation::IsMethodPresent(L"Windows.ApplicationModel.DataTransfer.DataTransferManager", L"IsSupported"))
-                return winrt::Windows::ApplicationModel::DataTransfer::DataTransferManager::IsSupported();
-            return true;
-        } catch (...) {
-            return false;
-        }
-    }();
-    return can;
-}
 
 class LogScreen final : public Page {
 public:
@@ -156,7 +141,7 @@ private:
         const logArchive::State s = logArchive::state();
         saveButton_.IsEnabled(!s.running);
         setVisible(saveBar_, s.running);
-        setVisible(shareButton_, !s.running && s.saved && shareable() && logArchive::file());
+        setVisible(shareButton_, !s.running && s.saved && shareSheet::there() && logArchive::file());
         if (s.running) {
             saveBar_.Value(s.total ? double(s.done) / double(s.total) : 0);
             setSaveText(s.step + " " + t("common.sizeOf", {{"done", formattedByteCount(s.done)}, {"total", formattedByteCount(s.total)}}), false);
@@ -201,27 +186,19 @@ private:
 
     /// The ZIP to Windows's Share, which sends it on from the phone: mail, a messenger, OneDrive.
     void share() {
-        using namespace winrt::Windows::ApplicationModel::DataTransfer;
         const auto file = logArchive::file();
         if (!file) return;
         try {
-            // (Once a run: the view's DataRequested hands over whichever ZIP was saved last.)
-            static bool registered = false;
-            if (!registered) {
-                DataTransferManager::GetForCurrentView().DataRequested([](DataTransferManager const&, DataRequestedEventArgs const& e) {
-                    const auto saved = logArchive::file();
-                    auto request = e.Request();
-                    if (!saved) {
-                        request.FailWithDisplayText(hs(t("log.share.none")));
-                        return;
-                    }
-                    request.Data().Properties().Title(L"Megler's logs");
-                    request.Data().Properties().Description(saved.Name());
-                    request.Data().SetStorageItems(winrt::single_threaded_vector<winrt::Windows::Storage::IStorageItem>({saved}));
-                });
-                registered = true;
-            }
-            DataTransferManager::ShowShareUI();
+            shareSheet::show([](winrt::Windows::ApplicationModel::DataTransfer::DataRequest const& request) {
+                const auto saved = logArchive::file();
+                if (!saved) {
+                    request.FailWithDisplayText(hs(t("log.share.none")));
+                    return;
+                }
+                request.Data().Properties().Title(L"Megler's logs");
+                request.Data().Properties().Description(saved.Name());
+                request.Data().SetStorageItems(winrt::single_threaded_vector<winrt::Windows::Storage::IStorageItem>({saved}));
+            });
             shellLog::write("logs: " + narrow(std::wstring(file.Name())) + " handed to Share");
         } catch (hresult_error const& e) {
             shellLog::write("logs: Share could not be opened: " + narrow(e.message()));

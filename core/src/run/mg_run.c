@@ -447,10 +447,22 @@ static int link_refuses(int link, bool has_function)
     return link_writable(link) && has_function ? 0 : MG_E_ACCESS;
 }
 
+/*
+ * One root more than the links: the files the user chose a place for that is in none of them (MEGLER_PICK_SAVE), which the shell opens by the
+ * word it gave (megler_system_host.open_saved): "<word>/<name>", for the app under SAVED_GUEST (megler.Pickers).
+ */
+#define SAVED_ROOT MEGLER_STORAGE_MAX_LINKS
+#define SAVED_GUEST "/storage/megler-saved"
+static megler_system_host g_saved;
+
 static MG_HOSTCB void *storage_open(void *user, int link, const char *path, int flags, int kind, int *err)
 {
     bool changes = kind == MG_FOREIGN_FILE && (flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND));
     (void)user;
+    if (link == SAVED_ROOT) {
+        *err = MG_E_NOENT;
+        return g_saved.open_saved && strchr(path, '/') ? g_saved.open_saved(g_saved.user, path, flags, kind, err) : NULL;
+    }
     *err = changes ? link_refuses(link, true) : link_there(link) ? 0 : MG_E_NOENT;
     return *err ? NULL : g_storage.open(g_storage.user, link, path, flags, kind, err);
 }
@@ -465,6 +477,10 @@ static MG_HOSTCB bool storage_mkdir(void *user, int link, const char *path, int 
 static MG_HOSTCB bool storage_remove(void *user, int link, const char *path, bool dir, int *err)
 {
     (void)user;
+    if (link == SAVED_ROOT) {
+        *err = MG_E_NOENT;
+        return !dir && g_saved.remove_saved && strchr(path, '/') && g_saved.remove_saved(g_saved.user, path, err);
+    }
     *err = link_refuses(link, g_storage.remove != NULL);
     return !*err && g_storage.remove(g_storage.user, link, path, dir, err);
 }
@@ -585,6 +601,12 @@ static bool link_name_ok(const char *name)
     return !is_android;
 }
 
+void mg_run_saved_files(const megler_system_host *system)
+{
+    if (system) g_saved = *system;
+    else memset(&g_saved, 0, sizeof(g_saved));
+}
+
 void mg_run_storage(const char *data_dir, const megler_storage_host *storage)
 {
     static const mg_foreign foreign = { NULL, storage_open, storage_mkdir, storage_remove, storage_rename };
@@ -632,9 +654,14 @@ void mg_run_storage(const char *data_dir, const megler_storage_host *storage)
             links[n].read_only = !g_links[i].writable;
             n++;
         }
-        if (n) mg_foreign_set(&foreign);
     }
+    if (n || g_saved.open_saved) mg_foreign_set(&foreign);
     mg_fs_shared_storage(shared, links, n);
+    if (g_saved.open_saved) {
+        char *saved = mg_sprintf(MG_FOREIGN_PREFIX "%d", SAVED_ROOT);
+        mg_fs_mount(SAVED_GUEST, saved);
+        free(saved);
+    }
     for (i = 0; i < n; i++) mg_info("storage: /sdcard/%s is a folder of the phone's own (link %d%s)", links[i].name, links[i].root, links[i].read_only ? ", to read only" : "");
     free(shared);
 }
@@ -1550,6 +1577,7 @@ bool mg_run_start(const megler_run_config *config)
     mg_nfc_set_host(&g_config.nfc);
     mg_fs_set_code_dir(config->code_dir);
     /* Each app gets its own Android data directories under ours, and all of them one shared storage. */
+    mg_run_saved_files(&g_config.system);
     mg_run_files(megler_data_dir(), megler_storage_dir(), info.package, &g_config.storage);
     /* What the app takes of the storage, measured by itself for Android's Storage page (run/mg_storage_use.h). */
     mg_storage_use_watch(info.package, config->apk_path);

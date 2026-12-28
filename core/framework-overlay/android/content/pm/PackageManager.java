@@ -590,6 +590,14 @@ public class PackageManager {
             l.add(system);
             return l;
         }
+        // What is shared: Android's sheet, which has Windows' apps besides (megler.Share) -- the answer of resolveActivity, as Android's ResolverActivity
+        // is where several take it --, and the screens that take it, this app's and the other apps'.
+        final ResolveInfo sheet = megler.Share.resolveInfo(i);
+        if (sheet != null) {
+            l.add(sheet);
+            megler.Resolver.shareTakers(i, l, flags);
+            return l;
+        }
         megler.Manifest.Component hosted = c == null ? megler.MicroG.activity(i) : null;
         // A link, an address, a file of a type, for no package: the app's activities and the other apps' whose filters take
         // it, a web link's as Android 12 resolves it (megler.Resolver), with Windows' browser.

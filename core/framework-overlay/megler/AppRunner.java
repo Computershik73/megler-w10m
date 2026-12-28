@@ -1091,6 +1091,8 @@ public final class AppRunner {
         // (an app that takes GET_CONTENT itself, a file manager, asks the system's when it wants a file); and before Google
         // Play services', whose own photo picker an app may name.
         if (Pickers.start(from instanceof Activity ? (Activity) from : top(), i, request)) return;
+        // What the app shares, as a rule from Intent.createChooser (megler.Share): "Share with", or Windows' share sheet.
+        if (Share.start(from, i, request)) return;
         // Android's account chooser (AccountManager.newChooseAccountIntent), over the app.
         if (AccountPicker.start(from, i, request)) return;
         // An activity of Google Play services, which this app hosts (megler.MicroG.activity): it runs here, in GmsCore's class
@@ -1171,11 +1173,6 @@ public final class AppRunner {
             String s = u.toString();
             if (s.startsWith("market://")) s = "https://play.google.com/store/apps/" + s.substring(9);
             Native.openUrl(s);
-            return;
-        }
-        if (Intent.ACTION_SEND.equals(action)) {
-            String text = i.getStringExtra(Intent.EXTRA_TEXT);
-            if (text != null) Native.share(text);
             return;
         }
         // The phone's mail or messages app as a category of MAIN names it (Intent.CATEGORY_APP_EMAIL, APP_MESSAGING): Windows'

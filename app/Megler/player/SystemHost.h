@@ -1,7 +1,9 @@
 // What a Java app asks of the phone beyond its window: megler_system_host (core/include/megler.h). Its calls arrive on the
 // app's threads and return at once; what they ask is done on the UI thread.
 //   open_url     Windows opens the link (Launcher.LaunchUriAsync): the browser, the mail app, the phone app.
-//   share_text   Windows' share sheet with the text (DataTransferManager).
+//   share        Windows' share sheet (DataTransferManager) with the text the app shares, a page's form of it, and its files, which the framework
+//                has copied into the app's data (megler.Share); share_text the text alone.
+//   open_saved, remove_saved  Files the user chose a place for: StorageHost's, by the words PickerHost answered.
 //   install_apk  Megler's installer (ui/AppShell.h, installApkPath), which asks the user. An app's own package hands the
 //                APK to Megler: copied into the shared folder's incoming\, then Megler opened with megler:install
 //                (App.cpp, OnActivated).

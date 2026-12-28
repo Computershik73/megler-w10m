@@ -1985,7 +1985,8 @@ typedef struct megler_display_host {
  *                Left NULL: every group is granted, nothing asked.
  *   pick         The phone's own picker of files, or its camera, for what an app asks of Android's: its documents UI and
  *                gallery (ACTION_GET_CONTENT, ACTION_OPEN_DOCUMENT, ACTION_PICK of pictures, Android 13's photo picker
- *                MediaStore.ACTION_PICK_IMAGES) and its camera app (MediaStore.ACTION_IMAGE_CAPTURE, ACTION_VIDEO_CAPTURE).
+ *                MediaStore.ACTION_PICK_IMAGES; ACTION_CREATE_DOCUMENT, a place for a file the app makes) and its camera app
+ *                (MediaStore.ACTION_IMAGE_CAPTURE, ACTION_VIDEO_CAPTURE).
  *                See megler_pick_request. It comes on the app's main thread and returns at once: true when the shell will
  *                answer (megler_pick_done, once), false when it will not (a picker is up already, or there is none) -- the
  *                app is then told the user backed out. Left NULL: every such request is answered so.
@@ -2023,6 +2024,12 @@ typedef struct megler_display_host {
  *   pointer      The mouse pointer's shape over the app's window (View.setPointerIcon, View.onResolvePointerIcon), as it changes: Android's number for it,
  *                android.view.PointerIcon.TYPE_* -- 0 none is shown, 1000 the arrow, 1002 a hand, 1008 a text's beam, 1010 to 1021 the others; a
  *                picture of the app's own is said as the arrow. The app's main thread; returns at once. Left NULL: the shell's own pointer stays.
+ *   open_saved   The operating system's own handle for a file the user chose a place for (MEGLER_PICK_SAVE) that is in none of the links:
+ *                `path` is the word the answer gave, a slash and the file's name; `flags`, `kind` and `error` as megler_storage_host.open's.
+ *                From any run of the app: the word is kept by who asked. Any thread of the app's; waited for. Left NULL: there is none.
+ *   remove_saved  That file deleted (DocumentsContract.deleteDocument, after an export that failed), and its word forgotten.
+ *   share        What the app shares, handed to the phone's other apps (Windows' share sheet): see megler_share. True: the sheet comes up;
+ *                false: there is none here. Any thread; returns at once. Left NULL: share_text is called with the text alone.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
@@ -2036,7 +2043,9 @@ enum { MEGLER_BACKGROUND_FAILED = -1, MEGLER_BACKGROUND_NONE = 0, MEGLER_BACKGRO
  *               a photo or a video the user takes (Windows' CameraCaptureUI); MEGLER_PICK_FOLDER: a folder the user picks
  *               (Windows' FolderPicker), for Android's ACTION_OPEN_DOCUMENT_TREE -- one of the app's shared storage, /sdcard,
  *               where the phone's folders are linked (megler_storage_host): nothing is copied into `folder`, and the answer
- *               is the folder's path there.
+ *               is the folder's path there; MEGLER_PICK_SAVE: a place and a name for a file the app makes (Windows'
+ *               FileSavePicker), for ACTION_CREATE_DOCUMENT: the file is there, empty, when the answer comes, and nothing is
+ *               put into `folder`.
  *   types       the MIME types the app takes, as its intent has them (its type, EXTRA_MIME_TYPES), each followed by '\n':
  *               "application/pdf\n", "image/png\nvideo/mp4\n"; a kind of them whole is its name, a slash and a star
  *               (every picture), and any file at all a star, a slash and a star -- or "".
@@ -2052,10 +2061,11 @@ enum { MEGLER_BACKGROUND_FAILED = -1, MEGLER_BACKGROUND_NONE = 0, MEGLER_BACKGRO
  *   start       where the picker opens (MEGLER_PICK_START_*): the pictures, videos or music library, for an app that
  *               takes those, else the documents.
  *   initial     MEGLER_PICK_FOLDER: the folder of the shared storage the app asks the picker to open in (EXTRA_INITIAL_URI),
- *               its path under /sdcard ("Music/Live", "Android/data"), or "" for none; "" for the other kinds.
+ *               its path under /sdcard ("Music/Live", "Android/data"), or "" for none. MEGLER_PICK_SAVE: the name the app
+ *               proposes for the file (EXTRA_TITLE), with the extension of its type; never "". "" for the other kinds.
  * The strings are the call's alone: the shell copies what it keeps before it returns.
  */
-enum { MEGLER_PICK_FILES = 0, MEGLER_PICK_PHOTO = 1, MEGLER_PICK_VIDEO = 2, MEGLER_PICK_FOLDER = 3 };
+enum { MEGLER_PICK_FILES = 0, MEGLER_PICK_PHOTO = 1, MEGLER_PICK_VIDEO = 2, MEGLER_PICK_FOLDER = 3, MEGLER_PICK_SAVE = 4 };
 enum { MEGLER_PICK_START_DOCUMENTS = 0, MEGLER_PICK_START_PICTURES = 1, MEGLER_PICK_START_VIDEOS = 2, MEGLER_PICK_START_MUSIC = 3 };
 typedef struct megler_pick_request {
     unsigned id;
@@ -2072,13 +2082,27 @@ typedef struct megler_pick_request {
  * The answer to a request (megler_system_host.pick), from any thread, once: MEGLER_PICK_OK with the names of the `count`
  * files the shell put in the request's folder, in the order picked (UTF-8, names alone) -- for MEGLER_PICK_FOLDER one: the
  * folder's path under the app's shared storage, /sdcard, its parts joined by '/' ("Music", "Documents/Notes"; "." for
- * /sdcard itself), which the shell answers only for a folder that is there (a link's, or within one); MEGLER_PICK_CANCELED when the
+ * /sdcard itself), which the shell answers only for a folder that is there (a link's, or within one); for MEGLER_PICK_SAVE one, the
+ * file's path under /sdcard, where it is in one of the links, or two for a file anywhere else: its name, and the word the shell
+ * opens it by from now on (megler_system_host.open_saved; letters, digits, '-', '{' and '}'); MEGLER_PICK_CANCELED when the
  * user backed out; MEGLER_PICK_FAILED when Windows could not show the picker or the camera, or the copy failed (the shell's
  * log says why). It reaches the app's main thread, which gives it to the activity that asked once the app is in front
  * again (onActivityResult, as Android gives the result of another app's activity). With no Java app running it is dropped.
  */
 enum { MEGLER_PICK_OK = 0, MEGLER_PICK_CANCELED = 1, MEGLER_PICK_FAILED = 2 };
 MEGLER_API void megler_pick_done(unsigned id, int status, int count, const char *const *names);
+
+/*
+ * What an app shares (Android's ACTION_SEND and ACTION_SEND_MULTIPLE; megler.Share), for megler_system_host.share: its text (EXTRA_TEXT),
+ * the same as a page has it (EXTRA_HTML_TEXT) and what it is about (EXTRA_SUBJECT), each NULL for none, and `file_count` files, host
+ * paths of copies the framework made of them under the names they are to have, in the app's data, where they stay for a week.
+ * The strings are the call's alone.
+ */
+typedef struct megler_share {
+    const char *text, *html, *subject;
+    const char *const *files;
+    int file_count;
+} megler_share;
 
 typedef struct megler_system_host {
     void *user;
@@ -2094,6 +2118,9 @@ typedef struct megler_system_host {
     bool (MEGLER_CB *install_folder)(void *user, const char *host_path, const char *name);
     int (MEGLER_CB *vibrate)(void *user, int ms);
     void (MEGLER_CB *pointer)(void *user, int shape);
+    void *(MEGLER_CB *open_saved)(void *user, const char *path, int flags, int kind, int *error);
+    bool (MEGLER_CB *remove_saved)(void *user, const char *path, int *error);
+    bool (MEGLER_CB *share)(void *user, const megler_share *what);
 } megler_system_host;
 
 /*

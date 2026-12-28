@@ -113,6 +113,13 @@ public:
     /// Forgets an added folder. On the UI thread.
     void remove(const std::string& token);
 
+    /// A file the user chose a place for (PickerHost, MEGLER_PICK_SAVE) that is in none of the links: Windows is to remember it for
+    /// this package. The word it is opened by from now on, in any run (FutureAccessList's), or empty with `why`.
+    std::string keepSaved(winrt::Windows::Storage::StorageFile const& file, std::string& why);
+    /// megler_system_host's open_saved and remove_saved: `path` is that word, a slash and the file's name.
+    static void* openSavedThunk(void* user, const char* path, int flags, int kind, int* error);
+    static bool removeSavedThunk(void* user, const char* path, int* error);
+
     /// megler_storage_check (megler.h) on the links as they are now: the layer
     /// does in each of them what an app does to files, in a folder of its
     /// own that it removes again, and `line` is told every step. Before
@@ -163,6 +170,8 @@ private:
     bool removeOnWorker(const Roots& roots, int root, const std::wstring& path, bool folder, int& error);
     bool renameOnWorker(const Roots& roots, int fromRoot, const std::wstring& from, int toRoot, const std::wstring& to, int& error);
     bool removeEmptyFolder(winrt::Windows::Storage::StorageFolder const& folder, int& error);
+    /// A saved file by its word, as Windows' list hands it back; null with `error`.
+    winrt::Windows::Storage::StorageFile savedFile(const std::string& word, int& error);
     std::vector<uint8_t> thumbnailOnWorker(const Roots& roots, int root, const std::wstring& path, int size, int mode, int& error);
 
     winrt::Windows::Storage::StorageFolder cached(int root, const std::wstring& path);
@@ -193,6 +202,8 @@ private:
     };
     std::mutex cacheMutex_;
     std::unordered_map<std::wstring, Kept> cache_;
+    std::mutex savedMutex_;
+    std::unordered_map<std::string, winrt::Windows::Storage::StorageFile> saved_;  // by their words
 
     // The thumbnails' threads and what they have to do.
     std::mutex thumbMutex_; // thumbQueue_, thumbWorkers_, thumbIdle_

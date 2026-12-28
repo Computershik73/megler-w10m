@@ -13,15 +13,18 @@
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
 #include "shell/Relaunch.h"
+#include "shell/ShareSheet.h"
 #include "shell/SharedApks.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "shell/Text.h"
 
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
+#include <winrt/Windows.Storage.Streams.h>
 
 #include <roapi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -42,7 +45,11 @@ std::mutex gMutex; // everything below
 CoreDispatcher gDispatcher{nullptr};
 Hooks gHooks;
 std::string gLabel = "The app", gPackage;
-std::string gShared; // what share_text was last given, for the share sheet's request
+/// What the app shares.
+struct Shared {
+    std::string text, html, subject;
+    std::vector<winrt::Windows::Storage::StorageFile> files;
+};
 
 void onUi(std::function<void()> f) {
     CoreDispatcher d{nullptr};
@@ -105,36 +112,69 @@ void openUrlThunk(void*, const char* uri) {
     onUi([u] { openUri(u); });
 }
 
-void shareTextThunk(void*, const char* text, const char*) {
-    const std::string t = text ? text : "";
-    onUi([t] {
-        using namespace winrt::Windows::ApplicationModel::DataTransfer;
-        static bool hooked = false;
-        {
-            std::lock_guard<std::mutex> lock(gMutex);
-            gShared = t;
-        }
-        try {
-            auto manager = DataTransferManager::GetForCurrentView();
-            if (!hooked) {
-                hooked = true;
-                manager.DataRequested([](auto&&, DataRequestedEventArgs const& e) {
-                    std::string shared, label;
-                    {
-                        std::lock_guard<std::mutex> lock(gMutex);
-                        shared = gShared;
-                        label = gLabel;
-                    }
-                    e.Request().Data().Properties().Title(hs(label));
-                    e.Request().Data().SetText(hs(shared));
-                });
+/// Windows' share sheet with what the app shares, on the UI thread.
+void showShareSheet(const Shared& shared) {
+    using namespace winrt::Windows::ApplicationModel::DataTransfer;
+    try {
+        shareSheet::show([shared, label = runningLabel()](DataRequest const& request) {
+            const DataPackage data = request.Data();
+            data.Properties().Title(hs(shared.subject.empty() ? label : shared.subject));
+            if (!shared.text.empty()) data.SetText(hs(shared.text));
+            if (!shared.html.empty()) data.SetHtmlFormat(HtmlFormatHelper::CreateHtmlFormat(hs(shared.html)));
+            try {
+                // (A link alone, as browsers share one: for the apps that take links and no text.)
+                if (shared.text.rfind("http", 0) == 0 && shared.text.find_first_of(" \n\t") == std::string::npos) data.SetWebLink(Uri(hs(shared.text)));
+            } catch (const hresult_error&) {
             }
-            DataTransferManager::ShowShareUI();
-            shellLog::write("system: the share sheet, with what the app shares");
+            if (shared.files.empty()) return;
+            std::vector<winrt::Windows::Storage::IStorageItem> items(shared.files.begin(), shared.files.end());
+            data.SetStorageItems(winrt::single_threaded_vector<winrt::Windows::Storage::IStorageItem>(std::move(items)), true);
+            // (One picture, for the apps that take a picture and no files.)
+            if (shared.files.size() == 1 && std::wstring_view(shared.files[0].ContentType()).rfind(L"image/", 0) == 0) {
+                const auto picture = winrt::Windows::Storage::Streams::RandomAccessStreamReference::CreateFromFile(shared.files[0]);
+                data.SetBitmap(picture);
+                data.Properties().Thumbnail(picture);
+            }
+        });
+        shellLog::write("system: the share sheet, with what the app shares");
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: no share sheet (0x%08X)", unsigned(e.code().value)));
+    }
+}
+
+/// The files found by their paths (the framework's copies, in the app's own data), and the sheet asked for with them. Off the UI thread.
+fire_and_forget shareAll(Shared what, std::vector<std::wstring> paths) {
+    co_await resume_background();
+    for (std::wstring& p : paths) {
+        std::replace(p.begin(), p.end(), L'/', L'\\');
+        try {
+            what.files.push_back(winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(p).get());
         } catch (const hresult_error& e) {
-            shellLog::write(format("system: no share sheet (0x%08X)", unsigned(e.code().value)));
+            shellLog::write(format("system: a file the app shares is not to be had (0x%08X)", unsigned(e.code().value)));
         }
-    });
+    }
+    if (what.files.empty() && what.text.empty() && what.html.empty()) co_return;
+    shellLog::write(format("system: the app shares %s%zu file%s", what.text.empty() ? "" : "a text and ", what.files.size(), what.files.size() == 1 ? "" : "s"));
+    onUi([what] { showShareSheet(what); });
+}
+
+void shareTextThunk(void*, const char* text, const char* subject) {
+    Shared what;
+    what.text = text ? text : "";
+    what.subject = subject ? subject : "";
+    shareAll(std::move(what), {});
+}
+
+bool shareThunk(void*, const megler_share* share) {
+    if (!share || !shareSheet::there()) return false;
+    Shared what;
+    what.text = share->text ? share->text : "";
+    what.html = share->html ? share->html : "";
+    what.subject = share->subject ? share->subject : "";
+    std::vector<std::wstring> paths;
+    for (int k = 0; k < share->file_count; k++) paths.push_back(widen(share->files[k]));
+    shareAll(std::move(what), std::move(paths));
+    return true;
 }
 
 void cannotLaunch(const std::string& why) {
@@ -358,6 +398,7 @@ void attach(Hooks hooks) {
             if (!why.empty()) shellLog::write("picker: the folder picked could not be added to Android's storage: " + why);
             return why.empty() ? name : std::string();
         });
+    pickerHost::setSaved([](winrt::Windows::Storage::StorageFile const& file, std::string& why) { return StorageHost::shared().keepSaved(file, why); });
     pickerHost::setFolderAdded([](std::function<void()> answer) { folderAdded(answer); });
 }
 
@@ -365,12 +406,15 @@ megler_system_host callbacks() {
     megler_system_host host = {};
     host.open_url = &openUrlThunk;
     host.share_text = &shareTextThunk;
+    host.share = &shareThunk;
     host.install_apk = &installApkThunk;
     host.install_folder = &installFolderThunk;
     host.launch_app = &launchAppThunk;
     host.uninstall_app = &uninstallAppThunk;
     host.permission = &permissionHost::thunk;
     host.pick = &pickerHost::thunk;
+    host.open_saved = &StorageHost::openSavedThunk;
+    host.remove_saved = &StorageHost::removeSavedThunk;
     host.adb_key = &adbKeyThunk;
     host.background_app = &backgroundAppThunk;
     host.vibrate = &vibrateThunk;

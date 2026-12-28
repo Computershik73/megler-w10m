@@ -133,8 +133,8 @@ public final class Resolver {
         if (i.getData() == null && i.getType() == null) return false;
         String a = i.getAction();
         if (a == null) return false;
-        // (Sharing is Windows' share (Native.share), the chooser's intent is what it holds, and Android's Settings screens are
-        // Megler's own (megler.SystemScreens).)
+        // (Sharing is megler.Share's, the chooser's intent is what it holds, and Android's Settings screens are Megler's own
+        // (megler.SystemScreens).)
         if (Intent.ACTION_SEND.equals(a) || Intent.ACTION_SEND_MULTIPLE.equals(a) || Intent.ACTION_CHOOSER.equals(a) || a.startsWith("android.settings.")) return false;
         return !PhoneApps.isLauncherIntent(i);
     }
@@ -432,6 +432,12 @@ public final class Resolver {
 
     /** Windows' browser as PackageManager tells of it. */
     public static ResolveInfo browserInfo(Intent i, int flags) { return WINDOWS.resolveInfo(i, flags); }
+
+    /** Whose screens take a share, as queryIntentActivities lists them (megler.Share). */
+    public static void shareTakers(Intent i, List<ResolveInfo> l, int flags) {
+        final ArrayList<Target> seen = new ArrayList<>();
+        for (Target t : Share.takers(i)) add(l, seen, t, i, flags);
+    }
 
     private static void add(List<ResolveInfo> l, List<Target> seen, Target t, Intent i, int flags) {
         for (Target x : seen) if (x.id().equals(t.id())) return;

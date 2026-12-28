@@ -30,11 +30,12 @@ using winrt::Windows::UI::Core::CoreDispatcherPriority;
 
 namespace {
 
-std::mutex gMutex; // the five below
+std::mutex gMutex; // the six below
 CoreDispatcher gDispatcher{nullptr};
 std::wstring gFlagSource;
 std::function<std::vector<LinkedFolder>()> gLinks;
 std::function<std::string(StorageFolder const&)> gAdd;
+std::function<std::string(StorageFile const&, std::string& why)> gKeep;
 std::function<void(std::function<void()>)> gFolderAdded;
 // A picker or the camera is up: Windows refuses a second one ("a picker is already showing", E_ILLEGAL_METHOD_CALL).
 std::atomic<bool> gBusy{false};
@@ -79,7 +80,7 @@ std::string typesOf(const std::string& types) {
 }
 
 const char* what(int kind) {
-    return kind == MEGLER_PICK_PHOTO ? "a photo" : kind == MEGLER_PICK_VIDEO ? "a video" : kind == MEGLER_PICK_FOLDER ? "a folder" : "files";
+    return kind == MEGLER_PICK_PHOTO ? "a photo" : kind == MEGLER_PICK_VIDEO ? "a video" : kind == MEGLER_PICK_FOLDER ? "a folder" : kind == MEGLER_PICK_SAVE ? "a file to save" : "files";
 }
 
 void answer(unsigned id, int status, const std::vector<std::string>& names) {
@@ -351,11 +352,101 @@ fire_and_forget showFolderPicker(Request r) {
     answer(r.id, MEGLER_PICK_OK, {path});
 }
 
+/// A file made for the app, as it is told of it: its path in Android's storage where it is in one of the links, else the word Windows' list
+/// keeps it under. `apart`: that word in any case (a flag's).
+struct Saved {
+    std::string name, path, word, why;
+};
+/// On the thread the file came to: the picker's own object is the UI thread's (StorageHost::add says what became of one used elsewhere).
+Saved savedOf(StorageFile const& file, bool apart) {
+    std::function<std::vector<LinkedFolder>()> links;
+    std::function<std::string(StorageFile const&, std::string& why)> keep;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        links = gLinks;
+        keep = gKeep;
+    }
+    Saved s;
+    s.name = narrow(std::wstring(file.Name()));
+    if (!apart) s.path = pathInStorage(std::wstring(file.Path()), links ? links() : std::vector<LinkedFolder>());
+    s.why = "nothing here keeps the way to it";
+    if (s.path.empty() && keep) s.word = keep(file, s.why);
+    return s;
+}
+void tell(const Request& r, const Saved& s, const char* who) {
+    const std::string end = extensionsOf({s.name});
+    if (!s.path.empty()) {
+        shellLog::write(format("picker: request %u: a file %s (%s) in the phone's storage", r.id, who, end.c_str()));
+        answer(r.id, MEGLER_PICK_OK, {s.path});
+        return;
+    }
+    shellLog::write(format("picker: request %u: a file %s (%s), in none of the folders of Android's storage: %s", r.id, who, end.c_str(),
+                           s.word.empty() ? s.why.c_str() : "opened by Windows' handles"));
+    if (s.word.empty()) answer(r.id, MEGLER_PICK_FAILED, {});
+    else answer(r.id, MEGLER_PICK_OK, {s.name, s.word});
+}
+
+/// Windows' picker of a place and a name for a file, on the UI thread.
+fire_and_forget showSavePicker(Request r) {
+    bool made = false;
+    Saved saved;
+    std::string error;
+    const SaveName name = saveNameOf(r.initial);
+    try {
+        FileSavePicker picker;
+        picker.SuggestedStartLocation(r.start == MEGLER_PICK_START_PICTURES  ? PickerLocationId::PicturesLibrary
+                                      : r.start == MEGLER_PICK_START_VIDEOS  ? PickerLocationId::VideosLibrary
+                                      : r.start == MEGLER_PICK_START_MUSIC   ? PickerLocationId::MusicLibrary
+                                                                             : PickerLocationId::DocumentsLibrary);
+        picker.SuggestedFileName(name.stem);
+        picker.FileTypeChoices().Insert(name.choice, winrt::single_threaded_vector<winrt::hstring>({winrt::hstring(name.extension)}));
+        if (const StorageFile file = co_await picker.PickSaveFileAsync()) {
+            saved = savedOf(file, false);
+            made = true;
+        }
+    } catch (const hresult_error& e) {
+        error = format("0x%08X %s", unsigned(e.code()), narrow(e.message()).c_str());
+    }
+    gBusy = false;
+    co_await resume_background();
+    if (!error.empty()) {
+        shellLog::write(format("picker: request %u: Windows' picker of a place to save to failed: %s", r.id, error.c_str()));
+        answer(r.id, MEGLER_PICK_FAILED, {});
+        co_return;
+    }
+    if (!made) {
+        shellLog::write(format("picker: request %u: the user backed out", r.id));
+        answer(r.id, MEGLER_PICK_CANCELED, {});
+        co_return;
+    }
+    tell(r, saved, "made where the user chose");
+}
+
 /// The Pictures library's folder Megler (where packages are copied over USB), or the tests' own.
 std::wstring flagSourcePath(bool& library) {
     std::lock_guard<std::mutex> lock(gMutex);
     library = gFlagSource.empty();
     return gFlagSource;
+}
+
+/// A file to save made by a flag, off the UI thread, nothing shown.
+void savedByFlag(const Request& r, bool apart, bool cancel) {
+    if (cancel) {
+        shellLog::write(format("picker: request %u (a file to save) answered by the flag pick-cancel: as the user backing out", r.id));
+        answer(r.id, MEGLER_PICK_CANCELED, {});
+        return;
+    }
+    bool library = false;
+    const std::wstring source = flagSourcePath(library);
+    try {
+        const StorageFolder folder = library ? KnownFolders::PicturesLibrary().CreateFolderAsync(L"Megler", CreationCollisionOption::OpenIfExists).get()
+                                             : StorageFolder::GetFolderFromPathAsync(windowsPath(source)).get();
+        const StorageFile file = folder.CreateFileAsync(widen(r.initial), CreationCollisionOption::GenerateUniqueName).get();
+        tell(r, savedOf(file, apart), apart ? "made by the flag pick-save-apart" : "made by the flag pick-save");
+    } catch (const hresult_error& e) {
+        shellLog::write(format("picker: request %u: the flag pick-save: the file could not be made (0x%08X)", r.id, unsigned(e.code())));
+        answer(r.id, MEGLER_PICK_FAILED, {});
+    }
 }
 
 /// A request answered by the flags (takeFlags), off the UI thread, nothing shown.
@@ -411,6 +502,11 @@ void setStorage(std::function<std::vector<LinkedFolder>()> links, std::function<
     gAdd = std::move(add);
 }
 
+void setSaved(std::function<std::string(StorageFile const&, std::string& why)> keep) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    gKeep = std::move(keep);
+}
+
 void setFolderAdded(std::function<void(std::function<void()> answer)> added) {
     std::lock_guard<std::mutex> lock(gMutex);
     gFolderAdded = std::move(added);
@@ -435,6 +531,20 @@ std::string pathInStorage(const std::wstring& path, const std::vector<LinkedFold
         }
     }
     return std::string();
+}
+
+SaveName saveNameOf(const std::string& proposed) {
+    SaveName n;
+    const std::wstring name = widen(proposed);
+    const size_t dot = name.rfind(L'.');
+    // An extension as Windows' picker takes one: a dot and letters, digits and a few signs; for anything else "." alone, which is any name as it is.
+    const bool ends = dot != std::wstring::npos && dot > 0 && dot + 1 < name.size() && name.size() - dot <= 24 &&
+                      std::all_of(name.begin() + dot + 1, name.end(), [](wchar_t c) { return iswalnum(c) || c == L'_' || c == L'-' || c == L'~' || c == L'+'; });
+    n.extension = ends ? name.substr(dot) : L".";
+    n.stem = ends ? name.substr(0, dot) : name;
+    n.choice = ends ? name.substr(dot + 1) : L"*";
+    std::transform(n.choice.begin(), n.choice.end(), n.choice.begin(), [](wchar_t c) { return wchar_t(towupper(c)); });
+    return n;
 }
 
 std::string takeFolderFlag(const std::wstring& flagsFolder) {
@@ -595,6 +705,17 @@ bool MEGLER_CB thunk(void*, const megler_pick_request* request) {
     r.quality = request->quality;
     r.start = request->start;
     r.initial = request->initial ? request->initial : "";
+    if (r.kind == MEGLER_PICK_SAVE) {
+        // A run no one picks in: pick-save (or pick-save-apart, or pick-cancel) has the file made in the Pictures library's folder Megler, under the
+        // name the app proposes.
+        const std::wstring flags = platform::localStateDirectory() + L"\\flags";
+        const bool apart = files::exists(flags + L"\\pick-save-apart"), cancel = files::exists(flags + L"\\pick-cancel");
+        if (apart || cancel || files::exists(flags + L"\\pick-save")) {
+            files::remove(flags + (cancel ? L"\\pick-cancel" : apart ? L"\\pick-save-apart" : L"\\pick-save"));
+            std::thread([r, apart, cancel] { savedByFlag(r, apart, cancel); }).detach();
+            return true;
+        }
+    }
     if (r.kind == MEGLER_PICK_FOLDER) {
         // A run no one picks in: pick-folder-<path> (or pick-cancel) answers in place of the user, nothing shown.
         const std::string flagged = takeFolderFlag(platform::localStateDirectory() + L"\\flags");
@@ -609,7 +730,7 @@ bool MEGLER_CB thunk(void*, const megler_pick_request* request) {
         }
     }
     // A run no one picks in: the flags answer in place of the user, off the UI thread, nothing shown.
-    FlagAnswer flags = r.kind == MEGLER_PICK_FOLDER ? FlagAnswer() : takeFlags(platform::localStateDirectory() + L"\\flags", r.multiple, r.max);
+    FlagAnswer flags = r.kind == MEGLER_PICK_FOLDER || r.kind == MEGLER_PICK_SAVE ? FlagAnswer() : takeFlags(platform::localStateDirectory() + L"\\flags", r.multiple, r.max);
     if (flags.found) {
         std::thread([r, flags] { answerFromFlags(r, flags); }).detach();
         return true;
@@ -629,6 +750,8 @@ bool MEGLER_CB thunk(void*, const megler_pick_request* request) {
     }
     if (r.kind == MEGLER_PICK_FOLDER) {
         shellLog::write(format("picker: request %u: Windows' folder picker%s", r.id, r.initial.empty() ? "" : ", opening in the library the app names"));
+    } else if (r.kind == MEGLER_PICK_SAVE) {
+        shellLog::write(format("picker: request %u: Windows' picker of a place to save a file to (%s)", r.id, extensionsOf({r.initial}).c_str()));
     } else if (r.kind == MEGLER_PICK_FILES) {
         r.trace = files::exists(platform::localStateDirectory() + L"\\flags\\trace-picker");
         const Filter f = filterFor(r.types, r.start);
@@ -646,6 +769,7 @@ bool MEGLER_CB thunk(void*, const megler_pick_request* request) {
     dispatcher.RunAsync(CoreDispatcherPriority::Normal, [r] {
         if (r.kind == MEGLER_PICK_FOLDER) showFolderPicker(r);
         else if (r.kind == MEGLER_PICK_FILES) showPicker(r);
+        else if (r.kind == MEGLER_PICK_SAVE) showSavePicker(r);
         else showCamera(r);
     });
     return true;

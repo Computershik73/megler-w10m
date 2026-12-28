@@ -2176,6 +2176,36 @@ N(Native_share)
     mg_info("java: the app shares \"%s\"%s", text_of(c->args[0].l), s->share_text ? "" : " (nothing here to share it with)");
     if (s->share_text) s->share_text(s->user, text_of(c->args[0].l), NULL);
 }
+/*
+ * shareFiles(text, html, subject, paths): what the app shares with files in it (megler.Share has made copies of them), or its text in full
+ * (megler_system_host.share). False: the shell has no such sheet. The log has how much of what, and no text and no name.
+ */
+N(Native_shareFiles)
+{
+    const megler_system_host *s = &J.config->system;
+    const mg_jobj *paths = c->args[3].l;
+    const int n = paths ? (int)paths->u.oarr.len : 0;
+    char **files = (char **)calloc((size_t)n + 1, sizeof(char *));
+    char *kept[3] = { NULL, NULL, NULL };
+    megler_share w;
+    int i;
+    memset(&w, 0, sizeof(w));
+    for (i = 0; i < 3; i++) kept[i] = c->args[i].l ? mg_strdup(text_of(c->args[i].l)) : NULL;
+    for (i = 0; files && i < n; i++) {
+        char *host = paths->u.oarr.v[i] ? mg_fs_host_path(text_of(paths->u.oarr.v[i])) : NULL;
+        if (host) files[w.file_count++] = host;
+    }
+    w.text = kept[0];
+    w.html = kept[1];
+    w.subject = kept[2];
+    w.files = (const char *const *)files;
+    c->ret.z = s->share && s->share(s->user, &w);
+    mg_info("java: the app shares %s%d file%s%s", w.text ? "a text and " : "", w.file_count, w.file_count == 1 ? "" : "s",
+            c->ret.z ? "" : s->share ? ": there is no sheet for it" : ": nothing here shares it");
+    for (i = 0; i < w.file_count; i++) free(files[i]);
+    for (i = 0; i < 3; i++) free(kept[i]);
+    free(files);
+}
 N(Native_openUrl)
 {
     const megler_system_host *s = &J.config->system;
@@ -2375,7 +2405,7 @@ static const char *extension_of(const char *name)
  */
 N(Native_pick)
 {
-    static const char *const kinds[] = { "files", "a photo", "a video", "a folder" };
+    static const char *const kinds[] = { "files", "a photo", "a video", "a folder", "a place to save to" };
     const megler_system_host *s = &J.config->system;
     megler_pick_request r;
     char *host, *types, more[64] = "";
@@ -2383,7 +2413,7 @@ N(Native_pick)
     bool ok = false;
     memset(&r, 0, sizeof(r));
     r.id = (unsigned)c->args[0].i;
-    r.kind = c->args[1].i >= MEGLER_PICK_FILES && c->args[1].i <= MEGLER_PICK_FOLDER ? c->args[1].i : MEGLER_PICK_FILES;
+    r.kind = c->args[1].i >= MEGLER_PICK_FILES && c->args[1].i <= MEGLER_PICK_SAVE ? c->args[1].i : MEGLER_PICK_FILES;
     r.types = c->args[2].l ? text_of(c->args[2].l) : "";
     r.multiple = c->args[3].i != 0;
     r.max = c->args[4].i > 0 ? c->args[4].i : 0;
@@ -2392,9 +2422,9 @@ N(Native_pick)
     r.duration_s = c->args[6].i > 0 ? c->args[6].i : 0;
     r.quality = c->args[7].i >= 0 && c->args[7].i <= 1 ? c->args[7].i : -1;
     r.start = c->args[8].i >= MEGLER_PICK_START_DOCUMENTS && c->args[8].i <= MEGLER_PICK_START_MUSIC ? c->args[8].i : MEGLER_PICK_START_DOCUMENTS;
-    r.initial = r.kind == MEGLER_PICK_FOLDER && c->args[9].l ? text_of(c->args[9].l) : "";
-    if (r.kind == MEGLER_PICK_FOLDER) {
-        /* (its answer is a path, which mg_java_picked takes from the shell for this request alone) */
+    r.initial = (r.kind == MEGLER_PICK_FOLDER || r.kind == MEGLER_PICK_SAVE) && c->args[9].l ? text_of(c->args[9].l) : "";
+    if (r.kind == MEGLER_PICK_FOLDER || r.kind == MEGLER_PICK_SAVE) {
+        /* (its answer is a path, or may be, which mg_java_picked takes from the shell for such a request alone) */
         mg_lock_acquire(&J.lock);
         J.folder_picks[J.nfolder_picks++ % MAX_PICKED] = r.id;
         mg_lock_release(&J.lock);
@@ -2407,6 +2437,9 @@ N(Native_pick)
     if (r.kind == MEGLER_PICK_FOLDER) {
         mg_info("java: the app asks for the phone's picker (request %u): a folder%s%s", r.id, r.initial[0] ? ", opening in one it names" : "",
                 ok ? "" : s->pick ? ": the shell will not show one" : ": nothing here picks folders");
+    } else if (r.kind == MEGLER_PICK_SAVE) {
+        mg_info("java: the app asks for the phone's picker (request %u): a place to save a file of %s%s", r.id, types,
+                ok ? "" : s->pick ? ": the shell will not show one" : ": nothing here picks one");
     } else if (r.kind == MEGLER_PICK_FILES) {
         if (r.multiple && r.max) snprintf(more, sizeof(more), ", at most %d", r.max);
         mg_info("java: the app asks for the phone's picker (request %u): %s of %s%s%s", r.id, r.multiple ? "several files" : "a file", types, more,
@@ -3119,6 +3152,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "setClipboard", NULL, Native_setClipboard },
     { "megler/Native", "getClipboard", NULL, Native_getClipboard },
     { "megler/Native", "share", NULL, Native_share },
+    { "megler/Native", "shareFiles", NULL, Native_shareFiles },
     { "megler/Native", "setOrientation", NULL, Native_setOrientation },
     { "megler/Native", "insets", NULL, Native_insets },
     { "megler/Native", "nightMode", NULL, Native_nightMode },
@@ -6187,8 +6221,8 @@ void mg_java_picked(unsigned id, int status, int count, const char *const *names
     mg_lock_release(&J.lock);
     item = mg_sprintf("%u\n%d\n", id, status);
     exts = mg_strdup("");
-    if (folder && count > 0) {
-        /* A folder's path under /sdcard (MEGLER_PICK_FOLDER): one, relative, with no part that leaves the storage; said as "a folder". */
+    if (folder && count == 1) {
+        /* A path under /sdcard (MEGLER_PICK_FOLDER's, MEGLER_PICK_SAVE's in a link): one, relative, with no part that leaves the storage; said as "a place". */
         const char *path = names[0];
         bool fine = path && path[0] && path[0] != '/' && !strchr(path, '\\') && !strchr(path, '\n') && !strstr(path, "..");
         if (fine) {
@@ -6218,7 +6252,7 @@ void mg_java_picked(unsigned id, int status, int count, const char *const *names
         item = mg_sprintf("%u\n%d\n", id, MEGLER_PICK_FAILED);
         status = MEGLER_PICK_FAILED;
     }
-    if (status == MEGLER_PICK_OK) snprintf(files, sizeof(files), folder ? "a folder" : "%d file%s: ", kept, kept == 1 ? "" : "s");
+    if (status == MEGLER_PICK_OK) snprintf(files, sizeof(files), folder ? "a place" : "%d file%s: ", kept, kept == 1 ? "" : "s");
     if (!java_runs()) {
         mg_info("java: the phone's answer to request %u came while no Java app runs: dropped", id);
         free(item);

@@ -2569,6 +2569,17 @@ Android 14) and its camera app (`ACTION_IMAGE_CAPTURE`, `ACTION_VIDEO_CAPTURE`;
   app reads a picked file after the picker has gone, and the access Windows'
   broker gives to a picked file is the shell's alone, through the
   `StorageFile` the picker handed it. A request's folder goes a week later.
+- **A place for a file the app makes** (`ACTION_CREATE_DOCUMENT`: an export, a backup,
+  a picture to save): Windows' `FileSavePicker`, with the name the app proposes and the
+  extension of its type, as Android names it. The file is there, empty, as the answer
+  comes, and the app writes into it when it likes, in a later run too. In one of the
+  phone's folders linked into `/sdcard` it is a document of Android's external storage;
+  anywhere else `content://megler.picked/saved/<word>/<name>`, where the word is Windows'
+  `FutureAccessList`'s: the core has one root more than the links for these
+  (`/storage/megler-saved`), and the shell opens a file there by Windows' own handle
+  (`megler_system_host.open_saved`, `StorageHost::openSavedThunk`), so that it is read,
+  written, cut and measured as any other. Nothing is copied. The flags `pick-save` and
+  `pick-save-apart` have it made in the Pictures library's folder `Megler`.
 - **The package manager** answers those intents with the system's activity
   of them (`com.android.documentsui`, and `com.android.camera2` where the
   device has a camera), so that apps that ask before they offer the button

@@ -5764,8 +5764,20 @@ What a Java app asks of the phone beyond its window goes to the shell through
 - **Links and sharing.** A link, an address or a file of a type is resolved
   as Android resolves it (next section): an activity of the app's own or of
   another app's, the default browser, or "Open with". One that no app takes
-  opens in Windows (`Launcher.LaunchUriAsync`). Shared text goes to Windows'
-  share sheet.
+  opens in Windows (`Launcher.LaunchUriAsync`).
+- **What an app shares** (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`, as a rule from
+  `Intent.createChooser`: `megler.Share`): "Share with" lists the screens that take
+  it, this app's own (but for `EXTRA_EXCLUDE_COMPONENTS`) and the phone's other
+  Android apps', and Windows apps, one line, for Windows' share sheet is the one
+  that knows them; where nothing but Windows takes it, that sheet comes at once
+  (`player/SystemHost.cpp`, `DataTransferManager`: the text, a page's form of it, a
+  link, the files, and one picture as a picture too). The files are the app's own
+  provider's as a rule, which no other process reads: Windows is given copies in the
+  app's data, another Android app copies in the shared storage, as documents of
+  Android's external storage (`Android/media/megler.shared`), both under the files'
+  own names and gone after a week. A caller that asked for a result hears that it was
+  cancelled. The package manager answers a share with Android's sheet
+  (`android/com.android.internal.app.ChooserActivity`) and the screens that take it.
 - **Installing.** An intent to install an APK goes to Megler's installer, as
   Android hands it to its package installer, before AppRunner looks for an
   activity of the app's own (`megler.Installs`). Such an intent is
@@ -6166,7 +6178,7 @@ link, `geo:`, `market:`, `mailto:`, a file of a type) is resolved by
   (`PhoneApps.startWith`), the app's own by `AppRunner.startOwn`, Windows'
   browser by `Native.openUrl`. The log says each with the link's scheme and
   host only (`links: https://github.com -> Windows' browser: ...`).
-- Not resolved so: `ACTION_SEND` and `ACTION_SEND_MULTIPLE` (Windows' share),
+- Not resolved so: `ACTION_SEND` and `ACTION_SEND_MULTIPLE` (`megler.Share`, above),
   `ACTION_CHOOSER` (what it holds is), Android's Settings screens, an intent
   without action, and the launcher's.
 

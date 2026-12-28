@@ -1626,12 +1626,12 @@ static char g_pick_heard[1024];
 static volatile i32 g_picks;
 static const char *const g_pick_script[] = { "photo.png", "photo.png doc.pdf", "photo.png", "photo.png", "-", "doc.pdf",
                                              "IMG_20261111_120000.jpg", "IMG_20261111_120001.jpg", "VID_20261111_120002.mp4", "photo.png",
-                                             "turned.jpg", "dir:Documents/Picked" };
+                                             "turned.jpg", "dir:Documents/Picked", "-", "save:", "apart:" };
 
 typedef struct pick_job {
     unsigned id;
     int number;                        /* which request of the run, from 0 */
-    char folder[600];
+    char folder[600], name[200];       /* and the name the app proposes for a file to save */
 } pick_job;
 
 /* A PNG of w x h, its rows a gradient: zlib's deflate, the chunks' checksums. The caller frees it. */
@@ -1710,6 +1710,55 @@ static bool write_pick_file(const char *folder, const char *name)
     return ok;
 }
 
+/*
+ * Files the user chose a place for that is in none of the phone's folders (megler_system_host.open_saved): the stand-in's, in a folder of its own
+ * under the word it gave, opened by the operating system's plain calls. And what the app shares (megler_system_host.share), into g_share_heard: its
+ * text, what it is about, and each file by its name with what it begins with.
+ */
+static char *saved_path(const char *path)
+{
+    const char *slash = strchr(path, '/');
+    char *dir = mg_sprintf("%s/chosen-elsewhere", megler_data_dir()), *file;
+    mg_path_mkdirs(dir);
+    file = mg_sprintf("%s/%.*s", dir, slash ? (int)(slash - path) : (int)strlen(path), path);
+    free(dir);
+    return file;
+}
+static MEGLER_CB void *saved_open(void *user, const char *path, int flags, int kind, int *err)
+{
+    char *file = saved_path(path);
+    void *h = mg_host_open_handle(file, flags, kind, err);
+    (void)user;
+    free(file);
+    return h;
+}
+static MEGLER_CB bool saved_remove(void *user, const char *path, int *err)
+{
+    char *file = saved_path(path);
+    bool ok = mg_path_remove(file, err);
+    (void)user;
+    free(file);
+    return ok;
+}
+static char g_share_heard[1024];
+static MEGLER_CB bool system_share(void *user, const megler_share *w)
+{
+    size_t n = strlen(g_share_heard);
+    int i;
+    (void)user;
+    n += (size_t)snprintf(g_share_heard + n, sizeof(g_share_heard) - n, "%s|%s", w->text ? w->text : "-", w->subject ? w->subject : "-");
+    for (i = 0; i < w->file_count && n < sizeof(g_share_heard) - 80; i++) {
+        size_t len = 0;
+        u8 *data = (u8 *)mg_file_read_all(w->files[i], &len);
+        const char *name = strrchr(w->files[i], '/');
+        n += (size_t)snprintf(g_share_heard + n, sizeof(g_share_heard) - n, "|%s %s", name ? name + 1 : w->files[i],
+                              data && len == 5 && !memcmp(data, "noted", 5) ? "noted" : data && len > 8 && !memcmp(data + 1, "PNG", 3) ? "a picture" : "something else");
+        free(data);
+    }
+    mg_strlcpy(g_share_heard + n, ";", sizeof(g_share_heard) - n);
+    return true;
+}
+
 static MG_HOSTCB void pick_answer(void *arg)
 {
     pick_job *job = (pick_job *)arg;
@@ -1728,6 +1777,23 @@ static MG_HOSTCB void pick_answer(void *arg)
     }
     mg_sleep_ns(200000000ull);
     mg_strlcpy(copy, script, sizeof(copy));
+    if (!strcmp(script, "save:") || !strcmp(script, "apart:")) {
+        /* A file the app makes, empty when the answer comes, by the name the app proposed: in the shared storage's Documents, or anywhere else. */
+        const bool apart = script[0] == 'a';
+        char *path = apart ? saved_path("{word-1}/") : NULL, *guest = apart ? NULL : mg_sprintf("/sdcard/Documents/%s", job->name);
+        if (guest) path = mg_fs_host_path(guest);
+        if (path && mg_file_write_all(path, "", 0)) {
+            names[0] = apart ? job->name : guest + sizeof("/sdcard/") - 1;
+            names[1] = "{word-1}";
+            megler_pick_done(job->id, MEGLER_PICK_OK, apart ? 2 : 1, names);
+        } else {
+            megler_pick_done(job->id, MEGLER_PICK_FAILED, 0, NULL);
+        }
+        free(path);
+        free(guest);
+        free(job);
+        return;
+    }
     for (word = copy; strcmp(script, "-") && word && *word && n < 4; word = space ? space + 1 : NULL) {
         space = strchr(word, ' ');
         if (space) *space = 0;
@@ -1767,6 +1833,7 @@ static MEGLER_CB bool system_pick(void *user, const megler_pick_request *r)
     job->id = r->id;
     job->number = (int)mg_atomic_add(&g_picks, 1) - 1;
     mg_strlcpy(job->folder, r->folder, sizeof(job->folder));
+    mg_strlcpy(job->name, r->initial ? r->initial : "", sizeof(job->name));
     t = mg_thread_start(pick_answer, job, 0, "test picker");
     if (!t) {
         free(job);
@@ -2586,7 +2653,12 @@ static bool start(const char *apk, const char *android_root)
     /* The phone's picker and camera, answered by the test for the pickers app and the WebView's file input (system_pick); any
        other app has none here. */
     if (g_pickers_app || g_webview_app) cfg.system.pick = system_pick;
-    g_pick_heard[0] = 0;
+    if (g_pickers_app) {
+        cfg.system.open_saved = saved_open;
+        cfg.system.remove_saved = saved_remove;
+        cfg.system.share = system_share;
+    }
+    g_pick_heard[0] = g_share_heard[0] = 0;
     g_system_heard[0] = 0;
     g_links_heard[0] = 0;
     g_permissions_asked[0] = 0;
@@ -2789,6 +2861,7 @@ static bool start(const char *apk, const char *android_root)
         static mg_apk_info info;
         say("  (megler_run: %s -- the Java driver is started directly)", megler_last_error());
         if (mg_apk_read_info(apk, &info) && !strcmp(info.engine, "java")) {
+            mg_run_saved_files(&cfg.system);
             mg_run_files(megler_data_dir(), megler_storage_dir(), info.package, &cfg.storage);
             g_direct = mg_driver_java.start(&cfg, &info);
             if (g_direct) return true;
@@ -8679,10 +8752,14 @@ static int run_actions(void)
 static int run_pickers(void)
 {
     static const char *const steps[] = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
-                                         "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree" };
+                                         "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
+                                         "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen" };
     static const char heard[] = "0 image/* o0 s1 d0 q-1;0 image/*,application/pdf m0 s0 d0 q-1;0 image/* m5 s1 d0 q-1;0 image/* o0 s1 d0 q-1;"
                                 "0 */* o0 s0 d0 q-1;0 application/pdf o0 s0 d0 q-1;1 image/jpeg o0 s1 d0 q-1;1 image/jpeg o0 s1 d0 q-1;"
-                                "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;3  o0 s0 d0 q-1 iDocuments;";
+                                "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;3  o0 s0 d0 q-1 iDocuments;"
+                                "4 text/plain o0 s0 d0 q-1 inote.txt;4 text/plain o0 s0 d0 q-1 inote 1.5.txt;4 application/json o0 s0 d0 q-1 ibackup_ all.json;";
+    /* (A picture's end of a name in the app's provider, and a file's with what no name of Windows' has and no end that says its type.) */
+    static const char shared[] = "https://example.org/post|About it;-|-|photo-out.jpg a picture|with_ a note.txt noted;";
     char text[160];
     int at = -1, i, asked, stop, made, started, result, resume;
     expect_line("I/PickersTest: onCreate", &at, 120);
@@ -8694,6 +8771,9 @@ static int run_pickers(void)
     expect_line(text, &at, 60);
     say("  the shell was asked: %s", g_pick_heard);
     CHECK(!strcmp(g_pick_heard, heard));
+    say("  and given to share: %s", g_share_heard);
+    CHECK(!strcmp(g_share_heard, shared));
+    CHECK(find_line("I/PickersTest: asked with: Taker|Windows apps|Mail, messages and others|", 0) >= 0);
     /* The first: asked, the window hidden by its picker (onStop) and the screen turned meanwhile, answered; once the window is
        back the activity that asked is made again for the turn, and the result is the new one's, after its onStart and before
        its onResume, as Android hands a relaunched activity its pending result. */
@@ -8725,9 +8805,15 @@ static int run_pickers(void)
     /* The folder (ACTION_OPEN_DOCUMENT_TREE): asked as a folder opening where the app said, answered as a folder, given as a
        tree of the external storage provider -- its name said nowhere of Megler's. */
     CHECK(find_line("java: the app asks for the phone's picker (request 12): a folder, opening in one it names", 0) >= 0);
-    CHECK(find_line("java: the phone's answer to request 12: a folder", 0) >= 0);
+    CHECK(find_line("java: the phone's answer to request 12: a place", 0) >= 0);
     CHECK(find_line("I/MeglerPickers: request 12 (android.intent.action.OPEN_DOCUMENT_TREE of a folder): RESULT_OK, a folder of the phone's storage, "
                     "as a tree of com.android.externalstorage.documents, to megler.test.pickers.Main (request code 21)", 0) >= 0);
+    /* And a place for a file the app makes (ACTION_CREATE_DOCUMENT), in the shared storage and out of it. */
+    CHECK(find_line("java: the app asks for the phone's picker (request 14): a place to save a file of text/plain", 0) >= 0);
+    CHECK(find_line("I/MeglerPickers: request 14 (android.intent.action.CREATE_DOCUMENT of a file to save, text/plain): RESULT_OK, a file made in the phone's storage (.txt), "
+                    "to megler.test.pickers.Main (request code 23)", 0) >= 0);
+    CHECK(find_line("I/MeglerPickers: request 15 (android.intent.action.CREATE_DOCUMENT of a file to save, application/json): RESULT_OK, a file made where the user chose, "
+                    "elsewhere than in it (.json)", 0) >= 0);
     mg_lock_acquire(&g_log_lock);
     for (i = 0; i < g_nlines; i++)
         if ((strstr(g_lines[i], "java: ") || strstr(g_lines[i], "/MeglerPickers: ")) && (strstr(g_lines[i], "photo.png") || strstr(g_lines[i], "doc.pdf") || strstr(g_lines[i], "IMG_") || strstr(g_lines[i], "VID_")
