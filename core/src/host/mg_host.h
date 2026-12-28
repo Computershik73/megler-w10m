@@ -1119,6 +1119,11 @@ MG_HOSTAPI bool mg_file_truncate(mg_file *f, u64 size, int *err);
 MG_HOSTAPI bool mg_file_sync(mg_file *f);
 MG_HOSTAPI bool mg_file_stat(mg_file *f, mg_stat *st);
 /*
+ * Which file it is, whatever its name and however it was opened: the host's number of its volume and its own there. No other file has the two while anything has this one,
+ * a view of it among that; what is at its path by now may be another file (deleted and written again, renamed over, cut under a view). False where the host says none.
+ */
+MG_HOSTAPI bool mg_file_id(mg_file *f, u64 id[2]);
+/*
  * A range of a file's bytes locked for this handle, shared or `exclusive`, as SQLite locks a database: at once or not at all
  * (false with *err MG_E_BUSY when another handle holds a lock there that conflicts -- of another process or of this one, each
  * handle its own as Windows' are). A file system that has no such locks grants every one, and says nothing. Unlocking what

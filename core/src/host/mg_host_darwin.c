@@ -2659,6 +2659,15 @@ bool mg_file_stat(mg_file *f, mg_stat *st)
     return true;
 }
 
+bool mg_file_id(mg_file *f, u64 id[2])
+{
+    mg_sys_stat s;
+    if (mg_sys_fstat(f->fd, &s) != 0 || !s.ino) return false;
+    id[0] = s.dev;
+    id[1] = s.ino;
+    return true;
+}
+
 bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
 {
     mg_sys_stat s;

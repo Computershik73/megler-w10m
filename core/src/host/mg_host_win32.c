@@ -6722,6 +6722,19 @@ static bool stat_handle(HANDLE h, mg_stat *st)
 
 bool mg_file_stat(mg_file *f, mg_stat *st) { return stat_handle(f->h, st); }
 
+/* (Of NTFS and ReFS alone, whose numbers stay a file's own: FAT's is the place of its entry in its folder, which the next file of the name takes.) */
+bool mg_file_id(mg_file *f, u64 id[2])
+{
+    FILE_ID_INFO i;
+    u64 low, high;
+    if (!GetFileInformationByHandleEx(f->h, FileIdInfo, &i, sizeof(i))) return false;
+    memcpy(&low, &i.FileId, sizeof(low));
+    memcpy(&high, (const u8 *)&i.FileId + sizeof(low), sizeof(high));
+    id[0] = i.VolumeSerialNumber ^ high * 0x9E3779B97F4A7C15ull;
+    id[1] = low;
+    return (low | high) != 0;
+}
+
 /*
  * chmod's write bits as Windows' read-only attribute: what an app makes read-only stays so across its starts, and Windows
  * itself refuses to open it for writing. (Removing and replacing such a file clear the attribute first: mg_path_remove,

@@ -3766,6 +3766,14 @@ char *mg_fd_file_path(int fd, u32 *ino)
     return path;
 }
 
+bool mg_fd_file_id(int fd, u64 id[2])
+{
+    gobj *o = fd_get(fd);
+    const bool said = o && o->type == OBJ_FILE && o->file && mg_file_id(o->file, id);
+    if (o) fd_put(o);
+    return said;
+}
+
 i32 mg_fd_pread(int fd, void *buf, u32 n, u64 offset)
 {
     i32 r;
@@ -4409,8 +4417,9 @@ static u32 path_hash(const char *s)
  * for the old one, with the old write-ahead log's index, and from then on every statement failed with "no such table".
  *
  * `g_inos`: the paths, by their hash, whose number is not that hash, few at a time; one is dropped once no open file has
- * its number or the hash (inos_swept, when the list grows). All of it under g_io_lock. A file held only by a mapping,
- * with no descriptor left, is not seen here: its path may get its number again, as every path did before.
+ * its number or the hash (inos_swept, when the list grows). All of it under g_io_lock. A file mapped has its number as an
+ * open one does, with no descriptor left (mg_mmap_has_ino): AndroidX wrote each font to the same temporary file, mapped it,
+ * closed and deleted it, and the next one's mapping was taken for the first's, whose bytes it was given.
  */
 typedef struct ino_named {
     u32 key, ino;
@@ -4445,20 +4454,23 @@ static int ino_open(u32 ino)
     return n;
 }
 
+/* Whether a file that something has -- a descriptor, a mapping -- has the number. */
+static bool ino_had(u32 ino) { return ino_open(ino) || mg_mmap_has_ino(ino); }
+
 static void inos_swept(void)
 {
     i32 i, kept = 0;
     for (i = 0; i < g_ninos; i++) {
-        if (ino_open(g_inos[i].ino) || ino_open(g_inos[i].key)) g_inos[kept++] = g_inos[i];
+        if (ino_had(g_inos[i].ino) || ino_had(g_inos[i].key)) g_inos[kept++] = g_inos[i];
     }
     g_ninos = kept;
 }
 
-/* A number that no open file has, for the path with the hash `key`. */
+/* A number that no file anything has has, for the path with the hash `key`. */
 static u32 ino_fresh(u32 key)
 {
     u32 ino;
-    do ino = key ^ (++g_inos_made * 2654435761u); while (!ino || ino == key || ino_open(ino));
+    do ino = key ^ (++g_inos_made * 2654435761u); while (!ino || ino == key || ino_had(ino));
     return ino;
 }
 
@@ -4495,7 +4507,7 @@ bool mg_fs_host_file_open(const char *host_path)
 }
 
 /*
- * The name at the host path `h` is gone (unlink; `g`, the guest's name of it): a file still open there keeps its number,
+ * The name at the host path `h` is gone (unlink; `g`, the guest's name of it): a file still open or mapped keeps its number,
  * and the path has a new one. A database's is said: not its write-ahead log's or the index of that, which SQLite unlinks
  * with their descriptors open whenever the last connection closes.
  */
@@ -4506,14 +4518,14 @@ static void file_unlinked(const char *h, const char *g)
     exec_set(h, false);
     mg_lock_acquire(&g_io_lock);
     open = ino_open(ino_of_key(key));
-    if (open) inos_set(key, ino_fresh(key));
+    if (open || mg_mmap_has_ino(ino_of_key(key))) inos_set(key, ino_fresh(key));
     mg_lock_release(&g_io_lock);
     if (open && db_file(g) == 1 && db_line()) mg_warn("files: the database %s was unlinked while %d descriptor(s) of it are open", g, open);
 }
 
 /*
- * The host path `a` was renamed to `b`. An open file that was at `a` is at `b` now, with its number, and `a` has a new
- * one; a file that was at `b` and is still open is at no path any more, and `b` has another number than its.
+ * The host path `a` was renamed to `b`. An open (or mapped) file that was at `a` is at `b` now, with its number, and `a` has
+ * a new one; a file that was at `b` and is still open or mapped is at no path any more, and `b` has another number than its.
  */
 static void file_renamed(const char *a, const char *b, const char *ga, const char *gb)
 {
@@ -4523,10 +4535,10 @@ static void file_renamed(const char *a, const char *b, const char *ga, const cha
     mg_lock_acquire(&g_io_lock);
     ia = ino_of_key(ka);
     moved = ino_open(ia);
-    if (moved) {
+    if (moved || mg_mmap_has_ino(ia)) {
         inos_set(kb, ia);
         inos_set(ka, ino_fresh(ka));
-    } else if ((replaced = ino_open(ino_of_key(kb))) != 0) {
+    } else if ((replaced = ino_open(ino_of_key(kb))) != 0 || mg_mmap_has_ino(ino_of_key(kb))) {
         inos_set(kb, ino_fresh(kb));
     }
     mg_lock_release(&g_io_lock);

@@ -6337,6 +6337,127 @@ out:
 }
 
 /*
+ * Another file under the name of one that is mapped, with no descriptor of the old one left: AndroidX's TypefaceCompatUtil writes
+ * each font into the same temporary file, maps it and deletes it. A mapping of the new file has the new file's bytes, not the view
+ * of the old one there was (mg_libc_mem.c, view_again and cow_again, went by the path and the number, and the number was the path's
+ * again once no descriptor had it), and its number is another. However the file was changed for the other: deleted, renamed over,
+ * cut to nothing or shortened under its view. A writable shared mapping of the old file is not written with the new one's bytes.
+ */
+static void test_mmap_other_file(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*close_fn)(int);
+    typedef int (*open_fn)(const char *, int, ...);
+    typedef int (*unlink_fn)(const char *);
+    typedef int (*rename_fn)(const char *, const char *);
+    typedef int (*ftruncate_fn)(int, goff);
+    typedef gssize (*write_fn)(int, const void *, size_t);
+    enum { READ = 1, WRITE = 2, SHARED = 0x01, PRIVATE = 0x02, PAGE = 4096, LEN = 3 * 4096 - 100, FILES = 4 };
+    static const char *const how[] = { "deleted and written again", "another renamed over it", "cut to nothing and written again", "shortened and written again" };
+    static const char *const kinds[] = { "shared", "the runtime's private one" };
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    unlink_fn unlink_ = (unlink_fn)mg_bionic_find("unlink");
+    rename_fn rename_ = (rename_fn)mg_bionic_find("rename");
+    ftruncate_fn ftruncate_ = (ftruncate_fn)mg_bionic_find("ftruncate");
+    write_fn write_ = (write_fn)mg_bionic_find("write");
+    const char *const name = "/data/data/megler.otherfile.test/temp", *const other = "/data/data/megler.otherfile.test/temp-other";
+    char *dir = mg_sprintf("%s/other-file", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN);
+    int way, kind, i, k, fd;
+    say("mmap: another file under the name of one that is mapped has its own bytes");
+#define MAPPED(x) ((x) && (x) != (u8 *)(mg_addr)-1)
+#define OF_FILE(p, n) ((p)[0] == (u8)(n) && (p)[PAGE + 7] == (u8)((n) + PAGE + 7) && (p)[LEN - 1] == (u8)((n) + LEN - 1))
+    CHECK(mg_path_mkdirs(dir));
+    mg_fs_mount("/data/data/megler.otherfile.test", dir);
+    CHECK(open_ && mmap_ && munmap_ && close_ && unlink_ && rename_ && ftruncate_ && write_);
+    if (!open_ || !mmap_ || !munmap_ || !close_ || !unlink_ || !rename_ || !ftruncate_ || !write_) goto out;
+    mg_mmap_set_cow_any(1);
+    mg_mmap_set_cow_own(0);
+    for (kind = 0; kind < 2; kind++)
+        for (way = 0; way < (int)MG_COUNT(how); way++) {
+            u8 *at[FILES] = { NULL, NULL, NULL, NULL }, *again;
+            u32 ino[FILES] = { 0, 0, 0, 0 };
+            int right = 0, kept = 0, numbers = 0;
+            for (k = 0; k < FILES; k++) {
+                char *path = NULL;
+                for (i = 0; i < LEN; i++) data[i] = (u8)(k + 1 + i);
+                fd = open_(way == 1 && k ? other : name, 0102 | (way == 3 ? 0 : 01000), 0600);             /* O_RDWR | O_CREAT, and O_TRUNC */
+                CHECK(fd >= 0);
+                if (fd < 0) break;
+                if (way == 3 && k) CHECK(ftruncate_(fd, 5) == 0);
+                CHECK(write_(fd, data, LEN) == LEN);
+                close_(fd);
+                if (way == 1 && k) CHECK(rename_(other, name) == 0);
+                fd = open_(name, 0);
+                CHECK(fd >= 0);
+                if (fd < 0) break;
+                at[k] = (u8 *)mmap_(NULL, LEN, READ, kind ? PRIVATE : SHARED, fd, 0);
+                path = mg_fd_file_path(fd, &ino[k]);
+                free(path);
+                close_(fd);
+                CHECK(MAPPED(at[k]));
+                if (MAPPED(at[k]) && OF_FILE(at[k], k + 1)) right++;
+                if (way == 0) CHECK(unlink_(name) == 0);
+            }
+            /* What each has afterwards: its own file's bytes still, where that file is another one than the next (one cut under a view is the same file to Linux: it may have either). */
+            for (k = 0; k < FILES; k++) if (MAPPED(at[k]) && OF_FILE(at[k], k + 1)) kept++;
+            for (k = 1; k < FILES; k++) if (ino[k] && ino[k] != ino[k - 1]) numbers++;
+            CHECK(right == FILES);
+            if (way < 2) CHECK(kept == FILES && numbers == FILES - 1);
+            /* The same file mapped again is still the one view. */
+            again = NULL;
+            if (way) {
+                fd = open_(name, 0);
+                CHECK(fd >= 0);
+                again = fd >= 0 ? (u8 *)mmap_(NULL, LEN, READ, kind ? PRIVATE : SHARED, fd, 0) : NULL;
+                if (fd >= 0) close_(fd);
+                CHECK(MAPPED(again) && OF_FILE(again, FILES));
+                CHECK(again == at[FILES - 1]);
+            }
+            say("  %s, %s: %d of %d have the file's own bytes, %d still have them after the others, %d of %d numbers are new%s", kinds[kind], how[way], right, FILES, kept, numbers,
+                FILES - 1, !way ? "" : again == at[FILES - 1] ? "; mapped again it is the one view" : "; mapped again it is ANOTHER view");
+            if (MAPPED(again)) CHECK(munmap_(again, LEN) == 0);
+            for (k = 0; k < FILES; k++) if (MAPPED(at[k])) CHECK(munmap_(at[k], LEN) == 0);
+            unlink_(name);
+        }
+    mg_mmap_set_cow_any(0);
+    mg_mmap_set_cow_own(-1);
+    /* A writable shared mapping, its descriptor closed and its file deleted: what is written to the next file of the name is not its. */
+    {
+        u8 *old = NULL, *next = NULL;
+        for (i = 0; i < LEN; i++) data[i] = (u8)(1 + i);
+        fd = open_(name, 0102 | 01000, 0600);
+        CHECK(fd >= 0 && write_(fd, data, LEN) == LEN);
+        old = fd >= 0 ? (u8 *)mmap_(NULL, LEN, READ | WRITE, SHARED, fd, 0) : NULL;
+        if (fd >= 0) close_(fd);
+        CHECK(MAPPED(old) && OF_FILE(old, 1) && unlink_(name) == 0);
+        fd = open_(name, 0102 | 01000, 0600);
+        for (i = 0; i < LEN; i++) data[i] = (u8)(2 + i);
+        CHECK(fd >= 0 && ftruncate_(fd, LEN) == 0);
+        next = fd >= 0 ? (u8 *)mmap_(NULL, LEN, READ | WRITE, SHARED, fd, 0) : NULL;
+        CHECK(MAPPED(next));
+        CHECK(fd >= 0 && write_(fd, data, LEN) == LEN);
+        if (fd >= 0) close_(fd);
+        CHECK(MAPPED(old) && OF_FILE(old, 1));
+        CHECK(MAPPED(next) && OF_FILE(next, 2));
+        say("  a writable shared mapping of a deleted file: %s; one of the next file of its name: %s", MAPPED(old) && OF_FILE(old, 1) ? "its own bytes" : "NOT its own bytes",
+            MAPPED(next) && OF_FILE(next, 2) ? "what was written to that" : "NOT what was written to that");
+        if (MAPPED(old)) CHECK(munmap_(old, LEN) == 0);
+        if (MAPPED(next)) CHECK(munmap_(next, LEN) == 0);
+        unlink_(name);
+    }
+#undef OF_FILE
+#undef MAPPED
+out:
+    free(data);
+    free(dir);
+}
+
+/*
  * An oat file loaded as ART's ElfFile loads one -- a reservation of no access (an ashmem region mapped privately), then its
  * segments over it with MAP_PRIVATE | MAP_FIXED at their offsets, .rodata read-only and .text read and run, the .bss
  * anonymous and the dynamic sections past them -- is a view of the file as far as its segments lie in it as in memory
@@ -23137,6 +23258,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_cow", test_mmap_cow(scratch));
     GROUP("mmap_cow_runs", test_mmap_cow_runs(scratch));
     GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
+    GROUP("mmap_other_file", test_mmap_other_file(scratch));
     GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
     GROUP("mmap_read_only", test_mmap_read_only());
     GROUP("export_near", test_export_near());

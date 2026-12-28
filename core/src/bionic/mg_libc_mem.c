@@ -1532,6 +1532,8 @@ typedef struct region {
     u64 path_offset;
     u8 path_prot;
     bool path_shared;
+    /* Which file of the host's a view is of (mg_file_id), whatever is at its path by now; zeros where the host does not say. */
+    u64 file_id[2];
     /*
      * A private mapping of shared memory: the region's name (ashmem's, malloc'd; NULL for none), for the census alone -- ART
      * maps each of its spaces so ("dalvik-main space", "dalvik-LinearAlloc", "dalvik-data-code-cache"), and the census said
@@ -1542,12 +1544,22 @@ typedef struct region {
 } region;
 
 /*
+ * The numbers (st_ino) of the files that were ever mapped, by their low bits: most files a program deletes or renames never
+ * were, and the list of the mappings is not gone through for those (mg_mmap_has_ino).
+ */
+static volatile u8 g_mapped_inos[4096];
+
+static void ino_mapped(u32 ino) { g_mapped_inos[ino & 4095] = 1; }
+
+/*
  * A new region's file (region.path): the guest path of the regular file `fd` names, NULL for anything else. Taken before
  * the region goes into the list, out of the mappings' lock: the descriptors' lock is never taken under it.
  */
 static void region_name(region *r, int fd, u64 offset, int prot, int flags)
 {
     r->path = mg_fd_file_path(fd, &r->path_ino);
+    if (r->path) ino_mapped(r->path_ino);
+    if (r->path && r->view && !mg_fd_file_id(fd, r->file_id)) r->file_id[0] = r->file_id[1] = 0;
     r->path_offset = offset;
     r->path_prot = (u8)(prot & 7);
     r->path_shared = (flags & G_MAP_SHARED) != 0;
@@ -2267,6 +2279,16 @@ void mg_mem_write_back_hold(bool on)
 {
     if (on) write_back_lock();
     else write_back_unlock();
+}
+
+bool mg_mmap_has_ino(u32 ino)
+{
+    const region *r;
+    if (!g_mapped_inos[ino & 4095]) return false;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r && !(r->path && r->path_ino == ino) && !(r->file && (u32)mg_fd_held_key(r->file) == ino); r = r->next) {}
+    mg_lock_release(&g_region_lock);
+    return r != NULL;
 }
 
 /* `r`, if it is still in the list with its `serial`: a region looked at under the lock before, which may have gone since. Under the lock. */
@@ -3178,14 +3200,19 @@ static void region_maker(region *r, mg_addr caller);
  * app's has already, all its pages still mapped, now gets that view's address; the view goes when the last mapping that
  * has it does (region_release). Read-only, the view is the same for both whatever the file does, as two views of it would
  * be; a view is never made writable (mprotect). NULL where there is none: a view of its own is made.
+ *
+ * The file is known by the host's own number of it (mg_file_id), not by its path: another file written under the name of one
+ * that is still mapped, of as many pages, was given the old one's view, and read as the old one from then on -- AndroidX's
+ * fonts, each written to the same temporary file, mapped and deleted. Where the host has no such number no view is shared.
  */
 static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_addr caller)
 {
     region *r, *again;
     u32 ino = 0;
+    u64 id[2];
     char *path;
     volatile i32 *users;
-    if ((prot & 7) != G_PROT_READ) return NULL;
+    if ((prot & 7) != G_PROT_READ || !mg_fd_file_id(fd, id)) return NULL;
     path = mg_fd_file_path(fd, &ino);
     if (!path) return NULL;
     again = (region *)mg_alloc(sizeof(*again));
@@ -3193,8 +3220,8 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
     region_maker(again, caller);
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next)
-        if (r->view && !r->cow && !r->oat && r->path && r->path_prot == G_PROT_READ && r->path_ino == ino && r->path_offset == offset && r->size == size &&
-            (size_t)r->live_pages * MG_PAGE == size && !strcmp(r->path, path))
+        if (r->view && !r->cow && !r->oat && r->path && r->path_prot == G_PROT_READ && r->file_id[1] == id[1] && r->file_id[0] == id[0] && r->path_offset == offset &&
+            r->size == size && (size_t)r->live_pages * MG_PAGE == size)
             break;
     if (r) {
         if (!r->view_users) {
@@ -3215,6 +3242,9 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
         again->path_offset = offset;
         again->path_prot = (u8)(prot & 7);
         again->path_shared = (flags & G_MAP_SHARED) != 0;
+        again->file_id[0] = id[0];
+        again->file_id[1] = id[1];
+        ino_mapped(ino);
         region_link(again);
         mg_atomic_add(&g_views_again, 1);
     }
@@ -3235,7 +3265,7 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
  * views once its ":fbns" process had started, and the process ran out of addresses 20 s later (issue #296, 0.1.0.957);
  * Facebook's and the Play Store's scopes the same. On Android each process maps them into an address space of its own.
  *
- * So such a mapping whose bytes -- the file, its offset and length -- a copy-on-write view of the app's has already, all its
+ * So such a mapping whose bytes -- the file (mg_file_id's, as view_again's), its offset and length -- a copy-on-write view of the app's has already, all its
  * pages mapped and none of them made a copy of its own (cow_written), while no mapping that has it may be written
  * (cow_write: each DexFile made read-only), gets that view's address; the view goes when the last mapping that has it does
  * (region_release), as view_again's. What the new mapping reads is the file's bytes, as its own view's would be. Both are the
@@ -3264,10 +3294,11 @@ static u8 *cow_again(int fd, u64 offset, size_t size, int prot, int flags, mg_ad
 {
     region *r, *s, *again;
     u32 ino = 0;
+    u64 id[2];
     char *path;
     volatile i32 *users;
     if (g_cow_own < 0) g_cow_own = mg_flag("mmap-cow-own-views") ? 1 : 0;
-    if (g_cow_own || t_cow_writer > 0 || (prot & G_PROT_EXEC)) return NULL;
+    if (g_cow_own || t_cow_writer > 0 || (prot & G_PROT_EXEC) || !mg_fd_file_id(fd, id)) return NULL;
     path = mg_fd_file_path(fd, &ino);
     if (!path) return NULL;
     again = (region *)mg_alloc(sizeof(*again));
@@ -3275,8 +3306,8 @@ static u8 *cow_again(int fd, u64 offset, size_t size, int prot, int flags, mg_ad
     region_maker(again, caller);
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next) {
-        if (!r->cow || r->cow_written || !r->view || r->noaccess || !r->path || r->path_shared || r->path_ino != ino || r->path_offset != offset ||
-            r->size != size || (size_t)r->live_pages * MG_PAGE != size || strcmp(r->path, path))
+        if (!r->cow || r->cow_written || !r->view || r->noaccess || !r->path || r->path_shared || r->file_id[1] != id[1] || r->file_id[0] != id[0] ||
+            r->path_offset != offset || r->size != size || (size_t)r->live_pages * MG_PAGE != size)
             continue;
         /* (Every mapping that has the view read-only, none of it written: see the top.) */
         for (s = g_regions; s && !(s->view == r->view && (s->cow_write || s->cow_written || s->noaccess)); s = s->next) {}
@@ -3303,6 +3334,9 @@ static u8 *cow_again(int fd, u64 offset, size_t size, int prot, int flags, mg_ad
         again->path_offset = offset;
         again->path_prot = (u8)(prot & 7);
         again->path_shared = false;
+        again->file_id[0] = id[0];
+        again->file_id[1] = id[1];
+        ino_mapped(ino);
         region_link(again);
         mg_atomic_add(&g_cow_again, 1);
     }
@@ -3345,6 +3379,7 @@ static bool fixed_file_join(u8 *p, size_t len, int prot, int fd, u64 offset)
     mg_lock_acquire(&g_region_lock);
     r = region_of(p);
     if (r && !r->view && p == r->base && !r->file) {
+        ino_mapped((u32)mg_fd_held_key(held));
         r->file = held;
         held = NULL;
         with_file_add(r);
@@ -5074,6 +5109,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             mg_lock_acquire(&g_region_lock);
             r = region_of(p);
             if (r && !r->file) {
+                if (held) ino_mapped((u32)mg_fd_held_key(held));
                 r->file = held;
                 held = NULL;
                 r->file_offset = offset;
@@ -5549,7 +5585,7 @@ static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
 {
     void *held = NULL, *p;
     char *path = NULL, *host;
-    u64 offset = 0;
+    u64 offset = 0, was[2] = { 0, 0 }, id[2];
     u32 ino = 0;
     int prot = G_PROT_READ, fd = -1;
     region *r;
@@ -5562,6 +5598,8 @@ static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
     } else if (r && r->view && r->path && r->path_shared) {
         path = mg_strdup(r->path);
         ino = r->path_ino;
+        was[0] = r->file_id[0];
+        was[1] = r->file_id[1];
         offset = r->path_offset + (u64)(old - r->base);
         prot = r->path_prot;
     }
@@ -5574,6 +5612,11 @@ static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
         host = mg_fs_host_path(path);
         fd = host ? mg_fd_open_host(host, MG_O_READ | (prot & G_PROT_WRITE ? MG_O_WRITE : 0)) : -1;
         free(host);
+        /* (Another file is at its path by now.) */
+        if (fd >= 0 && was[1] && mg_fd_file_id(fd, id) && (id[0] != was[0] || id[1] != was[1])) {
+            mg_fd_close(fd);
+            fd = -1;
+        }
     }
     if (fd < 0) {
         free(path);
