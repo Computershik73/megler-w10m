@@ -3401,6 +3401,7 @@ public class Main extends Activity {
         step("animated-pictures", () -> (detail = Pictures.decoded()).equals(Pictures.DECODED));
         step("shaders-and-points", () -> (detail = Pictures.shaders()).equals(Pictures.SHADERS));
         step("photo-turned", () -> (detail = Pictures.turned()).equals(Pictures.TURNED));
+        step("picture-by-descriptor", () -> (detail = Pictures.byDescriptor(this)).equals(Pictures.BY_DESCRIPTOR));
         step("movie", () -> (detail = Pictures.movie()).equals(Pictures.movieWanted()));
         step("pdf-pages", () -> (detail = Pictures.pages(this)).equals(Pictures.PAGES));
         step("sound-effects", () -> (detail = Sounds.effects(this)).equals(Sounds.EFFECTS));

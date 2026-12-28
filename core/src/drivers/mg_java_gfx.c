@@ -2585,6 +2585,14 @@ N(G_bmDecode)
     c->ret.j = handle(b);
 }
 
+/* (byte[] data, int n) -> boolean: whether a picture has alpha, by the first n bytes of its file */
+N(G_bmAlpha)
+{
+    const u8 *data = (const u8 *)elements(c->args[0].l, 'B', 1);
+    const u32 all = length_of(c->args[0].l), n = c->args[1].i < 0 ? 0 : (u32)c->args[1].i < all ? (u32)c->args[1].i : all;
+    c->ret.z = data && n && mg_java_picture_alpha(data, n);
+}
+
 /*
  * PDF files (megler.Pdf, for android.graphics.pdf.PdfRenderer): the shell's pages.
  *
@@ -7557,6 +7565,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "bmOpaque", "(J)V", G_bmOpaque },
     { "megler/Gfx", "bmAddress", "(J)J", G_bmAddress },
     { "megler/Gfx", "bmDecode", "([BIII[IZ)J", G_bmDecode },
+    { "megler/Gfx", "bmAlpha", "([BI)Z", G_bmAlpha },
     { "megler/Gfx", "bmDecodePart", "([BII[I)J", G_bmDecodePart },
     { "megler/Pdf", "open", "([B[B[I)J", Pdf_open },
     { "megler/Pdf", "page", "(JI[F)Z", Pdf_page },

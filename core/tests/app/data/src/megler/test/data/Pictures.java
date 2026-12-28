@@ -3,8 +3,10 @@ package megler.test.data;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
 import android.graphics.Matrix;
 import android.graphics.Movie;
@@ -129,6 +131,71 @@ final class Pictures {
         return b.toString();
     }
     static final String SHADERS = "ffffffff ff806000 800000ff 0 ff00ff00true ff00ff00true";
+
+    private static BitmapFactory.Options sizing() {
+        final BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        return o;
+    }
+    private static String said(BitmapFactory.Options o) {
+        return o.outWidth + "x" + o.outHeight + " " + o.outMimeType + (o.outColorSpace == null ? "" : o.outColorSpace == ColorSpace.get(ColorSpace.Named.SRGB) ? " sRGB" : " ?");
+    }
+    /**
+     * A picture by a descriptor of its file: its size first and itself next by the same one, which stays where it stands; a stream marked, asked for the size and gone back to; what is no picture;
+     * and the sizes of a photograph past its notes, of a WebP and a GIF by their beginnings alone.
+     */
+    static String byDescriptor(Activity a) throws Exception {
+        final StringBuilder b = new StringBuilder();
+        final java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+        final Bitmap of = Bitmap.createBitmap(60, 40, Bitmap.Config.ARGB_8888);
+        of.eraseColor(0xff3366cc);
+        of.compress(Bitmap.CompressFormat.PNG, 100, png);
+        final File f = new File(a.getCacheDir(), "by-descriptor");
+        try (FileOutputStream o = new FileOutputStream(f)) {
+            o.write(new byte[17]);
+            o.write(png.toByteArray());
+            o.write(new byte[1 << 20]);
+        }
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r")) {
+            for (int from : new int[] { 17, 0 }) {
+                r.seek(from);
+                final BitmapFactory.Options o = sizing();
+                b.append(BitmapFactory.decodeFileDescriptor(r.getFD(), null, o) == null ? "" : "?").append(said(o)).append(" at ").append(r.getFilePointer());
+                o.inJustDecodeBounds = false;
+                final Bitmap p = BitmapFactory.decodeFileDescriptor(r.getFD(), null, o);
+                b.append(p == null ? " none" : " " + p.getWidth() + " " + Integer.toHexString(p.getPixel(5, 5))).append(" at ").append(r.getFilePointer()).append("; ");
+            }
+        }
+        final int[] taken = { 0 };
+        final java.io.InputStream file = new java.io.FileInputStream(f) {
+            @Override public int read(byte[] d, int at, int n) throws IOException { final int got = super.read(d, at, n); taken[0] += Math.max(0, got); return got; }
+        };
+        try (java.io.InputStream in = new java.io.BufferedInputStream(file, 1024)) {
+            in.skip(17);
+            in.mark(1 << 16);
+            final BitmapFactory.Options o = sizing();
+            BitmapFactory.decodeStream(in, null, o);
+            b.append(o.outWidth).append(taken[0] <= 1 << 16 ? " of a little; " : " of much; ");
+            in.reset();
+            final Bitmap p = BitmapFactory.decodeStream(in);
+            b.append(p == null ? "none" : p.getWidth() + "").append("; ");
+        }
+        final byte[] jpeg = new byte[200000], webp = new byte[20000], gif = new byte[20000];
+        final ByteBuffer j = ByteBuffer.wrap(jpeg);
+        j.putShort((short) 0xffd8).putShort((short) 0xffe1).putShort((short) 60000).position(4 + 60000);
+        j.putShort((short) 0xffe2).putShort((short) 65535).position(4 + 60000 + 2 + 65535);
+        j.putShort((short) 0xffc4).putShort((short) 4).putShort((short) 0).putShort((short) 0xffc2).putShort((short) 17).put((byte) 8).putShort((short) 3000).putShort((short) 4000);
+        ByteBuffer.wrap(webp).put("RIFF....WEBPVP8X....".getBytes("US-ASCII")).putInt(0x10000000).put(new byte[] { 0x57, 2, 0, (byte) 0x8f, 1, 0 });
+        ByteBuffer.wrap(gif).put("GIF89a".getBytes("US-ASCII")).put(new byte[] { 0x40, 1, (byte) 0xf0, 0 });
+        for (byte[] d : new byte[][] { jpeg, webp, gif }) {
+            final BitmapFactory.Options o = sizing();
+            BitmapFactory.decodeStream(new java.io.ByteArrayInputStream(d), null, o);
+            b.append(said(o)).append("; ");
+        }
+        return b.toString();
+    }
+    static final String BY_DESCRIPTOR = "60x40 image/png sRGB at 17 60 ff3366cc at 17; -1x-1 null at 0 none at 0; 60 of a little; 60; "
+        + "4000x3000 image/jpeg sRGB; 600x400 image/webp sRGB; 320x240 image/gif sRGB; ";
 
     /**
      * How a camera was held, by what its photo says of itself, for ImageDecoder, which turns it: read out of a JPEG's and a WebP's Exif, either way round; and where the picture's corners go then.
