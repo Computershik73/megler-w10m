@@ -390,7 +390,7 @@
   "settings.language.next": "Die Bildschirme von Megler sind ab dem nächsten Start auf {language}: Schließen Sie Megler und öffnen Sie es erneut.",
   "settings.render": "Rendergröße",
   "settings.render.960": "Am leichtesten: für Telefone mit schwacher GPU",
-  "settings.render.1280": "Standard: 720p auf einem 16:9-Bildschirm",
+  "settings.render.1280": "720p auf einem 16:9-Bildschirm",
   "settings.render.1600": "Schärfer, etwa anderthalbmal so viele Pixel",
   "settings.render.native": "Nativ",
   "settings.render.native.detail": "Die eigenen Pixel des Bildschirms",

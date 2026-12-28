@@ -375,7 +375,7 @@
   "settings.language.next": "从下次启动起，Megler 的界面将使用 {language}：请关闭 Megler 并重新打开。",
   "settings.render": "渲染尺寸",
   "settings.render.960": "最轻：适用于 GPU 吃力的手机",
-  "settings.render.1280": "默认：在 16:9 屏幕上为 720p",
+  "settings.render.1280": "在 16:9 屏幕上为 720p",
   "settings.render.1600": "更清晰，像素约多一半",
   "settings.render.native": "原生",
   "settings.render.native.detail": "屏幕自身的像素",

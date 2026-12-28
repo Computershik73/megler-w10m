@@ -375,7 +375,7 @@
   "settings.language.next": "Các màn hình của Megler sẽ là {language} từ lần khởi động tới: hãy đóng Megler và mở lại.",
   "settings.render": "Kích thước kết xuất",
   "settings.render.960": "Nhẹ nhất: cho điện thoại có GPU yếu",
-  "settings.render.1280": "Mặc định: 720p trên màn hình 16:9",
+  "settings.render.1280": "720p trên màn hình 16:9",
   "settings.render.1600": "Sắc nét hơn, nhiều hơn khoảng một nửa số điểm ảnh",
   "settings.render.native": "Gốc",
   "settings.render.native.detail": "Đúng số điểm ảnh của màn hình",

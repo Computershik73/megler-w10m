@@ -7,8 +7,8 @@
 // The touch layer always measures y down from the top of the picture.
 //
 // The surface the app draws to is the panel's size in pixels, capped so the
-// longer side is at most the Render Size setting (1280 by default): a phone
-// panel of 2560x1440 is four times the pixels of 1280x720, for a GPU of the
+// longer side is at most the Render Size setting (by default 1280, Native on a
+// PC): a phone panel of 2560x1440 is four times the pixels of 1280x720, for a GPU of the
 // games' own day. The swap chain is scaled back up to the panel.
 //
 // Which way up: the app says how it wants the screen held -- its manifest's
@@ -621,10 +621,8 @@ private:
         turnWindow();
     }
 
-    /// A window that does not turn by itself (a PC's) and is not of the shape the app asks for is resized to it
-    /// (ApplicationView::TryResizeView), as Chrome OS does: to the size it last had of that shape, else a large one lying
-    /// down and a phone's upright. Once for each wish, and never a window in full-screen mode or an
-    /// Xbox's; where Windows will not, the app's surface is a strip in it (areaFor).
+    /// A PC's window of the wrong shape is resized as Chrome OS does it, to the size it last had of the shape asked for. Once
+    /// for each wish, never in full-screen mode; where Windows will not, the app's surface is a strip in it (areaFor).
     void turnWindow() {
         if (platform::isMobile() || platform::isXbox() || !host_ || turnedFor_ == wish_) return;
         const double width = host_.ActualWidth(), height = host_.ActualHeight();
@@ -639,8 +637,9 @@ private:
             auto kept = winrt::Windows::Storage::ApplicationData::Current().LocalSettings().Values();
             kept.Insert(bounds.Width > bounds.Height ? L"windowWide" : L"windowTall",
                         winrt::box_value(winrt::Windows::Foundation::Size(bounds.Width, bounds.Height)));
-            const auto size = winrt::unbox_value_or<winrt::Windows::Foundation::Size>(
-                kept.TryLookup(wide ? L"windowWide" : L"windowTall"), wide ? windowShape::landscape() : windowShape::portrait());
+            // (It may have been kept maximized, or on a larger screen.)
+            const auto size = windowShape::fitted(winrt::unbox_value_or<winrt::Windows::Foundation::Size>(
+                kept.TryLookup(wide ? L"windowWide" : L"windowTall"), wide ? windowShape::landscape() : windowShape::portrait()));
             const bool turned = view.TryResizeView(size);
             shellLog::write(format("player: the window, %.0fx%.0f DIPs, is made %.0fx%.0f for the app's wish (%d): %s", double(bounds.Width), double(bounds.Height),
                                    double(size.Width), double(size.Height), wish_, turned ? "done" : "Windows would not; the app's surface is a strip of its shape in it"));
@@ -760,7 +759,7 @@ private:
         if (keyboardRefocus_) shellLog::write("player: the flag keyboard-refocus: the text service's focus is left and taken again whenever the app asks for the keyboard");
         if (files::exists(flags + L"trace-keyboard")) openKeyboardTrace("the flag trace-keyboard");
         const int cap = measure && files::exists(flags + L"render-960")
-            ? 960 : settings::getInt(settings::renderCap, settings::renderCapDefault);
+            ? 960 : settings::getInt(settings::renderCap, settings::renderCapDefaultFor(platform::isPc()));
         const double longer = std::max(pixelWidth, pixelHeight);
         const double shrink = cap > 0 && longer > cap ? cap / longer : 1.0;
         // (Even sizes: some engines halve their buffers.)

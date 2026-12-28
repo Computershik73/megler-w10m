@@ -390,7 +390,7 @@
   "settings.language.next": "As telas do Megler ficam em {language} a partir da próxima abertura: feche o Megler e abra-o de novo.",
   "settings.render": "Tamanho de renderização",
   "settings.render.960": "O mais leve: para telefones cuja GPU sofre",
-  "settings.render.1280": "O padrão: 720p numa tela 16:9",
+  "settings.render.1280": "720p numa tela 16:9",
   "settings.render.1600": "Mais nítido, cerca de metade a mais de pixels",
   "settings.render.native": "Nativo",
   "settings.render.native.detail": "Os próprios pixels da tela",

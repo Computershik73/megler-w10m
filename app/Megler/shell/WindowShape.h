@@ -1,15 +1,22 @@
-// A PC's window's two shapes: a new window's (App.cpp, sizeNewWindow) and a turned one's (ui/PlayerScreen.cpp, turnWindow).
+// A PC's window's two shapes.
 #pragma once
 
 #include <algorithm>
 
 namespace megler::app::windowShape {
 
-inline winrt::Windows::Foundation::Size portrait() {
-    return {500, 760};
+/// 80 DIPs are left for the title bar and the taskbar.
+inline winrt::Windows::Foundation::Size fitted(winrt::Windows::Foundation::Size size) {
+    const auto screen = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView();
+    const double scale = screen.RawPixelsPerViewPixel();
+    return {std::min(size.Width, float(screen.ScreenWidthInRawPixels() / scale)),
+            std::min(size.Height, float(screen.ScreenHeightInRawPixels() / scale - 80))};
 }
 
-/// 1280 x 720 DIPs, less on a screen that cannot hold it.
+inline winrt::Windows::Foundation::Size portrait() {
+    return fitted({500, 760});
+}
+
 inline winrt::Windows::Foundation::Size landscape() {
     const auto screen = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView();
     const double scale = screen.RawPixelsPerViewPixel();
