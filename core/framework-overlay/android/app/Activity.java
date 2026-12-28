@@ -418,6 +418,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             for (int i = 0; i < mManagedDialogs.size(); i++) { Dialog d = mManagedDialogs.valueAt(i); if (d.isShowing()) d.dismiss(); }
             mManagedDialogs = null;
         }
+        if (mSearchManager != null) mSearchManager.stopSearch();
         for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivityDestroyed(this);
     }
     protected void onSaveInstanceState(Bundle out) {
@@ -610,6 +611,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             if (mPrintManager == null) mPrintManager = new android.print.PrintManager(this);
             return mPrintManager;
         }
+        if (SEARCH_SERVICE.equals(name)) return searchManager();
         return super.getSystemService(name);
     }
     public final boolean requestWindowFeature(int f) { return getWindow().requestFeature(f); }
@@ -896,8 +898,17 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void startLockTask() {}
     public void stopLockTask() {}
     public void setDisablePreviewScreenshots(boolean d) {}
-    public void triggerSearch(String q, Bundle d) {}
-    public void startSearch(String q, boolean s, Bundle d, boolean g) {}
+    /*
+     * The app's search: Android's search dialog over this activity, whose query goes to the activity its description names (SearchManager, SearchDialog, megler.Searchables). None
+     * was opened until 2026-12-29.
+     */
+    private SearchManager mSearchManager;
+    private SearchEvent mSearchEvent;
+    private SearchManager searchManager() { if (mSearchManager == null) mSearchManager = new SearchManager(this, null); return mSearchManager; }
+    public void triggerSearch(String query, Bundle appSearchData) { searchManager().triggerSearch(query, getComponentName(), appSearchData); }
+    public void startSearch(String initialQuery, boolean selectInitialQuery, Bundle appSearchData, boolean globalSearch) {
+        searchManager().startSearch(initialQuery, selectInitialQuery, getComponentName(), appSearchData, globalSearch);
+    }
     public void takeKeyEvents(boolean b) {}
     public void registerScreenCaptureCallback(java.util.concurrent.Executor e, ScreenCaptureCallback cb) {}
     public void unregisterScreenCaptureCallback(ScreenCaptureCallback cb) {}
@@ -951,8 +962,14 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (isTaskRoot()) { megler.AppRunner.moveTaskToBack(this, true); return; }
         finishAfterTransition();
     }
-    public boolean onSearchRequested() { return false; }
-    public boolean onSearchRequested(SearchEvent e) { return false; }
+    public boolean onSearchRequested() { startSearch(null, false, null, false); return true; }
+    public boolean onSearchRequested(SearchEvent e) {
+        mSearchEvent = e;
+        final boolean opened = onSearchRequested();
+        mSearchEvent = null;
+        return opened;
+    }
+    public final SearchEvent getSearchEvent() { return mSearchEvent; }
     public void onPointerCaptureChanged(boolean c) {}
     public void onProvideAssistData(Bundle d) {}
     public void onProvideKeyboardShortcuts(java.util.List<KeyboardShortcutGroup> d, Menu m, int dev) {}
@@ -1053,7 +1070,6 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             public int getMaxNumPictureInPictureActions() { return 0; }
             public android.media.session.MediaController getMediaController() { return (android.media.session.MediaController) megler.Fill.get(meglerFill, "MediaController"); }
             public int getNextAutofillId() { return 0; }
-            public android.view.SearchEvent getSearchEvent() { return null; }
             public android.os.IBinder getShareableActivityToken() { return null; }
             public android.app.VoiceInteractor getVoiceInteractor() { return null; }
             public boolean isBackgroundVisibleBehind() { return false; }
