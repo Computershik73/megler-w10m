@@ -1941,11 +1941,12 @@ bool mg_run_gamepad_axes_now(int device_id, float *axes)
     return known;
 }
 
-int mg_run_back(unsigned quiet_ms, unsigned max_ms)
+int mg_run_back(unsigned quiet_ms, unsigned max_ms, void (*answered)(int verdict, void *user), void *user)
 {
-    if (g_active && g_driver && g_driver->back) return g_driver->back(quiet_ms, max_ms);
+    if (g_active && g_driver && g_driver->back) return g_driver->back(quiet_ms, max_ms, answered, user);
     mg_run_key(4, true);
     mg_run_key(4, false);
+    if (answered) answered(MEGLER_BACK_TAKEN, user);
     return MEGLER_BACK_TAKEN;
 }
 

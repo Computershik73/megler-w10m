@@ -24,8 +24,8 @@ typedef struct mg_driver {
     void (*set_paused)(bool paused);
     void (*set_focused)(bool focused);
     void (*stop)(void);
-    /* megler_back: Back, and what the app did with it (MEGLER_BACK_*); NULL where only megler_key has it. */
-    int (*back)(unsigned quiet_ms, unsigned max_ms);
+    /* megler_back: Back, and what the app did with it (MEGLER_BACK_*); NULL where only megler_key has it. answered (megler_back_answered): told as soon as the app answers. */
+    int (*back)(unsigned quiet_ms, unsigned max_ms, void (*answered)(int verdict, void *user), void *user);
     /*
      * megler_set_surface: the surface is another size or turned (mg_run_surface has it now). Any thread; returns at once. (The
      * Java driver's main loop is woken by it, and looks.)

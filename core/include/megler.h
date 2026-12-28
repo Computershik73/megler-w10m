@@ -2960,6 +2960,14 @@ MEGLER_API void megler_gamepad_axes(int device_id, const float *axes);
  */
 enum { MEGLER_BACK_TAKEN = 0, MEGLER_BACK_LEAVE = 1, MEGLER_BACK_ENDED = 2 };
 MEGLER_API int megler_back(unsigned quiet_ms, unsigned max_ms);
+/*
+ * megler_back_answered: as megler_back, and answered (if not NULL) is called once, as soon as the app answers the Back
+ * (before quiet_ms is waited out), with MEGLER_BACK_TAKEN (the app took it: a page or a dialog went, or it showed nothing
+ * new yet), MEGLER_BACK_LEAVE (it went to the back) or MEGLER_BACK_ENDED (it ended its last activity). The shell's belt
+ * Back answers the navigator with it: the navigator takes one answer for each press, and goes home when it is false or
+ * when none comes in time.
+ */
+MEGLER_API int megler_back_answered(unsigned quiet_ms, unsigned max_ms, void (*answered)(int verdict, void *user), void *user);
 /* The touch keyboard's half of text entry, for a Java app: see megler_keyboard_host. Any thread. */
 MEGLER_API void megler_text_commit(const char *utf8);
 MEGLER_API void megler_text_key(int key);

@@ -6311,20 +6311,24 @@ static void java_stop(void)
 /* The surface is another (mg_run_set_surface): the main loop looks at it at once (surface_news). */
 static void java_resize(void) { main_wake(); }
 
-static int java_back(unsigned quiet_ms, unsigned max_ms)
+static int java_back(unsigned quiet_ms, unsigned max_ms, void (*answered)(int verdict, void *user), void *user)
 {
-    const u64 ms = 1000000ull, start = mg_time_monotonic_ns();
-    u64 quiet_from = 0;
+    const u64 ms = 1000000ull, start = mg_time_monotonic_ns(), grace = 25 * ms;
+    u64 quiet_from = 0, grace_until = 0;
     int verdict = MEGLER_BACK_TAKEN;
-    bool answered;
+    bool got_answer, told = false;
     u32 seq;
-    if (!java_runs()) return MEGLER_BACK_TAKEN;
+    if (!java_runs()) {
+        if (answered) answered(MEGLER_BACK_TAKEN, user);
+        return MEGLER_BACK_TAKEN;
+    }
     back_init();
     mg_lock_acquire(&B.lock);
     if (B.late_ns && start - B.late_ns < 5000 * ms) {
         B.late_ns = 0;
         mg_lock_release(&B.lock);
         mg_info("java: Back after the app went to the back by itself: the system's, not the app's");
+        if (answered) answered(MEGLER_BACK_LEAVE, user);
         return MEGLER_BACK_LEAVE;
     }
     B.late_ns = 0;
@@ -6349,6 +6353,17 @@ static int java_back(unsigned quiet_ms, unsigned max_ms)
         if (B.answered == seq) {
             if (B.answer == BACK_TO_BACK) verdict = MEGLER_BACK_LEAVE;
             else if (B.answer == BACK_ENDED) verdict = MEGLER_BACK_ENDED;
+            if (!told) {
+                if (B.answer == BACK_QUIET && !grace_until) grace_until = now + grace;
+                if (B.answer == BACK_QUIET && now < grace_until) {
+                    /* (a short grace: an app whose Back goes on to JavaScript or Dart sends itself to the back a moment later) */
+                    if (grace_until < until) until = grace_until;
+                    if (now < until) mg_cond_wait_ns(&B.cond, &B.lock, until - now);
+                    continue;
+                }
+                told = true;
+                if (answered) answered(verdict, user);
+            }
             if (B.answer != BACK_QUIET) break;
             if (!quiet_from) quiet_from = now;
             if (quiet_from + (u64)quiet_ms * ms < until) until = quiet_from + (u64)quiet_ms * ms;
@@ -6357,11 +6372,12 @@ static int java_back(unsigned quiet_ms, unsigned max_ms)
         if (now >= until) break;
         mg_cond_wait_ns(&B.cond, &B.lock, until - now);
     }
-    answered = B.answered == seq;
+    got_answer = B.answered == seq;
     B.waiting = false;
     mg_lock_release(&B.lock);
+    if (!told && answered) answered(verdict, user);
     mg_info("java: Back: %s, in %u ms", verdict == MEGLER_BACK_LEAVE ? "the app went to the back" : verdict == MEGLER_BACK_ENDED ? "the app ended its last activity"
-            : quiet_from ? "the app showed nothing new" : answered ? "the app took it" : "no answer in time", (unsigned)((mg_time_monotonic_ns() - start) / ms));
+            : quiet_from ? "the app showed nothing new" : got_answer ? "the app took it" : "no answer in time", (unsigned)((mg_time_monotonic_ns() - start) / ms));
     return verdict;
 }
 
