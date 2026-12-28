@@ -462,7 +462,7 @@ public final class LocationService {
             // (Dropped when removeUpdates came between: a listener is not called after it has been removed -- but the last of a
             // single update is its own, removed as it was sent.)
             r.executor.execute(() -> {
-                if (lastOne || active(r)) r.listener.onLocationChanged(loc);
+                if (lastOne || active(r)) r.listener.onLocationChanged(java.util.Collections.singletonList(loc));
             });
         } else if (r.pending != null) {
             Intent fill = new Intent();

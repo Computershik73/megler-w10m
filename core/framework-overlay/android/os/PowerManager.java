@@ -223,8 +223,12 @@ public class PowerManager {
     public void addScreenTimeoutPolicyListener(int p0, java.util.concurrent.Executor p1, android.os.PowerManager.ScreenTimeoutPolicyListener p2) {}
     public void addThermalHeadroomListener(android.os.PowerManager.OnThermalHeadroomChangedListener p0) {}
     public void addThermalHeadroomListener(java.util.concurrent.Executor p0, android.os.PowerManager.OnThermalHeadroomChangedListener p1) {}
-    public void addThermalStatusListener(android.os.PowerManager.OnThermalStatusChangedListener p0) {}
-    public void addThermalStatusListener(java.util.concurrent.Executor p0, android.os.PowerManager.OnThermalStatusChangedListener p1) {}
+    /* (Told once how it is, as on Android; Windows does not say when that changes.) */
+    public void addThermalStatusListener(android.os.PowerManager.OnThermalStatusChangedListener p0) { addThermalStatusListener(new Handler(Looper.getMainLooper())::post, p0); }
+    public void addThermalStatusListener(java.util.concurrent.Executor p0, android.os.PowerManager.OnThermalStatusChangedListener p1) {
+        if (p0 == null || p1 == null) throw new NullPointerException(p0 == null ? "executor cannot be null" : "listener cannot be null");
+        p0.execute(() -> p1.onThermalStatusChanged(getCurrentThermalStatus()));
+    }
     public boolean areAutoPowerSaveModesEnabled() { return false; }
     public void boostScreenBrightness(long p0) {}
     public void dream(long p0) {}
