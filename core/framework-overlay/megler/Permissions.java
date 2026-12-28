@@ -141,6 +141,21 @@ public final class Permissions {
         return state(g) == ALLOWED ? GRANTED : DENIED;
     }
 
+    /** use()'s third answer: silence, a camera that does not open, and no word of why. */
+    public static final int IGNORED = 1;
+    /**
+     * What an app gets that uses the microphone or the camera (RECORD_AUDIO, CAMERA), whether it asked for the permission first or not, as
+     * Android's audio and camera services see to it: GRANTED; DENIED, an error for the app; IGNORED for one whose permissions came with its
+     * install and whose user has taken this one away, which could not know of a refusal. The code of Google Play services' in the app's process
+     * has them, as their package has on a phone. (What Windows asks the user before a package hears or sees anything comes on top of this.)
+     */
+    public static int use(String permission) {
+        if (check(permission) == GRANTED || MicroG.calledByHosted()) return GRANTED;
+        return grantedWithInstall() ? IGNORED : DENIED;
+    }
+    /** The same of the microphone for native code's recorders (OpenSL ES, core/src/drivers/mg_java.c). */
+    static int useMicrophone() { return use("android.permission.RECORD_AUDIO"); }
+
     /** megler_system_host.permission's name for Google Play services' own use of the location, one answer for every app. */
     public static final String GMS_LOCATION = "gms_location";
     /* What the shell said of it (-1: not asked since the app was last in front), and whether the user was asked in this process. */

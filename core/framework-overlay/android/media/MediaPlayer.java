@@ -404,7 +404,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         mPosBaseMs = ms; mClockNs = System.nanoTime(); mClockAudio = mTrack >= 0;
     }
     private int position() {
-        long elapsed = mClockAudio && mRate > 0 ? (megler.Audio.trackPosition(mTrack)-mPosBase)*1000/mRate : mState == STARTED ? (long)((System.nanoTime()-mClockNs)/1000000*(double)mSpeed) : 0;
+        long elapsed = mClockAudio && mRate > 0 ? Math.max(0, megler.Audio.trackHeard(mTrack)-mPosBase)*1000/mRate : mState == STARTED ? (long)((System.nanoTime()-mClockNs)/1000000*(double)mSpeed) : 0;
         return (int)Math.min(Integer.MAX_VALUE, mPosBaseMs + elapsed);
     }
     public void pause() {

@@ -59,7 +59,7 @@ final class Chooser {
             name.setText(t.label());
             name.setTextSize(16);
             texts.addView(name);
-            String second = t.windows() ? "Windows' own browser" : sameLabel(targets, t) ? t.pkg : null;
+            String second = t.windows() ? Words.of("Windows' browser") : sameLabel(targets, t) ? t.pkg : null;
             if (second != null) {
                 TextView sub = new TextView(over);
                 sub.setText(second);
@@ -95,10 +95,10 @@ final class Chooser {
         }
         ScrollView scroll = new ScrollView(over);
         scroll.addView(list);
-        AlertDialog.Builder b = new AlertDialog.Builder(over, theme).setTitle("Open with").setView(scroll);
+        AlertDialog.Builder b = new AlertDialog.Builder(over, theme).setTitle(Words.of("Open with")).setView(scroll);
         if (always) {
-            b.setNegativeButton("Just Once", null);
-            b.setPositiveButton("Always", null);
+            b.setNegativeButton(Words.of("Just once"), null);
+            b.setPositiveButton(Words.of("Always"), null);
         }
         b.setOnCancelListener(x -> {
             if (!done[0]) {

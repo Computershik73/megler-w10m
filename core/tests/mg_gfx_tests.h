@@ -33,6 +33,15 @@ void mg_gfx_tests_set_scratch(const char *dir);
  * before an app starts or after it has ended, not while one runs.
  */
 int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks);
+/*
+ * Whether the heap the core's own blocks are in is whole, nothing written past the end of one, as Windows says it; 1 where nobody can be asked (glibc looks for itself
+ * at each free, and ends the program). In a desktop build the test program beside the core's ELF asks (host/win32/mg_tests_ask.c), else mg_tests.c.
+ */
+#if MG_HOST_WINDOWS && !defined(_WIN32)
+MG_HOSTAPI int mg_test_heap_whole(void);
+#else
+int mg_test_heap_whole(void);
+#endif
 /* Where the font files' test writes its file (a folder of the host's), before mg_gfx_natives_tests_run; none: not tested. */
 void mg_gfx_natives_tests_set_scratch(const char *dir);
 

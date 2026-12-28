@@ -1,5 +1,6 @@
 /* The rest of libc: process, environment, sorting, random numbers, signals, locales, system configuration. */
 #include "mg_bionic.h"
+#include "../adb/mg_sh.h"
 
 #include "../mg_core.h"
 #include "../elf/mg_elf.h"
@@ -228,6 +229,7 @@ volatile i32 mg_guest_exit_now;
 
 static void g_exit(int status)
 {
+    MG_VFORK_CALL();
     if (g_virtual_process && g_virtual_process(MEGLER_PROCESS_CHILD_TID, 0, 0, 0) > 0) {
         run_exit_fns();
         g_virtual_process(MEGLER_PROCESS_EXIT, (u32)status, 0, 0);
@@ -257,6 +259,7 @@ static void g_exit(int status)
 /* _exit, and exit_group by number (`how`): the process's end, its exit handlers not run. */
 static void exit_now(int status, const char *how)
 {
+    MG_VFORK_CALL();
     if (g_virtual_process) g_virtual_process(MEGLER_PROCESS_EXIT, (u32)status, 0, 0);
     process_exit(status, how);
     /* Code run under a guard -- a service's native method, DroidGuard's -- ends that call instead (mg_guarded_exit_hook). */
@@ -289,6 +292,7 @@ static MG_NORETURN void guest_abort_end(void)
 
 static void g_abort(void)
 {
+    MG_VFORK_CALL();
     if (g_virtual_process) g_virtual_process(MEGLER_PROCESS_EXIT, 6, 1, 0); /* SIGABRT */
     /* (Who asked, and what the stack holds: an app's abort says nothing else, but for a message it may have set first.) */
     char where[900];
@@ -960,7 +964,10 @@ static int g_prctl(int option, unsigned long a, unsigned long b, unsigned long c
         mg_set_errno(GE_INVAL);
         return -1;
     }
-    if (option == 15 && a) mg_strlcpy(mg_gthread_self()->name, (const char *)(mg_addr)a, sizeof(mg_gthread_self()->name));   /* PR_SET_NAME */
+    if (option == 15 && a) {                       /* PR_SET_NAME */
+        mg_strlcpy(mg_gthread_self()->name, (const char *)(mg_addr)a, sizeof(mg_gthread_self()->name));
+        mg_thread_told(NULL, mg_gthread_self()->name);
+    }
     if (option == 16 && a) mg_gthread_told_name(mg_gthread_self(), (char *)(mg_addr)a, 16);                                 /* PR_GET_NAME */
     return 0;
 }
@@ -1166,6 +1173,22 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     typedef int (*ppoll_fn)(void *, unsigned, const void *, const void *);
     typedef int (*rlimit_fn)(int, void *);
     typedef int (*prlimit_fn)(int, int, const void *, void *);
+    typedef int (*path_ids_fn)(const char *, int, int);
+    typedef int (*path_len_fn)(const char *, i64);
+    typedef int (*three_fn)(int, int, int);
+    typedef int (*buf3_fn)(void *, void *, void *);
+    typedef long (*times_fn)(void *);
+    typedef gssize (*iov_fn)(int, const void *, int);
+    typedef gssize (*iov_at_fn)(int, const void *, int, i64);
+    typedef gssize (*sendfile_fn)(int, int, i64 *, size_t);
+    typedef int (*mem_len_fn)(void *, size_t);
+    typedef void *(*mremap_fn)(void *, size_t, size_t, int, void *);
+    typedef gssize (*readahead_fn)(int, i64, size_t);
+    typedef int (*itimer_fn)(int, const void *, void *);
+    typedef int (*select_fn)(int, void *, void *, void *, void *);
+    typedef int (*linkat_fn)(int, const char *, int, const char *, int);
+    typedef int (*symlinkat_fn)(const char *, int, const char *);
+    typedef int (*clock_nanosleep_fn)(int, int, const void *, void *);
 #if MG_GUEST_CODE && !MG_ARCH_ARM32
     {
         /* Another ABI's number and arguments, made 32-bit ARM's, which the calls below are written in (mg_syscall_abi.c). */
@@ -1185,6 +1208,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
         a = args[0]; b = args[1]; c = args[2]; d = args[3]; e = args[4]; f = args[5];
     }
 #endif
+    MG_VFORK_CALL();
     switch (nr) {
     case 67:                                                                                                  /* sigaction */
         if (fault_signal_refused(a, b)) return -1;
@@ -1193,6 +1217,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 186: return ((sigaltstack_fn)mg_bionic_find("sigaltstack"))((const void *)(mg_addr)a, (void *)(mg_addr)b);  /* sigaltstack */
     case 385: return ((memfd_fn)mg_bionic_find("memfd_create"))((const char *)(mg_addr)a, (unsigned)b);           /* memfd_create */
     case 20: return g_getpid();                                            /* getpid */
+    case 256:                                                             /* set_tid_address: gettid's answer (the word is not cleared at the thread's end) */
     case 224: {                                                           /* gettid */
         const i64 child = g_virtual_process ? g_virtual_process(MEGLER_PROCESS_CHILD_TID, 0, 0, 0) : 0;
         return child > 0 ? (long)child : mg_gthread_told_tid(mg_gthread_self());
@@ -1489,6 +1514,73 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 185:                                                                                                            /* capset */
         mg_set_errno(GE_PERM);
         return -1;
+    /*
+     * And what else the C library here has, for code that is not C -- Go's and Rust's, static programs' --, which asks for it by
+     * number: each as the call of that name does it. Go's net.Buffers writes a connection's pieces with writev, os.Chdir is
+     * chdir (Jump VPN's tunnel, a site report). Where the kernel answers otherwise than the C library, it is made the kernel's.
+     */
+    case 8: return ((open_fn)mg_bionic_find("open"))((const char *)(mg_addr)a, 0x241 /* O_WRONLY, O_CREAT, O_TRUNC */, (unsigned)b);  /* creat */
+    case 9: return ((path2_fn)mg_bionic_find("link"))((const char *)(mg_addr)a, (const char *)(mg_addr)b);                /* link */
+    case 12: return ((path_fn)mg_bionic_find("chdir"))((const char *)(mg_addr)a);                                        /* chdir */
+    case 15: return ((path_int_fn)mg_bionic_find("chmod"))((const char *)(mg_addr)a, (int)b);                            /* chmod */
+    case 16: case 198: return ((path_ids_fn)mg_bionic_find("lchown"))((const char *)(mg_addr)a, (int)b, (int)c);         /* lchown, lchown32 */
+    case 34: {                                                                                                           /* nice: 0, not the new value */
+        mg_set_errno(0);
+        return ((fd_fn)mg_bionic_find("nice"))((int)a) == -1 && *mg_errno_ptr() ? -1 : 0;
+    }
+    case 36: ((void (*)(void))mg_bionic_find("sync"))(); return 0;                                                       /* sync */
+    case 43: return ((times_fn)mg_bionic_find("times"))((void *)(mg_addr)a);                                             /* times */
+    case 57: return ((fd2_fn)mg_bionic_find("setpgid"))((int)a, (int)b);                                                 /* setpgid */
+    case 65: return ((id_fn)mg_bionic_find("getpgrp"))();                                                                /* getpgrp */
+    case 66: return ((id_fn)mg_bionic_find("setsid"))();                                                                 /* setsid */
+    case 77: return ((fd_buf_fn)mg_bionic_find("getrusage"))((int)a, (void *)(mg_addr)b);                                /* getrusage */
+    case 83: return ((path2_fn)mg_bionic_find("symlink"))((const char *)(mg_addr)a, (const char *)(mg_addr)b);          /* symlink */
+    case 92: return ((path_len_fn)mg_bionic_find("truncate64"))((const char *)(mg_addr)a, (i64)b);                       /* truncate */
+    case 93: return ((ftruncate64_fn)mg_bionic_find("ftruncate64"))((int)a, (i64)b);                                     /* ftruncate */
+    case 96: {                                                                                                           /* getpriority: 20 less it */
+        int nice;
+        mg_set_errno(0);
+        nice = ((fd2_fn)mg_bionic_find("getpriority"))((int)a, (int)b);
+        return nice == -1 && *mg_errno_ptr() ? -1 : 20 - nice;
+    }
+    case 97: return ((three_fn)mg_bionic_find("setpriority"))((int)a, (int)b, (int)c);                                   /* setpriority */
+    case 104: return ((itimer_fn)mg_bionic_find("setitimer"))((int)a, (const void *)(mg_addr)b, (void *)(mg_addr)c);     /* setitimer */
+    case 105: return ((fd_buf_fn)mg_bionic_find("getitimer"))((int)a, (void *)(mg_addr)b);                               /* getitimer */
+    case 132: return ((fd_fn)mg_bionic_find("getpgid"))((int)a);                                                         /* getpgid */
+    case 133: return ((fd_fn)mg_bionic_find("fchdir"))((int)a);                                                          /* fchdir */
+    case 142: return ((select_fn)mg_bionic_find("select"))((int)a, (void *)(mg_addr)b, (void *)(mg_addr)c, (void *)(mg_addr)d, (void *)(mg_addr)e);  /* _newselect */
+    case 144: return ((mprotect_fn)mg_bionic_find("msync"))((void *)(mg_addr)a, (size_t)b, (int)c);                      /* msync */
+    case 145: return ((iov_fn)mg_bionic_find("readv"))((int)a, (const void *)(mg_addr)b, (int)c);                        /* readv */
+    case 146: return ((iov_fn)mg_bionic_find("writev"))((int)a, (const void *)(mg_addr)b, (int)c);                       /* writev */
+    case 147: return ((fd_fn)mg_bionic_find("getsid"))((int)a);                                                          /* getsid */
+    case 150: return ((mem_len_fn)mg_bionic_find("mlock"))((void *)(mg_addr)a, (size_t)b);                               /* mlock */
+    case 151: return ((mem_len_fn)mg_bionic_find("munlock"))((void *)(mg_addr)a, (size_t)b);                             /* munlock */
+    case 163: return (long)(mg_addr)((mremap_fn)mg_bionic_find("mremap"))((void *)(mg_addr)a, (size_t)b, (size_t)c, (int)d, (void *)(mg_addr)e);  /* mremap */
+    case 182: case 212: return ((path_ids_fn)mg_bionic_find("chown"))((const char *)(mg_addr)a, (int)b, (int)c);         /* chown, chown32 */
+    case 187: {                                                                                                          /* sendfile: its offset a long */
+        i64 at = c ? *(const long *)(mg_addr)c : 0;
+        const gssize r = ((sendfile_fn)mg_bionic_find("sendfile64"))((int)a, (int)b, c ? &at : NULL, (size_t)d);
+        if (c && r >= 0) *(long *)(mg_addr)c = (long)at;
+        return (long)r;
+    }
+    case 239: return ((sendfile_fn)mg_bionic_find("sendfile64"))((int)a, (int)b, (i64 *)(mg_addr)c, (size_t)d);          /* sendfile64 */
+    case 193: return ((path_len_fn)mg_bionic_find("truncate64"))((const char *)(mg_addr)a, (i64)(((u64)(u32)d << 32) | (u32)c));  /* truncate64 */
+    case 205: return ((fd_buf_fn)mg_bionic_find("getgroups"))((int)a, (void *)(mg_addr)b);                               /* getgroups32 */
+    case 209: return ((buf3_fn)mg_bionic_find("getresuid"))((void *)(mg_addr)a, (void *)(mg_addr)b, (void *)(mg_addr)c);  /* getresuid32 */
+    case 211: return ((buf3_fn)mg_bionic_find("getresgid"))((void *)(mg_addr)a, (void *)(mg_addr)b, (void *)(mg_addr)c);  /* getresgid32 */
+    case 225: return ((readahead_fn)mg_bionic_find("readahead"))((int)a, (i64)(((u64)(u32)d << 32) | (u32)c), (size_t)e);  /* readahead: fd, a pad, the offset, count */
+    case 264: return ((fd_buf_fn)mg_bionic_find("clock_getres"))((int)a, (void *)(mg_addr)b);                            /* clock_getres */
+    case 265: {                                                                                                          /* clock_nanosleep: its error is errno's here */
+        const int r = ((clock_nanosleep_fn)mg_bionic_find("clock_nanosleep"))((int)a, (int)b, (const void *)(mg_addr)c, (void *)(mg_addr)d);
+        if (!r) return 0;
+        mg_set_errno(r);
+        return -1;
+    }
+    case 269: return ((path_buf_fn)mg_bionic_find("utimes"))((const char *)(mg_addr)a, (void *)(mg_addr)b);              /* utimes */
+    case 330: return ((linkat_fn)mg_bionic_find("linkat"))((int)a, (const char *)(mg_addr)b, (int)c, (const char *)(mg_addr)d, (int)e);  /* linkat */
+    case 331: return ((symlinkat_fn)mg_bionic_find("symlinkat"))((const char *)(mg_addr)a, (int)b, (const char *)(mg_addr)c);  /* symlinkat */
+    case 361: return ((iov_at_fn)mg_bionic_find("preadv64"))((int)a, (const void *)(mg_addr)b, (int)c, (i64)(((u64)(u32)e << 32) | (u32)d));   /* preadv */
+    case 362: return ((iov_at_fn)mg_bionic_find("pwritev64"))((int)a, (const void *)(mg_addr)b, (int)c, (i64)(((u64)(u32)e << 32) | (u32)d));  /* pwritev */
     /* prctl as libc's: Go's runtime names its mappings by number (see g_prctl). */
     case 172: return g_prctl((int)a, (unsigned long)b, (unsigned long)c, (unsigned long)d, (unsigned long)e);          /* prctl */
     default:
@@ -2051,6 +2143,7 @@ static u32 set_rt(gulong set) { return (u32)((u64)set >> 32); }
 
 static int g_sigaction_fn(int sig, const g_sigaction *act, g_sigaction *old)
 {
+    MG_VFORK_CALL();
     if (sig < 1 || sig > 64) {
         mg_set_errno(GE_INVAL);
         return -1;
@@ -2105,9 +2198,15 @@ static bool on_altstack(const mg_gthread *t, mg_addr a)
  * under the code. Go's runtime reads the pc, sp and lr there to stop a goroutine at once (async preemption): with a pc of 0
  * it never did, sent the signal again, and waited for the goroutine's next call. It pushes a call into the interrupted code
  * so: the return address on its stack, lr and pc in the ucontext.
+ *
+ * Of a thread that waited, or was in a call of the core's, there are no registers of the app's: its ucontext has a pc of 0,
+ * which no runtime takes for a place in its code, and the stack pointer it had (UC_SP). Mono's collector (Xamarin, .NET for
+ * Android) signals just such threads, and scans each one's stack from there; one without a stack pointer it takes for a
+ * thread with nothing to scan, and what only that stack held was freed or moved.
  */
 #if MG_ARCH_ARM32
 /* uc_mcontext from 0x14: trap_no, error_code, oldmask, r0..r12, sp, lr, pc, cpsr, fault_address. */
+enum { UC_SP = 13 };
 static void uc_put(void *uc, const mg_addr *regs, u32 flags)
 {
     u32 *w = (u32 *)uc;
@@ -2125,12 +2224,20 @@ static void uc_take(const void *uc, mg_addr *regs, u32 *flags)
     *flags = (*flags & ~0xFE0FFC20u) | (w[24] & 0xFE0FFC20u);
 }
 #elif MG_ARCH_ARM64
-/* uc_mcontext at 176: fault_address, x0..x30, sp, pc, pstate; then the records of its other registers, none of them here. */
+/*
+ * uc_mcontext at 176: fault_address, x0..x30, sp, pc, pstate; then, at 464, the records of its other registers, each with
+ * its magic and size, the last of zeros. The first is always the vector registers' (FPSIMD_MAGIC, 528 bytes: fpsr, fpcr,
+ * q0..q31), which Mono asserts; what it says here is not the interrupted code's, and nothing is taken back from it.
+ */
+enum { UC_SP = 31 };
 static void uc_put(void *uc, const mg_addr *regs, u32 flags)
 {
     u64 *w = (u64 *)uc + 23;
+    u32 *fpsimd = (u32 *)((u8 *)uc + 464);
     memcpy(w, regs, 33 * sizeof(u64));
     w[33] = flags;
+    fpsimd[0] = 0x46508001;
+    fpsimd[1] = 528;
 }
 static void uc_take(const void *uc, mg_addr *regs, u32 *flags)
 {
@@ -2150,6 +2257,7 @@ static const u8 k_uc_greg[MG_REG_COUNT] = { 11, 10, 9, 8, 7, 6, 5, 4, 14 };
 enum { UC_GREGS = 20, UC_FPREGS = UC_GREGS + 19 * 4, UC_FPSTATE = 116, UC_EFL = 16 };
 typedef u32 uc_greg;
 #endif
+enum { UC_SP = 4 };
 static void uc_put(void *uc, const mg_addr *regs, u32 flags)
 {
     uc_greg *g = (uc_greg *)((u8 *)uc + UC_GREGS);
@@ -2193,11 +2301,16 @@ static void handler_run(void *arg)
     const bool own_x18 = mg_x18_on();
     if (cut && own_x18) regs[18] = (mg_addr)x18;
 #endif
-    /* A siginfo that says which signal, and a context with the interrupted code's registers, or nothing in it. */
+    /* A siginfo that says which signal, and a context with the interrupted code's registers, or the stack pointer alone: this
+       record's place is on the stack the thread was on, wherever the handler runs (call_handler's frame). */
     memset(info, 0, sizeof(info));
     memset(uc, 0, sizeof(uc));
     *(i32 *)info = sig;
-    if (cut) uc_put(uc, regs, flags);
+    if (!cut) {
+        memset(regs, 0, sizeof(regs));
+        regs[UC_SP] = (mg_addr)c;
+    }
+    uc_put(uc, regs, flags);
 #if MG_ARCH_ARM32
     /*
      * Through the stub that keeps r4-r11, d8-d15 and FPSCR whatever the handler does (mg_stubs.S, signal_call): Linux puts
@@ -2662,6 +2775,7 @@ static int raise_now(int sig)
  */
 static int g_raise(int sig)
 {
+    MG_VFORK_CALL();
     mg_gthread *t;
     if (sig < 1 || sig > 64) return -1;
     t = mg_gthread_self();
@@ -3562,6 +3676,7 @@ void mg_signal_waited(int sig) { keep_for_process(sig); }
 static int g_kill(int pid, int sig)
 {
     int r;
+    MG_VFORK_CALL();
     mg_trace("kill(%d, %d)", pid, sig);
     if (pid > 0 && pid != g_getpid()) {
         r = mg_proc_kill(pid, sig);
@@ -3635,8 +3750,16 @@ static int g_fork_virtual(void)
     mg_fd_unlock();
     return result;
 }
-static int g_fork(void) { return g_virtual_process ? g_fork_virtual() : mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "fork"); }
-static int g_vfork(void) { return g_virtual_process ? g_fork_virtual() : mg_proc_fork(17 | 0x4000 /* CLONE_VFORK */, NULL, NULL, "vfork"); }
+static int g_fork(void)
+{
+    MG_VFORK_CALL();
+    return g_virtual_process ? g_fork_virtual() : mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "fork");
+}
+static int g_vfork(void)
+{
+    MG_VFORK_CALL();
+    return g_virtual_process ? g_fork_virtual() : mg_proc_fork(17 | 0x4000 /* CLONE_VFORK */, NULL, NULL, "vfork");
+}
 /* daemon: forked, the parent ends with 0, the child a session's leader in "/" with 0, 1 and 2 on /dev/null, as bionic's. */
 static int g_daemon(int nochdir, int noclose)
 {
@@ -3699,6 +3822,7 @@ static int g_waitid(int idtype, int id, void *info, int options)
 static int g_clone(int (*fn)(void *), void *stack, int flags, void *arg, void *ptid, void *tls, void *ctid)
 {
     int pid;
+    MG_VFORK_CALL();
     (void)stack;
     (void)tls;
     if (flags & 0x100) {
@@ -3843,6 +3967,7 @@ static int g_posix_spawn(int *pid, const char *path, const void *actions, const 
 }
 static int g_sigprocmask(int how, const gulong *set, gulong *old)
 {
+    MG_VFORK_CALL();
     int e = mg_signal_mask(how, set, old);
     if (e) {
         mg_set_errno(e);
@@ -4379,13 +4504,28 @@ static void *g_getmntent_r(void *file, void *entry, char *buf, int n)
 static int g_endmntent(void *file) { (void)file; return 1; }
 static char *g_getlogin(void) { return (char *)"u0_a100"; }
 
-/* system: bionic's spawns /system/bin/sh, which is no program here: -1 with posix_spawn's answer in errno; none for NULL. */
+/*
+ * system: bionic's spawns /system/bin/sh and waits for it: Megler's own shell, with the app's standard streams (adb/mg_sh.h). For NULL,
+ * whether there is one, as bionic says it: 1. With the flag no-shell there is none: -1 with posix_spawn's answer in errno.
+ */
 static int g_system(const char *cmd)
 {
-    if (!cmd) return 0;
-    mg_info("system(\"%.200s\"): no shell to run it (/system/bin/sh is no program here): -1 ENOENT", cmd);
-    mg_set_errno(GE_NOENT);
-    return -1;
+    int (*const dup_)(int) = (int (*)(int))mg_bionic_find("dup");
+    char *argv[4];
+    int pid, status = -1;
+    if (!cmd) return mg_sh_has("/system/bin/sh");
+    if (!mg_sh_has("/system/bin/sh")) {
+        mg_info("system(\"%.200s\"): no shell to run it (/system/bin/sh is no program here): -1 ENOENT", cmd);
+        mg_set_errno(GE_NOENT);
+        return -1;
+    }
+    argv[0] = (char *)"sh";
+    argv[1] = (char *)"-c";
+    argv[2] = (char *)cmd;
+    argv[3] = NULL;
+    pid = mg_sh_start(argv, dup_(0), dup_(1), dup_(2), NULL, "system");
+    if (pid > 0) mg_sh_wait(pid, false, &status);
+    return status;
 }
 
 /*

@@ -20,7 +20,6 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 
 /** Optional system activity over the same /sdcard (including linked Windows folders) as ExternalStorage. */
 public final class DocumentPicker extends Activity {
@@ -39,8 +38,6 @@ public final class DocumentPicker extends Activity {
             && (Intent.ACTION_OPEN_DOCUMENT_TREE.equals(action) || Intent.ACTION_OPEN_DOCUMENT.equals(action)
                 || Intent.ACTION_GET_CONTENT.equals(action));
     }
-
-    static String label(String en, String zh) { return "zh".equals(Locale.getDefault().getLanguage()) ? zh : en; }
 
     private boolean tree, multiple;
     private static final int WINDOWS = 911;
@@ -69,12 +66,12 @@ public final class DocumentPicker extends Activity {
         tree = Pickers.kind(i) == Pickers.FOLDER;
         multiple = !tree && i.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
         types = Pickers.types(i, Pickers.kind(i));
-        setTitle(tree ? label("Choose a folder", "选择文件夹") : label("Open files", "打开文件"));
+        setTitle(tree ? Words.of("Choose a folder") : Words.of("Open files"));
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(12);
         page.setPadding(pad, pad, pad, pad);
-        windows = button(label("Browse with Windows", "使用 Windows 浏览"), v -> {
+        windows = button(Words.of("Browse with Windows"), v -> {
             if (!windows.isEnabled()) return;
             windows.setEnabled(false);
             if (!Pickers.windows(this, getIntent(), WINDOWS)) windows.setEnabled(true);
@@ -82,7 +79,7 @@ public final class DocumentPicker extends Activity {
         page.addView(windows);
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        up = button(label("Up", "上一级"), v -> parent());
+        up = button(Words.of("Up"), v -> parent());
         bar.addView(up);
         path = new TextView(this);
         path.setTextSize(16);
@@ -99,11 +96,11 @@ public final class DocumentPicker extends Activity {
         page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout actions = new LinearLayout(this);
         if (tree) {
-            create = button(label("New folder", "新建文件夹"), v -> newFolder());
+            create = button(Words.of("New folder"), v -> newFolder());
             actions.addView(create);
         }
         if (tree || multiple) {
-            confirm = button(label("Use this folder", "使用此文件夹"), v -> done());
+            confirm = button(Words.of("Use this folder"), v -> done());
             actions.addView(confirm, new LinearLayout.LayoutParams(0, -2, 1));
         }
         page.addView(actions);
@@ -168,11 +165,11 @@ public final class DocumentPicker extends Activity {
         directory = rel;
         int token = ++generation;
         up.setEnabled(!rel.isEmpty());
-        path.setText(label("Shared storage", "共享存储") + (rel.isEmpty() ? "" : " / " + rel));
+        path.setText(Words.of("Shared storage") + (rel.isEmpty() ? "" : " / " + rel));
         rows.entries.clear();
         rows.notifyDataSetChanged();
         status.setVisibility(View.VISIBLE);
-        status.setText(label("Loading…", "正在加载…"));
+        status.setText(Words.of("Loading…"));
         if (tree) create.setEnabled(false);
         if (confirm != null) confirm.setEnabled(false);
         // Linked folders can be slow. A late reply must not replace the new directory after Back or rotation.
@@ -197,13 +194,13 @@ public final class DocumentPicker extends Activity {
             runOnUiThread(() -> {
                 if (token != generation || isDestroyed() || isFinishing()) return;
                 if (!ok) {
-                    status.setText(label("Cannot read this folder", "无法读取此文件夹"));
+                    status.setText(Words.of("Cannot read this folder"));
                     return;
                 }
                 rows.entries.addAll(entries);
                 rows.notifyDataSetChanged();
                 list.setSelection(0);
-                status.setText(label("No matching items", "没有符合条件的项目"));
+                status.setText(Words.of("No matching items"));
                 status.setVisibility(entries.isEmpty() ? View.VISIBLE : View.GONE);
                 if (tree) {
                     create.setEnabled(true);
@@ -223,7 +220,7 @@ public final class DocumentPicker extends Activity {
     }
 
     private void updateCount() {
-        confirm.setText(label("Open", "打开") + " (" + selected.size() + ")");
+        confirm.setText(Words.of("Open") + " (" + selected.size() + ")");
         confirm.setEnabled(!selected.isEmpty());
     }
 
@@ -243,9 +240,9 @@ public final class DocumentPicker extends Activity {
     private void newFolder() {
         EditText input = new EditText(this);
         input.setSingleLine(true);
-        new AlertDialog.Builder(this).setTitle(label("New folder", "新建文件夹")).setView(input)
-            .setNegativeButton(label("Cancel", "取消"), null)
-            .setPositiveButton(label("Create", "创建"), (dialog, which) -> {
+        new AlertDialog.Builder(this).setTitle(Words.of("New folder")).setView(input)
+            .setNegativeButton(Words.of("Cancel"), null)
+            .setPositiveButton(Words.of("Create"), (dialog, which) -> {
                 String name = input.getText().toString().trim();
                 if (validName(name)) {
                     try {
@@ -255,7 +252,7 @@ public final class DocumentPicker extends Activity {
                         return;
                     } catch (java.io.IOException | IllegalArgumentException | IllegalStateException | SecurityException ignored) {}
                 }
-                Toast.makeText(this, label("Cannot create folder", "无法创建文件夹"), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, Words.of("Cannot create folder"), Toast.LENGTH_SHORT).show();
             }).show();
     }
 

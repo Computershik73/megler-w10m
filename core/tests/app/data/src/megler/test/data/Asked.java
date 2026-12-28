@@ -40,6 +40,20 @@ final class Asked {
         TrafficStats.clearThreadStatsTag();
         is(bad, "a thread's traffic tag", "-1 -1 7 -1 -1", none + " " + was + " " + set + " " + other[0] + " " + TrafficStats.getThreadStatsTag());
 
+        // What goes over the app's sockets is counted, for its own uid and in all; another's is not its to know.
+        final int own = android.os.Process.myUid();
+        final long[] before = { TrafficStats.getUidRxBytes(own), TrafficStats.getTotalTxBytes(), TrafficStats.getUidRxPackets(own), TrafficStats.getUidTxPackets(own) };
+        try (java.net.ServerSocket door = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")); java.net.Socket out = new java.net.Socket(door.getInetAddress(), door.getLocalPort());
+             java.net.Socket in = door.accept()) {
+            out.getOutputStream().write(new byte[3000]);
+            final java.io.DataInputStream d = new java.io.DataInputStream(in.getInputStream());
+            d.readFully(new byte[3000]);
+        }
+        is(bad, "3000 bytes sent and received", "true true true true", (TrafficStats.getUidRxBytes(own) - before[0] >= 3000) + " " + (TrafficStats.getTotalTxBytes() - before[1] >= 3000) + " "
+            + (TrafficStats.getUidRxPackets(own) > before[2]) + " " + (TrafficStats.getUidTxPackets(own) > before[3]));
+        is(bad, "another's traffic, and TCP's", "-1 -1", TrafficStats.getUidRxBytes(own + 1) + " " + TrafficStats.getUidTcpRxBytes(own));
+        is(bad, "a subscription there is none of", "-1 -1", SubscriptionManager.getDefaultSubscriptionId() + " " + SubscriptionManager.getDefaultDataSubscriptionId());
+
         final int[] told = new int[1];
         SubscriptionManager.class.getMethod("addOnSubscriptionsChangedListener", Executor.class, SubscriptionManager.OnSubscriptionsChangedListener.class)
             .invoke(a.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE), (Executor) Runnable::run, new SubscriptionManager.OnSubscriptionsChangedListener() {

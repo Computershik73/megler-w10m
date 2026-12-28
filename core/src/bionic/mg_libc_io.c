@@ -2799,6 +2799,7 @@ static int g_open(const char *path, int flags, int mode)
     mg_stat st;
     int fd, err = 0, hf = 0, acc = flags & G_O_ACCMODE, mf;
     (void)mode;
+    MG_VFORK_CALL();
     mg_trace("open(%s, 0x%x)", path ? path : "(null)", (unsigned)flags);
     if (path && *path) open_counted(path);
     if (!path || !*path) {
@@ -2995,6 +2996,7 @@ static int g_close(int fd)
 {
     gobj *o;
     bool unavailable;
+    MG_VFORK_CALL();
     io_init();
     if (fd < 0 || fd >= MAX_FDS) {
         mg_set_errno(GE_BADF);
@@ -4174,6 +4176,18 @@ void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *ma
     }
     fd_put(o);
     return p;
+}
+
+/* (The view's length is whole pages: what the file has not of its last one is zero in it.) */
+bool mg_fd_file_map_own(int fd, u64 offset, size_t len, void *at)
+{
+    bool made = false;
+    mg_stat st;
+    WITH_FD(fd, o, false)
+    if (o->type == OBJ_FILE && (o->flags & G_O_ACCMODE) != 1 && mg_file_stat(o->file, &st) && view_bytes(&st, offset, len) != 0)
+        made = mg_file_map_own(o->file, offset, MG_ALIGN_UP(len, (size_t)MG_PAGE), at);
+    fd_put(o);
+    return made;
 }
 
 bool mg_fd_file_map_over(int fd, u64 offset, size_t len, void *at)
@@ -7153,8 +7167,10 @@ static i32 ino_read(gobj *o, void *buf, u32 n)
 
 static int g_dup_at(int fd, int at_least, bool cloexec)
 {
-    gobj *o = fd_get(fd);
+    gobj *o;
     int nfd;
+    MG_VFORK_CALL();
+    o = fd_get(fd);
     if (!o) {
         mg_set_errno(GE_BADF);
         return -1;
@@ -7176,6 +7192,7 @@ static int g_dup(int fd) { return g_dup_at(fd, 0, false); }
 static int g_dup3(int fd, int nfd, int flags)
 {
     gobj *o, *old;
+    MG_VFORK_CALL();
     if (nfd < 0 || nfd >= MAX_FDS) {
         mg_set_errno(GE_BADF);
         return -1;

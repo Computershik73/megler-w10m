@@ -465,9 +465,11 @@ static gldouble g_wcstold_l(const gwc *s, gwc **end, void *loc) { (void)loc; ret
 typedef struct wtext {
     gwc *s;
     size_t n, cap;
+    bool bad;          /* a character in it that is none: bionic writes each as UTF-8, which has none above 0x1FFFFF (wcrtomb) */
 } wtext;
 static void wput(wtext *t, gwc c)
 {
+    if (c > 0x1FFFFF) t->bad = true;
     if (t->n + 1 >= t->cap) {
         t->cap = t->cap ? t->cap * 2 : 128;
         t->s = (gwc *)mg_realloc(t->s, t->cap * sizeof(gwc));
@@ -488,10 +490,14 @@ static bool in_ascii(gwc c, const char *set) { return c && c < 0x80 && strchr(se
  * wprintf's text: each conversion on its own, the numbers by the host's snprintf, the characters and strings here -- wide ones (%lc, %ls, %C, %S) as they are,
  * others from UTF-8, widths and precisions in wide characters. (The whole format went to the host's vsnprintf: one with a wide string in it was refused, -1,
  * and the bytes of a string of UTF-8 came out as a character each.)
+ *
+ * -1 and EILSEQ for a text with something that is no character. Microsoft Office is built with wide characters of 16 bits and calls bionic's
+ * swprintf with a format of those: L"%d" is one character of 0x00640025 here, which Android refuses, and Office goes on. With whatever lies
+ * behind the format taken for text its buffer was written past the end, and Word, Excel and PowerPoint ended at their start (0.1.0.1014, issue 158).
  */
 int mg_wformat(u32 **out, const u32 *fmt, va_list ap)
 {
-    wtext t = { NULL, 0, 0 };
+    wtext t = { NULL, 0, 0, false };
     const gwc *p;
     for (p = fmt; *p; p++) {
         char flags[8], spec[48], text[400], *big = NULL, *got = text;
@@ -541,7 +547,7 @@ int mg_wformat(u32 **out, const u32 *fmt, va_list ap)
                 wfield(&t, s, g_wcsnlen(s, prec >= 0 ? (size_t)prec : (size_t)-1 >> 3), width, left);
             } else {
                 const char *s = va_arg(ap, const char *);
-                wtext one = { NULL, 0, 0 };
+                wtext one = { NULL, 0, 0, false };
                 if (!s) s = "(null)";
                 while (*s && (prec < 0 || one.n < (size_t)prec)) {
                     gwc c;
@@ -627,6 +633,11 @@ int mg_wformat(u32 **out, const u32 *fmt, va_list ap)
         free(big);
     }
     wput(&t, 0);
+    if (t.bad) {
+        free(t.s);
+        mg_set_errno(GE_ILSEQ);
+        return -1;
+    }
     *out = t.s;
     return (int)t.n - 1;
 }
@@ -634,20 +645,31 @@ int mg_wformat(u32 **out, const u32 *fmt, va_list ap)
 static int g_vswprintf(gwc *out, size_t cap, const gwc *fmt, va_list ap)
 {
     gwc *text = NULL;
-    const int n = mg_wformat(&text, fmt, ap);
-    if (n < 0) return -1;
-    if ((size_t)n >= cap) {
-        /* (What fits is there, with its end, and the call says it did not: bionic's EOVERFLOW.) */
-        if (cap) {
-            memcpy(out, text, (cap - 1) * sizeof(gwc));
-            out[cap - 1] = 0;
+    size_t i;
+    int n;
+    if (!cap) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    n = mg_wformat(&text, fmt, ap);
+    if (n < 0) return -1;             /* (nothing written) */
+    /* (As bionic reads its UTF-8 back into the buffer: up to a character that is none, or as many as there is room for.) */
+    for (i = 0; i < cap && i < (size_t)n && text[i]; i++) {
+        if ((text[i] >= 0xD800 && text[i] <= 0xDFFF) || text[i] > 0x10FFFF) {
+            free(text);
+            mg_set_errno(GE_ILSEQ);
+            return -1;
         }
-        free(text);
+        out[i] = text[i];
+    }
+    free(text);
+    if (i == cap) {
+        /* (What fits is there, with its end, and the call says it did not.) */
+        out[cap - 1] = 0;
         mg_set_errno(GE_OVERFLOW);
         return -1;
     }
-    memcpy(out, text, ((size_t)n + 1) * sizeof(gwc));
-    free(text);
+    out[i] = 0;
     return n;
 }
 

@@ -18,6 +18,9 @@ namespace megler::app::phoneState {
 /// for as long as the process lives. Before an app is started; the first call does it and the others nothing -- but the
 /// language and region, which Settings may change, at every call. What prepare() began is waited for.
 void tell();
+/// The half of it Windows says at once (the language, the theme), the rest being asked on a thread of its own; and the wait for that rest, on any thread.
+void tellAtOnce();
+void await();
 /// Begins that on a thread of its own, once the core is up: Windows takes half a second for it on an HP Elite x3 (the SIM
 /// alone a quarter), which every app's start waited for on the UI thread.
 void prepare();

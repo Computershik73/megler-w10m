@@ -433,7 +433,7 @@ process larger (0.9 to 1.15 GB of the 1.5 GB Windows allows, against about 0.9):
 **Milestone 6, the JIT, and apps compiled ahead of time (0.1.0.248 to 0.1.0.250).** ART is the default where the Android root has it
 (`lib-art/libart.so`, on Windows: `mg_artvm_set_root`); the flag `dvm` puts an app back on Megler's VM, the flag `art`
 puts one on ART elsewhere (the qemu test runs, Android, BB10, iOS).
-- The JIT is on (`-Xusejit:true`, a 32 MB cache; the flag `art-nojit` turns it off). Its compiler is the one in
+- The JIT is on (`-Xusejit:true`, a 16 MB cache; the flag `art-nojit` turns it off). Its compiler is the one in
   `libdex2oat.so` (patch `jitlibrary`). ART 9's ARM code generator knew implicit stack-overflow checks alone, a probe that
   needs a fault delivered to ART, which Megler does not do yet: compiled code checks the stack explicitly
   (`explicitsetter`, `jitexplicit`, `explicitso`, `nosodcheck`), the boot image's too. The test app `jit` checks compiled
@@ -528,9 +528,11 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
   global references on; Spotify no longer fills ART's table of 51200.
 - **Censuses** once a minute: the app's mappings by file and library (`mg_mmap_census`) and the threads' stacks by the
   most each used (`mg_stacks_census`); the address map (`mg_host_address_map`) where a big allocation found no room.
-- **Java threads' stacks**: ART's extra 1 MB on what a thread asks for is 768 KB (`MeglerSetNativeStackExtra`; flags
-  `art-stack-kb-<N>`, `art-stack-1m`); a thread that asked for a size, GL threads and render threads keep 1 MB. The
-  natives app's 150 levels of native and Java calls take 451 KB.
+- **Java threads' stacks**: ART's extra 1 MB on what a thread asks for is 512 KB (768 up to 0.1.0.1016), and 384 KB
+  while fewer than 384 MB of addresses are free (`MeglerSetNativeStackExtra`; flags `art-stack-kb-<N>`, `art-stack-1m`);
+  a thread that asked for a size, GL threads, render threads, Unity's and SDL's main ones keep 1 MB. The natives app's
+  150 levels of native and Java calls take 451 KB; the deepest of any app's Java threads went 244 KB (an interpreter of
+  WebAssembly, in a user's report), and 120 in fifteen apps on the HP Elite x3.
 - **Copy-on-write views** for the runtime's private mappings of files (the DEX files in APKs): no commit charge until
   written; Facebook's commit 300 MB less.
 - **Apps with 32 MB of DEX or more and a baseline profile** (Play Store, Spotify, Facebook) compiled by it (speed-profile).
@@ -569,6 +571,11 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
   many and whose, and a fault report of a capped thread out of stack what it asked for. A capped thread that needs more
   runs out of stack: the phone's sweep of apps says whether any does.
 
+- **ART's own small and middling mappings** (2026-12-27). Windows hands out addresses by 64 KB. An array or a string has a
+  mapping of its own from 64 KB on, not from 12 (`-XX:LargeObjectThreshold`; the flag `art-large-kb-<N>`): Subway Surfers'
+  767 of them, 29 MB, took 54, each a call to the system to make and one to let go. And the threads' tables of local
+  references, 8 KB each, come out of pieces of 512 KB (`patch-art.py`, `localtables`): 350 threads' took 22 MB. The JIT's
+  cache is 16 MB at the most, not 32: it is reserved, and committed, whole.
 - **The heap's tail** (2026-12-20, branch fbmap-1220). ART reserves its heap's capacity (-Xmx256m) whole; Facebook's
   heap never took more than 138-155 MB of it, while on 950 its largest free stretch fell to 7 MB. The heap now starts with
   Android's growth limit (-XX:HeapGrowthLimit=192m, `art-heap-limit-<MB>`, 0 for none) on a main space of 1 MB pieces
@@ -590,6 +597,9 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
   room and nothing left to give waits for that, a quarter of a second at the most. With fewer than 160 MB of addresses
   free a first step comes before anything is refused: the same with 128 MB at the least (`mg_artvm_heap_low`). Test: the
   app gc's step "lowered".
+  Since 2026-12-27 a last step, where an allocation finds no room with that done, or with a heap whose double leaves nothing
+  to give, and no reserve of addresses is left: the heap keeps room for 24 MB more than it holds, 64 MB at the least
+  (`heap_last`). Subway Surfers ended as a picture of 3 MB found no room, 83 MB waiting behind its heap's 66.
 - **The graphics processor's keeps cut while addresses run short** (shell, GfxHost.cpp `gpuTrimForAddresses`):
   Qualcomm's driver maps the GPU's memory in 32 MB write-combined blocks that never go back (Facebook 950: 7, 238 MB).
   With the largest stretch under 32 MB, Direct2D's texture cache goes to 8 MB, the kept bitmaps to 16, no spare canvas
@@ -956,6 +966,45 @@ two.
 An idea left: the framework's classes made, not only verified, as Android's zygote has them -- an app image beside its odex --, for the class
 linker had 8% of Via's start. It would need both DEX files in one OAT file, and would cost each app the memory of the classes it never
 asks for, unless a profile names those most apps do.
+
+**The boot class path's classes ready made (2026-12-27, branch bb10-1226).** The boot image was made without a list of classes, and dex2oat
+then puts none in but the few the runtime itself is made of (1.6 MB of `boot.art`): each app made the others again at each of its starts. Of
+the 3,428 classes Play Store makes up to its first frame (the flag `art-verbose-class`) 1,040 were the boot class path's, of Settings' 2,962
+in all 1,000; and an app's own image can hold no class below one that is not in the boot image. `tools/android9-art/boot-classes.txt` names
+2,896 now: Android 9's own `preloaded-classes` as far as they are there, and what else those two apps make where nothing runs as it is
+initialized (dex2oat runs an initializer as it makes the image, and what it found stays: the file says which class showed it). `boot.art` is
+3.7 MB, of which an app's own memory is what it writes into. Up to Play Store's first frame 44 are left of the 1,040, and Megler's key
+store step takes 60 ms under qemu for 110. The boot image being another, everything compiled against it is compiled again once.
+
+What a start makes then: of Play Store's 2,318 classes 1,218 are its own (1,034 in no profile of its APK's: see the next paragraph) and 855
+the framework's, which the idea above is about.
+
+**What an app runs here, noted (2026-12-27, branch bb10-1226; the flag `art-own-profile`, with `art-app-image`; by itself on BlackBerry 10).**
+ART's profile saver, as Android has it: twelve seconds after an app starts, the classes it has made and the methods it interpreted or had
+compiled by the JIT, added to the profile its APK brings, in `....own` beside its code (`mg_artvm.c`, `own_profile_ready`; patch-art.py,
+"ownprofile": saved at once, and under the names the opened files have). Once there is one the app is said wanted, and its next compile goes
+by it. An app whose APK brings no profile has all its code compiled as before and an image of classes now. Play Store's 1,217 classes of its
+own up to the first frame become 203, Settings' 758 in all 93; all of the first frame's, with the boot image's above, 3,428 become 1,295.
+Not measured on a phone yet.
+
+**The framework's classes ready made (2026-12-27, branch bb10-1226; the root of BlackBerry 10 alone so far).** The idea above: an app image beside each of the
+framework's two odex, of the 1,168 classes that two or more of six apps made in their first seconds (`tools/android9-art/framework-classes.txt`;
+`MEGLER_FRAMEWORK_CLASSES` for `tools/android9-art-image.sh`, which makes them, 2.4 and 0.5 MB). They need no common OAT file: a class of one
+file below a class of the other is left out, 38 of Play Store's. ART opens them by itself where they are mounted beside the odex (`mg_artvm.c`,
+`framework_images_mount`), in 1.5 ms under qemu; not for an app of the platform's own, some of whose classes are Android's under a stand-in's name. Of the
+855 framework classes of Play Store's start some 90 are made, and up to its first frame 729 classes in all of the 3,428. The flag
+`art-no-framework-image`. On Windows they would be put elsewhere than they were made for (0x4F000000), and their addresses written anew: not tried.
+
+And an app's first use of each class of the framework's no longer has ART define it once more before it finds that it is there (patch-art.py, "parentfound").
+
+**Google Play services' classes ready made (2026-12-27, branch bb10-1226; by itself on BlackBerry 10, elsewhere with the flag `art-app-image`).** The counts above are of apps
+without them. With Google's own services in the process, their code compiled as it is in the package, Play Store, Telegram and Spotify each make some 3,000 of their
+classes up to the first frame and 20,000 in 45 seconds, 19,100 of them the same in all three. Now they have an image too, beside their code for every app (`GmsCore.art`, 26 MB,
+made for 0x49000000: `mg_artvm.c`, `gms_one`, `mg_artvm_gms_mount`): 116 to 178 up to the first frame and 1,500 to 1,660 in all. Their APK's own profile would not
+do: of the 31,825 classes it names a run uses 19,300, and those are half of what it makes with nothing compiled. So the package's root may bring a profile for the very
+DEX files (`profiles/<apk_dex_id>.prof`, `tools/android9-art/profiles`), made by `class-profile.py --apk` of ART's own word on what it loads (`art-verbose-class`): the
+methods of the APK's profile, and the classes that were made. `MEGLER_READY_FLAGS=art-app-image` for `tools/android9-art-ready.sh`. ART took such an image for a
+PathClassLoader alone; megler.ServiceClassLoader is one to it here too (patch-art.py, "svcimage").
 
 ## How to tell it worked
 

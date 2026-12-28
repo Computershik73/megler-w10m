@@ -12,6 +12,9 @@
 #   tools/gms-process-apps.sh none [art]               their process has not said that it takes channels (its package is of an
 #                                                      older Megler's, or has not run yet): they run in the client from its
 #                                                      start, and their process, asked half a minute later, says so
+#   tools/gms-process-apps.sh short [art]              no flag, but the note of an earlier run whose addresses ran out with them in it
+#                                                      (gms-apart.txt, core/src/run/mg_apart.h), and their process has not said
+#                                                      anything yet: it is asked and waited for, and they run there
 #   tools/gms-process-apps.sh gone [art]               it has said so, and is not to be had: they run in the client, which
 #                                                      answers there what had waited for their process
 #   tools/gms-process-apps.sh again [art]              their process ends as Windows ends one, and is started again: the client
@@ -36,7 +39,7 @@ if [ -z "${WSL_DISTRO_NAME:-}" ]; then
   WB="${MEGLER_WSL_BUILD:-~/megler-build}"
   MODE="${1:-}"; GMS=""; ART=""
   if [ "$MODE" = real ]; then GMS="$(w "$(cd "$(dirname "$2")" && pwd)/$(basename "$2")")"; ART="${3:-}"
-  elif [ "$MODE" = late ] || [ "$MODE" = again ] || [ "$MODE" = asleep ] || [ "$MODE" = stuck ] || [ "$MODE" = none ] || [ "$MODE" = gone ]; then ART="${2:-}"
+  elif [ "$MODE" = late ] || [ "$MODE" = again ] || [ "$MODE" = asleep ] || [ "$MODE" = stuck ] || [ "$MODE" = none ] || [ "$MODE" = gone ] || [ "$MODE" = short ]; then ART="${2:-}"
   else ART="$MODE"; MODE=stand; fi
   OUT="$ROOT/build/gms-process-$MODE${ART:+-$ART}.log"
   MSYS_NO_PATHCONV=1 wsl.exe -- bash "$(w "$ROOT")/tools/gms-process-apps.sh" "$(w "$ROOT")" "$WB" "$MODE" "$GMS" "$ART" > "$OUT" 2>&1
@@ -69,7 +72,8 @@ fi
 DATA="$WB/java-data-gmsproc-$MODE$ART"
 LOG="$WB/gmsproc-client-$MODE$ART.log" HOSTLOG="$WB/gmsproc-host-$MODE$ART.log"
 rm -rf "$DATA"; mkdir -p "$DATA/flags"
-touch "$DATA/flags/ipc-host-scan" "$DATA/flags/gms-process"
+touch "$DATA/flags/ipc-host-scan"
+if [ "$MODE" = short ]; then printf 'apart wanted starts 0 megler 0.1.0.0\na mapping of 65540 KB was refused\n' > "$DATA/gms-apart.txt"; else touch "$DATA/flags/gms-process"; fi
 export MG_JAVA_ASK=location     # (the client's user is asked for it as it runs)
 [ "$ART" = art ] && touch "$DATA/flags/art"
 # The client's run, ended two seconds after it has said how it went (its waiting time is for one that does not say it).
@@ -102,6 +106,15 @@ if [ "$MODE" = none ]; then
   start_host
   until_said $client "$LOG" "$SAID"
   echo "client exit $?"
+elif [ "$MODE" = short ]; then
+  # (Their process started as the client's channel to it is there.)
+  MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG" 2>&1 &
+  client=$!
+  for i in $(seq 480); do [ -n "$(find "$DATA" -name 'com.google.android.gms~*.chan')" ] && break; sleep 0.25; done
+  start_host
+  until_said $client "$LOG" "$SAID"
+  echo "client exit $?"
+  echo "the note: $(head -1 "$DATA/gms-apart.txt")"
 elif [ "$MODE" = gone ]; then
   # (The client is told that their process did not take its request, as the shell tells it of a package of an older Megler's.)
   start_host; until_host_says; kill $host 2>/dev/null; wait $host
@@ -181,7 +194,7 @@ echo '==== client'; cat "$LOG"
 [ "$MODE" = again ] && { echo '==== the next client'; cat "$LOG.2"; }
 ran_here=$(grep -a -c -E "I/MicroG: bound |GmsStand: " "$LOG")
 # What their process is told of its caller: the client, whose uid there is one of its own (none where they run in the client).
-if [ "$MODE" = stand ] || [ "$MODE" = late ] || [ "$MODE" = again ] || [ "$MODE" = asleep ] || [ "$MODE" = stuck ]; then
+if [ "$MODE" = stand ] || [ "$MODE" = late ] || [ "$MODE" = again ] || [ "$MODE" = asleep ] || [ "$MODE" = stuck ] || [ "$MODE" = short ]; then
   grep -aq "GmsUser: who: ok" "$LOG" && grep -aq "GmsUser: permission: ok" "$LOG" || { echo "RESULT FAIL (their process does not know its caller)"; exit; }
 elif [ "$MODE" != real ]; then
   grep -aq "GmsUser: who: they run in this app" "$LOG" || { echo "RESULT FAIL (they do not run in the client)"; exit; }
@@ -199,6 +212,10 @@ elif [ "$MODE" = asleep ]; then
 elif [ "$MODE" = stuck ]; then
   [ -n "$restarted" ] && grep -aq "could not be started again, asked for 5 times: its channel is given up" "$LOG" && grep -aq "GmsUser: stuck: ok" "$LOG" \
     && grep -aq "GmsUser: PASS" "$LOG" && echo "RESULT PASS" || echo "RESULT FAIL (started again for: ${restarted:-nothing})"
+elif [ "$MODE" = short ]; then
+  grep -aq "GmsUser: PASS" "$LOG" && grep -aq "asked whether it takes channels, and waited for: it does" "$LOG" && [ "$ran_here" = 0 ] \
+    && head -1 "$DATA/gms-apart.txt" | grep -q "^apart wanted starts [01] " \
+    && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"
 elif [ "$MODE" = none ]; then
   grep -aq "GmsUser: PASS" "$LOG" && grep -aq "asked whether it takes channels: it does" "$LOG" && [ "$ran_here" != 0 ] \
     && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"

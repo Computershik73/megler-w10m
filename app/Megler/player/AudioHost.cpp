@@ -236,6 +236,8 @@ struct AudioHost::Engine final : public IXAudio2VoiceCallback, public IXAudio2En
     std::vector<int16_t> ring[ringSize];
     int ringFrames[ringSize] = {};
     int next = 0;
+    int deviceRate = 0;          // the mastering voice's, which XAudio2 counts its own delay in
+    uint64_t submitted = 0;      // frames of all blocks given to the voice (the mixer's thread)
 
     /// Null, and why, when XAudio2 would not start. The calling thread is in
     /// the multithreaded apartment (without it CreateMasteringVoice is
@@ -272,6 +274,7 @@ struct AudioHost::Engine final : public IXAudio2VoiceCallback, public IXAudio2En
         if (FAILED(hr)) return fail("the voice didn't start", hr);
         XAUDIO2_VOICE_DETAILS details = {};
         engine->master->GetVoiceDetails(&details);
+        engine->deviceRate = int(details.InputSampleRate);
         DWORD mask = 0;
         engine->master->GetChannelMask(&mask);
         float volume = 0;
@@ -438,6 +441,7 @@ megler_audio_host AudioHost::callbacks() {
     host.write = &AudioHost::writeThunk;
     host.route = &AudioHost::routeThunk;
     host.volume = &AudioHost::volumeThunk;
+    host.delay = &AudioHost::delayThunk;
     return host;
 }
 
@@ -460,6 +464,8 @@ bool AudioHost::openThunk(void* user, int rate) { return static_cast<AudioHost*>
 void AudioHost::writeThunk(void* user, const int16_t* samples, int frames) {
     static_cast<AudioHost*>(user)->write(samples, frames);
 }
+
+int AudioHost::delayThunk(void* user) { return static_cast<AudioHost*>(user)->delay(); }
 
 void AudioHost::setStatus(const std::string& text) {
     std::lock_guard<std::mutex> lock(statusMutex_);
@@ -1184,7 +1190,55 @@ void AudioHost::write(const int16_t* samples, int frames) {
     }
     engine.ringFrames[engine.next] = frames;
     engine.next = (engine.next + 1) % ringSize;
+    engine.submitted += uint64_t(frames);
     ++blocksQueued_;
+}
+
+/// How long from now the end of the block written last is heard (megler_audio_host.delay): what waits here, what Windows'
+/// player or engine has and has not played, and the engine's own word on the device. On the mixer's thread, after write().
+int AudioHost::delay() {
+    std::shared_ptr<Engine> held;
+    std::shared_ptr<MediaOut> media;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        held = engine_;
+        media = mediaOut_;
+    }
+    if (paused_.load() || lost_.load()) return -1;
+    if (media) {
+        // The player is asked every tenth block, a tenth of a second: its place is a call into Media Foundation. The blocks
+        // between have what was found then.
+        if (delayAsked_++ % 10 == 0 || delayOf_ != media->serial) {
+            delayOf_ = media->serial;
+            delayUs_ = -1;
+            try {
+                int64_t given = 0;
+                size_t waits = 0;
+                bool stalled = false;
+                {
+                    std::lock_guard<std::mutex> lock(media->m);
+                    given = media->nextTime;
+                    waits = media->queuedFrames();
+                    stalled = media->stalled || media->closing;
+                }
+                const auto session = media->player.PlaybackSession();
+                if (!stalled && session.PlaybackState() == winrt::Windows::Media::Playback::MediaPlaybackState::Playing) {
+                    const int64_t ahead = (given - session.Position().count()) / 10 + int64_t(waits) * 1000000 / media->rate;
+                    if (ahead >= 0 && ahead < 5000000) delayUs_ = int(ahead);
+                }
+            } catch (winrt::hresult_error const&) {
+            }
+        }
+        return delayUs_;
+    }
+    if (!held || !held->submitted) return -1;
+    XAUDIO2_VOICE_STATE state = {};
+    XAUDIO2_PERFORMANCE_DATA data = {};
+    held->source->GetState(&state, 0);
+    held->xaudio->GetPerformanceData(&data);
+    const int64_t waits = int64_t(held->submitted) - int64_t(state.SamplesPlayed);
+    const int64_t us = (waits > 0 ? waits * 1000000 / held->rate : 0) + (held->deviceRate > 0 ? int64_t(data.CurrentLatencyInSamples) * 1000000 / held->deviceRate : 0);
+    return us < 5000000 ? int(us) : -1;
 }
 
 bool AudioHost::writeMedia(MediaOut& out, const int16_t* samples, int frames) {

@@ -713,6 +713,7 @@ typedef unsigned EGLBoolean, EGLenum;
 #define EGL_NONE 0x3038
 #define EGL_PBUFFER_BIT 1
 #define EGL_WINDOW_BIT 4
+#define EGL_DONT_CARE (-1)
 #define EGL_HEIGHT 0x3056
 #define EGL_WIDTH 0x3057
 #define EGL_VENDOR 0x3053
@@ -1635,6 +1636,13 @@ static surface *window_surface(EGLSurface h)
     return s->native && s->handle == h ? s : NULL;
 }
 
+void mg_egl_presentation_time(void *handle, i64 ns)
+{
+    surface *s = window_surface((EGLSurface)handle);
+    /* (NATIVE_WINDOW_TIMESTAMP_AUTO, INT64_MIN: the time it is swapped at, as with none given.) */
+    if (s && s->window) s->window->time_ns = ns, s->window->timed = ns != (-9223372036854775807ll - 1);
+}
+
 /* The surface of EGL's that a window's own stands for now, and its size. */
 static EGLSurface window_real(surface *s, int *width, int *height)
 {
@@ -2189,13 +2197,16 @@ static EGLBoolean g_eglChooseConfig(EGLDisplay d, const EGLint *attribs, EGLConf
     /*
      * A window surface is a pbuffer here, so that is what the configuration has to support. And every one can be recorded
      * and shown, as an Android phone's can: ANGLE on Direct3D names EGL_ANDROID_recordable among its extensions and has no
-     * configuration that says so, and WebRTC's renderers, which ask for one, had none (issue #151).
+     * configuration that says so, and WebRTC's renderers, which ask for one, had none (issue #151). (EGL_DONT_CARE, -1, has
+     * every bit and is no mask: made one, 0xfffffffb, no configuration had it -- Chromium's WebView asks so, and on the iPad 2
+     * found none and ended its GPU thread.)
      */
     for (; attribs && attribs[0] != EGL_NONE && n < 92; attribs += 2) {
         if (attribs[0] == EGL_RECORDABLE_ANDROID || attribs[0] == EGL_FRAMEBUFFER_TARGET_ANDROID) continue;
         copy[n] = attribs[0];
         copy[n + 1] = attribs[1];
-        if (copy[n] == EGL_SURFACE_TYPE && (copy[n + 1] & EGL_WINDOW_BIT)) copy[n + 1] = (copy[n + 1] & ~EGL_WINDOW_BIT) | EGL_PBUFFER_BIT;
+        if (copy[n] == EGL_SURFACE_TYPE && copy[n + 1] != EGL_DONT_CARE && (copy[n + 1] & EGL_WINDOW_BIT))
+            copy[n + 1] = (copy[n + 1] & ~EGL_WINDOW_BIT) | EGL_PBUFFER_BIT;
         n += 2;
     }
     copy[n] = EGL_NONE;
@@ -8555,8 +8566,14 @@ static void gl_called(u32 id, const u32 *saved)
     case 12:        /* glFramebufferTextureLayer(target, attachment, texture, level, layer) */
         mg_trace("gl %s 0x%x attachment 0x%x texture %u level %u layer %u", name, saved[0], saved[1], saved[2], saved[3], saved[6]);
         break;
-    case 13:        /* glBindRenderbuffer(target, renderbuffer); glReadBuffer(src) */
+    case 13:        /* glBindRenderbuffer(target, renderbuffer); glReadBuffer(src); glBindBuffer, glBindTexture(target, name) */
         mg_trace("gl %s 0x%x %u", name, saved[0], saved[1]);
+        break;
+    case 14:        /* glBindVertexArray(OES)(array) */
+        mg_trace("gl %s %u", name, saved[0]);
+        break;
+    case 15:        /* glDrawElements(mode, count, type, indices): an offset into the element buffer bound, else a pointer */
+        mg_trace("gl %s mode %u count %u type 0x%x indices 0x%x", name, saved[0], saved[1], saved[2], saved[3]);
         break;
     default:
         mg_trace("gl %s", name);
@@ -8580,7 +8597,10 @@ static u8 gl_kind(const char *name)
         return 10;
     if (!strcmp(name, "glInvalidateFramebuffer") || !strcmp(name, "glDiscardFramebufferEXT")) return 11;
     if (!strcmp(name, "glFramebufferTextureLayer")) return 12;
-    if (!strcmp(name, "glBindRenderbuffer") || !strcmp(name, "glReadBuffer")) return 13;
+    if (!strcmp(name, "glBindRenderbuffer") || !strcmp(name, "glReadBuffer") || !strcmp(name, "glBindBuffer") || !strcmp(name, "glBindTexture"))
+        return 13;
+    if (!strcmp(name, "glBindVertexArray") || !strcmp(name, "glBindVertexArrayOES")) return 14;
+    if (!strcmp(name, "glDrawElements")) return 15;
     return 0;
 }
 

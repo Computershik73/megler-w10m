@@ -64,6 +64,8 @@ public:
     /// Asked right after the page is shown and then every few hundredths of a second for as long as it says true
     /// (AppShell::lookQuickly): the page waits for something that a start waits for (the player, for its window's shape).
     virtual bool starting() { return false; }
+    /// Has an app begin before the page is laid out, where it can be told what shape the page will have. False: it starts as ever.
+    virtual bool beginEarly() { return false; }
     virtual void appeared() {}
     virtual void disappeared() {}
 
@@ -193,6 +195,8 @@ private:
     void closeDialog(int button);
     void showTop();
     void applyFullScreen(bool fullScreen, unsigned orientations, bool hideStatus, bool hideNavigation, bool lightStatus);
+    /// The display's turn back to how it was before a page asked for one way up, over: it turns as the device is held again.
+    void turnedBack();
     void applyVisibleBounds();
     void poll();
     /// The dialog's moving part (DialogSpec::live) asked and shown, the dialog closed when it says so.
@@ -211,6 +215,9 @@ private:
     bool dialogOpen_ = false;
     bool fullScreen_ = false;
     unsigned orientations_ = 0; // a full-screen page's DisplayOrientations, as last asked of the display
+    // The way up the display had before a page asked for one, and the one it is being turned back to (None: it is not): applyFullScreen.
+    winrt::Windows::Graphics::Display::DisplayOrientations heldBefore_{}, turningBack_{};
+    std::chrono::steady_clock::time_point turningSince_{};
     bool hideStatus_ = false, hideNavigation_ = false, lightStatus_ = false;
     bool displayRequestActive_ = false;
     std::unique_ptr<ScreenSaver> saver_;
@@ -222,6 +229,18 @@ private:
     bool singleAppOpened_ = false;  // an app's own package: its app has been opened (shell/AppPackage.h)
     /// Opens it as soon as the library has it read and the phone's folders are known. False: there is nothing to wait for.
     bool openSingleApp();
+public:
+    /// An app's own package, as its screens are made and before its window is shown: its app opened at once, where nothing comes before it.
+    void openAtOnce();
+    /// Whether the phone's bars are where the page in front has them, looked at now: gone, or covering something of it, which the page is told
+    /// (barsCover). `again`: where they are not, they are asked for once more.
+    bool barsAreThere(bool again);
+
+private:
+    /// Whether openAtOnce opens the app: known before any page is shown, so that the app's is the first.
+    bool opensAtOnce();
+    bool leftToOpen_ = false;              // no page shown yet: openAtOnce shows the first
+    bool barsCoverSomething_ = false;
     /// The quick timer, 40 times a second, while an app's start waits for something: its opening, the page's starting().
     void lookQuickly();
     void quickLook();

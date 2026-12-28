@@ -121,11 +121,16 @@ MG_HOSTAPI size_t mg_mem_discard(void *p, size_t size, void (MG_HOSTCB *fn)(u8 *
  * gave): the layer above commits pages of it that it gave back (bionic/mg_libc_mem.c, madvise), which the system would
  * refuse to write into -- the call failing -- where the app's own code faults and has them committed again.
  */
+#if defined(__QNXNTO__)
+/* Whether `size` bytes at p can be read, asked of the kernel: for a fault's report, which looks where registers point. */
+MG_HOSTAPI bool mg_mem_can_read(const void *p, size_t size);
+#endif
 MG_HOSTAPI void mg_mem_set_before_system_write(void (MG_HOSTCB *fn)(void *p, size_t size));
 /*
- * And with memory the system is about to read from (a file's or a socket's bytes written from the app's buffer): the
- * loader fills pages of a library's code and read-only data not filled yet (ld/mg_ld_text.c), which the system would
- * otherwise find no-access -- the call failing -- where the app's own code faults and has them filled.
+ * And with memory the system could not read from (a file's or a socket's bytes written from the app's buffer): pages of it
+ * that nobody has touched since they were mapped, or that were given back, are made there, zero, as the app's own first
+ * touch makes them, and the call is made once more. Asked after the call has failed, not before each: it is rare, and it
+ * costs a walk of the mappings.
  */
 MG_HOSTAPI void mg_mem_set_before_system_read(void (MG_HOSTCB *fn)(const void *p, size_t size));
 /* Whether the page at `p` is committed, and its access (MG_PROT_*, -1 for any other): false where the host cannot say (POSIX). */
@@ -333,8 +338,28 @@ MG_HOSTAPI void mg_thread_runs_app_code(void);
    1 above normal, 2 highest, 3 time-critical (a thread that stops others for a moment, and must let them go at once: the
    processor's profile); t NULL for the caller. False where the host has no such priorities. */
 MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
+/*
+ * The same as an app asks it of a thread of its own (its nice value): where the host's priorities are strict and nothing gives way (QNX), a level above normal is
+ * the thread's for a part of each period, and then it runs as one at normal. (Windows lifts what is kept from the processors for long, mg_thread_watch_starved.)
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI bool mg_thread_set_priority_of_app(mg_thread *t, int level);
+#else
+#define mg_thread_set_priority_of_app(t, level) mg_thread_set_priority(t, level)
+#endif
+/* The name the system's own tools show a thread by (QNX: pidin, the kernel's trace); NULL for the caller. Nothing elsewhere. */
+MG_HOSTAPI void mg_thread_told(mg_thread *t, const char *name);
 /* No priority set from here on (the flag no-thread-priorities): where the host's priorities are strict (QNX). */
 MG_HOSTAPI void mg_thread_priorities_off(void);
+/*
+ * What each thread at normal, each below it, and each of the app's above it may use of the processor in a period before it stands behind those that
+ * have used less (QNX, whose scheduler has no such thing of itself; nothing elsewhere), in milliseconds; 0 0 0 0: none.
+ */
+MG_HOSTAPI void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms);
+/* The process' priority is the calling thread's as it is now, and none of its threads has a budget (QNX): what is to stay below everything else that runs, an app's compile. */
+MG_HOSTAPI void mg_thread_base_here(void);
+/* The process' threads, those it has and will have, one priority lower than they were: behind the app in front (megler_run_behind). Once; nothing but on QNX. */
+MG_HOSTAPI void mg_thread_base_behind(void);
 /*
  * The caller lifted above the process's threads at normal for a while, and put back: what mg_thread_lift_begin answers is
  * mg_thread_lift_end's (-1: nothing was changed). Where the host's priorities are strict and its threads of one priority
@@ -1049,6 +1074,11 @@ MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, s
  */
 MG_HOSTAPI void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
 /*
+ * Such a view put over what is reserved at `at`, readable and writable from the first, a page the process' own as the system finds it written: where the host
+ * makes one anywhere (BlackBerry 10). False elsewhere, and where it could not: `at` may then be no one's any more.
+ */
+MG_HOSTAPI bool mg_file_map_own(mg_file *f, u64 offset, size_t size, void *at);
+/*
  * A view of [offset, offset + size) of a file opened for reading and writing, readable and writable and shared, backed by
  * the file: what is written into it is the file's, and what is written to the file through the file is in it (Windows'
  * views and its cached reads and writes are one memory), as MAP_SHARED has it on Linux. Not memory of the process's own:
@@ -1090,12 +1120,26 @@ MG_HOSTAPI void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, si
 #if defined(__QNXNTO__)
 void mg_ram_files_root(const char *root, u32 most_mb);
 void mg_ram_files_counts(u32 *files, u64 *bytes);
+/*
+ * Code of a file of the root's (whole pages of it, from `offset`) shown at `at`, over what is reserved there, to be run: from the file itself, whose pages all of
+ * Megler's processes then share, where they are in the phone's memory already. False where they are not: `at` is reserved as it was, and a copy is made
+ * of what is kept in memory (mg_ram_files_root), which cannot be run where it is. mg_file_code_keep has them brought in once the app has started, for the
+ * next one.
+ */
+bool mg_file_code_shown(const char *path, u64 offset, size_t size, void *at);
+/*
+ * A whole file about to be looked at here and there through a view: its pages brought into memory in turn, by a thread beside, where they are not there. `wait`: they
+ * are when this returns, for another process (this one ends without giving the view back).
+ */
+void mg_file_bring(const char *path, bool wait);
+void mg_file_code_keep(const char *path, u64 offset, size_t size);
 bool mg_file_in_memory(const mg_file *f);
 bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
 #else
 #define mg_ram_files_root(root, most_mb) ((void)(root), (void)(most_mb))
 #define mg_file_in_memory(f) ((void)(f), false)
 #define mg_file_map_over(f, offset, size, at) ((void)(f), (void)(offset), (void)(size), (void)(at), false)
+#define mg_file_bring(path, wait) ((void)(path), (void)(wait))
 #endif
 /* Whether the host runs no memory that two mappings share but a file's (QNX), so that a library's code is no section's: ld/mg_ld_text.c. */
 #if defined(__QNXNTO__)
@@ -1724,6 +1768,8 @@ MG_HOSTAPI void mg_host_d3d11_texture_free(void *texture, void *mutex);
  * process has two gigabytes, and it is the largest free stretch, not the
  * total, that decides whether the next big allocation -- anyone's, the
  * system's included -- can be made. False where it cannot be walked.
+ * With `free_mb` NULL: how much there is in all, in *committed_mb alone; on Windows without the walk, which takes 25 ms of an
+ * app's start on an HP Elite x3.
  */
 MG_HOSTAPI bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb, u32 *committed_mb);
 /*
@@ -1779,10 +1825,10 @@ typedef struct mg_host_address_kinds {
      */
     u32 others_1mb, others_1mb_reserved_mb;
     /*
-     * The stacks of the size the program's header gives a thread that asks for none (1 MB), grown a page at a time, that no
-     * owner has: the threads the core did not make -- Windows' own pools', the graphics driver's, XAML's. How many, the
-     * kilobytes committed of all of them and of the one that went deepest: what a smaller size in the header would spare, and
-     * whether it would do. 0 on other hosts.
+     * The stacks of the size the program's header gives a thread that asks for none (tools/build-appx.sh: 512 KB in a 32-bit
+     * program, 1 MB else), grown a page at a time, that no owner has: the threads the core did not make -- Windows' own
+     * pools', the graphics driver's, XAML's. How many, the kilobytes committed of all of them and of the one that went
+     * deepest: whether that size does. 0 on other hosts.
      */
     u32 program_stacks, program_stack_kb, program_stacks_committed_kb, program_stacks_most_kb;
     int nsizes;

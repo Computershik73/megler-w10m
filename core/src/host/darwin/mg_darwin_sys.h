@@ -80,6 +80,11 @@ int mg_sys_mem_privatize(uint32_t entry, uint32_t off_lo, uint32_t off_hi, void 
 void mg_sys_mem_free(uint32_t entry);
 /* Bytes of physical memory, and the bytes resident in this process now. */
 uint64_t mg_sys_physical_memory(void);
+/*
+ * The name of the file a region of this process's addresses views (libproc's proc_regionfilename, whose address is a
+ * 64-bit argument): its length, 0 where the region views none or iOS has no such call.
+ */
+int mg_sys_region_filename(uint32_t address, char *buf, uint32_t size);
 uint64_t mg_sys_resident(void);
 
 /*

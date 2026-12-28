@@ -995,15 +995,36 @@ to bionic's `__libc_init` with `main`, as crtbegin's does, and the program's
 tracer that asked. The old image's memory stays mapped, unused. What cannot be
 run is said as Linux says it, before anything is given up, and the caller goes
 on as after a failed exec: ENOENT for no such file and for a script (its
-interpreter, `/system/bin/sh`, is not here: the Android root has no
+interpreter is no program that could be loaded for it: the Android root has no
 `/system/bin`), EACCES for a folder, ENOEXEC for any other file (another
 processor's, not an ELF, a program not built position-independent).
 `posix_spawn` checks first and gives that answer as its result, as bionic's
 does, with no child; a program it can run, it forks and execs (its file
-actions and attributes not applied: said once in the log). `system` is -1 ENOENT (bionic's spawns
-`/system/bin/sh`). `Runtime.exec` (`UNIXProcess.forkAndExec`) forks and execs
-as libcore's own native does, with pipes for the streams, and says
-`IOException: error=2` (8, 13) for what cannot be run.
+actions and attributes not applied: said once in the log). `Runtime.exec`
+(`UNIXProcess.forkAndExec`) forks and execs as libcore's own native does, with
+pipes for the streams, and says `IOException: error=2` (8, 13) for what cannot
+be run.
+
+**Android's shell and its commands** (`core/src/adb/mg_sh.h`). An app asks for
+`getprop ro.product.model`, reads `/proc` with `cat`, looks with `ping -c 1`
+whether there is a network, gives `sh` lines one after another. There is no
+`/system/bin` to start such a program from, so they are done by the core: the
+adb daemon's own little shell (docs/ADB.md), with the descriptors the program
+would have had. `popen`, `system` and `Runtime.exec` run it on a thread of the
+app's process, under a pid of its own (18000 and up) that `waitpid`, `kill`,
+`Process.waitFor` and `destroy` know: a fork would have cost the app's whole
+memory once more. A fork's child, or `posix_spawn`'s, that execs `/system/bin/sh`
+or one of the commands runs it as that process and ends with its status. A
+program of the app's own named by its path in a line (`./ffmpeg -i ...`) is
+forked and exec'd as ever. What is not among the commands is not there --
+`su` above all --: `error=2` and ENOENT for a program asked for by itself,
+"inaccessible or not found" and 127 in a line. The flag `no-shell` leaves all
+of it out, which was so up to 0.1.0.1014.
+
+`ping` goes by the ICMP socket the C library here gives (`mg_host_win32.c`,
+"Ping sockets"). In a desktop's app container Windows gives none; there the
+host is asked for a connection to port 443, 80 or 53, and an answer, be it a
+refusal, counts as one.
 
 **Memory.** Windows charges a clone the parent's whole private commit at once
 (copy-on-write pages are committed for both), against the same limit: a fork
