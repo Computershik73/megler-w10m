@@ -461,6 +461,7 @@ public final class Words {
           "使用其他设备上的通行密钥" },
         { "Close", "Закрыть", "Schließen", "Cerrar", "Fermer", "Fechar", "Đóng", "关闭" },
         { "Reload", "Обновить", "Neu laden", "Volver a cargar", "Actualiser", "Atualizar", "Tải lại", "重新加载" },
+        { "Allow all the time", "Разрешить в любом режиме", "Immer zulassen", "Permitir siempre", "Toujours autoriser", "Permitir o tempo todo", "Luôn cho phép", "始终允许" },
         { "Copy link", "Копировать ссылку", "Link kopieren", "Copiar enlace", "Copier le lien", "Copiar link", "Sao chép liên kết", "复制链接" },
         { "Link copied", "Ссылка скопирована", "Link kopiert", "Enlace copiado", "Lien copié", "Link copiado", "Đã sao chép liên kết", "链接已复制" },
         { "Open in the phone's browser", "Открыть в браузере телефона", "Im Browser des Telefons öffnen", "Abrir en el navegador del teléfono", "Ouvrir dans le navigateur du téléphone",

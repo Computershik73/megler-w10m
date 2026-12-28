@@ -1382,7 +1382,7 @@ public class PackageManager {
     public android.graphics.drawable.Drawable getApplicationLogo(java.lang.String p0) { return null; }
     public android.content.pm.ArchivedPackageInfo getArchivedPackage(java.lang.String p0) { return null; }
     public java.lang.String getAttentionServicePackageName() { return null; }
-    public java.lang.CharSequence getBackgroundPermissionOptionLabel() { return null; }
+    public java.lang.CharSequence getBackgroundPermissionOptionLabel() { return megler.Words.of("Allow all the time"); }
     public android.content.Intent getCarLaunchIntentForPackage(java.lang.String p0) { return null; }
     public java.lang.String getContentCaptureServicePackageName() { return null; }
     public java.util.List getDeclaredSharedLibraries(java.lang.String p0, int p1) { return new java.util.ArrayList(); }

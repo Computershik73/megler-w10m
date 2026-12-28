@@ -18,7 +18,7 @@ public final class SharedLibraryInfo implements android.os.Parcelable { public S
     public int describeContents() { return 0; }
     public java.util.List getAllCodePaths() { return (megler.Fill.get(meglerFill, "AllCodePaths") != null ? (java.util.List) megler.Fill.get(meglerFill, "AllCodePaths") : new java.util.ArrayList()); }
     public java.util.List getCertDigests() { return new java.util.ArrayList(); }
-    public android.content.pm.VersionedPackage getDeclaringPackage() { return null; }
+    public android.content.pm.VersionedPackage getDeclaringPackage() { return new VersionedPackage("android", 0); }
     public java.util.List getDependencies() { return new java.util.ArrayList(); }
     public java.util.List getDependentPackages() { return new java.util.ArrayList(); }
     public long getLongVersion() { return 0L; }

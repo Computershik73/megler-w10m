@@ -498,6 +498,11 @@ static void list_one(const mg_zip_entry *e, void *user)
 }
 
 /* megler.Native.traffic: what went over the app's sockets since its process started (mg_net_traffic), for android.net.TrafficStats. */
+/* sharedMemory(name, size), sharedMemorySize(fd), sharedMemoryProtect(fd, prot): ashmem for android.os.SharedMemory, which maps it by mmap as native code does. */
+N(Native_sharedMemory) { c->ret.i = mg_fd_shm_create(text_of(c->args[0].l), (u64)(u32)c->args[1].i); }
+N(Native_sharedMemorySize) { c->ret.i = (i32)mg_fd_shm_size(c->args[0].i); }
+N(Native_sharedMemoryProtect) { c->ret.z = mg_fd_shm_set_prot(c->args[0].i, c->args[1].i) == 0; }
+
 N(Native_traffic)
 {
     i64 count[4];
@@ -3174,6 +3179,9 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "paletteTone", NULL, Native_paletteTone },
     { "megler/Native", "dnsServers", NULL, Native_dnsServers },
     { "megler/Native", "traffic", NULL, Native_traffic },
+    { "megler/Native", "sharedMemory", NULL, Native_sharedMemory },
+    { "megler/Native", "sharedMemorySize", NULL, Native_sharedMemorySize },
+    { "megler/Native", "sharedMemoryProtect", NULL, Native_sharedMemoryProtect },
     { "megler/Vibration", "nativeVibrate", "(II)I", Vibration_nativeVibrate },
     { "megler/Vibration", "nativeStrengths", "()Z", Vibration_nativeStrengths },
     { "megler/ViewRoot", "nativePointer", "(I)V", ViewRoot_nativePointer },

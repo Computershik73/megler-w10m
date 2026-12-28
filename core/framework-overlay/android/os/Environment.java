@@ -62,7 +62,7 @@ public class Environment {
     public static java.io.File buildPath(java.io.File p0, java.lang.String[] p1) { return null; }
     public static java.io.File[] buildPaths(java.io.File[] p0, java.lang.String[] p1) { return null; }
     public static int classifyExternalStorageDirectory(java.io.File p0) { return 0; }
-    public static java.io.File getApexDirectory() { return null; }
+    public static java.io.File getApexDirectory() { return new File("/apex"); }
     public static java.io.File getDataAppDirectory(java.lang.String p0) { return null; }
     public static java.io.File getDataCePackageDirectoryForUser(java.util.UUID p0, android.os.UserHandle p1, java.lang.String p2) { return null; }
     public static java.io.File getDataDePackageDirectoryForUser(java.util.UUID p0, android.os.UserHandle p1, java.lang.String p2) { return null; }
@@ -102,18 +102,18 @@ public class Environment {
     public static java.util.Collection getInternalMediaDirectories() { return new java.util.ArrayList(); }
     public static java.io.File getLegacyExternalStorageDirectory() { return null; }
     public static java.io.File getLegacyExternalStorageObbDirectory() { return null; }
-    public static java.io.File getMetadataDirectory() { return null; }
-    public static java.io.File getOdmDirectory() { return null; }
-    public static java.io.File getOemDirectory() { return null; }
+    public static java.io.File getMetadataDirectory() { return new File("/metadata"); }
+    public static java.io.File getOdmDirectory() { return new File("/odm"); }
+    public static java.io.File getOemDirectory() { return new File("/oem"); }
     public static java.io.File getPackageCacheDirectory() { return null; }
-    public static java.io.File getProductDirectory() { return null; }
-    public static java.io.File getProductServicesDirectory() { return null; }
-    public static java.io.File getStorageDirectory() { return null; }
+    public static java.io.File getProductDirectory() { return new File("/product"); }
+    public static java.io.File getProductServicesDirectory() { return new File("/product_services"); }
+    public static java.io.File getStorageDirectory() { return new File("/storage"); }
     public static java.lang.String getStorageState(java.io.File p0) { return getExternalStorageState(p0); }
-    public static java.io.File getSystemExtDirectory() { return null; }
+    public static java.io.File getSystemExtDirectory() { return new File("/system_ext"); }
     public static java.io.File getUserConfigDirectory(int p0) { return null; }
     public static java.io.File getUserSystemDirectory(int p0) { return null; }
-    public static java.io.File getVendorDirectory() { return null; }
+    public static java.io.File getVendorDirectory() { return new File("/vendor"); }
     public static void initForCurrentUser() {}
     public static boolean isExternalStorageEmulated(java.io.File p0) { return true; }
     public static boolean isExternalStorageLegacy() { return false; }

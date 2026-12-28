@@ -101,7 +101,7 @@ public class PackageInstaller {
     public android.graphics.Bitmap getAppIcon() { return null; }
     public java.lang.CharSequence getAppLabel() { return null; }
     public int getAutoRevokePermissionsMode() { return 0; }
-    public int[] getChildSessionIds() { return null; }
+    public int[] getChildSessionIds() { return new int[0]; }
     public long getCreatedMillis() { return 0L; }
     public android.content.Intent getDetailsIntent() { return null; }
     public boolean getDontKillApp() { return false; }
@@ -126,9 +126,9 @@ public class PackageInstaller {
     public int getRollbackDataPolicy() { return 0; }
     public long getSize() { return 0L; }
     public int getStagedSessionErrorCode() { return 0; }
-    public java.lang.String getStagedSessionErrorMessage() { return null; }
+    public java.lang.String getStagedSessionErrorMessage() { return ""; }
     public long getUpdatedMillis() { return 0L; }
-    public android.os.UserHandle getUser() { return null; }
+    public android.os.UserHandle getUser() { return android.os.Process.myUserHandle(); }
     public java.util.Set getWhitelistedRestrictedPermissions() { return new java.util.HashSet(); }
     public boolean hasParentSessionId() { return false; }
     public boolean isApplicationEnabledSettingPersistent() { return false; }

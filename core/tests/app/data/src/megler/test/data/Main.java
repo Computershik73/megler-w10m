@@ -3382,6 +3382,11 @@ public class Main extends Activity {
             return apkMapped && systemLib && !foreign;
         });
         step("runtime-library-file", this::runtimeLibraryFile);
+        step("shared-memory", () -> (detail = NeverNull.memory()).equals("8192 12345678 true 8192; ReadOnlyBufferException; true ErrnoException 7; 8192 12345678; IllegalStateException IllegalStateException 7 IllegalArgumentException; "
+                + "100 [0, 1, 2, 3] 11 2[2, 3] 87 IOException"));
+        step("bundle-stream", () -> (detail = NeverNull.bundle()).equals("5 [1, 1099511627776] a <b> & \"c\""));
+        step("never-null", () -> (detail = NeverNull.others(this)).equals("devices 1[1,2][3,4] true /storage true ru_RU ru-RU 1truenull true InvocationTargetException"));
+        step("own-renderer", () -> (detail = NeverNull.renderer()).equals("0 204060"));
         step("apk-optimization", () -> {
             Object info = Class.forName("dalvik.system.ApplicationRuntime")
                     .getMethod("getBaseApkOptimizationInfo").invoke(null);

@@ -371,3 +371,8 @@
     /** The core's inotify (android.os.FileObserver): what 0, one made; 1, a path watched, `arg` the events; 2, the watch `arg` ended.
      *  A descriptor, a watch's number, 0; or -errno. */
     public static native int inotify(int what, int fd, String path, int arg);
+    /** Android's shared memory (android.os.SharedMemory): a region of so many bytes by its descriptor, below 0 where there is no room; its size, below 0 where the descriptor is none; and
+     *  what a mapping of it may be from now on (core/src/drivers/mg_java.c). */
+    public static native int sharedMemory(String name, int size);
+    public static native int sharedMemorySize(int fd);
+    public static native boolean sharedMemoryProtect(int fd, int prot);
