@@ -1,7 +1,9 @@
 #import "MGBackground.h"
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <notify.h>
+#include <signal.h>
 
 #import "MGCore.h"
 #import "MGSeparateApps.h"
@@ -151,7 +153,17 @@ static NSArray *pending(void)
         NSString *path = [dir stringByAppendingPathComponent:n], *text;
         if (![n.pathExtension isEqualToString:@"request"]) continue;
         text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:NULL];
-        if (text.length) [out addObject:@[ [text componentsSeparatedByString:@"\n"][0], path ]];
+        if (!text.length) continue;
+        NSArray *lines = [text componentsSeparatedByString:@"\n"];
+        /* (Of a process that is gone, ended by iOS or by its user's swipe, which lets go of nothing: taken away.) */
+        if (lines.count > 2 && [lines[2] intValue] > 1 && kill([lines[2] intValue], 0) != 0 && errno == ESRCH) {
+            for (NSString *ext in @[ @"request", @"taken", @"failed" ])
+                [[NSFileManager defaultManager] removeItemAtPath:[[path stringByDeletingPathExtension] stringByAppendingPathExtension:ext] error:NULL];
+            [g_served removeObject:lines[0]];
+            MGLog(@"background: %@, which asked for %@, is gone: its request taken away", lines[1], lines[0]);
+            continue;
+        }
+        [out addObject:@[ lines[0], path ]];
     }
     return out;
 }
