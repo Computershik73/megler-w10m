@@ -86,6 +86,7 @@ public final class Resolver {
             ResolveInfo r = new ResolveInfo();
             boolean withFilter = (flags & android.content.pm.PackageManager.GET_RESOLVED_FILTER) != 0;
             if (windows() && OpenFile.is(i)) return OpenFile.resolveInfo();
+            if (windows() && Wallpaper.is(i)) return Wallpaper.resolveInfo();
             if (windows()) {
                 r.activityInfo = new ActivityInfo();
                 r.activityInfo.name = "com.android.browser.Browser";
@@ -208,7 +209,7 @@ public final class Resolver {
             d.targets.addAll(all);
             d.why = all.size() == 1 ? "the one activity that takes it" : all.size() + " activities take it";
             // (A file: Windows' own apps show it too, and where nothing else does, they alone. On Android the phone's own gallery or viewer is among the takers so.)
-            if (OpenFile.is(i)) {
+            if (OpenFile.is(i) || Wallpaper.is(i)) {
                 d.targets.add(WINDOWS);
                 d.why = all.isEmpty() ? "no Android app takes it" : d.why + ", and Windows";
             }
@@ -366,8 +367,9 @@ public final class Resolver {
         }
         android.util.Log.i("Megler", "links: " + said(i) + " -> Open with: " + names + " (" + d.why + ")");
         final String kind = kind(i);
-        final boolean file = OpenFile.is(i);
-        Chooser.show(over, d.targets, true, Words.of("Open with"), file ? Words.of("Windows apps") : null, Words.of(file ? "Photos, documents and others" : "Windows' browser"), (t, always) -> {
+        final boolean file = OpenFile.is(i), paper = !file && Wallpaper.is(i);
+        Chooser.show(over, d.targets, true, Words.of("Open with"), paper ? Words.of("Wallpaper") : file ? Words.of("Windows apps") : null,
+            Words.of(paper ? "Home and lock screens" : file ? "Photos, documents and others" : "Windows' browser"), (t, always) -> {
             if (always) {
                 Defaults.set(Defaults.ALWAYS + kind, t.id());
                 android.util.Log.i("Megler", "links: \"Always\" " + describe(t, file) + " for " + kind);
@@ -388,6 +390,10 @@ public final class Resolver {
     static void launch(Context from, Intent i, int request, Target t) {
         if (t.windows() && OpenFile.is(i)) {
             OpenFile.open(from, i, request);
+            return;
+        }
+        if (t.windows() && Wallpaper.is(i)) {
+            Wallpaper.ask(from, i, request);
             return;
         }
         if (t.windows()) {
@@ -435,7 +441,7 @@ public final class Resolver {
         else if (web) for (Target t : d.targets) if (t.browser()) { add(l, seen, t, i, flags); break; }
         for (Target t : candidates(i, IntentMatch.typeOf(i), defaultOnly)) add(l, seen, t, i, flags);
         android.net.Uri data = i.getData();
-        if (web || (data != null && "mailto".equals(data.getScheme())) || OpenFile.is(i)) add(l, seen, WINDOWS, i, flags);
+        if (web || (data != null && "mailto".equals(data.getScheme())) || OpenFile.is(i) || Wallpaper.is(i)) add(l, seen, WINDOWS, i, flags);
         return l;
     }
 

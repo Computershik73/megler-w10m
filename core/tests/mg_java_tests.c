@@ -1780,6 +1780,21 @@ static MEGLER_CB bool system_open_file(void *user, const char *host_path)
     return true;
 }
 
+/* And a picture for the phone's background or its lock screen (megler_system_host.set_wallpaper): which, and what kind of a file. */
+static char g_paper_heard[256];
+static MEGLER_CB int system_set_wallpaper(void *user, const char *host_path, int which)
+{
+    const size_t n = strlen(g_paper_heard);
+    size_t len = 0;
+    u8 *data;
+    (void)user;
+    if (!host_path) return 3;
+    data = (u8 *)mg_file_read_all(host_path, &len);
+    snprintf(g_paper_heard + n, sizeof(g_paper_heard) - n, "%d %s;", which, data && len > 8 && !memcmp(data + 1, "PNG", 3) ? "png" : data && len > 8 && data[0] == 0xFF && data[1] == 0xD8 ? "jpeg" : "nothing");
+    free(data);
+    return which;
+}
+
 static MG_HOSTCB void pick_answer(void *arg)
 {
     pick_job *job = (pick_job *)arg;
@@ -2710,6 +2725,7 @@ static bool start(const char *apk, const char *android_root)
         cfg.system.remove_saved = saved_remove;
         cfg.system.share = system_share;
         cfg.system.open_file = system_open_file;
+        cfg.system.set_wallpaper = system_set_wallpaper;
     }
     g_pick_heard[0] = g_share_heard[0] = 0;
     g_system_heard[0] = 0;
@@ -8841,7 +8857,7 @@ static int run_pickers(void)
     static const char *const steps[] = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
                                          "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
                                          "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
-                                         "open-alone", "open-chosen", "open-shared", "open-gone", "print" };
+                                         "open-alone", "open-chosen", "open-shared", "open-gone", "print", "wallpaper", "set-as" };
     static const char heard[] = "0 image/* o0 s1 d0 q-1;0 image/*,application/pdf m0 s0 d0 q-1;0 image/* m5 s1 d0 q-1;0 image/* o0 s1 d0 q-1;"
                                 "0 */* o0 s0 d0 q-1;0 application/pdf o0 s0 d0 q-1;1 image/jpeg o0 s1 d0 q-1;1 image/jpeg o0 s1 d0 q-1;"
                                 "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;3  o0 s0 d0 q-1 iDocuments;"
@@ -8870,6 +8886,11 @@ static int run_pickers(void)
     CHECK(find_line("I/PickersTest: asked with: Taker|Windows apps|Photos, documents and others|", 0) >= 0);
     CHECK(find_line("links: file:// (text/plain) -> Windows' own apps: no Android app takes it", 0) >= 0);
     CHECK(find_line("I/MeglerOpenFile: a file of content://megler.test.pickers.files, image/jpeg: it could not be read", 0) >= 0);
+    /* The phone's background: a picture for both screens, a part of it for the lock screen, a file's own bytes for the start screen; and "Set as", answered with the lock screen.
+       (The stand-in's encoder writes a PNG whatever it is asked for, and the app's photo is one.) */
+    say("  and for the background: %s", g_paper_heard);
+    CHECK(!strcmp(g_paper_heard, "3 png;2 png;1 png;2 png;"));
+    CHECK(find_line("I/PickersTest: which screen: Home screen|Lock screen|Home and lock screens|", 0) >= 0);
     /* The first: asked, the window hidden by its picker (onStop) and the screen turned meanwhile, answered; once the window is
        back the activity that asked is made again for the turn, and the result is the new one's, after its onStart and before
        its onResume, as Android hands a relaunched activity its pending result. */

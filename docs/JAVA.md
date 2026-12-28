@@ -5820,6 +5820,14 @@ What a Java app asks of the phone beyond its window goes to the shell through
   `CANCELED` or `FAILED`. A WebView's pages are Chromium's own PDF, text as text; the
   pages of an app that draws them (`PdfDocument`) are pictures. `print` had answered
   null.
+- **Wallpapers** (`android.app.WallpaperManager`): a picture an app sets is the phone's
+  background, Windows' start screen or a PC's desktop, or its lock screen's, or both
+  (`megler.Wallpaper`, `megler_system_host.set_wallpaper`; Windows'
+  `UserProfilePersonalizationSettings`). "Set as" of a gallery (`ACTION_ATTACH_DATA`) and
+  "Crop and set wallpaper" ask in a window which of the two it is to be. An app that asks
+  what the wallpaper is gets a picture in the phone's accent colour, as Android 13 gives
+  its default one. Live wallpapers are not there. Every method did nothing before, and
+  the size an app was to make its picture was 0 x 0.
 - **Installing.** An intent to install an APK goes to Megler's installer, as
   Android hands it to its package installer, before AppRunner looks for an
   activity of the app's own (`megler.Installs`). Such an intent is

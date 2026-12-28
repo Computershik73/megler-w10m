@@ -2232,6 +2232,16 @@ N(Native_openFile)
     free(host);
 }
 
+/* wallpaper(path, which): the phone's background or its lock screen's picture (megler_system_host.set_wallpaper, megler.Wallpaper); which of them were set, of null
+   which may be. */
+N(Native_wallpaper)
+{
+    const megler_system_host *s = &J.config->system;
+    char *host = c->args[0].l ? mg_fs_host_path(text_of(c->args[0].l)) : NULL;
+    c->ret.i = s->set_wallpaper && (host || !c->args[0].l) ? s->set_wallpaper(s->user, host, c->args[1].i) : 0;
+    free(host);
+}
+
 /* webTabs(): whether a browser's Custom Tab is to be a screen of the app's own (megler_system_host.web_tabs, megler.BrowserTab). */
 N(Native_webTabs) { c->ret.z = J.config->system.web_tabs; }
 
@@ -3201,6 +3211,7 @@ static const mg_jhle k_native[] = {
     { "megler/ViewRoot", "nativePointer", "(I)V", ViewRoot_nativePointer },
     { "megler/Native", "openUrl", NULL, Native_openUrl },
     { "megler/Native", "openFile", NULL, Native_openFile },
+    { "megler/Native", "wallpaper", NULL, Native_wallpaper },
     { "megler/Native", "webTabs", NULL, Native_webTabs },
     { "megler/Native", "exit", NULL, Native_exit },
     { "megler/Native", "backDone", NULL, Native_backDone },
