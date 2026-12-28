@@ -13248,7 +13248,13 @@ has and as many a second as its rate gives (a smaller picture faster, up to
 240), the performance points, and each profile at the highest level whose
 usual stream fits (H.264 4.1 is 1080p at 30, 5.1 4K at 30; HEVC 4 and 5
 the same), with that level's bit rate. `createFromProfileLevel` gives a
-level's own limits. The log says each kind's limits once ("codec: H.264
+level's own limits. Every codec is there twice, by its name and right after
+by one of the kind from before Android 10, an alias (`c2.megler.avc.decoder`
+and `OMX.megler.avc.decoder`, `c2.android.vp9.decoder` and
+`OMX.google.vp9.decoder`), as every phone since Android 10 lists its own:
+ijkplayer takes no decoder whose name does not begin with `OMX.`, and
+Bilibili decoded on the processor (issue #165); ExoPlayer passes aliases by.
+The log says each kind's limits once ("codec: H.264
 pictures up to ...").
 
 The AAC decoder lists AAC LC, HE-AAC v1 and v2, AAC-LD, AAC-ELD and xHE-AAC, so

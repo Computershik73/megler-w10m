@@ -7062,13 +7062,32 @@ public class Main extends Activity {
      * and not H.265 (core/tests/mg_codec_standin.c), and those of plain sound, the telephone's and FLAC, which are
      * Megler's own. They are listed every way the list is asked for, one is found for a
      * film's format, one is made by its type, and asking for H.265 is the IOException Android throws when there is none.
+     * Each is there by a name of before Android 10 too, an alias right behind it, and is made by that as well: ijkplayer takes no
+     * decoder whose name begins otherwise (issue #165).
      */
     private void codecs() {
         step("codecs", () -> {
             int count = android.media.MediaCodecList.getCodecCount();
             android.media.MediaCodecList list = new android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS);
             StringBuilder names = new StringBuilder();
-            for (android.media.MediaCodecInfo i : list.getCodecInfos()) names.append(i.getName()).append(' ');
+            StringBuilder aliases = new StringBuilder();
+            android.media.MediaCodecInfo last = null;
+            boolean behind = true;
+            java.lang.reflect.Method isAlias = android.media.MediaCodecInfo.class.getMethod("isAlias"), canonical = android.media.MediaCodecInfo.class.getMethod("getCanonicalName"),
+                    hardware = android.media.MediaCodecInfo.class.getMethod("isHardwareAccelerated");
+            for (android.media.MediaCodecInfo i : list.getCodecInfos()) {
+                boolean alias = (Boolean) isAlias.invoke(i);
+                (alias ? aliases : names).append(i.getName()).append(' ');
+                if (alias) behind &= last != null && last.getName().equals(canonical.invoke(i)) && i.isEncoder() == last.isEncoder()
+                        && hardware.invoke(i).equals(hardware.invoke(last)) && Arrays.equals(i.getSupportedTypes(), last.getSupportedTypes());
+                last = i;
+            }
+            String byAlias;
+            try {
+                android.media.MediaCodec c = android.media.MediaCodec.createByCodecName("OMX.megler.avc.decoder");
+                byAlias = c.getName() + " is " + android.media.MediaCodec.class.getMethod("getCanonicalName").invoke(c);
+                c.release();
+            } catch (Exception e) { byAlias = String.valueOf(e); }
             String found = list.findDecoderForFormat(android.media.MediaFormat.createVideoFormat("video/avc", 640, 360));
             String made, hevc;
             try {
@@ -7083,8 +7102,10 @@ public class Main extends Activity {
             } catch (java.io.IOException e) {
                 hevc = "IOException";
             }
-            detail = "count=" + count + " " + names + "avc=" + found + " create=" + made + " hevc=" + hevc;
-            return count == 11 && ("c2.megler.avc.decoder c2.android.vp9.decoder c2.android.vp8.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.megler.raw.decoder "
+            detail = "count=" + count + " " + names + "aliases " + aliases + "right behind " + behind + ", " + byAlias + "; avc=" + found + " create=" + made + " hevc=" + hevc;
+            return count == 22 && behind && "OMX.megler.avc.decoder is c2.megler.avc.decoder".equals(byAlias)
+                    && ("OMX.megler.avc.decoder OMX.google.vp9.decoder OMX.google.vp8.decoder OMX.megler.aac.decoder OMX.megler.mp3.decoder OMX.megler.raw.decoder "
+                    + "OMX.megler.g711.alaw.decoder OMX.megler.g711.mlaw.decoder OMX.megler.flac.decoder OMX.google.aac.encoder OMX.megler.avc.encoder ").equals(aliases.toString()) && ("c2.megler.avc.decoder c2.android.vp9.decoder c2.android.vp8.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.megler.raw.decoder "
                     + "c2.megler.g711.alaw.decoder c2.megler.g711.mlaw.decoder c2.megler.flac.decoder c2.android.aac.encoder c2.megler.avc.encoder ").equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
                     && "made".equals(made) && "IOException".equals(hevc);
         });

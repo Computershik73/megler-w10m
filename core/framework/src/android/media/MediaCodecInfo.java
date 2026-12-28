@@ -18,14 +18,20 @@ public final class MediaCodecInfo {
     private final boolean mEncoder;
     /** A picture decoder on the processor (libvpx's of VP9 and VP8), as c2.android.vp9.decoder is on a phone without another. */
     boolean mMeglerSoftware;
+    /** Another name of a codec: that one's name; null for a codec by its own. */
+    private final String mCanonical;
     MediaCodecInfo(String name, boolean encoder, CodecCapabilities... caps) {
-        mName = name; mEncoder = encoder; mCaps = caps; mTypes = new String[caps.length];
+        mName = name; mCanonical = null; mEncoder = encoder; mCaps = caps; mTypes = new String[caps.length];
         for (int i = 0; i < caps.length; i++) mTypes[i] = caps[i].mMime;
+    }
+    /** The same codec by another name. */
+    MediaCodecInfo(MediaCodecInfo of, String alias) {
+        mName = alias; mCanonical = of.getCanonicalName(); mEncoder = of.mEncoder; mCaps = of.mCaps; mTypes = of.mTypes; mMeglerSoftware = of.mMeglerSoftware;
     }
     protected MediaCodecInfo() { this("", false); }
     public String getName() { return mName; }
-    public String getCanonicalName() { return mName; }
-    public boolean isAlias() { return false; }
+    public String getCanonicalName() { return mCanonical != null ? mCanonical : mName; }
+    public boolean isAlias() { return mCanonical != null; }
     public boolean isEncoder() { return mEncoder; }
     // Audio decoders are software, as Android's are (c2.android.aac.decoder, c2.android.mp3.decoder: software only, not
     // the vendor's), and so are VP9's and VP8's; the other video decoders stand for a phone's hardware ones.
