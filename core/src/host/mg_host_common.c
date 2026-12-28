@@ -42,11 +42,56 @@ static volatile i32 g_changes;
 u32 mg_path_changes(void) { return (u32)mg_atomic_add(&g_changes, 0); }
 static void changed(const char *path) { if (path && strstr(path, "flags")) mg_atomic_add(&g_changes, 1); }
 
-static void call_took(int kind, u64 began)
+typedef struct kept_call { u64 began; u32 us, thread, entries; int kind; char what[100]; } kept_call;
+static kept_call *volatile g_keep;
+static u32 g_keep_most;
+static volatile i32 g_keep_n;
+
+void mg_host_calls_keep(u32 most)
+{
+    kept_call *k = (kept_call *)calloc(most, sizeof(*k));
+    if (g_keep || !k) { free(k); return; }
+    g_keep_most = most;
+    g_keep = k;
+}
+
+static void call_keep(int kind, u64 began, u64 took, const char *path, u32 entries)
+{
+    const size_t len = path ? strlen(path) : 0;
+    kept_call *k = g_keep;
+    const u32 i = (u32)mg_atomic_add(&g_keep_n, 1) - 1;
+    if (i >= g_keep_most) return;
+    k += i;
+    k->began = began;
+    k->us = (u32)(took / 1000);
+    k->thread = mg_thread_self_id();
+    k->kind = kind;
+    k->entries = entries;
+    snprintf(k->what, sizeof(k->what), "%s", len >= sizeof(k->what) ? path + len - sizeof(k->what) + 1 : path ? path : "");
+}
+
+bool mg_host_call_kept(u32 i, u32 *thread, char *out, size_t size)
+{
+    static const char *const kinds[MG_CALLS + 1] = { "stat", "stat of none", "open", "move", "sync", "list" };
+    const kept_call *k = g_keep;
+    if (!k || i >= g_keep_most || i >= (u32)mg_atomic_add(&g_keep_n, 0)) return false;
+    *thread = k[i].thread;
+    snprintf(out, size, "at %.1f ms, %.2f ms: %s %s", (double)(k[i].began - k[0].began) / 1e6, (double)k[i].us / 1e3, kinds[k[i].kind], k[i].what);
+    if (k[i].kind == MG_CALLS) {
+        const size_t at = strlen(out);
+        snprintf(out + at, size - at, ", %u in it", (unsigned)k[i].entries);
+    }
+    return true;
+}
+
+void mg_host_call_listed(const char *path, u64 began, u32 entries) { if (g_keep) call_keep(MG_CALLS, began, mg_time_monotonic_ns() - began, path, entries); }
+
+static void call_took(int kind, u64 began, const char *path)
 {
     const u64 took = mg_time_monotonic_ns() - began;
     u64 was, top = 8000;
     int i = 0;
+    if (g_keep) call_keep(kind, began, took, path, 0);
     while (i < 15 && took >= top) {
         top *= 2;
         i++;
@@ -119,7 +164,7 @@ bool mg_path_stat(const char *path, mg_stat *st, int *err)
 {
     const u64 began = mg_time_monotonic_ns();
     const bool ok = mg_raw_path_stat(path, st, err);
-    call_took(ok ? MG_CALL_STAT : MG_CALL_STAT_NONE, began);
+    call_took(ok ? MG_CALL_STAT : MG_CALL_STAT_NONE, began, path);
     return ok;
 }
 
@@ -128,7 +173,7 @@ mg_file *mg_file_open(const char *path, int flags, int *err)
     const u64 began = mg_time_monotonic_ns();
     mg_file *f = mg_raw_file_open(path, flags, err);
     if (flags & (MG_O_CREATE | MG_O_TRUNC)) changed(path);
-    call_took(MG_CALL_OPEN, began);
+    call_took(MG_CALL_OPEN, began, path);
     if (path) opened(path, mg_time_monotonic_ns() - began);
     return f;
 }
@@ -137,7 +182,7 @@ bool mg_file_sync(mg_file *f)
 {
     const u64 began = mg_time_monotonic_ns();
     const bool ok = mg_raw_file_sync(f);
-    call_took(MG_CALL_SYNC, began);
+    call_took(MG_CALL_SYNC, began, NULL);
     return ok;
 }
 
@@ -146,7 +191,7 @@ bool mg_path_remove(const char *path, int *err)
     const u64 began = mg_time_monotonic_ns();
     const bool ok = mg_raw_path_remove(path, err);
     changed(path);
-    call_took(MG_CALL_MOVE, began);
+    call_took(MG_CALL_MOVE, began, path);
     return ok;
 }
 
@@ -156,7 +201,7 @@ bool mg_path_rename(const char *from, const char *to, int *err)
     const bool ok = mg_raw_path_rename(from, to, err);
     changed(from);
     changed(to);
-    call_took(MG_CALL_MOVE, began);
+    call_took(MG_CALL_MOVE, began, to);
     return ok;
 }
 

@@ -1309,6 +1309,12 @@ typedef struct mg_call_cost {
     u64 ns;
 } mg_call_cost;
 MG_HOSTAPI void mg_host_call_costs(mg_call_cost out[MG_CALLS]);
+/*
+ * Each of these calls by itself, from now on, the first `most` of them: when it began, how long it took and what it was about, the `i`th in words, and whose it was, the
+ * mg_thread_self_id of its thread (false: there is none). For the flag trace-start (run/mg_cpu.c), which says them once the app's first frame is there: a line of the log for each would be a write among them.
+ */
+MG_HOSTAPI void mg_host_calls_keep(u32 most);
+MG_HOSTAPI bool mg_host_call_kept(u32 i, u32 *thread, char *out, size_t size);
 /* The files opened most since it was last asked, by folder and ending, `most` of them in words. */
 MG_HOSTAPI void mg_host_opened_most(char *out, size_t size, int most);
 /* And what the memory's calls cost, those of the host's own (Windows; zeros elsewhere): count and time alone. */

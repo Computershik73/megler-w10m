@@ -15,6 +15,9 @@ typedef bool (*mg_qnx_entry_fn)(const char *name, const mg_stat *st, void *ctx);
 int mg_qnx_dir_open(const char *path, bool foreign, int *err);
 void mg_qnx_dir_each(int dfd, const char *path, bool foreign, mg_qnx_entry_fn fn, void *ctx);
 
+/* mg_host_common.c's: a folder was listed, for the flag trace-start. */
+void mg_host_call_listed(const char *path, u64 began, u32 entries);
+
 /* 1: what is there is *st; 0: nothing is, and *err says why; -1: the system is to be asked, and mg_known_told what it said, with *ticket (0: it need not be). */
 int mg_known_stat(const char *path, mg_stat *st, int *err, u32 *ticket);
 void mg_known_told(const char *path, u32 ticket, bool ok, const mg_stat *st, int err);

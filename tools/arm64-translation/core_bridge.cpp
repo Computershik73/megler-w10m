@@ -1081,6 +1081,8 @@ void CoreBridge::bindHost(GuestImports& imports) {
             throw std::runtime_error("invalid file call costs output");
         return 0;
     });
+    imports.bind("mg_host_calls_keep", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_host_call_kept", [](const auto&) -> Address { return 0; });
     imports.bind("mg_host_opened_most", [this](const auto& a) {
         if (a[1] && !memory.write(a[0], std::uint8_t{}))
             throw std::runtime_error("invalid opened files output");

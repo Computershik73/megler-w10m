@@ -420,6 +420,7 @@ static folder *folder_of(const char *path, size_t len, int root, bool read)
         close(dfd);
     }
     pthread_mutex_lock(&g_lock);
+    mg_host_call_listed(d->path, d->at, d->n);
     d->reading = false;
     pthread_cond_broadcast(&g_read);
     if (d->dropped) {
