@@ -97,6 +97,8 @@ public class ActionMenuView extends LinearLayout {
     }
     public boolean isOverflowMenuShowing() { return mPopup != null && mPopup.isShowing(); }
     public void dismissPopupMenus() { hideOverflowMenu(); }
+    /** (Off the screen: so is its menu.) */
+    @Override public void onDetachedFromWindow() { super.onDetachedFromWindow(); dismissPopupMenus(); }
     /** @hide */
     public boolean isOverflowMenuShowPending() { return false; }
     /** @hide */
