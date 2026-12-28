@@ -1069,9 +1069,20 @@ public class Resources {
         getValue(id, v, true);
         String file = v.string == null ? "" : v.string.toString();
         if (file.endsWith(".xml")) t = megler.ResInflate.fontFamily(this, meglerXml(file, id));
-        else t = Typeface.meglerFromData(meglerFile(file, id));
+        else {
+            long face = meglerFontFace(file, id);
+            t = face != 0 ? Typeface.meglerFromFace(face) : Typeface.meglerFromData(meglerFile(file, id));
+        }
         cache.put(id, t);
         return t;
+    }
+    /** Megler: the core's face of a font file of resource id's APK (megler.Gfx.tfFromApk); 0 where it is to be read (meglerFile), a small one or none. */
+    public long meglerFontFace(String path, int id) {
+        final int apk = fileApk(path, id);
+        long h = megler.Gfx.tfFromApk(apk, path);
+        // (a split of the app's may hold it)
+        if (h == 0 && apk == 0 && megler.Native.apkFileLength(0, path) < 0) for (int k = 2; k < splitsEnd() && h == 0; k++) h = megler.Gfx.tfFromApk(k, path);
+        return h;
     }
 
     // ---- animations (megler.ResInflate)

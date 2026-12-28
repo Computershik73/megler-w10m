@@ -41,6 +41,8 @@ void mg_java_suspending(void);
  */
 struct mg_zip;
 const struct mg_zip *mg_java_apk(int number);
+/* That APK's file on the host, and whether it is one of the app's own, its base or a split, and none that the framework added (Google Play services', the WebView's). NULL: there is none. */
+const char *mg_java_apk_path(int number, bool *own);
 
 /*
  * The shell's keyboard (megler.h, megler_keyboard_host): text, editing keys, the keyboard put away by the user, and how much of

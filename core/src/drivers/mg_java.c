@@ -3382,6 +3382,12 @@ void mg_java_get_stats(mg_java_stats *out)
     out->idle_ms = g_main_idle_ms + (since ? (i32)(u32)(mg_time_monotonic_ns() / 1000000u) - since : 0);
 }
 
+const char *mg_java_apk_path(int number, bool *own)
+{
+    *own = number >= 0 && number < FIRST_LIBRARY_APK;
+    return mg_java_apk(number) ? J.apk_path[number] : NULL;
+}
+
 const struct mg_zip *mg_java_apk(int number)
 {
     const mg_zip *z;

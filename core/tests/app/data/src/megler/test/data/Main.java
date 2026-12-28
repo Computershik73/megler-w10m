@@ -2756,6 +2756,19 @@ public class Main extends Activity {
                 + android.graphics.Typeface.create(bold, android.graphics.Typeface.BOLD_ITALIC).getWeight() + " " + android.graphics.Typeface.DEFAULT_BOLD.getWeight();
             return "true true true true true true; 500 800 600 800 700".equals(detail);
         });
+        // A font of the app's resources, deflated in the APK (Roboto, 300 KB): one face for its file however it is asked for, its bytes read where somebody wants them, and kept inflated in the app's
+        // code_cache for the next start (megler.Gfx.tfFromApk). Google's Calculator inflated its Google Sans twice at every start.
+        step("font-of-apk", () -> {
+            final int id = getResources().getIdentifier("roboto", "font", getPackageName());
+            final android.graphics.fonts.Font a = new android.graphics.fonts.Font.Builder(getResources(), id).build(), b = new android.graphics.fonts.Font.Builder(getResources(), id).setWeight(700).build(),
+                c = new android.graphics.fonts.Font.Builder(getResources(), id).build();
+            final android.graphics.Typeface one = getResources().getFont(id), two = new android.graphics.Typeface.CustomFallbackBuilder(new android.graphics.fonts.FontFamily.Builder(a).build()).build();
+            final java.nio.ByteBuffer bytes = a.getBuffer();
+            final String[] kept = new File(getCodeCacheDir(), "megler-fonts").list();
+            detail = bytes.remaining() + " bytes, " + Integer.toHexString(bytes.getInt(0)) + ", " + a.equals(c) + " " + a.equals(b) + " " + one.equals(two) + " " + (one != android.graphics.Typeface.DEFAULT) + ", kept "
+                + (kept == null ? "none" : kept.length + " of " + new File(new File(getCodeCacheDir(), "megler-fonts"), kept[0]).length());
+            return detail.equals(bytes.remaining() + " bytes, 10000, true false true true, kept 1 of " + bytes.remaining()) && bytes.remaining() > 200000;
+        });
         step("typeface-path", () -> {
             java.io.File font = new java.io.File("/system/fonts/ComingSoon.ttf");
             android.graphics.Typeface byPath = new android.graphics.Typeface.Builder(font.getPath()).build();

@@ -118,6 +118,8 @@
 #include "../webp/mg_webp.h"
 #include "../apk/mg_icon.h"
 #include "mg_agsl.h"
+#include "../zip/mg_zip.h"
+#include "mg_java.h"
 #include "mg_java_gfx.h"
 #include "mg_shade.h"
 
@@ -6704,6 +6706,129 @@ done:
     if (face) c->ret.j = handle(face);
 }
 
+/*
+ * (int apk, String path) -> long, 0 where there is no such file, it is no font, or it is a small one (the caller reads it then): a face from a font file of an APK (Resources.getFont, Font.Builder), one
+ * for the file however often it is asked for.
+ *
+ * Such a file was inflated into an array for each Font.Builder, the shell copied it for each face made of it, one of them made only to see whether it is a font: Google's Calculator inflated its Google Sans
+ * (4.6 MB) twice at each start, a quarter of a second of the BlackBerry Leap's main thread, and had it five times in its memory. Now a file that is stored in the APK is read where it lies there; one that is
+ * deflated is inflated once and kept, in the app's code_cache -- beside the APK where that is another package's, Google Play services', for all that host them --, and every later start has a view of it. A
+ * shell that takes bytes that stay (typeface_from_kept) reads of it what it draws.
+ */
+#define FONT_KEPT (128u << 10)
+#define FONT_VIEWS 64
+static struct {
+    const mg_zip_entry *e;
+    gface *face;
+} g_font_views[FONT_VIEWS];
+static u32 g_nfont_views;
+
+/* The fonts kept of an app's APKs before its base was what it is now: away. */
+typedef struct old_fonts {
+    const char *dir;
+    i64 before;
+} old_fonts;
+static MG_HOSTCB void old_font_away(const char *name, const mg_stat *st, void *user)
+{
+    const old_fonts *o = (const old_fonts *)user;
+    char *path;
+    int err;
+    if (st->is_dir || st->mtime_ns >= o->before) return;
+    path = mg_sprintf("%s/%s", o->dir, name);
+    mg_path_remove(path, &err);
+    free(path);
+}
+
+/* A view of a whole file of `size` bytes, or of `size` from `offset` on; NULL: it is not there, or another. */
+static const u8 *view_of(const char *path, u64 offset, size_t size)
+{
+    mg_file *f = mg_file_open(path, MG_O_READ, NULL);
+    void *base = NULL;
+    size_t mapped = 0;
+    const u8 *b = NULL;
+    mg_stat st;
+    if (f && mg_file_stat(f, &st) && (offset ? st.size >= offset + size : st.size == size)) b = (const u8 *)mg_file_read_view(f, offset, size, &base, &mapped);
+    if (f) mg_file_close(f);
+    return b;
+}
+
+static const u8 *font_of_apk(int apk, const mg_zip *z, const mg_zip_entry *e, const char **how)
+{
+    bool own = false;
+    const char *file = mg_java_apk_path(apk, &own);
+    char *dir = NULL, *kept, *part;
+    const u8 *b;
+    u8 *data;
+    size_t size = 0;
+    u64 offset = 0;
+    mg_stat st;
+    int err = 0;
+    if (!file) return NULL;
+    *how = "read where it lies in the APK";
+    if (mg_zip_stored_at(z, e, &offset) && (b = view_of(file, offset, (size_t)e->usize)) != NULL) return b;
+    if (own) {
+        char *guest = mg_sprintf("%s/code_cache/megler-fonts", mg_fs_internal_dir());
+        dir = mg_fs_host_path(guest);
+        free(guest);
+        if (!dir) return NULL;
+        kept = mg_sprintf("%s/%08x-%u.ttf", dir, (unsigned)e->crc, (unsigned)e->usize);
+    } else {
+        kept = mg_sprintf("%s.%08x.ttf", file, (unsigned)e->crc);
+    }
+    *how = "inflated at an earlier start, a view of what was kept";
+    b = view_of(kept, 0, (size_t)e->usize);
+    if (!b && (data = mg_zip_read(z, e, 64u << 20, &size)) != NULL) {
+        *how = "inflated, and kept for the next start";
+        if (dir) {
+            old_fonts o;
+            mg_path_mkdirs(dir);
+            o.dir = dir;
+            o.before = mg_path_stat(file, &st, &err) ? st.mtime_ns : 0;
+            mg_path_list_stat(dir, old_font_away, &o, &err);
+        }
+        /* (Written aside and renamed: another process of the app's, or another app, may read it meanwhile, or write it too.) */
+        part = mg_sprintf("%s.%u.part", kept, (unsigned)mg_thread_self_id());
+        if (!mg_file_write_all(part, data, size) || !mg_path_rename(part, kept, &err)) mg_path_remove(part, &err);
+        else b = view_of(kept, 0, size);
+        free(part);
+        if (b) free(data);
+        else {
+            *how = "inflated";
+            b = data;
+        }
+    }
+    free(kept);
+    free(dir);
+    return b;
+}
+
+N(G_tfFromApk)
+{
+    const int apk = c->args[0].i;
+    const char *path = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL, *how = "";
+    const mg_zip *z = path && path[0] ? mg_java_apk(apk) : NULL;
+    const mg_zip_entry *e = z ? mg_zip_find(z, path) : NULL;
+    gface *face = NULL;
+    void *host = NULL;
+    const u8 *data;
+    u32 i;
+    if (!e || e->usize < FONT_KEPT || e->usize > (64u << 20) || !HAS(typeface_from_data)) return;
+    mg_lock_acquire(&g_font_making);
+    for (i = 0; i < g_nfont_views && !face; i++) if (g_font_views[i].e == e) face = g_font_views[i].face;
+    if (!face && g_nfont_views < FONT_VIEWS && (data = font_of_apk(apk, z, e, &how)) != NULL) {
+        if (HAS(typeface_from_kept)) GFX(host = G.typeface_from_kept(G.user, data, (size_t)e->usize));
+        else GFX(host = G.typeface_from_data(G.user, data, (size_t)e->usize));
+        if (host) {
+            face = tf_new(host, 400, false);
+            g_font_views[g_nfont_views].e = e;
+            g_font_views[g_nfont_views++].face = face;
+        }
+        mg_info("gfx: the font %s of APK %d, %u KB, is %s (%s)", path, apk, (unsigned)(e->usize >> 10), host ? "a face now" : "none that is known", how);
+    }
+    mg_lock_release(&g_font_making);
+    if (face) c->ret.j = handle(face);
+}
+
 N(G_tfWeight)
 {
     gface *f = tf_of(c->args[0].j);
@@ -7597,6 +7722,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "tfDefault", "()J", G_tfDefault },
     { "megler/Gfx", "tfDerive", "(JII)J", G_tfDerive },
     { "megler/Gfx", "tfFromData", "([B)J", G_tfFromData },
+    { "megler/Gfx", "tfFromApk", NULL, G_tfFromApk },
     { "megler/Gfx", "tfFromFile", "(Ljava/lang/String;)J", G_tfFromFile },
     { "megler/Gfx", "tfWeight", "(J)I", G_tfWeight },
     { "megler/Gfx", "shLinear", "(FFFF[I[FI)J", G_shLinear },

@@ -1581,6 +1581,10 @@ typedef struct megler_storage_host {
  *   typeface_from_data  a face out of a font file's bytes (TrueType or
  *                       OpenType; apps carry their own fonts). The bytes are
  *                       the app's: copy them. NULL when it is not a font.
+ *   typeface_from_kept  optional: the same of bytes that stay where they are,
+ *                       as they are, for the process's life, a view of a file
+ *                       as a rule: read there and not copied. Left NULL:
+ *                       typeface_from_data is called.
  *
  *   A typeface is never freed: megler.Gfx has no call for it. The layer makes
  *   each derived face once. The default face, NULL, is the upright
@@ -1829,6 +1833,8 @@ typedef struct megler_gfx_host {
      * pictures reach the shell as EGL shares them (EGL_ANGLE_surface_d3d_texture_2d_share_handle), as before.
      */
     void *(MEGLER_CB *gl_share_context)(void *user);
+    /* Optional: a font out of bytes that stay (see TEXT above). */
+    void *(MEGLER_CB *typeface_from_kept)(void *user, const void *data, size_t size);
 } megler_gfx_host;
 
 /*

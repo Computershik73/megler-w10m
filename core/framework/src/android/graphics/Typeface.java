@@ -121,6 +121,8 @@ public class Typeface {
             return null;
         }
     }
+    /** Megler: a face of the core's (megler.Gfx.tfFromApk). */
+    public static Typeface meglerFromFace(long h) { return new Typeface(h, NORMAL); }
     /** Megler: a face from font bytes (resources' fonts). */
     public static Typeface meglerFromData(byte[] d) { long h = d == null ? 0 : megler.Gfx.tfFromData(d); return h == 0 ? DEFAULT : new Typeface(h, NORMAL); }
     @Override public boolean equals(Object o) { return o instanceof Typeface && ((Typeface) o).native_instance == native_instance; }
@@ -142,7 +144,7 @@ public class Typeface {
             for (android.graphics.fonts.FontFamily f : mFamilies) {
                 android.graphics.fonts.Font best = f.meglerClosest(want);
                 if (best == null) continue;
-                Typeface t = meglerFromData(best.meglerData());
+                Typeface t = best.meglerFace();
                 boolean italic = want.getSlant() == android.graphics.fonts.FontStyle.FONT_SLANT_ITALIC;
                 return want.getWeight() != 400 || italic ? create(t, want.getWeight(), italic) : t;
             }
