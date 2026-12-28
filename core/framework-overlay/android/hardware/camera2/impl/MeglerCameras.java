@@ -213,4 +213,177 @@ public final class MeglerCameras {
         }
         return c;
     }
+
+    /*
+     * The torch: setTorchMode turns the camera's video light on, which the shell does only while its viewfinder runs
+     * (app/bb10/camera.c: camera_config_videolight, and the light goes off whenever the viewfinder stops). So the camera
+     * is opened and started at its smallest size, the torch turned on, and the handle kept until the torch is turned off
+     * (or the app ends, when the core closes its cameras). Opening and starting the camera takes about a second, so the
+     * work is done on a thread of its own: setTorchMode returns at once, as Android's does, and the app's main thread
+     * does not freeze. The callbacks hear of every change, as Android's do -- and, as on Android (CameraService keeps
+     * only cameras with a flash unit in its torch status), only cameras with a torch are reported: a camera without one
+     * is not called onTorchModeUnavailable, which apps take to mean the torch they turned on has gone.
+     */
+    private static final Object sTorchLock = new Object();
+    private static final Map<Integer, Long> sTorch = new HashMap<>();
+    private static final Map<Integer, Boolean> sTorchWanted = new HashMap<>();
+    private static boolean sTorchWorker;
+    private static final List<android.hardware.camera2.CameraManager.TorchCallback> sTorchCallbacks = new ArrayList<>();
+    private static final List<java.util.concurrent.Executor> sTorchExecutors = new ArrayList<>();
+
+    public static boolean isTorchOn(int index) {
+        synchronized (sTorchLock) { return sTorch.containsKey(index); }
+    }
+
+    public static void setTorch(int index, boolean on) {
+        synchronized (sTorchLock) {
+            Boolean want = sTorchWanted.get(index);
+            if (want != null && want.booleanValue() == on) return;
+            sTorchWanted.put(index, on);
+            if (sTorchWorker) {
+                sTorchLock.notifyAll();
+                return;
+            }
+            sTorchWorker = true;
+        }
+        Thread t = new Thread(MeglerCameras::torchWorker, "megler-torch");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void torchWorker() {
+        for (;;) {
+            int index = -1;
+            boolean on = false;
+            synchronized (sTorchLock) {
+                for (;;) {
+                    for (Map.Entry<Integer, Boolean> e : sTorchWanted.entrySet()) {
+                        int i = e.getKey();
+                        boolean w = e.getValue();
+                        if (w != sTorch.containsKey(i)) {
+                            index = i;
+                            on = w;
+                            break;
+                        }
+                    }
+                    if (index >= 0) break;
+                    try {
+                        sTorchLock.wait();
+                    } catch (InterruptedException ex) {
+                        sTorchWorker = false;
+                        return;
+                    }
+                }
+            }
+            if (on) torchOn(index);
+            else torchOff(index);
+        }
+    }
+
+    private static void torchOn(int index) {
+        int[] info = info(index);
+        long h = megler.CameraNative.open(index);
+        if (h == 0) {
+            notifyTorchUnavailable(index);
+            return;
+        }
+        int[] caps = megler.CameraNative.caps(h);
+        if (caps != null && caps.length >= 4 && caps[3] > 0) sCaps.put(index, caps);
+        if (!hasTorch(info, caps)) {
+            megler.CameraNative.close(h);
+            notifyTorchUnavailable(index);
+            return;
+        }
+        int w = 640, ht = 480, fps = 15, best = -1;
+        if (caps != null && caps.length >= 8 && caps[3] > 0) {
+            for (int i = 0; i < caps[3] && 7 + 4 * i < caps.length; i++) {
+                int cw = caps[4 + 4 * i], ch = caps[5 + 4 * i];
+                if (cw <= 0 || ch <= 0) continue;
+                if (best < 0 || (long) cw * ch < (long) caps[4 + 4 * best] * caps[5 + 4 * best]) best = i;
+            }
+        }
+        if (best >= 0) {
+            w = caps[4 + 4 * best];
+            ht = caps[5 + 4 * best];
+            if (caps[6 + 4 * best] > 0) fps = caps[6 + 4 * best];
+        }
+        if (!megler.CameraNative.start(h, w, ht, fps)) {
+            megler.CameraNative.close(h);
+            notifyTorchUnavailable(index);
+            return;
+        }
+        megler.CameraNative.torch(h, true);
+        synchronized (sTorchLock) {
+            if (!Boolean.TRUE.equals(sTorchWanted.get(index))) {
+                megler.CameraNative.torch(h, false);
+                megler.CameraNative.stop(h);
+                megler.CameraNative.close(h);
+                return;
+            }
+            sTorch.put(index, h);
+        }
+        Log.i(TAG, "torch " + index + ": on (" + w + "x" + ht + " at " + fps + " fps)");
+        notifyTorchChanged(index, true);
+    }
+
+    private static void torchOff(int index) {
+        Long h;
+        synchronized (sTorchLock) { h = sTorch.remove(index); }
+        if (h == null) return;
+        megler.CameraNative.torch(h, false);
+        megler.CameraNative.stop(h);
+        megler.CameraNative.close(h);
+        Log.i(TAG, "torch " + index + ": off");
+        notifyTorchChanged(index, false);
+    }
+
+    public static synchronized void registerTorchCallback(java.util.concurrent.Executor executor, android.hardware.camera2.CameraManager.TorchCallback callback) {
+        if (executor == null || callback == null) return;
+        sTorchCallbacks.add(callback);
+        sTorchExecutors.add(executor);
+        int n = Math.max(0, megler.CameraNative.count());
+        for (int i = 0; i < n; i++) {
+            if (!hasTorch(info(i), sCaps.get(i))) continue;
+            final String id = String.valueOf(i);
+            final boolean on = isTorchOn(i);
+            executor.execute(() -> callback.onTorchModeChanged(id, on));
+        }
+    }
+
+    public static synchronized void unregisterTorchCallback(android.hardware.camera2.CameraManager.TorchCallback callback) {
+        for (int i = sTorchCallbacks.size() - 1; i >= 0; i--) {
+            if (sTorchCallbacks.get(i) == callback) {
+                sTorchCallbacks.remove(i);
+                sTorchExecutors.remove(i);
+            }
+        }
+    }
+
+    private static void notifyTorchChanged(int index, boolean on) {
+        String id = String.valueOf(index);
+        List<android.hardware.camera2.CameraManager.TorchCallback> cbs;
+        List<java.util.concurrent.Executor> exs;
+        synchronized (MeglerCameras.class) {
+            cbs = new ArrayList<>(sTorchCallbacks);
+            exs = new ArrayList<>(sTorchExecutors);
+        }
+        for (int i = 0; i < cbs.size(); i++) {
+            final android.hardware.camera2.CameraManager.TorchCallback cb = cbs.get(i);
+            exs.get(i).execute(() -> cb.onTorchModeChanged(id, on));
+        }
+    }
+
+    private static void notifyTorchUnavailable(int index) {
+        String id = String.valueOf(index);
+        List<android.hardware.camera2.CameraManager.TorchCallback> cbs;
+        List<java.util.concurrent.Executor> exs;
+        synchronized (MeglerCameras.class) {
+            cbs = new ArrayList<>(sTorchCallbacks);
+            exs = new ArrayList<>(sTorchExecutors);
+        }
+        for (int i = 0; i < cbs.size(); i++) {
+            final android.hardware.camera2.CameraManager.TorchCallback cb = cbs.get(i);
+            exs.get(i).execute(() -> cb.onTorchModeUnavailable(id));
+        }
+    }
 }

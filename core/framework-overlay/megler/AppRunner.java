@@ -641,7 +641,7 @@ public final class AppRunner {
         java.util.ArrayList<ProviderInfo> list = new java.util.ArrayList<>();
         for (Manifest.Component p : ordered) {
             ProviderInfo info = new ProviderInfo();
-            info.name = p.name; info.authority = p.authorities; info.packageName = Native.packageName(); info.exported = p.exported; info.metaData = p.metaData; info.grantUriPermissions = p.grantUriPermissions;
+            info.name = p.name; info.authority = Manifest.authorities(p); info.packageName = Native.packageName(); info.exported = p.exported; info.metaData = p.metaData; info.grantUriPermissions = p.grantUriPermissions;
             info.splitName = p.split;
             info.initOrder = p.initOrder;
             info.applicationInfo = android.content.pm.ApplicationInfo.self();
@@ -1148,6 +1148,12 @@ public final class AppRunner {
         if (Resolver.start(from, i, request)) return;
         Manifest.Component c = Manifest.resolve(i);
         android.util.Log.d("Megler", "startActivity " + i + (c != null ? " -> " + c.name : " (not an activity of this app)"));
+        // (What it carries, by name and kind: what the texts say is the user's, and a log is sent to others.)
+        final Bundle ex = i.getExtras();
+        if (ex != null) for (String k : ex.keySet()) {
+            final Object v = ex.get(k);
+            android.util.Log.d("Megler", "intent extra " + k + ": " + (v == null ? "null" : v instanceof String ? ((String) v).length() + " characters" : v.getClass().getName()));
+        }
         if (c != null) {
             startOwn(from, i, request, c);
             return;

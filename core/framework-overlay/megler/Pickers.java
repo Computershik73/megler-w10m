@@ -860,6 +860,10 @@ public final class Pickers {
      * dialogs and leave the question unanswered.
      */
     public static final class WebDefault extends WebChromeClient {
+        @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage m) {
+            if (m != null) android.util.Log.i("Megler", "console " + m.messageLevel() + ": " + m.message() + " (" + m.sourceId() + ":" + m.lineNumber() + ")");
+            return true;
+        }
         @Override public boolean onJsAlert(android.webkit.WebView v, String url, String message, android.webkit.JsResult r) { r.cancel(); return true; }
         @Override public boolean onJsConfirm(android.webkit.WebView v, String url, String message, android.webkit.JsResult r) { r.cancel(); return true; }
         @Override public boolean onJsPrompt(android.webkit.WebView v, String url, String message, String value, android.webkit.JsPromptResult r) { r.cancel(); return true; }

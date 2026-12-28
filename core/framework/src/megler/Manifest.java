@@ -10,6 +10,8 @@ import org.xmlpull.v1.XmlPullParser;
 public final class Manifest {
     public static final class Component {
         public String name, kind, authorities, process, permission, readPermission, writePermission, parentActivity;
+        /** android:authorities when it is a string resource of the app's (resolved by authorities()); 0 for a literal. */
+        public int authoritiesResource;
         /** An activity's android:taskAffinity (affinity() says how it is read); null when it has none. */
         public String taskAffinity;
         public int theme, label, icon, screenOrientation = -1, configChanges, launchMode, windowSoftInputMode, uiOptions, initOrder;
@@ -64,6 +66,15 @@ public final class Manifest {
     private static String sSplit;
 
     private static final String NS = "http://schemas.android.com/apk/res/android";
+    /** A component's android:authorities, with a string resource reference resolved from the app's resources. */
+    public static String authorities(Component c) {
+        if (c == null) return null;
+        if (c.authoritiesResource != 0) {
+            try { return ContextImpl.app().getResources().getString(c.authoritiesResource); }
+            catch (RuntimeException e) { }
+        }
+        return c.authorities;
+    }
     private static String full(String n) {
         if (n == null) return null;
         if (n.startsWith(".")) return packageName + n;
@@ -210,6 +221,7 @@ public final class Manifest {
                     exportedGiven = p.getAttributeValue(NS, "exported") != null;
                     cur.enabled = p.getAttributeBooleanValue(NS, "enabled", true);
                     cur.enabledResource = p.getAttributeResourceValue(NS, "enabled", 0);
+                    cur.authoritiesResource = p.getAttributeResourceValue(NS, "authorities", 0);
                     cur.authorities = p.getAttributeValue(NS, "authorities");
                     cur.grantUriPermissions = p.getAttributeBooleanValue(NS, "grantUriPermissions", false);
                     cur.process = p.getAttributeValue(NS, "process");
