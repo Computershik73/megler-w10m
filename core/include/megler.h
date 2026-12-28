@@ -297,12 +297,18 @@ MEGLER_API char *megler_bundle_unpack(const char *bundle_path, const char *apk_p
  *                                                             Android/data/<package>/files (getExternalFilesDir), or
  *                                                             into Android/data/<package> where it starts with files/
  *                                                             or cache/
+ *     data/data/<package>/..., data/user/0/<package>/...      the app's private files (/data/data/<package>), but for lib/
+ *     (Android/)data/<package>/shared_prefs/..., databases/, app_webview/, no_backup/, code_cache/, app_textures/,
+ *     device_protected/, and <package>/ before one of these   the same, as no app has them in Android/data
+ *
+ * The private files wait for the app in `storage_dir`/put-data/<package> and are put in their place as it next starts, each
+ * over the one that was there: only its own process may write there, and only before its databases are open.
  *
  * A folder every file of the ZIP is in, as a ZIP made of a folder has one ("Grand Theft Auto Vice City/" over a game's
  * files), is left out first, unless it is one of those above (Android, sdcard, storage, obb, data, the package), files or
  * cache. Another package's folders, and paths that would leave the app's, are left out. Files there already are written
  * over.
- * { "ok": true, "files": 3, "obbs": 1, "bytes": 123, "to": "<the app's storage>" } or { "ok": false, "error": "..." }.
+ * { "ok": true, "files": 3, "obbs": 1, "private": 0, "bytes": 123, "to": "<the app's storage>" } or { "ok": false, "error": "..." }.
  * Takes as long as the files take to write: not on the UI thread. Freed with megler_free.
  */
 MEGLER_API char *megler_data_zip_install(const char *zip_path, const char *storage_dir, const char *package,

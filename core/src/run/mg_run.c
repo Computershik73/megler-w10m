@@ -1039,6 +1039,83 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     return true;
 }
 
+/*
+ * An app's private files that came in a ZIP (apk/mg_bundle.c, data_zip_target), put in their place before anything of the app
+ * is open: folder by folder, what is there of the same name written over. SQLite plays back a journal it finds beside a
+ * database, whosever it was, so the ones beside a file that is replaced go first; the ZIP's own come with it.
+ */
+struct put {
+    const char *from, *to;
+    int files, failed;
+};
+
+static MG_HOSTCB void put_makes_room(const char *name, bool is_dir, void *user)
+{
+    static const char *const journals[] = { "-journal", "-wal", "-shm" };
+    const struct put *t = (const struct put *)user;
+    size_t i;
+    for (i = 0; !is_dir && i < MG_COUNT(journals); i++) {
+        char *path = mg_sprintf("%s/%s%s", t->to, name, journals[i]);
+        mg_path_remove(path, NULL);
+        free(path);
+    }
+}
+
+static void put_tree(struct put *t);
+
+static MG_HOSTCB void put_entry(const char *name, bool is_dir, void *user)
+{
+    struct put *t = (struct put *)user;
+    char *from = mg_sprintf("%s/%s", t->from, name), *to = mg_sprintf("%s/%s", t->to, name);
+    if (is_dir) {
+        struct put in;
+        in.from = from;
+        in.to = to;
+        in.files = in.failed = 0;
+        put_tree(&in);
+        t->files += in.files;
+        t->failed += in.failed;
+    } else if (mg_path_rename(from, to, NULL) || (mg_file_copy(from, to) && mg_path_remove(from, NULL))) {
+        t->files++;
+    } else {
+        t->failed++;
+    }
+    free(from);
+    free(to);
+}
+
+static void put_tree(struct put *t)
+{
+    if (!mg_path_mkdirs(t->to)) {
+        t->failed++;
+        return;
+    }
+    mg_path_list(t->from, put_makes_room, t, NULL);
+    mg_path_list(t->from, put_entry, t, NULL);
+    mg_path_rmdir(t->from, NULL);
+}
+
+bool mg_run_put_data_if_there(const char *data_dir, const char *storage_dir, const char *package)
+{
+    char *from = mg_sprintf("%s/" MG_RUN_PUT_DATA "/%s", storage_dir, package), *to;
+    struct put t;
+    mg_stat st;
+    if (!mg_path_stat(from, &st, NULL) || !st.is_dir) {
+        free(from);
+        return false;
+    }
+    to = mg_run_internal_dir(data_dir, storage_dir, package);
+    t.from = from;
+    t.to = to;
+    t.files = t.failed = 0;
+    put_tree(&t);
+    if (t.failed) mg_warn("run: %d of the app's private files that came in a ZIP are in their place in %s, %d could not be put there", t.files, to, t.failed);
+    else mg_info("run: %d of the app's private files that came in a ZIP are in their place, in %s", t.files, to);
+    free(from);
+    free(to);
+    return true;
+}
+
 #if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
 /*
  * The Integrity device profile (megler.IntegrityProfile): opt-in, per app or a global default, chosen in Megler's Settings.
@@ -1136,6 +1213,7 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
     left_behind left;
     mg_run_clear_data_if_asked(data_dir, storage_dir, package);
     mg_run_clear_cache_if_asked(data_dir, storage_dir, package);
+    mg_run_put_data_if_there(data_dir, storage_dir, package);
     mg_run_services_key_store(storage_dir);
     internal = mg_run_internal_dir(data_dir, storage_dir, package);
 #if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS

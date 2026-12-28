@@ -1086,6 +1086,57 @@ static void test_clear_cache(const char *base)
     free(data);
 }
 
+/*
+ * An app's private files that came in a ZIP (megler_data_zip_install leaves them in <storage>/put-data/<package>): as the app
+ * starts they are in its private folder, over what was there; the journals of the database they take the place of are gone,
+ * and the ZIP's own is there; other files and other apps' stay as they are, and nothing waits any more.
+ */
+static void test_put_data(const char *base)
+{
+    static const struct { const char *path, *text; } made[] = {
+        { "apps/org.megler.test.put/data/databases/main.db", "old" }, { "apps/org.megler.test.put/data/databases/main.db-wal", "old's" },
+        { "apps/org.megler.test.put/data/databases/main.db-journal", "old's" }, { "apps/org.megler.test.put/data/databases/other.db", "other" },
+        { "apps/org.megler.test.put/data/databases/other.db-wal", "other's" }, { "apps/org.megler.test.put/data/files/save.dat", "saved" },
+        { "put-data/org.megler.test.put/databases/main.db", "new" }, { "put-data/org.megler.test.put/databases/main.db-wal", "new's" },
+        { "put-data/org.megler.test.put/shared_prefs/settings.xml", "set" }, { "put-data/org.megler.test.unput/files/a", "a" },
+    };
+    static const struct { const char *path, *text; } after[] = {
+        { "apps/org.megler.test.put/data/databases/main.db", "new" }, { "apps/org.megler.test.put/data/databases/main.db-wal", "new's" },
+        { "apps/org.megler.test.put/data/databases/main.db-journal", NULL }, { "apps/org.megler.test.put/data/databases/other.db", "other" },
+        { "apps/org.megler.test.put/data/databases/other.db-wal", "other's" }, { "apps/org.megler.test.put/data/files/save.dat", "saved" },
+        { "apps/org.megler.test.put/data/shared_prefs/settings.xml", "set" }, { "put-data/org.megler.test.put", NULL },
+        { "put-data/org.megler.test.unput/files/a", "a" }, { "apps/org.megler.test.unput", NULL },
+    };
+    char *data = mg_sprintf("%s/put", base), *p, *dir;
+    mg_stat st;
+    size_t i, n;
+    say("an app's private files that came in a ZIP: in their place as it starts, no journal of the database before beside them");
+    for (i = 0; i < MG_COUNT(made); i++) {
+        p = mg_sprintf("%s/%s", data, made[i].path);
+        dir = mg_sprintf("%s", p);
+        *strrchr(dir, '/') = 0;
+        CHECK(mg_path_mkdirs(dir) && mg_file_write_all(p, made[i].text, strlen(made[i].text)));
+        free(dir);
+        free(p);
+    }
+    CHECK(mg_run_put_data_if_there(data, data, "org.megler.test.put"));
+    CHECK(!mg_run_put_data_if_there(data, data, "org.megler.test.put"));
+    for (i = 0; i < MG_COUNT(after); i++) {
+        bool there;
+        u8 *b;
+        p = mg_sprintf("%s/%s", data, after[i].path);
+        there = mg_path_stat(p, &st, NULL);
+        CHECK(there == (after[i].text != NULL));
+        if (there && after[i].text) {
+            b = mg_file_read_all(p, &n);
+            CHECK(b && n == strlen(after[i].text) && !memcmp(b, after[i].text, n));
+            free(b);
+        }
+        free(p);
+    }
+    free(data);
+}
+
 /* A file of `size` bytes at <base>/<name>, its folders made. */
 static bool make_sized(const char *base, const char *name, size_t size)
 {
@@ -2490,6 +2541,7 @@ static int run_in(const char *base, mg_storage_host_maker make, mg_test_sink sin
         if (libc_found()) {
             test_clear_data(data);
             test_clear_cache(data);
+            test_put_data(data);
             test_storage_use(data);
             test_layout(data);
             test_thumbnails(make != NULL);
