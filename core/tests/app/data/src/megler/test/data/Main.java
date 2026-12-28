@@ -12564,9 +12564,10 @@ public class Main extends Activity {
                 wave.lineTo(curves * 2, 20);
                 wave.lineTo(0, 20);
                 wave.close();
-                for (int i = 0; i < 3; i++) many.addPath(wave, i * 3, i * 100);
+                // (Each at an offset, the first too: without one a path's own lines are added, one by one, and make the room as they come.)
+                for (int i = 0; i < 3; i++) many.addPath(wave, i * 3 + 1, i * 100);
                 many.computeBounds(b, true);
-                boolean ok = near(b.left, 0) && near(b.top, 0) && near(b.right, curves * 2 + 6) && near(b.bottom, 220);
+                boolean ok = near(b.left, 1) && near(b.top, 0) && near(b.right, curves * 2 + 7) && near(b.bottom, 220);
                 c.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR);
                 c.drawPath(many, white);
                 ok &= bm.getPixel(20, 15) == 0xFFFFFFFF && bm.getPixel(20, 25) == 0;
