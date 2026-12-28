@@ -68,10 +68,12 @@ final class StreamSteps {
                 .append(',').append(s.getInteger(MediaFormat.KEY_CHANNEL_COUNT)).append(" length=").append(Math.abs(v.getLong(MediaFormat.KEY_DURATION) - 2030000) < 40000 ? "2 s" : "" + v.getLong(MediaFormat.KEY_DURATION));
             // (Every 15th picture is one to begin with: those at 1.0 s and 1.5 s, and what comes before them of the sound, 23 ms.)
             x.selectTrack(0);
-            for (int mode : new int[] { MediaExtractor.SEEK_TO_PREVIOUS_SYNC, MediaExtractor.SEEK_TO_NEXT_SYNC }) {
+            for (int mode : new int[] { MediaExtractor.SEEK_TO_PREVIOUS_SYNC, MediaExtractor.SEEK_TO_NEXT_SYNC, MediaExtractor.SEEK_TO_CLOSEST_SYNC }) {
                 x.seekTo(1300000, mode);
-                said.append(mode == MediaExtractor.SEEK_TO_PREVIOUS_SYNC ? "; before 1.3 s: " : ", after it: ").append((x.getSampleTime() + 5000) / 10000);
+                said.append(mode == MediaExtractor.SEEK_TO_PREVIOUS_SYNC ? "; before 1.3 s: " : mode == MediaExtractor.SEEK_TO_NEXT_SYNC ? ", after it: " : ", nearest: ").append((x.getSampleTime() + 5000) / 10000);
             }
+            x.seekTo(1200000, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+            said.append(", to 1.2 s: ").append((x.getSampleTime() + 5000) / 10000);
             x.seekTo(0, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
             said.append(", again from ").append((x.getSampleTime() + 5000) / 10000);
         } finally {

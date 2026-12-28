@@ -77,6 +77,20 @@ public abstract class Bytes implements Closeable {
         if (read(at, b, 0, b.length) < b.length) throw new EOFException("the file ends before " + (at + n));
         return b;
     }
+    /** So many from a place on, or all there are (-1), read on as a network gives them: never from the beginning of a block, for which it would be asked again. */
+    final byte[] on(long at, long n) throws IOException {
+        if (n > 64 << 20) throw new IOException("a part of " + n + " bytes");
+        byte[] b = new byte[n >= 0 ? (int) n : BLOCK];
+        int got = 0;
+        for (int k; (got < b.length || n < 0) && (k = readAt(at + got, b, got, b.length - got)) > 0;) {
+            got += k;
+            if (n >= 0 || got < b.length) continue;
+            if (got > 64 << 20) throw new IOException("more than " + got + " bytes");
+            b = Arrays.copyOf(b, 2 * got);
+        }
+        if (got < n) throw new EOFException("they end before " + (at + n));
+        return got == b.length ? b : Arrays.copyOf(b, got);
+    }
     public final int u8(long at) throws IOException {
         final long block = at / BLOCK * BLOCK;
         final int i = block(block), from = (int) (at - block);

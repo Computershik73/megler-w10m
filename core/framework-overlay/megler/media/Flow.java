@@ -41,15 +41,17 @@ abstract class Flow {
         private boolean begins(long timeUs, int mode) throws IOException {
             final ArrayDeque<Container.Sample> kept = new ArrayDeque<>();
             boolean found = false;
+            long at = 0;
             for (;;) {
                 if (mRead.isEmpty()) { if (more()) continue; break; }
                 final Container.Sample s = mRead.peek();
                 if (s.sync && !(found && s.timeUs > timeUs)) {
                     if (!found && s.timeUs > timeUs + 100000 && mode != 1 && !first()) return false;
-                    if (mode != 1 || s.timeUs >= timeUs) { kept.clear(); found = true; }
+                    if (mode != 1 || s.timeUs >= timeUs) { kept.clear(); found = true; at = s.timeUs; }
                 }
-                /* (Pictures come in the order they are decoded in: one that is seen later may stand before some that are seen sooner.) */
-                if (found && s.timeUs > timeUs + (video() ? 500000 : 0)) break;
+                /* (Pictures come in the order they are decoded in: one that is seen later may stand before some that are seen sooner. The nearest is asked for: is the next as near?) */
+                if (found && s.timeUs > timeUs + (mode == 2 ? Math.max(0, timeUs - at) : video() ? 500000 : 0) && s.timeUs != at) break;
+                if (found && mode == 2 && s.sync && s.timeUs > timeUs) { kept.clear(); break; }
                 mRead.poll();
                 if (found) kept.add(s);
             }

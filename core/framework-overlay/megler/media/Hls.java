@@ -118,7 +118,8 @@ final class Hls extends Container {
 
     private static String all(Bytes in) throws IOException {
         final ByteArrayOutputStream o = new ByteArrayOutputStream();
-        final byte[] b = new byte[16384];
+        /* (Less than a block at a time: what was looked at to know it for a list is not asked for again.) */
+        final byte[] b = new byte[8192];
         for (long at = 0;;) {
             final int n = in.read(at, b, 0, b.length);
             if (n > 0) o.write(b, 0, n);
@@ -481,14 +482,7 @@ final class Hls extends Container {
             if (p == null) return null;
             final Bytes b = Bytes.of(p.url, mHeaders, p.from);
             try {
-                byte[] a;
-                if (p.size >= 0) a = b.take(p.from, p.size);
-                else {
-                    a = new byte[65536];
-                    int n = 0;
-                    for (int k; (k = b.read(n, a, n, a.length - n)) > 0; ) { n += k; if (n == a.length) a = Arrays.copyOf(a, 2 * n); }
-                    a = Arrays.copyOf(a, n);
-                }
+                final byte[] a = b.on(p.from, p.size);
                 final Cipher c = cipher(p);
                 return c == null ? a : c.doFinal(a);
             } catch (java.security.GeneralSecurityException e) { throw new IOException(e); }

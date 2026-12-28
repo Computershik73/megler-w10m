@@ -9965,7 +9965,7 @@ public class Main extends Activity {
         /* A transport stream read as the film it was made of, and HTTP live streams: MediaPlayer said of each that it could not. */
         step("stream-file", () -> {
             detail = StreamSteps.file(this);
-            return "as the film: video/avc 60,4 1967 ms; audio/mp4a-latm 87,87 1997 ms; 64x48 44100,1 length=2 s; before 1.3 s: 102, after it: 152, again from 2".equals(detail);
+            return "as the film: video/avc 60,4 1967 ms; audio/mp4a-latm 87,87 1997 ms; 64x48 44100,1 length=2 s; before 1.3 s: 102, after it: 152, nearest: 152, to 1.2 s: 102, again from 2".equals(detail);
         });
         step("stream-played", () -> {
             detail = StreamSteps.played(this);
