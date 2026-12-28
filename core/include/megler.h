@@ -3083,6 +3083,12 @@ enum { MEGLER_COMPILED = 0, MEGLER_COMPILED_ALREADY = 1, MEGLER_COMPILE_FAILED =
 typedef void (MEGLER_CB *megler_compiled_fn)(void *user, int result, const char *said);
 MEGLER_API void megler_compile_ahead_only(megler_compiled_fn done, void *user);
 /*
+ * What such a compile leaves out, said before the app is started: what every app has, Google Play services' code, where no app's compile has made it yet -- for one of two that a
+ * shell has done at once: both would write the same files; and the look into memory at what it made, for the app's start -- where others are to follow, and no app is opened.
+ */
+enum { MEGLER_COMPILE_NOT_SHARED = 1, MEGLER_COMPILE_NOT_IN_MEMORY = 2 };
+MEGLER_API void megler_compile_leaves_out(unsigned what);
+/*
  * How far that compile is, in thousandths of its work, for who waits for it to be told: from 0 as it begins, as dex2oat's
  * threads go over the app's classes; never less than said before. -1 where nothing compiles: before, after, or where there is
  * nothing to compile. Any thread, as often as wanted.

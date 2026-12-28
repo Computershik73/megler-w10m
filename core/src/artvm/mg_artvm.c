@@ -4594,7 +4594,7 @@ stamped:
         else snprintf(said, said_size, "dex2oat failed (%d)", (int)rc);
         result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
         if (!made && by_own) own_profile_failed(host_oat, dex_id);
-        if (made && only) app_code_bring(host_oat, true);
+        if (made && only && mg_compile_into_memory()) app_code_bring(host_oat, true);
         /* (The flag art-keep-verified: of any app, for tools/android9-art-ready.sh.) */
         if (made && (gms_own_package(pkg) || mg_flag("art-keep-verified"))) {
             char *found = verified_file(host_oat);
@@ -4934,7 +4934,7 @@ static MG_HOSTCB void gms_old_one(const char *name, bool is_dir, void *user)
 static u64 gms_work(void)
 {
     static const char quicken[] = "--compiler-filter=quicken";
-    char *dir = gms_oat_dir(), *done, *tries, **paths = NULL;
+    char *dir = mg_compile_shared() ? gms_oat_dir() : NULL, *done, *tries, **paths = NULL;
     u8 *text;
     size_t size = 0;
     u64 work = 0;
@@ -5133,7 +5133,7 @@ void mg_artvm_compile_left(void)
 static void compile_gms(const char *boot_option, const char *locations_option, char *said, size_t said_size)
 {
     static const char filter[] = "--compiler-filter=quicken";
-    char *dir = gms_oat_dir(), *had = dir ? gms_done_dir(dir) : NULL, *done = NULL, *tries_path = NULL, *arm = NULL, **paths = NULL, *ctx = NULL, *keep[34];
+    char *dir = mg_compile_shared() ? gms_oat_dir() : NULL, *had = dir ? gms_done_dir(dir) : NULL, *done = NULL, *tries_path = NULL, *arm = NULL, **paths = NULL, *ctx = NULL, *keep[34];
     mg_lib *lib;
     mg_addr entry;
     u8 *tries_text = NULL;
