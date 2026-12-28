@@ -590,8 +590,9 @@ public class Main extends Activity {
 
     /**
      * A dynamite module as a client's DynamiteModule loads one: microG's own factory makes the module's context, whose class loader
-     * is a PathClassLoader over microG's APK. Its classes must be microG's, not the client's of the same name, and the provider
-     * installer (Sberbank's first call into microG) must load conscrypt's natives from microG's APK and put its provider first.
+     * is a PathClassLoader over microG's APK. Its classes must be microG's, not the client's of the same name (one and the same with the
+     * package context's on Megler's own VM, which has one scope for an APK; ART's PathClassLoader makes its own of them, as Android's), and the
+     * provider installer (Sberbank's first call into microG) must load conscrypt's natives from microG's APK and put its provider first.
      */
     private void dynamiteModule() throws Exception {
         Context gms = createPackageContext(GMS, CONTEXT_INCLUDE_CODE | CONTEXT_IGNORE_SECURITY);
@@ -602,7 +603,8 @@ public class Main extends Activity {
         ClassLoader loader = module.getClassLoader();
         check(loader != gms.getClassLoader() && "dalvik.system.PathClassLoader".equals(loader.getClass().getName()), "module loader is microG's PathClassLoader");
         Class<?> client = com.google.android.gms.common.internal.GetServiceRequest.class;
-        check(loader.loadClass(client.getName()) == Class.forName(client.getName(), false, gms.getClassLoader()), "module classes are microG's");
+        Class<?> ofModule = loader.loadClass(client.getName());
+        check(ofModule == Class.forName(client.getName(), false, gms.getClassLoader()) || ofModule.getClassLoader() == loader, "module classes are microG's");
         check(Class.forName(client.getName(), false, loader) != client, "module class by name is not the client's");
         Class<?> installer = loader.loadClass("com.google.android.gms.providerinstaller.ProviderInstallerImpl");
         installer.getMethod("insertProvider", Context.class).invoke(null, module);

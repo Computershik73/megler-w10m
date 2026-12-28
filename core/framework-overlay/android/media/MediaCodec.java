@@ -523,6 +523,8 @@ public final class MediaCodec {
             }
             int i = mFreeInputs.poll();
             mInOwned[i] = true;
+            // (Empty, as Android hands it out: an app that took the array once and just puts its samples had the first again and again, eight on.)
+            if (mInputs != null && i < mInputs.length) mInputs[i].clear();
             return i;
         }
     }

@@ -8015,7 +8015,7 @@ static int prefix_of(const struct sockaddr *mask, int family)
 #if defined(__QNXNTO__)
 /*
  * QNX keeps what resolv.conf would say in a string of the system's (confstr(_CS_RESOLVE), as getconf prints it): its lines in one, a space written as `_` --
- * "nameserver_192.168.31.1", "domain_x_nameserver_10.0.0.1". BlackBerry 10 has it of the network in use, and an app may read it.
+ * "nameserver_192.168.1.1", "domain_x_nameserver_10.0.0.1". BlackBerry 10 has it of the network in use, and an app may read it.
  */
 int mg_net_dns_servers(char (*out)[48], int max)
 {
