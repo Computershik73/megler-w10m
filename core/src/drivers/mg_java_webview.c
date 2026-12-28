@@ -327,7 +327,11 @@ enum {
     WV_ROUND = 64,                     /* a pbuffer's size, rounded up to this: a part that changes a little keeps its pbuffer */
     WV_PICTURES = MG_PAGE_PICTURES,    /* the shell's ids of functors' pictures: above any a TextureView's texture is given */
     WV_WAIT_MS = 500,                  /* how long the UI thread waits for a functor's draw before it withdraws it: see wv_ask */
+#if defined(__QNXNTO__)
+    WV_WAIT_ES2_MS = WV_WAIT_MS,       /* (BlackBerry 10's OpenGL ES 2 is the driver's own, and makes a program in milliseconds) */
+#else
     WV_WAIT_ES2_MS = 15000,            /* the same on a display of OpenGL ES 2 at most (Direct3D 9_3) */
+#endif
 };
 
 /* wv_ask's answer where the render thread was not asked, or the request was withdrawn: megler.WebFunctors.BUSY. */
