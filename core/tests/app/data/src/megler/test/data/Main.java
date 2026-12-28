@@ -16060,7 +16060,7 @@ public class Main extends Activity {
                 return false;
             }
             android.preference.SeekBarPreference quality = (android.preference.SeekBarPreference) q, plain = (android.preference.SeekBarPreference) p;
-            boolean made = quality.getProgress() == 60 && stored.getInt("seekbar_quality", -1) == 60 && quality.getSummary() == null
+            boolean made = quality.getProgress() == 60 && stored.getInt("seekbar_quality", -1) == 60 && "Said below".contentEquals(quality.getSummary())
                            && plain.getProgress() == 0 && !stored.contains("seekbar_plain") && stored.getBoolean("seekbar_beside", false);
             // The row, as the screen's list makes it, laid out 600 pixels wide for the finger.
             android.widget.ListView list = new android.widget.ListView(this);
@@ -16074,7 +16074,9 @@ public class Main extends Activity {
             row.measure(android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY),
                         android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
             row.layout(0, 0, row.getMeasuredWidth(), row.getMeasuredHeight());
-            boolean bound = bar.getMax() == 100 && bar.getProgress() == 60 && bar.isEnabled() && bar.getWidth() > 100 && bar.getHeight() > 0;
+            final android.widget.TextView below = row.findViewById(android.R.id.summary);
+            boolean bound = bar.getMax() == 100 && bar.getProgress() == 60 && bar.isEnabled() && bar.getWidth() > 100 && bar.getHeight() > 0
+                            && below != null && below.getVisibility() == android.view.View.VISIBLE && "Said below".contentEquals(below.getText());
             java.util.ArrayList<Object> told = new java.util.ArrayList<>();
             final boolean[] take = { true };
             quality.setOnPreferenceChangeListener((preference, value) -> { told.add(value); return take[0]; });
