@@ -16448,6 +16448,28 @@ static void test_pristine_sites(void)
     }
     /* A count alone, with no room given. */
     CHECK_INT(mg_patch_pristine_sites(&anywhere, (const u8 *)code, sizeof(thumb) + sizeof(arm), NULL, 0), MG_COUNT(want));
+    /* mg_patch_count_tp_reads across every 16-byte NEON alignment offset (Thumb TP, ARM TP, ARM svc 0, decoys). */
+    {
+        u8 buf[64];
+        size_t off;
+        for (off = 0; off <= 14; off += 2) {
+            /* Thumb TP read (EE1D 0F70) at every even offset, including across the 16-byte boundary at off=14. */
+            memset(buf, 0x11, sizeof(buf));
+            mg_wr16(buf + off, 0xEE1Du);
+            mg_wr16(buf + off + 2, 0x0F70u);
+            CHECK_INT(mg_patch_count_tp_reads(buf, sizeof(buf)), 1);
+            /* Decoy EE1D followed by non-TP halfword must not match. */
+            mg_wr16(buf + off + 2, 0x0F10u);
+            CHECK_INT(mg_patch_count_tp_reads(buf, sizeof(buf)), 0);
+        }
+        for (off = 0; off <= 12; off += 4) {
+            /* ARM TP read (EE1D 2F70) and ARM svc 0 (EF000000, counted as 2) at every 4-byte offset. */
+            memset(buf, 0x11, sizeof(buf));
+            mg_wr32(buf + off, 0xEE1D2F70u);
+            mg_wr32(buf + off + 16, 0xEF000000u);
+            CHECK_INT(mg_patch_count_tp_reads(buf, sizeof(buf)), 3);
+        }
+    }
 }
 
 /*

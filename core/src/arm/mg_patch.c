@@ -44,6 +44,24 @@
 /* (32-bit ARM's alone: x86/mg_patch_x86.c is the x86 processors'.) */
 #if MG_ARCH_ARM32
 
+#if defined(_MSC_VER) || (defined(__GNUC__) && (defined(__ARM_NEON) || defined(__ARM_NEON__)))
+#define MG_PATCH_NEON 1
+#include <arm_neon.h>
+static inline bool neon_any_u16(uint16x8_t m)
+{
+    uint32x4_t m32 = vreinterpretq_u32_u16(m);
+    uint32x2_t or2 = vorr_u32(vget_low_u32(m32), vget_high_u32(m32));
+    return (vget_lane_u32(or2, 0) | vget_lane_u32(or2, 1)) != 0;
+}
+static inline bool neon_any_u32(uint32x4_t m)
+{
+    uint32x2_t or2 = vorr_u32(vget_low_u32(m), vget_high_u32(m));
+    return (vget_lane_u32(or2, 0) | vget_lane_u32(or2, 1)) != 0;
+}
+#else
+#define MG_PATCH_NEON 0
+#endif
+
 /* ---------------------------------------------------------------- encoders */
 
 /* Thumb-2 B.W (encoding T4): 16 MB either way. `from` is where the instruction is, `to` a Thumb address without its low bit. */
@@ -230,15 +248,37 @@ static bool is_cond_swp(u32 w)
 u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size)
 {
     u32 n = 0;
-    size_t i;
+    size_t i = 0;
     int reg;
-    for (i = 0; i + 4 <= size; i += 2) {
+#if MG_PATCH_NEON
+    const uint16x8_t v_ee1d = vdupq_n_u16(0xEE1Du), v_ef00 = vdupq_n_u16(0xEF00u);
+#if defined(__QNXNTO__)
+    const uint32x4_t v_swp_mask = vdupq_n_u32(0x0fb00ff0u), v_swp_val = vdupq_n_u32(0x01000090u);
+#endif
+#endif
+    while (i + 4 <= size) {
+#if MG_PATCH_NEON
+        if (!(i & 3)) {
+            while (i + 16 <= size) {
+                uint8x16_t raw = vld1q_u8(bytes + i);
+                uint16x8_t v16 = vreinterpretq_u16_u8(raw);
+                uint16x8_t hit = vorrq_u16(vceqq_u16(v16, v_ee1d), vceqq_u16(v16, v_ef00));
+#if defined(__QNXNTO__)
+                hit = vorrq_u16(hit, vreinterpretq_u16_u32(vceqq_u32(vandq_u32(vreinterpretq_u32_u8(raw), v_swp_mask), v_swp_val)));
+#endif
+                if (neon_any_u16(hit)) break;
+                i += 16;
+            }
+            if (i + 4 > size) break;
+        }
+#endif
         if (is_t32_tp_read(bytes + i, &reg)) n++;
         else if (!(i & 3) && is_a32_tp_read(bytes + i, &reg)) n++;
         else if (!(i & 3) && mg_rd32(bytes + i) == 0xEF000000u) n += 2;
 #if defined(__QNXNTO__)
         else if (!(i & 3) && is_cond_swp(mg_rd32(bytes + i))) n++;     /* (patch_cond_swp's 8 bytes) */
 #endif
+        i += 2;
     }
     return n;
 }
@@ -429,9 +469,20 @@ static void patch_tp_reads(mg_lib *lib, u8 *seg, size_t size)
 {
     size_t i;
     int reg;
+#if MG_PATCH_NEON
+    const uint16x8_t v_ee1d = vdupq_n_u16(0xEE1Du);
+#endif
     for (i = 0; i + 4 <= size; i += 2) {
-        u8 *site = seg + i;
-        bool thumb = is_t32_tp_read(site, &reg);
+        u8 *site;
+        bool thumb;
+#if MG_PATCH_NEON
+        if (!(i & 3)) {
+            while (i + 16 <= size && !neon_any_u16(vceqq_u16(vreinterpretq_u16_u8(vld1q_u8(seg + i)), v_ee1d))) i += 16;
+            if (i + 4 > size) break;
+        }
+#endif
+        site = seg + i;
+        thumb = is_t32_tp_read(site, &reg);
         if (!thumb && ((i & 3) || !is_a32_tp_read(site, &reg))) continue;
         if (!in_code(lib, site, 4)) continue;
         if (!patch_tp_read(lib, site, thumb, reg)) {
@@ -486,17 +537,24 @@ static bool plt_entry_slot(const u8 *p, size_t left, mg_addr *slot)
     u32 w0, w1, w2;
     if (left < 12) return false;
     w0 = mg_rd32(p);
-    w1 = mg_rd32(p + 4);
-    w2 = mg_rd32(p + 8);
     /* add ip, pc, #a ; add ip, ip, #b ; ldr pc, [ip, #c]! */
-    if ((w0 & 0xFFFFF000u) == 0xE28FC000u && (w1 & 0xFFFFF000u) == 0xE28CC000u && (w2 & 0xFFFFF000u) == 0xE5BCF000u) {
-        *slot = (mg_addr)p + 8 + arm_imm(w0) + arm_imm(w1) + (w2 & 0xFFF);
-        return true;
+    if ((w0 & 0xFFFFF000u) == 0xE28FC000u) {
+        w1 = mg_rd32(p + 4);
+        w2 = mg_rd32(p + 8);
+        if ((w1 & 0xFFFFF000u) == 0xE28CC000u && (w2 & 0xFFFFF000u) == 0xE5BCF000u) {
+            *slot = (mg_addr)p + 8 + arm_imm(w0) + arm_imm(w1) + (w2 & 0xFFF);
+            return true;
+        }
+        return false;
     }
     /* ldr ip, [pc, #4] ; add ip, ip, pc (or add ip, pc, ip) ; ldr pc, [ip] ; .word offset */
-    if (left >= 16 && w0 == 0xE59FC004u && (w1 == 0xE08CC00Fu || w1 == 0xE08FC00Cu) && w2 == 0xE59CF000u) {
-        *slot = (mg_addr)p + 12 + mg_rd32(p + 12);
-        return true;
+    if (left >= 16 && w0 == 0xE59FC004u) {
+        w1 = mg_rd32(p + 4);
+        w2 = mg_rd32(p + 8);
+        if ((w1 == 0xE08CC00Fu || w1 == 0xE08FC00Cu) && w2 == 0xE59CF000u) {
+            *slot = (mg_addr)p + 12 + mg_rd32(p + 12);
+            return true;
+        }
     }
     return false;
 }
@@ -517,30 +575,45 @@ static void patch_plt(mg_lib *lib, u8 *seg, size_t size)
         if (ELF_R_TYPE(lib->jmprel[i].r_info) == R_ARM_JUMP_SLOT) slots[count++] = lib->jmprel[i].r_offset;
     qsort(slots, count, sizeof(u32), by_u32);
     off = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg);
-    for (; off + 12 <= size; off += 4) {
-        u8 *p = seg + off;
-        mg_addr slot;
-        u8 *th;
-        if (!plt_entry_slot(p, size - off, &slot)) continue;
-        /* Only an entry whose slot a JUMP_SLOT relocation fills: three words that merely look like one are left alone. */
-        if (slot < (mg_addr)lib->base || !is_jump_slot(slots, count, (u32)(slot - (mg_addr)lib->base))) continue;
-        th = mg_island_alloc(lib, 0, 12, 0);
-        if (!th) {
-            mg_err("ld: %s: island full; a PLT entry stays in ARM mode", lib->name);
-            break;
+    {
+#if MG_PATCH_NEON
+        const uint32x4_t v_hi = vdupq_n_u32(0xFFFFF000u), v_add = vdupq_n_u32(0xE28FC000u), v_ldr = vdupq_n_u32(0xE59FC004u);
+#endif
+        for (; off + 12 <= size; off += 4) {
+            u8 *p;
+            mg_addr slot;
+            u8 *th;
+#if MG_PATCH_NEON
+            while (off + 24 <= size) {
+                uint32x4_t v = vreinterpretq_u32_u8(vld1q_u8(seg + off));
+                uint32x4_t hit = vorrq_u32(vceqq_u32(vandq_u32(v, v_hi), v_add), vceqq_u32(v, v_ldr));
+                if (neon_any_u32(hit)) break;
+                off += 16;
+            }
+            if (off + 12 > size) break;
+#endif
+            p = seg + off;
+            if (!plt_entry_slot(p, size - off, &slot)) continue;
+            /* Only an entry whose slot a JUMP_SLOT relocation fills: three words that merely look like one are left alone. */
+            if (slot < (mg_addr)lib->base || !is_jump_slot(slots, count, (u32)(slot - (mg_addr)lib->base))) continue;
+            th = mg_island_alloc(lib, 0, 12, 0);
+            if (!th) {
+                mg_err("ld: %s: island full; a PLT entry stays in ARM mode", lib->name);
+                break;
+            }
+            mg_wr16(th + 0, 0xF8DF);       /* ldr.w ip, [pc, #4] */
+            mg_wr16(th + 2, 0xC004);
+            mg_wr16(th + 4, 0xF8DC);       /* ldr.w pc, [ip] */
+            mg_wr16(th + 6, 0xF000);
+            mg_wr32(th + 8, (u32)slot);
+            mg_wr32(p, 0xE51FF004u);       /* ldr pc, [pc, #-4] */
+            mg_wr32(p + 4, (u32)(mg_addr)th | 1u);
+            /* (Addresses of this copy's own, which another copy's differ in: ld/mg_ld_text.c.) */
+            mg_patch_abs(lib, th + 8);
+            mg_patch_abs(lib, p + 4);
+            lib->stats.plt_entries++;
+            off += 8;
         }
-        mg_wr16(th + 0, 0xF8DF);       /* ldr.w ip, [pc, #4] */
-        mg_wr16(th + 2, 0xC004);
-        mg_wr16(th + 4, 0xF8DC);       /* ldr.w pc, [ip] */
-        mg_wr16(th + 6, 0xF000);
-        mg_wr32(th + 8, (u32)slot);
-        mg_wr32(p, 0xE51FF004u);       /* ldr pc, [pc, #-4] */
-        mg_wr32(p + 4, (u32)(mg_addr)th | 1u);
-        /* (Addresses of this copy's own, which another copy's differ in: ld/mg_ld_text.c.) */
-        mg_patch_abs(lib, th + 8);
-        mg_patch_abs(lib, p + 4);
-        lib->stats.plt_entries++;
-        off += 8;
     }
     free(slots);
 }
@@ -815,13 +888,32 @@ static void patch_svc(mg_lib *lib, u8 *seg, size_t size)
     size_t i;
     bool trap;
     u32 led_out = lib->stats.svc_led_out;
+#if MG_PATCH_NEON
+    const uint16x8_t v_df00 = vdupq_n_u16(0xDF00u);
+    const uint32x4_t v_ef00 = vdupq_n_u32(0xEF000000u), v_kmask = vdupq_n_u32(0xFFFFFF00u), v_kval = vdupq_n_u32(0xFFFF0F00u);
+#endif
     if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
     trap = g_trap_svc > 0;
-    for (i = 2; i + 2 <= size; i += 2)
+    for (i = 2; i + 2 <= size; i += 2) {
+#if MG_PATCH_NEON
+        while (i + 16 <= size && !neon_any_u16(vceqq_u16(vreinterpretq_u16_u8(vld1q_u8(seg + i)), v_df00))) i += 16;
+        if (i + 2 > size) break;
+#endif
         if (mg_rd16(seg + i) == 0xDF00 && t_svc_numbered(seg, i) && in_code(lib, seg + i, 2)) patch_svc_site(lib, seg + i, true, trap);
+    }
     for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4) {
-        const u32 w = mg_rd32(seg + i);
+        u32 w;
         bool after = false;
+#if MG_PATCH_NEON
+        while (i + 16 <= size) {
+            uint32x4_t v = vreinterpretq_u32_u8(vld1q_u8(seg + i));
+            uint32x4_t hit = vorrq_u32(vceqq_u32(v, v_ef00), vceqq_u32(vandq_u32(v, v_kmask), v_kval));
+            if (neon_any_u32(hit)) break;
+            i += 16;
+        }
+        if (i + 4 > size) break;
+#endif
+        w = mg_rd32(seg + i);
         /* (In the same walk, one compare more for each word.) */
         if (w >> 8 == 0xFFFF0Fu) patch_kuser_word(lib, seg, size, i);
         if (w != 0xEF000000u || !in_code(lib, seg + i, 4)) continue;
