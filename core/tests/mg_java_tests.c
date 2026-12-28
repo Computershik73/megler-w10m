@@ -6694,7 +6694,7 @@ static int run_data(void)
                                             Network & internet). */
                                          "wifi-network-sticky",
                                          /* And a sound's title, "None" and "Default (None)" (Settings' Sound). */
-                                         "ringtone-title",
+                                         "ringtone-title", "default-sounds",
                                          /* And the permission controller's screens opening nothing instead of throwing (Settings'
                                             "App permissions"). */
                                          "permission-screens",
