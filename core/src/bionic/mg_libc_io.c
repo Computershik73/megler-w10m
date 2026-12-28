@@ -1365,7 +1365,7 @@ static bool chromium_processes(void)
 #if UINTPTR_MAX > 0xFFFFFFFFu
     return !mg_flag("chromium-single-process");
 #else
-    return false;
+    return mg_flag("chromium-processes");
 #endif
 }
 
@@ -1887,11 +1887,13 @@ static char *synthetic(const char *g, size_t *size)
     } else if (!strcmp(g, CHROME_COMMAND_LINE)) {
         const int level = mg_egl_angle_level_ahead();
         const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
+        /* (The flag no-ref-guard, to try: megler.WebViewFlags says what it leaves out.) */
+        const char *guard = sizeof(void *) == 4 && mg_flag("no-ref-guard") ? " --disable-features=PartitionAllocBackupRefPtr" : "";
         if (chrome_itself())
-            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy --enable-low-end-device-mode%s%s\n",
-                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth);
-        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy%s\n", depth);
-        else tb_add(&t, "chrome --single-process --in-process-gpu%s\n", depth);
+            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy --enable-low-end-device-mode%s%s%s\n",
+                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth, guard);
+        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy%s%s\n", depth, guard);
+        else tb_add(&t, "chrome --single-process --in-process-gpu%s%s\n", depth, guard);
     } else {
         return NULL;
     }
