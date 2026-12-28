@@ -28,6 +28,13 @@ static void put(NSString *path, NSString *text)
     [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL];
 }
 
+/* What the framework and ART's boot image are, by content (boot.id: tools/android9-art-image.sh): an app's code is compiled against them. */
+static NSString *boot_id(void)
+{
+    return [NSString stringWithContentsOfFile:[MGDataFolder() stringByAppendingPathComponent:@"android/framework/arm/boot.id"]
+                                     encoding:NSUTF8StringEncoding error:NULL] ?: @"";
+}
+
 BOOL MGAotWanted(NSString *package)
 {
     NSFileManager *fm = [NSFileManager defaultManager];
@@ -40,6 +47,9 @@ BOOL MGAotWanted(NSString *package)
         if (fabs([at timeIntervalSinceNow]) < FOLLOWS_S) return NO;
     }
     if (exists(file_of(package, @"wanted"))) return YES;
+    /* (Another framework since, an update of Megler's: the core, asked, says what of the app's code is good still. Found out at the
+       app's start it is too late: Reddit ran with none that time.) */
+    if (![boot_id() isEqualToString:[NSString stringWithContentsOfFile:file_of(package, @"boot") encoding:NSUTF8StringEncoding error:NULL] ?: @""]) return YES;
     /* (Beside the app's data; Google Play services' is every app's, services/data.) */
     stamp = [NSString stringWithFormat:@"dalvik-cache/arm/data@app@%@-1@base.apk@classes.dex.megler", package];
     own = [[MGDataFolder() stringByAppendingPathComponent:@"apps"] stringByAppendingPathComponent:package];
@@ -55,6 +65,7 @@ void MGAotEnded(NSString *how)
     if (over) return;
     over = YES;
     put(file_of(g_package, @"follows"), how);
+    put(file_of(g_package, @"boot"), boot_id());
     MGLog(@"aot: %@; %@ starts now in a process of its own", how, g_package);
     MGOpenAfterEnd(MGSeparateUrl(g_package));
     exit(0);
