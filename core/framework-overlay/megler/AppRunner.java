@@ -1249,6 +1249,14 @@ public final class AppRunner {
             sHandler.post(() -> Brightness.showDialog(over));
             return;
         }
+        // Its question whether the app may see the screen (MediaProjectionManager): there is no showing it here, and the app hears no, as from a user who declines.
+        if ("com.android.systemui".equals(pkg)) {
+            final Activity caller = from instanceof Activity ? (Activity) from : top();
+            android.util.Log.i("Megler", "startActivity " + i + ": the app asks to see the screen, which it cannot here: it hears no");
+            if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
+            if (caller != null) sHandler.post(() -> android.widget.Toast.makeText(caller, Words.of("Megler can't show the screen to an app"), android.widget.Toast.LENGTH_LONG).show());
+            return;
+        }
         boolean system = "android".equals(pkg) || "com.android.settings".equals(pkg) || "com.android.permissioncontroller".equals(pkg)
             || "com.google.android.permissioncontroller".equals(pkg) || "com.android.certinstaller".equals(pkg)
             || (action != null && (action.startsWith("android.settings.") || action.startsWith("android.provider.Settings") || PERMISSION_SCREENS.contains(action)));

@@ -526,7 +526,13 @@ public class Main extends Activity {
             Rect r = on(box);
             Log.i(TAG, "wants tap " + r.centerX() + "," + r.centerY());
         }, () -> first(slowPress ? "the tap" : null, same("the order", " up message", order), same("heard", " click", heard)));
+        // To see the screen, as an app that records or shares it asks: no, as from a user who declines.
+        final android.media.projection.MediaProjectionManager screens = getSystemService(android.media.projection.MediaProjectionManager.class);
+        step("screen-asked-for", () -> { answered = null; startActivityForResult(screens.createScreenCaptureIntent(), 77); },
+            () -> first(same("answered", "77 0 null", answered), same("a projection", null, screens.getMediaProjection(0, null))));
     }
+    private String answered;
+    @Override protected void onActivityResult(int request, int result, android.content.Intent data) { answered = request + " " + result + " " + data; }
 
     /**
      * The app's own search (SearchManager, SearchView, the search dialog): its description found for this activity by the app's default, a query sent from a SearchView and one
