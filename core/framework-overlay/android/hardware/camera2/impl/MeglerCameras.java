@@ -82,11 +82,23 @@ public final class MeglerCameras {
         if (h == 0) return null;
         try {
             caps = megler.CameraNative.caps(h);
+            sPhotos.put(index, megler.CameraNative.photoSizes(h));
         } finally {
             megler.CameraNative.close(h);
         }
         if (caps != null && caps.length >= 4 && caps[3] > 0) sCaps.put(index, caps);
         return caps;
+    }
+
+    /** The sizes the shell takes a photo at, by camera, from the same opening (caps). */
+    private static final Map<Integer, int[]> sPhotos = new HashMap<>();
+    /** A camera's sizes for a photo, the largest first: its own for one, or the stream's. */
+    static synchronized Size[] photoSizes(int index, Size[] stream) {
+        final int[] p = sPhotos.get(index);
+        if (p == null || p.length < 2) return stream;
+        final Size[] s = new Size[p.length / 2];
+        for (int i = 0; i < s.length; i++) s[i] = new Size(p[2 * i], p[2 * i + 1]);
+        return s;
     }
 
     /** A camera's sizes, the largest first; 640 x 480 when it says none. */
@@ -126,7 +138,7 @@ public final class MeglerCameras {
 
     /** Whether the camera focuses (from its caps once opened, else from what it said before). */
     static boolean focuses(int[] info, int[] caps) { return caps != null && caps.length > 0 ? caps[0] != 0 : info[2] != 0; }
-    static boolean hasTorch(int[] info, int[] caps) { return caps != null && caps.length > 2 ? caps[2] != 0 : info[3] > 0; }
+    static boolean hasTorch(int[] info, int[] caps) { return caps != null && caps.length > 2 ? (caps[2] & 1) != 0 : info[3] > 0; }
 
     public static synchronized CameraCharacteristics characteristics(int index) {
         CameraCharacteristics c = sCharacteristics.get(index);
@@ -137,6 +149,8 @@ public final class MeglerCameras {
         Size[] sizes = sizes(caps);
         Size largest = sizes[0];
         for (Size s : sizes) if ((long) s.getWidth() * s.getHeight() > (long) largest.getWidth() * largest.getHeight()) largest = s;
+        final Size[] photos = photoSizes(index, sizes);
+        for (Size s : photos) if ((long) s.getWidth() * s.getHeight() > (long) largest.getWidth() * largest.getHeight()) largest = s;
         Range<Integer>[] fps = fpsRanges(caps);
         boolean front = info[0] == 1, focus = focuses(info, caps), torch = hasTorch(info, caps);
         c = new CameraCharacteristics((CameraMetadataNative) null);
@@ -144,7 +158,7 @@ public final class MeglerCameras {
         c.meglerSet(CameraCharacteristics.SENSOR_ORIENTATION, ((info[1] % 360) + 360) % 360);
         c.meglerSet(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL, CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY);
         c.meglerSet(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES, new int[] { CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE });
-        c.meglerSet(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP, StreamConfigurationMap.meglerOf(sizes, fps[fps.length - 1].getUpper()));
+        c.meglerSet(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP, StreamConfigurationMap.meglerOf(sizes, photos, fps[fps.length - 1].getUpper()));
         c.meglerSet(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES, fps);
         c.meglerSet(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES, focus
                 ? new int[] { CameraMetadata.CONTROL_AF_MODE_OFF, CameraMetadata.CONTROL_AF_MODE_AUTO, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO,
@@ -198,7 +212,7 @@ public final class MeglerCameras {
                 Arrays.asList(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AE_MODE,
                               CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, CaptureRequest.CONTROL_AWB_MODE,
                               CaptureRequest.CONTROL_CAPTURE_INTENT, CaptureRequest.FLASH_MODE, CaptureRequest.SCALER_CROP_REGION, CaptureRequest.JPEG_QUALITY,
-                              CaptureRequest.JPEG_ORIENTATION),
+                              CaptureRequest.JPEG_ORIENTATION, CaptureRequest.JPEG_GPS_LOCATION),
                 Arrays.asList(CaptureResult.CONTROL_MODE, CaptureResult.CONTROL_AF_MODE, CaptureResult.CONTROL_AF_STATE, CaptureResult.CONTROL_AE_MODE,
                               CaptureResult.CONTROL_AE_STATE, CaptureResult.CONTROL_AWB_MODE, CaptureResult.CONTROL_AWB_STATE, CaptureResult.FLASH_MODE,
                               CaptureResult.FLASH_STATE, CaptureResult.LENS_STATE, CaptureResult.SENSOR_TIMESTAMP, CaptureResult.SCALER_CROP_REGION));

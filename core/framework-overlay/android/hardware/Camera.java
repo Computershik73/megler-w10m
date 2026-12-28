@@ -18,7 +18,11 @@
 // (setPreviewTexture) as Android shows it: a front camera's picture mirrored, then turned by setDisplayOrientation, then
 // scaled to the surface. A thread of the camera's own ("Camera preview N") takes the pictures, shows them and copies them.
 //
-// Not done: takePicture (refused with a RuntimeException, said in the log), zoom, exposure compensation, focus and metering
+// takePicture: the camera's thread has the shell take a photo at the size the parameters name, or makes one of the stream's
+// picture (megler.Photo); the shutter's callback, the raw and the post view's (with nothing in them, as most phones') and the
+// JPEG's come in that order, and the preview ends with it until the app starts it again, all as on Android.
+//
+// Not done: zoom, exposure compensation, focus and metering
 // areas (none offered, which Android allows), face detection (refused as Android refuses it where there is none), the
 // AutoFocusMoveCallback (never called), RenderScript allocations as preview targets, and a SurfaceTexture drawn by
 // OpenGL ES (updateTexImage gives no pixels here: the framework's SurfaceTexture has none for GL; a TextureView shows them).
@@ -55,6 +59,9 @@ public class Camera {
     private static final int CAMERA_MSG_FOCUS = 0x004;
     private static final int CAMERA_MSG_ZOOM = 0x008;
     private static final int CAMERA_MSG_PREVIEW_FRAME = 0x010;
+    private static final int CAMERA_MSG_POSTVIEW_FRAME = 0x040;
+    private static final int CAMERA_MSG_RAW_IMAGE = 0x080;
+    private static final int CAMERA_MSG_COMPRESSED_IMAGE = 0x100;
     private static final int CAMERA_MSG_FOCUS_MOVE = 0x800;
 
     public static final String ACTION_NEW_PICTURE = "android.hardware.action.NEW_PICTURE";
@@ -94,6 +101,8 @@ public class Camera {
     private Surface mSurface;
     private SurfaceTexture mTexture;
     private Preview mPreview;
+    private Preview mTaking;                   // the preview that ended with a picture, until its thread is over
+    private int[] mPhotoSizes = new int[0];    // the shell's own sizes for a photo; none: the stream's
     private boolean mTorch;
 
     public static int getNumberOfCameras() { return megler.CameraNative.count(); }
@@ -179,6 +188,7 @@ public class Camera {
         mFront = info[0] == CameraInfo.CAMERA_FACING_FRONT;
         mOrientation = info[1];
         mCaps = megler.CameraNative.caps(h);
+        mPhotoSizes = megler.CameraNative.photoSizes(h);
         mParams = new Parameters();
         mParams.unflatten(defaults());
         return 0;
@@ -245,6 +255,7 @@ public class Camera {
     public final void startPreview() {
         long h = handle();
         if (mPreview != null) return;
+        if (mTaking != null) { mTaking.finish(); mTaking = null; }       /* (its stream has ended by then) */
         Size size = mParams.getPreviewSize();
         int[] fps = new int[2];
         mParams.getPreviewFpsRange(fps);
@@ -263,8 +274,10 @@ public class Camera {
     }
 
     public final void stopPreview() {
-        Preview p = mPreview;
+        Preview p = mPreview, taking = mTaking;
         mPreview = null;
+        mTaking = null;
+        if (taking != null) taking.finish();
         if (p != null) {
             p.finish();
             megler.CameraNative.stop(p.h);
@@ -357,8 +370,43 @@ public class Camera {
     public final void takePicture(ShutterCallback shutter, PictureCallback raw, PictureCallback jpeg) { takePicture(shutter, raw, null, jpeg); }
     public final void takePicture(ShutterCallback shutter, PictureCallback raw, PictureCallback postview, PictureCallback jpeg) {
         handle();
-        Log.w(TAG, "takePicture: pictures are not taken here (Megler has the preview and its frames only)");
-        throw new RuntimeException("takePicture failed");
+        final Preview p = mPreview;
+        if (p == null) {
+            Log.w(TAG, "takePicture: the preview does not run");
+            throw new RuntimeException("takePicture failed");
+        }
+        mShutterCallback = shutter;
+        mRawImageCallback = raw;
+        mPostviewCallback = postview;
+        mJpegCallback = jpeg;
+        mPreview = null;
+        mTaking = p;
+        p.take(new Shot(mParams));
+        mFaceDetectionRunning = false;
+    }
+    /** A picture asked for: as the parameters have it at that moment. */
+    private static final class Shot {
+        final int width, height, quality, rotation, flash;
+        final megler.Photo.Place place;
+        Shot(Parameters p) {
+            final Size s = p.getPictureSize();
+            width = s.width;
+            height = s.height;
+            quality = number(p.get(Parameters.KEY_JPEG_QUALITY), 95);
+            rotation = number(p.get(Parameters.KEY_ROTATION), 0);
+            final String light = p.getFlashMode();
+            flash = Parameters.FLASH_MODE_ON.equals(light) ? megler.CameraNative.FLASH_ON : Parameters.FLASH_MODE_AUTO.equals(light) ? megler.CameraNative.FLASH_AUTO : megler.CameraNative.FLASH_OFF;
+            final String lat = p.get(Parameters.KEY_GPS_LATITUDE), lon = p.get(Parameters.KEY_GPS_LONGITUDE), alt = p.get(Parameters.KEY_GPS_ALTITUDE), at = p.get(Parameters.KEY_GPS_TIMESTAMP);
+            megler.Photo.Place place = null;
+            try {
+                if (lat != null && lon != null)
+                    place = new megler.Photo.Place(Double.parseDouble(lat), Double.parseDouble(lon), alt != null ? Double.parseDouble(alt) : 0, at != null ? Long.parseLong(at) * 1000 : 0);
+            } catch (NumberFormatException e) {
+                Log.w(TAG, "the picture's place cannot be read: " + e.getMessage());
+            }
+            this.place = place;
+        }
+        private static int number(String s, int none) { try { return s != null ? Integer.parseInt(s) : none; } catch (NumberFormatException e) { return none; } }
     }
 
     public final void startSmoothZoom(int value) { handle(); throw new RuntimeException("start smooth zoom failed"); }
@@ -457,7 +505,8 @@ public class Camera {
 
     private boolean capFocus() { return mCaps != null && mCaps[0] != 0; }
     private boolean capMacro() { return mCaps != null && mCaps[1] != 0; }
-    private boolean capTorch() { return mCaps != null && mCaps[2] != 0; }
+    private boolean capTorch() { return mCaps != null && (mCaps[2] & 1) != 0; }
+    private boolean capFlash() { return mCaps != null && (mCaps[2] & 2) != 0; }
     private int sizeCount() { return mCaps != null ? mCaps[3] : 0; }
     private int sizeW(int i) { return mCaps[4 + 4 * i]; }
     private int sizeH(int i) { return mCaps[5 + 4 * i]; }
@@ -494,6 +543,11 @@ public class Camera {
         String previewSize = n > 0 ? sizeW(preview) + "x" + sizeH(preview) : "640x480";
         String videoSize = n > 0 ? sizeW(video) + "x" + sizeH(video) : "640x480";
         String pictureSize = n > 0 ? sizeW(0) + "x" + sizeH(0) : "640x480";
+        // A photo's sizes are the camera's own for one, where the shell takes them; else the stream's.
+        StringBuilder photos = new StringBuilder();
+        for (int i = 0; i + 1 < mPhotoSizes.length; i += 2) photos.append(i > 0 ? "," : "").append(mPhotoSizes[i]).append('x').append(mPhotoSizes[i + 1]);
+        if (photos.length() > 0) pictureSize = mPhotoSizes[0] + "x" + mPhotoSizes[1];
+        else photos = sizes;
         StringBuilder rateList = new StringBuilder(), ranges = new StringBuilder();
         for (int r : rates) {
             if (rateList.length() > 0) rateList.append(',');
@@ -516,7 +570,7 @@ public class Camera {
         p.append("preview-fps-range=").append(minFps * 1000).append(',').append(maxFps * 1000).append(';');
         p.append("preview-fps-range-values=").append(ranges).append(';');
         p.append("picture-size=").append(pictureSize).append(';');
-        p.append("picture-size-values=").append(sizes).append(';');
+        p.append("picture-size-values=").append(photos).append(';');
         p.append("picture-format=jpeg;picture-format-values=jpeg;jpeg-quality=95;");
         p.append("jpeg-thumbnail-width=320;jpeg-thumbnail-height=240;jpeg-thumbnail-quality=90;jpeg-thumbnail-size-values=320x240,0x0;");
         if (capFocus()) {
@@ -527,7 +581,7 @@ public class Camera {
         }
         // (Made up, as nothing here says them: a phone camera's usual focal length and angles of view.)
         p.append("focal-length=4.0;horizontal-view-angle=62.0;vertical-view-angle=48.0;");
-        if (capTorch()) p.append("flash-mode=off;flash-mode-values=off,torch;");
+        if (capTorch() || capFlash()) p.append("flash-mode=off;flash-mode-values=off").append(capFlash() ? ",auto,on" : "").append(capTorch() ? ",torch" : "").append(';');
         p.append("whitebalance=auto;whitebalance-values=auto;effect=none;effect-values=none;antibanding=auto;antibanding-values=auto;");
         p.append("scene-mode=auto;scene-mode-values=auto;");
         p.append("exposure-compensation=0;max-exposure-compensation=0;min-exposure-compensation=0;exposure-compensation-step=0;");
@@ -597,6 +651,31 @@ public class Camera {
         private int mNext;
         private final Paint mPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private int mFrames, mShownCount;
+        private volatile Shot mShot;
+
+        /** The picture to take, at which the preview ends. */
+        void take(Shot s) { mShot = s; }
+
+        private void send(int what, Object o) { if (mEventHandler != null) mEventHandler.obtainMessage(what, o).sendToTarget(); }
+        private void photo(Shot s) {
+            send(CAMERA_MSG_SHUTTER, null);
+            byte[] jpeg = null;
+            try {
+                jpeg = megler.Photo.take(h, s.width, s.height, s.quality, s.rotation, s.place, s.flash);
+            } catch (RuntimeException | OutOfMemoryError e) {
+                Log.e(TAG, "a picture of " + s.width + "x" + s.height + " could not be made", e);
+            }
+            megler.CameraNative.stop(h);
+            mTorch = false;
+            Log.i(TAG, "camera " + mCameraId + ": a picture of " + s.width + "x" + s.height + (jpeg != null ? ", " + (jpeg.length >> 10) + " KB" : " was not taken"));
+            if (jpeg == null) {
+                if (mEventHandler != null) mEventHandler.obtainMessage(CAMERA_MSG_ERROR, CAMERA_ERROR_UNKNOWN, 0).sendToTarget();
+                return;
+            }
+            send(CAMERA_MSG_RAW_IMAGE, null);
+            send(CAMERA_MSG_POSTVIEW_FRAME, null);
+            send(CAMERA_MSG_COMPRESSED_IMAGE, jpeg);
+        }
 
         Preview(long h, int format) {
             super("Camera preview " + mCameraId);
@@ -621,8 +700,13 @@ public class Camera {
                 if (!mRun) break;
                 if ((news & megler.CameraNative.NEWS_FOCUSED) != 0) focusDone(true);
                 else if ((news & megler.CameraNative.NEWS_NOT_FOCUSED) != 0) focusDone(false);
+                if ((news & megler.CameraNative.NEWS_FRAME) != 0) mFrames++;
+                final Shot shot = mShot;
+                if (shot != null && mFrames > 0) {
+                    photo(shot);
+                    break;
+                }
                 if ((news & megler.CameraNative.NEWS_FRAME) != 0) {
-                    mFrames++;
                     // The app's copy first: a scanner reads it while the picture is turned and drawn for the view, which is the
                     // slower of the two, as Android's camera hands both out at once.
                     deliver();
@@ -751,6 +835,18 @@ public class Camera {
                 if (pCb != null) pCb.onPreviewFrame((byte[]) msg.obj, mCamera);
                 return;
             }
+            case CAMERA_MSG_SHUTTER: {
+                final ShutterCallback cb = mShutterCallback;
+                if (cb != null) cb.onShutter();
+                return;
+            }
+            case CAMERA_MSG_RAW_IMAGE:
+            case CAMERA_MSG_POSTVIEW_FRAME:
+            case CAMERA_MSG_COMPRESSED_IMAGE: {
+                final PictureCallback cb = msg.what == CAMERA_MSG_RAW_IMAGE ? mRawImageCallback : msg.what == CAMERA_MSG_POSTVIEW_FRAME ? mPostviewCallback : mJpegCallback;
+                if (cb != null) cb.onPictureTaken((byte[]) msg.obj, mCamera);
+                return;
+            }
             case CAMERA_MSG_FOCUS: {
                 AutoFocusCallback cb;
                 synchronized (mAutoFocusCallbackLock) { cb = mAutoFocusCallback; }
@@ -850,12 +946,12 @@ public class Camera {
         private static final String KEY_JPEG_THUMBNAIL_WIDTH = "jpeg-thumbnail-width";
         private static final String KEY_JPEG_THUMBNAIL_HEIGHT = "jpeg-thumbnail-height";
         private static final String KEY_JPEG_THUMBNAIL_QUALITY = "jpeg-thumbnail-quality";
-        private static final String KEY_JPEG_QUALITY = "jpeg-quality";
-        private static final String KEY_ROTATION = "rotation";
-        private static final String KEY_GPS_LATITUDE = "gps-latitude";
-        private static final String KEY_GPS_LONGITUDE = "gps-longitude";
-        private static final String KEY_GPS_ALTITUDE = "gps-altitude";
-        private static final String KEY_GPS_TIMESTAMP = "gps-timestamp";
+        static final String KEY_JPEG_QUALITY = "jpeg-quality";
+        static final String KEY_ROTATION = "rotation";
+        static final String KEY_GPS_LATITUDE = "gps-latitude";
+        static final String KEY_GPS_LONGITUDE = "gps-longitude";
+        static final String KEY_GPS_ALTITUDE = "gps-altitude";
+        static final String KEY_GPS_TIMESTAMP = "gps-timestamp";
         private static final String KEY_GPS_PROCESSING_METHOD = "gps-processing-method";
         private static final String KEY_WHITE_BALANCE = "whitebalance";
         private static final String KEY_EFFECT = "effect";

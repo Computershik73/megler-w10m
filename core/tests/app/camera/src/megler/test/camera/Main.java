@@ -525,6 +525,63 @@ public class Main extends Activity {
             back.stopPreview();
             return none && again && after.allRight;
         });
+        step("picture", () -> {
+            /* A photo the shell takes, of the smallest size it has for one; then one it says it has and does not take, made of the stream's. */
+            Camera.Parameters p = back.getParameters();
+            boolean offered = "[2592x1944, 64x48]".equals(sizes(p.getSupportedPictureSizes())) && p.getPictureSize().width == 2592;
+            p.setPictureSize(64, 48);
+            p.setRotation(90);
+            p.setJpegQuality(77);
+            p.setGpsLatitude(-54.5);
+            p.setGpsLongitude(48.25);
+            p.setGpsAltitude(120);
+            p.setGpsTimestamp(1700000000);
+            back.setParameters(p);
+            String early = "";
+            try { back.takePicture(null, null, null); } catch (RuntimeException e) { early = e.getMessage(); }
+            back.startPreview();
+            Shot little = new Shot();
+            back.takePicture(little, little.raw, little);
+            boolean one = little.done.await(20, TimeUnit.SECONDS);
+            /* The stand-in's file as it is, with the description before it (the tests' graphics read no JPEG: it is not decoded here). */
+            final byte[] file = little.jpeg;
+            android.media.ExifInterface x = new android.media.ExifInterface(new java.io.ByteArrayInputStream(little.jpeg));
+            float[] at = new float[2];
+            boolean right = file.length > 500 && file[0] == (byte) 0xFF && file[1] == (byte) 0xD8 && file[3] == (byte) 0xE1 && file[file.length - 242 + 2] == (byte) 0xFF && file[file.length - 242 + 3] == (byte) 0xE0
+                    && file[file.length - 2] == (byte) 0xFF && file[file.length - 1] == (byte) 0xD9 && x.getAttributeInt("Orientation", -1) == 6
+                    && x.getLatLong(at) && Math.abs(at[0] + 54.5) < 0.0001 && Math.abs(at[1] - 48.25) < 0.0001 && x.getAttribute("Model") != null && x.getAttribute("DateTime") != null;
+            Log.i(T, "picture small=" + one + " " + little.order + " on " + little.thread + " right=" + right + " exif=" + x.getAttribute("Orientation") + " " + at[0] + "," + at[1] + " " + x.getAttribute("GPSDateStamp"));
+            p.setPictureSize(2592, 1944);
+            p.setRotation(0);
+            p.removeGpsData();
+            p.setPreviewSize(640, 480);
+            back.setParameters(p);
+            back.startPreview();                                    // the preview goes on again once the app asks
+            Shot large = new Shot();
+            back.takePicture(large, null, large);
+            boolean two = large.done.await(20, TimeUnit.SECONDS);
+            final android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(large.jpeg, 0, large.jpeg.length);
+            boolean made = bitmap.getWidth() == 2592 && bitmap.getHeight() == 1944 && alike(bitmap.getPixel(700, 500), 0xFFFE0000) && alike(bitmap.getPixel(1900, 500), 0xFF00FE00)
+                    && alike(bitmap.getPixel(700, 1500), 0xFF0000FE) && alike(bitmap.getPixel(1900, 1500), 0xFFFFFFFF)
+                    && turned(large.jpeg, 1);
+            Log.i(T, "picture large=" + two + " " + large.order + " made=" + made + " offered=" + offered + " early=" + early);
+            p.setPreviewSize(320, 240);
+            back.setParameters(p);
+            // Stopped while a picture is taken, it is not given; and the preview runs again.
+            Shot none = new Shot();
+            back.startPreview();
+            back.takePicture(none, none.raw, none);
+            back.stopPreview();
+            Frames again = new Frames(320, 240, 0);
+            back.setPreviewCallbackWithBuffer(again);
+            back.addCallbackBuffer(new byte[size]);
+            back.startPreview();
+            boolean on = again.await(1, 10000);
+            back.stopPreview();
+            Thread.sleep(200);
+            return offered && one && right && two && made && on && again.allRight && none.jpeg == null && early.contains("takePicture failed")
+                    && "shutter raw jpeg".equals(little.order.toString().trim()) && "shutter jpeg".equals(large.order.toString().trim()) && "CameraLooper".equals(little.thread);
+        });
         step("release", () -> {
             back.release();
             back.release();
@@ -579,6 +636,35 @@ public class Main extends Activity {
     }
 
     private static boolean near(int got, int want) { return Math.abs(got - want) <= 2; }
+    /** Two colours as near as a JPEG file leaves them. */
+    private static boolean alike(int a, int b) {
+        for (int s = 0; s < 24; s += 8) if (Math.abs((a >> s & 255) - (b >> s & 255)) > 12) return false;
+        return true;
+    }
+    private static String sizes(List<Camera.Size> l) {
+        final List<String> s = new ArrayList<>();
+        for (Camera.Size z : l) s.add(z.width + "x" + z.height);
+        return s.toString();
+    }
+    /** Whether the file says it is to be turned so, where it is a JPEG file: the tests' graphics write a PNG for one, which is given as it is. */
+    private static boolean turned(byte[] file, int orientation) throws java.io.IOException {
+        return file[0] != (byte) 0xFF || new android.media.ExifInterface(new java.io.ByteArrayInputStream(file)).getAttributeInt("Orientation", -1) == orientation;
+    }
+    /** What comes of a picture taken: the callbacks in their order, their thread, the file. */
+    private static final class Shot implements Camera.ShutterCallback, Camera.PictureCallback {
+        final StringBuffer order = new StringBuffer();
+        final CountDownLatch done = new CountDownLatch(1);
+        volatile byte[] jpeg;
+        volatile String thread;
+        final Camera.PictureCallback raw = (data, camera) -> order.append(data == null ? "raw " : "raw-with-data ");
+        @Override public void onShutter() { order.append("shutter "); }
+        @Override public void onPictureTaken(byte[] data, Camera camera) {
+            order.append("jpeg ");
+            jpeg = data;
+            thread = Thread.currentThread().getName();
+            done.countDown();
+        }
+    }
 
     private boolean camera2() throws Exception {
         android.hardware.camera2.CameraManager cm = (android.hardware.camera2.CameraManager) getSystemService(Context.CAMERA_SERVICE);
@@ -695,6 +781,39 @@ public class Main extends Activity {
         }, cameraHandler);
         boolean got = images.await(20, TimeUnit.SECONDS);
         boolean shown = previewed.await(20, TimeUnit.SECONDS) && upright(preview);
+        /* A photo beside them: the reader's own size, which the camera has not for one, so the stream's picture, its middle; and its result by its time. */
+        final boolean[] photo = new boolean[1];
+        final CountDownLatch taken = new CountDownLatch(2);
+        final long[] times = new long[2];
+        jpeg.setOnImageAvailableListener(r -> {
+            try (android.media.Image im = r.acquireNextImage()) {
+                final ByteBuffer d = im.getPlanes()[0].getBuffer();
+                final byte[] file = new byte[d.remaining()];
+                d.get(file);
+                final android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeByteArray(file, 0, file.length);
+                times[0] = im.getTimestamp();
+                photo[0] = im.getFormat() == ImageFormat.JPEG && im.getPlanes().length == 1 && im.getWidth() == 1280 && im.getHeight() == 720 && bitmap.getWidth() == 1280 && bitmap.getHeight() == 720
+                        && alike(bitmap.getPixel(300, 200), 0xFFFE0000) && alike(bitmap.getPixel(1000, 500), 0xFFFFFFFF)
+                        && turned(file, 8);
+                if (!photo[0]) problems.add("photo " + bitmap.getWidth() + "x" + bitmap.getHeight() + " " + Integer.toHexString(bitmap.getPixel(300, 200)) + " " + Integer.toHexString(bitmap.getPixel(1000, 500)));
+            } catch (Exception e) {
+                problems.add("photo: " + e);
+            }
+            taken.countDown();
+        }, cameraHandler);
+        android.hardware.camera2.CaptureRequest.Builder still = device[0].createCaptureRequest(android.hardware.camera2.CameraDevice.TEMPLATE_STILL_CAPTURE);
+        still.addTarget(jpeg.getSurface());
+        still.set(android.hardware.camera2.CaptureRequest.JPEG_ORIENTATION, 270);
+        still.set(android.hardware.camera2.CaptureRequest.JPEG_QUALITY, (byte) 90);
+        session[0].capture(still.build(), new android.hardware.camera2.CameraCaptureSession.CaptureCallback() {
+            @Override public void onCaptureCompleted(android.hardware.camera2.CameraCaptureSession s, android.hardware.camera2.CaptureRequest r, android.hardware.camera2.TotalCaptureResult result) {
+                times[1] = result.get(android.hardware.camera2.CaptureResult.SENSOR_TIMESTAMP);
+                taken.countDown();
+            }
+        }, cameraHandler);
+        android.util.Size[] photos = map == null ? null : map.getOutputSizes(ImageFormat.JPEG);
+        boolean stills = taken.await(20, TimeUnit.SECONDS) && photo[0] && times[0] == times[1] && "[2592x1944, 64x48]".equals(Arrays.toString(photos));
+        Log.i(T, "camera2 photo=" + photo[0] + " paired=" + (times[0] == times[1]) + " sizes=" + Arrays.toString(photos));
         session[0].stopRepeating();
         session[0].close();
         device[0].close();
@@ -707,7 +826,7 @@ public class Main extends Activity {
             paired = !stamps.isEmpty() && results.containsAll(stamps);
         }
         Log.i(T, "camera2 images=" + got + " shown=" + shown + " closed=" + wasClosed + " paired=" + paired + " results=" + results.size() + " problems=" + problems);
-        return chars && classes && profiles && got && shown && wasClosed && paired && problems.isEmpty();
+        return chars && classes && profiles && got && shown && stills && wasClosed && paired && problems.isEmpty();
     }
 
     /**
