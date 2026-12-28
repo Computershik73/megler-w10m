@@ -1589,7 +1589,13 @@ bool mg_run_start(const megler_run_config *config)
      * none; bitmap-region-from-<MB>, the live pixels in such blocks from which it is reserved (0: at the first block).
      */
     {
+        /* (32-bit iOS: a process has 750 MB of addresses, some 150 of them free in Reddit on the iPad 2, and 64 at once with the
+           decoder's pictures of one video were the last.) */
+#if defined(__APPLE__)
+        int mb = 24, from = 16;
+#else
         int mb = 64, from = 16;
+#endif
         mg_flags_each("bitmap-region-", region_size_flag, &mb);
         mg_flags_each("bitmap-region-from-", region_size_flag, &from);
         mg_big_set_region((u32)mb, (u32)from);
