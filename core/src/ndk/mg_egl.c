@@ -8740,7 +8740,7 @@ bool mg_egl_gpu_memory(u32 *used_mb, u32 *budget_mb) { return g_d3d_device && mg
 /*
  * What the OpenGL ES that is current has of how pixels are taken from memory: 2 all of 3.0's (a buffer to take them from, rows longer than the picture, what is skipped),
  * 1 the rows and what is skipped alone (2.0 with GL_EXT_unpack_subimage), 0 neither. To ask for what is not there, or to set it, is an error (GL_INVALID_ENUM) that whoever asks
- * for errors next is told: a BlackBerry's 2.0 had every film's frame said not to have come, and it was not shown (codec-gl of the data app).
+ * for errors next is told: with a BlackBerry's 2.0 every film's frame was said not to have come, though it had, and the app was left an error of the layer's to find.
  */
 static int unpack_kinds(void)
 {
@@ -8763,6 +8763,35 @@ static void errors_gone(void)
     int n;
     for (n = 0; n < 16 && error && (e = error()) != 0; n++)
         if (!n) mg_note_once("egl: OpenGL error 0x%x was left by the app's own calls as a picture for its texture came: let go of, as on Android", (unsigned)e);
+}
+
+/*
+ * A picture with a side under 32 for a driver that loses it: a BlackBerry's (Adreno 225) keeps so small a texture where it keeps the small levels of others, and an EGL image of it reads
+ * nothing, or what lies there of another (probe/extimage.c of megler-bb10: 8x8, 16x16, 33x5 empty, 32x32 right). Each of its pixels is there so many times over, then, that no side is
+ * under 32: whoever draws the texture, by coordinates from 0 to 1, sees the same. NULL where the picture is right as it is; *w and *h the size of what is answered.
+ */
+static u8 *external_widened(const u8 *rgba, int *w, int *h)
+{
+    typedef const char *(*fn_get_string)(u32);
+    fn_get_string string = A(fn_get_string, "glGetString");
+    const char *renderer;
+    const int kx = *w < 32 ? (31 + *w) / *w : 1, ky = *h < 32 ? (31 + *h) / *h : 1, wide = *w * kx;
+    u8 *big, *row;
+    int x, y;
+    if (kx == 1 && ky == 1) return NULL;
+    renderer = string ? string(0x1F01) : NULL;                            /* GL_RENDERER */
+    if (!renderer || strncmp(renderer, "Adreno (TM) 2", 13)) return NULL;
+    big = (u8 *)malloc((size_t)wide * (size_t)(*h * ky) * 4);
+    if (!big) return NULL;
+    for (y = 0, row = big; y < *h * ky; y++, row += wide * 4) {
+        const u8 *from = rgba + (size_t)(y / ky) * (size_t)*w * 4;
+        if (y % ky) memcpy(row, row - wide * 4, (size_t)wide * 4);
+        else
+            for (x = 0; x < wide; x++) memcpy(row + x * 4, from + (x / kx) * 4, 4);
+    }
+    *w = wide;
+    *h *= ky;
+    return big;
 }
 
 static bool external_upload(u32 external, u32 *helper, void **image, int *helper_w, int *helper_h, const u8 *rgba, int w, int h)
@@ -8803,7 +8832,9 @@ static bool external_upload(u32 external, u32 *helper, void **image, int *helper
     i32 was_2d = 0, was_external = 0, was_buffer = 0, was_row = 0, was_skip_rows = 0, was_skip_pixels = 0, was_alignment = 4;
     bool ok = true;
     int kinds;
+    u8 *big;
     if (!get || !gen || !bind || !param || !storei || !tex_image || !sub_image || !create_image || !target || !current || !rgba || w <= 0 || h <= 0) return false;
+    if ((big = external_widened(rgba, &w, &h)) != NULL) rgba = big;
     errors_gone();
     kinds = unpack_kinds();
     get(BINDING_2D, &was_2d);
@@ -8866,6 +8897,7 @@ static bool external_upload(u32 external, u32 *helper, void **image, int *helper
     }
     storei(UNPACK_ALIGNMENT, was_alignment);
     if (was_buffer && bind_buffer) bind_buffer(UNPACK_BUFFER, (u32)was_buffer);
+    free(big);
     return ok;
 }
 

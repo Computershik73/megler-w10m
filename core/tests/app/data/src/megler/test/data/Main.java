@@ -66,10 +66,14 @@ public class Main extends Activity {
         }
         Log.i("DataTest", "only-steps over");
     }
+    /** The steps to run, a name a line in the file "only" among the app's files: for a phone, where all of them take minutes. Without it, all. */
+    private java.util.List<String> only;
+
     private void step(String name, Step s) {
         if (sOnly ? !flagged("step-" + name) : flagged("no-step-" + name)) return;
         if (!sStandIn && thePhones(name)) { Log.i("DataTest", name + " left out: it acts on what is not this app's own"); return; }
         boolean held;
+        if (only != null && !only.contains(name)) return;
         detail = null;
         try {
             held = s.run();
@@ -227,6 +231,11 @@ public class Main extends Activity {
             }
         });
         Log.i("DataTest", "onCreate");
+        try {
+            only = java.nio.file.Files.readAllLines(new File(getFilesDir(), "only").toPath());
+        } catch (java.io.IOException e) {
+            only = null;
+        }
         final Notes helper = new Notes(this, "notes.db", 1);
         final SQLiteDatabase db = helper.getWritableDatabase();
         final long run = DatabaseUtils.longForQuery(db, "SELECT count(*) FROM runs", null) + 1;
@@ -3246,6 +3255,15 @@ public class Main extends Activity {
             final android.accounts.AccountManager am = android.accounts.AccountManager.get(this);
             final android.accounts.Account google = new android.accounts.Account("signed out by run " + run, "com.google");
             final android.accounts.Account other = new android.accounts.Account("kept by run " + run, "megler.test.kept");
+            /*
+             * Not where somebody's own Google account is: the mark signs every one of them out, in the file all of Megler's apps share, and there is no way back but to sign in again
+             * (the owner of a BlackBerry had to, 2026-12-28, after this app was run on it).
+             */
+            for (android.accounts.Account own : am.getAccountsByType(google.type))
+                if (!own.name.startsWith("signed out by run ")) {
+                    Log.i("DataTest", "google-signed-out left out: there is a Google account that is not this app's");
+                    return true;
+                }
             int googleWere = am.getAccountsByType(google.type).length, otherWere = am.getAccountsByType(other.type).length;
             boolean added = am.addAccountExplicitly(google, null, null) && am.addAccountExplicitly(other, null, null);
             File accounts = (File) Class.forName("megler.Accounts").getMethod("file").invoke(null);
@@ -9321,7 +9339,8 @@ public class Main extends Activity {
             android.opengl.EGLConfig[] config = new android.opengl.EGLConfig[1];
             android.opengl.EGL14.eglInitialize(display, version, 0, version, 1);
             android.opengl.EGL14.eglChooseConfig(display, new int[] { android.opengl.EGL14.EGL_RENDERABLE_TYPE, android.opengl.EGL14.EGL_OPENGL_ES2_BIT,
-                    android.opengl.EGL14.EGL_SURFACE_TYPE, android.opengl.EGL14.EGL_PBUFFER_BIT, android.opengl.EGL14.EGL_NONE }, 0, config, 0, 1, n, 0);
+                    android.opengl.EGL14.EGL_SURFACE_TYPE, android.opengl.EGL14.EGL_PBUFFER_BIT, android.opengl.EGL14.EGL_RED_SIZE, 8, android.opengl.EGL14.EGL_GREEN_SIZE, 8,
+                    android.opengl.EGL14.EGL_BLUE_SIZE, 8, android.opengl.EGL14.EGL_ALPHA_SIZE, 8, android.opengl.EGL14.EGL_NONE }, 0, config, 0, 1, n, 0);
             context = android.opengl.EGL14.eglCreateContext(display, config[0], android.opengl.EGL14.EGL_NO_CONTEXT,
                     new int[] { android.opengl.EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, android.opengl.EGL14.EGL_NONE }, 0);
             pbuffer = android.opengl.EGL14.eglCreatePbufferSurface(display, config[0], new int[] { android.opengl.EGL14.EGL_WIDTH, 1, android.opengl.EGL14.EGL_HEIGHT, 1,
@@ -9336,13 +9355,55 @@ public class Main extends Activity {
             surface = new android.view.Surface(texture);
         }
 
+        /**
+         * The pixel at the first corner (0, 0) or in the middle of what the texture shows. The tests' stand-in has it from a framebuffer the texture is put on, which a phone's OpenGL ES
+         * refuses for an external texture: there it is drawn through a samplerExternalOES, as an app draws it.
+         */
         int pixel(int x, int y) {
             java.nio.ByteBuffer b = java.nio.ByteBuffer.allocateDirect(4);
             android.opengl.GLES20.glBindFramebuffer(android.opengl.GLES20.GL_FRAMEBUFFER, framebuffer[0]);
             android.opengl.GLES20.glFramebufferTexture2D(android.opengl.GLES20.GL_FRAMEBUFFER, android.opengl.GLES20.GL_COLOR_ATTACHMENT0, android.opengl.GLES20.GL_TEXTURE_2D, name[0], 0);
-            android.opengl.GLES20.glReadPixels(x, y, 1, 1, android.opengl.GLES20.GL_RGBA, android.opengl.GLES20.GL_UNSIGNED_BYTE, b);
-            android.opengl.GLES20.glBindFramebuffer(android.opengl.GLES20.GL_FRAMEBUFFER, 0);
+            if (android.opengl.GLES20.glGetError() == 0) {
+                android.opengl.GLES20.glReadPixels(x, y, 1, 1, android.opengl.GLES20.GL_RGBA, android.opengl.GLES20.GL_UNSIGNED_BYTE, b);
+                android.opengl.GLES20.glBindFramebuffer(android.opengl.GLES20.GL_FRAMEBUFFER, 0);
+            } else {
+                android.opengl.GLES20.glBindFramebuffer(android.opengl.GLES20.GL_FRAMEBUFFER, 0);
+                draw(x == 0 ? 0 : 0.5f, y == 0 ? 0 : 0.5f);
+                android.opengl.GLES20.glReadPixels(0, 0, 1, 1, android.opengl.GLES20.GL_RGBA, android.opengl.GLES20.GL_UNSIGNED_BYTE, b);
+            }
             return (b.get(3) & 255) << 24 | (b.get(0) & 255) << 16 | (b.get(1) & 255) << 8 | b.get(2) & 255;
+        }
+
+        private int program;
+
+        /** The surface's one pixel, of the texture's at (x, y). */
+        private void draw(float x, float y) {
+            final int external = android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES;
+            if (program == 0) {
+                program = android.opengl.GLES20.glCreateProgram();
+                for (int k = 0; k < 2; k++) {
+                    int s = android.opengl.GLES20.glCreateShader(k == 0 ? android.opengl.GLES20.GL_VERTEX_SHADER : android.opengl.GLES20.GL_FRAGMENT_SHADER);
+                    android.opengl.GLES20.glShaderSource(s, k == 0 ? "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }"
+                            : "#extension GL_OES_EGL_image_external : require\nprecision mediump float; uniform samplerExternalOES t; uniform vec2 at; void main() { gl_FragColor = texture2D(t, at); }");
+                    android.opengl.GLES20.glCompileShader(s);
+                    android.opengl.GLES20.glAttachShader(program, s);
+                }
+                android.opengl.GLES20.glBindAttribLocation(program, 0, "p");
+                android.opengl.GLES20.glLinkProgram(program);
+            }
+            java.nio.FloatBuffer all = java.nio.ByteBuffer.allocateDirect(32).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+            all.put(new float[] { -1, -1, 1, -1, -1, 1, 1, 1 }).position(0);
+            android.opengl.GLES20.glUseProgram(program);
+            android.opengl.GLES20.glViewport(0, 0, 1, 1);
+            android.opengl.GLES20.glActiveTexture(android.opengl.GLES20.GL_TEXTURE0);
+            android.opengl.GLES20.glBindTexture(external, name[0]);
+            for (int k = 0; k < 2; k++)
+                android.opengl.GLES20.glTexParameteri(external, k == 0 ? android.opengl.GLES20.GL_TEXTURE_MIN_FILTER : android.opengl.GLES20.GL_TEXTURE_MAG_FILTER, android.opengl.GLES20.GL_NEAREST);
+            android.opengl.GLES20.glUniform1i(android.opengl.GLES20.glGetUniformLocation(program, "t"), 0);
+            android.opengl.GLES20.glUniform2f(android.opengl.GLES20.glGetUniformLocation(program, "at"), x, y);
+            android.opengl.GLES20.glEnableVertexAttribArray(0);
+            android.opengl.GLES20.glVertexAttribPointer(0, 2, android.opengl.GLES20.GL_FLOAT, false, 0, all);
+            android.opengl.GLES20.glDrawArrays(android.opengl.GLES20.GL_TRIANGLE_STRIP, 0, 4);
         }
 
         /** The next frame waited for, taken, and a pixel of it. */

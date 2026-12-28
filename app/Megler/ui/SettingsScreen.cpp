@@ -81,7 +81,7 @@ const PifProfile pifProfiles[] = {
 int capOf(const std::string& value) {
     char* end = nullptr;
     const long parsed = strtol(value.c_str(), &end, 10);
-    return !value.empty() && end && *end == 0 ? int(parsed) : settings::renderCapDefault;
+    return !value.empty() && end && *end == 0 ? int(parsed) : settings::renderCapDefaultFor(platform::isPc());
 }
 
 std::string capTitle(int cap) {
@@ -216,6 +216,21 @@ private:
             rows.push_back(choice(capTitle(c.cap), t(c.detail), set && c.cap == current, [this, cap] { put(settings::renderCap, std::to_string(cap)); }));
         }
         return listSection(t("settings.render"), rows, t("settings.render.footer") + applies());
+    }
+
+    UIElement windowSection() {
+        const auto mine = own(settings::windowShape);
+        const auto title = [](const std::string& shape) { return t(shape == "landscape" ? "settings.window.landscape" : "settings.window.portrait"); };
+        std::vector<UIElement> rows;
+        if (forApp()) {
+            rows.push_back(choice(t("settings.asInMegler"), title(meglerOr(settings::windowShape, "")), !mine,
+                                  [this] { put(settings::windowShape, std::nullopt); }));
+        }
+        const bool set = !forApp() || mine.has_value();
+        const bool wide = mine.value_or("") == "landscape";
+        rows.push_back(choice(title("portrait"), t("settings.window.portrait.detail"), set && !wide, [this] { put(settings::windowShape, "portrait"); }));
+        rows.push_back(choice(title("landscape"), t("settings.window.landscape.detail"), set && wide, [this] { put(settings::windowShape, "landscape"); }));
+        return listSection(t("settings.window"), rows, t("settings.window.footer") + applies());
     }
 
     /// Which Google Play services an app starts with (Session.cpp): Google's own, or microG's, which takes far less memory.
@@ -1073,6 +1088,7 @@ private:
         if (forApp()) add(column, permissionsSection());
         if (scope_.own) add(column, storageSizesSection());
         add(column, renderSection());
+        if (!platform::isMobile() && !platform::isXbox()) add(column, windowSection());
         // (Where Megler's package carries Mesa's freedreno: Windows 10 Mobile's.)
         if (appPackage::mesaChoosable()) add(column, graphicsSection());
         add(column, servicesSection());

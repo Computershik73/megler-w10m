@@ -15,6 +15,7 @@ bool isMobile();
 /// An Xbox (in Developer Mode, the only way Megler is on one): a television, a gamepad, the console's Device Portal. Or a
 /// PC's Megler under the flag as-xbox (asXbox).
 bool isXbox();
+inline bool isPc() { return !isMobile() && !isXbox(); }
 /// The flag "as-xbox" (a file of that name in LocalState\flags, read once a start) on a PC: Megler takes an Xbox's ways
 /// where the shell has ways of its own for one (isXbox) -- its window opened at 960 by 540, an Xbox's television in an
 /// app's pixels, and never resized or turned for an app's wish; the log's ZIP kept in LocalState -- to try them without a

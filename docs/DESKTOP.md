@@ -804,10 +804,12 @@ What differs:
 
 ## The window
 
-Megler's window on a PC opens phone-shaped (400 x 760) and is the user's to
-resize, maximize or put in full screen; the running app's surface follows it,
-as an Android app's window follows a freeform window on a Chromebook or in
-Samsung DeX (`ui/PlayerScreen.cpp`, docs/JAVA.md "The screen resized and
+Megler's window on a PC opens the first time in the shape Settings' Window
+says, phone-shaped (500 x 760, the default) or landscape (1280 x 720), then as
+it was left; a change of that setting reshapes each window once. It is the
+user's to resize, maximize or put in full screen; the running app's surface
+follows it, as an Android app's window follows a freeform window on a
+Chromebook or in Samsung DeX (`ui/PlayerScreen.cpp`, docs/JAVA.md "The screen resized and
 turned").
 
 - **Resizing.** The surface follows the window once its size has held for a
@@ -821,15 +823,15 @@ turned").
   `sw720dp`...), else its views are laid out again where they are. A window
   moved to a screen of another scale gives the app that screen's density.
 - **A game's surface** is the window's pixels within the Render Size setting
-  (the render cap, 1280 by default), however large the window grows: the
+  (the render cap; a PC's default is Native, no cap, Windows RT's 1280), however large the window grows: the
   swap chain scales it up to the window. Its window is made again at the new
   size (docs/ARCHITECTURE.md, "Graphics").
-- **An app that asks for an orientation.** Its window is turned when it is
-  not of that shape -- as wide as it was tall and as tall as it was wide
-  (`ApplicationView::TryResizeView`), as Chrome OS opens and turns an Android
-  app's window -- once for each wish the app has, never a window in full
-  screen. A window that is not turned, or that the user makes the other shape
-  again, gives the app a surface of its shape in its middle -- the window's
+- **An app that asks for an orientation.** Its window is resized when it is
+  not of that shape (`ApplicationView::TryResizeView`), as Chrome OS does: to
+  the size it last had of that shape, else 1280 x 720 (less on a small screen)
+  for landscape and 500 x 760 for portrait; once for each wish the app has,
+  never a window in full screen. A window that is not resized, or that the user
+  makes the other shape again, gives the app a surface of its shape in its middle -- the window's
   proportions turned the other way, as tall as the window for an app that
   asks for portrait, as wide for one that asks for landscape -- letterboxed in
   black, as Android shows such an app on a large screen. A game, which asks
