@@ -2039,7 +2039,6 @@ public class Main extends Activity {
         // on Android (Android's Settings finds its switch bar after adding its fragment, which reads it in onViewCreated): the
         // lists are looked at then (the line list-fragment-views).
         step("list-fragment", () -> {
-            final int[] clicked = { -1 };
             final android.widget.BaseAdapter rows = new android.widget.BaseAdapter() {
                 @Override public int getCount() { return 2; }
                 @Override public Object getItem(int position) { return "row " + position; }
@@ -2050,18 +2049,8 @@ public class Main extends Activity {
                     return t;
                 }
             };
-            android.app.ListFragment own = new android.app.ListFragment() {
-                @Override public void onListItemClick(android.widget.ListView l, android.view.View v, int position, long id) { clicked[0] = position; }
-            };
-            android.app.ListFragment made = new android.app.ListFragment() {
-                @Override public android.view.View onCreateView(android.view.LayoutInflater inflater, android.view.ViewGroup container, Bundle saved) {
-                    android.widget.LinearLayout layout = new android.widget.LinearLayout(inflater.getContext());
-                    android.widget.ListView list = new android.widget.ListView(inflater.getContext());
-                    list.setId(android.R.id.list);
-                    layout.addView(list);
-                    return layout;
-                }
-            };
+            final OwnList own = new OwnList();
+            final MadeList made = new MadeList();
             android.app.FragmentManager fm = getFragmentManager();
             fm.beginTransaction().add(own, "own-list").add(made, "made-list").commit();
             fm.executePendingTransactions();
@@ -2081,8 +2070,8 @@ public class Main extends Activity {
                 boolean found = b != null && b.getId() == android.R.id.list && b.getParent() instanceof android.widget.LinearLayout;
                 fm.beginTransaction().remove(own).remove(made).commit();
                 fm.executePendingTransactions();
-                Log.i("DataTest", "list-fragment-views " + (a != null && adapter && clicked[0] == 1 && found ? "ok" : "FAILED") + " own=" + (a != null) + " adapter="
-                        + adapter + " clicked=" + clicked[0] + " made=" + found + (failure == null ? "" : " " + failure));
+                Log.i("DataTest", "list-fragment-views " + (a != null && adapter && own.clicked == 1 && found ? "ok" : "FAILED") + " own=" + (a != null) + " adapter="
+                        + adapter + " clicked=" + own.clicked + " made=" + found + (failure == null ? "" : " " + failure));
             });
             detail = "added=" + own.isAdded() + "," + made.isAdded() + " views=" + own.getView() + "," + made.getView();
             return waiting;
@@ -2093,14 +2082,9 @@ public class Main extends Activity {
         // fragment-saved-state-view). Gmail's conversation view was given its arguments as its saved state and found no view
         // state there.
         step("fragment-saved-state", () -> {
-            final Bundle[] seen = new Bundle[3];
-            final boolean[] firstCreated = new boolean[1];
             Bundle args = new Bundle();
             args.putString("given", "an argument");
-            android.app.Fragment first = new android.app.Fragment() {
-                @Override public void onCreate(Bundle saved) { super.onCreate(saved); seen[0] = saved; firstCreated[0] = true; }
-                @Override public void onSaveInstanceState(Bundle out) { out.putString("kept", "by the first"); }
-            };
+            final SavesFragment first = new SavesFragment();
             first.setArguments(args);
             android.app.FragmentManager fm = getFragmentManager();
             fm.beginTransaction().add(first, "saved-first").commit();
@@ -2116,23 +2100,20 @@ public class Main extends Activity {
                 back = android.app.Fragment.SavedState.CREATOR.createFromParcel(p, getClassLoader());
                 p.recycle();
             }
-            android.app.Fragment second = new android.app.Fragment() {
-                @Override public void onCreate(Bundle saved) { super.onCreate(saved); seen[1] = saved; }
-                @Override public android.view.View onCreateView(android.view.LayoutInflater i, android.view.ViewGroup c, Bundle saved) { seen[2] = saved; return null; }
-            };
+            final SavesFragment second = new SavesFragment();
             second.setInitialSavedState(back);
             fm.beginTransaction().add(second, "saved-second").commit();
             fm.executePendingTransactions();
-            boolean fresh = firstCreated[0] && seen[0] == null && first.getArguments() == args;
-            boolean restored = back != null && seen[1] != null && "by the first".equals(seen[1].getString("kept")) && seen[2] == null;
+            boolean fresh = first.created && first.atCreate == null && first.getArguments() == args;
+            boolean restored = back != null && second.atCreate != null && "by the first".equals(second.atCreate.getString("kept")) && second.atView == null;
             new android.os.Handler().post(() -> {
-                boolean view = seen[2] != null && seen[2] == seen[1];
+                boolean view = second.atView != null && second.atView == second.atCreate;
                 fm.beginTransaction().remove(second).commit();
                 fm.executePendingTransactions();
-                Log.i("DataTest", "fragment-saved-state-view " + (view ? "ok" : "FAILED") + " view=" + (seen[2] == null ? "null" : seen[2].getString("kept")));
+                Log.i("DataTest", "fragment-saved-state-view " + (view ? "ok" : "FAILED") + " view=" + (second.atView == null ? "null" : second.atView.getString("kept")));
             });
-            detail = "fresh=" + fresh + " first=" + seen[0] + " kept=" + (kept != null) + " parcelled=" + (back != null) + " second="
-                     + (seen[1] == null ? "null" : seen[1].getString("kept")) + " view yet=" + (seen[2] != null);
+            detail = "fresh=" + fresh + " first=" + first.atCreate + " kept=" + (kept != null) + " parcelled=" + (back != null) + " second="
+                     + (second.atCreate == null ? "null" : second.atCreate.getString("kept")) + " view yet=" + (second.atView != null);
             return fresh && restored;
         });
         // A framework method that is its signature alone, called on purpose: the runtime says its first call, with this caller
@@ -2606,19 +2587,12 @@ public class Main extends Activity {
         // A DialogFragment whose onCreateView reads getDialog(), as Apple Music's onboarding fragment does: the fragment is
         // asked for its layout inflater first, which makes the dialog (Android's performGetLayoutInflater).
         step("dialog-fragment-view", () -> {
-            final boolean[] seen = new boolean[2];
-            android.app.DialogFragment f = new android.app.DialogFragment() {
-                @Override public android.view.View onCreateView(android.view.LayoutInflater i, android.view.ViewGroup c, android.os.Bundle s) {
-                    seen[0] = true;
-                    seen[1] = getDialog() != null && getDialog().getWindow() != null;
-                    return new android.view.View(i.getContext());
-                }
-            };
+            final AsksDialog f = new AsksDialog();
             f.show(getFragmentManager(), "dialog-fragment-view");
             getFragmentManager().executePendingTransactions();
             // (Its view is made as the activity is created, after this onCreate: the line comes then.)
             text.post(() -> {
-                Log.i("DataTest", "dialog-fragment-view created=" + seen[0] + " dialog=" + seen[1]);
+                Log.i("DataTest", "dialog-fragment-view created=" + f.asked + " dialog=" + f.there);
                 f.dismissAllowingStateLoss();
             });
             return true;
@@ -16049,9 +16023,7 @@ public class Main extends Activity {
             android.content.SharedPreferences stored = android.preference.PreferenceManager.getDefaultSharedPreferences(this);
             stored.edit().remove("seekbar_quality").remove("seekbar_plain").remove("seekbar_beside").commit();
             android.app.FragmentManager fm = getFragmentManager();
-            android.preference.PreferenceFragment first = new android.preference.PreferenceFragment() {
-                @Override public void onCreate(Bundle saved) { super.onCreate(saved); addPreferencesFromResource(R.xml.seekbar_prefs); }
-            };
+            android.preference.PreferenceFragment first = new SeekBarSettings();
             fm.beginTransaction().add(first, "seekbar-first").commit();
             fm.executePendingTransactions();
             android.preference.Preference q = first.findPreference("seekbar_quality"), p = first.findPreference("seekbar_plain");
@@ -16121,9 +16093,7 @@ public class Main extends Activity {
             fm.executePendingTransactions();
             // Another screen of the same file reads what is stored.
             stored.edit().putInt("seekbar_quality", 33).commit();
-            android.preference.PreferenceFragment second = new android.preference.PreferenceFragment() {
-                @Override public void onCreate(Bundle saved) { super.onCreate(saved); addPreferencesFromResource(R.xml.seekbar_prefs); }
-            };
+            android.preference.PreferenceFragment second = new SeekBarSettings();
             fm.beginTransaction().add(second, "seekbar-second").commit();
             fm.executePendingTransactions();
             android.preference.Preference q2 = second.findPreference("seekbar_quality");
@@ -19807,42 +19777,51 @@ public class Main extends Activity {
 
     /*
      * A framework fragment's state saved with its activity's and given to the activity made in its place (a configuration
-     * change), as Android's saveAllState and restoreAllState carry it: the activity's onSaveInstanceState has the fragment
+     * change), as Android's saveAllState and restoreAllState carry it: the activity's onSaveInstanceState has its fragments
      * under "android:fragments", and the fragment made again from it has its class, arguments and tag, and its onCreate sees
-     * what its onSaveInstanceState saved. Restored here into this activity's own manager (the fragment saved alone), then
-     * both removed.
+     * what its onSaveInstanceState saved; so has the one within it. Given here, by way of a parcel, to other hands of this
+     * activity's (FragmentController), as the activity made in its place gives it to its own.
      */
     private void fragmentStateKept() {
         step("fragment-state-kept", () -> {
-            android.app.FragmentManager fm = getFragmentManager();
-            StateFragment f = new StateFragment();
-            Bundle args = new Bundle();
+            final android.app.FragmentManager fm = getFragmentManager();
+            StateFragment f = new StateFragment(), within = new StateFragment();
+            Bundle args = new Bundle(), other = new Bundle();
             args.putString("arg", "seven");
+            other.putString("arg", "eight");
             f.setArguments(args);
+            within.setArguments(other);
             fm.beginTransaction().add(f, "state-test").commitNow();
+            f.getChildFragmentManager().beginTransaction().add(within, "state-within").commitNow();
             Bundle out = new Bundle();
             onSaveInstanceState(out);
-            Bundle saved = out.getBundle("android:fragments");
-            java.util.ArrayList<Bundle> added = saved != null ? saved.getParcelableArrayList("added") : null;
-            java.util.ArrayList<Bundle> mine = new java.util.ArrayList<>();
-            if (added != null) for (Bundle b : added) if ("state-test".equals(b.getString("tag"))) mine.add(b);
-            Bundle only = new Bundle();
-            only.putParcelableArrayList("added", mine);
-            java.lang.reflect.Method restore = android.app.FragmentManager.class.getDeclaredMethod("meglerRestoreAllState", Bundle.class);
-            restore.setAccessible(true);
-            restore.invoke(fm, only);
-            android.app.Fragment again = fm.findFragmentByTag("state-test");
-            String restored = again instanceof StateFragment ? ((StateFragment) again).restored : null;
-            String arg = again != null && again.getArguments() != null ? again.getArguments().getString("arg") : null;
-            boolean other = again != f;
-            android.app.FragmentTransaction t = fm.beginTransaction().remove(f);
-            if (again != null && again != f) t.remove(again);
-            t.commitNow();
-            detail = "saved " + (saved != null) + " entries " + mine.size() + ", again " + (again == null ? "none" : again.getClass().getSimpleName()) + " other " + other
-                    + " arg " + arg + " restored " + restored + ", left " + (fm.findFragmentByTag("state-test") != null);
-            return saved != null && mine.size() == 1 && again instanceof StateFragment && other && "seven".equals(arg) && "kept seven".equals(restored)
-                    && fm.findFragmentByTag("state-test") == null;
+            /* (Once it is saved nothing may be changed that would be lost, until the activity goes on: as it does now.) */
+            boolean refused = false;
+            try { fm.beginTransaction().remove(f).commit(); } catch (IllegalStateException e) { refused = true; }
+            fm.getClass().getMethod("noteStateNotSaved").invoke(fm);
+            android.os.Parcel p = android.os.Parcel.obtain();
+            p.writeBundle(out);
+            p.setDataPosition(0);
+            final android.os.Parcelable saved = p.readBundle(getClassLoader()).getParcelable("android:fragments");
+            p.recycle();
+            final android.app.FragmentController made = android.app.FragmentController.createController(new android.app.FragmentHostCallback<Main>(this, new android.os.Handler(), 0) {
+                @Override public Main onGetHost() { return Main.this; }
+            });
+            made.attachHost(null);
+            made.restoreAllState(saved, (android.app.FragmentManagerNonConfig) null);
+            made.dispatchCreate();
+            final android.app.Fragment again = made.getFragmentManager().findFragmentByTag("state-test");
+            final android.app.Fragment there = again == null ? null : again.getChildFragmentManager().findFragmentByTag("state-within");
+            final String says = says(again, f) + ", within it " + says(there, within) + (there != null && there.getParentFragment() == again ? " its child" : "");
+            made.dispatchDestroy();
+            fm.beginTransaction().remove(f).commitNow();
+            detail = "refused after it " + refused + ", again " + says + ", left " + (fm.findFragmentByTag("state-test") != null);
+            return refused && "another of seven, kept seven, within it another of eight, kept eight its child".equals(says) && fm.findFragmentByTag("state-test") == null;
         });
+    }
+    private static String says(android.app.Fragment again, android.app.Fragment was) {
+        if (!(again instanceof StateFragment)) return "none";
+        return (again == was ? "the same of " : "another of ") + again.getArguments().getString("arg") + ", " + ((StateFragment) again).restored;
     }
 
     /*
@@ -19916,6 +19895,39 @@ public class Main extends Activity {
         }
         @Override public void onLoadFinished(android.content.Loader<String> loader, String data) { came.append(data).append(isAdded() ? " there;" : " gone;"); }
         @Override public void onLoaderReset(android.content.Loader<String> loader) { came.append("reset;"); }
+    }
+
+    /* (Android takes a fragment only of a public class that is not one of another's objects': it has to make it again by its name.) */
+    public static class OwnList extends android.app.ListFragment {
+        int clicked = -1;
+        @Override public void onListItemClick(android.widget.ListView l, android.view.View v, int position, long id) { clicked = position; }
+    }
+    public static class MadeList extends android.app.ListFragment {
+        @Override public android.view.View onCreateView(android.view.LayoutInflater inflater, android.view.ViewGroup container, Bundle saved) {
+            android.widget.LinearLayout layout = new android.widget.LinearLayout(inflater.getContext());
+            android.widget.ListView list = new android.widget.ListView(inflater.getContext());
+            list.setId(android.R.id.list);
+            layout.addView(list);
+            return layout;
+        }
+    }
+    public static class SavesFragment extends android.app.Fragment {
+        Bundle atCreate, atView;
+        boolean created;
+        @Override public void onCreate(Bundle saved) { super.onCreate(saved); atCreate = saved; created = true; }
+        @Override public android.view.View onCreateView(android.view.LayoutInflater i, android.view.ViewGroup c, Bundle saved) { atView = saved; return null; }
+        @Override public void onSaveInstanceState(Bundle out) { out.putString("kept", "by the first"); }
+    }
+    public static class AsksDialog extends android.app.DialogFragment {
+        boolean asked, there;
+        @Override public android.view.View onCreateView(android.view.LayoutInflater i, android.view.ViewGroup c, Bundle s) {
+            asked = true;
+            there = getDialog() != null && getDialog().getWindow() != null;
+            return new android.view.View(i.getContext());
+        }
+    }
+    public static class SeekBarSettings extends android.preference.PreferenceFragment {
+        @Override public void onCreate(Bundle saved) { super.onCreate(saved); addPreferencesFromResource(R.xml.seekbar_prefs); }
     }
 
     public static class StateFragment extends android.app.Fragment {
