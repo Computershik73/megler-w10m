@@ -3654,37 +3654,7 @@ answered and RSA and P-256 keys were made, used and deleted in the TPM, but the 
 (0x80090010), the AIK and every claim blocked by TBS (`TPM_E_COMMAND_BLOCKED`, 0x80280400) and Windows' AIK not
 permitted. A phone's lines are still to be read.
 
-## Sharing binaries across individual app packages
-
-The [Xbox implementation](XBOX.md#shared-runtime-for-individual-xbox-apps) and ARM32 graphics sharing are implemented in source. Other targets are proposals. Only the main Xbox package has demonstrated loading graphics DLLs from the publisher folder. Cross-package rendering still needs device validation.
-
-| Windows host | Core eligible for sharing | Other candidates |
-| --- | --- | --- |
-| ARM32 | Currently linked into Megler.exe | ANGLE and Mesa with automatic packaging checks |
-| Native ARM64 | ARM64 megler-core.so | ANGLE and Mesa on supported phones |
-| Desktop x64 | x64 megler-core.so | ANGLE and the optional ARM64 translator DLL and guest core |
-| Desktop x86 | x86 megler-core.so | ANGLE |
-| Xbox x64 | x64 megler-core.so | ANGLE, Mesa and the optional ARM64 translator DLL and guest core |
-
-Keep the original files in the main package. Separate shared files by host architecture and content hash, with the expected hashes in each signed app package. Keep older versions while installed apps depend on them. Test native DLL loading independently of ELF reads. If a target cannot load shared DLLs, keep them packaged and evaluate the ELF core separately.
-
-### ARM32 graphics in individual packages
-
-The main package keeps its drivers. When creating or updating an individual app, Megler publishes the selected DLLs under `shared\drivers\arm\<sha256>\<filename>`. The signed `ArmDrivers-v1.txt` contains consecutive lowercase SHA-256 hashes without separators.
-
-| Record length | Files in order |
-| --- | --- |
-| 128 bytes | libGLESv2.dll, libEGL.dll |
-| 192 bytes | libgallium_wgl.dll, libGLESv2_mesa.dll, libEGL_mesa.dll |
-| 320 bytes | Both groups in the order above |
-
-The 192-byte form supports Mesa-only builds. When both ship, Mesa apps also get ANGLE for fallback. The app retains mozglue, Visual C++ runtime DLLs, API-set forwarders and applicable license files locally.
-
-Before excluding DLLs, Megler loads the verified files by absolute path, checks the module locations and front-end exports and releases them in reverse order. Success is cached per group and hash set for the process. If publication or loading fails, or an active renderer prevents a clean check, the app retains packaged DLLs. Individual apps verify the hashes again when loading.
-
-Start Megler fresh, update an app and check megler.log for ARM32 preflight messages. Check its own log for `shared-drivers: loaded` paths and verify rendering. Repeat for each backend. The optional one-shot `LocalState\flags\shared-drivers-probe.txt` diagnostic also works on ARM32. To revert, create an empty `LocalState\flags\local-drivers` in the main package and update the app. Remove the flag to enable sharing again.
-
-### Why ARM32 has no separate core file
+## Why ARM32 has no separate core file
 
 The ARM32 build links the core object files with the Windows shell in [build-appx.sh](../tools/build-appx.sh). Android armeabi-v7a and Windows ARM32 share enough of AAPCS and the ILP32 data model for direct calls with [specific adapters](#two-abis-in-one-process), including softfp to hard-float conversions. The other targets use [an ELF core compiled for the Android ABI](DESKTOP.md#the-core-as-an-elf) to reduce the number of interfaces that need adaptation.
 

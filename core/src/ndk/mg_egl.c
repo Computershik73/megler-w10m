@@ -359,11 +359,7 @@ static bool mesa_load(char *why, size_t size)
         if (local) mg_info("egl: the flag mesa-local: Mesa's DLLs from %s", folder);
         else mg_warn("egl: the flag mesa-local: %s has not all of Mesa's DLLs; the package's are taken", folder);
     }
-    bool check_package = !local;
-#if defined(MG_APPX_XBOX) || defined(_M_ARM)
-    if (check_package && mg_package_shared_drivers(true)) check_package = false;
-#endif
-    for (i = 0; i < MG_COUNT(files) && check_package; i++) {
+    for (i = 0; i < MG_COUNT(files) && !local; i++) {
         char *path = mg_sprintf("%s/%s", megler_package_dir(), files[i]);
         mg_stat st;
         n = strlen(missing);

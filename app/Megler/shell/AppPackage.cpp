@@ -14,8 +14,6 @@
 #include "shell/Files.h"
 #include "shell/FreeSpace.h"
 #include "shell/Graphics.h"
-#include "shell/SharedDrivers.h"
-#include "shell/SharedRuntime.h"
 #include "shell/OwnUpdate.h"
 #include "shell/PackageVersions.h"
 #include "shell/PickedFile.h"
@@ -124,17 +122,9 @@ bool plainName(const std::string& name) {
 /// libraries; the demos; the codec samples of the auto runs; the template its resources.pri is made from; Mesa's freedreno,
 /// some 20 MB, and its licences, but `withMesa`, for an app that goes by it: shell/Graphics.h).
 void collect(const std::wstring& root, const std::wstring& rel, std::vector<std::pair<std::string, std::wstring>>& out,
-             std::vector<std::string>& skipped, bool withMesa, bool withArm64, bool shareBinaries) {
+             std::vector<std::string>& skipped, bool withMesa, bool withArm64) {
     const std::wstring dir = rel.empty() ? root : root + L"\\" + rel;
     for (const auto& name : files::list(dir, L"*")) {
-#if defined(_M_ARM)
-        if (rel.empty() && shareBinaries &&
-            (sharedDrivers::indexOf(name.c_str()) >= 0 || sameName(name, L"ArmDrivers-v1.txt"))) continue;
-#elif defined(MEGLER_XBOX) && defined(_M_X64)
-        if (rel.empty() && shareBinaries &&
-            (sharedDrivers::indexOf(name.c_str()) >= 0 || sameName(name, L"XboxDrivers-v1.txt") ||
-             sharedRuntime::excluded(name))) continue;
-#endif
         if (rel.empty() && (sameName(name, L"AppxManifest.xml") || sameName(name, L"AppxBlockMap.xml") ||
                             sameName(name, L"[Content_Types].xml") || sameName(name, L"AppxSignature.p7x") || sameName(name, L"MeglerApp.ini") ||
                             sameName(name, L"resources.pri") || (!withMesa && graphics::isMesaFile(name)) ||
@@ -159,7 +149,7 @@ void collect(const std::wstring& root, const std::wstring& rel, std::vector<std:
                             sameName(name, L"appx-template") || sameName(name, L"bitgapps") || sameName(name, L"platform-apps") ||
                             (!withMesa && graphics::isMesaFolder(name))))
             continue;
-        collect(root, rel.empty() ? name : rel + L"\\" + name, out, skipped, withMesa, withArm64, shareBinaries);
+        collect(root, rel.empty() ? name : rel + L"\\" + name, out, skipped, withMesa, withArm64);
     }
 }
 
@@ -713,7 +703,7 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
         arm64Root = "android\\" + version + "-arm64-translated";
         const std::wstring target = shared + L"\\" + widen(arm64Root);
         if (!files::exists(target + L"\\complete") || !arm64Runtime::hasAndroidRoot(target)) {
-            progress("Copying the ARM64 Android files to the shared folder (once for this build)Ã¢â‚¬Â¦");
+            progress("Copying the ARM64 Android files to the shared folder (once for this build)…");
             uint64_t copied = 0;
             if (!copyTree(install + L"\\android-arm64", target, copied) || !arm64Runtime::hasAndroidRoot(target) ||
                 !files::write(target + L"\\complete", version))
@@ -817,41 +807,13 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
     // made again (ui/SeparateApps.cpp), which is why what went in is written down beside its APKs once it is made.
     const bool mesaHere = graphics::hasMesaFiles(install);
     made.mesa = mesaHere && glesFor(r.package) == "mesa";
-    bool shareBinaries = false;
-#if defined(_M_ARM)
-    std::string driverHashes;
-    // Keep the original packaged path on devices where sharing is disabled
-    // or incomplete. Never omit a DLL on a partial publication.
-    if (sharedDrivers::libraryLoader() &&
-        !files::exists(local + L"\\flags\\local-drivers") &&
-        sharedDrivers::publish(install, shared, made.mesa, driverHashes) &&
-        sharedDrivers::canShare(shared, driverHashes)) {
-        shareBinaries = true;
-        shellLog::write("app package: " + r.package + " shares ARM32 graphics, " +
-                        std::to_string(driverHashes.size() / 64) + " DLLs");
-    } else {
-        driverHashes.clear();
-        shellLog::write("app package: keeping ARM32 graphics DLLs in the package");
-    }
-#elif defined(MEGLER_XBOX) && defined(_M_X64)
-    std::string driverHashes, runtimeHashes;
-    shareBinaries = platform::isXbox();
-    if (shareBinaries) {
-        if (!sharedRuntime::publish(install, shared, withArm64, runtimeHashes))
-            return fail("Could not publish or verify the shared Megler runtime. Check the publisher folder and available space.");
-        shellLog::write("app package: " + r.package + (withArm64 ? " shares the x64 core and ARM64 translator and core" : " shares the x64 core"));
-        if (!sharedDrivers::publish(install, shared, made.mesa, driverHashes))
-            return fail("Could not publish or verify graphics DLLs in the publisher's shared folder.");
-        shellLog::write("app package: " + r.package + (made.mesa ? " shares ANGLE and Mesa" : " shares ANGLE"));
-    }
-#endif
-    if (mesaHere && !shareBinaries)
+    if (mesaHere)
         shellLog::write("app package: " + r.package + (made.mesa ? " goes by Mesa: its DLLs are in the package"
                                                                  : " goes by ANGLE: Mesa's DLLs are left out of the package"));
     std::vector<std::pair<std::string, std::wstring>> parts;
     std::vector<std::string> skipped;
-    collect(install, L"", parts, skipped, made.mesa, withArm64, shareBinaries);
-    if (withArm64 && !shareBinaries) shellLog::write("app package: including the ARM64 translator for " + r.package +
+    collect(install, L"", parts, skipped, made.mesa, withArm64);
+    if (withArm64) shellLog::write("app package: including the ARM64 translator for " + r.package +
                                    (arm64Root.empty() ? "" : ", using " + arm64Root));
     for (const auto& s : skipped) shellLog::write("app package: left out, its name would need escaping: " + s);
 
@@ -914,12 +876,6 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
         for (const auto& [name, png] : logos) megler_appx_add_data(a, name.c_str(), png.data(), png.size());
         megler_appx_add_data(a, "AppxManifest.xml", manifestText.data(), manifestText.size());
         megler_appx_add_data(a, "resources.pri", pri.data(), pri.size());
-#if defined(_M_ARM) || (defined(MEGLER_XBOX) && defined(_M_X64))
-        if (!driverHashes.empty()) megler_appx_add_data(a, sharedDrivers::record, driverHashes.data(), driverHashes.size());
-#endif
-#if defined(MEGLER_XBOX) && defined(_M_X64)
-        if (!runtimeHashes.empty()) megler_appx_add_data(a, sharedRuntime::record, runtimeHashes.data(), runtimeHashes.size());
-#endif
         // (megler=: the Megler the app hands APKs to and starts others through, by its package family name -- a test identity's is
         // not the release's.)
         // (gles=: whether Mesa's DLLs are in it, where Megler has them -- its own Settings offer Graphics then.)
@@ -1371,7 +1327,7 @@ InstallResult movePackage(const Volumes& all, const std::wstring& fullName, int 
     int32_t code = 0;
     std::string said;
     try {
-        progress("Moving it to " + where + "Ã¢â‚¬Â¦");
+        progress("Moving it to " + where + "…");
         shellLog::flush();
         const DeploymentResult result =
             PackageManager().MovePackageToVolumeAsync(fullName, DeploymentOptions::ForceApplicationShutdown, all.volumes[size_t(to)]).get();
@@ -1416,7 +1372,7 @@ InstallResult settled(const Volumes& all, const std::string& identity, int kept,
     if (!moved.ok)
         done.note = "It is on " + volumeSaid(all, at) + ", not on " + volumeSaid(all, kept) + " where Megler's apps are kept: " + moved.said +
                     (moved.said.empty() || moved.said.back() == '.' ? "" : ".") +
-                    " Megler's Settings, Apps' Storage, tries again; Windows's Settings Ã¢â‚¬Âº System Ã¢â‚¬Âº Storage moves an app too.";
+                    " Megler's Settings, Apps' Storage, tries again; Windows's Settings › System › Storage moves an app too.";
     return done;
 }
 
@@ -2479,7 +2435,7 @@ InstallResult moveToKeptVolume(const InstalledApp& app, const std::function<void
     const placement::AppsPlace place = keptPlace(all);
     if (place.volume < 0)
         return {false, "Windows lists Megler no storage to move it to" + (all.why.empty() ? std::string() : " (" + all.why + ")") +
-                           ". Windows's Settings Ã¢â‚¬Âº System Ã¢â‚¬Âº Storage moves an app."};
+                           ". Windows's Settings › System › Storage moves an app."};
     std::wstring fullName;
     const int at = volumeOfPackage(all, app.identity, fullName);
     if (fullName.empty()) fullName = widen(app.fullName);

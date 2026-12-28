@@ -6,8 +6,6 @@
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
 #include "shell/Graphics.h"
-#include "shell/SharedDrivers.h"
-#include "shell/SharedRuntime.h"
 #include "shell/PackageVersions.h"
 #include "shell/Placement.h"
 #include "shell/ShellLog.h"
@@ -207,12 +205,6 @@ void sampleMemory() {
 }
 
 void initializeCore() {
-#if defined(_M_ARM) || (defined(MEGLER_XBOX) && defined(_M_X64))
-    if (!sharedDrivers::manifest().empty()) {
-        mg_win32_driver_loader(&sharedDrivers::openDriver);
-        shellLog::write("shared-drivers: using signed publisher driver hashes");
-    }
-#endif
     sampleMemory();
     // The core copies both paths; they are kept alive all the same.
     static const std::string dataDirectory = narrow(localStateDirectory());
@@ -234,7 +226,7 @@ void initializeCore() {
         std::string missing;
         const bool mesa = graphics::hasMesaFiles(installDirectory(), &missing);
         if (mesa || isMobile())
-            shellLog::write(std::string("Mesa (freedreno): ") + (mesa ? (sharedDrivers::available(graphics::mesaFiles[0]) ? "publisher shared" : "in the package") : "missing (" + missing + ")") +
+            shellLog::write(std::string("Mesa (freedreno): ") + (mesa ? "in the package" : "not in the package (" + missing + ")") +
                             "; the default where nothing is set: " + graphics::packageDefault(installDirectory()));
     }
     // The phone's folders for an app's storage are looked for now, on a thread of their own: by the time an app is started they are known.
@@ -245,17 +237,7 @@ void initializeCore() {
         // On desktop Windows the core is an ELF of Android's ABI beside Megler.exe (docs/DESKTOP.md), loaded before
         // anything of it is called; until it is, every function of megler.h does nothing and says 0.
         char why[2048] = {};
-        std::string corePath = packageDirectory + "\\megler-core.so";
-#if defined(MEGLER_XBOX) && defined(_M_X64)
-        sharedRuntime::Verified verified;
-        if (!sharedRuntime::manifest().empty()) {
-            if (!verified.prepare(sharedRuntime::nativeCore)) {
-                gCanRun = false;
-                return;
-            }
-            corePath = narrow(verified.path);
-        }
-#endif
+        static const std::string corePath = packageDirectory + "\\megler-core.so";
         if (!mg_core_load(corePath.c_str(), why, sizeof(why))) {
             shellLog::write(std::string("core: not loaded: ") + why);
             gCanRun = false;
@@ -292,10 +274,9 @@ const AngleStatus& angle() {
         AngleStatus s;
         std::string missing;
         for (const wchar_t* name : angleFiles)
-            if (!files::exists(installDirectory() + L"\\" + name) && !sharedDrivers::available(name))
-                missing += std::string(missing.empty() ? "" : ", ") + narrow(name);
+            if (!files::exists(installDirectory() + L"\\" + name)) missing += std::string(missing.empty() ? "" : ", ") + narrow(name);
         s.present = missing.empty();
-        s.summary = s.present ? (sharedDrivers::available(L"libGLESv2.dll") ? "Publisher shared" : "In the package") : "ANGLE missing: " + missing;
+        s.summary = s.present ? "In the package" : "ANGLE missing: " + missing;
         return s;
     }();
     return status;
@@ -308,10 +289,10 @@ void angleLoadCheck(const std::function<void(const std::string&)>& line) {
     }
     std::string order;
     for (const wchar_t* name : angleFiles) order += std::string(order.empty() ? "" : ", ") + narrow(name);
-    line("angle-package: " + angle().summary + ", loading " + order);
+    line(format("angle-package: all %d DLLs are in the package; loading them in this order: ", (int)std::size(angleFiles)) + order);
     for (const wchar_t* name : angleFiles) {
         SetLastError(0);
-        HMODULE module = sharedDrivers::open(name);
+        HMODULE module = LoadPackagedLibrary(name, 0);
         if (module) {
             line("angle-load: " + narrow(name) + " ok");
             continue;

@@ -10,38 +10,6 @@ engine, which a phone's and a PC's Megler install with, is not known to be an
 app's to use there, and is not tried). A retail console in Retail Mode installs
 no package that is not the Store's, and Megler is not there.
 
-## Shared runtime for individual Xbox apps
-
-The main package retains its binaries. When creating or updating a separate
-app, Megler publishes each required runtime file to the same content-addressed
-publisher cache as the [graphics libraries](XBOX-SHARED-DRIVERS-PROBE.md).
-Each file lives under `shared\drivers\x64\<sha256>\<filename>`. Here x64
-identifies the Windows host, including its translated ARM64 guest core.
-
-The signed individual package replaces the runtime binaries with
-`XboxRuntime-v1.txt`. Each entry is a lowercase SHA-256 digest of 64 ASCII
-bytes, concatenated without separators in the following order.
-
-1. `megler-core.so` for every app.
-2. `megler-arm64-runtime.dll` for apps requiring ARM64 translation.
-3. `megler-core-arm64.so` for the same translated apps.
-
-The shell verifies the files before loading and holds them open against
-modification during use. Only the ELF file paths change. The package root
-continues to supply the app's other resources. The translator DLL must load
-from the verified location and export the expected ABI entry point.
-
-Existing packages keep using their bundled files until updated. Old cache
-versions are retained for packages that still reference them. Use Update
-in the main library to repair missing or damaged files. A missing x64 core
-prevents the individual app from starting its Android runtime.
-
-Console validation is pending. Check a native package for a 64-byte record
-and a translated package for a 192-byte record. Neither should contain any
-of the three binaries. Confirm the shared-runtime verification messages,
-the core-ready log and actual playback in both apps. After updating Megler,
-also check an older individual app before updating its package.
-
 There is no console here: what is proven here is the package's build and
 manifest, and the portal's client against a portal of the tests' own (below,
 "Proven"). Pedro1234-code ran the Xbox package of PR #124 (its presentation,

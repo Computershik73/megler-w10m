@@ -20,9 +20,6 @@ bool mg_core_init(void);
 void mg_core_stack_said(mg_addr caller, char *out, size_t size);
 bool mg_core_can_run(void);
 bool mg_arm64_translation_available(void);
-#if defined(MG_APPX_XBOX) || defined(_M_ARM)
-bool mg_package_shared_drivers(bool mesa);
-#endif
 
 /* How often a thread was interrupted on a rewritten PLT entry and rescued (arm/mg_patch.c), and how often a write-and-execute page changed sides. */
 u32 mg_core_plt_rescues(void);
