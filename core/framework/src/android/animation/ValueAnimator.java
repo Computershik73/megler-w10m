@@ -65,6 +65,7 @@ public class ValueAnimator extends Animator implements AnimationHandler.Animatio
     public static boolean registerDurationScaleChangeListener(DurationScaleChangeListener l) {
         synchronized (sScaleListeners) {
             unregisterDurationScaleChangeListener(null);
+            for (WeakReference<DurationScaleChangeListener> r : sScaleListeners) if (r.get() == l) return false;     /* it hears already */
             return sScaleListeners.add(new WeakReference<>(l));
         }
     }
@@ -78,8 +79,9 @@ public class ValueAnimator extends Animator implements AnimationHandler.Animatio
     public void overrideDurationScale(float s) { mScale = s; }
     float scale() { return mScale >= 0 ? mScale : sDurationScale; }
     private long scaled() { return (long) (mDuration * scale()); }
-    public static long getFrameDelay() { return 16; }
-    public static void setFrameDelay(long d) {}
+    /** What is asked for between two frames: 10 ms till somebody asks for another. The screen's frames come as they do. */
+    public static long getFrameDelay() { return android.view.Choreographer.getFrameDelay(); }
+    public static void setFrameDelay(long d) { android.view.Choreographer.setFrameDelay(d); }
     public static int getCurrentAnimationsCount() { return AnimationHandler.get().count(); }
 
     public static ValueAnimator ofInt(int... v) { ValueAnimator a = new ValueAnimator(); a.setIntValues(v); return a; }
