@@ -37,7 +37,8 @@ public class Main extends Activity {
 
     /*
      * Some steps alone, to look at them while they are written, never in a suite: with the flag only-steps those that have a flag step-<name>, and of what goes on once
-     * the app is there the methods that have a flag ui-<method>, each with all that follows it.
+     * the app is there the methods that have a flag ui-<method>, each with all that follows it. And without it no step that has a flag no-step-<name>: on somebody's phone
+     * a step can be more than a test (wifi-join turns the phone's Wi-Fi off and on, clipboard takes what was copied).
      */
     private static boolean flagged(String name) {
         try { return (Boolean) Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, name); } catch (Exception e) { return false; }
@@ -53,7 +54,7 @@ public class Main extends Activity {
         Log.i("DataTest", "only-steps over");
     }
     private void step(String name, Step s) {
-        if (sOnly && !flagged("step-" + name)) return;
+        if (sOnly ? !flagged("step-" + name) : flagged("no-step-" + name)) return;
         boolean held;
         detail = null;
         try {
