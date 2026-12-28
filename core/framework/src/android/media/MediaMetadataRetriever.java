@@ -116,7 +116,10 @@ public class MediaMetadataRetriever implements AutoCloseable {
             throw new IllegalArgumentException("could not access " + uri);
         }
     }
-    public void setDataSource(MediaDataSource source) throws IllegalArgumentException { open(Bytes.of(source), null); }
+    public void setDataSource(MediaDataSource source) throws IllegalArgumentException {
+        if (source == null) throw new IllegalArgumentException("null source");
+        open(Bytes.of(source), null);
+    }
 
     // ---- what it says
     private Container.Track first(boolean video) { for (Container.Track t : mFile.tracks) if (video ? t.video() : t.audio()) return t; return null; }
