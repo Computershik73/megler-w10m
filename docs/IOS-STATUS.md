@@ -308,7 +308,7 @@ madvise that marks nothing; and a futex that wakes only who waits on the word.
 
 With `art-noaot` nothing of the app's own code is compiled ahead of time; the section below has what that changes.
 
-## 2026-12-28, the night: ART with compiled code, packages 138 to 143
+## 2026-12-28, the night: ART with compiled code, packages 138 to 146
 
 Reddit on the iPad 2, a frame's work on the main thread on average (the same swipes), and the memory left at the least
 (kern.memorystatus_level):
@@ -331,5 +331,13 @@ Reddit on the iPad 2, a frame's work on the main thread on average (the same swi
 - **The boot image's addresses** are held by libmgmalloc's constructor: a region of iOS's malloc stood in them at one start, and
   ART, without its image, deleted the app's compiled code.
 
-Open: memory with both processes and a video; an app that comes back while its services were ended; sound; a longer use; ART as
-the default.
+- **The Play Store** (144, compiled in 103 s): its front page whole in 15 s, no fault in 100 s with Google Play services apart;
+  with them in its process it ended after some 35 s for want of addresses. Its code is there twice, for its two processes in one.
+- **Longer** (146): Reddit scrolled without a pause for four minutes and still drew 53 frames a second at the end, with 6 MB of
+  addresses and 18% of the memory left. Before that it had ended twice for want of addresses, as 75 to 142 MB of a device's memory
+  came within two seconds; what they were is not proven (not the canvas on the graphics processor: they came with gfx-soft too).
+  Not seen since pictures are unpacked one at a time.
+- After an update that changes the framework an app is compiled again at its next start, before it runs.
+
+Open: addresses (what an app loads of Google's own modules, 46 MB in Reddit; 64 KB of them for each small mapping; ICU's data);
+the memory of Google Play services' process, 42 MB at its start and 96 after two minutes; games; sound; ART as the default.
