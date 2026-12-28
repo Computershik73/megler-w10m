@@ -3504,6 +3504,102 @@ static MG_HOSTCB void turn_probing(void *p)
     mg_atomic_xchg(&s->done, 1);
 }
 
+/*
+ * A thread that makes and ends images of a hardware buffer, each in the display's turn, while another, which has no turn, has a buffer's picture read back again and
+ * again: both are jobs of the layer's one thread for buffers. The first waited for the second's job with the turn held, and the job for the turn: neither ended, nor any
+ * call of OpenGL ES's after them (Animeko, issue #171: a player's thread and its decoder's, a film left).
+ */
+typedef struct jobs_side {
+    void *d, *ctx, *buffer;
+    volatile i32 ready, done, rounds;
+} jobs_side;
+static volatile i32 g_jobs_go;
+static MG_HOSTCB void jobs_imaging(void *p)
+{
+    jobs_side *s = (jobs_side *)p;
+    unsigned (*make)(void *, void *, void *, void *) = (unsigned (*)(void *, void *, void *, void *))mg_egl_resolve("eglMakeCurrent");
+    void *(*client_of)(const void *) = (void *(*)(const void *))mg_egl_resolve("eglGetNativeClientBufferANDROID");
+    void *(*create_image)(void *, void *, unsigned, void *, const int *) = (void *(*)(void *, void *, unsigned, void *, const int *))mg_egl_resolve("eglCreateImageKHR");
+    unsigned (*destroy_image)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyImageKHR");
+    int i;
+    mg_atomic_xchg(&s->ready, make(s->d, NULL, NULL, s->ctx) ? 1 : -1);
+    while (!g_jobs_go) mg_sleep_ns(100000ull);
+    for (i = 0; i < 2000; i++) {
+        void *image = create_image(s->d, NULL, 0x3140, client_of(s->buffer), NULL);
+        if (image && destroy_image(s->d, image)) s->rounds++;
+    }
+    make(s->d, NULL, NULL, NULL);
+    mg_atomic_xchg(&s->done, 1);
+}
+static MG_HOSTCB void jobs_reading(void *p)
+{
+    jobs_side *s = (jobs_side *)p;
+    int (*lock)(void *, u64, i32, const void *, void **) = (int (*)(void *, u64, i32, const void *, void **))mg_bionic_find("AHardwareBuffer_lock");
+    int (*unlock)(void *, i32 *) = (int (*)(void *, i32 *))mg_bionic_find("AHardwareBuffer_unlock");
+    void *px;
+    mg_atomic_xchg(&s->ready, 1);
+    while (!g_jobs_go) mg_sleep_ns(100000ull);
+    while (!s->done) {
+        if (!lock(s->buffer, 0x3, -1, NULL, &px) && !unlock(s->buffer, NULL)) s->rounds++;
+    }
+    mg_atomic_xchg(&s->done, 2);
+}
+
+static void test_turns_jobs(void)
+{
+#if MG_GUEST_CODE
+    typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc_t;
+    int (*allocate)(const desc_t *, void **) = (int (*)(const desc_t *, void **))mg_bionic_find("AHardwareBuffer_allocate");
+    void (*release)(void *) = (void (*)(void *))mg_bionic_find("AHardwareBuffer_release");
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    void *(*create)(void *, void *, void *, const int *) = (void *(*)(void *, void *, void *, const int *))mg_egl_resolve("eglCreateContext");
+    unsigned (*destroy)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyContext");
+    unsigned (*make)(void *, void *, void *, void *) = (unsigned (*)(void *, void *, void *, void *))mg_egl_resolve("eglMakeCurrent");
+    void *(*client_of)(const void *) = (void *(*)(const void *))mg_egl_resolve("eglGetNativeClientBufferANDROID");
+    void *(*create_image)(void *, void *, unsigned, void *, const int *) = (void *(*)(void *, void *, unsigned, void *, const int *))mg_egl_resolve("eglCreateImageKHR");
+    unsigned (*destroy_image)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyImageKHR");
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    desc_t want = { 64, 32, 1, 1, 0x333, 0, 0, 0 };
+    jobs_side a, b;
+    mg_thread *ta, *tb;
+    void *d, *other, *image;
+    int tries;
+    say("Turns: a thread makes images of a hardware buffer while another reads one back");
+    CHECK(allocate && release && get_display && create && destroy && make && client_of && create_image && destroy_image);
+    if (!allocate || !release || !get_display || !create || !destroy || !make || !client_of || !create_image || !destroy_image) return;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    d = a.d = b.d = get_display(NULL);
+    a.ctx = create(d, NULL, NULL, es2);
+    other = create(d, NULL, NULL, es2);
+    CHECK(a.ctx && other && allocate(&want, &a.buffer) == 0 && allocate(&want, &b.buffer) == 0);
+    image = create_image(d, NULL, 0x3140, client_of(b.buffer), NULL);     /* (with a texture, which each lock to read reads back) */
+    CHECK(image != NULL);
+    g_jobs_go = 0;
+    ta = mg_thread_start(jobs_imaging, &a, 1u << 20, "jobs-images");
+    for (tries = 0; tries < 500 && !a.ready; tries++) mg_sleep_ns(2000000ull);
+    CHECK(make(d, NULL, NULL, other));                                     /* a second thread with a context of the display current: its calls take turns from now on */
+    tb = mg_thread_start(jobs_reading, &b, 1u << 20, "jobs-reads");
+    for (tries = 0; tries < 500 && !b.ready; tries++) mg_sleep_ns(2000000ull);
+    CHECK(ta && tb && a.ready == 1 && b.ready == 1);
+    mg_atomic_xchg(&g_jobs_go, 1);
+    for (tries = 0; tries < 10000 && !a.done; tries++) mg_sleep_ns(2000000ull);
+    mg_atomic_xchg(&b.done, 1);
+    for (tries = 0; tries < 1000 && b.done != 2 && a.done; tries++) mg_sleep_ns(2000000ull);
+    say("  %d images made and ended while the other buffer was read back %d times", a.rounds, b.rounds);
+    CHECK(a.done == 1 && a.rounds == 2000 && b.done == 2 && b.rounds > 20);
+    if (!a.done) return;                                                    /* (Both stand: nothing of theirs can be let go of.) */
+    if (ta) mg_thread_join(ta);
+    if (tb) mg_thread_join(tb);
+    make(d, NULL, NULL, NULL);
+    if (image) destroy_image(d, image);
+    release(a.buffer);
+    release(b.buffer);
+    destroy(d, a.ctx);
+    destroy(d, other);
+#endif
+}
+
 static void test_turns_destroy(void)
 {
 #if MG_GUEST_CODE
@@ -4118,6 +4214,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_doomed();
     test_turns();
     test_turns_destroy();
+    test_turns_jobs();
     test_turns_keyed_back();
     test_turns_fair();
     test_calls();

@@ -283,6 +283,8 @@ bool mg_egl_pictures_shared(void);
  * deleted. Each on a thread of this layer's that keeps a context of its own current.
  */
 void *mg_egl_ahb_image(struct mg_ahb *b, void *display);
+/* A buffer's own lock, waited for without the display's turn, which a job of whoever has it may want. */
+void mg_egl_ahb_lock(struct mg_ahb *b);
 bool mg_egl_ahb_read(struct mg_ahb *b);
 bool mg_egl_ahb_upload(struct mg_ahb *b);
 void mg_egl_ahb_forget(struct mg_ahb *b);
