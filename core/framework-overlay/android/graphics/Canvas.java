@@ -57,11 +57,17 @@ public class Canvas {
      * Megler: from enableZ to disableZ what is drawn is put in order by how high it stands, and has its shadow, as Android's
      * renderer does it. A RenderNode raised above 0 waits for disableZ, where those that waited are drawn, the lower ones first,
      * each where the canvas's matrix was as it was given; the shadows of all of like height lie under all of those
-     * (meglerZSection). Compose draws each layer with a shadowElevation so, one layer to a section. Children of a ViewGroup
-     * have their order and shadows from it (ViewGroup.dispatchDraw); one that an app draws in a section of its own with
-     * drawChild has its shadow just before it (View.drawFromParent).
+     * (meglerZSection). Compose draws each layer with a shadowElevation so, one layer to a section. The raised children of a
+     * ViewGroup wait likewise, in the section its dispatchDraw opens around them all -- which an app may end sooner: React Native
+     * calls enableZ and disableZ around each raised child (ReactViewGroup.drawChild), so that what comes after one lies on it.
      */
-    private java.util.ArrayList<RenderNode> mMeglerRaised;
+    private java.util.ArrayList<Object> mMeglerRaised;   // RenderNodes, and MeglerRaised
+    /** Megler: a view that waits in a section, as a RenderNode does (View.drawFromParent). */
+    public interface MeglerRaised {
+        float meglerHeight();
+        void meglerCast(Canvas c);
+        void meglerPut(Canvas c);
+    }
     private java.util.ArrayList<Matrix> mMeglerRaisedAt;
     private boolean mMeglerInZ;
     public void enableZ() { if (meglerShadows()) mMeglerInZ = true; }
@@ -71,36 +77,67 @@ public class Canvas {
     }
     /** Megler: whether the canvas is between enableZ and disableZ. */
     public boolean meglerInZ() { return mMeglerInZ; }
+    /** Megler: what is raised above 0 waits for the end of the section that is open. */
+    public void meglerRaise(Object raised) {
+        if (mMeglerRaised == null) { mMeglerRaised = new java.util.ArrayList<>(2); mMeglerRaisedAt = new java.util.ArrayList<>(2); }
+        mMeglerRaised.add(raised);
+        mMeglerRaisedAt.add(getMatrix());
+    }
+    /**
+     * Megler: a section of a group's own, `open` or not yet, on a canvas that another's may be open on: a view without a list of its own draws straight into
+     * its parent's canvas, and its sections are none of the parent's, as Android's views each have a canvas. What was open, for meglerEndZ.
+     */
+    public Object[] meglerBeginZ(boolean open) {
+        final Object[] was = { mMeglerRaised, mMeglerRaisedAt, mMeglerInZ };
+        mMeglerRaised = null;
+        mMeglerRaisedAt = null;
+        mMeglerInZ = open && meglerShadows();
+        return was;
+    }
+    @SuppressWarnings("unchecked")
+    public void meglerEndZ(Object[] was) {
+        disableZ();
+        mMeglerRaised = (java.util.ArrayList<Object>) was[0];
+        mMeglerRaisedAt = (java.util.ArrayList<Matrix>) was[1];
+        mMeglerInZ = (Boolean) was[2];
+    }
+    private static float meglerHeightOf(Object o) { return o instanceof RenderNode ? ((RenderNode) o).meglerZ() : ((MeglerRaised) o).meglerHeight(); }
     /** Megler: whether what is raised has a shadow on this canvas: a view's list, a RenderNode's, the window's frame. A bitmap has none, as on Android. */
     public boolean meglerShadows() { return isHardwareAccelerated(); }
     private void meglerZSection() {
-        java.util.ArrayList<RenderNode> kept = mMeglerRaised;
+        java.util.ArrayList<Object> kept = mMeglerRaised;
         java.util.ArrayList<Matrix> keptAt = mMeglerRaisedAt;
         mMeglerRaised = null;                    // (one that draws a section of its own in here starts anew)
         mMeglerRaisedAt = null;
         int n = kept.size();
-        RenderNode[] node = new RenderNode[n];
+        Object[] node = new Object[n];
+        float[] z = new float[n];
         Matrix[] at = new Matrix[n];
         for (int i = 0; i < n; i++) {
-            RenderNode r = kept.get(i);
+            Object r = kept.get(i);
+            float up = meglerHeightOf(r);
             int k = i;
-            for (; k > 0 && node[k - 1].meglerZ() > r.meglerZ(); k--) { node[k] = node[k - 1]; at[k] = at[k - 1]; }
+            for (; k > 0 && z[k - 1] > up; k--) { node[k] = node[k - 1]; z[k] = z[k - 1]; at[k] = at[k - 1]; }
             node[k] = r;
+            z[k] = up;
             at[k] = keptAt.get(i);
         }
         Matrix now = getMatrix();
         float last = 0;
         for (int drawn = 0, cast = 0; drawn < n; ) {
-            boolean shadow = cast < n && (cast == drawn || node[cast].meglerZ() - last < 0.1f);
+            boolean shadow = cast < n && (cast == drawn || z[cast] - last < 0.1f);
             int i = shadow ? cast++ : drawn++;
             boolean moved = !at[i].equals(now);
             int save = moved ? save() : 0;
             if (moved) setMatrix(at[i]);
             if (shadow) {
-                last = node[i].meglerZ();
-                node[i].meglerDrawShadow(this, 1, 0, 0, 0, 0, -1);
+                last = z[i];
+                if (node[i] instanceof RenderNode) ((RenderNode) node[i]).meglerDrawShadow(this, 1, 0, 0, 0, 0, -1);
+                else ((MeglerRaised) node[i]).meglerCast(this);
+            } else if (node[i] instanceof RenderNode) {
+                ((RenderNode) node[i]).meglerDraw(this);
             } else {
-                node[i].meglerDraw(this);
+                ((MeglerRaised) node[i]).meglerPut(this);
             }
             if (moved) restoreToCount(save);
         }
@@ -421,9 +458,7 @@ public class Canvas {
     public void drawRenderNode(android.graphics.RenderNode n) {
         if (n == null) return;
         if (mMeglerInZ && !n.meglerIsView() && n.meglerZ() > 0.001f) {
-            if (mMeglerRaised == null) { mMeglerRaised = new java.util.ArrayList<>(2); mMeglerRaisedAt = new java.util.ArrayList<>(2); }
-            mMeglerRaised.add(n);
-            mMeglerRaisedAt.add(getMatrix());
+            meglerRaise(n);
             return;
         }
         n.meglerDraw(this);

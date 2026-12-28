@@ -2420,12 +2420,27 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             // Megler: a set's listener, told inside that, took the view from its parent (see the top of this file)
             if (mParent != mine) return;
         }
-        // Megler: a raised view's shadow is its parent's to draw (ViewGroup.dispatchDraw), but where this frame's step of an animation
-        // moves the view, or the app draws its child itself between enableZ and disableZ
-        if (getZ() > 0.001f && (parent.mMeglerCasts ? a != null : c.meglerInZ())) meglerDrawShadow(c, a != null ? mAnimTx : null, 1);
+        // Megler: a raised view waits for the end of the section it is drawn in (Canvas.enableZ: its group's, ViewGroup.dispatchDraw, or one
+        // the app has begun around it), where it is drawn with its shadow by its height. In none it is drawn as it comes, with no shadow, as Android's.
+        if (c.meglerInZ() && getZ() > 0.001f) c.meglerRaise(new Raised(this, parent, a, !more));
         // (Whether it is to be seen the parent has asked, dispatchDraw; one that draws a child it has hidden sees it drawn: SlidingDrawer's content.)
+        else meglerDrawFrom(c, parent, a, !more);
+    }
+    /* (Drawn as its parent draws it, with this frame's step of its animation `a`, whose last it is with `ended`.) */
+    private void meglerDrawFrom(Canvas c, ViewGroup parent, Animation a, boolean ended) {
         meglerDrawIn(c, parent, a != null ? mAnimTx : parent.meglerStaticTransformation(this));
-        if (a != null && !more) parent.meglerFinishAnimating(this, a);
+        if (a != null && ended) parent.meglerFinishAnimating(this, a);
+    }
+    /* A raised view that waits in a section, with the step of its animation in this frame. */
+    private static final class Raised implements Canvas.MeglerRaised {
+        final View v;
+        final ViewGroup parent;
+        final Animation a;
+        final boolean ended;
+        Raised(View v, ViewGroup parent, Animation a, boolean ended) { this.v = v; this.parent = parent; this.a = a; this.ended = ended; }
+        @Override public float meglerHeight() { return v.getZ(); }
+        @Override public void meglerCast(Canvas c) { v.meglerDrawShadow(c, a != null ? v.mAnimTx : null, 1); }
+        @Override public void meglerPut(Canvas c) { v.meglerDrawFrom(c, parent, a, ended); }
     }
     /** The view that draws this one elsewhere, over all of its window, while a transition moves it (android.transition.ChangeTransform), or null. */
     GhostView mGhostView;
@@ -2500,9 +2515,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         android.graphics.RecordingCanvas soft = noList && c instanceof android.graphics.RecordingCanvas ? (android.graphics.RecordingCanvas) c : null;
         boolean wasSoft = soft != null && soft.meglerSoftware(true);
         boolean wasScreenSoft = noList && screen != null && screen.meglerSoftware(true);
+        // (What it draws between enableZ and disableZ is no part of the section its parent may have open on this canvas.)
+        final Object[] section = c.meglerInZ() ? c.meglerBeginZ(false) : null;
         try {
             meglerDrawScrolled(c);
         } finally {
+            if (section != null) c.meglerEndZ(section);
             if (screen != null) screen.meglerViewSizeBack(was);
             if (soft != null) soft.meglerSoftware(wasSoft);
             if (noList && screen != null) screen.meglerSoftware(wasScreenSoft);

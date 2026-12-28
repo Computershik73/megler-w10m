@@ -100,6 +100,7 @@ public final class RenderNode {
     public RecordingCanvas start(int width, int height) { return beginRecording(width, height); }
     public void endRecording() {
         if (mCanvas == null) throw new IllegalStateException("No recording in progress, forgot to call #beginRecording()?");
+        mCanvas.disableZ();   // (what waits in a section that nobody ended is drawn, as at the end of Android's list)
         megler.Gfx.rnEnd(mMeglerNode, mCanvas.meglerNative());
         mCanvas.meglerRelease();
         mCanvas = null;
