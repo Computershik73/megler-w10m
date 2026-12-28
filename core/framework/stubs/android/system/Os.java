@@ -8,6 +8,7 @@ public final class Os {
     public static void chmod(String path, int mode) throws ErrnoException { }
     public static void chown(String path, int uid, int gid) throws ErrnoException { }
     public static void close(FileDescriptor fd) throws ErrnoException { }
+    public static void kill(int pid, int signal) throws ErrnoException { }
     public static FileDescriptor dup(FileDescriptor fd) throws ErrnoException { return null; }
     public static void fchmod(FileDescriptor fd, int mode) throws ErrnoException { }
     public static void fchown(FileDescriptor fd, int uid, int gid) throws ErrnoException { }
