@@ -140,6 +140,7 @@
 #include "mg_codec_standin.h"
 #include "mg_gfx_standin.h"
 #include "mg_gfx_record.h"
+#include "mg_gfx_tests.h"
 #include "mg_gl_standin.h"
 #include "mg_tests.h"
 
@@ -1983,6 +1984,13 @@ static MEGLER_CB int system_vibrate(void *user, int ms)
     return 1;
 }
 
+/* The mouse pointer's shape (megler_system_host.pointer), a line for each change (the data app's page "pointer"). */
+static MEGLER_CB void system_pointer(void *user, int shape)
+{
+    (void)user;
+    mg_info("shell: pointer %d", shape);
+}
+
 /*
  * The shell's part in one app starting another's activity: what is heard is the package and the activity's class. The request
  * may carry more after the class -- '~' and the name of the file the app wrote the whole intent into (megler.PhoneApps) --
@@ -2489,6 +2497,7 @@ static bool start(const char *apk, const char *android_root)
     cfg.system.adb_key = system_adb_key;
     cfg.system.background_app = system_background;
     cfg.system.vibrate = system_vibrate;
+    cfg.system.pointer = system_pointer;
     /* The phone's picker and camera, answered by the test for the pickers app and the WebView's file input (system_pick); any
        other app has none here. */
     if (g_pickers_app || g_webview_app) cfg.system.pick = system_pick;
@@ -5847,6 +5856,7 @@ static void network_changes(void)
 {
     static const megler_network none = { MEGLER_NETWORK_NONE, MEGLER_NETWORK_WIFI, false, false },
                                 cellular = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false },
+                                abroad = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, true },
                                 portal = { MEGLER_NETWORK_CONSTRAINED, MEGLER_NETWORK_WIFI, false, false },
                                 wifi = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false };
     char text[400];
@@ -5875,6 +5885,7 @@ static void network_changes(void)
     CHECK(wait_line("I/DataTest: net-job 64 network=none deadline=true", 0, 30) >= 0);
     CHECK(find_line("I/DataTest: net-job 61 ", 0) < 0 && find_line("I/DataTest: net-job 62 ", 0) < 0 && find_line("I/DataTest: net-job 63 ", 0) < 0);
 
+    mg_wifi_standin_leave(true);
     megler_set_network(&cellular);
     snprintf(text, sizeof(text), "I/DataTest: net-default available %d cellular internet=true validated=true portal=false unmetered=false roaming=false active=true "
              "info=MOBILE/true metered=true supplicant=DISCONNECTED data=2", n + 1);
@@ -5883,6 +5894,12 @@ static void network_changes(void)
     CHECK(wait_line(text, 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: net-broadcast 3 MOBILE/true type=0 noConnectivity=false failover=false", 0, 30) >= 0);
     snprintf(text, sizeof(text), "I/DataTest: net-job 61 network=%d cellular internet=true validated=true portal=false unmetered=false roaming=false deadline=false", n + 1);
+    CHECK(wait_line(text, 0, 30) >= 0);
+
+    /* On a Wi-Fi network while the Internet goes over another -- the cellular network's here, a VPN's as a rule --: WifiManager has that Wi-Fi all the same. */
+    mg_wifi_standin_leave(false);
+    megler_set_network(&abroad);
+    snprintf(text, sizeof(text), "I/DataTest: net-default caps %d cellular internet=true validated=true portal=false unmetered=false roaming=true supplicant=COMPLETED", n + 1);
     CHECK(wait_line(text, 0, 30) >= 0);
 
     megler_set_network(&portal);
@@ -5914,7 +5931,7 @@ static void network_changes(void)
 
     /* A moment for anything told twice to come, then each count: nothing more than the above, nothing on another thread. */
     mg_sleep_ns(1000000000ull);
-    CHECK(count_lines("I/DataTest: net-default available ") == 3 && count_lines("I/DataTest: net-default lost ") == 1 && count_lines("I/DataTest: net-default caps ") == 4);
+    CHECK(count_lines("I/DataTest: net-default available ") == 3 && count_lines("I/DataTest: net-default lost ") == 1 && count_lines("I/DataTest: net-default caps ") == 5);
     CHECK(count_lines("I/DataTest: net-unmetered available ") == 2 && count_lines("I/DataTest: net-unmetered lost ") == 1 && count_lines("I/DataTest: net-unmetered caps ") == 3);
     CHECK(count_lines("I/DataTest: net-broadcast ") == 5 && count_lines("I/DataTest: net-wifi-broadcast ") == 3);
     CHECK(count_lines("I/DataTest: net-timed-request ") == 1 && count_lines("I/DataTest: net-waiting-request ") == 2 && count_lines("net-cellular-request") == 0);
@@ -6606,7 +6623,7 @@ static int run_data(void)
                                             headers, a decoder that fills while its pictures wait, MP3; AAC's profiles, xHE-AAC's found
                                             the AAC decoder; xHE-AAC decoded by libxaac; mono AAC in one channel, by the stand-in and
                                             by libxaac; VP9 and VP8, which the stand-in has no decoder of, by libvpx. */
-                                         "codec-avc", "image-readers", "message-queue", "message-life", "small-classes", "api-access", "descriptors", "descriptors-read", "clocks", "vibration", "clipboard", "aac-encoder", "recorder", "film-bytes", "film-surface", "film-recorder", "table-viewed", "managers-there", "db-windows", "db-statements", "db-text", "db-log", "view-wishes", "measured-once", "backgrounds-said", "from-the-right", "platform-names", "finger-speed", "touch-uncopied", "codec-no-surface", "film-upright", "player-film", "player-large", "player-stream", "codec-gl", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
+                                         "codec-avc", "image-readers", "message-queue", "message-life", "small-classes", "api-access", "descriptors", "descriptors-read", "clocks", "vibration", "foreground-padding", "phone-and-memory", "clipboard", "aac-encoder", "recorder", "film-bytes", "film-surface", "film-recorder", "table-viewed", "managers-there", "db-windows", "db-statements", "db-text", "db-log", "view-wishes", "measured-once", "backgrounds-said", "from-the-right", "platform-names", "finger-speed", "touch-uncopied", "codec-no-surface", "film-upright", "player-film", "player-large", "player-stream", "codec-gl", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
                                          "codec-aac-mono", "codec-aac-mono-xaac", "codec-avc-full", "codec-size-changed", "codec-configured-again", "codec-texture-time", "codec-at-its-time", "codec-forgotten", "codec-mp3", "codec-aac-profiles", "codec-xhe",
                                          /* And a TextureView whose listener keeps its texture when it is detached: given back, and not
                                             said available again when attached again; not given back, a new one (textureview-kept-done). */
@@ -6984,7 +7001,7 @@ static int run_data(void)
     CHECK(!strcmp(g_permissions_asked, run == 2 && want == 2 ? "" : "storage;sms;phone;call_log;camera;camera;"));
     CHECK(find_line("permissions: the app requests READ_EXTERNAL_STORAGE ", 0) >= 0);
     /* So does the battery's sticky broadcast to a receiver registered for it, once. */
-    expect_line("I/DataTest: battery-received ok", &at, 90);
+    expect_line("I/DataTest: battery-received ok", &at, 180);
     /* And the network's sticky broadcast (CONNECTIVITY_ACTION), once, to the receiver registered for it. */
     CHECK(wait_line("I/DataTest: connectivity-received ok", 0, 30) >= 0);
     /* The PendingIntent sent with an OnFinished and options (the step "pending-intent-options"): its receiver heard it. */
@@ -7360,6 +7377,23 @@ static int run_data(void)
     /* A panel window's root view draws on the window's frame, hardware accelerated, and a SurfaceView straight in that root on
        one that does not say so (megler.ViewRoot.ScreenCanvas): where a WebView in a window of its own is drawn by its functor. */
     expect_line("I/DataTest: panel-root ok", &at, 30);
+    /* A SurfaceView with an onDraw of its own: its surface's frame under what it draws, and over it where the surface is on top. */
+    expect_line("I/DataTest: surface-own-draw ok", &at, 30);
+    /* The mouse from view to view: the pointer's shape each asks for, a line of the shell's for each change (Pointing.java). */
+    {
+        const char *want = " 1002 1000 1008 1000 1002 1008 1004 1003 1007 1000 0 1002 1008 1000 1013 1000";
+        char heard[256] = "";
+        int i = at, shape;
+        expect_line("I/DataTest: pointer-shapes over true true refused refused refused refused refused true true true true", &at, 30);
+        while ((i = find_line("shell: pointer ", i + 1)) >= 0 && i < at) {
+            const char *p = strstr(line_at(i), "shell: pointer ");
+            if (p && sscanf(p, "shell: pointer %d", &shape) == 1 && strlen(heard) < sizeof(heard) - 12) sprintf(heard + strlen(heard), " %d", shape);
+        }
+        g_checks++;
+        if (strcmp(heard, want)) { g_failed++; say("  FAIL: the mouse's pointer was%s, not%s", heard, want); }
+    }
+    /* Children that come, go and are hidden in a group that animates that (LayoutTransition): what is heard, seen and where they stand meanwhile. */
+    expect_line("I/DataTest: layout-transition-runs ok", &at, 30);
     /* A window that takes no focus is not touch-modal (megler.ViewRoot.dispatchTouch): a touch outside it goes to the activity under it. */
     expect_line("I/DataTest: quiet-popup-touch ok", &at, 30);
     /* And its parameters given to the window manager again from its own layout ask for no other layout (megler.ViewRoot.setLayoutParams). */
@@ -10226,13 +10260,21 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         free(flag);
         natives_older_libraries(apk);
     }
-    /* data runs with the flag texture-pictures on: a decoder's pictures go through a SurfaceTexture's reader though the stand-in shares no textures ("codec-gl"). */
+    /*
+     * data runs with the flag texture-pictures on: a decoder's pictures go through a SurfaceTexture's reader though the stand-in shares no textures ("codec-gl"); and
+     * with stand-in-phone, without which it does nothing: many of its steps act on what is everybody's on a phone (its Main.java says which).
+     */
     if (!strcmp(which, "data")) {
-        char *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/flags/texture-pictures", megler_data_dir());
+        static const char *const k_flag[] = { "texture-pictures", "stand-in-phone" };
+        char *flags = mg_sprintf("%s/flags", megler_data_dir());
+        size_t n;
         mg_path_mkdirs(flags);
-        mg_file_write_all(flag, "", 0);
+        for (n = 0; n < MG_COUNT(k_flag); n++) {
+            char *flag = mg_sprintf("%s/%s", flags, k_flag[n]);
+            mg_file_write_all(flag, "", 0);
+            free(flag);
+        }
         free(flags);
-        free(flag);
     }
     /* webview's other runs: with the flag webview-multiprocess, its renderer in a process of its own; and with the WebView
        package's JavaScript sandbox before the first WebView (run_webview; the app asks for the flag test-js-sandbox). */
@@ -10429,6 +10471,8 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     if (!g_any_app) CHECK(count_lines("a frame drawn in part missed") == 0);
     /* Every object the core keeps in C is known to the collector (mg_dvm_add_root's table has room for all). */
     CHECK(count_lines(" roots registered in C") == 0);
+    /* And nothing was written past the end of a block of the heap (Windows is asked; a glibc sees it itself as the block is freed, and ends the program). */
+    CHECK(mg_test_heap_whole());
     {
         /* The host (C) stacks the runtime's threads reserve, and the deepest any was seen to use: where the census would. */
         u32 threads = 0, attached = 0;

@@ -2216,6 +2216,13 @@ N(Vibration_nativeVibrate)
     c->ret.i = s->vibrate && !mg_flag("no-vibration") ? s->vibrate(s->user, c->args[0].i) : 0;
 }
 
+/* nativePointer(shape): the mouse pointer over the app's window looks so now (megler_system_host.pointer). */
+N(ViewRoot_nativePointer)
+{
+    const megler_system_host *s = &J.config->system;
+    if (s->pointer) s->pointer(s->user, c->args[0].i);
+}
+
 /* launchApp(package, activity): another app the phone has, started; true when the shell started it. */
 N(Native_launchApp)
 {
@@ -3120,6 +3127,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "dnsServers", NULL, Native_dnsServers },
     { "megler/Native", "traffic", NULL, Native_traffic },
     { "megler/Vibration", "nativeVibrate", "(I)I", Vibration_nativeVibrate },
+    { "megler/ViewRoot", "nativePointer", "(I)V", ViewRoot_nativePointer },
     { "megler/Native", "openUrl", NULL, Native_openUrl },
     { "megler/Native", "exit", NULL, Native_exit },
     { "megler/Native", "backDone", NULL, Native_backDone },
@@ -3184,7 +3192,7 @@ N(Absent)
     if (i < (int)MG_COUNT(said)) said[i] = cls;
     who[0] = 0;
     for (up = f ? f->prev : NULL, n = 0; up && n < 5 && k + 120 < sizeof(who); up = up->prev, n++)
-        k += (size_t)snprintf(who + k, sizeof(who) - k, "%s%s.%s", n ? " < " : "", up->m->cls->name, up->m->name);
+        k += mg_put(who + k, sizeof(who) - k, "%s%s.%s", n ? " < " : "", up->m->cls->name, up->m->name);
     mg_warn("java: %s is not there yet: its native methods answer nothing (first asked by %s)", cls ? cls->name : "a class of the framework", who[0] ? who : "the layer");
 }
 static const mg_jhle k_absent[] = {
@@ -3455,7 +3463,7 @@ static void name_groups_said(name_groups *k, int most, char *out, size_t cap)
         for (j = 0; j < k->n; j++)
             if (k->g[j].count && (best == k->n || k->g[j].count > k->g[best].count)) best = j;
         if (best == k->n) break;
-        at += (size_t)snprintf(out + at, cap - at, "%s%u %s", i ? ", " : "", (unsigned)k->g[best].count, k->g[best].name);
+        at += mg_put(out + at, cap - at, "%s%u %s", i ? ", " : "", (unsigned)k->g[best].count, k->g[best].name);
         k->g[best].count = 0;
     }
 }
@@ -3607,6 +3615,13 @@ static void meter_census(const addr_reading *addr_cached)
                  (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20), oat,
                  (unsigned)(given >> 20), (unsigned)(again >> 20), (unsigned)(bitmap_bytes >> 20), (unsigned)bitmaps, (unsigned)(big_bytes >> 20),
                  (unsigned)bigs);
+        {
+            u64 paged, paged_in;
+            const size_t used = strlen(mem);
+            mg_mem_paged_stats(&paged, &paged_in);
+            if (paged && used < sizeof(mem))
+                snprintf(mem + used, sizeof(mem) - used, "; behind a file of its own %u MB, %u of them in memory", (unsigned)(paged >> 20), (unsigned)(paged_in >> 20));
+        }
         /*
          * And the addresses: a 32-bit process has 2 GB of them, and what the next allocation needs is a stretch of them free,
          * whoever makes it. Yandex Maps ran out of them with 1.2 GB of its 2 GB of memory used, and the shell's own drawing
@@ -4049,11 +4064,11 @@ static void hot_say(u32 samples, u32 outside, u32 collecting)
             }
         if (!best || best * 100 < samples) break;
         if (g_hot[at_best].from)
-            at += (size_t)snprintf(line + at, sizeof(line) - at, ", %u%% %s.%s (native, from %s.%s)", (unsigned)(best * 100 / samples),
-                                   g_hot[at_best].m->cls->name, g_hot[at_best].m->name, g_hot[at_best].from->cls->name, g_hot[at_best].from->name);
+            at += mg_put(line + at, sizeof(line) - at, ", %u%% %s.%s (native, from %s.%s)", (unsigned)(best * 100 / samples),
+                         g_hot[at_best].m->cls->name, g_hot[at_best].m->name, g_hot[at_best].from->cls->name, g_hot[at_best].from->name);
         else
-            at += (size_t)snprintf(line + at, sizeof(line) - at, ", %u%% %s.%s%s", (unsigned)(best * 100 / samples), g_hot[at_best].m->cls->name,
-                                   g_hot[at_best].m->name, (g_hot[at_best].m->flags & DVM_ACC_NATIVE) ? " (native)" : "");
+            at += mg_put(line + at, sizeof(line) - at, ", %u%% %s.%s%s", (unsigned)(best * 100 / samples), g_hot[at_best].m->cls->name,
+                         g_hot[at_best].m->name, (g_hot[at_best].m->flags & DVM_ACC_NATIVE) ? " (native)" : "");
         g_hot[at_best].n = 0;
     }
     mg_info("%s", line);
@@ -4496,7 +4511,7 @@ bool mg_java_walk_due(u64 since, u64 took, u32 free_mb, u64 grown)
 
 static void memory_look(u64 now)
 {
-    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, refused = mg_mmap_refused();
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, refused = mg_mmap_refused(), each;
     bool addresses = false, recovered = false, low = false;
     u64 used = mg_mem_usage(), limit = mg_mem_limit();
     const u64 room = memory_room();
@@ -4556,7 +4571,13 @@ static void memory_look(u64 now)
         used = (u64)(u32)(P.test_used >= 0 ? P.test_used : 0) << 20;
         limit = (u64)(u32)P.test_limit << 20;
     }
-    level = mg_java_trim_level(addresses, free_mb, largest, used, limit, &recovered);
+    /*
+     * The levels are for the 2 GB of addresses a 32-bit process has on Windows. In one of 1 GB, a quarter of them the
+     * system's (iOS), a small app has fewer free than their first from its start -- 380 MB, on the iPad 2 -- and was told
+     * that memory runs low for as long as it ran: there a megabyte counts for two.
+     */
+    each = addresses && P.test_free < 0 && free_mb + reserved + committed <= 1100 ? 2 : 1;
+    level = mg_java_trim_level(addresses, free_mb * each, largest * each, used, limit, &recovered);
     phone = P.phone = mg_java_room_level(room, &phone_back);
     if (phone > level) level = phone;
     if (!phone_back) recovered = false;
@@ -4589,7 +4610,7 @@ static void memory_look(u64 now)
     P.short_seen = level > 0 || !recovered;
     if (addresses) {
         if (free_mb < 384 || free_mb >= 512) mg_artvm_stacks_short(free_mb < 384);
-        if (no_room || mg_java_trim_level(true, free_mb, largest, 0, 0, NULL) == 15) {
+        if (no_room || mg_java_trim_level(true, free_mb * each, largest * each, 0, 0, NULL) == 15) {
             if (free_mb < 160) mg_artvm_heap_low("fewer than 160 MB of addresses free");
             else mg_artvm_heap_short("the addresses run short");
             if (mg_big_region_give_up(0, "whatever needs them next: the addresses run short")) mg_room_note();
@@ -5036,7 +5057,7 @@ static void mount_gms_splits(void)
         J.gms_guest_splits[J.ngms_splits] = mg_sprintf("/system/priv-app/GmsCore/split_%s.apk", name);
         mg_fs_mount(J.gms_guest_splits[J.ngms_splits], paths[i]);
         J.ngms_splits++;
-        if (at + strlen(name) + 3 < sizeof(names)) at += (size_t)snprintf(names + at, sizeof(names) - at, "%s%s", at ? ", " : "", name);
+        if (at + strlen(name) + 3 < sizeof(names)) at += mg_put(names + at, sizeof(names) - at, "%s%s", at ? ", " : "", name);
     }
     if (J.ngms_splits) mg_info("java: Google Play services are in %d APKs, their base and the split%s %s", J.ngms_splits + 1, J.ngms_splits == 1 ? "" : "s", names);
     mg_apk_free_list(paths, n);
@@ -5213,9 +5234,9 @@ static void place_libraries(void)
             char what[400];
             int w = 0;
             what[0] = 0;
-            if (placed.written) w += snprintf(what + w, sizeof(what) - (size_t)w, "%s%d written", w ? ", " : "", placed.written);
-            if (placed.summed) w += snprintf(what + w, sizeof(what) - (size_t)w, "%s%d summed against the APK's", w ? ", " : "", placed.summed);
-            if (placed.failed) w += snprintf(what + w, sizeof(what) - (size_t)w, "%s%d could not be written", w ? ", " : "", placed.failed);
+            if (placed.written) w += (int)mg_put(what + w, sizeof(what) - (size_t)w, "%s%d written", w ? ", " : "", placed.written);
+            if (placed.summed) w += (int)mg_put(what + w, sizeof(what) - (size_t)w, "%s%d summed against the APK's", w ? ", " : "", placed.summed);
+            if (placed.failed) w += (int)mg_put(what + w, sizeof(what) - (size_t)w, "%s%d could not be written", w ? ", " : "", placed.failed);
             if (placed.removed)
                 snprintf(what + w, sizeof(what) - (size_t)w, "%s%d of an older version's, which this one has not, removed: %s", w ? "; " : "", placed.removed,
                          placed.removed_names);

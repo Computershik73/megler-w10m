@@ -35,10 +35,43 @@ public class Main extends Activity {
         boolean run() throws Throwable;
     }
 
+    /*
+     * Some steps alone, to look at them while they are written, never in a suite: with the flag only-steps those that have a flag step-<name>, and of what goes on once
+     * the app is there the methods that have a flag ui-<method>, each with all that follows it. And without it no step that has a flag no-step-<name>.
+     */
+    private static boolean flagged(String name) {
+        try { return (Boolean) Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, name); } catch (Exception e) { return false; }
+    }
+    private static final boolean sOnly = flagged("only-steps");
+    /*
+     * THIS APP IS NOT FOR SOMEBODY'S PHONE. The test program's phone is a stand-in, and says so with the flag stand-in-phone (mg_java_tests.c). Elsewhere what the steps
+     * below act on is not the app's own: every app of Megler's shares the accounts, the settings and the folders of pictures, and the Wi-Fi, the volume and what was
+     * copied are the phone's. On 2026-12-28 google-signed-out signed the owner's phone out of Google, for good: the account's entry had held its credential.
+     * So it does nothing there, and with the flag on-a-phone all but these.
+     */
+    private static final boolean sStandIn = flagged("stand-in-phone");
+    private static final java.util.Set<String> THE_PHONES = new java.util.HashSet<>(java.util.Arrays.asList("google-signed-out", "account-removed", "account-chooser", "sync",
+        "wifi-join", "clipboard", "microphone", "recorder", "recording-refused", "stream-volumes", "look-shared", "locales-shared", "animation-scales", "screen-brightness",
+        "phone-settings-store", "lock-settings", "location-switch", "date-format-letters", "render-node-memory", "lock-screens", "manage-storage", "permission-screens",
+        "install-intent", "install-provider", "phone-apps-activities", "google-play-services"));
+    private static boolean thePhones(String name) {
+        return THE_PHONES.contains(name) || name.startsWith("link-") || name.startsWith("media-") || name.startsWith("install-") || name.startsWith("keystore-hosted");
+    }
+    private void someAlone() {
+        for (java.lang.reflect.Method m : Main.class.getDeclaredMethods()) {
+            if (m.getParameterTypes().length != 0 || !flagged("ui-" + m.getName())) continue;
+            new android.os.Handler().postDelayed(() -> {
+                try { m.invoke(this); } catch (Exception e) { Log.w("DataTest", "ui-" + m.getName(), e); }
+            }, 700);
+        }
+        Log.i("DataTest", "only-steps over");
+    }
     /** The steps to run, a name a line in the file "only" among the app's files: for a phone, where all of them take minutes. Without it, all. */
     private java.util.List<String> only;
 
     private void step(String name, Step s) {
+        if (sOnly ? !flagged("step-" + name) : flagged("no-step-" + name)) return;
+        if (!sStandIn && thePhones(name)) { Log.i("DataTest", name + " left out: it acts on what is not this app's own"); return; }
         boolean held;
         if (only != null && !only.contains(name)) return;
         detail = null;
@@ -148,6 +181,13 @@ public class Main extends Activity {
         super.onCreate(state);
         text = new TextView(this);
         text.setTextSize(10);
+        if (!sStandIn && !flagged("on-a-phone")) {
+            String not = "NOT RUN: this app is for Megler's test program, whose phone is a stand-in. Here it would act on what every app of Megler's shares: the accounts, the settings, the pictures.";
+            Log.w("DataTest", not);
+            text.setText(not);
+            setContentView(text);
+            return;
+        }
         /* Above the text, a strip two pixels high for a popup to hang from (popup(), at the end). */
         android.widget.LinearLayout column = new android.widget.LinearLayout(this);
         column.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -3461,6 +3501,7 @@ public class Main extends Activity {
         dexOpenedTwice();
         Log.i("DataTest", "done ok=" + ok + " failed=" + failed);
         doneLogged = true;
+        if (sOnly) { someAlone(); return; }
         mediaSession();
         new android.os.Handler().postDelayed(this::popup, 700);
     }
@@ -3505,13 +3546,18 @@ public class Main extends Activity {
             android.net.NetworkInfo net = cm.getNetworkInfo(android.net.ConnectivityManager.TYPE_WIFI);
             boolean scanned = wm.startScan();
             java.util.List<android.net.wifi.ScanResult> results = wm.getScanResults();
-            detail = "enabled=" + wm.isWifiEnabled() + " state=" + wm.getWifiState() + " info=" + (info == null ? null : info.getSSID() + "/" + info.getSupplicantState()
-                    + "/" + info.getRssi() + "/" + info.getIpAddress()) + " dhcp=" + (dhcp == null ? null : dhcp.ipAddress) + " level=" + android.net.wifi.WifiManager.calculateSignalLevel(-50, 5)
+            // (Android 12's way to the same: the network's capabilities have it, a copy; a request's of the app's own have none.)
+            java.lang.reflect.Method transport = android.net.NetworkCapabilities.class.getMethod("getTransportInfo");
+            Object asked = transport.invoke(cm.getNetworkCapabilities(cm.getActiveNetwork())), own = transport.invoke(android.net.NetworkCapabilities.class.getConstructor().newInstance());
+            boolean told = asked instanceof android.net.wifi.WifiInfo && asked != info && ((android.net.wifi.WifiInfo) asked).getFrequency() == 2437
+                    && ((android.net.wifi.WifiInfo) asked).getRssi() == -45 && "<unknown ssid>".equals(((android.net.wifi.WifiInfo) asked).getSSID()) && asked.equals(info) && own == null;
+            detail = "transport=" + told + "/" + asked + "/" + own + " enabled=" + wm.isWifiEnabled() + " state=" + wm.getWifiState() + " info=" + (info == null ? null : info.getSSID() + "/" + info.getSupplicantState()
+                    + "/" + info.getRssi() + "/" + info.getFrequency() + "/" + info.getLinkSpeed() + "/" + info.getNetworkId() + "/" + info.getIpAddress()) + " dhcp=" + (dhcp == null ? null : dhcp.ipAddress) + " level=" + android.net.wifi.WifiManager.calculateSignalLevel(-50, 5)
                     + " scanned=" + scanned + " results=" + results;
-            return !scanned && results != null && results.isEmpty()
+            return told && !scanned && results != null && results.isEmpty()
                     && wm.isWifiEnabled() && wm.getWifiState() == android.net.wifi.WifiManager.WIFI_STATE_ENABLED && net != null && net.isConnected()
                     && info != null && "<unknown ssid>".equals(info.getSSID()) && info.getSupplicantState() == android.net.wifi.SupplicantState.COMPLETED
-                    && "02:00:00:00:00:00".equals(info.getBSSID()) && info.getRssi() == -50 && info.getLinkSpeed() > 0 && dhcp != null && dhcp.ipAddress == info.getIpAddress()
+                    && "02:00:00:00:00:00".equals(info.getBSSID()) && info.getRssi() == -45 && info.getFrequency() == 2437 && info.getLinkSpeed() == 130 && info.getNetworkId() == -1 && dhcp != null && dhcp.ipAddress == info.getIpAddress()
                     && android.net.wifi.WifiManager.calculateSignalLevel(-50, 5) == 4 && android.net.wifi.WifiManager.calculateSignalLevel(-100, 5) == 0
                     && android.net.wifi.WifiManager.calculateSignalLevel(-80, 5) == 1;
         });
@@ -3721,8 +3767,125 @@ public class Main extends Activity {
             boolean ok = seen[0] && seen[1] && seen[2] && !seen[3];
             Log.i("DataTest", "panel-root " + (ok ? "ok" : "FAILED") + " root=" + seen[0] + "/" + seen[1] + " surface=" + seen[2] + "/" + seen[3]);
             getWindowManager().removeView(root);
-            quietPopup();
+            surfaceOwnDraw();
         }, 500);
+    }
+
+    /**
+     * A SurfaceView whose onDraw is the app's own and asks nothing of SurfaceView's, as Cool Reader's page is: the frame posted
+     * on its surface is seen all the same, and what the view draws itself lies over it, as on Android, where the surface is
+     * shown by the system and onDraw only draws over its hole. Read from the root drawn into a bitmap: green where the surface
+     * alone is, blue where the view drew, the root's red past it. Put over the window (setZOrderOnTop), it is over what the view
+     * draws: green there too.
+     */
+    private void surfaceOwnDraw() {
+        final android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setBackgroundColor(0xFFFF0000);
+        final android.view.SurfaceView surface = new android.view.SurfaceView(this) {
+            @Override protected void onDraw(android.graphics.Canvas c) {
+                android.graphics.Paint p = new android.graphics.Paint();
+                p.setColor(0xFF0000FF);
+                c.drawRect(0, 0, 10, 10, p);
+            }
+        };
+        surface.getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(android.view.SurfaceHolder h) {}
+            @Override public void surfaceChanged(android.view.SurfaceHolder h, int format, int w, int hh) {
+                android.graphics.Canvas c = h.lockCanvas();
+                c.drawColor(0xFF00FF00);
+                h.unlockCanvasAndPost(c);
+            }
+            @Override public void surfaceDestroyed(android.view.SurfaceHolder h) {}
+        });
+        root.addView(surface, new android.widget.FrameLayout.LayoutParams(40, 40));
+        android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(60, 60,
+                android.view.WindowManager.LayoutParams.TYPE_APPLICATION_PANEL, 0, android.graphics.PixelFormat.TRANSLUCENT);
+        lp.token = getWindow().getDecorView().getWindowToken();
+        getWindowManager().addView(root, lp);
+        new android.os.Handler().postDelayed(() -> {
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(60, 60, android.graphics.Bitmap.Config.ARGB_8888);
+            root.draw(new android.graphics.Canvas(b));
+            int own = b.getPixel(5, 5), frame = b.getPixel(25, 25), past = b.getPixel(50, 50);
+            surface.setZOrderOnTop(true);
+            root.draw(new android.graphics.Canvas(b));
+            int over = b.getPixel(5, 5);
+            boolean ok = own == 0xFF0000FF && frame == 0xFF00FF00 && past == 0xFFFF0000 && over == 0xFF00FF00;
+            Log.i("DataTest", "surface-own-draw " + (ok ? "ok" : "FAILED") + " own=" + Integer.toHexString(own) + " frame=" + Integer.toHexString(frame)
+                    + " past=" + Integer.toHexString(past) + " over=" + Integer.toHexString(over));
+            getWindowManager().removeView(root);
+            pointer();
+        }, 500);
+    }
+
+    /** The mouse pointer's shape over views of every kind (Pointing.java). */
+    private void pointer() { Pointing.start(this, this::layoutTransition); }
+
+    /**
+     * A group whose children are animated as they come, go and are hidden (LayoutTransition), as animateLayoutChanges="true" has it: what each child's listener hears and
+     * in what order; the children beside it stand where they were in the first picture and move from there; one taken out or hidden is drawn until its animation is over,
+     * the one taken out still in its group until then; and with the animations over everything is where the layout has it.
+     */
+    private void layoutTransition() {
+        final android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        final android.widget.LinearLayout group = new android.widget.LinearLayout(this);
+        group.setOrientation(android.widget.LinearLayout.VERTICAL);
+        root.addView(group, new android.widget.FrameLayout.LayoutParams(60, 60));
+        final android.view.View[] v = new android.view.View[3];
+        final int[] colours = { 0xFFFF0000, 0xFF00FF00, 0xFF0000FF };
+        for (int i = 0; i < 3; i++) {
+            v[i] = new android.view.View(this);
+            v[i].setBackgroundColor(colours[i]);
+            if (i > 0) group.addView(v[i], new android.widget.LinearLayout.LayoutParams(60, 20));
+        }
+        final android.animation.LayoutTransition t = new android.animation.LayoutTransition();
+        t.setDuration(300);
+        for (int k = 0; k < 4; k++) t.setStartDelay(k, 0);
+        final StringBuilder heard = new StringBuilder();
+        t.addTransitionListener(new android.animation.LayoutTransition.TransitionListener() {
+            private String one(android.view.View w, int type) { return " " + type + (w == v[0] ? "a" : w == v[1] ? "b" : w == v[2] ? "c" : w == group ? "g" : "?"); }
+            @Override public void startTransition(android.animation.LayoutTransition l, android.view.ViewGroup g, android.view.View w, int type) { heard.append(one(w, type)).append('+'); }
+            @Override public void endTransition(android.animation.LayoutTransition l, android.view.ViewGroup g, android.view.View w, int type) { heard.append(one(w, type)).append('-'); }
+        });
+        group.setLayoutTransition(t);
+        final android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(60, 60,
+                android.view.WindowManager.LayoutParams.TYPE_APPLICATION_PANEL, 0, android.graphics.PixelFormat.TRANSLUCENT);
+        lp.token = getWindow().getDecorView().getWindowToken();
+        getWindowManager().addView(root, lp);
+        final android.os.Handler h = new android.os.Handler();
+        final StringBuilder said = new StringBuilder();
+        /* Where the three stand, whether they are drawn at the top, whose child the first is, and what was heard since. */
+        final java.util.function.Consumer<String> look = when -> {
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(60, 60, android.graphics.Bitmap.Config.ARGB_8888);
+            root.draw(new android.graphics.Canvas(b));
+            int top = b.getPixel(30, 2);
+            said.append(when).append(": ").append(v[1].getTop() == 0 ? "at 0" : v[1].getTop() == 20 ? "at 20" : v[1].getTop() > 0 && v[1].getTop() < 20 ? "between" : "?")
+                .append((top & 0xFF0000) != 0 ? " seen" : " unseen").append(v[0].getParent() == group ? " in" : " out").append(group.indexOfChild(v[0]) >= 0 ? " child" : " none")
+                .append(t.isRunning() ? " runs" : " still").append(heard).append("; ");
+            heard.setLength(0);
+        };
+        final android.view.ViewTreeObserver.OnDrawListener[] first = new android.view.ViewTreeObserver.OnDrawListener[1];
+        final int[] tops = { -1 };
+        h.postDelayed(() -> {
+            group.addView(v[0], 0, new android.widget.LinearLayout.LayoutParams(60, 20));
+            // (The first picture after it: the others where they were.)
+            root.getViewTreeObserver().addOnDrawListener(first[0] = () -> { if (tops[0] < 0) tops[0] = v[1].getTop(); });
+        }, 300);
+        h.postDelayed(() -> look.accept("added"), 450);
+        h.postDelayed(() -> { look.accept("there"); v[0].setVisibility(android.view.View.GONE); }, 1000);
+        h.postDelayed(() -> look.accept("hiding"), 1150);
+        h.postDelayed(() -> { look.accept("hidden"); v[0].setVisibility(android.view.View.VISIBLE); }, 1700);
+        h.postDelayed(() -> { look.accept("shown"); group.removeView(v[0]); }, 2400);
+        h.postDelayed(() -> look.accept("leaving"), 2550);
+        h.postDelayed(() -> {
+            look.accept("gone");
+            final String want = "added: between seen in child runs 2a+ 0b+ 0c+; there: at 20 seen in child still 2a- 0b- 0c-; hiding: between seen in child runs 3a+ 1b+ 1c+; "
+                    + "hidden: at 0 unseen in child still 3a- 1b- 1c-; shown: at 20 seen in child still 2a+ 0b+ 0c+ 2a- 0b- 0c-; leaving: between seen in none runs 3a+ 1b+ 1c+; "
+                    + "gone: at 0 unseen out none still 3a- 1b- 1c-; ";
+            boolean ok = want.equals(said.toString()) && tops[0] == 0;
+            Log.i("DataTest", "layout-transition-runs " + (ok ? "ok" : "FAILED") + " first=" + tops[0] + " " + said);
+            getWindowManager().removeView(root);
+            quietPopup();
+        }, 3100);
     }
 
     private boolean touchSeen;
@@ -4383,7 +4546,7 @@ public class Main extends Activity {
             }
 
             @Override public void onCapabilitiesChanged(android.net.Network n, android.net.NetworkCapabilities c) {
-                Log.i("DataTest", "net-default caps" + where() + " " + describe(n, c));
+                Log.i("DataTest", "net-default caps" + where() + " " + describe(n, c) + " supplicant=" + wifi.getConnectionInfo().getSupplicantState());
             }
 
             @Override public void onLost(android.net.Network n) {
@@ -9614,6 +9777,8 @@ public class Main extends Activity {
             return ("true; ArrayIndexOutOfBoundsException; IllegalArgumentException IllegalArgumentException IllegalArgumentException; "
                 + "160 9223372036854775807 150; true true false").equals(detail);
         });
+        step("foreground-padding", () -> "10 8 90 102 false true false true".equals(detail = Small.foreground(this)));
+        step("phone-and-memory", () -> "1 1 1 1 1 1 true false true true".equals(detail = Small.phoneAndMemory(this)));
         step("clipboard", () -> (detail = Clips.all(this)).isEmpty());
         step("aac-encoder", () -> (detail = Recordings.encoder()).isEmpty());
         step("recorder", () -> (detail = Recordings.recorder(this)).isEmpty());
@@ -12452,8 +12617,29 @@ public class Main extends Activity {
             boolean drawnOk = bm.getPixel(15, 25) == 0xFFFFFFFF && bm.getPixel(35, 25) == 0xFFFFFFFF && bm.getPixel(25, 25) == 0
                 && bm.getPixel(45, 35) == 0;
             why.append(" drawn=").append(drawnOk);
+            /* Added paths of any length, the first into an empty path and the next after it: a picture of Lottie's with a hundred curves in a group (the Play Store's
+               microphone) was written past the end of the room there was for the path, over what lay beside it in the heap. */
+            boolean longOk = true;
+            for (int curves : new int[] { 40, 64, 65, 172, 1000, 5000 }) {
+                android.graphics.Path wave = new android.graphics.Path(), many = new android.graphics.Path();
+                wave.moveTo(0, 0);
+                for (int i = 0; i < curves; i++) wave.cubicTo(i * 2 + 1, 0, i * 2 + 1, 10, i * 2 + 2, 10);
+                wave.lineTo(curves * 2, 20);
+                wave.lineTo(0, 20);
+                wave.close();
+                // (Each at an offset, the first too: without one a path's own lines are added, one by one, and make the room as they come.)
+                for (int i = 0; i < 3; i++) many.addPath(wave, i * 3 + 1, i * 100);
+                many.computeBounds(b, true);
+                boolean ok = near(b.left, 1) && near(b.top, 0) && near(b.right, curves * 2 + 7) && near(b.bottom, 220);
+                c.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR);
+                c.drawPath(many, white);
+                ok &= bm.getPixel(20, 15) == 0xFFFFFFFF && bm.getPixel(20, 25) == 0;
+                if (!ok) why.append(" curves=").append(curves).append(' ').append(b.toShortString());
+                longOk &= ok;
+            }
+            why.append(" long=").append(longOk);
             detail = why.toString();
-            return matrixOk && offsetOk && transformedOk && lastOk && nestedOk && drawnOk;
+            return matrixOk && offsetOk && transformedOk && lastOk && nestedOk && drawnOk && longOk;
         });
     }
 
@@ -18739,6 +18925,7 @@ public class Main extends Activity {
     }
 
     private static void defaults(String key, String value) throws Exception {
+        if (!sStandIn) throw new IllegalStateException("every app's settings are not to be touched on a phone");
         Class.forName("megler.Defaults").getMethod("set", String.class, String.class).invoke(null, key, value);
     }
 
@@ -19184,7 +19371,10 @@ public class Main extends Activity {
                 else { d.cancel(); Posted.ended(d, true); }
                 said.append(" picker ").append(k).append(": ").append(n).append(" choices, ").append(first).append(" / ").append(second).append(", checked ").append(checked)
                     .append(" -> result ").append(sPickedResult).append(" ").append(sPicked);
-                held &= n >= 2 && "Default notification sound".equals(first) && "None".equals(second) && f.get(null) == null;
+                // (Its words are the phone's language's: the app's second run is in Russian.)
+                held &= n >= 2 && f.get(null) == null && ("ru".equals(java.util.Locale.getDefault().getLanguage())
+                    ? "\u0417\u0432\u0443\u043a \u0443\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u044f \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e / \u0411\u0435\u0437 \u0437\u0432\u0443\u043a\u0430"
+                    : "Default notification sound / None").equals(first + " / " + second);
                 if (k == 0) held &= checked == 0 && sPickedResult == RESULT_OK && android.provider.Settings.System.DEFAULT_NOTIFICATION_URI.equals(sPicked);
                 if (k == 1) held &= checked == 1 && sPickedResult == RESULT_OK && sPicked == null && sPickedHad;
                 if (k == 2) held &= sPickedResult == RESULT_CANCELED;
@@ -19903,22 +20093,26 @@ public class Main extends Activity {
         step("wifi-join", () -> {
             Class<?> n = Class.forName("megler.WifiNative");
             java.lang.reflect.Method join = n.getMethod("join", byte[].class, String.class), power = n.getMethod("power", boolean.class),
-                                     state = n.getMethod("state", boolean.class), connection = n.getMethod("connection", long[].class);
+                                     state = n.getMethod("state", boolean.class), connection = n.getMethod("connection", long[].class, boolean.class);
             java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
             int open = (Integer) join.invoke(null, "\u041a\u0430\u0444\u0435".getBytes(utf8), null);
-            Object[] c = (Object[]) connection.invoke(null, (Object) new long[2]);
+            Object[] c = (Object[]) connection.invoke(null, new long[2], true);
             String joined = c != null ? new String((byte[]) c[1], 0, ((int[]) c[2])[0], utf8) : null;
+            // (and WifiManager's word of it for this app, which may not have the location: the channel, the signal and the standard, not the name)
+            Thread.sleep(2100);
+            android.net.wifi.WifiInfo w = ((android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo();
+            String told = w.getFrequency() + " " + w.getRssi() + " " + android.net.wifi.WifiInfo.class.getMethod("getWifiStandard").invoke(w) + " " + w.getSSID() + " " + w.getBSSID() + " " + w.getNetworkId();
             int wrong = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "not-it"), missing = (Integer) join.invoke(null, "Nowhere".getBytes(utf8), null);
             int right = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "megler-test");
-            c = (Object[]) connection.invoke(null, (Object) new long[2]);
+            c = (Object[]) connection.invoke(null, new long[2], true);
             String back = c != null ? new String((byte[]) c[1], 0, ((int[]) c[2])[0], utf8) : null;
             boolean off = (Boolean) power.invoke(null, false);
             int offState = (Integer) state.invoke(null, false);
             boolean on = (Boolean) power.invoke(null, true);
             int onState = (Integer) state.invoke(null, false);
             detail = "open " + open + " joined " + joined + ", wrong " + wrong + ", missing " + missing + ", right " + right + " back " + back + ", off " + off + "/" + offState
-                     + ", on " + on + "/" + onState;
-            return open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
+                     + ", on " + on + "/" + onState + ", told " + told;
+            return "5180 -67 5 <unknown ssid> 02:00:00:00:00:00 -1".equals(told) && open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
                    && on && onState == 1;
         });
     }

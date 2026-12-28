@@ -43,6 +43,8 @@
 #include <dlfcn.h>
 #include <pthread.h>
 
+#include "../../core/src/host/darwin/mg_darwin_malloc.h"
+
 typedef int EGLint;
 typedef unsigned EGLBoolean, EGLenum;
 
@@ -289,6 +291,8 @@ static EGLBoolean e_Initialize(void *d, EGLint *major, EGLint *minor)
             g_api = kEAGLRenderingAPIOpenGLES2;
         }
         g_initialized = g_root != nil;
+        /* (The graphics libraries' malloc zones are there now.) */
+        mg_darwin_malloc_pack_more();
         MGLog(@"egl-eagl: EGL over EAGL, OpenGL ES %d%s", g_api == kEAGLRenderingAPIOpenGLES3 ? 3 : 2, g_root ? "" : " -- no context could be made");
     }
     pthread_mutex_unlock(&g_lock);
@@ -995,6 +999,7 @@ static void *e_CreateContext(void *d, void *config, void *share, const EGLint *a
         return NULL;
     }
     warm(eagl);
+    mg_darwin_malloc_pack_more();
     c = (mgcontext *)calloc(1, sizeof(*c));
     c->eagl = (void *)CFBridgingRetain(eagl);
     c->version = version;
@@ -1545,6 +1550,7 @@ static BOOL comp_ready(CAEAGLLayer *layer)
         C.ctx = [[EAGLContext alloc] initWithAPI:g_api sharegroup:g_root.sharegroup];
         if (!C.ctx) return NO;
         warm(C.ctx);
+        mg_darwin_malloc_pack_more();
     }
     [EAGLContext setCurrentContext:C.ctx];
     if (!C.program) {
@@ -1763,6 +1769,17 @@ void MGEGLFinish(void)
     pthread_mutex_lock(&g_lock);
     with_root(^{ glFinish(); });
     pthread_mutex_unlock(&g_lock);
+}
+
+EAGLContext *MGEGLSharedContext(void)
+{
+    EAGLContext *ctx;
+    if (!g_initialized && !e_Initialize(&g_display_token, NULL, NULL)) return nil;
+    ctx = [[EAGLContext alloc] initWithAPI:g_api sharegroup:g_root.sharegroup];
+    if (!ctx) return nil;
+    warm(ctx);
+    mg_darwin_malloc_pack_more();
+    return ctx;
 }
 
 NSString *MGEGLDescribe(void)

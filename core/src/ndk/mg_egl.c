@@ -886,7 +886,7 @@ static void features_off_text(char *out, size_t n)
     while (k_app_features_off[count]) count++;
     out[0] = 0;
     for (i = 0; i < count && at < n; i++)
-        at += (size_t)snprintf(out + at, n - at, "%s%s", i == 0 ? "" : i + 1 == count ? " and " : ", ", k_app_features_off[i]);
+        at += mg_put(out + at, n - at, "%s%s", i == 0 ? "" : i + 1 == count ? " and " : ", ", k_app_features_off[i]);
 }
 
 /*
@@ -1669,10 +1669,10 @@ static void state_text(char *text, size_t size)
     if (gone) at = (size_t)snprintf(text, size, "the Direct3D device has been removed (0x%x)", (unsigned)gone);
     else at = (size_t)snprintf(text, size, "the Direct3D device %s", g_d3d_device ? "is there" : "is not known");
     if (at < size)
-        at += (size_t)snprintf(text + at, size - at, "; memory: %u MB in use of %u", (unsigned)(mg_mem_usage() >> 20), (unsigned)(mg_mem_limit() >> 20));
+        at += mg_put(text + at, size - at, "; memory: %u MB in use of %u", (unsigned)(mg_mem_usage() >> 20), (unsigned)(mg_mem_limit() >> 20));
     if (mg_host_address_space(&free_mb, &largest, &reserved, &committed) && at < size)
-        at += (size_t)snprintf(text + at, size - at, ", addresses %u MB free (the largest stretch %u), %u committed", (unsigned)free_mb, (unsigned)largest,
-                               (unsigned)committed);
+        at += mg_put(text + at, size - at, ", addresses %u MB free (the largest stretch %u), %u committed", (unsigned)free_mb, (unsigned)largest,
+                     (unsigned)committed);
     if (mg_egl_gpu_memory(&used, &budget) && at < size) snprintf(text + at, size - at, ", graphics memory %u of %u MB", (unsigned)used, (unsigned)budget);
 }
 
@@ -2072,7 +2072,7 @@ static void context_asked(const EGLint *attribs, int *major, int *minor, char *r
         case EGL_CONTEXT_PRIORITY_LEVEL_IMG: snprintf(one, sizeof(one), ", priority 0x%x", (unsigned)v); break;
         default: snprintf(one, sizeof(one), ", 0x%x = 0x%x", (unsigned)k, (unsigned)v); break;
         }
-        if (one[0] && at < n) at += (size_t)snprintf(rest + at, n - at, "%s", one);
+        if (one[0] && at < n) at += mg_put(rest + at, n - at, "%s", one);
     }
     if (at >= n && n) rest[n - 1] = 0;
 }
@@ -3984,8 +3984,8 @@ static void census_frame(void)
             if (!said[i] && g_census_calls[i] && (b < 0 || g_census_calls[i] > g_census_calls[b])) b = (int)i;
         if (b < 0 || (double)g_census_calls[b] / f < 0.5) break;
         said[b] = true;
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s%s %.1f", k ? "," : "", g_census_name[b] ? g_census_name[b] : "?",
-                               b >= TURN_GUEST ? " (the layer's)" : "", (double)g_census_calls[b] / f);
+        at += mg_put(line + at, sizeof(line) - at, "%s %s%s %.1f", k ? "," : "", g_census_name[b] ? g_census_name[b] : "?",
+                     b >= TURN_GUEST ? " (the layer's)" : "", (double)g_census_calls[b] / f);
     }
     mg_info("%s", line);
     mg_info("gl census: a frame's draws: %.1f of elements (%.1f of 16-bit indices, %.1f of bytes, %.1f of 32-bit; %.1f with the indices in the app's "
@@ -4005,13 +4005,13 @@ static void census_frame(void)
         if (b < 0) break;
         {
             const u32 key = CN.formats[b].key, kind = (key >> 10) & 3;
-            at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s x%u%s s%u o%u%s %.1f", k ? "," : "", census_type(key >> 16), (key >> 12) & 7,
-                                   kind == 1 ? " normalized" : kind == 2 ? " integer" : "", (key >> 8) & 3, (key >> 6) & 3, (key & 32) ? " app's memory" : "",
-                                   (double)CN.formats[b].n / f);
+            at += mg_put(line + at, sizeof(line) - at, "%s %s x%u%s s%u o%u%s %.1f", k ? "," : "", census_type(key >> 16), (key >> 12) & 7,
+                         kind == 1 ? " normalized" : kind == 2 ? " integer" : "", (key >> 8) & 3, (key >> 6) & 3, (key & 32) ? " app's memory" : "",
+                         (double)CN.formats[b].n / f);
         }
         CN.formats[b].n = 0;
     }
-    if (CN.formats_other) at += (size_t)snprintf(line + at, sizeof(line) - at, ", others %.1f", (double)CN.formats_other / f);
+    if (CN.formats_other) at += mg_put(line + at, sizeof(line) - at, ", others %.1f", (double)CN.formats_other / f);
     mg_info("%s", line);
     memset(g_census_calls, 0, sizeof(g_census_calls));
     memset(&CN, 0, sizeof(CN));
@@ -4620,7 +4620,7 @@ static void swaps_count(const surface *w)
         for (i = 0; i < 6; i++) {
             if (!g_swaps[i].window) continue;
             if (g_swaps[i].n && k < sizeof(line) - 60)
-                k += (size_t)snprintf(line + k, sizeof(line) - k, "%s%dx%d %.1f a second", k ? ", " : "", g_swaps[i].w, g_swaps[i].h, g_swaps[i].n / secs);
+                k += mg_put(line + k, sizeof(line) - k, "%s%dx%d %.1f a second", k ? ", " : "", g_swaps[i].w, g_swaps[i].h, g_swaps[i].n / secs);
             if (!g_swaps[i].n) g_swaps[i].window = NULL;
             g_swaps[i].n = 0;
         }
@@ -7638,19 +7638,19 @@ static void td_program(u32 program, const char *call, int nth)
                 if (td_say()) mg_info("%s ...", line);
                 used = (size_t)snprintf(line, sizeof(line), "gl: draw: program %u %s (%s), on:", (unsigned)program, name, tname);
             }
-            used += (size_t)snprintf(line + used, sizeof(line) - used, " (");
+            used += mg_put(line + used, sizeof(line) - used, " (");
             if (ints) {
                 i32 v[16];
                 memset(v, 0, sizeof(v));
                 uniform_iv(program, loc, v);
-                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += (size_t)snprintf(line + used, sizeof(line) - used, "%s%d", k ? " " : "", (int)v[k]);
+                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += mg_put(line + used, sizeof(line) - used, "%s%d", k ? " " : "", (int)v[k]);
             } else {
                 float v[16];
                 memset(v, 0, sizeof(v));
                 uniform_fv(program, loc, v);
-                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += (size_t)snprintf(line + used, sizeof(line) - used, "%s%g", k ? " " : "", (double)v[k]);
+                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += mg_put(line + used, sizeof(line) - used, "%s%g", k ? " " : "", (double)v[k]);
             }
-            used += (size_t)snprintf(line + used, sizeof(line) - used, ")");
+            used += mg_put(line + used, sizeof(line) - used, ")");
         }
         if (!target && td_say()) mg_info("%s", line);
     }
@@ -7753,13 +7753,13 @@ static void td_state(u32 program, const td_call *c)
             if (!type) continue;
             fb_param(0x8CA9, k_at[k].at, 0x8CD1, &obj);
             if (type == 0x1702) fb_param(0x8CA9, k_at[k].at, 0x8CD2, &level);
-            used += (size_t)snprintf(line + used, sizeof(line) - used, "; %s: %s #%d%s", k_at[k].name, type == 0x1702 ? "texture" : type == 0x8D41 ? "renderbuffer" : "?",
-                                     (int)obj, type == 0x1702 ? (level ? " (not level 0)" : "") : "");
+            used += mg_put(line + used, sizeof(line) - used, "; %s: %s #%d%s", k_at[k].name, type == 0x1702 ? "texture" : type == 0x8D41 ? "renderbuffer" : "?",
+                           (int)obj, type == 0x1702 ? (level ? " (not level 0)" : "") : "");
         }
         {
             i32 db = 0;
             get(0x8825, &db);
-            used += (size_t)snprintf(line + used, sizeof(line) - used, "; draw buffer 0: 0x%x", (unsigned)db);
+            used += mg_put(line + used, sizeof(line) - used, "; draw buffer 0: 0x%x", (unsigned)db);
         }
     }
     {
@@ -7773,7 +7773,7 @@ static void td_state(u32 program, const td_call *c)
         fb_param(0x8CA9, sat, 0x8CD0, &dtype);
         if (dtype) fb_param(0x8CA9, sat, 0x2217, &sbits);
         get_floatv(0x0B73, &clear);
-        used += (size_t)snprintf(line + used, sizeof(line) - used, "; %d bits of depth, %d of stencil, depth cleared to %g", (int)dbits, (int)sbits, (double)clear);
+        used += mg_put(line + used, sizeof(line) - used, "; %d bits of depth, %d of stencil, depth cleared to %g", (int)dbits, (int)sbits, (double)clear);
     }
     get(0x0BA2, vp);
     get(0x0C10, sc);
@@ -8277,8 +8277,8 @@ static bool binary_key(u8 key[16])
             return false;
         }
         at = strlen(text);
-        for (i = 0; on && on[i] && at < sizeof(text); i++) at += (size_t)snprintf(text + at, sizeof(text) - at, " +%s", on[i]);
-        for (i = 0; k_app_features_off[i] && at < sizeof(text); i++) at += (size_t)snprintf(text + at, sizeof(text) - at, " -%s", k_app_features_off[i]);
+        for (i = 0; on && on[i] && at < sizeof(text); i++) at += mg_put(text + at, sizeof(text) - at, " +%s", on[i]);
+        for (i = 0; k_app_features_off[i] && at < sizeof(text); i++) at += mg_put(text + at, sizeof(text) - at, " -%s", k_app_features_off[i]);
         if (at > sizeof(text) - 1) at = sizeof(text) - 1;
         for (round = 0; round < 4; round++) {
             u32 hash = 2166136261u ^ (0x9E3779B9u * (u32)(round + 1));
@@ -8752,6 +8752,20 @@ static int unpack_kinds(void)
 }
 
 /*
+ * The errors the app's own calls left to be asked for go before a picture is put on its texture, as Android's GLConsumer has it (bindTextureImageLocked): they are not the
+ * picture's. An app that makes one with each picture it draws, and asks for none, saw no film at all (the data app's codec-gl on an HP Elite x3: the first picture alone).
+ */
+static void errors_gone(void)
+{
+    typedef u32 (*fn_error)(void);
+    fn_error error = A(fn_error, "glGetError");
+    u32 e;
+    int n;
+    for (n = 0; n < 16 && error && (e = error()) != 0; n++)
+        if (!n) mg_note_once("egl: OpenGL error 0x%x was left by the app's own calls as a picture for its texture came: let go of, as on Android", (unsigned)e);
+}
+
+/*
  * A picture with a side under 32 for a driver that loses it: a BlackBerry's (Adreno 225) keeps so small a texture where it keeps the small levels of others, and an EGL image of it reads
  * nothing, or what lies there of another (probe/extimage.c of megler-bb10: 8x8, 16x16, 33x5 empty, 32x32 right). Each of its pixels is there so many times over, then, that no side is
  * under 32: whoever draws the texture, by coordinates from 0 to 1, sees the same. NULL where the picture is right as it is; *w and *h the size of what is answered.
@@ -8821,8 +8835,7 @@ static bool external_upload(u32 external, u32 *helper, void **image, int *helper
     u8 *big;
     if (!get || !gen || !bind || !param || !storei || !tex_image || !sub_image || !create_image || !target || !current || !rgba || w <= 0 || h <= 0) return false;
     if ((big = external_widened(rgba, &w, &h)) != NULL) rgba = big;
-    /* (What the app's own calls left to be asked for goes first, as Android's GLConsumer has it: it is not this frame's.) */
-    if (error) for (kinds = 0; kinds < 16 && error(); kinds++) { }
+    errors_gone();
     kinds = unpack_kinds();
     get(BINDING_2D, &was_2d);
     if (kinds > 1) get(UNPACK_BUFFER_BINDING, &was_buffer);
@@ -8941,6 +8954,7 @@ bool mg_egl_external_picture(u32 external, mg_ahb *b)
     d = current_display && current_display() ? current_display() : g_display;
     image = mg_egl_ahb_image(b, d);
     if (image) {
+        errors_gone();
         get(BINDING_EXTERNAL, &was);
         bind(TEXTURE_EXTERNAL, external);
         target(TEXTURE_EXTERNAL, image);
@@ -9936,7 +9950,7 @@ static int vtf_attr_checks(const dc_gl *g, void (*say)(void *user, const char *l
                 int c;
                 for (c = 0; c < 3; c++)
                     if (px[l * 4 + c] + 2 < want[c] || px[l * 4 + c] > want[c] + 2) bad = true;
-                used += (size_t)snprintf(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px[l * 4], px[l * 4 + 1], px[l * 4 + 2], px[l * 4 + 3]);
+                used += mg_put(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px[l * 4], px[l * 4 + 1], px[l * 4 + 2], px[l * 4 + 3]);
             }
             if (e) bad = true;
             if (bad) wrong++;
@@ -10022,7 +10036,7 @@ static int vtf_lod_check(const dc_gl *g, void (*say)(void *user, const char *lin
             for (c = 0; c < 3; c++)
                 if (px4[c] + 2 < want[c] || px4[c] > want[c] + 2) bad = true;
         }
-        used += (size_t)snprintf(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px4[0], px4[1], px4[2], px4[3]);
+        used += mg_put(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px4[0], px4[1], px4[2], px4[3]);
     }
     {
         char line[700];
@@ -10328,9 +10342,9 @@ static int land_state(const dc_gl *g, void (*say)(void *user, const char *line),
         }
         used = (size_t)snprintf(line, sizeof(line), "gles-landscape-state-depth-%s: no depth test, the depth by LOD:", way ? "frag" : "vs");
         for (lod = 0; lod < 4; lod++)
-            used += (size_t)snprintf(line + used, sizeof(line) - used, " LOD %d %.1f%% of the picture, depth %.5f to %.5f (mean %.5f), at 0 %.0f;", lod,
-                                     count[lod] * 100.0 / ((double)W * H), count[lod] ? lo[lod] : 0.0, count[lod] ? hi[lod] : 0.0,
-                                     count[lod] ? sum[lod] / count[lod] : 0.0, zero[lod]);
+            used += mg_put(line + used, sizeof(line) - used, " LOD %d %.1f%% of the picture, depth %.5f to %.5f (mean %.5f), at 0 %.0f;", lod,
+                           count[lod] * 100.0 / ((double)W * H), count[lod] ? lo[lod] : 0.0, count[lod] ? hi[lod] : 0.0,
+                           count[lod] ? sum[lod] / count[lod] : 0.0, zero[lod]);
         snprintf(line + used, sizeof(line) - used, " glGetError 0x%x", (unsigned)g->GetError());
         say(user, line);
     }

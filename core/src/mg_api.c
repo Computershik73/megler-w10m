@@ -306,7 +306,12 @@ u64 mg_mem_told(void)
     const u64 told = told_by_flag();
     if (told) return told;
     {
+#if defined(__APPLE__)
+        /* (iOS has no number for a process: its limit goes with what is free. The machine's memory, then, as Android says it.) */
+        const u64 limit = 0, physical = mg_mem_physical();
+#else
         const u64 limit = mg_mem_limit(), physical = mg_mem_physical();
+#endif
         return physical && (!limit || limit > physical) ? physical : limit;
     }
 }

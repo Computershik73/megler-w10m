@@ -1116,6 +1116,14 @@ void *mg_mem_alloc(size_t size)
     places_await();
     return valloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 }
+
+void *mg_mem_alloc_paged(size_t size, const char *dir)
+{
+    (void)size;
+    (void)dir;
+    return NULL;
+}
+void mg_mem_paged_stats(u64 *bytes, u64 *in_memory) { *bytes = *in_memory = 0; }
 void *mg_mem_alloc_watched(size_t size)
 {
     places_await();
@@ -2001,9 +2009,9 @@ static void fast_cores_ask(void)
                 if (cls > best) best = cls;
                 if (cls < worst) worst = cls;
                 if (used + 40 < sizeof(said))
-                    used += (size_t)snprintf(said + used, sizeof(said) - used, "%s%u class %u%s%s", used ? ", " : "",
-                                             (unsigned)buf[at + 14], (unsigned)cls, flags & 1 ? " parked" : "",
-                                             flags & 2 ? " allocated" : "");
+                    used += mg_put(said + used, sizeof(said) - used, "%s%u class %u%s%s", used ? ", " : "",
+                                   (unsigned)buf[at + 14], (unsigned)cls, flags & 1 ? " parked" : "",
+                                   flags & 2 ? " allocated" : "");
             }
             at += len;
         }
@@ -2174,15 +2182,15 @@ bool mg_host_core_clocks(char *out, size_t size)
             }
         }
         if (mhz)
-            at += (size_t)snprintf(out + at, size - at, "%score %lu %lu MHz (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
-                                   (unsigned long)cores[i].number, (unsigned long)mhz, (unsigned long)cores[i].current_mhz,
-                                   (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
-                                   (unsigned long)cores[i].current_idle_state);
+            at += mg_put(out + at, size - at, "%score %lu %lu MHz (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
+                         (unsigned long)cores[i].number, (unsigned long)mhz, (unsigned long)cores[i].current_mhz,
+                         (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
+                         (unsigned long)cores[i].current_idle_state);
         else
-            at += (size_t)snprintf(out + at, size - at, "%score %lu not measured (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
-                                   (unsigned long)cores[i].number, (unsigned long)cores[i].current_mhz,
-                                   (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
-                                   (unsigned long)cores[i].current_idle_state);
+            at += mg_put(out + at, size - at, "%score %lu not measured (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
+                         (unsigned long)cores[i].number, (unsigned long)cores[i].current_mhz,
+                         (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
+                         (unsigned long)cores[i].current_idle_state);
     }
     return true;
 }
@@ -2216,8 +2224,8 @@ static void fast_mask_ask(void)
     for (i = 0; i < n; i++)
         if (cores[i].max_mhz == best && cores[i].number < n) {
             g_fast_mask |= (DWORD_PTR)1 << cores[i].number;
-            used += (size_t)snprintf(said + used, used < sizeof(said) ? sizeof(said) - used : 0, "%s%lu", used ? ", " : "",
-                                     (unsigned long)cores[i].number);
+            used += mg_put(said + used, used < sizeof(said) ? sizeof(said) - used : 0, "%s%lu", used ? ", " : "",
+                           (unsigned long)cores[i].number);
         }
     g_any_mask = n >= sizeof(DWORD_PTR) * 8 ? ~(DWORD_PTR)0 : (((DWORD_PTR)1 << n) - 1);
     if (!g_fast_logical) g_fast_logical = g_fast_mask;
@@ -2406,9 +2414,9 @@ static void mask_text(DWORD_PTR mask, char *out, size_t size)
             continue;
         }
         for (j = i; j + 1 < sizeof(DWORD_PTR) * 8 && (mask >> (j + 1) & 1); j++) { }
-        if (j >= i + 2) at += (size_t)snprintf(out + at, size - at, "%s%lu-%lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
-        else if (j == i + 1) at += (size_t)snprintf(out + at, size - at, "%s%lu, %lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
-        else at += (size_t)snprintf(out + at, size - at, "%s%lu", at ? ", " : "", (unsigned long)i);
+        if (j >= i + 2) at += mg_put(out + at, size - at, "%s%lu-%lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
+        else if (j == i + 1) at += mg_put(out + at, size - at, "%s%lu, %lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
+        else at += mg_put(out + at, size - at, "%s%lu", at ? ", " : "", (unsigned long)i);
         i = j + 1;
     }
 }
@@ -2519,18 +2527,18 @@ bool mg_host_power_state(char *out, size_t size)
     memset(&ps, 0, sizeof(ps));
     if (status && status(&ps)) {
         /* (BatteryFlag: 8 charging, 128 no battery, 255 not known.) */
-        if (ps.flag != 255 && (ps.flag & 128)) at += (size_t)snprintf(out + at, size - at, "no battery");
-        else if (ps.percent <= 100) at += (size_t)snprintf(out + at, size - at, "battery %u %%", (unsigned)ps.percent);
-        else at += (size_t)snprintf(out + at, size - at, "battery not known");
-        if (ps.flag != 255 && (ps.flag & 8)) at += (size_t)snprintf(out + at, size - at, ", charging");
-        if (ps.ac == 1) at += (size_t)snprintf(out + at, size - at, ", on the charger");
-        else if (ps.ac == 0) at += (size_t)snprintf(out + at, size - at, ", not on the charger");
-        at += (size_t)snprintf(out + at, size - at, ", battery saver %s", ps.saver & 1 ? "on" : "off");
+        if (ps.flag != 255 && (ps.flag & 128)) at += mg_put(out + at, size - at, "no battery");
+        else if (ps.percent <= 100) at += mg_put(out + at, size - at, "battery %u %%", (unsigned)ps.percent);
+        else at += mg_put(out + at, size - at, "battery not known");
+        if (ps.flag != 255 && (ps.flag & 8)) at += mg_put(out + at, size - at, ", charging");
+        if (ps.ac == 1) at += mg_put(out + at, size - at, ", on the charger");
+        else if (ps.ac == 0) at += mg_put(out + at, size - at, ", not on the charger");
+        at += mg_put(out + at, size - at, ", battery saver %s", ps.saver & 1 ? "on" : "off");
     }
     if (at < size && parked_now(&parked)) {
         char which[96];
         mask_text(parked, which, sizeof(which));
-        at += (size_t)snprintf(out + at, size - at, "%sparked now: %s", at ? "; " : "", parked ? which : "none");
+        at += mg_put(out + at, size - at, "%sparked now: %s", at ? "; " : "", parked ? which : "none");
     }
     return at > 0;
 }
@@ -2570,7 +2578,7 @@ bool mg_host_core_busy(char *out, size_t size)
             const LONGLONG idle = now[i].idle.QuadPart - before[i].idle.QuadPart;
             const LONGLONG all = (now[i].kernel.QuadPart - before[i].kernel.QuadPart) + (now[i].user.QuadPart - before[i].user.QuadPart);
             const double busy = all > 0 ? 100.0 * (double)(all - idle) / (double)all : 0.0;
-            at += (size_t)snprintf(out + at, size - at, "%score %lu %.0f %%", i ? ", " : "", (unsigned long)i, busy < 0 ? 0.0 : busy);
+            at += mg_put(out + at, size - at, "%score %lu %.0f %%", i ? ", " : "", (unsigned long)i, busy < 0 ? 0.0 : busy);
         }
     }
     memcpy(before, now, sizeof(now[0]) * n);
@@ -5132,11 +5140,23 @@ void mg_host_exception_counts(u32 out[MG_EXC_KINDS])
 /* Set in a copy the fork probe makes (mg_host_fork_win32.c): no guest code runs there, and its exceptions are its own. */
 extern volatile LONG mg_host_probe_copy;
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+/* The core's tests under AddressSanitizer: what it notes of each eight bytes lies in 16 TB from here, given room by its own handler, after this one, as it is touched. */
+extern uintptr_t __asan_shadow_memory_dynamic_address;
+#define ASAN_OWN(er) ((er)->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && (er)->NumberParameters >= 2 && \
+                      (er)->ExceptionInformation[1] - __asan_shadow_memory_dynamic_address < ((ULONG_PTR)1 << 44))
+#endif
+#endif
+#if !defined(ASAN_OWN)
+#define ASAN_OWN(er) 0
+#endif
+
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
 {
     mg_fault f;
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    if (mg_host_probe_copy) return EXCEPTION_CONTINUE_SEARCH;
+    if (mg_host_probe_copy || ASAN_OWN(er)) return EXCEPTION_CONTINUE_SEARCH;
     {
         const DWORD c = er->ExceptionCode;
         InterlockedIncrement(&g_exceptions[c == EXCEPTION_ACCESS_VIOLATION || c == EXCEPTION_IN_PAGE_ERROR ? MG_EXC_ACCESS
@@ -8957,7 +8977,7 @@ static void dl_missing_imports(const wchar_t *name, char *out, size_t cap)
         if (!m) {
             DWORD e = GetLastError();
             if (listed++ < 8 && o < cap)
-                o += (size_t)snprintf(out + o, cap - o, "%s%s (error %lu)", o ? ", " : "; this process cannot have ", dll, (unsigned long)e);
+                o += mg_put(out + o, cap - o, "%s%s (error %lu)", o ? ", " : "; this process cannot have ", dll, (unsigned long)e);
             continue;
         }
         /* Its functions asked for by name (OriginalFirstThunk's list, else FirstThunk's), each looked for in what loaded. */
@@ -8973,7 +8993,7 @@ static void dl_missing_imports(const wchar_t *name, char *out, size_t cap)
             if (im->pe64 ? (hi & 0x80000000u) : (lo & 0x80000000u)) continue;          /* asked for by ordinal */
             dl_read_string(f, dl_file_at(im, lo + 2), fn, sizeof(fn));
             if (fn[0] && !GetProcAddress(m, fn) && listed++ < 8 && o < cap)
-                o += (size_t)snprintf(out + o, cap - o, "%s%s!%s", o ? ", " : "; this process cannot have ", dll, fn);
+                o += mg_put(out + o, cap - o, "%s%s!%s", o ? ", " : "; this process cannot have ", dll, fn);
         }
         FreeLibrary(m);
     }
@@ -9524,7 +9544,7 @@ bool mg_host_probe_breakpoints(char *out, size_t size)
                 one[1] = 0;
                 RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 3, one);
             } else if (used + 4 < sizeof(list)) {
-                used += (size_t)snprintf(list + used, sizeof(list) - used, "%s%d", used ? " " : "", k);
+                used += mg_put(list + used, sizeof(list) - used, "%s%d", used ? " " : "", k);
             }
         }
         snprintf(out + n, size - n, "The slots that stop a thread: %s (of %d in the context; the loader uses %d).", used ? list : "none",
@@ -9578,7 +9598,7 @@ static LONG bp_check(void)
         }
         if (!code) code = g_bp_code;
         if (!gap) lead++;
-        if (used + 4 < sizeof(list)) used += (size_t)snprintf(list + used, sizeof(list) - used, "%s%ld", used ? " " : "", (long)k);
+        if (used + 4 < sizeof(list)) used += mg_put(list + used, sizeof(list) - used, "%s%ld", used ? " " : "", (long)k);
     }
     RemoveVectoredExceptionHandler(handler);
     if (lead) {

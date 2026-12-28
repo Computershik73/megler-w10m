@@ -11,6 +11,9 @@
 #   dev_get REMOTE LOCAL        copy a file back
 #
 # MEGLER_DEVICE_HOST, when set (an address on Wi-Fi), is used instead of USB.
+# With several devices on USB: the one whose serial number (ios-usbmux.py list)
+# is MEGLER_DEVICE_SERIAL, or the first line of build/ios-device-serial; with
+# neither, the first found.
 
 _DEV_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _DEV_PY="${MEGLER_WIN_PYTHON:-/mnt/c/Python314/python.exe}"
@@ -23,7 +26,8 @@ if [ -n "${MEGLER_DEVICE_HOST:-}" ]; then
   _DEV_HOST="$MEGLER_DEVICE_HOST"
 else
   _DEV_HOST=device
-  _DEV_OPTS+=(-o "ProxyCommand=$_DEV_PY -u $_DEV_MUX stdio 22")
+  _DEV_SERIAL="${MEGLER_DEVICE_SERIAL:-$(head -1 "$_DEV_ROOT/build/ios-device-serial" 2>/dev/null | tr -d '\r')}"
+  _DEV_OPTS+=(-o "ProxyCommand=$_DEV_PY -u $_DEV_MUX stdio 22 $_DEV_SERIAL")
 fi
 
 dev_ssh() { ssh "${_DEV_OPTS[@]}" "$_DEV_HOST" "$@"; }

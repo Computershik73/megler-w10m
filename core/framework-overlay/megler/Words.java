@@ -21,6 +21,8 @@ public final class Words {
         { "Add %s account", "Добавить аккаунт %s", "%s-Konto hinzufügen", "Añadir cuenta de %s", "Ajouter un compte %s", "Adicionar conta do %s", "Thêm tài khoản %s", "添加 %s 帐号" },
         { "Add account", "Добавить аккаунт", "Konto hinzufügen", "Añadir cuenta", "Ajouter un compte", "Adicionar conta", "Thêm tài khoản", "添加帐号" },
         { "Choose an account", "Выберите аккаунт", "Konto auswählen", "Elige una cuenta", "Sélectionner un compte", "Escolha uma conta", "Chọn tài khoản", "选择帐号" },
+        { "Signing in to Google…", "Выполняется вход в Google…", "Anmeldung bei Google…", "Iniciando sesión en Google…", "Connexion à Google…", "Fazendo login no Google…", "Đang đăng nhập vào Google…", "正在登录 Google…" },
+        { "Adding an account…", "Добавление аккаунта…", "Konto wird hinzugefügt…", "Añadiendo una cuenta…", "Ajout d'un compte…", "Adicionando uma conta…", "Đang thêm tài khoản…", "正在添加帐号…" },
         { "Ringtones", "Рингтоны", "Klingeltöne", "Tonos de llamada", "Sonneries", "Toques", "Nhạc chuông", "铃声" },
         { "Notification sounds", "Звуки уведомлений", "Benachrichtigungstöne", "Sonidos de notificación", "Sons de notification", "Sons de notificação", "Âm thanh thông báo", "通知提示音" },
         { "Alarm sounds", "Сигналы будильника", "Wecktöne", "Sonidos de alarma", "Sons de l'alarme", "Sons do alarme", "Âm thanh báo thức", "闹钟提示音" },

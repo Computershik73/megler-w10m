@@ -813,12 +813,12 @@ static void starts_priority_text(const start_steps *w, char *out, size_t size)
     if (!w->ran_known || at >= size) return;
     for (i = 0; i < MG_PRIO_RAN; i++) cycles += w->ran[i];
     if (w->all)
-        at += (size_t)snprintf(out + at, size - at, "; meanwhile the cores %.0f%% idle, the process %.0f%% of them", 100.0 * (double)w->idle / (double)w->all,
-                               100.0 * (double)w->proc / (double)w->all);
+        at += mg_put(out + at, size - at, "; meanwhile the cores %.0f%% idle, the process %.0f%% of them", 100.0 * (double)w->idle / (double)w->all,
+                     100.0 * (double)w->proc / (double)w->all);
     if (!cycles || at >= size) return;
-    at += (size_t)snprintf(out + at, size - at, "; the layer's threads' cycles");
+    at += mg_put(out + at, size - at, "; the layer's threads' cycles");
     for (i = MG_PRIO_RAN - 1; i >= 0 && at < size; i--)
-        if (w->ran[i] * 200 >= cycles) at += (size_t)snprintf(out + at, size - at, " %s %.0f%%", names[i], 100.0 * (double)w->ran[i] / (double)cycles);
+        if (w->ran[i] * 200 >= cycles) at += mg_put(out + at, size - at, " %s %.0f%%", names[i], 100.0 * (double)w->ran[i] / (double)cycles);
 }
 
 void mg_dvm_thread_starts_say(void)
@@ -2169,7 +2169,7 @@ N(VMRuntime_bootClassPath)
     size_t k = 0;
     int n = boot_jars(jars, 8), i;
     text[0] = 0;
-    for (i = 0; i < n; i++) k += (size_t)snprintf(text + k, sizeof(text) - k, "%s%s", i ? ":" : "", jars[i]);
+    for (i = 0; i < n; i++) k += mg_put(text + k, sizeof(text) - k, "%s%s", i ? ":" : "", jars[i]);
     c->ret.l = mg_dvm_new_string(text);
 }
 

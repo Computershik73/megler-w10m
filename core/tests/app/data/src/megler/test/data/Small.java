@@ -363,6 +363,44 @@ final class Small {
         said.append(' ').append(files.getMethod("isApkVeritySupported").invoke(a.getSystemService(files)));
         return said.toString();
     }
+    /**
+     * A FrameLayout whose foreground has a padding of its own: a child is set in by the larger of that and the layout's own, not by both (it is measured by the layout's own alone, as one child is
+     * on Android: 94 high); and what an app says of a view to a screen reader, kept.
+     */
+    static String foreground(Activity a) throws Exception {
+        android.widget.FrameLayout f = new android.widget.FrameLayout(a);
+        f.setPadding(10, 3, 10, 3);
+        f.setForeground(new android.graphics.drawable.ColorDrawable(0) {
+            @Override public boolean getPadding(android.graphics.Rect r) { r.set(4, 8, 4, 8); return true; }
+        });
+        f.setForegroundGravity(android.view.Gravity.CENTER);
+        f.setForegroundGravity(android.view.Gravity.FILL);
+        android.view.View v = new android.view.View(a);
+        f.addView(v, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        final int hundred = android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY);
+        f.measure(hundred, hundred);
+        f.layout(0, 0, 100, 100);
+        StringBuilder said = new StringBuilder().append(v.getLeft()).append(' ').append(v.getTop()).append(' ').append(v.getRight()).append(' ').append(v.getBottom());
+        for (String what : new String[] { "AccessibilityHeading", "ScreenReaderFocusable" }) {
+            java.lang.reflect.Method is = android.view.View.class.getMethod("is" + what);
+            said.append(' ').append(is.invoke(v));
+            android.view.View.class.getMethod("set" + what, boolean.class).invoke(v, true);
+            said.append(' ').append(is.invoke(v));
+        }
+        return said.toString();
+    }
+    /** One modem and one SIM, by every way to ask; and what this process has in memory: some megabytes, by whichever of Debug's words, and nothing of another's. */
+    static String phoneAndMemory(Activity a) throws Exception {
+        final android.telephony.TelephonyManager t = (android.telephony.TelephonyManager) a.getSystemService(Activity.TELEPHONY_SERVICE);
+        final StringBuilder said = new StringBuilder();
+        for (String what : new String[] { "getPhoneCount", "getSimCount", "getActiveModemCount", "getSupportedModemCount", "getMaxNumberOfSimultaneouslyActiveSims", "isMultiSimSupported" })
+            said.append(android.telephony.TelephonyManager.class.getMethod(what).invoke(t)).append(' ');
+        final android.os.Debug.MemoryInfo m = new android.os.Debug.MemoryInfo();
+        final java.lang.reflect.Method of = android.os.Debug.class.getMethod("getMemoryInfo", int.class, android.os.Debug.MemoryInfo.class);
+        final long pss = android.os.Debug.getPss();
+        said.append(of.invoke(null, android.os.Process.myPid(), m)).append(' ').append(of.invoke(null, 1, new android.os.Debug.MemoryInfo())).append(' ');
+        return said.append(pss > 3000 && pss < 4000000).append(' ').append(Math.abs(m.getTotalPss() - pss) < 60000).toString();
+    }
     /** What the phone's motor is asked for: the test beside reads "shell: vibrate <ms>" (mg_java_tests.c, vibrations). */
     static String vibration(Activity a) throws Exception {
         final StringBuilder said = new StringBuilder();
@@ -378,7 +416,7 @@ final class Small {
         v.cancel();
         // One takes the place of another, and what cannot be is refused as Android refuses it, or said in the log alone.
         v.vibrate(new long[] { 0, 4000 }, 0);
-        Thread.sleep(50);
+        Thread.sleep(300);      // (Its own thread asks for it: on a machine with every core busy, not within 50 ms.)
         v.vibrate(new long[] { 100, 71 }, -1);
         Thread.sleep(300);
         v.vibrate(0);

@@ -165,6 +165,17 @@ MG_HOSTAPI void *mg_mem_alloc_watched(size_t size);
  * not walked): the caller makes it as before. Released with mg_mem_release.
  */
 MG_HOSTAPI void *mg_mem_alloc_fit(size_t size, bool watched);
+/*
+ * mg_mem_alloc's memory, zero to begin with, behind a file of the process's own in the folder `dir`, whose name is gone as
+ * soon as it is made (so its room on the disk is given back however the process ends): the system writes such pages out
+ * where memory runs short, and reads them back when they are next used. For what is made once, lasts, and is seldom looked
+ * at: iOS has no swap, so anonymous memory stays in memory for good there (host/mg_host_darwin.c). NULL on a host whose
+ * system does that for any memory, or that was not tried on (Windows, POSIX), and where the file could not be made or grown:
+ * the caller makes it as before. Released with mg_mem_release (its part of the file stays).
+ */
+MG_HOSTAPI void *mg_mem_alloc_paged(size_t size, const char *dir);
+/* How much of it there is, in bytes, and how much of that is in memory now. */
+MG_HOSTAPI void mg_mem_paged_stats(u64 *bytes, u64 *in_memory);
 /* For the tests: the free stretches looked at only within [lo, hi), on any host (NULL, NULL: the whole space, a 32-bit host's alone), and those known forgotten. */
 MG_HOSTAPI void mg_mem_fit_window(void *lo, void *hi);
 /* Why the host's last call on this thread failed, as the host numbers it (GetLastError, errno): for the log. */
@@ -733,8 +744,20 @@ typedef struct mg_cond { void *cv; } mg_cond;         /* CONDITION_VARIABLE */
 #else
 typedef struct mg_lock { pthread_mutex_t m; const mg_thread *volatile owner; const char *name; } mg_lock;
 typedef struct mg_cond { pthread_cond_t c; bool monotonic; } mg_cond;
-#define MG_LOCK_INIT { PTHREAD_MUTEX_INITIALIZER, 0, 0 }
-#define MG_LOCK_NAMED(n) { PTHREAD_MUTEX_INITIALIZER, 0, n }
+/*
+ * iOS's own mutex is a fair one: let go of, it is handed to the thread that has waited longest, and a thread that comes for it
+ * meanwhile waits behind them though nobody runs with it -- each taking of a lock several threads want is a switch of threads.
+ * Twelve threads at one took it 53,000 times a second on the iPad 2 with 51,000 switches, a first-fit one -- whoever is there
+ * first has it, as elsewhere -- 332,000 times with 800; and the Java heap's lock in Play Store was so, 25,000 switches a
+ * second. This is Apple's PTHREAD_FIRSTFIT_MUTEX_INITIALIZER, there since iOS 5, which its public headers leave out.
+ */
+#if defined(__APPLE__)
+#define MG_MUTEX_INIT { 0x32AAABA3, { 0 } }
+#else
+#define MG_MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+#endif
+#define MG_LOCK_INIT { MG_MUTEX_INIT, 0, 0 }
+#define MG_LOCK_NAMED(n) { MG_MUTEX_INIT, 0, n }
 #define MG_COND_INIT { PTHREAD_COND_INITIALIZER, false }
 #endif
 

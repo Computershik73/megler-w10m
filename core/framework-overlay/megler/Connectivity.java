@@ -103,8 +103,15 @@ public final class Connectivity {
             } else if (transport == ETHERNET) {
                 c.addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET).setLinkDownstreamBandwidthKbps(100000).setLinkUpstreamBandwidthKbps(100000);
             } else {
-                c.addTransportType(NetworkCapabilities.TRANSPORT_WIFI).setLinkDownstreamBandwidthKbps(100000).setLinkUpstreamBandwidthKbps(50000).setSignalStrength(-50);
+                c.addTransportType(NetworkCapabilities.TRANSPORT_WIFI).setLinkDownstreamBandwidthKbps(100000).setLinkUpstreamBandwidthKbps(50000).setSignalStrength(-50)
+                 .meglerOfWifi(false);
             }
+            return c;
+        }
+        /** As a callback is told them: with the Wi-Fi network's name too where it asked for that (NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)). */
+        NetworkCapabilities capabilities(ConnectivityManager.NetworkCallback callback) {
+            NetworkCapabilities c = capabilities();
+            if (wifi() && (callback.meglerFlags & ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) != 0) c.meglerOfWifi(true);
             return c;
         }
 
@@ -362,7 +369,7 @@ public final class Connectivity {
     /* Each under sRegistrations' lock, so that what one callback is told comes in the order it was decided. */
     private static void postAvailable(final Registration g, State s, LinkProperties links) {
         final Network n = s.network();
-        final NetworkCapabilities c = s.capabilities();
+        final NetworkCapabilities c = s.capabilities(g.callback);
         final LinkProperties p = new LinkProperties(links);
         g.handler.post(() -> {
             if (!registered(g)) return;
@@ -375,7 +382,7 @@ public final class Connectivity {
 
     private static void postCapabilities(final Registration g, State s) {
         final Network n = s.network();
-        final NetworkCapabilities c = s.capabilities();
+        final NetworkCapabilities c = s.capabilities(g.callback);
         g.handler.post(() -> { if (registered(g)) g.callback.onCapabilitiesChanged(n, c); });
     }
 
@@ -393,6 +400,7 @@ public final class Connectivity {
         State was = new State(before), now = now();
         int available = 0, lost = 0, capabilities = 0;
         synchronized (sLinksLock) { sLinks = null; }
+        Wifi.forget();
         final LinkProperties links = now.linkProperties();
         synchronized (sRegistrations) {
             for (Registration g : new ArrayList<>(sRegistrations)) {

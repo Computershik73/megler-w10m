@@ -396,9 +396,11 @@ final class Edges {
                 if (!green(shot(s)).equals("none") && now < 20000) { gone(bad, d, s, v, since, times); return; }
                 is(bad, times == 0 ? "gone again, not at once" : "after a scroll too", "true", String.valueOf(now > (times == 0 ? 1200 : 380) && now < 20000));
                 if (times == 0) {
+                    // (From before the scroll: the picture taken of it is of the bar's own time, and on a busy machine takes a good part of it.)
+                    final long scrolled = SystemClock.uptimeMillis();
                     s.scrollBy(0, 4);
                     is(bad, "back as it is scrolled", "94,1-100,26", green(shot(s)));
-                    gone(bad, d, s, v, SystemClock.uptimeMillis(), 1);
+                    gone(bad, d, s, v, scrolled, 1);
                     return;
                 }
                 runs(bad, d, v);

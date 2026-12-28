@@ -40,8 +40,12 @@
 #include "../ld/mg_ld_internal.h"
 #include "mg_shadow.h"
 #include "mg_stubs.h"
-#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+/* (Visual C++'s 32-bit ARM is Windows' alone, which has NEON always, and says so with no name.) */
+#if defined(__ARM_NEON__) || defined(__ARM_NEON) || (MG_ARCH_ARM32 && defined(_MSC_VER))
+#define PATCH_NEON 1
 #include <arm_neon.h>
+#else
+#define PATCH_NEON 0
 #endif
 
 /* (32-bit ARM's alone: x86/mg_patch_x86.c is the x86 processors'.) */
@@ -234,7 +238,7 @@ static bool is_cond_swp(u32 w)
  */
 static bool word_mark(u32 w) { return w == 0xEF000000u || w >> 8 == 0xFFFF0Fu || (w & 0x0FB00FF0u) == 0x01000090u; }
 
-#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#if PATCH_NEON
 static inline bool any_set(uint32x4_t r)
 {
     const uint32x2_t two = vorr_u32(vget_low_u32(r), vget_high_u32(r));
@@ -245,7 +249,7 @@ static inline bool any_set(uint32x4_t r)
 static size_t site_next(const u8 *b, size_t i, size_t size)
 {
     size_t m = i;
-#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#if PATCH_NEON
     const uint16x8_t read = vdupq_n_u16(0xEE1D), svc = vdupq_n_u16(0xDF00);
     for (; m + 64 <= size; m += 64) {
         const uint16x8_t a = vreinterpretq_u16_u8(vld1q_u8(b + m)), c = vreinterpretq_u16_u8(vld1q_u8(b + m + 16)), d = vreinterpretq_u16_u8(vld1q_u8(b + m + 32)),
@@ -265,7 +269,7 @@ static size_t site_next(const u8 *b, size_t i, size_t size)
 static size_t word_next(const u8 *b, size_t i, size_t size)
 {
     size_t m = i;
-#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#if PATCH_NEON
     const uint32x4_t svc = vdupq_n_u32(0xEF000000u), kuser = vdupq_n_u32(0x00FFFF0Fu), of_swp = vdupq_n_u32(0x0FB00FF0u), swp = vdupq_n_u32(0x01000090u);
     for (; m + 32 <= size; m += 32) {
         const uint32x4_t a = vreinterpretq_u32_u8(vld1q_u8(b + m)), c = vreinterpretq_u32_u8(vld1q_u8(b + m + 16));

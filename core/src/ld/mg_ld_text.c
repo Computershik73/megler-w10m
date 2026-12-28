@@ -2733,12 +2733,12 @@ bool mg_ld_text_describe(char *out, size_t cap)
     for (i = 0; i < n && used + 80 < cap; i++) {
         const mg_ld_text *b = best[i];
         u64 span = b->thi - b->tlo;
-        used += (size_t)snprintf(out + used, cap - used, "%s%s %u KB of %u KB %s%s, %d cop%s", i ? "; " : "", b->name,
-                                 (unsigned)(text_filled(b) >> 10), (unsigned)(span >> 10), b->shown ? "its own, the rest its file's" : "filled",
-                                 b->demand && !b->shown ? " as touched" : "", b->users, b->users == 1 ? "y" : "ies");
+        used += mg_put(out + used, cap - used, "%s%s %u KB of %u KB %s%s, %d cop%s", i ? "; " : "", b->name,
+                       (unsigned)(text_filled(b) >> 10), (unsigned)(span >> 10), b->shown ? "its own, the rest its file's" : "filled",
+                       b->demand && !b->shown ? " as touched" : "", b->users, b->users == 1 ? "y" : "ies");
         /* (What it would have taken, where a name was too long for the room: the end of that is what there is.) */
         if (used >= cap) used = cap - 1;
-        if (b->failures) used += (size_t)snprintf(out + used, cap - used, " (%d pages could not be read)", (int)b->failures);
+        if (b->failures) used += mg_put(out + used, cap - used, " (%d pages could not be read)", (int)b->failures);
         if (used >= cap) used = cap - 1;
     }
     mg_lock_release(&g_texts_lock);
@@ -2772,7 +2772,7 @@ static size_t explain_one(const char *what, mg_addr a, char *out, size_t cap)
             hi = g_ranges[i].hi;
         }
     if (!l && !listed) return 0;
-#define SAY(...) (used += (size_t)snprintf(out + used, used < cap ? cap - used : 0, __VA_ARGS__), used = used < cap ? used : cap)
+#define SAY(...) (used += mg_put(out + used, used < cap ? cap - used : 0, __VA_ARGS__), used = used < cap ? used : cap)
     if (l) {
         const mg_ld_text *t = l->text;
         size_t pi = (size_t)((a - (mg_addr)(l->base + t->tlo)) / MG_PAGE);
@@ -2815,7 +2815,7 @@ size_t mg_ld_text_explain(mg_addr address, mg_addr pc, bool write, bool exec, ch
     n = explain_one("the address", address, out, cap);
     if (pc && MG_ALIGN_DOWN(pc, (mg_addr)MG_PAGE) != MG_ALIGN_DOWN(address, (mg_addr)MG_PAGE)) n += explain_one("the pc", pc, out + n, cap - n);
     if (n && n + 80 < cap)
-        n += (size_t)snprintf(out + n, cap - n, "; the host said a %s, the address %s the pc", write ? "write" : exec ? "fetch" : "read",
-                              address == pc ? "is" : "is not");
+        n += mg_put(out + n, cap - n, "; the host said a %s, the address %s the pc", write ? "write" : exec ? "fetch" : "read",
+                    address == pc ? "is" : "is not");
     return n < cap ? n : cap - 1;
 }

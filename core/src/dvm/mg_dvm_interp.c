@@ -68,13 +68,13 @@ static MG_NOINLINE mg_dvm_frame *stack_full(mg_dvm_thread *t, mg_dvm_method *m, 
             size_t k = 0;
             int n, total, i;
             for (up = t->top, n = 0; up && n < 28 && k + 160 < sizeof(text); up = up->prev, n++)
-                k += (size_t)snprintf(text + k, sizeof(text) - k, "%s%s.%s", n ? " < " : "", up->m->cls->name, up->m->name);
+                k += mg_put(text + k, sizeof(text) - k, "%s%s.%s", n ? " < " : "", up->m->cls->name, up->m->name);
             /* The last ten frames of the walk to the bottom, in a ring: the outermost. */
             for (up = t->top, total = 0; up; up = up->prev, total++) ring[total % 10] = up;
             k = 0;
             outer[0] = 0;
             for (i = total < 10 ? 0 : total - 10; i < total && k + 160 < sizeof(outer); i++)
-                k += (size_t)snprintf(outer + k, sizeof(outer) - k, "%s%s.%s", k ? " < " : "", ring[i % 10]->m->cls->name, ring[i % 10]->m->name);
+                k += mg_put(outer + k, sizeof(outer) - k, "%s%s.%s", k ? " < " : "", ring[i % 10]->m->cls->name, ring[i % 10]->m->name);
             mg_dvm_thread_label(t, who, sizeof(who));
             mg_warn("dvm: the stack is full %d frames deep on %s, calling %s.%s; innermost first: %s", t->depth, who, m->cls->name, m->name, text);
             mg_warn("dvm: ... and its outermost frames, the last the bottom: %s", outer);
@@ -190,7 +190,7 @@ static void call_trace_bytes(const mg_jobj *a, char *out, size_t size)
     n = a->u.arr.len;
     shown = n < 24 ? n : 24;
     k = (size_t)snprintf(out, size, "[B of %u", (unsigned)n);
-    for (i = 0; i < shown && k + 4 < size; i++) k += (size_t)snprintf(out + k, size - k, "%s%02x", i ? "" : ": ", b[i]);
+    for (i = 0; i < shown && k + 4 < size; i++) k += mg_put(out + k, size - k, "%s%02x", i ? "" : ": ", b[i]);
     if (shown && k + shown + 6 < size) {
         out[k++] = ' ';
         out[k++] = '"';
@@ -217,9 +217,9 @@ static void call_trace_strings(const mg_dvm_method *m, const mg_dvm_reg *argv, u
             call_trace_text((mg_jobj *)argv[r], out + k, size - k);
             k += strlen(out + k);
         } else if (p - start == 1 && (*start == 'I' || *start == 'S' || *start == 'B')) {
-            k += (size_t)snprintf(out + k, size - k, " %d", (int)(i32)argv[r]);
+            k += mg_put(out + k, size - k, " %d", (int)(i32)argv[r]);
         } else if (p - start == 1 && *start == 'Z') {
-            k += (size_t)snprintf(out + k, size - k, " %s", argv[r] ? "true" : "false");
+            k += mg_put(out + k, size - k, " %s", argv[r] ? "true" : "false");
         } else if (p - start == 2 && start[0] == '[' && start[1] == 'B') {
             out[k++] = ' ';
             call_trace_bytes((const mg_jobj *)argv[r], out + k, size - k);
@@ -241,7 +241,7 @@ static void call_trace_texts(mg_jobj *a, char *out, size_t size)
         else mg_strlcpy(out + k, "null", size - k);
         k += strlen(out + k);
     }
-    if (i < n) k += (size_t)snprintf(out + k, size - k, ", ... %d in all", (int)n);
+    if (i < n) k += mg_put(out + k, size - k, ", ... %d in all", (int)n);
     out[k++] = ']';
     out[k] = 0;
 }
@@ -297,9 +297,9 @@ static void array_kind_error(mg_dvm_frame *f, u32 pc, u16 w, u32 areg, mg_jobj *
             mg_addr v = (mg_addr)f->regs[i];
             mg_jobj *o = v ? (mg_jobj *)mg_dvm_heap_find(v) : NULL;
             if (o && (mg_addr)(uintptr_t)o == v)
-                n += (size_t)snprintf(line + n, sizeof(line) - n, " v%u=%.100s", (unsigned)i, mg_dvm_class_of(o)->name);
+                n += mg_put(line + n, sizeof(line) - n, " v%u=%.100s", (unsigned)i, mg_dvm_class_of(o)->name);
             else
-                n += (size_t)snprintf(line + n, sizeof(line) - n, " v%u=0x%llx%s", (unsigned)i, (unsigned long long)v, o ? " (inside an object)" : "");
+                n += mg_put(line + n, sizeof(line) - n, " v%u=0x%llx%s", (unsigned)i, (unsigned long long)v, o ? " (inside an object)" : "");
         }
         mg_dvm_heap_unlock();
         mg_warn("dvm: ... %u registers (%u of them the arguments, last):%s%s", (unsigned)m->regs, (unsigned)m->ins, line, i < m->regs ? " ..." : "");

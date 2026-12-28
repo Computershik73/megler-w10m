@@ -108,7 +108,7 @@ void mg_host_opened_most(char *out, size_t size, int most)
         int i, k = 0;
         for (i = 1; i < OPENED; i++) if (g_opened[i].n > g_opened[k].n) k = i;
         if (!g_opened[k].n) break;
-        at += (size_t)snprintf(out + at, size - at, "%s%s %u in %.2f s", at ? ", " : "", g_opened[k].name, (unsigned)g_opened[k].n, (double)g_opened[k].ns / 1e9);
+        at += mg_put(out + at, size - at, "%s%s %u in %.2f s", at ? ", " : "", g_opened[k].name, (unsigned)g_opened[k].n, (double)g_opened[k].ns / 1e9);
         g_opened[k].n = 0;
     }
     memset(g_opened, 0, sizeof(g_opened));

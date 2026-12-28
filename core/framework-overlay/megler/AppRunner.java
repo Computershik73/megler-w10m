@@ -354,6 +354,7 @@ public final class AppRunner {
         // process of the first of them, which it starts in place of its launcher activity.
         Restarts.Again again = Restarts.take();
         String request = again != null ? null : Native.requestedActivity();
+        noteSignIn(request);
         step("restarts");
         // (Google Play services in a process of their own, megler.Ipc: a channel another app's process made to this one is
         // taken up at once, before the Application is made -- the other app waits for that, and each of its calls waits here
@@ -1009,9 +1010,23 @@ public final class AppRunner {
         Manifest.Component c = Manifest.activity(at < 0 ? request : request.substring(0, at));
         return c != null && c.exported ? c : null;
     }
+    /** This process was asked for a sign-in, and has few addresses for it (megler.SystemScreens.AddAccount, android.accounts.AccountManager). */
+    static boolean signingIn() { return sSigningIn; }
+    private static void noteSignIn(String request) {
+        if (request == null || !request.startsWith(SystemScreens.ADD_ACCOUNT)) return;
+        int addresses = Native.addressSpaceMb();
+        if (addresses > 0 && addresses <= 1100) sSigningIn = true;
+    }
+    private static volatile boolean sSigningIn;
     private static Intent requested(String request) {
         Object[] asked = PhoneApps.asked(request, classLoader());
         String cls = (String) asked[0];
+        // (A screen of Megler's own that other apps may ask for: megler.SystemScreens.)
+        if (SystemScreens.ADD_ACCOUNT.equals(cls)) {
+            android.util.Log.i("Megler", "another app asked for the sign-in here");
+            noteSignIn(cls);
+            return ((Intent) asked[1]).setClassName(Native.packageName(), cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
         // (the component the intent reached: the activity, or an <activity-alias> of it, whose android:exported is the one
         // Android looks at)
         Manifest.Component c = Manifest.activity(((Intent) asked[1]).getComponent().getClassName());
@@ -1030,6 +1045,13 @@ public final class AppRunner {
     /** Context.startActivity: an activity of the app's own, or something the host can open (a web page, mail, the store). */
     public static void startActivity(Context from, Intent i, int request, Bundle opts) {
         i.migrateExtraStreamToClipData(from);
+        if (i.getComponent() != null && SystemScreens.ADD_ACCOUNT.equals(i.getComponent().getClassName())) {
+            sHandler.post(() -> {
+                try { launch(SystemScreens.ADD_ACCOUNT, i, null, request, SystemScreens.component(SystemScreens.ADD_ACCOUNT)); }
+                catch (Throwable t) { android.util.Log.e("Megler", "starting the sign-in's screen failed", t); }
+            });
+            return;
+        }
         // FLAG_ACTIVITY_FORWARD_RESULT: the activity started takes this one's place as its caller's, as on Android -- its result
         // goes to whoever started this one, which gives its own up. GmsCore's UnpackingRedirectActivity starts the sign-in so,
         // and finishes.
@@ -1580,6 +1602,14 @@ public final class AppRunner {
         if (!sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_ENTER, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f));
         sHovering = true;
         ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_MOVE, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f));
+        pointerAgain();
+    }
+    /* The shape of the mouse's pointer where it is now, hovering or held down (ViewRoot.pointerMoved). */
+    static void pointerAgain() {
+        if (!sHovering && (sButtons & POINTER_BUTTONS) == 0) return;
+        final MotionEvent e = MotionEvent.meglerMouse(sHovering ? MotionEvent.ACTION_HOVER_MOVE : MotionEvent.ACTION_MOVE, sMouseX, sMouseY, sButtons, 0, sKeyboardMeta, 0f, 0f);
+        ViewRoot.pointerMoved(e);
+        e.recycle();
     }
     /*
      * The mouse's buttons are `buttons` now (MEGLER_MOUSE_BUTTONS), at (x, y), as Android's CursorInputMapper and InputDispatcher
@@ -1634,6 +1664,7 @@ public final class AppRunner {
         }
         sButtons = buttons;
         if (!down && wasDown) hover(x, y);
+        else pointerAgain();
         // The buttons Back and Forward are those keys too, as Android's mouse has them (CursorInputMapper's synthesizeButtonKeys).
         int pressed = buttons & ~was, released = was & ~buttons;
         if ((released & MotionEvent.BUTTON_BACK) != 0) back(0);
@@ -2044,7 +2075,9 @@ public final class AppRunner {
         MotionEvent m = sMoves;
         if (m == null) return;
         sMoves = null;
+        final boolean mouse = m.isFromSource(android.view.InputDevice.SOURCE_MOUSE);
         ViewRoot.dispatchTouch(m);
+        if (mouse) pointerAgain();
     }
 
     static final class ViewRootDispatch {

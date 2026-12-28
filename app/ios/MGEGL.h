@@ -9,6 +9,7 @@
  * eglCreatePbufferFromClientBuffer, and the shell's present shows the
  * finished frame with MGEGLPresent.
  */
+#import <OpenGLES/EAGL.h>
 #import <QuartzCore/QuartzCore.h>
 
 #ifdef __cplusplus
@@ -26,6 +27,9 @@ BOOL MGEGLCapture(CAEAGLLayer *layer, NSString *path);
 
 /* Everything the sharegroup's own context gave the GPU, finished: before Megler is suspended (QA1766). */
 void MGEGLFinish(void);
+
+/* A context of the sharegroup, warmed (MGEGL.m, warm), not current; nil where there is no OpenGL ES. For the window's drawing (MGCanvasGL.m). */
+EAGLContext *MGEGLSharedContext(void);
 
 /* What the device's OpenGL ES is, for the log: "OpenGL ES 2.0 on PowerVR SGX 543". */
 NSString *MGEGLDescribe(void);

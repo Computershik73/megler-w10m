@@ -215,7 +215,7 @@ const mg_jhle *mg_java_wifi_natives(void);
 void mg_java_wifi_set_host(const megler_wifi_host *host);
 int mg_jwifi_state(bool ask);
 int mg_jwifi_scan(megler_wifi_network *out, int max, long long *time_ns);
-bool mg_jwifi_connection(megler_wifi_network *out);
+bool mg_jwifi_connection(megler_wifi_network *out, bool located);
 void mg_java_camera_close_all(void);
 /*
  * The same without Java, as the natives use them, for the tests. A camera is opened by its number and started at one of its

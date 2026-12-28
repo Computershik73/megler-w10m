@@ -14,6 +14,9 @@ public final class NetworkCapabilities implements android.os.Parcelable {
     private long mCaps = DEFAULT_CAPABILITIES, mForbidden, mTransports;
     private int mDown, mUp, mSignal = SIGNAL_STRENGTH_UNSPECIFIED;
     private android.net.TransportInfo mTransportInfo;
+    /* The phone's own Wi-Fi network's (megler.Connectivity): its WifiInfo is asked for as the app wants it, with its name where mLocated. */
+    private boolean mOfWifi, mLocated;
+    public NetworkCapabilities meglerOfWifi(boolean located) { mOfWifi = true; mLocated = located; return this; }
     private static boolean valid(int c) { return c >= 0 && c < 64; }
     public boolean hasCapability(int c) { return valid(c) && (mCaps & (1L << c)) != 0; }
     public boolean hasForbiddenCapability(int c) { return valid(c) && (mForbidden & (1L << c)) != 0; }
@@ -48,14 +51,18 @@ public final class NetworkCapabilities implements android.os.Parcelable {
     public NetworkCapabilities setLinkUpstreamBandwidthKbps(int kbps) { mUp = kbps; return this; }
     public NetworkCapabilities setSignalStrength(int strength) { mSignal = strength; return this; }
     public boolean hasSignalStrength() { return mSignal > SIGNAL_STRENGTH_UNSPECIFIED; }
-    public android.net.TransportInfo getTransportInfo() { return mTransportInfo; }
-    public NetworkCapabilities setTransportInfo(android.net.TransportInfo info) { mTransportInfo = info; return this; }
+    public android.net.TransportInfo getTransportInfo() {
+        if (mTransportInfo == null && mOfWifi) mTransportInfo = megler.Wifi.transportInfo(mLocated);
+        return mTransportInfo;
+    }
+    public NetworkCapabilities setTransportInfo(android.net.TransportInfo info) { mTransportInfo = info; mOfWifi = false; return this; }
     /** Android's hidden isMetered: the network has no NOT_METERED. */
     public boolean isMetered() { return !hasCapability(NET_CAPABILITY_NOT_METERED); }
-    public void clearAll() { mCaps = mForbidden = mTransports = 0; mDown = mUp = 0; mSignal = SIGNAL_STRENGTH_UNSPECIFIED; mTransportInfo = null; }
+    public void clearAll() { mCaps = mForbidden = mTransports = 0; mDown = mUp = 0; mSignal = SIGNAL_STRENGTH_UNSPECIFIED; mTransportInfo = null; mOfWifi = mLocated = false; }
     public void set(NetworkCapabilities nc) {
         if (nc == null) { clearAll(); return; }
         mCaps = nc.mCaps; mForbidden = nc.mForbidden; mTransports = nc.mTransports; mDown = nc.mDown; mUp = nc.mUp; mSignal = nc.mSignal; mTransportInfo = nc.mTransportInfo;
+        mOfWifi = nc.mOfWifi; mLocated = nc.mLocated;
     }
     /** As Android's, these capabilities taken for a request's: `nc` has each of them, none of those forbidden, and one of their transports if they name any. */
     public boolean satisfiedByNetworkCapabilities(NetworkCapabilities nc) {
@@ -71,7 +78,7 @@ public final class NetworkCapabilities implements android.os.Parcelable {
         if (!(o instanceof NetworkCapabilities)) return false;
         NetworkCapabilities nc = (NetworkCapabilities) o;
         return nc.mCaps == mCaps && nc.mForbidden == mForbidden && nc.mTransports == mTransports && nc.mDown == mDown && nc.mUp == mUp && nc.mSignal == mSignal
-                && java.util.Objects.equals(nc.mTransportInfo, mTransportInfo);
+                && (mOfWifi ? nc.mOfWifi && nc.mLocated == mLocated : !nc.mOfWifi && java.util.Objects.equals(nc.mTransportInfo, mTransportInfo));
     }
     @Override public int hashCode() { return (int) (mCaps ^ (mCaps >>> 32)) * 31 + (int) mTransports * 17 + mDown * 7 + mUp * 5 + mSignal; }
     private static final String[] CAPABILITY_NAMES = { "MMS", "SUPL", "DUN", "FOTA", "IMS", "CBS", "WIFI_P2P", "IA", "RCS", "XCAP", "EIMS", "NOT_METERED",

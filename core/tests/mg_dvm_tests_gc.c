@@ -38,7 +38,8 @@ static void test_gc_census(void)
 {
     static held h;
     mg_dvm_gc_result r;
-    mg_jobj *global, *outer, *inner, *interior_of;
+    static mg_jobj *global;                 /* (a root, and roots stay: the collections of the tests after this one read it) */
+    mg_jobj *outer, *inner, *interior_of;
     /* The garbage's addresses where no scan looks: the C library's heap. */
     mg_addr *garbage = (mg_addr *)malloc(sizeof(mg_addr) * 100);
     volatile mg_addr interior;

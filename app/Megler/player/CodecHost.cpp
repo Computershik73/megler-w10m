@@ -814,12 +814,18 @@ struct CodecHost::Codec {
 
     /// The decoder given the graphics processor's device (gpuVideo()), where it takes one: it then decodes there (DXVA).
     /// Before its types are set, as Media Foundation asks. Else it decodes in software, as before, and `gpuWhy` says why.
-    void useGpu() {
+    void useGpu(const megler_codec_format& f) {
         gpu = gpuOff = softForLoss = false;
         video = nullptr;
         gpuWhy.clear();
         dropProcessor();
         if (!isVideo(kind) || !transform) return;
+        // (The Adreno 530 of an HP Elite x3 decodes nothing less than 64 wide or high: Media Foundation goes over to its software by itself, but only at a later
+        // key frame, and the pictures until then -- 8 of 20, and a thumbnail's only one -- were gone. In software from the first they all come.)
+        if (f.width > 0 && f.height > 0 && (f.width < 64 || f.height < 64)) {
+            gpuWhy = "pictures less than 64 across";
+            return;
+        }
         std::shared_ptr<GpuVideo> got = gpuVideo();
         if (!got) {
             // (GfxHost's device lost, a new one not made yet; or no drawing yet.)
@@ -1704,7 +1710,7 @@ struct CodecHost::Codec {
             transform = nullptr;
             return false;
         }
-        if (toGpu) useGpu();
+        if (toGpu) useGpu(initialFormat);
         bool ok = configure(initialFormat);
         if (!ok && gpu) {
             // (Set up for the graphics processor it would not be: in software, as at its opening.)
@@ -2090,7 +2096,7 @@ void* CodecHost::openThunk(void*, int kind, const megler_codec_format* asked) {
             }
             c->transform = transform;
             c->failures = 0;
-            c->useGpu();
+            c->useGpu(wanted);
             *ok = c->configure(wanted);
             if (!*ok && c->gpu) {
                 // (Set up for the graphics processor it would not be: in software, as before.)

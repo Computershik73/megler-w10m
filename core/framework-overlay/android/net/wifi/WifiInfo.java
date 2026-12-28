@@ -1,11 +1,12 @@
 // Overlay: android.net.wifi.WifiInfo, the generated stub (core/framework/gen-src) with its hidden static helpers of a
-// network's name.
+// network's name, its copies and equals.
 //
 // Why. The stub's removeDoubleQuotes and sanitizeSsid answered null for any name. Android's own Settings (AOSP 9) shows the
 // network the phone is connected to by WifiInfo.removeDoubleQuotes(its SSID) under Wi-Fi in Network & internet (settings'
 // WifiSummaryUpdater), and there was no name. Each takes the quotes from around a name that has them, as Android's does,
-// and gives any other name, and null, as it is. Everything else is the generated stub's, unchanged (WifiInfo.java.members
-// adds Megler's own members).
+// and gives any other name, and null, as it is. And a copy was empty (new WifiInfo(info)), and makeCopy the same object
+// whatever it was to leave out: NetworkCapabilities.getTransportInfo is such a copy (megler.Wifi.transportInfo). Everything else
+// is the generated stub's, unchanged (WifiInfo.java.members adds Megler's own members).
 package android.net.wifi;
 
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
@@ -42,7 +43,10 @@ public class WifiInfo implements android.net.TransportInfo, android.os.Parcelabl
     public long txRetries;
     public long txSuccess;
     public WifiInfo() {}
-    public WifiInfo(android.net.wifi.WifiInfo p0) {}
+    public WifiInfo(android.net.wifi.WifiInfo p0) { if (p0 != null) meglerProps.putAll(p0.meglerProps); }
+    /* (Android 12 and later compare all they say.) */
+    @Override public boolean equals(Object o) { return o instanceof WifiInfo && meglerProps.equals(((WifiInfo) o).meglerProps); }
+    @Override public int hashCode() { return meglerProps.hashCode(); }
     public static int convertSecurityTypeToDpmWifiSecurity(int p0) { return 0; }
     public static int convertWifiConfigurationSecurityType(int p0) { return 0; }
     public static android.net.NetworkInfo.DetailedState getDetailedStateOf(android.net.wifi.SupplicantState p0) { return null; }
@@ -108,7 +112,12 @@ public class WifiInfo implements android.net.TransportInfo, android.os.Parcelabl
     public boolean isRestricted() { return (meglerProps.get("Restricted") instanceof Boolean ? (Boolean) meglerProps.get("Restricted") : false); }
     public boolean isTrusted() { return (meglerProps.get("Trusted") instanceof Boolean ? (Boolean) meglerProps.get("Trusted") : false); }
     public boolean isUsable() { return (meglerProps.get("Usable") instanceof Boolean ? (Boolean) meglerProps.get("Usable") : false); }
-    public android.net.wifi.WifiInfo makeCopy(long p0) { return this; }
+    /* A copy with what `redactions` names left out, NetworkCapabilities' REDACT_*: the location's; the phone's own address no app is told anyway. */
+    public android.net.wifi.WifiInfo makeCopy(long redactions) {
+        android.net.wifi.WifiInfo w = new android.net.wifi.WifiInfo(this);
+        if ((redactions & android.net.NetworkCapabilities.REDACT_FOR_ACCESS_FINE_LOCATION) != 0) w.meglerUnlocated();
+        return w;
+    }
     public void reset() {}
     public void resetMultiLinkInfo() {}
     public void setAffiliatedMloLinks(java.util.List p0) { meglerProps.put("AffiliatedMloLinks", p0); }

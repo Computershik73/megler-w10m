@@ -302,6 +302,12 @@ public class PropertyValuesHolder implements Cloneable {
     }
     void setupStartValue(Object target) { if (mKeyframes.length > 0) mKeyframes[0].setValue(read(target)); }
     void setupEndValue(Object target) { if (mKeyframes.length > 0) mKeyframes[mKeyframes.length - 1].setValue(read(target)); }
+    /* Whether it ends elsewhere than it begins (LayoutTransition: a view that did not move is not animated); true where that is not known. */
+    boolean meglerMoves() {
+        if (mKeyframes.length == 0) return true;
+        Object first = mKeyframes[0].getValue();
+        return first == null || !first.equals(mKeyframes[mKeyframes.length - 1].getValue());
+    }
     private Object read(Object target) {
         Object v = null;
         try {
