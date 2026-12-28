@@ -145,7 +145,7 @@ public class PackageManager {
      */
     private static ServiceInfo service(megler.Manifest.Component c) { ServiceInfo s = new ServiceInfo(); s.name = c.name; s.packageName = megler.Native.packageName(); s.labelRes = c.label; s.icon = c.icon; s.exported = c.exported; s.enabled = c.enabled; s.metaData = c.metaData; s.permission = c.permission; s.processName = process(c); s.splitName = c.split; return s; }
     private static ProviderInfo provider(megler.Manifest.Component c) {
-        ProviderInfo p = new ProviderInfo(); p.name = c.name; p.packageName = megler.Native.packageName(); p.labelRes = c.label; p.icon = c.icon; p.authority = c.authorities; p.exported = c.exported; p.enabled = c.enabled; p.metaData = c.metaData; p.processName = process(c);
+        ProviderInfo p = new ProviderInfo(); p.name = c.name; p.packageName = megler.Native.packageName(); p.labelRes = c.label; p.icon = c.icon; p.authority = megler.Manifest.authorities(c); p.exported = c.exported; p.enabled = c.enabled; p.metaData = c.metaData; p.processName = process(c);
         p.splitName = c.split;
         // (Its permissions, as Android's: permission stands for whichever of the two is not given. Yandex's account library
         // finds its own provider by its read permission, and stopped Yandex Music at its start without it.)
@@ -293,8 +293,10 @@ public class PackageManager {
     public ProviderInfo resolveContentProvider(String authority, int flags) {
         // The app's own first: asked for one of its providers, Google Play services were read whole for theirs (2.7 s and more
         // on a Lumia 650), which no app's authority is.
-        for (megler.Manifest.Component p : megler.Manifest.providers)
-            if (p.authorities != null && java.util.Arrays.asList(p.authorities.split(";")).contains(authority)) return provider(p);
+        for (megler.Manifest.Component p : megler.Manifest.providers) {
+            final String its = megler.Manifest.authorities(p);
+            if (its != null && java.util.Arrays.asList(its.split(";")).contains(authority)) return provider(p);
+        }
         // (microG's own first when it is the Google Play services here, as megler.GmsProviders answers: its GServices. Only for
         // an authority that may be theirs: Spotify's question for another had GmsCore read whole, 3.8 s on a Lumia 650.)
         android.content.pm.PackageInfo gms = megler.MicroG.mayBeGmsAuthority(authority) ? megler.MicroG.packageInfo(megler.GooglePackages.GMS) : null;
