@@ -3402,6 +3402,9 @@ public class Main extends Activity {
         step("shaders-and-points", () -> (detail = Pictures.shaders()).equals(Pictures.SHADERS));
         step("photo-turned", () -> (detail = Pictures.turned()).equals(Pictures.TURNED));
         step("picture-by-descriptor", () -> (detail = Pictures.byDescriptor(this)).equals(Pictures.BY_DESCRIPTOR));
+        step("provider-by-bundle", () -> (detail = Contents.provider(this)).equals(Contents.PROVIDER));
+        step("intents-and-filters", () -> (detail = Contents.intents(this)).equals(Contents.INTENTS));
+        step("constants-given", () -> (detail = Contents.given()).equals(Contents.GIVEN_IS));
         step("own-fonts-family", () -> (detail = OwnFonts.family(this)).equals(OwnFonts.FAMILY));
         step("own-fonts-axes", () -> (detail = OwnFonts.axes(this)).equals(OwnFonts.AXES));
         step("own-fonts-views", () -> (detail = OwnFonts.views(this)).equals(OwnFonts.VIEWS));
