@@ -8451,13 +8451,19 @@ class to it (its log: `packageId=2`). Its assets are found through the app's
 snapshot out of the APK with `openNonAssetFd`.
 
 **An APK's compiled XML.** `AssetManager.openXmlResourceParser(cookie, name)`
-reads a compiled XML file of the cookie's APK (1 the app's, 2 on a library's,
-0 the first that has it) into an `XmlBlock` parser; it answered null.
+reads a compiled XML file of the cookie's APK (1 the platform's framework-res,
+2 the app's, 3 on a library's, as Android numbers them; 0 the first that has
+it) into an `XmlBlock` parser; it answered null.
 Google Play services 26 makes an `AssetManager` of its own for each of its
 modules' APKs, adds the APK (`addAssetPath`, which here adds it as a library)
 and reads the module's `AndroidManifest.xml` so; its Application ended in a
 NullPointerException before anything ran. The data app's step
-`asset-manager-manifest` does the same with its own APK. (The core reads an
+`asset-manager-manifest` does the same with its own APK. A value says the
+cookie of the APK its file is in (`TypedValue.assetCookie`), and Bilibili's
+theme library opens a colour that is a file by it: the platform's values said
+1 while 1 was the app's, and the page of the watch history, whose check box
+has the platform's text colour, ended the app each time (issue #164, the
+step `value-cookies`). (The core reads an
 APK's `resources.arsc` for its label and icon up to 256 MB, `ARSC_MAX` in
 `apk/mg_apk.c`: Google Play services 26's is 88 MB, and at 64 MB it had its
 package's name and no icon.)

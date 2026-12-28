@@ -532,7 +532,7 @@ public class Resources {
             if (e == null) return false;
             out.resourceId = id;
             out.changingConfigurations = 0;
-            out.assetCookie = (id >>> 24) == 1 ? 1 : 0;
+            out.assetCookie = AssetManager.meglerCookie(id >>> 24);
             out.sourceResourceId = id;
             if (e.complex()) { out.type = TypedValue.TYPE_NULL; out.data = 0; out.string = null; out.density = e.density; return true; }
             t.value(e, out);

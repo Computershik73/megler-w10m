@@ -1476,6 +1476,29 @@ public class Main extends Activity {
             detail = "cookie=" + cookie + " package=" + pkg;
             return cookie != 0 && getPackageName().equals(pkg);
         });
+        // The file a resource's value names, opened by the cookie the value says, as Bilibili's theme library reads a colour that is
+        // a file (issue #164): the platform's text colour of a check box, a theme's attribute, and a colour of the app's own.
+        step("value-cookies", () -> {
+            android.util.TypedValue its = new android.util.TypedValue(), own = new android.util.TypedValue();
+            new android.view.ContextThemeWrapper(this, android.R.style.Theme_Material).getTheme().resolveAttribute(android.R.attr.textColorPrimaryDisableOnly, its, true);
+            getResources().getValue(R.color.states_own, own, true);
+            StringBuilder s = new StringBuilder();
+            boolean ok = its.assetCookie != own.assetCookie;
+            for (android.util.TypedValue v : new android.util.TypedValue[] { its, own }) {
+                String name = null;
+                try (android.content.res.XmlResourceParser p = getAssets().openXmlResourceParser(v.assetCookie, v.string.toString())) {
+                    for (int ev = p.next(); ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT && name == null; ev = p.next()) if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) name = p.getName();
+                } catch (java.io.IOException e) { name = e.toString(); }
+                int bytes = 0;
+                try (java.io.InputStream in = (java.io.InputStream) android.content.res.AssetManager.class.getMethod("openNonAsset", int.class, String.class)
+                        .invoke(getAssets(), v.assetCookie, v.string.toString())) { bytes = in.available(); }
+                catch (java.lang.reflect.InvocationTargetException e) { name += ", " + e.getCause(); }
+                s.append(v.assetCookie).append(' ').append(v.string).append(' ').append(name).append(' ').append(bytes).append("; ");
+                ok &= "selector".equals(name) && bytes > 0;
+            }
+            detail = s.toString();
+            return ok;
+        });
         // A large asset the APK deflates, read through AssetManager.open as it is inflated (not whole into an array first):
         // every byte as made, available() what is left, and the bytes after a mark read again after reset().
         step("big-asset", () -> {

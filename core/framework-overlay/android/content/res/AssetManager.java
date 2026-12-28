@@ -14,8 +14,13 @@
 // How. A library's APK is opened by the core beside the app's (megler.Native.addApk: its number among the APKs the core
 // reads, as the framework-res's is 1), its resources.arsc is read by Resources.meglerAddLibrary, which gives its package the
 // next free package id from 0x02 up, as Android's AssetManager2 does, and its files are read through the same calls as the
-// app's own. There is one AssetManager's worth of APKs for the process, as there is one app: the list is static. A cookie is
-// 1 for the app's APK and 2 on for the libraries, in the order they were added.
+// app's own. There is one AssetManager's worth of APKs for the process, as there is one app: the list is static.
+//
+// A cookie is 1 for the platform's framework-res, as on Android, 2 for the app's APK and 3 on for the libraries, in the order
+// they were added; and what a resource's value says (TypedValue.assetCookie) opens the file it names. Bilibili's theme library
+// reads a colour that is a file so (openXmlResourceParser(value.assetCookie, value.string)). The platform's values said 1 too,
+// but 1 was the app's: the check box of its watch history has the platform's text colour, res/color/primary_text_disable_only_
+// material_dark.xml, no such file was in the app, and the page ended the app each time it was opened (issue #164).
 //
 // And one of the platform's own resources alone (meglerForPlatform), for Resources.meglerPlatform: its Resources have no app
 // package, and it names the platform's package alone.
@@ -126,8 +131,8 @@ public final class AssetManager implements AutoCloseable {
     public AssetFileDescriptor openNonAssetFd(String name) throws IOException { return fd("/" + norm(name), name); }
     public AssetFileDescriptor openNonAssetFd(int cookie, String name) throws IOException {
         Library lib = mPackage != null ? mPackage : library(cookie);
-        if (lib != null) {
-            AssetFileDescriptor afd = lib.fd(norm(name));
+        if (cookie == PLATFORM || lib != null) {
+            AssetFileDescriptor afd = cookie == PLATFORM ? Library.fdIn(PLATFORM_APK, norm(name)) : lib.fd(norm(name));
             if (afd == null) throw new FileNotFoundException("This file can not be opened as a file descriptor; it is probably compressed: " + name);
             return afd;
         }
@@ -137,13 +142,14 @@ public final class AssetManager implements AutoCloseable {
         if (mPackage != null) return packageFile(norm(name));
         byte[] b = megler.Native.readAsset("/" + norm(name));
         if (b == null) b = libraryFile(norm(name));
+        if (b == null) b = platformFile(norm(name));
         if (b == null) throw new FileNotFoundException(name);
         return new ByteArrayInputStream(b);
     }
     public InputStream openNonAsset(int cookie, String name) throws IOException {
         Library lib = mPackage != null ? mPackage : library(cookie);
-        if (lib != null) {
-            byte[] b = lib.read(norm(name));
+        if (cookie == PLATFORM || lib != null) {
+            byte[] b = cookie == PLATFORM ? platformFile(norm(name)) : lib.read(norm(name));
             if (b == null) throw new FileNotFoundException(name);
             return new ByteArrayInputStream(b);
         }
@@ -176,23 +182,28 @@ public final class AssetManager implements AutoCloseable {
     public String[] getLocales() { return new String[] { "en-US" }; }
 
     /**
-     * A compiled XML file of an APK, the cookie's: 1 the app's, 2 on a library's, any this package's own; with cookie 0 the
-     * first APK that has it. Google Play services 26 adds each of its modules' APKs to an AssetManager of its own and reads
+     * A compiled XML file of an APK, the cookie's (see the top), another package's any but the platform's; with cookie 0 the
+     * first APK that has it, the platform's last. Google Play services 26 adds each of its modules' APKs to an AssetManager of its own and reads
      * the module's AndroidManifest.xml so (whether the module's native libraries are to be extracted); this answered null,
      * and its Application ended with a NullPointerException as it was made.
      */
     public XmlResourceParser openXmlResourceParser(int cookie, String fileName) throws IOException {
         String n = norm(fileName);
-        byte[] b;
+        byte[] b = null;
+        boolean platform = cookie == PLATFORM;
         Library lib = mPackage != null ? mPackage : library(cookie);
-        if (lib != null) b = lib.read(n);
-        else if (cookie == 0 || cookie == 1) {
-            b = megler.Native.readAsset("/" + n);
-            if (b == null && cookie == 0) b = libraryFile(n);
-        } else b = null;
+        if (platform) b = platformFile(n);
+        else if (lib != null) b = lib.read(n);
+        else if (cookie == 0 || cookie == APP) b = megler.Native.readAsset("/" + n);
+        if (b == null && cookie == 0) {
+            if (mPackage == null) b = libraryFile(n);
+            platform = b == null && (b = platformFile(n)) != null;
+        }
         if (b == null) throw new FileNotFoundException("Asset XML file " + fileName + " does not exist");
         try {
-            return new XmlBlock(b, fileName).newParser();
+            XmlBlock.Parser p = new XmlBlock(b, fileName).newParser();
+            p.meglerPlatform = platform;
+            return p;
         } catch (org.xmlpull.v1.XmlPullParserException e) {
             throw new IOException("Asset XML file " + fileName + " is not compiled XML: " + e.getMessage());
         }
@@ -248,8 +259,22 @@ public final class AssetManager implements AutoCloseable {
     private static final java.util.ArrayList<Library> sLibs = new java.util.ArrayList<>();
 
     private static java.util.List<Library> libraries() { synchronized (sLibs) { return new java.util.ArrayList<>(sLibs); } }
-    /** The library of a cookie: 2 is the first library, 1 the app's own APK (null here). */
-    private static Library library(int cookie) { synchronized (sLibs) { return cookie >= 2 && cookie - 2 < sLibs.size() ? sLibs.get(cookie - 2) : null; } }
+    /** The cookies: the platform's, the app's own, the first library's. */
+    private static final int PLATFORM = 1, APP = 2, LIBRARIES = 3;
+    /** The core's number of the platform's framework-res among the APKs it reads. */
+    private static final int PLATFORM_APK = 1;
+    /** The library of a cookie, null for the platform's and the app's own. */
+    private static Library library(int cookie) {
+        synchronized (sLibs) { return cookie >= LIBRARIES && cookie - LIBRARIES < sLibs.size() ? sLibs.get(cookie - LIBRARIES) : null; }
+    }
+    /** The cookie of the APK a resource of package id `p` is from: what a value read of it says (Resources.meglerValue). */
+    static int meglerCookie(int p) {
+        if (p == 0x7f) return APP;
+        if (p == 0x01) return PLATFORM;
+        synchronized (sLibs) { for (int i = 0; i < sLibs.size(); i++) if (sLibs.get(i).packageId == p) return i + LIBRARIES; }
+        return 0;
+    }
+    private static byte[] platformFile(String inApk) { return megler.Native.readApkFile(PLATFORM_APK, inApk); }
     private static byte[] libraryFile(String inApk) {
         for (Library lib : libraries()) {
             byte[] b = megler.Native.readApkFile(lib.apk, inApk);
@@ -265,7 +290,7 @@ public final class AssetManager implements AutoCloseable {
     public int addAssetPathAsSharedLibrary(String path) {
         if (path == null) return 0;
         synchronized (sLibs) {
-            for (int i = 0; i < sLibs.size(); i++) if (sLibs.get(i).path.equals(path)) return i + 2;
+            for (int i = 0; i < sLibs.size(); i++) if (sLibs.get(i).path.equals(path)) return i + LIBRARIES;
             int apk = megler.Native.addApk(path);
             if (apk < 0) {
                 android.util.Log.w("AssetManager", "cannot add " + path + ": it cannot be read, or there is no room for it (the log says which)");
@@ -279,13 +304,14 @@ public final class AssetManager implements AutoCloseable {
             lib.packageId = id[0];
             lib.packageName = name[0];
             android.util.Log.i("AssetManager", "added " + path + (lib.packageId != 0 ? ": package " + lib.packageName + " as 0x" + Integer.toHexString(lib.packageId) : ": no resources"));
-            return sLibs.size() + 1;
+            return sLibs.size() - 1 + LIBRARIES;
         }
     }
-    /** The app's own APK is cookie 1; any other is added as above (the only kind an app adds is a library's). */
+    /** The app's own APK and the platform's are there; any other is added as above (the only kind an app adds is a library's). */
     public int addAssetPath(String path) {
         if (path == null) return 0;
-        if (path.equals(megler.Native.apkPath())) return 1;
+        if (path.equals(megler.Native.apkPath())) return APP;
+        if (path.equals(PLATFORM_PATH)) return PLATFORM;
         return addAssetPathAsSharedLibrary(path);
     }
     public int addOverlayPath(String path) { return 0; }
@@ -313,15 +339,18 @@ public final class AssetManager implements AutoCloseable {
         for (int i = 0; i < libs.size(); i++) paths[i + 1] = libs.get(i).path;
         return paths;
     }
+    /** Where the platform's framework-res is on Android. */
+    private static final String PLATFORM_PATH = "/system/framework/framework-res.apk";
     public int findCookieForPath(String path) {
+        if (PLATFORM_PATH.equals(path)) return PLATFORM;
         if (mPackage != null) {
-            if (mPackage.path.equals(path)) return 1;
-            for (int i = 0; i < mPackage.splitPaths.length; i++) if (mPackage.splitPaths[i].equals(path)) return i + 2;
+            if (mPackage.path.equals(path)) return APP;
+            for (int i = 0; i < mPackage.splitPaths.length; i++) if (mPackage.splitPaths[i].equals(path)) return i + 1 + APP;
             return 0;
         }
         if (path == null) return 0;
-        if (path.equals(megler.Native.apkPath())) return 1;
-        synchronized (sLibs) { for (int i = 0; i < sLibs.size(); i++) if (sLibs.get(i).path.equals(path)) return i + 2; }
+        if (path.equals(megler.Native.apkPath())) return APP;
+        synchronized (sLibs) { for (int i = 0; i < sLibs.size(); i++) if (sLibs.get(i).path.equals(path)) return i + LIBRARIES; }
         return 0;
     }
 
