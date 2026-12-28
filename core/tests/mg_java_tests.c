@@ -10199,13 +10199,21 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         free(flag);
         natives_older_libraries(apk);
     }
-    /* data runs with the flag texture-pictures on: a decoder's pictures go through a SurfaceTexture's reader though the stand-in shares no textures ("codec-gl"). */
+    /*
+     * data runs with the flag texture-pictures on: a decoder's pictures go through a SurfaceTexture's reader though the stand-in shares no textures ("codec-gl"); and
+     * with stand-in-phone, without which it does nothing: many of its steps act on what is everybody's on a phone (its Main.java says which).
+     */
     if (!strcmp(which, "data")) {
-        char *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/flags/texture-pictures", megler_data_dir());
+        static const char *const k_flag[] = { "texture-pictures", "stand-in-phone" };
+        char *flags = mg_sprintf("%s/flags", megler_data_dir());
+        size_t n;
         mg_path_mkdirs(flags);
-        mg_file_write_all(flag, "", 0);
+        for (n = 0; n < MG_COUNT(k_flag); n++) {
+            char *flag = mg_sprintf("%s/%s", flags, k_flag[n]);
+            mg_file_write_all(flag, "", 0);
+            free(flag);
+        }
         free(flags);
-        free(flag);
     }
     /* webview's other runs: with the flag webview-multiprocess, its renderer in a process of its own; and with the WebView
        package's JavaScript sandbox before the first WebView (run_webview; the app asks for the flag test-js-sandbox). */

@@ -37,13 +37,26 @@ public class Main extends Activity {
 
     /*
      * Some steps alone, to look at them while they are written, never in a suite: with the flag only-steps those that have a flag step-<name>, and of what goes on once
-     * the app is there the methods that have a flag ui-<method>, each with all that follows it. And without it no step that has a flag no-step-<name>: on somebody's phone
-     * a step can be more than a test (wifi-join turns the phone's Wi-Fi off and on, clipboard takes what was copied).
+     * the app is there the methods that have a flag ui-<method>, each with all that follows it. And without it no step that has a flag no-step-<name>.
      */
     private static boolean flagged(String name) {
         try { return (Boolean) Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, name); } catch (Exception e) { return false; }
     }
     private static final boolean sOnly = flagged("only-steps");
+    /*
+     * THIS APP IS NOT FOR SOMEBODY'S PHONE. The test program's phone is a stand-in, and says so with the flag stand-in-phone (mg_java_tests.c). Elsewhere what the steps
+     * below act on is not the app's own: every app of Megler's shares the accounts, the settings and the folders of pictures, and the Wi-Fi, the volume and what was
+     * copied are the phone's. On 2026-12-28 google-signed-out signed the owner's phone out of Google, for good: the account's entry had held its credential.
+     * So it does nothing there, and with the flag on-a-phone all but these.
+     */
+    private static final boolean sStandIn = flagged("stand-in-phone");
+    private static final java.util.Set<String> THE_PHONES = new java.util.HashSet<>(java.util.Arrays.asList("google-signed-out", "account-removed", "account-chooser", "sync",
+        "wifi-join", "clipboard", "microphone", "recorder", "recording-refused", "stream-volumes", "look-shared", "locales-shared", "animation-scales", "screen-brightness",
+        "phone-settings-store", "lock-settings", "location-switch", "date-format-letters", "render-node-memory", "lock-screens", "manage-storage", "permission-screens",
+        "install-intent", "install-provider", "phone-apps-activities", "google-play-services"));
+    private static boolean thePhones(String name) {
+        return THE_PHONES.contains(name) || name.startsWith("link-") || name.startsWith("media-") || name.startsWith("install-") || name.startsWith("keystore-hosted");
+    }
     private void someAlone() {
         for (java.lang.reflect.Method m : Main.class.getDeclaredMethods()) {
             if (m.getParameterTypes().length != 0 || !flagged("ui-" + m.getName())) continue;
@@ -55,6 +68,7 @@ public class Main extends Activity {
     }
     private void step(String name, Step s) {
         if (sOnly ? !flagged("step-" + name) : flagged("no-step-" + name)) return;
+        if (!sStandIn && thePhones(name)) { Log.i("DataTest", name + " left out: it acts on what is not this app's own"); return; }
         boolean held;
         detail = null;
         try {
@@ -163,6 +177,13 @@ public class Main extends Activity {
         super.onCreate(state);
         text = new TextView(this);
         text.setTextSize(10);
+        if (!sStandIn && !flagged("on-a-phone")) {
+            String not = "NOT RUN: this app is for Megler's test program, whose phone is a stand-in. Here it would act on what every app of Megler's shares: the accounts, the settings, the pictures.";
+            Log.w("DataTest", not);
+            text.setText(not);
+            setContentView(text);
+            return;
+        }
         /* Above the text, a strip two pixels high for a popup to hang from (popup(), at the end). */
         android.widget.LinearLayout column = new android.widget.LinearLayout(this);
         column.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -18719,6 +18740,7 @@ public class Main extends Activity {
     }
 
     private static void defaults(String key, String value) throws Exception {
+        if (!sStandIn) throw new IllegalStateException("every app's settings are not to be touched on a phone");
         Class.forName("megler.Defaults").getMethod("set", String.class, String.class).invoke(null, key, value);
     }
 
