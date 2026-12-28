@@ -1900,7 +1900,12 @@ public final class AppRunner {
             @Override public void run() { Runtime.getRuntime().gc(); }
         };
         collection.setDaemon(true);
-        collection.start();
+        try {
+            collection.start();
+        } catch (OutOfMemoryError e) {
+            // (No room for a thread's stack: the runtime collects by itself as it needs to. It ended Reddit here.)
+            android.util.Log.w("Megler", "no thread for the collection: " + e.getMessage());
+        }
     }
     private static void hostPause(boolean pause) {
         if (pause == sPausedByHost) return;
