@@ -2397,6 +2397,16 @@ static int differ(i64 a, i64 b)
     return call("bmDiffer", 3, J(a), J(b), L(ints(none, 8))).i;
 }
 
+/* How many of the screen's pixels (240 by 160) differ by more than `slack` in a channel. */
+static int differ_by(i64 a, i64 b, int slack)
+{
+    int x, y, n = 0;
+    if (!slack) return differ(a, b);
+    for (y = 0; y < 160; y++)
+        for (x = 0; x < 240; x++) n += !near_word(word(a, x, y), word(b, x, y), slack);
+    return n;
+}
+
 /* One of nearly everything a canvas draws, through the natives as the Java calls them, on whatever canvas it is given. */
 static void scene(i64 cv, i64 pic)
 {
@@ -2911,7 +2921,7 @@ static void walk_far(u32 corner)
 
 static void test_walk_effects(void)
 {
-    static const char *const names[] = { "a blur", "a blur moved", "a blur coloured", "a program over a blur" };
+    static const char *const names[] = { "a blur", "a blur moved", "a blur coloured", "a program over a blur", "a program on fewer pixels" };
     static const float six[3] = { 6, 6, 0 }, there[3] = { -12, 9, 0 };
     static const float along[6] = { 1, 0, 50, 0, 1, 0 };
     i64 screen = call("bmNew", 2, I(240), I(160)).j, whole = call("bmNew", 2, I(240), I(160)).j, sc = call("cvNew", 1, J(screen)).j;
@@ -2929,7 +2939,10 @@ static void test_walk_effects(void)
                           : k == 2 ? call("fxNew", 6, I(2), L(NULL), L(matrix_paint(0xFF000000u, k_grey)), J(0), J(blur), J(0)).j
                                    : call("fxProgram", 2, J(program), L(mg_dvm_new_string("c"))).j;
         const i64 effect = k == 0 ? blur : k < 3 ? other : call("fxNew", 6, I(7), L(NULL), L(NULL), J(0), J(other), J(blur)).j;
+        /* The last too slow for a frame whatever the machine, the others never: a part of it is on as many pixels as the whole, and as sharp. */
+        const int slack = k == 4 ? 2 : 0;
         say("   %s", names[k]);
+        mg_java_gfx_effect_budget(k == 4 ? 1.0f : 0);
         CHECK(blur && effect);
         g_walk_far = call("rnNew", 0).j;
         node_place(g_walk_bar, 5, 5, 105, 15, 0);
@@ -2938,35 +2951,37 @@ static void test_walk_effects(void)
         walk_bar(20);
         walk_view(0xFF40A040u, false);
         walk_frame(sc, screen, whole, false, out);
-        CHECK_INT(differ(screen, whole), 0);
+        CHECK_INT(differ_by(screen, whole, slack), 0);
         /* Given to a node drawn before: all of it as it was and as it is, 13 pixels round it for the blur's three deviations. */
         call("rnEffect", 2, J(g_walk_far), J(effect));
         CHECK(walk_frame(sc, screen, whole, true, out) && (k == 1 ? out[0] <= 116 && out[3] >= 101 : out[0] <= 128 && out[1] <= 28 && out[2] >= 192 && out[3] >= 92));
-        CHECK_INT(differ(screen, whole), 0);
+        CHECK_INT(differ_by(screen, whole, slack), 0);
         CHECK(word(whole, 141, 60) != 0xFF00A0A0u);
         CHECK(!walk_frame(sc, screen, whole, true, out));
         /* Its corner another colour: that reaches as far as the effect draws. */
         walk_far(0xFFFF0000u);
         CHECK(walk_frame(sc, screen, whole, true, out) && out[2] - out[0] >= 60 && out[3] - out[1] >= 60);
-        CHECK_INT(differ(screen, whole), 0);
+        CHECK_INT(differ_by(screen, whole, slack), 0);
+        CHECK(k == 4 ? mg_java_gfx_effect_fewer(g_walk_far) < 0.5f : mg_java_gfx_effect_fewer(g_walk_far) == (k == 3));
         /* The bar moved under it, and the field below it changed: a part of the blurred square drawn again. */
         node_set(g_walk_bar, 5, 5, 105, 15, along, 1, 0, 255, NULL, 0, NULL, 0);
         CHECK(walk_frame(sc, screen, whole, true, out));
-        CHECK_INT(differ(screen, whole), 0);
+        CHECK_INT(differ_by(screen, whole, slack), 0);
         call("rnDefer", 2, J(g_walk_view), Z(false));
         walk_view(0xFF60C060u, false);
         CHECK(walk_frame(sc, screen, whole, true, out));
-        CHECK_INT(differ(screen, whole), 0);
+        CHECK_INT(differ_by(screen, whole, slack), 0);
         /* Taken away again: the square sharp where it is, and nothing left round it. */
         call("rnEffect", 2, J(g_walk_far), J(0));
         CHECK(walk_frame(sc, screen, whole, true, out));
-        CHECK_INT(differ(screen, whole), 0);
+        CHECK_INT(differ_by(screen, whole, slack), 0);
         CHECK_HEX(word(whole, 160, 60), 0xFF00A0A0u);
         call("rnFree", 1, J(g_walk_far));
         call("fxFree", 1, J(blur));
         if (other) call("fxFree", 1, J(other));
         if (effect != blur && effect != other) call("fxFree", 1, J(effect));
     }
+    mg_java_gfx_effect_budget(25000000.0f);
     call("rsFree", 1, J(program));
     call("rnFree", 1, J(g_walk_view));
     call("rnFree", 1, J(g_walk_bar));

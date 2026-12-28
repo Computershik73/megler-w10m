@@ -2010,7 +2010,7 @@ RenderEffect"), from the outside in, by layers inside each other: a blur is a la
 colour filter one it puts on by a paint, what is moved is drawn moved, what is blended is a layer put on
 another. Only a `RuntimeShader` over the picture needs the picture itself: that is drawn into a bitmap at
 the canvas's scale and the program run over it on the processor (`mg_agsl.c`), for what of the canvas can
-be drawn on; one that takes more than 25 ms of a frame is run on fewer pixels from the next one on. An
+be drawn on; one that takes more than 25 ms of a frame is run on fewer pixels, which is decided for the whole of what the effect draws and kept for a part drawn again. An
 effect keeps what it is made of as it was: a shader's uniforms set later change nothing in it
 (`mg_agsl_copy`). The node's clips, alpha and layer paint are for what the effect makes, as on Android. The
 frame walk takes all an effect draws for changed where anything in the node changed.

@@ -1721,6 +1721,7 @@ typedef struct gnode {
     i32 layer_alpha;                   /* 0..255: the alpha a layer of the node is put on with */
     i32 layer_paint[P_COUNT_MATRIX];            /* the layer's paint, as Paint.mP (RN_LAYER_PAINT); zeros after it when it has no colour matrix */
     geffect *fx;                       /* what is made of its picture before it is put on (rnEffect), or NULL */
+    float fx_fewer;                    /* on how many pixels each way its programs were run for what is on the screen (fx_fewer); 0: none was */
     u32 ver;                           /* one more each time rnSet changes a property, and at rnDiscard */
     /* What its shadow is drawn from (shade_of): how high it stands (elevation and translationZ), its outline's alpha and the two
        shadows' colours (rnShadow); and its outline as the caster: none, a rectangle with round corners, or another shape and its box. */
@@ -4138,7 +4139,12 @@ static MG_NOINLINE void node_through_filter(gcanvas *v, const gnode *n, gdlist *
  */
 enum { FX_BLUR = 1, FX_PAINT, FX_OFFSET, FX_LIST, FX_BLEND, FX_PROGRAM, FX_CHAIN };
 #define FX_DEPTH 48                    /* effects made of effects, deeper than this, are what they are made of */
-#define FX_PROGRAM_NS 25000000.0f      /* what a program may take of a frame before it is run on fewer pixels */
+#define FX_FEWER 0.7f                  /* a step to fewer pixels each way, and FX_LEAST the least of them */
+#define FX_LEAST 0.2f
+
+/* What a program may take of a frame before it is run on fewer pixels (fx_fewer); 0: as long as it does (the tests). */
+static float g_fx_budget = 25000000.0f;
+void mg_java_gfx_effect_budget(float ns) { g_fx_budget = ns; }
 
 struct geffect {
     u32 magic;
@@ -4148,8 +4154,7 @@ struct geffect {
     i32 paint[P_COUNT_MATRIX];         /* FX_PAINT: the colour filter, FX_BLEND: the mode, in Paint.mP's places */
     gdlist *list;                      /* FX_LIST: what is there in the picture's place, a bitmap or a shader's colours everywhere */
     mg_agsl *rs;                       /* FX_PROGRAM: the RuntimeShader as it was when the effect was made, */
-    char *child;                       /* the input of its that is given the picture (NULL: none), */
-    float ns_pixel;                    /* and how long a pixel took it last */
+    char *child;                       /* the input of its that is given the picture (NULL: none) */
     bool ran_away;
     geffect *in, *in2;                 /* FX_BLEND: what is under, and what is put on it; FX_CHAIN: the outer effect and the inner */
 };
@@ -4161,6 +4166,7 @@ typedef struct fx_from {
     gdlist *list;                      /* the node's list and its size, where fx is NULL */
     float w, h;
     int depth;
+    float fewer;                       /* on how many of the canvas's pixels each way a program is run (fx_fewer) */
 } fx_from;
 
 static geffect *fx_of(i64 h)
@@ -4283,10 +4289,45 @@ static void fx_input(gcanvas *v, const geffect *in, const fx_from *from)
 static mg_lock g_fx_run = MG_LOCK_NAMED("a RenderEffect's program");
 
 /*
+ * On how many of its pixels each way a node's programs are run: all of them, or fewer where they take more than their part of a frame.
+ * Decided when the whole of what the effect draws is drawn, and kept while parts of it are drawn again: a part on other pixels than the rest
+ * would be sharper or less sharp than what is beside it. `was`: how it is on the screen now, 0 before anything was; `area`: the pixels of
+ * the whole.
+ */
+static float fx_fewer(const geffect *e, float was, double area)
+{
+    float one, other, ns, now = was > 0 ? was : 1;
+    if (e->kind == FX_PROGRAM && g_fx_budget > 0) {
+        /* (Not run before: a thousand pixels of it first, where the whole is many. A phone took most of a second for its first frame.) */
+        if (!(mg_agsl_cost(e->rs) > 0) && area > 1 << 16) {
+            static const float as_it_is[6] = { 1, 0, 0, 0, 1, 0 };
+            u32 *some = (u32 *)mg_alloc(sizeof(u32) * 1024);
+            mg_lock_acquire(&g_fx_run);
+            mg_agsl_render(e->rs, some, 64, 16, 64 * 4, as_it_is);
+            mg_lock_release(&g_fx_run);
+            free(some);
+        }
+        ns = mg_agsl_cost(e->rs);
+        while (now > FX_LEAST && area * now * now * ns > g_fx_budget) now *= FX_FEWER;
+        /* (Up again only where that leaves room: it would go back and forth.) */
+        if (now < 1 && area * now * now * ns / (FX_FEWER * FX_FEWER) < g_fx_budget * 0.6f) now = now / FX_FEWER > 0.99f ? 1 : now / FX_FEWER;
+        return now;
+    }
+    if (!e->in && !e->in2) return e->kind == FX_PROGRAM ? 1 : now;
+    one = e->in ? fx_fewer(e->in, was, area) : 1;
+    other = e->in2 ? fx_fewer(e->in2, was, area) : 1;
+    return one < other ? one : other;
+}
+
+/* Whether a program is part of the effect. */
+static bool fx_runs(const geffect *e) { return e && (e->kind == FX_PROGRAM || fx_runs(e->in) || fx_runs(e->in2)); }
+
+
+/*
  * A RuntimeShader over the picture it is given (RenderEffect.createRuntimeShaderEffect), or over nothing (createShaderEffect with
  * one). The picture is drawn into a bitmap at the canvas's scale, whole, since the program may look at any of it; the program is run
  * for what of the canvas can be drawn on, its coordinates the node's, and what it makes is drawn as a bitmap. One that takes too
- * long for a frame is run on fewer pixels from the next one on (fx.ns_pixel). One that ran away leaves the picture as it was.
+ * long for a frame is run on fewer pixels (fx_fewer). One that ran away leaves the picture as it was.
  */
 static MG_NOINLINE void fx_program(gcanvas *v, geffect *e, const fx_from *from)
 {
@@ -4298,6 +4339,7 @@ static MG_NOINLINE void fx_program(gcanvas *v, geffect *e, const fx_from *from)
     gpaint p;
     bool ok;
     u64 t0;
+    static volatile i32 said;
     if (e->ran_away || !matrix_invert(cv_state(v)->m, inv)) {
         fx_input(v, NULL, from);
         return;
@@ -4307,15 +4349,14 @@ static MG_NOINLINE void fx_program(gcanvas *v, geffect *e, const fx_from *from)
     scale = (float)sqrt(fabs((double)det));
     if (!(scale > 0.25f)) scale = 0.25f;
     if (scale > 4) scale = 4;
-    for (;;) {
-        double pixels = (double)(at[2] - at[0]) * scale * (double)(at[3] - at[1]) * scale;
-        if ((pixels <= 3 << 20 && pixels * e->ns_pixel <= FX_PROGRAM_NS) || scale < 0.1f) break;
-        scale *= 0.7f;
-    }
-    x0 = whole(floor(at[0] * scale));
-    y0 = whole(floor(at[1] * scale));
-    w = whole(ceil(at[2] * scale)) - x0;
-    h = whole(ceil(at[3] * scale)) - y0;
+    det = scale;
+    if (from->fewer > 0) scale *= from->fewer;
+    while ((double)(at[2] - at[0]) * scale * (double)(at[3] - at[1]) * scale > 3 << 20 && scale > 0.05f) scale *= FX_FEWER;
+    /* (A pixel more on each side where they are drawn larger: what is between two is of both.) */
+    x0 = whole(floor(at[0] * scale)) - (scale < det);
+    y0 = whole(floor(at[1] * scale)) - (scale < det);
+    w = whole(ceil(at[2] * scale)) + (scale < det) - x0;
+    h = whole(ceil(at[3] * scale)) + (scale < det) - y0;
     if (w <= 0 || h <= 0 || (double)w * h > 16 << 20) return;
     k = 1 / scale;
     if (e->child) {
@@ -4358,9 +4399,10 @@ static MG_NOINLINE void fx_program(gcanvas *v, geffect *e, const fx_from *from)
     ok = mg_agsl_render(e->rs, (u32 *)(void *)out->px, w, h, out->stride, m);
     t0 = mg_time_monotonic_ns() - t0;
     mg_lock_release(&g_fx_run);
-    e->ns_pixel = (float)t0 / (float)((double)w * h);
     if (in) bm_free(in);
-    mg_note_once("gfx: a RenderEffect's AGSL program is run here, over %dx%d pixels in %.1f ms (said once)", (int)w, (int)h, (double)t0 / 1e6);
+    if (mg_atomic_add(&said, 1) <= 3)
+        mg_info("gfx: a RenderEffect's AGSL program is run here, over %dx%d pixels in %.1f ms, on %.2f of the canvas's each way (said three times)", (int)w, (int)h,
+                (double)t0 / 1e6, (double)from->fewer);
     if (ok) {
         bm_changed(out);
         paint_unpack(NULL, 0, &p);
@@ -4430,6 +4472,7 @@ static void fx_play(gcanvas *v, const geffect *e, const fx_from *from)
         inner.fx = e->in2;
         inner.from = from;
         inner.depth = from->depth;
+        inner.fewer = from->fewer;
         fx_play(v, e->in, &inner);
         break;
     }
@@ -4453,14 +4496,26 @@ static void fx_own(fx_from *own, gdlist *l, float w, float h, int depth)
  * mode and filter are for that too; a translucent node is not cut to its bounds (RenderNodeDrawable, setViewProperties). What the
  * frame walk found of the nodes in it is where they draw without the effect: none is left out by it.
  */
-static MG_NOINLINE void node_through_effect(gcanvas *v, const gnode *n, gdlist *l, float w, float h, int depth)
+static MG_NOINLINE void node_through_effect(gcanvas *v, gnode *live, const gnode *n, gdlist *l, float w, float h, int depth)
 {
     gcanvas *culled = t_cull_v;
+    const float *clip = cv_state(v)->clip, *all = n->seen_box;
     float r[4];
     bool boxed;
     fx_from own;
     gpaint p;
     fx_own(&own, l, w, h, depth);
+    own.fewer = n->fx_fewer > 0 ? n->fx_fewer : 1;
+    if (fx_runs(n->fx)) {
+        /* (On the screen, by where the frame walk found the effect to draw: the whole of it, or a part again. Anywhere else as it is there.) */
+        const bool screen = culled == v && n->seen_no == t_cull_no && n->seen_any && !n->seen_multi;
+        if (screen && clip[0] <= all[0] && clip[1] <= all[1] && clip[2] >= all[2] && clip[3] >= all[3]) {
+            own.fewer = fx_fewer(n->fx, n->fx_fewer, (double)(all[2] - all[0]) * (double)(all[3] - all[1]));
+            mg_lock_acquire(&g_lock);
+            live->fx_fewer = own.fewer;
+            mg_lock_release(&g_lock);
+        }
+    }
     if ((n->flags & RN_CLIP_BOUNDS) && n->alpha >= 1) cv_clip_rect(v, 0, 0, w, h, MEGLER_GFX_CLIP_INTERSECT);
     if (n->flags & RN_CLIP_RECT) cv_clip_rect(v, n->clip[0], n->clip[1], n->clip[2], n->clip[3], MEGLER_GFX_CLIP_INTERSECT);
     if (n->flags & RN_CLIP_OUTLINE) node_clip_outline(v, n);
@@ -4545,7 +4600,7 @@ static void node_play(gcanvas *v, gnode *live, int depth)
     else matrix_concat(at, n->m, through);
     cv_matrix(v, through, false, NULL);
     if (n->fx) {
-        node_through_effect(v, n, l, w, h, depth);
+        node_through_effect(v, live, n, l, w, h, depth);
         while (v->depth > d0) cv_restore(v);
         dl_unref(l);
         fx_unref(copy.fx);
@@ -6973,6 +7028,8 @@ N(G_fxProgram)
 
 /* (long effect): the Java's RenderEffect is gone. The effect stays while a node or another effect has it. */
 N(G_fxFree) { fx_unref(fx_of(c->args[0].j)); }
+
+float mg_java_gfx_effect_fewer(int64_t node) { return rn_of(node) ? rn_of(node)->fx_fewer : 0; }
 
 /* (long node, long effect or 0): RenderNode.setRenderEffect, handed over with the node's properties (rnSet). */
 N(G_rnEffect)

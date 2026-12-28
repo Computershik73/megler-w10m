@@ -68,6 +68,9 @@ bool mg_agsl_child_image(mg_agsl *s, const char *name, const u32 *px, int w, int
 bool mg_agsl_child_shader(mg_agsl *s, const char *name, mg_agsl *child, const float *inv);
 bool mg_agsl_child_none(mg_agsl *s, const char *name);
 
+/* How many nanoseconds a pixel takes it on this device, by its last runs and its copies'; 0 before the first. */
+float mg_agsl_cost(const mg_agsl *s);
+
 /* A number that changes whenever a uniform or an input of it, or of the programs it reads, does: for a cache of renders. */
 u64 mg_agsl_serial(const mg_agsl *s);
 
