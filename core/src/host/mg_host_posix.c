@@ -6207,11 +6207,11 @@ static bool path_stat_now(const char *path, mg_stat *st, int *err)
         const int known = mg_known_stat(path, st, err, &ticket);
         if (known >= 0) return known == 1;
     }
-    const bool keep = ours && strlen(path) < sizeof(g_stat_kept[0].path);
-    if (keep) {
+    /* (Not in a folder known by heart: there the changes of Megler's other processes are heard of, and what this one alone keeps of a path may be of before one.) */
+    const bool keep = ours && !mg_known_root(path) && strlen(path) < sizeof(g_stat_kept[0].path);
+    if (ours) {
         int kerr = 0;
-        h = path_hash(path);
-        if (stat_look(path, h, st, &kerr, &kept_ok)) {
+        if (keep && stat_look(path, h = path_hash(path), st, &kerr, &kept_ok)) {
             if (!kept_ok && err) *err = kerr;
             return kept_ok;
         }
@@ -6226,12 +6226,12 @@ static bool path_stat_now(const char *path, mg_stat *st, int *err)
         }
         if (r != 0) {
             if (err) *err = e;
-            stat_keep(path, h, gen, at, false, NULL, e);
+            if (keep) stat_keep(path, h, gen, at, false, NULL, e);
             mg_known_told(path, ticket, false, NULL, e);
             return false;
         }
         fill_stat(&s, st);
-        stat_keep(path, h, gen, at, true, st, 0);
+        if (keep) stat_keep(path, h, gen, at, true, st, 0);
         mg_known_told(path, ticket, true, st, 0);
         return true;
     }
