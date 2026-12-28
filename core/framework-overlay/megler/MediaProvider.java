@@ -334,15 +334,17 @@ public final class MediaProvider extends ContentProvider {
             Log.w(TAG, "media: a query of " + uri + ", which is no collection here: nothing");
             return new MatrixCursor(projection != null ? projection : new String[] { "_id" });
         }
-        if (!t.ours || t.kind.equals("audio_genres") || t.kind.equals("audio_playlists")) {
-            // The internal volume (the system's ringtones), a volume there is not, genres and playlists: none here.
+        // The internal volume: the phone's own sounds, a table of three rows that the app's SQL runs over like any other (megler.Sounds).
+        final boolean internal = INTERNAL.equals(t.volume) && (t.kind.equals("audio") || t.kind.equals("file"));
+        if (!t.ours && !internal || t.kind.equals("audio_genres") || t.kind.equals("audio_playlists")) {
+            // A volume there is not, genres and playlists: none here.
             String[] cols = projection != null ? projection : t.kind.equals("audio_genres") ? new String[] { "_id", "name" }
                     : t.kind.equals("audio_playlists") ? new String[] { "_id", "name", "_data", "date_added", "date_modified" } : COLUMNS;
             MatrixCursor empty = new MatrixCursor(cols);
             empty.setNotificationUri(resolver(), uri);
             return empty;
         }
-        refresh(false);
+        if (!internal) refresh(false);
         ArrayList<String> honored = new ArrayList<>();
         String selection = q.getString(ContentResolver.QUERY_ARG_SQL_SELECTION);
         String[] args = q.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS);
@@ -373,8 +375,8 @@ public final class MediaProvider extends ContentProvider {
         if (group != null) honored.add(ContentResolver.QUERY_ARG_SQL_GROUP_BY);
         if (having != null) honored.add(ContentResolver.QUERY_ARG_SQL_HAVING);
 
-        String where = filters(t, q, uri);
-        String from = from(t, where);
+        String where = internal ? "1" : filters(t, q, uri);
+        String from = internal ? "(" + Sounds.rows(COLUMNS, projection == null || Arrays.asList(projection).contains("_data")) + ")" : from(t, where);
         StringBuilder sql = new StringBuilder("SELECT ");
         sql.append(projection != null && projection.length > 0 ? String.join(", ", projection) : media(t) ? SHOWN : "*");
         sql.append(" FROM ").append(from);
@@ -391,7 +393,7 @@ public final class MediaProvider extends ContentProvider {
         if (sort != null && !sort.trim().isEmpty()) sql.append(" ORDER BY ").append(sort);
         if (limit != null) sql.append(" LIMIT ").append(limit);
 
-        if (media(t) && wantsMeta(projection, selection, sort, group)) readMetaFor(where + (t.id >= 0 ? " AND _id = " + t.id : ""), selection, args);
+        if (!internal && media(t) && wantsMeta(projection, selection, sort, group)) readMetaFor(where + (t.id >= 0 ? " AND _id = " + t.id : ""), selection, args);
         if (t.kind.endsWith("_thumbnails")) thumbnailsFor(from, t, selection, args);
 
         Cursor c = db().rawQuery(sql.toString(), args);
@@ -476,6 +478,7 @@ public final class MediaProvider extends ContentProvider {
     @Override public String getType(Uri uri) {
         Target t = target(uri);
         if (t == null) return null;
+        if (t.id >= 0 && INTERNAL.equals(t.volume)) return "audio/x-wav";
         if (t.id >= 0 && media(t)) {
             return DatabaseUtils.stringForQuery(db(), "SELECT mime_type FROM files WHERE _id = " + t.id, null);
         }
@@ -549,6 +552,10 @@ public final class MediaProvider extends ContentProvider {
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         Target t = target(uri);
+        if (t != null && INTERNAL.equals(t.volume)) {
+            if (mode != null && !mode.equals("r")) throw new FileNotFoundException("The phone's own sounds can only be read: " + uri);
+            return Sounds.open(t.id);
+        }
         Row r = item(uri);
         if (t.kind.endsWith("_thumbnails")) return ParcelFileDescriptor.open(thumbnail(r, MINI), ParcelFileDescriptor.MODE_READ_ONLY);
         boolean writing = mode != null && !mode.equals("r");
@@ -585,6 +592,8 @@ public final class MediaProvider extends ContentProvider {
             }
             throw new FileNotFoundException("No thumbnail of " + uri + " (" + r.mime + ")");
         }
+        Target t = target(uri);
+        if (t != null && INTERNAL.equals(t.volume)) return openAssetFile(uri, "r");
         Row r = item(uri);
         if (mimeFilter != null && !matches(mimeFilter, r.mime)) throw new FileNotFoundException("Can't open " + uri + " as type " + mimeFilter);
         return openAssetFile(uri, "r");
