@@ -294,7 +294,7 @@ int mg_fs_host_fonts(const char *guest_root, const char *list, const char *made,
     usable = (mg_fs_font *)mg_alloc((size_t)count * sizeof(*usable));
     memcpy(out, xml, head);
     n = head;
-    n += (size_t)snprintf(out + n, cap - n, "    <!-- The host's own fonts (megler_run_config.host_fonts). -->\n");
+    n += mg_put(out + n, cap - n, "    <!-- The host's own fonts (megler_run_config.host_fonts). -->\n");
     for (i = 0; i < count; i++) {
         const mg_fs_font *f = &fonts[i];
         const char *ext;
@@ -304,11 +304,11 @@ int mg_fs_host_fonts(const char *guest_root, const char *list, const char *made,
         guest = mg_sprintf("%s/fonts/host/%d%s", guest_root, used, ext);
         mount_put(guest, f->path, MOUNT_READ_ONLY | MOUNT_HOST_FILE);
         free(guest);
-        n += (size_t)snprintf(out + n, cap - n, "    <family lang=\"%s\">\n        <font weight=\"400\" style=\"normal\"", f->langs);
-        if (f->index) n += (size_t)snprintf(out + n, cap - n, " index=\"%d\"", f->index);
-        n += (size_t)snprintf(out + n, cap - n, ">host/%d%s</font>\n    </family>\n", used, ext);
+        n += mg_put(out + n, cap - n, "    <family lang=\"%s\">\n        <font weight=\"400\" style=\"normal\"", f->langs);
+        if (f->index) n += mg_put(out + n, cap - n, " index=\"%d\"", f->index);
+        n += mg_put(out + n, cap - n, ">host/%d%s</font>\n    </family>\n", used, ext);
         if (said && said_n + 2 < said_size)
-            said_n += (size_t)snprintf(said + said_n, said_size - said_n, "%s%s", used ? ", " : "", f->langs);
+            said_n += mg_put(said + said_n, said_size - said_n, "%s%s", used ? ", " : "", f->langs);
         if (said && said_n >= said_size) said_n = said_size - 1;
         usable[used++] = *f;
     }

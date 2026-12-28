@@ -1340,7 +1340,7 @@ void mg_artvm_stubs_say(void)
             on_line = 0;
         }
         if (!on_line) at = 0;
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s", on_line ? "; " : "", p);
+        at += mg_put(line + at, sizeof(line) - at, "%s%s", on_line ? "; " : "", p);
         on_line++;
     }
     if (on_line) mg_info("api: stubs called: %s", line);
@@ -2795,7 +2795,7 @@ static void stop_over(void)
     if (!g_stop.began || took < 120000000ull) return;
     line[0] = 0;
     for (i = 0; i < g_stop.n && i < (int)MG_COUNT(g_stop.of) && at < sizeof(line) - 200; i++)
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%d %s", i ? "; " : "", g_stop.of[i].tid, g_stop.of[i].doing);
+        at += mg_put(line + at, sizeof(line) - at, "%s%d %s", i ? "; " : "", g_stop.of[i].tid, g_stop.of[i].doing);
     mg_info("art: all threads were stopped for %u ms, %d of them ran as it began: %s", (unsigned)(took / 1000000u), g_stop.n, line);
 }
 static int monitor_waits(int tid, int what)

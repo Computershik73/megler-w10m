@@ -1207,6 +1207,26 @@ static MG_HOSTCB void standing_logger(void *arg)
     mg_log(MG_LOG_ERROR, "log test: a line whose sink stands (the tests' own, not an error)");
 }
 
+/* A text put together in pieces (mg_put): a piece too long is cut, and those after it are left out instead of going past the end. */
+static void test_text_in_pieces(void)
+{
+    char b[24];
+    size_t at = 0;
+    int i;
+    say("a text put together in pieces stays in its buffer");
+    memset(b, '#', sizeof(b));
+    at += mg_put(b + at, 16 - at, "%s", "0123456789");
+    CHECK_INT(at, 10);
+    at += mg_put(b + at, 16 - at, "%s", "abcdefghijklmnopqrstuvwxyz");
+    CHECK_INT(at, 15);
+    CHECK(!strcmp(b, "0123456789abcde"));
+    for (i = 0; i < 3; i++) at += mg_put(b + at, 16 - at, "%d more", i);
+    CHECK_INT(at, 15);
+    CHECK_INT(mg_put(b + 16, (size_t)0 - 10, "past the end"), 0);
+    CHECK_INT(mg_put(b + 16, 0, "past the end"), 0);
+    CHECK(!strcmp(b, "0123456789abcde") && !memcmp(b + 16, "########", 8));
+}
+
 static void test_log_sink_past_lock(void)
 {
     mg_thread *t;
@@ -22830,6 +22850,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("thread_held_up", test_thread_held_up());
     GROUP("starved_watch", test_starved_watch());
     GROUP("lock_holder_lifted", test_lock_holder_lifted());
+    GROUP("text_in_pieces", test_text_in_pieces());
     GROUP("log_sink_past_lock", test_log_sink_past_lock());
     GROUP("unlink_open", test_unlink_open(scratch));
     GROUP("mesa_cache_bound", test_mesa_cache_bound(scratch));

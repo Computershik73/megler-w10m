@@ -404,19 +404,19 @@ static void big_kept_say(u64 now)
     g_big_said_ns[n > 0] = now;
     at = (size_t)snprintf(line, sizeof(line), "gc:");
     if (loose)
-        at += (size_t)snprintf(line + at, sizeof(line) - at, " %d loose words of threads in native code or waits pointed into large primitive "
-                               "arrays that are none of their references, pinned or local, and kept none%s", (int)loose, n ? ";" : "");
-    if (n) at += (size_t)snprintf(line + at, sizeof(line) - at, " large objects a word of a thread's stack or registers reached first (%d in all):", (int)n);
+        at += mg_put(line + at, sizeof(line) - at, " %d loose words of threads in native code or waits pointed into large primitive "
+                     "arrays that are none of their references, pinned or local, and kept none%s", (int)loose, n ? ";" : "");
+    if (n) at += mg_put(line + at, sizeof(line) - at, " large objects a word of a thread's stack or registers reached first (%d in all):", (int)n);
     for (i = 0; i < n && i < BIG_KEPT_MAX && at + 200 < sizeof(line); i++) {
         const big_kept *b = &g_big_kept[i];
         if (!b->tid || !mg_dvm_thread_name_of(b->tid, name, sizeof(name))) mg_strlcpy(name, "?", sizeof(name));
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.1f MB by a word of \"%s\" (thread %u): %s", i ? ";" : "",
-                               b->c && b->c->name ? b->c->name : "?", (double)b->bytes / 1048576.0, name, (unsigned)b->tid,
-                               b->where < MG_COUNT(k_kept_where) ? k_kept_where[b->where] : "?");
+        at += mg_put(line + at, sizeof(line) - at, "%s %s %.1f MB by a word of \"%s\" (thread %u): %s", i ? ";" : "",
+                     b->c && b->c->name ? b->c->name : "?", (double)b->bytes / 1048576.0, name, (unsigned)b->tid,
+                     b->where < MG_COUNT(k_kept_where) ? k_kept_where[b->where] : "?");
         if (b->where != KEPT_REGISTERS && b->where != KEPT_PARKED_REGS)
-            at += (size_t)snprintf(line + at, sizeof(line) - at, ", %u bytes in", (unsigned)b->above);
-        if (b->into) at += (size_t)snprintf(line + at, sizeof(line) - at, ", pointing %u bytes into it", (unsigned)b->into);
-        else at += (size_t)snprintf(line + at, sizeof(line) - at, ", pointing at its start");
+            at += mg_put(line + at, sizeof(line) - at, ", %u bytes in", (unsigned)b->above);
+        if (b->into) at += mg_put(line + at, sizeof(line) - at, ", pointing %u bytes into it", (unsigned)b->into);
+        else at += mg_put(line + at, sizeof(line) - at, ", pointing at its start");
     }
     mg_info("%s", line);
 }
@@ -1949,7 +1949,7 @@ static void makers_said(const makers *k, char *out, size_t n)
     for (i = 0; i < MAKERS && k->t[i] && at + 60 < n; i++) {
         char name[48];
         mg_dvm_thread_label(k->t[i], name, sizeof(name));
-        at += (size_t)snprintf(out + at, n - at, "%s%s %.1f MB", i ? ", " : "", name, (double)k->bytes[i] / 1048576.0);
+        at += mg_put(out + at, n - at, "%s%s %.1f MB", i ? ", " : "", name, (double)k->bytes[i] / 1048576.0);
     }
     if (at && at + 30 < n) snprintf(out + at, n - at, " (of %.1f MB)", (double)k->all / 1048576.0);
 }
@@ -2871,7 +2871,7 @@ static void compact_after(const char *reason, char *said, size_t cap)
                          (double)mv.bytes / 1048576.0, (unsigned)mv.blocks, (unsigned)plan.arenas, (unsigned)plan.occupancy,
                          (unsigned)plan.arenas_empty, (unsigned)plan.arenas_fixed, (unsigned)mv.pinned_blocks);
     for (k = 1; k < MG_COUNT(k_pinned_by) && n < cap; k++)
-        n += (size_t)snprintf(said + n, cap - n, "%s%s %u", k > 1 ? ", " : "", k_pinned_by[k], (unsigned)mv.pinned_by[k]);
+        n += mg_put(said + n, cap - n, "%s%s %u", k > 1 ? ", " : "", k_pinned_by[k], (unsigned)mv.pinned_by[k]);
     if (n < cap)
         snprintf(said + n, cap - n,
                  "), %u objects for want of room for their hashes%s; %u identity hashes kept for moved objects; stopped %.1f ms (to stop %.1f, "

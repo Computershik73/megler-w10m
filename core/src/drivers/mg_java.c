@@ -3191,7 +3191,7 @@ N(Absent)
     if (i < (int)MG_COUNT(said)) said[i] = cls;
     who[0] = 0;
     for (up = f ? f->prev : NULL, n = 0; up && n < 5 && k + 120 < sizeof(who); up = up->prev, n++)
-        k += (size_t)snprintf(who + k, sizeof(who) - k, "%s%s.%s", n ? " < " : "", up->m->cls->name, up->m->name);
+        k += mg_put(who + k, sizeof(who) - k, "%s%s.%s", n ? " < " : "", up->m->cls->name, up->m->name);
     mg_warn("java: %s is not there yet: its native methods answer nothing (first asked by %s)", cls ? cls->name : "a class of the framework", who[0] ? who : "the layer");
 }
 static const mg_jhle k_absent[] = {
@@ -3462,7 +3462,7 @@ static void name_groups_said(name_groups *k, int most, char *out, size_t cap)
         for (j = 0; j < k->n; j++)
             if (k->g[j].count && (best == k->n || k->g[j].count > k->g[best].count)) best = j;
         if (best == k->n) break;
-        at += (size_t)snprintf(out + at, cap - at, "%s%u %s", i ? ", " : "", (unsigned)k->g[best].count, k->g[best].name);
+        at += mg_put(out + at, cap - at, "%s%u %s", i ? ", " : "", (unsigned)k->g[best].count, k->g[best].name);
         k->g[best].count = 0;
     }
 }
@@ -4063,11 +4063,11 @@ static void hot_say(u32 samples, u32 outside, u32 collecting)
             }
         if (!best || best * 100 < samples) break;
         if (g_hot[at_best].from)
-            at += (size_t)snprintf(line + at, sizeof(line) - at, ", %u%% %s.%s (native, from %s.%s)", (unsigned)(best * 100 / samples),
-                                   g_hot[at_best].m->cls->name, g_hot[at_best].m->name, g_hot[at_best].from->cls->name, g_hot[at_best].from->name);
+            at += mg_put(line + at, sizeof(line) - at, ", %u%% %s.%s (native, from %s.%s)", (unsigned)(best * 100 / samples),
+                         g_hot[at_best].m->cls->name, g_hot[at_best].m->name, g_hot[at_best].from->cls->name, g_hot[at_best].from->name);
         else
-            at += (size_t)snprintf(line + at, sizeof(line) - at, ", %u%% %s.%s%s", (unsigned)(best * 100 / samples), g_hot[at_best].m->cls->name,
-                                   g_hot[at_best].m->name, (g_hot[at_best].m->flags & DVM_ACC_NATIVE) ? " (native)" : "");
+            at += mg_put(line + at, sizeof(line) - at, ", %u%% %s.%s%s", (unsigned)(best * 100 / samples), g_hot[at_best].m->cls->name,
+                         g_hot[at_best].m->name, (g_hot[at_best].m->flags & DVM_ACC_NATIVE) ? " (native)" : "");
         g_hot[at_best].n = 0;
     }
     mg_info("%s", line);
@@ -5056,7 +5056,7 @@ static void mount_gms_splits(void)
         J.gms_guest_splits[J.ngms_splits] = mg_sprintf("/system/priv-app/GmsCore/split_%s.apk", name);
         mg_fs_mount(J.gms_guest_splits[J.ngms_splits], paths[i]);
         J.ngms_splits++;
-        if (at + strlen(name) + 3 < sizeof(names)) at += (size_t)snprintf(names + at, sizeof(names) - at, "%s%s", at ? ", " : "", name);
+        if (at + strlen(name) + 3 < sizeof(names)) at += mg_put(names + at, sizeof(names) - at, "%s%s", at ? ", " : "", name);
     }
     if (J.ngms_splits) mg_info("java: Google Play services are in %d APKs, their base and the split%s %s", J.ngms_splits + 1, J.ngms_splits == 1 ? "" : "s", names);
     mg_apk_free_list(paths, n);
@@ -5233,9 +5233,9 @@ static void place_libraries(void)
             char what[400];
             int w = 0;
             what[0] = 0;
-            if (placed.written) w += snprintf(what + w, sizeof(what) - (size_t)w, "%s%d written", w ? ", " : "", placed.written);
-            if (placed.summed) w += snprintf(what + w, sizeof(what) - (size_t)w, "%s%d summed against the APK's", w ? ", " : "", placed.summed);
-            if (placed.failed) w += snprintf(what + w, sizeof(what) - (size_t)w, "%s%d could not be written", w ? ", " : "", placed.failed);
+            if (placed.written) w += (int)mg_put(what + w, sizeof(what) - (size_t)w, "%s%d written", w ? ", " : "", placed.written);
+            if (placed.summed) w += (int)mg_put(what + w, sizeof(what) - (size_t)w, "%s%d summed against the APK's", w ? ", " : "", placed.summed);
+            if (placed.failed) w += (int)mg_put(what + w, sizeof(what) - (size_t)w, "%s%d could not be written", w ? ", " : "", placed.failed);
             if (placed.removed)
                 snprintf(what + w, sizeof(what) - (size_t)w, "%s%d of an older version's, which this one has not, removed: %s", w ? "; " : "", placed.removed,
                          placed.removed_names);

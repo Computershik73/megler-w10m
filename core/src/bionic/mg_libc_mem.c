@@ -1814,8 +1814,8 @@ void mg_mem_lock_most(char *out, size_t size, int most)
         int i, k = 0;
         for (i = 1; i < (int)MG_COUNT(g_region_held); i++) if (g_region_held[i].ns > g_region_held[k].ns) k = i;
         if (g_region_held[k].ns < 1000000u) break;
-        at += (size_t)snprintf(out + at, size - at, "%s%s %u times, %u ms, %u at most", at ? ", " : "", g_region_held[k].site, (unsigned)g_region_held[k].n, (unsigned)(g_region_held[k].ns / 1000000u),
-                               (unsigned)(g_region_held[k].most / 1000000u));
+        at += mg_put(out + at, size - at, "%s%s %u times, %u ms, %u at most", at ? ", " : "", g_region_held[k].site, (unsigned)g_region_held[k].n, (unsigned)(g_region_held[k].ns / 1000000u),
+                     (unsigned)(g_region_held[k].most / 1000000u));
         g_region_held[k].ns = 0;
     }
     memset(g_region_held, 0, sizeof(g_region_held));
@@ -2024,8 +2024,8 @@ static void mem_events_of(const u8 *page, char *out, size_t cap)
     for (i = end - count; i != end && n + 64 < cap; i++) {
         const mem_event *e = &g_mem_events[i % MEM_EVENTS];
         if ((mg_addr)page >= e->at && (mg_addr)page < e->at + e->size)
-            n += (size_t)snprintf(out + n, cap - n, " %c %08x+%u at %u ms by %u;", e->kind, (unsigned)e->at, (unsigned)e->size, (unsigned)e->ms,
-                                  (unsigned)e->thread);
+            n += mg_put(out + n, cap - n, " %c %08x+%u at %u ms by %u;", e->kind, (unsigned)e->at, (unsigned)e->size, (unsigned)e->ms,
+                        (unsigned)e->thread);
     }
 }
 
@@ -6712,16 +6712,16 @@ void mg_mmap_census(char *out, size_t cap)
             memcpy(&k[best], t, sizeof(t));
         }
         if (k[said].bytes < ((u64)1 << 20) && k[said].closed < ((u64)1 << 20) && k[said].reserved < ((u64)1 << 20)) break;
-        used += (size_t)snprintf(out + used, cap > used ? cap - used : 0, "%s%s %u MB (%s, %s%s%u", said ? "; " : "",
-                                 k[said].name ? k[said].name : k[said].maker, (unsigned)(k[said].bytes >> 20), kinds[k[said].kind],
-                                 k[said].name ? k[said].maker : "", k[said].name ? ", " : "", (unsigned)k[said].count);
+        used += mg_put(out + used, cap > used ? cap - used : 0, "%s%s %u MB (%s, %s%s%u", said ? "; " : "",
+                       k[said].name ? k[said].name : k[said].maker, (unsigned)(k[said].bytes >> 20), kinds[k[said].kind],
+                       k[said].name ? k[said].maker : "", k[said].name ? ", " : "", (unsigned)k[said].count);
         /* (And what of them the app made no-access -- the part of a reservation not opened yet -- and what is reserved and not
            committed: no-access and never given access, or given back by madvise and not touched since.) */
         if (used < cap && k[said].closed >= ((u64)1 << 20))
-            used += (size_t)snprintf(out + used, cap - used, "; %u MB no access", (unsigned)(k[said].closed >> 20));
+            used += mg_put(out + used, cap - used, "; %u MB no access", (unsigned)(k[said].closed >> 20));
         if (used < cap && k[said].reserved >= ((u64)1 << 20))
-            used += (size_t)snprintf(out + used, cap - used, "; %u MB not committed", (unsigned)(k[said].reserved >> 20));
-        if (used < cap) used += (size_t)snprintf(out + used, cap - used, ")");
+            used += mg_put(out + used, cap - used, "; %u MB not committed", (unsigned)(k[said].reserved >> 20));
+        if (used < cap) used += mg_put(out + used, cap - used, ")");
         if (used >= cap) break;
     }
     mg_lock_release(&g_region_lock);

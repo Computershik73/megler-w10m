@@ -2709,7 +2709,7 @@ static void asked_from(const procfs_status *st, char *out, size_t size)
     out[0] = 0;
     if (st->state != STATE_REPLY || st->blocked.connect.pid != 1) return;
     mg_host_called_from((mg_addr)st->sp, from, (int)MG_COUNT(from));
-    for (i = 0; i < (int)MG_COUNT(from) && from[i] && at + 16 < size; i++) at += (size_t)snprintf(out + at, size - at, "%s%#x", i ? " " : " from ", (unsigned)from[i]);
+    for (i = 0; i < (int)MG_COUNT(from) && from[i] && at + 16 < size; i++) at += mg_put(out + at, size - at, "%s%#x", i ? " " : " from ", (unsigned)from[i]);
 }
 
 bool mg_thread_doing(u32 id, char *out, size_t size)

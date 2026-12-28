@@ -3227,8 +3227,8 @@ static void process_end_scan(mg_gthread *t, void *user)
     }
     c->holding++;
     if (c->who_used < sizeof(c->who) - 48)
-        c->who_used += (size_t)snprintf(c->who + c->who_used, sizeof(c->who) - c->who_used, " %d (%s%s)", (int)t->tid, t->name,
-                                        stops ? "" : ", in a call of its code");
+        c->who_used += mg_put(c->who + c->who_used, sizeof(c->who) - c->who_used, " %d (%s%s)", (int)t->tid, t->name,
+                              stops ? "" : ", in a call of its code");
 }
 
 /* An exit function, signal handler or thread key of an unloaded library's code: whether `a` is in one of `libs`. */

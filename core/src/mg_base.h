@@ -24,6 +24,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -325,6 +326,23 @@ void mg_note_once(const char *fmt, ...) MG_PRINTF(1, 2);
 #define mg_err(...) mg_log(MG_LOG_ERROR, __VA_ARGS__)
 
 MG_NORETURN void mg_fatal(const char *fmt, ...) MG_PRINTF(1, 2);
+
+/*
+ * snprintf for a text put together piece by piece, at += mg_put(out + at, size - at, ...): how many characters it put there, never more than there was room for. snprintf's own
+ * answer is how many there would have been: after a piece that was cut short `size - at` was below nothing, for a size_t all the room there is, and the next piece went past the
+ * end of the buffer. (More than a gigabyte of room is no room.)
+ */
+static inline size_t mg_put(char *out, size_t room, const char *fmt, ...) MG_PRINTF(3, 4);
+static inline size_t mg_put(char *out, size_t room, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    if (!room || room > (size_t)1 << 30) return 0;
+    va_start(ap, fmt);
+    n = vsnprintf(out, room, fmt, ap);
+    va_end(ap);
+    return n < 0 ? 0 : (size_t)n < room ? (size_t)n : room - 1;
+}
 
 /* ---------------------------------------------------------------- memory */
 

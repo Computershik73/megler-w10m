@@ -871,8 +871,8 @@ size_t mg_pthread_stack_cap_said(char *out, size_t cap)
     at += (size_t)snprintf(out, cap, "%u threads' stacks made %u KB of the up to 1 MB they asked for, %u MB less in all",
                            (unsigned)g_capped, (unsigned)g_stack_cap_kb, (unsigned)(g_capped_bytes >> 20));
     for (i = 0; i < CAP_LIBS && g_cap_by[i].n && at < cap; i++)
-        at += (size_t)snprintf(out + at, cap - at, "%s %s %u", i ? "," : " (by", g_cap_by[i].name, (unsigned)g_cap_by[i].n);
-    if (i && at < cap) at += (size_t)snprintf(out + at, cap - at, ")");
+        at += mg_put(out + at, cap - at, "%s %s %u", i ? "," : " (by", g_cap_by[i].name, (unsigned)g_cap_by[i].n);
+    if (i && at < cap) at += mg_put(out + at, cap - at, ")");
     mg_lock_release(&g_cap_lock);
     return at < cap ? at : cap - 1;
 }

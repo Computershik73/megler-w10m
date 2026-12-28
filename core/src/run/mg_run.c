@@ -1533,7 +1533,7 @@ bool mg_run_start(const megler_run_config *config)
         char names[3000];      /* (an app may have scores of splits: TikTok Lite 48 has some forty) */
         size_t at = 0;
         names[0] = 0;
-        for (i = 0; i < info.nsplits && at + 4 < sizeof(names); i++) at += (size_t)snprintf(names + at, sizeof(names) - at, "%s%s", i ? ", " : "", info.splits[i]);
+        for (i = 0; i < info.nsplits && at + 4 < sizeof(names); i++) at += mg_put(names + at, sizeof(names) - at, "%s%s", i ? ", " : "", info.splits[i]);
         mg_info("run: the app is in %d APKs, its base and the split%s %s", g_config.split_count + 1, g_config.split_count == 1 ? "" : "s", names);
     }
 

@@ -872,7 +872,7 @@ static size_t mangle(const char *p, char stop, char *out, size_t k, size_t cap)
                 unit = ((ch & 0x0Fu) << 12) | (((u8)p[1] & 0x3Fu) << 6) | ((u8)p[2] & 0x3Fu);
                 p += 2;
             }
-            k += (size_t)snprintf(out + k, cap - k, "_0%04x", unit);
+            k += mg_put(out + k, cap - k, "_0%04x", unit);
         }
     }
     out[k] = 0;
@@ -958,7 +958,7 @@ int mg_jni_natives_said(const char *cls, char *out, size_t size)
     if (size) out[0] = 0;
     mg_lock_acquire(&g_jni_lock);
     for (n = c->natives; n; n = n->next) {
-        if (at < size) at += (size_t)snprintf(out + at, size - at, "%s%s%s", count ? ", " : "", n->name, n->sig);
+        if (at < size) at += mg_put(out + at, size - at, "%s%s%s", count ? ", " : "", n->name, n->sig);
         count++;
     }
     mg_lock_release(&g_jni_lock);
