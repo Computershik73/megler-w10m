@@ -67,6 +67,56 @@ final class Sounds {
         for (int i = 0; i < 256; i++) if (i != 32) beside = Math.max(beside, Math.abs(fft[i]));
         return b.append(fft[32] >= 78 && fft[32] <= 81 ? "80" : fft[32]).append(' ').append(beside <= 2 ? "0" : beside).toString();
     }
+    /**
+     * The phone's equalizer, which a player opens from its settings (megler.EqualizerPanel): there for one that asks; what is set in it is put on the session the player has named,
+     * and kept for the next. Then `then`, with what came of it.
+     */
+    static void panel(android.app.Activity a, java.util.function.Consumer<String> then) {
+        final StringBuilder b = new StringBuilder();
+        final int session = AudioEffect.EXTRA_AUDIO_SESSION.length() + 4000, next = session + 1;
+        final android.content.Intent i = new android.content.Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).putExtra(AudioEffect.EXTRA_AUDIO_SESSION, session)
+            .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, a.getPackageName());
+        b.append(i.resolveActivity(a.getPackageManager()) != null).append(' ');
+        a.startActivity(i);
+        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        h.postDelayed(() -> {
+            try {
+                final java.lang.reflect.Field f = Class.forName("megler.EqualizerPanel").getDeclaredField("sShown");
+                f.setAccessible(true);
+                final android.app.AlertDialog d = (android.app.AlertDialog) f.get(null);
+                final java.util.ArrayList<android.widget.SeekBar> bars = new java.util.ArrayList<>();
+                final android.widget.Switch[] on = new android.widget.Switch[1];
+                find(d.getWindow().getDecorView(), bars, on);
+                b.append(bars.size()).append(' ').append(bars.get(0).isEnabled()).append(' ');
+                on[0].setChecked(true);
+                bars.get(1).setProgress(22);
+                bars.get(5).setProgress(60);
+                final Equalizer mine = new Equalizer(-1, session);
+                final BassBoost bass = new BassBoost(-1, session);
+                b.append(mine.getEnabled()).append(' ').append(levels(mine)).append(' ').append(bass.getEnabled()).append(bass.getRoundedStrength()).append(' ');
+                mine.release();
+                bass.release();
+                d.dismiss();
+                // The player's next session has it by the player's word alone, and no more once it is closed.
+                a.sendBroadcast(new android.content.Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION).putExtra(AudioEffect.EXTRA_AUDIO_SESSION, next));
+                final Equalizer other = new Equalizer(-1, next);
+                b.append(other.getEnabled()).append(' ').append(levels(other)).append(' ');
+                a.sendBroadcast(new android.content.Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).putExtra(AudioEffect.EXTRA_AUDIO_SESSION, next));
+                b.append(other.hasControl());
+                other.release();
+                a.sendBroadcast(new android.content.Intent(AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION).putExtra(AudioEffect.EXTRA_AUDIO_SESSION, session));
+            } catch (Exception e) {
+                b.append(e);
+            }
+            then.accept(b.toString());
+        }, 700);
+    }
+    private static void find(android.view.View v, java.util.ArrayList<android.widget.SeekBar> bars, android.widget.Switch[] on) {
+        if (v instanceof android.widget.SeekBar) bars.add((android.widget.SeekBar) v);
+        if (v instanceof android.widget.Switch) on[0] = (android.widget.Switch) v;
+        if (v instanceof android.view.ViewGroup) for (int k = 0; k < ((android.view.ViewGroup) v).getChildCount(); k++) find(((android.view.ViewGroup) v).getChildAt(k), bars, on);
+    }
+    static final String PANEL = "true 7 false true 0,700,0,0,0 true600 true 0,700,0,0,0 true";
     static final String EFFECTS = "4 5 -1500..1500 910000 120001-460000 2 10 Heavy Metal -1 300,0,0,0,300; 9 500,300,-100,300,500 "
         + "Equalizer;curPreset=-1;numBands=5;band1Level=500;band2Level=-750;band3Level=-100;band4Level=300;band5Level=500 0truetrue 0,0,0,0,0 IllegalArgumentException IllegalArgumentException; "
         + "falsetruefalsetrue -5 UnsupportedOperationException -100,200,500,100,-200 true IllegalStateException; true700 true400 600.0 000 RuntimeException; 80 0";

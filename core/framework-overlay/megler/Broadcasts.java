@@ -188,6 +188,8 @@ public final class Broadcasts {
         // The old way to have a saved file shown in the gallery (ACTION_MEDIA_SCANNER_SCAN_FILE, which Android's media
         // scanner hears): the media provider indexes it (megler.MediaProvider). The app's own receivers hear it too.
         MediaProvider.broadcast(i);
+        // A session a music player plays in, for the phone's equalizer (megler.EqualizerPanel).
+        EqualizerPanel.broadcast(i);
         // A broadcast for microG's package goes to microG's receivers (megler.MicroG), as Android sends it to that app: its
         // manifest's, and those its code has registered here.
         if (MicroG.send(from, i)) { deliver(from, i, targets(from, i, permission, also, holdsAlso, false), options); return; }

@@ -19,7 +19,7 @@ final class Heed {
     private Heed() {}
     private static void said(String name, String got, String wanted) { android.util.Log.i("DataTest", name + (wanted.equals(got) ? " ok" : " FAILED: " + got)); }
 
-    /** Those that take their time or the screen, one after another (steps activity-stages, system-ui-flags, audio-focus, told-at-once, transitions, animated-picture-plays, tones); then `then`. */
+    /** Those that take their time or the screen, one after another (steps activity-stages, system-ui-flags, audio-focus, told-at-once, transitions, animated-picture-plays, tones, equalizer-panel); then `then`. */
     static void start(Activity a, Runnable then) {
         stages(a, got -> {
             said("activity-stages", got, "create start unsaved resume first there | not-first pause stop before-save save after-save destroy create start unsaved resume first there | "
@@ -35,7 +35,10 @@ final class Heed {
                                 said("transitions", moved, Moves.WANTED);
                                 Pictures.play(a, played -> {
                                     said("animated-picture-plays", played, Pictures.PLAYED);
-                                    tones(heard -> { said("tones", heard, "true true seen half false released 0"); then.run(); });
+                                    tones(heard -> {
+                                        said("tones", heard, "true true seen half false released 0");
+                                        Sounds.panel(a, panel -> { said("equalizer-panel", panel, Sounds.PANEL); then.run(); });
+                                    });
                                 });
                             });
                         });
