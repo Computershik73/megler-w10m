@@ -162,7 +162,7 @@ public class AudioSystem
      *           <var>false</var> to turn mute off
      * @return command completion status see AUDIO_STATUS_OK, see AUDIO_STATUS_ERROR
      */
-    public static int muteMicrophone(boolean on) { return 0; }
+    public static int muteMicrophone(boolean on) { megler.Sounding.muteMicrophone(on); return AUDIO_STATUS_OK; }
 
     /**
      * @hide
@@ -170,7 +170,7 @@ public class AudioSystem
      *
      * @return true if microphone is muted, false if it's not
      */
-    public static boolean isMicrophoneMuted() { return false; }
+    public static boolean isMicrophoneMuted() { return megler.Sounding.microphoneMuted(); }
 
     /* modes for setPhoneState, must match AudioSystem.h audio_mode */
     /** @hide */

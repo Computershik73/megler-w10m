@@ -1,5 +1,6 @@
 package megler;
 
+import android.content.Intent;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.AudioPlaybackConfiguration;
@@ -10,8 +11,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * What this app plays and records now, as Android's audio service knows it of every app: AudioManager's lists of players and recordings, and its callbacks for them.
- * (Android's lists have other apps' in them too; Windows says nothing of those.)
+ * What this app plays and records now, as Android's audio service knows it of every app: AudioManager's lists of players and recordings, its callbacks for them, and the
+ * microphone's mute. (Android's lists have other apps' in them too; Windows says nothing of those.)
  */
 public final class Sounding {
     private Sounding() {}
@@ -115,4 +116,26 @@ public final class Sounding {
             ((java.util.concurrent.Executor) l[1]).execute(() -> ((AudioManager.AudioRecordingCallback) l[0]).onRecordingConfigChanged(its));
         }
     }
+
+    // ---- the microphone's mute
+
+    private static boolean sMuted;
+    /**
+     * AudioManager.setMicrophoneMute, with which some apps mute a call: what the app records from then on is silence, whichever way it records (ndk/mg_mic.c). It did nothing
+     * until 2026-12-29, and isMicrophoneMute said no: the other side went on hearing. For an app that holds MODIFY_AUDIO_SETTINGS, as on Android.
+     */
+    public static void muteMicrophone(boolean muted) {
+        final android.content.Context c = ContextImpl.app();
+        if (c != null && c.checkSelfPermission("android.permission.MODIFY_AUDIO_SETTINGS") != 0) {
+            android.util.Log.w("AudioManager", "setMicrophoneMute() without MODIFY_AUDIO_SETTINGS: nothing is changed");
+            return;
+        }
+        synchronized (Sounding.class) {
+            if (sMuted == muted) return;
+            sMuted = muted;
+            Native.micMute(muted);
+        }
+        if (c != null) Broadcasts.send(c, new Intent(AudioManager.ACTION_MICROPHONE_MUTE_CHANGED).setFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY));
+    }
+    public static synchronized boolean microphoneMuted() { return sMuted; }
 }

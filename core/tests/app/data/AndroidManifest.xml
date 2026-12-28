@@ -19,6 +19,7 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- (Let have in an earlier run; Main's step "recording-refused" takes it away and gives it back.) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- (Its own, as an app with Google's old messages has one: Main's step "permission-definers".) -->

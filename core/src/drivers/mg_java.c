@@ -1616,6 +1616,14 @@ N(Native_micStop)
     mg_mic_stop(g_mic);
 }
 
+/* micMute(muted): the microphone hears nothing for the app, or hears again (mg_mic_mute). */
+N(Native_micMute)
+{
+    const bool muted = c->args[0].z != 0;
+    if (muted != mg_mic_muted()) mg_info("java: the app %s the microphone", muted ? "mutes" : "unmutes");
+    mg_mic_mute(muted);
+}
+
 /* audioRoute(route): where the app's sound is to go, as its AudioManager has it (megler_audio_host.route). */
 N(Native_audioRoute)
 {
@@ -3151,6 +3159,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "micStart", NULL, Native_micStart },
     { "megler/Native", "micStop", NULL, Native_micStop },
     { "megler/Native", "micRead", NULL, Native_micRead },
+    { "megler/Native", "micMute", NULL, Native_micMute },
     { "megler/Native", "memoryLimit", NULL, Native_memoryLimit },
     { "megler/Native", "memoryInUse", NULL, Native_memoryInUse },
     { "megler/Native", "memoryFree", NULL, Native_memoryFree },

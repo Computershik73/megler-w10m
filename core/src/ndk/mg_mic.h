@@ -32,6 +32,12 @@ void mg_mic_stop(u32 token);
  */
 int mg_mic_read(u32 token, i16 *out, int want, bool blocking);
 /*
+ * The microphone muted (Android's AudioManager.setMicrophoneMute, what "mute" does in some apps' calls): every recording of the app's reads silence, at the
+ * microphone's own pace, and nothing that was said meanwhile is read afterwards. Muted already or not, before a recording or in the middle of one.
+ */
+void mg_mic_mute(bool muted);
+bool mg_mic_muted(void);
+/*
  * Whether the app may record as its user decided (Android's RECORD_AUDIO; megler.Permissions.use), asked by native code's
  * recorders as they are realized: 0 yes; 1 silence, and no word of it; -1 no recorder. NULL in an app without Java: yes.
  */

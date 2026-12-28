@@ -1075,6 +1075,9 @@ public class Main extends Activity {
             detail = "got=" + got + " first=" + (got > 0 ? s[0] : -1) + " last=" + (got > 0 ? s[got - 1] : -1);
             return ramp && s[got - 1] != 0;
         });
+        // Muted by AudioManager, as some apps mute a call, the microphone hears nothing.
+        step("microphone-muted", () -> { detail = Tracks.muted(this); return "false-sound true-silence-silence false-sound".equals(detail); });
+        step("microphone-numbered", () -> { detail = Tracks.numbered(); return "2 5 heard silent in time".equals(detail); });
         // The microphone and the camera without the user's leave, asked for all the same: as Android's services have it, a record that is not
         // initialized, a recorder that takes no source, a camera that does not open (megler.Permissions.use). The harness reads the user's
         // answers from the file each time (mg_java_tests.c, permission_kept).
@@ -9066,7 +9069,10 @@ public class Main extends Activity {
             t[1].setPlaybackParams(new android.media.PlaybackParams().allowDefaults().setSpeed(2f));
             int rated = t[2].setPlaybackRate(rate / 2);
             int refused = 0;
-            for (float bad : new float[] { 0f, 30f }) try { t[1].setPlaybackParams(new android.media.PlaybackParams().setSpeed(bad)); } catch (IllegalArgumentException e) { refused++; }
+            // (What the mixer cannot do is refused where the app asks for that, and a speed of none always.)
+            for (float bad : new float[] { 0f, 30f }) try {
+                t[1].setPlaybackParams(new android.media.PlaybackParams().setSpeed(bad).setAudioFallbackMode(android.media.PlaybackParams.AUDIO_FALLBACK_MODE_FAIL));
+            } catch (IllegalArgumentException e) { refused++; }
             for (android.media.AudioTrack x : t) x.play();
             int[] head = new int[3];
             // (Read while all three go: before it is played a track takes some 13800 frames.)
@@ -9156,6 +9162,11 @@ public class Main extends Activity {
             detail = "load gave " + id;
             return id > 0;
         });
+        step("sound-pool-streams", () -> { detail = Tracks.pool(this); return "truetruefalsetrue 0".equals(detail); });
+        step("sound-ahead", () -> { detail = Tracks.ahead(); return "2 2 0 room again 6 all in two tenths true".equals(detail); });
+        step("sound-kept", () -> { detail = Tracks.kept(); return "2IllegalStateException 64006400 1 0-2-2-2 -3-3 four times 3 all of it once 0 0 0 0".equals(detail); });
+        step("sound-shaped", () -> { detail = Tracks.shaped(); return "1.0 1.0 heard going down 0.0 silent 1.0 heard".equals(detail); });
+        step("sound-now", () -> { detail = Tracks.now(this); return "2 14 0 1 14 true 0 0 1 6 true 16000 0".equals(detail); });
     }
 
     /**

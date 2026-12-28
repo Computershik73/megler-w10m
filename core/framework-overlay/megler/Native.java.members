@@ -32,6 +32,8 @@
     public static native int[] network();
     /** The microphone (megler_microphone_host): asked for at `rate` Hz in 1 or 2 channels, true when it hears; stopped;
      *  and what it heard, 16-bit samples, into `b` (blocking: until `n` are there) -- how many (core/src/drivers/mg_java.c). */
+    /** The microphone hears nothing for this app, whichever way it records, or hears again. */
+    public static native void micMute(boolean muted);
     public static native boolean micStart(int rate, int channels);
     public static native void micStop();
     public static native int micRead(short[] b, int off, int n, boolean blocking);

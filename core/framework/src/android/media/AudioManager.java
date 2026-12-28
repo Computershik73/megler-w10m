@@ -385,8 +385,8 @@ public class AudioManager {
     public boolean isMusicActive() { return megler.Audio.streamSounds(STREAM_MUSIC); }
     public boolean isSpeakerphoneOn() { return sSpeakerphone; }
     public void setSpeakerphoneOn(boolean on) { sSpeakerphone = on; meglerRoute(); }
-    public boolean isMicrophoneMute() { return false; }
-    public void setMicrophoneMute(boolean on) {}
+    public boolean isMicrophoneMute() { return megler.Sounding.microphoneMuted(); }
+    public void setMicrophoneMute(boolean on) { megler.Sounding.muteMicrophone(on); }
     public boolean isBluetoothScoOn() { return false; }
     public boolean isBluetoothA2dpOn() { return megler.AudioOutput.type() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP; }
     public boolean isWiredHeadsetOn() { return megler.AudioOutput.wired(megler.AudioOutput.type()); }
