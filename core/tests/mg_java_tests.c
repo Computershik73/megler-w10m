@@ -1046,6 +1046,22 @@ static void tap(int x, int y)
 }
 
 /*
+ * A tap, and another every twenty seconds, four at most, while the line that comes of it is not said: Chromium drops the touches of a page until its renderer is told that the page
+ * was shown (DropInputEventsBeforeFirstPaint), and a user taps again, too. False: nothing came of any.
+ */
+static bool tap_until(int x, int y, const char *line)
+{
+    int n;
+    for (n = 1; n <= 4; n++) {
+        tap(x, y);
+        if (wait_line(line, 0, 20) < 0) continue;
+        if (n > 1) say("  tapped %d times before something came of it", n);
+        return true;
+    }
+    return false;
+}
+
+/*
  * The shell's keyboard, played by the test: what the app asked of it is counted and kept, and the test types by calling
  * what a shell calls (megler_text_commit, megler_text_key, megler_keyboard_closed, megler_keyboard_height). Both of the host's
  * functions are called on the app's main thread.
@@ -10547,7 +10563,7 @@ static int run_webview(void)
     line = wait_line("I/WebViewTest: file-at ", 0, 300);
     CHECK(line >= 0 && sscanf(strstr(line_at(line), "file-at ") + 8, "%d,%d", &x, &y) == 2);
     CHECK(line >= 0 && strstr(line_at(line), "chrome-client=null"));
-    if (line >= 0) tap(x, y);
+    if (line >= 0) CHECK(tap_until(x, y, " (a WebView's file input of image/*) asked of the shell"));
     CHECK(wait_line("I/WebViewTest: file-input ok photo.png image/png ", 0, 300) >= 0);
     /* (Whatever the request's number is: a data folder kept from an earlier start goes on counting.) */
     CHECK(find_line(" (a WebView's file input of image/*): the page's file input has 1 file (.png)", 0) >= 0);
@@ -10933,10 +10949,10 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     }
     /* An app that shows pictures and composes no OpenGL frames has them shown from its canvas (megler_gfx_host.present). */
     if (W.pictures > 0 && count_lines("java: the app draws with EGL on a view") == 0) CHECK(W.from_canvas > 0);
-    /* (In the webview app's run "tab" the bar over the page is drawn alone while Chromium has a newer page than the window shows; the check draws that one, and its own frame comes next.) */
+    /* (In the webview app's run "tab" the bar over the page, or a part of it, is drawn alone while Chromium has a newer page than the window shows; the check draws that one, and its own frame comes next.) */
     if (!g_any_app)
         CHECK(count_lines("a frame drawn in part missed") ==
-              (g_webview_app && g_script_count && !strcmp(g_script[0], "tab") ? count_lines(" pixels, in 0,55-480,800 (the part drawn was [0,5") : 0));
+              (g_webview_app && g_script_count && !strcmp(g_script[0], "tab") ? count_lines("][480,55])") : 0));
     /* Every object the core keeps in C is known to the collector (mg_dvm_add_root's table has room for all). */
     CHECK(count_lines(" roots registered in C") == 0);
     /* And nothing was written past the end of a block of the heap (Windows is asked; a glibc sees it itself as the block is freed, and ends the program). */
