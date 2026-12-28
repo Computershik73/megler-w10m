@@ -2503,12 +2503,15 @@ static void suspend_setup(void)
  * priority alone, and sched_yield lets only a thread of this one's priority or higher run: a thread of a lower one, the
  * collector and its helper spinning on both of the Leap's processors, waited -- a stop of Play Store's 445 and 662 ms. So,
  * after a few turns, t is given this thread's priority while it is waited for, and this one sleeps a little between looks.
+ *
+ * It is given back what it had only if it still has what it was given: let go, it runs on above this thread, and may have been put elsewhere by then, by itself or
+ * by another -- which would be undone for good, for a thread that asks for the level it has already is not given it again (prio_set).
  */
 static void flag_wait(mg_thread *t, int want)
 {
     int spins = 0;
 #if defined(__QNXNTO__)
-    struct sched_param was, mine;
+    struct sched_param was, mine, up;
     int policy = 0, mine_policy;
     bool boosted = false;
 #endif
@@ -2521,7 +2524,6 @@ static void flag_wait(mg_thread *t, int want)
         if (spins == 64 && pthread_getschedparam(t->t, &policy, &was) == 0 && pthread_getschedparam(pthread_self(), &mine_policy, &mine) == 0 &&
             was.sched_curpriority <= mine.sched_curpriority) {
             /* (By what each stands at now, a thread out of its budget at the lower of its two; and above this one, not in its line.) */
-            struct sched_param up;
             memset(&up, 0, sizeof(up));
             up.sched_priority = mine.sched_curpriority + 1;
             boosted = pthread_setschedparam(t->t, SCHED_RR, &up) == 0;
@@ -2535,7 +2537,11 @@ static void flag_wait(mg_thread *t, int want)
 #endif
     }
 #if defined(__QNXNTO__)
-    if (boosted) pthread_setschedparam(t->t, policy, &was);
+    if (boosted) {
+        struct sched_param is;
+        int its;
+        if (pthread_getschedparam(t->t, &its, &is) == 0 && its == SCHED_RR && is.sched_priority == up.sched_priority) pthread_setschedparam(t->t, policy, &was);
+    }
 #endif
 }
 
