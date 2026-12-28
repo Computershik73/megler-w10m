@@ -1551,7 +1551,8 @@ int t_shm_views(void)
  * ashmem as libcutils drives it (Chromium has a copy): /dev/ashmem opened, named and sized by ioctl, mapped; a region is
  * ashmem's character device, with /dev/ashmem's device number, which is how that code knows one -- a region from
  * ASharedMemory_create too; its protection mask through ioctl, narrowed and then binding mmap. And memfd's seals: one
- * against writing takes PROT_WRITE away. 10, or the negated step that failed. (ASHMEM_SET_SIZE and ASHMEM_SET_PROT_MASK
+ * against writing takes PROT_WRITE away; a region of ashmem has none to ask for or to add (EINVAL), by which Chromium
+ * knows it from a memfd. 10, or the negated step that failed. (ASHMEM_SET_SIZE and ASHMEM_SET_PROT_MASK
  * carry the size of a size_t and a long in their numbers: 4 on the 32-bit ABIs, 8 on the 64-bit ones.)
  */
 int ioctl(int, unsigned, ...);
@@ -1591,6 +1592,10 @@ int t_ashmem(void)
     close(fd);
     shm = ASharedMemory_create("t_ashmem2", 4096);
     if (shm < 0 || fstat(shm, st) != 0 || st[ST_RDEV] != dev_rdev || ioctl(shm, 0x7704) != 4096) return -9;
+    (*__errno()) = 0;
+    if (fcntl(shm, 1034) != -1 || (*__errno()) != 22) return -11;                                           /* F_GET_SEALS: EINVAL */
+    (*__errno()) = 0;
+    if (ASharedMemory_setProt(shm, 1) != 0 || fcntl(shm, 1033, 0x10) != -1 || (*__errno()) != 22 || ioctl(shm, 0x7706) != 1) return -12;
     close(shm);
     m = memfd_create("t_seals", 2);                           /* MFD_ALLOW_SEALING */
     if (m < 0 || ftruncate(m, 4096) != 0 || fcntl(m, 1034) != 0 || fcntl(m, 1033, 0x10) != 0 || fcntl(m, 1034) != 0x10 ||
@@ -1730,6 +1735,54 @@ int t_mremap(void)
     if (mremap(q, 4096, 3 * 4096, 0) != (void *)-1 || *__errno() != 12) return -4;
     if (munmap(q, 4096) != 0) return -5;
     return 5;
+}
+
+/*
+ * mremap of a shared mapping of a file, as SQLite makes its view of a database longer as the database grows (unixRemapfile):
+ * the view is the file's after it too. What the file has behind the old end is there, what is written to the file later comes
+ * into it, into the old part and the new; what an app wrote into a writable one is there and in the file, and what it writes
+ * behind the old end reaches the file as it is synced; and so it is with a file opened for reading alone. 6, or the negated
+ * step that failed.
+ */
+int msync(void *, size_t, int);
+int t_mremap_file(const char *dir)
+{
+    char path[256];
+    unsigned char page[4096], back[2] = {0, 0};
+    unsigned char *p, *q;
+    int fd, ro;
+    snprintf(path, sizeof(path), "%s/longer.db", dir);
+    unlink(path);
+    fd = open(path, 0102, 0600);                                   /* O_RDWR | O_CREAT */
+    memset(page, 'A', sizeof(page));
+    if (fd < 0 || write(fd, page, 4096) != 4096) return -1;
+    p = (unsigned char *)mmap(0, 4096, 1, 1, fd, 0);               /* PROT_READ, MAP_SHARED */
+    if (p == (unsigned char *)-1 || p[0] != 'A') return -2;
+    memset(page, 'B', sizeof(page));
+    if (ftruncate(fd, 3 * 4096) != 0 || pwrite(fd, page, 4096, 4096) != 4096) return -3;
+    q = (unsigned char *)mremap(p, 4096, 3 * 4096, 1);             /* MREMAP_MAYMOVE */
+    if (q == (unsigned char *)-1 || q[0] != 'A' || q[4096] != 'B' || q[2 * 4096] != 0) return -3;
+    if (pwrite(fd, "C", 1, 7) != 1 || pwrite(fd, "D", 1, 2 * 4096 + 5) != 1 || q[7] != 'C' || q[2 * 4096 + 5] != 'D') return -4;
+    if (munmap(q, 3 * 4096) != 0) return -4;
+    p = (unsigned char *)mmap(0, 4096, 3, 1, fd, 0);               /* PROT_READ | PROT_WRITE */
+    if (p == (unsigned char *)-1) return -5;
+    p[9] = 'E';
+    q = (unsigned char *)mremap(p, 4096, 2 * 4096, 1);
+    if (q == (unsigned char *)-1 || q[9] != 'E' || q[7] != 'C' || q[4096] != 'B') return -5;
+    q[4096 + 9] = 'F';
+    if (msync(q, 2 * 4096, 4) != 0 || pread(fd, back, 1, 9) != 1 || pread(fd, back + 1, 1, 4096 + 9) != 1 || back[0] != 'E' || back[1] != 'F') return -5;
+    if (munmap(q, 2 * 4096) != 0) return -5;
+    ro = open(path, 0);                                            /* O_RDONLY */
+    p = ro < 0 ? (unsigned char *)-1 : (unsigned char *)mmap(0, 4096, 1, 1, ro, 0);
+    if (p == (unsigned char *)-1) return -6;
+    q = (unsigned char *)mremap(p, 4096, 3 * 4096, 1);
+    if (q == (unsigned char *)-1 || q[9] != 'E' || q[4096 + 9] != 'F' || q[2 * 4096 + 5] != 'D') return -6;
+    if (pwrite(fd, "G", 1, 4096 + 11) != 1 || q[4096 + 11] != 'G') return -6;
+    munmap(q, 3 * 4096);
+    close(ro);
+    close(fd);
+    unlink(path);
+    return 6;
 }
 
 /*
@@ -2193,16 +2246,12 @@ int t_fonts(void)
 
 /*
  * The command line a Chromium-based app reads at its start: /data/local/chrome-command-line exists (stat gives its size,
- * as File.exists and File.length ask), and it says single-process with the GPU in-process -- on a 64-bit ABI the renderer
- * in a process of its own, one at most, the GPU in-process (mg_libc_io.c, chromium_processes). 3, or the negated step.
+ * as File.exists and File.length ask), and it says the renderer in a process of its own, one at most, and the GPU in the
+ * browser's (mg_libc_io.c, chromium_processes). 3, or the negated step.
  */
 int t_chrome_cmdline(void)
 {
-#if defined(__LP64__)
     static const char want[] = "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy\n";
-#else
-    static const char want[] = "chrome --single-process --in-process-gpu\n";
-#endif
     unsigned st[ST_WORDS];
     char text[128];
     int fd, n;
@@ -6445,7 +6494,6 @@ int t_fifo(const char *dir)
  * what pwrite writes, as a kernel's page cache shows every mapping of a file the same bytes; and a page mapped anonymous over
  * the view's start is that alone, no longer the file's. 7, or the negated step that failed.
  */
-int msync(void *, size_t, int);
 int t_realm_view(const char *dir)
 {
     char path[256];

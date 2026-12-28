@@ -658,7 +658,7 @@
   "settings.thanks.zemonkamin": "以应用商店的方式安装应用，突破 Windows 对 20 个开发者安装包的限制",
   "settings.thanks.a7ex": "Lumia 830 上的 TikTok Lite，更快的声音和绘制，1 GB 内存的手机占用更少内存",
   "settings.thanks.pedro": "Xbox 上的 Megler：画面呈现、登录设备门户、图形设备丢失后的恢复；游戏声音不再断续",
-  "settings.thanks.airisu": "ARM64 电脑上的 Megler：带指针认证的 C++ 异常",
+  "settings.thanks.airisu": "ARM64 电脑上的 Megler（C++ 异常曾使其退出）；窗口按关闭时的样子打开，以及大窗口",
   "settings.thanks.starkka": "Megler 中的 Android 9 自带运行时（ART）：它的 JIT 和预先编译的应用",
   "settings.thanks.benli": "为应用提供 Android 文件选择器，以及内存不足时网页图片的显示",
   "settings.thanks.testers": "测试人员",
