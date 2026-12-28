@@ -168,8 +168,12 @@ public class Camera {
             Log.e(TAG, "There is no camera " + cameraId + " (" + getNumberOfCameras() + " cameras)");
             return -EACCES;
         }
+        android.hardware.camera2.impl.MeglerCameras.cameraOpens(cameraId);
         long h = megler.CameraNative.open(cameraId);
-        if (h == 0) return -EACCES;
+        if (h == 0) {
+            android.hardware.camera2.impl.MeglerCameras.cameraCloses(cameraId);
+            return -EACCES;
+        }
         mNative = h;
         mCameraId = cameraId;
         mFront = info[0] == CameraInfo.CAMERA_FACING_FRONT;
@@ -201,7 +205,10 @@ public class Camera {
             mSurface = null;
             mTexture = null;
         }
-        if (h != 0) megler.CameraNative.close(h);
+        if (h != 0) {
+            megler.CameraNative.close(h);
+            android.hardware.camera2.impl.MeglerCameras.cameraCloses(mCameraId);
+        }
         mFaceDetectionRunning = false;
     }
 

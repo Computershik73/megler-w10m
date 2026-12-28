@@ -223,6 +223,10 @@ public final class MeglerCameras {
      * does not freeze. The callbacks hear of every change, as Android's do -- and, as on Android (CameraService keeps
      * only cameras with a flash unit in its torch status), only cameras with a torch are reported: a camera without one
      * is not called onTorchModeUnavailable, which apps take to mean the torch they turned on has gone.
+     *
+     * A torch that could not be turned on is not tried again until it is asked for again. An app that opens a camera has the
+     * torch go out first (cameraOpens), as on Android, where a camera in use has none to turn on, and hears of it when the
+     * camera is closed (cameraCloses): the phone has one of its cameras open at a time.
      */
     private static final Object sTorchLock = new Object();
     private static final Map<Integer, Long> sTorch = new HashMap<>();
@@ -281,18 +285,25 @@ public final class MeglerCameras {
     }
 
     private static void torchOn(int index) {
+        final int lit = torchStart(index);
+        if (lit > 0) {
+            notifyTorchChanged(index, true);
+        } else if (lit < 0) {
+            synchronized (sTorchLock) { sTorchWanted.put(index, false); }
+            notifyTorchUnavailable(index);
+        }
+    }
+
+    /** The camera started with its light on and kept so: 1; 0 where the torch was turned off meanwhile, -1 where there is none to be had. */
+    private static synchronized int torchStart(int index) {
         int[] info = info(index);
         long h = megler.CameraNative.open(index);
-        if (h == 0) {
-            notifyTorchUnavailable(index);
-            return;
-        }
+        if (h == 0) return -1;
         int[] caps = megler.CameraNative.caps(h);
         if (caps != null && caps.length >= 4 && caps[3] > 0) sCaps.put(index, caps);
         if (!hasTorch(info, caps)) {
             megler.CameraNative.close(h);
-            notifyTorchUnavailable(index);
-            return;
+            return -1;
         }
         int w = 640, ht = 480, fps = 15, best = -1;
         if (caps != null && caps.length >= 8 && caps[3] > 0) {
@@ -309,8 +320,7 @@ public final class MeglerCameras {
         }
         if (!megler.CameraNative.start(h, w, ht, fps)) {
             megler.CameraNative.close(h);
-            notifyTorchUnavailable(index);
-            return;
+            return -1;
         }
         megler.CameraNative.torch(h, true);
         synchronized (sTorchLock) {
@@ -318,23 +328,53 @@ public final class MeglerCameras {
                 megler.CameraNative.torch(h, false);
                 megler.CameraNative.stop(h);
                 megler.CameraNative.close(h);
-                return;
+                return 0;
             }
             sTorch.put(index, h);
         }
         Log.i(TAG, "torch " + index + ": on (" + w + "x" + ht + " at " + fps + " fps)");
-        notifyTorchChanged(index, true);
+        return 1;
     }
 
     private static void torchOff(int index) {
+        if (torchEnd(index)) notifyTorchChanged(index, false);
+    }
+
+    private static synchronized boolean torchEnd(int index) {
         Long h;
         synchronized (sTorchLock) { h = sTorch.remove(index); }
-        if (h == null) return;
+        if (h == null) return false;
         megler.CameraNative.torch(h, false);
         megler.CameraNative.stop(h);
         megler.CameraNative.close(h);
         Log.i(TAG, "torch " + index + ": off");
-        notifyTorchChanged(index, false);
+        return true;
+    }
+
+    /** The app is about to open a camera: a torch that is on goes out for it. */
+    public static void cameraOpens(int index) {
+        final List<Integer> lit = new ArrayList<>();
+        synchronized (sTorchLock) {
+            for (Map.Entry<Integer, Boolean> e : sTorchWanted.entrySet()) {
+                if (e.getValue()) lit.add(e.getKey());
+                e.setValue(false);
+            }
+        }
+        for (int one : lit) {
+            torchEnd(one);
+            if (one != index) notifyTorchUnavailable(one);
+        }
+        if (torchHeard(index)) notifyTorchUnavailable(index);
+    }
+
+    /** The app has closed a camera: its torch may be turned on again. */
+    public static void cameraCloses(int index) {
+        if (torchHeard(index)) notifyTorchChanged(index, false);
+    }
+
+    /** Whether someone listens for the torch of a camera that has one. */
+    private static synchronized boolean torchHeard(int index) {
+        return !sTorchCallbacks.isEmpty() && hasTorch(info(index), sCaps.get(index));
     }
 
     public static synchronized void registerTorchCallback(java.util.concurrent.Executor executor, android.hardware.camera2.CameraManager.TorchCallback callback) {
