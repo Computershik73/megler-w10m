@@ -1456,6 +1456,8 @@ struct mg_thread {
     DWORD id;
     /* Other threads using `self` right now (self_take): the thread, ending, closes it only once there are none. */
     volatile LONG users;
+    /* The handle it was stopped by last (mg_thread_suspend), one of those uses for as long as it is stopped: what mg_thread_resume lets it go by. */
+    HANDLE volatile stopped_by;
     /* An interruption under way (mg_thread_interrupt): what the thread was doing, to go back to. */
     volatile LONG interrupted;
     bool landed;                       /* it runs what it was sent to, `was` what it left: written and read by the thread alone */
@@ -3855,7 +3857,10 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     LONGLONG from;
     memset(out, 0, sizeof(*out));
     if (!t || t->id == GetCurrentThreadId()) return false;
-    /* Given back once it has stopped (or not): stopped, it cannot end, and its handle stays until mg_thread_resume. */
+    /*
+     * Given back by mg_thread_resume, or here where it could not be stopped. (It was here in either case until 2026-12-29, for a thread that is stopped does not end, and
+     * mg_thread_resume took it again: of one stopped on its way out, `self` already gone and close_own_handle waiting for this very use, it got none, and the thread stood for good.)
+     */
     h = self_take(t);
     if (!h) return false;
     /* (Held up from here, its stop asked, to mg_thread_resume: mg_thread_held_up.) */
@@ -3912,7 +3917,8 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
         InterlockedExchangeAdd(&g_stop_retries, tries);
         while (tries > most && InterlockedCompareExchange(&g_stop_most, tries, most) != most) most = g_stop_most;
     }
-    self_give(t);
+    /* (The same for each that has it stopped at once: `self` is one handle as long as the thread runs, and is not closed while there is a use of it.) */
+    t->stopped_by = h;
     /* (Where Windows was asked where it stopped the thread, and said: stopped_context on x64 and ARM64.) */
     out->kernel = -1;
 #if (defined(_M_X64) || defined(_M_ARM64)) && ASK_WHERE_STOPPED
@@ -3936,6 +3942,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     out->flags = ctx.EFlags;
 #else
     ResumeThread(h);
+    self_give(t);
     return false;
 #endif
     out->n = context_regs(&ctx, out->r);
@@ -3965,7 +3972,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 
 void mg_thread_resume(mg_thread *t)
 {
-    HANDLE h = t ? self_take(t) : NULL;
+    HANDLE h = t ? t->stopped_by : NULL;
     if (h) {
         const LONGLONG from = t->stop_from;
         ResumeThread(h);

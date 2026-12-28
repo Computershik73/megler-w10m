@@ -1006,6 +1006,64 @@ static void test_thread_held_up(void)
 }
 
 /*
+ * A thread stopped just as it ends goes on once it is let go, and ends. (On Windows it had given up its own handle by then, and whoever had stopped it found none to let it go by: it
+ * stood for good, its stack with it, and so did whoever waited to join it, until 2026-12-29. The processor's profile stops the threads that run some forty times a second: two of the
+ * threads of one run of the data app stood so, the microphone's among them, and the recorder waited for that one for ever.)
+ */
+typedef struct se_probe {
+    volatile i32 there, go;
+    u32 more;
+} se_probe;
+
+static MG_HOSTCB void se_main(void *arg)
+{
+    se_probe *p = (se_probe *)arg;
+    volatile u32 n;
+    mg_atomic_xchg(&p->there, 1);
+    while (!p->go) {}
+    for (n = 0; n < p->more; n++) {}
+}
+
+static void test_stopped_as_it_ends(void)
+{
+    enum { ROUNDS = 300 };
+    int i, k, stops = 0, stood = 0;
+    say("a thread stopped just as it ends, and let go");
+    for (i = 0; i < ROUNDS && !stood; i++) {
+        se_probe p;
+        mg_thread_regs regs;
+        mg_thread *t, *j;
+        u64 from;
+        p.there = p.go = 0;
+        p.more = (u32)(i * 37 % 500);
+        t = mg_thread_start(se_main, &p, 64u * 1024u, "ends");
+        CHECK(t != NULL);
+        if (!t) return;
+        while (!p.there) mg_thread_yield();
+        CHECK(mg_thread_hold(t));      /* (its record stays until the stops are over) */
+        from = mg_time_monotonic_ns();
+        mg_atomic_xchg(&p.go, 1);
+        while (mg_time_monotonic_ns() - from < 1000000ull && mg_thread_suspend(t, &regs)) {
+            mg_thread_resume(t);
+            stops++;
+        }
+        g_hu_joined = 0;
+        j = mg_thread_start(hu_joiner, t, 64u * 1024u, "ends-joiner");
+        mg_thread_let_go(t);
+        CHECK(j != NULL);
+        if (!j) return;
+        for (k = 0; k < 3000 && !mg_atomic_cas(&g_hu_joined, 1, 1); k++) {
+            if (k < 100) mg_thread_yield();
+            else mg_sleep_ns(1000000ull);
+        }
+        if (g_hu_joined) mg_thread_join(j);
+        else stood++;
+    }
+    say("  %d threads, %d stops of them on their way out; %d stood for good", i, stops, stood);
+    CHECK(!stood && stops > 0);
+}
+
+/*
  * The watch of starved threads (mg_thread_watch_starved, Windows): an app's thread that lowers its own priority below normal
  * while busy threads above normal take every core gets one again within a few tenths of a second, lifted until it has run
  * -- Windows alone lets it wait until its balance-set manager lifts it, about four seconds (four busy threads above normal
@@ -22864,6 +22922,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("getcpu_yield", test_getcpu_yield());
     GROUP("lock_many", test_lock_many());
     GROUP("thread_held_up", test_thread_held_up());
+    GROUP("stopped_as_it_ends", test_stopped_as_it_ends());
     GROUP("starved_watch", test_starved_watch());
     GROUP("lock_holder_lifted", test_lock_holder_lifted());
     GROUP("text_in_pieces", test_text_in_pieces());
