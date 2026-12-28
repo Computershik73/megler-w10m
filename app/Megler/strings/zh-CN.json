@@ -257,6 +257,9 @@
   "app.data.done": {
     "other": "{n} 个文件（{size}）现已位于 {app} 的存储中，其中 {obbs} 个是扩展文件。"
   },
+  "app.data.private": {
+    "other": "其中 {n} 个是应用的私有文件（设置、数据库），将在 {app} 下次启动时放到位。"
+  },
   "app.data.installed": "数据已安装",
   "app.data.failed": "无法安装数据",
   "app.sdcard.nothing.title": "SD 卡上没有内容",

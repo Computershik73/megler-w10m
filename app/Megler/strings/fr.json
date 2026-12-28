@@ -268,6 +268,10 @@
     "one": "{n} fichier ({size}), dont {obbs} fichiers d'extension, est maintenant dans le stockage de {app}.",
     "other": "{n} fichiers ({size}), dont {obbs} fichiers d'extension, sont maintenant dans le stockage de {app}."
   },
+  "app.data.private": {
+    "one": "{n} d'entre eux est privé à l'application (réglages, bases de données) et sera mis en place au prochain démarrage de {app}.",
+    "other": "{n} d'entre eux sont privés à l'application (réglages, bases de données) et seront mis en place au prochain démarrage de {app}."
+  },
   "app.data.installed": "Données installées",
   "app.data.failed": "Impossible d'installer les données",
   "app.sdcard.nothing.title": "Rien sur la carte SD",

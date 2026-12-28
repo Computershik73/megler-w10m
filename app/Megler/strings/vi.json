@@ -257,6 +257,9 @@
   "app.data.done": {
     "other": "{n} tệp ({size}), trong đó có {obbs} tệp mở rộng, hiện đã ở trong bộ nhớ của {app}."
   },
+  "app.data.private": {
+    "other": "{n} tệp trong số đó là tệp riêng của ứng dụng (cài đặt, cơ sở dữ liệu) và sẽ được đưa vào đúng chỗ khi {app} khởi động lần sau."
+  },
   "app.data.installed": "Đã cài dữ liệu",
   "app.data.failed": "Không thể cài dữ liệu",
   "app.sdcard.nothing.title": "Không có gì trên thẻ SD",

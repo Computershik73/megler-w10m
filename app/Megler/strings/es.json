@@ -268,6 +268,10 @@
     "one": "{n} archivo ({size}), de ellos {obbs} de expansión, está ahora en el almacenamiento de {app}.",
     "other": "{n} archivos ({size}), de ellos {obbs} de expansión, están ahora en el almacenamiento de {app}."
   },
+  "app.data.private": {
+    "one": "{n} de ellos es privado de la aplicación (ajustes, bases de datos) y se colocará en su sitio cuando {app} se inicie de nuevo.",
+    "other": "{n} de ellos son privados de la aplicación (ajustes, bases de datos) y se colocarán en su sitio cuando {app} se inicie de nuevo."
+  },
   "app.data.installed": "Datos instalados",
   "app.data.failed": "No se pudieron instalar los datos",
   "app.sdcard.nothing.title": "Nada en la tarjeta SD",

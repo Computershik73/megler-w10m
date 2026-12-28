@@ -174,11 +174,15 @@ winrt::fire_and_forget installDataZip(AppShell* shell, std::string package, std:
             } else {
                 ok = true;
                 const long long files = (long long)o.GetNamedNumber(L"files", 0), obbs = (long long)o.GetNamedNumber(L"obbs", 0);
+                const long long own = (long long)o.GetNamedNumber(L"private", 0);  // (they wait for the app's next start)
                 const std::string bytes = formattedByteCount(uint64_t(o.GetNamedNumber(L"bytes", 0)));
                 if (toSdcard)
                     say = [files, bytes, subdir] { return plural("app.data.doneSdcard", files, {{"size", bytes}, {"folder", "/sdcard/" + subdir}}); };
                 else
-                    say = [files, obbs, bytes, title] { return plural("app.data.done", files, {{"size", bytes}, {"obbs", std::to_string(obbs)}, {"app", title}}); };
+                    say = [files, obbs, own, bytes, title] {
+                        return plural("app.data.done", files, {{"size", bytes}, {"obbs", std::to_string(obbs)}, {"app", title}}) +
+                               (own ? " " + plural("app.data.private", own, {{"app", title}}) : std::string());
+                    };
             }
         }
     } catch (const hresult_error& e) {
