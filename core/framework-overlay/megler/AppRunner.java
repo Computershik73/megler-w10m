@@ -196,15 +196,38 @@ public final class AppRunner {
     /** The app's class loader, as Android gives every app: a PathClassLoader over its APK and splits. Its classes say they come from
      *  it (Class.getClassLoader), and resources in the APKs are found through it. */
     public static ClassLoader classLoader() { return sLoader != null ? sLoader : AppRunner.class.getClassLoader(); }
+    private static ClassLoader makeClassLoader() throws Exception {
+        String libraries = Native.appLibraryPaths();
+        StringBuilder path = new StringBuilder(libraries != null ? libraries + java.io.File.pathSeparatorChar : "").append(Native.apkPath());
+        String[] splits = Native.splitPaths();
+        // (none of the splits for an app that loads them in isolation: each feature split has a loader of its own, Splits)
+        if (splits != null && splits.length > 0 && !Manifest.isolatedAtOnce()) for (String sp : splits) path.append(java.io.File.pathSeparatorChar).append(sp);
+        // (ApplicationInfo.nativeLibraryDir, which is made of the manifest)
+        return (ClassLoader) Class.forName("dalvik.system.PathClassLoader").getConstructor(String.class, String.class, ClassLoader.class)
+                .newInstance(path.toString(), Native.dataDir() + "/lib", AppRunner.class.getClassLoader());
+    }
+    /*
+     * The app's class loader is made from run()'s first moment on by a thread of its own, while the main thread reads the manifest and the rest: over TikTok Lite's base
+     * and its 24 splits it takes 0.3 s of a BlackBerry Leap's start, half of all that is Megler's before the app's Application, and the phone has two processors. The
+     * main thread waits for what is left of it (a FutureTask, whose thread has the waiter's priority meanwhile: MeglerLend). The flag no-loader-ahead: as before.
+     */
+    private static java.util.concurrent.FutureTask<ClassLoader> sLoaderAhead;
+    private static void classLoaderAhead() {
+        if (Native.flag("no-loader-ahead")) return;
+        sLoaderAhead = new java.util.concurrent.FutureTask<>(AppRunner::makeClassLoader);
+        new Thread(sLoaderAhead, "Megler loader").start();
+    }
     private static void installClassLoader() {
         try {
-            String libraries = Native.appLibraryPaths();
-            StringBuilder path = new StringBuilder(libraries != null ? libraries + java.io.File.pathSeparatorChar : "").append(Native.apkPath());
-            String[] splits = Native.splitPaths();
-            // (none of the splits for an app that loads them in isolation: each feature split has a loader of its own, Splits)
-            if (splits != null && !Splits.isolated()) for (String sp : splits) path.append(java.io.File.pathSeparatorChar).append(sp);
-            sLoader = (ClassLoader) Class.forName("dalvik.system.PathClassLoader").getConstructor(String.class, String.class, ClassLoader.class)
-                    .newInstance(path.toString(), android.content.pm.ApplicationInfo.self().nativeLibraryDir, AppRunner.class.getClassLoader());
+            boolean interrupted = false;
+            while (sLoaderAhead != null && sLoader == null) {
+                try { sLoader = sLoaderAhead.get(); }
+                catch (InterruptedException e) { interrupted = true; }
+                catch (java.util.concurrent.ExecutionException e) { break; }       // (made again here, and what is wrong said)
+            }
+            sLoaderAhead = null;
+            if (interrupted) Thread.currentThread().interrupt();
+            if (sLoader == null) sLoader = makeClassLoader();
             Native.setAppClassLoader(sLoader);
             Thread.currentThread().setContextClassLoader(sLoader);
         } catch (Throwable t) { android.util.Log.w("Megler", "the app's class loader: " + t); }
@@ -252,6 +275,15 @@ public final class AppRunner {
         else if (took >= 1000000) sSteps.append(sSteps.length() == 0 ? "" : ", ").append(done).append(' ').append((took + 500000) / 1000000);
         sStepAt = now;
     }
+    /* Until the thread has ended, whoever interrupts this one meanwhile. */
+    private static void waitFor(Thread t) {
+        boolean interrupted = false;
+        for (;;) {
+            try { t.join(); break; }
+            catch (InterruptedException e) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
     private static void sayStepsBefore(String what) {
         android.util.Log.i("Megler", "start: Megler's own part before " + what + " took " + (sStepAt - sStepsBegan + 500000) / 1000000 + " ms" + (sSteps.length() == 0 ? "" : ", of it (ms) " + sSteps));
     }
@@ -263,12 +295,15 @@ public final class AppRunner {
         dalvik.system.CloseGuard.setEnabled(false);
         // Watched from here, Application.onCreate and all: an app that stays on "starting" says in the log where its main thread is.
         Native.mainStarted();
+        classLoaderAhead();
         step("the profiles");
         android.webkit.MimeTypeMap.meglerInstallDefault();
         step("MIME types");
-        KeyStoreProvider.install();
-        IntegrityTools.installProfile();
-        step("the key store");
+        /* (The security providers, Conscrypt's library loaded for them, take 24 ms on an HP Elite x3 and wait for nothing here: beside the rest, on a thread
+           of their own, which is waited for before the app's own code.) */
+        final Thread keys = new Thread(() -> { KeyStoreProvider.install(); IntegrityTools.installProfile(); }, "Megler start");
+        keys.start();
+        step("the key store's thread");
         Looper.prepareMainLooper();
         sHandler = new Handler(Looper.getMainLooper());
         /* as RuntimeInit: every exception nothing caught is logged before any handler has it (its LoggingHandler, the pre-handler
@@ -300,8 +335,17 @@ public final class AppRunner {
         Preload.started();
         // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
         PhoneSettings.started();
+        step("the settings");
         Screen.started();
-        step("the settings and the screen");
+        step("the resources and the screen");
+        installClassLoader();
+        step("the class loader");
+        waitFor(keys);
+        step("the key store");
+        // (All up to here is Megler's own, and may run while the shell still lays its window out and asks Windows what the phone is, megler_app_waits: that is
+        // waited for before anything the shell is asked, or the app's own code, comes.)
+        if (Native.waitForShell()) Screen.changed();
+        step("the shell");
         // The process the app runs as, named before any of its code runs (megler.Processes.started): the one the manifest names
         // for the activity it is started for -- the one another app asked for, else its launcher activity -- as Android starts
         // that process for it. The Google app's launcher activity is in ":googleapp", and its Application builds the object
@@ -310,6 +354,7 @@ public final class AppRunner {
         // process of the first of them, which it starts in place of its launcher activity.
         Restarts.Again again = Restarts.take();
         String request = again != null ? null : Native.requestedActivity();
+        noteSignIn(request);
         step("restarts");
         // (Google Play services in a process of their own, megler.Ipc: a channel another app's process made to this one is
         // taken up at once, before the Application is made -- the other app waits for that, and each of its calls waits here
@@ -324,8 +369,6 @@ public final class AppRunner {
         Manifest.Component first = again != null ? again.first : request != null && !relayed(request) ? askedFor(request) : null;
         Processes.started(first != null ? first : Manifest.activity(activityClass));
         step("the process");
-        installClassLoader();
-        step("the class loader");
         ClassLoader pathLoader = classLoader();
         // (the flag cronet-netlog: Cronet's own network log of an app that carries Cronet, hooked before any of its code runs)
         CronetNetLog.install(classLoader());
@@ -973,9 +1016,23 @@ public final class AppRunner {
         Manifest.Component c = Manifest.activity(at < 0 ? request : request.substring(0, at));
         return c != null && c.exported ? c : null;
     }
+    /** This process was asked for a sign-in, and has few addresses for it (megler.SystemScreens.AddAccount, android.accounts.AccountManager). */
+    static boolean signingIn() { return sSigningIn; }
+    private static void noteSignIn(String request) {
+        if (request == null || !request.startsWith(SystemScreens.ADD_ACCOUNT)) return;
+        int addresses = Native.addressSpaceMb();
+        if (addresses > 0 && addresses <= 1100) sSigningIn = true;
+    }
+    private static volatile boolean sSigningIn;
     private static Intent requested(String request) {
         Object[] asked = PhoneApps.asked(request, classLoader());
         String cls = (String) asked[0];
+        // (A screen of Megler's own that other apps may ask for: megler.SystemScreens.)
+        if (SystemScreens.ADD_ACCOUNT.equals(cls)) {
+            android.util.Log.i("Megler", "another app asked for the sign-in here");
+            noteSignIn(cls);
+            return ((Intent) asked[1]).setClassName(Native.packageName(), cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
         // (the component the intent reached: the activity, or an <activity-alias> of it, whose android:exported is the one
         // Android looks at)
         Manifest.Component c = Manifest.activity(((Intent) asked[1]).getComponent().getClassName());
@@ -994,6 +1051,13 @@ public final class AppRunner {
     /** Context.startActivity: an activity of the app's own, or something the host can open (a web page, mail, the store). */
     public static void startActivity(Context from, Intent i, int request, Bundle opts) {
         i.migrateExtraStreamToClipData(from);
+        if (i.getComponent() != null && SystemScreens.ADD_ACCOUNT.equals(i.getComponent().getClassName())) {
+            sHandler.post(() -> {
+                try { launch(SystemScreens.ADD_ACCOUNT, i, null, request, SystemScreens.component(SystemScreens.ADD_ACCOUNT)); }
+                catch (Throwable t) { android.util.Log.e("Megler", "starting the sign-in's screen failed", t); }
+            });
+            return;
+        }
         // FLAG_ACTIVITY_FORWARD_RESULT: the activity started takes this one's place as its caller's, as on Android -- its result
         // goes to whoever started this one, which gives its own up. GmsCore's UnpackingRedirectActivity starts the sign-in so,
         // and finishes.
@@ -1027,6 +1091,8 @@ public final class AppRunner {
         // (an app that takes GET_CONTENT itself, a file manager, asks the system's when it wants a file); and before Google
         // Play services', whose own photo picker an app may name.
         if (Pickers.start(from instanceof Activity ? (Activity) from : top(), i, request)) return;
+        // Android's account chooser (AccountManager.newChooseAccountIntent), over the app.
+        if (AccountPicker.start(from, i, request)) return;
         // An activity of Google Play services, which this app hosts (megler.MicroG.activity): it runs here, in GmsCore's class
         // scope and with its context, as GmsCore's services do -- its sign-in hands its screens objects of this process.
         final Manifest.Component hosted = MicroG.activity(i);
@@ -1206,7 +1272,7 @@ public final class AppRunner {
     /* A screen of the system's that Android's Settings asked for and Megler has not got: the user is told so. */
     private static void notHere(Intent i, Activity over) {
         android.util.Log.w("Megler", "startActivity " + i + ": a screen of the system's that is not here");
-        if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, "This screen is not in Megler", android.widget.Toast.LENGTH_LONG).show());
+        if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, Words.of("This screen is not in Megler"), android.widget.Toast.LENGTH_LONG).show());
     }
     /* The process of Android's phone app, where the platform's telephony stack lives (startOwn). */
     private static final String PHONE_PROCESS = "com.android.phone";
@@ -1542,6 +1608,14 @@ public final class AppRunner {
         if (!sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_ENTER, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f));
         sHovering = true;
         ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_MOVE, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f));
+        pointerAgain();
+    }
+    /* The shape of the mouse's pointer where it is now, hovering or held down (ViewRoot.pointerMoved). */
+    static void pointerAgain() {
+        if (!sHovering && (sButtons & POINTER_BUTTONS) == 0) return;
+        final MotionEvent e = MotionEvent.meglerMouse(sHovering ? MotionEvent.ACTION_HOVER_MOVE : MotionEvent.ACTION_MOVE, sMouseX, sMouseY, sButtons, 0, sKeyboardMeta, 0f, 0f);
+        ViewRoot.pointerMoved(e);
+        e.recycle();
     }
     /*
      * The mouse's buttons are `buttons` now (MEGLER_MOUSE_BUTTONS), at (x, y), as Android's CursorInputMapper and InputDispatcher
@@ -1596,6 +1670,7 @@ public final class AppRunner {
         }
         sButtons = buttons;
         if (!down && wasDown) hover(x, y);
+        else pointerAgain();
         // The buttons Back and Forward are those keys too, as Android's mouse has them (CursorInputMapper's synthesizeButtonKeys).
         int pressed = buttons & ~was, released = was & ~buttons;
         if ((released & MotionEvent.BUTTON_BACK) != 0) back(0);
@@ -2006,7 +2081,9 @@ public final class AppRunner {
         MotionEvent m = sMoves;
         if (m == null) return;
         sMoves = null;
+        final boolean mouse = m.isFromSource(android.view.InputDevice.SOURCE_MOUSE);
         ViewRoot.dispatchTouch(m);
+        if (mouse) pointerAgain();
     }
 
     static final class ViewRootDispatch {

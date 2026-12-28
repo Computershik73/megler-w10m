@@ -466,7 +466,7 @@ public final class MicroG {
          */
         if (remote()) {
             // (Their own process runs them, gms-process: here their manifest alone is read, to tell what is theirs.)
-            android.util.Log.i("MicroG", "Google Play services run in a process of their own (the flag gms-process): " + Native.packageName()
+            android.util.Log.i("MicroG", "Google Play services run in a process of their own: " + Native.packageName()
                 + " reaches them over a channel (megler.Ipc)");
         } else runsHere();
         context = new PackageContext(resources);
@@ -550,9 +550,10 @@ public final class MicroG {
      * four or five megabytes each, whatever they hold: 116 MB of addresses and memory in Chrome's process for an index of 56
      * KB (HP Elite x3, 0.1.0.802), half of what Chrome lacked in Speedometer. Only the Google app's search reads it, and there
      * it is started; in every other app's process its services are not there (a binding fails, a start is not made), unless
-     * the app has the flag gms-icing (the owner's choice, 2026-11-25).
+     * the app has the flag gms-icing (the owner's choice, 2026-11-25). Nor in their own app's where that was started for a
+     * sign-in, in a process of few addresses (megler.Services, find; AppRunner.signingIn).
      */
-    private static boolean icingRefused(Intent intent, String service) {
+    static boolean icingRefused(Intent intent, String service) {
         final String prefix = "com.google.android.gms.icing.";
         String action = intent.getAction(), app;
         if (!(action != null && action.startsWith(prefix)) && !(service != null && service.startsWith(prefix))) return false;
@@ -718,6 +719,15 @@ public final class MicroG {
         MicroG g = loaded();
         if (g == null || g.loader == null) return false;
         return !GooglePackages.GMS.equals(Native.packageName()) && isGmsLoader(dalvik.system.VMStack.getClosestUserClassLoader());
+    }
+    /**
+     * Whether the code that called is a module of Google Play services' own in the app's process, wherever they themselves run: what the app's client library loads out of
+     * their files (Dynamite: the measurement module, the loader of the others), each APK by a class loader of its own. The closest class loader up the stack is of a file in
+     * their folder of modules.
+     */
+    public static boolean calledByModule() {
+        final ClassLoader l = dalvik.system.VMStack.getClosestUserClassLoader();
+        return l instanceof dalvik.system.BaseDexClassLoader && l != AppRunner.classLoader() && l.toString().contains("/app_chimera/m/");
     }
     private synchronized ClassLoader loader() {
         if (loader == null) try {
@@ -1001,6 +1011,23 @@ public final class MicroG {
         p.edit().putBoolean("checkin_enable_service", true).commit();
         android.util.Log.i("MicroG", "device registration turned on (checkin_enable_service), as Play Store needs it; microG's settings turn it off");
     }
+    /** GmsCore's service that keeps the connection cloud messages come over (mtalk.google.com), in one of its own processes on Android from the phone's start on. */
+    private static final String MESSAGES = "com.google.android.gms.gcm.GcmService";
+    /**
+     * What an app needs of that boot at each of its starts: the connection, which their boot work has made, for the messages
+     * of an app that takes any -- a service of Firebase's kind or a receiver of Google Cloud Messaging's in its manifest. (The app
+     * itself has it made only where it asks for a new token, which it seldom does: WhatsApp and Spotify never were connected
+     * without that work.)
+     */
+    private void messages() {
+        boolean takes = takes(Manifest.services, "com.google.firebase.MESSAGING_EVENT") || takes(Manifest.receivers, "com.google.android.c2dm.intent.RECEIVE");
+        android.util.Log.i("MicroG", "Google Play services: " + (takes ? "the connection for the app's cloud messages is asked for" : "the app takes no cloud messages, no connection is made for them"));
+        if (takes) start(context, new Intent().setClassName(GooglePackages.GMS, MESSAGES));
+    }
+    private static boolean takes(List<Manifest.Component> list, String action) {
+        for (Manifest.Component c : list) for (Manifest.Filter f : c.filters) if (f.actions.contains(action)) return true;
+        return false;
+    }
     /**
      * Android's boot as microG would have heard it: BOOT_COMPLETED to its receivers that list it, once in each process that
      * hosts it, when microG's code first runs there (its Application is made: an app that only asks whether microG is there
@@ -1022,6 +1049,8 @@ public final class MicroG {
                 + android.app.ActivityThread.currentPackageName() + " (the flag gms-no-boot): their modules' boot work and their check-in are not run here");
             return;
         }
+        // (Done today by another app, or by this one: the core says, when it is asked for this flag -- drivers/mg_java.c, gms_boot_messages.)
+        if (Native.flag("gms-boot-messages")) { messages(); return; }
         registrationOn();
         for (Receiver r : receivers) {
             if (!r.info.enabled) continue;
@@ -1107,13 +1136,22 @@ public final class MicroG {
      * Settled at the first ask and once for the process -- some of their services here and some there would be two of them for one
      * app: there, where their package's process has said that it takes channels (Ipc.hostLevel); else here, and that process is
      * asked later, for the apps that start after this one.
+     *
+     * An app goes that way by the flag, or because its addresses ran out in an earlier run with their code in it (Native.gmsApart):
+     * for that one their process is waited for where it has said nothing yet, as the app would end here once more. Not Google's own
+     * apps, whose sign-in and store have been run in the one way alone.
      */
     private static volatile Boolean sRemote;
     private static synchronized boolean settleRemote() {
         if (sRemote != null) return sRemote;
-        if (!Native.flag("gms-process") || GooglePackages.GMS.equals(Native.packageName())) return sRemote = false;
+        final String me = Native.packageName();
+        if (GooglePackages.GMS.equals(me)) return sRemote = false;
+        final boolean flag = Native.flag("gms-process"), needs = !flag && !me.startsWith("com.google.") && !"com.android.vending".equals(me) && Native.gmsApart(0);
+        if (!flag && !needs) return sRemote = false;
         if (!installed()) return false;     // (they may be installed while this app runs)
+        if (needs) Native.gmsApart(1);
         int level = Ipc.hostLevel(GooglePackages.GMS);
+        if (level == 0 && needs) level = Ipc.askNow(GooglePackages.GMS, NEEDS_WAIT_MS);
         if (level == 0) {
             android.util.Log.i("MicroG", "Google Play services run in this app's process: that of their own has not said that it takes channels"
                 + " (its package is of an older Megler's, or has not run since it was installed)");
@@ -1121,6 +1159,7 @@ public final class MicroG {
         }
         return sRemote = level > 0;
     }
+    private static final int NEEDS_WAIT_MS = 12000;
     /**
      * Their own process was asked for and did not come: they run in this app's from here on, as without the flag, and what waited
      * for that process is asked here (Ipc.hostedHere). What it said of itself is taken back, and it is asked again later.
@@ -1137,6 +1176,7 @@ public final class MicroG {
     private void runsHere() {
         if (microg()) return;
         info.applicationInfo.processName = Processes.own();
+        Native.gmsApart(2);
         android.util.Log.i("MicroG", "Google Play services' application runs in this process, " + info.applicationInfo.processName + ", as its main one");
     }
     private static Intent theirs(Intent i) {

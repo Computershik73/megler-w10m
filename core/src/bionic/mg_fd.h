@@ -36,6 +36,8 @@ i32 mg_fd_held_pwrite(void *held, const void *buf, u32 n, u64 offset);
 i32 mg_fd_held_pread(void *held, void *buf, u32 n, u64 offset);
 /* Whether two held files are one: the same open file, or files of the same guest path (another descriptor of it). */
 bool mg_fd_held_same(const void *a, const void *b);
+/* A number the two have in common where they are: to look at few of many. */
+u64 mg_fd_held_key(const void *held);
 void mg_fd_let_go(void *held);
 /*
  * A descriptor passed over a socket (SCM_RIGHTS, mg_net.c): mg_fd_ref holds its open file, whatever it is, apart from the
@@ -83,6 +85,8 @@ void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *ma
 void *mg_fd_file_map_shared(int fd, u64 offset, size_t len, void **base, size_t *mapped);
 /* A read-only private view of a descriptor's file put at `at`, over what is mapped there, where the host keeps the file in memory (mg_file_map_over). */
 bool mg_fd_file_map_over(int fd, u64 offset, size_t len, void *at);
+/* A private view of a file over what is reserved at `at`, writable from the first (mg_file_map_own); false where the host makes none. */
+bool mg_fd_file_map_own(int fd, u64 offset, size_t len, void *at);
 /*
  * The same view for a mapping that is private and read-only, where the descriptor is of a file of the host's own
  * (mg_fs_mount_host_file) opened read-only and the range is within it; NULL for anything else, errno left as it was.

@@ -160,6 +160,10 @@ public class Camera {
         // Every way a connection fails is EACCES to the app on Android 9 (its native_setup answers it whenever the service
         // gives no camera): a refused permission, a camera another app has, a number that is no camera. The log says which.
         int[] info = new int[4];
+        if (megler.Permissions.use("android.permission.CAMERA") != megler.Permissions.GRANTED) {
+            Log.e(TAG, "The app has no permission to open camera " + cameraId + " (CAMERA)");
+            return -EACCES;
+        }
         if (cameraId < 0 || !megler.CameraNative.info(cameraId, info)) {
             Log.e(TAG, "There is no camera " + cameraId + " (" + getNumberOfCameras() + " cameras)");
             return -EACCES;
@@ -569,6 +573,10 @@ public class Camera {
         if (mEventHandler != null) mEventHandler.obtainMessage(CAMERA_MSG_FOCUS, focused ? 1 : 0, 0).sendToTarget();
     }
 
+    private volatile megler.media.ReaderTexture mRecords;
+    /** Each picture of the preview goes to a recorder too, from now on (megler.media.Recorder); null: to none. */
+    public final void meglerRecords(megler.media.ReaderTexture r) { mRecords = r; }
+
     /**
      * The camera's thread while it previews: it waits for the camera's news, shows each picture on the preview's surface and
      * hands it to the preview callback. Two bitmaps of the turned size take turns, so that the one the window shows is not the
@@ -612,6 +620,7 @@ public class Camera {
                     // slower of the two, as Android's camera hands both out at once.
                     deliver();
                     try {
+                        film();
                         show();
                     } catch (RuntimeException e) {
                         Log.e(TAG, "the preview could not be shown", e);
@@ -630,6 +639,17 @@ public class Camera {
             Bitmap b = mShown[mNext];
             if (b == null || b.getWidth() != w || b.getHeight() != ht) b = mShown[mNext] = Bitmap.createBitmap(w, ht, Bitmap.Config.ARGB_8888);
             return b;
+        }
+
+        private Bitmap mFilmed;
+        /** The picture to the recorder (MediaRecorder.setCamera), as the sensor has it: neither turned nor mirrored, the film says how it is to be turned. */
+        private void film() {
+            final megler.media.ReaderTexture r = mRecords;
+            if (r == null) return;
+            final int size = megler.CameraNative.frameSize(h), fw = size >>> 16, fh = size & 0xffff;
+            if (fw <= 0 || fh <= 0) return;
+            if (mFilmed == null || mFilmed.getWidth() != fw || mFilmed.getHeight() != fh) mFilmed = Bitmap.createBitmap(fw, fh, Bitmap.Config.ARGB_8888);
+            if (megler.CameraNative.render(h, mFilmed, 0, false)) r.meglerPostBitmap(mFilmed);
         }
 
         /** The picture on the preview's surface, mirrored for a front camera, turned, and scaled there by the view. */

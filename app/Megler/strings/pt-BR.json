@@ -677,6 +677,7 @@
   "settings.thanks.pedro": "Megler no Xbox: a imagem, o login no Device Portal e a recuperação após a perda do dispositivo gráfico; som dos jogos sem falhas",
   "settings.thanks.airisu": "Megler em PCs ARM64: exceções de C++ com autenticação de ponteiros",
   "settings.thanks.starkka": "O runtime do próprio Android 9 (ART) no Megler: seu JIT e apps compilados antecipadamente",
+  "settings.thanks.benli": "Um seletor de arquivos do Android para os apps e as imagens das páginas da web quando falta memória",
   "settings.thanks.testers": "Testadores",
   "settings.thanks.testers.names": "{names} e todos que enviam logs",
   "settings.files.title": "Arquivos",

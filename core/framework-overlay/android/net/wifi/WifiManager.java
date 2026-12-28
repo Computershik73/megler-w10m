@@ -445,7 +445,7 @@ public class WifiManager {
         android.util.Log.w("Megler", "wifi: forget network " + p0 + ": Windows keeps the networks it knows, and an app may not forget one");
         final android.content.Context c = megler.ContextImpl.app();
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-            android.widget.Toast.makeText(c, "Windows keeps the Wi-Fi networks it knows; an app can't forget one.", android.widget.Toast.LENGTH_LONG).show();
+            android.widget.Toast.makeText(c, megler.Words.of("Windows keeps the Wi-Fi networks it knows; an app can't forget one."), android.widget.Toast.LENGTH_LONG).show();
             if (p1 != null) p1.onFailure(0);
         });
     }
@@ -494,10 +494,13 @@ public class WifiManager {
      * one Windows keeps no profile of), as Android's is the current configuration's. It was 0, which no configuration has, and
      * Android's Settings, which matches the connection to its saved network by that id (settingslib's
      * AccessPoint.isInfoForThisAccessPoint), showed the network it is on as "Saved", not connected, once its list was updated.
+     * And whatever the Internet goes over: behind a VPN, or with the cellular network beside it, a phone is on its Wi-Fi all the
+     * same, and Android says so. (None at all is no Wi-Fi either.)
      */
     public android.net.wifi.WifiInfo getConnectionInfo() {
-        if (!megler.Connectivity.now().wifi()) return android.net.wifi.WifiInfo.meglerDisconnected();
-        android.net.wifi.WifiInfo w = megler.Wifi.connection(meglerAddress()[0]);
+        megler.Connectivity.State net = megler.Connectivity.now();
+        if (!net.connected()) return android.net.wifi.WifiInfo.meglerDisconnected();
+        android.net.wifi.WifiInfo w = megler.Wifi.connection(meglerAddress()[0], net.wifi());
         if (w == null || megler.Wifi.refusal() != null) return w;
         String ssid = w.getSSID();
         int id = -1;
@@ -527,7 +530,8 @@ public class WifiManager {
         return d;
     }
     /*
-     * The phone's IPv4 address and its netmask, as Android puts them in an int (the first byte lowest); zeros when it has none.
+     * The phone's IPv4 address and its netmask, as Android puts them in an int (the first byte lowest); zeros when it has none: the
+     * Wi-Fi's (wlan0, core/src/bionic/mg_netdb.c), else the first there is -- behind a VPN that was the VPN's.
      * As it was at most a second ago: each answer listed every interface and its addresses (NetworkInterface), and Yandex
      * Maps asked for its connection's over and over (package 537). Callers only read the array.
      */
@@ -546,6 +550,7 @@ public class WifiManager {
         return a;
     }
     private static int[] meglerAddressNow() {
+        int[] other = null;
         try {
             for (java.util.Enumeration<java.net.NetworkInterface> e = java.net.NetworkInterface.getNetworkInterfaces(); e != null && e.hasMoreElements();) {
                 java.net.NetworkInterface n = e.nextElement();
@@ -555,13 +560,15 @@ public class WifiManager {
                     byte[] b = ia.getAddress().getAddress();
                     int prefix = ia.getNetworkPrefixLength(), mask = prefix <= 0 ? 0 : prefix >= 32 ? -1 : (int) (0xffffffffL << (32 - prefix));
                     int ip = (b[0] & 0xff) | (b[1] & 0xff) << 8 | (b[2] & 0xff) << 16 | (b[3] & 0xff) << 24;
-                    return new int[] { ip, Integer.reverseBytes(mask) };
+                    int[] a = { ip, Integer.reverseBytes(mask) };
+                    if (n.getName().startsWith("wlan")) return a;
+                    if (other == null) other = a;
                 }
             }
         } catch (Exception ex) {
             /* no list of interfaces: no address */
         }
-        return new int[] { 0, 0 };
+        return other != null ? other : new int[] { 0, 0 };
     }
     public boolean getEnableAutoJoinWhenAssociated() { return (meglerProps.get("EnableAutoJoinWhenAssociated") instanceof Boolean ? (Boolean) meglerProps.get("EnableAutoJoinWhenAssociated") : false); }
     public java.lang.String[] getFactoryMacAddresses() { return (java.lang.String[]) meglerProps.get("FactoryMacAddresses"); }

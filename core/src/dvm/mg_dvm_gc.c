@@ -281,7 +281,7 @@ static volatile i32 g_stop_moved;      /* goes on with each thread stopped and e
  */
 static volatile bool g_pressed;
 #define PRESSED_BELOW (160ull << 20) /* the machine's free memory under which the collector is pressed */
-#define KEEP_FREE (96ull << 20)      /* what a budget leaves the machine at least */
+#define KEEP_FREE (96ull << 20)      /* what a budget leaves the machine at least (keep_free) */
 /*
  * A collection alongside the app is behind: an allocating thread has made half a budget more than the one that asked for
  * it, or waits for it (mg_dvm_gc). Its markers then keep their usual priority until it ends, and the next one starts so
@@ -404,19 +404,19 @@ static void big_kept_say(u64 now)
     g_big_said_ns[n > 0] = now;
     at = (size_t)snprintf(line, sizeof(line), "gc:");
     if (loose)
-        at += (size_t)snprintf(line + at, sizeof(line) - at, " %d loose words of threads in native code or waits pointed into large primitive "
-                               "arrays that are none of their references, pinned or local, and kept none%s", (int)loose, n ? ";" : "");
-    if (n) at += (size_t)snprintf(line + at, sizeof(line) - at, " large objects a word of a thread's stack or registers reached first (%d in all):", (int)n);
+        at += mg_put(line + at, sizeof(line) - at, " %d loose words of threads in native code or waits pointed into large primitive "
+                     "arrays that are none of their references, pinned or local, and kept none%s", (int)loose, n ? ";" : "");
+    if (n) at += mg_put(line + at, sizeof(line) - at, " large objects a word of a thread's stack or registers reached first (%d in all):", (int)n);
     for (i = 0; i < n && i < BIG_KEPT_MAX && at + 200 < sizeof(line); i++) {
         const big_kept *b = &g_big_kept[i];
         if (!b->tid || !mg_dvm_thread_name_of(b->tid, name, sizeof(name))) mg_strlcpy(name, "?", sizeof(name));
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.1f MB by a word of \"%s\" (thread %u): %s", i ? ";" : "",
-                               b->c && b->c->name ? b->c->name : "?", (double)b->bytes / 1048576.0, name, (unsigned)b->tid,
-                               b->where < MG_COUNT(k_kept_where) ? k_kept_where[b->where] : "?");
+        at += mg_put(line + at, sizeof(line) - at, "%s %s %.1f MB by a word of \"%s\" (thread %u): %s", i ? ";" : "",
+                     b->c && b->c->name ? b->c->name : "?", (double)b->bytes / 1048576.0, name, (unsigned)b->tid,
+                     b->where < MG_COUNT(k_kept_where) ? k_kept_where[b->where] : "?");
         if (b->where != KEPT_REGISTERS && b->where != KEPT_PARKED_REGS)
-            at += (size_t)snprintf(line + at, sizeof(line) - at, ", %u bytes in", (unsigned)b->above);
-        if (b->into) at += (size_t)snprintf(line + at, sizeof(line) - at, ", pointing %u bytes into it", (unsigned)b->into);
-        else at += (size_t)snprintf(line + at, sizeof(line) - at, ", pointing at its start");
+            at += mg_put(line + at, sizeof(line) - at, ", %u bytes in", (unsigned)b->above);
+        if (b->into) at += mg_put(line + at, sizeof(line) - at, ", pointing %u bytes into it", (unsigned)b->into);
+        else at += mg_put(line + at, sizeof(line) - at, ", pointing at its start");
     }
     mg_info("%s", line);
 }
@@ -511,7 +511,7 @@ static bool found_add(mg_jobj *r)
     return false;
 }
 
-static void scan_words(marker *k, mg_addr from, mg_addr to)
+static MG_READS_STACKS void scan_words(marker *k, mg_addr from, mg_addr to)
 {
     mg_addr p;
     from = MG_ALIGN_UP(from, sizeof(mg_addr));
@@ -1729,6 +1729,12 @@ static u64 g_addresses_free, g_addresses_at;
 static u64 (*g_address_probe)(void);
 #define ADDR_KEEP (192ull << 20)       /* the addresses a budget leaves free at least: others' (stacks, textures, the shell's) */
 #define ADDR_SHORT (128ull << 20)      /* the free addresses below which collections stop the app while they mark */
+/*
+ * Both are for the 2 GB of a 32-bit process on Windows. In one of 1 GB, a quarter of them the system's (iOS), a large app has
+ * fewer than either free for as long as it runs -- Play Store with Google Play services in it, 191 to 35 MB on the iPad 2:
+ * there a quarter of each.
+ */
+static u32 g_addresses_part = 1;
 /* For the frame meter and the log: collections made, and the time the world stood still in them. */
 static volatile i32 g_collections;
 static u64 g_pause_ns;
@@ -1807,6 +1813,7 @@ void mg_dvm_gc_set_address_probe(u64 (*free_bytes)(void))
 {
     g_address_probe = free_bytes;
     g_addresses_at = 0;
+    g_addresses_part = 1;
     g_addresses_free = free_bytes ? free_bytes() : 0;
 }
 
@@ -1822,35 +1829,47 @@ static void addresses_measured(void)
     u64 now = mg_time_monotonic_ns();
     if (g_address_probe) {
         g_addresses_free = g_address_probe();
+        g_addresses_part = 1;
         return;
     }
     if (sizeof(void *) != 4 || (g_addresses_at && now - g_addresses_at < 1000000000ull)) return;
     g_addresses_at = now;
-    if (mg_host_address_space(&free_mb, &largest, &reserved, &committed)) g_addresses_free = (u64)free_mb << 20;
+    if (mg_host_address_space(&free_mb, &largest, &reserved, &committed)) {
+        g_addresses_free = (u64)free_mb << 20;
+        g_addresses_part = free_mb + reserved + committed <= 1100 ? 4 : 1;
+    }
 }
 
 /* Short of addresses: collections due to allocation stop the app while they mark, which leaves nothing made meanwhile to keep. */
-static bool addresses_short(void) { return g_addresses_free && g_addresses_free < ADDR_SHORT; }
+static bool addresses_short(void) { return g_addresses_free && g_addresses_free < ADDR_SHORT / g_addresses_part; }
+
+/* What a budget leaves the machine: an eighth of one of less than 768 MB, the iPad 2's 512, of which an app in front has half. */
+static u64 keep_free(void)
+{
+    const u64 physical = mg_mem_physical();
+    return physical && physical / 8 < KEEP_FREE ? physical / 8 : KEEP_FREE;
+}
 
 /*
  * What may be made before the next collection, `live` having lived through this one as it traced it: half of it, at least
- * the least; and no more than half of what the machine has free beyond KEEP_FREE (g_pressed) -- where the host does not say,
+ * the least; and no more than half of what the machine has free beyond keep_free (g_pressed) -- where the host does not say,
  * a third of what is left of the app's limit; and, the process's free addresses known, no more than a quarter of them beyond
  * ADDR_KEEP: the heap holds what lives, a budget made before a collection and up to a budget more made while it marks
  * (mg_dvm_gc), and empty arenas for the next (mg_dvm_heap_trim).
  */
 static u64 budget_after(u64 live)
 {
-    const u64 available = mg_mem_available();
+    const u64 available = mg_mem_available(), kept = keep_free();
     u64 budget = live / 2 > g_min_budget ? live / 2 : g_min_budget, room = ~(u64)0;
     if (available) {
-        room = available > KEEP_FREE ? (available - KEEP_FREE) / 2 : 0;
+        room = available > kept ? (available - kept) / 2 : 0;
     } else {
         const u64 limit = mg_mem_limit(), used = mg_mem_usage();
         if (limit) room = used < limit ? (limit - used) / 3 : 0;
     }
     if (g_addresses_free) {
-        u64 addresses = g_addresses_free > ADDR_KEEP ? (g_addresses_free - ADDR_KEEP) / 4 : 0;
+        const u64 keep = ADDR_KEEP / g_addresses_part;
+        u64 addresses = g_addresses_free > keep ? (g_addresses_free - keep) / 4 : 0;
         if (addresses < room) room = addresses;
     }
     if (budget > room) budget = room > g_min_budget ? room : g_min_budget;
@@ -1930,7 +1949,7 @@ static void makers_said(const makers *k, char *out, size_t n)
     for (i = 0; i < MAKERS && k->t[i] && at + 60 < n; i++) {
         char name[48];
         mg_dvm_thread_label(k->t[i], name, sizeof(name));
-        at += (size_t)snprintf(out + at, n - at, "%s%s %.1f MB", i ? ", " : "", name, (double)k->bytes[i] / 1048576.0);
+        at += mg_put(out + at, n - at, "%s%s %.1f MB", i ? ", " : "", name, (double)k->bytes[i] / 1048576.0);
     }
     if (at && at + 30 < n) snprintf(out + at, n - at, " (of %.1f MB)", (double)k->all / 1048576.0);
 }
@@ -2852,7 +2871,7 @@ static void compact_after(const char *reason, char *said, size_t cap)
                          (double)mv.bytes / 1048576.0, (unsigned)mv.blocks, (unsigned)plan.arenas, (unsigned)plan.occupancy,
                          (unsigned)plan.arenas_empty, (unsigned)plan.arenas_fixed, (unsigned)mv.pinned_blocks);
     for (k = 1; k < MG_COUNT(k_pinned_by) && n < cap; k++)
-        n += (size_t)snprintf(said + n, cap - n, "%s%s %u", k > 1 ? ", " : "", k_pinned_by[k], (unsigned)mv.pinned_by[k]);
+        n += mg_put(said + n, cap - n, "%s%s %u", k > 1 ? ", " : "", k_pinned_by[k], (unsigned)mv.pinned_by[k]);
     if (n < cap)
         snprintf(said + n, cap - n,
                  "), %u objects for want of room for their hashes%s; %u identity hashes kept for moved objects; stopped %.1f ms (to stop %.1f, "

@@ -26,7 +26,9 @@
 #include "mg_sensor_tests.h"
 #include "mg_bluetooth_tests.h"
 #include "mg_wifi_tests.h"
+#include "mg_heap_tests.h"
 #include "mg_stack_tests.h"
+#include "mg_darwin_malloc_tests.h"
 #include "mg_storage_tests.h"
 #include "mg_tests.h"
 
@@ -39,6 +41,7 @@
 #endif
 
 #include "../src/arm/mg_kuser.h"
+#include "../src/arm/mg_shadow.h"
 #include "../src/artvm/mg_aot.h"
 #include "../src/arm/mg_stubs.h"
 #include "../src/bionic/mg_bionic.h"
@@ -65,17 +68,45 @@
 #endif
 #include "../src/ndk/mg_ndk.h"
 #include "../src/run/mg_run.h"
+#include "../src/run/mg_apart.h"
 #include "../src/run/mg_ipc.h"
 #include "../src/appx/mg_appx.h"
 #include "../src/apk/mg_arsc.h"
 #include "zlib.h"
 #include "../src/zip/mg_zip.h"
+#include "../src/aacenc/mg_aacenc.h"
 #include "../src/xaac/mg_xaac.h"
+
+/* Whether the heap is whole (mg_gfx_tests.h; declared by hand: this file has no windows.h). */
+#if defined(_WIN32) && !defined(WINAPI_FAMILY)
+extern void *__stdcall GetProcessHeap(void);
+extern int __stdcall HeapValidate(void *heap, unsigned long flags, const void *block);
+int mg_test_heap_whole(void) { return HeapValidate(GetProcessHeap(), 0, NULL) != 0; }
+#elif defined(_WIN32) || !MG_HOST_WINDOWS
+/* (No Windows; or a package's build, which names its WINAPI_FAMILY, has the tests and never runs them: HeapValidate is kept from an app.) */
+int mg_test_heap_whole(void) { return 1; }
+#endif
+
+/* (iOS, where the host's ways differ: no copy of the app's process, file times kept to the second.) */
+#if defined(__APPLE__)
+#define TESTS_ON_IOS 1
+#else
+#define TESTS_ON_IOS 0
+#endif
 
 static int g_checks, g_failed;
 static mg_test_sink g_sink;
 /* Whether this is a package's Self-test (megler_selftest hands mg_tests_run a sink for its lines; the suites do not). */
 static bool g_package_selftest;
+
+/* Whether the host makes a section of a file (mg_section_of_file): every one but Darwin, whose views are of memory alone. */
+static bool host_file_sections(const char *path)
+{
+    mg_section *s = mg_section_of_file(path, false);
+    mg_section_close(s);
+    return s != NULL;
+}
+
 static void *g_sink_user;
 
 static void say(const char *fmt, ...)
@@ -242,6 +273,88 @@ static void test_write_watch_stopped(void)
     w.stop = 1;
     mg_thread_join(th);
     mg_mem_release(w.p, size);
+}
+
+/*
+ * No store missed: three threads write 64 watched pages without a pause while the watch is started again over and over, as
+ * the collector does it with the app running; then they are stopped, and every page that is not what it was just after the
+ * start must be among the written ones.
+ */
+#define WW_PAGES 64
+typedef struct ww_writer {
+    u8 *p;
+    u32 which;
+    volatile i32 stop;
+    volatile u32 rounds;
+} ww_writer;
+
+static MG_HOSTCB void ww_write_main(void *arg)
+{
+    ww_writer *w = (ww_writer *)arg;
+    u32 x = 12345u + w->which * 977u, n = 0;
+    while (!w->stop) {
+        x = x * 1103515245u + 12345u;
+        ((volatile u32 *)(void *)(w->p + ((x >> 12) % WW_PAGES) * MG_PAGE))[w->which] = ++n;
+        w->rounds = n;
+        /* (Some of the pages at a time: with none left unwritten there would be nothing to find.) */
+        if (!(n % 16)) mg_sleep_ns(200000);
+    }
+}
+
+static void test_write_watch_misses(void)
+{
+    const size_t size = WW_PAGES * MG_PAGE;
+    enum { WRITERS = 3 };
+    ww_writer w[WRITERS];
+    mg_thread *th[WRITERS];
+    u8 *p = (u8 *)mg_mem_alloc_watched(size);
+    u32 was[WW_PAGES][WRITERS], pages[WW_PAGES];
+    int i, k, round, missed = 0, changed = 0, rounds = 0;
+    if (!p) return;
+    say("memory: the write watch started again while three threads write: no store missed");
+    memset(w, 0, sizeof(w));
+    for (i = 0; i < WRITERS; i++) {
+        w[i].p = p;
+        w[i].which = (u32)i;
+        th[i] = mg_thread_start(ww_write_main, &w[i], (size_t)64 << 10, "watch writer");
+        CHECK(th[i] != NULL);
+    }
+    for (round = 0; round < 400; round++) {
+        bool seen[WW_PAGES], stopped = true;
+        mg_thread_regs regs;
+        int n;
+        mg_mem_written_pages(p, size, pages, WW_PAGES, true);
+        mg_mem_flush_writes();
+        for (k = 0; k < WW_PAGES; k++)
+            for (i = 0; i < WRITERS; i++) was[k][i] = ((volatile u32 *)(void *)(p + (size_t)k * MG_PAGE))[i];
+        mg_sleep_ns(500000);
+        for (i = 0; i < WRITERS; i++)
+            if (th[i] && !mg_thread_suspend(th[i], &regs)) {
+                stopped = false;
+                break;
+            }
+        if (stopped) {
+            memset(seen, 0, sizeof(seen));
+            n = mg_mem_written_pages(p, size, pages, WW_PAGES, false);
+            for (k = 0; k < n; k++) seen[pages[k]] = true;
+            for (k = 0; n >= 0 && k < WW_PAGES; k++)
+                if (memcmp(was[k], p + (size_t)k * MG_PAGE, sizeof(was[k]))) {
+                    changed++;
+                    if (!seen[k]) missed++;
+                }
+            rounds++;
+        }
+        while (--i >= 0)
+            if (th[i]) mg_thread_resume(th[i]);
+    }
+    for (i = 0; i < WRITERS; i++) {
+        w[i].stop = 1;
+        if (th[i]) mg_thread_join(th[i]);
+    }
+    say("  %d starts of the watch, %d pages changed after one, %d of them missed; %u stores", rounds, changed, missed,
+        (unsigned)(w[0].rounds + w[1].rounds + w[2].rounds));
+    CHECK(!missed && rounds > 0 && changed > 0);
+    mg_mem_release(p, size);
 }
 
 static void test_write_watch(const char *scratch)
@@ -756,6 +869,73 @@ static MG_HOSTCB void hu_joiner(void *arg)
     mg_atomic_xchg(&g_hu_joined, 1);
 }
 
+/*
+ * The layer's lock with a thread more than there are cores for it: nothing of what is counted under it is lost, made as a
+ * static one and by mg_lock_init, and waited on with a condition; and how often it was had, for the log -- where each taking
+ * is handed on in turn it is a switch of threads each time (iOS's own mutex: mg_host.h, MG_MUTEX_INIT).
+ */
+typedef struct lock_many {
+    mg_lock *l;
+    mg_cond *c;
+    volatile u32 *sum;
+    volatile i32 *left;
+} lock_many;
+#define LOCK_ROUNDS 20000u
+
+static MG_HOSTCB void lock_many_main(void *arg)
+{
+    lock_many *m = (lock_many *)arg;
+    volatile u32 x = 0;
+    u32 i, k;
+    for (i = 0; i < LOCK_ROUNDS; i++) {
+        mg_lock_acquire(m->l);
+        *m->sum = *m->sum + 1;
+        mg_lock_release(m->l);
+        for (k = 0; k < 100; k++) x += k;
+    }
+    mg_lock_acquire(m->l);
+    if (--*m->left == 0) mg_cond_broadcast(m->c);
+    mg_lock_release(m->l);
+}
+
+static void test_lock_many(void)
+{
+    static mg_lock fixed = MG_LOCK_NAMED("the lock test's");
+    mg_lock made;
+    mg_cond c;
+    int way;
+    say("a lock that more threads want than there are cores");
+    mg_lock_init(&made);
+    for (way = 0; way < 2; way++) {
+        const int n = mg_cpu_count() + 4 > 12 ? 12 : mg_cpu_count() + 4;
+        mg_thread *th[12];
+        volatile u32 sum = 0;
+        volatile i32 left = n;
+        lock_many m;
+        u64 from;
+        int i;
+        bool in_time = true;
+        mg_cond_init(&c);
+        m.l = way ? &made : &fixed;
+        m.c = &c;
+        m.sum = &sum;
+        m.left = &left;
+        from = mg_time_monotonic_ns();
+        for (i = 0; i < n; i++) {
+            th[i] = mg_thread_start(lock_many_main, &m, (size_t)64 << 10, "lock many");
+            CHECK(th[i] != NULL);
+        }
+        mg_lock_acquire(m.l);
+        while (left && in_time) in_time = mg_cond_wait_ns(&c, m.l, 60000000000ull);
+        mg_lock_release(m.l);
+        from = mg_time_monotonic_ns() - from;
+        for (i = 0; i < n; i++)
+            if (th[i]) mg_thread_join(th[i]);
+        say("  %s: %d threads, taken %u times, %.0f a second", way ? "made by mg_lock_init" : "a static one", n, (unsigned)sum, (double)sum * 1e9 / (double)(from ? from : 1));
+        CHECK(sum == LOCK_ROUNDS * (u32)n && !left);
+    }
+}
+
 static void test_thread_held_up(void)
 {
     hu_probe p;
@@ -1025,6 +1205,26 @@ static MG_HOSTCB void standing_logger(void *arg)
 {
     (void)arg;
     mg_log(MG_LOG_ERROR, "log test: a line whose sink stands (the tests' own, not an error)");
+}
+
+/* A text put together in pieces (mg_put): a piece too long is cut, and those after it are left out instead of going past the end. */
+static void test_text_in_pieces(void)
+{
+    char b[24];
+    size_t at = 0;
+    int i;
+    say("a text put together in pieces stays in its buffer");
+    memset(b, '#', sizeof(b));
+    at += mg_put(b + at, 16 - at, "%s", "0123456789");
+    CHECK_INT(at, 10);
+    at += mg_put(b + at, 16 - at, "%s", "abcdefghijklmnopqrstuvwxyz");
+    CHECK_INT(at, 15);
+    CHECK(!strcmp(b, "0123456789abcde"));
+    for (i = 0; i < 3; i++) at += mg_put(b + at, 16 - at, "%d more", i);
+    CHECK_INT(at, 15);
+    CHECK_INT(mg_put(b + 16, (size_t)0 - 10, "past the end"), 0);
+    CHECK_INT(mg_put(b + 16, 0, "past the end"), 0);
+    CHECK(!strcmp(b, "0123456789abcde") && !memcmp(b + 16, "########", 8));
 }
 
 static void test_log_sink_past_lock(void)
@@ -1906,10 +2106,10 @@ static void test_unlink_open(const char *scratch)
 }
 
 /* Until a file written now has another time than the one written before it: a file's time has grains, whole seconds on BlackBerry 10
-   (probe/statgrain.c: of 29 writes 60 ms apart, 27 left every word of the stat as it was). */
+   (probe/statgrain.c: of 29 writes 60 ms apart, 27 left every word of the stat as it was) and on iOS 6's HFS+. */
 static void file_time_passes(void)
 {
-#if defined(__QNXNTO__)
+#if defined(__QNXNTO__) || defined(__APPLE__)
     mg_sleep_ns(1000000000ull - mg_time_realtime_ns() % 1000000000ull + 20000000ull);
 #else
     mg_sleep_ns(60000000ull);
@@ -2185,6 +2385,93 @@ static MG_HOSTCB void small_reads_on(void *arg)
 }
 
 /*
+ * Two handles of one file, each open to be read and written, by lot: read and written where each stands, moved, asked where they stand and where the
+ * file ends, the file cut; what each reads is what is in it. BlackBerry 10's host keeps such a handle's place itself and reads ahead for
+ * it (host/mg_host_posix.c, placed). Then the process is copied: the place is the parent's and the copy's together, as Linux has it.
+ */
+static void both_ways(const char *scratch)
+{
+    enum { MOST = 60000, STEPS = 6000 };
+    char *path = mg_sprintf("%s/both-ways.bin", scratch);
+    u8 *is = (u8 *)calloc(MOST, 1), *got = (u8 *)malloc(10000), put[64];
+    u32 lot = 362436069u, size = 9000, at[2] = { 0, 0 }, i, k, wrong = 0, reads = 0, writes = 0;
+    mg_file *f[2], *end;
+    const u64 t0 = mg_time_monotonic_ns();
+    say("a file read and written by two handles, each where it stands, %d steps by lot", (int)STEPS);
+    for (i = 0; i < size; i++) is[i] = (u8)(i * 13 + (i >> 8));
+    CHECK(mg_file_write_all(path, is, size));
+    for (i = 0; i < 2; i++) f[i] = mg_file_open(path, MG_O_READ | MG_O_WRITE, NULL);
+    CHECK(f[0] && f[1]);
+    for (i = 0; f[0] && f[1] && i < STEPS; i++) {
+        u32 h, m;
+        lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
+        h = lot >> 31;
+        k = lot % 32u;
+        if (k < 18) {
+            const u32 n = k < 15 ? 1 + ((lot >> 8) & 15) : k < 17 ? 1 + ((lot >> 8) & 4095) : 8193 + ((lot >> 8) & 1023), left = at[h] < size ? size - at[h] : 0, want = n < left ? n : left;
+            const i64 g = mg_file_read(f[h], got, n, NULL);
+            if (g != (i64)want || memcmp(got, is + at[h], want)) {
+                if (wrong++ < 8) say("  step %u: handle %u, %u bytes at %u of %u: %d read, %u there%s", i, h, n, at[h], size, (int)g, want, g == (i64)want ? ", others" : "");
+            }
+            at[h] += want;
+            reads++;
+        } else if (k < 24) {
+            u32 n = 1 + ((lot >> 8) & 63);
+            if (at[h] + n > MOST) continue;
+            for (m = 0; m < n; m++) put[m] = (u8)(lot >> (m & 15));
+            if (mg_file_write(f[h], put, n, NULL) != (i64)n) wrong++;
+            memcpy(is + at[h], put, n);
+            at[h] += n;
+            if (at[h] > size) size = at[h];
+            writes++;
+        } else if (k < 29) {
+            const u32 to = (lot >> 8) % (size < MOST - 200 ? size + 100 : size);
+            if ((k < 26 ? mg_file_seek(f[h], to, 0, NULL) : k < 28 ? mg_file_seek(f[h], (i64)to - (i64)size, 2, NULL) : mg_file_seek(f[h], (i64)to - (i64)at[h], 1, NULL)) != (i64)to) wrong++;
+            at[h] = to;
+        } else if (k == 29) {
+            if (mg_file_seek(f[h], 0, 1, NULL) != (i64)at[h] || mg_file_seek(f[h], -1 - (i64)at[h], 1, NULL) >= 0 || mg_file_seek(f[h], 0, 1, NULL) != (i64)at[h]) wrong++;
+        } else if (k == 30) {
+            /* (Where the other stands, by an offset: neither moves.) */
+            if (at[1 - h] + 8 > MOST) continue;
+            memset(put, (int)i, 8);
+            if (mg_file_pwrite(f[h], put, 8, at[1 - h], NULL) != 8) wrong++;
+            memcpy(is + at[1 - h], put, 8);
+            if (at[1 - h] + 8 > size) size = at[1 - h] + 8;
+        } else if (size > 6000) {
+            const u32 cut = (lot >> 8) % 3000;
+            memset(is + size - cut, 0, cut);
+            size -= cut;
+            if (!mg_file_truncate(f[h], size, NULL)) wrong++;
+        }
+    }
+    say("  %u reads, %u writes in %.2f s: %u wrong", reads, writes, (double)(mg_time_monotonic_ns() - t0) / 1e9, wrong);
+    CHECK_INT((int)wrong, 0);
+    /* One that adds at the end, wherever the others left it. */
+    end = mg_file_open(path, MG_O_WRITE | MG_O_APPEND, NULL);
+    CHECK(end && f[0] && mg_file_write(end, "abcd", 4, NULL) == 4 && mg_file_seek(f[0], 0, 2, NULL) == (i64)size + 4 && mg_file_write(f[0], "ef", 2, NULL) == 2 &&
+          mg_file_write(end, "gh", 2, NULL) == 2 && mg_file_pread(f[1], got, 100, size, NULL) == 8 && !memcmp(got, "abcdefgh", 8));
+    if (end) mg_file_close(end);
+    if (f[0] && f[1] && !g_package_selftest && !MG_HOST_WINDOWS && !TESTS_ON_IOS) {
+        mg_hproc child = 0;
+        u32 id = 0;
+        char why[200];
+        int code = -1, made;
+        CHECK(mg_file_seek(f[0], 1000, 0, NULL) == 1000);
+        made = mg_host_fork(&child, &id, why, sizeof(why));
+        if (made == 0) mg_host_exit_now((mg_file_write(f[0], "the copy's", 10, NULL) == 10 && mg_file_seek(f[0], 0, 1, NULL) == 1010 ? 7 : 9) << 8);
+        CHECK(made == 1 && mg_hproc_ended(child, 20000000000ull, &code) && code == 7 << 8);
+        if (made == 1) mg_hproc_close(child);
+        CHECK(mg_file_seek(f[0], 0, 1, NULL) == 1010 && mg_file_write(f[0], " and more", 9, NULL) == 9);
+        CHECK(mg_file_pread(f[1], got, 19, 1000, NULL) == 19 && !memcmp(got, "the copy's and more", 19));
+    }
+    for (i = 0; i < 2; i++) if (f[i]) mg_file_close(f[i]);
+    mg_path_remove(path, NULL);
+    free(path);
+    free(is);
+    free(got);
+}
+
+/*
  * A file read in small pieces while it is written, cut and made longer by another handle, by lot: each read gives what is in it
  * then, from where the last one ended or where a seek put it. BlackBerry 10's host reads such a file ahead and gives the
  * pieces out of what it has (host/mg_host_posix.c, ahead_read), and keeps its place itself. Then by a copy of the process.
@@ -2193,7 +2480,7 @@ static void small_reads(const char *scratch)
 {
     enum { MOST = 40000, STEPS = 6000 };
     char *path = mg_sprintf("%s/small-reads.bin", scratch);
-    u8 *is = (u8 *)malloc(MOST), got[2048];
+    u8 *is = (u8 *)malloc(MOST), *got = (u8 *)malloc(10000);
     u32 lot = 88675123u, size = 20000, at = 0, i, k, wrong = 0, reads = 0, writes = 0;
     mg_file *r, *w;
     const u64 t0 = mg_time_monotonic_ns();
@@ -2207,7 +2494,7 @@ static void small_reads(const char *scratch)
         lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
         k = lot % 32u;
         if (k < 24) {                                 /* read: 1 to 8 bytes mostly, now and then more than is read ahead for */
-            const u32 n = k < 20 ? 1 + ((lot >> 8) & 7) : k < 23 ? 1 + ((lot >> 8) & 1023) : 1025 + ((lot >> 8) & 1023), left = at < size ? size - at : 0, want = n < left ? n : left;
+            const u32 n = k < 20 ? 1 + ((lot >> 8) & 7) : k < 22 ? 1 + ((lot >> 8) & 1023) : k == 22 ? 1025 + ((lot >> 8) & 7167) : 8193 + ((lot >> 8) & 1023), left = at < size ? size - at : 0, want = n < left ? n : left;
             const i64 g = k & 1 ? mg_file_read(r, got, n, NULL) : mg_file_pread(r, got, n, at, NULL);
             if (g != (i64)want || memcmp(got, is + at, want)) {
                 if (wrong++ < 8) say("  step %u: %u bytes at %u of %u: %d read, %u there%s", i, n, at, size, (int)g, want, g == (i64)want ? ", others" : "");
@@ -2241,7 +2528,7 @@ static void small_reads(const char *scratch)
     say("  %u reads, %u writes in %.2f s: %u wrong", reads, writes, (double)(mg_time_monotonic_ns() - t0) / 1e9, wrong);
     CHECK_INT((int)wrong, 0);
     /* Written by another process: a copy of this one. */
-    if (r && w && !g_package_selftest && !MG_HOST_WINDOWS) {
+    if (r && w && !g_package_selftest && !MG_HOST_WINDOWS && !TESTS_ON_IOS) {
         mg_hproc child = 0;
         u32 id = 0;
         char why[200];
@@ -2254,7 +2541,7 @@ static void small_reads(const char *scratch)
         CHECK(mg_file_read(r, got, 4, NULL) == 4 && !memcmp(got, "copy", 4));
     }
     /* The process copied while another thread reads of the same handle all the time: what that one holds as it is copied is the copy's to have. */
-    if (r && !g_package_selftest && !MG_HOST_WINDOWS) {
+    if (r && !g_package_selftest && !MG_HOST_WINDOWS && !TESTS_ON_IOS) {
         small_reader s = { r, 0, 0 };
         mg_thread *t = mg_thread_start(small_reads_on, &s, 64u * 1024u, "small-reads");
         int copies = 0;
@@ -2286,17 +2573,443 @@ static void small_reads(const char *scratch)
     CHECK(mg_path_remove(path, NULL));
     free(path);
     free(is);
+    free(got);
 }
+/*
+ * Reads of more than a file has, by a place and by an offset, into memory in use and into memory nothing touched yet: what the file has, and past it nothing changed.
+ * (BlackBerry 10's host writes a byte of each page it is to read into first: touch_first.)
+ */
+static void test_long_reads(const char *scratch)
+{
+    static const u32 sizes[] = { 1, 4096, 10000, 65536, 70001, 200000 }, asked[] = { 5000, 8192, 20000, 65536, 100000, 300000 };
+    char *path = mg_sprintf("%s/long-reads.bin", scratch);
+    u8 *is = (u8 *)malloc(200000), *in = (u8 *)malloc(300000 + 64);
+    u32 i, k, n, wrong = 0, runs = 0;
+    say("reads of more than a file has");
+    for (i = 0; i < 200000; i++) is[i] = (u8)(i * 7 + (i >> 9));
+    for (i = 0; i < MG_COUNT(sizes); i++) {
+        mg_file *f;
+        CHECK(mg_file_write_all(path, is, sizes[i]));
+        f = mg_file_open(path, MG_O_READ, NULL);
+        CHECK(f != NULL);
+        for (k = 0; f && k < MG_COUNT(asked) * 4; k++) {
+            const u32 want = asked[k / 4], from = k & 1 ? sizes[i] / 3 : 0, left = sizes[i] - from, gets = want < left ? want : left, off = k & 2 ? 13 : 0;
+            i64 g;
+            for (n = 0; n < want + 64; n++) in[n] = (u8)(n ^ 0x5a);
+            g = k & 1 ? mg_file_pread(f, in + off, want, from, NULL) : mg_file_seek(f, 0, 0, NULL) == 0 ? mg_file_read(f, in + off, want, NULL) : -1;
+            if (g != (i64)gets || memcmp(in + off, is + from, gets)) wrong++;
+            for (n = 0; n < want + 64; n++) if ((n < off || n >= off + gets) && in[n] != (u8)(n ^ 0x5a)) { wrong++; break; }
+            runs++;
+        }
+        {
+            u8 *fresh = (u8 *)mg_mem_alloc(300000);
+            CHECK(f && fresh && mg_file_pread(f, fresh, 300000, 0, NULL) == (i64)sizes[i] && !memcmp(fresh, is, sizes[i]) && !fresh[sizes[i]] && !fresh[299999]);
+            if (fresh) mg_mem_release(fresh, 300000);
+        }
+        if (f) mg_file_close(f);
+    }
+    say("  %u reads: %u wrong", runs, wrong);
+    CHECK_INT((int)wrong, 0);
+    mg_path_remove(path, NULL);
+    free(path);
+    free(is);
+    free(in);
+}
+
+/*
+ * Random numbers: on BlackBerry 10 the core's own generator run by the system's key (host/mg_host_posix.c, own_random). Its block is RFC
+ * 8439's (2.3.2), what it gives is not what it gave, and a copy of the process gives others than its parent.
+ */
+#if defined(__QNXNTO__)
+extern void mg_chacha20_block(const u32 in[16], u8 out[64]);
+#endif
+static void test_random(const char *scratch)
+{
+    u8 a[600], b[600];
+    u32 i, ones = 0;
+    say("random numbers");
+#if defined(__QNXNTO__)
+    {
+        static const u8 is[64] = { 0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15, 0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20, 0x71, 0xc4, 0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0,
+                                   0x68, 0x03, 0x04, 0x22, 0xaa, 0x9a, 0xc3, 0xd4, 0x6c, 0x4e, 0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09, 0x14, 0xc2, 0xd7, 0x05,
+                                   0xd9, 0x8b, 0x02, 0xa2, 0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9, 0xcb, 0xd0, 0x83, 0xe8, 0xa2, 0x50, 0x3c, 0x4e };
+        u32 in[16] = { 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x09000000, 0x4a000000, 0 };
+        u8 out[64];
+        for (i = 0; i < 32; i++) in[4 + i / 4] |= i << (8 * (i % 4));
+        mg_chacha20_block(in, out);
+        CHECK(!memcmp(out, is, 64));
+    }
+#endif
+    mg_random(a, sizeof(a));
+    mg_random(b, sizeof(b));
+    CHECK(memcmp(a, b, sizeof(a)) != 0);
+    for (i = 0; i < 8 * sizeof(a); i++) ones += (a[i / 8] >> (i % 8) & 1) + (b[i / 8] >> (i % 8) & 1);
+    /* (9600 bits: 4800 of them, give or take six times 49.) */
+    CHECK(ones > 4500 && ones < 5100);
+    if (!g_package_selftest && !MG_HOST_WINDOWS && !TESTS_ON_IOS) {
+        char *path = mg_sprintf("%s/random.bin", scratch);
+        mg_hproc child = 0;
+        u32 id = 0;
+        char why[200];
+        int code = -1, made = mg_host_fork(&child, &id, why, sizeof(why));
+        size_t n = 0;
+        u8 *its;
+        if (made == 0) {
+            mg_random(b, 32);
+            mg_host_exit_now((mg_file_write_all(path, b, 32) ? 7 : 9) << 8);
+        }
+        mg_random(a, 32);
+        CHECK(made == 1 && mg_hproc_ended(child, 20000000000ull, &code) && code == 7 << 8);
+        if (made == 1) mg_hproc_close(child);
+        its = (u8 *)mg_file_read_all(path, &n);
+        CHECK(its && n == 32 && memcmp(its, a, 32) != 0);
+        free(its);
+        mg_path_remove(path, NULL);
+        free(path);
+    }
+}
+
 static void test_small_reads(const char *scratch)
 {
     char *known = mg_sprintf("%s/small-reads", scratch);
     small_reads(scratch);
+    both_ways(scratch);
     /* (And in a folder that is known by heart, which is when BlackBerry 10's host knows of what other processes write. One of its own: the
        storage's tests write into the scratch folder past the layer.) */
     CHECK(mg_path_mkdirs(known));
     mg_path_known(known, 60000);
     small_reads(known);
+    both_ways(known);
     free(known);
+}
+
+/*
+ * lseek and fseek with a `whence` Linux does not know are refused, and the position stays where it was (bionic/mg_libc_io.c,
+ * mg_fd_seek): TikTok's player asks a file with some of its own, 0x7000 and others, between two reads of it.
+ */
+#if MG_ARCH_ARM32
+/* Whether an instruction the patcher's walks look for begins at `p` (`word`: at a word's edge). */
+static bool patch_site_here(const u8 *p, bool word)
+{
+    const u32 h = mg_rd16(p), w = mg_rd32(p);
+    if (!word) return (h == 0xEE1D && (w >> 16 & 0x0FFF) == 0x0F70) || h == 0xDF00 || (w & 0xFFFF0FFFu) == 0xEE1D0F70u;
+    return w == 0xEF000000u || w >> 8 == 0xFFFF0Fu || (w & 0x0FB00FF0u) == 0x01000090u;
+}
+
+/*
+ * The patcher's walks over a library's code go from one place that may matter to the next, 64 bytes looked at together (mg_patch.c, site_next): none of what they look for
+ * is passed over, wherever it lies and wherever the walk begins, in code made of random halfwords with such instructions strewn in it, close to each other and at its end too.
+ */
+static void test_patch_walk(void)
+{
+    enum { SIZE = 40000 };
+    static const u32 planted[] = { 0x0F70EE1D, 0x3F70EE1D, 0xEE1D0F70, 0xEE1D2F70, 0xEF000000, 0xFFFF0FC0, 0xFFFF0FA0, 0xE1012093, 0x11432095, 0x0000DF00, 0xDF00BF00 };
+    u8 *b = (u8 *)mg_alloc(SIZE + 8), *at = (u8 *)MG_ALIGN_UP((mg_addr)b, 4);
+    u32 seed = 12345;
+    int round, passed = 0, found = 0, stops = 0;
+    size_t i, k;
+    unsigned speed[2];
+    u64 t;
+    for (round = 0; round < 24; round++) {
+        const size_t size = SIZE - 2 * (size_t)(round % 7);
+        const bool words = round & 1;
+        const size_t step = words ? 4 : 2;
+        for (i = 0; i + 2 <= SIZE; i += 2) mg_wr16(at + i, (u16)((seed = seed * 1103515245u + 12345u) >> 13));
+        for (k = 0; k < 300; k++) {
+            seed = seed * 1103515245u + 12345u;
+            i = (seed >> 8) % (SIZE - 4) & ~(size_t)1;
+            if (words) i &= ~(size_t)3;
+            seed = seed * 1103515245u + 12345u;
+            mg_wr32(at + i, planted[(seed >> 16) % MG_COUNT(planted)]);
+        }
+        mg_wr32(at + (size & ~(size_t)3) - 4, planted[round % MG_COUNT(planted)]);
+        i = 0;
+        while (i + 4 <= size) {
+            const size_t next = mg_patch_test_next(at, i, size, words);
+            for (k = i; k < next && k + 4 <= size; k += step) passed += patch_site_here(at + k, words);
+            if (next + 4 > size) break;
+            if (words && (next & 3)) passed++;
+            found += patch_site_here(at + next, words);
+            stops++;
+            i = next + step;
+        }
+    }
+    CHECK_INT(passed, 0);
+    CHECK(found > 24 * 60 && found <= stops);
+    memset(at, 0x47, SIZE);
+    for (k = 0; k < 2; k++) {
+        t = mg_time_monotonic_ns();
+        for (round = 0; round < 100; round++) passed += mg_patch_test_next(at, 4 * (size_t)(round & 3), SIZE, k != 0) != SIZE;
+        speed[k] = (unsigned)(100ull * SIZE * 1000 / (mg_time_monotonic_ns() - t + 1));
+    }
+    CHECK_INT(passed, 0);
+    say("the patcher's walk: %d places to patch in %d looked at of %d halfwords, none passed over; where there is nothing %u MB/s by halfwords, %u by words", found, stops, 24 * SIZE / 2,
+        speed[0], speed[1]);
+    free(b);
+}
+#endif
+
+static void test_seek_whence(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, int);
+    typedef gssize (*rw_fn)(int, void *, size_t);
+    typedef goff (*lseek_fn)(int, goff, int);
+    typedef i64 (*lseek64_fn)(int, i64, int);
+    typedef int (*close_fn)(int);
+    typedef int (*memfd_fn)(const char *, unsigned);
+    typedef void *(*fopen_fn)(const char *, const char *);
+    typedef int (*fseek_fn)(void *, long, int);
+    typedef long (*ftell_fn)(void *);
+    typedef int (*file_fn)(void *);
+    typedef int *(*errno_fn)(void);
+    enum { EINVAL_ = 22, ENXIO_ = 6, N = 100 };
+    static const int bad[] = { 0x7000, 0x6098, 0x1000, 0x10000, 5, -1 };
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    rw_fn read_ = (rw_fn)mg_bionic_find("read"), write_ = (rw_fn)mg_bionic_find("write");
+    lseek_fn lseek_ = (lseek_fn)mg_bionic_find("lseek");
+    lseek64_fn lseek64_ = (lseek64_fn)mg_bionic_find("lseek64");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    memfd_fn memfd_ = (memfd_fn)mg_bionic_find("memfd_create");
+    fopen_fn fopen_ = (fopen_fn)mg_bionic_find("fopen");
+    fseek_fn fseek_ = (fseek_fn)mg_bionic_find("fseek");
+    ftell_fn ftell_ = (ftell_fn)mg_bionic_find("ftell");
+    file_fn fgetc_ = (file_fn)mg_bionic_find("fgetc"), fclose_ = (file_fn)mg_bionic_find("fclose");
+    errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+    const char *file = "/syscall-files/whence.bin";
+    u8 all[N], b[16];
+    int k, i, fd;
+    void *f;
+    say("lseek, fseek: one that says from where in no way Linux knows is refused, the position as it was");
+    mg_fs_mount("/syscall-files", scratch);
+    CHECK(open_ && read_ && write_ && lseek_ && lseek64_ && close_ && memfd_ && fopen_ && fseek_ && ftell_ && fgetc_ && fclose_ && errno_);
+    if (!open_ || !read_ || !write_ || !lseek_ || !lseek64_ || !close_ || !memfd_ || !fopen_ || !fseek_ || !ftell_ || !fgetc_ || !fclose_ || !errno_) return;
+    for (i = 0; i < N; i++) all[i] = (u8)i;
+    /* A file being written, the same open to be read alone, and memory by a descriptor. */
+    for (k = 0; k < 3; k++) {
+        fd = k == 0 ? open_(file, 02 | 0100 | 01000, 0600) : k == 1 ? open_(file, 0, 0) : memfd_("whence", 0);
+        CHECK(fd >= 0);
+        if (fd < 0) continue;
+        if (k != 1) CHECK(write_(fd, all, N) == N && lseek_(fd, 0, 0) == 0);
+        CHECK(read_(fd, b, 10) == 10 && b[9] == 9);
+        for (i = 0; i < (int)MG_COUNT(bad); i++) {
+            *errno_() = 0;
+            CHECK(lseek64_(fd, 0, bad[i]) == -1 && *errno_() == EINVAL_);
+            *errno_() = 0;
+            CHECK(lseek_(fd, 0, bad[i]) == -1 && *errno_() == EINVAL_);
+            CHECK(read_(fd, b, 1) == 1 && b[0] == 10 + i);
+        }
+        /* SEEK_DATA and SEEK_HOLE, as of a file with no holes in it. */
+        CHECK(lseek_(fd, 20, 3) == 20 && read_(fd, b, 1) == 1 && b[0] == 20);
+        CHECK(lseek64_(fd, 20, 4) == N && read_(fd, b, 1) == 0);
+        *errno_() = 0;
+        CHECK(lseek_(fd, N, 3) == -1 && *errno_() == ENXIO_ && lseek_(fd, N, 4) == -1 && lseek_(fd, -1, 3) == -1);
+        CHECK(lseek_(fd, 0, 1) == N && lseek_(fd, -1, 2) == N - 1);
+        close_(fd);
+    }
+    f = fopen_(file, "r");
+    CHECK(f != NULL);
+    if (f) {
+        for (i = 0; i < 10; i++) CHECK(fgetc_(f) == i);
+        *errno_() = 0;
+        CHECK(fseek_(f, 0, 0x7000) == -1 && *errno_() == EINVAL_);
+        CHECK(fgetc_(f) == 10 && ftell_(f) == 11);
+        CHECK(fseek_(f, 5, 1) == 0 && fgetc_(f) == 16);
+        fclose_(f);
+    }
+}
+
+/*
+ * Small writes one after another, which BlackBerry 10's host puts into the file together (mg_host_posix.c, "Small writes"): whoever looks, by the path, by another handle or by
+ * this one, sees every one of them as it was made. The same steps by lot on three files and on what they should hold in memory; and four threads with files of their own.
+ */
+enum { SMALL_FILE = 60000 };
+typedef struct small_file { char *path; mg_file *f; u8 *is; u32 size, at; } small_file;
+
+static bool small_same(small_file *x, const char *how)
+{
+    size_t n = 0;
+    u8 *got = mg_file_read_all(x->path, &n);
+    const bool same = got && n == x->size && !memcmp(got, x->is, n);
+    if (!same) say("  FAIL (%s: %s has %u bytes, should have %u)", how, x->path, got ? (unsigned)n : 0u, (unsigned)x->size);
+    free(got);
+    return same;
+}
+
+static void small_grown(small_file *x, u32 to)
+{
+    if (to > x->size) {
+        memset(x->is + x->size, 0, to - x->size);
+        x->size = to;
+    }
+}
+
+static u32 small_steps(const char *folder, u32 lot, int steps)
+{
+    small_file x[3];
+    u8 buf[6000], back[6000];
+    u32 wrong = 0;
+    int i, k, err;
+    mg_stat st;
+    memset(x, 0, sizeof(x));
+    for (k = 0; k < 3; k++) {
+        x[k].path = mg_sprintf("%s/small-%u-%d", folder, (unsigned)lot, k);
+        x[k].is = (u8 *)malloc(SMALL_FILE + 6000);
+    }
+    for (i = 0; i < steps && wrong < 5; i++) {
+        small_file *const y = &x[lot % 3];
+        u32 what, n, j;
+        lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
+        what = (lot >> 8) % 32;
+        n = 1 + (lot >> 16) % (what == 0 ? 5000 : 90);
+        if (!y->f) {
+            y->f = mg_file_open(y->path, MG_O_READ | MG_O_WRITE | MG_O_CREATE | (what & 1 ? MG_O_TRUNC : 0), &err);
+            if (!y->f) return 100;
+            if (what & 1) y->size = 0;
+            y->at = 0;
+            continue;
+        }
+        for (j = 0; j < n; j++) buf[j] = (u8)(lot >> (j % 4 * 8)) + (u8)j;
+        if (what < 22) {
+            if (y->at + n > SMALL_FILE) y->at = 0, mg_file_seek(y->f, 0, 0, &err);
+            wrong += mg_file_write(y->f, buf, n, &err) != (i64)n;
+            small_grown(y, y->at);
+            memcpy(y->is + y->at, buf, n);
+            y->at += n;
+            if (y->at > y->size) y->size = y->at;
+        } else if (what == 22) {
+            const u32 at = (lot >> 4) % (y->size + 1);
+            wrong += mg_file_pwrite(y->f, buf, n, at, &err) != (i64)n;
+            memcpy(y->is + at, buf, n);
+            if (at + n > y->size) y->size = at + n;
+        } else if (what == 23) {
+            const u32 at = (lot >> 4) % (y->size + 1);
+            const i64 got = mg_file_pread(y->f, back, n, at, &err);
+            const u32 there = y->size - at < n ? y->size - at : n;
+            wrong += got != (i64)there || memcmp(back, y->is + at, there) != 0;
+        } else if (what == 24) {
+            const u32 to = (lot >> 4) % (y->size + 200);
+            wrong += mg_file_seek(y->f, (i64)to, 0, &err) != (i64)to;
+            y->at = to;
+        } else if (what == 25) {
+            wrong += mg_file_seek(y->f, 0, 2, &err) != (i64)y->size;
+            y->at = y->size;
+        } else if (what == 26) {
+            const u32 to = (lot >> 4) % (y->size + 100);
+            wrong += !mg_file_truncate(y->f, to, &err);
+            small_grown(y, to);
+            y->size = to;
+        } else if (what == 27) {
+            wrong += !mg_path_stat(y->path, &st, &err) || st.size != y->size;
+            wrong += !mg_file_stat(y->f, &st) || st.size != y->size;
+        } else if (what == 28) {
+            /* (By its path, and by another name of it.) */
+            char *plain = y->path;
+            if (lot & 0x80000000u) y->path = mg_sprintf("%s/./%s", folder, strrchr(plain, '/') + 1);
+            wrong += !small_same(y, "read while it is open");
+            if (y->path != plain) free(y->path);
+            y->path = plain;
+        }
+        else if (what == 29) wrong += !mg_file_sync(y->f);
+        else if (what == 30) {
+            char *to = mg_sprintf("%s-moved", y->path);
+            wrong += !mg_path_rename(y->path, to, &err);
+            wrong += !mg_path_rename(to, y->path, &err);
+            free(to);
+        } else {
+            mg_file_close(y->f);
+            y->f = NULL;
+            wrong += !small_same(y, "read once it is closed");
+        }
+    }
+    for (k = 0; k < 3; k++) {
+        if (x[k].f) mg_file_close(x[k].f);
+        if (x[k].size || x[k].f) wrong += !small_same(&x[k], "at the end");
+        mg_path_remove(x[k].path, &err);
+        free(x[k].path);
+        free(x[k].is);
+    }
+    return wrong;
+}
+
+typedef struct small_thread { const char *folder; u32 lot; volatile i32 wrong; } small_thread;
+static MG_HOSTCB void small_steps_thread(void *user)
+{
+    small_thread *t = (small_thread *)user;
+    t->wrong = (i32)small_steps(t->folder, t->lot, 4000);
+}
+
+static void test_small_writes(const char *scratch)
+{
+    char *folder = mg_sprintf("%s/small-writes", scratch), *path = mg_sprintf("%s/nine", folder);
+    small_thread t[4];
+    mg_thread *th[4];
+    mg_stat st;
+    mg_file *f;
+    int err, i;
+    say("small writes one after another");
+    CHECK(mg_path_mkdirs(folder));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f != NULL);
+    for (i = 0; f && i < 9; i++) CHECK(mg_file_write(f, "123456789012345678901234567890123456789012345678901234567890", 60, &err) == 60);
+    if (f) CHECK(mg_path_stat(path, &st, &err) && st.size == 540);
+    for (i = 0; f && i < 9; i++) CHECK(mg_file_write(f, "123456789012345678901234567890123456789012345678901234567890", 60, &err) == 60);
+#if !defined(_WIN32)
+    {
+        /* (And past the layer, as another process looks: a moment later they are there though nobody of this one asked.) */
+        FILE *past;
+        char there[256];
+        int n = 0, k;
+        mg_sleep_ns(400000000ull);
+        past = fopen(path, "rb");
+        while (past && (k = (int)fread(there, 1, sizeof(there), past)) > 0) n += k;
+        if (past) fclose(past);
+        CHECK_INT(n, 1080);
+    }
+#endif
+    if (f) mg_file_close(f);
+    /* Opened to be cut to nothing: nothing in it for whoever asks, before a byte is written and after; by another name too. */
+    {
+        char *other = mg_sprintf("%s/./nine", folder);
+        mg_file *g;
+        size_t n = 1;
+        u8 *got;
+        CHECK((f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err)) != NULL);
+        CHECK(mg_path_stat(path, &st, &err) && st.size == 0);
+        if (f) mg_file_close(f);
+        CHECK(mg_file_write_all(path, "0123456789", 10));
+        CHECK((f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err)) != NULL);
+        CHECK(f && mg_file_write(f, "abc", 3, &err) == 3);
+        got = mg_file_read_all(other, &n);
+        CHECK(got && n == 3 && !memcmp(got, "abc", 3));
+        free(got);
+        CHECK(f && mg_file_write(f, "def", 3, &err) == 3);
+        CHECK((g = mg_file_open(other, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err)) != NULL);
+        CHECK(g && mg_file_write(g, "Z", 1, &err) == 1);
+        if (g) mg_file_close(g);
+        got = mg_file_read_all(path, &n);
+        CHECK(got && n == 1 && got[0] == 'Z');
+        free(got);
+        if (f) mg_file_close(f);
+        CHECK(mg_path_stat(path, &st, &err) && st.size == 1);
+        CHECK((f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err)) != NULL);
+        if (f) mg_file_close(f);
+        CHECK(mg_path_stat(path, &st, &err) && st.size == 0);
+        free(other);
+    }
+    CHECK_INT(small_steps(folder, 2463534242u, 12000), 0);
+    for (i = 0; i < 4; i++) {
+        t[i].folder = folder;
+        t[i].lot = 88675123u + (u32)i * 7919;
+        t[i].wrong = -1;
+        th[i] = mg_thread_start(small_steps_thread, &t[i], 256 * 1024, "small writes");
+    }
+    for (i = 0; i < 4; i++) {
+        if (th[i]) mg_thread_join(th[i]);
+        CHECK_INT(t[i].wrong, 0);
+    }
+    mg_path_remove(path, &err);
+    free(path);
+    free(folder);
 }
 
 /*
@@ -2389,7 +3102,7 @@ static void test_file_views(const char *scratch)
             CHECK(mg_mem_protect(v, mapped, MG_PROT_NONE) && mg_mem_protect(v + 12288, 1024 * 1024, MG_PROT_R));
             CHECK(!memcmp(v + 12288, is + 12288, 1024 * 1024));
             CHECK(mg_mem_protect(v, mapped, MG_PROT_R));
-            if (!g_package_selftest && !MG_HOST_WINDOWS) {
+            if (!g_package_selftest && !MG_HOST_WINDOWS && !TESTS_ON_IOS) {
                 mg_hproc child = 0;
                 u32 id = 0;
                 char why[200];
@@ -3541,6 +4254,18 @@ static void test_textures_pressed(void)
     mg_gltex_made_current((void *)1, 101);
     sub_image(0x0DE1, 0, 0, 0, 1024, 1024, 0x1908, 0x1401, px);
     CHECK(g_plain_images == 3 && g_tex_got.internal == 0x83F3 && g_tex_got.level == 10);
+    /* A texture exported immediately after storage, while another name is bound (#72).
+     * Neither a foreign group nor a second export may allocate the immutable levels. */
+    CHECK(!mg_gltex_prepare_image(101, 40)); /* already packed */
+    bind(0x0DE1, 41);
+    g_tex_got.internal = 0;
+    storage(0x0DE1, 5, 0x8058, 1024, 1024);
+    bind(0x0DE1, 42);
+    CHECK(!mg_gltex_prepare_image(102, 41) && !mg_gltex_prepare_image(101, 42));
+    CHECK(g_tex_got.internal == 0);
+    CHECK(mg_gltex_prepare_image(101, 41));
+    CHECK(g_tex_got.internal == 0x8058 && g_tex_got.level == 5 && g_tex_got.w == 1024 && g_tex_got.h == 1024);
+    CHECK(!mg_gltex_prepare_image(101, 41));
     mg_gltex_group_gone(102);
     mg_gltex_made_current(NULL, 0);
     mg_gltex_reset();
@@ -4547,6 +5272,113 @@ static void test_syscall_fds(const char *scratch)
     }
 }
 
+/*
+ * And what else the C library here has, asked for by number, as Go's and Rust's code and static programs ask: the working
+ * directory (Jump VPN's tunnel asks for chdir so, a site report), pieces written and read at once (Go's net.Buffers) and at a
+ * place, one file sent into another, a size cut by the file's name, a link, the ids, the clocks. Where the kernel answers
+ * otherwise than the C library -- getpriority's 20 less the value, clock_nanosleep's error in errno -- as the kernel does.
+ */
+static void test_syscall_more(const char *scratch)
+{
+    typedef int (*close_fn)(int);
+    typedef int *(*errno_fn)(void);
+    typedef int (*open_fn)(const char *, int, unsigned);
+    const char *dir = "/syscall-more", *file = "/syscall-more/pieces.bin", *other = "/syscall-more/sent.bin", *name = "/syscall-more/a-link";
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    struct { const void *base; size_t len; } out[2], in[2];
+    char was[512] = "", now[64], a[8] = { 0 }, b[8] = { 0 };
+    u8 st[160], usage[160] = { 0 };
+    gulong ts[2] = { 0, 0 };
+    u32 ids[3] = { 9, 9, 9 };
+    int fd, to, wd, k;
+    i64 from = 1;
+    if (sizeof(long) < sizeof(void *)) return;                 /* (said by the test above) */
+    g_sys = (syscall_fn)mg_bionic_find("syscall");
+    if (!g_sys || !close_ || !errno_ || !open_) return;
+    mg_fs_mount(dir, scratch);
+    say("syscall() by number: chdir, fchdir, writev, readv, pwritev, preadv, sendfile, truncate, symlink, the ids, the clocks");
+#if MG_ARCH_ARM32
+#define TRUNCATE_(path, len) sys(193, (long)(mg_addr)(path), 0, len, 0, 0, 0)
+#define READAHEAD_(fd, at, n) sys(225, fd, 0, at, 0, n, 0)
+#elif defined(MG_GUEST_LP64) && MG_GUEST_LP64
+#define TRUNCATE_(path, len) sys(193, (long)(mg_addr)(path), len, 0, 0, 0, 0)
+#define READAHEAD_(fd, at, n) sys(225, fd, at, n, 0, 0, 0)
+#else
+#define TRUNCATE_(path, len) sys(193, (long)(mg_addr)(path), len, 0, 0, 0, 0)
+#define READAHEAD_(fd, at, n) sys(225, fd, at, 0, n, 0, 0)
+#endif
+    /* The working directory: by its name, and by a descriptor of it. */
+    CHECK(sys(183, (long)(mg_addr)was, sizeof(was), 0, 0, 0, 0) > 0);
+    CHECK(sys(12, (long)(mg_addr)dir, 0, 0, 0, 0, 0) == 0);
+    CHECK(sys(183, (long)(mg_addr)now, sizeof(now), 0, 0, 0, 0) == (long)strlen(dir) + 1 && !strcmp(now, dir));
+    wd = open_(dir, 0, 0);
+    CHECK(wd >= 0 && sys(12, (long)(mg_addr)"/", 0, 0, 0, 0, 0) == 0 && sys(133, wd, 0, 0, 0, 0, 0) == 0);
+    now[0] = 0;
+    CHECK(sys(183, (long)(mg_addr)now, sizeof(now), 0, 0, 0, 0) > 0 && !strcmp(now, dir));
+    if (wd >= 0) close_(wd);
+    CHECK(sys(12, (long)(mg_addr)"/syscall-more/none", 0, 0, 0, 0, 0) == -1 && *errno_() == 2);
+    CHECK(sys(12, (long)(mg_addr)(was[0] ? was : "/"), 0, 0, 0, 0, 0) == 0);
+
+    /* Pieces: "abc" and "defg" written, "XY" over them at 2, "Gg" read from 5 on and what there is in two. */
+    fd = open_(file, 02 | 0100 | 01000, 0600);                 /* O_RDWR | O_CREAT | O_TRUNC */
+    out[0].base = "abc"; out[0].len = 3;
+    out[1].base = "defg"; out[1].len = 4;
+    CHECK(fd >= 0 && sys(146, fd, (long)(mg_addr)out, 2, 0, 0, 0) == 7);
+    out[0].base = "X"; out[0].len = 1;
+    out[1].base = "Y"; out[1].len = 1;
+    CHECK(sys(362, fd, (long)(mg_addr)out, 2, 2, 0, 0) == 2);
+    in[0].base = a; in[0].len = 4;
+    in[1].base = b; in[1].len = 7;
+    CHECK(sys(361, fd, (long)(mg_addr)in, 2, 1, 0, 0) == 6 && !memcmp(a, "bXYe", 4) && !memcmp(b, "fg", 2));
+    CHECK(sys(19, fd, 0, 0, 0, 0, 0) == 0 && sys(145, fd, (long)(mg_addr)in, 2, 0, 0, 0) == 7 && !memcmp(a, "abXY", 4) && !memcmp(b, "efg", 3));
+    CHECK(READAHEAD_(fd, 0, 4096) == 0);
+
+    /* Sent into another file from 1 on, the offset moved with it; that file cut to 2 by its name. */
+    to = open_(other, 02 | 0100 | 01000, 0600);
+    CHECK(to >= 0 && sys(239, to, fd, (long)(mg_addr)&from, 3, 0, 0) == 3 && from == 4);
+#if MG_ARCH_ARM32 || MG_ARCH_X86
+    {
+        long at = 4;
+        CHECK(sys(187, to, fd, (long)(mg_addr)&at, 100, 0, 0) == 3 && at == 7);
+    }
+#endif
+    if (to >= 0) close_(to);
+    if (fd >= 0) close_(fd);
+    CHECK(TRUNCATE_(other, 2) == 0);
+    fd = open_(other, 0, 0);
+    memset(st, 0, sizeof(st));
+    CHECK(fd >= 0 && sys(197, fd, (long)(mg_addr)st, 0, 0, 0, 0) == 0 && mg_rd32(st + (MG_ARCH_X86 ? 44 : 48)) == 2);
+    CHECK(sys(3, fd, (long)(mg_addr)a, 4, 0, 0, 0) == 2 && !memcmp(a, "bX", 2));
+    if (fd >= 0) close_(fd);
+#undef TRUNCATE_
+#undef READAHEAD_
+    /* A link by its own name, made and read, where this host makes one (where the ABI has the call without a folder, that one). */
+    k = abi_nr(83) >= 0 ? (int)sys(83, (long)(mg_addr)"pieces.bin", (long)(mg_addr)name, 0, 0, 0, 0) : (int)sys(331, (long)(mg_addr)"pieces.bin", -100, (long)(mg_addr)name, 0, 0, 0);
+    memset(now, 0, sizeof(now));
+    {
+        int (*symlink_)(const char *, const char *) = (int (*)(const char *, const char *))mg_bionic_find("symlink");
+        const int by_name = symlink_("pieces.bin", "/syscall-more/b-link");
+        say("  a link: by number %d, by name %d", k, by_name);
+        CHECK(k == by_name);
+        CHECK(k != 0 || (sys(332, -100, (long)(mg_addr)name, (long)(mg_addr)now, sizeof(now), 0, 0) == 10 && !strcmp(now, "pieces.bin")));
+    }
+
+    CHECK(sys(132, 0, 0, 0, 0, 0, 0) > 0 && sys(147, 0, 0, 0, 0, 0, 0) > 0);
+    CHECK(sys(209, (long)(mg_addr)&ids[0], (long)(mg_addr)&ids[1], (long)(mg_addr)&ids[2], 0, 0, 0) == 0 && ids[0] == ids[1] && ids[0] != 9);
+    CHECK(sys(205, 0, 0, 0, 0, 0, 0) >= 0);
+    CHECK(sys(96, 0, 0, 0, 0, 0, 0) == 20);
+    CHECK(sys(77, 0, (long)(mg_addr)usage, 0, 0, 0, 0) == 0);
+    CHECK(sys(256, (long)(mg_addr)&k, 0, 0, 0, 0, 0) == sys(224, 0, 0, 0, 0, 0, 0));
+    CHECK(sys(264, 1 /* CLOCK_MONOTONIC */, (long)(mg_addr)ts, 0, 0, 0, 0) == 0 && (ts[0] || ts[1]));
+    ts[0] = 0;
+    ts[1] = 1000000;
+    CHECK(sys(265, 1, 0, (long)(mg_addr)ts, 0, 0, 0) == 0);
+    *errno_() = 0;
+    CHECK(sys(265, 99, 0, (long)(mg_addr)ts, 0, 0, 0) == -1 && *errno_() == 22);
+}
+
 static void test_mmap_commit(void)
 {
     typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
@@ -5033,6 +5865,11 @@ static void test_mmap_two_ends(void)
  * the measures of X's 758 log on a Lumia 950 (the addresses free and their largest stretch every ten seconds, up to its end in
  * V8's out-of-memory crash) and of its Lumia 930 log (896 MB in use of a 900 MB limit).
  */
+static u64 g_told_room;
+static MG_HOSTCB u64 told_limit(void) { return (u64)2048 << 20; }
+static MG_HOSTCB u64 told_usage(void) { return (u64)600 << 20; }
+static MG_HOSTCB u64 told_room(void) { return g_told_room; }
+
 static void test_trim_level(void)
 {
     static const struct { u32 free_mb, largest; int want; } x758[] = {
@@ -5059,11 +5896,40 @@ static void test_trim_level(void)
     CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)1300 << 20, (u64)1536 << 20, &back), 5);
     CHECK_INT(mg_java_trim_level(true, 301, 131, (u64)1400 << 20, (u64)1536 << 20, &back), 10);
     CHECK_INT(mg_java_trim_level(false, 0, 0, 0, 0, &back), 0);
+    /* By what the phone itself has left until its system ends an app; none known, nothing said. */
+    {
+        static const struct { u32 mb; int want; bool back; } rooms[] = { { 400, 0, true }, { 220, 0, true }, { 219, 0, false }, { 150, 0, false }, { 149, 5, false },
+                                                                         { 90, 5, false }, { 89, 10, false }, { 40, 10, false }, { 39, 15, false }, { 0, 15, false } };
+        for (i = 0; i < MG_COUNT(rooms); i++) {
+            CHECK_INT(mg_java_room_level((u64)rooms[i].mb << 20, &back), rooms[i].want);
+            CHECK(back == rooms[i].back);
+        }
+        CHECK_INT(mg_java_room_level(~(u64)0, &back), 0);
+        CHECK(back);
+    }
+    /* And what an app is told is free (/proc/meminfo, sysinfo, sysconf, ActivityManager): what it does not use of all there is, but no
+       more than the system lets it take: BlackBerry 10 ends an app at 150 MB available, and 2 GB less the app's own were said free. */
+    {
+        mg_mem_set_probe(told_limit, told_usage);
+        mg_mem_set_room_probe(told_room);
+        g_told_room = (u64)310 << 20;
+        CHECK(mg_mem_told_free((u64)2048 << 20) == (u64)310 << 20);
+        CHECK(mg_mem_told_free((u64)700 << 20) == (u64)100 << 20);
+        CHECK(mg_mem_told_free((u64)500 << 20) == 0);
+        g_told_room = ~(u64)0;
+        CHECK(mg_mem_told_free((u64)2048 << 20) == (u64)1448 << 20);
+        mg_mem_set_room_probe(NULL);
+        mg_mem_set_probe(NULL, NULL);
+        CHECK(mg_mem_room() > (u64)20 << 20);
+    }
     /* And when the addresses are walked again for it: a walk of 100 ms, then one of 0.7 s. */
     {
         static const struct { u32 since_ms, took_ms, free_mb, grown_mb; bool due; } walks[] = {
-            { 1900, 100, 300, 0, false }, { 2000, 100, 300, 0, true }, { 9900, 100, 1500, 0, false }, { 10000, 100, 1500, 0, true },
-            { 13900, 700, 400, 0, false }, { 14000, 700, 400, 0, true },
+            { 1900, 100, 300, 4, false }, { 2000, 100, 300, 4, true }, { 9900, 100, 1500, 0, false }, { 10000, 100, 1500, 0, true },
+            { 13900, 700, 400, 4, false }, { 14000, 700, 400, 4, true },
+            /* (An app that stands still, and one that does with next to none free.) */
+            { 9900, 100, 479, 3, false }, { 10000, 100, 479, 3, true }, { 19900, 700, 400, 0, false }, { 20000, 700, 400, 0, true },
+            { 1900, 100, 255, 0, false }, { 2000, 100, 255, 0, true },
             { 59900, 700, 520, 0, false }, { 60000, 700, 520, 0, true }, { 69900, 700, 1500, 0, false }, { 70000, 700, 1500, 0, true },
             { 119900, 3000, 1500, 0, false }, { 120000, 3000, 1500, 0, true },
             { 13900, 700, 1500, 48, false }, { 14000, 700, 1500, 48, true }, { 14000, 700, 1500, 47, false },
@@ -5564,6 +6430,10 @@ static void test_mmap_oat_views(const char *scratch)
     f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
     CHECK(f && mg_file_write(f, data, OT_FILE, &err) == OT_FILE);
     if (f) mg_file_close(f);
+    if (!host_file_sections(path)) {
+        say("  (left out: the host makes no section of a file -- Darwin's views are of memory alone --, and an oat file stays a copy)");
+        goto out;
+    }
     mg_fs_mount("/oat-files", scratch);
     CHECK(mmap_ && open_ && munmap_ && mprotect_ && close_);
     if (!mmap_ || !open_ || !munmap_ || !mprotect_ || !close_) goto out;
@@ -5730,6 +6600,49 @@ static void test_apps_read(const char *scratch)
 #undef IS
     free(path);
     free(other);
+}
+
+/*
+ * A place in the host's code is named, or said to have no name, wherever it is (mg_host_export_near): over all the code of QNX's C library
+ * and of this program, every 64 bytes. (QNX's dladdr gives names that lie outside all memory for some places: the last lines of a run that
+ * was profiled ended the app.)
+ */
+#if defined(__QNX__)
+#include <dlfcn.h>
+#endif
+static void test_export_near(void)
+{
+#if defined(__QNX__)
+    void *const from[2] = { dlsym(RTLD_DEFAULT, "qsort"), (void *)(mg_addr)test_export_near };
+    int k;
+    say("the names of places in the host's code");
+    for (k = 0; k < 2; k++) {
+        Dl_info info;
+        u32 named = 0, wrong = 0, phoff, i;
+        u16 each, n;
+        const u8 *base;
+        CHECK(dladdr(from[k], &info) && info.dli_fbase);
+        base = (const u8 *)info.dli_fbase;
+        memcpy(&phoff, base + 28, 4);
+        memcpy(&each, base + 42, 2);
+        memcpy(&n, base + 44, 2);
+        for (i = 0; i < n; i++) {
+            u32 ph[8], o;
+            memcpy(ph, base + phoff + i * each, sizeof(ph));
+            if (ph[0] != 1 || !(ph[6] & 1)) continue;
+            for (o = 0; o < ph[5]; o += 64) {
+                char name[48];
+                mg_addr sym = 0;
+                if (!mg_host_export_near((ph[2] >= (mg_addr)base ? 0 : (mg_addr)base) + ph[2] + o, name, sizeof(name), &sym)) continue;
+                named++;
+                if (!name[0] || !sym) wrong++;
+            }
+        }
+        printf("  %s: %u places named\n", info.dli_fname, (unsigned)named);
+        CHECK(named > 100);
+        CHECK_INT(wrong, 0);
+    }
+#endif
 }
 
 /*
@@ -6153,6 +7066,38 @@ static void test_mmap_zero_lazy(const char *scratch)
     for (i = 0; i < LEN; i++)
         if (p[8 * MB + 100 + i] != data[i]) same = false;
     CHECK(same && p[8 * MB + 99] == 0);
+    /* write() from a part never touched, and from one given back: zeroes, as the app's own reading finds there (EIO until 2026-12-27: an array of Java's written as it was made). */
+    {
+        typedef gssize (*write_fn)(int, const void *, size_t);
+        write_fn write_ = (write_fn)mg_bionic_find("write");
+        char *out_path = mg_sprintf("%s/zero-lazy-out.bin", scratch);
+        const u8 *from[2];
+        int part;
+        from[0] = p + 10 * MB + 50;
+        from[1] = p + 5 * MB + 50;
+        memset(p + 5 * MB, 1, 2 * KB64);
+        CHECK(madvise_(p + 5 * MB, 2 * KB64, DONTNEED) == 0);
+        fd = mg_fd_open_host(out_path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC);
+        CHECK(fd >= 0 && write_);
+        for (part = 0; part < 2 && fd >= 0 && write_; part++) {
+            size_t done = 0;
+            gssize r = 1;
+            /* (A kernel may write what it could read before the first page that is not there, and say so.) */
+            while (done < KB64 && (r = write_(fd, from[part] + done, KB64 - done)) > 0) done += (size_t)r;
+            say("  written from a part %s: %u bytes of %u", part ? "given back" : "never touched", (unsigned)done, KB64);
+            CHECK(done == KB64);
+        }
+        if (fd >= 0) close_(fd);
+        f = mg_file_open(out_path, MG_O_READ, &err);
+        CHECK(f && mg_file_seek(f, 0, 2, &err) == 2 * KB64 && mg_file_seek(f, 0, 0, &err) == 0);
+        for (part = 0, same = true; f && part < 2 * KB64 / LEN; part++) {
+            CHECK(mg_file_read(f, data, LEN, &err) == LEN);
+            for (i = 0; i < LEN; i++) if (data[i]) same = false;
+        }
+        CHECK(same);
+        if (f) mg_file_close(f);
+        free(out_path);
+    }
     /* No access and back: zero; madvise: given back, zero when touched again. */
     CHECK(mprotect_(p + 12 * MB, 4 * MB, NONE) == 0 && mprotect_(p + 12 * MB, 4 * MB, RW) == 0 && p[15 * MB] == 0);
     p[15 * MB] = 9;
@@ -6411,6 +7356,21 @@ static void test_aot_facts(const char *scratch)
         { "apk 5 dex 1f", false, false },
         { "apk 5 6 boot 7 8 filter speed dex: compiled in 3.0 s", false, false },
     };
+    /* The app given another split after it was compiled: how much of what is there is its stamp, the splits' words apart. */
+    static const char same[] = "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 9 filter speed-profile profile 8";
+    static const struct {
+        const char *was;
+        size_t is;
+    } o[] = {
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 9 filter speed-profile profile 8: compiled in 3.0 s\n", sizeof(same) - 1 },
+        { "apk 5 dex 1f splits 0 cb libraries 3 image 9 filter speed-profile profile 8: compiled in 3.0 s\n", sizeof(same) - 1 - 4 },  /* none before */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 9 filter speed-profile profile 8: compiled in 3.0 s\n", 0 },               /* the same */
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 4 filter speed-profile profile 8: compiled in 3.0 s\n", 0 },               /* another boot image too */
+        { "apk 5 dex 1e splits 1 6 ctx2 libraries 3 image 9 filter speed-profile profile 8: compiled in 3.0 s\n", 0 },               /* another base */
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 9 filter speed: compiled in 3.0 s\n", 0 },                                 /* another filter */
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 9 filter speed-profile profile 8", 0 },                                    /* nothing said of it */
+        { "apk 5 dex 1f splits 1 6", 0 },
+    };
     u8 file[24] = { 'M', 'G', 'F', 'R', 'A', 'M', 'E', '1', 0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01, 7 };
     const u64 first = 0x0123456789abcdefull, second = 0x0123456789abcdeeull;
     char *aot = mg_sprintf("%s/aot-facts", scratch), *a = mg_sprintf("%s/a.facts", scratch), *b = mg_sprintf("%s/b.facts", scratch);
@@ -6425,6 +7385,8 @@ static void test_aot_facts(const char *scratch)
         CHECK(mg_aot_same_dex(k[i].was, strlen(k[i].was), next, true) == k[i].splits);
     }
     CHECK(!mg_aot_same_dex(NULL, 0, next, false) && !mg_aot_same_dex(next, strlen(next), NULL, false));
+    for (i = 0; i < MG_COUNT(o); i++) CHECK_INT(mg_aot_same_but_splits(o[i].was, strlen(o[i].was), next), o[i].is);
+    CHECK(!mg_aot_same_but_splits(NULL, 0, next) && !mg_aot_same_but_splits(k[5].was, strlen(k[5].was), "apk 5 6 boot 7 8 filter speed dex"));
     /* A stamp by sizes and times says nothing of the DEX files, though the two are alike. */
     CHECK(!mg_aot_same_dex(k[5].was, strlen(k[5].was), "apk 5 6 boot 7 8 filter speed dex", false));
     /* Whose they are: the facts' own id, the notes'; no one's of another file, one too short or none. */
@@ -6492,6 +7454,26 @@ static void test_aot_cutoffs(const char *scratch)
     for (i = 0; i < MG_COUNT(cut); i++) CHECK(mg_aot_stamp_cut(cut[i], strlen(cut[i])));
     for (i = 0; i < MG_COUNT(ended); i++) CHECK(!mg_aot_stamp_cut(ended[i], strlen(ended[i])));
     CHECK(!mg_aot_stamp_cut(NULL, 0) && !mg_aot_stamp_cut("", 0));
+    /* Of these, the two whose base was compiled and whose splits were not all of them. */
+    for (i = 0; i < MG_COUNT(cut); i++) CHECK(mg_aot_splits_left(cut[i], strlen(cut[i])) == (i == 3));
+    for (i = 0; i < MG_COUNT(ended); i++) CHECK(mg_aot_splits_left(ended[i], strlen(ended[i])) == (i == 3));
+    CHECK(!mg_aot_splits_left(NULL, 0) && !mg_aot_splits_left("", 0) && !mg_aot_splits_left("; splits", 8));
+    /* How often a split's compile was begun with no end: of one split and its DEX files at a time. */
+    {
+        char *now = mg_sprintf("%s/aot.splits-now", scratch);
+        mg_path_remove(now, NULL);
+        CHECK_INT(mg_aot_split_begins(now, 0x1234u, "df_edit filter"), 0);
+        CHECK_INT(mg_aot_split_begins(now, 0x1234u, "df_edit filter"), 1);
+        CHECK_INT(mg_aot_split_begins(now, 0x1234u, "df_edit filter"), 2);
+        CHECK_INT(mg_aot_split_begins(now, 0x1235u, "df_edit filter"), 0);
+        CHECK_INT(mg_aot_split_begins(now, 0x1235u, "df_edit filters"), 0);
+        CHECK_INT(mg_aot_split_begins(now, 0x1235u, "df_edit filters"), 1);
+        CHECK(mg_path_remove(now, NULL));
+        CHECK_INT(mg_aot_split_begins(now, 0x1235u, "df_edit filters"), 0);
+        CHECK(mg_file_write_all(now, "nothing", 7) && mg_aot_split_begins(now, 1, "x") == 0 && mg_aot_split_begins(now, 1, "x") == 1);
+        mg_path_remove(now, NULL);
+        free(now);
+    }
     /* The level: whole, light after two cut off, none after four; the flags either way, art-aot-full first. */
     CHECK(mg_aot_level_for(0, false, false, &why) == MG_AOT_FULL && why && !why[0]);
     CHECK(mg_aot_level_for(1, false, false, &why) == MG_AOT_FULL && strstr(why, "once"));
@@ -6994,6 +7976,245 @@ static void test_mmap_write_back_unlocked(const char *scratch)
     CHECK(!mg_mem_file_copies());
     unlink_(file);
     free(host);
+}
+
+/*
+ * A write-back reads the file of what the app has written into and of nothing else (region.sums): a mapping as mmap made it, and
+ * one that is as the last pass left it, cost no reading. And what it goes by misses no change: a sign turned here and there, two
+ * bytes that changed places, what was there two passes ago, a file cut and grown again under its mapping.
+ */
+static volatile i32 g_ws_calls;
+static void ws_io_hook(void) { mg_atomic_add(&g_ws_calls, 1); }
+
+static bool file_bytes_are(const char *path, const u8 *bytes, size_t n)
+{
+    u8 *buf = (u8 *)mg_alloc(n + 1);
+    int err = 0;
+    mg_file *f = mg_file_open(path, MG_O_READ, &err);
+    bool same = f && mg_file_pread(f, buf, (u32)n, 0, &err) == (i64)n && !memcmp(buf, bytes, n);
+    if (f) mg_file_close(f);
+    free(buf);
+    return same;
+}
+
+static void test_mmap_write_back_sums(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, int);
+    typedef int (*close_fn)(int);
+    typedef int (*unlink_fn)(const char *);
+    typedef int (*ftruncate_fn)(int, goff);
+    typedef gssize (*pwrite_fn)(int, const void *, size_t, goff);
+    typedef int (*msync_fn)(void *, size_t, int);
+    enum { RW = 3, SHARED = 0x01, PAGE = 4096, CHUNK = 65536, SIZE = 2 * CHUNK + 3 * PAGE + 100 };
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    unlink_fn unlink_ = (unlink_fn)mg_bionic_find("unlink");
+    ftruncate_fn ftruncate_ = (ftruncate_fn)mg_bionic_find("ftruncate");
+    pwrite_fn pwrite_ = (pwrite_fn)mg_bionic_find("pwrite");
+    msync_fn msync_ = (msync_fn)mg_bionic_find("msync");
+    wb_mmap_fn mmap_ = (wb_mmap_fn)mg_bionic_find("mmap");
+    wb_munmap_fn munmap_ = (wb_munmap_fn)mg_bionic_find("munmap");
+    char *host = mg_sprintf("%s/sums.bin", scratch);
+    const char *file = "/sums-files/sums.bin";
+    u8 *w, *was;
+    u32 *words;
+    int fd, i, missed = 0;
+    say("mmap: a write-back reads the file of what was written into alone");
+    CHECK(open_ && close_ && unlink_ && ftruncate_ && pwrite_ && msync_ && mmap_ && munmap_);
+    if (!open_ || !close_ || !unlink_ || !ftruncate_ || !pwrite_ || !msync_ || !mmap_ || !munmap_) {
+        free(host);
+        return;
+    }
+    mg_fs_mount("/sums-files", scratch);
+    was = (u8 *)mg_alloc(SIZE);
+    for (i = 0; i < SIZE; i++) was[i] = (u8)(i * 7 + i / 251);
+    fd = open_(file, 02 | 0100 | 01000, 0600);                    /* O_RDWR | O_CREAT | O_TRUNC */
+    CHECK(fd >= 0 && pwrite_(fd, was, SIZE, 0) == SIZE);
+    w = fd >= 0 ? (u8 *)mmap_(NULL, SIZE, RW, SHARED, fd, 0) : NULL;
+    if (w == (u8 *)(mg_addr)-1) w = NULL;
+    CHECK(w != NULL && !memcmp(w, was, SIZE));
+    if (w) {
+        mg_mem_write_back_io_hook = ws_io_hook;
+        /* As mmap made it: nothing of the file is read. (The pass's own thread may be at it too: no count of what it finds.) */
+        g_ws_calls = 0;
+        mg_mem_write_back_all(4u << 20);
+        CHECK_INT(g_ws_calls, 0);
+        /* One byte: one chunk of the three, once; and the last, short one. */
+        w[CHUNK + 5] ^= 1;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 1 && file_bytes_are(host, w, SIZE));
+        mg_mem_write_back_all(4u << 20);
+        CHECK_INT(g_ws_calls, 1);
+        w[SIZE - 1] ^= 0x80;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 2 && file_bytes_are(host, w, SIZE));
+        /* What was there two passes ago. */
+        w[CHUNK + 5] ^= 1;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 3 && file_bytes_are(host, w, SIZE));
+        /* The highest bits of words near each other, and words that change places: none may add up to what was there. */
+        words = (u32 *)(void *)w;
+        for (i = 1; i <= 64; i++) {
+            const u32 kept = words[8];
+            words[8] ^= 0x80000000u;
+            words[8 + i] ^= 0x80000000u;
+            if (i & 1) words[9 + i] ^= 0x80000000u;
+            mg_mem_write_back_all(4u << 20);
+            if (!file_bytes_are(host, w, SIZE)) missed++;
+            words[8] = words[8 + i];
+            words[8 + i] = kept;
+            mg_mem_write_back_all(4u << 20);
+            if (!file_bytes_are(host, w, SIZE)) missed++;
+        }
+        CHECK_INT(missed, 0);
+        /* Written through the descriptor: the mapping has it, and so has the file; what stays the mapping's is the next pass's. */
+        CHECK(pwrite_(fd, "by descriptor", 13, CHUNK + 100) == 13 && !memcmp(w + CHUNK + 100, "by descriptor", 13));
+        mg_mem_write_back_all(4u << 20);
+        g_ws_calls = 0;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 0 && file_bytes_are(host, w, SIZE));
+        /* msync of a page in the middle, which says nothing of its chunk's others: they reach the file all the same. */
+        w[3 * PAGE] ^= 0xff;
+        w[9 * PAGE] ^= 0xff;
+        CHECK(msync_(w + 3 * PAGE, PAGE, 4 /* MS_SYNC */) == 0);
+        CHECK(!file_bytes_are(host, w, SIZE));
+        mg_mem_write_back_all(4u << 20);
+        CHECK(file_bytes_are(host, w, SIZE));
+        /* The file cut to nothing and grown again under its mapping, which nobody writes into: as before, its bytes come back. */
+        CHECK(ftruncate_(fd, 0) == 0 && ftruncate_(fd, SIZE) == 0 && !file_bytes_are(host, w, SIZE));
+        mg_mem_write_back_all(4u << 20);
+        CHECK(file_bytes_are(host, w, SIZE));
+        /* The suspension's and munmap's go by the same. */
+        w[7] ^= 1;
+        CHECK(mg_mem_write_back_all_until(mg_time_monotonic_ns() + 5000000000ull) && file_bytes_are(host, w, SIZE));
+        w[SIZE - 2] ^= 1;
+        memcpy(was, w, SIZE);
+        CHECK(munmap_(w, SIZE) == 0 && file_bytes_are(host, was, SIZE));
+        mg_mem_write_back_io_hook = NULL;
+    }
+    if (fd >= 0) close_(fd);
+    CHECK(!mg_mem_file_copies());
+    unlink_(file);
+    free(was);
+    free(host);
+}
+
+/*
+ * What a write-back leaves in the files is one moment's (bionic/mg_libc_mem.c, items_still): the pages of a mapping, and of two files' that
+ * belong together, as the app had them all at once, while it writes on. A thread puts the next number into the first word of each page in
+ * turn, of a file of 48 pages and then of a small one, and rests for a while: so at any moment each page's number is that of the page before
+ * it or one less, and the last is one less than the first at the most. The files were read after each write-back, and had pages of numbers
+ * further apart, a later page's above an earlier one's: a header of one moment and blocks of another (issue #160).
+ */
+enum { MO_PAGES = 48, MO_SMALL = 2 };
+static u8 *volatile g_mo_big, *volatile g_mo_small;
+static volatile i32 g_mo_stop;
+static volatile u32 g_mo_rounds;
+
+static MG_HOSTCB void mo_writer(void *arg)
+{
+    u32 v;
+    (void)arg;
+    for (v = 1; !g_mo_stop; v++) {
+        const u64 rest = mg_time_monotonic_ns() + 400000ull + (v % 7) * 90000ull;
+        int i;
+        for (i = 0; i < MO_PAGES; i++) mg_atomic_xchg((volatile i32 *)(void *)(g_mo_big + i * 4096), (i32)v);
+        for (i = 0; i < MO_SMALL; i++) mg_atomic_xchg((volatile i32 *)(void *)(g_mo_small + i * 4096), (i32)v);
+        g_mo_rounds = v;
+        while (mg_time_monotonic_ns() < rest) { }
+    }
+}
+
+/* The first words of the pages of the file at `path` into `v`. */
+static bool mo_read(const char *path, u32 *v, int pages)
+{
+    int err = 0, i;
+    mg_file *f = mg_file_open(path, MG_O_READ, &err);
+    bool right = f != NULL;
+    for (i = 0; i < pages && right; i++) right = mg_file_pread(f, &v[i], 4, (u64)i * 4096, &err) == 4;
+    if (f) mg_file_close(f);
+    return right;
+}
+
+static void test_mmap_write_back_moment(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, int);
+    typedef int (*close_fn)(int);
+    typedef int (*unlink_fn)(const char *);
+    typedef int (*ftruncate_fn)(int, goff);
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    unlink_fn unlink_ = (unlink_fn)mg_bionic_find("unlink");
+    ftruncate_fn ftruncate_ = (ftruncate_fn)mg_bionic_find("ftruncate");
+    static const char *const k_name[2] = { "/write-back-moment/big.bin", "/write-back-moment/small.bin" };
+    char *host[2];
+    u8 *w[2] = { NULL, NULL };
+    const u32 unsteady = mg_mem_write_back_unsteady();
+    u32 v[MO_PAGES + MO_SMALL], first = 0, furthest = 0, moved = 0;
+    int i, k, torn = 0, read = 0;
+    mg_thread *t;
+    enum { PASSES = 150 };
+    say("mmap: what a write-back leaves in the files is one moment's, whatever is written meanwhile");
+    g_wb_mmap = (wb_mmap_fn)mg_bionic_find("mmap");
+    g_wb_munmap = (wb_munmap_fn)mg_bionic_find("munmap");
+    CHECK(open_ && close_ && unlink_ && ftruncate_ && g_wb_mmap && g_wb_munmap);
+    if (!open_ || !close_ || !unlink_ || !ftruncate_ || !g_wb_mmap || !g_wb_munmap) return;
+    mg_fs_mount("/write-back-moment", scratch);
+    host[0] = mg_sprintf("%s/big.bin", scratch);
+    host[1] = mg_sprintf("%s/small.bin", scratch);
+    for (k = 0; k < 2; k++) {
+        const size_t size = (size_t)(k ? MO_SMALL : MO_PAGES) * 4096;
+        const int fd = open_(k_name[k], 02 | 0100 | 01000, 0600);                    /* O_RDWR | O_CREAT | O_TRUNC */
+        CHECK(fd >= 0 && ftruncate_(fd, (goff)size) == 0);
+        w[k] = fd >= 0 ? (u8 *)g_wb_mmap(NULL, size, 3, 0x01, fd, 0) : NULL;         /* PROT_READ | PROT_WRITE, MAP_SHARED */
+        if (fd >= 0) close_(fd);
+        CHECK(w[k] && w[k] != (u8 *)(mg_addr)-1);
+        if (w[k] == (u8 *)(mg_addr)-1) w[k] = NULL;
+    }
+    if (w[0] && w[1]) {
+        g_mo_big = w[0];
+        g_mo_small = w[1];
+        g_mo_stop = 0;
+        g_mo_rounds = 0;
+        t = mg_thread_start(mo_writer, NULL, 256u * 1024u, "mo-writer");
+        CHECK(t != NULL);
+        for (i = 0; i < PASSES && t; i++) {
+            const u32 was = mg_mem_write_back_unsteady();
+            bool one = true;
+            /* (The 5-second pass, and the one of the app's end by turns.) */
+            if (i % 2) CHECK(mg_mem_write_back_all_until(mg_time_monotonic_ns() + 5000000000ull));
+            else mg_mem_write_back_all(4u << 20);
+            /* (With none of the write-back thread's own under way: one that comes round waits for the pass above, and would write as this reads.) */
+            mg_mem_write_back_hold(true);
+            one = mo_read(host[0], v, MO_PAGES) && mo_read(host[1], v + MO_PAGES, MO_SMALL);
+            mg_mem_write_back_hold(false);
+            if (!one) break;
+            read++;
+            if (v[0] != first) moved++;
+            first = v[0];
+            for (k = 1; k < MO_PAGES + MO_SMALL; k++) one = one && v[k] <= v[k - 1] && v[k] + 1 >= v[0];
+            for (k = 1; k < MO_PAGES + MO_SMALL; k++) {
+                const u32 far = v[k] > v[0] ? v[k] - v[0] : v[0] - v[k];
+                if (far > furthest) furthest = far;
+            }
+            /* (Written at every look there was, it was taken as found, and said so.) */
+            if (!one && mg_mem_write_back_unsteady() == was) torn++;
+        }
+        mg_atomic_xchg(&g_mo_stop, 1);
+        if (t) mg_thread_join(t);
+        say("  %d write-backs of %u rounds: %d of no one moment, the pages up to %u rounds apart; %u times written at every look", read, (unsigned)g_mo_rounds, torn,
+            (unsigned)furthest, (unsigned)(mg_mem_write_back_unsteady() - unsteady));
+        CHECK_INT(read, PASSES);
+        CHECK_INT(torn, 0);
+        CHECK(moved >= PASSES / 10);
+        CHECK(mg_mem_write_back_unsteady() - unsteady <= PASSES / 5);
+    }
+    for (k = 0; k < 2; k++) {
+        if (w[k]) CHECK(g_wb_munmap(w[k], (size_t)(k ? MO_SMALL : MO_PAGES) * 4096) == 0);
+        unlink_(k_name[k]);
+        free(host[k]);
+    }
+    CHECK(!mg_mem_file_copies());
 }
 
 /*
@@ -8306,6 +9527,41 @@ static int rounding_doubles(u64 *out)
     return n;
 }
 
+#if defined(__arm__) && !defined(__APPLE__) && !MG_HOST_WINDOWS
+/* sdiv r0,r0,r1 and udiv, in Thumb code and in ARM code; and with r2 not 0 one in an IT block whose other two instructions are add r0,#100 and, for r2 0, mov r0,#5. */
+__asm__(".text\n.balign 4\n"
+        ".thumb\n.thumb_func\n.type mg_t_sdiv,%function\nmg_t_sdiv: .short 0xFB90,0xF0F1,0x4770\n.balign 4\n"
+        ".thumb_func\n.type mg_t_udiv,%function\nmg_t_udiv: .short 0xFBB0,0xF0F1,0x4770\n.balign 4\n"
+        ".thumb_func\n.type mg_t_itdiv,%function\nmg_t_itdiv: .short 0x2A00,0xBF1A,0xFB90,0xF0F1,0x3064,0x2005,0x4770\n.balign 4\n"
+        ".arm\n.type mg_t_sdiv_arm,%function\nmg_t_sdiv_arm: .word 0xE710F110,0xE12FFF1E\n"
+        ".type mg_t_udiv_arm,%function\nmg_t_udiv_arm: .word 0xE730F110,0xE12FFF1E\n"
+#if defined(__thumb__)
+        ".thumb\n"
+#endif
+);
+extern i32 mg_t_sdiv(i32 a, i32 b), mg_t_sdiv_arm(i32 a, i32 b), mg_t_itdiv(i32 a, i32 b, i32 does);
+extern u32 mg_t_udiv(u32 a, u32 b), mg_t_udiv_arm(u32 a, u32 b);
+
+/* The processor's division, by itself or -- where it has none: qemu's cortex-a9, the first Z10's -- done for it where it stops (mg_host_posix.c, divided). */
+static void test_divided(void)
+{
+    static const i32 a[] = { 0, 1, -1, 7, -7, 100, -100, 2147483647, (i32)0x80000000, 123456789, -987654321 };
+    int i, k;
+    say("the processor divides: %s", mg_cpu_arm_divide() ? "itself" : "no: each done as it stops there");
+    for (i = 0; i < (int)MG_COUNT(a); i++)
+        for (k = 0; k < (int)MG_COUNT(a); k++) {
+            const i32 x = a[i], y = a[k], s = !y ? 0 : x == (i32)0x80000000 && y == -1 ? x : (i32)((i64)x / y);
+            const u32 u = !y ? 0 : (u32)((u64)(u32)x / (u32)y);
+            CHECK_INT(mg_t_sdiv(x, y), s);
+            CHECK_INT(mg_t_sdiv_arm(x, y), s);
+            CHECK_INT((i32)mg_t_udiv((u32)x, (u32)y), (i32)u);
+            CHECK_INT((i32)mg_t_udiv_arm((u32)x, (u32)y), (i32)u);
+            CHECK_INT(mg_t_itdiv(x, y, 1), (i32)((u32)s + 100u));
+            CHECK_INT(mg_t_itdiv(x, y, 0), 5);
+        }
+}
+#endif
+
 #if defined(__APPLE__)
 /*
  * iOS 6's libm as the reference, but where it is wrong (an iPad 2 with iOS 6.1.3, FPSCR's FZ off): its floor and ceil make
@@ -8480,9 +9736,9 @@ static void test_mmap_madvise(const char *scratch)
     CHECK(madvise_(p + MB, 2 * MB, DONTNEED) == 0);
     after = mg_mem_committed(p, 4 * MB);
     CHECK(before == -1 || (before == 4 * MB && after == 2 * MB));
-    /* What the frames line says of the app's mappings (mg_mmap_usage): the 4 MB mapped, less the 2 MB given back. */
+    /* What the frames line says of the app's mappings (mg_mmap_usage): the 4 MB mapped, less the 2 MB given back -- where a page's next touch is seen. */
     mg_mmap_usage(&anon2, NULL);
-    CHECK(anon1 - anon0 == 4 * MB && anon1 - anon2 == 2 * MB);
+    CHECK(anon1 - anon0 == 4 * MB && anon1 - anon2 == (mg_mem_touch_fills() ? 0 : 2 * MB));
     say("  4 MB written, 2 MB of it given back: %lld bytes committed before, %lld after (-1: the host does not say)", (long long)before,
         (long long)after);
     CHECK(p[0] == 0x5A && p[MB - 1] == 0x5A && p[3 * MB] == 0x5A && p[4 * MB - 1] == 0x5A);
@@ -8492,6 +9748,9 @@ static void test_mmap_madvise(const char *scratch)
     CHECK(p[MB + 20 * 4096 + 7] == 1 && p[MB + 20 * 4096 + 8] == 0);
     after = mg_mem_committed(p, 4 * MB);
     CHECK(after == -1 || (after > 2 * MB && after < 3 * MB));
+    /* Given back once more, a page of them written since: that page is zero as well. */
+    CHECK(madvise_(p + MB, 2 * MB, DONTNEED) == 0);
+    CHECK(p[MB + 20 * 4096 + 7] == 0 && p[MB] == 0 && p[3 * MB] == 0x5A);
     /* The system writes into a page given back: a file read into it, past a page's start. */
     for (i = 0; i < FILE_BYTES; i++) data[i] = (u8)(i * 13 + 1);
     f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
@@ -9457,6 +10716,43 @@ static void test_bitmap_region(void)
     say("  given up for an allocation once nothing is in it, not made again");
 
     /*
+     * And with something in it, what nothing is in, a megabyte a piece, where a stretch of that holds the allocation: of 8 MB with 1 MB at the top and 1.5 MB below it the 5 MB at the
+     * bottom go, and an allocation has them. The blocks stay as they are, the next one goes where big blocks go, and what a block leaves goes after it, the last with all there is.
+     */
+    CHECK(mg_big_region_for_tests(0, 0));
+    CHECK(mg_big_region_for_tests(8, 0));
+    a = (u8 *)mg_big_alloc_pixels(mb, whose);
+    b = (u8 *)mg_big_alloc_pixels(mb + mb / 2, whose);
+    base = a ? a - 7 * mb : NULL;
+    CHECK(base && b == base + 5 * mb + mb / 2);
+    if (a) memset(a, 0x5a, mb);
+    if (b) memset(b, 0xa5, mb + mb / 2);
+    CHECK(!mg_big_region_give_free(6 * mb, "the test, more than a stretch holds"));
+    CHECK(mg_big_region_give_free(3 * mb, "the test's allocation"));
+    CHECK(mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    CHECK_INT((u32)(size >> 20), 3);
+    CHECK_INT((u32)(used >> 10), 2560);
+    CHECK_INT(blocks, 2);
+    CHECK(base && mg_big_whose(base) == NULL && mg_big_whose(a) == whose && strcmp(mg_big_whose(base + 5 * mb), "the bitmaps' region") == 0);
+    c = base ? (u8 *)mg_mem_reserve_at(base, 5 * mb) : NULL;
+    CHECK(base && c == base);
+    if (c) mg_mem_release(c, 5 * mb);
+    d = (u8 *)mg_big_alloc_pixels(mb, whose);
+    CHECK(d != NULL && base && (d < base + 5 * mb || d >= base + 8 * mb));
+    for (i = 0, zero = true; a && b && i < mb; i += 997) zero = zero && a[i] == 0x5a && b[i] == 0xa5;
+    CHECK(zero);
+    mg_big_free(b);
+    CHECK(mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    CHECK_INT((u32)(size >> 20), 1);
+    mg_big_free(d);
+    mg_big_free(a);
+    CHECK(!mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    c = base ? (u8 *)mg_mem_reserve_at(base, 8 * mb) : NULL;
+    CHECK(base && c == base);
+    if (c) mg_mem_release(c, 8 * mb);
+    say("  with two blocks in it: the 5 MB nothing was in given back, then what each block leaves");
+
+    /*
      * Reserved only once the live pixels in such blocks come to its threshold (here 4 MB): a block of 3 MB goes where big
      * blocks go and no region is made; the next, of 2 MB, makes 5 MB live and the region, and is its first block, at its
      * top. Given back, the first counts out of the live pixels: a block of 3 MB then fits the 3 MB below it.
@@ -9478,6 +10774,45 @@ static void test_bitmap_region(void)
     mg_big_free(b);
     mg_big_free(c);
     CHECK(mg_big_region_for_tests(0, 0));
+}
+
+/*
+ * Memory behind a file of the process's own (mg_mem_alloc_paged, host/mg_host_darwin.c): zero to begin with, each piece its
+ * own bytes, counted, and no name left in the folder. None where the host has none (Windows, POSIX), nor without a folder.
+ */
+static void test_alloc_paged(const char *dir)
+{
+    const size_t mb = (size_t)1 << 20;
+    u64 bytes, in_memory, before;
+    u8 *p[3];
+    int i, right = 0;
+    say("addresses: memory the system may write to a file and take back");
+    mg_mem_paged_stats(&before, &in_memory);
+    CHECK(mg_mem_alloc_paged(mb, "") == NULL);
+    CHECK(mg_mem_alloc_paged(mb, NULL) == NULL);
+    CHECK(mg_mem_alloc_paged(100, dir) == NULL);
+    p[0] = (u8 *)mg_mem_alloc_paged(mb, dir);
+    if (!p[0]) {
+        say("  (the host has none)");
+        mg_mem_paged_stats(&bytes, &in_memory);
+        CHECK(bytes == 0 && in_memory == 0);
+        return;
+    }
+    p[1] = (u8 *)mg_mem_alloc_paged(20 * mb, dir);
+    p[2] = (u8 *)mg_mem_alloc_paged(mb, dir);
+    CHECK(p[1] && p[2]);
+    if (!p[1] || !p[2]) return;
+    for (i = 0; i < 3; i++) right += p[i][0] == 0 && p[i][mb - 1] == 0;
+    CHECK(p[1][20 * mb - 1] == 0);
+    for (i = 0; i < 3; i++) memset(p[i], 0x21 + i, mb);
+    for (i = 0; i < 3; i++) right += p[i][0] == 0x21 + i && p[i][mb - 1] == 0x21 + i;
+    CHECK_INT(right, 6);
+    mg_mem_paged_stats(&bytes, &in_memory);
+    CHECK(bytes == before + 22 * mb);
+    CHECK(in_memory >= 3 * mb && in_memory <= bytes);
+    for (i = 0; i < 3; i++) mg_mem_release(p[i], i == 1 ? 20 * mb : mb);
+    mg_mem_paged_stats(&bytes, &in_memory);
+    CHECK(bytes == before);
 }
 
 /*
@@ -9621,12 +10956,13 @@ static void test_appx_manifest(void)
                                            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED" };
     static const char *const bluetooth[] = { "android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT", "android.permission.INTERNET" };
     static const char *const bluetooth_old[] = { "android.permission.BLUETOOTH", "android.permission.BLUETOOTH_ADMIN" };
-    /* Transit's: the location, no Wi-Fi permission of its own (Google Play services in the app scans for it); and the Wi-Fi's
-       alone, without the location, and the background location alone, which give no scans. */
+    /* Transit's: the location, no Wi-Fi permission of its own (Google Play services in the app scans for it); the Wi-Fi's state
+       without the location, for the connection's channel; and turning the Wi-Fi and the background location alone, which ask none. */
     static const char *const transit[] = { "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION",
                                            "android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE" };
     static const char *const wifi_alone[] = { "android.permission.ACCESS_WIFI_STATE", "android.permission.CHANGE_WIFI_STATE",
                                               "android.permission.ACCESS_BACKGROUND_LOCATION" };
+    static const char *const wifi_none[] = { "android.permission.ACCESS_NETWORK_STATE", "android.permission.ACCESS_BACKGROUND_LOCATION" };
     static const char *const nearby_wifi[] = { "android.permission.NEARBY_WIFI_DEVICES" };
     /* An app of calls (imo Lite's): the microphone, and Android's permission to say where a call's sound goes. */
     static const char *const calls[] = { "android.permission.INTERNET", "android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS" };
@@ -9706,10 +11042,11 @@ static void test_appx_manifest(void)
     CHECK_INT((int)mg_appx_capabilities(NULL, 0, true), MG_APPX_CAP_PICTURES | MG_APPX_CAP_CHAT);
     CHECK_INT((int)mg_appx_capabilities(devices, (int)MG_COUNT(devices), false),
               MG_APPX_CAP_PICTURES | MG_APPX_CAP_VIDEOS | MG_APPX_CAP_LOCATION | MG_APPX_CAP_WIFI | MG_APPX_CAP_MICROPHONE | MG_APPX_CAP_CALL_HISTORY);
-    /* The Wi-Fi's networks with the location, which Android gives them to, or with Android 13's NEARBY_WIFI_DEVICES; not with the
-       Wi-Fi's own permissions alone, nor with the background location alone. */
+    /* The Wi-Fi with the location, which Android gives a scan's networks to, or with Android 13's NEARBY_WIFI_DEVICES, or with the
+       Wi-Fi's state, which it gives the connection's channel to; not with the background location alone. */
     CHECK_INT((int)mg_appx_capabilities(transit, (int)MG_COUNT(transit), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_NETWORK | MG_APPX_CAP_LOCATION | MG_APPX_CAP_WIFI);
-    CHECK_INT((int)mg_appx_capabilities(wifi_alone, (int)MG_COUNT(wifi_alone), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_LOCATION);
+    CHECK_INT((int)mg_appx_capabilities(wifi_alone, (int)MG_COUNT(wifi_alone), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_LOCATION | MG_APPX_CAP_WIFI);
+    CHECK_INT((int)mg_appx_capabilities(wifi_none, (int)MG_COUNT(wifi_none), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_LOCATION);
     CHECK_INT((int)mg_appx_capabilities(nearby_wifi, (int)MG_COUNT(nearby_wifi), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_WIFI);
     /* Bluetooth's: Android 12's permissions of nearby devices, and the Androids' before it. */
     CHECK_INT((int)mg_appx_capabilities(bluetooth, (int)MG_COUNT(bluetooth), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_NETWORK | MG_APPX_CAP_BLUETOOTH);
@@ -10167,8 +11504,9 @@ static void test_libc_odds(void)
     }
     /*
      * bionic's exec family, all of it there (WhatsApp's libessential.so imports execle, which was not provided in 0.1.0.734),
-     * and what each says of a program that is not here -- /system/bin/sh, as there is no /system/bin -- ENOENT, the caller
-     * going on; fexecve of no descriptor EBADF. (A program that is there is exec'd: t_fork_exec, in a fork's child.)
+     * and what each says of a program that is not here -- ENOENT, the caller going on; fexecve of no descriptor EBADF. (A
+     * program that is there is exec'd: t_fork_exec, in a fork's child. Nor is it /system/bin/sh that is asked for here: that
+     * is Megler's own shell, and an exec of it is this program's end.)
      */
     {
         typedef int (*execl_fn)(const char *, const char *, ...);
@@ -10183,7 +11521,7 @@ static void test_libc_odds(void)
         size_t k;
         static const char *const lists[] = { "execl", "execlp" }, *const vecs[] = { "execv", "execvp" }, *const vecenvs[] = { "execve", "execvpe" };
         for (k = 0; k < 2; k++) {
-            const char *path = k ? "sh" : "/system/bin/sh";
+            const char *path = k ? "no-such-program" : "/system/bin/no-such-program";
             l = (execl_fn)mg_bionic_find(lists[k]);
             v = (execv_fn)mg_bionic_find(vecs[k]);
             ve = (execve_fn)mg_bionic_find(vecenvs[k]);
@@ -10199,7 +11537,7 @@ static void test_libc_odds(void)
         l = (execl_fn)mg_bionic_find("execle");
         CHECK(l != NULL);
         *mg_errno_ptr() = 0;
-        if (l) CHECK(l("/system/bin/sh", "sh", "-c", "true", (char *)NULL, envp) == -1 && *mg_errno_ptr() == GE_NOENT);
+        if (l) CHECK(l("/system/bin/no-such-program", "sh", "-c", "true", (char *)NULL, envp) == -1 && *mg_errno_ptr() == GE_NOENT);
         fe = (fexecve_fn)mg_bionic_find("fexecve");
         CHECK(fe != NULL);
         *mg_errno_ptr() = 0;
@@ -10215,7 +11553,7 @@ static void test_libc_odds(void)
             CHECK(f != NULL);
             if (!f) continue;
             *mg_errno_ptr() = 0;
-            CHECK(f(&pid, k ? "sh" : "/system/bin/sh", NULL, NULL, argv, envp) == GE_NOENT && pid == 12345 && *mg_errno_ptr() == 0);
+            CHECK(f(&pid, k ? "no-such-program" : "/system/bin/no-such-program", NULL, NULL, argv, envp) == GE_NOENT && pid == 12345 && *mg_errno_ptr() == 0);
         }
     }
     /*
@@ -10795,6 +12133,54 @@ static MG_HOSTCB void malloc_leaver_main(void *arg)
     lv->reused = lv->fn->m(16 + 39 * 8) == keep[39];
     lv->fn->f(keep[39]);
     mg_g_malloc_caches(&lv->caches, &lv->cached);
+}
+
+/*
+ * A small block freed twice by a thread without a cache of its own is left alone the second time (bionic/mg_libc_mem.c, recent_put), as one in
+ * a cache is: Android's malloc notices neither, and the host's heap ends the process for the first (Windows' with c0000374, glibc's with an abort),
+ * as it did for Bilibili's logger, whose new threads free a block of no bytes twice (issue #160). Nobody is given such a block twice.
+ */
+static int g_twice_wrong;
+static MG_HOSTCB void twice_thread(void *arg)
+{
+    static const size_t k_size[] = { 0, 1, 8, 9, 24, 100, 200, 256 };
+    void *(*gmalloc)(size_t) = (void *(*)(size_t))mg_bionic_find("malloc");
+    void (*gfree)(void *) = (void (*)(void *))mg_bionic_find("free");
+    void *many[600];
+    u32 s, i, round;
+    (void)arg;
+    if (!gmalloc || !gfree) {
+        g_twice_wrong++;
+        return;
+    }
+    for (round = 0; round < 3; round++)
+        for (s = 0; s < MG_COUNT(k_size); s++) {
+            u8 *p = (u8 *)gmalloc(k_size[s]), *a, *b;
+            gfree(p);
+            gfree(p);
+            a = (u8 *)gmalloc(k_size[s]);
+            b = (u8 *)gmalloc(k_size[s]);
+            if (!a || !b || a == b) g_twice_wrong++;
+            gfree(a);
+            gfree(b);
+            gfree(a);
+        }
+    /* (And more than are kept, so that each goes back to the host once.) */
+    for (i = 0; i < MG_COUNT(many); i++) many[i] = gmalloc(i % 300);
+    for (i = 0; i < MG_COUNT(many); i++) gfree(many[i]);
+}
+
+static void test_malloc_twice(void)
+{
+    mg_thread *t;
+    say("a small block freed twice by a thread without a cache: the second time nothing is done");
+    g_twice_wrong = 0;
+    mg_g_malloc_caches_allow(0);
+    t = mg_thread_start(twice_thread, NULL, 256u * 1024u, "twice");
+    CHECK(t != NULL);
+    if (t) mg_thread_join(t);
+    mg_g_malloc_caches_allow(-1);
+    CHECK_INT(g_twice_wrong, 0);
 }
 
 /*
@@ -11762,6 +13148,7 @@ static void test_compat_profiles(void)
     model[0] = 0;
     mg_java_compat_props_each(compat_prop, model);
     CHECK(mg_java_compat_sdk() == 31 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "TikTok Lite"));
+    CHECK(mg_java_compat_no_h265());
     CHECK(!strcmp(model, "Redmi Note 7S"));
     for (i = 0; mg_dvm_string_swap_at(i, &from, &to, &why); i++)
         if (!strcmp(from, "x-tt-lite-enable-h265")) swapped = !strcmp(to, "x-tt-lite-enable-h26x") && strstr(why, "TikTok Lite") != NULL;
@@ -11769,6 +13156,7 @@ static void test_compat_profiles(void)
     /* Another app, a phone that decodes H.265 there, one whose shell cannot say: nothing. */
     mg_java_compat_decide("com.zhiliaoapp.musically", false, 21);
     CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+    CHECK(!mg_java_compat_no_h265());
     g_compat_hevc_gpu = true;
     CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 1);
     mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
@@ -12759,6 +14147,343 @@ static void test_audio_speed(void)
 }
 
 /*
+ * Google Play services out of the process of an app whose addresses ran out with them in it (run/mg_apart.h): nothing is noted of a
+ * run without them; of one with them the first want of addresses is, and the next start has them elsewhere. A start that does not last
+ * is counted; three in a row, and they run in the app again, until another version of Megler's. One that lasts, or whose own
+ * addresses run short, is not counted.
+ */
+static void test_apart(const char *scratch)
+{
+    char *file = mg_sprintf("%s/apart.txt", scratch), *text;
+    size_t n = 0;
+    int i;
+    say("Google Play services in a process of their own for an app whose addresses ran out");
+    mg_path_remove(file, NULL);
+    mg_apart_test(file, "0.1.0.1", 1);
+    CHECK(!mg_apart_wanted());
+    mg_apart_short("a mapping of the app's", 65540);
+    CHECK(!mg_apart_wanted());
+    mg_apart_hosted();
+    mg_apart_short("a mapping of the app's", 65540);
+    /* (And that run, should it end with a fault, is followed by another at once: once.) */
+    CHECK(mg_apart_starts_again() && !mg_apart_starts_again());
+    text = (char *)mg_file_read_all(file, &n);
+    CHECK(text && n > 40 && !memcmp(text, "apart wanted starts 0 megler 0.1.0.1\na mapping of the app's of 65540 KB was refused, with ", 90));
+    free(text);
+    CHECK(mg_apart_wanted());
+    /* Three starts that end at once. */
+    for (i = 0; i < 3; i++) {
+        mg_apart_test(file, "0.1.0.1", 1);
+        CHECK(mg_apart_wanted());
+        mg_apart_begins();
+        mg_apart_tick();
+    }
+    mg_apart_test(file, "0.1.0.1", 1);
+    CHECK(!mg_apart_wanted());
+    /* (A want of addresses with them in the app again changes nothing for this version; the next one tries.) */
+    mg_apart_hosted();
+    mg_apart_short("few of the process's addresses were left", 0);
+    CHECK(!mg_apart_wanted());
+    mg_apart_test(file, "0.1.0.2", 1);
+    CHECK(mg_apart_wanted());
+    /* Two that end at once, one that lasts, and two more: still so. */
+    for (i = 0; i < 5; i++) {
+        mg_apart_test(file, "0.1.0.2", 1);
+        CHECK(mg_apart_wanted());
+        mg_apart_begins();
+        if (i == 2) mg_sleep_ns(1100000000ull);
+        mg_apart_tick();
+    }
+    /* And one more that ends for want of addresses all the same. */
+    mg_apart_test(file, "0.1.0.2", 1);
+    CHECK(mg_apart_wanted());
+    mg_apart_begins();
+    mg_apart_short("a mapping of the app's", 1024);
+    CHECK(!mg_apart_starts_again());
+    mg_apart_test(file, "0.1.0.2", 1);
+    CHECK(mg_apart_wanted());
+    mg_apart_test(NULL, NULL, 0);
+    mg_path_remove(file, NULL);
+    free(file);
+}
+
+/*
+ * When a voice is heard (mg_voice_heard): with an output that says what it was given last is heard 120 ms on, its word 8 ms off
+ * to either side by turns, as its blocks end. What has been heard of a voice is behind what was mixed of it by that, goes on with the clock between
+ * two chunks and never back, and is all of it 120 ms after the last was mixed. An app's film goes by it; with an output that does not
+ * say, the two are one, as they were.
+ *
+ * It is asked while the sound goes on, sixty times, or as often as the first three of its four seconds leave time for: a sleep of
+ * 5 ms takes 16 where Windows does not keep to the tick a program asked for, and more where the processor is busy, and what is
+ * asked of a voice after its end tells nothing of the delay. The end is another voice's, a third of a second long.
+ */
+#define OD_US 120000
+static u32 g_od_asked;
+static MEGLER_CB bool od_open(void *user, int rate) { return !user && rate == MG_AUDIO_RATE; }
+/* (Of a body of its own: Microsoft's linker makes one function of two that are alike, and the mixer knows another output by its open.) */
+static u32 g_od_mute;
+static MEGLER_CB bool od_open_mute(void *user, int rate) { return g_od_mute++ < 1000 && !user && rate == MG_AUDIO_RATE; }
+static MEGLER_CB void od_write(void *user, const i16 *samples, int frames)
+{
+    static u64 next;
+    const u64 now = mg_time_monotonic_ns();
+    (void)user, (void)samples;
+    if (!next || now > next + 200000000ull) next = now;
+    next += (u64)frames * 1000000000ull / MG_AUDIO_RATE;
+    if (next > now) mg_sleep_ns(next - now);
+}
+static MEGLER_CB int od_delay(void *user)
+{
+    static const int off[] = { 0, 8000, -8000, 4000, -4000 };
+    (void)user;
+    return OD_US + off[g_od_asked++ % MG_COUNT(off)];
+}
+
+static void test_audio_delay(void)
+{
+    megler_run_config *run = (megler_run_config *)(uintptr_t)mg_run_config();
+    const megler_audio_host was = run->audio;
+    const u32 bytes = MG_AUDIO_RATE * 4 * 2 * 2, part = MG_AUDIO_RATE / 3;
+    i16 *pcm = (i16 *)mg_alloc(bytes);
+    mg_voice *v;
+    int way;
+    for (way = 0; way < 2; way++) {
+        int n = 0, right = 0, backwards = 0, uneven = 0, waited;
+        u64 at = 0, t = 0, end, asked, ended;
+        double furthest = 0;
+        mg_voice *last;
+        say(way ? "an output that does not say when its sound is heard: what is mixed is heard" : "a voice is heard as long after it is mixed as the output says");
+        memset(&run->audio, 0, sizeof(run->audio));
+        run->audio.open = way ? od_open_mute : od_open;
+        run->audio.write = od_write;
+        if (!way) run->audio.delay = od_delay;
+        v = mg_voice_create(MG_AUDIO_RATE, 2, 16, false);
+        CHECK(v && mg_voice_heard(v) == 0);
+        if (!v) break;
+        CHECK(mg_voice_enqueue(v, pcm, bytes));
+        mg_voice_set_playing(v, true);
+        mg_sleep_ns(400000000ull);
+        while (n < 60 && mg_voice_position(v) < MG_AUDIO_RATE * 3) {
+            const u64 now = mg_time_monotonic_ns(), heard = mg_voice_heard(v), mixed = mg_voice_position(v);
+            const double behind = ((double)mixed - (double)heard) * 1000.0 / MG_AUDIO_RATE;
+            if (heard > mixed || (at && heard < at)) backwards++;
+            if (at) {
+                /* (By the clock: as many frames as the time since took, within some of the filter's steps.) */
+                const double off = (double)(heard - at) * 1000.0 / MG_AUDIO_RATE - (double)(now - t) / 1e6;
+                if (off > 3 || off < -3) uneven++;
+                if (fabs(off) > furthest) furthest = fabs(off);
+            }
+            /* (The same, but for a chunk that is mixed between the two questions.) */
+            if (way ? heard <= mixed && mixed - heard <= 2 * MG_AUDIO_CHUNK : behind > OD_US / 1000 - 25 && behind < OD_US / 1000 + 35) right++;
+            at = heard;
+            t = now;
+            n++;
+            mg_sleep_ns(5000000ull);
+        }
+        say("  %d of %d times as far behind as is said, %d times uneven (%.1f ms at the most), %d times backwards; the delay learned: %d ms", right, n, uneven, furthest,
+            backwards, mg_audio_delay_us() / 1000);
+        CHECK(n >= 10);
+        CHECK(right >= n * 9 / 10);
+        CHECK(backwards == 0);
+        if (!way) {
+            CHECK(uneven <= n / 10);
+            CHECK(mg_audio_delay_us() > OD_US - 15000 && mg_audio_delay_us() < OD_US + 15000);
+        }
+        /* The last of a short one: mixed, and heard after that. (Made before the long one goes, for the output to stay.) */
+        last = mg_voice_create(MG_AUDIO_RATE, 2, 16, false);
+        CHECK(last && mg_voice_enqueue(last, pcm, part * 2 * 2));
+        mg_voice_destroy(v);
+        if (!last) break;
+        mg_voice_set_playing(last, true);
+        asked = mg_time_monotonic_ns();
+        for (waited = 0; waited < 400 && mg_voice_queued(last); waited++) {
+            asked = mg_time_monotonic_ns();
+            mg_sleep_ns(5000000ull);
+        }
+        end = mg_voice_position(last);
+        ended = mg_time_monotonic_ns();
+        CHECK_INT((int)end, (int)part);
+        /* (Within the delay of its mixing: a sleep on a busy processor may outlast that, and then there is nothing to tell by.) */
+        if (!way && ended - asked < 60000000ull) CHECK(mg_voice_heard(last) < end);
+        for (waited = 0; waited < 200 && mg_voice_heard(last) < end; waited++) mg_sleep_ns(5000000ull);
+        CHECK(mg_voice_heard(last) == end);
+        say("  its last was heard %d ms after it was mixed", (int)((mg_time_monotonic_ns() - ended) / 1000000));
+        mg_voice_destroy(last);
+    }
+    run->audio = was;
+    /* (The next voice made has the output there was.) */
+    if ((v = mg_voice_create(MG_AUDIO_RATE, 2, 16, false)) != NULL) mg_voice_destroy(v);
+    free(pcm);
+}
+
+/*
+ * An app that plays nothing: after a while the mixer writes no more, having said so once (megler_audio_host.rest), and the silence is counted on
+ * meanwhile (mg_audio_heard_within). Voices made, fed and let go of without being played do not have it write; one that was paused is written at once
+ * as it plays again, from where it was.
+ */
+static volatile i32 g_or_writes, g_or_loud, g_or_rests;
+static MEGLER_CB bool or_open(void *user, int rate) { return g_or_writes >= 0 && !user && rate == MG_AUDIO_RATE; }
+static MEGLER_CB void or_write(void *user, const i16 *samples, int frames)
+{
+    int i;
+    mg_atomic_add(&g_or_writes, 1);
+    for (i = 0; i < frames * 2; i++)
+        if (samples[i] > 1000 || samples[i] < -1000) {
+            mg_atomic_add(&g_or_loud, 1);
+            break;
+        }
+    od_write(user, samples, frames);
+}
+static MEGLER_CB void or_rest(void *user) { mg_atomic_add(&g_or_rests, user ? 1000 : 1); }
+static bool or_comes(const volatile i32 *what, i32 to)
+{
+    int waited;
+    for (waited = 0; waited < 2000 && *what < to; waited++) mg_sleep_ns(5000000ull);
+    return *what >= to;
+}
+
+static void test_audio_rest(void)
+{
+    megler_run_config *run = (megler_run_config *)(uintptr_t)mg_run_config();
+    const megler_audio_host was = run->audio;
+    const u32 frames = MG_AUDIO_RATE, bytes = frames * 2 * 2;
+    i16 *pcm = (i16 *)mg_alloc(bytes);
+    mg_voice *v, *other;
+    u64 at, asked;
+    i32 writes, loud;
+    u32 i;
+    say("an app that plays nothing: the output rests, and what plays again is written at once");
+    for (i = 0; i < frames * 2; i++) pcm[i] = (i16)((i & 32) ? 8000 : -8000);
+    memset(&run->audio, 0, sizeof(run->audio));
+    run->audio.open = or_open;
+    run->audio.write = or_write;
+    run->audio.rest = or_rest;
+    mg_audio_rest_after(300);
+    v = mg_voice_create(MG_AUDIO_RATE, 2, 16, false);
+    CHECK(v && mg_voice_enqueue(v, pcm, bytes));
+    if (v) {
+        mg_voice_set_playing(v, true);
+        CHECK(or_comes(&g_or_loud, 10));
+        CHECK_INT(g_or_rests, 0);
+        mg_voice_set_playing(v, false);
+        CHECK(or_comes(&g_or_rests, 1));
+        writes = g_or_writes;
+        at = mg_voice_position(v);
+        CHECK(at > 0 && at < frames);
+        other = mg_voice_create(MG_AUDIO_RATE, 2, 16, false);
+        CHECK(other && mg_voice_enqueue(other, pcm, bytes));
+        mg_sleep_ns(700000000ull);
+        if (other) mg_voice_destroy(other);
+        mg_sleep_ns(50000000ull);
+        CHECK_INT(g_or_writes, writes);
+        CHECK_INT(g_or_rests, 1);
+        CHECK(!mg_audio_heard_within(300) && mg_audio_heard_within(60000));
+        CHECK(mg_voice_position(v) == at);
+        loud = g_or_loud;
+        asked = mg_time_monotonic_ns();
+        mg_voice_set_playing(v, true);
+        CHECK(or_comes(&g_or_loud, loud + 1));
+        say("  written again %.1f ms after it was asked to play", (double)(mg_time_monotonic_ns() - asked) / 1e6);
+        CHECK(or_comes(&g_or_rests, 2));
+        CHECK(mg_voice_position(v) == frames);
+        /* (All of it, once: as many chunks with something in them as it has, but for the one it was paused in.) */
+        say("  %d chunks of sound written of %d", g_or_loud, (int)(frames / MG_AUDIO_CHUNK));
+        CHECK(g_or_loud >= (i32)(frames / MG_AUDIO_CHUNK) && g_or_loud <= (i32)(frames / MG_AUDIO_CHUNK) + 2);
+        mg_voice_destroy(v);
+    }
+    mg_audio_rest_after(3000);
+    run->audio = was;
+    /* (The next voice made has the output there was.) */
+    if ((v = mg_voice_create(MG_AUDIO_RATE, 2, 16, false)) != NULL) mg_voice_destroy(v);
+    free(pcm);
+}
+
+/*
+ * Sound through the core's AAC encoder and back through libxaac: the tones that went in, a second of them, MG_AACENC_DELAY frames later, what is
+ * not theirs far below them; its bytes about what was asked for; and two encoders at once, turn by turn, each with its own sound.
+ */
+static void aac_tone(i16 *pcm, i32 at, i32 rate, i32 channels, double hz)
+{
+    int k;
+    for (k = 0; k < MG_AACENC_FRAMES; k++) {
+        const double t = (double)(at + k) / rate, two = 2.0 * 3.14159265358979323846;
+        /* (Never the same twice, for its place to be found: the tone sways.) */
+        const double sway = 6.0 * sin(two * 0.8 * t);
+        pcm[k * channels] = (i16)(9000.0 * sin(two * hz * t + sway) + 5000.0 * sin(two * 2.5 * hz * t));
+        if (channels == 2) pcm[k * 2 + 1] = (i16)(7000.0 * sin(two * 1.5 * hz * t + sway));
+    }
+}
+
+static void test_aac_encoder(void)
+{
+    static const struct { i32 rate, channels, bits; } with[] = { { 44100, 2, 128000 }, { 48000, 1, 64000 }, { 16000, 1, 32000 }, { 8000, 1, 24000 }, { 44100, 1, 0 } };
+    enum { UNITS = 44, HEARD = UNITS * 1024 };
+    u8 asc[2], (*units)[MG_AACENC_UNIT] = (u8(*)[MG_AACENC_UNIT])mg_alloc((size_t)UNITS * MG_AACENC_UNIT);
+    i16 *in = (i16 *)mg_alloc((size_t)HEARD * 2 * sizeof(i16)), *out = (i16 *)mg_alloc((size_t)(HEARD + 4096) * 2 * sizeof(i16));
+    i32 sizes[UNITS];
+    u8 theirs[2];
+    int w, i, c;
+    CHECK(!mg_aacenc_open(44000, 1, 64000, asc) && !mg_aacenc_open(44100, 3, 64000, asc) && !mg_aacenc_open(44100, 0, 64000, asc));
+    CHECK(mg_aacenc_rate(11025) && !mg_aacenc_rate(7350));
+    for (w = 0; w < (int)MG_COUNT(with); w++) {
+        const i32 rate = with[w].rate, channels = with[w].channels;
+        mg_aacenc *a = mg_aacenc_open(rate, channels, with[w].bits, asc), *other = mg_aacenc_open(22050, 1, 48000, theirs);
+        mg_xaac *x;
+        i64 bytes = 0;
+        i32 got = 0;
+        CHECK(a && other);
+        if (!a || !other) break;
+        for (i = 0; i < UNITS; i++) {
+            i16 noise[MG_AACENC_FRAMES];
+            u8 its[MG_AACENC_UNIT];
+            aac_tone(in + (size_t)i * 1024 * (size_t)channels, i * 1024, rate, channels, 440.0);
+            aac_tone(noise, i * 1024, 22050, 1, 1300.0);
+            sizes[i] = mg_aacenc_encode(a, in + (size_t)i * 1024 * (size_t)channels, units[i]);
+            CHECK(sizes[i] > 0 && sizes[i] <= MG_AACENC_UNIT && mg_aacenc_encode(other, noise, its) > 0);
+            bytes += sizes[i];
+        }
+        mg_aacenc_close(a);
+        mg_aacenc_close(other);
+        x = mg_xaac_open(asc, sizeof(asc), NULL);
+        CHECK(x != NULL);
+        for (i = 0; x && i < UNITS; i++) {
+            i32 frames = 0, k;
+            const i16 *pcm = mg_xaac_decode(x, units[i], (size_t)sizes[i], &frames);
+            const i32 has = mg_xaac_channels(x);
+            for (k = 0; pcm && k < frames && got < HEARD; k++, got++) for (c = 0; c < 2; c++) out[got * 2 + c] = pcm[k * has + (has == 2 ? c : 0)];
+        }
+        mg_xaac_close(x);
+        {
+            /* (A second or less from the middle, wherever it is said again.) */
+            const i32 from = 8 * 1024, length = 16 * 1024;
+            i32 best = -1, d;
+            double least = 0, loud = 0;
+            for (d = 0; d < 3200 && from + d + length <= got; d++) {
+                double e = 0;
+                for (i = 0; i < 2048; i++) { const double v = (double)in[(from + i) * channels] - out[(from + i + d) * 2]; e += v * v; }
+                if (best < 0 || e < least) { least = e; best = d; }
+            }
+            for (c = 0; c < channels; c++) {
+                least = loud = 0;
+                for (i = 0; i < length; i++) {
+                    const double s = in[(from + i) * channels + c], v = s - out[(from + i + best) * 2 + c];
+                    loud += s * s;
+                    least += v * v;
+                }
+                say("  %d Hz, channel %d of %d, %d bits a second asked for and %d had: the sound %d frames late, what is not it %.1f dB below", rate, c + 1, channels, with[w].bits,
+                    (int)(bytes * 8 * rate / HEARD), best, 10.0 * log10(loud / (least > 1 ? least : 1)));
+                CHECK(least > 0 ? loud / least > 3000.0 : 1);
+            }
+            CHECK_INT(best, MG_AACENC_DELAY);
+            CHECK(!with[w].bits || (bytes * 8 * rate / HEARD > with[w].bits * 9 / 10 && bytes * 8 * rate / HEARD < with[w].bits * 11 / 10));
+        }
+    }
+    free(units);
+    free(in);
+    free(out);
+}
+
+/*
  * libxaac's decoder that could not have all its memory (a 32-bit process short of addresses) is let go of without a call
  * into it: mg_xaac_close told it its input was over, and libxaac wrote through null there (Instagram, 0.1.0.880 and 885).
  * Each of the decoder's allocations fails once in turn; the open says no, or makes a decoder that decodes.
@@ -13588,7 +15313,8 @@ static void *guest_fn(mg_lib *lib, const char *name)
  * Called by guest code on a thread of its own (t_stack_threads) with its stack as pthread_getattr_np says it and a local's
  * address: the same stack as the host says it (mg_thread_stack_bounds: on Windows the TEB's, what the system goes by) and
  * as the thread's record says it (what the collectors scan and the census counts), the local within it -- and, where the
- * threads' stacks' region is (bionic/mg_pthread.c, region_main: 32-bit ARM), one of the region's.
+ * threads' stacks' region is (bionic/mg_pthread.c, region_main: 32-bit ARM, on a host that can be told a thread's stack --
+ * not Darwin's, where a thread runs on its own), one of the region's.
  */
 static int host_stack_seen(void *lo, size_t size, void *sp)
 {
@@ -13598,7 +15324,7 @@ static int host_stack_seen(void *lo, size_t size, void *sp)
     if (blo != lo || bhi != (void *)((u8 *)lo + size)) return 0;
     if (g->stack_lo != lo || g->stack_hi != (void *)((u8 *)lo + size)) return 0;
     if ((u8 *)sp < (u8 *)lo || (u8 *)sp >= (u8 *)lo + size) return 0;
-    if (MG_ARCH_ARM32 && mg_stack_region_size() && (!mg_stack_region_has(lo) || g->region == NULL)) return 0;
+    if (MG_ARCH_ARM32 && mg_thread_stack_can_tell() && mg_stack_region_size() && (!mg_stack_region_has(lo) || g->region == NULL)) return 0;
     return 1;
 }
 
@@ -13634,9 +15360,9 @@ static void test_stack_region_guest(mg_lib *lib)
     typedef int (*seen_fn)(void *, size_t, void *);
     typedef int (*threads_fn)(int, size_t, size_t, int, seen_fn, void **, size_t *);
     threads_fn threads = (threads_fn)SYM(lib, "t_stack_threads");
-    /* (The region turned on for this test where it can be had -- 32-bit ARM's -- and put back as it was after.) */
+    /* (The region turned on for this test where it can be had -- 32-bit ARM's, the host told a thread's stack -- and put back as it was after.) */
     const u32 region_was = mg_stack_region_size();
-    const bool region = MG_ARCH_ARM32 && (mg_stack_region_set(256), mg_stack_region_size() > 0);
+    const bool region = MG_ARCH_ARM32 && mg_thread_stack_can_tell() && (mg_stack_region_set(256), mg_stack_region_size() > 0);
     const size_t kb = 1024, dflt = stack_expected(1024 * kb), small = stack_expected(832 * kb);
     mg_stack_region_info before, after;
     void *los[16], *lo1 = NULL, *lo2 = NULL, *lo3 = NULL;
@@ -13671,6 +15397,8 @@ static void test_stack_region_guest(mg_lib *lib)
     {
         void *two[2] = { NULL, NULL };
         long dirty = FN(lib, long (*)(size_t, void **), "t_stack_reused")(1280 * kb, two);
+        /* (The first is joined a moment before its stack is back: on a slow phone the second may have another.) */
+        for (i = 0; i < 20 && !dirty && two[1] != two[0]; i++) dirty = FN(lib, long (*)(size_t, void **), "t_stack_reused")(1280 * kb, two);
         if (region) {
             CHECK(two[0] && two[1] == two[0]);
             CHECK_INT(dirty, 0);
@@ -14021,8 +15749,46 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
         if (changed > 0) say("  registers that came back changed, the first time: %s", FN(lib, const char *(*)(long), "t_signal_regs_seen")(0));
         CHECK_INT(changed, 0);
     }
+    /* And the vector registers, whole, their handler writing them all: Go's memmove copies through AVX's 32-byte ones. */
     {
-        char report[448];
+        const long r = FN(lib, long (*)(int), "t_signal_vectors")(300);
+        say("  the vector registers over 300 signals%s: %ld bytes of them another", FN(lib, int (*)(void), "t_signal_vectors_wide")() ? ", AVX's 32 bytes each" : "", r);
+        CHECK_INT(r, 0);
+    }
+    /* The interrupted code's registers in a handler's ucontext, and on its stack, where Boehm's collector looks for what a stopped
+       thread holds; one of them changed there, and a call pushed into the interrupted code, as Go stops a goroutine. */
+    {
+        int alt;
+        for (alt = 0; alt < 2; alt++) {
+            const long r = FN(lib, long (*)(int), "t_signal_context")(alt);
+            if (r) say("  a signal's ucontext, its handler on %s: %s", alt ? "the alternate stack" : "the thread's stack", FN(lib, const char *(*)(void), "t_signal_context_seen")());
+            CHECK_INT(r, 0);
+        }
+    }
+    /* And a waiting thread's: no pc, and the stack pointer it had, from which Mono's collector scans its stack. */
+    CHECK_INT(FN(lib, long (*)(int), "t_signal_waits")(0), 0);
+    CHECK_INT(FN(lib, long (*)(int), "t_signal_waits")(1), 0);
+    /* And an alternate stack that lies below the thread's own. */
+    {
+        const long r = FN(lib, long (*)(int), "t_signal_alt_below")(100);
+        say("  a hundred signals to a thread whose alternate stack lies below its own: %s", r == 1 ? "no place for one found" : r ? "FAILED" : "handled there");
+        CHECK(r == 0 || r == 1);
+    }
+    /* A thread on a stack of 2 KB, a goroutine's, sent SIGURG by four threads at once: nothing is written below it (its alternate
+       stack takes the handler, and all of an interruption). Not looked at where an interruption is a signal of the host's own, whose
+       frame the kernel lays below the thread's stack pointer: some kilobytes, and one at a time (host/mg_host_posix.c). */
+    {
+        const long r = FN(lib, long (*)(int, int), "t_small_stack")(4, 3000);
+        say("  12000 signals to a thread on a stack of 2 KB: its handler ran %ld times, %ld bytes written outside that stack, as far as %ld below it", FN(lib, long (*)(int), "t_small_stack_seen")(0), r,
+            FN(lib, long (*)(int), "t_small_stack_seen")(1));
+#if MG_HOST_WINDOWS
+        CHECK_INT(r, 0);
+#else
+        CHECK(r >= 0 && FN(lib, long (*)(int), "t_small_stack_seen")(1) < 32768);
+#endif
+    }
+    {
+        char report[640];
         mg_thread_interrupt_report(report, sizeof(report));
         say("  threads interrupted in guest code: %s", report);
     }
@@ -14186,8 +15952,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
         /* (Within half the gigabyte, where its random addresses spread over all of it, 1001 MB under qemu: the host's own
            placement decides the rest, 141 MB to 259 there. Not on an Android phone, where the process is an app's, its
            addresses cut up by ART's spaces and the zygote's libraries before the core's first mapping: the kernel puts
-           each in the highest hole it fits, 1003 MB to 1275 apart on an Xperia Z Ultra -- said, not checked.) */
-#if !defined(MG_HOST_ANDROID)
+           each in the highest hole it fits, 1003 MB to 1275 apart on an Xperia Z Ultra -- said, not checked. Nor on BlackBerry
+           10, whose kernel gives each mapping a place of its own choosing: 1060 MB.) */
+#if !defined(MG_HOST_ANDROID) && !defined(__QNXNTO__)
         if (sizeof(void *) == 4) CHECK(sc[0] < 512);
 #endif
     }
@@ -14253,6 +16020,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
         static bool forked_once;
         if (g_package_selftest) {
             say("  (fork is not tried in a package's Self-test)");
+        } else if (TESTS_ON_IOS) {
+            /* (iOS: an app's process is not copied, its processes are scopes of this one -- mg_host_fork refuses, saying so.) */
+            say("  (fork is not tried on iOS, where the app's processes are scopes of one)");
         } else if (!forked_once) {
             int r;
             mg_thread *dog;
@@ -14313,8 +16083,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
                 say("  exec in a fork's child of a program of the app's (its argv, environment, descriptors), ENOENT, ENOEXEC, posix_spawn: %d", r);
                 CHECK_INT(r, 0);
             }
-            r = FN(lib, int (*)(void), "t_popen")();
-            say("  popen and pclose with no shell to run, as bionic's: %d", r);
+            r = FN(lib, int (*)(const char *), "t_popen")("/scratch");
+            say("  popen, pclose, system and an exec of sh, with Megler's own shell: %d", r);
             CHECK_INT(r, 0);
             r = FN(lib, int (*)(int), "t_fork_mend")(0);
             say("  a child that mends its parent's fault (SIGILL stop, its pc moved with the register sets): %d", r);
@@ -14579,14 +16349,6 @@ static void test_go_stack(void)
         say("  ARM svc led out: %u calls, %u of them on a stack for system calls", made - made0, on - on0);
         CHECK(made - made0 == 1305 && on - on0 >= 500 && on - on0 < made - made0);
     }
-    /*
-     * SIGURG, Go's async preemption, sent by tgkill to a thread on a goroutine's stack whose handler asked for its alternate
-     * signal stack (SA_ONSTACK): run on that stack, spinning and inside a futex wait led out to the core, its own call by
-     * number inside the wait's coming back right (t_go_arm_altstack). WhatsApp's libgojni.so threw "non-Go code set up
-     * signal handler without SA_ONSTACK flag" and ended (HP Elite x3, 0.1.0.886).
-     */
-    say("  a signal's handler on the thread's alternate signal stack (SA_ONSTACK), spinning and inside a call led out");
-    CHECK_INT(FN(go, long (*)(void), "t_go_arm_altstack")(), 0);
 #else
     /* (Its calls of three arguments and of six: t_go_syscall3, t_go_syscall6.) */
     CHECK_INT(st.svc_sites, 2);
@@ -14595,6 +16357,14 @@ static void test_go_stack(void)
     CHECK_INT(st.svc_led_out, 2);
 #endif
 #endif
+    /*
+     * SIGURG, Go's async preemption, sent by tgkill to a thread on a goroutine's stack whose handler asked for its alternate
+     * signal stack (SA_ONSTACK): run on that stack, spinning and inside a futex wait led out to the core, its own calls by
+     * number inside the wait's coming back right, and the wait's (t_go_altstack). WhatsApp's libgojni.so threw "non-Go code
+     * set up signal handler without SA_ONSTACK flag" and ended (HP Elite x3, 0.1.0.886).
+     */
+    say("  a signal's handler on the thread's alternate signal stack (SA_ONSTACK), spinning and inside a call led out");
+    CHECK_INT(FN(go, long (*)(void), "t_go_altstack")(), 0);
 #if MG_ARCH_ARM32
     /* Its ARM reads of the thread pointer, Go's load_g's way, through the island: the guest's. */
     CHECK(FN(go, mg_addr (*)(mg_addr), "t_go_arm_tp_add")(8) == (mg_addr)mg_guest_tp_get() + 8);
@@ -14650,6 +16420,14 @@ static void test_go_stack(void)
  * address as an instruction there, which ended Haven (report #361). The sixth (t_go_arm_retry), with a branch to it and one
  * to the instruction after it, is a trap.
  */
+/* How many of a library's two reads of the thread pointer are taken to have no island in reach: none where the pointer is found by a chain of loads (QNX), whose reads
+   the tests' switch leaves as they are (arm/mg_patch.c, patch_tp_read). */
+static int tp_reads_far(void)
+{
+    u32 opc2 = 0, offset = 0;
+    return mg_guest_tp_where(&opc2, &offset) ? 2 : 0;
+}
+
 static void test_go_far(void)
 {
     mg_lib *go;
@@ -14661,7 +16439,7 @@ static void test_go_far(void)
     CHECK(go && mg_ld_init(go));
     if (!go) return;
     mg_ld_get_stats(go, &st);
-    CHECK_INT(st.far_sites, 7);
+    CHECK_INT(st.far_sites, 5 + tp_reads_far());
     CHECK_INT(st.tp_reads, 2);
     CHECK_INT(st.tp_reads_failed, 0);
     CHECK_INT(st.svc_sites, 7);
@@ -14693,7 +16471,7 @@ static void test_tp_trapped(void)
     CHECK(lib && mg_ld_init(lib));
     if (!lib) return;
     mg_ld_get_stats(lib, &st);
-    CHECK_INT(st.tp_trapped, 2);
+    CHECK_INT(st.tp_trapped, tp_reads_far());
     CHECK_INT(st.tp_reads, 2);
     CHECK_INT(st.tp_reads_failed, 0);
     CHECK(FN(lib, void *(*)(void), "tx_tp")() == (void *)mg_tls_thread_pointer());
@@ -15242,6 +17020,111 @@ static void test_swp(mg_lib *lib)
 #endif
 
 #if MG_ARCH_ARM32
+/*
+ * vfork by its number: the child's part run in the thread that made it, no copy of the process made (bionic/mg_proc.c), as TikTok's libmetasec_ov.so has it for
+ * a command every second or two; and the copy made after all where the child asks for something else. What each step is: guest/t_vfork.c.
+ */
+static void test_vfork_in_place(void)
+{
+    static const char *const fns[] = { "t_vfork_none", "t_vfork_sh", "t_vfork_fds", "t_vfork_regs", "t_vfork_copy", "t_vfork_libc", "t_vfork_sh", "t_vfork_none" };
+    mg_lib *lib = mg_ld_load("libt_vfork.so");
+    size_t i;
+    say("guest library: a vfork's child in its parent's thread");
+    CHECK(lib != NULL && mg_ld_init(lib));
+    if (!lib) return;
+    for (i = 0; i < MG_COUNT(fns); i++) {
+        const int r = FN(lib, int (*)(void), fns[i])();
+        if (r) say("  %s: step %d", fns[i], r);
+        CHECK_INT(r, 0);
+    }
+    CHECK_INT(mg_vfork_children, 0);
+}
+
+/*
+ * A library left as its file has it, all its code run from a translation (arm/mg_shadow.c), against the same code patched as any other library's: the same
+ * numbers of every function (guest/t_shadow_shapes.S, t_shadow.c), the file's bytes still there; from four threads at once; and after the translation was dropped.
+ * (Two are told what they are to come to: a system call and a read of the thread pointer under a condition, in ARM code, which no compiler makes, are left as they
+ * are in a patched library, and only the translation answers them.)
+ */
+static const char *const g_shadow_shapes[] = { "sh_t_pcs", "sh_t_adds", "sh_t_its", "sh_t_tables", "sh_t_calls", "sh_t_vfp", "sh_t_svc", "sh_t_junk", "sh_t_lr", "sh_t_tp", "sh_t_wide",
+                                               "sh_a_pcs", "sh_a_conds", "sh_a_tables", "sh_a_vfp", "sh_a_svc", "sh_a_tp", "sh_a_lr" };
+static const char *const g_shadow_works[] = { "work_t", "work_a" };
+enum { SHADOW_ARGS = 24, SHADOW_SEEDS = 6 };
+static bool shadow_tp(size_t i) { return strstr(g_shadow_shapes[i], "_tp") != NULL; }       /* (gives the thread's own pointer) */
+static u32 g_shadow_shape[MG_COUNT(g_shadow_shapes)][SHADOW_ARGS], g_shadow_work[MG_COUNT(g_shadow_works)][SHADOW_SEEDS];
+static mg_lib *g_shadow_lib;
+static volatile i32 g_shadow_wrong;
+static MG_HOSTCB void shadow_thread(void *unused)
+{
+    size_t i;
+    int k;
+    (void)unused;
+    /* (Not work_t and work_a: they have their table and seed in the library's data.) */
+    for (k = 0; k < SHADOW_ARGS; k++)
+        for (i = 0; i < MG_COUNT(g_shadow_shapes); i++)
+            if (FN(g_shadow_lib, u32 (*)(int), g_shadow_shapes[i])(k) != (shadow_tp(i) ? (u32)(mg_addr)mg_guest_tp_get() : g_shadow_shape[i][k])) mg_atomic_add(&g_shadow_wrong, 1);
+}
+
+static void test_shadow(void)
+{
+    static u8 mem[2048], was[256 * 1024];
+    mg_lib *plain = mg_ld_load("libt_shadow_plain.so"), *lib = mg_ld_load("libt_shadow.so");
+    mg_shadow_stats st;
+    mg_thread *t[4];
+    const u8 *text;
+    size_t i, size, at;
+    u32 pages;
+    int k, turn;
+    say("guest library: a library's code run from a translation, its bytes left as they are");
+    CHECK(plain != NULL && lib != NULL && mg_ld_init(plain) && mg_ld_init(lib));
+    if (!plain || !lib || !mg_shadow_can()) return;
+    for (i = 0; i < MG_COUNT(g_shadow_shapes); i++)
+        for (k = 0; k < SHADOW_ARGS; k++)
+            g_shadow_shape[i][k] = !strcmp(g_shadow_shapes[i], "sh_a_svc") ? 0 : shadow_tp(i) ? (u32)(mg_addr)mg_guest_tp_get() : FN(plain, u32 (*)(int), g_shadow_shapes[i])(k);
+    for (i = 0; i < MG_COUNT(g_shadow_works); i++)
+        for (k = 0; k < SHADOW_SEEDS; k++) g_shadow_work[i][k] = FN(plain, u32 (*)(u32, u8 *, u32), g_shadow_works[i])((u32)k * 77 + 1, mem, 1500);
+    {
+        mg_addr from = ~(mg_addr)0, to = 0;
+        for (k = 0; k < lib->ncode; k++) {
+            if (lib->code[k][0] < from) from = lib->code[k][0];
+            if (lib->code[k][1] > to) to = lib->code[k][1];
+        }
+        CHECK(from < to);
+        if (from >= to) return;
+        text = lib->base + from;
+        size = (size_t)(to - from);
+    }
+    CHECK(size <= sizeof(was));
+    if (size > sizeof(was)) return;
+    memcpy(was, text, size);
+    CHECK(mg_shadow_add(text, size, text, size));
+    pages = mg_shadow_protect(text, size);
+    CHECK(pages >= 3);
+    g_shadow_lib = lib;
+    for (turn = 0; turn < 2; turn++) {
+        for (i = 0; i < MG_COUNT(g_shadow_shapes); i++)
+            for (k = 0; k < SHADOW_ARGS; k++) {
+                const u32 r = FN(lib, u32 (*)(int), g_shadow_shapes[i])(k);
+                if (r != g_shadow_shape[i][k]) say("  %s(%d): %x, not %x", g_shadow_shapes[i], k, r, g_shadow_shape[i][k]);
+                CHECK(r == g_shadow_shape[i][k]);
+            }
+        for (i = 0; i < MG_COUNT(g_shadow_works); i++)
+            for (k = 0; k < SHADOW_SEEDS; k++) CHECK(FN(lib, u32 (*)(u32, u8 *, u32), g_shadow_works[i])((u32)k * 77 + 1, mem, 1500) == g_shadow_work[i][k]);
+        /* (The second turn anew: what was translated is forgotten, the pages stay shut.) */
+        if (!turn) mg_shadow_drop(text, size, false);
+    }
+    g_shadow_wrong = 0;
+    mg_shadow_drop(text, size, false);
+    for (k = 0; k < 4; k++) t[k] = mg_thread_start(shadow_thread, NULL, 512 * 1024, "shadow");
+    for (k = 0; k < 4; k++) if (t[k]) mg_thread_join(t[k]);
+    CHECK_INT(g_shadow_wrong, 0);
+    mg_shadow_get_stats(&st);
+    say("  %u pages, %u blocks, %u bytes of translation, %u fetches answered, %u ways out led on", st.pages, st.blocks, st.bytes, st.fetches, st.links);
+    CHECK(st.blocks > 50 && st.links > 50);
+    for (at = 0; at < size && text[at] == was[at]; at++) {}
+    CHECK(at == size);
+}
+
 static void test_droidguard_syscall(const mg_lib *basic)
 {
     mg_lib *lib;
@@ -15258,6 +17141,8 @@ static void test_droidguard_syscall(const mg_lib *basic)
         memset(&nis, 0, sizeof(nis));
         nis.name = (char *)"libnesec.so";
         CHECK(mg_patch_lib_pristine(&nis));
+        nis.name = (char *)"libsgmainso-6.8.261102.so";
+        CHECK(mg_patch_lib_pristine(&nis));
         nis.name = (char *)"libnesec2.so";
         nis.soname = (char *)"libsecexe.so";
         CHECK(mg_patch_lib_pristine(&nis));
@@ -15271,14 +17156,16 @@ static void test_droidguard_syscall(const mg_lib *basic)
     CHECK(svc != 0 && (svc & 3) == 0);
     if (!svc || (svc & 3) != 0) return;
     svc += 8;                              /* push {r7,lr}; mov r7,#20; svc #0 */
-    CHECK_INT(mg_rd32((const void *)svc), watched ? 0xEF000000u : 0xE7F00AF6u);
+    /* (Where no breakpoint stops a thread its page is run from a translation, arm/mg_shadow.c, and stays as the file has it too.) */
+    CHECK_INT(mg_rd32((const void *)svc), watched || mg_shadow_can() ? 0xEF000000u : 0xE7F00AF6u);
     /* (Two system calls: t_pristine_pid's and t_pristine_syscall's, as many as the slots that stop a thread leave room for;
        its thread-pointer read is answered at its use.) */
     CHECK(mg_breakpoint_count() >= before + (watched ? 1 : 0) && mg_breakpoint_count() <= before + (watched ? 2 : 0));
-    CHECK(mg_patch_svc_target(svc, &target) && target == svc + 4);
+    /* (In a translation the trap is there, no site of the library's.) */
+    if (watched || !mg_shadow_can()) CHECK(mg_patch_svc_target(svc, &target) && target == svc + 4);
     mg_ld_get_stats(lib, &stats);
     /* (Its PLT the linker's on a host with breakpoints, whether or not they stop a thread there: no breakpoint is for it.) */
-    CHECK_INT(stats.plt_entries, mg_breakpoints_available() ? 0 : 3);
+    CHECK_INT(stats.plt_entries, mg_breakpoints_available() || mg_shadow_can() ? 0 : 3);
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_pid")(), 4242);
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_libc_pid")(), 4242);
     /*
@@ -15682,13 +17569,14 @@ static MG_HOSTCB void text_race(void *arg)
 
 /*
  * Threads whose faults at such pages the loader counts in one place (ld/mg_ld_text.c's retries: by the thread's number
- * modulo 64): the first says which, the others of it stay, whoever else is made ends at once. Each runs the copy of the
- * round with the others, page after page from its first touch.
+ * modulo 64): the first says which, the others of it stay, whoever else is made ends at once -- or stands aside till there
+ * are enough of them, where a thread's number is given again as soon as it has ended (QNX: no two of one place in turn). Each
+ * runs the copy of the round with the others, page after page from its first touch.
  */
-enum { SLOT_RACERS = 6, SLOT_ROUNDS = 100 };
+enum { SLOT_RACERS = 6, SLOT_ROUNDS = 100, SLOT_ASIDE = 64 * SLOT_RACERS };
 typedef struct slot_race {
     mg_lib *volatile lib;
-    volatile i32 slot, in, made, round, done, bad;
+    volatile i32 slot, in, made, round, done, bad, aside;
 } slot_race;
 
 static MG_HOSTCB void slot_racer(void *arg)
@@ -15701,6 +17589,7 @@ static MG_HOSTCB void slot_racer(void *arg)
     stays = r->slot == slot;
     if (stays) mg_atomic_add(&r->in, 1);
     mg_atomic_add(&r->made, 1);
+    while (!stays && mg_atomic_add(&r->aside, 0)) mg_sleep_ns(1000000ull);
     while (stays) {
         while (mg_atomic_add(&r->round, 0) == round) mg_thread_yield();
         round = mg_atomic_add(&r->round, 0);
@@ -15796,7 +17685,8 @@ static void shared_text(const char *libdir, const char *scratch, bool from_file)
         say("  commit charged: the first copy %d KB private and %d KB of sections, the second %d KB private and %d KB of sections",
             (int)((i64)(commit[1][0] - commit[0][0]) / 1024), (int)((i64)(commit[1][1] - commit[0][1]) / 1024),
             (int)((i64)(commit[2][0] - commit[1][0]) / 1024), (int)((i64)(commit[2][1] - commit[1][1]) / 1024));
-        CHECK((i64)(commit[2][0] - commit[1][0]) < (i64)(ib.bytes / 4));
+        /* (Its data and the loader's own records: 100 KB and a little, a few pages more or less by what the heap gives back meanwhile.) */
+        CHECK((i64)(commit[2][0] - commit[1][0]) < (i64)(ib.bytes / 3));
         CHECK(commit[1][1] == (u64)-1 || (i64)(commit[2][1] - commit[1][1]) < (i64)(ib.bytes / 4));
         /* (Views of the APK are charged to nobody.) */
         CHECK(!from_file || commit[1][1] == (u64)-1 || (i64)(commit[1][1] - commit[0][1]) < (i64)(ib.bytes / 4));
@@ -15908,18 +17798,24 @@ unload:
      */
     if (demand) {
         slot_race r;
-        mg_thread *stay[SLOT_RACERS + 1];
-        int made = 0, in = 0, i, rounds = 0;
+        mg_thread *stay[SLOT_RACERS + 1], *aside[SLOT_ASIDE];
+        int made = 0, in = 0, i, rounds = 0, naside = 0;
         memset(&r, 0, sizeof(r));
         r.slot = -1;
-        while (in < SLOT_RACERS && made < 4096) {
+#if defined(__QNXNTO__)
+        r.aside = 1;
+#endif
+        while (in < SLOT_RACERS && made < 4096 && naside < SLOT_ASIDE) {
             mg_thread *th = mg_thread_start(slot_racer, &r, 256u * 1024u, "slot-racer");
             if (!th) break;
             made++;
             while (mg_atomic_add(&r.made, 0) < made) mg_thread_yield();
             if (mg_atomic_add(&r.in, 0) > in) stay[in++] = th;
+            else if (r.aside) aside[naside++] = th;
             else mg_thread_join(th);
         }
+        mg_atomic_xchg(&r.aside, 0);
+        while (naside > 0) mg_thread_join(aside[--naside]);
         CHECK_INT(in, SLOT_RACERS);
         for (i = 1; i <= SLOT_ROUNDS; i++) {
             if (!mg_ld_add_service_apk(apk, 64)) break;
@@ -16169,6 +18065,28 @@ static void text_records(const char *libdir, const char *scratch, bool from_file
         CHECK(lib && info.recorded);
         if (lib) text_out(85);
     }
+    /* The records of other builds go as this one writes; on BlackBerry 10, whose apps have one folder of them, but those of the other build that wrote last. */
+    {
+        static const char *const others[] = { "00000001-file-libother.so.text", "00000002-file-libother.so.text", "00000002-0000000000000001-libother.so.span" };
+        mg_stat st;
+        for (k = 0; k < 3; k++) {
+            char *path_of = mg_sprintf("%s/%s", dir, others[k]);
+            CHECK(mg_file_write_all(path_of, "x", 1) && mg_path_set_times(path_of, (1600000000 + 1000 * (i64)k) * 1000000000, (1600000000 + 1000 * (i64)k) * 1000000000, NULL));
+            free(path_of);
+        }
+        mg_ld_text_test_records_clean();
+        for (k = 0; k < 3; k++) {
+            char *path_of = mg_sprintf("%s/%s", dir, others[k]);
+#if defined(__QNXNTO__)
+            CHECK(mg_path_stat(path_of, &st, NULL) == (k > 0));
+#else
+            CHECK(!mg_path_stat(path_of, &st, NULL));
+#endif
+            mg_path_remove(path_of, NULL);
+            free(path_of);
+        }
+        CHECK(mg_path_stat(record, &st, NULL) && st.size == n);
+    }
     /* A byte of it wrong, then half of it gone: patched, and its record there again. */
     for (k = 0; b && k < 2; k++) {
         if (!k) b[n / 2] ^= 0x40;
@@ -16182,6 +18100,20 @@ static void text_records(const char *libdir, const char *scratch, bool from_file
         if (lib) text_out(75 + 2 * k);
     }
     /* The app's end on a fault: the records go where this start took one, and stay where it took none. */
+#if defined(__QNXNTO__)
+    /* (There, where every app has the same records, at the second such end within ten minutes.) */
+    {
+        size_t left = 0;
+        u8 *is;
+        mg_ld_records_doubted();
+        is = mg_file_read_all(record, &left);
+        CHECK(is && left == n);
+        free(is);
+        lib = text_in(86, apk, &info);
+        CHECK(lib && info.recorded);
+        if (lib) text_out(86);
+    }
+#endif
     for (k = 0; k < 2; k++) {
         size_t left = 0;
         u8 *is;
@@ -16237,12 +18169,19 @@ out:
 
 static void test_text_records(const char *libdir, const char *scratch)
 {
+    char *probe = mg_sprintf("%s/libt_text.so", libdir);
+    const bool views = host_file_sections(probe);
     int k;
     for (k = 0; k < 2; k++) {
+        if (k == 1 && !views) {
+            say("guest library: libt_text.so's code views of its APK left out: the host makes no section of a file (Darwin's views are of memory alone)");
+            break;
+        }
         mg_ld_text_test_straight(k);
         text_records(libdir, scratch, k == 1);
     }
     mg_ld_text_test_straight(-1);
+    free(probe);
 }
 #endif
 
@@ -17493,7 +19432,8 @@ static void test_opensl_oboe(mg_lib *aa)
     CHECK_INT(r[10], 0);
     CHECK_INT(r[11], 1);
     CHECK(r[12] <= 1);
-    CHECK_INT(r[13], 0);
+    /* (A callback that was running at the stop queues its buffer once it is through, after the Clear.) */
+    CHECK(r[13] >= 0 && r[13] <= r[12]);
     /* Destroyed in the middle of its callback: it returns once the callback has (libwilhelm's wait), and none begins after. */
     CHECK_INT(r[14], 0);
     CHECK_INT(r[15], 0);
@@ -17645,6 +19585,8 @@ static void test_guest(const char *libdir, const char *scratch)
 
 #if MG_ARCH_ARM32
     test_droidguard_syscall(basic);
+    test_vfork_in_place();
+    test_shadow();
     test_pristine_sites();
     test_pristine_tp_use();
     /* Both ISAs must return the shim pid (4242), never the host kernel's pid.
@@ -18667,6 +20609,35 @@ static void test_sqlite_log(const char *scratch)
 }
 
 /*
+ * A block of SQLite's that finds no room is asked for once more where room can be made (mg_sqlite.c, "SQLite's memory"): a reserve of addresses is
+ * given for it, and the query goes on. With no reserve left the app is told SQLITE_NOMEM, and the next query goes on.
+ */
+static void test_sqlite_room(void)
+{
+    sqlite3 *db = NULL;
+    u32 count = 9;
+    int rc;
+    say("sqlite: a block that finds no room is given a reserve of addresses");
+    CHECK(mg_sqlite_start());
+    while (mg_host_reserve_free_for(0, "the test's start")) { }
+    (void)mg_make_room((u64)1 << 40, "the test's start: what was given before it");
+    mg_host_reserve_want(1, 8);
+    CHECK_INT(mg_host_reserve_refill(), 1);
+    CHECK_INT(sqlite3_open_v2(":memory:", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL), SQLITE_OK);
+    mg_sqlite_mem_out(1);
+    CHECK_INT(sqlite3_exec(db, "CREATE TABLE t(a); INSERT INTO t VALUES(randomblob(100000));", NULL, NULL, NULL), SQLITE_OK);
+    CHECK_INT(mg_host_reserve_held(&count), 0);
+    /* (One block that finds none SQLite may do without: every one of them, then.) */
+    mg_sqlite_mem_out(100000);
+    rc = sqlite3_exec(db, "INSERT INTO t VALUES(randomblob(200000));", NULL, NULL, NULL);
+    CHECK_INT(rc, SQLITE_NOMEM);
+    mg_sqlite_mem_out(0);
+    CHECK_INT(sqlite3_exec(db, "INSERT INTO t VALUES(randomblob(200000));", NULL, NULL, NULL), SQLITE_OK);
+    sqlite3_close(db);
+    mg_host_reserve_want(0, 0);
+}
+
+/*
  * SQL's text (mg_sqlite_text.c), without ICU here: LIKE that has no regard to the case of Latin, Cyrillic and Greek letters, its pieces between % and its
  * escape, lower() and upper(), Android's comparisons of phone numbers, and what a full-text query's dash and AND say in Android's build. With ICU: the data
  * app's step "db-text".
@@ -18968,6 +20939,7 @@ static void test_sqlite(const char *scratch)
     free(journal);
     test_sqlite_log(scratch);
     test_sqlite_text();
+    test_sqlite_room();
 }
 #else
 int mg_tests_sqlite_log(const char *db, const char *flag)
@@ -20345,8 +22317,8 @@ static void test_path_roots(const char *scratch)
     CHECK(mg_path_rename(path, other, &err) && !mg_path_stat(path, &st, &err) && err == MG_E_NOENT && mg_path_stat(other, &st, &err) && st.is_dir);
     CHECK((path_answer(rooted, "sub/b.txt") >> 32 & 0xFFFF) == MG_E_NOENT && (path_answer(rooted, "gone/b.txt") & 1));
     CHECK(mg_path_rename(other, path, &err) && (path_answer(rooted, "sub/b.txt") & 1));
-    /* And a copy of the process, to which the folder's handle is not handed down, answers as well. */
-    if (!g_package_selftest) {
+    /* And a copy of the process, to which the folder's handle is not handed down, answers as well (none on iOS: mg_host_fork). */
+    if (!g_package_selftest && !TESTS_ON_IOS) {
         mg_hproc child = 0;
         u32 host_id = 0;
         char why[200];
@@ -20376,6 +22348,13 @@ static void test_host_fork(void)
     int r, st = -1;
     if (g_package_selftest) {
         say("(the host's copy of the process is not tried in a package's Self-test)");
+        return;
+    }
+    if (TESTS_ON_IOS) {
+        /* (iOS: an app's process is not copied, its processes stay scopes of this one -- mg_host_fork refuses, saying so.) */
+        char why[200];
+        CHECK_INT(mg_host_fork(NULL, NULL, why, sizeof(why)), -1);
+        say("(no copy of the process on iOS: %s)", why);
         return;
     }
     say("the host's copy of the process: its private memory a copy, memory shared, the parent's memory, its exit status");
@@ -20849,19 +22828,29 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     mg_path_mkdirs(scratch);
     if (getenv("MG_TESTS_ONLY") && getenv("MG_TESTS_ONLY")[0]) say("(only the groups %s: MG_TESTS_ONLY)", getenv("MG_TESTS_ONLY"));
     GROUP("host", test_host(scratch));
+    GROUP("darwin_malloc", g_failed += mg_darwin_malloc_tests_run(g_sink, g_sink_user, &g_checks));
     GROUP("host_fork", test_host_fork());
     GROUP("path_roots", test_path_roots(scratch));
     GROUP("stat_follows", test_stat_follows(scratch));
     GROUP("small_reads", test_small_reads(scratch));
+    GROUP("small_writes", test_small_writes(scratch));
+    GROUP("seek_whence", test_seek_whence(scratch));
+#if MG_ARCH_ARM32
+    GROUP("patch_walk", test_patch_walk());
+#endif
+    GROUP("random", test_random(scratch));
+    GROUP("long_reads", test_long_reads(scratch));
     GROUP("apps_read", test_apps_read(scratch));
     GROUP("file_views", test_file_views(scratch));
     GROUP("lock_holders", test_lock_holders());
     GROUP("thread_list", test_thread_list());
     GROUP("wait_said", test_wait_said());
     GROUP("getcpu_yield", test_getcpu_yield());
+    GROUP("lock_many", test_lock_many());
     GROUP("thread_held_up", test_thread_held_up());
     GROUP("starved_watch", test_starved_watch());
     GROUP("lock_holder_lifted", test_lock_holder_lifted());
+    GROUP("text_in_pieces", test_text_in_pieces());
     GROUP("log_sink_past_lock", test_log_sink_past_lock());
     GROUP("unlink_open", test_unlink_open(scratch));
     GROUP("mesa_cache_bound", test_mesa_cache_bound(scratch));
@@ -20897,6 +22886,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("libc_more", g_failed += mg_libc_more_tests_run(scratch, g_sink, g_sink_user, &g_checks));
     GROUP("malloc_threads", test_malloc_threads());
     GROUP("malloc_made", test_malloc_made());
+    GROUP("malloc_twice", test_malloc_twice());
     GROUP("malloc_map_from", test_malloc_map_from());
     GROUP("malloc_gaps", test_malloc_gaps());
     GROUP("threads_by_name", test_threads_by_name());
@@ -20908,6 +22898,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("palette", test_palette());
     GROUP("pem", test_pem());
     GROUP("syscall_fds", test_syscall_fds(scratch));
+    GROUP("syscall_more", test_syscall_more(scratch));
     GROUP("mmap_commit", test_mmap_commit());
     GROUP("mmap_pieces", test_mmap_pieces());
     GROUP("mmap_heap_pieces", test_mmap_heap_pieces());
@@ -20924,6 +22915,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
     GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
     GROUP("mmap_read_only", test_mmap_read_only());
+    GROUP("export_near", test_export_near());
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
     GROUP("time_clocks", test_time_monotonic_and_clocks());
     GROUP("mmap_none_shm", test_mmap_none_shm());
@@ -20938,16 +22930,21 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));
     GROUP("mmap_write_back_unlocked", test_mmap_write_back_unlocked(scratch));
+    GROUP("mmap_write_back_sums", test_mmap_write_back_sums(scratch));
+    GROUP("mmap_write_back_moment", test_mmap_write_back_moment(scratch));
     GROUP("mmap_lock_order", test_mmap_lock_order(scratch));
     GROUP("libc_gaps", test_libc_gaps(scratch));
     GROUP("libm_rounding", test_libm_rounding());
+#if defined(__arm__) && !defined(__APPLE__) && !MG_HOST_WINDOWS
+    GROUP("divided", test_divided());
+#endif
     GROUP("inotify", test_inotify(scratch));
     GROUP("mmap_madvise", test_mmap_madvise(scratch));
 #if MG_HOST_WINDOWS
     GROUP("fault_races_apart", test_fault_races_apart());
 #endif
     GROUP("pread_threads", test_pread_threads(scratch));
-    GROUP("write_watch", test_write_watch(scratch); test_write_watch_stopped());
+    GROUP("write_watch", test_write_watch(scratch); test_write_watch_stopped(); test_write_watch_misses());
     GROUP("stop_by_several", test_stop_by_several());
     GROUP("rename_in_use", test_rename_in_use(scratch));
     GROUP("rename_over_view", test_rename_over_view(scratch));
@@ -20961,7 +22958,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("big_blocks", test_big_blocks());
     GROUP("bitmap_region", test_bitmap_region());
     GROUP("stack_region", g_failed += mg_stack_tests_run(g_sink, g_sink_user, &g_checks));
+    GROUP("heap", g_failed += mg_heap_tests_run(g_sink, g_sink_user, &g_checks));
     GROUP("alloc_fit", test_alloc_fit());
+    GROUP("alloc_paged", test_alloc_paged(scratch));
     GROUP("input", test_input());
     GROUP("looper_wake", test_looper_wake());
     GROUP("choreographer", test_choreographer());
@@ -20972,6 +22971,10 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_heard", test_audio_heard());
     GROUP("audio_continuity", test_audio_continuity());
     GROUP("audio_speed", test_audio_speed());
+    GROUP("audio_delay", test_audio_delay());
+    GROUP("audio_rest", test_audio_rest());
+    GROUP("apart", test_apart(scratch));
+    GROUP("aac_encoder", test_aac_encoder());
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
     GROUP("xaac_flush_short_of_memory", test_xaac_flush_short_of_memory());
     GROUP("xaac_room", test_xaac_room());

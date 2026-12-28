@@ -75,7 +75,9 @@ public class LocationManager {
     public java.lang.String getExtraLocationControllerPackage() { return (java.lang.String) meglerProps.get("ExtraLocationControllerPackage"); }
     public java.util.List getGnssAntennaInfos() { return (meglerProps.get("GnssAntennaInfos") != null ? (java.util.List) meglerProps.get("GnssAntennaInfos") : new java.util.ArrayList()); }
     public int getGnssBatchSize() { return (meglerProps.get("GnssBatchSize") instanceof Integer ? (Integer) meglerProps.get("GnssBatchSize") : 0); }
-    public android.location.GnssCapabilities getGnssCapabilities() { return (android.location.GnssCapabilities) meglerProps.get("GnssCapabilities"); }
+    /* (Never null on Android: capabilities of nothing where no GNSS says any. Google Play services' LocationPersistentRegistration
+       asks hasMeasurementCorrections of it, and their own process ended on the null, a sign-in with it.) */
+    public android.location.GnssCapabilities getGnssCapabilities() { return android.location.GnssCapabilities.empty(); }
     public java.lang.String getGnssHardwareModelName() { return (java.lang.String) meglerProps.get("GnssHardwareModelName"); }
     public int getGnssYearOfHardware() { return (meglerProps.get("GnssYearOfHardware") instanceof Integer ? (Integer) meglerProps.get("GnssYearOfHardware") : 0); }
     public android.location.GpsStatus getGpsStatus(android.location.GpsStatus p0) { return null; }

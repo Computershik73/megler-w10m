@@ -1,5 +1,6 @@
 /* liblog: Android's log, into ours. */
 #include "mg_bionic.h"
+#include "../mg_core.h"
 
 #include <stdio.h>
 
@@ -172,7 +173,13 @@ static int g_log_destroy(event_list **l)
 static int g_log_is_debuggable(void) { return 0; }
 
 static int g_log_is_loggable(int prio, const char *tag, int def) { (void)prio; (void)tag; (void)def; return 1; }
-static void g_set_abort_message(const char *msg) { mg_err("abort message: %s", msg ? msg : ""); }
+/* (With what the stack holds: by the time of ART's abort() itself it has written every thread's down, and who ran into it is far from there.) */
+static void g_set_abort_message(const char *msg)
+{
+    char where[1500];
+    mg_core_stack_said(0, where, sizeof(where));
+    mg_err("abort message: %s%s", msg ? msg : "", where);
+}
 
 const mg_sym mg_tab_log[] = {
     MG_WRAP("__android_log_write", g_log_write),

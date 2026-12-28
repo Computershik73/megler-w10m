@@ -8,6 +8,8 @@
 #include "mg_host.h"
 #include "mg_host_names.h"
 
+#include <stdio.h>
+
 /* ------------------------------------------------------------------ files */
 
 /*
@@ -65,6 +67,54 @@ void mg_host_call_costs(mg_call_cost out[MG_CALLS])
     }
 }
 
+/*
+ * What is opened most: the files of one folder with one ending counted together ("feedCache/*.mdlnodeconf"), some dozens of them; one more, when they are full,
+ * takes the place of the least. For the line of the files' calls (run/mg_cpu.c).
+ */
+enum { OPENED = 48, OPENED_NAME = 72 };
+static struct { char name[OPENED_NAME]; u32 n; u64 ns; } g_opened[OPENED];
+static mg_lock g_opened_lock = MG_LOCK_INIT;
+
+static void opened(const char *path, u64 ns)
+{
+    char name[OPENED_NAME];
+    const char *file = strrchr(path, '/'), *folder = file, *ending;
+    int i, least = 0;
+    if (!file) return;
+    while (folder > path && folder[-1] != '/') folder--;
+    ending = strrchr(file, '.');
+    if (ending && ending > file + 1) snprintf(name, sizeof(name), "%.*s/*%s", (int)(file - folder), folder, ending);
+    else snprintf(name, sizeof(name), "%.*s/%s", (int)(file - folder), folder, file + 1);
+    if (!mg_lock_try(&g_opened_lock)) return;
+    for (i = 0; i < OPENED && strcmp(g_opened[i].name, name); i++)
+        if (g_opened[i].n < g_opened[least].n) least = i;
+    if (i == OPENED) {
+        i = least;
+        memcpy(g_opened[i].name, name, sizeof(name));
+        g_opened[i].n = 0;
+        g_opened[i].ns = 0;
+    }
+    g_opened[i].n++;
+    g_opened[i].ns += ns;
+    mg_lock_release(&g_opened_lock);
+}
+
+void mg_host_opened_most(char *out, size_t size, int most)
+{
+    size_t at = 0;
+    out[0] = 0;
+    mg_lock_acquire(&g_opened_lock);
+    while (most-- > 0 && at + OPENED_NAME + 40 < size) {
+        int i, k = 0;
+        for (i = 1; i < OPENED; i++) if (g_opened[i].n > g_opened[k].n) k = i;
+        if (!g_opened[k].n) break;
+        at += mg_put(out + at, size - at, "%s%s %u in %.2f s", at ? ", " : "", g_opened[k].name, (unsigned)g_opened[k].n, (double)g_opened[k].ns / 1e9);
+        g_opened[k].n = 0;
+    }
+    memset(g_opened, 0, sizeof(g_opened));
+    mg_lock_release(&g_opened_lock);
+}
+
 bool mg_path_stat(const char *path, mg_stat *st, int *err)
 {
     const u64 began = mg_time_monotonic_ns();
@@ -79,6 +129,7 @@ mg_file *mg_file_open(const char *path, int flags, int *err)
     mg_file *f = mg_raw_file_open(path, flags, err);
     if (flags & (MG_O_CREATE | MG_O_TRUNC)) changed(path);
     call_took(MG_CALL_OPEN, began);
+    if (path) opened(path, mg_time_monotonic_ns() - began);
     return f;
 }
 
@@ -267,6 +318,15 @@ bool mg_path_mkdirs(const char *path)
     return ok;
 }
 
+#if !defined(__QNXNTO__)
+/* (BlackBerry 10's: mg_host_posix.c.) */
+bool mg_file_map_own(mg_file *f, u64 offset, size_t size, void *at)
+{
+    (void)f; (void)offset; (void)size; (void)at;
+    return false;
+}
+#endif
+
 u8 *mg_file_read_all(const char *path, size_t *size)
 {
     mg_file *f = mg_file_open(path, MG_O_READ, NULL);
@@ -278,7 +338,9 @@ u8 *mg_file_read_all(const char *path, size_t *size)
         mg_file_close(f);
         return NULL;
     }
-    buf = (u8 *)mg_alloc((size_t)st.size + 1);
+    /* (Not made zero first: it is all written now.) */
+    buf = (u8 *)malloc((size_t)st.size + 1);
+    if (!buf) buf = (u8 *)mg_alloc((size_t)st.size + 1);
     while (got < (size_t)st.size) {
         i64 r = mg_file_read(f, buf + got, (size_t)st.size - got, NULL);
         if (r <= 0) break;

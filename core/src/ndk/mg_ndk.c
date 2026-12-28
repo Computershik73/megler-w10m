@@ -112,7 +112,12 @@ static int g_nw_set_geometry(mg_nwindow *w, int width, int height, int format)
 
 static int g_nw_lock(mg_nwindow *w, void *buffer, void *dirty)
 {
-    if (w && w->ops && w->ops->lock) return w->ops->lock(w, buffer, (i32 *)dirty);
+    if (w && w->ops && w->ops->lock) {
+        const int r = w->ops->lock(w, buffer, (i32 *)dirty);
+        /* (Planes of luma and chroma, YV12: a video's picture, of a decoder of the app's own.) */
+        if (r == 0 && buffer && ((const i32 *)buffer)[3] == 0x32315659) mg_gthread_feeds_video((const void *)MG_HOST_CALLER());
+        return r;
+    }
     mg_note_once("ANativeWindow_lock: the app's whole window is drawn with OpenGL ES alone here; a software buffer is refused");
     return -1;
 }
@@ -144,7 +149,7 @@ static void posts_count(const mg_nwindow *win)
         for (i = 0; i < 6; i++) {
             if (!g_posts[i].window) continue;
             if (g_posts[i].n && k < sizeof(line) - 60)
-                k += (size_t)snprintf(line + k, sizeof(line) - k, "%s%dx%d %.1f a second", k ? ", " : "", g_posts[i].w, g_posts[i].h, g_posts[i].n / secs);
+                k += mg_put(line + k, sizeof(line) - k, "%s%dx%d %.1f a second", k ? ", " : "", g_posts[i].w, g_posts[i].h, g_posts[i].n / secs);
             if (!g_posts[i].n) g_posts[i].window = NULL;
             g_posts[i].n = 0;
         }
@@ -983,7 +988,7 @@ static void trace_input_taken(const g_input_event *e)
                          motion_action_name(e->action), (e->action >> 8) & 0xff, e->full ? e->source : 0x1002, e->full ? e->device : 1,
                          (int)((now - e->event_time) / 1000000));
     for (i = 0; i < e->pointer_count && n < sizeof(text) - 40; i++)
-        n += (size_t)snprintf(text + n, sizeof(text) - n, " id %d at %.1f,%.1f", e->ids[i], (double)e->xs[i], (double)e->ys[i]);
+        n += mg_put(text + n, sizeof(text) - n, " id %d at %.1f,%.1f", e->ids[i], (double)e->xs[i], (double)e->ys[i]);
     mg_info("%s", text);
 }
 
@@ -1199,7 +1204,7 @@ static int g_asset_read(g_asset *a, void *buf, size_t n)
 static i64 g_asset_seek64(g_asset *a, i64 offset, int whence)
 {
     i64 at;
-    if (!a) return -1;
+    if (!a || whence < 0 || whence > 2) return -1;
     at = whence == 0 ? offset : whence == 1 ? (i64)a->pos + offset : (i64)a->size + offset;
     if (at < 0 || (u64)at > a->size) return -1;
     a->pos = (u64)at;

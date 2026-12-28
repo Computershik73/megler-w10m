@@ -11,8 +11,8 @@
 // the exception Android throws for it; a token is kept unless the authenticator keeps its own (customTokens). The futures
 // block as Android's do, and refuse to on the main thread while they are not done.
 //
-// What is not here: the system's account chooser (newChooseAccountIntent stays the cancelled screen it was), visibility
-// (every app sees every account), and the session API (startAddAccountSession and its kin fail as unsupported).
+// The system's account chooser (newChooseAccountIntent) is megler.AccountPicker. What is not here: visibility (every app
+// sees every account), and the session API (startAddAccountSession and its kin fail as unsupported).
 package android.accounts;
 
 import android.app.Activity;
@@ -310,6 +310,41 @@ public class AccountManager {
         return session(type, activity, cb, h, call, finish, false);
     }
     /**
+     * Google's sign-in made in Google Play services' own app where a process has few addresses: 1 GB of them on iOS, a quarter
+     * the system's. Their code, Chromium's WebView and the app that asks did not fit into one on the iPad 2: from Android's
+     * Settings the page came up and ended as the keyboard did, 22 MB of them the platform's framework that Settings alone needs.
+     * The shell starts that app on megler.SystemScreens.AddAccount; as it finishes this one is in front again
+     * (megler.AppResults), and finds the new account among those all apps share, or that none was added. False where it is to
+     * be made here as anywhere else.
+     */
+    private boolean elsewhere(String type, java.util.HashSet<Account> before, Result<Bundle> result) {
+        final int addresses = megler.Native.addressSpaceMb();
+        final String gms = megler.GooglePackages.GMS, screen = megler.SystemScreens.ADD_ACCOUNT;
+        if (addresses <= 0 || addresses > 1100 || !"com.google".equals(type) || gms.equals(megler.Native.packageName())) return false;
+        final Runnable look = () -> {
+            for (Account a : getAccountsByType(type)) if (!before.contains(a)) {
+                Bundle b = new Bundle();
+                b.putString(KEY_ACCOUNT_NAME, a.name);
+                b.putString(KEY_ACCOUNT_TYPE, a.type);
+                result.set(b);
+                return;
+            }
+        };
+        if (!megler.AppResults.await(gms, screen, () -> {
+                look.run();
+                if (!result.isDone()) result.fail(new OperationCanceledException("no account was added in Google Play services' app"));
+            })) return false;
+        if (!megler.Native.launchApp(gms, screen)) {
+            megler.AppResults.forget();
+            return false;
+        }
+        android.util.Log.i(TAG, "the sign-in goes on in Google Play services' own app, which has " + addresses + " MB of addresses to itself");
+        megler.Accounts.listen(look, true);
+        result.then(() -> megler.Accounts.listen(look, false));
+        return true;
+    }
+
+    /**
      * With `added`, the request is to add an account: when the authenticator's screen runs in its own app (microG's sign-in,
      * started in microG's app by the shell), its answer cannot come back to this process, and the request ends instead when
      * an account of the type that was not there appears among the accounts, which all apps share.
@@ -323,6 +358,7 @@ public class AccountManager {
             result.fail(new AuthenticatorException("bind failure: no authenticator for the account type " + type));
             return result;
         }
+        if (added && activity != null && elsewhere(type, before, result)) return result;
         final ServiceConnection[] bound = new ServiceConnection[1];
         final IAccountAuthenticatorResponse response = new IAccountAuthenticatorResponse.Stub() {
             public void onResult(Bundle value) {
@@ -396,7 +432,7 @@ public class AccountManager {
         android.util.Log.i(TAG, "Google Play services has not checked in yet: the sign-in waits for its check-in");
         MAIN.post(() -> {
             try {
-                android.widget.Toast.makeText(shown, "Google Play services is checking in with Google for the first time. The sign-in goes on when it is done.",
+                android.widget.Toast.makeText(shown, megler.Words.of("Google Play services is checking in with Google for the first time. The sign-in goes on when it is done."),
                     android.widget.Toast.LENGTH_LONG).show();
             } catch (Throwable t) {
                 android.util.Log.w(TAG, "the check-in's toast", t);
@@ -560,6 +596,15 @@ public class AccountManager {
         found.then(() -> {
             Account[] accounts = found.valueOrNull();
             Result<Bundle> next;
+            if (accounts != null && accounts.length > 1 && activity != null) {
+                /* (Android asks the user which.) */
+                megler.AccountPicker.choose(activity, accounts, a -> {
+                    if (a == null) { out.fail(new OperationCanceledException("no account chosen")); return; }
+                    Result<Bundle> token = (Result<Bundle>) getAuthToken(a, authTokenType, getAuthTokenOptions, activity, null, null);
+                    token.then(() -> { if (token.error() != null) out.fail(token.error()); else out.set(token.valueOrNull()); });
+                });
+                return;
+            }
             if (accounts != null && accounts.length > 0) {
                 next = (Result<Bundle>) getAuthToken(accounts[0], authTokenType, getAuthTokenOptions, activity, null, null);
             } else {
@@ -637,7 +682,7 @@ public class AccountManager {
     public void disableLocalAccountCaches() {}
     public void disableLocalUserInfoCaches() {}
 
-    /** The system account chooser's intent, as Android builds it (Megler has none: started for a result, it comes back cancelled). */
+    /** The system account chooser's intent, as Android builds it (megler.AccountPicker answers it). */
     public static Intent newChooseAccountIntent(Account selectedAccount, ArrayList<Account> allowableAccounts, String[] allowableAccountTypes,
             boolean alwaysPromptForAccount, String descriptionOverrideText, String addAccountAuthTokenType, String[] addAccountRequiredFeatures,
             Bundle addAccountOptions) {

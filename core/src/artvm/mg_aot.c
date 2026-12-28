@@ -116,6 +116,30 @@ bool mg_aot_stamp_cut(const char *text, size_t n)
            ends_with(text, n, "; splits started");
 }
 
+bool mg_aot_splits_left(const char *text, size_t n)
+{
+    if (!text) return false;
+    while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) n--;
+    return ends_with(text, n, "; splits started") || ends_with(text, n, "; the splits' compile ended unfinished");
+}
+
+u32 mg_aot_split_begins(const char *path, u64 dex, const char *name)
+{
+    char *mine = mg_sprintf(" %016llx %s\n", (unsigned long long)dex, name), *line;
+    size_t size = 0;
+    char *was = (char *)mg_file_read_all(path, &size);
+    const char *at = was ? (const char *)memchr(was, ' ', size) : NULL;
+    u32 begun = 0;
+    if (at && (size_t)(was + size - at) == strlen(mine) && !memcmp(at, mine, strlen(mine)))
+        for (line = was; line < at; line++) begun = begun < 1000 && *line >= '0' && *line <= '9' ? begun * 10 + (u32)(*line - '0') : begun;
+    line = mg_sprintf("%u%s", (unsigned)begun + 1, mine);
+    if (!mg_file_write_all(path, line, strlen(line))) mg_warn("art: %s could not be written", path);
+    free(line);
+    free(was);
+    free(mine);
+    return begun;
+}
+
 mg_aot_level mg_aot_level_for(u32 cutoffs, bool full, bool light, const char **why)
 {
     if (full) {
@@ -150,6 +174,21 @@ bool mg_aot_same_dex(const char *was, size_t n, const char *stamp, bool splits)
 {
     const size_t same = stamp_dex(stamp, splits);
     return was && same && n > same && !memcmp(was, stamp, same);
+}
+
+size_t mg_aot_same_but_splits(const char *was, size_t n, const char *stamp)
+{
+    static const char next[] = " libraries ";
+    const size_t base = stamp_dex(stamp, false), whole = stamp_dex(stamp, true), left = whole ? strlen(stamp + whole) : 0;
+    size_t i;
+    if (!was || !base || !whole || n <= base || memcmp(was, stamp, base)) return 0;
+    if (mg_aot_same_dex(was, n, stamp, true)) return 0;
+    for (i = base; i + sizeof(next) - 1 <= n; i++) {
+        if (memcmp(was + i, next, sizeof(next) - 1)) continue;
+        i += sizeof(next) - 1;
+        return n - i > left && !memcmp(was + i, stamp + whole, left) ? i + left : 0;
+    }
+    return 0;
 }
 
 bool mg_aot_verifier_same(const char *was, size_t n, const char *stamp, const char *rules, bool splits, u64 *sum)

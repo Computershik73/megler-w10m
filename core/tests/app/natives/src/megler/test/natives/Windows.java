@@ -28,6 +28,8 @@ final class Windows {
     static native String textureLock(Surface surface);
     /** `frames` more frames posted to that surface, as textureLock posts one, one after another; what each lock and post said. */
     static native String texturePost(Surface surface, int frames);
+    /** The TextureView's surface drawn in software in YV12, 32 x 16: what the last lock and post gave. */
+    static native String textureYv12(Surface surface);
     /** The same drawn once with EGL on the calling thread. What the surface was. */
     static native String textureEgl(Surface surface);
     /** Its EGL surface destroyed by the calling thread while another thread has it current and then draws on it. What each step gave. */

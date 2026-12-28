@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 
+#include "../arm/mg_shadow.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../mg_core.h"
@@ -794,7 +795,7 @@ static void names_line(const char *const *names, u32 count, char *out, size_t ca
     for (i = 0; i < count; i++) {
         size_t len = strlen(names[i]);
         if (n + 2 + len + MORE >= cap) break;
-        n += (size_t)snprintf(out + n, cap - n, "%s%s", i ? ", " : "", names[i]);
+        n += mg_put(out + n, cap - n, "%s%s", i ? ", " : "", names[i]);
         said++;
     }
     if (!said && count) {
@@ -1817,6 +1818,10 @@ static bool seal_text(mg_lib *lib)
                 return false;
             }
             if (prot == MG_PROT_RX) mg_icache_flush(at, size);
+#if MG_ARCH_ARM32
+            /* (Pages run from a translation of them, arm/mg_shadow.c: not to be run themselves.) */
+            if (prot == MG_PROT_RX) mg_shadow_protect(at, size);
+#endif
         }
     }
     return true;
@@ -1930,7 +1935,7 @@ static void say_slow_steps(const char *name, const u64 *t, int n)
     int i;
     if (t[n - 1] - t[0] < 500000000ull) return;
     for (i = 1; i < n && at < sizeof(line); i++)
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s %u", i > 1 ? ", " : "", k[i - 1], (unsigned)((t[i] - t[i - 1]) / 1000000u));
+        at += mg_put(line + at, sizeof(line) - at, "%s%s %u", i > 1 ? ", " : "", k[i - 1], (unsigned)((t[i] - t[i - 1]) / 1000000u));
     mg_info("ld: %s: %u ms to load before its constructors: %s (ms); mapping: code sections read %u, reserved %u, segments %u, its text made %u; "
             "waited for others' places %u",
             name, (unsigned)((t[n - 1] - t[0]) / 1000000u), line, (unsigned)((t_map_steps[1] - t_map_steps[0]) / 1000000u),
@@ -2762,6 +2767,9 @@ u64 mg_ld_release_unloaded(mg_lib **libs, int n)
     for (i = 0; i < n; i++) {
         mg_lib *l = libs[i];
         mg_mmap_code_gone(l->map, l->map_size);
+#if MG_ARCH_ARM32
+        mg_shadow_drop(l->map, l->map_size, true);
+#endif
         if (l->placed) {
             if (l->island_host) {
                 mg_mem_release(l->island_host, l->island_size[0]);
@@ -2840,6 +2848,16 @@ int mg_ld_records_ahead(void)
     bool keyed;
     int i, made = 0;
     for (i = 0; mg_ld_record_before(i, &name, &keyed); i++) made += record_ahead(name, keyed);
+#if defined(__QNXNTO__)
+    /*
+     * And the WebView's library in any case: here the records are one folder for every app, and the first of them to show a page after Megler was installed looked through its
+     * 69 MB as it started, 14 s of a BlackBerry Leap's (TikTok Lite, 2026-12-27).
+     */
+    if (record_ahead("libwebviewchromium.so", true)) {
+        made++;
+        mg_info("ld: libwebviewchromium.so looked through for every app, out of their sight, in %u ms", (unsigned)((mg_time_monotonic_ns() - began) / 1000000u));
+    }
+#endif
     if (i) mg_info("ld: of %d libraries an earlier Megler looked through for the app, %d looked through for this one, out of the app's sight, in %u ms",
                    i, made, (unsigned)((mg_time_monotonic_ns() - began) / 1000000u));
     return made;
@@ -2917,6 +2935,19 @@ mg_lib *mg_ld_lib_of(const void *addr)
             (l->placed && l->island[0] && (const u8 *)addr >= l->island[0] && (const u8 *)addr < l->island[0] + l->island_size[0]))
             return l;
     return NULL;
+}
+
+bool mg_ld_lib_imports_any(mg_lib *lib, const char *const *names)
+{
+    u32 i;
+    int k;
+    if (!lib->symtab || !lib->strtab || (lib->text && !mg_ld_text_page_in(lib->symtab, (size_t)lib->nsyms * sizeof(ElfW(Sym))))) return true;
+    for (i = 1; i < lib->nsyms; i++) {
+        const ElfW(Sym) *s = &lib->symtab[i];
+        if (s->st_shndx != 0 || !s->st_name) continue;
+        for (k = 0; names[k]; k++) if (!strcmp(lib->strtab + s->st_name, names[k])) return true;
+    }
+    return false;
 }
 
 void *mg_ld_lib_base(const mg_lib *lib) { return lib->base; }

@@ -188,10 +188,15 @@ static u32 obj_GetInterface(sl_itf *self, const sl_iid *iid, void **out)
     return itf ? SL_OK : SL_FEATURE_UNSUPPORTED;
 }
 
+static u32 rec_realize(sl_object *o);
+
 static u32 obj_Realize(sl_itf *self, u32 async)
 {
     (void)async;
-    if (self->obj->kind == OBJ_RECORDER) REC_SAY("Realize");
+    if (self->obj->kind == OBJ_RECORDER) {
+        REC_SAY("Realize");
+        return rec_realize(self->obj);
+    }
     return SL_OK;
 }
 
@@ -291,6 +296,7 @@ static void file_prime(sl_object *o)
 static MG_HOSTCB void file_thread(void *arg)
 {
     sl_object *o = (sl_object *)arg;
+    mg_thread_set_priority(NULL, 2);
     mg_lock_acquire(&o->file_lock);
     while (!o->file_dead && o->dec) {
         if (o->voice && o->play_state != 1 && o->file_primed && !o->file_ended && mg_voice_queued(o->voice) < FILE_BUFS) {
@@ -934,6 +940,7 @@ typedef struct sl_recorder {
     u32 index;                         /* buffers filled and handed back since the last Clear */
     u64 frames;                        /* heard while recording: GetPosition */
     u32 mic;                           /* the recording's token while the thread hears the microphone (mg_mic_start) */
+    bool silent;                       /* the user has taken the microphone from the app, which is not told so (rec_realize) */
     bool has_thread, dead, in_callback;
     u32 thread;                        /* the recorder's thread, as mg_thread_self_id says it there */
     u32 preset, performance;           /* SL_ANDROID_KEY_RECORDING_PRESET, SL_ANDROID_KEY_PERFORMANCE_MODE */
@@ -984,6 +991,7 @@ static MG_HOSTCB void recorder_thread(void *arg)
     const int samples = chunk * r->channels;
     i16 *heard = (i16 *)mg_alloc(sizeof(i16) * (size_t)samples);
     float *as_float = r->is_float ? (float *)mg_alloc(sizeof(float) * (size_t)samples) : NULL;
+    mg_thread_set_priority(NULL, 2);                       /* (as Android's threads for sound: ndk/mg_audio.c) */
     mg_lock_acquire(&r->lock);
     r->thread = mg_thread_self_id();
     for (;;) {
@@ -994,7 +1002,7 @@ static MG_HOSTCB void recorder_thread(void *arg)
         if (r->dead) break;
         starts = r->starts;
         mg_lock_release(&r->lock);
-        mic = mg_mic_start(h, o->rate, r->channels);
+        mic = r->silent ? 0 : mg_mic_start(h, o->rate, r->channels);
         mg_info("audio: the app records through OpenSL ES at %d Hz in %d channel%s: %s", o->rate, r->channels, r->channels == 2 ? "s" : "",
                 mic ? "the microphone hears" : h->start ? "the microphone was refused; the app records silence" : "no microphone here; the app records silence");
         next = mg_time_monotonic_ns();
@@ -1032,6 +1040,16 @@ static MG_HOSTCB void recorder_thread(void *arg)
 }
 
 /* SLDataSink is laid out as SLDataSource is: a locator and a format. */
+/* An app without RECORD_AUDIO gets no recorder: Android's library makes its AudioRecord here, and answers so where that fails. */
+static u32 rec_realize(sl_object *o)
+{
+    const int use = mg_mic_asks ? mg_mic_asks() : 0;
+    o->rec->silent = use > 0;
+    if (use >= 0) return SL_OK;
+    mg_info("audio: the app has no permission to record (RECORD_AUDIO): its OpenSL ES recorder is refused");
+    return SL_CONTENT_UNSUPPORTED;
+}
+
 static u32 eng_CreateAudioRecorder(sl_itf *self, sl_itf **out, const g_data_source *src, const g_data_source *sink, u32 n, const void *ids,
                                    const void *req)
 {

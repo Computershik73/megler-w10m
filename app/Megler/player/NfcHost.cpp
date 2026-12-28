@@ -2,6 +2,9 @@
 
 #include "player/NfcHost.h"
 #include "player/SystemHost.h"
+#include "shell/AppPackage.h"
+#include "shell/Files.h"
+#include "shell/Platform.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 
@@ -132,6 +135,66 @@ std::atomic<int> gNextConn{ 1 };
 
 void push(megler_nfc_event& e) { megler_nfc_push(&e); }
 
+/// What the phone's NFC is, as the core has it (megler_nfc_host.state). No radio object for NFC on Windows 10 Mobile: either
+/// device there is NFC on. The proximity device is a package's only with the capability proximity; the HP Elite x3 gives the
+/// reader, its NXP PN547's, and the emulator to a package that declares nothing of NFC -- Mir Pay's own on 0.1.0.764.
+struct Found {
+    int state = MEGLER_NFC_NONE, features = 0;
+};
+Found found(bool proximity, bool reader, bool hce) {
+    Found f;
+    if (!proximity && !reader) return f;
+    f.state = MEGLER_NFC_ON;
+    f.features = (reader ? MEGLER_NFC_FEATURE_READER : 0) | (hce ? MEGLER_NFC_FEATURE_HCE : 0);
+    return f;
+}
+
+/*
+ * What the last look found, whichever app's process it was in: a file of the shared folder, for the next app to be told at
+ * once. A look takes Windows about a second on an HP Elite x3 with an app's start beside it, and an app that asks for all of a
+ * phone's features asks on its main thread as it starts: Chrome stood 0.7 s of its first 5 there. What the look then finds is
+ * pushed as a change where it is another (gSaidEarly).
+ * The proximity device is there for a package with that capability alone, so what one without it did not find says nothing to one
+ * that has it: `by` is whether the package that looked had it.
+ */
+bool mayProximity() {
+    static const bool may = [] {
+        std::string manifest;
+        return files::read(platform::installDirectory() + L"\\AppxManifest.xml", manifest) && manifest.find("\"proximity\"") != std::string::npos;
+    }();
+    return may;
+}
+std::wstring rememberedFile() {
+    const std::wstring shared = appPackage::sharedFolder();
+    return shared.empty() ? std::wstring() : shared + L"\\nfc.txt";
+}
+bool rememberedAs(Found& f, bool& by) {
+    const std::wstring path = rememberedFile();
+    std::string text;
+    int state = 0, features = 0, had = 0;
+    if (path.empty() || !files::read(path, text) || sscanf_s(text.c_str(), "nfc %d features %d by %d", &state, &features, &had) != 3) return false;
+    if (state < MEGLER_NFC_NONE || state > MEGLER_NFC_ON) return false;
+    f.state = state;
+    f.features = features;
+    by = had != 0;
+    return true;
+}
+bool remembered(Found& f) {
+    bool by = false;
+    return rememberedAs(f, by) && (f.state != MEGLER_NFC_NONE || by || !mayProximity());
+}
+void remember(const Found& now) {
+    const std::wstring path = rememberedFile();
+    const bool may = mayProximity();
+    Found was;
+    bool by = false;
+    if (path.empty()) return;
+    if (rememberedAs(was, by) && ((was.state == now.state && was.features == now.features && by == may) || (now.state == MEGLER_NFC_NONE && by && !may))) return;
+    files::write(path, format("nfc %d features %d by %d\n", now.state, now.features, may ? 1 : 0));
+}
+/// What stateThunk said before the look was over (state | features << 8), -1: nothing. Under gMutex.
+int gSaidEarly = -1;
+
 /// Looked for once: the proximity device, the NFC readers, the emulator.
 void lookOnce() {
     {
@@ -163,13 +226,26 @@ void lookOnce() {
         shellLog::write(format("nfc: %s; %s; %s", proximity ? "a proximity device (NDEF)" : "no proximity device",
                                reader ? ("a smart card reader of the kind Nfc, " + narrow(reader.Name())).c_str() : "no NFC smart card reader",
                                !emulator ? "no card emulation" : hce ? "card emulation for apps (host card emulation)" : "card emulation of the SIM's alone"));
-        std::lock_guard<std::mutex> lock(gMutex);
-        gProximity = proximity;
-        gReader = reader;
-        gEmulator = emulator;
-        gHce = hce;
-        gLooked = true;
-        gLookedCond.notify_all();
+        const Found now = found(proximity != nullptr, reader != nullptr, hce);
+        int early;
+        {
+            std::lock_guard<std::mutex> lock(gMutex);
+            gProximity = proximity;
+            gReader = reader;
+            gEmulator = emulator;
+            gHce = hce;
+            gLooked = true;
+            early = gSaidEarly;
+            gLookedCond.notify_all();
+        }
+        remember(now);
+        if (early >= 0 && early != (now.state | now.features << 8)) {
+            megler_nfc_event e = {};
+            e.kind = MEGLER_NFC_EVENT_STATE;
+            e.value = now.state;
+            e.extra = now.features;
+            megler_nfc_push(&e);
+        }
     });
 }
 
@@ -180,14 +256,21 @@ bool waitLooked() {
 
 int MEGLER_CB stateThunk(void*, int* features) {
     lookOnce();
+    Found f;
+    {
+        // While the look goes on: what the last one found, of whichever app.
+        std::lock_guard<std::mutex> lock(gMutex);
+        if (!gLooked && remembered(f)) {
+            gSaidEarly = f.state | f.features << 8;
+            if (features) *features = f.features;
+            return f.state;
+        }
+    }
     if (!waitLooked()) return MEGLER_NFC_NONE;
     std::lock_guard<std::mutex> lock(gMutex);
-    if (features) *features = (gReader ? MEGLER_NFC_FEATURE_READER : 0) | (gHce ? MEGLER_NFC_FEATURE_HCE : 0);
-    // (No radio object for NFC on Windows 10 Mobile: either device there is NFC on. The proximity device is a package's
-    // only with the capability proximity; the HP Elite x3 gives the reader, its NXP PN547's, and the emulator to a package
-    // that declares nothing of NFC -- Mir Pay's own on 0.1.0.764.)
-    if (!gProximity && !gReader) return MEGLER_NFC_NONE;
-    return MEGLER_NFC_ON;
+    f = found(gProximity != nullptr, gReader != nullptr, gHce);
+    if (features) *features = f.features;
+    return f.state;
 }
 
 /// The technologies and ISO-DEP's historical bytes of a card, from its answer to reset as PC/SC part 3 makes it.

@@ -152,6 +152,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(__APPLE__)
+#include "../src/host/darwin/mg_darwin_malloc.h"
+#include "mg_darwin_malloc_tests.h"
+#endif
 #include "../include/megler.h"
 #include "../src/apk/mg_apk.h"
 #include "../src/bionic/mg_bionic.h"
@@ -1130,6 +1134,7 @@ static int codec_windows_mode(int argc, char **argv)
     mg_codec_windows_ten_bits(1);
     failed += mg_codec_tests_h265_run(argv[2], mg_codec_windows_host(), "P010 taken where the decoder offers it", NULL, NULL, &checks);
     mg_codec_windows_ten_bits(0);
+    failed += mg_codec_encode_run(mg_codec_windows_host(), true, NULL, NULL, &checks);
     if (argc >= 5) failed += mg_codec_speed_run(argv[4], mg_codec_windows_host(), NULL, NULL, &checks);
 #ifdef MG_GFX_WINDOWS
     {
@@ -1925,7 +1930,7 @@ static int wifi_windows_mode(int argc, char **argv)
             break;
         }
     checks++;
-    if (mg_jwifi_connection(&c))
+    if (mg_jwifi_connection(&c, true))
         printf("  connected to \"%.*s\" (%012llx, %d dBm, %d MHz, physical layer %d, %d/%d Mbit/s receive/transmit)\n", c.ssid_size, (const char *)c.ssid,
                c.bssid, c.rssi_dbm, c.frequency_mhz, c.phy, c.rx_mbps, c.tx_mbps);
     else
@@ -2364,6 +2369,9 @@ int main(int argc, char **argv)
         fpscr &= ~0x03000000u;
         __asm__ volatile("vmsr fpscr, %0" : : "r"(fpscr));
     }
+    /* (And malloc packed, as in the app: host/darwin/mg_darwin_malloc.c; its tests want blocks of the zone's own first.) */
+    mg_darwin_malloc_tests_before();
+    if (!mg_darwin_malloc_pack(false)) fputs("malloc: not packed\n", stdout);
 #endif
     /* (x18 clobbered behind the code's back, as Windows' interrupts do, for any mode: ARM64 under qemu alone. Its function
        is among the guest code's tests, which a build without guest code -- the Windows tests' -- does not have.) */

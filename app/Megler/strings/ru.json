@@ -700,6 +700,7 @@
   "settings.thanks.pedro": "Megler на Xbox: вывод картинки, вход в портал устройств, восстановление после потери графического устройства; звук игр без пропусков",
   "settings.thanks.airisu": "Megler на ARM64-ПК: исключения C++ на процессорах с аутентификацией указателей",
   "settings.thanks.starkka": "Собственная среда выполнения Android 9 (ART) в Megler: её JIT и заранее скомпилированные приложения",
+  "settings.thanks.benli": "Выбор файлов в стиле Android для приложений и картинки веб-страниц при нехватке памяти",
   "settings.thanks.testers": "Тестировщики",
   "settings.thanks.testers.names": "{names} и все, кто присылает журналы",
   "settings.files.title": "Файлы",

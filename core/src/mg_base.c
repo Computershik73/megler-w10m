@@ -368,14 +368,22 @@ static bool big_note(u8 *p, size_t size, const char *whose, bool pixels, bool he
  * given back. Facebook keeps 42 to 51
  * MB of such pixels live in some 13 blocks: the region holds them with room for the next. A block that does not fit, or
  * any where there is no region, goes where other big blocks go (mg_big_alloc); how many did is counted (mg_big_region_stats).
+ *
+ * It is a megabyte a piece on the host, so that what nothing is in can go back while something is in the rest
+ * (mg_big_region_give_free): Subway Surfers ended for want of addresses on the HP Elite x3 (0.1.0.1015) with 3 MB of pixels
+ * in the region, one block of them, and its other 61 MB kept for pictures to come.
  */
 #define REGION_GRAIN ((size_t)64 << 10)
 #define REGION_LEAST ((size_t)1 << 20)
+#define REGION_PIECE ((size_t)1 << 20)
+#define PIECE_GRAINS ((u32)(REGION_PIECE / REGION_GRAIN))
+enum { GRAIN_FREE, GRAIN_USED, GRAIN_GONE };     /* a grain in the region's map; GONE: its piece is the system's again */
 
 static volatile i32 g_region_mb = 64, g_region_from_mb = 16;
 static bool g_region_any_host, g_region_tried;
-static u8 *g_region, *g_region_map;      /* the region; per grain 1 where a block has it */
-static u32 g_region_grains, g_region_used, g_region_blocks, g_region_past;
+static u8 *g_region, *g_region_map;      /* the region; what each grain is */
+static bool g_region_pieced;             /* its pieces are the host's own reservations, or can be given back out of one */
+static u32 g_region_grains, g_region_used, g_region_blocks, g_region_past, g_region_gone;
 static u64 g_pixels_live;                /* the pixels in blocks of 1 MB or more now, in the region or not */
 
 void mg_big_set_region(u32 mb, u32 from_mb)
@@ -390,7 +398,62 @@ static bool region_wanted(void) { return g_region_mb > 0 && g_big_high && (sizeo
 /* With the lock held: whether `p` is in the region. */
 static bool region_has(const void *p)
 {
-    return g_region && (const u8 *)p >= g_region && (const u8 *)p < g_region + (size_t)g_region_grains * REGION_GRAIN;
+    return g_region && (const u8 *)p >= g_region && (const u8 *)p < g_region + (size_t)g_region_grains * REGION_GRAIN &&
+           g_region_map[(size_t)((const u8 *)p - g_region) / REGION_GRAIN] != GRAIN_GONE;
+}
+
+/* `size` bytes at `p`, reserved whole, made pieces there: *pieced whether they are. False where another thread took some of the range meanwhile, and nothing of it is reserved any more. */
+static bool region_in_pieces(u8 *p, size_t size, bool *pieced)
+{
+    size_t at;
+    bool had = true;
+    *pieced = true;
+    if (MG_RESERVATION_PARTS || (size & (REGION_PIECE - 1))) {
+        *pieced = MG_RESERVATION_PARTS && !(size & (REGION_PIECE - 1));
+        return true;
+    }
+    mg_mem_hold_places(true);
+    mg_mem_release(p, size);
+    for (at = 0; at < size && mg_mem_reserve_at(p + at, REGION_PIECE) == p + at; at += REGION_PIECE) {}
+    if (at < size) {
+        while (at) mg_mem_release(p + (at -= REGION_PIECE), REGION_PIECE);
+        *pieced = false;
+        had = mg_mem_reserve_at(p, size) == p;
+    }
+    mg_mem_hold_places(false);
+    return had;
+}
+
+/* With the lock held: the whole of the region that is not the system's yet given back, and none there any more. */
+static void region_end(void)
+{
+    const size_t size = (size_t)g_region_grains * REGION_GRAIN;
+    if (!g_region_gone && (!g_region_pieced || MG_RESERVATION_PARTS)) {
+        mg_mem_release(g_region, size);
+    } else {
+        u32 i;
+        for (i = 0; i < g_region_grains; i += PIECE_GRAINS)
+            if (g_region_map[i] != GRAIN_GONE) mg_mem_release(g_region + (size_t)i * REGION_GRAIN, REGION_PIECE);
+    }
+    free(g_region_map);
+    g_region = g_region_map = NULL;
+    g_region_grains = g_region_used = g_region_gone = 0;
+}
+
+/* With the lock held: whether nothing is in the piece that begins at grain `i`, which is there. */
+static bool piece_free(u32 i)
+{
+    u32 k;
+    for (k = 0; k < PIECE_GRAINS && g_region_map[i + k] == GRAIN_FREE; k++) {}
+    return k == PIECE_GRAINS;
+}
+
+/* With the lock held: that piece the system's again. */
+static void piece_give(u32 i)
+{
+    memset(g_region_map + i, GRAIN_GONE, PIECE_GRAINS);
+    g_region_gone += PIECE_GRAINS;
+    mg_mem_release(g_region + (size_t)i * REGION_GRAIN, REGION_PIECE);
 }
 
 /* With the lock held: the region, reserved now where it was not yet (once) and `live` (the app's live big pixels, the next block's with them) is enough. */
@@ -398,12 +461,14 @@ static bool region_ready(u64 live)
 {
     size_t size;
     u8 *p, *map;
+    bool pieced = false;
     if (g_region) return true;
     if (g_region_tried || !region_wanted() || live < ((u64)g_region_from_mb << 20)) return false;
     g_region_tried = true;
     size = (size_t)g_region_mb << 20;
     map = (u8 *)calloc(size / REGION_GRAIN, 1);
     p = map ? (u8 *)mg_mem_reserve_high(size) : NULL;
+    if (p && !region_in_pieces(p, size, &pieced)) p = NULL;
     if (!p) {
         free(map);
         mg_warn("big blocks: no free stretch of %u MB for the bitmaps' region: bitmaps' pixels go where other big blocks go", (unsigned)g_region_mb);
@@ -411,8 +476,9 @@ static bool region_ready(u64 live)
     }
     g_region = p;
     g_region_map = map;
+    g_region_pieced = pieced;
     g_region_grains = (u32)(size / REGION_GRAIN);
-    g_region_used = g_region_blocks = g_region_past = 0;
+    g_region_used = g_region_blocks = g_region_past = g_region_gone = 0;
     mg_info("big blocks: the bitmaps' region, %u MB at %p, reserved now: the app's live bitmaps' pixels in blocks of 1 MB or more come "
             "to %u MB with the next, from %u MB on (the flags bitmap-region-<MB>, 0 for none, and bitmap-region-from-<MB>)", (unsigned)g_region_mb,
             (void *)p, (unsigned)(live >> 20), (unsigned)g_region_from_mb);
@@ -438,7 +504,7 @@ static u8 *region_take(u32 grains)
     }
     if (!best_len) return NULL;
     best_at += best_len - grains;
-    memset(g_region_map + best_at, 1, grains);
+    memset(g_region_map + best_at, GRAIN_USED, grains);
     g_region_used += grains;
     g_region_blocks++;
     return g_region + (size_t)best_at * REGION_GRAIN;
@@ -448,9 +514,17 @@ static u8 *region_take(u32 grains)
 static void region_give(u8 *p, size_t size)
 {
     const u32 at = (u32)((size_t)(p - g_region) / REGION_GRAIN), grains = (u32)(size / REGION_GRAIN);
-    memset(g_region_map + at, 0, grains);
+    u32 i;
+    memset(g_region_map + at, GRAIN_FREE, grains);
     g_region_used -= grains;
     g_region_blocks--;
+    /* (Where what was free went back to the system already: the pieces it leaves empty after it, and all of it with the last block.) */
+    if (!g_region_gone) return;
+    if (!g_region_blocks) {
+        region_end();
+        return;
+    }
+    for (i = at - at % PIECE_GRAINS; i < at + grains; i += PIECE_GRAINS) if (piece_free(i)) piece_give(i);
 }
 
 void *mg_big_alloc_pixels(size_t n, const char *whose)
@@ -510,7 +584,7 @@ bool mg_big_region_stats(u64 *used, u64 *size, u32 *blocks, u32 *past, u64 *larg
             if (i - start > best) best = i - start;
         }
         if (used) *used = (u64)g_region_used * REGION_GRAIN;
-        if (size) *size = (u64)g_region_grains * REGION_GRAIN;
+        if (size) *size = (u64)(g_region_grains - g_region_gone) * REGION_GRAIN;
         if (blocks) *blocks = g_region_blocks;
         if (past) *past = g_region_past;
         if (largest_free) *largest_free = (u64)best * REGION_GRAIN;
@@ -524,10 +598,8 @@ bool mg_big_region_for_tests(u32 mb, u32 from_mb)
     bool done = false;
     mg_lock_acquire(&g_big_lock);
     if (!g_region || !g_region_blocks) {
-        if (g_region) mg_mem_release(g_region, (size_t)g_region_grains * REGION_GRAIN);
-        free(g_region_map);
-        g_region = g_region_map = NULL;
-        g_region_grains = g_region_used = g_region_blocks = g_region_past = 0;
+        if (g_region) region_end();
+        g_region_blocks = g_region_past = 0;
         g_region_tried = false;
         g_region_any_host = mb != 0;
         g_region_mb = mb ? (i32)mb : 64;
@@ -540,29 +612,54 @@ bool mg_big_region_for_tests(u32 mb, u32 from_mb)
 
 bool mg_big_region_give_up(u64 bytes, const char *why)
 {
-    u8 *region = NULL, *map = NULL;
+    u8 *region = NULL;
     size_t size = 0;
     /* (Not waited for: a thread that holds the lock is making or freeing a big block, and may be the one that found no room.) */
     if (!g_region || !mg_lock_try(&g_big_lock)) return false;
     if (g_region && !g_region_blocks && bytes <= (u64)g_region_grains * REGION_GRAIN) {
         region = g_region;
-        map = g_region_map;
         size = (size_t)g_region_grains * REGION_GRAIN;
-        g_region = g_region_map = NULL;
-        g_region_grains = g_region_used = 0;
+        region_end();
     }
     mg_lock_release(&g_big_lock);
     if (!region) return false;
-    mg_mem_release(region, size);
-    free(map);
     mg_info("big blocks: the bitmaps' region, %u MB at %p with nothing in it, given back to the system for %s; bitmaps' pixels go where other "
             "big blocks go from now on", (unsigned)(size >> 20), (void *)region, why ? why : "an allocation");
     return true;
 }
 
+bool mg_big_region_give_free(u64 bytes, const char *why)
+{
+    u32 i, run = 0, best = 0, given = 0, blocks = 0, left = 0;
+    if (!g_region || !mg_lock_try(&g_big_lock)) return false;
+    if (g_region && g_region_pieced) {
+        /* (The largest stretch of pieces nothing is in: worth it only where that holds the allocation.) */
+        for (i = 0; i < g_region_grains; i += PIECE_GRAINS) {
+            run = piece_free(i) ? run + 1 : 0;
+            if (run > best) best = run;
+        }
+        if (best && bytes <= (u64)best * REGION_PIECE) {
+            for (i = 0; i < g_region_grains; i += PIECE_GRAINS)
+                if (piece_free(i)) {
+                    piece_give(i);
+                    given++;
+                }
+        }
+        blocks = g_region_blocks;
+        left = (g_region_grains - g_region_gone) / PIECE_GRAINS;
+        if (given && !blocks) region_end();
+    }
+    mg_lock_release(&g_big_lock);
+    if (!given) return false;
+    mg_info("big blocks: %u MB of the bitmaps' region that nothing was in, %u of them in one stretch, given back to the system for %s; %u MB stay for the %u blocks in "
+            "them, and other bitmaps' pixels go where other big blocks go from now on", (unsigned)given, (unsigned)best, why ? why : "an allocation", (unsigned)left, (unsigned)blocks);
+    return true;
+}
+
 /*
  * Room for an allocation that found none, whoever makes it: the bitmaps' region first, where nothing is in it and it holds
- * the allocation; else the smallest reserve of addresses that does (mg_host.h). And where nothing is left to give, true all
+ * the allocation; else the smallest reserve of addresses that does (mg_host.h); else what nothing is in of the bitmaps'
+ * region, where that holds it. And where nothing is left to give, true all
  * the same if room was given since this thread last asked: two threads' allocations fail together, the first to come here has
  * the last reserve, and the other's block fits what is left of it. Arknights ended so on the HP Elite x3 (0.1.0.974, 30 s after
  * its start): a block of 17 KB of libil2cpp's malloc answered NULL, 0.4 s after the last 48 MB were given back for a block of
@@ -578,7 +675,7 @@ u32 mg_room_given(void) { return (u32)mg_atomic_add(&g_room_given, 0); }
 bool mg_make_room(u64 bytes, const char *why)
 {
     i32 given;
-    if (mg_big_region_give_up(bytes, why) || mg_host_reserve_free_for(bytes, why)) mg_room_note();
+    if (mg_big_region_give_up(bytes, why) || mg_host_reserve_free_for(bytes, why) || mg_big_region_give_free(bytes, why)) mg_room_note();
     given = (i32)mg_room_given();
     if (given == t_room_seen) return false;
     t_room_seen = given;

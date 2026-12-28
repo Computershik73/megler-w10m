@@ -42,6 +42,14 @@
      *  sysconf's _SC_PHYS_PAGES and /proc/meminfo have them: what ActivityManager.getMemoryInfo tells (core/src/drivers/mg_java.c). */
     public static native long memoryLimit();
     public static native long memoryInUse();
+    /** What of memoryLimit() is free: what the process does not use, but no more than the system lets it take before it ends an app
+     *  for want of it, where all programs share the phone's memory (BlackBerry 10; mg_mem_told_free). */
+    public static native long memoryFree();
+    /** A 32-bit process's addresses in all, in megabytes: some 2048 on Windows, 1024 on iOS; 0 in a 64-bit process or where
+     *  they cannot be walked (core/src/drivers/mg_java.c). */
+    public static native int addressSpaceMb();
+    /** The app's own code is about to begin: waits for a shell that began the app before it was ready for it (megler_app_waits). Whether the screen is another than before. */
+    public static native boolean waitForShell();
     public static native int biometricAvailable();
     public static native int biometricVerify(String message);
     public static native void biometricCancel();
@@ -133,6 +141,8 @@
     public static native String[] gmsSplitPaths();
     /** The phone's name servers now, as text, the network's in use first (core: mg_net_dns_servers): android.net.LinkProperties.getDnsServers. */
     public static native String[] dnsServers();
+    /** What went over the app's sockets since its process started: bytes and calls received, bytes and calls sent (android.net.TrafficStats). */
+    public static native long[] traffic();
     /**
      * The phone's bars the app's top window wants hidden -- 1 the status bar, 2 the navigation bar -- and 4 when its status
      * bar is light, so that the bar's icons are to be dark (megler.h, megler_system_bars_host). megler.ViewRoot says it at its
@@ -247,6 +257,11 @@
     public static native boolean writeAppsFile(String name, byte[] bytes);
     /** The picture of that app's icon resource `id` (one its activities name), a PNG; null when there is none. */
     public static native byte[] appResIcon(String packageName, int id);
+    /** A text resource of an APK on disk, in the phone's language, and an icon of it as a PNG: what a file manager shows of an APK file
+     *  (PackageManager.getText and getDrawable with an ApplicationInfo of getPackageArchiveInfo's); null where it has none. The APK
+     *  is open only meanwhile: it may be renamed or deleted at once. */
+    public static native String apkText(String apk, int id);
+    public static native byte[] apkIcon(String apk, int id);
     /** What Megler last wrote of the APK it was handed under `name` (installApk): installs/<name>.txt of the same folder,
      *  "<when>\t<what>\t<why>", UTF-8 -- declined, incompatible, failed or busy; null when it has written nothing. */
     public static native byte[] appInstall(String name);
@@ -282,6 +297,11 @@
     public static native void mediaSessionMetadata(String title, String artist, String album, int[] art, int artWidth, int artHeight);
     /** A switch for trying something on the phone (core: mg_flag): on when a file of that name is in the data folder's flags. */
     public static native boolean flag(String name);
+    /**
+     * Google Play services in a process of their own for an app that needs its addresses (core/src/run/mg_apart.h): 0 whether
+     * this app is to have them so, for they ran out in an earlier run; 1 such a run begins; 2 they run in this process.
+     */
+    public static native boolean gmsApart(int what);
     /** The native property store, shared with bionic's __system_property_* entry points. */
     public static native String systemProperty(String name);
     public static native void setSystemProperty(String name, String value);

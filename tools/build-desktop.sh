@@ -68,6 +68,8 @@ XBOX_BUILD="${MEGLER_APPX_XBOX:-0}"
 [ "$XBOX_BUILD" = 1 ] && OUT="$ROOT/build/desktop-xbox-$ARCH"
 mkdir -p "$OUT/elf" "$OUT/coff" "$OUT/app/coff"
 cd "$ROOT"
+# What the shell calls of the core's is given to it (MEGLER_API): seen here for the tests' program too, which links no shell.
+python tools/shell-calls.py || { echo "the shell of a PC's package would not link (above)" >&2; exit 1; }
 # (clang.exe is handed the ELF's paths as msys writes them, /c/...: tools/build-appx.sh, which calls this, has turned
 # msys's conversion of them off for its own tools. Megler.exe's half turns it off again below.)
 unset MSYS2_ARG_CONV_EXCL
@@ -165,7 +167,7 @@ export MSYS2_ARG_CONV_EXCL="*"
 # mg_kmt_probe.c, the flag mesa-probe's, which Windows 10 Mobile's ARM64 package runs on the phone's Adreno; and
 # mg_tpm_probe.c, the Probe's TPM step, which megler_probe calls; and mg_host_fork_win32.c, fork's copy of the process.)
 HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_fork_win32.c core/src/host/mg_host_common.c core/src/host/mg_host_frame.c core/src/host/win32/mg_core_loader.c
-           core/src/host/win32/mg_crt_bridge.c core/src/host/win32/mg_host_base.c core/src/host/mg_kmt_trace.c
+           core/src/host/win32/mg_crt_bridge.c core/src/host/win32/mg_host_base.c core/src/host/win32/mg_tests_ask.c core/src/host/mg_kmt_trace.c
            core/src/host/mg_kmt_probe.c core/src/host/mg_tpm_probe.c "${GLUE#"$ROOT/"}")
 [ "$WHAT" = tests ] && HOST_SRCS+=(core/src/host/win32/mg_desktop_tests.c)
 # (MEGLER_TESTS_SHELL=1: the shell's own drawing in the test program, Direct2D and DirectWrite, which MG_TEST_DRAWN_BY=shell has a Java app of
@@ -206,6 +208,11 @@ if [ "$TESTS_SHELL" = 1 ]; then
   done
   SHELL_LIBS=(d2d1.lib dwrite.lib windowscodecs.lib dxguid.lib user32.lib gdi32.lib)
 fi
+# What the core's ELF asks of its program has to be in Megler.exe too, which has every one of these files but mg_desktop_tests.c: so nothing
+# of it may be there alone. (A function of the tests was, on 2026-12-27: the test program linked, and none of the desktop packages.)
+names() { "$LLVM/llvm-nm.exe" -j "$1" "$(w "$COFF_OUT/$(grep "$2\.obj$" "$COFF_OUT/objects.list")")" | tr -d '\r' | sort -u; }
+alone="$(comm -12 <(names --undefined-only core_glue) <(names --defined-only mg_desktop_tests))"
+[ -z "$alone" ] || { echo "the core asks for what mg_desktop_tests.c alone has, and Megler.exe has not: $alone" >&2; exit 1; }
 "$LLVM/lld-link.exe" /nologo /machine:$MACHINE /subsystem:console "/out:$(w "$OUT/mg_tests.exe")" "${objs[@]}" \
   bcrypt.lib synchronization.lib ws2_32.lib iphlpapi.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib ${SHELL_LIBS[@]+"${SHELL_LIBS[@]}"}
 echo "built $OUT/mg_tests.exe"

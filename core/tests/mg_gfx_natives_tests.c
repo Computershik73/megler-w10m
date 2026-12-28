@@ -492,6 +492,41 @@ static bool near_word(u32 got, u32 want, int slack)
     return true;
 }
 
+/* The same WebP pictures by libwebp's C alone and by its NEON, where the build has it (webp/mg_webp_config.h): the same to the last bit, at their own size and smaller. */
+static void test_webp_ways(void)
+{
+    static const struct { const u8 *data; size_t size; } files[] = {
+        { k_webp_lossless, sizeof(k_webp_lossless) }, { k_webp_lossy, sizeof(k_webp_lossy) }, { k_webp_lossy_alpha, sizeof(k_webp_lossy_alpha) },
+        { k_webp_anim, sizeof(k_webp_anim) }, { k_webp_anim_part, sizeof(k_webp_anim_part) },
+    };
+    int i, k, same = 0, asked = 0;
+    if (!mg_webp_plain(false)) {
+        say("drawing natives: WebP -- libwebp's C alone in this build");
+        return;
+    }
+    for (i = 0; i < (int)(sizeof(files) / sizeof(files[0])); i++) {
+        int w = 0, h = 0;
+        CHECK(mg_webp_size(files[i].data, files[i].size, &w, &h) && w > 0 && h > 0 && w <= 512 && h <= 512);
+        for (k = 1; k <= 3; k++) {
+            const int tw = (w + k - 1) / k, th = (h + k - 1) / k;
+            const size_t bytes = (size_t)tw * (size_t)th * 4;
+            u8 *a = (u8 *)calloc(1, bytes), *b = (u8 *)calloc(1, bytes);
+            bool first, second;
+            mg_webp_plain(true);
+            first = mg_webp_decode(files[i].data, files[i].size, a, tw, th, tw * 4);
+            mg_webp_plain(false);
+            second = mg_webp_decode(files[i].data, files[i].size, b, tw, th, tw * 4);
+            CHECK(first && second);
+            asked++;
+            if (!memcmp(a, b, bytes)) same++;
+            free(a);
+            free(b);
+        }
+    }
+    say("drawing natives: WebP -- %d of %d readings by NEON the same as by C", same, asked);
+    CHECK_INT(same, asked);
+}
+
 /*
  * WebP pictures are decoded by the core itself, before the shell is asked (webp/mg_webp.h): the stand-in here reads PNG
  * and nothing else, as the phone's decoder reads no WebP. Five small files (tools/webp-fixtures.py), through
@@ -1637,6 +1672,30 @@ static void test_shaders(void)
     call("shLinear", 7, F(0), F(0), F(8), F(0), L(NULL), L(NULL), I(0));
     CHECK_INT(g_stops, 2);
     CHECK(g_colors[0] == 0xFF000000u && g_colors[1] == 0xFF000000u);
+    /*
+     * Android goes between premultiplied colours, the shells between them as they stand (megler.h): a stop of alpha 0 takes
+     * its neighbour's colour, twice at its place between two; an alpha that changes alone, or a colour, needs nothing.
+     */
+    {
+        static const i32 out_and_in[] = { (i32)0xFFFFFFFFu, 0, (i32)0xFF2040FFu }, alone[] = { (i32)0xFFFFFFFFu, 0x00FFFFFF, (i32)0x80FFFFFFu };
+        static const i32 both[] = { (i32)0xFF0000FFu, 0x55FF0000 };
+        call("shLinear", 7, F(0), F(0), F(8), F(0), L(ints(out_and_in, 3)), L(NULL), I(0));
+        CHECK_INT(g_stops, 4);
+        CHECK_HEX(g_colors[0], 0xFFFFFFFFu);
+        CHECK_HEX(g_colors[1], 0x00FFFFFFu);
+        CHECK_HEX(g_colors[2], 0x002040FFu);
+        CHECK_HEX(g_colors[3], 0xFF2040FFu);
+        CHECK(g_positions[0] == 0 && g_positions[1] == 0.5f && g_positions[2] == 0.5f && g_positions[3] == 1);
+        call("shLinear", 7, F(0), F(0), F(8), F(0), L(ints(alone, 3)), L(NULL), I(0));
+        CHECK_INT(g_stops, 3);
+        CHECK(g_colors[0] == 0xFFFFFFFFu && g_colors[1] == 0x00FFFFFFu && g_colors[2] == 0x80FFFFFFu);
+        /* (Half way, alpha AA: blue at FF/2 and red at 55/2 of it, three parts to one.) */
+        call("shLinear", 7, F(0), F(0), F(8), F(0), L(ints(both, 2)), L(NULL), I(0));
+        CHECK_INT(g_stops, 9);
+        CHECK_HEX(g_colors[0], 0xFF0000FFu);
+        CHECK_HEX(g_colors[4], 0xAA4000BFu);
+        CHECK(g_positions[4] == 0.5f);
+    }
     mg_java_gfx_set_host(mg_gfx_standin());
     call("cvFree", 1, J(cv));
     call("bmFree", 1, J(bm));
@@ -2043,6 +2102,45 @@ static void test_paths(void)
             CHECK(segments && segments->u.arr.len == 13 && memcmp(floats_of(segments), box, sizeof(box)) == 0);
             segments = call("pathSegments", 2, L(floats(rect, 6)), I(0)).l;
             CHECK(segments && segments->u.arr.len == 0);
+        }
+        /*
+         * A path of a path (Path.addPath with a matrix or an offset: OP_SUB, its length, its own stream), of any length: all its numbers, and nothing written over what
+         * lies beside it in the heap. The room for the path was only doubled once for however many numbers the added one had: a picture of Lottie's with more than some
+         * 64 curves in a group went past its end, and the Play Store ended with a heap that was not whole seconds after its microphone was drawn (0.1.0.953 to 1027).
+         */
+        {
+            static const int lengths[] = { 1, 26, 27, 28, 63, 64, 65, 172, 1000, 5000 };
+            int k, i, j;
+            for (k = 0; k < (int)MG_COUNT(lengths); k++) {
+                const int curves = lengths[k], own = 3 + 7 * curves, whole = 2 * (2 + own);
+                float *stream = (float *)mg_alloc(sizeof(float) * (size_t)whole), *f = stream;
+                mg_jobj *segments;
+                const float *got;
+                bool same = true;
+                for (j = 0; j < 2; j++) {
+                    *f++ = 15;
+                    *f++ = (float)own;
+                    *f++ = 0;
+                    *f++ = (float)j;
+                    *f++ = 0;
+                    for (i = 0; i < curves; i++) {
+                        *f++ = 3;
+                        *f++ = (float)i;
+                        *f++ = 1;
+                        *f++ = (float)i;
+                        *f++ = 2;
+                        *f++ = (float)(i + 1);
+                        *f++ = (float)j;
+                    }
+                }
+                segments = call("pathSegments", 2, L(floats(stream, whole)), I(whole)).l;
+                CHECK(segments && segments->u.arr.len == 2 * (u32)own);
+                got = segments && segments->u.arr.len == 2 * (u32)own ? floats_of(segments) : NULL;
+                for (j = 0; got && j < 2; j++) same = same && memcmp(got + j * own, stream + 2 + j * (2 + own), sizeof(float) * (size_t)own) == 0;
+                CHECK(got && same);
+                CHECK(mg_test_heap_whole());
+                free(stream);
+            }
         }
         /* Inside or not, by the fill rule: two squares the same way round, and the inner one turned the other way. */
         CHECK(call("pathContains", 5, L(floats(two, 12)), I(12), I(0), F(5), F(5)).z);
@@ -3734,6 +3832,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     mg_java_gfx_stats(&bytes0, &count0);
     test_bitmaps();
     test_webp();
+    test_webp_ways();
     test_native_pictures();
     test_picture_parts();
     test_canvas();

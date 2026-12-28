@@ -552,7 +552,7 @@ static void shared_texture(probe *p, ID3D11Device *d3d, UINT width, UINT height)
         for (i = 0; i < n && i < 0x60; i += 8) {
             char line[160];
             size_t m = (size_t)snprintf(line, sizeof(line), "3.   [%02x]", i);
-            for (j = i; j < i + 8 && j < n && m < sizeof(line); j++) m += (size_t)snprintf(line + m, sizeof(line) - m, " %08x", w[j]);
+            for (j = i; j < i + 8 && j < n && m < sizeof(line); j++) m += mg_put(line + m, sizeof(line) - m, " %08x", w[j]);
             say(p, "%s", line);
         }
         if (n > 0x14 && w[0] == QC_HEADER)

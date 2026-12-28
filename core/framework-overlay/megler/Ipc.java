@@ -1158,6 +1158,22 @@ public final class Ipc {
         t.start();
     }
     private static final int ASK_LATER_MS = 30000;
+    /** The same at once, waited for `ms` at the most: the level that process takes, 0 where it has not said so by then. */
+    static int askNow(String pkg, long ms) {
+        final long began = SystemClock.uptimeMillis();
+        Thread t = new Thread(() -> {
+            Connection c = openNow(pkg, OPEN_MS);
+            if (c != null) c.close();
+        }, "ipc-ask");
+        t.setDaemon(true);
+        t.start();
+        // (It says so as it starts, before it answers.)
+        while (hostLevel(pkg) == 0 && t.isAlive() && SystemClock.uptimeMillis() - began < ms) SystemClock.sleep(50);
+        final int level = hostLevel(pkg);
+        Log.i(TAG, "the process of " + pkg + " asked whether it takes channels, and waited for: " + (level > 0 ? "it does" : "nothing said") + " after "
+            + (SystemClock.uptimeMillis() - began) + " ms");
+        return level;
+    }
 
     /* Whether what is asked of `pkg` is asked in this process after all: Google Play services, once their own process was not to
        be had (MicroG.hostHere). The asks that waited for it are made again here. */

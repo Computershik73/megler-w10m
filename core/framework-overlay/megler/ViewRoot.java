@@ -655,6 +655,12 @@ public final class ViewRoot implements ViewParent {
     public void invalidate() { mDirtyAll = true; if (mOwnerStopped) return; noteDirtier("the window", Float.MAX_VALUE); scheduleFrame(); }
     /** The whole window, for a view of it (one with an animation running: View.meglerDirty). */
     public void invalidate(View cause) { mDirtyAll = true; if (mOwnerStopped) return; noteDirtier(cause.getClass().getName(), Float.MAX_VALUE); scheduleFrame(); }
+    /**
+     * The window's own view invalidated whole (View.meglerDefer): what it draws itself is in no list but the frame's, and what of
+     * that changed is found by the frame walk, against the last frame (Gfx.damage). Apps ask so for a change of any view in it.
+     */
+    public void meglerOwnAsked() { mOwnAsked = true; if (!mOwnerStopped) scheduleFrame(); }
+    private boolean mOwnAsked;
     public void invalidateFromAnyThread() { if (Looper.myLooper() == Looper.getMainLooper()) invalidate(); else mainHandler().post(this::invalidate); }
     /** A rectangle of the window, in its own coordinates (View.meglerDirty), is to be drawn again; nothing when none of it is in the window. */
     public void meglerDirty(RectF box, View cause) {
@@ -1073,7 +1079,7 @@ public final class ViewRoot implements ViewParent {
         for (ViewRoot r : roots) {
             if (r.mRemoved || r.mOwnerStopped) continue;
             final boolean waits = r.mObserver.dispatchOnPreDraw();
-            if (waits) scheduleFrame(); else r.mHeldSince = 0;
+            if (waits) scheduleFrame(); else { r.mHeldSince = 0; r.startTransitions(); }
             if (!waits || !r.heldBack(now)) { any = true; continue; }
             if (r.mCame) continue;
             if (shown == roots) shown = new ArrayList<>(roots);
@@ -1086,6 +1092,21 @@ public final class ViewRoot implements ViewParent {
         Native.frameMark(3, sRedrawn);
     }
 
+    /*
+     * The layout transitions whose views were moved by the layout that is to be drawn (LayoutTransition, by way of ViewGroup.requestTransitionStart): they
+     * begin after it and before the picture, which has the views where they were.
+     */
+    private ArrayList<android.animation.LayoutTransition> mTransitions;
+    public void requestTransitionStart(android.animation.LayoutTransition t) {
+        if (mTransitions == null) mTransitions = new ArrayList<>();
+        if (!mTransitions.contains(t)) mTransitions.add(t);
+    }
+    private void startTransitions() {
+        if (mTransitions == null || mTransitions.isEmpty()) return;
+        ArrayList<android.animation.LayoutTransition> begun = mTransitions;
+        mTransitions = null;
+        for (android.animation.LayoutTransition t : begun) t.startChangingAnimations();
+    }
     /*
      * An OnPreDrawListener that says false holds its window's frame back, as on Android: what was seen last stays -- as an app starts, its splash, which
      * androidx's SplashScreen.setKeepOnScreenCondition keeps so until the app has something to show; it was seen half made. All windows are one picture
@@ -1551,7 +1572,12 @@ public final class ViewRoot implements ViewParent {
             if (r.mDirtyAll) whole = true;
             else if (!r.mDirty.isEmpty()) { sScratch.set(r.mDirty); sScratch.offset(r.mX, r.mY); part.union(sScratch); }
         }
-        for (ViewRoot r : roots) { r.mDirty.setEmpty(); r.mDirtyAll = false; }
+        boolean own = false;
+        for (ViewRoot r : roots) {
+            if (r.mOwnAsked && !r.mRemoved && !r.mOwnerStopped) own = true;
+            r.mDirty.setEmpty();
+            r.mDirtyAll = r.mOwnAsked = false;
+        }
         // The views' display lists that went invalid under valid ones, recorded again before anything is drawn (View, overlaid).
         // A view whose drawing throws is left as far as it got, as when the window is drawn (drawWindows): Telegram's chat
         // list cell throws in its onDraw on every frame here, and the app ended on it once its lists were recorded before
@@ -1582,7 +1608,7 @@ public final class ViewRoot implements ViewParent {
                 // this frame's properties (Gfx.damage): what changed in them is drawn again with what the views asked for.
                 drawWindows(sFrame, roots, sw, sh);
                 handOver();
-                if (Gfx.damage(sFrame.meglerNative(), sw, sh, sDamage, true)) part.union(sDamage[0], sDamage[1], sDamage[2], sDamage[3]);
+                if (Gfx.damage(sFrame.meglerNative(), sw, sh, sDamage, true, own)) part.union(sDamage[0], sDamage[1], sDamage[2], sDamage[3]);
             } else {
                 // (As before the walk: drawn through the part, so that View.drawFromParent skips what lies outside it.)
                 int save = sFrame.save();
@@ -1594,6 +1620,8 @@ public final class ViewRoot implements ViewParent {
             if (!part.intersect(0, 0, sw, sh)) {
                 countDirtier(0, sw * sh);
                 Gfx.dlFree(Gfx.cvEndRecord(sFrame.meglerNative()));      /* nothing visible changed after all: the frame is let go */
+                if (sCheck == 0) sCheck = Native.checkPartial() ? 1 : -1;
+                if (sCheck > 0 && own) { part.setEmpty(); Gfx.frameWait(); checkPart(roots, sw, sh, part); }
                 return;
             }
             countDirtier(part.width() * part.height(), sw * sh);
@@ -1614,7 +1642,7 @@ public final class ViewRoot implements ViewParent {
         // With no window drawn the screen is cleared all the same (drawn, not shown): a frame drawn in part later keeps the rest.
         handOver();
         // (Where every node is, noted for the frames drawn in part after this one.)
-        if (meglerNodeDamage()) Gfx.damage(sFrame.meglerNative(), sw, sh, sDamage, false);
+        if (meglerNodeDamage()) Gfx.damage(sFrame.meglerNative(), sw, sh, sDamage, false, false);
         Gfx.frame(sCanvas.meglerNative(), sScreen.meglerNative(), sFrame.meglerNative(), 0, 0, any ? 0 : -1, 0);
         if (!any && sPresentedAny) Gfx.present(0);
         sPresentedAny = any;
@@ -2121,28 +2149,69 @@ public final class ViewRoot implements ViewParent {
         return took != null;
     }
     /*
+     * The mouse pointer's shape over the app's window: what the view under it says, from its window's root down (View.onResolvePointerIcon), as Android's ViewRootImpl
+     * asks at each of the mouse's moves; told to the shell as it changes (megler_system_host.pointer). And asked again where the mouse is as a view is given another
+     * shape: Chromium's WebView has the shape of what the page shows there -- a hand over a link, a beam over text -- set on itself some time after the move.
+     */
+    private static int sPointer = android.view.PointerIcon.TYPE_DEFAULT;
+    private static boolean sPointing;
+    private static native void nativePointer(int shape);
+    static void pointerMoved(MotionEvent e) {
+        if (sPointing) return;
+        sPointing = true;
+        try {
+            int shape = android.view.PointerIcon.TYPE_DEFAULT;
+            final float x = e.getRawX(), y = e.getRawY();
+            final ViewRoot r = pointed(x, y);
+            if (r != null && r.holds(x, y)) {
+                final MotionEvent l = MotionEvent.obtain(e);
+                l.offsetLocation(-r.mX, -r.mY);
+                final android.view.PointerIcon p = r.mView.onResolvePointerIcon(l, 0);
+                l.recycle();
+                if (p != null) shape = p.getType();
+            }
+            /* (A picture of the app's own: Windows is given none, and has an arrow.) */
+            if (shape != android.view.PointerIcon.TYPE_NULL && shape < android.view.PointerIcon.TYPE_ARROW) shape = android.view.PointerIcon.TYPE_ARROW;
+            if (shape == sPointer) return;
+            sPointer = shape;
+            nativePointer(shape);
+        } finally { sPointing = false; }
+    }
+    /** A view has been given another shape: asked again once what gives it is done, as Android's window manager has the window's next event ask. */
+    public static void pointerAgain() {
+        if (sPointerAsked) return;
+        sPointerAsked = true;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> { sPointerAsked = false; AppRunner.pointerAgain(); });
+    }
+    private static boolean sPointerAsked;
+    /* The window a pointer at (x, y) of the screen is for: the top one there that takes touches, or one that takes all there are (modal). */
+    private static ViewRoot pointed(float x, float y) {
+        for (int i = sRoots.size() - 1; i >= 0; i--) {
+            final ViewRoot r = sRoots.get(i);
+            if (r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE || (r.mLp.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) continue;
+            if (r.holds(x, y) || (r.mLp.flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0) return r;
+        }
+        return null;
+    }
+    private boolean holds(float x, float y) { return x >= mX && y >= mY && x < mX + mW && y < mY + mH; }
+    /*
      * An event that is not a touch: a pointer's (a mouse hovering, its wheel, its buttons) to the window under it that takes
      * touches -- a toast's does not, and one on top took the mouse's every event before -- as Android's InputDispatcher finds
      * a touched window; any other (a joystick's, a game controller's sticks) to the window keys go to, its focused view's.
      */
     public static boolean dispatchGeneric(MotionEvent e) {
-        boolean pointer = e.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER);
-        float x = e.getRawX(), y = e.getRawY();
-        for (int i = sRoots.size() - 1; i >= 0; i--) {
-            ViewRoot r = sRoots.get(i);
-            if (r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE) continue;
-            if (pointer) {
-                if ((r.mLp.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) continue;
-                boolean inside = x >= r.mX && y >= r.mY && x < r.mX + r.mW && y < r.mY + r.mH;
-                boolean modal = (r.mLp.flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0;
-                if (!inside && !modal) continue;
-            } else if (!r.focusable()) continue;
-            if (pointer && e.getActionMasked() == MotionEvent.ACTION_SCROLL) r.ensureTouchMode(true);
-            MotionEvent l = MotionEvent.obtain(e);
-            l.offsetLocation(-r.mX, -r.mY);
-            return r.queueInput(l) || r.mView.dispatchGenericMotionEvent(l);
+        ViewRoot r = null;
+        if (e.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER)) {
+            r = pointed(e.getRawX(), e.getRawY());
+            if (r != null && e.getActionMasked() == MotionEvent.ACTION_SCROLL) r.ensureTouchMode(true);
+        } else for (int i = sRoots.size() - 1; r == null && i >= 0; i--) {
+            final ViewRoot w = sRoots.get(i);
+            if (!w.mOwnerStopped && w.mView.getVisibility() == View.VISIBLE && w.focusable()) r = w;
         }
-        return false;
+        if (r == null) return false;
+        MotionEvent l = MotionEvent.obtain(e);
+        l.offsetLocation(-r.mX, -r.mY);
+        return r.queueInput(l) || r.mView.dispatchGenericMotionEvent(l);
     }
     private static android.app.Activity activityOf(android.content.Context c) {
         while (c instanceof android.content.ContextWrapper) {

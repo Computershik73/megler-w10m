@@ -116,6 +116,18 @@ public final class Installs {
 
     // ---- PackageInstaller's sessions
 
+    /*
+     * Parts of Google's own Android that the Play Store brings to a phone by itself, while it is charged and on Wi-Fi, with nobody asking for them: the
+     * verifier of developers, the one of contacts' keys, SafetyCore, and what augmented reality stands on. No app here has a use for them: the first three
+     * are asked by Android's own package manager and Google's Messages, the last wants a phone its cameras were measured for. Each was downloaded, some ten
+     * megabytes, and then Megler's installer came over the store the user was looking at, three times in a row (HP Elite x3, 2026-12-27). So the store
+     * is told as it makes a session that this phone takes none of them, in the words Android has where installing is forbidden, and downloads nothing.
+     * Another store, where somebody has picked one, gets its session.
+     */
+    private static final java.util.List<String> UNASKED = java.util.Arrays.asList("com.google.android.verifier", "com.google.android.contactkeys", "com.google.android.safetycore", "com.google.ar.core");
+    /** Whether `store` would install `packageName` with nobody asking for it, and nobody here having a use for it. */
+    public static boolean unasked(String store, String packageName) { return "com.android.vending".equals(store) && UNASKED.contains(packageName); }
+
     /** A session: its folder (sessions), the files written into it, what it was made for. */
     public static final class Session {
         final int id;
@@ -164,6 +176,10 @@ public final class Installs {
     public static synchronized int create(String packageName, boolean inherit) {
         restore();
         Context app = AppRunner.application();
+        if (app != null && unasked(app.getPackageName(), packageName)) {
+            android.util.Log.i("Megler", "install: no session for " + packageName + ", which the Play Store brings by itself and no app here has a use for");
+            throw new SecurityException("User restriction prevents installing");
+        }
         int id = sNext++;
         File dir = new File(app != null ? sessions(app) : new File("/data/local/tmp"), "megler-session-" + id);
         deleteTree(dir);
@@ -251,6 +267,7 @@ public final class Installs {
                 org.json.JSONObject o = new org.json.JSONObject(new String(bytes, java.nio.charset.StandardCharsets.UTF_8));
                 long made = o.optLong("made");
                 if (System.currentTimeMillis() - made > MAX_AGE_MS) continue;
+                if (unasked(app.getPackageName(), o.optString("package", null))) { deleteTree(dir); continue; }
                 Session s = new Session(id, dir, o.has("package") ? o.getString("package") : null, o.optBoolean("inherit"));
                 s.made = made;
                 org.json.JSONArray w = o.optJSONArray("written");

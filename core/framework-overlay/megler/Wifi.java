@@ -70,6 +70,8 @@ public final class Wifi {
     private static int sState = -1;
     private static long sStateAt;
     private static WifiInfo sConnection;
+    private static boolean sConnectionLocated, sConnectionWifi;
+    private static int sConnectionIp;
     private static long sConnectionAt = Long.MIN_VALUE / 2;
     private static int sSaid;
     private static final java.util.HashSet<String> sSaidOnce = new java.util.HashSet<>();
@@ -95,7 +97,7 @@ public final class Wifi {
         say(what);
     }
 
-    /** What was known of the state and the connection forgotten: the radio was turned, or a network joined. */
+    /** What was known of the state and the connection forgotten: the radio was turned, a network joined, or the phone's network is another. */
     public static void forget() {
         synchronized (LOCK) {
             sState = -1;
@@ -375,20 +377,23 @@ public final class Wifi {
     }
 
     /**
-     * WifiManager.getConnectionInfo: the network the phone is connected to, with its name, BSSID, signal and channel where the
-     * app may have the location (Android 8.1's rule), else as Android tells an app without it; `ip` its address.
+     * WifiManager.getConnectionInfo: the network the phone is connected to, with its signal, channel, standard and rates; its name, its BSSID
+     * and its network id only where the app may have the location (Android 8.1's rule: WifiInfo's copy for an app without it leaves those
+     * three out and nothing else). `ip` its address. An app without it was told a made-up 2437 MHz: XStreaming showed "2.4 GHz" on a 5 GHz
+     * network (issue #161). Where the shell knows of no connection, one with nothing known of it if the Internet goes over Wi-Fi (`wifi`),
+     * else none.
      */
-    public static WifiInfo connection(int ip) {
-        if (refusal() != null) return WifiInfo.meglerConnected(ip);
+    public static WifiInfo connection(int ip, boolean wifi) {
+        boolean located = refusal() == null;
         long now = SystemClock.elapsedRealtime();
         synchronized (LOCK) {
-            if (sConnection != null && now - sConnectionAt < CONNECTION_MS && sConnection.getIpAddress() == ip) return sConnection;
+            if (sConnection != null && now - sConnectionAt < CONNECTION_MS && sConnectionIp == ip && sConnectionWifi == wifi && sConnectionLocated == located) return sConnection;
         }
         long[] meta = new long[WifiNative.M_SIZE];
-        Object[] c = WifiNative.connection(meta);
+        Object[] c = WifiNative.connection(meta, located);
         WifiInfo w;
         if (c == null) {
-            w = WifiInfo.meglerConnected(ip);
+            w = wifi ? WifiInfo.meglerConnected(ip) : WifiInfo.meglerDisconnected();
         } else {
             int[] v = (int[]) c[2];
             byte[] octets = java.util.Arrays.copyOfRange((byte[]) c[1], 0, Math.max(0, Math.min(32, v[WifiNative.I_SSID_SIZE])));
@@ -396,11 +401,27 @@ public final class Wifi {
             w = WifiInfo.meglerConnected(ip, WifiSsid.fromBytes(octets), bssid != 0 ? mac(bssid) : "02:00:00:00:00:00", v[WifiNative.I_RSSI],
                                          v[WifiNative.I_FREQUENCY], standard(v[WifiNative.I_PHY]), v[WifiNative.I_RX_MBPS], v[WifiNative.I_TX_MBPS]);
         }
+        if (!located && (c != null || wifi)) w.meglerUnlocated();
         synchronized (LOCK) {
+            sConnectionLocated = located;
+            sConnectionWifi = wifi;
+            sConnectionIp = ip;
             sConnection = w;
             sConnectionAt = now;
         }
         return w;
+    }
+
+    /**
+     * NetworkCapabilities.getTransportInfo of the phone's Wi-Fi network, which Android 12 and later have in place of getConnectionInfo: what that says,
+     * a copy, without the network's name, BSSID and id unless a callback asked for them (`located`, FLAG_INCLUDE_LOCATION_INFO) and the app may have them.
+     * Null where there is no app yet to ask for.
+     */
+    public static WifiInfo transportInfo(boolean located) {
+        android.content.Context app = android.app.ActivityThread.currentApplication();
+        WifiManager wifi = app != null ? (WifiManager) app.getSystemService(android.content.Context.WIFI_SERVICE) : null;
+        WifiInfo w = wifi != null ? wifi.getConnectionInfo() : null;
+        return w == null ? null : w.makeCopy(located ? android.net.NetworkCapabilities.REDACT_NONE : android.net.NetworkCapabilities.REDACT_FOR_ACCESS_FINE_LOCATION);
     }
 
     /** For megler.LocationService: how many scans Google Play services' own code asked for, and when the last (elapsedRealtime; -1: none). */

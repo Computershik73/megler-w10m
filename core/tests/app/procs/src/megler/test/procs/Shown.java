@@ -71,6 +71,7 @@ abstract class Shown extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == 2) {
             Log.i("ProcsTest", who() + " heard Broken: " + result + " " + data);
+            threadsAtOnce(4, 250);
             startService(new Intent(this, Near.class).putExtra("show", true));
             startService(new Intent(this, FarService.class).putExtra("show", true));
             exiting();
@@ -81,6 +82,40 @@ abstract class Shown extends Activity {
         Log.i("ProcsTest", who() + " pids differ=" + (data != null && data.getIntExtra("pid", -1) > 0 && data.getIntExtra("pid", -1) != android.os.Process.myPid()));
         Log.i("ProcsTest", who() + " providers after " + other().getSimpleName() + " removed its: " + App.providers());
         startActivityForResult(new Intent(this, Broken.class), 2);
+    }
+
+    /*
+     * Threads made by several threads at the same time, `each` by each, while two others look for a security provider: for either Megler looks whose code asks, by the class
+     * loader on the stack, which is the same for them all. A maker's reference to it went as a looker's call ended, and ART ended the app: "accessed deleted Global", in
+     * Thread.nativeCreate (the Play Store, 2026-12-28). This activity waits for them: nothing else of the test's goes by time meanwhile.
+     */
+    private void threadsAtOnce(int makers, int each) {
+        final java.util.concurrent.atomic.AtomicInteger ran = new java.util.concurrent.atomic.AtomicInteger(), found = new java.util.concurrent.atomic.AtomicInteger();
+        final java.util.concurrent.atomic.AtomicBoolean made = new java.util.concurrent.atomic.AtomicBoolean();
+        final Thread[] all = new Thread[makers], lookers = new Thread[2];
+        for (int k = 0; k < lookers.length; k++) {
+            lookers[k] = new Thread(() -> {
+                while (!made.get()) try { java.security.MessageDigest.getInstance("SHA-256"); found.incrementAndGet(); }
+                catch (java.security.NoSuchAlgorithmException e) { return; }
+            });
+            lookers[k].start();
+        }
+        for (int k = 0; k < makers; k++) {
+            all[k] = new Thread(() -> {
+                for (int n = 0; n < each; n++) {
+                    final Thread t = new Thread(ran::incrementAndGet);
+                    t.start();
+                    try { t.join(); } catch (InterruptedException e) { return; }
+                }
+            });
+            all[k].start();
+        }
+        try {
+            for (Thread t : all) t.join();
+            made.set(true);
+            for (Thread t : lookers) t.join();
+        } catch (InterruptedException e) { return; }
+        Log.i("ProcsTest", who() + " threads at once: " + ran.get() + " of " + makers * each + ", providers found meanwhile: " + (found.get() > 0));
     }
 
     /*

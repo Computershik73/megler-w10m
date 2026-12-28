@@ -280,7 +280,7 @@ static void ensure_list(void)
         info[i].name[sizeof(info[i].name) - 1] = 0;
         info[i].vendor[sizeof(info[i].vendor) - 1] = 0;
         make_sensor(&list[count], &k_kinds[k], &info[i]);
-        if (at + 40 < sizeof(names)) at += (size_t)snprintf(names + at, sizeof(names) - at, "%s%s", count ? ", " : "", list[count].string_type + 15);
+        if (at + 40 < sizeof(names)) at += mg_put(names + at, sizeof(names) - at, "%s%s", count ? ", " : "", list[count].string_type + 15);
         count++;
     }
     mg_lock_acquire(&g_lock);

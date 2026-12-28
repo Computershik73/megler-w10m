@@ -294,7 +294,7 @@ int mg_fs_host_fonts(const char *guest_root, const char *list, const char *made,
     usable = (mg_fs_font *)mg_alloc((size_t)count * sizeof(*usable));
     memcpy(out, xml, head);
     n = head;
-    n += (size_t)snprintf(out + n, cap - n, "    <!-- The host's own fonts (megler_run_config.host_fonts). -->\n");
+    n += mg_put(out + n, cap - n, "    <!-- The host's own fonts (megler_run_config.host_fonts). -->\n");
     for (i = 0; i < count; i++) {
         const mg_fs_font *f = &fonts[i];
         const char *ext;
@@ -304,11 +304,11 @@ int mg_fs_host_fonts(const char *guest_root, const char *list, const char *made,
         guest = mg_sprintf("%s/fonts/host/%d%s", guest_root, used, ext);
         mount_put(guest, f->path, MOUNT_READ_ONLY | MOUNT_HOST_FILE);
         free(guest);
-        n += (size_t)snprintf(out + n, cap - n, "    <family lang=\"%s\">\n        <font weight=\"400\" style=\"normal\"", f->langs);
-        if (f->index) n += (size_t)snprintf(out + n, cap - n, " index=\"%d\"", f->index);
-        n += (size_t)snprintf(out + n, cap - n, ">host/%d%s</font>\n    </family>\n", used, ext);
+        n += mg_put(out + n, cap - n, "    <family lang=\"%s\">\n        <font weight=\"400\" style=\"normal\"", f->langs);
+        if (f->index) n += mg_put(out + n, cap - n, " index=\"%d\"", f->index);
+        n += mg_put(out + n, cap - n, ">host/%d%s</font>\n    </family>\n", used, ext);
         if (said && said_n + 2 < said_size)
-            said_n += (size_t)snprintf(said + said_n, said_size - said_n, "%s%s", used ? ", " : "", f->langs);
+            said_n += mg_put(said + said_n, said_size - said_n, "%s%s", used ? ", " : "", f->langs);
         if (said && said_n >= said_size) said_n = said_size - 1;
         usable[used++] = *f;
     }
@@ -1314,8 +1314,10 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * and one renderer process serves every tab: each copy of libchrome.so is 100 MB of the 2 GB of addresses a process has on
  * the phone, which have room for two beside the rest and hardly for a third.
  *
- * And no site of its own process: --disable-site-isolation-trials, the partial site isolation Android's Chrome leaves out
- * on a phone under 1900 MB. On the HP Elite x3 (3.2 GB) Chrome locked its renderer to a site that sent
+ * And no site of its own process: --disable-site-isolation-for-policy, the partial site isolation Android's Chrome leaves out
+ * on a phone under 1900 MB. (Chromium has a second name for the same, --disable-site-isolation-trials, for a user who sets it in
+ * about:flags: with it each start of Chrome said "You are using an unsupported feature flag ... Stability and security will
+ * suffer", up to 0.1.0.989. The user set nothing.) On the HP Elite x3 (3.2 GB) Chrome locked its renderer to a site that sent
  * Cross-Origin-Opener-Policy (Google's search, DuckDuckGo's) or where a password was typed, and the limit of one renderer
  * gives way to that lock: the next site had a process started for it past the limit, whose copy of libchrome.so found no
  * 101 MB of addresses left in one piece (0.1.0.794: browserbench.org from DuckDuckGo's results, "no address space for 101
@@ -1329,7 +1331,7 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  *
  * On a 64-bit Megler (ARM64, x64: Windows 10 Mobile's ARM64 builds, a PC) every Chromium-based app has its renderer in a
  * process of its own so (chromium_processes), with Chrome's --in-process-gpu, --renderer-process-limit=1 and
- * --disable-site-isolation-trials but not its low-end mode: its addresses are no limit there, and a single process fails
+ * --disable-site-isolation-for-policy but not its low-end mode: its addresses are no limit there, and a single process fails
  * Chromium's own checks. Microsoft Edge's renderer, on a thread of the browser's, added an observer to a registry of the
  * browser's as its first navigation committed (RenderFrameImpl::DidCommitNavigation, a function-local static's first use),
  * and Chromium's ObserverList::AddObserver checked that it was the registry's own sequence: brk at libchrome.so+0x6d5b5f8
@@ -1677,11 +1679,12 @@ static char *synthetic(const char *g, size_t *size)
         tb_add(&t, "Hardware\t: Qualcomm Technologies, Inc MSM\nRevision\t: 0000\nSerial\t\t: 0000000000000000\n");
 #endif
     } else if (!strcmp(g, "/proc/meminfo")) {
-        u64 limit = mg_mem_told(), used = mg_mem_usage(); /* (the flag memory-<MB>'s, else the process's limit) */
+        u64 limit = mg_mem_told(), left;                  /* (the flag memory-<MB>'s, else the process's limit) */
         if (!limit) limit = 1024ull * 1024 * 1024;
+        left = mg_mem_told_free(limit);
         tb_add(&t, "MemTotal:       %u kB\nMemFree:        %u kB\nMemAvailable:   %u kB\nBuffers:        0 kB\nCached:         0 kB\n"
                    "SwapTotal:      0 kB\nSwapFree:       0 kB\n",
-               (unsigned)(limit >> 10), (unsigned)((limit > used ? limit - used : 0) >> 10), (unsigned)((limit > used ? limit - used : 0) >> 10));
+               (unsigned)(limit >> 10), (unsigned)(left >> 10), (unsigned)(left >> 10));
     } else if (!strcmp(g, "/proc/self/maps") || !strcmp(g, "/proc/self/smaps")) {
         const bool details = g[11] == 's';
         maps_text(&t, details);
@@ -1885,9 +1888,9 @@ static char *synthetic(const char *g, size_t *size)
         const int level = mg_egl_angle_level_ahead();
         const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
         if (chrome_itself())
-            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials --enable-low-end-device-mode%s%s\n",
+            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy --enable-low-end-device-mode%s%s\n",
                    mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth);
-        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials%s\n", depth);
+        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy%s\n", depth);
         else tb_add(&t, "chrome --single-process --in-process-gpu%s\n", depth);
     } else {
         return NULL;
@@ -2797,6 +2800,7 @@ static int g_open(const char *path, int flags, int mode)
     mg_stat st;
     int fd, err = 0, hf = 0, acc = flags & G_O_ACCMODE, mf;
     (void)mode;
+    MG_VFORK_CALL();
     mg_trace("open(%s, 0x%x)", path ? path : "(null)", (unsigned)flags);
     if (path && *path) open_counted(path);
     if (!path || !*path) {
@@ -2921,6 +2925,7 @@ static int g_open(const char *path, int flags, int mode)
             mg_set_errno(why);
             return -1;
         }
+        if ((flags & G_O_TRUNC) && acc && existed && o->type == OBJ_FILE && mg_mem_file_copies()) mg_mem_file_cut(o);
         /* What its watches and its directory's are told (inotify, below): a file made, one emptied by O_TRUNC, the open. */
         if (g_ino_watches) {
             if (o->type == OBJ_FILE && (flags & G_O_CREAT) && !existed) ino_path(g, G_IN_CREATE, 0, false);
@@ -2993,6 +2998,7 @@ static int g_close(int fd)
 {
     gobj *o;
     bool unavailable;
+    MG_VFORK_CALL();
     io_init();
     if (fd < 0 || fd >= MAX_FDS) {
         mg_set_errno(GE_BADF);
@@ -3823,6 +3829,11 @@ bool mg_fd_held_same(const void *a, const void *b)
     const gobj *x = (const gobj *)a, *y = (const gobj *)b;
     return x == y || (x && y && x->type == OBJ_FILE && y->type == OBJ_FILE && x->ino == y->ino && x->path && y->path && !strcmp(x->path, y->path));
 }
+u64 mg_fd_held_key(const void *held)
+{
+    const gobj *o = (const gobj *)held;
+    return o && o->type == OBJ_FILE ? (u64)o->ino : (u64)(mg_addr)o;
+}
 void mg_fd_let_go(void *held)
 {
     if (held) fd_put((gobj *)held);
@@ -3952,12 +3963,32 @@ static gssize g_vmsplice(int fd, const g_iovec *iov, gulong count, unsigned flag
     return -1;
 }
 
+/*
+ * lseek. One with a `whence` Linux does not know is refused (EINVAL) and the position stays where it was: TikTok's player asks
+ * a file with some of its own (lseek64(fd, 0, 0x7000)), and goes on reading. Taken for SEEK_SET or SEEK_END, as every one but
+ * 0 and 1 was, that put the file's beginning, or nothing, where its next 32 KB belonged: the videos it plays from its own
+ * files right after its start broke off in a second, sound and picture ("NAL Fbit wrong", "Too large remapped id").
+ * SEEK_DATA (3) and SEEK_HOLE (4) are answered as for a file without holes, which Linux allows any file system.
+ */
 i64 mg_fd_seek(int fd, i64 offset, int whence)
 {
     i64 r = -1;
     int err = 0;
     WITH_FD(fd, o, -1)
-    if (o->type == OBJ_FILE) {
+    if ((whence == 3 || whence == 4) && (o->type == OBJ_FILE || o->type == OBJ_MEM)) {
+        mg_stat st;
+        const u64 size = o->type == OBJ_MEM ? (u64)o->mem_size : mg_file_stat(o->file, &st) ? st.size : 0;
+        if ((u64)offset >= size) {
+            mg_set_errno(GE_NXIO);
+            fd_put(o);
+            return -1;
+        }
+        if (whence == 4) offset = (i64)size;
+        whence = 0;
+    }
+    if (whence < 0 || whence > 4) {
+        mg_set_errno(GE_INVAL);
+    } else if (o->type == OBJ_FILE) {
         r = mg_file_seek(o->file, offset, whence, &err);
         if (r < 0) mg_set_errno(mg_errno_of(err));
     } else if (o->type == OBJ_MEM) {
@@ -4174,6 +4205,18 @@ void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *ma
     return p;
 }
 
+/* (The view's length is whole pages: what the file has not of its last one is zero in it.) */
+bool mg_fd_file_map_own(int fd, u64 offset, size_t len, void *at)
+{
+    bool made = false;
+    mg_stat st;
+    WITH_FD(fd, o, false)
+    if (o->type == OBJ_FILE && (o->flags & G_O_ACCMODE) != 1 && mg_file_stat(o->file, &st) && view_bytes(&st, offset, len) != 0)
+        made = mg_file_map_own(o->file, offset, MG_ALIGN_UP(len, (size_t)MG_PAGE), at);
+    fd_put(o);
+    return made;
+}
+
 bool mg_fd_file_map_over(int fd, u64 offset, size_t len, void *at)
 {
     bool made = false;
@@ -4264,6 +4307,7 @@ static int g_ftruncate64(int fd, i64 size)
         mg_set_errno(mg_errno_of(err));
     } else {
         r = 0;
+        if (mg_mem_file_copies()) mg_mem_file_cut(o);
     }
     if (!r && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
     fd_put(o);
@@ -7151,8 +7195,10 @@ static i32 ino_read(gobj *o, void *buf, u32 n)
 
 static int g_dup_at(int fd, int at_least, bool cloexec)
 {
-    gobj *o = fd_get(fd);
+    gobj *o;
     int nfd;
+    MG_VFORK_CALL();
+    o = fd_get(fd);
     if (!o) {
         mg_set_errno(GE_BADF);
         return -1;
@@ -7174,6 +7220,7 @@ static int g_dup(int fd) { return g_dup_at(fd, 0, false); }
 static int g_dup3(int fd, int nfd, int flags)
 {
     gobj *o, *old;
+    MG_VFORK_CALL();
     if (nfd < 0 || nfd >= MAX_FDS) {
         mg_set_errno(GE_BADF);
         return -1;

@@ -1123,6 +1123,7 @@ private:
                                      listItem("Pedro1234-code", t("settings.thanks.pedro")),
                                      listItem("airisu-dev", t("settings.thanks.airisu")),
                                      listItem("Starkka15", t("settings.thanks.starkka")),
+                                     listItem("A-BenLi06", t("settings.thanks.benli")),
                                      listItem(t("settings.thanks.testers"), t("settings.thanks.testers.names", {{"names", "wukenadela, DimaSWE, JOHN-decm, Jevil7452, Xaker-USSR, dascaluvlad01-ux, msydh, sur-f0x"}}))}));
             add(column, developerSection());
 

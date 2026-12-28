@@ -3,6 +3,8 @@
  *
  *   megler-helper install NAME...   /var/mobile/Library/Megler/separate/NAME.app -> /Applications/NAME.app
  *   megler-helper remove NAME...    /Applications/NAME.app taken away
+ *   megler-helper update FILE       a newer Megler installed (dpkg -i): FILE only Megler_<version>_iOS.deb in
+ *                                   /var/mobile/Library/Megler/ota, and only Megler's own package (app/ios/MGOta.h)
  *
  * then uicache, as mobile, so that SpringBoard shows what changed. Megler runs as mobile, and /Applications is root's:
  * the package installs this program setuid root (postinst). So it does as little as it can as root and trusts nothing it
@@ -24,6 +26,9 @@
 #define APPS "/Applications"
 #define MEGLER "/Applications/Megler.app/Megler"
 #define MOBILE 501
+/* Megler's own updates, downloaded and checked there by Megler (app/ios/MGOta.h). */
+#define OTA "/var/mobile/Library/Megler/ota/"
+#define PACKAGE "ru.computershik.megler"
 
 static int name_ok(const char *name)
 {
@@ -123,6 +128,65 @@ static int uninstall(const char *name)
     return 0;
 }
 
+/* A program run as root and waited for, its standard output in `out` (NULL: as it is); its exit status, or -1. */
+static int run(const char *const argv[], char *out, size_t size)
+{
+    int fds[2] = { -1, -1 }, status = -1;
+    pid_t pid;
+    if (out && pipe(fds) != 0) return -1;
+    pid = fork();
+    if (pid == 0) {
+        if (out) {
+            dup2(fds[1], 1);
+            close(fds[0]);
+            close(fds[1]);
+        }
+        execv(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    if (out) {
+        size_t n = 0;
+        ssize_t r;
+        close(fds[1]);
+        while (pid > 0 && n + 1 < size && (r = read(fds[0], out + n, size - 1 - n)) > 0) n += (size_t)r;
+        out[n] = 0;
+        close(fds[0]);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) < 0) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+/*
+ * A newer Megler installed over this one (dpkg -i): only a file Megler downloaded into its folder of updates and checked
+ * against GitHub's SHA-256 (app/ios/MGOta.m), named as a release names Megler for iOS (Megler_<version>_iOS.deb), and only
+ * Megler's own package -- dpkg-deb asked its name first -- so that the helper installs nothing else as root.
+ */
+static int update(const char *path)
+{
+    const char *name = strrchr(path, '/');
+    char package[256];
+    struct stat st;
+    const char *const ask[] = { "/usr/bin/dpkg-deb", "-f", path, "Package", NULL };
+    const char *const install[] = { "/usr/bin/dpkg", "-i", path, NULL };
+    size_t n;
+    name = name ? name + 1 : path;
+    if (strncmp(path, OTA, strlen(OTA)) || strchr(path + strlen(OTA), '/') || strstr(path, "..") || strncmp(name, "Megler_", 7) ||
+        (n = strlen(name)) < 16 || strcmp(name + n - 8, "_iOS.deb") || lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        fprintf(stderr, "megler-helper: not an update of Megler's: %s\n", path);
+        return -1;
+    }
+    if (run(ask, package, sizeof(package)) != 0 || strcmp(strtok(package, "\r\n") ?: "", PACKAGE)) {
+        fprintf(stderr, "megler-helper: %s is not Megler's package\n", name);
+        return -1;
+    }
+    if (run(install, NULL, 0) != 0) {
+        fprintf(stderr, "megler-helper: dpkg did not install %s\n", name);
+        return -1;
+    }
+    printf("installed %s\n", name);
+    return 0;
+}
+
 /* uicache as the user mobile, as it is meant to run, waited for. */
 static void refresh(void)
 {
@@ -140,8 +204,8 @@ static void refresh(void)
 int main(int argc, char **argv)
 {
     int i, failed = 0, install_mode;
-    if (argc < 3 || (strcmp(argv[1], "install") && strcmp(argv[1], "remove"))) {
-        fprintf(stderr, "usage: megler-helper install|remove Megler-NAME...\n");
+    if (argc < 3 || (strcmp(argv[1], "install") && strcmp(argv[1], "remove") && strcmp(argv[1], "update"))) {
+        fprintf(stderr, "usage: megler-helper install|remove Megler-NAME... | update Megler_VERSION_iOS.deb\n");
         return 2;
     }
     if (setuid(0) != 0 || setgid(0) != 0) {
@@ -149,6 +213,11 @@ int main(int argc, char **argv)
         return 1;
     }
     umask(022);
+    if (!strcmp(argv[1], "update")) {
+        failed = argc != 3 || update(argv[2]) != 0;
+        refresh();
+        return failed ? 1 : 0;
+    }
     install_mode = !strcmp(argv[1], "install");
     for (i = 2; i < argc; i++) {
         if (!name_ok(argv[i])) {

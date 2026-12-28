@@ -404,13 +404,16 @@ public class Main extends Activity {
                     + "; surface=1 told=4 first=ffff0000 newest=ff604020 third=-30002; quiet=4; gone=1").equals(detail);
         });
         // Native code's decoders and media files (libmediandk's AMediaCodec and AMediaExtractor), as VLC, Unity's films and FFmpeg have
-        // them: a film's pictures as bytes, on a surface and from callbacks, a sound, a file through a reader of its own (jni/nmedia.c).
+        // them: a film's pictures as bytes, on a surface and from callbacks, a sound, a file through a reader of its own; and an encoder, as
+        // a game that records itself has it (jni/nmedia.c).
         step("native-media", () -> {
             detail = Media.run(getAssets(), getCacheDir());
-            return detail.startsWith("open=0 tracks=1 video/avc 64x48 ") && detail.contains(" csd=1 rate=23.5 sample=0,1,1; c2.megler.avc.decoder encoder=0 buffers=0: 90 of 90, ended=1 formats=1 colour=21 64x48 64x48")
+            return detail.startsWith("open=0 tracks=1 video/avc 64x48 ") && detail.contains(" csd=1 rate=23.5 sample=0,1,1; c2.megler.avc.decoder encoder=0: 5 units, 1 key, config=1 csd=1 ended=1 buffers=0: 90 of 90, ended=1 formats=1 colour=21 64x48 64x48")
                     && detail.contains("; surface=0: 90, ended=1 colour=7f000789; called back=0: 90 of 90, ended=1 formats=1 errors=0; own reader=0: 90 samples, read=1, after=-1; written=0: 90; sound=0: audio/mp4a-latm ")
                     && detail.contains(", bytes, ended=1; threads=3, read 90 of 64x48 turned 90; shown ") && detail.endsWith(", the last 64x48 grey");
         });
+        // OpenSL ES's recorder, for an app that may record and one that may not (jni/recorder.c): 9 is SL_RESULT_CONTENT_UNSUPPORTED.
+        step("recorder-permission", () -> "0 9 0".equals(detail = Recorder.asked()));
         step("direct-buffer", () -> {
             ByteBuffer mine = ByteBuffer.allocateDirect(16);
             mine.put(0, (byte) 5);

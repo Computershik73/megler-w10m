@@ -38,7 +38,8 @@ static void test_gc_census(void)
 {
     static held h;
     mg_dvm_gc_result r;
-    mg_jobj *global, *outer, *inner, *interior_of;
+    static mg_jobj *global;                 /* (a root, and roots stay: the collections of the tests after this one read it) */
+    mg_jobj *outer, *inner, *interior_of;
     /* The garbage's addresses where no scan looks: the C library's heap. */
     mg_addr *garbage = (mg_addr *)malloc(sizeof(mg_addr) * 100);
     volatile mg_addr interior;
@@ -1120,7 +1121,9 @@ again:
     CHECK(n.most_addresses <= n.live * 3 + (32u << 20));
     /*
      * What lived let go, its thread gone: the arenas left empty past what the budget keeps (two budgets of spare blocks, 16 MB
-     * at the least here, and 8 MB more) go back to the host, their addresses too.
+     * at the least here, and 8 MB more) go back to the host, their addresses too. (Over what lived before it: a word left on
+     * this thread's stack by the test before, the census of the live objects, kept its 40 MB once -- qemu-arm, 2026-12-27:
+     * "42.7 MB live (42.7 before it), the arenas' addresses 60 MB, 0 more given back" -- and 60 MB is then no more than is kept.)
      */
     CHECK(mg_dvm_gc("test near live, let go", &r));
     mg_dvm_heap_stats(&gone);
@@ -1128,7 +1131,7 @@ again:
         (double)n.live0 / 1048576.0, (unsigned)(gone.addresses >> 20), (unsigned)(gone.released - n.after.released));
     CHECK(n.live > n.live0 && r.live_bytes < n.live && n.live - r.live_bytes > (n.live - n.live0) / 4 * 3);
     CHECK(gone.addresses <= n.after.addresses);
-    CHECK(gone.released > n.after.released || n.after.addresses <= (40u << 20));
+    CHECK(gone.released > n.after.released || n.after.addresses <= n.live0 + (40u << 20));
 }
 
 /*

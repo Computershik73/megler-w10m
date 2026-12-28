@@ -43,6 +43,8 @@
 #include <dlfcn.h>
 #include <pthread.h>
 
+#include "../../core/src/host/darwin/mg_darwin_malloc.h"
+
 typedef int EGLint;
 typedef unsigned EGLBoolean, EGLenum;
 
@@ -55,6 +57,10 @@ typedef unsigned EGLBoolean, EGLenum;
 #define EGL_BAD_CONTEXT 0x3006
 #define EGL_BAD_DISPLAY 0x3008
 #define EGL_BAD_MATCH 0x3009
+#define EGL_BAD_DEVICE_EXT 0x322B
+#define EGL_GL_TEXTURE_LEVEL_KHR 0x30BC
+#define EGL_GL_TEXTURE_2D_KHR 0x30B1
+#define EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE 0x3200
 #define EGL_BAD_NATIVE_WINDOW 0x300B
 #define EGL_BAD_PARAMETER 0x300C
 #define EGL_BAD_SURFACE 0x300D
@@ -175,11 +181,26 @@ static const mgconfig g_configs[] = {
 
 typedef struct mgcontext mgcontext;
 
+/*
+ * A pbuffer's picture, shared: what eglQuerySurfacePointerANGLE gives for EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE, as ANGLE
+ * gives a Direct3D texture's shared handle on Windows. The texture is the sharegroup's, the colour of the pbuffer itself:
+ * the shell copies it into one of its own (MGEGLCopyShared) and draws that on the graphics processor (megler_gfx_host's
+ * texture_frame and draw_texture: the WebView's pages, drawn by Chromium through the draw functor).
+ */
+#define SHARE_MAGIC 0x4d475348u        /* "MGSH" */
+typedef struct mgshare {
+    uint32_t magic;
+    GLuint texture;
+    int width, height;
+} mgshare;
+
 #define MAX_FBOS 8
 typedef struct mgsurface {
     const mgconfig *config;
     int width, height;
     GLuint color, depth, stencil;      /* renderbuffers of the sharegroup; depth == stencil when packed */
+    GLuint texture;                    /* a pbuffer's colour, where it is a texture of the sharegroup (8 bits a channel) */
+    mgshare share;                     /* its handle, where it is */
     void *layer;                       /* the CAEAGLLayer, retained; NULL for a pbuffer */
     struct {
         mgcontext *ctx;
@@ -198,6 +219,8 @@ struct mgcontext {
     GLuint app_draw, app_read;         /* what the app has bound; 0 for the default framebuffer */
     int current;                       /* threads it is current on: 0 or 1 */
     bool doomed;
+    GLenum unit;                       /* the active texture unit, from GL_TEXTURE0 */
+    GLuint bound_2d[16];               /* the 2D texture the app bound in each unit, by its own name (EGL images below) */
 };
 
 typedef struct thread_state {
@@ -268,6 +291,8 @@ static EGLBoolean e_Initialize(void *d, EGLint *major, EGLint *minor)
             g_api = kEAGLRenderingAPIOpenGLES2;
         }
         g_initialized = g_root != nil;
+        /* (The graphics libraries' malloc zones are there now.) */
+        mg_darwin_malloc_pack_more();
         MGLog(@"egl-eagl: EGL over EAGL, OpenGL ES %d%s", g_api == kEAGLRenderingAPIOpenGLES3 ? 3 : 2, g_root ? "" : " -- no context could be made");
     }
     pthread_mutex_unlock(&g_lock);
@@ -297,7 +322,9 @@ static const char *e_QueryString(void *d, EGLint name)
     case EGL_VENDOR: return "Megler (EAGL)";
     case EGL_VERSION: return "1.4 Megler";
     case EGL_CLIENT_APIS: return "OpenGL_ES";
-    case EGL_EXTENSIONS: return "EGL_KHR_fence_sync EGL_EXT_device_query EGL_EXT_platform_base EGL_KHR_surfaceless_context";
+    case EGL_EXTENSIONS:
+        return "EGL_KHR_fence_sync EGL_EXT_device_query EGL_EXT_platform_base EGL_KHR_surfaceless_context EGL_ANGLE_query_surface_pointer "
+               "EGL_ANGLE_surface_d3d_texture_2d_share_handle EGL_KHR_image EGL_KHR_image_base EGL_KHR_gl_texture_2D_image";
     }
     set_error(EGL_BAD_PARAMETER);
     return NULL;
@@ -314,6 +341,21 @@ static EGLBoolean e_QueryDisplayAttribEXT(void *d, EGLint attribute, intptr_t *v
     return 1;
 }
 
+/*
+ * EGL_EXT_device_query's third function: the device's own extensions -- none (it is EAGL's sharegroup, no Direct3D or DRM
+ * device). Chromium's WebView asks for it once it has the display's device, and called through nothing where there was
+ * none (the iPad 2, 2026-12-19).
+ */
+static const char *e_QueryDeviceStringEXT(void *device, EGLint name)
+{
+    if (!device) {
+        set_error(EGL_BAD_DEVICE_EXT);
+        return NULL;
+    }
+    if (name == EGL_EXTENSIONS) return "";
+    set_error(EGL_BAD_PARAMETER);
+    return NULL;
+}
 static EGLBoolean e_QueryDeviceAttribEXT(void *device, EGLint attribute, intptr_t *value)
 {
     if (attribute != EGL_D3D11_DEVICE_ANGLE) {
@@ -421,6 +463,7 @@ static int by_egl_order(const void *x, const void *y)
 static EGLBoolean e_ChooseConfig(void *d, const EGLint *attribs, void **configs, EGLint size, EGLint *count)
 {
     const mgconfig *found[NCONFIGS];
+    const EGLint *a;
     int i, n = 0;
     if (!good_display(d)) {
         set_error(EGL_BAD_DISPLAY);
@@ -428,7 +471,6 @@ static EGLBoolean e_ChooseConfig(void *d, const EGLint *attribs, void **configs,
     }
     for (i = 0; i < NCONFIGS; i++) {
         const mgconfig *c = &g_configs[i];
-        const EGLint *a;
         bool ok = true;
         for (a = attribs; a && a[0] != EGL_NONE && ok; a += 2) {
             EGLint have = 0, want = a[1];
@@ -461,6 +503,15 @@ static EGLBoolean e_ChooseConfig(void *d, const EGLint *attribs, void **configs,
             }
         }
         if (ok) found[n++] = c;
+    }
+    if (!n) {
+        /* (Said, a few times: what was asked that no configuration has -- Chromium's ANGLE found none on the iPad 2.) */
+        static int said;
+        if (said++ < 8) {
+            NSMutableString *what = [NSMutableString string];
+            for (a = attribs; a && a[0] != EGL_NONE; a += 2) [what appendFormat:@" 0x%x=0x%x", (unsigned)a[0], (unsigned)a[1]];
+            MGLog(@"egl-eagl: eglChooseConfig: no configuration has%@", what);
+        }
     }
     g_sort_attribs = attribs;
     pthread_mutex_lock(&g_lock);
@@ -520,9 +571,27 @@ static void *e_CreatePbufferSurface(void *d, void *config, const EGLint *attribs
     with_root(^{
         GLint was;
         glGetIntegerv(GL_RENDERBUFFER_BINDING, &was);
-        glGenRenderbuffers(1, &s->color);
-        glBindRenderbuffer(GL_RENDERBUFFER, s->color);
-        glRenderbufferStorage(GL_RENDERBUFFER, c->r == 5 ? GL_RGB565 : c->a ? GL_RGBA8_OES : GL_RGB8_OES, s->width, s->height);
+        if (c->r == 8) {
+            /* Its colour a texture, so that its picture can be shared (mgshare above). */
+            GLint tex_was;
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex_was);
+            glGenTextures(1, &s->texture);
+            glBindTexture(GL_TEXTURE_2D, s->texture);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, c->a ? GL_RGBA : GL_RGB, s->width, s->height, 0, c->a ? GL_RGBA : GL_RGB, GL_UNSIGNED_BYTE, NULL);
+            glBindTexture(GL_TEXTURE_2D, (GLuint)tex_was);
+            s->share.magic = SHARE_MAGIC;
+            s->share.texture = s->texture;
+            s->share.width = s->width;
+            s->share.height = s->height;
+        } else {
+            glGenRenderbuffers(1, &s->color);
+            glBindRenderbuffer(GL_RENDERBUFFER, s->color);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_RGB565, s->width, s->height);
+        }
         make_depth(s);
         glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)was);
     });
@@ -591,6 +660,7 @@ static void surface_free(mgsurface *s)
 {
     with_root(^{
         if (s->color) glDeleteRenderbuffers(1, &s->color);
+        if (s->texture) glDeleteTextures(1, &s->texture);
         if (s->depth) glDeleteRenderbuffers(1, &s->depth);
         if (s->stencil && s->stencil != s->depth) glDeleteRenderbuffers(1, &s->stencil);
     });
@@ -635,13 +705,278 @@ static EGLBoolean e_QuerySurface(void *d, void *surface, EGLint name, EGLint *va
 }
 
 static EGLBoolean e_SurfaceAttrib(void *d, void *surface, EGLint name, EGLint value) { return 1; }
+/*
+ * A pbuffer bound to a texture: no surface here can be (its colour is a renderbuffer, and every configuration says
+ * EGL_BIND_TO_TEXTURE_RGB(A) false), so EGL_BAD_MATCH, as EGL says for a surface whose EGL_TEXTURE_FORMAT is
+ * EGL_NO_TEXTURE. Asked for at all: the ANGLE inside Chromium's WebView loads EGL 1.4's every function and gives up on
+ * EGL where one is missing -- its GPU thread then aborted the process (Google's sign-in page on the iPad 2, 2026-12-19).
+ */
+static EGLBoolean e_BindTexImage(void *d, void *surface, EGLint buffer)
+{
+    set_error(surface ? EGL_BAD_MATCH : EGL_BAD_SURFACE);
+    return 0;
+}
+static EGLBoolean e_ReleaseTexImage(void *d, void *surface, EGLint buffer)
+{
+    set_error(surface ? EGL_BAD_MATCH : EGL_BAD_SURFACE);
+    return 0;
+}
+/* A pbuffer's shared picture (mgshare above), as ANGLE gives a Direct3D texture's shared handle. */
+/*
+ * EGL images of textures (EGL_KHR_image_base, EGL_KHR_gl_texture_2D_image, GL_OES_EGL_image). Chromium's WebView draws
+ * on the graphics processor only where they are there (Chromium 128's gpu_info_collector: can_support_threaded_texture_mailbox,
+ * else every frame through a bitmap of its own): it hands a texture made on one thread's context to another's through
+ * one. EAGL has none, but every context here is in one sharegroup, where a texture's name is the same texture in all
+ * of them. So an image is its texture's name, and glEGLImageTargetTexture2DOES makes the texture bound then a second
+ * name of it: binding that name (glBindTexture, glFramebufferTexture2D) binds the image's texture, until the name is
+ * deleted. A texture's storage given an image is that image's own, as EGL has it; what is written into it is in the
+ * image's texture, which every context sees once the writer has flushed and the reader binds it again -- each bind
+ * here is one.
+ */
+#define IMAGE_MAGIC 0x4d47494du        /* "MGIM" */
+#define MAX_ALIASED 65536
+typedef struct mgimage {
+    uint32_t magic;
+    GLuint texture;
+} mgimage;
+static GLuint *g_alias;                /* a texture name -> the image's texture it names (0: itself), names below MAX_ALIASED */
+/*
+ * An image's texture lives while any name of it does, as EGL keeps an image's storage while any of its siblings has it:
+ * deleted by its maker (the core deletes it once the image is destroyed) while another name still binds it, it is only
+ * marked, and deleted with that name's going. Chromium drew with a name whose image's texture was gone, and the SGX driver
+ * ended the process in its draw (Google's sign-in, iPad 2).
+ */
+static uint16_t *g_alias_refs;         /* an image's texture -> how many names are aliases of it */
+static uint8_t *g_alias_doomed;        /* deleted by its maker meanwhile */
+
+static void alias_drop(GLuint target)
+{
+    if (!target || target >= MAX_ALIASED || !g_alias_refs) return;
+    if (g_alias_refs[target]) g_alias_refs[target]--;
+    if (!g_alias_refs[target] && g_alias_doomed[target]) {
+        g_alias_doomed[target] = 0;
+        glDeleteTextures(1, &target);
+    }
+}
+
+static GLuint aliased(GLuint name) { return g_alias && name && name < MAX_ALIASED && g_alias[name] ? g_alias[name] : name; }
+
+static void *e_CreateImageKHR(void *d, void *ctx, EGLenum target, void *buffer, const EGLint *attribs)
+{
+    const GLuint name = (GLuint)(uintptr_t)buffer;
+    mgimage *im;
+    if (!good_display(d)) {
+        set_error(EGL_BAD_DISPLAY);
+        return NULL;
+    }
+    if (target != EGL_GL_TEXTURE_2D_KHR || !name) {
+        set_error(EGL_BAD_PARAMETER);
+        return NULL;
+    }
+    for (; attribs && attribs[0] != EGL_NONE; attribs += 2)
+        if (attribs[0] == EGL_GL_TEXTURE_LEVEL_KHR && attribs[1] != 0) {
+            set_error(EGL_BAD_MATCH);
+            return NULL;
+        }
+    im = (mgimage *)calloc(1, sizeof(*im));
+    im->magic = IMAGE_MAGIC;
+    im->texture = aliased(name);
+    set_error(EGL_SUCCESS);
+    return im;
+}
+
+static EGLBoolean e_DestroyImageKHR(void *d, void *image)
+{
+    mgimage *im = (mgimage *)image;
+    if (!im || im->magic != IMAGE_MAGIC) {
+        set_error(EGL_BAD_PARAMETER);
+        return 0;
+    }
+    im->magic = 0;
+    free(im);
+    set_error(EGL_SUCCESS);
+    return 1;
+}
+
+static void g_ActiveTexture(GLenum unit)
+{
+    mgcontext *c = me()->ctx;
+    if (c) c->unit = unit;
+    glActiveTexture(unit);
+}
+
+static void g_BindTexture(GLenum target, GLuint name)
+{
+    mgcontext *c = me()->ctx;
+    if (target == GL_TEXTURE_2D && c) {
+        const GLuint u = c->unit >= GL_TEXTURE0 ? c->unit - GL_TEXTURE0 : 0;
+        if (u < 16) c->bound_2d[u] = name;
+    }
+    glBindTexture(target, target == GL_TEXTURE_2D ? aliased(name) : name);
+}
+
+static void g_EGLImageTargetTexture2DOES(GLenum target, void *image)
+{
+    static int said;
+    mgcontext *c = me()->ctx;
+    mgimage *im = (mgimage *)image;
+    GLuint u, name;
+    if (target != GL_TEXTURE_2D || !c || !im || im->magic != IMAGE_MAGIC) return;
+    u = c->unit >= GL_TEXTURE0 ? c->unit - GL_TEXTURE0 : 0;
+    name = u < 16 ? c->bound_2d[u] : 0;
+    if (!name || name >= MAX_ALIASED || name == im->texture) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_alias) {
+        g_alias_refs = (uint16_t *)calloc(MAX_ALIASED, sizeof(uint16_t));
+        g_alias_doomed = (uint8_t *)calloc(MAX_ALIASED, 1);
+        g_alias = g_alias_refs && g_alias_doomed ? (GLuint *)calloc(MAX_ALIASED, sizeof(GLuint)) : NULL;
+    }
+    if (g_alias) {
+        if (g_alias[name]) alias_drop(g_alias[name]);
+        g_alias[name] = im->texture;
+        if (im->texture < MAX_ALIASED) g_alias_refs[im->texture]++;
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (!g_alias) return;
+    glBindTexture(GL_TEXTURE_2D, im->texture);
+    if (said++ < 3) MGLog(@"egl-eagl: texture %u is now the EGL image of texture %u (the sharegroup's)", name, im->texture);
+}
+
+static void g_DeleteTextures(GLsizei n, const GLuint *names)
+{
+    GLsizei i;
+    GLuint own[64];
+    GLsizei k = 0;
+    /* A name that is an image's is let go of here (and the image's texture with it, where its maker deleted it and no other
+       name has it); an image's texture that names still have is only marked. */
+    if (g_alias) pthread_mutex_lock(&g_lock);
+    for (i = 0; i < n; i++) {
+        const GLuint t = names[i];
+        if (g_alias && t && t < MAX_ALIASED) {
+            if (g_alias[t]) {
+                const GLuint target = g_alias[t];
+                g_alias[t] = 0;
+                alias_drop(target);
+            }
+            if (g_alias_refs[t]) {
+                g_alias_doomed[t] = 1;
+                continue;
+            }
+        }
+        if (k == 64) {
+            glDeleteTextures(k, own);
+            k = 0;
+        }
+        own[k++] = t;
+    }
+    if (k) glDeleteTextures(k, own);
+    if (g_alias) pthread_mutex_unlock(&g_lock);
+}
+
+static void g_FramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level)
+{
+    glFramebufferTexture2D(target, attachment, textarget, textarget == GL_TEXTURE_2D ? aliased(texture) : texture, level);
+}
+
+/* OpenGL ES's extensions with GL_OES_EGL_image (above), once. */
+static const GLubyte *g_GetString(GLenum name)
+{
+    static char *with;
+    const GLubyte *s = glGetString(name);
+    if (name != GL_EXTENSIONS || !s) return s;
+    if (strstr((const char *)s, "GL_OES_EGL_image ")) return s;
+    pthread_mutex_lock(&g_lock);
+    if (!with) {
+        with = (char *)malloc(strlen((const char *)s) + 32);
+        if (with) {
+            strcpy(with, (const char *)s);
+            strcat(with, " GL_OES_EGL_image");
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return with ? (const GLubyte *)with : s;
+}
+
 static EGLBoolean e_QuerySurfacePointerANGLE(void *d, void *surface, EGLint name, void **value)
 {
-    set_error(EGL_BAD_PARAMETER);
-    return 0;
+    mgsurface *s = (mgsurface *)surface;
+    if (!s) {
+        set_error(EGL_BAD_SURFACE);
+        return 0;
+    }
+    if (name != EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE || !s->texture) {
+        set_error(EGL_BAD_PARAMETER);
+        return 0;
+    }
+    *value = &s->share;
+    set_error(EGL_SUCCESS);
+    return 1;
 }
 
 /* --------------------------------------------------------------- contexts */
+
+/*
+ * A context's first draw, made as it is made: a triangle with an element buffer into a framebuffer of 4x4. The SGX driver
+ * takes memory of its own for a context at its first draw, and where the process's addresses are nearly gone then it reads
+ * through a null pointer instead (IMGSGX543GLDriver+0x7970): Chromium's WebView's contexts drew first long after they
+ * were made, when the page had taken the addresses (Google's sign-in, iPad 2). Made current on this thread for it, and
+ * what was current put back.
+ */
+static void warm(EAGLContext *ctx)
+{
+    static const char *vs = "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *fs = "precision mediump float; void main() { gl_FragColor = vec4(0.0); }";
+    static const GLfloat v[] = { -1, -1, 1, -1, 0, 1 };
+    static const GLushort ix[] = { 0, 1, 2 };
+    EAGLContext *was = [EAGLContext currentContext];
+    GLuint rb = 0, fbo = 0, vbo = 0, ibo = 0, prog, s1, s2;
+    if (![EAGLContext setCurrentContext:ctx]) return;
+    glGenRenderbuffers(1, &rb);
+    glBindRenderbuffer(GL_RENDERBUFFER, rb);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8_OES, 4, 4);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+    s1 = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(s1, 1, &vs, NULL);
+    glCompileShader(s1);
+    s2 = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(s2, 1, &fs, NULL);
+    glCompileShader(s2);
+    prog = glCreateProgram();
+    glAttachShader(prog, s1);
+    glAttachShader(prog, s2);
+    glBindAttribLocation(prog, 0, "p");
+    glLinkProgram(prog);
+    glUseProgram(prog);
+    glGenBuffers(1, &vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(v), v, GL_STATIC_DRAW);
+    glGenBuffers(1, &ibo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(ix), ix, GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, 0);
+    glEnableVertexAttribArray(0);
+    glViewport(0, 0, 4, 4);
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_SHORT, 0);
+    glFinish();
+    glDisableVertexAttribArray(0);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    glDeleteBuffers(1, &vbo);
+    glDeleteBuffers(1, &ibo);
+    glUseProgram(0);
+    glDeleteProgram(prog);
+    glDeleteShader(s1);
+    glDeleteShader(s2);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteRenderbuffers(1, &rb);
+    glViewport(0, 0, 0, 0);
+    [EAGLContext setCurrentContext:was];
+}
 
 static void *e_CreateContext(void *d, void *config, void *share, const EGLint *attribs)
 {
@@ -663,6 +998,8 @@ static void *e_CreateContext(void *d, void *config, void *share, const EGLint *a
         set_error(EGL_BAD_ALLOC);
         return NULL;
     }
+    warm(eagl);
+    mg_darwin_malloc_pack_more();
     c = (mgcontext *)calloc(1, sizeof(*c));
     c->eagl = (void *)CFBridgingRetain(eagl);
     c->version = version;
@@ -684,13 +1021,14 @@ static GLuint fbo_in(mgsurface *s, mgcontext *c)
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
     glGenFramebuffers(1, &fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s->color);
+    if (s->texture) glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, s->texture, 0);
+    else glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s->color);
     if (s->depth) glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s->depth);
     if (s->stencil) glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s->stencil);
     {
         GLenum st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
         MGLog(@"egl-eagl: framebuffer %u of a %dx%d surface in context %p: %s (0x%x), colour %u depth %u stencil %u", fbo, s->width, s->height,
-              (void *)c, st == GL_FRAMEBUFFER_COMPLETE ? "complete" : "NOT COMPLETE", st, s->color, s->depth, s->stencil);
+              (void *)c, st == GL_FRAMEBUFFER_COMPLETE ? "complete" : "NOT COMPLETE", st, s->texture ? s->texture : s->color, s->depth, s->stencil);
     }
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)was);
     if (free_slot >= 0) {
@@ -1121,6 +1459,257 @@ void MGEGLPresent(CAEAGLLayer *layer)
     (void)was;
 }
 
+/* --------------------------------------------- pictures on the graphics processor */
+
+BOOL MGEGLCopyShared(const void *handle, unsigned *texture, int *width, int *height)
+{
+    const mgshare *src = (const mgshare *)handle;
+    __block BOOL ok = NO;
+    if (!src || src->magic != SHARE_MAGIC || !src->texture || !g_initialized) return NO;
+    pthread_mutex_lock(&g_lock);
+    with_root(^{
+        static GLuint fbo;
+        static int said;
+        GLint fb_was = 0, tex_was = 0;
+        GLenum e = GL_NO_ERROR, st = 0;
+        int n;
+        /* (Errors the root context was left with by others first taken away: the copy's own are what decides.) */
+        for (n = 0; n < 16 && glGetError() != GL_NO_ERROR; n++) {}
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb_was);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex_was);
+        if (!*texture || *width != src->width || *height != src->height) {
+            if (!*texture) glGenTextures(1, (GLuint *)texture);
+            glBindTexture(GL_TEXTURE_2D, *texture);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, src->width, src->height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            *width = src->width;
+            *height = src->height;
+        }
+        /* (The root context's own framebuffer, made once: the source as its colour, read by the copy.) */
+        if (!fbo) glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src->texture, 0);
+        if ((st = glCheckFramebufferStatus(GL_FRAMEBUFFER)) == GL_FRAMEBUFFER_COMPLETE) {
+            glBindTexture(GL_TEXTURE_2D, *texture);
+            glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, src->width, src->height);
+            e = glGetError();
+            ok = e == GL_NO_ERROR;
+        }
+        if (!ok && said++ < 5)
+            MGLog(@"egl-eagl: a shared picture of %dx%d (texture %u) not copied into texture %u: framebuffer status 0x%x, error 0x%x", src->width,
+                  src->height, src->texture, *texture, st, e);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fb_was);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)tex_was);
+    });
+    pthread_mutex_unlock(&g_lock);
+    return ok;
+}
+
+void MGEGLDeleteTexture(unsigned texture)
+{
+    if (!texture || !g_initialized) return;
+    pthread_mutex_lock(&g_lock);
+    with_root(^{
+        GLuint t = texture;
+        glDeleteTextures(1, &t);
+    });
+    pthread_mutex_unlock(&g_lock);
+}
+
+/* The compositor's own: a context of the sharegroup on the main thread, its layer's storage and framebuffer, a program. */
+static struct {
+    EAGLContext *ctx;
+    void *layer;
+    GLuint rb, fbo, program;
+    GLint rb_w, rb_h, pos, uv, sampler, alpha;
+} C;
+
+static GLuint comp_shader(GLenum type, const char *text)
+{
+    GLuint sh = glCreateShader(type);
+    GLint ok = 0;
+    glShaderSource(sh, 1, &text, NULL);
+    glCompileShader(sh);
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512] = "";
+        glGetShaderInfoLog(sh, sizeof(log), NULL, log);
+        MGLog(@"egl-eagl: the compositor's shader did not compile: %s", log);
+    }
+    return sh;
+}
+
+static BOOL comp_ready(CAEAGLLayer *layer)
+{
+    if (!C.ctx) {
+        if (!g_initialized) return NO;
+        C.ctx = [[EAGLContext alloc] initWithAPI:g_api sharegroup:g_root.sharegroup];
+        if (!C.ctx) return NO;
+        warm(C.ctx);
+        mg_darwin_malloc_pack_more();
+    }
+    [EAGLContext setCurrentContext:C.ctx];
+    if (!C.program) {
+        static const char *vs = "attribute vec2 pos; attribute vec2 uv; varying vec2 v; void main() { gl_Position = vec4(pos, 0.0, 1.0); v = uv; }";
+        static const char *fs = "precision mediump float; varying vec2 v; uniform sampler2D t; uniform float a; void main() { gl_FragColor = texture2D(t, v) * a; }";
+        GLint ok = 0;
+        C.program = glCreateProgram();
+        glAttachShader(C.program, comp_shader(GL_VERTEX_SHADER, vs));
+        glAttachShader(C.program, comp_shader(GL_FRAGMENT_SHADER, fs));
+        glLinkProgram(C.program);
+        glGetProgramiv(C.program, GL_LINK_STATUS, &ok);
+        if (!ok) MGLog(@"egl-eagl: the compositor's program did not link");
+        C.pos = glGetAttribLocation(C.program, "pos");
+        C.uv = glGetAttribLocation(C.program, "uv");
+        C.sampler = glGetUniformLocation(C.program, "t");
+        C.alpha = glGetUniformLocation(C.program, "a");
+    }
+    {
+        /* The layer's storage, again where the layer or its size changed. */
+        const CGSize size = layer.bounds.size;
+        const GLint w = (GLint)lround(size.width * layer.contentsScale), h = (GLint)lround(size.height * layer.contentsScale);
+        if (C.layer != (__bridge void *)layer || w != C.rb_w || h != C.rb_h) {
+            if (!C.rb) glGenRenderbuffers(1, &C.rb);
+            if (!C.fbo) glGenFramebuffers(1, &C.fbo);
+            glBindRenderbuffer(GL_RENDERBUFFER, C.rb);
+            if (![C.ctx renderbufferStorage:GL_RENDERBUFFER fromDrawable:layer]) {
+                MGLog(@"egl-eagl: the compositor's layer gave no storage");
+                return NO;
+            }
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &C.rb_w);
+            glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &C.rb_h);
+            glBindFramebuffer(GL_FRAMEBUFFER, C.fbo);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, C.rb);
+            C.layer = (__bridge void *)layer;
+            MGLog(@"egl-eagl: the compositor draws pictures on the graphics processor into a layer of %dx%d", (int)C.rb_w, (int)C.rb_h);
+        }
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, C.fbo);
+    return C.rb_w > 0 && C.rb_h > 0;
+}
+
+static CGImageRef compose(CAEAGLLayer *layer, const MGEGLQuad *quads, int n, int window_w, int window_h, BOOL read);
+
+void MGEGLComposeQuads(CAEAGLLayer *layer, const MGEGLQuad *quads, int n, int window_w, int window_h)
+{
+    compose(layer, quads, n, window_w, window_h, NO);
+}
+
+void MGEGLWarmCompositor(CAEAGLLayer *layer)
+{
+    EAGLContext *was = [EAGLContext currentContext];
+    if (layer && !C.ctx) comp_ready(layer);
+    [EAGLContext setCurrentContext:was];
+}
+
+CGImageRef MGEGLComposeQuadsImage(CAEAGLLayer *layer, const MGEGLQuad *quads, int n, int window_w, int window_h)
+{
+    return compose(layer, quads, n, window_w, window_h, YES);
+}
+
+/* Pixels read from the framebuffer bound, w x h, as an image: RGBA premultiplied, the rows turned upright where asked. */
+static CGImageRef read_image(GLint w, GLint h, BOOL upright)
+{
+    const size_t row = (size_t)w * 4;
+    uint8_t *px = (uint8_t *)malloc(row * (size_t)h);
+    CGColorSpaceRef rgb;
+    CGDataProviderRef dp;
+    CGImageRef img;
+    NSData *data;
+    if (!px) return NULL;
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (upright) {
+        uint8_t *tmp = (uint8_t *)malloc(row);
+        GLint y;
+        if (tmp)
+            for (y = 0; y < h / 2; y++) {
+                memcpy(tmp, px + row * y, row);
+                memcpy(px + row * y, px + row * (h - 1 - y), row);
+                memcpy(px + row * (h - 1 - y), tmp, row);
+            }
+        free(tmp);
+    }
+    data = [NSData dataWithBytesNoCopy:px length:row * (size_t)h freeWhenDone:YES];
+    dp = CGDataProviderCreateWithCFData((__bridge CFDataRef)data);
+    rgb = CGColorSpaceCreateDeviceRGB();
+    img = CGImageCreate((size_t)w, (size_t)h, 8, 32, row, rgb, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big, dp, NULL, false,
+                        kCGRenderingIntentDefault);
+    CGColorSpaceRelease(rgb);
+    CGDataProviderRelease(dp);
+    return img;
+}
+
+CGImageRef MGEGLTextureImage(unsigned texture, int width, int height)
+{
+    __block CGImageRef img = NULL;
+    if (!texture || width <= 0 || height <= 0 || !g_initialized) return NULL;
+    pthread_mutex_lock(&g_lock);
+    with_root(^{
+        static GLuint fbo;
+        GLint fb_was = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fb_was);
+        if (!fbo) glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) img = read_image(width, height, NO);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fb_was);
+    });
+    pthread_mutex_unlock(&g_lock);
+    return img;
+}
+
+static CGImageRef compose(CAEAGLLayer *layer, const MGEGLQuad *quads, int n, int window_w, int window_h, BOOL read)
+{
+    EAGLContext *was = [EAGLContext currentContext];
+    CGImageRef img = NULL;
+    int i;
+    if (!layer || window_w <= 0 || window_h <= 0) return NULL;
+    if (!comp_ready(layer)) {
+        [EAGLContext setCurrentContext:was];
+        return NULL;
+    }
+    glViewport(0, 0, C.rb_w, C.rb_h);
+    glDisable(GL_SCISSOR_TEST);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(C.program);
+    glUniform1i(C.sampler, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glEnable(GL_SCISSOR_TEST);
+    for (i = 0; i < n; i++) {
+        const MGEGLQuad *q = &quads[i];
+        const float sx = (float)C.rb_w / window_w, sy = (float)C.rb_h / window_h;
+        /* The quad in the layer's normalized coordinates (y up); the texture's bottom row at the quad's bottom. */
+        const float x0 = q->x / window_w * 2 - 1, x1 = (q->x + q->w) / window_w * 2 - 1;
+        const float y0 = 1 - (q->y + q->h) / window_h * 2, y1 = 1 - q->y / window_h * 2;
+        const GLfloat pos[] = { x0, y0, x1, y0, x0, y1, x1, y1 };
+        static const GLfloat uv[] = { 0, 0, 1, 0, 0, 1, 1, 1 };
+        GLint cx = (GLint)floorf(q->clip_x * sx), cy = (GLint)floorf((window_h - q->clip_y - q->clip_h) * sy);
+        GLint cw = (GLint)ceilf(q->clip_w * sx), ch = (GLint)ceilf(q->clip_h * sy);
+        if (!q->texture || q->w <= 0 || q->h <= 0 || cw <= 0 || ch <= 0) continue;
+        glScissor(cx, cy, cw, ch);
+        glBindTexture(GL_TEXTURE_2D, q->texture);
+        glUniform1f(C.alpha, q->alpha);
+        glVertexAttribPointer((GLuint)C.pos, 2, GL_FLOAT, GL_FALSE, 0, pos);
+        glVertexAttribPointer((GLuint)C.uv, 2, GL_FLOAT, GL_FALSE, 0, uv);
+        glEnableVertexAttribArray((GLuint)C.pos);
+        glEnableVertexAttribArray((GLuint)C.uv);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    glDisable(GL_SCISSOR_TEST);
+    if (read) img = read_image(C.rb_w, C.rb_h, YES);
+    glBindRenderbuffer(GL_RENDERBUFFER, C.rb);
+    [C.ctx presentRenderbuffer:GL_RENDERBUFFER];
+    [EAGLContext setCurrentContext:was];
+    return img;
+}
+
 BOOL MGEGLCapture(CAEAGLLayer *layer, NSString *path)
 {
     mgcontext *c = me()->ctx;
@@ -1182,6 +1771,17 @@ void MGEGLFinish(void)
     pthread_mutex_unlock(&g_lock);
 }
 
+EAGLContext *MGEGLSharedContext(void)
+{
+    EAGLContext *ctx;
+    if (!g_initialized && !e_Initialize(&g_display_token, NULL, NULL)) return nil;
+    ctx = [[EAGLContext alloc] initWithAPI:g_api sharegroup:g_root.sharegroup];
+    if (!ctx) return nil;
+    warm(ctx);
+    mg_darwin_malloc_pack_more();
+    return ctx;
+}
+
 NSString *MGEGLDescribe(void)
 {
     EAGLContext *probe = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
@@ -1214,6 +1814,7 @@ static const struct {
     { "eglQueryString", (void *)e_QueryString },
     { "eglQueryDisplayAttribEXT", (void *)e_QueryDisplayAttribEXT },
     { "eglQueryDeviceAttribEXT", (void *)e_QueryDeviceAttribEXT },
+    { "eglQueryDeviceStringEXT", (void *)e_QueryDeviceStringEXT },
     { "eglGetConfigs", (void *)e_GetConfigs },
     { "eglChooseConfig", (void *)e_ChooseConfig },
     { "eglGetConfigAttrib", (void *)e_GetConfigAttrib },
@@ -1223,7 +1824,11 @@ static const struct {
     { "eglDestroySurface", (void *)e_DestroySurface },
     { "eglQuerySurface", (void *)e_QuerySurface },
     { "eglSurfaceAttrib", (void *)e_SurfaceAttrib },
+    { "eglBindTexImage", (void *)e_BindTexImage },
+    { "eglReleaseTexImage", (void *)e_ReleaseTexImage },
     { "eglQuerySurfacePointerANGLE", (void *)e_QuerySurfacePointerANGLE },
+    { "eglCreateImageKHR", (void *)e_CreateImageKHR },
+    { "eglDestroyImageKHR", (void *)e_DestroyImageKHR },
     { "eglCreateContext", (void *)e_CreateContext },
     { "eglDestroyContext", (void *)e_DestroyContext },
     { "eglQueryContext", (void *)e_QueryContext },
@@ -1245,6 +1850,12 @@ static const struct {
     { "eglWaitSyncKHR", (void *)e_WaitSyncKHR },
     { "eglGetSyncAttribKHR", (void *)e_GetSyncAttribKHR },
     { "glBindFramebuffer", (void *)g_BindFramebuffer },
+    { "glActiveTexture", (void *)g_ActiveTexture },
+    { "glBindTexture", (void *)g_BindTexture },
+    { "glDeleteTextures", (void *)g_DeleteTextures },
+    { "glFramebufferTexture2D", (void *)g_FramebufferTexture2D },
+    { "glEGLImageTargetTexture2DOES", (void *)g_EGLImageTargetTexture2DOES },
+    { "glGetString", (void *)g_GetString },
     { "glGetIntegerv", (void *)g_GetIntegerv },
     { "glGetBooleanv", (void *)g_GetBooleanv },
     { "glGetFloatv", (void *)g_GetFloatv },

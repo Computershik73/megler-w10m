@@ -12,6 +12,7 @@
 
 #include "../adb/mg_adbd.h"
 #include "../apk/mg_apk.h"
+#include "../apk/mg_bundle.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../drivers/mg_driver.h"
@@ -21,10 +22,32 @@
 #include "../ndk/mg_audio.h"
 #include "../ndk/mg_egl.h"
 #include "../ndk/mg_sensors.h"
+#include "mg_apart.h"
 #include "mg_bluetooth.h"
 #include "mg_cpu.h"
 #include "mg_nfc.h"
 #include "mg_storage_use.h"
+
+/* thread-budgets-<ms>-<ms below normal>-<ms the period>[-<ms above normal, 30>] (mg_thread_budgets) */
+static void budgets_flag(const char *rest, void *user)
+{
+    int normal = 0, below = 0, period = 0, above = 30;
+    (void)user;
+    if (sscanf(rest, "%d-%d-%d-%d", &normal, &below, &period, &above) >= 3 && normal >= 0 && below >= 0 && above >= 0 && period > normal && period > below && period > above)
+        mg_thread_budgets(normal, below, above, period);
+}
+
+#if defined(__QNXNTO__)
+/* clock-ahead-<hours> (mg_time_ahead): the app sees a clock that many hours ahead, and does what it does once a day; the phone's own is left alone. For a diagnosis. */
+static void clock_flag(const char *rest, void *user)
+{
+    const long hours = strtol(rest, NULL, 10);
+    (void)user;
+    if (hours <= 0 || hours > 24 * 60) return;
+    mg_time_ahead((i64)hours * 3600 * 1000000000);
+    mg_info("run: the app's clock is %ld hours ahead of the phone's (the flag clock-ahead-%ld)", hours, hours);
+}
+#endif
 
 static megler_run_config g_config;
 static char *g_apk_path;
@@ -143,9 +166,12 @@ void mg_run_ended(int status, const char *reason)
     mg_info("run: the app has ended (status %d%s%s)", status, reason ? ", " : "", reason ? reason : "");
     /* (A fault of a thread that runs on as the process ends after a clean exit is then no crash of the app's: mg_core.h.) */
     if (status == 0 && !reason) mg_core_app_ended_cleanly();
+    /* An app that ended for want of addresses is started again at once, its next run another than this one was: mg_apart.h. */
+    if (status && reason && !mg_run_restart_wanted() && mg_apart_starts_again()) mg_run_restart_asked("Google Play services to be in a process of their own");
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
     /* (Last: a thread that faulted holding a lock this needs stops here, its end told.) */
-    if (status) mg_ld_records_doubted();
+    /* (Nor a copy of the process: one TikTok Lite made ended so on the BlackBerry Leap, out of the first's sight, and the next start looked through the WebView's library anew, 12 s.) */
+    if (status && mg_proc_slot() <= 0) mg_ld_records_doubted();
 }
 
 /* ------------------------------------------------------ the battery (mg_run.h) */
@@ -379,6 +405,8 @@ static void on_crash(const char *report)
 {
     mg_atomic_xchg(&g_crashing, 1);
     mg_run_ended(-1, report);
+    /* (The next process waits for this one to be gone; else the thread that faulted stands here and the shell shows what happened.) */
+    if (g_restart) mg_host_exit_now(1);
 }
 
 /* ------------------------------------------------- the app's files
@@ -808,6 +836,110 @@ bool mg_run_services_settled(const char *storage_dir)
 }
 
 /*
+ * Android tells Google Play services of its boot once after the phone's start, and what their modules do with it is done in processes
+ * of their own: jobs and flags are written to their files, their connections and watchers live on with those processes. Here each app
+ * that hosts them was told of a boot at each of its starts, and did all of that again: some seventy services bound, their check of the
+ * device among them, which reads all of their APK (236 MB); on an HP Elite x3 half to nine tenths of what the phone's processor did in
+ * an app's first twenty seconds, and 60 to 200 MB of the app's memory. So once they are settled (above) it is for their files' sake
+ * alone, and once a day is enough: the time it was last done and their APK's size and time are kept beside their data. One of Google's
+ * own apps does it, which has the most of them running anyway, the Play Store above all; where none was opened for three days, any.
+ */
+#define BOOT_EVERY_S 86400
+#define BOOT_ANY_S (3 * 86400)
+static char *boot_note(const char *gms_apk)
+{
+    mg_stat st;
+    if (!gms_apk || !mg_path_stat(gms_apk, &st, NULL)) return NULL;
+    return mg_sprintf("%lld %lld", (long long)st.size, (long long)(st.mtime_ns / 1000000000));
+}
+
+bool mg_run_services_boot_due(const char *storage_dir, const char *gms_apk, const char *package)
+{
+    char *path = mg_sprintf("%s/services/boot-done.txt", storage_dir), *note = boot_note(gms_apk), *end = NULL;
+    const i64 now = (i64)(mg_time_realtime_ns() / 1000000000ull);
+    size_t n = 0;
+    u8 *said = mg_file_read_all(path, &n);
+    char text[96] = "";
+    i64 last;
+    bool due = true;
+    if (said) {
+        if (n >= sizeof(text)) n = sizeof(text) - 1;
+        memcpy(text, said, n);
+        text[n] = 0;
+    }
+    last = strtoll(text, &end, 10);
+    /* (A clock set back since: due, as one that was never told.) */
+    if (last > 0 && end && *end == ' ' && now >= last && note && !strcmp(end + 1, note))
+        due = now - last >= (!strncmp(package, "com.google.", 11) || !strcmp(package, "com.android.vending") ? BOOT_EVERY_S : BOOT_ANY_S);
+    free(said);
+    free(note);
+    free(path);
+    return due;
+}
+
+void mg_run_services_boot_done(const char *storage_dir, const char *gms_apk)
+{
+    char *path = mg_sprintf("%s/services/boot-done.txt", storage_dir), *note = boot_note(gms_apk);
+    if (note) {
+        char *text = mg_sprintf("%lld %s", (long long)(mg_time_realtime_ns() / 1000000000ull), note);
+        mg_file_write_all(path, text, strlen(text));
+        free(text);
+    }
+    free(note);
+    free(path);
+}
+
+/*
+ * Google Play services look through their modules' APKs ("Beginning GMS chimera module scan": a dozen opened, the resources and manifest of each read) at every start of
+ * a process of theirs, here every app's that hosts them, for as long as they have been given no flags: PhenotypeCommittedOperation.e of 26.41.31 takes a configuration
+ * version of 0 in their preferences gms_chimera_phenotype_flags for flags not looked at yet. On Android that is over some minutes after the phone's first start, when
+ * their server's flags have come. Here they may not come for weeks, an app being closed before -- in Play Store's process they never did --, and each start of Play Store
+ * had the scan beside it just as its page was made, 5 s of one of the BlackBerry Leap's two cores.
+ *
+ * So once a scan has left what it found (app_chimera/current_config.fb) the preferences are given a version, where they have none: a small number made of their APK, which
+ * no version of the server's is (they are seconds since 1970, or thereabouts). With another APK of theirs it goes again, and the next start scans. The flags, when they do
+ * come, are taken as the first ones: neither their token nor their snapshot's is there. On BlackBerry 10 but for the flag gms-scan-always; elsewhere with gms-scan-once.
+ */
+#define FLAGS_VERSION "l __phenotype_configuration_version "
+#define FLAGS_OURS 1000000u
+void mg_run_services_scanned(const char *storage_dir, const char *gms_apk)
+{
+    char *gms = mg_sprintf("%s/services/data/com.google.android.gms", storage_dir), *found = mg_sprintf("%s/device_protected/app_chimera/current_config.fb", gms), line[80];
+    /* (Their two copies of them: what waits for the user to unlock the phone, and what does not.) */
+    char *kept[2] = { mg_sprintf("%s/shared_prefs/gms_chimera_phenotype_flags.xml", gms), mg_sprintf("%s/device_protected/shared_prefs/gms_chimera_phenotype_flags.xml", gms) };
+    int i, none = 0, other = 0;
+    mg_stat st, apk;
+#if defined(__QNXNTO__)
+    const bool wanted = !mg_flag("gms-scan-always");
+#else
+    const bool wanted = mg_flag("gms-scan-once");
+#endif
+    if (wanted && !g_services_microg && gms_apk && mg_path_stat(gms_apk, &apk, NULL) && mg_path_stat(found, &st, NULL) && st.size) {
+        const u32 ours = 1 + (u32)((apk.size * 31 + (u64)(apk.mtime_ns / 1000000000)) % (FLAGS_OURS - 1));
+        snprintf(line, sizeof(line), FLAGS_VERSION "%u\n", (unsigned)ours);
+        for (i = 0; i < 2; i++) {
+            size_t n = 0;
+            u8 *text = mg_file_read_all(kept[i], &n);
+            char had[80];
+            snprintf(had, sizeof(had), "%.*s", (int)(n < sizeof(had) ? n : 0), text ? (const char *)text : "");
+            if (!text || !n) none++;
+            else if (!strncmp(had, FLAGS_VERSION, strlen(FLAGS_VERSION)) && strcmp(had, line) && strtoul(had + strlen(FLAGS_VERSION), NULL, 10) < FLAGS_OURS) other++;
+            free(text);
+        }
+        if (none == 2 && mg_file_write_all(kept[0], line, strlen(line)) && mg_file_write_all(kept[1], line, strlen(line)))
+            mg_info("run: Google Play services have looked through their modules and have no flags of their server's: they do not look again at each start (the flag gms-scan-always: they do)");
+        if (other) {
+            for (i = 0; i < 2; i++) mg_path_remove(kept[i], NULL);
+            mg_info("run: Google Play services are of another APK now: they look through their modules at this start");
+        }
+    }
+    free(kept[0]);
+    free(kept[1]);
+    free(gms);
+    free(found);
+}
+
+/*
  * The keys Google Play services make in Android's key store (megler.KeyStoreProvider) are kept with the services' data, in
  * their folder of the services' shared one: one store for the services in every app's process, as their data is one. They
  * were kept in the store of whichever app's process had made them: the services in another app found the encrypted data
@@ -1168,6 +1300,122 @@ static void files_begin(const megler_run_config *config)
     if (config->ld_records_dir) mg_path_known(config->ld_records_dir, 60000);
 }
 
+/*
+ * What the app's APKs say of it (mg_apk_read_app: their manifests, and for its label and icon all their resources), kept for the next start with the same files and the same
+ * core: 40 ms of Play Store's start on a BlackBerry Leap, an app in seven APKs. In the data folder (app-read.bin): a head -- what it was made of, by the files' paths, sizes
+ * and times, the core and the flags the reading asks for -- and the structure as it is. The flag no-app-read-kept: read anew each time.
+ */
+typedef struct app_read_head {
+    char magic[8];
+    u64 of;
+} app_read_head;
+
+static u64 mixed(u64 h, const void *p, size_t n)
+{
+    const u8 *b = (const u8 *)p;
+    while (n--) h = (h ^ *b++) * 1099511628211ull;
+    return h;
+}
+
+static bool app_read_of(const megler_run_config *config, u64 *of)
+{
+    static const char when[] = __DATE__ " " __TIME__;
+    const u32 size = (u32)sizeof(mg_apk_info), flags = (mg_flag("java-driver") ? 1u : 0) | (mg_flag("unity-driver") ? 2u : 0);
+    char *record = config->splits_dir ? mg_sprintf("%s/%s", config->splits_dir, MG_BUNDLE_RECORD) : NULL;
+    u64 h = mg_core_image_identity(mixed(14695981039346656037ull, when, sizeof(when)));
+    bool ok = true;
+    int i;
+    h = mixed(mixed(h, &size, sizeof(size)), &flags, sizeof(flags));
+    for (i = -2; i < g_nsplits; i++) {
+        const char *path = i == -2 ? config->apk_path : i == -1 ? record : g_splits[i];
+        mg_stat st;
+        if (!path) continue;
+        if (!mg_path_stat(path, &st, NULL)) {
+            if (i != -1) ok = false;       /* (an app installed as it is has no bundle's record) */
+            continue;
+        }
+        h = mixed(h, path, strlen(path) + 1);
+        h = mixed(mixed(h, &st.size, sizeof(st.size)), &st.mtime_ns, sizeof(st.mtime_ns));
+    }
+    free(record);
+    *of = h;
+    return ok;
+}
+
+static bool app_read(const megler_run_config *config, mg_apk_info *info)
+{
+    app_read_head head;
+    char *path = NULL;
+    u64 of = 0;
+    bool ok;
+    if (!mg_flag("no-app-read-kept") && app_read_of(config, &of)) {
+        size_t n = 0;
+        u8 *was;
+        path = mg_sprintf("%s/app-read.bin", megler_data_dir());
+        was = mg_file_read_all(path, &n);
+        if (was && n == sizeof(head) + sizeof(*info) && !memcmp(was, "MGAPP01", 8) && !memcmp(was + 8, &of, sizeof(of))) {
+            memcpy(info, was + sizeof(head), sizeof(*info));
+            free(was);
+            free(path);
+            return true;
+        }
+        free(was);
+    }
+    ok = mg_apk_read_app(config->apk_path, (const char *const *)g_splits, g_nsplits, config->splits_dir, info);
+    if (ok && path && info->runnable && !info->error[0]) {
+        u8 *now = (u8 *)mg_alloc(sizeof(head) + sizeof(*info));
+        memcpy(head.magic, "MGAPP01", 8);
+        head.of = of;
+        memcpy(now, &head, sizeof(head));
+        memcpy(now + sizeof(head), info, sizeof(*info));
+        mg_file_write_all(path, now, sizeof(head) + sizeof(*info));
+        free(now);
+    }
+    free(path);
+    return ok;
+}
+
+/* The app begun before its shell was ready for it (megler.h, megler_app_waits). */
+#define SHELL_WAIT_NS (60ull * 1000000000ull)
+static struct {
+    mg_lock lock;
+    mg_cond over;
+    bool made, waits;
+} g_shell_wait = { MG_LOCK_NAMED("the app's wait for its shell") };
+
+void megler_app_waits(bool waits)
+{
+    mg_lock_acquire(&g_shell_wait.lock);
+    if (!g_shell_wait.made) {
+        mg_cond_init(&g_shell_wait.over);
+        g_shell_wait.made = true;
+    }
+    g_shell_wait.waits = waits;
+    if (!waits) mg_cond_broadcast(&g_shell_wait.over);
+    mg_lock_release(&g_shell_wait.lock);
+}
+
+void megler_app_goes(const megler_storage_host *storage)
+{
+    if (storage) mg_run_storage(megler_storage_dir(), storage);
+    megler_app_waits(false);
+}
+
+u32 mg_run_wait_for_shell(void)
+{
+    const u64 began = mg_time_monotonic_ns();
+    u64 waited = 0;
+    mg_lock_acquire(&g_shell_wait.lock);
+    while (g_shell_wait.waits && waited < SHELL_WAIT_NS) {
+        mg_cond_wait_ns(&g_shell_wait.over, &g_shell_wait.lock, SHELL_WAIT_NS - waited);
+        waited = mg_time_monotonic_ns() - began;
+    }
+    if (g_shell_wait.waits) mg_warn("run: the shell has not said that the app may go on for a minute: it does");
+    g_shell_wait.waits = false;
+    mg_lock_release(&g_shell_wait.lock);
+    return (u32)(waited / 1000000u);
+}
+
 bool mg_run_start(const megler_run_config *config)
 {
     static mg_apk_info info;
@@ -1188,7 +1436,7 @@ bool mg_run_start(const megler_run_config *config)
     files_begin(config);
     mg_apk_free_list(g_splits, g_nsplits);
     gather_splits(config);
-    if (!mg_apk_read_app(config->apk_path, (const char *const *)g_splits, g_nsplits, config->splits_dir, &info)) {
+    if (!app_read(config, &info)) {
         mg_run_set_error("%s", info.error[0] ? info.error : "the APK cannot be read");
         return false;
     }
@@ -1251,16 +1499,20 @@ bool mg_run_start(const megler_run_config *config)
      */
     g_config.split_apks = (const char *const *)g_splits;
     g_config.split_count = 0;
-    for (i = 0; i < g_nsplits; i++) {
-        mg_apk_info *part = (mg_apk_info *)mg_alloc(sizeof(*part));
-        if (g_config.split_count >= MG_APK_MAX_SPLITS) {
-            /* (said: an app that misses a feature module it has asks the Play Store for it at every start, issue #76) */
-            mg_warn("run: the app has more than %d splits, as many as it is run with: %s is left out", MG_APK_MAX_SPLITS, g_splits[i]);
-            free(g_splits[i]);
-        } else if (mg_apk_read_info(g_splits[i], part) && !strcmp(part->package, info.package) && part->split[0])
-            g_splits[g_config.split_count++] = g_splits[i];
-        else free(g_splits[i]);
-        free(part);
+    {
+        int taken = 0;
+        for (i = 0; i < g_nsplits; i++) {
+            char *split = g_splits[i];
+            if (taken < info.nsplits && info.split_given[taken] == i) {
+                taken++;
+                g_splits[g_config.split_count++] = split;
+            } else {
+                /* (said: an app that misses a feature module it has asks the Play Store for it at every start, issue #76) */
+                if (info.nsplits == MG_APK_MAX_SPLITS && taken == info.nsplits)
+                    mg_warn("run: the app has more than %d splits, as many as it is run with: %s is left out", MG_APK_MAX_SPLITS, split);
+                free(split);
+            }
+        }
     }
     g_nsplits = g_config.split_count;
 
@@ -1281,7 +1533,7 @@ bool mg_run_start(const megler_run_config *config)
         char names[3000];      /* (an app may have scores of splits: TikTok Lite 48 has some forty) */
         size_t at = 0;
         names[0] = 0;
-        for (i = 0; i < info.nsplits && at + 4 < sizeof(names); i++) at += (size_t)snprintf(names + at, sizeof(names) - at, "%s%s", i ? ", " : "", info.splits[i]);
+        for (i = 0; i < info.nsplits && at + 4 < sizeof(names); i++) at += mg_put(names + at, sizeof(names) - at, "%s%s", i ? ", " : "", info.splits[i]);
         mg_info("run: the app is in %d APKs, its base and the split%s %s", g_config.split_count + 1, g_config.split_count == 1 ? "" : "s", names);
     }
 
@@ -1326,11 +1578,25 @@ bool mg_run_start(const megler_run_config *config)
     if (mg_app_threads_give_way() && !mg_compile_only() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
     /* (The flag no-thread-priorities: every thread at the process's priority, where the host's are strict -- QNX.) */
     if (mg_flag("no-thread-priorities")) mg_thread_priorities_off();
+    /* (There too: what a thread may use before it stands behind the others, mg_host.h; an app's compile, all of it, where its process was put.) */
+    if (mg_compile_only()) mg_thread_base_here();
+    else if (mg_flag("no-thread-budgets")) mg_thread_budgets(0, 0, 0, 0);
+    else mg_flags_each("thread-budgets-", budgets_flag, NULL);
+#if defined(__QNXNTO__)
+    mg_flags_each("clock-ahead-", clock_flag, NULL);
+#endif
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
     /*
      * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB
      * (Asphalt 9's buffers of Mesa's that found none were 32 and 40 MB), taken before the app has made anything; the flag
      * address-reserve-<MB> takes another size, address-reserves-<N> another number (to 4), no-address-reserve none.
+     *
+     * On iOS none unless those flags ask: a 32-bit process there has 1 GB of addresses, the system's shared cache a quarter
+     * of them, and what fails as they run out is iOS's own -- a thread's stack (pthread_create), CoreFoundation's and the
+     * core's malloc, the graphics driver's -- which no reserve can be given to. Chromium's WebView in Google's sign-in on
+     * the iPad 2 could start no thread with 9 MB free beside two reserves of 48 MB (2026-12-19); and one of 32 MB, taken at
+     * the top of the largest free stretch, cut the stretch the WebView's 72 MB library went into, and it did not load with
+     * 182 MB free (2026-12-20). (Where one is kept there, the memory meter gives it back as the addresses run out.)
      */
     /* The core's big blocks (bitmaps' pixels) at the top of the free addresses (mg_base.c, "big blocks"); big-blocks-low: the heap's. */
     mg_big_set_high(!mg_flag("big-blocks-low"));
@@ -1383,7 +1649,11 @@ bool mg_run_start(const megler_run_config *config)
     /* And what a thread that waits for long gives back of its stack (host/mg_host_win32.c, mg_thread_stack_rest): stack-no-rest, nothing. */
     if (mg_flag("stack-no-rest")) mg_thread_stacks_rest_set(false);
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
+#if defined(__APPLE__)
+        int mb = 32, count = 0;
+#else
         int mb = 48, count = 2;
+#endif
         mg_flags_each("address-reserve-", reserve_size_flag, &mb);
         mg_flags_each("address-reserves-", reserve_count_flag, &count);
         if (mb > 0 && count > 0) {

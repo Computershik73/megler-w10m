@@ -24,6 +24,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,6 +47,22 @@ typedef int64_t i64;
 #define MG_NOINLINE __attribute__((noinline))
 #define MG_NORETURN __attribute__((noreturn))
 #define MG_PRINTF(fmt, args) __attribute__((format(__printf__, fmt, args)))
+#endif
+
+/*
+ * For a function that reads a thread's stack on purpose, word by word: under AddressSanitizer (the core's tests) each such
+ * read is taken for one past a variable's end, and is not looked at.
+ */
+#if defined(__SANITIZE_ADDRESS__) && !defined(_MSC_VER)
+#define MG_READS_STACKS __attribute__((no_sanitize_address))
+#endif
+#if defined(__has_feature) && !defined(MG_READS_STACKS)
+#if __has_feature(address_sanitizer)
+#define MG_READS_STACKS __attribute__((no_sanitize_address))
+#endif
+#endif
+#if !defined(MG_READS_STACKS)
+#define MG_READS_STACKS
 #endif
 
 /*
@@ -326,6 +343,23 @@ void mg_note_once(const char *fmt, ...) MG_PRINTF(1, 2);
 
 MG_NORETURN void mg_fatal(const char *fmt, ...) MG_PRINTF(1, 2);
 
+/*
+ * snprintf for a text put together piece by piece, at += mg_put(out + at, size - at, ...): how many characters it put there, never more than there was room for. snprintf's own
+ * answer is how many there would have been: after a piece that was cut short `size - at` was below nothing, for a size_t all the room there is, and the next piece went past the
+ * end of the buffer. (More than a gigabyte of room is no room.)
+ */
+static inline size_t mg_put(char *out, size_t room, const char *fmt, ...) MG_PRINTF(3, 4);
+static inline size_t mg_put(char *out, size_t room, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    if (!room || room > (size_t)1 << 30) return 0;
+    va_start(ap, fmt);
+    n = vsnprintf(out, room, fmt, ap);
+    va_end(ap);
+    return n < 0 ? 0 : (size_t)n < room ? (size_t)n : room - 1;
+}
+
 /* ---------------------------------------------------------------- memory */
 
 void *mg_alloc(size_t n);              /* zeroed; never NULL (fatal): one of the reserves of addresses tried first (mg_host.h) */
@@ -359,6 +393,8 @@ bool mg_big_region_stats(u64 *used, u64 *size, u32 *blocks, u32 *past, u64 *larg
  * addresses run short; not made again in this run. True where it was.
  */
 bool mg_big_region_give_up(u64 bytes, const char *why);
+/* What nothing is in of it, a megabyte a piece, where one stretch of that holds `bytes`: the blocks in the rest stay, no new one goes beside them. True where some was given. */
+bool mg_big_region_give_free(u64 bytes, const char *why);
 /*
  * Room for an allocation of `bytes` that found none, `why` naming it for the log ("an app's mapping that found no room"):
  * true where it is worth asking once more -- the bitmaps' region given for it where nothing is in it, or a reserve of

@@ -54,6 +54,13 @@ void mg_aot_plan_here(mg_aot_plan *out, char *said, size_t cap);
  * started"). An unfinished compile of another APK's counts as well.
  */
 bool mg_aot_stamp_cut(const char *text, size_t n);
+/* Whether it says that the app's base was compiled and its splits not all of them: "...; splits started", or as a start after it said so before ("...; the splits' compile ended unfinished"). */
+bool mg_aot_splits_left(const char *text, size_t n);
+/*
+ * A split's compile begins: how many times it began before and its process ended in it, noted in the file `path` with one more (which goes as the compile ends). One that
+ * ends every process it is compiled in is left out after two, and the splits after it are compiled.
+ */
+u32 mg_aot_split_begins(const char *path, u64 dex, const char *name);
 
 /* How heavy the app's compile is: as the app's DEX and profile say (full), quickened only (light), or none any more. */
 typedef enum { MG_AOT_FULL, MG_AOT_LIGHT, MG_AOT_NONE } mg_aot_level;
@@ -117,6 +124,12 @@ bool mg_aot_vdex_kept(const char *path);
 /* Whether the last compile, of which `was` (`n` bytes) is the stamp file's text, was of the same DEX files as the one that
    `stamp` begins: the base's, or with `splits` the splits' too. */
 bool mg_aot_same_dex(const char *was, size_t n, const char *stamp, bool splits);
+/*
+ * An app that is given another of its splits after it was compiled -- a feature module Google Play brings when the app asks
+ * for it, TikTok Lite's own code among them -- has the base it had, and so that base's code. How much of the stamp file's
+ * text `was` (`n` bytes) is what `stamp` says, where the splits' words alone are others; 0 where more is, or nothing.
+ */
+size_t mg_aot_same_but_splits(const char *was, size_t n, const char *stamp);
 /* The id of the framework that a file of notes is of, or a file of facts; 0 where the file is neither. */
 u64 mg_aot_framework_of(const char *path);
 /* Where the facts of the framework `id` are for every app, in `aot`. */

@@ -22,6 +22,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* (MEGLER_API: the shell's MediaCodec calls these, and on a PC the shell and the core are two images.) */
+#include "../../include/megler.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -41,7 +44,7 @@ typedef struct mg_vpx_picture {
  * A decoder of VP9, or of VP8, with as many threads as `threads` says (0: as the processor has, four at most). NULL, and a
  * line in the log, when there is no memory for it.
  */
-mg_vpx *mg_vpx_open(bool vp9, int32_t threads);
+MEGLER_API mg_vpx *mg_vpx_open(bool vp9, int32_t threads);
 
 /*
  * One sample: a frame, or the frames of a VP9 superframe. True when it was decoded; `shown` then says whether it gave a
@@ -49,16 +52,16 @@ mg_vpx *mg_vpx_open(bool vp9, int32_t threads);
  * damaged, or refers to a frame that never came, as after a seek before the next key frame -- and mg_vpx_error says why. The
  * decoder goes on with the next.
  */
-bool mg_vpx_decode(mg_vpx *v, const uint8_t *sample, size_t n, mg_vpx_picture *out, bool *shown);
-const char *mg_vpx_error(const mg_vpx *v);
+MEGLER_API bool mg_vpx_decode(mg_vpx *v, const uint8_t *sample, size_t n, mg_vpx_picture *out, bool *shown);
+MEGLER_API const char *mg_vpx_error(const mg_vpx *v);
 
-void mg_vpx_close(mg_vpx *v);
+MEGLER_API void mg_vpx_close(mg_vpx *v);
 
 /* A picture as NV12: the luma's rows, and the U and V of each pair of rows side by side (a last odd row or column has its own). */
-void mg_vpx_nv12(const mg_vpx_picture *p, uint8_t *y, int32_t y_stride, uint8_t *uv, int32_t uv_stride);
+MEGLER_API void mg_vpx_nv12(const mg_vpx_picture *p, uint8_t *y, int32_t y_stride, uint8_t *uv, int32_t uv_stride);
 
 /* Which libvpx this is ("v1.15.2"), for the log. */
-const char *mg_vpx_version(void);
+MEGLER_API const char *mg_vpx_version(void);
 
 #ifdef __cplusplus
 }

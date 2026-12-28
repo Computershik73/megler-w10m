@@ -623,7 +623,10 @@ static gbitmap *bm_new_collecting(i64 w, i64 h)
             (int)w, (int)h, (unsigned)count, (unsigned)(bytes >> 20));
     mg_dvm_gc("a bitmap found no room", NULL);
     mg_dvm_gc_run_finalization();
-    b = bm_make(w, h, true);
+    b = bm_make(w, h, false);
+    /* (Nor then: what the heap may still grow into, before the Java throws.) */
+    if (!b && mg_artvm_routed()) mg_artvm_heap_give_last("a picture found no room after a collection");
+    if (!b) b = bm_make(w, h, true);
     mg_java_gfx_stats(&bytes, &count);
     mg_info("gfx: the bitmap of %dx%d %s after the collection (%u bitmaps hold %u MB)", (int)w, (int)h, b ? "was made" : "found no room either",
             (unsigned)count, (unsigned)(bytes >> 20));
@@ -690,12 +693,19 @@ static void bm_free(gbitmap *b)
      * it). Its shell half goes now, as the shell is promised it: every save
      * undone, flushed, while the memory is still there. The canvas itself
      * stays, counts its saves as before, and draws nothing from here on.
+     * (Memory that nothing reads any more is not brought up to date: the
+     * window's picture was read back from the graphics processor each time
+     * the screen was turned, to be let go of at once.)
      */
     for (v = b->canvases; v; v = v->next) {
         if (v->host) {
             for (i = v->depth; i > 0 && G.restore; i--) GFX(G.restore(G.user, v->host));
-            if (v->dirty && G.flush) GFX(G.flush(G.user, v->host));
-            if (G.canvas_free) GFX(G.canvas_free(G.user, v->host));
+            if (b->refs <= 0 && G.canvas_discard) {
+                GFX(G.canvas_discard(G.user, v->host));
+            } else {
+                if (v->dirty && G.flush) GFX(G.flush(G.user, v->host));
+                if (G.canvas_free) GFX(G.canvas_free(G.user, v->host));
+            }
         }
         v->host = NULL;
         v->bm = NULL;
@@ -1046,8 +1056,11 @@ static void path_free(gpath *p)
 static void path_put(gpath *p, int verb, const float *xy, int count)
 {
     if (p->n + 1 + count > p->cap) {
+        /* (`count` is a whole built path's in path_append, not a verb's few: twice the room may not be enough.) */
         i32 cap = p->cap * 2 + 64;
-        float *v = (float *)mg_alloc(sizeof(float) * (size_t)cap);
+        float *v;
+        if (cap < p->n + 1 + count) cap = p->n + 1 + count + 64;
+        v = (float *)mg_alloc(sizeof(float) * (size_t)cap);
         memcpy(v, p->v, sizeof(float) * (size_t)p->n);
         path_free(p);
         p->v = v;
@@ -1796,6 +1809,7 @@ typedef struct dl_texture {            /* DL_TEXTURE: a picture the shell keeps 
     dl_head h;
     i32 id, alpha;
     float dst[4];
+    i32 version;                       /* a web page's: the pages' pictures drawn till then (g_pages_drawn); 0 for the others */
 } dl_texture;
 
 typedef struct dl_bitmap {             /* DL_BITMAP (src, dst), DL_BITMAP_M (m) */
@@ -3486,6 +3500,15 @@ static void draw_texture(gcanvas *v, int id, const float *dst, int alpha)
 }
 
 /* (long cv, int id, float l, t, r, b, int alpha) */
+/*
+ * A page's picture keeps its number, whatever Chromium drew into it since: how many were drawn is written into the call, or a list
+ * recorded again with a new picture would be the same as the one before, byte by byte (dl_same, diff_pass), and nothing of it drawn. A
+ * WebView has no list of its own and has its box drawn whenever it is invalidated. The view Chromium shows a page's element in full screen
+ * in is one like any other (android.webkit.WebView.meglerDrawElsewhere), and stayed at the first picture drawn in it.
+ */
+static volatile i32 g_pages_drawn;
+void mg_java_gfx_page_drawn(void) { mg_atomic_add(&g_pages_drawn, 1); }
+
 N(G_cvDrawTexture)
 {
     gcanvas *v = cv_of(c->args[0].j);
@@ -3501,6 +3524,7 @@ N(G_cvDrawTexture)
         o->id = c->args[1].i;
         o->alpha = c->args[6].i;
         memcpy(o->dst, dst, sizeof(dst));
+        o->version = o->id >= MG_PAGE_PICTURES ? g_pages_drawn : 0;
         return;
     }
     draw_texture(v, c->args[1].i, dst, c->args[6].i);
@@ -4637,6 +4661,12 @@ static MG_NOINLINE void shadow_play(gcanvas *v, const dl_shadow *o)
  *
  * The render thread then leaves out a node that draws nowhere in the part of the screen being drawn (node_play), by the
  * box this walk found for it.
+ *
+ * A window's own view is in no list but the frame's. Invalidated whole -- by an app, for its own reasons, in every step of an
+ * animation: Discord's views call it so as they fade -- it had the whole window drawn again each time, 90 ms a frame on a Lumia
+ * 930. Now the frame's own calls are compared with the last frame's likewise (`own`), and what does not differ is left as it is.
+ * What its pictures show may have changed with nobody saying so but by this: a picture whose pixels were written since the
+ * call that draws it was recorded is drawn again then, wherever it is.
  */
 
 #define WALK_STATES 4096               /* the matrices and clips saved inside each other, over all the lists being walked */
@@ -4656,9 +4686,12 @@ static struct {
     i32 used;
     u32 no;                            /* this walk's number; never 0 */
     gbox damage;
+    gdlist *was;                       /* the last frame walked, held; its size */
+    i32 was_w, was_h;
+    bool pictures;                     /* pictures written since they were recorded are damaged too */
     /* For the log: the walks since `since`, the nodes found, those moved or changed, the lists compared call by call and
        those of them taken whole, the share of the screen damaged, the time. */
-    u32 walks, nodes, moved, diffed, whole_diffs;
+    u32 walks, nodes, moved, diffed, whole_diffs, owned, owned_whole;
     double area, screen;
     u64 ns, since;
 } W;
@@ -4667,6 +4700,13 @@ static struct {
 static u32 g_walk_ready;
 
 static void walk_damage(const float *r) { box_add(&W.damage, r); }
+
+/* A call that draws a picture whose pixels were written since it was recorded. */
+static bool picture_written(const dl_head *h)
+{
+    const dl_bitmap *o = (const dl_bitmap *)(const void *)h;
+    return (h->kind == DL_BITMAP || h->kind == DL_BITMAP_M) && o->b && o->b->version != o->version;
+}
 
 /* The box round a built path's points, its curves' control points with them, so no smaller than the path. False: no point. */
 static bool path_hull(const float *v, i32 n, float *out)
@@ -5002,7 +5042,7 @@ static void walk_list(gdlist *l, const wstate *at, int mode, int depth, gbox *ou
     size_t pos;
     if (!l || depth > DL_DEPTH) return;
     own_box(l, at, out);
-    if (!l->kids) return;
+    if (!l->kids && !W.pictures) return;
     if (base >= WALK_STATES) {
         /* (Saved too deep to follow: all it may draw is damaged.) */
         walk_damage(at->clip);
@@ -5027,6 +5067,10 @@ static void walk_list(gdlist *l, const wstate *at, int mode, int depth, gbox *ou
             continue;
         }
         if (walk_state_op(&W.st[d], h, at->m)) continue;
+        if (W.pictures && picture_written(h)) {
+            float r[4];
+            if (op_box(h, &W.st[d], r)) walk_damage(r);
+        }
         if (h->kind == DL_SHADOW) walk_shadow((const dl_shadow *)(const void *)h, &W.st[d], mode, out);
         if (h->kind != DL_NODE && h->kind != DL_LIST) continue;
         W.used = d + 1;
@@ -5143,7 +5187,10 @@ static int diff_pass(const gdlist *was, const gdlist *now, const wstate *ns, int
             break;
         }
         default:
-            if (same && same_state(&W.st[da], &W.st[db])) break;
+            if (same && same_state(&W.st[da], &W.st[db])) {
+                if (act && W.pictures && picture_written(hb) && op_box(hb, &W.st[db], r)) walk_damage(r);
+                break;
+            }
             changed++;
             if (act) {
                 if (op_box(ha, &W.st[da], r)) walk_damage(r);
@@ -5393,10 +5440,10 @@ static void walk_shadows_gone(void)
 }
 
 /*
- * (long rec, int width, int height, int[4] out, boolean compare) -> boolean: Gfx.damage. The frame the recording canvas has
- * recorded so far walked (above), from the screen's corner with the screen as the clip, before it is handed over; `compare`
- * false (a frame drawn whole) only notes where every node is. True with the rectangle of the screen that changed in out[0..3],
- * false when nothing did.
+ * (long rec, int width, int height, int[4] out, boolean compare, boolean own) -> boolean: Gfx.damage. The frame the recording
+ * canvas has recorded so far walked (above), from the screen's corner with the screen as the clip, before it is handed over;
+ * `compare` false (a frame drawn whole) only notes where every node is; `own`: what the frame's own calls changed is found
+ * too, against the last frame walked. True with the rectangle of the screen that changed in out[0..3], false when nothing did.
  */
 N(G_damage)
 {
@@ -5417,8 +5464,34 @@ N(G_damage)
     at.clip[2] = (float)w;
     at.clip[3] = (float)h;
     at.whole = false;
-    walk_list(v->rec, &at, c->args[4].z ? W_COMPARE : W_UPDATE, 0, &box);
+    if (c->args[4].z && c->args[5].z) {
+        const int changed = W.was && W.was_w == w && W.was_h == h ? diff_pass(W.was, v->rec, &at, 0, &box, false) : -1;
+        W.owned++;
+        W.pictures = true;
+        if (changed < 0 || changed > WALK_CHANGED) {
+            /* (Another frame altogether, a window come or gone among them: all of it.) */
+            W.owned_whole++;
+            walk_list(v->rec, &at, W_UPDATE, 0, &box);
+            walk_damage(at.clip);
+        } else {
+            diff_pass(W.was, v->rec, &at, 0, &box, true);
+            own_box(v->rec, &at, &box);
+        }
+        W.pictures = false;
+    } else {
+        walk_list(v->rec, &at, c->args[4].z ? W_COMPARE : W_UPDATE, 0, &box);
+    }
     walk_shadows_gone();
+    {
+        gdlist *was = W.was;
+        mg_lock_acquire(&g_lock);
+        v->rec->refs++;
+        mg_lock_release(&g_lock);
+        W.was = v->rec;
+        W.was_w = w;
+        W.was_h = h;
+        dl_unref(was);
+    }
     g_walk_ready = W.no;
     out[0] = out[1] = out[2] = out[3] = 0;
     if (W.damage.any) {
@@ -5439,10 +5512,12 @@ N(G_damage)
     if (!W.since) W.since = now;
     if (now - W.since >= 5000000000ull && W.walks) {
         mg_info("gfx: the frame walk, %.1f s: %u frames, %.0f nodes and %.2f ms each; a frame %.1f nodes moved or changed, %.1f lists compared "
-                "call by call (%.1f of them taken whole); what the nodes changed, %.1f%% of the screen a frame",
+                "call by call (%.1f of them taken whole); what the nodes changed, %.1f%% of the screen a frame; the window's own view "
+                "asked for whole in %u of them, %u of those another frame altogether",
                 (double)(now - W.since) / 1e9, (unsigned)W.walks, (double)W.nodes / W.walks, (double)W.ns / 1e6 / W.walks,
-                (double)W.moved / W.walks, (double)W.diffed / W.walks, (double)W.whole_diffs / W.walks, W.screen > 0 ? 100 * W.area / W.screen : 0);
-        W.walks = W.nodes = W.moved = W.diffed = W.whole_diffs = 0;
+                (double)W.moved / W.walks, (double)W.diffed / W.walks, (double)W.whole_diffs / W.walks, W.screen > 0 ? 100 * W.area / W.screen : 0,
+                (unsigned)W.owned, (unsigned)W.owned_whole);
+        W.walks = W.nodes = W.moved = W.diffed = W.whole_diffs = W.owned = W.owned_whole = 0;
         W.area = W.screen = 0;
         W.ns = 0;
         W.since = now;
@@ -6126,6 +6201,56 @@ typedef struct gstops {
 } gstops;
 
 /*
+ * Android premultiplies a gradient's colours before it goes from one to the next (Shader.cpp's kInterpolateColorsInPremul_Flag,
+ * for the linear, the radial and the sweep alike); the shells go between them as they stand and premultiply afterwards
+ * (megler.h). The two differ where the alpha changes and the colour with it: white to Color.TRANSPARENT, which is a black
+ * of alpha 0, went through grey -- Google Play's rows of apps had a grey bar at either end, over white, where Android shows
+ * nothing. The stops are made such that the shells' way comes to Android's: beside a stop of alpha 0 its neighbour's
+ * colour, the stop twice at its place where its two neighbours differ; between two others the colour at each eighth.
+ */
+#define STOPS_BETWEEN 7
+
+static void stops_as_android(gstops *s)
+{
+    u32 *colors;
+    float *positions;
+    i32 i, k, n = 0;
+    bool same = true;
+    for (i = 0; i + 1 < s->count; i++) {
+        const u32 a = s->colors[i], b = s->colors[i + 1];
+        if (a >> 24 != b >> 24 && ((a ^ b) & 0xFFFFFF)) same = false;
+    }
+    if (same) return;
+    colors = (u32 *)mg_alloc(sizeof(u32) * (size_t)s->count * (STOPS_BETWEEN + 3));
+    positions = (float *)mg_alloc(sizeof(float) * (size_t)s->count * (STOPS_BETWEEN + 3));
+    for (i = 0; i + 1 < s->count; i++) {
+        const u32 a = s->colors[i], b = s->colors[i + 1], aa = a >> 24, ba = b >> 24;
+        const float at = s->positions[i], to = s->positions[i + 1];
+        const u32 from = aa ? a : b & 0xFFFFFF, end = ba ? b : a & 0xFFFFFF;
+        if (!n || colors[n - 1] != from || positions[n - 1] != at) {
+            colors[n] = from;
+            positions[n++] = at;
+        }
+        for (k = 1; aa && ba && aa != ba && ((a ^ b) & 0xFFFFFF) && k <= STOPS_BETWEEN; k++) {
+            const float t = (float)k / (STOPS_BETWEEN + 1), wa = (1 - t) * (float)aa, wb = t * (float)ba, w = wa + wb;
+            u32 c = (u32)(w + 0.5f) << 24;
+            int shift;
+            for (shift = 0; shift < 24; shift += 8)
+                c |= (u32)(((float)((a >> shift) & 255) * wa + (float)((b >> shift) & 255) * wb) / w + 0.5f) << shift;
+            colors[n] = c;
+            positions[n++] = at + (to - at) * t;
+        }
+        colors[n] = end;
+        positions[n++] = to;
+    }
+    free(s->colors);
+    free(s->positions);
+    s->colors = colors;
+    s->positions = positions;
+    s->count = n;
+}
+
+/*
  * A gradient's stops as the shell is promised them: two or more, positions
  * in 0..1 that never go down. The Java passes colours, and positions or
  * null for "evenly"; the original takes positions fewer than the colours as
@@ -6151,6 +6276,7 @@ static void stops_of(mg_jobj *colors, mg_jobj *positions, gstops *out)
         out->colors[1] = out->colors[0];
         out->positions[1] = 1;
     }
+    stops_as_android(out);
 }
 
 static void stops_free(gstops *s)
@@ -6903,7 +7029,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "rnSet", "(J[F[I[F[I)V", G_rnSet },
     { "megler/Gfx", "rnShadow", "(JFFII)V", G_rnShadow },
     { "megler/Gfx", "rnDefer", "(JZ)V", G_rnDefer },
-    { "megler/Gfx", "damage", "(JII[IZ)Z", G_damage },
+    { "megler/Gfx", "damage", "(JII[IZZ)Z", G_damage },
     { "megler/Gfx", "rnBytes", "(J)J", G_rnBytes },
     { NULL, NULL, NULL, NULL },
 };

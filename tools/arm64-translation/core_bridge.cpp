@@ -779,6 +779,8 @@ void CoreBridge::bindHost(GuestImports& imports) {
         status.dwLength = sizeof(status);
         return GlobalMemoryStatusEx(&status) ? status.ullTotalPhys : 0;
     });
+    // No room of the machine's own that Windows ends an app by is known.
+    imports.bind("mg_mem_room", [](const auto&) -> Address { return ~Address{0}; });
     imports.bind("mg_mem_set_probe", [](const auto& a) {
         if (a[0] || a[1])
             throw std::runtime_error("guest memory probe callbacks are unavailable");
@@ -1012,6 +1014,11 @@ void CoreBridge::bindHost(GuestImports& imports) {
     imports.bind("mg_host_address_space", [](const auto&) { return false; });
     imports.bind("mg_host_address_census", [](const auto&) { return false; });
     imports.bind("mg_mem_page_faults", [](const auto&) { return 0; });
+    imports.bind("mg_mem_paged_stats", [this](const auto& a) {
+        if (!memory.write<std::uint64_t>(a[0], 0) || !memory.write<std::uint64_t>(a[1], 0))
+            throw std::runtime_error("invalid guest address for the paged memory's numbers");
+        return 0;
+    });
     imports.bind("mg_mem_commit_charge", [](const auto&) { return false; });
     imports.bind("mg_views_set_high", [](const auto& a) {
         if (static_cast<std::int32_t>(a[0]) > 0)
@@ -1026,6 +1033,13 @@ void CoreBridge::bindHost(GuestImports& imports) {
                       "mg_thread_watch_starved", "mg_host_timer_fine", "mg_thread_wait_say",
                       "mg_thread_wait_of", "mg_thread_interrupt_on", "mg_thread_wakes",
                       "mg_cpu_current", "mg_thread_set_app",
+                      // What QNX's strict priorities need: each app thread's level, name and time. And no file is mapped over the caller's own pages.
+                      "mg_thread_set_priority_of_app", "mg_thread_told", "mg_thread_budgets",
+                      "mg_thread_base_here", "mg_thread_base_behind", "mg_file_map_own",
+                      // Memory given back is closed until it is touched, as on Windows.
+                      "mg_mem_touch_fills",
+                      // Memory behind a file is for a system without swap (iOS).
+                      "mg_mem_alloc_paged",
                       // No separate host reservation or file-view counters for guest mappings.
                       "mg_host_reserved_in", "mg_views_kb", "mg_views_high_made"})
         imports.bind(name, [](const auto&) -> Address { return 0; });
@@ -1045,7 +1059,7 @@ void CoreBridge::bindHost(GuestImports& imports) {
     // A guest thread's stack is the probe's own memory, all of it there: none is given back over a long wait.
     // And none grows by a guard page of Windows' own; the outputs of the count are zeroed by who asks. An interruption's registers are nobody's: none is made.
     for (const auto name : {"mg_thread_stack_rest", "mg_thread_stack_back", "mg_thread_stacks_rest_set", "mg_thread_stacks_rest_on", "mg_thread_stack_lazy", "mg_thread_stacks_lazy",
-                            "mg_thread_interrupted_regs"})
+                            "mg_thread_interrupted_regs", "mg_thread_interrupted_set"})
         imports.bind(name, [](const auto&) -> Address { return 0; });
     imports.bind("mg_thread_stacks_resting", [this](const auto& a) {
         for (int i = 0; i < 4; ++i)
@@ -1060,6 +1074,11 @@ void CoreBridge::bindHost(GuestImports& imports) {
     imports.bind("mg_host_call_costs", [this](const auto& a) {
         if (!memory.write(a[0], std::array<mg_call_cost, MG_CALLS>{}))
             throw std::runtime_error("invalid file call costs output");
+        return 0;
+    });
+    imports.bind("mg_host_opened_most", [this](const auto& a) {
+        if (a[1] && !memory.write(a[0], std::uint8_t{}))
+            throw std::runtime_error("invalid opened files output");
         return 0;
     });
     imports.bind("mg_host_memory_costs", [this](const auto& a) {
@@ -1144,6 +1163,12 @@ void CoreBridge::bindHost(GuestImports& imports) {
         const int prot = *access < 0 ? -1 : ((*access & PF_X) ? MG_PROT_RX :
                          (*access & PF_W) ? MG_PROT_RW : (*access & PF_R) ? MG_PROT_R : MG_PROT_NONE);
         return memory.write(a[1], std::uint8_t(*access >= 0)) && memory.write(a[2], prot);
+    });
+    imports.bind("mg_mem_can_read", [this](const auto& a) { return memory.readablePrefix(a[0], a[1]).size() >= a[1]; });
+    imports.bind("mg_thread_interrupt_report", [this](const auto& a) {
+        if (a[1] && !memory.write(a[0], std::uint8_t{}))
+            throw std::runtime_error("invalid interruption report output");
+        return 0;
     });
     imports.bind("mg_mem_writable", [this](const auto& a) {
         const auto access = memory.pageAccess(a[0]);
@@ -1308,6 +1333,13 @@ void CoreBridge::bindHost(GuestImports& imports) {
         return 0;
     });
     imports.bind("mg_lock_try", [this](const auto& a) {
+        const auto state = memory.read<Address>(a[0]);
+        if (!state)
+            throw std::runtime_error("invalid guest lock address");
+        return *state == 0 && memory.write<Address>(a[0], 1);
+    });
+    // (One thread: a lock that is not to be had now is not to be had by any deadline.)
+    imports.bind("mg_lock_acquire_by", [this](const auto& a) {
         const auto state = memory.read<Address>(a[0]);
         if (!state)
             throw std::runtime_error("invalid guest lock address");

@@ -7,7 +7,7 @@
 #include "../src/mg_core.h"
 #include "../src/host/mg_host.h"
 
-static volatile i32 g_state = MEGLER_WIFI_ON, g_scans, g_joined, g_joins;
+static volatile i32 g_state = MEGLER_WIFI_ON, g_scans, g_joined, g_joins, g_located = -1;
 /* The password the stand-in's networks with one take. */
 #define PASSWORD "megler-test"
 
@@ -57,9 +57,10 @@ static MEGLER_CB int scan_fn(void *user, megler_wifi_network *out, int max, long
     return n;
 }
 
-static MEGLER_CB bool connection_fn(void *user, megler_wifi_network *out)
+static MEGLER_CB bool connection_fn(void *user, megler_wifi_network *out, bool located)
 {
     (void)user;
+    mg_atomic_xchg(&g_located, located ? 1 : 0);
     if (g_state != MEGLER_WIFI_ON || g_joined < 0) return false;
     fill(out, (int)g_joined, 0);
     /* (and the link's rates, as Windows' WLAN service says them of the association) */
@@ -108,10 +109,15 @@ int mg_wifi_standin_scans(void) { return (int)g_scans; }
 
 int mg_wifi_standin_joins(void) { return (int)g_joins; }
 
+int mg_wifi_standin_located(void) { return (int)g_located; }
+
+void mg_wifi_standin_leave(bool away) { mg_atomic_xchg(&g_joined, away ? -1 : 0); }
+
 void mg_wifi_standin_reset(void)
 {
     mg_atomic_xchg(&g_state, MEGLER_WIFI_ON);
     mg_atomic_xchg(&g_scans, 0);
     mg_atomic_xchg(&g_joined, 0);
     mg_atomic_xchg(&g_joins, 0);
+    mg_atomic_xchg(&g_located, -1);
 }

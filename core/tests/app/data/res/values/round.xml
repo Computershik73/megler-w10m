@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Main's step "styles-in-a-ring": styles that are each other's parents, as Deezer's artist page has, and one that is its own. -->
+<resources>
+    <style name="RingA" parent="@style/RingB">
+        <item name="android:textSize">11px</item>
+    </style>
+    <style name="RingB" parent="@style/RingC">
+        <item name="android:minHeight">12px</item>
+        <item name="android:textSize">21px</item>
+    </style>
+    <style name="RingC" parent="@style/RingA">
+        <item name="android:minWidth">13px</item>
+        <item name="android:minHeight">22px</item>
+    </style>
+    <style name="RingSelf" parent="@style/RingSelf">
+        <item name="android:minWidth">14px</item>
+    </style>
+</resources>

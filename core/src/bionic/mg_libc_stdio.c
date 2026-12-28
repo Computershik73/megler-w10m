@@ -12,6 +12,7 @@
  * vsscanf: a guest va_list is a host va_list (bionic/mg_bionic.h).
  */
 #include "mg_bionic.h"
+#include "../adb/mg_sh.h"
 
 #include <stdio.h>
 
@@ -523,15 +524,16 @@ static void *g_tmpfile(void)
 /*
  * popen and pclose as bionic's: a pipe, a child that takes its end as stdout ("r") or stdin ("w") and execs
  * "/system/bin/sh -c cmd", the other end the stream; pclose closes it and waits for the child, its status pclose's
- * result. The Android root here has no /system/bin, so the shell is no program (mg_proc_exec_check): as on an Android
- * without sh, where the vfork's child fails its exec and ends with 127, the stream is there, reads nothing (or its writes
- * meet a pipe no one reads), and pclose says 127 << 8 -- without a fork for a child that could only end at once. A
+ * result. The child is Megler's own shell on a thread of this process (adb/mg_sh.h); what else it would have of the app's
+ * -- its standard input or output, its errors -- is the app's own. With the flag no-shell there is none: the stream reads
+ * nothing (or its writes meet a pipe no one reads) and pclose says 127 << 8, as on an Android without sh. (Up to
+ * 0.1.0.1014 it was so always: DeepSeek's libsmsdk.so asks "cat /proc/sys/kernel/random/boot_id" and four more so.) A
  * stream popen did not make: pclose -1, ECHILD.
  */
 static void *g_popen(const char *cmd, const char *mode)
 {
     typedef int (*pipe2_fn)(int *, int);
-    typedef int (*fd2_fn)(int, int);
+    typedef int (*fd_fn)(int);
     bool r = mode && mode[0] == 'r', w = mode && mode[0] == 'w', cloexec = mode && strchr(mode, 'e');
     int fds[2], mine, theirs, pid = -1;
     void *fp;
@@ -542,35 +544,30 @@ static void *g_popen(const char *cmd, const char *mode)
     if (((pipe2_fn)mg_bionic_find("pipe2"))(fds, 02000000 /* O_CLOEXEC */) != 0) return NULL;
     mine = r ? fds[0] : fds[1];
     theirs = r ? fds[1] : fds[0];
-    if (mg_proc_exec_check("/system/bin/sh", "popen") == 0) {
-        pid = mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "popen");
-        if (pid == 0) {
-            char *argv[4];
-            argv[0] = (char *)"sh";
-            argv[1] = (char *)"-c";
-            argv[2] = (char *)cmd;
-            argv[3] = NULL;
-            ((fd2_fn)mg_bionic_find("dup2"))(theirs, r ? 1 : 0);
-            mg_proc_exec("/system/bin/sh", argv, *(char ***)mg_bionic_find("environ"), "popen");
-            ((void (*)(int))mg_bionic_find("_exit"))(127);
-        }
+    if (mg_sh_has("/system/bin/sh")) {
+        const fd_fn dup_ = (fd_fn)mg_bionic_find("dup");
+        char *argv[4];
+        argv[0] = (char *)"sh";
+        argv[1] = (char *)"-c";
+        argv[2] = (char *)cmd;
+        argv[3] = NULL;
+        pid = mg_sh_start(argv, r ? dup_(0) : theirs, r ? theirs : dup_(1), dup_(2), NULL, "popen");
         if (pid < 0) {
             mg_fd_close(mine);
-            mg_fd_close(theirs);
             return NULL;
         }
     } else {
         mg_note_once("popen: there is no /system/bin/sh to run a command: its stream reads nothing, and pclose says 127 as "
                      "Android's does when the shell cannot be run");
+        mg_fd_close(theirs);
     }
-    mg_fd_close(theirs);
     if (!cloexec) ((int (*)(int, int, uintptr_t))mg_bionic_find("fcntl"))(mine, 2 /* F_SETFD */, 0);
     fp = file_new(mine, r, w);
     if (!fp) {
         mg_fd_close(mine);
         return NULL;
     }
-    mg_info("popen(\"%s\", \"%s\"): %s", cmd, mode, pid > 0 ? "the shell started" : "no shell here");
+    if (pid <= 0) mg_info("popen(\"%s\", \"%s\"): no shell here", cmd, mode);
     fs_of(fp)->popen_pid = pid > 0 ? pid : -1;
     return fp;
 }
@@ -823,6 +820,11 @@ static int file_seek(void *fp, i64 offset, int whence)
 {
     fstate *f = fs_of(fp);
     i64 r;
+    /* (As bionic has it: nothing of the file's changed. See mg_fd_seek.) */
+    if (whence < 0 || whence > 2) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     if (f->wlen) flush_write(fp, f);
     if (whence == 1) {
         /* Relative to where the reader is, which is behind the descriptor by what is buffered. */

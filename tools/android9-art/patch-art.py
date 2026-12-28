@@ -573,6 +573,35 @@ patch('runtime/native/java_lang_VMClassLoader.cc', [
 ''', BOOT_FRAMEWORK, 'before'),
 ])
 
+# And a DelegateLastClassLoader's: the boot class path's classes come before its own files', and here those of Megler's framework did not, where ART looks for a class itself
+# (FindClassInBaseDexClassLoader; BootClassLoader.loadClass, above, is asked where it does not know the loaders' chain). Google Play services 26 loads each of its modules with
+# one, and R8 puts into a module an empty class of a name of Android's newer than the module's minSdkVersion that one of its own extends, whose initializer throws: Play Games'
+# sign-in found that one for android.util.FloatProperty as its first button was made, and ended the app (Arknights, 2026-12-27: InflateException, NoClassDefFoundError).
+#
+# Asked at run time alone: a compile has no system class loader.
+LAST_FRAMEWORK = '''    {  // MEGLER: lastframework
+      jobject megler_system = Runtime::Current()->GetSystemClassLoader();
+      if (megler_system != nullptr) {
+        StackHandleScope<1> hs(self);
+        Handle<mirror::ClassLoader> h_system(hs.NewHandle(soa.Decode<mirror::ClassLoader>(megler_system)));
+        if (h_system.Get() != class_loader.Get() &&
+            FindClassInBaseDexClassLoader(soa, self, descriptor, hash, h_system, result) &&
+            *result != nullptr) {
+          return true;  // The class is the framework's: on Android, the boot class path's.
+        }
+      }
+    }
+
+'''
+RUNNING_ONLY += [LAST_FRAMEWORK]
+patch('runtime/class_linker.cc', [
+    ('lastframework', '''    *result = FindClassInBaseDexClassLoaderClassPath(soa, descriptor, hash, class_loader);
+    if (*result != nullptr) {
+      return true;  // Found the class in the current class loader
+    }
+''', LAST_FRAMEWORK, 'before'),
+])
+
 # A method that has become hot in a loop goes on in its compiled code from the middle of that loop (on-stack replacement, OSR): the stub below
 # lays out the compiled method's frame and jumps behind its beginning, where a method puts by the registers it uses of its caller's. At its end
 # the method takes them back from its frame all the same. The stub saved the core registers itself, and gave them back after it; not s16 to
@@ -2065,8 +2094,9 @@ patch('runtime/gc/accounting/atomic_stack.h', [
 # 0.1.0.939 (the stacks' census, by the pages touched): Facebook 100 KB (ExoPlayer), TikTok Lite 72 KB, Spotify 100 KB,
 # of some 600 threads none past 128 KB; the natives test's deep-callbacks (native and Java calling each other 150 levels
 # deep, as Meta's FlexLayout does) takes 3008 bytes a level, 451 KB. The extra is Megler's to say (MeglerSetNativeStackExtra,
-# artvm/mg_artvm.c: 768 KB, the flags art-stack-kb-<N> and art-stack-1m); a thread the app asked a size for, and
-# GLSurfaceView's and a render thread (their GL drivers' native code), keep the 1 MB.
+# artvm/mg_artvm.c: 512 KB, the flags art-stack-kb-<N> and art-stack-1m); a thread the app asked a size for,
+# GLSurfaceView's and a render thread (their GL drivers' native code), and Unity's and SDL's own, on which a game's
+# native code runs as on a main thread, keep the 1 MB.
 patch('runtime/thread.cc', [
     ('stackextradef', '''static size_t FixStackSize(size_t stack_size) {''', '''static size_t g_megler_native_stack_extra = 1 * MB;  // MEGLER: stackextradef (patch-art.py)
 
@@ -2085,7 +2115,7 @@ static size_t FixStackSize(size_t stack_size) {''', 'replace'),
   const size_t megler_asked = stack_size;  // MEGLER: stackextrakeep
   stack_size = FixStackSize(stack_size);
   if (g_megler_native_stack_extra < 1 * MB) {
-    // The whole 1 MB for a size the app asked for, and for the GL and render threads, whose drivers' code is deep.
+    // The whole 1 MB for a size the app asked for, for the GL and render threads, whose drivers' code is deep, and for a game's own main one.
     bool full = megler_asked != 0;
     if (!full) {
       ScopedObjectAccess soa(env);
@@ -2094,13 +2124,108 @@ static size_t FixStackSize(size_t stack_size) {''', 'replace'),
       if (name != nullptr && name->IsString()) {
         std::string n = name->AsString()->ToModifiedUtf8();
         full = n.compare(0, 8, "GLThread") == 0 || n.find("RenderThread") != std::string::npos ||
-            n.compare(0, 2, "GL") == 0;
+            n.compare(0, 2, "GL") == 0 || n == "UnityMain" || n == "SDLThread";
       }
     }
     if (full) {
       stack_size += 1 * MB - g_megler_native_stack_extra;
     }
   }''', 'replace'),
+])
+
+# Every thread that runs Java has a table of its local references, 512 entries, 8 KB, and it was a mapping of its own: 64 KB of the addresses on
+# Windows, which hands them out no smaller. The 350 threads of Subway Surfers held 22 MB for 3 (0.1.0.1015). They are had out of pieces of 512 KB, 64 to
+# a piece, and given back for the next thread, empty; a table that grows (Resize) goes to a mapping of its own as before.
+#   - "localtables": the pieces; "localtablestake", "localtablesgive": a thread's table's beginning and end; "localtablesgrow": the end of one that has grown.
+LOCAL_TABLES = '''// MEGLER: localtables (tools/android9-art/patch-art.py)
+// The tables of local references of the threads' first size, out of pieces that stay the process's.
+struct MeglerLocalTables {
+  static constexpr size_t kTable = 512 * sizeof(IrtEntry);  // jni_env_ext.h, kLocalsInitial
+  static constexpr size_t kPiece = 64 * kTable;
+
+  std::mutex lock;
+  std::vector<std::unique_ptr<MemMap>> pieces;
+  std::vector<uint8_t*> free;
+
+  // One of zeroes; null where there is no room for a piece more.
+  uint8_t* Take() {
+    std::lock_guard<std::mutex> mu(lock);
+    if (free.empty()) {
+      std::string error;
+      std::unique_ptr<MemMap> piece(
+          MemMap::MapAnonymous("local ref tables", nullptr, kPiece, PROT_READ | PROT_WRITE, false, false, &error));
+      if (piece == nullptr) {
+        return nullptr;
+      }
+      for (size_t at = kPiece; at != 0; at -= kTable) {
+        free.push_back(piece->Begin() + at - kTable);
+      }
+      pieces.push_back(std::move(piece));
+    }
+    uint8_t* table = free.back();
+    free.pop_back();
+    return table;
+  }
+
+  // Back again, if it is one of these.
+  void Give(uint8_t* table) {
+    std::lock_guard<std::mutex> mu(lock);
+    for (const std::unique_ptr<MemMap>& piece : pieces) {
+      if (table >= piece->Begin() && table < piece->End()) {
+        memset(table, 0, kTable);
+        free.push_back(table);
+        return;
+      }
+    }
+  }
+};
+
+static MeglerLocalTables& LocalTables() {
+  static MeglerLocalTables* tables = new MeglerLocalTables;  // (Never deleted: threads end after a process's static objects do.)
+  return *tables;
+}
+
+'''
+patch('runtime/indirect_reference_table.cc', [
+    ('localtables', '''IndirectReferenceTable::IndirectReferenceTable(size_t max_count,
+''', LOCAL_TABLES, 'before'),
+    ('localtablesincludes', '''#include <cstdlib>
+''', '''#include <memory>  // MEGLER: localtablesincludes
+#include <mutex>
+#include <vector>
+''', 'after'),
+    ('localtablestake', '''  table_mem_map_.reset(MemMap::MapAnonymous("indirect ref table", nullptr, table_bytes,
+                                            PROT_READ | PROT_WRITE, false, false, error_msg));
+''', '''  if (desired_kind == kLocal && table_bytes == MeglerLocalTables::kTable) {  // MEGLER: localtablestake
+    uint8_t* table = LocalTables().Take();
+    if (table != nullptr) {
+      table_mem_map_.reset(MemMap::MapDummy("indirect ref table", table, table_bytes));
+    }
+  }
+  if (table_mem_map_ == nullptr) {
+    table_mem_map_.reset(MemMap::MapAnonymous("indirect ref table", nullptr, table_bytes,
+                                              PROT_READ | PROT_WRITE, false, false, error_msg));
+  }
+''', 'replace'),
+    ('localtablesgive', '''IndirectReferenceTable::~IndirectReferenceTable() {
+}
+''', '''IndirectReferenceTable::~IndirectReferenceTable() {
+  if (kind_ == kLocal && table_mem_map_ != nullptr) {  // MEGLER: localtablesgive
+    uint8_t* table = table_mem_map_->Begin();
+    table_mem_map_.reset();
+    LocalTables().Give(table);
+  }
+}
+''', 'replace'),
+    ('localtablesgrow', '''  memcpy(new_map->Begin(), table_mem_map_->Begin(), table_mem_map_->Size());
+  table_mem_map_ = std::move(new_map);
+''', '''  memcpy(new_map->Begin(), table_mem_map_->Begin(), table_mem_map_->Size());
+  uint8_t* megler_table = table_mem_map_->Begin();  // MEGLER: localtablesgrow
+  table_mem_map_ = std::move(new_map);
+  if (kind_ == kLocal) {
+    LocalTables().Give(megler_table);
+  }
+''', 'replace'),
 ])
 
 # The JIT's code cache stays writable and executable for good, as Android 10's JIT has it where it cannot have two views.
@@ -6945,6 +7070,536 @@ static bool g_megler_keep_context = false;
       ArtDexFileLoader::MeglerKeepExtracted(g_megler_keep_context, thread_count_);
 ''', 'replace'),
 ])
+
+# An app image (--app-image-file): the classes an app's profile names, loaded and linked, for ART to map as the app starts. Its writer takes the app's
+# class loader for the only one with classes; Megler's framework has a loader of its own, the app's parent, and the libraries of an
+# older Android another. Their classes are none of the image's (PruneAppImageClassInternal), and neither are their tables.
+patch('dex2oat/linker/image_writer.h', [
+    ('apploaderfield', '''  std::unordered_set<mirror::ClassLoader*> class_loaders_;
+''', '''
+  // MEGLER: apploaderfield -- the loader of the DEX files that are compiled; those with a class table beside it are its parents.
+  mirror::ClassLoader* megler_app_loader_ = nullptr;
+''', 'after'),
+])
+patch('dex2oat/linker/image_writer.cc', [
+    ('apploaderchild', '''      DCHECK(class_loader_ == nullptr);
+      class_loader_ = class_loader;
+''', '''      // MEGLER: apploaderchild -- the one that is no other's parent.
+      bool megler_parent = false;
+      for (ObjPtr<mirror::ClassLoader> child = class_loader_; child != nullptr; child = child->GetParent()) {
+        megler_parent |= child == class_loader;
+      }
+      if (!megler_parent) {
+        class_loader_ = class_loader;
+      }
+''', 'replace'),
+    ('apploaderkept', '''    DCHECK_EQ(class_loader != nullptr, compile_app_image_);
+''', '''    megler_app_loader_ = class_loader.Ptr();  // MEGLER: apploaderkept
+''', 'after'),
+    ('apploadercaches', '''    // Pass the class loader associated with the DexCache. This can either be
+''', '''    if (!IsInBootImage(dex_cache.Ptr()) &&  // MEGLER: apploadercaches -- (the framework's go with its classes)
+        dex_file_oat_index_map_.find(dex_cache->GetDexFile()) == dex_file_oat_index_map_.end()) {
+      continue;
+    }
+''', 'before'),
+    ('apploadertable', '''      if (class_loader->GetClassTable() != nullptr) {
+''', '''      if (class_loader->GetClassTable() != nullptr && class_loader == megler_app_loader_) {  // MEGLER: apploadertable
+''', 'replace'),
+])
+
+# And one such image in a process: another of the app's processes that is hosted in this one opens the app's code for a loader of its own (megler.Processes). ART
+# put the image in a second time, at another place, every address in it written anew, and then found the loader none it knows: 0.4 s for nothing. That
+# loader's classes are made as they are asked for.
+patch('runtime/oat_file_assistant.cc', [
+    ('apploaderonce', '''  std::string error_msg;
+  ScopedObjectAccess soa(Thread::Current());
+  std::unique_ptr<gc::space::ImageSpace> ret =
+''', '''  std::string error_msg;
+  ScopedObjectAccess soa(Thread::Current());
+  // MEGLER: apploaderonce
+  for (gc::space::ContinuousSpace* space : Runtime::Current()->GetHeap()->GetContinuousSpaces()) {
+    if (space->IsImageSpace() && art_file == space->GetName()) {
+      return nullptr;
+    }
+  }
+  std::unique_ptr<gc::space::ImageSpace> ret =
+''', 'replace'),
+])
+
+# An image of classes named by a list (--image-classes, tools/android9-art-image.sh). A class that an earlier DEX file of the boot class path has too -- Megler's
+# libcore overlay is ahead of Android's files -- is that file's: the later one's methods of the same name are none of the image's, and the writer ended on
+# the first that the overlay's class has not (Duration.toSeconds of core-oj.jar).
+patch('dex2oat/linker/oat_writer.cc', [
+    ('imageclassof', '''    return writer_->GetCompilerDriver()->IsImageClass(class_descriptor);
+''', '''    if (!writer_->GetCompilerDriver()->IsImageClass(class_descriptor)) {
+      return false;
+    }
+    // MEGLER: imageclassof -- the class of that name is this DEX file's, not an earlier one's.
+    Thread* self = Thread::Current();
+    ObjPtr<mirror::Class> klass = class_linker_->LookupResolvedType(
+        dex_file_->GetClassDef(class_def_index_).class_idx_,
+        class_linker_->FindDexCache(self, *dex_file_),
+        class_loader_);
+    return klass == nullptr || &klass->GetDexFile() == dex_file_;
+''', 'replace'),
+])
+
+# What an app runs on this phone, noted as it runs by ART's profile saver (core/src/artvm/mg_artvm.c, own_profile_ready) into a file that begins as the profile the
+# app's APK brings. The DEX files that profile names are made the opened files' own first, each known by its checksum, as for a compile ("profilekeys"): else what is
+# noted would stand beside them, and a compile take one of the two. And what the start came to is written as soon as it is known: ART waits for the JIT to have
+# compiled something more, which in an app compiled ahead of time comes late or never.
+patch('runtime/jit/profile_compilation_info.h', [
+    ('ownprofilenames', '''  bool UpdateProfileKeys(const std::vector<std::unique_ptr<const DexFile>>& dex_files);
+''', '''
+  // MEGLER: ownprofilenames -- the DEX files that both have, by their checksums, named as `other` names them.
+  void MeglerNamesOf(const ProfileCompilationInfo& other);
+''', 'after'),
+])
+patch('runtime/jit/profile_compilation_info.cc', [
+    ('ownprofilenamesbody', '''bool ProfileCompilationInfo::UpdateProfileKeys(
+''', '''// MEGLER: ownprofilenamesbody
+void ProfileCompilationInfo::MeglerNamesOf(const ProfileCompilationInfo& other) {
+  for (const DexFileData* dex_data : other.info_) {
+    MeglerNameDexFile(dex_data->profile_key, dex_data->checksum);
+  }
+}
+
+''', 'before'),
+])
+patch('runtime/jit/profile_saver.cc', [
+    ('ownprofilejust', '''void ProfileSaver::Run() {
+''', '''// MEGLER: ownprofilejust -- the start's classes and methods have just been looked through: not again for the save that follows (the saver's thread alone).
+static bool g_megler_just_fetched = false;
+
+''', 'before'),
+    ('ownprofileatonce', '''  FetchAndCacheResolvedClassesAndMethods(/*startup*/ true);
+''', '''  if (!ShuttingDown(self)) {  // MEGLER: ownprofileatonce
+    g_megler_just_fetched = true;
+    ProcessProfilingInfo(/*force_save*/false, /*number_of_new_methods*/nullptr);
+  }
+''', 'after'),
+    ('ownprofilefetched', '''  FetchAndCacheResolvedClassesAndMethods(/*startup*/ false);
+''', '''  if (g_megler_just_fetched) {  // MEGLER: ownprofilefetched
+    g_megler_just_fetched = false;
+  } else {
+    FetchAndCacheResolvedClassesAndMethods(/*startup*/ false);
+  }
+''', 'replace'),
+    ('ownprofilekeys', '''      uint64_t last_save_number_of_methods = info.GetNumberOfMethods();
+''', '''      {  // MEGLER: ownprofilekeys
+        auto megler_noted = profile_cache_.find(filename);
+        if (megler_noted != profile_cache_.end()) {
+          info.MeglerNamesOf(*megler_noted->second);
+        }
+      }
+''', 'before'),
+])
+
+# A class of a parent's that the parent has made already. The system class loader has Megler's framework, and every app's loader is below it, so an app's first use of
+# each of the framework's classes comes this way. ART went on to define the class once more -- memory for it, its DEX file's cache looked up, its lock -- and found as it put it into
+# the loader's table that it was there. On Android the parent is the boot class path, whose classes it does look up first (FindClassInBootClassLoaderClassPath).
+PARENT_FOUND = '''      {  // MEGLER: parentfound
+        ObjPtr<mirror::Class> found = LookupClass(soa.Self(), descriptor, hash, class_loader.Get());
+        if (found != nullptr) {
+          ret = EnsureResolved(soa.Self(), descriptor, found);
+          if (ret == nullptr) {
+            CHECK(soa.Self()->IsExceptionPending()) << descriptor;
+            soa.Self()->ClearException();
+          }
+          return false;
+        }
+      }
+'''
+RUNNING_ONLY += [PARENT_FOUND]
+patch('runtime/class_linker.cc', [
+    ('parentfound', '''      ObjPtr<mirror::Class> klass = DefineClass(soa.Self(),
+                                                descriptor,
+                                                hash,
+                                                class_loader,
+                                                *cp_dex_file,
+                                                *dex_class_def);
+''', PARENT_FOUND, 'before'),
+])
+
+
+# An image of the classes beside the code of a DEX file that a megler.ServiceClassLoader opens (--app-image-file: Google Play services' in every app, artvm/mg_artvm.c,
+# GMS_IMAGE_AT): the class linker takes one for a PathClassLoader alone, by its exact class, and else gives it back, mapped and with every address in it written anew.
+#   - "svcimage": the loader is a PathClassLoader here too (as in "svcpath").
+SERVICE_IMAGE = ''' &&
+        !MeglerIsServiceClassLoader(soa, class_loader->GetClass())  // MEGLER: svcimage
+    '''
+RUNNING_ONLY += [SERVICE_IMAGE]
+patch('runtime/class_linker.cc', [
+    ('svcimage', ''') {
+      *error_msg = StringPrintf("Unknown class loader type %s",
+''', SERVICE_IMAGE, 'before'),
+])
+
+
+# A monitor another thread holds: Megler is told of the wait as it begins and as it ends, with the holder's tid (MeglerLend, set by core/src/artvm/mg_artvm.c on BlackBerry 10
+# alone, null elsewhere). Priorities are strict there and the processors two: what holds a monitor the app's main thread waits for stood behind every thread above it, 5.7 s of
+# ten in TikTok Lite's first half minute, and has the waiter's priority meanwhile. Each turn of Lock's loop tells of its own wait: the holder may be another by then, or none.
+# (monitor_lock_ is held at both calls: Megler's side takes locks of its own that nothing holds while it waits for one of ART's.)
+# And a task another thread runs: FutureTask.get parks with the task as the thread's parkBlocker, whose `runner` is the thread that runs it, null before it is run. ART's park is
+# Object.wait here (libcore's Thread.parkFor$), so it comes by Monitor::Wait. Asked only for a thread that has something to lend (MeglerLend's 2).
+# A task still in its executor's queue has no runner to lend to (-1). The executor is found by its threads -- a java.lang.Thread whose target is a ThreadPoolExecutor's
+# Worker, and in whose LinkedBlockingQueue the task is --, and all of them have the waiter's priority till it goes on (MeglerLend's 6): what stands before the task goes
+# quicker too. Where there is none such the wait ends after 4 ms as if for no reason, which Object.wait and LockSupport.park may, and FutureTask.get parks again, for
+# whoever runs the task by then.
+# And a thread that is waited for itself: Thread.join, and Android's HandlerThread.getLooper, wait on the java.lang.Thread. One that has not run yet has no tid to lend to
+# (-1 as well: both ask again in a loop).
+MONITOR_LEND = r'''// MEGLER: lend
+extern "C" {
+__attribute__((visibility("default"))) int (*MeglerLend)(int owner_tid, int begins) = nullptr;
+}
+
+'''
+MONITOR_RUNNER = r'''// MEGLER: lendrunner
+// The tid of the thread that runs the java.util.concurrent.FutureTask the calling thread is about to park for, or of the thread whose peer `on` is, the object it is
+// about to wait on; 0 for none, -1 for a task no thread runs yet and for a thread that has not run yet.
+static pid_t MeglerRunnerWaitedFor(Thread* self, ObjPtr<mirror::Object> on) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (MeglerLend == nullptr || self->GetPeer() == nullptr || MeglerLend(0, 2) == 0) {
+    return 0;
+  }
+  static ArtField* blocker_field = nullptr;
+  static ArtField* runner_field = nullptr;
+  if (blocker_field == nullptr) {
+    blocker_field = self->DecodeJObject(WellKnownClasses::java_lang_Thread)->AsClass()->FindDeclaredInstanceField("parkBlocker", "Ljava/lang/Object;");
+    if (blocker_field == nullptr) {
+      return 0;
+    }
+  }
+  ObjPtr<mirror::Object> task = blocker_field->GetObject(self->GetPeer());
+  ObjPtr<mirror::Object> runner = nullptr;
+  if (task == nullptr) {
+    // MEGLER: lendthread
+    if (on == nullptr || !self->DecodeJObject(WellKnownClasses::java_lang_Thread)->AsClass()->IsAssignableFrom(on->GetClass())) {
+      return 0;
+    }
+    runner = on;
+  } else {
+    ObjPtr<mirror::Class> k = task->GetClass();
+    while (k != nullptr && !k->DescriptorEquals("Ljava/util/concurrent/FutureTask;")) {
+      k = k->GetSuperClass();
+    }
+    if (k == nullptr || (runner_field == nullptr && (runner_field = k->FindDeclaredInstanceField("runner", "Ljava/lang/Thread;")) == nullptr)) {
+      return 0;
+    }
+    runner = runner_field->GetObject(task);
+    if (runner == nullptr) {
+      return -1;
+    }
+  }
+  // (Under the lock a thread's end needs, its native half is there where its peer says so.)
+  MutexLock mu(self, *Locks::thread_list_lock_);
+  Thread* t = reinterpret_cast<Thread*>(static_cast<uintptr_t>(jni::DecodeArtField(WellKnownClasses::java_lang_Thread_nativePeer)->GetLong(runner)));
+  if (t == nullptr || t == self) {
+    return 0;
+  }
+  return t->GetTid() != 0 ? t->GetTid() : -1;
+}
+
+// The threads of the executor in whose queue the FutureTask is that the calling thread is about to park for: their tids, how many.
+static int MeglerPoolWaitedFor(Thread* self, pid_t* tids, int most) REQUIRES_SHARED(Locks::mutator_lock_) {
+  static ArtField* blocker_field = nullptr;
+  static ArtField* target_field = nullptr;
+  static ArtField* pool_field = nullptr;
+  static ArtField* queue_field = nullptr;
+  static ArtField* head_field = nullptr;
+  static ArtField* next_field = nullptr;
+  static ArtField* item_field = nullptr;
+  ObjPtr<mirror::Class> thread_class = self->DecodeJObject(WellKnownClasses::java_lang_Thread)->AsClass();
+  if (blocker_field == nullptr) {
+    blocker_field = thread_class->FindDeclaredInstanceField("parkBlocker", "Ljava/lang/Object;");
+    target_field = thread_class->FindDeclaredInstanceField("target", "Ljava/lang/Runnable;");
+    if (blocker_field == nullptr || target_field == nullptr) {
+      return 0;
+    }
+  }
+  ObjPtr<mirror::Object> task = blocker_field->GetObject(self->GetPeer());
+  ObjPtr<mirror::Object> pools[16];
+  bool has[16];
+  int n = 0, npools = 0;
+  if (task == nullptr) {
+    return 0;
+  }
+  MutexLock mu(self, *Locks::thread_list_lock_);
+  for (Thread* t : Runtime::Current()->GetThreadList()->GetList()) {
+    ObjPtr<mirror::Object> peer = t != self ? t->GetPeerFromOtherThread() : nullptr;
+    ObjPtr<mirror::Object> worker = peer != nullptr ? target_field->GetObject(peer) : nullptr;
+    if (worker == nullptr || !worker->GetClass()->DescriptorEquals("Ljava/util/concurrent/ThreadPoolExecutor$Worker;")) {
+      continue;
+    }
+    if (pool_field == nullptr) {
+      pool_field = worker->GetClass()->FindDeclaredInstanceField("this$0", "Ljava/util/concurrent/ThreadPoolExecutor;");
+      if (pool_field == nullptr) {
+        return 0;
+      }
+    }
+    ObjPtr<mirror::Object> pool = pool_field->GetObject(worker);
+    int k = 0;
+    while (k < npools && pools[k] != pool) {
+      k++;
+    }
+    if (k == npools) {
+      if (pool == nullptr || npools == static_cast<int>(arraysize(pools))) {
+        continue;
+      }
+      if (queue_field == nullptr) {
+        ObjPtr<mirror::Class> c = pool->GetClass();
+        while (c != nullptr && !c->DescriptorEquals("Ljava/util/concurrent/ThreadPoolExecutor;")) {
+          c = c->GetSuperClass();
+        }
+        queue_field = c != nullptr ? c->FindDeclaredInstanceField("workQueue", "Ljava/util/concurrent/BlockingQueue;") : nullptr;
+        if (queue_field == nullptr) {
+          return 0;
+        }
+      }
+      ObjPtr<mirror::Object> queue = queue_field->GetObject(pool);
+      pools[npools] = pool;
+      has[npools] = false;
+      if (queue != nullptr && queue->GetClass()->DescriptorEquals("Ljava/util/concurrent/LinkedBlockingQueue;")) {
+        if (head_field == nullptr) {
+          head_field = queue->GetClass()->FindDeclaredInstanceField("head", "Ljava/util/concurrent/LinkedBlockingQueue$Node;");
+        }
+        ObjPtr<mirror::Object> node = head_field != nullptr ? head_field->GetObject(queue) : nullptr;
+        if (node != nullptr && next_field == nullptr) {
+          item_field = node->GetClass()->FindDeclaredInstanceField("item", "Ljava/lang/Object;");
+          next_field = node->GetClass()->FindDeclaredInstanceField("next", "Ljava/util/concurrent/LinkedBlockingQueue$Node;");
+        }
+        // (Its locks are not taken: one taken out meanwhile names itself as the next.)
+        for (int steps = 0; node != nullptr && next_field != nullptr && item_field != nullptr && steps < 3000 && !has[npools]; steps++) {
+          ObjPtr<mirror::Object> next = next_field->GetObject(node);
+          if (next == node) {
+            break;
+          }
+          has[npools] = item_field->GetObject(node) == task;
+          node = next;
+        }
+      }
+      npools++;
+    }
+    if (has[k] && n < most) {
+      tids[n++] = t->GetTid();
+    }
+  }
+  return n;
+}
+
+'''
+patch('runtime/monitor.cc', [
+    ('lendinclude', '#include "lock_word-inl.h"\n', '#include "art_field-inl.h"  // MEGLER: lendinclude\n#include "jni_internal.h"\n#include "thread_list.h"\n', 'before'),
+    ('lend', 'namespace art {\n\nusing android::base::StringPrintf;\n', MONITOR_LEND, 'before'),
+    ('lendwait', '''          monitor_contenders_.Wait(self);  // Still contended so wait.
+''', '''          const int megler_owner = MeglerLend != nullptr ? owner_->GetTid() : 0;  // MEGLER: lendwait
+          if (megler_owner != 0) {
+            MeglerLend(megler_owner, 1);
+          }
+          monitor_contenders_.Wait(self);  // Still contended so wait.
+          if (megler_owner != 0) {
+            MeglerLend(megler_owner, 0);
+          }
+''', 'replace'),
+    ('lendrunner', 'void Monitor::Wait(Thread* self, int64_t ms, int32_t ns,\n                   bool interruptShouldThrow, ThreadState why) {\n', MONITOR_RUNNER, 'before'),
+    ('lendpark', '''  DCHECK(self != nullptr);
+  DCHECK(why == kTimedWaiting || why == kWaiting || why == kSleeping);
+
+  monitor_lock_.Lock(self);
+''', '''  DCHECK(self != nullptr);
+  DCHECK(why == kTimedWaiting || why == kWaiting || why == kSleeping);
+
+  const int megler_runner = why == kSleeping ? 0 : MeglerRunnerWaitedFor(self, GetObject());  // MEGLER: lendpark
+  pid_t megler_pool[12];
+  const int megler_npool = megler_runner == -1 ? MeglerPoolWaitedFor(self, megler_pool, arraysize(megler_pool)) : 0;
+  monitor_lock_.Lock(self);
+''', 'replace'),
+    ('lendpoll', '''      if (why == kWaiting) {
+        self->GetWaitConditionVariable()->Wait(self);
+      } else {
+''', '''      if (why == kWaiting && megler_runner == -1 && megler_npool == 0) {  // MEGLER: lendpoll
+        self->GetWaitConditionVariable()->TimedWait(self, 4, 0);
+      } else if (why == kWaiting) {
+        self->GetWaitConditionVariable()->Wait(self);
+      } else {
+''', 'replace'),
+    ('lendparkbegins', '''  AppendToWaitSet(self);
+  ++num_waiters_;
+  int prev_lock_count = lock_count_;
+''', '''  if (megler_runner != 0) {  // MEGLER: lendparkbegins
+    MeglerLend(megler_runner, 1);
+    for (int k = 0; k < megler_npool; k++) {
+      MeglerLend(megler_pool[k], 6);
+    }
+  }
+''', 'before'),
+    ('lendparkends', '''  {
+    // We reset the thread's wait_monitor_ field after transitioning back to runnable so
+''', '''  if (megler_runner != 0) {  // MEGLER: lendparkends
+    MeglerLend(megler_runner, 0);
+  }
+
+''', 'before'),
+])
+
+
+# And a stop of all threads: the one that makes it -- the collector's, at a background thread's priority -- is above the app's for as long (MeglerLend's 3 and 4). What does
+# not wait for it, a player's decoders, kept the processors from it meanwhile: a pause of TikTok Lite's took 572 ms on a BlackBerry Leap, and its sound broke off for 507.
+# And so is each thread that runs yet and is to stop (5, with its tid), till it does: 1.3 s of a pause was the wait for one that had no processor to come to its next check on.
+patch('runtime/thread_list.cc', [
+    ('lendstopdecl', 'namespace art {\n\nusing android::base::StringPrintf;\n', 'extern "C" int (*MeglerLend)(int owner_tid, int begins);  // MEGLER: lendstopdecl (runtime/monitor.cc)\n\n', 'before'),
+    ('lendstop', '''  {
+    ScopedTrace trace("Suspending mutator threads");
+''', '''  if (MeglerLend != nullptr) {  // MEGLER: lendstop
+    MeglerLend(0, 3);
+  }
+''', 'before'),
+    ('lendstophurry', '''        thread->ClearSuspendBarrier(&pending_threads);
+        pending_threads.FetchAndSubSequentiallyConsistent(1);
+      }
+    }
+  }
+
+  // Wait for the barrier to be passed by all runnable threads. This wait
+''', '''        thread->ClearSuspendBarrier(&pending_threads);
+        pending_threads.FetchAndSubSequentiallyConsistent(1);
+      } else if (MeglerLend != nullptr) {  // MEGLER: lendstophurry
+        MeglerLend(thread->GetTid(), 5);
+      }
+    }
+  }
+
+  // Wait for the barrier to be passed by all runnable threads. This wait
+''', 'replace'),
+    ('lendstopover', '''  if (self != nullptr) {
+    VLOG(threads) << *self << " ResumeAll complete";
+''', '''  if (MeglerLend != nullptr) {  // MEGLER: lendstopover
+    MeglerLend(0, 4);
+  }
+
+''', 'before'),
+])
+
+
+# Who made each global reference and who let go of it, the last of each a slot: "accessed deleted Global" ends the app where such a reference is used next, by whoever has
+# it, and says nothing of who deleted it (Play Store on a BlackBerry Leap, one start in some twenty: a thread's peer, in Thread.nativeCreate). 32 bytes a slot, of those used.
+patch('runtime/java_vm_ext.cc', [
+    ('refhistory', '''jobject JavaVMExt::AddGlobalRef(Thread* self, ObjPtr<mirror::Object> obj) {
+''', '''// MEGLER: refhistory (tools/android9-art/patch-art.py)
+struct MeglerRefNote {
+  uint32_t made, gone;
+  void* made_from;
+  void* gone_from;
+  uint32_t made_ms, gone_ms;
+  int32_t made_by, gone_by;
+};
+static MeglerRefNote g_megler_refs[51200];
+
+static MeglerRefNote* MeglerRefSlot(const void* ref) {
+  const uint32_t at = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref)) >> 4;  // (the kind's two bits and the serial's)
+  return ref != nullptr && at < arraysize(g_megler_refs) ? &g_megler_refs[at] : nullptr;
+}
+
+void MeglerRefMade(const void* ref, void* from) {
+  MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  if (n == nullptr) {
+    return;
+  }
+  n->made = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref));
+  n->made_from = from;
+  n->made_ms = static_cast<uint32_t>(MilliTime());
+  n->made_by = self != nullptr ? self->GetTid() : 0;
+}
+
+void MeglerRefGone(const void* ref, void* from) {
+  MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  if (n == nullptr) {
+    return;
+  }
+  n->gone = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref));
+  n->gone_from = from;
+  n->gone_ms = static_cast<uint32_t>(MilliTime());
+  n->gone_by = self != nullptr ? self->GetTid() : 0;
+}
+
+static std::string MeglerRefPlace(void* from) {
+  Dl_info info;
+  if (from != nullptr && dladdr(from, &info) != 0 && info.dli_fname != nullptr) {
+    return android::base::StringPrintf("%s+0x%zx", info.dli_fname,
+                                       reinterpret_cast<size_t>(from) - reinterpret_cast<size_t>(info.dli_fbase));
+  }
+  return android::base::StringPrintf("%p", from);
+}
+
+void MeglerRefSay(const void* ref, const void* page, uint32_t first, uint32_t count, uint32_t there) {
+  const MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  const uint32_t now = static_cast<uint32_t>(MilliTime());
+  uint32_t live = 0;
+  if (n == nullptr) {
+    return;
+  }
+  for (uint32_t i = first; i < first + count && i < arraysize(g_megler_refs); i++) {
+    live += g_megler_refs[i].made != 0 && g_megler_refs[i].made != g_megler_refs[i].gone ? 1 : 0;
+  }
+  LOG(ERROR) << android::base::StringPrintf(
+      "MEGLER: the reference %p, asked for by thread %d: its slot's last was %#x, made %u ms ago by thread %d from ", ref,
+      self != nullptr ? self->GetTid() : 0, n->made, now - n->made_ms, n->made_by) << MeglerRefPlace(n->made_from)
+      << android::base::StringPrintf("; and the last deleted there %#x, %u ms ago by thread %d from ", n->gone,
+                                     now - n->gone_ms, n->gone_by) << MeglerRefPlace(n->gone_from)
+      << android::base::StringPrintf("; of the %u slots of its page of the table, %p, %u hold one and %u should", count,
+                                     page, there, live);
+}
+
+''', 'before'),
+    ('refhistorymade', '''    ref = globals_.Add(kIRTFirstSegment, obj, &error_msg);
+  }
+''', '''  MeglerRefMade(ref, __builtin_return_address(0));  // MEGLER: refhistorymade
+''', 'after'),
+    ('refhistorygone', '''  {
+    WriterMutexLock mu(self, *Locks::jni_globals_lock_);
+    if (!globals_.Remove(kIRTFirstSegment, obj)) {
+''', '''  MeglerRefGone(obj, __builtin_return_address(0));  // MEGLER: refhistorygone
+''', 'before'),
+])
+patch('runtime/indirect_reference_table-inl.h', [
+    ('refsaydecl', '''namespace art {
+''', '''
+// MEGLER: refsaydecl (runtime/java_vm_ext.cc)
+void MeglerRefSay(const void* ref, const void* page, uint32_t first, uint32_t count, uint32_t there);
+''', 'after'),
+    ('refsay', '''    AbortIfNoCheckJNI(android::base::StringPrintf("JNI ERROR (app bug): accessed deleted %s %p",
+''', '''    if (kind_ == kGlobal) {
+      // MEGLER: refsay (and how many of its page's are there: none, where the page was lost and not the reference deleted)
+      const uint32_t megler_page = kPageSize / sizeof(IrtEntry), megler_first = idx / megler_page * megler_page;
+      const uint32_t megler_end = std::min(megler_first + megler_page, static_cast<uint32_t>(top_index));
+      uint32_t megler_there = 0;
+      for (uint32_t i = megler_first; i < megler_end; i++) {
+        megler_there += table_[i].GetReference()->IsNull() ? 0 : 1;
+      }
+      MeglerRefSay(iref, &table_[megler_first], megler_first, megler_end - megler_first, megler_there);
+    }
+''', 'before'),
+])
+patch('runtime/jni_internal.cc', [
+    ('refhistoryjni', '''namespace art {
+''', '''
+void MeglerRefMade(const void* ref, void* from);  // MEGLER: refhistoryjni (runtime/java_vm_ext.cc)
+void MeglerRefGone(const void* ref, void* from);
+''', 'after'),
+    ('refhistorynew', '''    ObjPtr<mirror::Object> decoded_obj = soa.Decode<mirror::Object>(obj);
+    return soa.Vm()->AddGlobalRef(soa.Self(), decoded_obj);
+''', '''    ObjPtr<mirror::Object> decoded_obj = soa.Decode<mirror::Object>(obj);
+    jobject megler_ref = soa.Vm()->AddGlobalRef(soa.Self(), decoded_obj);  // MEGLER: refhistorynew
+    MeglerRefMade(megler_ref, __builtin_return_address(0));
+    return megler_ref;
+''', 'replace'),
+    ('refhistorydelete', '''    vm->DeleteGlobalRef(self, obj);
+''', '''    MeglerRefGone(obj, __builtin_return_address(0));  // MEGLER: refhistorydelete
+''', 'after'),
+])
+
 
 
 write_patched()

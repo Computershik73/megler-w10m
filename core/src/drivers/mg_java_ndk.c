@@ -180,6 +180,10 @@ typedef struct view_window {
     u32 posted;                        /* frames posted in all (said when native code lets go of the window: vw_gone) */
     u64 said_at;                       /* when that line was written, 0 before the first */
     bool failed_said;                  /* a post that threw has been said */
+    void *planes;                      /* the shell's, for YV12 frames shown as a decoder's (post_planes) */
+    bool planes_said;
+    u32 planes_n, planes_put;          /* since `planes_since`: how many, how many of them shown already as they came */
+    u64 planes_since, planes_last, planes_gap;
     mg_egl_compose_target gpu;         /* surface control's frames composed on the graphics processor (vw_compose): its pbuffer */
     mg_java_gl_share gpu_share;        /* and what was asked of that pbuffer for the shell */
 } view_window;
@@ -294,17 +298,18 @@ static bool vw_valid(const mg_nwindow *b)
     return w->valid != 0 && (!w->texture || !field_at(fields_of(w->texture), ST.released, "mReleased").z);
 }
 
-/* A frame for a texture: w x h, R, G, B, A, rows bottom first when `flip` (as OpenGL reads them), handed to it. */
+/* A frame for a texture: w x h, R, G, B, A, rows bottom first when `flip` (as OpenGL reads them), handed to it, with the time its app gave it (NULL: none). */
 /* A frame posted to a texture: false when the texture's Java threw, which is said once for each `said` (nothing else would). */
-static bool post_rgba(mg_jobj *texture, const void *rgba, int width, int height, bool flip, bool *said)
+static bool post_rgba(mg_jobj *texture, const void *rgba, int width, int height, bool flip, const i64 *when, bool *said)
 {
-    mg_jvalue args[4];
+    mg_jvalue args[5];
     memset(args, 0, sizeof(args));
     args[0].j = (i64)(mg_addr)rgba;
     args[1].i = width;
     args[2].i = height;
     args[3].z = flip;
-    if (mg_dvm_call_virtual(texture, "meglerPostRgba", "(JIIZ)V", args, NULL)) return true;
+    args[4].j = when ? *when : 0;
+    if (mg_dvm_call_virtual(texture, "meglerPostRgba", when ? "(JIIZJ)V" : "(JIIZ)V", args, NULL)) return true;
     if (said && !*said) {
         char why[300];
         *said = true;
@@ -375,6 +380,8 @@ static bool vw_egl_swap(void *p)
 {
     view_surface *s = (view_surface *)p;
     int width, height;
+    const i64 given = s->w->base.time_ns, *when = s->w->base.timed ? &given : NULL;
+    s->w->base.timed = false;
     if (!vw_valid(&s->w->base)) {
         mg_note_once("java: native code swapped an EGL surface whose window has gone (its SurfaceView's surface destroyed, or its SurfaceTexture released): "
                      "EGL_BAD_NATIVE_WINDOW, as on Android");
@@ -385,6 +392,8 @@ static i32 vw_egl_swap(void *p)
     enum { EGL_BAD_NATIVE_WINDOW = 0x300B, EGL_BAD_SURFACE = 0x300D };
     view_surface *s = (view_surface *)p;
     int width, height;
+    const i64 given = s->w->base.time_ns, *when = s->w->base.timed ? &given : NULL;
+    s->w->base.timed = false;
     if (!vw_valid(&s->w->base)) {
         mg_note_once("java: native code swapped an EGL surface whose window has gone (its SurfaceView's surface destroyed, or its SurfaceTexture released): "
                      "EGL_BAD_NATIVE_WINDOW, as on Android");
@@ -419,7 +428,7 @@ static i32 vw_egl_swap(void *p)
         }
         /* (The frame read back is kept apart from the surface, which the swap may have replaced by one of a new size.) */
         rgba = mg_java_gl_window_pixels(s->gl, &fw, &fh);
-        if (rgba) post_rgba(s->w->texture, rgba, fw, fh, true, NULL);
+        if (rgba) post_rgba(s->w->texture, rgba, fw, fh, true, when, NULL);
         return true;
 #else
         int id = 0;
@@ -439,7 +448,7 @@ static i32 vw_egl_swap(void *p)
             args[2].i = frame.height;
             if (mg_dvm_call_virtual(s->w->texture, "meglerGpuFrame", "(III)V", args, NULL)) return 0;
             mg_dvm_clear_pending();
-        } else if (frame.pixels && post_rgba(s->w->texture, frame.pixels, frame.width, frame.height, true, NULL)) {
+        } else if (frame.pixels && post_rgba(s->w->texture, frame.pixels, frame.width, frame.height, true, when, NULL)) {
             return 0;
         }
         return vw_valid(&s->w->base) ? EGL_BAD_SURFACE : EGL_BAD_NATIVE_WINDOW;
@@ -629,7 +638,7 @@ static void post_texture(view_window *w)
         rgba = w->rgba;
     }
     mg_java_gfx_raw_opaque(rgbx);
-    if (post_rgba(w->texture, rgba, w->bw, w->bh, false, &w->failed_said)) {
+    if (post_rgba(w->texture, rgba, w->bw, w->bh, false, NULL, &w->failed_said)) {
         w->posts++;
         w->posted++;
     }
@@ -703,13 +712,85 @@ static void post(view_window *w)
     else if (ret.z) w->next ^= 1;
 }
 
+/*
+ * A YV12 buffer, which is what an app's own video decoder draws, given to the shell as it is, as MediaCodec's pictures are
+ * (megler_codec_host.put_planes): on the texture of the view's id, or on the display already, under the views. Turned to
+ * colours here and drawn with every view over it, each frame of a video took TikTok Lite on a BlackBerry Leap 75 to 100 ms:
+ * its feed came at 5 frames a second where its decoder gave 30. False where the shell does not take it: drawn as before.
+ */
+static bool post_planes(view_window *w)
+{
+    megler_codec_planes p;
+    mg_jobj *owner = owner_of(w);
+    mg_jvalue ret, args[6];
+    const i32 cstride = yv12_chroma_stride(w->bstride);
+    int id, shown;
+    if (w->bformat != FORMAT_YV12 || !owner || ((w->bw | w->bh) & 1)) return false;
+    memset(&ret, 0, sizeof(ret));
+    if (!mg_dvm_call_virtual(owner, "meglerGpuId", "()I", NULL, &ret)) {
+        mg_dvm_clear_pending();
+        return false;
+    }
+    if ((id = ret.i) <= 0) return false;
+    p.width = w->bw;
+    p.height = w->bh;
+    p.y = w->pixels;
+    p.v = p.y + (size_t)w->bstride * (size_t)w->bh;
+    p.u = p.v + (size_t)cstride * (size_t)(w->bh / 2);
+    p.y_stride = w->bstride;
+    p.uv_stride = cstride;
+    p.matrix = MEGLER_CODEC_BT601;                         /* (what Android's graphics processors take a YV12 buffer for) */
+    shown = mg_mcodec_planes_show(&w->planes, &p, id);
+    if (!shown) return false;
+    if (!w->planes_said) {
+        w->planes_said = true;
+        mg_info("java: the YV12 frames native code draws on %s are the shell's as they are, as a decoder's pictures", mg_dvm_class_name(owner));
+    }
+    {
+        /* Every ten seconds how evenly they came: a video that is not smooth is its decoder's, late, or the display's. */
+        const u64 now = mg_time_monotonic_ns();
+        if (w->planes_last && now - w->planes_last > w->planes_gap) w->planes_gap = now - w->planes_last;
+        w->planes_last = now;
+        if (!w->planes_since) w->planes_since = now;
+        w->planes_n++;
+        if (shown == 2) w->planes_put++;
+        if (now - w->planes_since >= 10000000000ull) {
+            mg_info("java: YV12 frames, %.1f s: %u of %dx%d, %.1f a second, %u of them under the views as they came, the longest wait for one %u ms",
+                    (double)(now - w->planes_since) / 1e9, (unsigned)w->planes_n, (int)w->bw, (int)w->bh,
+                    (double)w->planes_n * 1e9 / (double)(now - w->planes_since), (unsigned)w->planes_put, (unsigned)(w->planes_gap / 1000000));
+            w->planes_since = now;
+            w->planes_n = w->planes_put = 0;
+            w->planes_gap = 0;
+        }
+    }
+    memset(args, 0, sizeof(args));
+    if (w->texture) {
+        args[0].i = id;
+        args[1].i = w->bw;
+        args[2].i = w->bh;
+        args[3].z = shown == 2;
+        args[4].j = (i64)mg_time_monotonic_ns();
+        args[5].i = 0;                                     /* (not turned: megler.media.Turn) */
+        if (!mg_dvm_call_virtual(w->texture, "meglerGpuFrame", "(IIIZJI)V", args, NULL)) mg_dvm_clear_pending();
+    } else {
+        args[0].i = w->bw;
+        args[1].i = w->bh;
+        args[2].i = 1;                                     /* MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT: the whole of it into the view */
+        args[3].z = shown == 2;
+        if (!mg_dvm_call_virtual(w->view, "meglerGpuFrame", "(IIIZ)V", args, NULL)) mg_dvm_clear_pending();
+    }
+    return true;
+}
+
 static int vw_unlock(mg_nwindow *b)
 {
     view_window *w = (view_window *)b;
     if (!w->locked) return NW_BAD_VALUE;
     if (vw_valid(b)) {
         u64 wait;
-        if (w->texture) {
+        if (post_planes(w)) {
+            w->posted++;
+        } else if (w->texture) {
             post_texture(w);
             texture_said(w);
         } else {
@@ -801,6 +882,7 @@ static void vw_gone(mg_nwindow *b)
                     (unsigned)w->posted, (int)w->bw, (int)w->bh);
     }
     mg_egl_ahb_compose_end(&w->gpu);
+    mg_mcodec_planes_show(&w->planes, NULL, 0);
     mg_lock_acquire(&g_windows_lock);
     free(w->pixels);
     free(w->rgba);

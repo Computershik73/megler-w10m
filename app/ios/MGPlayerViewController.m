@@ -17,12 +17,15 @@
 #import <QuartzCore/QuartzCore.h>
 
 #include <pthread.h>
+#include <sys/mman.h>
 
 #import "MGAudio.h"
 #import "MGBackground.h"
 #import "MGCamera.h"
 #import "MGCodec.h"
+#import "MGCanvasGL.h"
 #import "MGCore.h"
+#import "MGGoogle.h"
 #import "MGEGL.h"
 #import "MGGfx.h"
 #import "MGKeyboard.h"
@@ -44,6 +47,8 @@
 
 static CAEAGLLayer *g_layer;           /* the window's layer, as the core's threads reach it */
 static CALayer *g_picture;             /* a Java app's window: its pictures, as the core composes them */
+static CAEAGLLayer *g_under;           /* under it, the pictures kept on the graphics processor (MGGfx.h: the WebView's pages) */
+static BOOL g_under_shown;
 static int g_layer_w, g_layer_h;       /* the view, in pixels */
 
 /* The layer as a window of `w` x `h` pixels: its drawable that size, stretched over the view when the app asked for another
@@ -157,6 +162,7 @@ static BOOL g_hold, g_parked;
 
 void MGPlayerHold(BOOL hold)
 {
+    MGCanvasHold(hold);
     pthread_mutex_lock(&g_hold_lock);
     g_hold = hold;
     pthread_cond_broadcast(&g_hold_cond);
@@ -210,20 +216,57 @@ static CGImageRef g_pic_waiting;
 static CGImageRef g_pic_last;          /* the newest picture, for the shots: an app that waits draws none */
 static int g_pic_count;
 
+/*
+ * A shot of the window as it shows: where pictures kept on the graphics processor show through the views' holes, those
+ * (composed again and read back) under the views' picture. The picture itself where there are none. The caller releases it.
+ */
+static CGImageRef shown_picture(CGImageRef pic)
+{
+    const int w = (int)CGImageGetWidth(pic), h = (int)CGImageGetHeight(pic);
+    CGImageRef under = NULL, out = NULL;
+    CGContextRef cg;
+    CGColorSpaceRef rgb;
+    if (!g_under || !g_under_shown || MGCanvasShown()) return CGImageRetain(pic);
+    if (!MGGfxComposeUnder((__bridge void *)g_under, w, h, &under) || !under) return CGImageRetain(pic);
+    rgb = CGColorSpaceCreateDeviceRGB();
+    cg = CGBitmapContextCreate(NULL, (size_t)w, (size_t)h, 8, 0, rgb, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(rgb);
+    if (cg) {
+        CGContextDrawImage(cg, CGRectMake(0, 0, w, h), under);
+        CGContextDrawImage(cg, CGRectMake(0, 0, w, h), pic);
+        out = CGBitmapContextCreateImage(cg);
+        CGContextRelease(cg);
+    }
+    CGImageRelease(under);
+    return out ? out : CGImageRetain(pic);
+}
+
 /* Twice a second on the main thread, for a Java app: its shots are of the newest picture, whether or not one came since. */
 static void shoot_picture(void)
 {
-    static const int at[] = { 3, 6, 10, 15, 20, 30, 45, 60, 90, 120 };
+    static const int at[] = { 3, 6, 10, 15, 20, 30, 45, 60, 90, 120, 150, 180, 240, 300 };
     double t;
     CGImageRef img;
     NSString *asked;
-    pthread_mutex_lock(&g_pic_lock);
-    img = g_pic_last ? CGImageRetain(g_pic_last) : NULL;
-    pthread_mutex_unlock(&g_pic_lock);
+    /* (Drawn on the graphics processor, the window is read back only for a shot that is due.) */
+    if (MGCanvasShown()) {
+        t = CFAbsoluteTimeGetCurrent() - g_started;
+        pthread_mutex_lock(&g_ask_lock);
+        asked = g_shot_asked;
+        pthread_mutex_unlock(&g_ask_lock);
+        if (!asked && g_shot_next >= 0 && (g_shot_next >= (int)(sizeof(at) / sizeof(at[0])) || t < at[g_shot_next])) return;
+        img = MGCanvasShot();
+    } else {
+        pthread_mutex_lock(&g_pic_lock);
+        img = g_pic_last ? CGImageRetain(g_pic_last) : NULL;
+        pthread_mutex_unlock(&g_pic_lock);
+    }
     if (!img) return;
     asked = take_asked();
     if (asked) {
-        BOOL ok = [UIImagePNGRepresentation([UIImage imageWithCGImage:img]) writeToFile:asked atomically:YES];
+        CGImageRef shown = shown_picture(img);
+        BOOL ok = [UIImagePNGRepresentation([UIImage imageWithCGImage:shown]) writeToFile:asked atomically:YES];
+        CGImageRelease(shown);
         MGLog(@"shots: %@ %@", asked.lastPathComponent, ok ? @"written" : @"FAILED");
     }
     if (g_shot_next < 0) {
@@ -235,7 +278,9 @@ static void shoot_picture(void)
     if (g_shot_next < (int)(sizeof(at) / sizeof(at[0])) && t >= at[g_shot_next]) {
         @autoreleasepool {
             NSString *path = [MGDataFolder() stringByAppendingPathComponent:[NSString stringWithFormat:@"shots/shot-%02d.png", at[g_shot_next]]];
-            BOOL ok = [UIImagePNGRepresentation([UIImage imageWithCGImage:img]) writeToFile:path atomically:YES];
+            CGImageRef shown = shown_picture(img);
+            BOOL ok = [UIImagePNGRepresentation([UIImage imageWithCGImage:shown]) writeToFile:path atomically:YES];
+            CGImageRelease(shown);
             MGLog(@"shots: %@ %@", path.lastPathComponent, ok ? @"written" : @"FAILED");
         }
         g_shot_next++;
@@ -243,22 +288,90 @@ static void shoot_picture(void)
     CGImageRelease(img);
 }
 
+/*
+ * The pictures' pixels: a few buffers of the window's size, made once and used again, each given to the CGImage that shows
+ * a picture and back here when Core Animation lets go of it (the data provider's release). A copy made for each picture
+ * (CFDataCreate) was 3 MB of new addresses in one piece some ten times a second; in Google's sign-in on the iPad 2, where
+ * the process's 1 GB of addresses was cut into stretches of 2 MB at most, the copy as the keyboard came up found none, and
+ * CoreFoundation ends the process where its malloc fails. With every buffer still shown or waiting, a picture is left out
+ * (the next one comes), never made in new memory.
+ */
+#define PIC_BUFFERS 4
+static struct {
+    void *at;
+    size_t size;
+    BOOL used;
+} g_pic_buf[PIC_BUFFERS];
+static pthread_mutex_t g_pic_buf_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_pic_left_out;
+
+static void *pic_buffer_take(size_t size)
+{
+    void *got = NULL;
+    int i;
+    pthread_mutex_lock(&g_pic_buf_lock);
+    for (i = 0; i < PIC_BUFFERS && !got; i++) {
+        if (g_pic_buf[i].used) continue;
+        if (g_pic_buf[i].at && g_pic_buf[i].size != size) {
+            munmap(g_pic_buf[i].at, g_pic_buf[i].size);
+            g_pic_buf[i].at = NULL;
+        }
+        if (!g_pic_buf[i].at) {
+            void *m = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (m == MAP_FAILED) continue;
+            g_pic_buf[i].at = m;
+            g_pic_buf[i].size = size;
+        }
+        g_pic_buf[i].used = YES;
+        got = g_pic_buf[i].at;
+    }
+    pthread_mutex_unlock(&g_pic_buf_lock);
+    return got;
+}
+
+static void pic_buffer_give(void *info, const void *data, size_t size)
+{
+    int i;
+    (void)info;
+    (void)size;
+    pthread_mutex_lock(&g_pic_buf_lock);
+    for (i = 0; i < PIC_BUFFERS; i++)
+        if (g_pic_buf[i].at == data) g_pic_buf[i].used = NO;
+    pthread_mutex_unlock(&g_pic_buf_lock);
+}
+
 static void w_present_pixels(void *user, const void *pixels, int width, int height, int stride)
 {
-    CFDataRef copy;
+    const size_t bytes = (size_t)stride * (size_t)height;
+    MGEGLQuad quads[8];
+    int nquads;
+    void *buf;
     CGDataProviderRef dp;
     CGColorSpaceRef rgb;
     CGImageRef img;
     bool post;
     if (!pixels) return;
-    copy = CFDataCreate(NULL, (const UInt8 *)pixels, (CFIndex)stride * height);
-    dp = CGDataProviderCreateWithCFData(copy);
+    MGCanvasCovered();
+    MGGfxWindowPixels(pixels);
+    if (!(buf = pic_buffer_take(bytes))) {
+        if (++g_pic_left_out <= 3 || g_pic_left_out % 100 == 0)
+            MGLog(@"window: a picture left out, every buffer of its pixels still shown or waiting, or none could be made (%d so far)", g_pic_left_out);
+        return;
+    }
+    memcpy(buf, pixels, bytes);
+    dp = CGDataProviderCreateWithData(NULL, buf, bytes, pic_buffer_give);
+    if (!dp) {
+        pic_buffer_give(NULL, buf, bytes);
+        return;
+    }
+    /* The pictures kept on the graphics processor that show through the window's holes: the window's then with its alpha. */
+    nquads = MGGfxWindowQuads(quads, (int)(sizeof(quads) / sizeof(quads[0])));
     rgb = CGColorSpaceCreateDeviceRGB();
-    img = CGImageCreate((size_t)width, (size_t)height, 8, 32, (size_t)stride, rgb, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little, dp, NULL,
-                        false, kCGRenderingIntentDefault);
+    img = CGImageCreate((size_t)width, (size_t)height, 8, 32, (size_t)stride, rgb,
+                        (nquads ? kCGImageAlphaPremultipliedFirst : kCGImageAlphaNoneSkipFirst) | kCGBitmapByteOrder32Little, dp, NULL, false,
+                        kCGRenderingIntentDefault);
     CGColorSpaceRelease(rgb);
     CGDataProviderRelease(dp);
-    CFRelease(copy);
     if (!img) return;
     if (++g_pic_count <= 3 || g_pic_count % 100 == 0) MGLog(@"window: picture %d of the app's views, %dx%d", g_pic_count, width, height);
     pthread_mutex_lock(&g_pic_lock);
@@ -279,14 +392,61 @@ static void w_present_pixels(void *user, const void *pixels, int width, int heig
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
             g_picture.contents = (__bridge id)show;
+            /* (The pictures under it, drawn now, shown in the same transaction: the holes and what shows in them together.) */
+            if (g_under) {
+                const int n = MGGfxComposeUnder((__bridge void *)g_under, (int)CGImageGetWidth(show), (int)CGImageGetHeight(show), NULL);
+                if ((n > 0) != g_under_shown) {
+                    g_under_shown = n > 0;
+                    g_under.hidden = !g_under_shown;
+                    g_picture.opaque = !g_under_shown;
+                    g_picture.backgroundColor = g_under_shown ? NULL : [UIColor blackColor].CGColor;
+                    MGLog(@"window: %d picture(s) kept on the graphics processor shown under the views", n);
+                }
+            }
             [CATransaction commit];
             CGImageRelease(show);
         });
 }
 
 /*
+ * The window's pictures are drawn and shown on the graphics processor from now on (MGCanvasGL.m), in a layer of their own over
+ * the one present_pixels fills -- whose last picture and buffers, 3 MB each on an iPad 2, are let go of --, or that one is seen again.
+ */
+static CALayer *g_views;
+
+static void views_shown(BOOL shown)
+{
+    int i;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g_views.hidden = !shown;
+    if (shown) {
+        g_picture.contents = nil;
+        if (g_under) g_under.hidden = YES;
+        g_under_shown = NO;
+        g_picture.opaque = YES;
+        g_picture.backgroundColor = [UIColor blackColor].CGColor;
+    }
+    [CATransaction commit];
+    MGLog(@"window: the app's views are shown %@", shown ? @"by the graphics processor" : @"from their memory");
+    if (!shown) return;
+    pthread_mutex_lock(&g_pic_lock);
+    if (g_pic_last) CGImageRelease(g_pic_last);
+    g_pic_last = NULL;
+    pthread_mutex_unlock(&g_pic_lock);
+    pthread_mutex_lock(&g_pic_buf_lock);
+    for (i = 0; i < PIC_BUFFERS; i++) {
+        if (g_pic_buf[i].used || !g_pic_buf[i].at) continue;
+        munmap(g_pic_buf[i].at, g_pic_buf[i].size);
+        g_pic_buf[i].at = NULL;
+    }
+    pthread_mutex_unlock(&g_pic_buf_lock);
+}
+
+/*
  * Flags for a run nobody touches, the ones Megler for Windows 10 Mobile reads (only their names count):
  *   px-S-X-Y     a finger down at second S at X,Y of the app's surface, in its pixels, and up a moment later
+ *   swipe-S-X-Y-TO  a finger down at second S at X,Y, drawn up or down to the height TO in 0.3 s, and up: a list thrown
  *   key-S-C      the key with Android's code C (66 Enter, 4 Back, 82 Menu) pressed at second S, let go a moment later
  *   text-S-WORD  WORD typed at second S, as the keyboard gives a word ("_" for a space)
  *   turn-S-R     the device turned at second S to UIInterfaceOrientation R (1 upright, 2 upside down, 3 and 4 on its side
@@ -335,7 +495,7 @@ static void schedule_script(void)
     NSArray *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:folder error:NULL];
     BOOL any = NO;
     for (NSString *name in names) {
-        int s = 0, x = 0, y = 0, code = 0, used = 0;
+        int s = 0, x = 0, y = 0, code = 0, used = 0, to = 0;
         const char *n = [name UTF8String];
         double wait;
         if (sscanf(n, "px-%d-%d-%d", &s, &x, &y) == 3) {
@@ -345,6 +505,23 @@ static void schedule_script(void)
                 MGCALL4(megler_touch, 0, 0, MGFloatBits((float)x), MGFloatBits((float)y));
                 after(0.08, ^{ MGCALL4(megler_touch, 2, 0, MGFloatBits((float)x), MGFloatBits((float)y)); });
                 after(2, ^{ ask_shot([NSString stringWithFormat:@"shot-tap-%02d.png", s]); });
+            });
+        } else if (sscanf(n, "swipe-%d-%d-%d-%d", &s, &x, &y, &to) == 4) {
+            wait = s - (CFAbsoluteTimeGetCurrent() - g_started);
+            after(wait, ^{
+                enum { STEPS = 18 };
+                int i;
+                MGLog(@"script: %d s, a finger drawn from %d,%d to %d,%d", s, x, y, x, to);
+                MGCALL4(megler_touch, 0, 0, MGFloatBits((float)x), MGFloatBits((float)y));
+                for (i = 1; i <= STEPS; i++) {
+                    const float at = y + (to - y) * (float)i / STEPS;
+                    const int last = i == STEPS;
+                    after(i / 60.0, ^{
+                        MGCALL4(megler_touch, 1, 0, MGFloatBits((float)x), MGFloatBits(at));
+                        if (last) MGCALL4(megler_touch, 2, 0, MGFloatBits((float)x), MGFloatBits(at));
+                    });
+                }
+                after(2, ^{ ask_shot([NSString stringWithFormat:@"shot-swipe-%02d.png", s]); });
             });
         } else if (sscanf(n, "key-%d-%d", &s, &code) == 2) {
             wait = s - (CFAbsoluteTimeGetCurrent() - g_started);
@@ -604,6 +781,19 @@ static megler_display_host display_host(void)
     ((CAEAGLLayer *)_gl.layer).drawableProperties = @{ kEAGLDrawablePropertyRetainedBacking: @NO,
                                                        kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8 };
     [root addSubview:_gl];
+    /* Under a Java app's window, the pictures it keeps on the graphics processor (MGGfx.h): shown where there are any. */
+    {
+        MGGLView *under = [[MGGLView alloc] initWithFrame:root.bounds];
+        under.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        under.userInteractionEnabled = NO;
+        under.layer.contentsScale = [UIScreen mainScreen].scale;
+        ((CAEAGLLayer *)under.layer).opaque = YES;
+        ((CAEAGLLayer *)under.layer).drawableProperties = @{ kEAGLDrawablePropertyRetainedBacking: @NO,
+                                                             kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8 };
+        under.layer.hidden = YES;
+        [root addSubview:under];
+        g_under = (CAEAGLLayer *)under.layer;
+    }
     /* A Java app's window, over the OpenGL one, shown only for such an app. */
     _pic = [[UIView alloc] initWithFrame:root.bounds];
     _pic.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -612,6 +802,19 @@ static megler_display_host display_host(void)
     _pic.backgroundColor = [UIColor blackColor];
     _pic.layer.contentsGravity = kCAGravityResize;
     [root addSubview:_pic];
+    /* And over that one, the same window drawn on the graphics processor (MGCanvasGL.h), once it is. */
+    {
+        MGGLView *views = [[MGGLView alloc] initWithFrame:root.bounds];
+        views.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        views.userInteractionEnabled = NO;
+        views.layer.contentsScale = [UIScreen mainScreen].scale;
+        ((CAEAGLLayer *)views.layer).opaque = YES;
+        ((CAEAGLLayer *)views.layer).drawableProperties = @{ kEAGLDrawablePropertyRetainedBacking: @NO,
+                                                             kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8 };
+        views.layer.hidden = YES;
+        [root addSubview:views];
+        g_views = views.layer;
+    }
     root.multipleTouchEnabled = YES;
     /* Android's Back, which iOS has no key for: a small button in the corner. */
     _back = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -681,6 +884,7 @@ static megler_display_host display_host(void)
     w = (int)lround(g_layer_w * fit);
     h = (int)lround(g_layer_h * fit);
     dpi = (int)lround(160 * scale * fit);
+    MGCanvasLayer((CAEAGLLayer *)g_views);
     MGLog(@"screen: turned to Android's rotation %d: the app's surface %dx%d at %d dpi", rotation, w, h, dpi);
     MGCALL4(megler_set_surface, w, h, dpi, rotation);
 }
@@ -754,28 +958,37 @@ static megler_display_host display_host(void)
     if (java) {
         strlcpy(root_dir, [android_root() fileSystemRepresentation], sizeof(root_dir));
         run.android_root = root_dir;
-        run.gfx = MGGfxHost([android_root() stringByAppendingPathComponent:@"fonts"]);
+        run.gfx = MGCanvasHost(MGGfxHost([android_root() stringByAppendingPathComponent:@"fonts"]), views_shown);
+        MGCanvasLayer((CAEAGLLayer *)g_views);
         run.window.present_pixels = w_present_pixels;
         g_picture = _pic.layer;
         _pic.hidden = NO;
+        /* (The compositor of pictures kept on the graphics processor made now, its first draw done while there are addresses.) */
+        if (g_under) dispatch_async(dispatch_get_main_queue(), ^{ MGEGLWarmCompositor(g_under); });
         /* What a Java app asks of the phone beyond its window (MGKeyboard.m, MGSystem.m). */
         run.keyboard = [_keys host];
         run.bars = MGBarsHost();
         run.system = MGSystemHost(package);
-        /* The library's other apps, for a launcher; microG and the services framework, when the library has them, for an app
-           that uses Google's services (not for themselves). */
+        /* The library's other apps, for a launcher. Google Play services and the services framework for an app that uses
+           Google's services (not for themselves): Google's own where the library has it and the app is not set to microG,
+           else microG -- the library's, or Megler's own (MGGoogle.h). */
         if (MGPhoneAppsFolder()) {
             strlcpy(apps, [MGPhoneAppsFolder() fileSystemRepresentation], sizeof(apps));
             run.apps_dir = apps;
         }
-        if (MGLibraryApk(@"com.google.android.gms") && ![package isEqualToString:@"com.google.android.gms"]) {
-            strlcpy(gms, [MGLibraryApk(@"com.google.android.gms") fileSystemRepresentation], sizeof(gms));
-            run.gms_apk_path = gms;
-            MGLog(@"run: microG from the library, %@", MGLibraryApk(@"com.google.android.gms").lastPathComponent);
-        }
-        if (MGLibraryApk(@"com.google.android.gsf") && ![package isEqualToString:@"com.google.android.gsf"]) {
-            strlcpy(gsf, [MGLibraryApk(@"com.google.android.gsf") fileSystemRepresentation], sizeof(gsf));
-            run.gsf_apk_path = gsf;
+        {
+            BOOL microg = NO;
+            NSString *services = MGServicesApk(package, &microg), *framework = MGGsfApk(package);
+            if (services) {
+                strlcpy(gms, [services fileSystemRepresentation], sizeof(gms));
+                run.gms_apk_path = gms;
+            }
+            if (framework) {
+                strlcpy(gsf, [framework fileSystemRepresentation], sizeof(gsf));
+                run.gsf_apk_path = gsf;
+            }
+            if (![package isEqualToString:@"com.google.android.gms"])
+                MGLog(@"run: Google Play services: %@%@", !services ? @"none" : microg ? @"microG's, " : @"Google's own, ", services.lastPathComponent ?: @"");
         }
         run.media_session = MGMediaSessionHost();
         run.location = MGLocationHost(package);

@@ -1196,8 +1196,8 @@ static void look_at_views(const void *pixels, int width, int height, int stride,
             }
         l->views_at = now;
         if (n < size)
-            n += (size_t)snprintf(out + n, size - n, "%sjava: trace-surfaces: the views' picture over layer %d at %d,%d %dx%d, alpha (0 the hole): ", n ? "\n" : "", k, (int)l->x, (int)l->y, (int)l->w, (int)l->h);
-        for (i = 0; i < 16 && n < size; i++) n += (size_t)snprintf(out + n, size - n, "%s%02x", i == 0 ? "" : i % 4 ? " " : " / ", l->views_alpha[i]);
+            n += mg_put(out + n, size - n, "%sjava: trace-surfaces: the views' picture over layer %d at %d,%d %dx%d, alpha (0 the hole): ", n ? "\n" : "", k, (int)l->x, (int)l->y, (int)l->w, (int)l->h);
+        for (i = 0; i < 16 && n < size; i++) n += mg_put(out + n, size - n, "%s%02x", i == 0 ? "" : i % 4 ? " " : " / ", l->views_alpha[i]);
     }
 }
 
@@ -1448,10 +1448,10 @@ static void stats_line(const mg_java_gl_stats *a, u64 since, u64 now)
         const layer *l = &C.layers[i];
         if (!l->view) continue;
         if (l->placed)
-            at += (size_t)snprintf(places + at, sizeof(places) - at, "%slayer %d at %d,%d %dx%d%s", at ? ", " : "; ", i, (int)l->x, (int)l->y, (int)l->w, (int)l->h,
-                                   (l->flags & MEGLER_GL_ABOVE) ? " over the views" : "");
+            at += mg_put(places + at, sizeof(places) - at, "%slayer %d at %d,%d %dx%d%s", at ? ", " : "; ", i, (int)l->x, (int)l->y, (int)l->w, (int)l->h,
+                         (l->flags & MEGLER_GL_ABOVE) ? " over the views" : "");
         else
-            at += (size_t)snprintf(places + at, sizeof(places) - at, "%slayer %d nowhere (its view has not been drawn)", at ? ", " : "; ", i);
+            at += mg_put(places + at, sizeof(places) - at, "%slayer %d nowhere (its view has not been drawn)", at ? ", " : "; ", i);
     }
     mg_info("java: OpenGL frames %s%.1f s: %u swaps of window surfaces, %u shown (%.1f a second); a swap's own work %.2f ms on average "
             "(reading back, or finishing where the shell composes, %.2f, composing %.2f, the shell %.2f), the longest %.2f; the window %dx%d, composed %s%s",
@@ -1493,8 +1493,8 @@ static void trace_frame(gl_surf *s, gl_ctx *x, layer *l)
     bgra = x->bgra == 1;
     for (j = 0; j < 4; j++)
         for (i = 0; i < 4; i++)
-            n += (size_t)snprintf(grid + n, sizeof(grid) - n, "%s%08x", i == 0 && j == 0 ? "" : i ? " " : " / ",
-                                  (unsigned)frame_pixel(s->pixels, s->width, grid_x(0, s->width, i), s->height - 1 - grid_y(0, s->height, j), bgra));
+            n += mg_put(grid + n, sizeof(grid) - n, "%s%08x", i == 0 && j == 0 ? "" : i ? " " : " / ",
+                        (unsigned)frame_pixel(s->pixels, s->width, grid_x(0, s->width, i), s->height - 1 - grid_y(0, s->height, j), bgra));
     centre = frame_pixel(s->pixels, s->width, s->width / 2, s->height - 1 - s->height / 2, bgra);
     mg_lock_acquire(&g_window_lock);
     if (!l->placed) {
@@ -1506,8 +1506,8 @@ static void trace_frame(gl_surf *s, gl_ctx *x, layer *l)
         if (!l->views_at) {
             snprintf(where + n, sizeof(where) - n, "; the views over it not looked at yet");
         } else {
-            n += (size_t)snprintf(where + n, sizeof(where) - n, "; the views' alpha over it %.1f s ago: ", (double)(now - l->views_at) / 1e9);
-            for (i = 0; i < 16 && n < sizeof(where); i++) n += (size_t)snprintf(where + n, sizeof(where) - n, "%s%02x", i == 0 ? "" : i % 4 ? " " : " / ", l->views_alpha[i]);
+            n += mg_put(where + n, sizeof(where) - n, "; the views' alpha over it %.1f s ago: ", (double)(now - l->views_at) / 1e9);
+            for (i = 0; i < 16 && n < sizeof(where); i++) n += mg_put(where + n, sizeof(where) - n, "%s%02x", i == 0 ? "" : i % 4 ? " " : " / ", l->views_alpha[i]);
         }
     }
     mg_lock_release(&g_window_lock);
@@ -3287,10 +3287,11 @@ N(E14_queryContext)
 N(E14_waitGL) { u32 (*f)(void) = (u32(*)(void))e14(E14_WAIT_GL); c->ret.z = !f || f(); }
 N(E14_waitNative) { u32 (*f)(EGLint) = (u32(*)(EGLint))e14(E14_WAIT_NATIVE); c->ret.z = !f || f(c->args[0].i); }
 N(E14_swapBuffers) { u32 (*f)(EGLDisplay, EGLSurface) = (u32(*)(EGLDisplay, EGLSurface))e14(E14_SWAP_BUFFERS); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1)); }
-/* EGLExt.eglPresentationTimeANDROID: where this EGL has none, the frame is shown when it is swapped, and the call is taken. */
+/* EGLExt.eglPresentationTimeANDROID: where this EGL has none, the frame is shown when it is swapped, and the time goes with it to who reads it (mg_egl_presentation_time). */
 N(E14_presentationTime)
 {
     u32 (*f)(EGLDisplay, EGLSurface, i64) = (u32(*)(EGLDisplay, EGLSurface, i64))e14(E14_PRESENTATION_TIME);
+    mg_egl_presentation_time(e14_handle(c, 1), c->args[2].j);
     c->ret.z = !f || f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].j);
 }
 

@@ -725,6 +725,8 @@ static MG_HOSTCB void fmod_main(void *arg)
     mg_voice *voice;
     bool said = false;
     (void)arg;
+    /* (Android's FMODAudioDevice runs its thread at the highest priority Java has; the mixer it feeds: ndk/mg_audio.c.) */
+    mg_thread_set_priority(NULL, 2);
     if (!info || !process) {
         mg_warn("fmod: FMODAudioDevice has no natives; no sound");
         return;

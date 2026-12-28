@@ -283,7 +283,7 @@ static void mem_told_flag(const char *rest, void *user)
     if (mb > 0 && mb <= 65536) *(u64 *)user = (u64)mb << 20;
 }
 
-u64 mg_mem_told(void)
+static u64 told_by_flag(void)
 {
     static volatile i32 asked, known;
     static u64 told;
@@ -298,11 +298,28 @@ u64 mg_mem_told(void)
             while (!known) mg_sleep_ns(100000ull);
         }
     }
+    return told;
+}
+
+u64 mg_mem_told(void)
+{
+    const u64 told = told_by_flag();
     if (told) return told;
     {
+#if defined(__APPLE__)
+        /* (iOS has no number for a process: its limit goes with what is free. The machine's memory, then, as Android says it.) */
+        const u64 limit = 0, physical = mg_mem_physical();
+#else
         const u64 limit = mg_mem_limit(), physical = mg_mem_physical();
+#endif
         return physical && (!limit || limit > physical) ? physical : limit;
     }
+}
+
+u64 mg_mem_told_free(u64 total)
+{
+    const u64 used = mg_mem_usage(), left = total > used ? total - used : 0, room = told_by_flag() ? ~(u64)0 : mg_mem_room();
+    return left < room ? left : room;
 }
 
 const char *megler_package_dir(void) { return g_package_dir; }

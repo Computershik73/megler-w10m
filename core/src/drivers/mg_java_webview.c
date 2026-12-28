@@ -207,7 +207,7 @@ typedef struct sw_pixels {
 
 static aw_pixel_info *sw_access_pixels(void *env, mg_jobj *java_canvas)
 {
-    static volatile i32 said, said_none;
+    static volatile i32 said, said_none, said_why;
     mg_java_gfx_raster r;
     sw_pixels *p;
     mg_jvalue v;
@@ -215,10 +215,15 @@ static aw_pixel_info *sw_access_pixels(void *env, mg_jobj *java_canvas)
     /* Chromium hands over its own JNI reference: under ART one of ART's, made a handle here (Megler's runtime's are its
        objects already). */
     if (mg_artvm_routed()) java_canvas = mg_artvm_handle((void *)java_canvas);
-    if (!MG_RUNTIME_OBJ(java_canvas) || !mg_dvm_instance_of(java_canvas, "android/graphics/Canvas")) return NULL;
+    /* (Why none is handed over, said once: where none ever is, Chromium draws every frame into a new Bitmap of its own.) */
+    if (!MG_RUNTIME_OBJ(java_canvas) || !mg_dvm_instance_of(java_canvas, "android/graphics/Canvas")) {
+        if (mg_atomic_add(&said_why, 1) == 1) mg_info("webview: access_pixels was given %p, no Canvas of the runtime's: Chromium draws into a bitmap of its own", (void *)java_canvas);
+        return NULL;
+    }
     v.j = 0;
     if (!mg_dvm_get_field(java_canvas, "mNative", &v)) {
         mg_dvm_clear_pending();
+        if (mg_atomic_add(&said_why, 1) == 1) mg_info("webview: access_pixels: the Canvas has no mNative: Chromium draws into a bitmap of its own");
         return NULL;
     }
     if (!v.j || !mg_java_gfx_canvas_raster(v.j, &r)) {
@@ -320,7 +325,7 @@ enum {
     AW_DRAW_FN_VERSION = 4,
     WV_FUNCTORS = 32,
     WV_ROUND = 64,                     /* a pbuffer's size, rounded up to this: a part that changes a little keeps its pbuffer */
-    WV_PICTURES = 0x40000000,          /* the shell's ids of functors' pictures: above any a TextureView's texture is given */
+    WV_PICTURES = MG_PAGE_PICTURES,    /* the shell's ids of functors' pictures: above any a TextureView's texture is given */
     WV_WAIT_MS = 4000,                 /* how long the UI thread waits for a functor's draw before it looks why: see wv_ask */
     WV_WAIT_ES2_MS = 15000,            /* the same on a display of OpenGL ES 2 at most (Direct3D 9_3) */
 };
@@ -516,6 +521,7 @@ static wv_functor *wv_find(i32 id)
 }
 
 static bool wv_start(void);
+static bool wv_egl(void);
 
 static i32 wv_query_render_mode(void) { return 0; }   /* AW_DRAW_FN_RENDER_MODE_OPENGL_ES */
 
@@ -540,6 +546,16 @@ static i32 wv_create_functor_v3(void *data, i32 version, const aw_callbacks *cb)
     mg_lock_release(&g_wv_lock);
     if (!f) mg_warn("webview: more than %d draw functors at once: Chromium's next WebView gets none", WV_FUNCTORS);
     else mg_info("webview: draw functor %d made (callbacks of version %d)", (int)id, (int)version);
+#if defined(__APPLE__)
+    /*
+     * The render thread's context made now, with the first functor, not at its first draw: a driver may take memory of its own
+     * for a context then (iOS's SGX at a context's first draw, which MGEGL makes as it makes the context), and by the first
+     * draw the page has taken the process's addresses -- the iPad 2's 1 GB ran out so in Google's sign-in. (Elsewhere at the
+     * first draw, as before: many a WebView is made and never shown, an advertisement's or a sign-in's, and ANGLE's Direct3D
+     * device for it is some 20 MB and a tenth of a second of the thread that makes the view.)
+     */
+    if (f) wv_egl();
+#endif
     return id;
 }
 
@@ -685,7 +701,7 @@ static void wv_trace(wv_functor *f, int l, int t, int w, int h)
         u8 px[4] = { 0, 0, 0, 0 };
         int x = w * at[i][0] / 4, y = f->ph - h * at[i][1] / 4;   /* from the part's top left, in OpenGL's rows */
         read_pixels(x, y, 1, 1, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, px);
-        used += (size_t)snprintf(line + used, sizeof(line) - used, " %02x%02x%02x%02x", px[0], px[1], px[2], px[3]);
+        used += mg_put(line + used, sizeof(line) - used, " %02x%02x%02x%02x", px[0], px[1], px[2], px[3]);
     }
     mg_info("%s", line);
 }
@@ -775,6 +791,7 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
         return 0;
     }
     f->draws++;
+    mg_java_gfx_page_drawn();
     finished = mg_time_monotonic_ns();
     f->draw_ns += finished - t0;
     if (finished - t0 >= 100000000ull && (f->draws < 20 || f->draws % 120 == 0))

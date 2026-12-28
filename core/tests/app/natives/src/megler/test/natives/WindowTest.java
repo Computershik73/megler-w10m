@@ -161,6 +161,8 @@ final class WindowTest {
         } else if (acted == 2) {
             row.removeView(eglView);
         } else if (acted == 3) {
+            /* The texture drawn in YV12, as an app's own video decoder draws it: the shell's as it is, or turned into colours. */
+            if (textureSurface != null) Log.i(T, "texture-yv12 " + Windows.textureYv12(textureSurface));
             row.addView(eglView, 0, weighted());
         } else if (acted == 4 && afterLast != null) {
             afterLast.run();

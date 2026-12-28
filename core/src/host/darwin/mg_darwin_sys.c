@@ -266,6 +266,31 @@ uint64_t mg_sys_resident(void)
     return (uint64_t)info.resident_size;
 }
 
+uint64_t mg_sys_available(void)
+{
+    int level = 0;
+    size_t len = sizeof(level);
+    if (sysctlbyname("kern.memorystatus_level", &level, &len, NULL, 0) != 0 || level <= 0 || level > 100) return 0;
+    return mg_sys_physical_memory() / 100 * (uint64_t)level;
+}
+
+int mg_sys_region_filename(uint32_t address, char *buf, uint32_t size)
+{
+    static int (*region_filename)(int, uint64_t, void *, uint32_t);
+    static int looked;
+    int n;
+    if (!looked) {
+        region_filename = (int (*)(int, uint64_t, void *, uint32_t))dlsym(RTLD_DEFAULT, "proc_regionfilename");
+        looked = 1;
+    }
+    if (!region_filename || !size) return 0;
+    n = region_filename(getpid(), (uint64_t)address, buf, size);
+    if (n <= 0) return 0;
+    if ((uint32_t)n >= size) n = (int)size - 1;
+    buf[n] = 0;
+    return n;
+}
+
 int mg_sys_fmt_i32(char *out, uint32_t n, const char *spec, uint32_t v) { return snprintf(out, n, spec, v); }
 
 int mg_sys_fmt_i64(char *out, uint32_t n, const char *spec, uint32_t lo, uint32_t hi)

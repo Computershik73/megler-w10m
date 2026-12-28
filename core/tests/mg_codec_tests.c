@@ -1040,6 +1040,200 @@ int mg_codec_speed_run(const char *streams, const struct megler_codec_host *host
     return g_failed;
 }
 
+/* ----------------------------------------------------------------- pictures encoded */
+
+typedef struct units {
+    u8 *bytes[64];
+    size_t size[64];
+    i64 time_us[64];
+    bool key[64];
+    int n;
+} units;
+
+/* Picture `n` of a film: a slope of light that wanders, a bright square on its way over it, and colours that change from top to bottom. */
+static void enc_picture(u8 *nv12, int w, int h, int n)
+{
+    int x, y;
+    const int sx = (n * 7) % (w - w / 8), sy = (n * 3) % (h - h / 8);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) nv12[y * w + x] = (u8)(x >= sx && x < sx + w / 8 && y >= sy && y < sy + h / 8 ? 220 : 40 + ((x + 2 * n) % w) * 120 / w + y * 40 / h);
+    for (y = 0; y < h / 2; y++)
+        for (x = 0; x < w / 2; x++) {
+            nv12[w * h + y * w + 2 * x] = (u8)(90 + y * 70 / (h / 2));
+            nv12[w * h + y * w + 2 * x + 1] = (u8)(160 - x * 60 / (w / 2));
+        }
+}
+
+/* How near `b` is to `a`, in decibels: 10 log10(255^2 / the mean square of what they differ by). */
+static double enc_near(const u8 *a, int as, const u8 *b, int bs, int w, int h)
+{
+    double sum = 0;
+    int x, y;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            const double d = (double)a[y * as + x] - b[y * bs + x];
+            sum += d * d;
+        }
+    sum /= (double)w * h;
+    return sum <= 0 ? 99 : 10 * log10(255.0 * 255.0 / sum);
+}
+
+static void enc_pulls(const megler_codec_host *host, void *e, units *all)
+{
+    megler_codec_unit u;
+    memset(&u, 0, sizeof(u));
+    while (all->n < (int)MG_COUNT(all->bytes) && host->encode_pull(host->user, e, &u)) {
+        all->bytes[all->n] = (u8 *)mg_alloc(u.size ? u.size : 1);
+        memcpy(all->bytes[all->n], u.data, u.size);
+        all->size[all->n] = u.size;
+        all->time_us[all->n] = u.time_us;
+        all->key[all->n] = u.key;
+        all->n++;
+    }
+}
+
+/* The first NAL unit's type, and whether one of the type `want` is there. */
+static int enc_nal(const u8 *b, size_t n, bool h264, int want, bool *has)
+{
+    int first = -1;
+    size_t i;
+    *has = false;
+    for (i = 0; i + 3 < n; i++) {
+        int type;
+        if (b[i] || b[i + 1] || b[i + 2] != 1) continue;
+        type = h264 ? b[i + 3] & 31 : b[i + 3] >> 1 & 63;
+        if (first < 0) first = type;
+        if (type == want) *has = true;
+        i += 2;
+    }
+    return first;
+}
+
+static void test_encoded(const megler_codec_host *host, int kind, int w, int h)
+{
+    enum { PICTURES = 40, EVERY = 15, ASKED = 20 };
+    const bool h264 = kind == MEGLER_CODEC_H264;
+    megler_codec_want want;
+    megler_codec_format format;
+    megler_codec_picture p;
+    units all;
+    u8 *film = (u8 *)mg_alloc((size_t)w * h * 3 / 2);
+    void *e, *d;
+    int i, keys = 0, since = 0, longest = 0, seen = 0, fed = 0;
+    size_t bytes = 0;
+    double worst = 99, sum = 0, worst_colour = 99;
+    u64 t;
+    memset(&all, 0, sizeof(all));
+    memset(&want, 0, sizeof(want));
+    want.width = w;
+    want.height = h;
+    want.rate = 30;
+    want.bits = w * h * 4;
+    want.key_every = EVERY;
+    want.matrix = h >= 720 ? MEGLER_CODEC_BT709 : MEGLER_CODEC_BT601;
+    e = host->encode_open(host->user, kind, &want);
+    CHECK(e != NULL);
+    if (!e) {
+        free(film);
+        return;
+    }
+    t = mg_time_monotonic_ns();
+    for (i = 0; i < PICTURES; i++) {
+        enc_picture(film, w, h, i);
+        memset(&p, 0, sizeof(p));
+        p.format = MEGLER_CODEC_NV12;
+        p.width = w;
+        p.height = h;
+        p.data = film;
+        p.stride = w;
+        p.chroma = film + (size_t)w * h;
+        p.chroma_stride = w;
+        p.matrix = want.matrix;
+        p.time_us = (i64)i * 1000000 / 30;
+        if (!host->encode(host->user, e, &p, i == ASKED)) break;
+        fed++;
+        enc_pulls(host, e, &all);
+    }
+    host->encode_end(host->user, e);
+    enc_pulls(host, e, &all);
+    t = mg_time_monotonic_ns() - t;
+    host->encode_close(host->user, e);
+    CHECK(fed == PICTURES);
+    CHECK(all.n == PICTURES);
+    for (i = 0; i < all.n; i++) {
+        bool slice, sets;
+        CHECK(all.time_us[i] == (i64)i * 1000000 / 30);
+        enc_nal(all.bytes[i], all.size[i], h264, h264 ? 5 : 19, &slice);
+        enc_nal(all.bytes[i], all.size[i], h264, h264 ? 7 : 32, &sets);
+        bytes += all.size[i];
+        if (all.key[i]) {
+            keys++;
+            since = 0;
+            CHECK(sets && (slice || !h264));
+        } else if (++since > longest) longest = since;
+    }
+    CHECK(all.n && all.key[0]);
+    CHECK(all.n <= ASKED || all.key[ASKED]);
+    CHECK(keys >= PICTURES / EVERY && longest < EVERY + 1);
+    /* (A film as plain as this takes fewer bits than it may.) */
+    CHECK(bytes * 8 < (size_t)want.bits * PICTURES / 30 * 2);
+    memset(&format, 0, sizeof(format));
+    format.width = w;
+    format.height = h;
+    d = host->open(host->user, kind, &format);
+    CHECK(d != NULL);
+    for (i = 0; d && i <= all.n; i++) {
+        void *picture;
+        if (i < all.n) CHECK(host->push(host->user, d, all.bytes[i], all.size[i], all.time_us[i]));
+        else host->drain(host->user, d);
+        while ((picture = host->pull_picture(host->user, d, &p)) != NULL) {
+            if (p.format == MEGLER_CODEC_NV12 && p.width == w && p.height == h) {
+                double near;
+                enc_picture(film, w, h, seen);
+                near = enc_near(film, w, p.data, p.stride, w, h);
+                sum += near;
+                if (near < worst) worst = near;
+                near = enc_near(film + (size_t)w * h, w, p.chroma, p.chroma_stride, w, h / 2);
+                if (near < worst_colour) worst_colour = near;
+                CHECK(p.time_us == (i64)seen * 1000000 / 30);
+            } else CHECK(p.format == MEGLER_CODEC_NV12 && p.width == w && p.height == h);
+            seen++;
+            host->release_picture(host->user, picture);
+        }
+    }
+    if (d) host->close(host->user, d);
+    CHECK(seen == PICTURES);
+    CHECK(worst > 28 && worst_colour > 30);
+    say("  %s, %dx%d: %d pictures in %.1f ms each, %d kbit a second of %d asked, %d of them stand alone; decoded again %.1f dB near on the whole, %.1f at the worst, colour %.1f", h264 ? "H.264" : "H.265", w, h, all.n,
+        (double)t / 1e6 / PICTURES, (int)(bytes * 8 * 30 / PICTURES / 1000), want.bits / 1000, keys, seen ? sum / seen : 0.0, worst, worst_colour);
+    for (i = 0; i < all.n; i++) free(all.bytes[i]);
+    free(film);
+}
+
+int mg_codec_encode_run(const struct megler_codec_host *host, bool there, mg_test_sink sink, void *user, int *checks)
+{
+    static const int sizes[][2] = { { 320, 240 }, { 480, 854 }, { 1280, 720 } };
+    int kind;
+    size_t i;
+    g_checks = g_failed = 0;
+    g_sink = sink;
+    g_sink_user = user;
+    say("pictures encoded, and decoded again");
+    for (kind = MEGLER_CODEC_H264; kind <= MEGLER_CODEC_H265; kind++) {
+        megler_codec_limits l;
+        memset(&l, 0, sizeof(l));
+        if (!host->encode_limits || !host->encode_limits(host->user, kind, &l)) {
+            say("  no encoder of %s here", kind == MEGLER_CODEC_H264 ? "H.264" : "H.265");
+            CHECK(!there || kind != MEGLER_CODEC_H264);
+            continue;
+        }
+        CHECK(l.max_width >= 1280 && l.max_height >= 720 && l.max_rate >= 30);
+        for (i = 0; i < MG_COUNT(sizes); i++) test_encoded(host, kind, sizes[i][0], sizes[i][1]);
+    }
+    *checks += g_checks;
+    return g_failed;
+}
+
 int mg_codec_tests_h265_run(const char *streams, const struct megler_codec_host *host, const char *how, mg_test_sink sink, void *user, int *checks)
 {
     char name[200];
@@ -1063,7 +1257,7 @@ int mg_codec_tests_h265_run(const char *streams, const struct megler_codec_host 
  * image reader's app has it, and read into memory too (read_picture): the middle is the grey the picture's number says all
  * three ways. 24 pictures, in order, every one of them on the graphics processor.
  */
-static void gpu_pictures(const char *streams, const char *file, const struct megler_gfx_host *gfx)
+static bool gpu_pictures(const char *streams, const char *file, const struct megler_gfx_host *gfx)
 {
     enum { SIDE = 64, ID = 7 };
     stream s;
@@ -1078,7 +1272,7 @@ static void gpu_pictures(const char *streams, const char *file, const struct meg
     if (!stream_read(&s, streams, file)) {
         CHECK(!"the stream can be read");
         free(px);
-        return;
+        return false;
     }
     cv = gfx->canvas_new(gfx->user, px, SIDE, SIDE, SIDE * 4);
     c = open_pictures(&s, CSD);
@@ -1144,9 +1338,93 @@ static void gpu_pictures(const char *streams, const char *file, const struct meg
     gfx->texture_frame(gfx->user, ID, NULL, 0, 0);
     stream_free(&s);
     free(px);
+    return gpu > 0;
 }
 
-/* H.264's, which the graphics processor decodes, and VP9's and VP8's, which libvpx does and the shell carries there. */
+/*
+ * The pictures an app's own decoder draws in memory (put_planes): YV12 ones of four colours, a quarter of the picture each,
+ * their rows longer than the picture, shown as the newest frame of a texture of the gfx host's and drawn from there by a
+ * canvas: three of one size, the colours moved on by one each time, and one of another size. Every quarter has its colour, and
+ * the upper left corner all of its (where an Adreno 530's driver left blocks out of the copies to a decoder's texture).
+ * Then the window is gone. `taken`: libvpx's pictures were carried to the graphics processor here, and so these must be.
+ */
+static void gpu_planes(const struct megler_gfx_host *gfx, bool taken)
+{
+    enum { SIDE = 64, ID = 9 };
+    static const u8 yuv[4][3] = { { 81, 90, 240 }, { 145, 54, 34 }, { 41, 240, 110 }, { 235, 128, 128 } }; /* BT.601's red, green, blue and white */
+    static const u32 rgb[4] = { 0xFF0000u, 0x00FF00u, 0x0000FFu, 0xFFFFFFu };
+    static const int sizes[4][2] = { { 576, 1024 }, { 576, 1024 }, { 576, 1024 }, { 798, 576 } };
+    u32 *px = (u32 *)mg_alloc(SIDE * SIDE * 4);
+    void *cv = gfx->canvas_new(gfx->user, px, SIDE, SIDE, SIDE * 4), *keep = NULL;
+    int n, right = 0, shown = 0, whole = 0;
+    say("the pictures an app's own decoder draws in memory, shown from the graphics processor");
+    CHECK(cv != NULL);
+    for (n = 0; cv && n < 4; n++) {
+        const int w = sizes[n][0], h = sizes[n][1], ys = ((w + 15) & ~15) + 32, cs = ((w / 2 + 15) & ~15) + 16;
+        u8 *y = (u8 *)mg_alloc((size_t)ys * (size_t)h), *u = (u8 *)mg_alloc((size_t)cs * (size_t)(h / 2)), *v = (u8 *)mg_alloc((size_t)cs * (size_t)(h / 2));
+        megler_codec_planes p;
+        int row, x, q, s;
+        memset(y, 16, (size_t)ys * (size_t)h);
+        memset(u, 0, (size_t)cs * (size_t)(h / 2));
+        memset(v, 255, (size_t)cs * (size_t)(h / 2));
+        for (row = 0; row < h; row++)
+            for (x = 0; x < w; x++) y[row * ys + x] = yuv[((row >= h / 2) * 2 + (x >= w / 2) + n) & 3][0];
+        for (row = 0; row < h / 2; row++)
+            for (x = 0; x < w / 2; x++) {
+                const u8 *of = yuv[((row >= h / 4) * 2 + (x >= w / 4) + n) & 3];
+                u[row * cs + x] = of[1];
+                v[row * cs + x] = of[2];
+            }
+        memset(&p, 0, sizeof(p));
+        p.width = w, p.height = h;
+        p.y = y, p.u = u, p.v = v;
+        p.y_stride = ys, p.uv_stride = cs;
+        p.matrix = MEGLER_CODEC_BT601;
+        s = mg_mcodec_planes_show(&keep, &p, ID);
+        /* (Copied before it came back: what the app draws next is not the picture shown.) */
+        memset(y, 16, (size_t)ys * (size_t)h);
+        free(y), free(u), free(v);
+        if (!s) continue;
+        shown++;
+        gfx->draw_color(gfx->user, cv, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+        gfx->draw_texture(gfx->user, cv, ID, 0, 0, SIDE, SIDE, 255);
+        gfx->flush(gfx->user, cv);
+        for (q = 0; q < 4; q++) {
+            const u32 want = rgb[(q + n) & 3], have = px[(SIDE / 4 + (q >> 1) * SIDE / 2) * SIDE + SIDE / 4 + (q & 1) * SIDE / 2];
+            int k, off = 0;
+            for (k = 0; k < 24; k += 8)
+                if (abs((int)(have >> k & 255) - (int)(want >> k & 255)) > 12) off++;
+            if (off) say("  picture %d of %dx%d, quarter %d: %08x, not %06x", n, w, h, q, have, want);
+            else right++;
+        }
+        /* Each of its points one of the canvas': the corner of 64 by 64. */
+        gfx->draw_texture(gfx->user, cv, ID, 0, 0, (float)w, (float)h, 255);
+        gfx->flush(gfx->user, cv);
+        for (q = x = 0; q < SIDE * SIDE; q++) {
+            int k, off = 0;
+            for (k = 0; k < 24; k += 8)
+                if (abs((int)(px[q] >> k & 255) - (int)(rgb[n & 3] >> k & 255)) > 12) off++;
+            if (off && !x++) say("  picture %d of %dx%d: %08x at %d,%d of its corner, not %06x", n, w, h, px[q], q % SIDE, q / SIDE, rgb[n & 3]);
+        }
+        if (!x) whole++;
+    }
+    if (!taken && !shown) {
+        say("  (this host's pictures are not carried to the graphics processor: nothing more to check)");
+    } else {
+        say("  %d of 4 pictures taken, %d of their 16 quarters in their colours, %d of their corners whole", shown, right, whole);
+        CHECK(shown == 4);
+        CHECK(right == 16);
+        CHECK(whole == 4);
+        CHECK(keep != NULL);
+    }
+    mg_mcodec_planes_show(&keep, NULL, 0);
+    CHECK(keep == NULL);
+    if (cv) gfx->canvas_free(gfx->user, cv);
+    gfx->texture_frame(gfx->user, ID, NULL, 0, 0);
+    free(px);
+}
+
+/* H.264's, which the graphics processor decodes, and VP9's and VP8's, which libvpx does and the shell carries there; and an app's own. */
 int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, const struct megler_gfx_host *gfx, mg_test_sink sink, void *user,
                      int *checks)
 {
@@ -1156,7 +1434,7 @@ int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, 
     mg_java_media_set_host(host);
     gpu_pictures(streams, "avc.mgau", gfx);
     gpu_pictures(streams, "vp9.mgau", gfx);
-    gpu_pictures(streams, "vp8.mgau", gfx);
+    gpu_planes(gfx, gpu_pictures(streams, "vp8.mgau", gfx));
     mg_java_media_set_host(NULL);
     *checks += g_checks;
     return g_failed;

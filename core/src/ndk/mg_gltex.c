@@ -1761,6 +1761,18 @@ static void make_plain(u32 name, tex_info *t)
     if (rebind) h_bind_texture(GL_TEXTURE_2D, bound_now());
 }
 
+/* An EGL image can be the first use of immutable storage. ANGLE needs a real level even
+ * when the app has not uploaded pixels or attached the texture to a framebuffer yet. */
+bool mg_gltex_prepare_image(u32 group, u32 name)
+{
+    tex_info *t;
+    if (!t_ctx || !group || space()->group != group) return false;
+    t = info_of(name);
+    if (!t || t->state != S_PENDING) return false;
+    make_plain(name, t);
+    return true;
+}
+
 static void make_packed(tex_info *t, bool bc1)
 {
     int kind;
@@ -1873,9 +1885,9 @@ void mg_gltex_recent(char *out, size_t size)
     for (i = n - 1; i >= first && used + 80 < size; i--) {
         const recent_alloc *r = &g_recent[(u32)i % MG_COUNT(g_recent)];
         if (!r->what) continue;
-        if (r->h) used += (size_t)snprintf(out + used, size - used, "%s%s %ux%u of 0x%x", used ? ", " : "", r->what, (unsigned)r->w, (unsigned)r->h, (unsigned)r->format);
-        else used += (size_t)snprintf(out + used, size - used, "%s%s %u KB", used ? ", " : "", r->what, (unsigned)(r->w >> 10));
-        if (r->samples && used + 20 < size) used += (size_t)snprintf(out + used, size - used, " x%u samples", (unsigned)r->samples);
+        if (r->h) used += mg_put(out + used, size - used, "%s%s %ux%u of 0x%x", used ? ", " : "", r->what, (unsigned)r->w, (unsigned)r->h, (unsigned)r->format);
+        else used += mg_put(out + used, size - used, "%s%s %u KB", used ? ", " : "", r->what, (unsigned)(r->w >> 10));
+        if (r->samples && used + 20 < size) used += mg_put(out + used, size - used, " x%u samples", (unsigned)r->samples);
     }
 }
 

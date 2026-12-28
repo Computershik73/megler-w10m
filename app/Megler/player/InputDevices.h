@@ -15,4 +15,13 @@ void stop();
 void keyboardUsed();
 void mouseUsed();
 
+/// The mouse pointer's shape the app wants where the mouse is (megler_system_host.pointer: android.view.PointerIcon.TYPE_*), to whoever shows it. Any thread.
+void pointerWanted(int shape);
+/// UI thread: `show` has the shapes from now on, on this thread, in the order asked; an empty one: nobody has them any more.
+void showPointerBy(std::function<void(int shape)> show);
+/// Windows' pointer that is nearest to Android's shape; null where the app wants none shown.
+winrt::Windows::UI::Core::CoreCursor cursorOf(int shape);
+/// Android's arrow (PointerIcon.TYPE_ARROW), which every other place of the window has.
+constexpr int pointerArrow = 1000;
+
 } // namespace megler::app::inputDevices

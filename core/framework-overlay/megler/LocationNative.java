@@ -14,6 +14,8 @@ public final class LocationNative {
 
     /** Whether the app may have the location; with `ask`, Windows asks the user first if it has not (this thread waits). */
     public static native int access(boolean ask);
+    /** Whether the phone has a location to find at all, let or not: what its features say (PackageManager), Windows not asked for it. */
+    public static native boolean there();
     /** The phone's location followed, a fix every intervalMs or so, until stop(). */
     public static native boolean start(int intervalMs);
     public static native void stop();

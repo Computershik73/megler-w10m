@@ -119,7 +119,7 @@ static BOOL stage(NSString *path, NSDictionary *report, NSString **why)
 
 /* megler-helper, run and waited for, with an environment of its own (Megler's has the jailbreak's DYLD_ variables, which a
    setuid program is not given and dyld says so); what it says goes to the log. */
-static BOOL helper(NSString *mode, NSArray *names)
+BOOL MGHelper(NSString *mode, NSArray *names)
 {
     static char *env[] = { "PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL };
     NSString *exe = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"megler-helper"];
@@ -185,8 +185,8 @@ static void sync_apps(NSDictionary *reports, NSString *only, void (^done)(void))
         }
         MGLog(@"apps: %u of the library's APKs%@ can be apps of their own; %u to make, %u to take away", (unsigned)wanted.count,
               only ? [@" (" stringByAppendingFormat:@"%@)", only] : @"", (unsigned)install.count, (unsigned)remove.count);
-        if (install.count && helper(@"install", install)) MGLog(@"apps: %u on the home screen, made now: %@", (unsigned)install.count, install);
-        if (remove.count && helper(@"remove", remove)) MGLog(@"apps: %u taken off the home screen: %@", (unsigned)remove.count, remove);
+        if (install.count && MGHelper(@"install", install)) MGLog(@"apps: %u on the home screen, made now: %@", (unsigned)install.count, install);
+        if (remove.count && MGHelper(@"remove", remove)) MGLog(@"apps: %u taken off the home screen: %@", (unsigned)remove.count, remove);
         if (done) dispatch_async(dispatch_get_main_queue(), done);
     });
 }

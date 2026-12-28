@@ -173,7 +173,9 @@ build_app() {
   fi
   ASSETS=()
   [ -d "$app/assets" ] && ASSETS=(-A "$(m "$app/assets")")
-  "$BT/aapt2.exe" compile --dir "$(m "$app/res")" -o "$(m "$W/res.zip")"
+  # (An app without resources has no such folder: git keeps no empty one.)
+  res=$app/res; [ -d "$res" ] || { res=$W/res; mkdir -p "$res"; }
+  "$BT/aapt2.exe" compile --dir "$(m "$res")" -o "$(m "$W/res.zip")"
   # (aapt2 leaves PNGs as they are with --no-crunch-like care only when asked; a 16 x 16 one comes out a valid PNG either way.)
   "$BT/aapt2.exe" link -o "$(m "$W/base.apk")" -I "$(m "$JAR")" --manifest "$(m "$app/AndroidManifest.xml")" --java "$(m "$W/gen")" \
     --min-sdk-version 21 --target-sdk-version 28 "${ASSETS[@]}" "$(m "$W/res.zip")" 2>&1 | { grep -v "is compressed" || true; }

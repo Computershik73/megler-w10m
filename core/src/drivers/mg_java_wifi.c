@@ -115,10 +115,10 @@ int mg_jwifi_scan(megler_wifi_network *out, int max, long long *time_ns)
     return n;
 }
 
-bool mg_jwifi_connection(megler_wifi_network *out)
+bool mg_jwifi_connection(megler_wifi_network *out, bool located)
 {
     memset(out, 0, sizeof(*out));
-    return g_host.connection && g_host.connection(g_host.user, out);
+    return g_host.connection && g_host.connection(g_host.user, out, located);
 }
 
 /* What scan() and connection() hand Java, by index in meta (megler.WifiNative's M_*). */
@@ -181,14 +181,17 @@ N(Wifi_scan)
     mg_lock_release(&scanning);
 }
 
-/* connection(long[] meta): the network the phone is connected to by Wi-Fi as networks_of has one, null when it is not on Wi-Fi. */
+/*
+ * connection(long[] meta, boolean located): the network the phone is connected to by Wi-Fi as networks_of has one, null when it is not on
+ * Wi-Fi; `located` whether the app may know where the phone is (megler_wifi_host.connection).
+ */
 N(Wifi_connection)
 {
     mg_jobj *meta = c->args[0].l;
     megler_wifi_network net;
     c->ret.l = NULL;
     if (!meta || meta->u.arr.len < M_COUNT_OF) return;
-    if (!mg_jwifi_connection(&net)) return;
+    if (!mg_jwifi_connection(&net, c->args[1].z != 0)) return;
     ((i64 *)meta->u.arr.data)[M_COUNT] = 1;
     ((i64 *)meta->u.arr.data)[M_TIME] = 0;
     c->ret.l = networks_of(&net, 1);

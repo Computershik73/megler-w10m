@@ -230,6 +230,7 @@ struct mg_lib {
      */
     mg_ld_text *text;
     bool text_made;            /* the copy that made its text (the others map it) */
+    bool text_spanned;         /* its span shown from the file of its patched pages (mg_ld_text.c, span_show; BlackBerry 10) */
     mg_addr tlo, thi;
     mg_addr lead;              /* how far past a view's granule its first page is: as its bytes are in its file, which its text then shows (mg_ld_text.c) */
     mg_ld_part *parts;
@@ -324,6 +325,7 @@ void mg_ld_text_test_take_spans(int times);
 void mg_ld_text_test_record_from(size_t size);
 void mg_ld_text_test_records_checked(bool on);
 void mg_ld_text_test_records_counted(int *agreed, int *differed);
+void mg_ld_text_test_records_clean(void);
 /*
  * The libraries the records of an earlier build of Megler's name, the i-th of them (an APK's entry, or a file of its own); false past the
  * last. Gathered by mg_ld_records_note_before, as the folder is named in a process that only compiles (mg_compile_only). And whether
@@ -412,11 +414,18 @@ typedef struct mg_pristine_site {
     i32 offset;        /* its offset from the register */
 } mg_pristine_site;
 u32 mg_patch_pristine_sites(const mg_lib *lib, const u8 *seg, size_t size, mg_pristine_site *out, u32 cap);
+/*
+ * The instructions that put the guest's thread pointer in `reg`, changing nothing else, written at `out` (24 bytes at the
+ * most): how many bytes they are, 0 where the host's thread block is not to be read so.
+ */
+u32 mg_patch_tp_code(u8 *out, bool thumb, int reg);
 /* A site answered at its use, recorded as the loader records it (for the tests): `use` with bit 0 set for Thumb. */
 void mg_patch_record_tp_at_use(mg_lib *lib, u8 *site, bool thumb, int reg, mg_addr use, i32 offset);
 #endif
 /* How many thread-pointer reads a file's executable bytes hold, to size the islands before mapping. */
 u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size);
+/* Tests: where the patcher's walks look next (mg_patch.c, site_next), a walk of words for `words`. */
+size_t mg_patch_test_next(const u8 *b, size_t i, size_t size, bool words);
 /* A stub for an import nothing provides: logs the name when called, returns 0. In the library's island. */
 mg_addr mg_patch_unresolved_stub(mg_lib *lib, const char *name);
 
@@ -457,6 +466,15 @@ bool mg_bionic_is_system_lib(const char *soname);
 void mg_tls_syscall_stacks(void);
 void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block);
 void mg_patch_syscall_stack_free(void *stack);
+/*
+ * x86_64 and ARM64: for a signal's handler run inside a call led out (bionic/mg_libc_misc.c, handler_moved; ARM32's block is
+ * read there). mg_patch_syscall_stack_inner says whether a call of the thread's is under way (`busy`) and made on the block's
+ * stack (`on_block`: `here`, the caller's place, is on it), and makes a block of words for the handler's own calls: below
+ * `here` there, right under the block's words otherwise. NULL where none is under way or 32 KB are not left below it.
+ * mg_patch_on_stack calls fn(arg) with the stack pointer at `top`, 16 bytes aligned, and comes back on the caller's stack.
+ */
+void *mg_patch_syscall_stack_inner(void *block, mg_addr here, bool *busy, bool *on_block);
+void mg_patch_on_stack(void *arg, void (*fn)(void *), void *top);
 #define MG_TLS_STATIC_MAX 16384u
 /* A library's block given its place and module number, before relocation, which needs both. */
 bool mg_tls_register(mg_lib *lib);

@@ -28,6 +28,8 @@
 //    credentials), are said not to be installed (issue #103).
 //  - the files received over Bluetooth (com.android.bluetooth.action.TransferHistory, the screen of Android's Bluetooth app
 //    that Android's Settings opens at Files received via Bluetooth): none, as Windows receives them and tells no app of it.
+//  - the sign-in another app asked Google Play services' own app for (AddAccount; android.accounts.AccountManager): not an
+//    intent's, but asked for by its class as megler.AppRunner.startRequested asks for an app's activities.
 // They are made from their classes, not by the app's component factory: on Android they are the Settings app's.
 package megler;
 
@@ -60,6 +62,7 @@ public final class SystemScreens {
                         DEFAULT_APPS = DefaultApps.class.getName(), SETTINGS_SEARCH = SettingsSearch.class.getName(),
                         REQUEST_ROLE = RequestRole.class.getName(), INSTALL_CERTIFICATE = InstallCertificate.class.getName(),
                         BLUETOOTH_FILES = BluetoothFiles.class.getName();
+    public static final String ADD_ACCOUNT = AddAccount.class.getName();
 
     /** The screen of these that `i` asks for, by class, or null. */
     static String screenFor(Intent i) {
@@ -96,8 +99,9 @@ public final class SystemScreens {
     }
 
     static boolean isScreen(String cls) {
+        if (DocumentPicker.class.getName().equals(cls)) return true;
         return ACCOUNTS.equals(cls) || APP_INFO.equals(cls) || OPEN_BY_DEFAULT.equals(cls) || DEFAULT_APPS.equals(cls) || SETTINGS_SEARCH.equals(cls)
-            || REQUEST_ROLE.equals(cls) || INSTALL_CERTIFICATE.equals(cls) || BLUETOOTH_FILES.equals(cls);
+            || REQUEST_ROLE.equals(cls) || INSTALL_CERTIFICATE.equals(cls) || BLUETOOTH_FILES.equals(cls) || ADD_ACCOUNT.equals(cls);
     }
 
     /** What the manifest would say of such an activity: the platform's theme (Settings' own for what only Settings opens), no more. */
@@ -107,6 +111,44 @@ public final class SystemScreens {
         c.kind = "activity";
         c.theme = SETTINGS_SEARCH.equals(cls) || BLUETOOTH_FILES.equals(cls) ? android.R.style.Theme_DeviceDefault_Settings : android.R.style.Theme_DeviceDefault;
         return c;
+    }
+
+    /**
+     * An account of `account_types`' first type added, in the process of the app that has the authenticator: another app's
+     * AccountManager.addAccount asked for it here, where the sign-in has the process's addresses for itself
+     * (android.accounts.AccountManager, elsewhere). Its result is whether one was added, and the app that asked is in front
+     * again as it finishes (megler.AppResults); that one finds the account among those all apps share.
+     */
+    public static final class AddAccount extends Activity {
+        @Override protected void onCreate(Bundle saved) {
+            super.onCreate(saved);
+            LinearLayout column = page(this, Words.of("Add account"));
+            String[] types = getIntent().getStringArrayExtra("account_types");
+            final String type = types != null && types.length > 0 ? types[0] : "com.google";
+            add(this, column, text(this, "com.google".equals(type) ? Words.of("Signing in to Google…") : Words.of("Adding an account…"), 17, false, 1f), 0);
+            // (Made again, for a turned screen: the request goes on by itself.)
+            if (saved != null) return;
+            AccountManager.get(this).addAccount(type, null, null, null, this, f -> {
+                String name = null;
+                try { name = f.getResult().getString(AccountManager.KEY_ACCOUNT_NAME); }
+                catch (Exception e) { android.util.Log.i("Megler", "the account was not added: " + e); }
+                setResult(name != null ? RESULT_OK : RESULT_CANCELED);
+                mDone = true;
+                if (mInFront) finish();
+            }, null);
+        }
+        /* The account is there before the authenticator's last screens are (Google's services, a backup's): this one, under them,
+           goes once they have gone, and the app that asked comes back then, not over them. */
+        private boolean mDone, mInFront;
+        @Override protected void onResume() {
+            super.onResume();
+            mInFront = true;
+            if (mDone) finish();
+        }
+        @Override protected void onPause() {
+            mInFront = false;
+            super.onPause();
+        }
     }
 
     // ---- what both screens are made of
@@ -155,7 +197,7 @@ public final class SystemScreens {
         @Override
         protected void onCreate(Bundle state) {
             super.onCreate(state);
-            column = page(this, "Accounts");
+            column = page(this, Words.of("Accounts"));
         }
 
         @Override
@@ -178,14 +220,14 @@ public final class SystemScreens {
             AccountManager am = AccountManager.get(this);
             String[] types = types();
             AuthenticatorDescription[] all = am.getAuthenticatorTypes();
-            add(this, column, text(this, "Accounts", 22, true, 1f), 0);
+            add(this, column, text(this, Words.of("Accounts"), 22, true, 1f), 0);
             ArrayList<Account> shown = new ArrayList<>();
             for (Account a : am.getAccounts()) if (types == null || Arrays.asList(types).contains(a.type)) shown.add(a);
-            if (shown.isEmpty()) add(this, column, text(this, "No accounts.", 15, false, 0.7f), 16);
+            if (shown.isEmpty()) add(this, column, text(this, Words.of("No accounts."), 15, false, 0.7f), 16);
             for (Account a : shown) {
                 add(this, column, text(this, a.name, 17, false, 1f), 20);
                 add(this, column, text(this, labelOf(all, a.type), 14, false, 0.7f), 2);
-                Button remove = button(this, "Remove account", v -> confirmRemove(a));
+                Button remove = button(this, Words.of("Remove account"), v -> confirmRemove(a));
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 lp.topMargin = dp(this, 8);
                 column.addView(remove, lp);
@@ -196,31 +238,23 @@ public final class SystemScreens {
                 addable++;
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 lp.topMargin = dp(this, 28);
-                column.addView(button(this, "Add " + labelOf(all, d.type) + " account", v -> am.addAccount(d.type, null, null, null, this, f -> fill(), null)), lp);
+                column.addView(button(this, Words.of("Add %s account", labelOf(all, d.type)), v -> am.addAccount(d.type, null, null, null, this, f -> fill(), null)), lp);
             }
             android.util.Log.i("Megler", "accounts screen: " + shown.size() + " account(s)" + (types == null ? "" : " of " + String.join(",", types)) + ", "
                     + addable + " type(s) to add");
         }
 
         private String labelOf(AuthenticatorDescription[] all, String type) {
-            for (AuthenticatorDescription d : all) {
-                if (!d.type.equals(type)) continue;
-                try {
-                    CharSequence label = d.labelId != 0 ? createPackageContext(d.packageName, 0).getResources().getText(d.labelId) : null;
-                    if (label != null && label.length() > 0) return label.toString();
-                } catch (Exception e) {
-                    // the authenticator's own label cannot be read: its type says it
-                }
-            }
-            return "com.google".equals(type) ? "Google" : type;
+            final megler.Accounts.Authenticator a = megler.Accounts.authenticator(type);
+            return a != null ? megler.Accounts.label(a) : "com.google".equals(type) ? "Google" : type;
         }
 
         private void confirmRemove(Account a) {
             new AlertDialog.Builder(this)
-                    .setTitle("Remove account?")
-                    .setMessage("Removing " + a.name + " deletes it, and what apps keep with it, from every app here.")
-                    .setPositiveButton("Remove account", (d, w) -> remove(a))
-                    .setNegativeButton("Cancel", null)
+                    .setTitle(Words.of("Remove account?"))
+                    .setMessage(Words.of("Removing %s deletes it, and what apps keep with it, from every app here.", a.name))
+                    .setPositiveButton(Words.of("Remove account"), (d, w) -> remove(a))
+                    .setNegativeButton(Words.of("Cancel"), null)
                     .show();
         }
 
@@ -228,9 +262,9 @@ public final class SystemScreens {
             AccountManager.get(this).removeAccount(a, this, f -> {
                 String said;
                 try {
-                    said = f.getResult().getBoolean(AccountManager.KEY_BOOLEAN_RESULT) ? "Account removed." : "This account cannot be removed.";
+                    said = f.getResult().getBoolean(AccountManager.KEY_BOOLEAN_RESULT) ? Words.of("Account removed.") : Words.of("This account cannot be removed.");
                 } catch (Exception e) {
-                    said = "The account could not be removed: " + e.getMessage();
+                    said = Words.of("The account could not be removed: %s", e.getMessage());
                 }
                 android.util.Log.i("Megler", "accounts screen: " + said);
                 Toast.makeText(this, said, Toast.LENGTH_LONG).show();
@@ -245,7 +279,7 @@ public final class SystemScreens {
         @Override
         protected void onCreate(Bundle state) {
             super.onCreate(state);
-            LinearLayout column = page(this, "App info");
+            LinearLayout column = page(this, Words.of("App info"));
             PackageManager pm = getPackageManager();
             String pkg = getPackageName(), version = "";
             try {
@@ -264,35 +298,40 @@ public final class SystemScreens {
             names.setPadding(dp(this, 16), 0, 0, 0);
             names.addView(text(this, getApplicationInfo().loadLabel(pm), 22, true, 1f));
             names.addView(text(this, pkg, 14, false, 0.7f));
-            if (!version.isEmpty()) names.addView(text(this, "Version " + version, 14, false, 0.7f));
+            if (!version.isEmpty()) names.addView(text(this, Words.of("Version %s", version), 14, false, 0.7f));
             head.addView(names);
             add(this, column, head, 0);
 
-            add(this, column, button(this, "Force stop", v -> new AlertDialog.Builder(this)
-                    .setTitle("Force stop?")
-                    .setMessage("If you force stop an app, it may misbehave.")
+            add(this, column, button(this, Words.of("Force stop"), v -> new AlertDialog.Builder(this)
+                    .setTitle(Words.of("Force stop?"))
+                    .setMessage(Words.of("If you force stop an app, it may misbehave."))
                     .setPositiveButton("OK", (d, w) -> AppRunner.finishAll())
-                    .setNegativeButton("Cancel", null)
+                    .setNegativeButton(Words.of("Cancel"), null)
                     .show()), 28);
-            sizes = text(this, "Storage used: being counted…", 14, false, 0.7f);
+            sizes = text(this, Words.of("Storage used: being counted…"), 14, false, 0.7f);
             add(this, column, sizes, 28);
             showSizes();
-            add(this, column, button(this, "Clear storage", v -> new AlertDialog.Builder(this)
-                    .setTitle("Clear app storage?")
-                    .setMessage("All this app's data will be deleted permanently: its files, settings, accounts and databases. "
-                            + "The app closes now, and its data goes before it next starts."
+            add(this, column, button(this, Words.of("Clear storage"), v -> new AlertDialog.Builder(this)
+                    .setTitle(Words.of("Clear app storage?"))
+                    .setMessage(Words.of("All this app's data will be deleted permanently: its files, settings, accounts and databases. "
+                            + "The app closes now, and its data goes before it next starts.")
                             // (Google's own Play services keep the Google accounts' sign-in in their data: megler.Accounts.)
                             + (GooglePackages.GMS.equals(getPackageName()) && !MicroG.isMicroG()
-                                    ? " Your Google accounts are signed in through this data: they are removed with it, and you sign in again afterwards." : ""))
-                    .setPositiveButton("Delete", (d, w) -> clear())
-                    .setNegativeButton("Cancel", null)
+                                    ? " " + Words.of("Your Google accounts are signed in through this data: they are removed with it, and you sign in again afterwards.") : ""))
+                    .setPositiveButton(Words.of("Delete"), (d, w) -> clear())
+                    .setNegativeButton(Words.of("Cancel"), null)
                     .show()), 8);
-            add(this, column, button(this, "Clear cache", v -> clearCache()), 8);
-            add(this, column, button(this, "Open by default", v -> startActivity(new Intent("android.settings.APP_OPEN_BY_DEFAULT_SETTINGS",
+            add(this, column, button(this, Words.of("Clear cache"), v -> clearCache()), 8);
+            android.widget.Switch picker = new android.widget.Switch(this);
+            picker.setText(Words.of("Android file picker"));
+            picker.setChecked(DocumentPicker.enabled());
+            picker.setOnCheckedChangeListener((v, checked) -> DocumentPicker.setEnabled(checked));
+            add(this, column, picker, 16);
+            add(this, column, button(this, Words.of("Open by default"), v -> startActivity(new Intent("android.settings.APP_OPEN_BY_DEFAULT_SETTINGS",
                     android.net.Uri.fromParts("package", getPackageName(), null)))), 8);
-            add(this, column, text(this, "Clear storage deletes the app's private files and its Android/data folder; "
+            add(this, column, text(this, Words.of("Clear storage deletes the app's private files and its Android/data folder; "
                     + "its Android/obb files stay, as on Android. Clear cache deletes what is in its cache folders; "
-                    + "its files, settings and accounts stay.", 13, false, 0.7f), 16);
+                    + "its files, settings and accounts stay."), 13, false, 0.7f), 16);
         }
 
         private TextView sizes;
@@ -301,8 +340,8 @@ public final class SystemScreens {
         private void showSizes() {
             new Thread(() -> {
                 android.app.usage.StorageStats s = StorageUse.stats(getPackageName());
-                String said = "App " + size(s.getAppBytes()) + "  ·  data " + size(s.getDataBytes() - s.getCacheBytes()) + "  ·  cache " + size(s.getCacheBytes())
-                        + "\nTotal " + size(s.getAppBytes() + s.getDataBytes());
+                String said = Words.of("App %1$s  ·  data %2$s  ·  cache %3$s\nTotal %4$s", size(s.getAppBytes()), size(s.getDataBytes() - s.getCacheBytes()),
+                        size(s.getCacheBytes()), size(s.getAppBytes() + s.getDataBytes()));
                 android.util.Log.i("Megler", "app info: " + said.replace('\n', ' '));
                 runOnUiThread(() -> sizes.setText(said));
             }, "megler-app-info").start();
@@ -314,7 +353,7 @@ public final class SystemScreens {
             StorageUse.clear(getPackageName(), false, new Object() {
                 @SuppressWarnings("unused") public void onRemoveCompleted(String pkg, boolean cleared) {
                     runOnUiThread(() -> {
-                        if (cleared) Toast.makeText(AppInfo.this, "The app's cache was cleared.", Toast.LENGTH_LONG).show();
+                        if (cleared) Toast.makeText(AppInfo.this, Words.of("The app's cache was cleared."), Toast.LENGTH_LONG).show();
                         showSizes();
                     });
                 }
@@ -323,7 +362,7 @@ public final class SystemScreens {
 
         private void clear() {
             if (!Native.askClearData()) {
-                Toast.makeText(this, "The app's data could not be cleared.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, Words.of("The app's data could not be cleared."), Toast.LENGTH_LONG).show();
                 return;
             }
             android.util.Log.i("Megler", "app info: clear storage asked; the app ends now");
@@ -339,46 +378,46 @@ public final class SystemScreens {
         @Override
         protected void onCreate(Bundle state) {
             super.onCreate(state);
-            column = page(this, "Open by default");
+            column = page(this, Words.of("Open by default"));
             fill();
         }
 
         private void fill() {
             column.removeAllViews();
             String pkg = getPackageName(), mode = Defaults.get(Defaults.LINKS + pkg);
-            add(this, column, text(this, "Open supported links", 20, true, 1f), 0);
+            add(this, column, text(this, Words.of("Open supported links"), 20, true, 1f), 0);
             android.widget.RadioGroup group = new android.widget.RadioGroup(this);
-            String[][] choices = { { null, "Verified links", "Links of the sites that say this app is theirs" },
-                                   { "all", "All supported links", "Every link of the sites this app names, verified or not" },
-                                   { "off", "Don't open links", "Its links open in the browser" } };
+            String[][] choices = { { null, Words.of("Verified links"), Words.of("Links of the sites that say this app is theirs") },
+                                   { "all", Words.of("All supported links"), Words.of("Every link of the sites this app names, verified or not") },
+                                   { "off", Words.of("Don't open links"), Words.of("Its links open in the browser") } };
             for (String[] c : choices) {
                 android.widget.RadioButton b = new android.widget.RadioButton(this);
                 b.setText(c[1] + "\n" + c[2]);
                 b.setChecked(c[0] == null ? mode == null : c[0].equals(mode));
                 b.setOnClickListener(v -> {
                     Defaults.set(Defaults.LINKS + pkg, c[0]);
-                    android.util.Log.i("Megler", "open by default: " + pkg + ": " + c[1]);
+                    android.util.Log.i("Megler", "open by default: " + pkg + ": " + (c[0] == null ? "verified links" : c[0]));
                     fill();
                 });
                 group.addView(b);
             }
             add(this, column, group, 8);
             java.util.LinkedHashMap<String, Boolean> domains = Resolver.domains(Resolver.ownFilters());
-            add(this, column, text(this, "Supported links", 20, true, 1f), 24);
-            if (domains.isEmpty()) add(this, column, text(this, "This app names no site's links.", 15, false, 0.7f), 8);
+            add(this, column, text(this, Words.of("Supported links"), 20, true, 1f), 24);
+            if (domains.isEmpty()) add(this, column, text(this, Words.of("This app names no site's links."), 15, false, 0.7f), 8);
             for (java.util.Map.Entry<String, Boolean> d : domains.entrySet()) {
                 Boolean verified = d.getValue() ? Resolver.verified(pkg, d.getKey()) : Boolean.FALSE;
                 add(this, column, text(this, d.getKey(), 16, false, 1f), 12);
-                add(this, column, text(this, !d.getValue() ? "Not verified: the app does not ask to be"
-                                           : verified == null ? "Not checked yet: it is when one of its links is opened"
-                                           : verified ? "Verified" : "Not verified: the site does not name this app", 13, false, 0.7f), 2);
+                add(this, column, text(this, !d.getValue() ? Words.of("Not verified: the app does not ask to be")
+                                           : verified == null ? Words.of("Not checked yet: it is when one of its links is opened")
+                                           : verified ? Words.of("Verified") : Words.of("Not verified: the site does not name this app"), 13, false, 0.7f), 2);
             }
             int always = 0;
             for (java.util.Map.Entry<String, String> e : Defaults.all().entrySet())
                 if (e.getKey().startsWith(Defaults.ALWAYS) && e.getValue().startsWith(pkg + "/")) always++;
-            add(this, column, text(this, "Defaults", 20, true, 1f), 24);
-            add(this, column, text(this, always == 0 ? "No defaults set." : "Opens " + always + " kind(s) of link or file by default (\"Always\").", 15, false, 0.7f), 8);
-            Button clear = button(this, "Clear defaults", v -> {
+            add(this, column, text(this, Words.of("Defaults"), 20, true, 1f), 24);
+            add(this, column, text(this, always == 0 ? Words.of("No defaults set.") : Words.of("Kinds of link or file it opens by default (\"Always\"): %d", always), 15, false, 0.7f), 8);
+            Button clear = button(this, Words.of("Clear defaults"), v -> {
                 int n = Defaults.remove(Defaults.ALWAYS, pkg);
                 android.util.Log.i("Megler", "open by default: " + n + " \"Always\" answer(s) for " + pkg + " cleared");
                 fill();
@@ -411,16 +450,16 @@ public final class SystemScreens {
             CharSequence label = pkg;
             try { label = getPackageManager().getApplicationLabel(getApplicationInfo()); } catch (RuntimeException e) {}
             final CharSequence name = label;
-            LinearLayout column = page(this, "Default browser app");
-            add(this, column, text(this, "Set " + name + " as your default browser app?", 20, true, 1f), 0);
-            add(this, column, text(this, "Web links open in it. Megler's Settings and Android's Default apps change it again.", 15, false, 0.7f), 8);
-            add(this, column, button(this, "Set as default", v -> {
+            LinearLayout column = page(this, Words.of("Default browser app"));
+            add(this, column, text(this, Words.of("Set %s as your default browser app?", name), 20, true, 1f), 0);
+            add(this, column, text(this, Words.of("Web links open in it. Megler's Settings and Android's Default apps change it again."), 15, false, 0.7f), 8);
+            add(this, column, button(this, Words.of("Set as default"), v -> {
                 boolean ok = Resolver.setDefaultBrowserPackage(pkg);
                 android.util.Log.i("Megler", "default apps: " + pkg + (ok ? " is the browser now, as it asked" : " asked to be the browser and could not be"));
                 setResult(ok ? RESULT_OK : RESULT_CANCELED);
                 finish();
             }), 24);
-            add(this, column, button(this, "Cancel", v -> {
+            add(this, column, button(this, Words.of("Cancel"), v -> {
                 setResult(RESULT_CANCELED);
                 finish();
             }), 8);
@@ -433,18 +472,18 @@ public final class SystemScreens {
         @Override
         protected void onCreate(Bundle state) {
             super.onCreate(state);
-            column = page(this, "Default apps");
+            column = page(this, Words.of("Default apps"));
             fill();
         }
 
         private void fill() {
             column.removeAllViews();
-            add(this, column, text(this, "Browser app", 20, true, 1f), 0);
+            add(this, column, text(this, Words.of("Browser app"), 20, true, 1f), 0);
             String chosen = Defaults.get(Defaults.BROWSER);
             android.widget.RadioGroup group = new android.widget.RadioGroup(this);
             for (Resolver.Target t : Resolver.browsers()) {
                 android.widget.RadioButton b = new android.widget.RadioButton(this);
-                b.setText(t.windows() ? "Windows' browser" : String.valueOf(t.label()));
+                b.setText(t.windows() ? Words.of("Windows' browser") : String.valueOf(t.label()));
                 b.setChecked(t.windows() ? chosen == null || chosen.isEmpty() || Defaults.WINDOWS.equals(chosen) : t.id().equals(chosen));
                 b.setOnClickListener(v -> {
                     Defaults.set(Defaults.BROWSER, t.windows() ? null : t.id());
@@ -454,7 +493,7 @@ public final class SystemScreens {
                 group.addView(b);
             }
             add(this, column, group, 8);
-            add(this, column, text(this, "Opened with \"Always\"", 20, true, 1f), 24);
+            add(this, column, text(this, Words.of("Opened with \"Always\""), 20, true, 1f), 24);
             int n = 0;
             for (java.util.Map.Entry<String, String> e : Defaults.all().entrySet()) {
                 if (!e.getKey().startsWith(Defaults.ALWAYS)) continue;
@@ -462,12 +501,12 @@ public final class SystemScreens {
                 String key = e.getKey();
                 add(this, column, text(this, Resolver.kindInWords(key.substring(Defaults.ALWAYS.length())), 16, false, 1f), 12);
                 add(this, column, text(this, Resolver.labelOf(e.getValue()), 13, false, 0.7f), 2);
-                add(this, column, button(this, "Forget", v -> {
+                add(this, column, button(this, Words.of("Forget"), v -> {
                     Defaults.set(key, null);
                     fill();
                 }), 4);
             }
-            if (n == 0) add(this, column, text(this, "None: \"Open with\" asks each time several apps can open something.", 15, false, 0.7f), 8);
+            if (n == 0) add(this, column, text(this, Words.of("None: \"Open with\" asks each time several apps can open something."), 15, false, 0.7f), 8);
         }
     }
 
@@ -483,7 +522,7 @@ public final class SystemScreens {
             Intent i = getIntent();
             byte[] bytes = i.getByteArrayExtra(android.security.KeyChain.EXTRA_CERTIFICATE);
             if (bytes == null && i.getByteArrayExtra(android.security.KeyChain.EXTRA_PKCS12) != null) {
-                say("A key with its certificate (PKCS#12) is not installed here: Megler keeps no user credentials, only certificate authorities.");
+                say(Words.of("A key with its certificate (PKCS#12) is not installed here: Megler keeps no user credentials, only certificate authorities."));
                 return;
             }
             if (bytes == null && i.getData() != null) bytes = read(i.getData());
@@ -496,7 +535,7 @@ public final class SystemScreens {
             try {
                 startActivityForResult(pick, PICK);
             } catch (RuntimeException e) {
-                say("No file could be picked: " + e.getMessage());
+                say(Words.of("No file could be picked: %s", e.getMessage()));
             }
         }
 
@@ -509,7 +548,7 @@ public final class SystemScreens {
                 return;
             }
             byte[] bytes = read(data.getData());
-            if (bytes == null) say("The file could not be read.");
+            if (bytes == null) say(Words.of("The file could not be read."));
             else show(bytes);
         }
 
@@ -531,7 +570,7 @@ public final class SystemScreens {
 
         /* A page that says why nothing is installed, with OK. */
         private void say(String why) {
-            LinearLayout column = page(this, "Install a certificate");
+            LinearLayout column = page(this, Words.of("Install a certificate"));
             add(this, column, text(this, why, 16, false, 1f), 0);
             add(this, column, button(this, "OK", v -> {
                 setResult(RESULT_CANCELED);
@@ -555,29 +594,29 @@ public final class SystemScreens {
             final ArrayList<java.security.cert.X509Certificate> authorities = new ArrayList<>();
             for (java.security.cert.X509Certificate c : all) if (UserCerts.isAuthority(c)) authorities.add(c);
             if (authorities.isEmpty()) {
-                say(all.isEmpty() ? "There is no certificate in it that can be read."
-                    : "It is not a certificate authority's certificate: only those are installed as trusted credentials, as on Android.");
+                say(all.isEmpty() ? Words.of("There is no certificate in it that can be read.")
+                    : Words.of("It is not a certificate authority's certificate: only those are installed as trusted credentials, as on Android."));
                 return;
             }
-            LinearLayout column = page(this, "Install a certificate");
-            add(this, column, text(this, authorities.size() == 1 ? "Install this certificate authority?" : "Install these " + authorities.size() + " certificate authorities?", 20, true, 1f), 0);
+            LinearLayout column = page(this, Words.of("Install a certificate"));
+            add(this, column, text(this, authorities.size() == 1 ? Words.of("Install this certificate authority?") : Words.of("Install these certificate authorities (%d)?", authorities.size()), 20, true, 1f), 0);
             java.text.DateFormat date = java.text.DateFormat.getDateInstance();
             for (java.security.cert.X509Certificate c : authorities) {
                 add(this, column, text(this, c.getSubjectX500Principal().getName(), 16, true, 1f), 16);
-                add(this, column, text(this, "Issued by " + c.getIssuerX500Principal().getName() + "\nValid until " + date.format(c.getNotAfter())
-                    + "\nSHA-256 " + sha256(c), 13, false, 0.7f), 4);
+                add(this, column, text(this, Words.of("Issued by %1$s\nValid until %2$s\nSHA-256 %3$s", c.getIssuerX500Principal().getName(), date.format(c.getNotAfter()),
+                    sha256(c)), 13, false, 0.7f), 4);
             }
-            add(this, column, text(this, "Apps that trust the user's certificates will trust connections it vouches for: whoever holds its key "
+            add(this, column, text(this, Words.of("Apps that trust the user's certificates will trust connections it vouches for: whoever holds its key "
                 + "could see and change those apps' secure traffic. Install it only if you know where it comes from. Apps made for "
-                + "Android 7 and later trust it only where they say so themselves.", 14, false, 0.85f), 16);
-            add(this, column, button(this, "Install", v -> {
+                + "Android 7 and later trust it only where they say so themselves."), 14, false, 0.85f), 16);
+            add(this, column, button(this, Words.of("Install"), v -> {
                 int done = 0;
                 for (java.security.cert.X509Certificate c : authorities) if (UserCerts.install(c) != null) done++;
-                Toast.makeText(this, done == authorities.size() ? "Certificate installed" : "Not every certificate could be installed", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, done == authorities.size() ? Words.of("Certificate installed") : Words.of("Not every certificate could be installed"), Toast.LENGTH_SHORT).show();
                 setResult(done == authorities.size() ? RESULT_OK : RESULT_CANCELED);
                 finish();
             }), 24);
-            add(this, column, button(this, "Cancel", v -> {
+            add(this, column, button(this, Words.of("Cancel"), v -> {
                 setResult(RESULT_CANCELED);
                 finish();
             }), 8);
@@ -592,9 +631,9 @@ public final class SystemScreens {
         @Override
         protected void onCreate(Bundle state) {
             super.onCreate(state);
-            LinearLayout column = page(this, "Bluetooth received");
-            add(this, column, text(this, "No transfer history", 20, false, 1f), 0);
-            add(this, column, text(this, "Files sent to this device over Bluetooth are received by Windows, not by Megler: look for them in File Explorer.", 14, false, 0.85f), 8);
+            LinearLayout column = page(this, Words.of("Bluetooth received"));
+            add(this, column, text(this, Words.of("No transfer history"), 20, false, 1f), 0);
+            add(this, column, text(this, Words.of("Files sent to this device over Bluetooth are received by Windows, not by Megler: look for them in File Explorer."), 14, false, 0.85f), 8);
         }
     }
 }
