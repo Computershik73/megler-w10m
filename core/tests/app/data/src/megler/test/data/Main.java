@@ -3380,6 +3380,7 @@ public class Main extends Activity {
             detail = "apk=" + apkMapped + " javacore in /system=" + systemLib + " in the app's folder=" + foreign;
             return apkMapped && systemLib && !foreign;
         });
+        step("runtime-library-file", this::runtimeLibraryFile);
         step("apk-optimization", () -> {
             Object info = Class.forName("dalvik.system.ApplicationRuntime")
                     .getMethod("getBaseApkOptimizationInfo").invoke(null);
@@ -12332,6 +12333,66 @@ public class Main extends Activity {
             return !mask.isEmpty() && box.width() > 90 && box.width() <= 101 && layer.left == -25 && layer.right == 125 && middle == 0xFF0000FF
                     && android.graphics.drawable.AdaptiveIconDrawable.getExtraInsetFraction() == 0.25f;
         });
+    }
+
+    /**
+     * libart.so as code that hooks the runtime finds it: the first line of /proc/self/maps with its name is where it begins, and the file
+     * of that line's path is the one that lies there. Where the runtime is ART, a function of its own is looked up in the file as such code
+     * does, and its first bytes compared with those in memory.
+     */
+    private boolean runtimeLibraryFile() throws Exception {
+        long base = 0, offset = -1;
+        String path = null;
+        boolean art = false;
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/self/maps"))) {
+            for (String line; (line = r.readLine()) != null; ) {
+                art |= line.endsWith("/libdexfile.so");
+                if (path != null || !line.endsWith("/libart.so")) continue;
+                base = Long.parseUnsignedLong(line.substring(0, line.indexOf('-')), 16);
+                offset = Long.parseLong(line.trim().split("\\s+")[2], 16);
+                path = line.substring(line.indexOf('/'));
+            }
+        }
+        if (path == null) {
+            detail = "no libart.so in maps";
+            return false;
+        }
+        java.nio.ByteBuffer f;
+        try (java.io.RandomAccessFile in = new java.io.RandomAccessFile(path, "r")) {
+            byte[] all = new byte[(int) in.length()];
+            in.readFully(all);
+            f = java.nio.ByteBuffer.wrap(all).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        }
+        java.lang.reflect.Method peek = Class.forName("libcore.io.Memory").getMethod("peekByteArray", long.class, byte[].class, int.class, int.class);
+        boolean wide = f.get(4) == 2;
+        byte[] head = new byte[wide ? 64 : 52];
+        peek.invoke(null, base, head, 0, head.length);
+        int same = 0;
+        while (same < head.length && head[same] == f.get(same)) same++;
+        detail = path + " at 0x" + Long.toHexString(base) + " offset " + offset + ", " + f.capacity() + " bytes, " + same + " of its header's " + head.length
+                + " there in memory; ART " + art;
+        if (offset != 0 || same != head.length || !art) return offset == 0 && same == head.length;
+        // The dynamic symbols by the section headers, as a hook's resolver reads them.
+        int sh = f.getInt(wide ? 0x28 : 0x20), size = f.getShort(wide ? 0x3a : 0x2e), n = f.getShort(wide ? 0x3c : 0x30);
+        for (int i = 0; i < n; i++) {
+            int at = sh + i * size;
+            if (f.getInt(at + 4) != 11 /* SHT_DYNSYM */) continue;
+            int syms = f.getInt(at + (wide ? 0x18 : 0x10)), bytes = f.getInt(at + (wide ? 0x20 : 0x14)), str = sh + f.getInt(at + (wide ? 0x28 : 0x18)) * size;
+            int names = f.getInt(str + (wide ? 0x18 : 0x10));
+            for (int k = 0; k < bytes; k += wide ? 24 : 16) {
+                int name = names + f.getInt(syms + k), e = name;
+                while (f.get(e) != 0) e++;
+                if (!new String(f.array(), name, e - name, "ISO-8859-1").startsWith("_ZN3art11ClassLinker11DefineClassE")) continue;
+                int value = f.getInt(syms + k + (wide ? 8 : 4)) & ~1, equal = 0;
+                byte[] code = new byte[8];
+                peek.invoke(null, base + value, code, 0, code.length);
+                for (int b = 0; b < code.length; b++) if (code[b] == f.get(value + b)) equal++;
+                detail += ", ClassLinker::DefineClass at +0x" + Integer.toHexString(value) + ", " + equal + " of its first 8 bytes there in memory";
+                return equal == code.length;
+            }
+        }
+        detail += ", no ClassLinker::DefineClass in it";
+        return false;
     }
 
     /**

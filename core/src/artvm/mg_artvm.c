@@ -2905,6 +2905,12 @@ bool mg_artvm_start(void *vm, void *env)
     A.vm = vm;
     t_env = env;
     mg_jni_init();
+    /*
+     * The core's own JNI tables and their functions' stubs leave maps, where they are listed as libart.so's for the apps that look for them
+     * there (jni/mg_jni.c): an app on ART has ART's, in libart.so's own lines. The core's lie below it, and code that takes the first line
+     * of a library's name for where the library begins found them.
+     */
+    mg_fs_maps_drop_system("libart.so");
     A.c_system = global_class(env, "java/lang/System");
     A.c_class = global_class(env, "java/lang/Class");
     A.c_object = global_class(env, "java/lang/Object");
@@ -5461,6 +5467,18 @@ static void stacks_flag(const char *rest, void *user)
     if (rest[0] >= '1' && rest[0] <= '9') sscanf(rest, "%d-%d", &every[0], &every[1]);
 }
 
+/* A library of ART's own folder (`dir`) made the file of its path in Android, /system/lib/<name>, over the root's lib's. */
+static MG_HOSTCB void own_lib_mount(const char *name, bool is_dir, void *dir)
+{
+    char *guest, *host;
+    if (is_dir) return;
+    guest = mg_sprintf(MG_SYSTEM_LIB_DIR "/%s", name);
+    host = mg_sprintf("%s/%s", (const char *)dir, name);
+    mg_fs_mount(guest, host);
+    free(guest);
+    free(host);
+}
+
 static bool create_vm(void)
 {
     static const char *const boot[] = { "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
@@ -5479,6 +5497,12 @@ static bool create_vm(void)
        /proc/self/maps naming them /system/lib/<name> -- and what they open by name is found there (libdl's open_from). */
     lib_dir = mg_sprintf("%s/lib-art", P.root);
     mg_ld_add_runtime_dir(lib_dir);
+    /*
+     * And what is opened by such a path is that library's file, not the stand-in's: packers and hooks look a function of ART's up in the file
+     * that maps names and add where the library lies. In the stand-in, 180 KB with a dozen functions, dpt-shell found no ClassLinker::DefineClass
+     * to hook, the classes' code stayed as it had packed it, and the app ended with a VerifyError (Reezn, megler-reports' 383).
+     */
+    mg_path_list(lib_dir, own_lib_mount, lib_dir, NULL);
     lib_dir[strlen(lib_dir) - 4] = 0;
     mg_ld_add_runtime_dir(lib_dir);
     free(lib_dir);
