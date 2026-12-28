@@ -1497,7 +1497,7 @@ static MG_GLAPI void g_GetIntegerv(u32 name, i32 *v)
     case 0x8895: *v = (i32)t_ctx->element_buffer; break;   /* GL_ELEMENT_ARRAY_BUFFER_BINDING */
     case GL_TEXTURE_BINDING_2D: *v = (i32)t_ctx->texture; break;
     /* (One unit, whichever is asked for: the stand-in binds a context's textures in one place.) */
-    case 0x8B4D: *v = 8; break;                     /* GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS */
+    case 0x8B4D: *v = g_complete ? 32 : 8; break;   /* GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS: no fewer than a shader's 16 there */
     case 0x84E0: *v = 0x84C0; break;                /* GL_ACTIVE_TEXTURE: GL_TEXTURE0 */
     default:
         if (!(g_complete && complete_integer(name, v))) *v = 0;
@@ -1617,7 +1617,6 @@ static bool complete_integer(u32 name, i32 *v)
     case 0x851C: case 0x84E8: *v = 4096; return true;           /* MAX_CUBE_MAP_TEXTURE_SIZE, MAX_RENDERBUFFER_SIZE */
     case 0x0D3A: v[0] = v[1] = 4096; return true;               /* MAX_VIEWPORT_DIMS */
     case 0x8872: case 0x8B4C: *v = 16; return true;             /* MAX_TEXTURE_IMAGE_UNITS, MAX_VERTEX_TEXTURE_IMAGE_UNITS */
-    case 0x8B4D: *v = 32; return true;                          /* MAX_COMBINED_TEXTURE_IMAGE_UNITS */
     case 0x8DFB: *v = 256; return true;                         /* MAX_VERTEX_UNIFORM_VECTORS */
     case 0x8DFD: *v = 224; return true;                         /* MAX_FRAGMENT_UNIFORM_VECTORS */
     case 0x8DFC: *v = 15; return true;                          /* MAX_VARYING_VECTORS */
