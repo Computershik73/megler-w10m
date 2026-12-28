@@ -7303,9 +7303,16 @@ static int g_fcntl(int fd, int cmd, uintptr_t parg)
     case 1: r = g_cloexec[fd]; break;              /* F_GETFD */
     case 2: g_cloexec[fd] = (u8)(arg & 1); break;  /* F_SETFD */
     case 3: r = o->flags; break;                   /* F_GETFL */
-    case 1033: /* F_ADD_SEALS: shared memory; a seal against writing takes PROT_WRITE away from later mappings */
+    case 1033: /* F_ADD_SEALS: a memfd's; a seal against writing takes PROT_WRITE away from later mappings */
     case 1034: /* F_GET_SEALS */
-        if (o->type != OBJ_MEM || !o->shm) {
+        /*
+         * EINVAL for everything else, a region of ashmem too, as Linux answers for a file that is not a memfd: by that answer
+         * Chromium 148 tells the two apart, and asks a region's protection through ashmem's ioctl. A region that said "no seals"
+         * here was a memfd nothing keeps from being written, though ASharedMemory_setProt had made it read-only: a CHECK ended
+         * Vivaldi 8.0 as it started (PlatformSharedMemoryRegion::Take). (Chromium 139 asks for no seals, 153 and 159 look for
+         * those of the size too, which a region had not: they came through.)
+         */
+        if (o->type != OBJ_MEM || !o->shm_file) {
             mg_set_errno(GE_INVAL);
             r = -1;
         } else if (cmd == 1033 && (o->shm_seals & G_SEAL_SEAL)) {

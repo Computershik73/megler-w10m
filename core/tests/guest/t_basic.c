@@ -1551,7 +1551,8 @@ int t_shm_views(void)
  * ashmem as libcutils drives it (Chromium has a copy): /dev/ashmem opened, named and sized by ioctl, mapped; a region is
  * ashmem's character device, with /dev/ashmem's device number, which is how that code knows one -- a region from
  * ASharedMemory_create too; its protection mask through ioctl, narrowed and then binding mmap. And memfd's seals: one
- * against writing takes PROT_WRITE away. 10, or the negated step that failed. (ASHMEM_SET_SIZE and ASHMEM_SET_PROT_MASK
+ * against writing takes PROT_WRITE away; a region of ashmem has none to ask for or to add (EINVAL), by which Chromium
+ * knows it from a memfd. 10, or the negated step that failed. (ASHMEM_SET_SIZE and ASHMEM_SET_PROT_MASK
  * carry the size of a size_t and a long in their numbers: 4 on the 32-bit ABIs, 8 on the 64-bit ones.)
  */
 int ioctl(int, unsigned, ...);
@@ -1591,6 +1592,10 @@ int t_ashmem(void)
     close(fd);
     shm = ASharedMemory_create("t_ashmem2", 4096);
     if (shm < 0 || fstat(shm, st) != 0 || st[ST_RDEV] != dev_rdev || ioctl(shm, 0x7704) != 4096) return -9;
+    (*__errno()) = 0;
+    if (fcntl(shm, 1034) != -1 || (*__errno()) != 22) return -11;                                           /* F_GET_SEALS: EINVAL */
+    (*__errno()) = 0;
+    if (ASharedMemory_setProt(shm, 1) != 0 || fcntl(shm, 1033, 0x10) != -1 || (*__errno()) != 22 || ioctl(shm, 0x7706) != 1) return -12;
     close(shm);
     m = memfd_create("t_seals", 2);                           /* MFD_ALLOW_SEALING */
     if (m < 0 || ftruncate(m, 4096) != 0 || fcntl(m, 1034) != 0 || fcntl(m, 1033, 0x10) != 0 || fcntl(m, 1034) != 0x10 ||
