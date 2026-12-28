@@ -1738,6 +1738,7 @@ N(Native_network)
  * speechVoices(): the voices, a line each, its fields separated by tabs: id, name, language, gender (megler.h's
  * MEGLER_SPEECH_*), 1 for Windows' default voice or 0. "" when there are none, null when the shell has no speech at all.
  */
+#define SPEECH_VOICES 256       /* (BlackBerry 10's shell has eSpeak NG's hundred and forty: with 64, French was one language too many) */
 N(Native_speechVoices)
 {
     const megler_speech_host *h = &J.config->speech;
@@ -1748,10 +1749,10 @@ N(Native_speechVoices)
         c->ret.l = NULL;
         return;
     }
-    v = (megler_speech_voice *)mg_alloc(sizeof(*v) * 64);
-    n = h->voices(h->user, v, 64);
+    v = (megler_speech_voice *)mg_alloc(sizeof(*v) * SPEECH_VOICES);
+    n = h->voices(h->user, v, SPEECH_VOICES);
     if (n < 0) n = 0;
-    if (n > 64) n = 64;
+    if (n > SPEECH_VOICES) n = SPEECH_VOICES;
     text = (char *)mg_alloc((size_t)n * (sizeof(*v) + 16) + 1);
     p = text;
     for (i = 0; i < n; i++) {

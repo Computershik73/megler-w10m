@@ -220,14 +220,14 @@ private:
 
     UIElement windowSection() {
         const auto mine = own(settings::windowShape);
-        const auto title = [](const std::string& shape) { return t(shape == "landscape" ? "settings.window.landscape" : "settings.window.portrait"); };
+        const auto title = [](const std::string& shape) { return t(shape == "portrait" ? "settings.window.portrait" : "settings.window.landscape"); };
         std::vector<UIElement> rows;
         if (forApp()) {
             rows.push_back(choice(t("settings.asInMegler"), title(meglerOr(settings::windowShape, "")), !mine,
                                   [this] { put(settings::windowShape, std::nullopt); }));
         }
         const bool set = !forApp() || mine.has_value();
-        const bool wide = mine.value_or("") == "landscape";
+        const bool wide = mine.value_or("") != "portrait";
         rows.push_back(choice(title("portrait"), t("settings.window.portrait.detail"), set && !wide, [this] { put(settings::windowShape, "portrait"); }));
         rows.push_back(choice(title("landscape"), t("settings.window.landscape.detail"), set && wide, [this] { put(settings::windowShape, "landscape"); }));
         return listSection(t("settings.window"), rows, t("settings.window.footer") + applies());

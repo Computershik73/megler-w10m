@@ -9925,6 +9925,8 @@ public class Main extends Activity {
                 int i = queued < a.samples.size() ? codec.dequeueInputBuffer(0) : -1;
                 if (i >= 0) {
                     byte[] data = a.samples.get(queued);
+                    /* (Handed out empty each time, as the array's place was the last time too.) */
+                    if (in[i].position() != 0 || in[i].limit() != in[i].capacity()) good = false;
                     in[i].put(data);
                     codec.queueInputBuffer(i, 0, data.length, a.times.get(queued++), queued == a.samples.size() ? android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
                 }
