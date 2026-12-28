@@ -214,6 +214,21 @@ N(Audio_trackPosition)
     c->ret.j = t ? (i64)mg_pcm_position(t->pcm) : 0;
 }
 
+/* trackHeard(int id): how much of that has been heard by now, which is less: the mix waits in the output and the device (mg_voice_heard). */
+N(Audio_trackHeard)
+{
+    track *t = track_of(c->args[0].i);
+    c->ret.j = t ? (i64)mg_pcm_heard(t->pcm) : 0;
+}
+
+/* outputDelay(): how long after it is mixed the app's sound is heard, in ms; 0 while that is not known. */
+N(Audio_outputDelay)
+{
+    const int us = mg_audio_delay_us();
+    (void)c;
+    c->ret.i = us > 0 ? (us + 500) / 1000 : 0;
+}
+
 N(Audio_trackPending)
 {
     track *t = track_of(c->args[0].i);
@@ -846,6 +861,8 @@ static const mg_jhle k_audio[] = {
     { "megler/Audio", "trackSpeed", NULL, Audio_trackSpeed },
     { "megler/Audio", "trackVolume", NULL, Audio_trackVolume },
     { "megler/Audio", "trackPosition", NULL, Audio_trackPosition },
+    { "megler/Audio", "trackHeard", NULL, Audio_trackHeard },
+    { "megler/Audio", "outputDelay", NULL, Audio_outputDelay },
     { "megler/Audio", "trackStream", NULL, Audio_trackStream },
     { "megler/Audio", "streamGain", NULL, Audio_streamGain },
     { "megler/Audio", "voiceStream", NULL, Audio_voiceStream },

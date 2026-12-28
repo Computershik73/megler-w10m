@@ -20,15 +20,23 @@ static const u16 g_abi_nr[][2] = {
     {16, 54},      /* ioctl */
     {17, 180},     /* pread64 */
     {18, 181},     /* pwrite64 */
+    {19, 145},     /* readv */
+    {20, 146},     /* writev */
     {21, 33},      /* access */
     {22, 42},      /* pipe */
+    {23, 142},     /* _newselect, select here */
     {24, 158},     /* sched_yield */
+    {25, 163},     /* mremap */
+    {26, 144},     /* msync */
     {27, 219},     /* mincore */
     {28, 220},     /* madvise */
     {32, 41},      /* dup */
     {33, 63},      /* dup2 */
     {35, 162},     /* nanosleep */
+    {36, 105},     /* getitimer */
+    {38, 104},     /* setitimer */
     {39, 20},      /* getpid */
+    {40, 239},     /* sendfile64, sendfile here */
     {41, 281},     /* socket */
     {42, 283},     /* connect */
     {43, 285},     /* accept */
@@ -56,45 +64,74 @@ static const u16 g_abi_nr[][2] = {
     {73, 143},     /* flock */
     {74, 118},     /* fsync */
     {75, 148},     /* fdatasync */
+    {76, 193},     /* truncate64, truncate here */
     {77, 194},     /* ftruncate64, ftruncate here */
     {79, 183},     /* getcwd */
+    {80, 12},      /* chdir */
+    {81, 133},     /* fchdir */
     {82, 38},      /* rename */
     {83, 39},      /* mkdir */
     {84, 40},      /* rmdir */
+    {85, 8},       /* creat */
+    {86, 9},       /* link */
     {87, 10},      /* unlink */
+    {88, 83},      /* symlink */
     {89, 85},      /* readlink */
+    {90, 15},      /* chmod */
     {91, 94},      /* fchmod */
+    {92, 182},     /* chown */
     {93, 95},      /* fchown */
+    {94, 16},      /* lchown */
     {95, 60},      /* umask */
     {96, 78},      /* gettimeofday */
     {97, 191},     /* ugetrlimit, getrlimit here */
+    {98, 77},      /* getrusage */
     {99, 116},     /* sysinfo */
+    {100, 43},     /* times */
     {101, 26},     /* ptrace */
     {102, 24},     /* getuid */
     {104, 47},     /* getgid */
     {107, 49},     /* geteuid */
     {108, 50},     /* getegid */
+    {109, 57},     /* setpgid */
     {110, 64},     /* getppid */
+    {111, 65},     /* getpgrp */
+    {112, 66},     /* setsid */
+    {115, 205},    /* getgroups32, getgroups here */
+    {118, 209},    /* getresuid32, getresuid here */
+    {120, 211},    /* getresgid32, getresgid here */
+    {121, 132},    /* getpgid */
+    {124, 147},    /* getsid */
     {125, 184},    /* capget */
     {126, 185},    /* capset */
     {131, 186},    /* sigaltstack */
     {133, 14},     /* mknod */
     {137, 266},    /* statfs64, statfs here */
     {138, 267},    /* fstatfs64, fstatfs here */
+    {140, 96},     /* getpriority */
+    {141, 97},     /* setpriority */
+    {149, 150},    /* mlock */
+    {150, 151},    /* munlock */
     {157, 172},    /* prctl */
     {160, 75},     /* setrlimit */
+    {162, 36},     /* sync */
     {186, 224},    /* gettid */
+    {187, 225},    /* readahead */
     {200, 238},    /* tkill */
     {202, 240},    /* futex */
     {203, 241},    /* sched_setaffinity */
     {204, 242},    /* sched_getaffinity */
     {213, 250},    /* epoll_create */
     {217, 217},    /* getdents64 */
+    {218, 256},    /* set_tid_address */
     {228, 263},    /* clock_gettime */
+    {229, 264},    /* clock_getres */
+    {230, 265},    /* clock_nanosleep */
     {231, 248},    /* exit_group */
     {232, 252},    /* epoll_wait */
     {233, 251},    /* epoll_ctl */
     {234, 268},    /* tgkill */
+    {235, 269},    /* utimes */
     {247, 280},    /* waitid */
     {253, 316},    /* inotify_init */
     {254, 317},    /* inotify_add_watch */
@@ -106,6 +143,8 @@ static const u16 g_abi_nr[][2] = {
     {262, 327},    /* fstatat64, newfstatat here */
     {263, 328},    /* unlinkat */
     {264, 329},    /* renameat */
+    {265, 330},    /* linkat */
+    {266, 331},    /* symlinkat */
     {267, 332},    /* readlinkat */
     {268, 333},    /* fchmodat */
     {269, 334},    /* faccessat */
@@ -127,6 +166,8 @@ static const u16 g_abi_nr[][2] = {
     {292, 358},    /* dup3 */
     {293, 359},    /* pipe2 */
     {294, 360},    /* inotify_init1 */
+    {295, 361},    /* preadv */
+    {296, 362},    /* pwritev */
     {299, 365},    /* recvmmsg */
     {302, 369},    /* prlimit64 */
     {306, 373},    /* syncfs */
@@ -155,12 +196,17 @@ static const u16 g_abi_nr[][2] = {
     {33, 324},     /* mknodat */
     {34, 323},     /* mkdirat */
     {35, 328},     /* unlinkat */
+    {36, 331},     /* symlinkat */
+    {37, 330},     /* linkat */
     {38, 329},     /* renameat */
     {43, 266},     /* statfs64, statfs here */
     {44, 267},     /* fstatfs64, fstatfs here */
+    {45, 193},     /* truncate64, truncate here */
     {46, 194},     /* ftruncate64, ftruncate here */
     {47, 352},     /* fallocate */
     {48, 334},     /* faccessat */
+    {49, 12},      /* chdir */
+    {50, 133},     /* fchdir */
     {52, 94},      /* fchmod */
     {53, 333},     /* fchmodat */
     {54, 325},     /* fchownat */
@@ -172,8 +218,13 @@ static const u16 g_abi_nr[][2] = {
     {62, 19},      /* lseek */
     {63, 3},       /* read */
     {64, 4},       /* write */
+    {65, 145},     /* readv */
+    {66, 146},     /* writev */
     {67, 180},     /* pread64 */
     {68, 181},     /* pwrite64 */
+    {69, 361},     /* preadv */
+    {70, 362},     /* pwritev */
+    {71, 239},     /* sendfile64, sendfile here */
     {72, 335},     /* pselect6 */
     {73, 336},     /* ppoll */
     {74, 355},     /* signalfd4 */
@@ -181,6 +232,7 @@ static const u16 g_abi_nr[][2] = {
     {78, 332},     /* readlinkat */
     {79, 327},     /* fstatat64, newfstatat here */
     {80, 197},     /* fstat64, fstat here */
+    {81, 36},      /* sync */
     {82, 118},     /* fsync */
     {83, 148},     /* fdatasync */
     {85, 350},     /* timerfd_create */
@@ -192,9 +244,14 @@ static const u16 g_abi_nr[][2] = {
     {93, 1},       /* exit */
     {94, 248},     /* exit_group */
     {95, 280},     /* waitid */
+    {96, 256},     /* set_tid_address */
     {98, 240},     /* futex */
     {101, 162},    /* nanosleep */
+    {102, 105},    /* getitimer */
+    {103, 104},    /* setitimer */
     {113, 263},    /* clock_gettime */
+    {114, 264},    /* clock_getres */
+    {115, 265},    /* clock_nanosleep */
     {117, 26},     /* ptrace */
     {122, 241},    /* sched_setaffinity */
     {123, 242},    /* sched_getaffinity */
@@ -205,9 +262,20 @@ static const u16 g_abi_nr[][2] = {
     {132, 186},    /* sigaltstack */
     {134, 174},    /* rt_sigaction */
     {135, 175},    /* rt_sigprocmask */
+    {140, 97},     /* setpriority */
+    {141, 96},     /* getpriority */
+    {148, 209},    /* getresuid32, getresuid here */
+    {150, 211},    /* getresgid32, getresgid here */
+    {153, 43},     /* times */
+    {154, 57},     /* setpgid */
+    {155, 132},    /* getpgid */
+    {156, 147},    /* getsid */
+    {157, 66},     /* setsid */
+    {158, 205},    /* getgroups32, getgroups here */
     {160, 122},    /* uname */
     {163, 191},    /* ugetrlimit, getrlimit here */
     {164, 75},     /* setrlimit */
+    {165, 77},     /* getrusage */
     {166, 60},     /* umask */
     {167, 172},    /* prctl */
     {168, 345},    /* getcpu */
@@ -235,12 +303,17 @@ static const u16 g_abi_nr[][2] = {
     {210, 293},    /* shutdown */
     {211, 296},    /* sendmsg */
     {212, 297},    /* recvmsg */
+    {213, 225},    /* readahead */
     {214, 45},     /* brk */
     {215, 91},     /* munmap */
+    {216, 163},    /* mremap */
     {220, 120},    /* clone */
     {221, 11},     /* execve */
     {222, 192},    /* mmap2, mmap here */
     {226, 125},    /* mprotect */
+    {227, 144},    /* msync */
+    {228, 150},    /* mlock */
+    {229, 151},    /* munlock */
     {232, 219},    /* mincore */
     {233, 220},    /* madvise */
     {242, 366},    /* accept4 */
@@ -262,75 +335,114 @@ static const u16 g_abi_nr[][2] = {
     {4, 4},        /* write */
     {5, 5},        /* open */
     {6, 6},        /* close */
+    {8, 8},        /* creat */
+    {9, 9},        /* link */
     {10, 10},      /* unlink */
     {11, 11},      /* execve */
+    {12, 12},      /* chdir */
     {14, 14},      /* mknod */
+    {15, 15},      /* chmod */
+    {16, 16},      /* lchown */
     {19, 19},      /* lseek */
     {20, 20},      /* getpid */
     {24, 24},      /* getuid */
     {26, 26},      /* ptrace */
     {33, 33},      /* access */
+    {34, 34},      /* nice */
+    {36, 36},      /* sync */
     {37, 37},      /* kill */
     {38, 38},      /* rename */
     {39, 39},      /* mkdir */
     {40, 40},      /* rmdir */
     {41, 41},      /* dup */
     {42, 42},      /* pipe */
+    {43, 43},      /* times */
     {45, 45},      /* brk */
     {47, 47},      /* getgid */
     {49, 49},      /* geteuid */
     {50, 50},      /* getegid */
     {54, 54},      /* ioctl */
     {55, 55},      /* fcntl */
+    {57, 57},      /* setpgid */
     {60, 60},      /* umask */
     {63, 63},      /* dup2 */
     {64, 64},      /* getppid */
+    {65, 65},      /* getpgrp */
+    {66, 66},      /* setsid */
     {67, 67},      /* sigaction */
     {75, 75},      /* setrlimit */
+    {77, 77},      /* getrusage */
     {78, 78},      /* gettimeofday */
+    {83, 83},      /* symlink */
     {85, 85},      /* readlink */
     {91, 91},      /* munmap */
+    {92, 92},      /* truncate */
+    {93, 93},      /* ftruncate */
     {94, 94},      /* fchmod */
     {95, 95},      /* fchown */
+    {96, 96},      /* getpriority */
+    {97, 97},      /* setpriority */
+    {104, 104},    /* setitimer */
+    {105, 105},    /* getitimer */
     {114, 114},    /* wait4 */
     {116, 116},    /* sysinfo */
     {118, 118},    /* fsync */
     {120, 120},    /* clone */
     {122, 122},    /* uname */
     {125, 125},    /* mprotect */
+    {132, 132},    /* getpgid */
+    {133, 133},    /* fchdir */
     {140, 140},    /* _llseek */
+    {142, 142},    /* _newselect */
     {143, 143},    /* flock */
+    {144, 144},    /* msync */
+    {145, 145},    /* readv */
+    {146, 146},    /* writev */
+    {147, 147},    /* getsid */
     {148, 148},    /* fdatasync */
+    {150, 150},    /* mlock */
+    {151, 151},    /* munlock */
     {158, 158},    /* sched_yield */
     {162, 162},    /* nanosleep */
+    {163, 163},    /* mremap */
     {168, 168},    /* poll */
     {172, 172},    /* prctl */
     {174, 174},    /* rt_sigaction */
     {175, 175},    /* rt_sigprocmask */
     {180, 180},    /* pread64 */
     {181, 181},    /* pwrite64 */
+    {182, 182},    /* chown */
     {183, 183},    /* getcwd */
     {184, 184},    /* capget */
     {185, 185},    /* capset */
     {186, 186},    /* sigaltstack */
+    {187, 187},    /* sendfile */
     {190, 190},    /* vfork */
     {191, 191},    /* ugetrlimit */
     {192, 192},    /* mmap2 */
+    {193, 193},    /* truncate64 */
     {194, 194},    /* ftruncate64 */
     {195, 195},    /* stat64 */
     {196, 196},    /* lstat64 */
     {197, 197},    /* fstat64 */
+    {198, 198},    /* lchown32 */
     {199, 199},    /* getuid32 */
     {200, 200},    /* getgid32 */
     {201, 201},    /* geteuid32 */
     {202, 202},    /* getegid32 */
+    {205, 205},    /* getgroups32 */
     {207, 207},    /* fchown32 */
+    {209, 209},    /* getresuid32 */
+    {211, 211},    /* getresgid32 */
+    {212, 212},    /* chown32 */
     {218, 219},    /* mincore */
     {219, 220},    /* madvise */
     {220, 217},    /* getdents64 */
     {221, 221},    /* fcntl64 */
     {224, 224},    /* gettid */
+    {225, 225},    /* readahead */
     {238, 238},    /* tkill */
+    {239, 239},    /* sendfile64 */
     {240, 240},    /* futex */
     {241, 241},    /* sched_setaffinity */
     {242, 242},    /* sched_getaffinity */
@@ -338,10 +450,14 @@ static const u16 g_abi_nr[][2] = {
     {254, 250},    /* epoll_create */
     {255, 251},    /* epoll_ctl */
     {256, 252},    /* epoll_wait */
+    {258, 256},    /* set_tid_address */
     {265, 263},    /* clock_gettime */
+    {266, 264},    /* clock_getres */
+    {267, 265},    /* clock_nanosleep */
     {268, 266},    /* statfs64 */
     {269, 267},    /* fstatfs64 */
     {270, 268},    /* tgkill */
+    {271, 269},    /* utimes */
     {284, 280},    /* waitid */
     {291, 316},    /* inotify_init */
     {292, 317},    /* inotify_add_watch */
@@ -353,6 +469,8 @@ static const u16 g_abi_nr[][2] = {
     {300, 327},    /* fstatat64 */
     {301, 328},    /* unlinkat */
     {302, 329},    /* renameat */
+    {303, 330},    /* linkat */
+    {304, 331},    /* symlinkat */
     {305, 332},    /* readlinkat */
     {306, 333},    /* fchmodat */
     {307, 334},    /* faccessat */
@@ -374,6 +492,8 @@ static const u16 g_abi_nr[][2] = {
     {330, 358},    /* dup3 */
     {331, 359},    /* pipe2 */
     {332, 360},    /* inotify_init1 */
+    {333, 361},    /* preadv */
+    {334, 362},    /* pwritev */
     {337, 365},    /* recvmmsg */
     {340, 369},    /* prlimit64 */
     {344, 373},    /* syncfs */

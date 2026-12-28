@@ -529,6 +529,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             shellLog::write(format("app: window size %.0fx%.0f", double(e.Size().Width), double(e.Size().Height)));
         });
         startAutoRun();
+        if (shell_) startStep("opening the app", [this] { shell_->openAtOnce(); });
     }
 
     /// A build made with tools/build-appx.sh --auto runs its checks now,

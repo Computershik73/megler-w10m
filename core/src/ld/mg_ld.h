@@ -180,6 +180,8 @@ mg_lib *mg_ld_lib_of(const void *addr);
  * on x86_64 (x86/mg_patch_x86.c).
  */
 bool mg_ld_lib_is_go(const mg_lib *lib);
+/* Whether the library has any of these symbols (a list a NULL ends) from another. */
+bool mg_ld_lib_imports_any(mg_lib *lib, const char *const *names);
 void *mg_ld_lib_base(const mg_lib *lib);
 const char *mg_ld_lib_name(const mg_lib *lib);
 /* The scope it was loaded in (mg_ld_set_scope): 0 the app's own, another for each copy a service or a module has of it. */

@@ -1,10 +1,12 @@
 /*
  * What a Java app asks the user through the phone (megler_system_host), on iOS:
  *
- *   permission     Android's dangerous permission groups: the location as iOS has it for Megler (CoreLocation's
- *                  authorization, its own question when asked), every other group granted at once (iOS 6 asks nothing
- *                  for the camera or the microphone, and Megler gives an app no contacts, calendar or messages of the
- *                  device's). Google Play services' location ("gms_location") is one question for every app, kept.
+ *   permission     Android's dangerous permission groups, as the W10M shell decides them (MGPermissions.h): the location
+ *                  as iOS has it for Megler (CoreLocation's authorization, its own question when asked); the camera, the
+ *                  microphone, files and media, messages and calls by Megler's own question (iOS 6 asks nothing of the
+ *                  camera or the microphone); the rest granted at once (Megler gives an app no contacts, calendar or
+ *                  sensors of the device's); over all of it the app's App Permissions. Google Play services' location
+ *                  ("gms_location") is one question for every app, kept.
  *   adb_key        "Allow USB debugging?" for a computer's adb key: Always, Once, or no.
  *   uninstall_app  Another app of the library, uninstalled once the user says so: its APK out of the library, its app of
  *                  its own off the home screen, out of the phone's apps (apps.txt); a no told back to the app that asked

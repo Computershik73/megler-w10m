@@ -345,7 +345,10 @@ public final class ContextImpl extends Context {
             { "android.app.usage.NetworkStatsManager", NETWORK_STATS_SERVICE }, { "android.view.inputmethod.InputMethodManager", INPUT_METHOD_SERVICE },
             { "android.os.storage.StorageManager", STORAGE_SERVICE }, { "android.net.wifi.aware.WifiAwareManager", WIFI_AWARE_SERVICE },
             { "android.net.wifi.rtt.WifiRttManager", WIFI_RTT_RANGING_SERVICE }, { "android.app.UiModeManager", UI_MODE_SERVICE },
-            { "android.app.StatsManager", "stats" },
+            { "android.app.StatsManager", "stats" }, { "android.app.appsearch.AppSearchManager", APP_SEARCH_SERVICE },
+            // (Asked what they can do by code that does not look for null: nothing. android.media.metrics.MediaMetricsManager is not
+            // among them on purpose: ExoPlayer looks for null, and would report every play to one that is there.)
+            { "android.hardware.SensorPrivacyManager", "sensor_privacy" }, { "android.security.FileIntegrityManager", "file_integrity" },
             // The platform's own managers, which only an app of the platform's own has (Android 9's framework after Megler's):
             // Android's Settings asks for them.
             { "android.net.NetworkPolicyManager", "netpolicy" },

@@ -445,7 +445,7 @@ public class WifiManager {
         android.util.Log.w("Megler", "wifi: forget network " + p0 + ": Windows keeps the networks it knows, and an app may not forget one");
         final android.content.Context c = megler.ContextImpl.app();
         new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-            android.widget.Toast.makeText(c, "Windows keeps the Wi-Fi networks it knows; an app can't forget one.", android.widget.Toast.LENGTH_LONG).show();
+            android.widget.Toast.makeText(c, megler.Words.of("Windows keeps the Wi-Fi networks it knows; an app can't forget one."), android.widget.Toast.LENGTH_LONG).show();
             if (p1 != null) p1.onFailure(0);
         });
     }

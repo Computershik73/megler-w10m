@@ -51,7 +51,7 @@ if(MEGLER_ARM64_TEST_NATIVE_MEDIA)
     if(NOT MEGLER_ARM64_TEST_NATIVE_GFX OR NOT EXISTS "${MEGLER_ARM64_CPPWINRT_DIR}/winrt/base.h")
         message(FATAL_ERROR "Native media probes require MEGLER_ARM64_TEST_NATIVE_GFX and MEGLER_ARM64_CPPWINRT_DIR")
     endif()
-    target_sources(megler-arm64-probe PRIVATE media_probe_host.cpp ../../app/Megler/player/CodecHost.cpp
+    target_sources(megler-arm64-probe PRIVATE media_probe_host.cpp ../../app/Megler/player/CodecHost.cpp ../../app/Megler/player/PictureEncoder.cpp
         ../../app/Megler/player/MediaHost.cpp ../../app/Megler/shell/Strings.cpp)
     target_include_directories(megler-arm64-probe PRIVATE "${MEGLER_ARM64_CPPWINRT_DIR}")
     target_compile_definitions(megler-arm64-probe PRIVATE MEGLER_ARM64_TEST_NATIVE_MEDIA)

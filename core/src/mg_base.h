@@ -359,6 +359,8 @@ bool mg_big_region_stats(u64 *used, u64 *size, u32 *blocks, u32 *past, u64 *larg
  * addresses run short; not made again in this run. True where it was.
  */
 bool mg_big_region_give_up(u64 bytes, const char *why);
+/* What nothing is in of it, a megabyte a piece, where one stretch of that holds `bytes`: the blocks in the rest stay, no new one goes beside them. True where some was given. */
+bool mg_big_region_give_free(u64 bytes, const char *why);
 /*
  * Room for an allocation of `bytes` that found none, `why` naming it for the log ("an app's mapping that found no room"):
  * true where it is worth asking once more -- the bitmaps' region given for it where nothing is in it, or a reserve of

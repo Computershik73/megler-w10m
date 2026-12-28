@@ -235,21 +235,40 @@ public final class PhoneApps {
         return (java.util.List<Activity>) described(a)[1];
     }
 
-    /** The app's signatures, its APK's certificates as the shell described them; null when it has not. */
-    public static android.content.pm.Signature[] signatures(App a) {
-        android.content.pm.Signature[] s = (android.content.pm.Signature[]) described(a)[2];
+    /**
+     * Whom the app is signed by, as Android's SigningInfo says it: from its APK's certificates as the shell described them, else from what the
+     * app has said of itself, else from its APK, read here where this app can see it, as Android has every installed package's. (An empty
+     * signature is none Android gives, and Aurora Store's parse of the bytes as a certificate failed: "inStream is empty", report #95.)
+     */
+    static android.content.pm.SigningInfo signing(App a) {
+        android.content.pm.SigningInfo s = (android.content.pm.SigningInfo) described(a)[2];
         PackageInfo peer = s != null ? null : Peers.info(a.packageName);
-        if (peer != null) s = peer.signatures;
-        return s != null ? s.clone() : null;
+        if (peer != null) s = peer.signingInfo;
+        ApkSigner.Signers read = s != null ? null : ApkSigner.of(applicationInfo(a).sourceDir);
+        return s != null ? s : read != null ? new android.content.pm.SigningInfo(read)
+                                            : new android.content.pm.SigningInfo(new android.content.pm.Signature[] { new android.content.pm.Signature("") });
     }
 
-    /* What the shell described of the app, read again for another version: { version, activities, signatures, category, game }. */
+    /* The certificates of a JSON array: digits, or objects that say what one may still do too; null for none. */
+    private static java.util.ArrayList<android.content.pm.Signature> certificates(org.json.JSONArray certs) throws org.json.JSONException {
+        if (certs == null || certs.length() == 0) return null;
+        java.util.ArrayList<android.content.pm.Signature> l = new java.util.ArrayList<>();
+        for (int k = 0; k < certs.length(); k++) {
+            org.json.JSONObject o = certs.optJSONObject(k);
+            android.content.pm.Signature s = new android.content.pm.Signature(o != null ? o.getString("certificate") : certs.getString(k));
+            if (o != null) s.setFlags(o.optInt("flags", 0));
+            l.add(s);
+        }
+        return l;
+    }
+
+    /* What the shell described of the app, read again for another version: { version, activities, SigningInfo, category, game }. */
     private static Object[] described(App a) {
         synchronized (sActivities) {
             Object[] had = sActivities.get(a.packageName);
             if (had != null && (Long) had[0] == a.versionCode) return had;
             java.util.List<Activity> list = null;
-            android.content.pm.Signature[] sigs = null;
+            android.content.pm.SigningInfo sigs = null;
             int category = ApplicationInfo.CATEGORY_UNDEFINED;
             boolean game = false;
             byte[] json = Native.appActivities(a.packageName);
@@ -258,11 +277,8 @@ public final class PhoneApps {
                     org.json.JSONObject d = new org.json.JSONObject(new String(json, java.nio.charset.StandardCharsets.UTF_8));
                     category = d.optInt("category", ApplicationInfo.CATEGORY_UNDEFINED);
                     game = d.optBoolean("game", false);
-                    org.json.JSONArray certs = d.optJSONArray("certificates");
-                    if (certs != null && certs.length() > 0) {
-                        sigs = new android.content.pm.Signature[certs.length()];
-                        for (int k = 0; k < certs.length(); k++) sigs[k] = new android.content.pm.Signature(certs.getString(k));
-                    }
+                    java.util.List<android.content.pm.Signature> certs = certificates(d.optJSONArray("certificates"));
+                    if (certs != null) sigs = new android.content.pm.SigningInfo(d.optInt("signature_scheme", 0), certs, null, certificates(d.optJSONArray("certificate_history")));
                     org.json.JSONArray acts = d.getJSONArray("activities");
                     list = new java.util.ArrayList<>();
                     for (int k = 0; k < acts.length(); k++) {
@@ -569,20 +585,9 @@ public final class PhoneApps {
         p.signatures = null;
         p.signingInfo = null;
         if ((flags & (android.content.pm.PackageManager.GET_SIGNATURES | android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)) != 0) {
-            android.content.pm.Signature[] s = signatures(a);
-            // Not described by the shell: the certificates of its APK, read here where this app can see it, as Android has
-            // every installed package's. An empty signature is none Android gives, and Aurora Store's parse of the bytes as
-            // a certificate failed ("inStream is empty", report #95).
-            if (s == null) {
-                byte[][] certs = ApkSigner.certificatesOf(p.applicationInfo.sourceDir);
-                if (certs != null) {
-                    s = new android.content.pm.Signature[certs.length];
-                    for (int k = 0; k < certs.length; k++) s[k] = new android.content.pm.Signature(certs[k]);
-                }
-            }
-            if (s == null) s = new android.content.pm.Signature[] { new android.content.pm.Signature("") };
-            if ((flags & android.content.pm.PackageManager.GET_SIGNATURES) != 0) p.signatures = s;
-            if ((flags & android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES) != 0) p.signingInfo = new android.content.pm.SigningInfo(s);
+            android.content.pm.SigningInfo s = signing(a);
+            if ((flags & android.content.pm.PackageManager.GET_SIGNATURES) != 0) p.signatures = s.meglerSignatures();
+            if ((flags & android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES) != 0) p.signingInfo = s;
         }
         if ((flags & android.content.pm.PackageManager.GET_ACTIVITIES) != 0) {
             java.util.List<Activity> acts = activities(a);

@@ -447,6 +447,11 @@ std::wstring meglerFamilyName() {
     return !single().megler.empty() ? single().megler : L"Megler_" + std::wstring(id.PublisherId());
 }
 
+bool handoverWaits() {
+    const std::wstring shared = sharedFolder();
+    return !single().package.empty() && !shared.empty() && files::exists(shared + L"\\handover\\" + widen(single().package) + L"\\complete");
+}
+
 void takeHandover() {
     const SingleApp& app = single();
     const std::wstring shared = sharedFolder();

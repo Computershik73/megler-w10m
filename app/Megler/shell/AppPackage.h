@@ -125,6 +125,8 @@ std::wstring gsfApk();
 /// (the shared folder's handover\<package>, see make) copied into its LocalState in place of its own, which are kept
 /// aside (data.before-megler). Nothing when there is no handover. Off the UI thread.
 void takeHandover();
+/// Whether there are such files, not taken yet.
+bool handoverWaits();
 
 struct Made {
     std::wstring appx;         // the package, in LocalState\packages (its record beside it: shell/SharedApks.h, recordWaiting)

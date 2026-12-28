@@ -15,7 +15,7 @@ public final class ReaderTexture extends android.graphics.SurfaceTexture {
 
     /* The core's reader, of which this has a reference until it goes. */
     private final long mReader;
-    private Told mTold;
+    private volatile Told mTold;
 
     private ReaderTexture(long reader, int width, int height) {
         super(false);
@@ -33,6 +33,9 @@ public final class ReaderTexture extends android.graphics.SurfaceTexture {
         return t;
     }
 
+    /** Who is told of its pictures from now on (an encoder that takes a surface over); null: nobody. */
+    public void told(Told told) { mTold = told; }
+
     /** A SurfaceTexture's own, for a decoder's pictures that stay on the graphics processor: its app draws them with OpenGL ES on `display`. */
     public static ReaderTexture forTexture(int display) {
         ReaderTexture t = new ReaderTexture(nNew(1, 1, 0x22 /* PRIVATE */, 0x100 /* the graphics processor samples them */, 2), 1, 1);
@@ -47,6 +50,7 @@ public final class ReaderTexture extends android.graphics.SurfaceTexture {
     @Override public boolean meglerPostBitmap(Bitmap b) { return bitmap(b, System.nanoTime()); }
     @Override public boolean meglerPostBitmap(Bitmap b, long when) { return bitmap(b, when); }
     @Override public void meglerPostRgba(long addr, int w, int h, boolean flip) { came(nRgba(mReader, addr, w, h, flip, System.nanoTime())); }
+    @Override public void meglerPostRgba(long addr, int w, int h, boolean flip, long when) { came(nRgba(mReader, addr, w, h, flip, when)); }
     @Override public void meglerPost(Canvas c) {
         super.meglerPost(c);
         Bitmap b = meglerFront();

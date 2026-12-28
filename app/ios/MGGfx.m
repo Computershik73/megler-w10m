@@ -21,6 +21,7 @@
 #include <pthread.h>
 
 #import "MGCore.h"
+#import "MGEGL.h"
 
 static NSString *g_fonts;
 static CGColorSpaceRef g_rgb;
@@ -954,6 +955,179 @@ static bool g_image_encode(void *user, const void *pixels, int width, int height
     return ok && write(sink, out.bytes, out.length);
 }
 
+/* ------------------------------------------- pictures on the graphics processor (MGGfx.h) */
+
+#define MAX_PICTURES 16
+static struct {
+    int id;                            /* 0: a free place */
+    unsigned tex[2];                   /* the picture's texture of the sharegroup (only [0]: copies and compositions take turns) */
+    int w[2], h[2];
+    int front;                         /* the one shown */
+    BOOL placed;
+    CGRect at, clip;                   /* in the window's pixels, the top left 0, 0 */
+    float alpha;
+} g_pics[MAX_PICTURES];
+static pthread_mutex_t g_pics_lock = PTHREAD_MUTEX_INITIALIZER;
+/* Held while a picture's texture is written, read back, deleted or drawn on the graphics processor (MGGfxComposeUnder). */
+static pthread_mutex_t g_gpu_lock = PTHREAD_MUTEX_INITIALIZER;
+static const void *g_window_px[2];      /* the window's memory: the last two present_pixels was given */
+
+void MGGfxWindowPixels(const void *pixels)
+{
+    pthread_mutex_lock(&g_pics_lock);
+    if (pixels != g_window_px[0]) {
+        g_window_px[1] = g_window_px[0];
+        g_window_px[0] = pixels;
+    }
+    pthread_mutex_unlock(&g_pics_lock);
+}
+
+static int pic_slot(int id, BOOL make)
+{
+    int i, free_at = -1;
+    for (i = 0; i < MAX_PICTURES; i++) {
+        if (g_pics[i].id == id) return i;
+        if (!g_pics[i].id && free_at < 0) free_at = i;
+    }
+    if (!make || free_at < 0) return -1;
+    memset(&g_pics[free_at], 0, sizeof(g_pics[free_at]));
+    g_pics[free_at].id = id;
+    return free_at;
+}
+
+/* A new picture of `id`: copied into the texture not shown, which is then the one shown. NULL: the id is done with. */
+static bool g_texture_frame(void *user, int id, void *share_handle, int width, int height)
+{
+    static int said;
+    int i, back;
+    unsigned tex;
+    int w, h;
+    BOOL ok;
+    if (id <= 0) return false;
+    pthread_mutex_lock(&g_pics_lock);
+    i = pic_slot(id, share_handle != NULL);
+    if (i < 0) {
+        pthread_mutex_unlock(&g_pics_lock);
+        return share_handle == NULL;
+    }
+    if (!share_handle) {
+        unsigned t0 = g_pics[i].tex[0], t1 = g_pics[i].tex[1];
+        g_pics[i].id = 0;
+        pthread_mutex_unlock(&g_pics_lock);
+        pthread_mutex_lock(&g_gpu_lock);
+        MGEGLDeleteTexture(t0);
+        MGEGLDeleteTexture(t1);
+        pthread_mutex_unlock(&g_gpu_lock);
+        return true;
+    }
+    /* (One texture an id: a copy and a composition never overlap, both under g_gpu_lock, so the picture shown is the one written.) */
+    back = 0;
+    tex = g_pics[i].tex[back];
+    w = g_pics[i].w[back];
+    h = g_pics[i].h[back];
+    pthread_mutex_unlock(&g_pics_lock);
+    pthread_mutex_lock(&g_gpu_lock);
+    ok = MGEGLCopyShared(share_handle, &tex, &w, &h);
+    pthread_mutex_unlock(&g_gpu_lock);
+    pthread_mutex_lock(&g_pics_lock);
+    if (g_pics[i].id == id) {
+        g_pics[i].tex[back] = tex;
+        g_pics[i].w[back] = w;
+        g_pics[i].h[back] = h;
+        if (ok) g_pics[i].front = back;
+    }
+    pthread_mutex_unlock(&g_pics_lock);
+    if (said++ < 3) MGLog(@"gfx: picture %d of %dx%d kept on the graphics processor%s", id, width, height, ok ? "" : " -- NOT copied");
+    return ok;
+}
+
+/*
+ * The id's picture in the window's canvas: the rectangle under the canvas's matrix, within its clip, cleared to nothing in
+ * the window's pixels and noted, for MGGfxWindowQuads. Only in the window's canvas.
+ */
+static void g_draw_texture(void *user, void *canvas, int id, float left, float top, float right, float bottom, int alpha)
+{
+    mgcanvas *c = (mgcanvas *)canvas;
+    const void *px;
+    CGRect at, clip;
+    int i;
+    if (!c || right <= left || bottom <= top) return;
+    px = CGBitmapContextGetData(c->cg);
+    pthread_mutex_lock(&g_pics_lock);
+    if ((i = pic_slot(id, NO)) < 0) {
+        pthread_mutex_unlock(&g_pics_lock);
+        return;
+    }
+    if (!px || (px != g_window_px[0] && px != g_window_px[1])) {
+        /*
+         * A canvas over a bitmap's memory (a picture of a view drawn into a Bitmap, PixelCopy's, a test's): the picture read
+         * back from the graphics processor and drawn into it as it is -- its rows come bottom first, and CoreGraphics, in this
+         * y-down space, puts an image's first row at the rectangle's bottom (turned over within its rectangle as well, the
+         * WebView test's draw-node read the page's bar at the bottom).
+         */
+        const int f = g_pics[i].front;
+        const unsigned tex = g_pics[i].tex[f];
+        const int w = g_pics[i].w[f], h = g_pics[i].h[f];
+        CGImageRef img;
+        pthread_mutex_unlock(&g_pics_lock);
+        pthread_mutex_lock(&g_gpu_lock);
+        img = tex ? MGEGLTextureImage(tex, w, h) : NULL;
+        pthread_mutex_unlock(&g_gpu_lock);
+        if (!img) return;
+        CGContextSaveGState(c->cg);
+        CGContextConcatCTM(c->cg, c->m);
+        CGContextSetAlpha(c->cg, alpha / 255.0f);
+        CGContextSetInterpolationQuality(c->cg, kCGInterpolationDefault);
+        CGContextDrawImage(c->cg, CGRectMake(left, top, right - left, bottom - top), img);
+        CGContextRestoreGState(c->cg);
+        CGImageRelease(img);
+        return;
+    }
+    at = CGRectApplyAffineTransform(CGRectMake(left, top, right - left, bottom - top), c->m);
+    clip = CGRectIntersection(CGContextGetClipBoundingBox(c->cg), at);
+    g_pics[i].placed = !CGRectIsEmpty(clip);
+    g_pics[i].at = at;
+    g_pics[i].clip = clip;
+    g_pics[i].alpha = alpha / 255.0f;
+    pthread_mutex_unlock(&g_pics_lock);
+    if (!CGRectIsEmpty(clip)) CGContextClearRect(c->cg, at);
+}
+
+int MGGfxWindowQuads(void *quads, int max)
+{
+    MGEGLQuad *q = (MGEGLQuad *)quads;
+    int i, n = 0;
+    pthread_mutex_lock(&g_pics_lock);
+    for (i = 0; i < MAX_PICTURES && n < max; i++) {
+        if (!g_pics[i].id || !g_pics[i].placed || !g_pics[i].tex[g_pics[i].front]) continue;
+        q[n].texture = g_pics[i].tex[g_pics[i].front];
+        q[n].x = (float)g_pics[i].at.origin.x;
+        q[n].y = (float)g_pics[i].at.origin.y;
+        q[n].w = (float)g_pics[i].at.size.width;
+        q[n].h = (float)g_pics[i].at.size.height;
+        q[n].clip_x = (float)g_pics[i].clip.origin.x;
+        q[n].clip_y = (float)g_pics[i].clip.origin.y;
+        q[n].clip_w = (float)g_pics[i].clip.size.width;
+        q[n].clip_h = (float)g_pics[i].clip.size.height;
+        q[n].alpha = g_pics[i].alpha;
+        n++;
+    }
+    pthread_mutex_unlock(&g_pics_lock);
+    return n;
+}
+
+int MGGfxComposeUnder(void *layer, int window_w, int window_h, CGImageRef *image)
+{
+    MGEGLQuad quads[8];
+    int n;
+    pthread_mutex_lock(&g_gpu_lock);
+    n = MGGfxWindowQuads(quads, 8);
+    if (image) *image = n ? MGEGLComposeQuadsImage((__bridge CAEAGLLayer *)layer, quads, n, window_w, window_h) : NULL;
+    else if (n) MGEGLComposeQuads((__bridge CAEAGLLayer *)layer, quads, n, window_w, window_h);
+    pthread_mutex_unlock(&g_gpu_lock);
+    return n;
+}
+
 static void g_bitmap_gone(void *user, uint32_t id) { }
 static bool g_present(void *user, void *canvas, int x, int y, int width, int height) { return false; }
 static bool g_gl_frame(void *user, int layer, void *share_handle, int width, int height) { return false; }
@@ -1004,5 +1178,7 @@ megler_gfx_host MGGfxHost(NSString *fonts)
     h.present = g_present;
     h.gl_frame = g_gl_frame;
     h.gl_place = g_gl_place;
+    h.texture_frame = g_texture_frame;
+    h.draw_texture = g_draw_texture;
     return h;
 }

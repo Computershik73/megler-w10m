@@ -1026,6 +1026,9 @@ void CoreBridge::bindHost(GuestImports& imports) {
                       "mg_thread_watch_starved", "mg_host_timer_fine", "mg_thread_wait_say",
                       "mg_thread_wait_of", "mg_thread_interrupt_on", "mg_thread_wakes",
                       "mg_cpu_current", "mg_thread_set_app",
+                      // What QNX's strict priorities need: each app thread's level, name and time. And no file is mapped over the caller's own pages.
+                      "mg_thread_set_priority_of_app", "mg_thread_told", "mg_thread_budgets",
+                      "mg_thread_base_here", "mg_thread_base_behind", "mg_file_map_own",
                       // No separate host reservation or file-view counters for guest mappings.
                       "mg_host_reserved_in", "mg_views_kb", "mg_views_high_made"})
         imports.bind(name, [](const auto&) -> Address { return 0; });
@@ -1144,6 +1147,12 @@ void CoreBridge::bindHost(GuestImports& imports) {
         const int prot = *access < 0 ? -1 : ((*access & PF_X) ? MG_PROT_RX :
                          (*access & PF_W) ? MG_PROT_RW : (*access & PF_R) ? MG_PROT_R : MG_PROT_NONE);
         return memory.write(a[1], std::uint8_t(*access >= 0)) && memory.write(a[2], prot);
+    });
+    imports.bind("mg_mem_can_read", [this](const auto& a) { return memory.readablePrefix(a[0], a[1]).size() >= a[1]; });
+    imports.bind("mg_thread_interrupt_report", [this](const auto& a) {
+        if (a[1] && !memory.write(a[0], std::uint8_t{}))
+            throw std::runtime_error("invalid interruption report output");
+        return 0;
     });
     imports.bind("mg_mem_writable", [this](const auto& a) {
         const auto access = memory.pageAccess(a[0]);

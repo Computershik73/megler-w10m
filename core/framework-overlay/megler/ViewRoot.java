@@ -650,6 +650,12 @@ public final class ViewRoot implements ViewParent {
     public void invalidate() { mDirtyAll = true; if (mOwnerStopped) return; noteDirtier("the window", Float.MAX_VALUE); scheduleFrame(); }
     /** The whole window, for a view of it (one with an animation running: View.meglerDirty). */
     public void invalidate(View cause) { mDirtyAll = true; if (mOwnerStopped) return; noteDirtier(cause.getClass().getName(), Float.MAX_VALUE); scheduleFrame(); }
+    /**
+     * The window's own view invalidated whole (View.meglerDefer): what it draws itself is in no list but the frame's, and what of
+     * that changed is found by the frame walk, against the last frame (Gfx.damage). Apps ask so for a change of any view in it.
+     */
+    public void meglerOwnAsked() { mOwnAsked = true; if (!mOwnerStopped) scheduleFrame(); }
+    private boolean mOwnAsked;
     public void invalidateFromAnyThread() { if (Looper.myLooper() == Looper.getMainLooper()) invalidate(); else mainHandler().post(this::invalidate); }
     /** A rectangle of the window, in its own coordinates (View.meglerDirty), is to be drawn again; nothing when none of it is in the window. */
     public void meglerDirty(RectF box, View cause) {
@@ -1545,7 +1551,12 @@ public final class ViewRoot implements ViewParent {
             if (r.mDirtyAll) whole = true;
             else if (!r.mDirty.isEmpty()) { sScratch.set(r.mDirty); sScratch.offset(r.mX, r.mY); part.union(sScratch); }
         }
-        for (ViewRoot r : roots) { r.mDirty.setEmpty(); r.mDirtyAll = false; }
+        boolean own = false;
+        for (ViewRoot r : roots) {
+            if (r.mOwnAsked && !r.mRemoved && !r.mOwnerStopped) own = true;
+            r.mDirty.setEmpty();
+            r.mDirtyAll = r.mOwnAsked = false;
+        }
         // The views' display lists that went invalid under valid ones, recorded again before anything is drawn (View, overlaid).
         // A view whose drawing throws is left as far as it got, as when the window is drawn (drawWindows): Telegram's chat
         // list cell throws in its onDraw on every frame here, and the app ended on it once its lists were recorded before
@@ -1576,7 +1587,7 @@ public final class ViewRoot implements ViewParent {
                 // this frame's properties (Gfx.damage): what changed in them is drawn again with what the views asked for.
                 drawWindows(sFrame, roots, sw, sh);
                 handOver();
-                if (Gfx.damage(sFrame.meglerNative(), sw, sh, sDamage, true)) part.union(sDamage[0], sDamage[1], sDamage[2], sDamage[3]);
+                if (Gfx.damage(sFrame.meglerNative(), sw, sh, sDamage, true, own)) part.union(sDamage[0], sDamage[1], sDamage[2], sDamage[3]);
             } else {
                 // (As before the walk: drawn through the part, so that View.drawFromParent skips what lies outside it.)
                 int save = sFrame.save();
@@ -1588,6 +1599,8 @@ public final class ViewRoot implements ViewParent {
             if (!part.intersect(0, 0, sw, sh)) {
                 countDirtier(0, sw * sh);
                 Gfx.dlFree(Gfx.cvEndRecord(sFrame.meglerNative()));      /* nothing visible changed after all: the frame is let go */
+                if (sCheck == 0) sCheck = Native.checkPartial() ? 1 : -1;
+                if (sCheck > 0 && own) { part.setEmpty(); Gfx.frameWait(); checkPart(roots, sw, sh, part); }
                 return;
             }
             countDirtier(part.width() * part.height(), sw * sh);
@@ -1608,7 +1621,7 @@ public final class ViewRoot implements ViewParent {
         // With no window drawn the screen is cleared all the same (drawn, not shown): a frame drawn in part later keeps the rest.
         handOver();
         // (Where every node is, noted for the frames drawn in part after this one.)
-        if (meglerNodeDamage()) Gfx.damage(sFrame.meglerNative(), sw, sh, sDamage, false);
+        if (meglerNodeDamage()) Gfx.damage(sFrame.meglerNative(), sw, sh, sDamage, false, false);
         Gfx.frame(sCanvas.meglerNative(), sScreen.meglerNative(), sFrame.meglerNative(), 0, 0, any ? 0 : -1, 0);
         if (!any && sPresentedAny) Gfx.present(0);
         sPresentedAny = any;

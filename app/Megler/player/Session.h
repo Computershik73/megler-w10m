@@ -56,8 +56,14 @@ std::string unavailable();
 /// (Android's Surface.ROTATION_*); megler_run itself is called on a worker
 /// thread, so that the UI thread stays free for the swap chain the app's render
 /// thread will ask it to take (WindowHost). False when a run is already there.
+///
+/// `early`: before the window is laid out and what the phone is has been asked (a Java app's): the core starts Android's runtime and the
+/// framework meanwhile, and the app's own code waits (megler_app_waits) until windowReady is said, Windows has answered and the
+/// phone's folders are found.
 bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPanel const& panel, int width, int height,
-           int densityDpi, int rotation, bool gamepadConnected);
+           int densityDpi, int rotation, bool gamepadConnected, bool early = false);
+/// The window of an app begun early has its shape, and the surface and what covers it have been told. UI thread.
+void windowReady();
 
 /// The run's screen and its sound, or null before start().
 std::shared_ptr<WindowHost> window();

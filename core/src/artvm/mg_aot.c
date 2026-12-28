@@ -152,6 +152,21 @@ bool mg_aot_same_dex(const char *was, size_t n, const char *stamp, bool splits)
     return was && same && n > same && !memcmp(was, stamp, same);
 }
 
+size_t mg_aot_same_but_splits(const char *was, size_t n, const char *stamp)
+{
+    static const char next[] = " libraries ";
+    const size_t base = stamp_dex(stamp, false), whole = stamp_dex(stamp, true), left = whole ? strlen(stamp + whole) : 0;
+    size_t i;
+    if (!was || !base || !whole || n <= base || memcmp(was, stamp, base)) return 0;
+    if (mg_aot_same_dex(was, n, stamp, true)) return 0;
+    for (i = base; i + sizeof(next) - 1 <= n; i++) {
+        if (memcmp(was + i, next, sizeof(next) - 1)) continue;
+        i += sizeof(next) - 1;
+        return n - i > left && !memcmp(was + i, stamp + whole, left) ? i + left : 0;
+    }
+    return 0;
+}
+
 bool mg_aot_verifier_same(const char *was, size_t n, const char *stamp, const char *rules, bool splits, u64 *sum)
 {
     const size_t same = stamp_dex(stamp, splits);

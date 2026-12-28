@@ -617,7 +617,8 @@ static i32 AAudioStream_getTimestamp(aa_stream *s, i32 clock, i64 *frame, i64 *t
     (void)clock;
     if (!s || !frame || !time_ns) return AA_ERROR_NULL;
     if (s->state != ST_STARTED || s->released) return AA_ERROR_INVALID_STATE;
-    *frame = (i64)mg_voice_position(s->voice);
+    /* (The frame that is heard now, as Android's says: what is mixed is heard some time after.) */
+    *frame = (i64)mg_voice_heard(s->voice);
     *time_ns = (i64)mg_time_monotonic_ns();
     return AA_OK;
 }
@@ -750,6 +751,7 @@ void mg_pcm_stream(mg_pcm *p, int stream)
 }
 
 u64 mg_pcm_position(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_position(p->voice) : 0; }
+u64 mg_pcm_heard(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_heard(p->voice) : 0; }
 int mg_pcm_pending(mg_pcm *p) { return p && !p->released ? (int)(p->waiting_frames + p->fill + mg_voice_held(p->voice)) : 0; }
 
 void mg_pcm_close(mg_pcm *p)

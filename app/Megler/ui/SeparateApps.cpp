@@ -667,6 +667,7 @@ void run(Job& job, int number, int total) {
             job.package = package;
             if (!arm64Runtime::canPackage(entry)) {
                 const std::string kept = keepCopy(job, package);
+                shellLog::write("separate apps: " + job.id + " is not installed: " + arm64Runtime::packagingProblem(entry));
                 setStep(package, t("separate.cannotRun", {{"why", arm64Runtime::packagingProblem(entry)}}) + (kept.empty() ? " " + t("separate.keptInLibrary") : " (" + kept + ")"));
                 return;
             }
@@ -702,6 +703,7 @@ void run(Job& job, int number, int total) {
             package = entry.report.package;
             job.package = package;
             if (!entry.analysed || !arm64Runtime::canPackage(entry)) {
+                shellLog::write("separate apps: " + job.id + " is not installed: " + arm64Runtime::packagingProblem(entry));
                 setStep(package, t("separate.cannotRun", {{"why", arm64Runtime::packagingProblem(entry)}}));
                 return;
             }

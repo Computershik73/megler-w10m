@@ -1293,6 +1293,27 @@ static int host_flags(int flags)
     return ((flags & G_MSG_PEEK) ? MG_MSG_PEEK : 0) | ((flags & G_MSG_OOB) ? MG_MSG_OOB : 0) | ((flags & G_MSG_DONTROUTE) ? MG_MSG_DONTROUTE : 0);
 }
 
+/*
+ * What went over the app's sockets since the process started, whichever of its code asked: bytes and calls received, bytes
+ * and calls sent (android.net.TrafficStats, by megler.Native.traffic).
+ */
+static volatile i64 g_traffic[4];
+static void traffic(int at, i32 bytes)
+{
+    int k;
+    if (bytes <= 0) return;
+    for (k = 0; k < 2; k++) {
+        const i64 more = k ? 1 : bytes;
+        i64 was = g_traffic[at + k], now;
+        while ((now = mg_atomic_cas64(&g_traffic[at + k], was, was + more)) != was) was = now;
+    }
+}
+void mg_net_traffic(i64 out[4])
+{
+    int k;
+    for (k = 0; k < 4; k++) out[k] = mg_atomic_cas64(&g_traffic[k], 0, 0);
+}
+
 static i32 host_send(gsock *s, const u8 *buf, u32 n, int flags, const mg_sockaddr *to, bool nonblock)
 {
     u64 deadline = deadline_of(s->sndtimeo);
@@ -1303,6 +1324,7 @@ static i32 host_send(gsock *s, const u8 *buf, u32 n, int flags, const mg_sockadd
     for (;;) {
         int err = 0, e;
         i32 r = mg_sock_send(s->host, buf + done, n - done, host_flags(flags), to, &err);
+        traffic(2, r);
         if (r >= 0) {
             done += (u32)r;
             /* (Blocking, a stream's send goes on until all of it is taken, as Linux's does.) */
@@ -1327,6 +1349,7 @@ static i32 host_recv(gsock *s, u8 *buf, u32 n, int flags, mg_sockaddr *from, int
     for (;;) {
         int err = 0, e;
         i32 r = mg_sock_recv(s->host, buf + done, n - done, host_flags(flags), stream ? NULL : from, said, &err);
+        if (!(flags & G_MSG_PEEK)) traffic(0, r);
         /* (A datagram socket's peer refused what it was sent: Linux says ECONNREFUSED, Windows WSAECONNRESET.) */
         if (r < 0 && !stream && err == MG_NE_CONNRESET) err = MG_NE_CONNREFUSED;
         if (r >= 0) {

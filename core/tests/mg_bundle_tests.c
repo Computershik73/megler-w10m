@@ -1351,6 +1351,277 @@ static bool data_zip_has(const char *storage, const char *rel, const char *name)
     return same;
 }
 
+/* ------------------------------------------------- whom an APK says it is signed by */
+
+/* Bytes put one after another; a length that stands before a run of them is filled in once the run is there. */
+typedef struct sig_bytes {
+    u8 b[8192];
+    u32 n;
+} sig_bytes;
+
+static void sb_put(sig_bytes *s, const void *p, u32 n)
+{
+    if (s->n + n > sizeof(s->b)) return;
+    memcpy(s->b + s->n, p, n);
+    s->n += n;
+}
+static void sb_32(sig_bytes *s, u32 v)
+{
+    u8 x[4];
+    put32(x, v);
+    sb_put(s, x, 4);
+}
+/* A 32-bit length, as the APK Signing Block has them: what follows until sb_close. */
+static u32 sb_open(sig_bytes *s)
+{
+    sb_32(s, 0);
+    return s->n;
+}
+static void sb_close(sig_bytes *s, u32 from) { put32(s->b + from - 4, s->n - from); }
+/* A DER element, its length in two bytes. */
+static u32 sb_der(sig_bytes *s, u8 tag)
+{
+    const u8 h[4] = { tag, 0x82, 0, 0 };
+    sb_put(s, h, 4);
+    return s->n;
+}
+static void sb_der_end(sig_bytes *s, u32 from)
+{
+    s->b[from - 2] = (u8)((s->n - from) >> 8);
+    s->b[from - 1] = (u8)(s->n - from);
+}
+
+/* A certificate of the test: "0", a length and its name's letters. `name` may be two joined by '+', a chain's. */
+static void sig_cert(sig_bytes *s, const char *name)
+{
+    const u8 h[2] = { 0x30, (u8)strlen(name) };
+    const u32 at = sb_open(s);
+    sb_put(s, h, 2);
+    sb_put(s, name, (u32)strlen(name));
+    sb_close(s, at);
+}
+
+/*
+ * A signer, of scheme v2 (max 0) or v3 for the Androids from `min` to `max`: its certificates' chain, and for v3 those the app
+ * had before (`past`, a letter each, their flags 1, 2, 3...), with an attribute of another kind before them.
+ */
+static void sig_signer(sig_bytes *s, const char *cert, const char *issuer, u32 min, u32 max, const char *past)
+{
+    const u32 signer = sb_open(s), data = sb_open(s);
+    u32 at = sb_open(s), i;
+    sb_32(s, 0x0103);                                          /* (the digests: whatever stands there) */
+    sb_close(s, at);
+    at = sb_open(s);
+    sig_cert(s, cert);
+    if (issuer) sig_cert(s, issuer);
+    sb_close(s, at);
+    if (max) {
+        sb_32(s, min);
+        sb_32(s, max);
+    }
+    at = sb_open(s);
+    if (max) {
+        u32 a = sb_open(s);
+        sb_32(s, 0x559f8b02u);
+        sb_32(s, 33);
+        sb_close(s, a);
+        if (past) {
+            a = sb_open(s);
+            sb_32(s, 0x3ba06f8cu);
+            sb_32(s, 1);
+            for (i = 0; past[i]; i++) {
+                const char one[2] = { past[i], 0 };
+                const u32 level = sb_open(s), of = sb_open(s);
+                sig_cert(s, one);
+                sb_32(s, 0x0103);
+                sb_close(s, of);
+                sb_32(s, i + 1);
+                sb_32(s, 0x0103);
+                sb_32(s, 0);
+                sb_close(s, level);
+            }
+            sb_close(s, a);
+        }
+    }
+    sb_close(s, at);
+    sb_close(s, data);
+    sb_32(s, 0);                                               /* (no signatures, no key: nothing here verifies them) */
+    sb_32(s, 0);
+    sb_close(s, signer);
+}
+
+/* One of the block's pairs, `id` and the signers put by `sig_signer` between the two calls. */
+static u32 sig_pair(sig_bytes *s, u32 id)
+{
+    sb_32(s, 0);
+    sb_32(s, 0);
+    sb_32(s, id);
+    return sb_open(s);
+}
+static void sig_pair_end(sig_bytes *s, u32 from)
+{
+    sb_close(s, from);
+    put32(s->b + from - 16, s->n - from + 8);                  /* (the pair's length: the id, the signers' and the signers) */
+}
+
+/* A ZIP of one entry signed with that block (its pairs), or by `file`, a signature file under META-INF; what the core says of it. */
+static char *sig_said(const char *path, const sig_bytes *pairs, const sig_bytes *file)
+{
+    zip_out z;
+    int ferr = 0;
+    memset(&z, 0, sizeof(z));
+    z.f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &ferr);
+    if (!z.f) return NULL;
+    zip_add(&z, "classes.dex", (const u8 *)"dex", 3);
+    if (file) zip_add(&z, "META-INF/services/x.RSA", (const u8 *)"no signature", 12);
+    if (file) zip_add(&z, "META-INF/CERT.RSA", file->b, file->n);
+    if (pairs) {
+        u8 size[8] = { 0 };
+        put32(size, pairs->n + 24);
+        zip_write(&z, size, 8);
+        zip_write(&z, pairs->b, pairs->n);
+        zip_write(&z, size, 8);
+        zip_write(&z, "APK Sig Block 42", 16);
+    }
+    zip_end(&z);
+    return mg_apk_signers(path);
+}
+
+/* A certificate as DER has it as far as anything here reads it: a serial number, an algorithm, an issuer and what follows. */
+static void sig_x509(sig_bytes *s, u8 serial, const char *issuer)
+{
+    const u8 number[3] = { 0x02, 1, serial }, version[5] = { 0xa0, 3, 0x02, 1, 2 };
+    const u32 cert = sb_der(s, 0x30), tbs = sb_der(s, 0x30);
+    u32 at;
+    sb_put(s, version, 5);
+    sb_put(s, number, 3);
+    at = sb_der(s, 0x30);
+    sb_der_end(s, at);
+    at = sb_der(s, 0x30);
+    sb_put(s, issuer, (u32)strlen(issuer));
+    sb_der_end(s, at);
+    at = sb_der(s, 0x30);
+    sb_put(s, "valid", 5);
+    sb_der_end(s, at);
+    sb_der_end(s, tbs);
+    sb_der_end(s, cert);
+}
+
+/*
+ * Whom an APK is signed by, for the other apps' descriptions (mg_apk_signers; the framework's megler.ApkSigner reads the app's own
+ * alike, the data app's step apk-signers): as Android 14 reads it -- one certificate for each signer, the first of its chain; the
+ * signer scheme v3.1 or v3 has for this Android, with the certificates the app had before its key was replaced.
+ */
+static void test_apk_signers(const char *scratch)
+{
+    char *path = mg_sprintf("%s/signed.apk", scratch), *said;
+    sig_bytes *s = (sig_bytes *)calloc(1, sizeof(*s));
+    u32 at;
+    say("whom an APK says it is signed by");
+
+    said = sig_said(path, NULL, NULL);
+    CHECK(said && strstr(said, "\"certificates\":[]}"));
+    megler_free(said);
+
+    /* v2: two signers, the first with a chain: the chain's second is no signer. */
+    at = sig_pair(s, 0x7109871au);
+    sig_signer(s, "A", "R", 0, 0, NULL);
+    sig_signer(s, "B", NULL, 0, 0, NULL);
+    sig_pair_end(s, at);
+    said = sig_said(path, s, NULL);
+    CHECK(said && strstr(said, "\"certificates\":[\"300141\",\"300142\"],\"signature_scheme\":2}"));
+    megler_free(said);
+
+    /* v3 beside it, its key replaced twice (Google Play Store's is so, once): the one in use, and all it has had. */
+    at = sig_pair(s, 0xf05368c0u);
+    sig_signer(s, "C", NULL, 24, 27, NULL);
+    sig_signer(s, "N", NULL, 28, 0x7fffffff, "OMN");
+    sig_pair_end(s, at);
+    said = sig_said(path, s, NULL);
+    CHECK(said && strstr(said, "\"certificates\":[\"30014e\"],\"signature_scheme\":3,\"certificate_history\":[{\"certificate\":\"30014f\",\"flags\":1},"
+                               "{\"certificate\":\"30014d\",\"flags\":2},{\"certificate\":\"30014e\",\"flags\":3}]}"));
+    megler_free(said);
+
+    /* Replaced from Android 13 on (v3.1), as Facebook's and WhatsApp's: v3's own signer is for the older ones. */
+    s->n = 0;
+    at = sig_pair(s, 0xf05368c0u);
+    sig_signer(s, "O", NULL, 24, 32, NULL);
+    sig_pair_end(s, at);
+    at = sig_pair(s, 0x1b93ad61u);
+    sig_signer(s, "N", NULL, 33, 0x7fffffff, "ON");
+    sig_pair_end(s, at);
+    said = sig_said(path, s, NULL);
+    CHECK(said && strstr(said, "\"certificates\":[\"30014e\"],\"signature_scheme\":3,\"certificate_history\":[{\"certificate\":\"30014f\",\"flags\":1},"
+                               "{\"certificate\":\"30014e\",\"flags\":2}]}"));
+    megler_free(said);
+
+    /* v3.1 for an Android to come: v3's; and a history that does not end with the one in use is none. */
+    s->n = 0;
+    at = sig_pair(s, 0x1b93ad61u);
+    sig_signer(s, "N", NULL, 36, 0x7fffffff, "ON");
+    sig_pair_end(s, at);
+    at = sig_pair(s, 0xf05368c0u);
+    sig_signer(s, "O", NULL, 24, 35, "ON");
+    sig_pair_end(s, at);
+    said = sig_said(path, s, NULL);
+    CHECK(said && strstr(said, "\"certificates\":[\"30014f\"],\"signature_scheme\":3}"));
+    megler_free(said);
+
+    /* A block cut short, and one of nonsense, are no signature and no fault. */
+    s->n = 60;
+    said = sig_said(path, s, NULL);
+    CHECK(said && strstr(said, "\"certificates\":[]}"));
+    megler_free(said);
+    memset(s->b, 0xee, sizeof(s->b));
+    said = sig_said(path, s, NULL);
+    CHECK(said && strstr(said, "\"certificates\":[]}"));
+    megler_free(said);
+
+    /* A v1 signature file with its signer's certificate after its issuer's: the one the file's SignerInfo names. */
+    {
+        static const u8 signed_data[11] = { 0x06, 9, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02 }, one[3] = { 0x02, 1, 1 }, serial[3] = { 0x02, 1, 7 };
+        u32 info, wrapped, data, certs, signers, signer, named, issuer;
+        s->n = 0;
+        info = sb_der(s, 0x30);
+        sb_put(s, signed_data, 11);
+        wrapped = sb_der(s, 0xa0);
+        data = sb_der(s, 0x30);
+        sb_put(s, one, 3);
+        sb_der_end(s, sb_der(s, 0x31));
+        sb_der_end(s, sb_der(s, 0x30));
+        certs = sb_der(s, 0xa0);
+        sig_x509(s, 7, "Root");
+        at = s->n;
+        sig_x509(s, 7, "Maker");
+        sb_der_end(s, certs);
+        signers = sb_der(s, 0x31);
+        signer = sb_der(s, 0x30);
+        sb_put(s, one, 3);
+        named = sb_der(s, 0x30);
+        issuer = sb_der(s, 0x30);
+        sb_put(s, "Maker", 5);
+        sb_der_end(s, issuer);
+        sb_put(s, serial, 3);
+        sb_der_end(s, named);
+        sb_der_end(s, signer);
+        sb_der_end(s, signers);
+        sb_der_end(s, data);
+        sb_der_end(s, wrapped);
+        sb_der_end(s, info);
+        said = sig_said(path, NULL, s);
+        {
+            char want[260] = "\"certificates\":[\"";
+            u32 i, n = (u32)strlen(want);
+            for (i = at; i < certs + (u32)(s->b[certs - 2] << 8 | s->b[certs - 1]) && n + 3 < sizeof(want); i++, n += 2) snprintf(want + n, 3, "%02x", s->b[i]);
+            CHECK(said && strstr(said, want) && strstr(said, "\"],\"signature_scheme\":1}") && !strstr(said, "526f6f74"));
+        }
+        megler_free(said);
+    }
+    free(s);
+    remove(path);
+    free(path);
+}
+
 /*
  * megler_data_zip_install, the app page's Install Data from ZIP: where each file of a ZIP goes in the app's own storage, a
  * ZIP of one folder (a game's files, as GTA: Vice City's come: "Grand Theft Auto Vice City/Audio/sfx.RAW") without that
@@ -1634,6 +1905,7 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
     test_big_library(java_dir, scratch);
     test_microg_manifest(scratch);
     test_data_zip(scratch);
+    test_apk_signers(scratch);
     test_sdcard_zip(scratch);
     if (real_dir)
         for (i = 0; i < (int)MG_COUNT(real); i++) test_real(real_dir, scratch, &real[i]);
