@@ -2198,16 +2198,12 @@ int t_fonts(void)
 
 /*
  * The command line a Chromium-based app reads at its start: /data/local/chrome-command-line exists (stat gives its size,
- * as File.exists and File.length ask), and it says single-process with the GPU in-process -- on a 64-bit ABI the renderer
- * in a process of its own, one at most, the GPU in-process (mg_libc_io.c, chromium_processes). 3, or the negated step.
+ * as File.exists and File.length ask), and it says the renderer in a process of its own, one at most, and the GPU in the
+ * browser's (mg_libc_io.c, chromium_processes). 3, or the negated step.
  */
 int t_chrome_cmdline(void)
 {
-#if defined(__LP64__)
     static const char want[] = "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy\n";
-#else
-    static const char want[] = "chrome --single-process --in-process-gpu\n";
-#endif
     unsigned st[ST_WORDS];
     char text[128];
     int fd, n;
