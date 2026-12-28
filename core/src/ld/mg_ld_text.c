@@ -2235,9 +2235,20 @@ static u64 fnv(u64 h, const void *p, size_t n)
 }
 static const u64 FNV = 14695981039346656037ull;
 
-/* This build's patcher: the program's own identity, and when the patcher's files were compiled for one that has none. */
+/*
+ * This build's patcher: the program's own identity, and when the patcher's files were compiled for one that has none. A build may say instead what its patcher's sources are, core/src/ld
+ * and core/src/arm (MG_PATCHER_SUM: tools/build-player-qnx.sh of megler-bb10): most updates of Megler's leave them as they were, and what one found is good for the next then. On
+ * BlackBerry 10 the look through the WebView's 69 MB was 14 s of the first app's compile after each update. RECORD_FORM is to be raised where a library would be patched
+ * otherwise for a reason outside of the two folders.
+ */
+#define RECORD_FORM 1u
 static u32 record_build(void)
 {
+#if defined(MG_PATCHER_SUM)
+    static u32 build;
+    if (!build) build = (u32)fnv(FNV, &(u32[2]){ MG_PATCHER_SUM, RECORD_FORM }, 2 * sizeof(u32)) | 1u;
+    return build;
+#else
     static const char when[] = __DATE__ " " __TIME__;
     static u32 build;
     if (!build) {
@@ -2247,6 +2258,7 @@ static u32 record_build(void)
         build = (u32)(h ^ h >> 32) | 1u;
     }
     return build;
+#endif
 }
 
 static void record_tp(u32 tp[8])
