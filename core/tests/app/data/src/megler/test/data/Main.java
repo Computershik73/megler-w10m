@@ -2756,6 +2756,26 @@ public class Main extends Activity {
                 + android.graphics.Typeface.create(bold, android.graphics.Typeface.BOLD_ITALIC).getWeight() + " " + android.graphics.Typeface.DEFAULT_BOLD.getWeight();
             return "true true true true true true; 500 800 600 800 700".equals(detail);
         });
+        // A locale's data is kept for the app's next start (libcore.icu.LocaleData in core/libcore-overlay): what is read of the file is what ICU's bundles gave, every field of it. "not here" where the runtime names no
+        // folder for it (Megler's own VM).
+        step("locale-kept", () -> {
+            final Class<?> c = Class.forName("libcore.icu.LocaleData");
+            final java.lang.reflect.Field folder = c.getDeclaredField("meglerFolder");
+            final java.lang.reflect.Method read = c.getDeclaredMethod("meglerKept", String.class);
+            folder.setAccessible(true);
+            read.setAccessible(true);
+            if (folder.get(null) == null) { detail = "not here"; return true; }
+            final Object made = c.getMethod("get", java.util.Locale.class).invoke(null, java.util.Locale.FRANCE), kept = read.invoke(null, "fr-FR");
+            int same = 0, other = 0;
+            for (java.lang.reflect.Field f : c.getFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                if (kept != null && java.util.Objects.deepEquals(f.get(made), f.get(kept))) same++; else other++;
+            }
+            final String[] files = new File((String) folder.get(null)).list();
+            java.util.Arrays.sort(files);
+            detail = same + " fields the same, " + other + " not; " + c.getField("today").get(kept) + " " + java.util.Arrays.asList(files) + " " + System.getenv("MEGLER_LOCALE_DATA");
+            return same == 50 && other == 0 && detail.contains("fr-FR") && detail.endsWith(" null");
+        });
         // A font of the app's resources, deflated in the APK (Roboto, 300 KB): one face for its file however it is asked for, its bytes read where somebody wants them, and kept inflated in the app's
         // code_cache for the next start (megler.Gfx.tfFromApk). Google's Calculator inflated its Google Sans twice at every start.
         step("font-of-apk", () -> {

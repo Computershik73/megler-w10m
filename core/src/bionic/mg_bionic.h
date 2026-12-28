@@ -686,6 +686,8 @@ char *mg_fs_shared_path(const char *guest_path, const char *at);
 /* Whether native code of the app's has the file at this path of the host's open. */
 bool mg_fs_host_file_open(const char *host_path);
 const char *mg_fs_internal_dir(void);  /* guest paths */
+/* A variable more in the app's environment, before any of its code runs (mg_libc_misc.c). */
+void mg_env_add(const char *name, const char *value);
 const char *mg_fs_external_dir(void);
 const char *mg_fs_package(void);
 /* A library's path as Android has it: the system's (/system/lib/<name>) or the app's APK's (/data/app/...); malloc'd. */

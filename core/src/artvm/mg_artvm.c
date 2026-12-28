@@ -5509,6 +5509,24 @@ static MG_HOSTCB void own_lib_mount(const char *name, bool is_dir, void *dir)
     free(host);
 }
 
+/*
+ * Where the locales' data that libcore has made of ICU's bundles is kept for the app's next start (core/libcore-overlay/libcore/icu/LocaleData.java.members): a folder of the app's code_cache named by ICU's data, by its
+ * size and time. Libcore is told of it by a variable of the environment, which it takes out as it reads it. The flag no-kept-locales: none is kept.
+ */
+static void name_locale_folder(void)
+{
+    char *data = mg_sprintf("%s/usr/icu/icudt60l.dat", P.root), *guest, *host;
+    mg_stat st;
+    const bool has = mg_path_stat(data, &st, NULL);
+    free(data);
+    if (!has || mg_flag("no-kept-locales")) return;
+    guest = mg_sprintf("%s/code_cache/megler-locale-%08x", mg_fs_internal_dir(), (unsigned)(st.size * 31u ^ (u64)(st.mtime_ns / 1000000000)));
+    host = mg_fs_host_path(guest);
+    if (host && mg_path_mkdirs(host)) mg_env_add("MEGLER_LOCALE_DATA", guest);
+    free(host);
+    free(guest);
+}
+
 static bool create_vm(void)
 {
     static const char *const boot[] = { "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
@@ -5648,6 +5666,7 @@ static bool create_vm(void)
     options[n++].option = boot_path;
     options[n++].option = boot_locations;
     options[n++].option = class_path;
+    name_locale_folder();
     /* (A weak phone's code cache and heap, below: weak as the compiler's plan has it, so the flag art-aot-memory-<MB> tries
        them on any phone.) */
     mg_aot_plan plan;

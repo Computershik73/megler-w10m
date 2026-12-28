@@ -537,6 +537,8 @@ void mg_env_init(void)
     g_setenv("LANG", "en_US.UTF-8", 1);
 }
 
+void mg_env_add(const char *name, const char *value) { g_setenv(name, value, 1); }
+
 /* ------------------------------------------------------- the system, asked */
 
 static long g_sysconf(int name)
