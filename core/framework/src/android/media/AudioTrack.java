@@ -29,6 +29,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     private void meglerStream() {
         if (mId < 0) return;
         megler.Audio.trackStream(mId, mStream);
+        megler.Audio.trackSession(mId, mSession);
         AudioManager.meglerSounding();
     }
     private byte[] mStatic; private int mStaticLen;

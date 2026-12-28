@@ -211,6 +211,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
                 mHeight = film.height();
                 film.volume(mL, mR);
                 film.stream(mStream);
+                film.session(mSession);
                 film.speed(mSpeed, mPitch);
                 film.looping(mLooping);
                 film.scaling(mScaling);
@@ -297,7 +298,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
                 mTrack = megler.Audio.trackOpen(mRate, mChannels);
                 megler.Audio.trackVolume(mTrack, mL, mR);
                 // (in its stream, at that stream's volume, the phone's: AudioManager)
-                if (mTrack >= 0) { megler.Audio.trackStream(mTrack, mStream); AudioManager.meglerSounding(); }
+                if (mTrack >= 0) { megler.Audio.trackStream(mTrack, mStream); megler.Audio.trackSession(mTrack, mSession); AudioManager.meglerSounding(); }
                 if (mTrack >= 0 && (mSpeed != 1 || mPitch != 1)) megler.Audio.trackSpeed(mTrack, mRate, mSpeed, mPitch);
                 resetPosition(mPosBaseMs);
             }

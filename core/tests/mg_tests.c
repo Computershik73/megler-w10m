@@ -60,6 +60,7 @@
 #include "../src/ndk/mg_egl.h"
 #include "../src/ndk/mg_gpuname.h"
 #include "../src/ndk/mg_audio.h"
+#include "../src/ndk/mg_audio_fx.h"
 #include "../src/ndk/mg_audio_stretch.h"
 #include "../src/ndk/mg_media.h"
 #include "../src/sqlite/mg_sqlite.h"
@@ -13853,6 +13854,141 @@ static void test_audio_limit(void)
 }
 
 
+/* How much louder a sine of `hz`, on both sides, comes out of the effects, in dB, once they have settled. */
+static double fx_gain(const mg_fx *fx, double hz)
+{
+    static mg_fx_state s;
+    static float lr[2 * MG_AUDIO_CHUNK];
+    double in = 0, out = 0;
+    int k, i, at = 0;
+    memset(&s, 0, sizeof(s));
+    mg_fx_set(&s, fx);
+    for (k = 0; k < 200; k++) {
+        for (i = 0; i < MG_AUDIO_CHUNK; i++, at++) {
+            lr[2 * i] = lr[2 * i + 1] = (float)(0.05 * sin(2.0 * 3.14159265358979 * hz * at / MG_AUDIO_RATE));
+            if (k >= 100) in += (double)lr[2 * i] * (double)lr[2 * i];
+        }
+        mg_fx_run(&s, lr, MG_AUDIO_CHUNK);
+        for (i = 0; k >= 100 && i < MG_AUDIO_CHUNK; i++) out += (double)lr[2 * i + 1] * (double)lr[2 * i + 1];
+    }
+    return 10.0 * log10(out / in);
+}
+static struct { float most; int frames; } g_fx_heard;
+static void fx_tap(void *user, const float *mix, int frames)
+{
+    int i;
+    (void)user;
+    for (i = 0; i < 2 * frames; i++) {
+        const float a = mix[i] < 0 ? -mix[i] : mix[i];
+        if (a > g_fx_heard.most) g_fx_heard.most = a;
+    }
+    g_fx_heard.frames += frames;
+}
+/* The most that is heard of a tenth of full scale played for a fifth of a second in a session; and what the session is heard as meanwhile, where it is listened to. */
+static float fx_session(int session, float *captured)
+{
+    static i16 pcm[2 * MG_AUDIO_RATE / 5];
+    static float mono[1024];
+    mg_pcm *p = mg_pcm_open(MG_AUDIO_RATE, 2, 1, 100);
+    int i, waited;
+    CHECK(p != NULL);
+    if (!p) return 0;
+    for (i = 0; i < MG_AUDIO_RATE / 5; i++) pcm[2 * i] = pcm[2 * i + 1] = (i16)(3276.8 * sin(2.0 * 3.14159265358979 * 1000.0 * i / MG_AUDIO_RATE));
+    mg_pcm_session(p, session);
+    g_fx_heard.most = 0;
+    mg_audio_tap(fx_tap, NULL);
+    mg_pcm_play(p, true);
+    CHECK_INT(mg_pcm_write(p, pcm, MG_AUDIO_RATE / 5, true), MG_AUDIO_RATE / 5);
+    if (captured) {
+        *captured = 0;
+        for (waited = 0; waited < 100 && mg_pcm_position(p) < MG_AUDIO_RATE / 10; waited++) mg_sleep_ns(5000000ull);
+        CHECK(mg_audio_captured(session, mono, 1024));
+        for (i = 0; i < 1024; i++) *captured = mono[i] > *captured ? mono[i] : *captured;
+    }
+    mg_pcm_stop(p);
+    for (waited = 0; waited < 200 && mg_pcm_pending(p); waited++) mg_sleep_ns(5000000ull);
+    mg_sleep_ns(30000000ull);
+    mg_audio_tap(NULL, NULL);
+    mg_pcm_close(p);
+    return g_fx_heard.most;
+}
+
+/*
+ * A session's sound effects (ndk/mg_audio_fx.c, for android.media.audiofx): each band of the equalizer as much louder at its centre as it is set, and little elsewhere; the bass,
+ * the width and the loudness; and in the mixer, a session's own sound changed and no other's, as it is heard and as it is listened to.
+ */
+static void test_audio_effects(void)
+{
+    static mg_fx_state s;
+    mg_fx fx, none;
+    float lr[2 * MG_AUDIO_CHUNK], heard, captured;
+    double g;
+    int i, k;
+    u64 t;
+    say("a session's sound effects");
+    memset(&none, 0, sizeof(none));
+    CHECK(!mg_fx_any(&none));
+    for (i = 0; i < MG_FX_BANDS; i++)
+        for (k = -1; k <= 1; k += 2) {
+            fx = none;
+            fx.band_db[i] = 12.0f * (float)k;
+            g = fx_gain(&fx, mg_fx_band_hz[i]);
+            CHECK(g > 12.0 * k - 0.3 && g < 12.0 * k + 0.3);
+            g = fx_gain(&fx, i < 2 ? 5000 : 40);
+            CHECK(g > -0.5 && g < 0.5);
+        }
+    fx = none;
+    fx.bass = 1;
+    g = fx_gain(&fx, 25);
+    CHECK(g > 13 && g < 15.5);
+    CHECK(fx_gain(&fx, 5000) < 0.3 && fx_gain(&fx, 5000) > -0.3);
+    fx = none;
+    fx.wide = 1;
+    CHECK(fx_gain(&fx, 1000) < 0.01);                   /* (both sides the same: as it was) */
+    memset(&s, 0, sizeof(s));
+    mg_fx_set(&s, &fx);
+    lr[0] = 0.2f;
+    lr[1] = 0;
+    mg_fx_run(&s, lr, 1);
+    CHECK(lr[0] > 0.299f && lr[0] < 0.301f && lr[1] < -0.099f && lr[1] > -0.101f);
+    fx = none;
+    fx.loud_db = 12;
+    g = fx_gain(&fx, 1000);
+    CHECK(g > 11.9 && g < 12.1);
+    mg_fx_set(&s, &fx);
+    for (i = 0; i < 2 * MG_AUDIO_CHUNK; i++) lr[i] = 0.9f;
+    mg_fx_run(&s, lr, MG_AUDIO_CHUNK);
+    CHECK(lr[0] > 0.95f && lr[0] <= 1.0f);
+    fx.bass = fx.wide = 0.5f;
+    for (i = 0; i < MG_FX_BANDS; i++) fx.band_db[i] = i & 1 ? 9.0f : -7.0f;
+    mg_fx_set(&s, &fx);
+    t = mg_time_monotonic_ns();
+    for (k = 0; k < 1000; k++) {
+        for (i = 0; i < 2 * MG_AUDIO_CHUNK; i++) lr[i] = (float)((i * 7919 + k * 104729) % 2001 - 1000) / 4000.0f;
+        mg_fx_run(&s, lr, MG_AUDIO_CHUNK);
+    }
+    say("  all of them at once: %.1f ms for ten seconds of sound", (double)(mg_time_monotonic_ns() - t) / 1e6);
+    /* In the mixer. */
+    fx = none;
+    fx.loud_db = 6.0206f;
+    CHECK(mg_audio_session_fx(5, &fx));
+    CHECK(mg_audio_capture(5, true));
+    heard = fx_session(5, &captured);
+    say("  a tenth of full scale, twice as loud by its session's effect: heard at %.3f, listened to at %.3f", (double)heard, (double)captured);
+    CHECK(heard > 0.198f && heard < 0.202f && captured > 0.198f && captured < 0.202f);
+    heard = fx_session(6, NULL);
+    CHECK(heard > 0.099f && heard < 0.101f);
+    CHECK(mg_audio_session_fx(5, NULL));
+    heard = fx_session(5, &captured);
+    CHECK(heard > 0.099f && heard < 0.101f && captured > 0.099f && captured < 0.101f);
+    CHECK(mg_audio_capture(5, false));
+    CHECK(!mg_audio_captured(5, lr, 100));
+    CHECK(mg_audio_session_fx(0, &fx));                 /* (all that is heard) */
+    heard = fx_session(6, NULL);
+    CHECK(heard > 0.198f && heard < 0.202f);
+    CHECK(mg_audio_session_fx(0, NULL));
+}
+
 /*
  * Whether the app is heard (mg_audio_heard_within): the mixer says of each chunk whether a sample of it is not zero in the
  * output's 16 bits. A voice that plays silence is not heard, one that plays a tone is, and no more a moment after its last
@@ -23020,6 +23156,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_callback_stack", test_audio_callback_stack());
     GROUP("audio_queue_max", test_audio_queue_max());
     GROUP("audio_limit", test_audio_limit());
+    GROUP("audio_effects", test_audio_effects());
     GROUP("audio_heard", test_audio_heard());
     GROUP("audio_continuity", test_audio_continuity());
     GROUP("audio_speed", test_audio_speed());

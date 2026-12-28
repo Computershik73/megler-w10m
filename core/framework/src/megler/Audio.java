@@ -23,6 +23,16 @@ public final class Audio {
     public static native void trackStream(int id, int stream);
     public static native void voiceStream(int v, int stream);
     public static native void streamGain(int stream, float gain);
+    /** The audio session a track is of (AudioTrack's, MediaPlayer's). */
+    public static native void trackSession(int id, int session);
+    /**
+     * What a session's effects make of its sound (megler.SoundEffects), 0: of all that is heard. Eight numbers: how much louder each of an equalizer's five bands
+     * is, in dB; the bass, 0 to 1; the width, 0 to 1; the whole, in dB. False: too many sessions have effects.
+     */
+    public static native boolean sessionEffects(int session, float[] all);
+    /** A session listened to from now on, or no more (android.media.audiofx.Visualizer); and the last samples of it, left and right together, -1 to 1: false, silence. */
+    public static native boolean capture(int session, boolean on);
+    public static native boolean captured(int session, float[] mono);
     public static native long trackPosition(int id);
     /** How many of them have been heard by now: the mixer's go through the shell's output and the device first. */
     public static native long trackHeard(int id);

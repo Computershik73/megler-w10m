@@ -750,6 +750,11 @@ void mg_pcm_stream(mg_pcm *p, int stream)
     if (p && p->voice && !p->released) mg_voice_set_stream(p->voice, stream);
 }
 
+void mg_pcm_session(mg_pcm *p, int session)
+{
+    if (p && p->voice && !p->released) mg_voice_set_session(p->voice, session);
+}
+
 u64 mg_pcm_position(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_position(p->voice) : 0; }
 u64 mg_pcm_heard(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_heard(p->voice) : 0; }
 int mg_pcm_pending(mg_pcm *p) { return p && !p->released ? (int)(p->waiting_frames + p->fill + mg_voice_held(p->voice)) : 0; }
