@@ -14283,6 +14283,35 @@ static void test_audio_continuity_case(int rate, bool same)
     CHECK(worst < 0.0005);
 }
 
+/*
+ * A track nothing more is written to, playing still: its head comes to the end of what was, whatever its rate is, for an app that waits for that before it stops the track; and it
+ * is a voice with nothing more to play (the mixer's rest: voices_wait). Then more of it, from where that ended.
+ */
+static void test_audio_track_end(void)
+{
+    static const int rates[] = { MG_AUDIO_RATE, 48000, 16000, 8000, 22050, 11025, 96000 };
+    int k, waited, round;
+    say("a track played to the end of what was written stands at its last frame, at any rate");
+    for (k = 0; k < (int)MG_COUNT(rates); k++) {
+        const int rate = rates[k], all = rate / 20 + 7;
+        i16 *pcm = (i16 *)mg_alloc((size_t)all * 4);
+        mg_pcm *p = mg_pcm_open(rate, 2, 1, 200);
+        CHECK(p != NULL);
+        if (!p) return;
+        mg_pcm_play(p, true);
+        for (round = 1; round <= 2; round++) {
+            CHECK_INT(mg_pcm_write(p, pcm, all, true), all);
+            for (waited = 0; waited < 60 && mg_pcm_position(p) < (u64)all * (u64)round; waited++) mg_sleep_ns(10000000ull);
+            CHECK_INT((int)mg_pcm_position(p), all * round);
+            mg_sleep_ns(30000000ull);
+            CHECK_INT((int)mg_pcm_position(p), all * round);
+            CHECK_INT(mg_pcm_pending(p), 0);
+        }
+        mg_pcm_close(p);
+        free(pcm);
+    }
+}
+
 static void test_audio_continuity(void)
 {
     say("a sine through a voice comes out whole, across its buffers' ends and the mixer's chunks (an app's memory queued again)");
@@ -23320,6 +23349,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_effects", test_audio_effects());
     GROUP("audio_heard", test_audio_heard());
     GROUP("audio_continuity", test_audio_continuity());
+    GROUP("audio_track_end", test_audio_track_end());
     GROUP("audio_speed", test_audio_speed());
     GROUP("audio_delay", test_audio_delay());
     GROUP("audio_rest", test_audio_rest());

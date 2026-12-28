@@ -737,7 +737,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
                     if (round == 0) {
                         v->mixed_to = 0;
                         v->resume = true;
-                        if ((v->dry || v->edge) && (v->count || v->carried || !v->playing)) gaps_note(v);
+                        if ((v->dry || v->edge) && (v->count || !v->playing)) gaps_note(v);
                     }
                     if (v->resume && v->playing && has_more(v) && v->mixed_to < MG_AUDIO_CHUNK) {
                         const u32 from = v->mixed_to;
@@ -780,9 +780,21 @@ static MG_HOSTCB void mixer_thread(void *arg)
                     }
                     v->playing = v->last = v->edge = v->carried = false;
                     v->pos = v->frac = v->dry = 0;
-                } else if (!v->dead && v->playing && !v->count && !v->carried) {
+                } else if (!v->dead && v->playing && !v->count) {
                     /* (Ran dry in this chunk after some of it, or silent all of it since.) */
                     const u32 before = v->dry;
+                    /*
+                     * The last frame of a voice of another rate is kept, for the line from it to the first of the next buffer (mix_frames). Where none has come for a whole chunk
+                     * it has been played, and counts. Until 2026-12-29 such a track stood one frame short of what was written for as long as nothing more was: an app that waits
+                     * for its head to come to the end of its sound, as the best known example of a tone does, waited for good; of its gaps nothing was said; and the mixer did not
+                     * go to rest while it was there.
+                     */
+                    if (v->carried && !v->mixed_to && !(v->stretch && mg_stretch_held(v->stretch) > 0.5)) {
+                        v->position++;
+                        if (v->stretch) v->heard = v->position;
+                        v->carried = false;
+                        v->pos = v->frac = 0;
+                    }
                     if (v->dry) v->dry += MG_AUDIO_CHUNK;
                     else if (v->mixed_to > 0 && v->mixed_to < MG_AUDIO_CHUNK) v->dry = MG_AUDIO_CHUNK - v->mixed_to;
                     else if (v->mixed_to == MG_AUDIO_CHUNK) v->edge = true;
