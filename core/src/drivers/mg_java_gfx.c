@@ -2170,6 +2170,22 @@ static bool cv_draw(gcanvas *v, bool replaces)
     return true;
 }
 
+/* How many pixels a layer's blur (radius x, radius y) reaches past what is in it: three of the shell's standard deviations (save_layer_blur). */
+static float blur_pixels(const float *m, const float *blur)
+{
+    float det = m[0] * m[4] - m[1] * m[3], radius = (blur[0] + blur[1]) / 2;
+    float scale = (float)sqrt(fabs((double)det));
+    return radius > 0 && isfinite(scale) ? (float)ceil(3 * (0.57735f * radius + 0.5f) * scale) + 1 : 0;
+}
+
+static void clip_grow(float *clip, float by)
+{
+    clip[0] -= by;
+    clip[1] -= by;
+    clip[2] += by;
+    clip[3] += by;
+}
+
 /*
  * A save, or a layer's: `layer` with its alpha and blend, `blur` (radius x, radius y, clamp) for a layer put onto the
  * picture blurred (save_layer_blur, megler.h): source-over, through save_layer, sharp, where the shell has no blur; and
@@ -2187,6 +2203,8 @@ static i32 cv_save_by(gcanvas *v, const float *bounds, bool layer, int alpha, in
     v->depth++;
     s = cv_state(v);
     s->layer = layer;
+    /* (What lies outside the clip by less than the blur reaches is seen inside it: a part of the screen drawn again.) */
+    if (layer && blur && G.save_layer_blur && !s->empty) clip_grow(s->clip, blur_pixels(s->m, blur));
     if (bounds) {
         float box[4];
         matrix_box(s->m, bounds[0], bounds[1], bounds[2], bounds[3], box);
@@ -4889,6 +4907,7 @@ static bool walk_state_op(wstate *s, const dl_head *h, const float *base)
     switch (h->kind) {
     case DL_SAVE_LAYER: {
         const dl_layer *o = (const dl_layer *)(const void *)h;
+        if (o->blurred) clip_grow(s->clip, blur_pixels(s->m, o->blur));
         if (o->bounded) {
             matrix_box(s->m, o->bounds[0], o->bounds[1], o->bounds[2], o->bounds[3], r);
             rect_and(s->clip, r);

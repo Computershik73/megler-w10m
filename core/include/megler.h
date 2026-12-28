@@ -1216,7 +1216,13 @@ typedef struct megler_storage_host {
  *                 units at the save: a standard deviation of 0.57735 *
  *                 radius + 0.5, as Skia's blur takes them), what lies outside
  *                 the layer taken as transparent, or with `clamp` as the
- *                 layer's edge carried on. What a view with Android's
+ *                 layer's edge carried on. The clip at the save cuts what is
+ *                 put onto the picture, not what is blurred: the layer has
+ *                 to hold what is drawn within `bounds` up to three standard
+ *                 deviations outside the clip, or a part of the screen drawn
+ *                 again shows a seam where its clip ends. What lies inside
+ *                 `bounds` and that clip is put on, nothing outside. What a
+ *                 view with Android's
  *                 RenderEffect.createBlurEffect draws comes this way. May be
  *                 left NULL: such a view is then drawn through save_layer,
  *                 sharp.

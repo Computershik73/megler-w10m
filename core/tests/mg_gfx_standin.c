@@ -600,7 +600,8 @@ static MEGLER_CB void s_save_layer_paint(void *user, void *canvas, const float *
 
 /*
  * A layer blurred as it is put on: its own pixels, transparent to begin with, the size of the canvas's, in which what follows
- * is drawn until the restore (s_restore, blur_put). Without memory for it, a plain layer.
+ * is drawn until the restore (s_restore, blur_put), outside the clip too as far as the blur carries it in. Without memory for
+ * it, a plain layer.
  */
 static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *bounds, int alpha, float radius_x, float radius_y, bool clamp)
 {
@@ -609,9 +610,20 @@ static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *b
     sstate *s;
     u8 *own;
     double det, radius = ((radius_x > 0 ? radius_x : 0) + (radius_y > 0 ? radius_y : 0)) / 2;
-    i32 box[4];
+    i32 box[4], reach;
     s_save(user, canvas);
     s = state(v);
+    det = fabs((double)s->m[0] * s->m[4] - (double)s->m[1] * s->m[3]);
+    s->sigma = radius > 0 && radius < 1e6 ? (0.57735 * radius + 0.5) * (det > 0 ? sqrt(det) : 1) : 0;
+    if (s->sigma > 250) s->sigma = 250;
+    if (s->clip[2] > s->clip[0] && s->clip[3] > s->clip[1]) {
+        reach = (i32)ceil(3 * s->sigma) + 1;
+        s->clip[0] = s->clip[0] > reach ? s->clip[0] - reach : 0;
+        s->clip[1] = s->clip[1] > reach ? s->clip[1] - reach : 0;
+        s->clip[2] = s->clip[2] + reach < v->w ? s->clip[2] + reach : v->w;
+        s->clip[3] = s->clip[3] + reach < v->h ? s->clip[3] + reach : v->h;
+        s->cuts = 0;
+    }
     if (bounds) {
         pixel_box(s->m, bounds[0], bounds[1], bounds[2], bounds[3], box);
         clip_to(s, box);
@@ -623,9 +635,6 @@ static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *b
         s->alpha = mul255(s->alpha, (u32)alpha);
         return;
     }
-    det = fabs((double)s->m[0] * s->m[4] - (double)s->m[1] * s->m[3]);
-    s->sigma = radius > 0 && radius < 1e6 ? (0.57735 * radius + 0.5) * (det > 0 ? sqrt(det) : 1) : 0;
-    if (s->sigma > 250) s->sigma = 250;
     s->clamp = clamp;
     s->layer_alpha = (u32)alpha;
     s->under = v->px;
@@ -667,7 +676,7 @@ static u32 blur_pixel(const double *c)
 }
 
 /*
- * A blurred layer's restore: its pixels within its box (the clip at its save) blurred, across and then down, what lies beyond
+ * A blurred layer's restore: its pixels within its box (s_save_layer_blur) blurred, across and then down, what lies beyond
  * the box transparent or, with `clamp`, the box's edge; then laid over the pixels under it by its alpha, as far as the clip
  * outside it lets them be drawn.
  */

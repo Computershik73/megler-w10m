@@ -2009,13 +2009,16 @@ blurred: megler.h's `save_layer_blur`, from `View.drawFromParent` through
 `Canvas.meglerSaveLayerBlur` (all overlaid). The radii are Android's, and the
 blur's standard deviation is Skia's, 0.57735 * radius + 0.5, grown with the
 matrix's scale as a shadow's is. Past the layer's edge is transparent for
-`Shader.TileMode.DECAL`, or the edge carried on for the others.
+`Shader.TileMode.DECAL`, or the edge carried on for the others. The layer reaches
+three deviations beyond the clip, within its bounds, and the clip cuts the blurred
+picture: with the clip for its edge, a part of the screen drawn again was
+blurred as if nothing lay beyond that part, and the part's edge was seen.
 
-- On the graphics processor (`gpuBlurRestore` in `GfxHost.cpp`): the layer's
-  part is copied out and cropped to that part (the work surface may be
+- On the graphics processor (`gpuBlurRestore` in `GfxHost.cpp`): the layer
+  is copied out and cropped to its size (the work surface may be
   larger, with older pictures in the rest), then goes through Direct2D's
-  GaussianBlur, the soft border for DECAL and the hard one otherwise, and is
-  laid over the picture at the layer's alpha, under the clip.
+  GaussianBlur, the soft border for DECAL and the hard one otherwise, and
+  what of it lies in the clip is laid over the picture at the layer's alpha.
 - In memory: three box blurs each way, which make the same Gaussian at the
   same cost whatever its width.
 

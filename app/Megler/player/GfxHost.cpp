@@ -3020,11 +3020,12 @@ Ref<ID2D1Image> filtered(GpuContext& g, ID2D1Image* colours, const megler_gfx_pa
 ///                                   ArithmeticComposite S*D (MODULATE) or
 ///                                   nothing (CLEAR)
 /// False when it cannot be done there.
-bool gpuPut(Canvas& cv, Surface& target, const Box& box, ID2D1Image* a, ID2D1Image* c, int blend) {
+/// `a`'s corner is the box's, or `skipX`, `skipY` pixels to the left of and above it (a bounded mode alone takes such a one).
+bool gpuPut(Canvas& cv, Surface& target, const Box& box, ID2D1Image* a, ID2D1Image* c, int blend, int skipX = 0, int skipY = 0) {
     GpuContext& g = *cv.gc;
     if (blend >= 0 && blend < State::blendModes) ++G().effectsMode[blend];
     const D2D1_POINT_2F at = D2D1::Point2F(float(box.l - target.ox), float(box.t - target.oy));
-    const D2D1_RECT_F part = D2D1::RectF(0, 0, float(box.width()), float(box.height()));
+    const D2D1_RECT_F part = D2D1::RectF(float(skipX), float(skipY), float(skipX + box.width()), float(skipY + box.height()));
     D2D1_COMPOSITE_MODE composite = D2D1_COMPOSITE_MODE_SOURCE_OVER;
     bool bounded = false;
     const bool porterDuff = compositeOf(blend, &composite, &bounded);
@@ -3301,18 +3302,19 @@ bool gpuRestore(Canvas& cv, Surface& outer, Surface& layer, const Box& box, int 
     return gpuPut(cv, outer, box, a.get(), keepsUncovered(blend) || !c ? nullptr : c->gpu.get(), blend);
 }
 
-/// A blurred layer (save_layer_blur) put onto the picture on the graphics processor: the layer's part within `box` copied
-/// out, cut to that part (Crop: the work surface may be larger, with older pictures in the rest), blurred (GaussianBlur, what
-/// lies beyond it transparent -- the soft border -- or its edge carried on -- the hard one), at the layer's alpha, cut by the
-/// clip, laid over the picture.
+/// A blurred layer (save_layer_blur) put onto the picture on the graphics processor: the layer copied out, cut to its size
+/// (Crop: the work surface may be larger, with older pictures in the rest), blurred (GaussianBlur, what lies beyond it
+/// transparent -- the soft border -- or its edge carried on -- the hard one), at the layer's alpha, cut by the clip, and its part
+/// within `box` laid over the picture.
 bool gpuBlurRestore(Canvas& cv, Surface& outer, Surface& layer, const Box& box, int alpha, float sigma, bool clamp) {
     GpuContext& g = *cv.gc;
     ++G().effectsBy[State::whyBlurRestore];
-    Surface* s = workSurface(cv, Canvas::workS, box, true);
+    const Box all = layer.bounds();
+    Surface* s = workSurface(cv, Canvas::workS, all, true);
     if (!s) return false;
     g.finish(State::endLayerBlur);
     const D2D1_POINT_2U origin = D2D1::Point2U(0, 0);
-    const D2D1_RECT_U from = D2D1::RectU(UINT32(box.l - layer.ox), UINT32(box.t - layer.oy), UINT32(box.r - layer.ox), UINT32(box.b - layer.oy));
+    const D2D1_RECT_U from = D2D1::RectU(0, 0, UINT32(all.width()), UINT32(all.height()));
     const HRESULT hr = s->gpu->CopyFromBitmap(&origin, layer.gpu.get(), &from);
     if (FAILED(hr)) {
         gpuFailed("ID2D1Bitmap::CopyFromBitmap", hr, cv.gc->dev);
@@ -3322,7 +3324,7 @@ bool gpuBlurRestore(Canvas& cv, Surface& outer, Surface& layer, const Box& box, 
     ID2D1Effect* blur = g.effect(GpuContext::layerBlur);
     if (!crop || !blur) return false;
     crop->SetInput(0, s->gpu.get());
-    crop->SetValue(D2D1_CROP_PROP_RECT, D2D1::Vector4F(0, 0, float(box.width()), float(box.height())));
+    crop->SetValue(D2D1_CROP_PROP_RECT, D2D1::Vector4F(0, 0, float(all.width()), float(all.height())));
     blur->SetInputEffect(0, crop);
     blur->SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, sigma);
     // (A wide blur on the phone's processor: Direct2D's faster way, which works on a smaller copy, is as smooth at that width.)
@@ -3335,7 +3337,7 @@ bool gpuBlurRestore(Canvas& cv, Surface& outer, Surface& layer, const Box& box, 
     const Clip& clip = cv.clip();
     Surface* c = nullptr;
     if (clip.g) {
-        c = workSurface(cv, Canvas::workC, box);
+        c = workSurface(cv, Canvas::workC, all);
         if (!c) return false;
         c->useClip(clip);
         c->setMatrix(Matrix3x2F::Identity());
@@ -3346,7 +3348,7 @@ bool gpuBlurRestore(Canvas& cv, Surface& outer, Surface& layer, const Box& box, 
         if (!a) return false;
     }
     ++G().layerBlurs;
-    return gpuPut(cv, outer, box, a.get(), nullptr, MEGLER_GFX_BLEND_SRC_OVER);
+    return gpuPut(cv, outer, box, a.get(), nullptr, MEGLER_GFX_BLEND_SRC_OVER, box.l - all.l, box.t - all.t);
 }
 
 /// The paint's shadow under what a call draws, on the graphics processor:
@@ -6156,6 +6158,17 @@ void beginLayer(Canvas* cv, const float* bounds, int alpha, int blend, float sig
         level.blurSigma = sigma;
         level.blurClamp = clamp;
         level.filter = filter;
+        // A blurred layer holds what lies outside the clip as far as its blur carries it in: with the clip for its edge, a part of
+        // the screen drawn again was blurred as if there were nothing beyond that part, and its edge was seen. The clip's shape
+        // cuts the blurred picture (restoreLevel), not what is blurred.
+        const int reach = sigma > 0 ? int(std::ceil(3 * sigma)) + 1 : 0;
+        if (reach && !level.clip.box.empty()) {
+            Box wide = level.clip.box;
+            wide.inflate(reach);
+            level.clip = Clip();
+            level.clip.box = wide;
+            touchClip(level.clip);
+        }
         if (bounds && !sane(bounds[0], bounds[1], bounds[2], bounds[3])) bounds = nullptr;
         if (bounds) {
             double x0, y0, x1, y1;
@@ -6170,8 +6183,15 @@ void beginLayer(Canvas* cv, const float* bounds, int alpha, int blend, float sig
         }
         // The layer's extent: the clip at the save, within the bounds, and no more than the picture it will be put onto.
         Box extent = level.clip.box;
-        if (outer) extent.intersect(outer->bounds());
-        else extent.r = extent.l;
+        if (outer) {
+            Box most = outer->bounds();
+            most.inflate(reach);
+            extent.intersect(most);
+        } else {
+            extent.r = extent.l;
+        }
+        // (What is put onto the layer stays within its pixels.)
+        if (reach) level.clip.box = extent;
         if (!extent.empty()) {
             std::unique_ptr<Surface> layer(new Surface());
             // On the graphics processor where the canvas is: a target of the extent's size, cleared.

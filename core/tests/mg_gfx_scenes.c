@@ -2948,6 +2948,73 @@ static void check_layer_blur(pic *p)
     CHECK(channel(at(p, 201, 90), 8) <= 0x50 && channel(at(p, 341, 90), 8) >= 0x60);
 }
 
+/*
+ * A part of a blurred layer drawn again by itself, the clip cutting through the layer, is the whole's part: the blur carries in what lies
+ * beyond the clip (save_layer_blur, megler.h). It was blurred as if nothing lay there, and a screen drawn again in part showed where the part
+ * ended. Under a rectangle and under a shape, the layer straight and turned, its edge transparent and carried on.
+ */
+static void blur_part_drawn(pic *p, const float *part, bool shape, bool turned, bool clamp)
+{
+    static const float bounds[4] = { 30, 20, 130, 110 };
+    saved a, l;
+    color(p, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+    a = save(p);
+    if (part && shape) {
+        const float v[] = { MEGLER_GFX_PATH_MOVE, part[0], part[1], MEGLER_GFX_PATH_LINE, part[2], part[1], MEGLER_GFX_PATH_LINE, (part[0] + part[2]) / 2, part[3], MEGLER_GFX_PATH_CLOSE };
+        clip_path(p, v, MG_COUNT(v), MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+    } else if (part) {
+        clip_rect(p, part[0], part[1], part[2], part[3], MEGLER_GFX_CLIP_INTERSECT);
+    }
+    if (turned) {
+        translate(p, 80, 65);
+        rotate(p, 20);
+        translate(p, -80, -65);
+    }
+    l = save_layer_blur(p, bounds, 9, clamp);
+    fill(p, 40, 30, 80, 100, 0xFFE02020u);
+    fill(p, 80, 30, 120, 100, 0xFF2040E0u);
+    fill(p, 60, 50, 100, 70, 0x8020C040u);
+    restore(p, l);
+    restore(p, a);
+    settle(p);
+}
+
+static void check_blur_parts(void)
+{
+    static const float parts[][4] = { { 0, 0, 75, 140 }, { 62, 40, 100, 90 }, { 104, 0, 160, 140 }, { 44, 52, 47, 60 }, { 0, 96, 160, 140 } };
+    pic whole, part;
+    int k, i, x, y;
+    if (!H->save_layer_blur) return;
+    for (k = 0; k < 8; k++) {
+        const bool shape = (k & 1) != 0, turned = (k & 2) != 0, clamp = (k & 4) != 0;
+        pic_make(&whole, H, 160, 140);
+        blur_part_drawn(&whole, NULL, false, turned, clamp);
+        for (i = 0; i < (int)MG_COUNT(parts); i++) {
+            const float *r = parts[i];
+            int worst = 0, wx = 0, wy = 0;
+            pic_make(&part, H, 160, 140);
+            blur_part_drawn(&part, r, shape, turned, clamp);
+            for (y = (int)r[1]; y < (int)r[3]; y++)
+                for (x = (int)r[0]; x < (int)r[2]; x++) {
+                    /* (Of the shape, a triangle standing on its point, what is well inside it.) */
+                    const float reach = (r[2] - r[0]) / 2 * (r[3] - 2 - (float)y) / (r[3] - r[1]);
+                    int d;
+                    if (shape && !(fabs((double)x + 0.5 - (r[0] + r[2]) / 2) < reach - 2)) continue;
+                    d = apart(at(&whole, x, y), at(&part, x, y));
+                    if (d > worst) {
+                        worst = d;
+                        wx = x;
+                        wy = y;
+                    }
+                }
+            if (worst > 3) say("  a part %g,%g-%g,%g of a blurred layer%s%s%s: %d off at %d,%d", r[0], r[1], r[2], r[3], shape ? " under a shape" : "", turned ? ", turned" : "", clamp ? ", its edge carried on" : "", worst, wx, wy);
+            CHECK(worst <= 3);
+            pic_done(&part);
+        }
+        pic_done(&whole);
+    }
+}
+
 static void check_shadows(pic *p)
 {
     /* Under the cards the ground is darker than beside them, and darker close to the card than further down. */
@@ -3804,6 +3871,7 @@ int mg_gfx_scenes_run(const mg_gfx_scenes_config *config, mg_test_sink sink, voi
     check_image_parts();
     alone("24-shadows-filters", scene_shadows_filters, check_shadows, 480, 360);
     alone("25-layer-blur", scene_layer_blur, check_layer_blur, 480, 240);
+    check_blur_parts();
     alone("26-clips-round", scene_clips_round, check_clips_round, 480, 240);
     alone("28-matrix-filters", scene_matrices_filters, check_matrices_filters, MATRICES * MATRIX_CELL, MATRIX_ROWS * MATRIX_CELL);
     alone("29-matrix-photos", scene_matrix_photos, NULL, 480, 340);
