@@ -592,6 +592,7 @@ public class Main extends Activity {
         queueNext();
         storageStats(run);
         broadcastExplicit();
+        receiverMadeLate();
         serviceStopThread();
         boundServiceLifetime();
         serviceBindings();
@@ -7858,6 +7859,40 @@ public class Main extends Activity {
     /** A receiver of the manifest without a filter: it hears what names it. */
     public static final class Target extends android.content.BroadcastReceiver {
         @Override public void onReceive(Context c, android.content.Intent i) { targetHeard++; }
+    }
+
+    /** A receiver of the manifest that says which thread made it (the step "receiver-made-late"). */
+    public static final class Made extends android.content.BroadcastReceiver {
+        static volatile Thread by;
+        static volatile int heard;
+        public Made() { by = Thread.currentThread(); }
+        @Override public void onReceive(Context c, android.content.Intent i) { heard++; }
+    }
+
+    /**
+     * A receiver of the manifest is made as its broadcast is given to it, on the main thread, not as the broadcast is sent, on the sender's. Facebook Lite's component factory
+     * holds one back until its Application's onCreate has ended, which runs on a thread of its own there and sends such a broadcast: that thread waited for itself.
+     */
+    private void receiverMadeLate() {
+        step("receiver-made-late", () -> {
+            final Thread sender = new Thread(() -> sendBroadcast(new android.content.Intent(this, Made.class)), "made-sender");
+            sender.start();
+            sender.join(20000);
+            /* (The main thread is here and gives nobody anything meanwhile.) */
+            final boolean back = !sender.isAlive(), early = Made.by != null;
+            final android.os.Handler h = new android.os.Handler();
+            h.postDelayed(new Runnable() {
+                int looks;
+
+                @Override public void run() {
+                    if (++looks < 20 && Made.heard == 0) { h.postDelayed(this, 200); return; }
+                    boolean held = Made.heard == 1 && Made.by == android.os.Looper.getMainLooper().getThread();
+                    Log.i("DataTest", "receiver-made " + (held ? "ok" : "FAILED") + " heard=" + Made.heard + " by=" + Made.by);
+                }
+            }, 500);
+            detail = "the sender back " + back + ", the receiver made by then " + early;
+            return back && !early;
+        });
     }
 
     /** A receiver the manifest disables, with Relay's filter: it hears nothing. */
