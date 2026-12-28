@@ -868,6 +868,10 @@ MEGLER_API void mg_tests_drawn_by(const megler_gfx_host *shell) { g_shell_gfx = 
 static const megler_codec_host *g_shell_codec;
 MEGLER_API void mg_tests_decoded_by(const megler_codec_host *shell) { g_shell_codec = shell; }
 
+/* And its PDF files (the pdf_ functions of its drawing: app/Megler/player/PdfHost.cpp, Windows.Data.Pdf), with its drawing. */
+static const megler_gfx_host *g_shell_pdf;
+MEGLER_API void mg_tests_pdf_by(const megler_gfx_host *shell) { g_shell_pdf = shell; }
+
 static MEGLER_CB void *shell_canvas_new(void *user, void *pixels, int width, int height, int stride)
 {
     void *canvas = g_shell_gfx->canvas_new(user, pixels, width, height, stride);
@@ -2618,6 +2622,12 @@ static bool start(const char *apk, const char *android_root)
         cfg.gfx.canvas_new = shell_canvas_new;
         cfg.gfx.canvas_free = shell_canvas_free;
         if (cfg.gfx.canvas_discard) cfg.gfx.canvas_discard = shell_canvas_discard;
+    }
+    if (g_shell_pdf) {
+        cfg.gfx.pdf_open = g_shell_pdf->pdf_open;
+        cfg.gfx.pdf_page = g_shell_pdf->pdf_page;
+        cfg.gfx.pdf_draw = g_shell_pdf->pdf_draw;
+        cfg.gfx.pdf_close = g_shell_pdf->pdf_close;
     }
     cfg.gfx.present = present_canvas;
     cfg.gfx.gl_frame = gl_frame;
