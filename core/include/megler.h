@@ -1765,6 +1765,14 @@ typedef struct megler_gfx_host {
     void (MEGLER_CB *save_layer_paint)(void *user, void *canvas, const float *bounds, const megler_gfx_paint *paint);
     /* Optional: how many of a run's glyphs would be the box that stands for one that no font has (see TEXT above). */
     int (MEGLER_CB *text_missing)(void *user, const uint16_t *text, int count, const megler_gfx_paint *paint, void *typeface);
+    /*
+     * Optional: the shell's OpenGL ES context (an EGLContext), which the WebView's render thread's context shares with, so that
+     * a texture the render thread draws a page into is the shell's to draw by its name (texture_frame's share_handle: the
+     * texture's name, a GLuint as a pointer). NULL: none yet, or the shell cannot share; the WebView's context is then made
+     * without one, and the shell's may be made with the WebView's (mg_java_webview_context). Where this is NULL the WebView's
+     * pictures reach the shell as EGL shares them (EGL_ANGLE_surface_d3d_texture_2d_share_handle), as before.
+     */
+    void *(MEGLER_CB *gl_share_context)(void *user);
 } megler_gfx_host;
 
 /*
