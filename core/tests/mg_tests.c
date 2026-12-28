@@ -15793,18 +15793,32 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
         say("  a hundred signals to a thread whose alternate stack lies below its own: %s", r == 1 ? "no place for one found" : r ? "FAILED" : "handled there");
         CHECK(r == 0 || r == 1);
     }
+    /* And one handled inside a system call the library makes itself on a small stack, its handler stopped by another. */
+    {
+        const long r = FN(lib, long (*)(int), "t_signal_in_call")(60);
+        say("  sixty signals handled inside a system call made on a small stack, each handler stopped by another: %s (%ld)",
+            r == 0 ? "handled on an alternate stack below the thread's own" : r == 1 ? "handled on an alternate stack" : r == 2 ? "not here" : "FAILED", r);
+        CHECK(r >= 0 && r <= 2);
+    }
     /* A thread on a stack of 2 KB, a goroutine's, sent SIGURG by four threads at once: nothing is written below it (its alternate
        stack takes the handler, and all of an interruption). Not looked at where an interruption is a signal of the host's own, whose
        frame the kernel lays below the thread's stack pointer: some kilobytes, and one at a time (host/mg_host_posix.c). */
+    /* And the same thread blocking the signal and letting it through by system calls it makes there: whoever stops it for a signal finds one
+       that it is to take. */
     {
-        const long r = FN(lib, long (*)(int, int), "t_small_stack")(4, 3000);
-        say("  12000 signals to a thread on a stack of 2 KB: its handler ran %ld times, %ld bytes written outside that stack, as far as %ld below it", FN(lib, long (*)(int), "t_small_stack_seen")(0), r,
-            FN(lib, long (*)(int), "t_small_stack_seen")(1));
+        int calls;
+        for (calls = 0; calls < 2; calls++) {
+        const u32 late = mg_signals_late();
+        const long r = FN(lib, long (*)(int, int), calls ? "t_small_stack_calls" : "t_small_stack")(4, 3000);
+        say("  12000 signals to a thread on a stack of 2 KB%s: its handler ran %ld times, %ld bytes written outside that stack, as far as %ld below it; stopped for a signal it had taken or blocked by then %u times",
+            calls ? ", which blocks them and lets them through there" : "", FN(lib, long (*)(int), "t_small_stack_seen")(0), r, FN(lib, long (*)(int), "t_small_stack_seen")(1), (unsigned)(mg_signals_late() - late));
 #if MG_HOST_WINDOWS
         CHECK_INT(r, 0);
+        CHECK_INT(mg_signals_late() - late, 0);
 #else
         CHECK(r >= 0 && FN(lib, long (*)(int), "t_small_stack_seen")(1) < 32768);
 #endif
+        }
     }
     {
         char report[640];
@@ -16164,8 +16178,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     mg_jni_init();
     CHECK_INT(FN(lib, int (*)(void *const *, void *const *), "t_jni_table_in_maps")((void *const *)mg_jni_env(), (void *const *)mg_jni_vm()), 0);
 #if MG_ARCH_X86_64
-    /* System calls of the library's own (x86/mg_patch_x86.c): six of its seven led out to the core, the seventh left. */
-    CHECK_INT(st.svc_sites, 6);
+    /* System calls of the library's own (x86/mg_patch_x86.c): seven of its eight led out to the core, the eighth left. */
+    CHECK_INT(st.svc_sites, 7);
     CHECK_INT(FN(lib, int (*)(void), "t_raw_syscall")(), 0);
     /* Accesses of the thread pointer's segment through a register, Go's and C's initial-exec ones (x86/mg_patch_x86.c):
        nineteen led out to pieces of island, t_fs_left's left; on this thread and a new one, registers and flags kept, a

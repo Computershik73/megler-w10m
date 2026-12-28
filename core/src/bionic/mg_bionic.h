@@ -235,6 +235,8 @@ typedef struct mg_gthread {
     void *altstack_sp;
     u32 altstack_size;
     volatile i32 altstack_in;
+    /* The thread it is telling of a signal just now (mg_libc_misc.c, sig_kick). */
+    struct mg_gthread *sig_kicks;
     /* The look it makes for signals next is that of a thread stopped in the middle of the app's code (mg_libc_misc.c, signals_interrupted). */
     bool sig_cut;
     /* Signals sent to the thread (mg_libc_misc.c, "signals"). */
@@ -455,6 +457,8 @@ static inline bool mg_signals_sent(const mg_gthread *t)
 {
     return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0;
 }
+/* How many threads were stopped in the middle of the app's code for a signal they no longer had (for the tests and the log). */
+u32 mg_signals_late(void);
 /* Whether the calling thread (`t`) has something to look at (mg_signals_check). */
 static inline bool mg_signals_ready(const mg_gthread *t)
 {
