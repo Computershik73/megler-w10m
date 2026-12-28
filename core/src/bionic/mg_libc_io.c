@@ -396,7 +396,12 @@ void mg_fs_configure(const char *package, const char *internal_dir, const char *
     mg_fs_mount("/data/local/tmp", p);
     mg_fs_mount("/tmp", p);
     free(p);
-    mg_strlcpy(g_cwd, g_internal, sizeof(g_cwd));
+    /*
+     * An app's process begins in "/", as every one Android's zygote forks does. It was the app's own folder here, where a path without a slash before it leads
+     * to nothing: a Marmalade game reads its data as "storage/emulated/0/Android/obb/<package>/main.6.<package>.obb" (Lara Croft GO, site report 388: it found
+     * none, and went on without).
+     */
+    mg_strlcpy(g_cwd, "/", sizeof(g_cwd));
     if (!g_space_dir) g_space_dir = mg_strdup(internal_dir);
     /* (The one before is not freed: a thread may be reading it in exec_bit.) */
     g_lib_dir = mg_sprintf("%s/lib/", internal_dir);

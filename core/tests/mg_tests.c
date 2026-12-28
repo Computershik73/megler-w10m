@@ -9321,7 +9321,10 @@ static void test_libc_gaps(const char *scratch)
             CHECK(nftw_("/syscall-files/walk/none", walk_told, 8, 0) == -1 && *errno_() == GE_NOENT && g_walk.count == 0);
             CHECK(ftw_("/syscall-files/walk/none", walk_told3, 8) == -1 && *errno_() == GE_NOENT && g_walk.count == 0);
             /* FTW_CHDIR (8): each file told from inside its directory, the directory the walk began in the one it ends in. */
-            CHECK(getcwd_(home, sizeof(home)) && chdir_("/syscall-files") == 0 && getcwd_(before, sizeof(before)) != NULL);
+            /* A process begins in "/", as every app's on Android: a path without a slash before it is from there ("storage/emulated/0/..." as Marmalade's games write it). */
+            CHECK(getcwd_(home, sizeof(home)) && !strcmp(home, "/"));
+            CHECK((fd = open_("syscall-files/walk/a.txt", 0, 0)) >= 0 && close_(fd) == 0);
+            CHECK(chdir_("/syscall-files") == 0 && getcwd_(before, sizeof(before)) != NULL);
             walk_begin(-1, true, NULL);
             CHECK(nftw_("/syscall-files/walk", walk_told, 8, 8) == 0 && g_walk.count == 7 && !g_walk.bad);
             CHECK(getcwd_(after, sizeof(after)) && !strcmp(before, after) && !strcmp(after, "/syscall-files"));
