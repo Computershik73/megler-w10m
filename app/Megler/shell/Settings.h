@@ -71,7 +71,8 @@ constexpr const char* gles = "megler.gles";
 /// empty: as Windows' theme is.
 constexpr const char* appTheme = "megler.appTheme";
 
-/// A PC's window: "portrait", or "landscape" or empty.
+/// A PC's window: "landscape", or "portrait" or empty, the shape a phone's apps are made for. (An app that asks for
+/// landscape gets a large window whatever is set: ui/PlayerScreen.cpp, turnWindow.)
 constexpr const char* windowShape = "megler.windowShape";
 
 /// Which Google Play services an app starts with (shell/AppPackage.h, serviceApk): "google", Google's own, or "microg",

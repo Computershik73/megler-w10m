@@ -389,7 +389,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     /// Once, and again after the setting changes. Windows does not resize a window before it is shown.
     static void sizeNewWindow() {
         if (platform::isMobile() || platform::isXbox()) return;
-        const bool wide = settings::get(settings::windowShape, "") != "portrait";
+        const bool wide = settings::get(settings::windowShape, "") == "landscape";
         const winrt::hstring shape = wide ? L"landscape" : L"portrait";
         // Not settings.ini: an app's package reads Megler's there too.
         auto kept = winrt::Windows::Storage::ApplicationData::Current().LocalSettings().Values();

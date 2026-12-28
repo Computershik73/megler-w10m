@@ -805,7 +805,7 @@ What differs:
 ## The window
 
 Megler's window on a PC opens the first time in the shape Settings' Window
-says, phone-shaped (500 x 760) or landscape (1280 x 720, the default), then as
+says, phone-shaped (500 x 760, the default) or landscape (1280 x 720), then as
 it was left; a change of that setting reshapes each window once. It is the
 user's to resize, maximize or put in full screen; the running app's surface
 follows it, as an Android app's window follows a freeform window on a
