@@ -144,6 +144,7 @@ public class Main extends Activity {
         } else if (request == AUTH) {
             String url = data == null ? null : data.getDataString();
             Log.i(T, "tab-auth " + (result == RESULT_OK && "meglerauth://done?state=7".equals(url) ? "ok" : "FAILED result=" + result) + " url=" + url);
+            main.postDelayed(() -> Log.i(T, "tab-away " + (moveTaskToBack(true) ? "ok" : "FAILED")), 300);
         }
     }
 

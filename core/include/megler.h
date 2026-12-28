@@ -1940,6 +1940,9 @@ typedef struct megler_display_host {
  *   web_tabs     The browser open_url's web pages open in brings nobody back to the app, as BlackBerry 10's does not: a page an app
  *                opens in a browser's Custom Tab, most of all to sign in, is shown on top of the app then, in the WebView
  *                (megler.BrowserTab). False: open_url has it, as every other page.
+ *   to_back      The app goes to the back by itself (Activity.moveTaskToBack, an intent for the phone's home screen) while the shell
+ *                waits for no Back of its own: the shell puts its window behind, as the phone does with one of its own apps. NULL
+ *                where an app's shell cannot, as on Windows 10 Mobile: the next Back within five seconds is the system's then.
  *   share_text   Text the app shares (ACTION_SEND with EXTRA_TEXT), and its subject or NULL.
  *   install_apk  An APK or a bundle of APKs (megler_bundle_unpack) the app wants installed, a host path the shell can read
  *                (in the app's data folder or the shared storage): what it opens with ACTION_VIEW or
@@ -2092,6 +2095,7 @@ typedef struct megler_system_host {
     void (MEGLER_CB *pointer)(void *user, int shape);
     int (MEGLER_CB *vibrate_at)(void *user, int ms, int strength);
     bool web_tabs;
+    void (MEGLER_CB *to_back)(void *user);
 } megler_system_host;
 
 /*
@@ -2961,13 +2965,13 @@ MEGLER_API void megler_gamepad_axes(int device_id, const float *axes);
 enum { MEGLER_BACK_TAKEN = 0, MEGLER_BACK_LEAVE = 1, MEGLER_BACK_ENDED = 2 };
 MEGLER_API int megler_back(unsigned quiet_ms, unsigned max_ms);
 /*
- * megler_back_answered: as megler_back, and answered (if not NULL) is called once, as soon as the app answers the Back
- * (before quiet_ms is waited out), with MEGLER_BACK_TAKEN (the app took it: a page or a dialog went, or it showed nothing
- * new yet), MEGLER_BACK_LEAVE (it went to the back) or MEGLER_BACK_ENDED (it ended its last activity). The shell's belt
- * Back answers the navigator with it: the navigator takes one answer for each press, and goes home when it is false or
- * when none comes in time.
+ * megler_back_answered: as megler_back, for a shell that has to say soon whether the key is the app's -- BlackBerry 10's navigator takes
+ * one answer for each press of a Classic's Back, waits some 150 ms for it, and goes home where it is false or late. `answered` is
+ * called once, before this returns and on its thread: as soon as the app has gone to the back (MEGLER_BACK_LEAVE), ended its last
+ * activity (MEGLER_BACK_ENDED) or taken the key (MEGLER_BACK_TAKEN: a page or a dialog went); and where by_ms have gone by with none of
+ * these, with MEGLER_BACK_TAKEN. What this returns may be MEGLER_BACK_LEAVE all the same then: the shell puts the app away itself.
  */
-MEGLER_API int megler_back_answered(unsigned quiet_ms, unsigned max_ms, void (*answered)(int verdict, void *user), void *user);
+MEGLER_API int megler_back_answered(unsigned quiet_ms, unsigned max_ms, unsigned by_ms, void (*answered)(int verdict, void *user), void *user);
 /* The touch keyboard's half of text entry, for a Java app: see megler_keyboard_host. Any thread. */
 MEGLER_API void megler_text_commit(const char *utf8);
 MEGLER_API void megler_text_key(int key);

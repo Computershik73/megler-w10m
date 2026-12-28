@@ -1976,6 +1976,27 @@ static MEGLER_CB int system_permission(void *user, const char *group, bool ask)
     return state;
 }
 
+/* megler_back_answered's: how often it was told, what the last time, and how long after `from`. */
+typedef struct back_heard {
+    int times, verdict;
+    u64 from;
+    int after_ms;
+} back_heard;
+static void heard_back(int verdict, void *user)
+{
+    back_heard *h = (back_heard *)user;
+    h->times++;
+    h->verdict = verdict;
+    h->after_ms = (int)((mg_time_monotonic_ns() - h->from) / 1000000ull);
+}
+
+/* The app went to the back by itself (megler_system_host.to_back; webview's run "tab", whose shell is as BlackBerry 10's). */
+static MEGLER_CB void system_to_back(void *user)
+{
+    (void)user;
+    mg_info("shell: the app's window put away");
+}
+
 /* The phone's vibration (megler_system_host.vibrate_at), a line for each time it is asked (the data app's step "vibration"). */
 static MEGLER_CB int system_vibrate_at(void *user, int ms, int strength)
 {
@@ -2500,6 +2521,7 @@ static bool start(const char *apk, const char *android_root)
     cfg.system.vibrate_at = system_vibrate_at;
     /* (webview's run "tab": a shell whose browser brings nobody back to an app, as BlackBerry 10's.) */
     cfg.system.web_tabs = g_webview_app && g_script_count && !strcmp(g_script[0], "tab");
+    if (cfg.system.web_tabs) cfg.system.to_back = system_to_back;
     cfg.system.pointer = system_pointer;
     /* The phone's picker and camera, answered by the test for the pickers app and the WebView's file input (system_pick); any
        other app has none here. */
@@ -3392,17 +3414,28 @@ static int run_hello(void)
      * Back is the app's and the next, a moment later, the system's without reaching the app; then after 150 ms, within the
      * wait. Nothing finished: hidden then, the activity is paused and stopped, shown again started and resumed; and the
      * user's stop takes it down.
+     *
+     * And whoever has to say soon whose the key is (megler_back_answered, a BlackBerry Classic's) hears it once: that it is the
+     * app's, at the time it named, of the first, which has said nothing by then; that the app left, of the second, as soon as it does.
      */
     {
-        int answer = megler_back(400, 10000);
+        back_heard h = { 0, -1, mg_time_monotonic_ns() };
+        int answer = megler_back_answered(400, 10000, 100, heard_back, &h);
         expect_line("I/HelloTest: back 1 handed on for 900 ms", &at, 10);
         CHECK(answer == MEGLER_BACK_TAKEN);
+        CHECK(h.times == 1 && h.verdict == MEGLER_BACK_TAKEN && h.after_ms >= 100 && h.after_ms < 400);
         expect_line("java: the app went to the back with no Back waiting", &at, 10);
-        answer = megler_back(400, 10000);
+        memset(&h, 0, sizeof(h));
+        answer = megler_back_answered(400, 10000, 100, heard_back, &h);
         CHECK(answer == MEGLER_BACK_LEAVE && find_line("I/HelloTest: back 2", at) < 0);
-        answer = megler_back(400, 10000);
+        CHECK(h.times == 1 && h.verdict == MEGLER_BACK_LEAVE);
+        memset(&h, 0, sizeof(h));
+        h.from = mg_time_monotonic_ns();
+        answer = megler_back_answered(400, 10000, 5000, heard_back, &h);
         expect_line("I/HelloTest: back 2 handed on for 150 ms", &at, 10);
         CHECK(answer == MEGLER_BACK_LEAVE && running());
+        CHECK(h.times == 1 && h.verdict == MEGLER_BACK_LEAVE && h.after_ms < 5000);
+        say("  who has to say soon whose Back is heard that the app left after %d ms", h.after_ms);
         say("  Back on the first screen: the app's and then the system's when the app went to the back late, the system's when soon");
         /*
          * A Back the app answers by starting the phone's home screen (ACTION_MAIN with CATEGORY_HOME), as Facebook's sign-in
@@ -9763,7 +9796,7 @@ static int run_app(void)
  * (megler_system_host.web_tabs). It is a screen of Megler's on top of the app's (megler.BrowserTab), the page under a bar of the
  * colour the app asked for; the page's redirect to the app's scheme opens the app's activity for it, and the one that opened
  * the tab has the address, the tab gone; Back closes one, which its caller hears; and an Auth Tab's result is the address it
- * waited for. The phone's browser is asked for none of it.
+ * waited for. The phone's browser is asked for none of it. And the app, sent to the back by itself at the end, is put away by such a shell.
  */
 static int run_webview_tab(void)
 {
@@ -9793,6 +9826,8 @@ static int run_webview_tab(void)
         }
     }
     CHECK(wait_line("I/WebViewTest: tab-auth ok url=meglerauth://done?state=7", 0, 300) >= 0);
+    CHECK(wait_line("java: the app went to the back by itself: the shell puts its window behind", 0, 60) >= 0);
+    CHECK(wait_line("shell: the app's window put away", 0, 10) >= 0);
     CHECK(find_line("java: the app opens ", 0) < 0);
     CHECK(find_line("E/Looper: uncaught exception", 0) < 0);
     return g_failed;

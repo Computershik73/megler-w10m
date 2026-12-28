@@ -467,10 +467,10 @@ void megler_mouse(int what, float x, float y, float amount) { mg_run_mouse(what,
 void megler_input_device(int id, int kind, bool present, const char *name, int vendor, int product) { mg_run_input_device(id, kind, present, name, vendor, product); }
 void megler_device_key(int device_id, int android_keycode, bool down, int meta_state) { mg_run_device_key(device_id, android_keycode, down, meta_state); }
 void megler_gamepad_axes(int device_id, const float *axes) { mg_run_gamepad_axes(device_id, axes); }
-int megler_back(unsigned quiet_ms, unsigned max_ms) { return mg_run_back(quiet_ms, max_ms, NULL, NULL); }
-int megler_back_answered(unsigned quiet_ms, unsigned max_ms, void (*answered)(int verdict, void *user), void *user)
+int megler_back(unsigned quiet_ms, unsigned max_ms) { return mg_run_back(quiet_ms, max_ms, 0, NULL, NULL); }
+int megler_back_answered(unsigned quiet_ms, unsigned max_ms, unsigned by_ms, void (*answered)(int verdict, void *user), void *user)
 {
-    return mg_run_back(quiet_ms, max_ms, answered, user);
+    return mg_run_back(quiet_ms, max_ms, by_ms, answered, user);
 }
 /* Text entry is the Java driver's alone: its framework has the text fields. For any other app these do nothing. */
 void megler_text_commit(const char *utf8) { mg_java_text(utf8); }
