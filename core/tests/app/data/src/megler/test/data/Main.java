@@ -8405,9 +8405,22 @@ public class Main extends Activity {
         @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return rows(u) ? 3 : 0; }
         /** "content://megler.test.sync/config": the file Main's step provider-client-file wrote, read-only (as Google Play services' Chimera configuration); "/Handed.apk", install-provider's. */
         @Override public android.os.ParcelFileDescriptor openFile(android.net.Uri u, String mode) throws java.io.FileNotFoundException {
-            String file = "/config".equals(u.getPath()) ? "provider-config" : "/Handed.apk".equals(u.getPath()) ? "Handed.apk" : null;
+            if ("/Handed.apk".equals(u.getPath())) return slowly(new java.io.File(getContext().getFilesDir(), "Handed.apk"));
+            String file = "/config".equals(u.getPath()) ? "provider-config" : null;
             if (file == null) throw new java.io.FileNotFoundException(String.valueOf(u));
             return android.os.ParcelFileDescriptor.open(new java.io.File(getContext().getFilesDir(), file), android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+        }
+        /** The file's bytes through a pipe, one every tenth of a second: an APK that takes its time to be read. */
+        private static android.os.ParcelFileDescriptor slowly(java.io.File f) throws java.io.FileNotFoundException {
+            try {
+                android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
+                new Thread(() -> {
+                    try (java.io.FileInputStream in = new java.io.FileInputStream(f); java.io.OutputStream out = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
+                        for (int b; (b = in.read()) >= 0; Thread.sleep(100)) { out.write(b); out.flush(); }
+                    } catch (Exception e) { Log.w("DataTest", "slowly: " + e); }
+                }, "slowly").start();
+                return pipe[0];
+            } catch (java.io.IOException e) { throw new java.io.FileNotFoundException(String.valueOf(e)); }
         }
     }
 
@@ -16615,12 +16628,18 @@ public class Main extends Activity {
             return id > 0 && names.length == 3;
         });
         // An APK of a provider's, as a browser opens its download through androidx's FileProvider: copied out of the provider on
-        // a thread of its own, and the copy handed over (the last the test hears of).
+        // a thread of its own, and the copy handed over (the last the test hears of). And an app that ends its process right
+        // after it asked, as Bilibili's updater does (issue #166), has it handed over first: what killProcess waits for.
         step("install-provider", () -> {
             try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "Handed.apk"))) { o.write(new byte[] { 'P', 'K', 3, 4 }); }
+            long at = android.os.SystemClock.uptimeMillis();
             startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW)
                     .setDataAndType(android.net.Uri.parse("content://megler.test.sync/Handed.apk"), "application/vnd.android.package-archive"));
-            return true;
+            long asked = android.os.SystemClock.uptimeMillis() - at;
+            Class.forName("megler.Installs").getMethod("settle").invoke(null);
+            long handed = android.os.SystemClock.uptimeMillis() - at;
+            detail = "asked in " + asked + " ms, handed over after " + handed;
+            return handed >= 300 && handed < 60000;
         });
         // A session left open when the process ends is the app's again at its next run, as Android keeps one: Google Play goes
         // on with its session when it starts anew (TikTok Lite's feature module failed when it found none, issue #6). The first

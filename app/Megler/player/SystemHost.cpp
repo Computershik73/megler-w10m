@@ -188,10 +188,14 @@ void askInstall(const std::wstring& path, const std::string& file) {
     });
 }
 
+/// How many of the app's APKs are on their way to Megler's installer: copied, or Megler being opened on them (handingOver).
+std::atomic<int> gHandingOver{0};
+
 /// Megler opened on `file` of the shared folder's incoming\, which the app of this package has put there.
 void openInstall(const std::string& file) {
     const std::wstring uri = appPackage::linkScheme() + L":install?name=" + escaped(file);
-    onUi([uri] { openIn(meglerFamilyName(), uri, nullptr); });
+    gHandingOver++;
+    onUi([uri] { openIn(meglerFamilyName(), uri, [](bool) { gHandingOver--; }); });
 }
 
 bool installFolderThunk(void*, const char* hostPath, const char* name) {
@@ -211,7 +215,11 @@ bool installApkThunk(void*, const char* hostPath, const char* name) {
         return true;
     }
     // An app's own package: the APK to the shared folder's incoming\, then Megler opened on it.
+    gHandingOver++;
     std::thread([path, file = narrow(sharedApks::handedName(widen(file)))] {
+        struct Done {
+            ~Done() { gHandingOver--; }
+        } done;
         const std::wstring shared = appPackage::sharedFolder();
         if (shared.empty()) {
             shellLog::write("system: no shared folder to hand " + file + " to Megler through");
@@ -469,6 +477,8 @@ int askUser(const std::string& title, const std::string& message, const std::vec
 }
 
 std::wstring meglerFamilyName() { return appPackage::meglerFamilyName(); }
+
+bool handingOver() { return gHandingOver > 0; }
 
 void openMegler(const std::wstring& what) { openIn(meglerFamilyName(), appPackage::linkScheme() + L":" + what, nullptr); }
 

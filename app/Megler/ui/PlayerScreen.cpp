@@ -483,7 +483,10 @@ public:
         if (ended && menuShown_) showMenu(false);
         if (settingsShown_ && settings_) settings_->refresh();
         if (ended && exitWhenEnded_) {
-            closeMegler();
+            // (Not before an APK the app handed over last is with Megler's installer; half a minute at most.)
+            const auto now = std::chrono::steady_clock::now();
+            if (endedAt_ == std::chrono::steady_clock::time_point{}) endedAt_ = now;
+            if (!systemHost::handingOver() || now - endedAt_ > std::chrono::seconds(30)) closeMegler();
             return;
         }
         if (ended && !endShown_) showEnd(snap);
@@ -2678,6 +2681,7 @@ private:
     bool settingsShown_ = false; // an app's own package: its settings are over the menu
     bool endShown_ = false;
     bool exitWhenEnded_ = false; // the app ended its last activity with Back in its own package, or the flag ui-quit stopped it
+    std::chrono::steady_clock::time_point endedAt_{}; // when it was seen to have ended so
     bool backLeaves_ = false;    // the app went to the back with the last Back: it is the system's
     double lastWidth_ = 0, lastHeight_ = 0;                     // the panel's size as last looked at (waitForShape)
     std::chrono::steady_clock::time_point shapeSince_{}, waitingSince_{}; // since when it is that; since when it is looked at

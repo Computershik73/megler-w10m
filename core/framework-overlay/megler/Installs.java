@@ -77,6 +77,43 @@ public final class Installs {
         return path.endsWith(".apk") || path.endsWith(".apks") || path.endsWith(".xapk");
     }
 
+    /*
+     * The APKs an app has handed over that are still being copied for Megler's installer. On Android the system's installer has the
+     * request from startActivity on, and reads the APK itself, whatever becomes of the app; here the app's own process copies it,
+     * and one that ends its process at once took the copy along: Bilibili's updater asks and calls killProcess two milliseconds
+     * later, and nothing was installed (issue #166). So such an end waits for them: Process.killProcess asks settle, and exit
+     * runs it as a shutdown hook.
+     */
+    private static final Object sHandingLock = new Object();
+    private static int sHanding;
+    private static boolean sHooked;
+
+    private static void handing(boolean begins) {
+        synchronized (sHandingLock) {
+            sHanding += begins ? 1 : -1;
+            sHandingLock.notifyAll();
+            if (!begins || sHooked) return;
+            sHooked = true;
+        }
+        try {
+            Runtime.getRuntime().addShutdownHook(new Thread(Installs::settle, "Megler install settle"));
+        } catch (IllegalStateException e) { /* (the process is ending already) */ }
+    }
+
+    /** The app's process is about to end: every APK it has handed over is with Megler's installer when this returns, or two minutes have passed. */
+    public static void settle() {
+        long until = android.os.SystemClock.uptimeMillis() + 120000;
+        boolean interrupted = false;
+        synchronized (sHandingLock) {
+            if (sHanding == 0) return;
+            android.util.Log.i("Megler", "install: the app ends its process: the APK it handed over is copied for Megler's installer first");
+            for (long left; sHanding > 0 && (left = until - android.os.SystemClock.uptimeMillis()) > 0; ) {
+                try { sHandingLock.wait(left); } catch (InterruptedException e) { interrupted = true; }
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+
     /** Hands the APK of an install intent to Megler, off the main thread when it is to be copied out of a provider. */
     public static void install(final Context from, Intent i) {
         final Uri u = i.getData();
@@ -85,24 +122,29 @@ public final class Installs {
             Native.installApk(path, new File(path).getName());
             return;
         }
+        handing(true);
         new Thread(() -> {
-            String name = nameOf(u);
-            File dir = new File(sessions(from), HANDED + System.nanoTime());
-            dir.mkdirs();
-            File out = new File(dir, name);
-            try (InputStream in = from.getContentResolver().openInputStream(u); OutputStream o = new FileOutputStream(out)) {
-                if (in == null) throw new java.io.FileNotFoundException(u.toString());
-                byte[] buf = new byte[1 << 16];
-                for (int n; (n = in.read(buf)) > 0;) o.write(buf, 0, n);
-            } catch (Exception e) {
-                android.util.Log.w("Megler", "install: " + u + " could not be read: " + e);
-                deleteTree(dir);
-                return;
-            }
-            // (Given by its path, the copy is still to be read when this returns: the next run's sweep takes it.)
-            if (Native.installFolder(dir.getPath(), name)) deleteTree(dir);
-            else Native.installApk(out.getPath(), name);
+            try { copyAndHand(from, u); } finally { handing(false); }
         }, "Megler install").start();
+    }
+
+    private static void copyAndHand(Context from, Uri u) {
+        String name = nameOf(u);
+        File dir = new File(sessions(from), HANDED + System.nanoTime());
+        dir.mkdirs();
+        File out = new File(dir, name);
+        try (InputStream in = from.getContentResolver().openInputStream(u); OutputStream o = new FileOutputStream(out)) {
+            if (in == null) throw new java.io.FileNotFoundException(u.toString());
+            byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0;) o.write(buf, 0, n);
+        } catch (Exception e) {
+            android.util.Log.w("Megler", "install: " + u + " could not be read: " + e);
+            deleteTree(dir);
+            return;
+        }
+        // (Given by its path, the copy is still to be read when this returns: the next run's sweep takes it.)
+        if (Native.installFolder(dir.getPath(), name)) deleteTree(dir);
+        else Native.installApk(out.getPath(), name);
     }
 
     /** A file's name for a content:// URI: its last part, made an .apk's when it has no such ending. */

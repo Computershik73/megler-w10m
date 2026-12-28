@@ -5806,6 +5806,15 @@ What a Java app asks of the phone beyond its window goes to the shell through
   browser's download or an app store sends one.
   - A file:// APK is handed over as it is. A content:// one, such as an
     androidx `FileProvider`'s, is first copied into the app's cache.
+  - An app may end its process at once after it asked, as Bilibili's updater
+    does (`killProcess` two milliseconds after `startActivity`, issue #166):
+    on Android the installer is another process and reads the APK itself.
+    Here the copy went with the app and nothing was installed. So such an
+    end waits until the APK is with Megler's installer, two minutes at most
+    (`Installs.settle`: `Process.killProcess` asks it, `exit` runs it as a
+    shutdown hook), and the package's process does not close before Windows
+    has opened Megler on it (`systemHost::handingOver`). The data app's step
+    `install-provider` hands over an APK its provider gives slowly.
   - A `PackageInstaller` session is real as far as the app sees it. The files
     written into it are kept in a folder of the app's cache. Committed, it
     hands over its one APK under the app's package name (`<package>.apk`; the
