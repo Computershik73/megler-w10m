@@ -681,7 +681,7 @@
   "settings.thanks.zemonkamin": "L'installation des applications à la manière du Store, au-delà de la limite de Windows de 20 packages de développeur",
   "settings.thanks.a7ex": "TikTok Lite sur un Lumia 830, son et dessin plus rapides, et moins de mémoire sur les téléphones à 1 Go",
   "settings.thanks.pedro": "Megler sur Xbox : l'affichage, la connexion au Device Portal et la reprise après la perte du périphérique graphique ; le son des jeux sans coupures",
-  "settings.thanks.airisu": "Megler sur les PC ARM64 : les exceptions C++ avec l'authentification des pointeurs",
+  "settings.thanks.airisu": "Megler sur les PC ARM64, où les exceptions C++ le fermaient ; des fenêtres qui s'ouvrent comme on les a laissées, et de grandes",
   "settings.thanks.starkka": "L'environnement d'exécution d'Android 9 (ART) dans Megler : son JIT et les applis compilées à l'avance",
   "settings.thanks.benli": "Un sélecteur de fichiers Android pour les applications, et les images des pages web quand la mémoire manque",
   "settings.thanks.testers": "Testeurs",

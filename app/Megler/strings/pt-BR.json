@@ -681,7 +681,7 @@
   "settings.thanks.zemonkamin": "Instalação de apps do jeito da Loja, além do limite do Windows de 20 pacotes de desenvolvedor",
   "settings.thanks.a7ex": "TikTok Lite num Lumia 830, som e desenho mais rápidos e menos memória em telefones com 1 GB",
   "settings.thanks.pedro": "Megler no Xbox: a imagem, o login no Device Portal e a recuperação após a perda do dispositivo gráfico; som dos jogos sem falhas",
-  "settings.thanks.airisu": "Megler em PCs ARM64: exceções de C++ com autenticação de ponteiros",
+  "settings.thanks.airisu": "Megler em PCs ARM64, onde exceções de C++ o encerravam; janelas que abrem como foram deixadas, e janelas grandes",
   "settings.thanks.starkka": "O runtime do próprio Android 9 (ART) no Megler: seu JIT e apps compilados antecipadamente",
   "settings.thanks.benli": "Um seletor de arquivos do Android para os apps e as imagens das páginas da web quando falta memória",
   "settings.thanks.testers": "Testadores",
