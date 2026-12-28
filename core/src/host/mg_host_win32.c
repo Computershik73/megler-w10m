@@ -1461,8 +1461,8 @@ struct mg_thread {
     bool landed;                       /* it runs what it was sent to, `was` what it left: written and read by the thread alone */
     CONTEXT was;
 #if !defined(_M_ARM)
-    /* The alternate stack it was landed on, 0 where it was landed below where it was; and the TEB's words of its stack while
-       they say that one (interrupt_landing). */
+    /* The alternate stack it was landed on, 0 where it was landed below where it was (or the stack it is on there, where the TEB does not
+       name it); and the TEB's words of its stack while they say that one (interrupt_landing). */
     mg_addr landed_lo, landed_hi;
     mg_stack_told landed_was;
 #endif
@@ -3204,9 +3204,34 @@ bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags)
     return true;
 }
 
+#if !defined(_M_ARM)
+/* The stretch of accessible memory around an address of the calling thread's stack, no more than STACK_AROUND of it below. */
+#define STACK_AROUND ((mg_addr)1 << 20)
+static void stack_around(mg_addr at, mg_addr *lo, mg_addr *hi)
+{
+    MEMORY_BASIC_INFORMATION m;
+    mg_addr p, from = 0;
+    *lo = *hi = 0;
+    if (!VirtualQuery((void *)at, &m, sizeof(m)) || m.State != MEM_COMMIT) return;
+    *hi = (mg_addr)m.BaseAddress + m.RegionSize;
+    p = (mg_addr)m.AllocationBase;
+    if (at - p > STACK_AROUND) p = (at - STACK_AROUND) & ~(mg_addr)4095;
+    while (p <= at && VirtualQuery((void *)p, &m, sizeof(m)) && m.RegionSize) {
+        const bool ours = m.State == MEM_COMMIT && !(m.Protect & (PAGE_GUARD | PAGE_NOACCESS));
+        if (!ours) from = 0;
+        else if (!from) from = p;
+        p = (mg_addr)m.BaseAddress + m.RegionSize;
+    }
+    *lo = from ? from : at & ~(mg_addr)4095;
+}
+#endif
+
 static void interrupt_landing(mg_thread *t)
 {
     ULONG_PTR arg = (ULONG_PTR)t;
+#if !defined(_M_ARM)
+    const NT_TIB *const tib = (const NT_TIB *)NtCurrentTeb();
+#endif
     /* The patcher's word for a register (mg_guest_scratch_where): the thread may have been stopped in the middle of a piece
        of island that keeps one there, and what it runs here may use the word too. */
     void *scratch = scratch_word();
@@ -3225,6 +3250,14 @@ static void interrupt_landing(mg_thread *t)
      * the handler of the exception tells it the thread's own again. (Not on a phone, whose RtlRaiseException has its room
      * in its frame.)
      */
+    /*
+     * And where it was landed below where it was, on a stack the TEB does not name: in a signal's handler run inside a system call
+     * that a library makes by itself (Go's, on a goroutine's stack), the TEB says the stack the core makes such calls on
+     * (x86/mg_patch_x86.c), and the handler is on the thread's alternate one. The probe went down from the first's end, into its
+     * guard page: WhatsApp on a PC, in one start of some.
+     */
+    if (!t->landed_hi && ((mg_addr)&arg < (mg_addr)tib->StackLimit || (mg_addr)&arg >= (mg_addr)tib->StackBase))
+        stack_around((mg_addr)&arg, &t->landed_lo, &t->landed_hi);
     if (t->landed_hi) mg_thread_stack_tell((void *)t->landed_lo, (void *)t->landed_lo, (void *)t->landed_hi, &t->landed_was);
 #endif
     RaiseException(EXCEPTION_MEGLER_RESUME, 0, 1, &arg);
