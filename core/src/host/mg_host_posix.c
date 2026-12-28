@@ -1516,6 +1516,22 @@ u64 mg_mem_available(void)
     return g_available_probe ? g_available_probe() : 0;
 }
 
+/* (The mark is the system's own, pageout_lo of /proc/vm/stats on a BlackBerry Leap; what is available is its vmem_avail, the size of /proc.) */
+#define QNX_APPS_END_BELOW ((u64)150 << 20)
+static u64 (*g_room_probe)(void);
+void mg_mem_set_room_probe(u64 (*room)(void)) { g_room_probe = room; }
+u64 mg_mem_room(void)
+{
+    if (g_room_probe) return g_room_probe();
+#if defined(__QNXNTO__)
+    {
+        const u64 available = qnx_available();
+        if (available) return available > QNX_APPS_END_BELOW ? available - QNX_APPS_END_BELOW : 0;
+    }
+#endif
+    return ~(u64)0;
+}
+
 u64 mg_mem_physical(void)
 {
 #if defined(__QNXNTO__)
@@ -7996,6 +8012,39 @@ static int prefix_of(const struct sockaddr *mask, int family)
 }
 
 /* The name servers of /etc/resolv.conf, in its order, each once. */
+#if defined(__QNXNTO__)
+/*
+ * QNX keeps what resolv.conf would say in a string of the system's (confstr(_CS_RESOLVE), as getconf prints it): its lines in one, a space written as `_` --
+ * "nameserver_192.168.31.1", "domain_x_nameserver_10.0.0.1". BlackBerry 10 has it of the network in use, and an app may read it.
+ */
+int mg_net_dns_servers(char (*out)[48], int max)
+{
+    char all[1024], *p, *next;
+    int n = 0, i;
+    bool named = false;
+    all[0] = 0;
+    confstr(_CS_RESOLVE, all, sizeof(all));
+    all[sizeof(all) - 1] = 0;
+    for (p = all; p && *p && n < max; p = next) {
+        unsigned char probe[16];
+        bool seen = false;
+        const size_t len = strcspn(p, "_ \t\r\n");
+        next = p[len] ? p + len + 1 : NULL;
+        p[len] = 0;
+        if (!*p) continue;
+        if (!strcmp(p, "nameserver")) {
+            named = true;
+            continue;
+        }
+        if (named && strlen(p) < sizeof(out[0]) && (inet_pton(AF_INET, p, probe) == 1 || inet_pton(AF_INET6, p, probe) == 1)) {
+            for (i = 0; i < n && !seen; i++) seen = !strcmp(out[i], p);
+            if (!seen) mg_strlcpy(out[n++], p, sizeof(out[0]));
+        }
+        named = false;
+    }
+    return n;
+}
+#else
 int mg_net_dns_servers(char (*out)[48], int max)
 {
     char line[256];
@@ -8018,6 +8067,31 @@ int mg_net_dns_servers(char (*out)[48], int max)
     fclose(f);
     return n;
 }
+#endif
+
+#if defined(__QNXNTO__)
+/* What an interface of BlackBerry 10's is, by its driver's name (the order the phone prefers them in: priority of /pps/services/networking/status_public). */
+static int kind_of_driver(const char *name)
+{
+    static const struct { const char *begins; int kind; } known[] = {
+        { "bcm", MG_IF_WIFI }, { "tiw", MG_IF_WIFI }, { "wlan", MG_IF_WIFI }, { "ath", MG_IF_WIFI }, { "msm", MG_IF_CELLULAR }, { "bb", MG_IF_CELLULAR },
+        { "ppp", MG_IF_CELLULAR }, { "asix", MG_IF_ETHERNET }, { "smsc", MG_IF_ETHERNET }, { "ecm", MG_IF_ETHERNET }, { "ncm", MG_IF_ETHERNET },
+        { "rndis", MG_IF_ETHERNET }, { "ipsec", MG_IF_TUNNEL }, { "openvpn", MG_IF_TUNNEL }, { "anyconnect", MG_IF_TUNNEL },
+    };
+    size_t i;
+    for (i = 0; i < MG_COUNT(known); i++)
+        if (!strncmp(name, known[i].begins, strlen(known[i].begins))) return known[i].kind;
+    return -1;
+}
+
+/* A link's own IPv6 address as the kernel hands it out has the interface's number in its second pair of bytes (KAME's way): a scope's, not the address's. */
+static void scope_taken_out(struct sockaddr_in6 *a)
+{
+    if (a->sin6_addr.s6_addr[0] != 0xfe || (a->sin6_addr.s6_addr[1] & 0xc0) != 0x80 || !(a->sin6_addr.s6_addr[2] | a->sin6_addr.s6_addr[3])) return;
+    if (!a->sin6_scope_id) a->sin6_scope_id = (uint32_t)a->sin6_addr.s6_addr[2] << 8 | a->sin6_addr.s6_addr[3];
+    a->sin6_addr.s6_addr[2] = a->sin6_addr.s6_addr[3] = 0;
+}
+#endif
 
 static int interfaces_now(mg_netif *out, int max)
 {
@@ -8045,6 +8119,9 @@ static int interfaces_now(mg_netif *out, int max)
                 else if (!strncmp(ifa->ifa_name, "rmnet", 5) || !strncmp(ifa->ifa_name, "wwan", 4)) f->kind = MG_IF_CELLULAR;
                 else if (!strncmp(ifa->ifa_name, "tun", 3) || !strncmp(ifa->ifa_name, "tap", 3) || !strncmp(ifa->ifa_name, "sit", 3)) f->kind = MG_IF_TUNNEL;
                 else f->kind = MG_IF_OTHER;
+#if defined(__QNXNTO__)
+                if (kind_of_driver(ifa->ifa_name) >= 0) f->kind = kind_of_driver(ifa->ifa_name);
+#endif
                 if (ifa->ifa_flags & IFF_UP) f->flags |= MG_IFF_UP;
                 if (ifa->ifa_flags & IFF_RUNNING) f->flags |= MG_IFF_RUNNING;
                 if (ifa->ifa_flags & IFF_MULTICAST) f->flags |= MG_IFF_MULTICAST;
@@ -8076,6 +8153,9 @@ static int interfaces_now(mg_netif *out, int max)
         } else if (f->naddrs < MG_NETIF_ADDRS) {
 #endif
             mg_sockaddr a;
+#if defined(__QNXNTO__)
+            if (ifa->ifa_addr->sa_family == AF_INET6) scope_taken_out((struct sockaddr_in6 *)ifa->ifa_addr);
+#endif
             addr_from_native(ifa->ifa_addr, ifa->ifa_addr->sa_family == AF_INET6 ? sizeof(struct sockaddr_in6) : sizeof(struct sockaddr_in), &a);
             if (!a.family) continue;
             f->addrs[f->naddrs].addr = a;

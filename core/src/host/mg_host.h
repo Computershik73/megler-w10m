@@ -300,6 +300,14 @@ MG_HOSTAPI u64 mg_mem_available(void);
  */
 MG_HOSTAPI u64 mg_mem_physical(void);
 MG_HOSTAPI void mg_mem_set_available_probe(u64 (MG_HOSTCB *available)(void));
+/*
+ * How much more memory may be taken before the system ends an app for want of it, where all programs share the machine's and the
+ * system does that by a mark of its own: BlackBerry 10's home screen, with less than 150 MB of the phone's available, whoever took
+ * them. ~0 where no such thing is known, and the app's own limit is all there is (mg_mem_limit). One question to the system, some
+ * tens of microseconds. A test may set what it says.
+ */
+MG_HOSTAPI u64 mg_mem_room(void);
+MG_HOSTAPI void mg_mem_set_room_probe(u64 (MG_HOSTCB *room)(void));
 /* The page faults the process has taken so far, the soft and the hard together; 0 where the host does not say. */
 MG_HOSTAPI u64 mg_mem_page_faults(void);
 /*

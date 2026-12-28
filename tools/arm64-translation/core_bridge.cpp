@@ -779,6 +779,8 @@ void CoreBridge::bindHost(GuestImports& imports) {
         status.dwLength = sizeof(status);
         return GlobalMemoryStatusEx(&status) ? status.ullTotalPhys : 0;
     });
+    // No room of the machine's own that Windows ends an app by is known.
+    imports.bind("mg_mem_room", [](const auto&) -> Address { return ~Address{0}; });
     imports.bind("mg_mem_set_probe", [](const auto& a) {
         if (a[0] || a[1])
             throw std::runtime_error("guest memory probe callbacks are unavailable");

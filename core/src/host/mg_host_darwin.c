@@ -990,6 +990,9 @@ void mg_mem_set_available_probe(u64 (*available)(void)) { g_available_probe = av
 u64 mg_mem_available(void) { return g_available_probe ? g_available_probe() : mg_sys_available(); }
 /* (Not beside a test's probe, whose machine is another one.) */
 u64 mg_mem_physical(void) { return g_available_probe ? 0 : mg_sys_physical_memory(); }
+static u64 (*g_room_probe)(void);
+void mg_mem_set_room_probe(u64 (*room)(void)) { g_room_probe = room; }
+u64 mg_mem_room(void) { return g_room_probe ? g_room_probe() : ~(u64)0; }
 
 /* (Linux overcommits: no commit charge of the process's to say.) */
 bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes)

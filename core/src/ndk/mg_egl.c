@@ -8737,6 +8737,20 @@ bool mg_egl_gpu_memory(u32 *used_mb, u32 *budget_mb) { return g_d3d_device && mg
 
 /* ------------------------------------------------------ external textures */
 
+/*
+ * What the OpenGL ES that is current has of how pixels are taken from memory: 2 all of 3.0's (a buffer to take them from, rows longer than the picture, what is skipped),
+ * 1 the rows and what is skipped alone (2.0 with GL_EXT_unpack_subimage), 0 neither. To ask for what is not there, or to set it, is an error (GL_INVALID_ENUM) that whoever asks
+ * for errors next is told: a BlackBerry's 2.0 had every film's frame said not to have come, and it was not shown (codec-gl of the data app).
+ */
+static int unpack_kinds(void)
+{
+    typedef const char *(*fn_get_string)(u32);
+    fn_get_string string = A(fn_get_string, "glGetString");
+    const char *version = string ? string(0x1F02) : NULL;                 /* GL_VERSION */
+    if (!version || strncmp(version, "OpenGL ES 2", 11)) return 2;
+    return has_ext(string(0x1F03), "GL_EXT_unpack_subimage") ? 1 : 0;     /* GL_EXTENSIONS */
+}
+
 static bool external_upload(u32 external, u32 *helper, void **image, int *helper_w, int *helper_h, const u8 *rgba, int w, int h)
 {
     enum {
@@ -8774,17 +8788,25 @@ static bool external_upload(u32 external, u32 *helper, void **image, int *helper
     fn_error error = A(fn_error, "glGetError");
     i32 was_2d = 0, was_external = 0, was_buffer = 0, was_row = 0, was_skip_rows = 0, was_skip_pixels = 0, was_alignment = 4;
     bool ok = true;
+    int kinds;
     if (!get || !gen || !bind || !param || !storei || !tex_image || !sub_image || !create_image || !target || !current || !rgba || w <= 0 || h <= 0) return false;
+    /* (What the app's own calls left to be asked for goes first, as Android's GLConsumer has it: it is not this frame's.) */
+    if (error) for (kinds = 0; kinds < 16 && error(); kinds++) { }
+    kinds = unpack_kinds();
     get(BINDING_2D, &was_2d);
-    get(UNPACK_BUFFER_BINDING, &was_buffer);
-    get(UNPACK_ROW_LENGTH, &was_row);
-    get(UNPACK_SKIP_ROWS, &was_skip_rows);
-    get(UNPACK_SKIP_PIXELS, &was_skip_pixels);
+    if (kinds > 1) get(UNPACK_BUFFER_BINDING, &was_buffer);
+    if (kinds > 0) {
+        get(UNPACK_ROW_LENGTH, &was_row);
+        get(UNPACK_SKIP_ROWS, &was_skip_rows);
+        get(UNPACK_SKIP_PIXELS, &was_skip_pixels);
+    }
     get(UNPACK_ALIGNMENT, &was_alignment);
     if (was_buffer && bind_buffer) bind_buffer(UNPACK_BUFFER, 0);
-    storei(UNPACK_ROW_LENGTH, 0);
-    storei(UNPACK_SKIP_ROWS, 0);
-    storei(UNPACK_SKIP_PIXELS, 0);
+    if (kinds > 0) {
+        storei(UNPACK_ROW_LENGTH, 0);
+        storei(UNPACK_SKIP_ROWS, 0);
+        storei(UNPACK_SKIP_PIXELS, 0);
+    }
     storei(UNPACK_ALIGNMENT, 4);
     if (!*helper || *helper_w != w || *helper_h != h) {
         static const EGLint none[] = { NONE };
@@ -8824,9 +8846,11 @@ static bool external_upload(u32 external, u32 *helper, void **image, int *helper
         }
     }
     bind(TEXTURE_2D, (u32)was_2d);
-    storei(UNPACK_ROW_LENGTH, was_row);
-    storei(UNPACK_SKIP_ROWS, was_skip_rows);
-    storei(UNPACK_SKIP_PIXELS, was_skip_pixels);
+    if (kinds > 0) {
+        storei(UNPACK_ROW_LENGTH, was_row);
+        storei(UNPACK_SKIP_ROWS, was_skip_rows);
+        storei(UNPACK_SKIP_PIXELS, was_skip_pixels);
+    }
     storei(UNPACK_ALIGNMENT, was_alignment);
     if (was_buffer && bind_buffer) bind_buffer(UNPACK_BUFFER, (u32)was_buffer);
     return ok;

@@ -553,9 +553,8 @@ static long g_sysconf(int name)
         return (long)((limit ? limit : 1024ull * 1024 * 1024) / MG_PAGE);
     }
     case 0x0063: {                                 /* _SC_AVPHYS_PAGES */
-        u64 limit = mg_mem_told(), used = mg_mem_usage();
-        if (!limit) limit = 1024ull * 1024 * 1024;
-        return (long)((limit > used ? limit - used : 0) / MG_PAGE);
+        const u64 limit = mg_mem_told();
+        return (long)(mg_mem_told_free(limit ? limit : 1024ull * 1024 * 1024) / MG_PAGE);
     }
     case 0x0047: case 0x0048: return 1024;         /* _SC_GETGR_R_SIZE_MAX, _SC_GETPW_R_SIZE_MAX */
     case 0x004C: return 8192;                      /* _SC_THREAD_STACK_MIN */
@@ -4806,12 +4805,12 @@ static gulong sysinfo_bytes(u64 n)
 /* sysinfo: the uptime, the memory the app may use and what is free of it. */
 static int g_sysinfo(g_sysinfo_buf *out)
 {
-    u64 limit = mg_mem_told(), used = mg_mem_usage();
+    u64 limit = mg_mem_told();
     if (!limit) limit = 2048ull << 20;
     memset(out, 0, sizeof(*out));
     out->uptime = (glong)(mg_time_monotonic_ns() / 1000000000ull);
     out->totalram = sysinfo_bytes(limit);
-    out->freeram = sysinfo_bytes(limit > used ? limit - used : 0);
+    out->freeram = sysinfo_bytes(mg_mem_told_free(limit));
     out->procs = 1;
     out->mem_unit = 1;
     return 0;
