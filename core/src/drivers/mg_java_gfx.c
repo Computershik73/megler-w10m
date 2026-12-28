@@ -2586,7 +2586,7 @@ N(G_bmDecode)
 }
 
 /*
- * PDF files (megler.Pdf, for android.graphics.pdf.PdfRenderer): the shell's pages.
+ * PDF files (megler.Pdf, for android.graphics.pdf.PdfRenderer): the shell's pages. (Where it has none, megler.Pdfium's, whose natives are its own library's.)
  *
  * (byte[] data, byte[] password, ended by a zero, or null, int[] out) -> long: how many pages in `out`; 0, and why.
  */
@@ -2599,7 +2599,7 @@ N(Pdf_open)
     if (!out) return;
     out[0] = 2;
     if (!G.pdf_open || !G.pdf_page || !G.pdf_draw || !G.pdf_close) {
-        mg_note_once("gfx: the app opens a PDF file, and this shell shows none");
+        mg_note_once("gfx: the app opens a PDF file, and this shell shows none: Megler's Android does, where it has PDFium");
         return;
     }
     if (data) GFX(pdf = G.pdf_open(G.user, data, (size_t)length_of(c->args[0].l), (const char *)password, &pages, &why));
@@ -7554,9 +7554,9 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "bmDecode", "([BIII[IZ)J", G_bmDecode },
     { "megler/Gfx", "bmDecodePart", "([BII[I)J", G_bmDecodePart },
     { "megler/Pdf", "open", "([B[B[I)J", Pdf_open },
-    { "megler/Pdf", "page", "(JI[F)Z", Pdf_page },
+    { "megler/Pdf", "size", "(JI[F)Z", Pdf_page },
     { "megler/Pdf", "draw", "(JI[FJ)Z", Pdf_draw },
-    { "megler/Pdf", "close", "(J)V", Pdf_close },
+    { "megler/Pdf", "shut", "(J)V", Pdf_close },
     { "megler/Gfx", "bmCompress", "(JII)[B", G_bmCompress },
     { "megler/Gfx", "bmCopy", "(JIIII[FZ)J", G_bmCopy },
     { "megler/Gfx", "cvNew", "(J)J", G_cvNew },

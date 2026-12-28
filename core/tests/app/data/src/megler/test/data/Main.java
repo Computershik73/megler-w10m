@@ -3402,6 +3402,7 @@ public class Main extends Activity {
         step("animated-pictures", () -> (detail = Pictures.decoded()).equals(Pictures.DECODED));
         step("movie", () -> (detail = Pictures.movie()).equals(Pictures.movieWanted()));
         step("pdf-pages", () -> (detail = Pictures.pages(this)).equals(Pictures.PAGES));
+        step("pdfium", () -> (detail = Pictures.pdfium(this)).equals(Pictures.PDFIUM) || detail.equals("not here"));
         step("sound-effects", () -> (detail = Sounds.effects(this)).equals(Sounds.EFFECTS));
         step("apk-optimization", () -> {
             Object info = Class.forName("dalvik.system.ApplicationRuntime")

@@ -105,7 +105,7 @@ public final class PdfRenderer implements AutoCloseable {
      * parallel use.
      */
     final static Object sPdfiumLock = new Object();
-    /* Megler: the pages are the shell's (megler.Pdf: Windows' own reader of PDF files) in place of pdfium's. */
+    /* Megler: the pages are the shell's (megler.Pdf: Windows' own reader of PDF files) in place of pdfium's, where it has any. */
 
     private final CloseGuard mCloseGuard = CloseGuard.get();
 
@@ -154,7 +154,7 @@ public final class PdfRenderer implements AutoCloseable {
 
         final int[] out = new int[1];
         synchronized (sPdfiumLock) {
-            mNativeDocument = megler.Pdf.open(read(input, size), null, out);
+            mNativeDocument = megler.Pdf.byDescriptor() ? megler.Pdf.open(input.getFd(), size, null, out) : megler.Pdf.open(read(input, size), null, out);
         }
         if (mNativeDocument == 0) {
             mInput = null;
@@ -210,7 +210,7 @@ public final class PdfRenderer implements AutoCloseable {
         throwIfClosed();
 
         synchronized (sPdfiumLock) {
-            return true;                    /* (Windows does not say what the file prefers; pdfium says so where it does not) */
+            return megler.Pdf.scales(mNativeDocument);
         }
     }
 
@@ -468,7 +468,7 @@ public final class PdfRenderer implements AutoCloseable {
         private Bitmap part(float[] part, int w, int h) {
             final Bitmap b = Bitmap.createBitmap(w, h, Config.ARGB_8888);
             synchronized (sPdfiumLock) {
-                if (megler.Pdf.draw(mNativeDocument, mIndex, part, b.meglerNative())) return b;
+                if (megler.Pdf.draw(mNativeDocument, mIndex, part, b)) return b;
             }
             android.util.Log.w("PdfRenderer", "page " + mIndex + " could not be drawn at " + w + "x" + h);
             b.recycle();

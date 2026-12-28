@@ -5808,6 +5808,16 @@ What a Java app asks of the phone beyond its window goes to the shell through
   package manager names Windows' apps `android/com.android.internal.app.ResolverActivity`.
   Before, such a file went to Windows as a link, which nothing there opens: nothing
   happened.
+- **A PDF file's pages** (`android.graphics.pdf.PdfRenderer`: a bank's statement, a chat's
+  preview of a document). They are the shell's where it reads such files for its apps
+  (`megler_gfx_host.pdf_open`: `Windows.Data.Pdf`), else PDFium's, as Android's are
+  (`megler.Pdf`, `megler.Pdfium`): `/system/lib/libmegler_pdf.so` of Megler's Android, 2.6 MB,
+  loaded when an app opens its first file. `tools/build-pdfium.sh` fetches Android 14's PDFium,
+  FreeType and libjpeg-turbo and makes it; a root without it shows no PDF files where the
+  shell shows none. It reads the file by the app's descriptor, a part at a time, where
+  Windows is given all of its bytes. Its memory is malloc's: Chromium's allocator, which it
+  comes with, takes address space by 2 MB for each of three heaps. The data app's step
+  `pdfium` draws a file with it on a root that has it.
 - **Printing** (`android.print.PrintManager`: a browser's page, a letter, a receipt in
   a WebView). There is no printer here and no print spooler; what an app prints is made
   a PDF file, as with Android's "Save as PDF" (`megler.Printing`): its
