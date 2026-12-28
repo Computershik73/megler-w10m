@@ -3399,6 +3399,7 @@ public class Main extends Activity {
         step("fit-system-windows", () -> (detail = Heed.fits(this)).equals("false [1,2][3,4] [1,2][3,4] 0; 0 [1,2][3,4] ; 1234; listener 9 true"));
         step("own-strength", () -> (detail = Heed.strength(this)).equals("127 0.5 true; 127 0.5 true;"));
         step("animated-pictures", () -> (detail = Pictures.decoded()).equals(Pictures.DECODED));
+        step("photo-turned", () -> (detail = Pictures.turned()).equals(Pictures.TURNED));
         step("movie", () -> (detail = Pictures.movie()).equals(Pictures.movieWanted()));
         step("pdf-pages", () -> (detail = Pictures.pages(this)).equals(Pictures.PAGES));
         step("sound-effects", () -> (detail = Sounds.effects(this)).equals(Sounds.EFFECTS));

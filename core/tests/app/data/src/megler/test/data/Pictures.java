@@ -98,6 +98,34 @@ final class Pictures {
     static final String DECODED = "image/gif 14x9 truetruetrue 28x18 14x9 1 false; image/webp 14x9 truetruetrue 28x18 14x9 1 false; 3 ffc8003c 0 7 ffc8003c ff0000ff 0";
     private static android.graphics.Paint paint(int color) { final android.graphics.Paint p = new android.graphics.Paint(); p.setColor(color); return p; }
 
+    /**
+     * How a camera was held, by what its photo says of itself, for ImageDecoder, which turns it: read out of a JPEG's and a WebP's Exif, either way round; and where the picture's corners go then.
+     * (The tests' own drawing reads no JPEG; Android's own testRespectOrientation, drawn by the shell, looks at the photos.)
+     */
+    static String turned() throws Exception {
+        final java.lang.reflect.Method read = ImageDecoder.class.getDeclaredMethod("turned", byte[].class), turning = ImageDecoder.class.getDeclaredMethod("turning", int.class, int.class, int.class);
+        read.setAccessible(true);
+        turning.setAccessible(true);
+        final StringBuilder b = new StringBuilder();
+        for (int o = 1; o <= 8; o++) {
+            final java.nio.ByteOrder order = (o & 1) == 0 ? java.nio.ByteOrder.LITTLE_ENDIAN : java.nio.ByteOrder.BIG_ENDIAN;
+            final ByteBuffer exif = ByteBuffer.allocate(38).order(order);
+            exif.put((byte) (order == java.nio.ByteOrder.LITTLE_ENDIAN ? 'I' : 'M')).put((byte) (order == java.nio.ByteOrder.LITTLE_ENDIAN ? 'I' : 'M')).putShort((short) 42).putInt(8).putShort((short) 2);
+            exif.putShort((short) 0x100).putShort((short) 3).putInt(1).putShort((short) 77).putShort((short) 0).putShort((short) 0x112).putShort((short) 3).putInt(1).putShort((short) o).putShort((short) 0);
+            final ByteBuffer jpeg = ByteBuffer.allocate(100), webp = ByteBuffer.allocate(80).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            jpeg.putShort((short) 0xffd8).putShort((short) 0xffe0).putShort((short) 6).putInt(0).putShort((short) 0xffe1).putShort((short) 46).put("Exif\0\0".getBytes("US-ASCII")).put(exif.array()).putShort((short) 0xffda);
+            webp.put("RIFF".getBytes("US-ASCII")).putInt(72).put("WEBPVP8 ".getBytes("US-ASCII")).putInt(3).putInt(0).put("EXIF".getBytes("US-ASCII")).putInt(38).put(exif.array());
+            final Matrix m = (Matrix) turning.invoke(null, o, 40, 30);
+            final float[] corners = { 0, 0, 40, 0, 0, 30 };
+            m.mapPoints(corners);
+            b.append(read.invoke(null, (Object) jpeg.array())).append(read.invoke(null, (Object) webp.array()));
+            for (float f : corners) b.append(b.charAt(b.length() - 1) == ' ' ? "" : ",").append(Math.round(f));
+            b.append("; ");
+        }
+        return b.append(read.invoke(null, (Object) new byte[40])).toString();
+    }
+    static final String TURNED = "11,0,0,40,0,0,30; 22,40,0,0,0,40,30; 33,40,30,0,30,40,0; 44,0,30,40,30,0,0; 55,0,0,0,40,30,0; 66,30,0,30,40,0,0; 77,30,40,30,0,0,40; 88,0,40,0,0,30,40; 1";
+
     /** Android's first way: put to a time, and drawn. */
     static String movie() {
         final Movie m = Movie.decodeByteArray(GIF, 0, GIF.length);
