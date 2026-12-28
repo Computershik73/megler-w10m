@@ -85,7 +85,9 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
         final int width, height;
         final Rect crop;
         final android.graphics.Picture over;
-        /* Three, in turn: the one shown, the one shown before, which a frame still being drawn may have, and the one the next frame is put into. */
+        /* The size its frames are kept in: the picture's, or the one it is drawn at where that is much smaller. */
+        private final int mWide, mHigh;
+        /* Three, in turn: the one shown, the one shown before, which a frame still being drawn may have, and the one the next frame is put into. (One that stands has one.) */
         private final Bitmap[] mRing = new Bitmap[3];
         private int mAt;
         private int mFrame;                 /* the one shown */
@@ -104,12 +106,16 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
             picture = p; width = w; height = h; this.crop = crop; this.over = over;
             repeatCount = p.repeats;
             bounds.set(0, 0, crop != null ? crop.width() : w, crop != null ? crop.height() : h);
+            final boolean small = w <= p.width && h <= p.height && (long) w * h * 4 < (long) p.width * p.height * 3;
+            mWide = small ? w : p.width;
+            mHigh = small ? h : p.height;
             decode(0, 0);
+            p.rest();
         }
         private void decode(int frame, int into) {
             Bitmap b = mRing[into];
-            if (b == null) b = mRing[into] = Bitmap.createBitmap(picture.width, picture.height, Bitmap.Config.ARGB_8888);
-            synchronized (picture) { b.setPixels(picture.at(frame), 0, picture.width, 0, 0, picture.width, picture.height); }
+            if (b == null) b = mRing[into] = Bitmap.createBitmap(mWide, mHigh, Bitmap.Config.ARGB_8888);
+            synchronized (picture) { b.setPixels(picture.at(frame, mWide, mHigh), 0, mWide, 0, 0, mWide, mHigh); }
         }
         private int duration(int frame) {
             final int ms = picture.duration(frame);
@@ -136,7 +142,16 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
             if (mRunning) return false;
             return mRunning = mStarting = true;
         }
-        synchronized boolean stop() { final boolean was = mRunning; mRunning = false; return was; }
+        synchronized boolean stop() {
+            final boolean was = mRunning;
+            mRunning = false;
+            if (was) worker().post(this::rest);
+            return was;
+        }
+        private void rest() {
+            synchronized (this) { if (mRunning) return; }
+            picture.rest();
+        }
         synchronized boolean isRunning() { return mRunning; }
 
         /* The picture as it is now; how long till the next one is due, in milliseconds, 0 where none is, FINISHED as it ends. */
@@ -161,6 +176,7 @@ public class AnimatedImageDrawable extends Drawable implements Animatable2 {
                     if (mFrame == picture.frames() - 1 && ++mPlays > repeatCount && repeatCount >= 0) {
                         mRunning = false;
                         over = true;
+                        worker().post(this::rest);
                     } else {
                         mDue += duration(mFrame);
                         if (now >= mDue) mDue = now + duration(mFrame);

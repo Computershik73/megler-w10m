@@ -79,7 +79,8 @@ public class BitmapFactory {
         int[] seen = all;
         if (sample > 1) {
             seen = new int[w * h];
-            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) seen[y * w + x] = mean(all, p.width, x * sample, y * sample, Math.min(sample, p.width), Math.min(sample, p.height));
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+                seen[y * w + x] = megler.AnimatedPicture.mean(all, p.width, x * sample, y * sample, Math.min(sample, p.width), Math.min(sample, p.height));
         }
         boolean clear = false;
         for (int i = 0; i < w * h && !clear; i++) clear = seen[i] >>> 24 != 255;
@@ -87,18 +88,6 @@ public class BitmapFactory {
         final long n = megler.Gfx.bmNew(w, h);
         if (n != 0) megler.Gfx.bmPixels(n, seen, 0, w, 0, 0, w, h, true);
         return n;
-    }
-    /* The mean of the colours of w x h pixels from x, y on, each as much as it is there. */
-    private static int mean(int[] px, int line, int x, int y, int w, int h) {
-        long a = 0, r = 0, g = 0, b = 0;
-        for (int j = y; j < y + h; j++) for (int i = x; i < x + w; i++) {
-            final int c = px[j * line + i], k = c >>> 24;
-            a += k;
-            r += k * (c >> 16 & 255);
-            g += k * (c >> 8 & 255);
-            b += k * (c & 255);
-        }
-        return a == 0 ? 0 : (int) ((a + w * h / 2) / (w * h)) << 24 | (int) ((r + a / 2) / a) << 16 | (int) ((g + a / 2) / a) << 8 | (int) ((b + a / 2) / a);
     }
     /* outPadding: a nine-patch's padding, four times -1 for any other picture; left as it is where there is no bitmap (Android's). */
     private static Bitmap decode(byte[] data, int offset, int length, Rect outPadding, Options o) {

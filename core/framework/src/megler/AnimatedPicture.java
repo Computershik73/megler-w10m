@@ -187,6 +187,43 @@ public final class AnimatedPicture {
         }
         return mCanvas;
     }
+    /**
+     * The whole picture with that frame, w x h of it, each colour the mean of what it stands for: for one that is shown much smaller than it is, whose frames
+     * are kept as they are shown.
+     */
+    public synchronized int[] at(int frame, int w, int h) {
+        final int[] all = at(frame);
+        if (w == width && h == height) return all;
+        final int[] to = new int[w * h];
+        for (int y = 0; y < h; y++) {
+            final int top = (int) ((long) y * height / h), bottom = Math.max(top + 1, (int) ((long) (y + 1) * height / h));
+            for (int x = 0; x < w; x++) {
+                final int left = (int) ((long) x * width / w);
+                to[y * w + x] = mean(all, width, left, top, Math.max(left + 1, (int) ((long) (x + 1) * width / w)) - left, bottom - top);
+            }
+        }
+        return to;
+    }
+    /** The mean of the colours of w x h pixels from x, y on, each as much as it is there. */
+    public static int mean(int[] px, int line, int x, int y, int w, int h) {
+        long a = 0, r = 0, g = 0, b = 0;
+        for (int j = y; j < y + h; j++) for (int i = j * line + x, end = i + w; i < end; i++) {
+            final int c = px[i], k = c >>> 24;
+            a += k;
+            r += k * (c >> 16 & 255);
+            g += k * (c >> 8 & 255);
+            b += k * (c & 255);
+        }
+        return a == 0 ? 0 : (int) ((a + w * h / 2) / (w * h)) << 24 | (int) ((r + a / 2) / a) << 16 | (int) ((g + a / 2) / a) << 8 | (int) ((b + a / 2) / a);
+    }
+    /** Nothing is asked of it for a while: what it made is let go, and made again from the first frame on when it is. */
+    public synchronized void rest() {
+        mCanvas = mBefore = null;
+        mIndices = null;
+        mPrefix = null;
+        mSuffix = mStack = null;
+        mShown = -1;
+    }
     private void leave(Frame f) {
         if (f.disposal == 3) { System.arraycopy(mBefore, 0, mCanvas, 0, mCanvas.length); return; }
         if (f.disposal != 2) return;

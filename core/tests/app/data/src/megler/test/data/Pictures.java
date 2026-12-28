@@ -86,10 +86,16 @@ final class Pictures {
         final Bitmap to = Bitmap.createBitmap(7, 9, Bitmap.Config.ARGB_8888);
         cut.setBounds(0, 0, 7, 9);
         cut.draw(new Canvas(to));
+        // One shown much smaller than it is has its frames kept so: a pixel of it the mean of those it stands for.
+        final Drawable small = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(GIF)), (decoder, info, source) -> decoder.setTargetSize(7, 3));
+        final Bitmap little = Bitmap.createBitmap(7, 3, Bitmap.Config.ARGB_8888);
+        small.setBounds(0, 0, 7, 3);
+        small.draw(new Canvas(little));
+        b.append(Integer.toHexString(little.getPixel(0, 0))).append(' ').append(Integer.toHexString(little.getPixel(6, 0))).append(' ');
         return b.append(cut.getIntrinsicWidth()).append(' ').append(Integer.toHexString(to.getPixel(1, 1))).append(' ').append(Integer.toHexString(to.getPixel(6, 1))).append(' ')
             .append(Integer.toHexString(to.getPixel(3, 7))).toString();
     }
-    static final String DECODED = "image/gif 14x9 truetruetrue 28x18 14x9 1 false; image/webp 14x9 truetruetrue 28x18 14x9 1 false; 3 7 ffc8003c ff0000ff 0";
+    static final String DECODED = "image/gif 14x9 truetruetrue 28x18 14x9 1 false; image/webp 14x9 truetruetrue 28x18 14x9 1 false; 3 ffc8003c 0 7 ffc8003c ff0000ff 0";
     private static android.graphics.Paint paint(int color) { final android.graphics.Paint p = new android.graphics.Paint(); p.setColor(color); return p; }
 
     /** Android's first way: put to a time, and drawn. */
