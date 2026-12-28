@@ -7687,6 +7687,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: animated-picture-plays ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: tones ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: equalizer-panel ok", 0, 90) >= 0);
+    /* The action bar of a plain activity, with a view of the app's own, an item that opens into one, a list and tabs; and the options menu of a window without one. */
+    CHECK(wait_line("I/DataTest: action-bars ok", 0, 90) >= 0);
     /* 40 ms and 250 ms at 44.1 kHz, all of each heard; at nine tenths of the most there is, by one sine. */
     CHECK(find_line("audio: a Java track closed: 1764 frames written, 1764 played", 0) >= 0);
     CHECK(find_line("audio: a Java track closed: 11025 frames written, 11025 played", 0) >= 0);

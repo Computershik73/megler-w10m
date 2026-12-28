@@ -35,6 +35,13 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
     private java.util.function.Consumer<MenuItem> mPicked;
     public MenuImpl meglerHolder(java.util.function.Predicate<MenuItem> holder, java.util.function.Consumer<MenuItem> picked) { mHolder = holder; mPicked = picked; return this; }
     private MenuImpl outer() { MenuImpl m = this; while (m.mParent != null) m = m.mParent.meglerMenu(); return m; }
+    /** Who shows an item's own view where the bar was, for an item that is a button until it is picked (SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW): a toolbar. */
+    public interface Expander {
+        boolean expand(Item item);
+        boolean collapse(Item item);
+    }
+    private Expander mExpander;
+    public void meglerExpander(Expander e) { mExpander = e; }
     /** What the items added from now on are of, for a context menu's listeners (MenuItem.getMenuInfo): the row of a list. */
     public void meglerInfo(ContextMenu.ContextMenuInfo i) { mInfo = i; }
     public CharSequence meglerHeaderTitle() { return mHeader; }
@@ -79,21 +86,60 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
         public boolean isChecked() { return checked; }
         public void meglerExclusive(boolean e) { exclusive = e; }
         public boolean meglerIsExclusive() { return exclusive; }
-        public MenuItem setVisible(boolean v) { if (visible != v) { visible = v; changed(); } return this; } public boolean isVisible() { return visible; }
+        public MenuItem setVisible(boolean v) { if (visible != v) { visible = v; changed(); } return this; } public boolean isVisible() { return visible && (provider == null || !provider.overridesItemVisibility() || provider.isVisible()); }
         public MenuItem setEnabled(boolean e) { if (enabled != e) { enabled = e; changed(); } return this; } public boolean isEnabled() { return enabled; }
         public boolean hasSubMenu() { return sub != null; } public SubMenu getSubMenu() { return sub; }
         public MenuItem setOnMenuItemClickListener(OnMenuItemClickListener l) { click = l; return this; }
         public ContextMenu.ContextMenuInfo getMenuInfo() { return info; }
         public void setShowAsAction(int a) { if (showAs != a) { showAs = a; changed(); } } public MenuItem setShowAsActionFlags(int a) { setShowAsAction(a); return this; } public int meglerShowAs() { return showAs; }
-        public MenuItem setActionView(View v) { actionView = v; changed(); return this; } public MenuItem setActionView(int r) { return setActionView(LayoutInflater.from(mContext).inflate(r, null)); } public View getActionView() { return actionView; }
-        public MenuItem setActionProvider(ActionProvider p) { provider = p; return this; } public ActionProvider getActionProvider() { return provider; }
-        public boolean expandActionView() { return expand == null || expand.onMenuItemActionExpand(this); } public boolean collapseActionView() { return expand == null || expand.onMenuItemActionCollapse(this); }
-        public boolean isActionViewExpanded() { return false; } public MenuItem setOnActionExpandListener(OnActionExpandListener l) { expand = l; return this; }
+        public MenuItem setActionView(View v) {
+            actionView = v;
+            provider = null;
+            if (v != null && v.getId() == View.NO_ID && id > 0) v.setId(id);
+            changed();
+            return this;
+        }
+        /* (With a parent, so that the layout's own measures are its: match_parent is one of them.) */
+        public MenuItem setActionView(int r) { return setActionView(LayoutInflater.from(mContext).inflate(r, new android.widget.LinearLayout(mContext), false)); }
+        public View getActionView() { if (actionView == null && provider != null) actionView = provider.onCreateActionView(this); return actionView; }
+        public MenuItem setActionProvider(ActionProvider p) {
+            if (provider != null) provider.reset();
+            actionView = null;
+            provider = p;
+            changed();
+            if (p != null) p.setVisibilityListener(there -> changed());
+            return this;
+        }
+        public ActionProvider getActionProvider() { return provider; }
+        private boolean expanded;
+        /** Whether it is a button until it is picked, and then has its own view shown where the bar was. */
+        public boolean meglerCollapsible() { return (showAs & SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW) != 0 && getActionView() != null; }
+        public void meglerExpanded(boolean e) { expanded = e; changed(); }
+        public boolean expandActionView() {
+            if (!meglerCollapsible() || expand != null && !expand.onMenuItemActionExpand(this)) return false;
+            final MenuImpl o = outer();
+            return o.mExpander != null && o.mExpander.expand(this);
+        }
+        public boolean collapseActionView() {
+            if ((showAs & SHOW_AS_ACTION_COLLAPSE_ACTION_VIEW) == 0) return false;
+            if (actionView == null) return true;                /* (there is nothing to put away) */
+            if (expand != null && !expand.onMenuItemActionCollapse(this)) return false;
+            final MenuImpl o = outer();
+            return o.mExpander != null && o.mExpander.collapse(this);
+        }
+        public boolean isActionViewExpanded() { return expanded; } public MenuItem setOnActionExpandListener(OnActionExpandListener l) { expand = l; return this; }
         /**
          * Clicked, as Android's MenuItemImpl.invoke: its own listener is asked first, then whoever has the menu (the activity's
          * onOptionsItemSelected, a toolbar's listener, an action mode's callback), and last its intent is started.
          */
         public boolean meglerInvoke(java.util.function.Predicate<MenuItem> menu) {
+            final boolean done = invoked(menu);
+            /* (Then what is behind it: its view in the bar's place, or the menu its provider makes now.) */
+            if (meglerCollapsible()) return expandActionView() | done;
+            if (provider != null && provider.hasSubMenu()) provider.onPrepareSubMenu(meglerSubMenu());
+            return done;
+        }
+        private boolean invoked(java.util.function.Predicate<MenuItem> menu) {
             if (click != null && click.onMenuItemClick(this)) return true;
             if (menu != null && menu.test(this)) return true;
             if (intent != null) {

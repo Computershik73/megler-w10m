@@ -162,7 +162,8 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
     public boolean onPrepareOptionsMenu(Menu m) { return true; }
     public boolean onOptionsItemSelected(MenuItem i) { return false; }
     public void onOptionsMenuClosed(Menu m) {}
-    public void openOptionsMenu() {} public void closeOptionsMenu() {} public void invalidateOptionsMenu() {}
+    public void openOptionsMenu() { mWindow.openPanel(Window.FEATURE_OPTIONS_PANEL, null); } public void closeOptionsMenu() { mWindow.closePanel(Window.FEATURE_OPTIONS_PANEL); }
+    public void invalidateOptionsMenu() { mWindow.invalidatePanelMenu(Window.FEATURE_OPTIONS_PANEL); }
     public void onCreateContextMenu(ContextMenu m, View v, ContextMenu.ContextMenuInfo i) {}
     public void registerForContextMenu(View v) { v.setOnCreateContextMenuListener(this); }
     public void unregisterForContextMenu(View v) { v.setOnCreateContextMenuListener(null); }

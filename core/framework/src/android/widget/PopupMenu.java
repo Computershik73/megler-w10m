@@ -199,6 +199,13 @@ public class PopupMenu {
      * (megler.DecorView). What puts it away; null where there is nothing in it.
      */
     public static Runnable showContextMenu(Context c, View of, megler.MenuImpl menu, float x, float y, java.util.function.Predicate<MenuItem> onClick, Runnable onDismiss) {
+        return shown(c, of, menu, x, y, 0, onClick, onDismiss);
+    }
+    /** Megler: a window's options menu at its foot, where it has no action bar (megler.DecorView). What puts it away; null where there is nothing in it. */
+    public static Runnable showPanel(Context c, megler.MenuImpl menu, java.util.function.Predicate<MenuItem> onClick, Runnable onDismiss) {
+        return shown(c, null, menu, Float.NaN, Float.NaN, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, onClick, onDismiss);
+    }
+    private static Runnable shown(Context c, View of, megler.MenuImpl menu, float x, float y, int foot, java.util.function.Predicate<MenuItem> onClick, Runnable onDismiss) {
         if (!Float.isNaN(x) && !Float.isNaN(y)) {
             final Shown s = new Shown(c, of, Gravity.NO_GRAVITY, android.R.attr.contextPopupMenuStyle, 0, new int[] { Math.round(x), Math.round(y) }, false, onClick, onDismiss);
             return s.show(menu, menu.meglerHeaderTitle()) ? s::dismiss : null;
@@ -217,8 +224,9 @@ public class PopupMenu {
             on[0] = it.hasSubMenu();
             ((megler.MenuImpl.Item) it).meglerInvoke(onClick);
             if (!on[0]) gone.run();
-            else if (showContextMenu(c, of, (megler.MenuImpl) it.getSubMenu(), x, y, onClick, onDismiss) == null && onDismiss != null) onDismiss.run();
+            else if (shown(c, of, (megler.MenuImpl) it.getSubMenu(), x, y, foot, onClick, onDismiss) == null && onDismiss != null) onDismiss.run();
         }).create();
+        if (foot != 0) d.getWindow().setGravity(foot);
         d.setOnDismissListener(dialog -> gone.run());
         d.show();
         return () -> { d.dismiss(); gone.run(); };

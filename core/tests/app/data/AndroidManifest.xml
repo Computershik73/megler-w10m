@@ -91,6 +91,9 @@
         <activity android:name=".Covers$Below" android:exported="false" />
         <activity android:name=".Covers$Above" android:exported="false" />
         <activity android:name=".Heed$Stages" android:exported="false" />
+        <activity android:name=".ActionBars$Full" android:exported="false" android:theme="@android:style/Theme.Material.Light.DarkActionBar" />
+        <activity android:name=".ActionBars$Over" android:exported="false" android:theme="@android:style/Theme.Material.Light.DarkActionBar" />
+        <activity android:name=".ActionBars$Bare" android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <!-- How important the app is to the system, seen, out of sight and with a service (started so by the test's C side too). -->
         <activity android:name=".Main$Sight" android:exported="true" />
         <!-- Jobs that wait for a phone nobody uses. -->

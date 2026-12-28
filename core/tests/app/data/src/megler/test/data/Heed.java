@@ -37,7 +37,10 @@ final class Heed {
                                     said("animated-picture-plays", played, Pictures.PLAYED);
                                     tones(heard -> {
                                         said("tones", heard, "true true seen half false released 0");
-                                        Sounds.panel(a, panel -> { said("equalizer-panel", panel, Sounds.PANEL); then.run(); });
+                                        Sounds.panel(a, panel -> {
+                                            said("equalizer-panel", panel, Sounds.PANEL);
+                                            ActionBars.start(a, bars -> { said("action-bars", bars, ActionBars.WANTED); then.run(); });
+                                        });
                                     });
                                 });
                             });

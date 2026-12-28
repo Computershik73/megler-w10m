@@ -984,9 +984,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public boolean onPrepareOptionsMenu(Menu m) { return true; }
     public boolean onOptionsItemSelected(MenuItem item) { if (item.getItemId() == android.R.id.home && mInfo != null && mInfo.parentActivity != null) return onNavigateUp(); return false; }
     public void onOptionsMenuClosed(Menu m) {}
-    public void openOptionsMenu() {}
-    public void closeOptionsMenu() {}
-    public void invalidateOptionsMenu() { if (mActionBar != null) mActionBar.invalidateOptionsMenu(); }
+    public void openOptionsMenu() { if (mActionBar == null || !mActionBar.openOptionsMenu()) getWindow().openPanel(Window.FEATURE_OPTIONS_PANEL, null); }
+    public void closeOptionsMenu() { if (mActionBar == null || !mActionBar.closeOptionsMenu()) getWindow().closePanel(Window.FEATURE_OPTIONS_PANEL); }
+    public void invalidateOptionsMenu() { if (mActionBar == null || !mActionBar.invalidateOptionsMenu()) getWindow().invalidatePanelMenu(Window.FEATURE_OPTIONS_PANEL); }
     public void onCreateContextMenu(ContextMenu m, View v, ContextMenu.ContextMenuInfo i) {}
     public void registerForContextMenu(View v) { v.setOnCreateContextMenuListener(this); }
     public void unregisterForContextMenu(View v) { v.setOnCreateContextMenuListener(null); }

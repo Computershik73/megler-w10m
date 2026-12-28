@@ -192,7 +192,7 @@ public final class DecorView extends FrameLayout {
      */
     public FrameLayout makeContent(boolean actionBar, boolean titleBar, boolean customTitle, CharSequence title) {
         Context c = getContext();
-        mStack = new LinearLayout(c);
+        mStack = actionBar && mWindow.hasFeature(Window.FEATURE_ACTION_BAR_OVERLAY) ? new Overlaid(c) : new LinearLayout(c);
         mStack.setOrientation(LinearLayout.VERTICAL);
         if (!actionBar && (titleBar || customTitle)) {
             TypedValue v = new TypedValue();
@@ -218,19 +218,26 @@ public final class DecorView extends FrameLayout {
         if (actionBar) {
             TypedValue v = new TypedValue();
             int h = c.getTheme().resolveAttribute(android.R.attr.actionBarSize, v, true) ? TypedValue.complexToDimensionPixelSize(v.data, getResources().getDisplayMetrics()) : (int) (56 * Native.density());
-            int bg = c.getTheme().resolveAttribute(android.R.attr.colorPrimary, v, true) && v.type >= TypedValue.TYPE_FIRST_INT ? v.data : 0xFF212121;
-            /* a Toolbar with the platform's id, as the Material action bar is (apps find it by android:id/action_bar) */
-            mTitle = new android.widget.Toolbar(c);
-            mTitle.setId(0x010201df);
-            mTitle.setTitleTextColor(Color.luminance(bg) > 0.5f ? 0xDE000000 : 0xFFFFFFFF);
-            mTitle.setTitle(title != null ? title : "");
-            mTitle.setBackgroundColor(bg);
+            /* In the theme's words, as Android's screen_toolbar has it: a Toolbar in the theme of the bar (actionBarTheme) and on the background of its style (actionBarStyle), which an
+               app gives its own as a rule; with the platform's id (apps find it by android:id/action_bar). Megler's bar was of the theme's main colour whatever the style said. */
+            final int over = c.getTheme().resolveAttribute(android.R.attr.actionBarTheme, v, true) ? v.resourceId : 0;
+            final Context tc = over != 0 ? new android.view.ContextThemeWrapper(c, over) : c;
+            mTitle = new android.widget.Toolbar(tc);
+            mTitle.setId(com.android.internal.R.id.action_bar);
+            android.content.res.TypedArray s = tc.obtainStyledAttributes(null, new int[] { android.R.attr.background, android.R.attr.titleTextStyle, android.R.attr.elevation }, android.R.attr.actionBarStyle, 0);
+            Drawable under = null;
+            try { under = s.getDrawable(0); } catch (RuntimeException e) { /* one that cannot be made */ }
+            final int bg = c.getTheme().resolveAttribute(android.R.attr.colorPrimary, v, true) && v.type >= TypedValue.TYPE_FIRST_INT ? v.data : 0xFF212121;
+            mTitle.setBackground(under != null ? under : new android.graphics.drawable.ColorDrawable(bg));
+            if (s.getResourceId(1, 0) == 0) mTitle.setTitleTextColor(Color.luminance(bg) > 0.5f ? 0xDE000000 : 0xFFFFFFFF);
             /* As high as the theme's action bar stands, whose shadow lies on the content (Android's WindowDecorActionBar). */
-            android.content.res.TypedArray s = c.obtainStyledAttributes(null, new int[] { android.R.attr.elevation }, android.R.attr.actionBarStyle, 0);
-            mTitle.setElevation(s.getDimensionPixelSize(0, 0));
+            mTitle.setElevation(s.getDimensionPixelSize(2, 0));
             s.recycle();
+            mOldBar = !c.getTheme().resolveAttribute(com.android.internal.R.attr.windowActionBarFullscreenDecorLayout, v, true) || v.resourceId != com.android.internal.R.layout.screen_toolbar;
+            mTitle.setMinimumHeight(h);
+            mTitle.setTitle(title != null ? title : "");
             mActionBar = mTitle;
-            mStack.addView(mTitle, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, h));
+            mStack.addView(mTitle, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, mOldBar ? h : LayoutParams.WRAP_CONTENT));
         }
         mContent = new FrameLayout(c) {
             @Override public void onViewAdded(View child) { super.onViewAdded(child); traceContent("added", child); }
@@ -247,6 +254,50 @@ public final class DecorView extends FrameLayout {
         addView(mStack, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         return mContent;
     }
+    /**
+     * The bar and its tabs over the content, which has the window from its top on (windowActionBarOverlay, FEATURE_ACTION_BAR_OVERLAY; Android's ActionBarOverlayLayout in its overlay
+     * mode): a picture or a film with a bar on it that comes and goes. A content that keeps itself off the system's bars (fitsSystemWindows) hears of this one as a part of theirs.
+     */
+    private final class Overlaid extends LinearLayout {
+        private WindowInsets mInsets;
+        private int mAbove, mStood;
+        Overlaid(Context c) { super(c); setChildrenDrawingOrderEnabled(true); }
+        /* (The content first, then what lies on it; the touches go the other way round.) */
+        @Override protected int getChildDrawingOrder(int count, int i) {
+            final int content = indexOfChild(mContent);
+            return content < 0 ? i : i == 0 ? content : i <= content ? i - 1 : i;
+        }
+        @Override protected void onMeasure(int ws, int hs) {
+            int above = 0, off = mInsets != null ? mInsets.getSystemWindowInsetTop() : 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                final View v = getChildAt(i);
+                if (v == mContent) break;
+                if (v.getVisibility() == GONE) continue;
+                /* (Where the window goes under the system's bars, the bar itself does not.) */
+                final MarginLayoutParams lp = (MarginLayoutParams) v.getLayoutParams();
+                lp.setMargins(mInsets != null ? mInsets.getSystemWindowInsetLeft() : 0, above == 0 ? off : 0, mInsets != null ? mInsets.getSystemWindowInsetRight() : 0, 0);
+                measureChildWithMargins(v, ws, 0, hs, 0);
+                above += v.getMeasuredHeight() + lp.topMargin;
+            }
+            ((MarginLayoutParams) mContent.getLayoutParams()).topMargin = -above;
+            above = Math.max(0, above - off);
+            /* (Where the app wants its layout to stand still, a bar that has gone is counted as if it were there.) */
+            if (above > 0) mStood = above;
+            else above = (getWindowSystemUiVisibility() & SYSTEM_UI_FLAG_LAYOUT_STABLE) != 0 ? mStood : 0;
+            if (above != mAbove) { mAbove = above; tellContent(); }
+            super.onMeasure(ws, hs);
+        }
+        private void tellContent() {
+            if (mInsets != null) mContent.dispatchApplyWindowInsets(mInsets.replaceSystemWindowInsets(mInsets.getSystemWindowInsetLeft(), mInsets.getSystemWindowInsetTop() + mAbove,
+                mInsets.getSystemWindowInsetRight(), mInsets.getSystemWindowInsetBottom()));
+        }
+        @Override public WindowInsets dispatchApplyWindowInsets(WindowInsets in) {
+            mInsets = in;
+            requestLayout();
+            tellContent();
+            return in;
+        }
+    }
     /*
      * trace-views: each view put into the window's content frame or taken from it, with its tags (a fragment's view carries its
      * fragment) and the stack that did it. TikTok Lite's feed played its sound under an empty black frame that something of its
@@ -262,18 +313,24 @@ public final class DecorView extends FrameLayout {
         b.append(child.meglerTagsText());
         android.util.Log.d("ViewDump", b.toString(), new Throwable("by"));
     }
-    public void setTitle(CharSequence t) { if (mTitle != null) mTitle.setTitle(t); if (mPlainTitle != null) mPlainTitle.setText(t); }
+    public void setTitle(CharSequence t) { if (mTitle != null && !mTitleManaged) mTitle.setTitle(t); if (mPlainTitle != null) mPlainTitle.setText(t); }
     public void setTitleColor(int color) { if (mPlainTitle != null) mPlainTitle.setTextColor(color); }
     /** The custom title's frame (FEATURE_CUSTOM_TITLE), for the app's layout; null without one. */
     public FrameLayout customTitleFrame() { return mTitleFrame != null && mPlainTitle == null ? mTitleFrame : null; }
     public View actionBarView() { return mActionBar; }
+    /* The bar of the themes before Material (screen_action_bar, not screen_toolbar): 48 dp high, with the activity's icon. */
+    private boolean mOldBar;
+    public boolean meglerOldBar() { return mOldBar; }
+    /** The activity's action bar has the title from now on (megler.SimpleActionBar): shown as its display options say. */
+    private boolean mTitleManaged;
+    public void meglerTitleManaged() { mTitleManaged = true; }
     private View mTabStrip;
     /** The action bar's navigation tabs, in a row under it (null takes the row away). */
     public void setTabStrip(View strip) {
         if (mStack == null || strip == mTabStrip) return;
         if (mTabStrip != null) mStack.removeView(mTabStrip);
         mTabStrip = strip;
-        if (strip != null) mStack.addView(strip, mActionBar != null ? mStack.indexOfChild(mActionBar) + 1 : 0, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (int) (48 * Native.density())));
+        if (strip != null) mStack.addView(strip, mActionBar != null ? mStack.indexOfChild(mActionBar) + 1 : 0, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
     }
     private boolean mActionBarShown = true;
     public void showActionBar(boolean show) { mActionBarShown = show; if (mActionBar != null && !mModeReplaces) mActionBar.setVisibility(show ? VISIBLE : GONE); }
@@ -307,6 +364,38 @@ public final class DecorView extends FrameLayout {
         mContextMenuAway = mine[0];
         return mine[0] != null;
     }
+    /*
+     * The options menu of a window that has no action bar to show it on (PhoneWindow's options panel): made by the window's callback the first time, prepared each time, and shown at the
+     * window's foot -- by the app (openOptionsMenu, a button of its own) or by the Menu key. Nothing opened it before.
+     */
+    private MenuImpl mOptions;
+    private Runnable mOptionsAway;
+    public void openOptions() {
+        final Window.Callback cb = mWindow.getCallback();
+        if (cb == null || mOptionsAway != null) return;
+        if (mOptions == null) {
+            final MenuImpl made = new MenuImpl(getContext()).meglerHolder(item -> mWindow.getCallback() != null && mWindow.getCallback().onMenuItemSelected(Window.FEATURE_OPTIONS_PANEL, item), null);
+            if (!cb.onCreatePanelMenu(Window.FEATURE_OPTIONS_PANEL, made)) return;
+            mOptions = made;
+        }
+        final MenuImpl menu = mOptions;
+        if (!cb.onPreparePanel(Window.FEATURE_OPTIONS_PANEL, null, menu) || !cb.onMenuOpened(Window.FEATURE_OPTIONS_PANEL, menu)) return;
+        final Runnable[] mine = new Runnable[1];
+        mine[0] = android.widget.PopupMenu.showPanel(getContext(), menu,
+            item -> mWindow.getCallback() != null && mWindow.getCallback().onMenuItemSelected(Window.FEATURE_OPTIONS_PANEL, item),
+            () -> {
+                if (mOptionsAway == mine[0]) mOptionsAway = null;
+                if (mWindow.getCallback() != null) mWindow.getCallback().onPanelClosed(Window.FEATURE_OPTIONS_PANEL, menu);
+            });
+        mOptionsAway = mine[0];
+    }
+    public boolean closeOptions() {
+        final Runnable away = mOptionsAway;
+        mOptionsAway = null;
+        if (away != null) away.run();
+        return away != null;
+    }
+    public void invalidateOptions() { closeOptions(); mOptions = null; }
     public void closeContextMenu() {
         final Runnable away = mContextMenuAway;
         mContextMenuAway = null;
@@ -490,7 +579,10 @@ public final class DecorView extends FrameLayout {
     boolean meglerQueueInput(android.view.InputEvent e) { return mWindow.meglerTakenInput(e); }
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         Window.Callback cb = mWindow.getCallback();
-        return cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyEvent(e) : super.dispatchKeyEvent(e);
+        if (cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyEvent(e) : super.dispatchKeyEvent(e)) return true;
+        if (e.getKeyCode() != KeyEvent.KEYCODE_MENU || mWindow.isDestroyed()) return false;
+        if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) mWindow.togglePanel(Window.FEATURE_OPTIONS_PANEL, e);
+        return true;
     }
     /* (A key with Ctrl, Alt or Meta that no view took as a key: the focused view is asked for it as a shortcut, then the activity.) */
     @Override public boolean dispatchKeyShortcutEvent(KeyEvent e) {

@@ -6191,6 +6191,36 @@ app hears `STATUS_FAILURE_ABORTED`. The other app's
 signatures are the fixture's certificate, given only when asked for, and its
 uid names it (`phone-apps-signatures`).
 
+### The action bar of a plain activity, and its options menu
+
+An app that does without androidx's AppCompat has the platform's action bar (Android's own
+Settings, ZArchiver, most apps of 2012 to 2014). It is a `Toolbar` at the top of the
+window (`megler.DecorView`), which `megler.SimpleActionBar` fills as Android's
+`WindowDecorActionBar`, `ToolbarActionBar` and `ToolbarWidgetWrapper` do:
+
+- The bar is in the theme's words: a toolbar in the theme `actionBarTheme`, on the
+  background and with the title's style of `actionBarStyle`, which an app gives its own as
+  a rule; 48 dp high with the activity's icon in the themes before Material
+  (`windowActionBarFullscreenDecorLayout`). Its id is `android:id/action_bar`, by which
+  apps look for it.
+- Title, subtitle, icon, logo, the arrow of "up" (also by the manifest's
+  `parentActivityName`) and the app's own view (`setCustomView`) are there as the
+  display options say; a list to choose from (`NAVIGATION_MODE_LIST`) is on it, tabs in
+  Android's own row under it (`ScrollingTabContainerView`).
+- `android.widget.Toolbar` is Android 14's, with its layout, but for the menu, which
+  is `megler.MenuImpl`, shown by this framework's own `ActionMenuView`: the items that
+  get a place are chosen as `ActionMenuPresenter` chooses them, the rest are behind the
+  three dots. An item with `collapseActionView` is a button until it is picked; then its
+  view (a search field as a rule) has the bar until the arrow or Back puts it away.
+- With `windowActionBarOverlay` the bar lies over the content, whose insets then
+  have the bar's height at their top (`DecorView.Overlaid`).
+- A window without an action bar has its options menu at its foot
+  (`Window.openPanel`): by the app's `openOptionsMenu`, or by the Menu key.
+
+Until 2026-12-28 the bar was of the theme's main colour, and an app's own view on it was
+kept and not shown: ZArchiver had no folder's name, no path to choose the storage by and no
+search. The data app's step `action-bars` looks at all of these.
+
 ### Links, addresses and default apps
 
 An implicit intent with data and no package or class (`ACTION_VIEW` of a

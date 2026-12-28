@@ -2,33 +2,80 @@ package megler;
 
 import android.app.ActionBar;
 import android.app.Activity;
-import android.graphics.drawable.Drawable;
-import android.view.View;
 import android.app.FragmentTransaction;
-import android.widget.LinearLayout;
-import android.widget.TextView;
+import android.content.res.TypedArray;
+import android.graphics.drawable.Drawable;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.widget.AdapterView;
+import android.widget.Spinner;
+import android.widget.SpinnerAdapter;
+import android.widget.Toolbar;
+import com.android.internal.widget.ScrollingTabContainerView;
 import java.util.ArrayList;
 
 /**
- * The platform action bar a plain Activity gets from its theme: a title bar (megler.DecorView's), its menu shown as actions when
- * there is room. Or the action bar of a Toolbar of the app's own, which Activity.setActionBar makes it (Android's
- * ToolbarActionBar): the activity's title on the toolbar as its display options say, its navigation button the up indicator.
+ * The action bar of a plain Activity (android.app.ActionBar): the bar its theme gives its window, which is a Toolbar at the top of megler.DecorView, or a Toolbar of the app's own that
+ * Activity.setActionBar makes it. What shows on the toolbar is what Android's WindowDecorActionBar, ToolbarActionBar and ToolbarWidgetWrapper put there: the title and the subtitle, the
+ * icon or the logo, the arrow of "up", a view of the app's own, a list to choose from, each as the display options say; and under the window's bar its tabs.
  */
 public final class SimpleActionBar extends ActionBar {
+    private static final int LOGO = DISPLAY_SHOW_HOME | DISPLAY_USE_LOGO;
+    /* (Of R.styleable.ActionBar: icon, title, logo, displayOptions, subtitle, customNavigationLayout, titleTextStyle, subtitleTextStyle, homeAsUpIndicator, contentInsetStart,
+       contentInsetEnd, popupTheme.) */
+    private static final int[] STYLE = { 0x01010002, 0x010101e1, 0x010102be, 0x010102d0, 0x010102d1, 0x010102d2, 0x010102f8, 0x010102f9, 0x0101030b, 0x01010453, 0x01010454, 0x010104a9 };
+
     private final Activity mActivity;
+    /* the window's own bar is in it; null for a toolbar of the app's */
     private final DecorView mDecor;
-    /* the app's own toolbar (Activity.setActionBar), or null: the decor's bar */
-    private final android.widget.Toolbar mToolbar;
+    private final Toolbar mBar;
     private CharSequence mTitle, mSubtitle;
-    private int mOptions = DISPLAY_SHOW_TITLE | DISPLAY_SHOW_HOME;
+    private int mOptions;
+    /* The arrow an app gave ("home as up indicator"), and the style's, or the icon a toolbar of the app's had; whether the app set the title itself, which the activity's
+       title does not replace then; whether it said itself if there is an arrow. */
+    private Drawable mIcon, mLogo, mNavIcon, mDefaultNavIcon;
+    private boolean mTitleSet, mUpSet, mShowing = true;
     private View mCustom;
-    private boolean mShowing = true;
-    /* a toolbar's own navigation icon, and the up indicator its action bar style names (ToolbarWidgetWrapper's mNavIcon and
-       mDefaultNavigationIcon); whether the app set the title itself, which the activity's title does not replace then */
-    private Drawable mNavIcon, mDefaultNavIcon;
-    private boolean mTitleSet;
+    private final ArrayList<OnMenuVisibilityListener> mMenuListeners = new ArrayList<>();
+
+    /** The window's own bar. */
     public SimpleActionBar(Activity a, DecorView d) {
-        mActivity = a; mDecor = d; mToolbar = null; mTitle = a.getTitle();
+        mActivity = a;
+        mDecor = d;
+        mBar = d.actionBarView() instanceof Toolbar ? (Toolbar) d.actionBarView() : new Toolbar(a);
+        mTitle = a.getTitle();
+        d.meglerTitleManaged();
+        final TypedArray s = mBar.getContext().obtainStyledAttributes(null, STYLE, android.R.attr.actionBarStyle, 0);
+        try {
+            final CharSequence title = s.getText(1), subtitle = s.getText(4);
+            if (title != null && title.length() > 0) { mTitle = title; mTitleSet = true; }
+            if (subtitle != null && subtitle.length() > 0) mSubtitle = subtitle;
+            mLogo = picture(s, 2);
+            mIcon = picture(s, 0);
+            mDefaultNavIcon = picture(s, 8);
+            if (s.getDimensionPixelOffset(9, -1) >= 0 || s.getDimensionPixelOffset(10, -1) >= 0) mBar.setContentInsetsRelative(Math.max(0, s.getDimensionPixelOffset(9, 0)), Math.max(0, s.getDimensionPixelOffset(10, 0)));
+            if (s.getResourceId(6, 0) != 0) mBar.setTitleTextAppearance(mBar.getContext(), s.getResourceId(6, 0));
+            if (s.getResourceId(7, 0) != 0) mBar.setSubtitleTextAppearance(mBar.getContext(), s.getResourceId(7, 0));
+            if (s.getResourceId(11, 0) != 0) mBar.setPopupTheme(s.getResourceId(11, 0));
+            /* (Before Material the bar had the activity's own icon where the app gave none.) */
+            if (d.meglerOldBar()) {
+                if (mIcon == null) mIcon = ofActivity(false);
+                if (mLogo == null) mLogo = ofActivity(true);
+            }
+            setNavigationClicks();
+            mOptions = DISPLAY_SHOW_TITLE;                  /* (the window has put the title there) */
+            if (mTitleSet) mBar.setTitle(mTitle);
+            if (mSubtitle != null) mBar.setSubtitle(mSubtitle);
+            setDisplayOptions(s.getInt(3, DISPLAY_SHOW_TITLE), -1);
+            if (s.getResourceId(5, 0) != 0) { setCustomView(s.getResourceId(5, 0)); setDisplayShowCustomEnabled(true); }
+        } finally {
+            s.recycle();
+        }
+        if (parentNamed()) setDefaultDisplayHomeAsUpEnabled(true);
         // the options menu, made once the activity's onCreate is done (as the platform makes its panel menu)
         d.post(this::invalidateOptionsMenu);
     }
@@ -40,201 +87,275 @@ public final class SimpleActionBar extends ActionBar {
      * each screen: every screen was titled "Settings" with no way back on its bar, and the search bar of its main screen
      * showed "Settings" before its hint, a title it hides.
      */
-    public SimpleActionBar(Activity a, android.widget.Toolbar t) {
-        mActivity = a; mDecor = null; mToolbar = t;
+    public SimpleActionBar(Activity a, Toolbar t) {
+        mActivity = a;
+        mDecor = null;
+        mBar = t;
         mTitle = t.getTitle();
+        mSubtitle = t.getSubtitle();
         mTitleSet = mTitle != null;
+        mLogo = t.getLogo();
         mNavIcon = t.getNavigationIcon();
-        int[] attrs = { android.R.attr.homeAsUpIndicator };
-        android.content.res.TypedArray s = t.getContext().obtainStyledAttributes(null, attrs, android.R.attr.actionBarStyle, 0);
-        try { mDefaultNavIcon = s.getDrawable(0); } catch (RuntimeException e) { mDefaultNavIcon = null; }
+        final TypedArray s = t.getContext().obtainStyledAttributes(null, STYLE, android.R.attr.actionBarStyle, 0);
+        mDefaultNavIcon = picture(s, 8);
         s.recycle();
-        if (mNavIcon != null) mOptions |= DISPLAY_HOME_AS_UP;
-        t.setNavigationOnClickListener(v -> mActivity.onMenuItemSelected(android.view.Window.FEATURE_OPTIONS_PANEL, new megler.MenuImpl(mActivity).add(0, android.R.id.home, 0, "")));
+        mOptions = DISPLAY_SHOW_TITLE | DISPLAY_SHOW_HOME | DISPLAY_USE_LOGO | (mNavIcon != null ? DISPLAY_HOME_AS_UP : 0);
+        setNavigationClicks();
         if (!mTitleSet) setWindowTitle(a.getTitle());
         t.post(this::invalidateOptionsMenu);
     }
-    private android.widget.Toolbar bar() {
-        if (mToolbar != null) return mToolbar;
-        View v = mDecor.actionBarView(); return v instanceof android.widget.Toolbar ? (android.widget.Toolbar) v : null;
+    private static Drawable picture(TypedArray a, int i) { try { return a.getDrawable(i); } catch (RuntimeException e) { return null; } }
+    private Drawable ofActivity(boolean logo) {
+        final android.content.pm.PackageManager pm = mActivity.getPackageManager();
+        try { return logo ? pm.getActivityLogo(mActivity.getComponentName()) : pm.getActivityIcon(mActivity.getComponentName()); }
+        catch (Exception e) { return null; }
     }
-    /** The activity's title (Activity.onTitleChanged): the toolbar's, unless the app gave it one of its own. */
-    @Override public void setWindowTitle(CharSequence t) {
-        if (mToolbar == null || mTitleSet) return;
-        mTitle = t;
-        updateTitle();
+    /* An activity whose manifest names the one it is under has the arrow, unless it says otherwise. */
+    private boolean parentNamed() {
+        final Manifest.Component c = mActivity.getComponentName() == null ? null : Manifest.activity(mActivity.getComponentName().getClassName());
+        return c != null && c.parentActivity != null;
     }
-    private void updateTitle() {
-        boolean show = (mOptions & DISPLAY_SHOW_TITLE) != 0;
-        mToolbar.setTitle(show ? mTitle : null);
-        mToolbar.setSubtitle(show ? mSubtitle : null);
+    private void setNavigationClicks() {
+        mBar.setNavigationOnClickListener(v -> mActivity.onMenuItemSelected(Window.FEATURE_OPTIONS_PANEL, new MenuImpl(mActivity).add(0, android.R.id.home, 0, mTitle != null ? mTitle : "")));
+        mBar.meglerOnOverflow(this::dispatchMenuVisibilityChanged);
     }
+    @Override public android.content.Context getThemedContext() { return mBar.getContext(); }
+
+    // ---- the title, the icon, the arrow
+
+    /** The activity's title (Activity.onTitleChanged): the bar's, unless the app gave it one of its own. */
+    @Override public void setWindowTitle(CharSequence t) { if (!mTitleSet) titled(t); }
+    private void titled(CharSequence t) { mTitle = t; if ((mOptions & DISPLAY_SHOW_TITLE) != 0) mBar.setTitle(t); }
+    @Override public void setTitle(CharSequence t) { mTitleSet = true; titled(t); }
+    @Override public void setTitle(int r) { setTitle(mActivity.getText(r)); }
+    @Override public CharSequence getTitle() { return mTitle; }
+    @Override public void setSubtitle(CharSequence s) { mSubtitle = s; if ((mOptions & DISPLAY_SHOW_TITLE) != 0) mBar.setSubtitle(s); }
+    @Override public void setSubtitle(int r) { setSubtitle(r != 0 ? mActivity.getText(r) : null); }
+    @Override public CharSequence getSubtitle() { return mSubtitle; }
+    @Override public boolean isTitleTruncated() { return mBar.isTitleTruncated(); }
+    @Override public void setIcon(int r) { setIcon(r != 0 ? mActivity.getDrawable(r) : null); }
+    @Override public void setIcon(Drawable d) { mIcon = d; updateLogo(); }
+    @Override public void setLogo(int r) { setLogo(r != 0 ? mActivity.getDrawable(r) : null); }
+    @Override public void setLogo(Drawable d) { mLogo = d; updateLogo(); }
+    private void updateLogo() { mBar.setLogo((mOptions & DISPLAY_SHOW_HOME) == 0 ? null : (mOptions & DISPLAY_USE_LOGO) != 0 && mLogo != null ? mLogo : mIcon); }
+    @Override public void setHomeAsUpIndicator(Drawable d) { mNavIcon = d; updateUp(); }
+    @Override public void setHomeAsUpIndicator(int r) { setHomeAsUpIndicator(r != 0 ? mActivity.getDrawable(r) : null); }
+    private void updateUp() {
+        mBar.setNavigationIcon((mOptions & DISPLAY_HOME_AS_UP) == 0 ? null : mNavIcon != null ? mNavIcon : mDefaultNavIcon != null ? mDefaultNavIcon : mActivity.getDrawable(IR.drawable.ic_ab_back_material));
+        if ((mOptions & DISPLAY_HOME_AS_UP) != 0 && android.text.TextUtils.isEmpty(mBar.getNavigationContentDescription())) setHomeActionContentDescription(com.android.internal.R.string.action_bar_up_description);
+    }
+    @Override public void setHomeActionContentDescription(CharSequence c) { mBar.setNavigationContentDescription(c); }
+    @Override public void setHomeActionContentDescription(int r) { mBar.setNavigationContentDescription(r); }
+
+    // ---- what of it is shown
+
+    @Override public int getDisplayOptions() { return mOptions; }
+    @Override public void setDisplayOptions(int o) { if ((o & DISPLAY_HOME_AS_UP) != 0) mUpSet = true; setDisplayOptions(o, -1); }
+    @Override public void setDisplayOptions(int o, int mask) {
+        final int was = mOptions;
+        mOptions = (mOptions & ~mask) | (o & mask);
+        final int changed = was ^ mOptions;
+        if ((mask & DISPLAY_HOME_AS_UP) != 0 && mask != -1) mUpSet = true;
+        if ((changed & DISPLAY_HOME_AS_UP) != 0) updateUp();
+        if ((changed & LOGO) != 0) updateLogo();
+        if ((changed & DISPLAY_SHOW_TITLE) != 0) {
+            final boolean shown = (mOptions & DISPLAY_SHOW_TITLE) != 0;
+            mBar.setTitle(shown ? mTitle : null);
+            mBar.setSubtitle(shown ? mSubtitle : null);
+        }
+        if ((changed & DISPLAY_SHOW_CUSTOM) != 0 && mCustom != null) {
+            if ((mOptions & DISPLAY_SHOW_CUSTOM) != 0) put(mCustom); else mBar.removeView(mCustom);
+        }
+    }
+    private void option(int o, boolean on) { setDisplayOptions(on ? o : 0, o); }
+    @Override public void setDisplayUseLogoEnabled(boolean e) { option(DISPLAY_USE_LOGO, e); }
+    @Override public void setDisplayShowHomeEnabled(boolean e) { option(DISPLAY_SHOW_HOME, e); }
+    @Override public void setDisplayHomeAsUpEnabled(boolean e) { option(DISPLAY_HOME_AS_UP, e); }
+    @Override public void setDefaultDisplayHomeAsUpEnabled(boolean e) { if (!mUpSet) { option(DISPLAY_HOME_AS_UP, e); mUpSet = false; } }
+    @Override public void setDisplayShowTitleEnabled(boolean e) { option(DISPLAY_SHOW_TITLE, e); }
+    @Override public void setDisplayShowCustomEnabled(boolean e) { option(DISPLAY_SHOW_CUSTOM, e); }
+
+    // ---- a view of the app's own on it
+
+    @Override public void setCustomView(View v) {
+        if (mCustom != null && (mOptions & DISPLAY_SHOW_CUSTOM) != 0) mBar.removeView(mCustom);
+        mCustom = v;
+        if (v != null && (mOptions & DISPLAY_SHOW_CUSTOM) != 0) put(v);
+    }
+    @Override public void setCustomView(View v, LayoutParams p) { if (v != null) v.setLayoutParams(p); setCustomView(v); }
+    @Override public void setCustomView(int r) { setCustomView(LayoutInflater.from(getThemedContext()).inflate(r, mBar, false)); }
+    @Override public View getCustomView() { return mCustom; }
+    private void put(View v) {
+        if (v.getParent() == mBar) return;
+        if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v);
+        mBar.addView(v);
+    }
+
+    // ---- the menu
+
     /** The activity's options menu on the bar: actions where there is room, the rest in the overflow; picks go to onMenuItemSelected. */
     @Override public boolean invalidateOptionsMenu() {
-        android.widget.Toolbar tb = bar();
-        if (tb == null) return false;
-        android.view.Menu m = tb.getMenu();
+        final android.view.Menu m = mBar.getMenu();
         m.clear();
-        boolean show = mActivity.onCreatePanelMenu(android.view.Window.FEATURE_OPTIONS_PANEL, m) && mActivity.onPreparePanel(android.view.Window.FEATURE_OPTIONS_PANEL, null, m);
+        final boolean show = mActivity.onCreatePanelMenu(Window.FEATURE_OPTIONS_PANEL, m) && mActivity.onPreparePanel(Window.FEATURE_OPTIONS_PANEL, null, m);
         if (!show) m.clear();
-        tb.setOnMenuItemClickListener(item -> mActivity.onMenuItemSelected(android.view.Window.FEATURE_OPTIONS_PANEL, item));
-        tb.meglerMenuChanged();
+        mBar.setOnMenuItemClickListener(item -> mActivity.onMenuItemSelected(Window.FEATURE_OPTIONS_PANEL, item));
+        mBar.meglerMenuChanged();
         return true;
     }
-    private Drawable mUpIndicator;
-    private void updateHome() {
-        android.widget.Toolbar tb = bar();
-        if (tb == null) return;
-        if (mToolbar != null) {
-            Drawable up = mUpIndicator != null ? mUpIndicator : mNavIcon != null ? mNavIcon : mDefaultNavIcon;
-            tb.setNavigationIcon((mOptions & DISPLAY_HOME_AS_UP) == 0 ? null : up != null ? up : new UpArrow(tb.getTitleTextColorMegler()));
-            return;
-        }
-        if ((mOptions & DISPLAY_HOME_AS_UP) != 0) {
-            tb.setNavigationIcon(mUpIndicator != null ? mUpIndicator : new UpArrow(tb.getTitleTextColorMegler()));
-            tb.setNavigationOnClickListener(v -> mActivity.onMenuItemSelected(android.view.Window.FEATURE_OPTIONS_PANEL, new megler.MenuImpl(mActivity).add(0, android.R.id.home, 0, "")));
-        } else tb.setNavigationIcon((Drawable) null);
+    @Override public boolean openOptionsMenu() { return mBar.showOverflowMenu(); }
+    @Override public boolean closeOptionsMenu() { return mBar.hideOverflowMenu(); }
+    @Override public boolean onMenuKeyEvent(KeyEvent e) {
+        if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled() && !closeOptionsMenu()) openOptionsMenu();
+        return true;
     }
-    @Override public void setHomeAsUpIndicator(Drawable d) { mUpIndicator = d; updateHome(); }
-    @Override public void setHomeAsUpIndicator(int r) { mUpIndicator = r != 0 ? mActivity.getDrawable(r) : null; updateHome(); }
-    /** The platform's up arrow, drawn: a shaft and a head pointing left, in the title's color. */
-    private static final class UpArrow extends Drawable {
-        private final android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        UpArrow(int color) { p.setColor(color); p.setStyle(android.graphics.Paint.Style.STROKE); p.setStrokeWidth(2 * Native.density()); p.setStrokeCap(android.graphics.Paint.Cap.ROUND); }
-        @Override public void draw(android.graphics.Canvas c) {
-            android.graphics.Rect b = getBounds(); float d = Native.density(), cx = b.exactCenterX(), cy = b.exactCenterY(), r = 8 * d;
-            c.drawLine(cx - r, cy, cx + r, cy, p); c.drawLine(cx - r, cy, cx - r + 6 * d, cy - 6 * d, p); c.drawLine(cx - r, cy, cx - r + 6 * d, cy + 6 * d, p);
-        }
-        @Override public int getIntrinsicWidth() { return (int) (24 * Native.density()); }
-        @Override public int getIntrinsicHeight() { return (int) (24 * Native.density()); }
-        @Override public void setAlpha(int a) { p.setAlpha(a); }
-        @Override public void setColorFilter(android.graphics.ColorFilter f) { p.setColorFilter(f); }
-        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    @Override public boolean collapseActionView() {
+        if (!mBar.hasExpandedActionView()) return false;
+        mBar.collapseActionView();
+        return true;
     }
-    public void setCustomView(View v) { mCustom = v; } public void setCustomView(View v, LayoutParams p) { mCustom = v; } public void setCustomView(int r) { mCustom = android.view.LayoutInflater.from(mActivity).inflate(r, null); }
-    public void setIcon(int r) {} public void setIcon(Drawable d) {} public void setLogo(int r) {} public void setLogo(Drawable d) {}
-    public void setDisplayOptions(int o) { setDisplayOptions(o, -1); }
-    public void setDisplayOptions(int o, int mask) {
-        int was = mOptions;
-        mOptions = (mOptions & ~mask) | (o & mask);
-        updateHome();
-        if (mToolbar != null && ((was ^ mOptions) & DISPLAY_SHOW_TITLE) != 0) updateTitle();
+    @Override public void addOnMenuVisibilityListener(OnMenuVisibilityListener l) { mMenuListeners.add(l); }
+    @Override public void removeOnMenuVisibilityListener(OnMenuVisibilityListener l) { mMenuListeners.remove(l); }
+    @Override public void dispatchMenuVisibilityChanged(boolean visible) {
+        for (OnMenuVisibilityListener l : new ArrayList<>(mMenuListeners)) l.onMenuVisibilityChanged(visible);
+        if (visible) mActivity.onMenuOpened(Window.FEATURE_ACTION_BAR, mBar.getMenu()); else mActivity.onPanelClosed(Window.FEATURE_ACTION_BAR, mBar.getMenu());
     }
-    public void setDisplayUseLogoEnabled(boolean e) {} public void setDisplayShowHomeEnabled(boolean e) {} public void setDisplayHomeAsUpEnabled(boolean e) { setDisplayOptions(e ? DISPLAY_HOME_AS_UP : 0, DISPLAY_HOME_AS_UP); }
-    public void setDisplayShowTitleEnabled(boolean e) {
-        if (mToolbar != null) { setDisplayOptions(e ? DISPLAY_SHOW_TITLE : 0, DISPLAY_SHOW_TITLE); return; }
-        mDecor.setTitle(e ? mTitle : "");
-    }
-    public void setDisplayShowCustomEnabled(boolean e) {}
-    public void setBackgroundDrawable(Drawable d) { View v = bar(); if (v != null) v.setBackground(d); }
-    @Override public void setElevation(float e) { View v = bar(); if (v != null) v.setElevation(e); }
-    @Override public float getElevation() { View v = bar(); return v != null ? v.getElevation() : 0; }
-    public View getCustomView() { return mCustom; }
-    public CharSequence getTitle() { return mTitle; } public CharSequence getSubtitle() { return mSubtitle; }
-    public void setTitle(CharSequence t) {
-        mTitle = t;
-        if (mToolbar != null) { mTitleSet = true; updateTitle(); } else mDecor.setTitle(t);
-    }
-    public void setTitle(int r) { setTitle(mActivity.getText(r)); }
-    public void setSubtitle(CharSequence s) {
-        mSubtitle = s;
-        android.widget.Toolbar tb = bar();
-        if (tb != null && (mToolbar == null || (mOptions & DISPLAY_SHOW_TITLE) != 0)) tb.setSubtitle(s);
-    }
-    public void setSubtitle(int r) { setSubtitle(mActivity.getText(r)); }
-    public int getDisplayOptions() { return mOptions; }
-    public int getHeight() { View v = bar(); return v == null ? 0 : v.getHeight(); }
-    public void show() { mShowing = true; if (mToolbar != null) mToolbar.setVisibility(View.VISIBLE); else mDecor.showActionBar(true); }
-    public void hide() { mShowing = false; if (mToolbar != null) mToolbar.setVisibility(View.GONE); else mDecor.showActionBar(false); }
-    public boolean isShowing() { return mShowing; }
-    public void addOnMenuVisibilityListener(OnMenuVisibilityListener l) {} public void removeOnMenuVisibilityListener(OnMenuVisibilityListener l) {}
-    public android.content.Context getThemedContext() { return mToolbar != null ? mToolbar.getContext() : mActivity; }
 
-    /* ---- navigation tabs (NAVIGATION_MODE_TABS): a row under the bar; selecting one runs the app's TabListener with a transaction
-       on the activity's fragments, committed after, as the platform's does */
+    // ---- the bar as a whole
+
+    @Override public void setBackgroundDrawable(Drawable d) { mBar.setBackground(d); }
+    @Override public void setStackedBackgroundDrawable(Drawable d) { mStackedBackground = d; if (mTabRow != null) mTabRow.setBackground(d); }
+    @Override public void setElevation(float e) { mBar.setElevation(e); }
+    @Override public float getElevation() { return mBar.getElevation(); }
+    @Override public int getHeight() { return mBar.getHeight(); }
+    @Override public void show() { mShowing = true; if (mDecor == null) mBar.setVisibility(View.VISIBLE); else mDecor.showActionBar(true); }
+    @Override public void hide() { mShowing = false; if (mDecor == null) mBar.setVisibility(View.GONE); else mDecor.showActionBar(false); }
+    @Override public boolean isShowing() { return mShowing; }
+
+    // ---- navigation: a list on the bar (NAVIGATION_MODE_LIST), or tabs in a row under it (NAVIGATION_MODE_TABS)
+
     private int mNavMode = NAVIGATION_MODE_STANDARD;
-    private final ArrayList<TabImpl> mTabs = new ArrayList<>();
-    private TabImpl mSelected;
-    private LinearLayout mStrip;
-    @Override public void setNavigationMode(int m) { mNavMode = m; updateStrip(); }
+    private Spinner mList;
+    private void ensureList() {
+        if (mList != null) return;
+        mList = new Spinner(mBar.getContext(), null, android.R.attr.actionDropDownStyle);
+        mList.setLayoutParams(new Toolbar.LayoutParams(Toolbar.LayoutParams.WRAP_CONTENT, Toolbar.LayoutParams.WRAP_CONTENT, Gravity.START | Gravity.CENTER_VERTICAL));
+    }
+    @Override public void setListNavigationCallbacks(SpinnerAdapter a, OnNavigationListener l) {
+        ensureList();
+        mList.setAdapter(a);
+        mList.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) { if (l != null) l.onNavigationItemSelected(position, id); }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
+    }
+    @Override public void setNavigationMode(int m) {
+        if (m == mNavMode) return;
+        if (mNavMode == NAVIGATION_MODE_LIST && mList != null) mBar.removeView(mList);
+        final Tab chosen = mNavMode == NAVIGATION_MODE_TABS ? mSelected : null;
+        if (chosen != null) selectTab(null);
+        mNavMode = m;
+        if (chosen != null) mSaved = (TabImpl) chosen;
+        if (m == NAVIGATION_MODE_LIST) { ensureList(); mBar.addView(mList, 0); }
+        updateRow();
+        if (m == NAVIGATION_MODE_TABS && mSaved != null && mTabs.contains(mSaved)) { final TabImpl again = mSaved; mSaved = null; selectTab(again); }
+    }
     @Override public int getNavigationMode() { return mNavMode; }
+    @Override public int getSelectedNavigationIndex() {
+        return mNavMode == NAVIGATION_MODE_TABS ? mSelected != null ? mTabs.indexOf(mSelected) : -1 : mNavMode == NAVIGATION_MODE_LIST && mList != null ? mList.getSelectedItemPosition() : -1;
+    }
+    @Override public int getNavigationItemCount() { return mNavMode == NAVIGATION_MODE_TABS ? mTabs.size() : mNavMode == NAVIGATION_MODE_LIST && mList != null ? mList.getCount() : 0; }
+    @Override public void setSelectedNavigationItem(int p) {
+        if (mNavMode == NAVIGATION_MODE_TABS) selectTab(mTabs.get(p));
+        else if (mNavMode == NAVIGATION_MODE_LIST) mList.setSelection(p);
+        else throw new IllegalStateException("setSelectedNavigationIndex not valid for current navigation mode");
+    }
+
+    /* The tabs are Android's own row (ScrollingTabContainerView), in the theme's styles; picking one runs the app's TabListener with a transaction on the activity's fragments, committed
+       after, as Android's does. A toolbar of the app's own has none. */
+    private final ArrayList<TabImpl> mTabs = new ArrayList<>();
+    private TabImpl mSelected, mSaved;
+    private ScrollingTabContainerView mTabRow;
+    private Drawable mStackedBackground;
     @Override public Tab newTab() { return new TabImpl(); }
-    @Override public void addTab(Tab t) { addTab(t, mTabs.size(), mTabs.isEmpty()); }
+    @Override public void addTab(Tab t) { addTab(t, mTabs.isEmpty()); }
     @Override public void addTab(Tab t, boolean s) { addTab(t, mTabs.size(), s); }
     @Override public void addTab(Tab t, int p) { addTab(t, p, mTabs.isEmpty()); }
     @Override public void addTab(Tab t, int p, boolean s) {
-        TabImpl ti = (TabImpl) t;
-        mTabs.add(p, ti);
-        updateStrip();
-        if (s) selectTab(ti);
+        final TabImpl tab = (TabImpl) t;
+        if (tab.listener == null) throw new IllegalStateException("Action Bar Tab must have a Callback");
+        ensureRow();
+        mTabs.add(p, tab);
+        if (mTabRow != null) mTabRow.addTab(tab, p, s);
+        if (s) selectTab(tab);
     }
-    @Override public void removeTab(Tab t) { mTabs.remove(t); if (mSelected == t) mSelected = null; updateStrip(); }
-    @Override public void removeTabAt(int p) { removeTab(mTabs.get(p)); }
-    @Override public void removeAllTabs() { mTabs.clear(); mSelected = null; updateStrip(); }
+    @Override public void removeTab(Tab t) { removeTabAt(mTabs.indexOf(t)); }
+    @Override public void removeTabAt(int p) {
+        if (p < 0 || p >= mTabs.size()) return;
+        final int was = mSelected != null ? mTabs.indexOf(mSelected) : -1;
+        if (mTabRow != null) mTabRow.removeTabAt(p);
+        mTabs.remove(p);
+        if (was == p) selectTab(mTabs.isEmpty() ? null : mTabs.get(Math.max(0, p - 1)));
+    }
+    @Override public void removeAllTabs() {
+        if (mSelected != null) selectTab(null);
+        mTabs.clear();
+        if (mTabRow != null) mTabRow.removeAllTabs();
+        mSaved = null;
+    }
     @Override public Tab getSelectedTab() { return mSelected; }
     @Override public Tab getTabAt(int i) { return mTabs.get(i); }
     @Override public int getTabCount() { return mTabs.size(); }
-    @Override public int getSelectedNavigationIndex() { return mNavMode == NAVIGATION_MODE_TABS && mSelected != null ? mTabs.indexOf(mSelected) : -1; }
-    @Override public int getNavigationItemCount() { return mNavMode == NAVIGATION_MODE_TABS ? mTabs.size() : 0; }
-    @Override public void setSelectedNavigationItem(int p) { if (mNavMode == NAVIGATION_MODE_TABS && p >= 0 && p < mTabs.size()) selectTab(mTabs.get(p)); }
     @Override public void selectTab(Tab t) {
-        TabImpl ti = (TabImpl) t;
-        FragmentTransaction ft = mActivity.getFragmentManager().beginTransaction();
-        if (mSelected == ti) { if (ti.listener != null) ti.listener.onTabReselected(ti, ft); }
-        else {
-            if (mSelected != null && mSelected.listener != null) mSelected.listener.onTabUnselected(mSelected, ft);
-            mSelected = ti;
-            if (ti != null && ti.listener != null) ti.listener.onTabSelected(ti, ft);
-        }
-        ft.commit();
-        updateStrip();
-    }
-    private void updateStrip() {
-        if (mDecor == null) return;                            /* (a toolbar of the app's own has no tabs, as on Android) */
-        if (mNavMode != NAVIGATION_MODE_TABS || mTabs.isEmpty()) { mDecor.setTabStrip(null); return; }
-        if (mStrip == null) {
-            mStrip = new LinearLayout(mActivity);
-            mStrip.setOrientation(LinearLayout.HORIZONTAL);
-            View bar = mDecor.actionBarView();
-            if (bar != null && bar.getBackground() != null) mStrip.setBackground(bar.getBackground().getConstantState() != null ? bar.getBackground().getConstantState().newDrawable() : null);
-            else mStrip.setBackgroundColor(0xFF212121);
-        }
-        mStrip.removeAllViews();
-        for (TabImpl t : mTabs) {
-            View v = t.custom;
-            if (v == null) {
-                TextView tv = new TextView(mActivity);
-                tv.setText(t.text != null ? t.text.toString().toUpperCase(java.util.Locale.getDefault()) : "");
-                tv.setGravity(android.view.Gravity.CENTER);
-                tv.setTextColor(t == mSelected ? 0xFFFFFFFF : 0xB3FFFFFF);
-                tv.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14);
-                v = tv;
+        final TabImpl tab = (TabImpl) t;
+        if (mNavMode != NAVIGATION_MODE_TABS) { mSaved = tab; return; }                   /* (kept until the tabs are shown) */
+        final FragmentTransaction ft = mActivity.isFinishing() || mActivity.isDestroyed() ? null : mActivity.getFragmentManager().beginTransaction().disallowAddToBackStack();
+        if (mSelected == tab) {
+            if (tab != null) {
+                if (tab.listener != null) tab.listener.onTabReselected(tab, ft);
+                if (mTabRow != null) mTabRow.animateToTab(mTabs.indexOf(tab));
             }
-            final TabImpl tab = t;
-            v.setOnClickListener(x -> selectTab(tab));
-            if (v.getParent() instanceof android.view.ViewGroup) ((android.view.ViewGroup) v.getParent()).removeView(v);
-            mStrip.addView(v, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        } else {
+            if (mTabRow != null) mTabRow.setTabSelected(tab != null ? mTabs.indexOf(tab) : -1);
+            if (mSelected != null && mSelected.listener != null) mSelected.listener.onTabUnselected(mSelected, ft);
+            mSelected = tab;
+            if (tab != null && tab.listener != null) tab.listener.onTabSelected(tab, ft);
         }
-        mDecor.setTabStrip(mStrip);
+        if (ft != null && !ft.isEmpty()) ft.commit();
     }
+    private void ensureRow() {
+        if (mTabRow != null || mDecor == null) return;
+        mTabRow = new ScrollingTabContainerView(mBar.getContext());
+        if (mStackedBackground == null) {
+            final TypedArray a = mBar.getContext().obtainStyledAttributes(null, new int[] { android.R.attr.backgroundStacked }, android.R.attr.actionBarStyle, 0);
+            mStackedBackground = picture(a, 0);
+            a.recycle();
+        }
+        /* (Without one of its own it stands on the bar's: Material's tabs are of the bar's colour.) */
+        final Drawable bar = mBar.getBackground();
+        mTabRow.setBackground(mStackedBackground != null ? mStackedBackground : bar != null && bar.getConstantState() != null ? bar.getConstantState().newDrawable() : null);
+        updateRow();
+    }
+    private void updateRow() { if (mDecor != null) mDecor.setTabStrip(mNavMode == NAVIGATION_MODE_TABS ? mTabRow : null); }
     private final class TabImpl extends Tab {
         CharSequence text, desc; Drawable icon; View custom; Object tag; TabListener listener;
-        public int getPosition() { return mTabs.indexOf(this); }
-        public Drawable getIcon() { return icon; }
-        public CharSequence getText() { return text; }
-        public Tab setIcon(Drawable d) { icon = d; return this; }
-        public Tab setIcon(int r) { icon = mActivity.getDrawable(r); return this; }
-        public Tab setText(CharSequence t) { text = t; if (mStrip != null) updateStrip(); return this; }
-        public Tab setText(int r) { return setText(mActivity.getText(r)); }
-        public Tab setCustomView(View v) { custom = v; return this; }
-        public Tab setCustomView(int r) { custom = android.view.LayoutInflater.from(mActivity).inflate(r, null); return this; }
-        public View getCustomView() { return custom; }
-        public Tab setTag(Object t) { tag = t; return this; }
-        public Object getTag() { return tag; }
-        public Tab setTabListener(TabListener l) { listener = l; return this; }
-        public void select() { selectTab(this); }
-        public Tab setContentDescription(int r) { desc = mActivity.getText(r); return this; }
-        public Tab setContentDescription(CharSequence c) { desc = c; return this; }
-        public CharSequence getContentDescription() { return desc; }
+        @Override public int getPosition() { return mTabs.indexOf(this); }
+        private Tab changed() { if (mTabRow != null && getPosition() >= 0) mTabRow.updateTab(getPosition()); return this; }
+        @Override public Drawable getIcon() { return icon; }
+        @Override public CharSequence getText() { return text; }
+        @Override public Tab setIcon(Drawable d) { icon = d; return changed(); }
+        @Override public Tab setIcon(int r) { return setIcon(mActivity.getDrawable(r)); }
+        @Override public Tab setText(CharSequence t) { text = t; return changed(); }
+        @Override public Tab setText(int r) { return setText(mActivity.getText(r)); }
+        @Override public Tab setCustomView(View v) { custom = v; return changed(); }
+        @Override public Tab setCustomView(int r) { return setCustomView(LayoutInflater.from(getThemedContext()).inflate(r, null)); }
+        @Override public View getCustomView() { return custom; }
+        @Override public Tab setTag(Object t) { tag = t; return this; }
+        @Override public Object getTag() { return tag; }
+        @Override public Tab setTabListener(TabListener l) { listener = l; return this; }
+        @Override public void select() { selectTab(this); }
+        @Override public Tab setContentDescription(int r) { return setContentDescription(mActivity.getText(r)); }
+        @Override public Tab setContentDescription(CharSequence c) { desc = c; return changed(); }
+        @Override public CharSequence getContentDescription() { return desc; }
     }
 }
