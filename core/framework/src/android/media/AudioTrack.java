@@ -41,7 +41,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
         mRate = sampleRate > 0 ? sampleRate : 44100;
         mChannels = AudioFormat.channelCount(channelConfig);
         mEncoding = audioFormat == AudioFormat.ENCODING_DEFAULT ? AudioFormat.ENCODING_PCM_16BIT : audioFormat;
-        mMode = mode; mBufferBytes = bufferSizeInBytes; mSession = sessionId; mStream = streamType;
+        mMode = mode; mBufferBytes = bufferSizeInBytes; mSession = sessionId > 0 ? sessionId : AudioManager.meglerNewSession(); mStream = streamType;
         if (mode == MODE_STREAM) {
             mId = megler.Audio.trackOpen(mRate, mChannels);
             meglerStream();

@@ -395,7 +395,9 @@ public class AudioManager {
     public boolean isBluetoothA2dpOn() { return megler.AudioOutput.type() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP; }
     public boolean isWiredHeadsetOn() { return megler.AudioOutput.wired(megler.AudioOutput.type()); }
     public void startBluetoothSco() {} public void stopBluetoothSco() {} public void setBluetoothScoOn(boolean o) {}
-    public int generateAudioSessionId() { return ++sSession; }
+    public int generateAudioSessionId() { return meglerNewSession(); }
+    /** A session's number for whoever plays without having been given one: a track, a player, a generator of tones. */
+    public static synchronized int meglerNewSession() { return ++sSession; }
     public void playSoundEffect(int effect) {}
     public void playSoundEffect(int effect, float volume) {}
     public void loadSoundEffects() {} public void unloadSoundEffects() {}

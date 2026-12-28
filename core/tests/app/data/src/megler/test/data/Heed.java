@@ -19,7 +19,7 @@ final class Heed {
     private Heed() {}
     private static void said(String name, String got, String wanted) { android.util.Log.i("DataTest", name + (wanted.equals(got) ? " ok" : " FAILED: " + got)); }
 
-    /** Those that take their time or the screen, one after another (steps activity-stages, system-ui-flags, audio-focus, told-at-once, transitions, animated-picture-plays); then `then`. */
+    /** Those that take their time or the screen, one after another (steps activity-stages, system-ui-flags, audio-focus, told-at-once, transitions, animated-picture-plays, tones); then `then`. */
     static void start(Activity a, Runnable then) {
         stages(a, got -> {
             said("activity-stages", got, "create start unsaved resume first there | not-first pause stop before-save save after-save destroy create start unsaved resume first there | "
@@ -33,7 +33,10 @@ final class Heed {
                             said("told-at-once", told, "0; 11; null; service true call 0 data true; xy");
                             Moves.start(a, moved -> {
                                 said("transitions", moved, Moves.WANTED);
-                                Pictures.play(a, played -> { said("animated-picture-plays", played, Pictures.PLAYED); then.run(); });
+                                Pictures.play(a, played -> {
+                                    said("animated-picture-plays", played, Pictures.PLAYED);
+                                    tones(heard -> { said("tones", heard, "true true false released 0"); then.run(); });
+                                });
                             });
                         });
                     } catch (Exception e) {
@@ -43,6 +46,26 @@ final class Heed {
                 });
             });
         });
+    }
+
+    /**
+     * A generator's tones: a beep of 40 ms, its own length though 150 are asked for; then a dial tone, which has no end of its own, for a quarter of a second. (How much of
+     * them was written and how loud, the mixer's lines say: mg_java_tests.c.)
+     */
+    static void tones(java.util.function.Consumer<String> then) {
+        final StringBuilder b = new StringBuilder();
+        final android.media.ToneGenerator g = new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 50);
+        final Handler h = new Handler(Looper.getMainLooper());
+        b.append(g.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 150)).append(' ');
+        h.postDelayed(() -> b.append(g.startTone(android.media.ToneGenerator.TONE_CDMA_DIAL_TONE_LITE, 250)).append(' '), 400);
+        h.postDelayed(() -> {
+            b.append(g.startTone(99)).append(' ');
+            g.release();
+            try { g.startTone(1); } catch (RuntimeException e) { b.append("released "); }
+            int left = 0;
+            for (Thread t : Thread.getAllStackTraces().keySet()) if (t.getName().equals("ToneGenerator")) left++;
+            then.accept(b.append(left).toString());
+        }, 1300);
     }
 
     /** A group that notes what it is told of the window's system UI. */
