@@ -95,12 +95,12 @@ ID3D11Texture2D* windowBack(void*, int width, int height, int* age) {
 
 /// What the window shows, top row first, read through a staging copy under
 /// Direct2D's lock on the device, as WindowHost uses the device's context.
-bool readWindow(std::vector<uint32_t>& out) {
+bool readTexture(ID3D11Texture2D* texture, std::vector<uint32_t>& out) {
     megler::app::GfxHost& gfx = megler::app::GfxHost::shared();
     ID3D11Device* device = gfx.device();
-    if (!device || !g_window.texture) return false;
+    if (!device || !texture) return false;
     D3D11_TEXTURE2D_DESC td = {};
-    g_window.texture->GetDesc(&td);
+    texture->GetDesc(&td);
     td.Usage = D3D11_USAGE_STAGING;
     td.BindFlags = 0;
     td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -110,7 +110,7 @@ bool readWindow(std::vector<uint32_t>& out) {
     device->GetImmediateContext(&context);
     bool ok = false;
     gfx.lockDevice();
-    context->CopyResource(staging, g_window.texture);
+    context->CopyResource(staging, texture);
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
         out.resize(size_t(td.Width) * td.Height);
@@ -123,6 +123,130 @@ bool readWindow(std::vector<uint32_t>& out) {
     context->Release();
     staging->Release();
     return ok;
+}
+bool readWindow(std::vector<uint32_t>& out) { return readTexture(g_window.texture, out); }
+
+/// A window whose pictures go straight into a swap chain's back buffer, as WindowHost's do (backTarget, showBackBuffer): one
+/// texture stands for the back buffer, as Direct3D 11 hands it out, and what it holds as a picture is begun is the picture
+/// shown three before, for the three buffers take turns.
+struct TestChain {
+    ID3D11Texture2D* back = nullptr;
+    ID3D11Texture2D* buffers[3] = {};
+    int at = 0, last = 0, age = 0, shown = 0;
+    void let() {
+        if (back) back->Release();
+        for (ID3D11Texture2D* b : buffers)
+            if (b) b->Release();
+        *this = TestChain();
+    }
+} g_chain;
+
+ID3D11Texture2D* chainBack(void*, int width, int height, int* age) {
+    *age = 0;
+    ID3D11Device* device = megler::app::GfxHost::shared().device();
+    if (!device) return nullptr;
+    if (!g_chain.back) {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = UINT(width);
+        td.Height = UINT(height);
+        td.MipLevels = 1;
+        td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        td.SampleDesc.Count = 1;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        const std::vector<uint32_t> none(size_t(width) * height, 0xFF123456u); // (a colour no picture of these tests has)
+        const D3D11_SUBRESOURCE_DATA data = {none.data(), UINT(width * 4), 0};
+        if (FAILED(device->CreateTexture2D(&td, &data, &g_chain.back))) return nullptr;
+        for (ID3D11Texture2D*& b : g_chain.buffers)
+            if (FAILED(device->CreateTexture2D(&td, &data, &b))) return nullptr;
+    }
+    *age = g_chain.age;
+    return g_chain.back;
+}
+
+void chainShow(void*) {
+    megler::app::GfxHost& gfx = megler::app::GfxHost::shared();
+    ID3D11DeviceContext* context = nullptr;
+    gfx.device()->GetImmediateContext(&context);
+    gfx.lockDevice();
+    context->CopyResource(g_chain.buffers[g_chain.at], g_chain.back);
+    g_chain.last = g_chain.at;
+    g_chain.at = (g_chain.at + 1) % 3;
+    context->CopyResource(g_chain.back, g_chain.buffers[g_chain.at]);
+    gfx.unlockDevice();
+    context->Release();
+    if (g_chain.age < 3) ++g_chain.age;
+    ++g_chain.shown;
+}
+
+/// Small rectangles drawn on a window's canvas one after another, each shown alone (its place is all that is said to have
+/// changed), straight into the buffers of TestChain (`chain`) or into the window's one texture; one drawing in the middle refused by Direct2D, the device not lost:
+/// whether the window is each time as the rectangles make it. `want`: the window as it is before the first, rows top first.
+/// The number of the first picture that was not right, or -1; -2: a picture was not shown; -3: the refused one was, though
+/// `refusedIsSeen` says it is not (it is where another way to the window takes its place at once); -4: no texture to keep the
+/// window's in. (No rectangle from
+/// `skipTop` to `skipBottom`: a layer lies there.)
+int partsIntoWindow(const megler_gfx_host* h, void* cv, int w, int hgt, std::vector<uint32_t> want, int skipTop, int skipBottom, bool refusedIsSeen, bool chain) {
+    megler::app::GfxHost& gfx = megler::app::GfxHost::shared();
+    std::vector<uint32_t> shown;
+    const auto count = [&] { return chain ? g_chain.shown : g_window.shown; };
+    const auto putBack = [&](ID3D11Texture2D* to, ID3D11Texture2D* from) {
+        ID3D11DeviceContext* context = nullptr;
+        gfx.device()->GetImmediateContext(&context);
+        gfx.lockDevice();
+        context->CopyResource(to, from);
+        gfx.unlockDevice();
+        context->Release();
+    };
+    ID3D11Texture2D* kept = nullptr; // the window's texture as it was before the refused drawing
+    megler_gfx_paint p = {};
+    p.miter_limit = 4;
+    p.text_size = 12;
+    p.text_scale_x = 1;
+    p.blend = MEGLER_GFX_BLEND_SRC_OVER;
+    p.filter_mode = -1;
+    if (!h->present(h->user, cv, 0, 0, w, hgt)) return -2;
+    int x = 0, y = 0;
+    for (int i = 0; i < 16; i++) {
+        p.color = 0xFF000000u | uint32_t(i * 13 + 20) << 16 | uint32_t(200 - i * 9) << 8 | uint32_t(i * 7 + 60);
+        const bool refused = i == 7;
+        h->draw_rect(h->user, cv, float(x), float(y), float(x + 6), float(y + 6), &p, nullptr);
+        for (int r = y; r < y + 6; r++)
+            for (int c = x; c < x + 6; c++) want[size_t(r) * w + c] = p.color;
+        const int before = count();
+        if (refused) {
+            if (!chain) {
+                D3D11_TEXTURE2D_DESC td = {};
+                g_window.texture->GetDesc(&td);
+                if (FAILED(gfx.device()->CreateTexture2D(&td, nullptr, &kept))) return -4;
+                putBack(kept, g_window.texture);
+            }
+            gfx.refuseWindowDrawing();
+        }
+        h->present(h->user, cv, x, y, 6, 6);
+        if (refused && !refusedIsSeen) {
+            if (count() != before) return -3;
+            // (Direct2D may have drawn what it says it refused: here it did not, and the texture is as it was.)
+            putBack(chain ? g_chain.back : g_window.texture, chain ? g_chain.buffers[g_chain.at] : kept);
+            // (What Direct2D made of the refused drawing in the canvas itself is its own matter: the rectangle is drawn again,
+            // and shown by the core's other way, with the next here.)
+            h->draw_rect(h->user, cv, float(x), float(y), float(x + 6), float(y + 6), &p, nullptr);
+            if (kept) kept->Release();
+        } else {
+            if (count() != before + 1) return -2;
+            if (!readTexture(chain ? g_chain.buffers[g_chain.last] : g_window.texture, shown) || shown.size() != want.size()) return i;
+            for (size_t k = 0; k < want.size(); k++)
+                if ((shown[k] | 0xFF000000u) != (want[k] | 0xFF000000u)) return i;
+        }
+        x += 8;
+        if (x + 6 > w) {
+            x = 0;
+            y += 8;
+            while (y + 6 > skipTop && y < skipBottom) y += 8;
+        }
+    }
+    return -1;
 }
 
 } // namespace
@@ -432,6 +556,33 @@ int mg_gfx_windows_check_gl(const megler_gfx_host* h, void (*line)(const char* t
         check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown), "an opaque frame over the views was not shown");
         check(shown.size() == memory.size() && (shown[10 * w + 20] & 0x00FFFFFFu) == 0u && (shown[10 * w + 40] & 0x00FFFFFFu) == 0x80u,
               "an opaque frame over the views is not over them whatever its alpha");
+        // The same straight into the buffers of a swap chain in turn, and into the window's texture, the views changed beside the frame, one drawing refused:
+        // an opaque frame, which goes into the buffer without a composing (showStraight; refused, the window is composed), and a
+        // translucent one, which does not.
+        for (int way = 0; way < 4; way++) {
+            const bool clear = (way & 1) != 0, straight = way < 2;
+            megler::app::GfxHost::Window chain = window;
+            if (straight) {
+                chain.back = chainBack;
+                chain.showBack = chainShow;
+            }
+            gfx.setWindow(chain);
+            for (uint32_t& px : frame) px = 0xFF00FF00u;
+            draw();
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->gl_place(h->user, 0, 16, 8, 32, 24, clear ? MEGLER_GL_ABOVE | MEGLER_GL_TRANSLUCENT : MEGLER_GL_ABOVE);
+            check(h->gl_frame(h->user, 0, handle, fw, fh), "a frame for the swap chain's buffers was not taken");
+            std::vector<uint32_t> want(size_t(w) * hgt, 0xFFFFFFFFu);
+            for (int y = 8; y < 32; y++)
+                for (int x = 16; x < 48; x++) want[size_t(y) * w + x] = 0xFF00FF00u;
+            const int wrong = partsIntoWindow(h, cv, w, hgt, want, 8, 32, straight && !clear, straight);
+            char what[200];
+            snprintf(what, sizeof(what), "parts beside %s frame, into %s, one drawing (7) refused: picture %d is not right (-2 not shown, -3 the refused shown)",
+                     clear ? "a translucent" : "an opaque", straight ? "three buffers in turn" : "the window's texture", wrong);
+            check(wrong == -1, what);
+            gfx.setWindow(window);
+            g_chain.let();
+        }
         h->gl_place(h->user, 0, 0, 0, 0, 0, 0);
         check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && (shown[10 * w + 20] | 0xFF000000u) == 0xFFFFFFFFu, "the views are not alone again once the layer over them is gone");
         const megler::app::GfxHost::Counts after = gfx.counts();
@@ -1018,6 +1169,28 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
                      ways[1]);
             line(text, nullptr);
         }
+    }
+    // Each buffer of a swap chain is drawn only where the pictures since its last one changed (GfxHost.cpp, directDamage). A
+    // drawing Direct2D refuses with the device not lost is in none of them, and none may keep what lay there before
+    // (a7ex-turcan's pull request 167).
+    for (int straight = 1; straight >= 0; straight--) {
+        megler::app::GfxHost::Window chain = window;
+        if (straight) {
+            chain.back = chainBack;
+            chain.showBack = chainShow;
+        }
+        gfx.setWindow(chain);
+        std::vector<uint32_t> parts(size_t(w) * hgt, 0);
+        void* pc = h->canvas_new(h->user, parts.data(), w, hgt, w * 4);
+        h->draw_color(h->user, pc, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+        const int wrong = partsIntoWindow(h, pc, w, hgt, std::vector<uint32_t>(size_t(w) * hgt, 0xFFFFFFFFu), hgt, hgt, false, straight != 0);
+        char what[200];
+        snprintf(what, sizeof(what), "parts drawn into %s, one drawing (7) refused: picture %d is not right (-2 not shown, -3 the refused shown)",
+                 straight ? "three buffers in turn" : "the window's texture", wrong);
+        check(wrong == -1, what);
+        h->canvas_free(h->user, pc);
+        gfx.setWindow(window);
+        g_chain.let();
     }
     gfx.setWindow(megler::app::GfxHost::Window());
     if (g_window.texture) g_window.texture->Release();

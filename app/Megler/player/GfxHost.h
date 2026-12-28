@@ -202,6 +202,8 @@ public:
     /// now on, as if Direct3D had said DXGI_ERROR_DEVICE_REMOVED; a new one
     /// is made as for a real loss ("A lost device" above).
     void loseDevice();
+    /// For a test: the next drawing of the window's picture is refused by Direct2D, and the device is not lost.
+    void refuseWindowDrawing();
     /// For a test: the waits between tries at a new device after losses in
     /// a row are in units of this many milliseconds (1000 by default), and
     /// the losses in a row are counted from none again.
