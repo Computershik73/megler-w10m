@@ -15413,6 +15413,25 @@ static void test_stack_region_guest(mg_lib *lib)
         CHECK(size2 < 640 * kb && size2 >= (size_t)mg_pthread_stack_cap() * kb && size2 <= ((size_t)mg_pthread_stack_cap() + 64) * kb);
         CHECK(mg_pthread_stack_cap_said(capped, sizeof(capped)) > 0 && strstr(capped, "libt_basic.so") != NULL);
     }
+    /*
+     * With many threads alive less yet (stack_of_many): 256 KB for one the cap would give 384; one that asked for a size of its
+     * own keeps that. "Many" is one here; as before after.
+     */
+    if (mg_pthread_stack_cap() == 384 && sizeof(void *) == 4) {
+        const u32 many = mg_pthread_many();
+        const i32 alive = mg_gthreads_alive();
+        char said[500];
+        CHECK_INT((int)many, 128);
+        CHECK(alive >= 1);
+        mg_pthread_set_many(1);
+        CHECK_INT(threads(4, 0, 256 * kb, 0, host_stack_seen, NULL, NULL), 0);
+        CHECK_INT(threads(1, 320 * kb, 320 * kb, 0, NULL, NULL, NULL), 0);
+        CHECK_INT(threads(1, 1280 * kb, 1280 * kb, 0, NULL, NULL, NULL), 0);
+        mg_pthread_set_many(many);
+        CHECK_INT(threads(1, 640 * kb, 384 * kb, 0, NULL, NULL, NULL), 0);
+        CHECK(mg_gthreads_alive() <= alive);   /* (one of a test before may have ended meanwhile) */
+        CHECK(mg_pthread_stack_cap_said(said, sizeof(said)) > 0 && strstr(said, "past the first 128 threads alive ART's made 320 KB and those 256 KB, ") != NULL);
+    }
     CHECK(size3 >= 320 * kb && size3 < 640 * kb);
     CHECK_INT(FN(lib, int (*)(int, int), "t_stack_churn")(20, 64), 20 * 16 + 64);
     CHECK(stack_region_settled(before.stacks));

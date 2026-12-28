@@ -571,6 +571,12 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
   many and whose, and a fault report of a capped thread out of stack what it asked for. A capped thread that needs more
   runs out of stack: the phone's sweep of apps says whether any does.
 
+- **Less for the threads of a crowd**: once 128 threads are alive in a 32-bit process, a new one of ART's has a
+  stack of 320 KB (576 before, or 448) and one of native code's 256 where the cap gives 384 (`stack_of_many`; the flag
+  `many-threads-<N>`, 0 for never). Bilibili had 505 alive on a user's phone, with 255 MB of addresses in their stacks;
+  454 of 467 had never been deeper than 32 KB, none than 80 (issue #150). In 715 logs one thread of ART's went 828 KB
+  (all it had), the next 244, and one of native code's 164. Some 65 MB for Bilibili, 40 for TikTok Lite and Spotify.
+
 - **ART's own small and middling mappings** (2026-12-27). Windows hands out addresses by 64 KB. An array or a string has a
   mapping of its own from 64 KB on, not from 12 (`-XX:LargeObjectThreshold`; the flag `art-large-kb-<N>`): Subway Surfers'
   767 of them, 29 MB, took 54, each a call to the system to make and one to let go. And the threads' tables of local

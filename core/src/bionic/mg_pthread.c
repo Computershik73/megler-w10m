@@ -861,6 +861,37 @@ static size_t stack_capped(size_t asked, const mg_lib *in)
     return cap;
 }
 
+/*
+ * And less for those that come once a 32-bit process has 128 threads alive: 320 KB for one of ART's that would have 576 (or 448),
+ * 256 for one of native code's that the cap gives 384. An app with that many has pools of them, which wait: Bilibili on a user's
+ * phone had 505 alive, whose stacks were 255 MB of its 2 GB of addresses, 454 of 467 of them never deeper than 32 KB and none
+ * deeper than 80, and its sign-in page found no 2 MB in one piece (issue #150). In 715 logs of some sixty apps (the stacks'
+ * census names each app's deepest threads) one of ART's went 828 KB, all of the 832 it then had, and the next 244, an interpreter
+ * of WebAssembly; the deepest of native code's went 164. Bilibili's stacks take some 65 MB less so. A thread that asked for a
+ * size of its own that the cap leaves keeps it.
+ */
+#define MANY_ART_KB 320
+#define MANY_NATIVE_KB 256
+static volatile u32 g_many = sizeof(void *) == 4 ? 128 : 0;
+static u32 g_many_made;
+static u64 g_many_bytes;
+
+void mg_pthread_set_many(u32 n) { g_many = n; }
+u32 mg_pthread_many(void) { return g_many; }
+
+static size_t stack_of_many(size_t stack, size_t asked, const mg_lib *in)
+{
+    const char *name = in ? mg_ld_lib_name(in) : NULL;
+    const bool art = name && !strcmp(name, "libart.so");
+    const size_t less = (size_t)(art ? MANY_ART_KB : MANY_NATIVE_KB) << 10;
+    if (!g_many || mg_gthreads_alive() < (i32)g_many || stack <= less || (art ? stack > ((size_t)640 << 10) : stack == asked)) return stack;
+    mg_lock_acquire(&g_cap_lock);
+    g_many_made++;
+    g_many_bytes += stack - less;
+    mg_lock_release(&g_cap_lock);
+    return less;
+}
+
 size_t mg_pthread_stack_cap_said(char *out, size_t cap)
 {
     size_t at = 0;
@@ -873,6 +904,9 @@ size_t mg_pthread_stack_cap_said(char *out, size_t cap)
     for (i = 0; i < CAP_LIBS && g_cap_by[i].n && at < cap; i++)
         at += mg_put(out + at, cap - at, "%s %s %u", i ? "," : " (by", g_cap_by[i].name, (unsigned)g_cap_by[i].n);
     if (i && at < cap) at += mg_put(out + at, cap - at, ")");
+    if (g_many_made && at < cap)
+        at += mg_put(out + at, cap - at, "; past the first %u threads alive ART's made %u KB and those %u KB, %u so far, %u MB less (the flag many-threads-<N>)",
+                     (unsigned)g_many, MANY_ART_KB, MANY_NATIVE_KB, (unsigned)g_many_made, (unsigned)(g_many_bytes >> 20));
     mg_lock_release(&g_cap_lock);
     return at < cap ? at : cap - 1;
 }
@@ -913,7 +947,7 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         /* (A Java thread, made by ART in Thread.nativeCreate: the process's whose Java code starts it, as Megler's own runtime has it. Its native
            code's own threads are that by their scope.) */
         if (in && mg_artvm_is_code(start)) t->java_home = mg_bionic_code_process();
-        stack = stack_capped(stack, in);
+        stack = stack_of_many(stack_capped(stack, in), asked, in);
         if (stack != asked) t->stack_asked_kb = (u32)(asked >> 10);
         t->stack_lazy_kb = stack_lazy_kb(in);
     }

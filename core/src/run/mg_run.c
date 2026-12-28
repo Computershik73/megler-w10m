@@ -1269,6 +1269,14 @@ static void stack_cap_flag(const char *rest, void *user)
     if (end != rest && n >= 64 && n <= 1024) *(int *)user = (int)n;
 }
 
+/* The flag many-threads-<N>: from how many threads alive on a new one's stack is made smaller (0: never). */
+static void many_threads_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 0 && n <= 32760) *(int *)user = (int)n;
+}
+
 static void reserve_count_flag(const char *rest, void *user)
 {
     char *end = NULL;
@@ -1668,6 +1676,12 @@ bool mg_run_start(const megler_run_config *config)
         mg_flags_each("stack-cap-kb-", stack_cap_flag, &kb);
         if (mg_flag("no-stack-cap")) kb = 0;
         mg_pthread_set_stack_cap((u32)kb);
+    }
+    /* And the smaller ones of an app with many threads (stack_of_many): many-threads-<N>, from N alive on (128 in a 32-bit process; 0: never). */
+    {
+        int n = (int)mg_pthread_many();
+        mg_flags_each("many-threads-", many_threads_flag, &n);
+        mg_pthread_set_many((u32)n);
     }
     /*
      * And ART's threads' stacks committed as they grow (bionic/mg_pthread.c, stack_lazy_kb): stack-commit-kb-<N>, their top N
