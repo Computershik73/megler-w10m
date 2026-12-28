@@ -52,6 +52,7 @@ import java.nio.charset.StandardCharsets;
  *    phone's picker -- the test's stand-in, which picks a picture of its own -- and the page reads the file it was handed.
  *  - render-process: whether the renderer is in a process of its own; if so it is ended, the WebView is told so
  *    (onRenderProcessGone) and the app goes on, and a new WebView's page is drawn by a new renderer (renderer-again).
+ * And in the run "tab", alone, a browser's Custom Tab where the phone's own browser brings nobody back (megler.BrowserTab): tab, tab-closed, tab-auth (tab()).
  * The test (core/tests/mg_java_tests.c, run_webview) reads the lines, taps, types, and looks at the picture.
  */
 public class Main extends Activity {
@@ -85,19 +86,65 @@ public class Main extends Activity {
         }
         base = "http://127.0.0.1:" + server.port;
         started = SystemClock.uptimeMillis();
+        if (flag("test-browser-tab")) {
+            tab(TAB);
+            return;
+        }
         // The default User-Agent asked before any WebView is made: answered without loading Chromium, and the same string
         // the WebView itself gives once it is loaded (checked at "user-agent" below).
         defaultAgent = android.webkit.WebSettings.getDefaultUserAgent(this);
         Log.i(T, "default user-agent " + defaultAgent + " ms=" + (SystemClock.uptimeMillis() - started));
         // (The run "sandbox": the WebView's library loaded for the cookies alone, as RVX has it, and then the WebView package's
         // JavaScript sandbox, a process of its own, before the app's first WebView.)
-        boolean sandbox = false;
-        try { sandbox = Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, "test-js-sandbox")); }
-        catch (ReflectiveOperationException e) { Log.w(T, "which run this is: " + e); }
-        if (sandbox) {
+        if (flag("test-js-sandbox")) {
             CookieManager.getInstance();
             Sandbox.run(this, this::begin);
         } else begin();
+    }
+
+    private static boolean flag(String name) {
+        try { return Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, name)); }
+        catch (ReflectiveOperationException e) {
+            Log.w(T, "which run this is: " + e);
+            return false;
+        }
+    }
+
+    private static final int TAB = 77, CLOSED = 78, AUTH = 79;
+
+    /**
+     * A page opened in a browser's tab, as androidx.browser opens one: ACTION_VIEW with the tab's extras (no session among them, and yet its key). TAB: a sign-in page the test
+     * taps, whose server sends it to an address of the app's scheme, which Back takes. CLOSED: the same page, which the test leaves with Back. AUTH: an Auth Tab, whose result is
+     * the address of the scheme it names.
+     */
+    private void tab(int which) {
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(base + (which == AUTH ? "/auth" : "/signin")));
+        Bundle session = new Bundle();
+        session.putBinder("android.support.customtabs.extra.SESSION", null);
+        i.putExtras(session);
+        i.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", 0xff1db954);
+        if (which == AUTH) i.putExtra("androidx.browser.auth.extra.LAUNCH_AUTH_TAB", true).putExtra("androidx.browser.auth.extra.REDIRECT_SCHEME", "meglerauth");
+        startActivityForResult(i, which);
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent i) {
+        super.onNewIntent(i);
+        String url = i.getStringExtra("url"), code = url == null ? null : android.net.Uri.parse(url).getQueryParameter("code");
+        Log.i(T, "tab " + ("xyz42".equals(code) ? "ok" : "FAILED") + " url=" + url);
+        main.postDelayed(() -> tab(CLOSED), 300);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, android.content.Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == CLOSED) {
+            Log.i(T, "tab-closed " + (result == RESULT_CANCELED && data == null ? "ok" : "FAILED result=" + result + " " + data));
+            main.postDelayed(() -> tab(AUTH), 300);
+        } else if (request == AUTH) {
+            String url = data == null ? null : data.getDataString();
+            Log.i(T, "tab-auth " + (result == RESULT_OK && "meglerauth://done?state=7".equals(url) ? "ok" : "FAILED result=" + result) + " url=" + url);
+        }
     }
 
     private void begin() {
@@ -1149,11 +1196,13 @@ public class Main extends Activity {
                 BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.ISO_8859_1));
                 String line = in.readLine();
                 if (line == null) { s.close(); return; }
-                String cookie = "", range = "";
+                String cookie = "", range = "", agent = "", from = "";
                 String h;
                 while ((h = in.readLine()) != null && !h.isEmpty()) {
                     if (h.regionMatches(true, 0, "Cookie:", 0, 7)) cookie = h.substring(7).trim();
                     if (h.regionMatches(true, 0, "Range:", 0, 6)) range = h.substring(6).trim();
+                    if (h.regionMatches(true, 0, "User-Agent:", 0, 11)) agent = h.substring(11).trim();
+                    if (h.regionMatches(true, 0, "X-Requested-With:", 0, 17)) from = h.substring(17).trim();
                 }
                 String[] parts = line.split(" ");
                 String path = parts.length > 1 ? parts[1] : "/";
@@ -1175,6 +1224,14 @@ public class Main extends Activity {
                     clip(out, range);
                 } else if (path.equals("/layers")) {
                     send(out, "200 OK", "text/html; charset=utf-8", LAYERS, "");
+                } else if (path.equals("/signin")) {
+                    boolean browser = agent.startsWith("Mozilla/5.0 (Linux; Android ") && agent.contains(" Chrome/") && !agent.contains("; wv") && !agent.contains(" Version/");
+                    Log.i(T, "tab-agent " + (browser ? "ok " : "FAILED ") + agent + " x-requested-with=" + from);
+                    send(out, "200 OK", "text/html; charset=utf-8", SIGN_IN, "");
+                } else if (path.equals("/leave")) {
+                    send(out, "302 Found", "text/html", "", "Location: meglertest://tab?code=xyz42\r\n");
+                } else if (path.equals("/auth")) {
+                    send(out, "302 Found", "text/html", "", "Location: meglerauth://done?state=7\r\n");
                 } else if (path.equals("/login")) {
                     send(out, "302 Found", "text/html", "<html><body>redirecting</body></html>", "Location: meglertest://callback?code=abc123\r\n");
                 } else {
@@ -1235,6 +1292,12 @@ public class Main extends Activity {
             + " #full { position: absolute; left: 240px; top: 120px; width: 100px; height: 100px; will-change: transform; background: #1fd07a; }</style>"
             + "</head><body><div id=\"check\"><input type=\"checkbox\"><div id=\"box\"></div></div>"
             + "<div id=\"plain\"><div id=\"inner\"></div></div><div id=\"full\"></div></body></html>";
+
+    /** A sign-in page: blue, and a tap anywhere on it signs in (the run "tab"). */
+    private static final String SIGN_IN = "<!DOCTYPE html><html><head>"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Sign in here</title>"
+            + "<style>html, body { margin: 0; height: 100%; background: #1e78c8; }</style></head>"
+            + "<body onclick=\"location.href = '/leave'\"></body></html>";
 
     private static final String VIDEO = "<!DOCTYPE html><html><head>"
             + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>video</title>"

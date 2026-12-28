@@ -2183,6 +2183,9 @@ N(Native_openUrl)
     if (s->open_url) s->open_url(s->user, text_of(c->args[0].l));
 }
 
+/* webTabs(): whether a browser's Custom Tab is to be a screen of the app's own (megler_system_host.web_tabs, megler.BrowserTab). */
+N(Native_webTabs) { c->ret.z = J.config->system.web_tabs; }
+
 /* installApk(path, name): an APK or a bundle of APKs the app wants installed, by its path in the app's files; true when the shell took it. */
 N(Native_installApk)
 {
@@ -3137,6 +3140,7 @@ static const mg_jhle k_native[] = {
     { "megler/Vibration", "nativeStrengths", "()Z", Vibration_nativeStrengths },
     { "megler/ViewRoot", "nativePointer", "(I)V", ViewRoot_nativePointer },
     { "megler/Native", "openUrl", NULL, Native_openUrl },
+    { "megler/Native", "webTabs", NULL, Native_webTabs },
     { "megler/Native", "exit", NULL, Native_exit },
     { "megler/Native", "backDone", NULL, Native_backDone },
     { "megler/Native", "toBack", NULL, Native_toBack },

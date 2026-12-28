@@ -1937,6 +1937,9 @@ typedef struct megler_display_host {
  * shell does it on its own thread. Any call left NULL: the app runs, and the log says what it asked.
  *   open_url     A link to open, UTF-8: what the app starts with Intent.ACTION_VIEW (or SENDTO, DIAL) when none of its own
  *                activities takes it -- an http(s) page, mailto:, tel:, a Play Store page (market:// made https://).
+ *   web_tabs     The browser open_url's web pages open in brings nobody back to the app, as BlackBerry 10's does not: a page an app
+ *                opens in a browser's Custom Tab, most of all to sign in, is shown on top of the app then, in the WebView
+ *                (megler.BrowserTab). False: open_url has it, as every other page.
  *   share_text   Text the app shares (ACTION_SEND with EXTRA_TEXT), and its subject or NULL.
  *   install_apk  An APK or a bundle of APKs (megler_bundle_unpack) the app wants installed, a host path the shell can read
  *                (in the app's data folder or the shared storage): what it opens with ACTION_VIEW or
@@ -2088,6 +2091,7 @@ typedef struct megler_system_host {
     int (MEGLER_CB *vibrate)(void *user, int ms);
     void (MEGLER_CB *pointer)(void *user, int shape);
     int (MEGLER_CB *vibrate_at)(void *user, int ms, int strength);
+    bool web_tabs;
 } megler_system_host;
 
 /*

@@ -1166,6 +1166,7 @@ public final class AppRunner {
         if (u != null && (Intent.ACTION_VIEW.equals(action) || Intent.ACTION_SENDTO.equals(action) || action == null || "android.intent.action.DIAL".equals(action))) {
             String s = u.toString();
             if (s.startsWith("market://")) s = "https://play.google.com/store/apps/" + s.substring(9);
+            if (BrowserTab.takes(i)) { tab(from, i, request); return; }
             Native.openUrl(s);
             return;
         }
@@ -1271,6 +1272,18 @@ public final class AppRunner {
     private static void notHere(Intent i, Activity over) {
         android.util.Log.w("Megler", "startActivity " + i + ": a screen of the system's that is not here");
         if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, Words.of("This screen is not in Megler"), android.widget.Toast.LENGTH_LONG).show());
+    }
+    /** A browser's Custom Tab as a screen of the app's, on top of whoever opened it (megler.BrowserTab). */
+    static void tab(Context from, Intent i, int request) {
+        final Activity caller = from instanceof Activity ? (Activity) from : top();
+        final Intent intent = new Intent(i);
+        sHandler.post(() -> {
+            try { launch(BrowserTab.NAME, intent, caller, request, SystemScreens.component(BrowserTab.NAME)); }
+            catch (Throwable t) {
+                android.util.Log.e("Megler", "a browser's tab was not opened", t);
+                Native.openUrl(intent.getDataString());
+            }
+        });
     }
     /* The process of Android's phone app, where the platform's telephony stack lives (startOwn). */
     private static final String PHONE_PROCESS = "com.android.phone";

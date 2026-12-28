@@ -335,6 +335,8 @@
     /** Whether this app is one of the platform's own: its manifest's sharedUserId is android.uid.system, as Android's
      *  Settings' is (android.os.ServiceManager gives it a binder for every service it names). */
     public static native boolean platformApp();
+    /** Whether a browser's Custom Tab is a screen of the app's own here (megler.BrowserTab): the phone's browser brings nobody back to an app. */
+    public static native boolean webTabs();
     /** Settings.Global's adb_enabled changed (an app of the platform's own wrote it): the adb daemon of this process looks
      *  at it again at once, not at its next look of every half second (core/src/adb, docs/ADB.md). */
     public static native void adbSettingsChanged();

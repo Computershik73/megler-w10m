@@ -2498,6 +2498,8 @@ static bool start(const char *apk, const char *android_root)
     cfg.system.adb_key = system_adb_key;
     cfg.system.background_app = system_background;
     cfg.system.vibrate_at = system_vibrate_at;
+    /* (webview's run "tab": a shell whose browser brings nobody back to an app, as BlackBerry 10's.) */
+    cfg.system.web_tabs = g_webview_app && g_script_count && !strcmp(g_script[0], "tab");
     cfg.system.pointer = system_pointer;
     /* The phone's picker and camera, answered by the test for the pickers app and the WebView's file input (system_pick); any
        other app has none here. */
@@ -9754,6 +9756,46 @@ static int run_app(void)
  * whose boxes must be whole in the picture, and a key that lets the app go on. Chromium's start under qemu takes minutes
  * of class linking and its first page seconds: the waits are long.
  */
+/*
+ * The run "tab": a page an app opens in a browser's Custom Tab, where the shell says that its browser brings nobody back
+ * (megler_system_host.web_tabs). It is a screen of Megler's on top of the app's (megler.BrowserTab), the page under a bar of the
+ * colour the app asked for; the page's redirect to the app's scheme opens the app's activity for it, and the one that opened
+ * the tab has the address, the tab gone; Back closes one, which its caller hears; and an Auth Tab's result is the address it
+ * waited for. The phone's browser is asked for none of it.
+ */
+static int run_webview_tab(void)
+{
+    const int bar[4] = { 60, 4, g_screen_w - 120, 6 }, body[4] = { 0, 100, g_screen_w, g_screen_h - 110 };
+    int k, turn, line, pages = -1;
+    CHECK(wait_line("a browser's tab of Megler's: http://127.0.0.1", 0, 600) >= 0);
+    for (turn = 0; turn < 2; turn++) {
+        line = wait_line("I/WebViewTest: tab-agent ", pages + 1, 600);
+        CHECK(line >= 0 && strstr(line_at(line), "tab-agent ok"));
+        if (line < 0) return g_failed;
+        if (!turn) say("  %s", strstr(line_at(line), "tab-agent "));
+        pages = line;
+        for (k = 0; k < 240 && count_colour(body, 0x1E78C8) < body[2] * body[3] * 9 / 10; k++) mg_sleep_ns(250000000ull);
+        settle();
+        write_picture(turn ? "webview-tab-2" : "webview-tab-1");
+        say("  the tab: %d of %d pixels of its bar the app's colour, %d of %d under it the page's", count_colour(bar, 0x1DB954), bar[2] * bar[3], count_colour(body, 0x1E78C8), body[2] * body[3]);
+        CHECK(count_colour(bar, 0x1DB954) == bar[2] * bar[3]);
+        CHECK(count_colour(body, 0x1E78C8) >= body[2] * body[3] * 9 / 10);
+        if (!turn) {
+            tap(g_screen_w / 2, g_screen_h / 2);
+            CHECK(wait_line("I/WebViewTest: tab-back android.intent.action.VIEW meglertest://tab?code=xyz42 browsable=true", 0, 300) >= 0);
+            CHECK(wait_line("I/WebViewTest: tab ok url=meglertest://tab?code=xyz42", 0, 60) >= 0);
+            CHECK(find_line("D/Megler: finish megler.BrowserTab", 0) >= 0);
+        } else {
+            CHECK(megler_back(400, 10000) >= 0);
+            CHECK(wait_line("I/WebViewTest: tab-closed ok", 0, 120) >= 0);
+        }
+    }
+    CHECK(wait_line("I/WebViewTest: tab-auth ok url=meglerauth://done?state=7", 0, 300) >= 0);
+    CHECK(find_line("java: the app opens ", 0) < 0);
+    CHECK(find_line("E/Looper: uncaught exception", 0) < 0);
+    return g_failed;
+}
+
 static int run_webview(void)
 {
     static const char *const steps[] = { "provider", "load", "bridge", "draw", "draw-node", "canvas", "js", "cookies-manager", "cookies", "redirect" };
@@ -9763,6 +9805,7 @@ static int run_webview(void)
     /* (The second run, the script's "multiprocess", has the flag webview-multiprocess: mg_tests_java_run.) */
     const bool multi = g_script_count && !strcmp(g_script[0], "multiprocess"), sandbox = g_script_count && !strcmp(g_script[0], "sandbox");
     expect_line("I/WebViewTest: onCreate", &at, 120);
+    if (g_script_count && !strcmp(g_script[0], "tab")) return run_webview_tab();
     /*
      * The run "sandbox" (Sandbox.java): the WebView package's JavaScript sandbox, bound as androidx.javascriptengine binds it, runs
      * scripts in a process of its own -- a copy of Chromium's library of its own, which goes with it --, and the app's first
@@ -10281,10 +10324,11 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         free(flags);
     }
     /* webview's other runs: with the flag webview-multiprocess, its renderer in a process of its own; and with the WebView
-       package's JavaScript sandbox before the first WebView (run_webview; the app asks for the flag test-js-sandbox). */
-    if (!strcmp(which, "webview") && g_script_count && (!strcmp(g_script[0], "multiprocess") || !strcmp(g_script[0], "sandbox"))) {
+       package's JavaScript sandbox before the first WebView (run_webview; the app asks for the flag test-js-sandbox); and with nothing
+       but a browser's tab (run_webview_tab; test-browser-tab). */
+    if (!strcmp(which, "webview") && g_script_count && (!strcmp(g_script[0], "multiprocess") || !strcmp(g_script[0], "sandbox") || !strcmp(g_script[0], "tab"))) {
         char *flags = mg_sprintf("%s/flags", megler_data_dir()),
-             *flag = mg_sprintf("%s/flags/%s", megler_data_dir(), strcmp(g_script[0], "sandbox") ? "webview-multiprocess" : "test-js-sandbox");
+             *flag = mg_sprintf("%s/flags/%s", megler_data_dir(), !strcmp(g_script[0], "tab") ? "test-browser-tab" : strcmp(g_script[0], "sandbox") ? "webview-multiprocess" : "test-js-sandbox");
         mg_path_mkdirs(flags);
         mg_file_write_all(flag, "", 0);
         free(flags);
@@ -10472,7 +10516,10 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     }
     /* An app that shows pictures and composes no OpenGL frames has them shown from its canvas (megler_gfx_host.present). */
     if (W.pictures > 0 && count_lines("java: the app draws with EGL on a view") == 0) CHECK(W.from_canvas > 0);
-    if (!g_any_app) CHECK(count_lines("a frame drawn in part missed") == 0);
+    /* (In the webview app's run "tab" the bar over the page is drawn alone while Chromium has a newer page than the window shows; the check draws that one, and its own frame comes next.) */
+    if (!g_any_app)
+        CHECK(count_lines("a frame drawn in part missed") ==
+              (g_webview_app && g_script_count && !strcmp(g_script[0], "tab") ? count_lines(" pixels, in 0,55-480,800 (the part drawn was [0,5") : 0));
     /* Every object the core keeps in C is known to the collector (mg_dvm_add_root's table has room for all). */
     CHECK(count_lines(" roots registered in C") == 0);
     /* And nothing was written past the end of a block of the heap (Windows is asked; a glibc sees it itself as the block is freed, and ends the program). */

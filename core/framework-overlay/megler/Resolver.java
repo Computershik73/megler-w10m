@@ -272,6 +272,13 @@ public final class Resolver {
         return l;
     }
 
+    /** Whether a web link is an app's -- one approved for its domain -- and no browser's, by what is known of the domain already. */
+    static boolean isForApp(Intent i) {
+        List<Target> l = decide(i, false).targets;
+        for (Target t : l) if (t.browser()) return false;
+        return !l.isEmpty();
+    }
+
     /** The browser web links open in: the user's default among `browsers`, else Windows' own. */
     static Target defaultBrowser(List<Target> browsers) {
         String id = Defaults.get(Defaults.BROWSER);
@@ -373,7 +380,9 @@ public final class Resolver {
         if (t.windows()) {
             String s = i.getData() != null ? i.getData().toString() : "";
             if (s.startsWith("market://")) s = "https://play.google.com/store/apps/" + s.substring(9);
-            Native.openUrl(s);
+            // (A page for a browser's tab, where the phone's browser brings nobody back: megler.BrowserTab.)
+            if (BrowserTab.takes(i)) AppRunner.tab(from, i, request);
+            else Native.openUrl(s);
             return;
         }
         Intent x = new Intent(i).setComponent(new ComponentName(t.pkg, t.cls));
