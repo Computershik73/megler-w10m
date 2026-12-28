@@ -19,6 +19,7 @@
 #include "player/MicrophoneHost.h"
 #include "player/MediaHost.h"
 #include "player/NetworkState.h"
+#include "player/PdfHost.h"
 #include "player/PermissionHost.h"
 #include "player/PhoneEvents.h"
 #include "player/PhoneState.h"
@@ -272,7 +273,9 @@ megler_gfx_host gfxCallbacks(bool translated = false) {
         shellLog::write("flag: gfx-text-glyph-runs is on");
         gfx.setTextOutlines(2);
     }
-    return gfx.callbacks();
+    megler_gfx_host host = gfx.callbacks();
+    PdfHost::add(host);
+    return host;
 }
 
 // megler_run_config.on_exit: once, from any thread.

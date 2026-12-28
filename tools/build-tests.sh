@@ -982,12 +982,12 @@ elif [ "$MODE" = win ]; then
   mapfile -t CORE_W < <(cygpath -w "${SRCS[@]/#/$ROOT/}")
   mapfile -t ZALL < <(cygpath -w "${ZSRCS[@]/#/$ROOT/}")
   # (MG_GFX_WINDOWS, MG_STORAGE_WINDOWS, MG_CODEC_WINDOWS, MG_CAMERA_WINDOWS, MG_SENSORS_WINDOWS, MG_BLUETOOTH_WINDOWS,
-  # MG_WIFI_WINDOWS, MG_SPEECH_WINDOWS, MG_PORTAL_WINDOWS, MG_WINDOW_WINDOWS, MG_ANGLE_WINDOWS: this build has the shell's
+  # MG_WIFI_WINDOWS, MG_SPEECH_WINDOWS, MG_PDF_WINDOWS, MG_PORTAL_WINDOWS, MG_WINDOW_WINDOWS, MG_ANGLE_WINDOWS: this build has the shell's
   # drawing, its storage host, its decoders, its cameras, its sensors, its Bluetooth, its Wi-Fi, its speech synthesis, the
   # Xbox build's Device Portal client and the shell's window in it, and loads ANGLE itself; mg_tests_main.c's --gfx-windows,
   # --storage-windows, --codec-windows, --camera-windows, --sensors-windows, --bluetooth-windows, --wifi-windows,
-  # --speech-windows, --portal-windows, --window-windows and --angle-windows modes.)
-  cl_group "$OUT/obj" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" ${INTEGRITY_CL[@]+"${INTEGRITY_CL[@]}"} ${XBOX_GFX[@]+"${XBOX_GFX[@]}"} \
+  # --speech-windows, --pdf-windows, --portal-windows, --window-windows and --angle-windows modes.)
+  cl_group "$OUT/obj" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PDF_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" ${INTEGRITY_CL[@]+"${INTEGRITY_CL[@]}"} ${XBOX_GFX[@]+"${XBOX_GFX[@]}"} \
     "/I$(w "$ROOT/core/third_party/zlib")" "/I$(w "$ROOT/core/third_party/libxaac")" "/I$(w "$ROOT/core/third_party/libvpx")" -- "${CORE_W[@]}"
   cl_group "$OUT/zobj" /nologo /c /O1 /MT /w "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS -- "${ZALL[@]}"
   # The shell's drawing itself, the very file the phone's package is built from (it is plain COM, no WinRT), and the few
@@ -1023,7 +1023,8 @@ elif [ "$MODE" = win ]; then
   # sensors (player/SensorHost.cpp: Windows.Devices.Sensors), likewise (core/tests/mg_sensors_windows.cpp). And its
   # Bluetooth (player/BluetoothHost.cpp: Windows.Devices.Bluetooth), likewise (core/tests/mg_bluetooth_windows.cpp), and its
   # Wi-Fi (player/WifiHost.cpp: Windows.Devices.WiFi), likewise (core/tests/mg_wifi_windows.cpp), and its speech synthesis
-  # (player/SpeechHost.cpp: Windows.Media.SpeechSynthesis), likewise (core/tests/mg_speech_windows.cpp). And the Xbox
+  # (player/SpeechHost.cpp: Windows.Media.SpeechSynthesis), likewise (core/tests/mg_speech_windows.cpp), and its PDF files
+  # (player/PdfHost.cpp: Windows.Data.Pdf), likewise (core/tests/mg_pdf_windows.cpp). And the Xbox
   # build's Device Portal client (shell/DevicePortal.cpp: Windows.Web.Http), with the tests that drive it against the mock
   # portal (core/tests/mg_portal_windows.cpp); no package but the Xbox's has the client (tools/build-appx.sh --xbox).
   STORAGE_SRC=("$(w "$ROOT/app/Megler/player/StorageHost.cpp")" "$(w "$ROOT/app/Megler/shell/Strings.cpp")" "$(w "$ROOT/core/tests/mg_storage_windows.cpp")"
@@ -1034,11 +1035,12 @@ elif [ "$MODE" = win ]; then
                "$(w "$ROOT/app/Megler/player/BluetoothHost.cpp")" "$(w "$ROOT/core/tests/mg_bluetooth_windows.cpp")"
                "$(w "$ROOT/app/Megler/player/WifiHost.cpp")" "$(w "$ROOT/core/tests/mg_wifi_windows.cpp")"
                "$(w "$ROOT/app/Megler/player/SpeechHost.cpp")" "$(w "$ROOT/core/tests/mg_speech_windows.cpp")"
+               "$(w "$ROOT/app/Megler/player/PdfHost.cpp")" "$(w "$ROOT/core/tests/mg_pdf_windows.cpp")"
                "$(w "$ROOT/app/Megler/shell/DevicePortal.cpp")" "$(w "$ROOT/core/tests/mg_portal_windows.cpp")"
                "$(w "$ROOT/app/Megler/player/WindowHost.cpp")" "$(w "$ROOT/core/tests/mg_window_windows.cpp")")
   INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
     cl_group "$OUT/storageobj" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" -- "${STORAGE_SRC[@]}"
-  for obj in StorageHost Strings mg_storage_windows CodecHost PictureEncoder mg_codec_windows MediaHost CameraHost mg_camera_windows SensorHost mg_sensors_windows BluetoothHost mg_bluetooth_windows WifiHost mg_wifi_windows SpeechHost mg_speech_windows DevicePortal mg_portal_windows WindowHost mg_window_windows; do
+  for obj in StorageHost Strings mg_storage_windows CodecHost PictureEncoder mg_codec_windows MediaHost CameraHost mg_camera_windows SensorHost mg_sensors_windows BluetoothHost mg_bluetooth_windows WifiHost mg_wifi_windows SpeechHost mg_speech_windows PdfHost mg_pdf_windows DevicePortal mg_portal_windows WindowHost mg_window_windows; do
     [ -f "$OUT/storageobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
   # The shell's start and its copies (shell/Files.cpp, ShellLog.cpp, Startup.cpp, BundledApks.cpp and Strings.cpp), its
@@ -1250,8 +1252,8 @@ PY
     # core's, and a passive scan of three seconds (nothing connected to or paired with). Its Wi-Fi: one scan and the network
     # it is connected to. Its speech synthesis: this PC's default voice speaking SSML as Megler's engine makes it, its sound
     # and marks checked, and a long utterance stopped; what it said is kept in scratch-speech/speech.wav. A PC without one of
-    # them says so.
-    for dev in camera sensors bluetooth wifi speech; do
+    # them says so. Its PDF files: one of the tests' own opened and drawn by Windows, and its colours looked at.
+    for dev in camera sensors bluetooth wifi speech pdf; do
       job "$dev" "devices" "the shell's $dev on this PC's"
       step "rm -rf $(q "$OUT/scratch-$dev") && $(q "$T" "--$dev-windows" "$(w "$OUT/scratch-$dev")")"
     done

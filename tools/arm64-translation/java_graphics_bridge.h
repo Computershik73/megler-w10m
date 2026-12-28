@@ -20,7 +20,7 @@ private:
     GuestMemory& memory;
     const megler_gfx_host& host;
     megler_gfx_host guest{};
-    Handles canvases, faces, shaders;
+    Handles canvases, faces, shaders, pdfs;
     Address next_handle = 1;
 
     Address remember(Handles& handles, void* pointer);

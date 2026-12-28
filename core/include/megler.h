@@ -1650,12 +1650,29 @@ typedef struct megler_storage_host {
  *   bitmap_gone    a bitmap whose image was passed in (megler_gfx_image.id) is
  *                  freed. See below.
  *
+ * PDF FILES (optional, the four together: android.graphics.pdf.PdfRenderer)
+ *
+ *   pdf_open       the file's bytes, the call's alone; `password` UTF-8 or NULL.
+ *                  How many pages it has in `pages`. NULL: `why` is
+ *                  MEGLER_PDF_BROKEN, or MEGLER_PDF_PASSWORD where it wants one,
+ *                  or another than this.
+ *   pdf_page       the page's size, in points (1/72 inch), as it is to be seen:
+ *                  one that is turned has its sides changed.
+ *   pdf_draw       `part` of the page (left, top, right, bottom, in points from
+ *                  its top left corner) over the whole of the bitmap, of the
+ *                  format above. What the page leaves empty is transparent, and
+ *                  so is what of `part` is outside the page, by a pixel.
+ *   pdf_close      done with.
+ *
+ *                  From any thread, one call at a time.
+ *
  * An image handed to draw_bitmap or shader_bitmap comes with two numbers for
  * a shell that keeps textures: `id` is the bitmap's own for as long as it
  * lives, and `version` is different whenever the pixels may have changed. A
  * copy kept under (id, version) can be used again, and bitmap_gone says when
  * to drop it. A shell that copies every time needs none of the three.
  */
+enum { MEGLER_PDF_BROKEN = 0, MEGLER_PDF_PASSWORD = 1 };
 enum { MEGLER_GFX_FILL = 0, MEGLER_GFX_STROKE = 1, MEGLER_GFX_FILL_AND_STROKE = 2 };
 enum { MEGLER_GFX_CAP_BUTT = 0, MEGLER_GFX_CAP_ROUND = 1, MEGLER_GFX_CAP_SQUARE = 2 };
 enum { MEGLER_GFX_JOIN_MITER = 0, MEGLER_GFX_JOIN_ROUND = 1, MEGLER_GFX_JOIN_BEVEL = 2 };
@@ -1799,6 +1816,11 @@ typedef struct megler_gfx_host {
     void (MEGLER_CB *save_layer_paint)(void *user, void *canvas, const float *bounds, const megler_gfx_paint *paint);
     /* Optional: how many of a run's glyphs would be the box that stands for one that no font has (see TEXT above). */
     int (MEGLER_CB *text_missing)(void *user, const uint16_t *text, int count, const megler_gfx_paint *paint, void *typeface);
+    /* Optional: PDF files (see above). */
+    void *(MEGLER_CB *pdf_open)(void *user, const void *data, size_t size, const char *password, int *pages, int *why);
+    bool (MEGLER_CB *pdf_page)(void *user, void *pdf, int page, float *width, float *height);
+    bool (MEGLER_CB *pdf_draw)(void *user, void *pdf, int page, const float *part, void *pixels, int width, int height, int stride);
+    void (MEGLER_CB *pdf_close)(void *user, void *pdf);
 } megler_gfx_host;
 
 /*
