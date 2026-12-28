@@ -2318,6 +2318,18 @@ void mg_gfx_standin_box_clips(void *canvas)
     if (canvas) ((scanvas *)canvas)->boxes = true;
 }
 
+void mg_gfx_standin_widen(void *canvas, int reach)
+{
+    scanvas *v = (scanvas *)canvas;
+    sstate *s = v ? state(v) : NULL;
+    if (!s || s->clip[2] <= s->clip[0] || s->clip[3] <= s->clip[1]) return;
+    s->clip[0] = s->clip[0] > reach ? s->clip[0] - reach : 0;
+    s->clip[1] = s->clip[1] > reach ? s->clip[1] - reach : 0;
+    s->clip[2] = s->clip[2] + reach < v->w ? s->clip[2] + reach : v->w;
+    s->clip[3] = s->clip[3] + reach < v->h ? s->clip[3] + reach : v->h;
+    s->cuts = 0;
+}
+
 void mg_gfx_standin_pen_begin(mg_gfx_standin_pen *p, void *canvas, const megler_gfx_paint *paint, void *shader)
 {
     pend_out((scanvas *)canvas);

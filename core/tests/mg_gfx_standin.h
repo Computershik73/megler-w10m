@@ -49,6 +49,8 @@ void mg_gfx_standin_defer_fills(bool on);
 typedef bool (*mg_gfx_standin_cover)(const float *path, int count, int fill, const float *m, const int *box, uint8_t *out, int stride, float *bounds);
 void mg_gfx_standin_smooth_clips(mg_gfx_standin_cover cover);
 void mg_gfx_standin_box_clips(void *canvas);
+/* The clip in force `reach` pixels wider each way, within the canvas, and a box: for a layer that is blurred before the clip cuts it (megler.h, save_layer_blur). Until the restore of the save it is in. */
+void mg_gfx_standin_widen(void *canvas, int reach);
 /* The canvas's matrix, and the box of its clip in pixels; false where that box is empty. */
 bool mg_gfx_standin_matrix(void *canvas, float *m);
 bool mg_gfx_standin_clip(void *canvas, int *box);
