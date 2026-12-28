@@ -376,13 +376,15 @@ public class Main extends Activity {
         step("list-tap-opens", () -> tap(row(2)), () -> first(same("clicks", 1, clicks[0]), same("the row", 2, clicks[1]), same("chosen", 0, list.getCheckedItemCount())));
     }
 
+    /** (As Android's editor has it: a long press takes the word under the finger at once, and the toolbar comes when the finger is lifted.) */
     private void texts() {
         step("text-long-press", () -> {
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(null, "before"));
             started = null;
             window.setLength(0);
             press(field, 7);
-        }, () -> {
+        }, () -> first(same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), bar(started) == null ? null : "a toolbar under the finger", same("the window heard", "", window)));
+        step("text-release", () -> release(), () -> {
             View bar = bar(started);
             ArrayList<String> shown = texts(bar);
             Rect at = on(field);
@@ -390,15 +392,14 @@ public class Main extends Activity {
                          shown.size() >= 3 && shown.get(0).equalsIgnoreCase(text(android.R.string.cut)) && shown.get(1).equalsIgnoreCase(text(android.R.string.copy)) && shown.get(2).equalsIgnoreCase(text(android.R.string.paste)) ? null : "shown " + shown,
                          on(bar).bottom <= at.top + at.height() / 2 || on(bar).top >= at.top + at.height() / 2 ? null : "the bar at " + on(bar).toShortString() + " covers the text at " + at.toShortString());
         });
-        step("text-release", () -> release(), () -> first(same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), bar(started) != null ? null : "the toolbar"));
         picture("text");
         step("text-copy", () -> tap(find(bar(started), text(android.R.string.copy))),
              () -> first(same("the clipboard", "beta", clip()), same("the window heard", "+F-F", window), same("selected", "10..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), bar(started) == null ? null : "the toolbar is still there"));
         step("text-insert", () -> { started = null; Rect r = on(empty); touch(MotionEvent.ACTION_DOWN, r.exactCenterX(), r.exactCenterY()); }, () -> same("shown", "[" + text(android.R.string.paste) + "]", texts(bar(started))));
         step("text-insert-release", () -> release(), () -> bar(started) != null ? null : "the toolbar");
         step("text-paste", () -> tap(find(bar(started), text(android.R.string.paste))), () -> first(same("the text", "beta", empty.getText()), bar(started) == null ? null : "the toolbar is still there"));
-        step("text-all-press", () -> { started = null; press(field, 12); }, () -> bar(started) != null ? null : "the toolbar");
-        step("text-all-release", () -> release(), () -> same("selected", "11..16", field.getSelectionStart() + ".." + field.getSelectionEnd()));
+        step("text-all-press", () -> { started = null; press(field, 12); }, () -> same("selected", "11..16", field.getSelectionStart() + ".." + field.getSelectionEnd()));
+        step("text-all-release", () -> release(), () -> first(same("selected", "11..16", field.getSelectionStart() + ".." + field.getSelectionEnd()), bar(started) != null ? null : "the toolbar"));
         step("text-all", () -> {
             View all = find(bar(started), text(android.R.string.selectAll));
             if (all != null) tap(all); else { tap(find(bar(started), more())); main.postDelayed(() -> { try { tap(find(bar(started), text(android.R.string.selectAll))); } catch (Exception e) { Log.w(TAG, "all", e); } }, 700); }
@@ -414,13 +415,17 @@ public class Main extends Activity {
             started = null;
             // (Long enough after the tap before: a second one right after it takes a word at once, and no long press comes of it.)
             main.postDelayed(() -> { try { press(field, 7); } catch (Exception e) { Log.w(TAG, "custom", e); } }, 500);
-        }, () -> { ArrayList<String> shown = texts(bar(started)); return shown.contains("Look up") && !shown.contains(text(android.R.string.copy)) ? null : "shown " + shown; });
-        step("text-custom-release", () -> release(), () -> bar(started) != null ? null : "the toolbar");
+        }, () -> same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd()));
+        step("text-custom-release", () -> release(), () -> { ArrayList<String> shown = texts(bar(started)); return shown.contains("Look up") && !shown.contains(text(android.R.string.copy)) ? null : "shown " + shown; });
         step("text-custom-click", () -> tap(find(bar(started), "Look up")), () -> first(same("clicks", 1, said.count("click:Look up")), same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd())));
         step("text-back", () -> Log.i(TAG, "wants back"),
              () -> first(same("ends", 1, said.count("destroy")), bar(started) == null ? null : "the toolbar is still there", same("selected", "10..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), same("the activity's backs", 0, backs)));
-        step("text-refused", () -> { said.takes = false; said.log.setLength(0); started = null; press(field, 7); }, () -> first(same("heard", " create", said.log), same("selected", "10..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), started == null ? null : "a mode"));
-        step("text-refused-release", () -> { release(); field.setCustomSelectionActionModeCallback(null); }, () -> started == null ? null : "a mode");
+        step("text-refused", () -> { said.takes = false; said.log.setLength(0); started = null; press(field, 7); }, () -> same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd()));
+        step("text-refused-release", () -> release(), () -> {
+            String bad = first(same("heard", " create", said.log), same("selected", "10..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), started == null ? null : "a mode");
+            if (bad == null) field.setCustomSelectionActionModeCallback(null);
+            return bad;
+        });
     }
     private String clip() { ClipData d = getSystemService(ClipboardManager.class).getPrimaryClip(); return d == null || d.getItemCount() == 0 ? null : String.valueOf(d.getItemAt(0).getText()); }
 

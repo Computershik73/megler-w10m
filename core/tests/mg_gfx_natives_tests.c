@@ -1417,7 +1417,8 @@ static void test_text(void)
     CHECK_FLOAT(call("txMeasure", 5, L(s), I(0), I(4), L(p), J(0)).f, 48);
     CHECK_FLOAT(call("txMeasure", 5, L(s), I(2), I(2), L(p), J(0)).f, 0);
     CHECK_FLOAT(call("txMeasure", 5, L(NULL), I(0), I(4), L(p), J(0)).f, 0);
-    CHECK_FLOAT(call("txMeasure", 5, L(s), I(0), I(4), L(NULL), J(0)).f, 4 * 0.6f * 12);
+    /* (An advance is in 64ths of a pixel, as Android's: 7.2 is 461 of them.) */
+    CHECK_FLOAT(call("txMeasure", 5, L(s), I(0), I(4), L(NULL), J(0)).f, 4 * 461 / 64.0f);
     /* Slots 13 and 15, the scale and the letter spacing, are in the paint the shell is given. */
     ints_of(p)[P_SCALEX] = (i32)mg_fb(2);
     ints_of(p)[P_LSPACE] = (i32)mg_fb(0.4f);
