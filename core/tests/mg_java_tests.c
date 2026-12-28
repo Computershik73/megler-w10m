@@ -1630,7 +1630,7 @@ static char g_pick_heard[1024];
 static volatile i32 g_picks;
 static const char *const g_pick_script[] = { "photo.png", "photo.png doc.pdf", "photo.png", "photo.png", "-", "doc.pdf",
                                              "IMG_20261111_120000.jpg", "IMG_20261111_120001.jpg", "VID_20261111_120002.mp4", "photo.png",
-                                             "turned.jpg", "dir:Documents/Picked", "-", "save:", "apart:" };
+                                             "turned.jpg", "dir:Documents/Picked", "-", "save:", "apart:", "save:" };
 
 typedef struct pick_job {
     unsigned id;
@@ -8839,11 +8839,12 @@ static int run_pickers(void)
     static const char *const steps[] = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
                                          "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
                                          "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
-                                         "open-alone", "open-chosen", "open-shared", "open-gone" };
+                                         "open-alone", "open-chosen", "open-shared", "open-gone", "print" };
     static const char heard[] = "0 image/* o0 s1 d0 q-1;0 image/*,application/pdf m0 s0 d0 q-1;0 image/* m5 s1 d0 q-1;0 image/* o0 s1 d0 q-1;"
                                 "0 */* o0 s0 d0 q-1;0 application/pdf o0 s0 d0 q-1;1 image/jpeg o0 s1 d0 q-1;1 image/jpeg o0 s1 d0 q-1;"
                                 "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;3  o0 s0 d0 q-1 iDocuments;"
-                                "4 text/plain o0 s0 d0 q-1 inote.txt;4 text/plain o0 s0 d0 q-1 inote 1.5.txt;4 application/json o0 s0 d0 q-1 ibackup_ all.json;";
+                                "4 text/plain o0 s0 d0 q-1 inote.txt;4 text/plain o0 s0 d0 q-1 inote 1.5.txt;4 application/json o0 s0 d0 q-1 ibackup_ all.json;"
+                                "4 application/pdf o0 s0 d0 q-1 iLetter_ 1.pdf;";
     /* (A picture's end of a name in the app's provider, and a file's with what no name of Windows' has and no end that says its type.) */
     static const char shared[] = "https://example.org/post|About it;-|-|photo-out.jpg a picture|with_ a note.txt noted;";
     char text[160];

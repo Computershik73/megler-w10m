@@ -275,6 +275,8 @@ public final class Pickers {
         int max, durationS, quality = -1;
         Uri output;
         ValueCallback<Uri[]> web;
+        /* SAVE: who asked, where it was not an app by an intent (save). */
+        ValueCallback<Uri> saved;
         /* FOLDER: the folder in the shared storage the picker is to open in (EXTRA_INITIAL_URI), "" for none. SAVE: the name the app proposes. */
         String initial = "";
         File folder;
@@ -364,6 +366,18 @@ public final class Pickers {
         if (onMain()) ask(p);
         else handler().post(() -> ask(p));
         return true;
+    }
+
+    /** A place for a file of Megler's own making (megler.Printing's PDF): `then` hears the new, empty file's URI, or null when the user backed out. On the main thread. */
+    static void save(Activity caller, String name, String type, ValueCallback<Uri> then) {
+        final Pending p = new Pending();
+        p.kind = SAVE;
+        p.action = "a file of Megler's";
+        p.caller = caller;
+        p.types = new ArrayList<>(java.util.Collections.singletonList(type));
+        p.initial = name;
+        p.saved = then;
+        ask(p);
     }
 
     /**
@@ -473,6 +487,7 @@ public final class Pickers {
         if (p.status != OK || p.names.length == 0) {
             removeTree(p.folder);
             if (p.web != null) { Log.i(TAG, p.what() + ": the page's file input hears none"); p.web.onReceiveValue(null); return; }
+            if (p.saved != null) { p.saved.onReceiveValue(null); return; }
             result(p, Activity.RESULT_CANCELED, null, p.status == CANCELED ? "the user backed out" : "Windows could not");
             return;
         }
@@ -493,6 +508,7 @@ public final class Pickers {
             removeTree(p.folder);
             Uri made = p.names.length == 1 ? android.provider.DocumentsContract.buildDocumentUri(ExternalStorage.AUTHORITY, ExternalStorage.idOf(p.names[0]))
                 : new Uri.Builder().scheme(ContentResolver.SCHEME_CONTENT).authority(AUTHORITY).appendPath(SAVED).appendPath(p.names[1]).appendPath(p.names[0]).build();
+            if (p.saved != null) { p.saved.onReceiveValue(made); return; }
             Intent data = new Intent().setData(made).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
             result(p, Activity.RESULT_OK, data, "a file made " + (p.names.length == 1 ? "in the phone's storage" : "where the user chose, elsewhere than in it") + " (" + extensions(new String[] { p.names[0] }) + ")");
             return;

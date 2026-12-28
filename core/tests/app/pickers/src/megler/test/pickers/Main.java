@@ -84,7 +84,8 @@ public class Main extends Activity {
     private static final String[] STEPS = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
                                             "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
                                             "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
-                                            "open-alone", "open-chosen", "open-shared", "open-gone" };
+                                            "open-alone", "open-chosen", "open-shared", "open-gone",
+                                            "print" };
 
     private void report(boolean good) {
         if (good) ok++;
@@ -232,6 +233,12 @@ public class Main extends Activity {
             }
             case "open-gone":
                 startActivityForResult(new Intent(Intent.ACTION_VIEW).setDataAndType(mine("gone.jpg"), "image/jpeg"), 31);
+                return;
+            case "print":
+                Prints.run(this, got -> {
+                    report(Prints.WANTED.equals(got) || fail(got));
+                    next();
+                });
                 return;
             default: next();
             }

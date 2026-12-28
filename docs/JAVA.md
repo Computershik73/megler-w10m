@@ -5808,6 +5808,18 @@ What a Java app asks of the phone beyond its window goes to the shell through
   package manager names Windows' apps `android/com.android.internal.app.ResolverActivity`.
   Before, such a file went to Windows as a link, which nothing there opens: nothing
   happened.
+- **Printing** (`android.print.PrintManager`: a browser's page, a letter, a receipt in
+  a WebView). There is no printer here and no print spooler; what an app prints is made
+  a PDF file, as with Android's "Save as PDF" (`megler.Printing`): its
+  `PrintDocumentAdapter` is asked for its pages in the order Android's spooler asks
+  (`onStart`, `onLayout`, `onWrite`, `onFinish`, on the main thread), on the paper it
+  asked for, else A4 or, in the United States, Canada and Mexico, Letter, without
+  margins and in colour. Then a window shows the first page and saves the file where
+  the user says (Windows' own window for that) or opens it with an app that shows PDF
+  files and has a printer. The app's `PrintJob` goes through `STARTED` to `COMPLETED`,
+  `CANCELED` or `FAILED`. A WebView's pages are Chromium's own PDF, text as text; the
+  pages of an app that draws them (`PdfDocument`) are pictures. `print` had answered
+  null.
 - **Installing.** An intent to install an APK goes to Megler's installer, as
   Android hands it to its package installer, before AppRunner looks for an
   activity of the app's own (`megler.Installs`). Such an intent is

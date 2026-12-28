@@ -602,8 +602,14 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         return mWindow;
     }
     public WindowManager getWindowManager() { return (WindowManager) getSystemService(WINDOW_SERVICE); }
+    private android.print.PrintManager mPrintManager;
     @Override public Object getSystemService(String name) {
         if (WINDOW_SERVICE.equals(name)) return new WindowManagerImpl(this);
+        if (PRINT_SERVICE.equals(name)) {
+            // (An activity's own, as on Android: one prints from an activity only.)
+            if (mPrintManager == null) mPrintManager = new android.print.PrintManager(this);
+            return mPrintManager;
+        }
         return super.getSystemService(name);
     }
     public final boolean requestWindowFeature(int f) { return getWindow().requestFeature(f); }
