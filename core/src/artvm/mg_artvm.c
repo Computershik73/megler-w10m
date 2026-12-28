@@ -3298,6 +3298,10 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     char *notes_arg = files->notes ? mg_sprintf("--megler-notes=%s", files->notes) : NULL;
     char *image_arg = profile && files->image ? mg_sprintf("--app-image-file=%.*s.art", (int)(strrchr(oat, '.') - oat), oat) : NULL;
     char *image_at_arg = image_arg ? mg_sprintf("--base=0x%x", (unsigned)files->image) : NULL;
+    char *host_apk = mg_fs_host_path(dex_file);
+    /* (The code's file, this one and the last compile's: twice what a compile without a swap file has.) */
+    const bool in_memory = (files->notes || files->code) && host_apk &&
+                           mg_aot_room_for_code(mg_mem_room(), 2 * apk_dex_bytes(host_apk), !strcmp(filter, "--compiler-filter=speed"));
     char *argv[48];
     int argc = 0;
     i32 rc;
@@ -3361,6 +3365,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     if (notes_arg) argv[argc++] = notes_arg;
     if (image_arg) argv[argc++] = image_arg, argv[argc++] = image_at_arg;
     if (code_arg || notes_arg) argv[argc++] = (char *)"--megler-framework=" FACTS_GUEST;
+    if (in_memory) argv[argc++] = (char *)"--megler-in-memory";
     if (files->more) argv[argc++] = (char *)"--megler-keep-context";
     argv[argc] = NULL;
     /* (What it maps of the APK's DEX it writes, quickening it: none of it shares a view with the app's own DexFiles, bionic/mg_libc_mem.c, cow_again.) */
@@ -3369,7 +3374,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     mg_mmap_cow_writer(false);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
     free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg); free(verified_arg); free(checks_arg);
-    free(code_arg); free(code_notes_arg); free(code_facts_arg); free(notes_arg); free(image_arg); free(image_at_arg);
+    free(code_arg); free(code_notes_arg); free(code_facts_arg); free(notes_arg); free(image_arg); free(image_at_arg); free(host_apk);
     return rc;
 }
 
