@@ -1227,7 +1227,10 @@ typedef struct megler_storage_host {
  *                 what the layer covers and the clip is cut to is the
  *                 upright box round the rectangle in the bitmap's pixels, as
  *                 on Android (and as the layer's own clip box has it), not
- *                 the slanted rectangle. The blend takes in the layer's whole
+ *                 the slanted rectangle. A clip that is a path cuts the layer
+ *                 as it is put onto the picture, not what is drawn into it: a
+ *                 pixel its smoothed edge covers by half gets half of the
+ *                 layer, not a quarter. The blend takes in the layer's whole
  *                 extent (the clip at the save, within bounds), transparent
  *                 pixels too: a DST_IN layer erases what its empty parts
  *                 cover. Layers nest. A layer has to outlive a flush (above)

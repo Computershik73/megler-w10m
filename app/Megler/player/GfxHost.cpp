@@ -49,7 +49,8 @@
 //     can take colour away (CLEAR, SRC, SRC_IN, DST_IN, SRC_OUT, DST_ATOP,
 //     MODULATE), is mixed by its coverage as megler.h says; for the others the
 //     source is weighted by the coverage, which is the same thing for every
-//     one of them but PLUS, where it differs by less than a step.
+//     one of them but PLUS, whose sum is then cut at full after the coverage
+//     and not before it, as Skia has it.
 //
 // ON THE GRAPHICS PROCESSOR (GfxHost.h says how the memory and the
 // processor's picture are kept one). Every drawing call is put onto the
@@ -73,19 +74,25 @@
 //                             DrawImage of A with that composite mode, which
 //                             leaves the picture as it is where A is nothing,
 //                             as megler.h's table does;
+//                           CLEAR, SRC, DST_IN: one such mode or two after
+//                             one another that come to the same (gpuPut),
+//                             and SRC_IN, SRC_OUT, DST_ATOP theirs where no
+//                             pixel is covered in part;
 //                           SCREEN, OVERLAY, DARKEN, LIGHTEN: Direct2D's
 //                             Blend effect over a copy of the box, whose
 //                             formula is megler.h's for these four;
-//                           CLEAR, SRC, SRC_IN, DST_IN, SRC_OUT, DST_ATOP,
-//                             MODULATE, which take colour away where a pixel
-//                             is partly covered: D * (1 - coverage) + the
-//                             mode of A and D (Composite and
+//                           MODULATE, and SRC_IN, SRC_OUT, DST_ATOP where a
+//                             pixel is partly covered: D * (1 - coverage) +
+//                             the mode of A and D (Composite and
 //                             ArithmeticComposite effects over a copy of the
 //                             box), copied into the box. Every one of these
 //                             is linear in the source, so the mode of A is
 //                             the mode of the colour times the coverage.
-//                           A layer by such a mode is its box at its alpha
-//                           (ColorMatrix) as A, cut by a clip that is a path.
+//                           A layer by such a mode is its own picture as A,
+//                           at its alpha (ColorMatrix), or, cut by a clip
+//                           that is a path or put on over a copy, one of its
+//                           box. What only takes away does nothing to a
+//                           layer that nothing has been drawn into.
 //       colour filters      on a shader's colours: the shader drawn over the
 //                           box at the paint's alpha, then fifteen of the
 //                           modes as a ColorMatrix (with the filter's colour
@@ -358,6 +365,7 @@ struct State {
     std::atomic<bool> refuseNext{false}; // for a test (GfxHost::refuseWindowDrawing)
     bool videoUnder = true;              // a TextureView's video drawn on the window's canvas goes under the views (setVideoUnder)
     std::atomic<bool> wipeWhole{false};  // a picture is wiped whole by one Clear, as before (Surface::wipe; setWipeWhole)
+    std::atomic<bool> modesByCopy{false}; // every mode that takes colour away is worked out over a copy of the picture, as before (gpuPut; setModesByCopy)
 #if !MG_MOBILE_GRAPHICS
     std::atomic<bool> xboxSharedFrames{false};      // require a confirmed handoff for shared textures on Xbox
 #endif
@@ -518,7 +526,8 @@ struct State {
     std::atomic<uint64_t> targetsMade{0}, makeTicks{0}, endTicks{0}, composeTicks{0}, composedPixels{0}, sessionPixels{0};
     // On the graphics processor: the memory uploaded, read back (the wait for the processor counted in), the calls
     // put on by Direct2D's effects and through memory, and the kept bitmaps made and drawn again.
-    std::atomic<uint64_t> uploads{0}, uploadPixels{0}, uploadTicks{0}, readBacks{0}, readBackPixels{0}, readBackTicks{0}, byEffects{0},
+    // (effectsStraight: of those by the effects, the ones no copy of the picture was needed for -- gpuPut.)
+    std::atomic<uint64_t> uploads{0}, uploadPixels{0}, uploadTicks{0}, readBacks{0}, readBackPixels{0}, readBackTicks{0}, byEffects{0}, effectsStraight{0},
         throughMemory{0}, keptMade{0}, keptReused{0};
     // ... and the window's pictures shown without the memory, and the read-backs of such a window's canvas, which come only
     // when something reads its memory.
@@ -542,7 +551,7 @@ struct State {
     struct Totals {
         uint64_t sessions = 0, direct = 0, composed = 0, layers = 0, layerBlurs = 0, layerPixels = 0, partTargets = 0, targetsMade = 0, makeTicks = 0, endTicks = 0, composeTicks = 0,
                  composedPixels = 0, sessionPixels = 0, uploads = 0, uploadPixels = 0, uploadTicks = 0, readBacks = 0, readBackPixels = 0,
-                 readBackTicks = 0, byEffects = 0, throughMemory = 0, keptMade = 0, keptReused = 0, shown = 0, showTicks = 0, windowReadBacks = 0,
+                 readBackTicks = 0, byEffects = 0, effectsStraight = 0, throughMemory = 0, keptMade = 0, keptReused = 0, shown = 0, showTicks = 0, windowReadBacks = 0,
                  windowReadBackPixels = 0, windowReadBackTicks = 0, glFrames = 0, glWaitTicks = 0, glTurnWaited = 0, glTurnLate = 0;
         uint64_t endsBy[endWhys] = {}, endTicksBy[endWhys] = {};
         uint64_t effectsBy[effectsWhys] = {}, effectsMode[blendModes] = {};
@@ -1457,6 +1466,7 @@ struct Surface {
     Box gpuAhead;               // drawn on the processor and not yet read back into the memory
     Box memAhead;               // in the memory and not yet uploaded
     bool window = false;        // a window's picture, shown without the memory (present): its read-backs are counted apart
+    bool layer = false;         // a layer's picture (save_layer), which began as nothing
     uint64_t drawnIn = 0;       // the drawing of its context's (GpuContext::session) it was last drawn on in; 0: never (wipe)
 
     Box bounds() const {
@@ -2665,6 +2675,57 @@ Box inkCover(const Ink& ink, const Matrix3x2F& m) {
     return coverOf(m, ink.l - reach, ink.t - reach, ink.r + reach, ink.b + reach, stroked && !(ink.strokeWidth > 0) ? 3 : 2);
 }
 
+/// The pixels between two edges of a rectangle, `a` before `b`, of those from `lo` up to `hi`: an edge past those is theirs. False where an edge
+/// that is to be smooth lies within a pixel, which it covers in part.
+bool wholePixels(float a, float b, int lo, int hi, bool smooth, int* from, int* to) {
+    const auto edge = [&](float at, int* pixel) {
+        if (at <= float(lo)) {
+            *pixel = lo;
+        } else if (at >= float(hi)) {
+            *pixel = hi;
+        } else if (smooth) {
+            const float whole = std::round(at);
+            if (std::fabs(at - whole) > 1.0f / 256) return false;
+            *pixel = int(whole);
+        } else {
+            *pixel = int(std::ceil(at - 0.5f)); // (not smoothed, a pixel is in where its middle is)
+        }
+        return true;
+    };
+    return edge(a, from) && edge(b, to);
+}
+
+/// The pixels of `box` that a filled rectangle covers, where it covers each of them whole: true, and `box` is those (empty: none). False where one of
+/// its edges covers pixels in part, or the matrix turns it.
+bool wholeRect(const D2D1_RECT_F& rect, const Matrix3x2F& m, bool smooth, Box* box) {
+    if (!scalesOnly(m) || box->empty()) return false;
+    const D2D1_POINT_2F p = m.TransformPoint(D2D1::Point2F(rect.left, rect.top)), q = m.TransformPoint(D2D1::Point2F(rect.right, rect.bottom));
+    Box in;
+    if (!wholePixels(std::min(p.x, q.x), std::max(p.x, q.x), box->l, box->r, smooth, &in.l, &in.r) ||
+        !wholePixels(std::min(p.y, q.y), std::max(p.y, q.y), box->t, box->b, smooth, &in.t, &in.b))
+        return false;
+    *box = in.l < in.r && in.t < in.b ? in : Box();
+    return true;
+}
+
+/// Whether this mode leaves a pixel that is nothing nothing, whatever the source: the picture times something is all it makes.
+inline bool leavesNothing(int blend) {
+    switch (blend) {
+    case MEGLER_GFX_BLEND_CLEAR:
+    case MEGLER_GFX_BLEND_DST:
+    case MEGLER_GFX_BLEND_SRC_IN:
+    case MEGLER_GFX_BLEND_DST_IN:
+    case MEGLER_GFX_BLEND_DST_OUT:
+    case MEGLER_GFX_BLEND_SRC_ATOP:
+    case MEGLER_GFX_BLEND_MODULATE: return true;
+    default: return false;
+    }
+}
+
+/// Whether a call by this mode has nothing to do: what is drawn into is a layer nothing has been drawn into yet. (An animation of mattes, Lottie's, and
+/// React Native's rounded views clear each layer as they begin it, as some phones needed.)
+inline bool nothingToTake(const Surface& s, int blend) { return s.layer && s.gc && !s.px && s.gpuAhead.empty() && s.memAhead.empty() && leavesNothing(blend); }
+
 /// The ink on a surface that is drawing, through `m` (the drawing's
 /// coordinates to the canvas's pixels), filled with `brush`.
 void drawInk(Surface& s, const Ink& ink, const Matrix3x2F& m, ID2D1Brush* brush, bool ownColours, uint32_t alpha) {
@@ -3007,33 +3068,89 @@ Ref<ID2D1Image> filtered(GpuContext& g, ID2D1Image* colours, const megler_gfx_pa
     return byColorMatrix(g, GpuContext::filterMatrix, colours, m, matrixAsItStands, TRUE);
 }
 
+/// Whether gpuPut puts this mode on as the picture is, without a copy of it: a composite mode of Direct2D's by itself, or two after one another. `parts`: some
+/// of the pixels are covered in part.
+bool putsStraight(int blend, bool parts) {
+    D2D1_COMPOSITE_MODE composite;
+    bool bounded = false;
+    const bool porterDuff = compositeOf(blend, &composite, &bounded);
+    if (porterDuff && bounded) return true;
+    if (G().modesByCopy.load(std::memory_order_relaxed)) return false;
+    return blend == MEGLER_GFX_BLEND_CLEAR || blend == MEGLER_GFX_BLEND_SRC || blend == MEGLER_GFX_BLEND_DST_IN || (porterDuff && !parts);
+}
+
 /// `a` -- the call's colours times its coverage, an image whose (0, 0) is
 /// the box's corner -- put onto `target` in `box` by the transfer mode, on
 /// the graphics processor. `c` is the coverage alone, in white: null where
 /// every pixel of the box is covered whole, and needed only by the modes
 /// that take colour away where a pixel is partly covered. As GfxHost.cpp's
-/// top says: a bounded composite mode by DrawImage; the rest worked out over
-/// a copy of the box, D, and copied into it:
+/// top says. Onto the picture as it is, by DrawImage:
+///     a bounded composite mode      that mode of A
+///     any of Porter and Duff's,     the same: with no pixel covered in part
+///     SRC, C null                   it is the mode's own formula
+///     CLEAR                         DST_OUT of C: D * (1 - C)
+///     SRC                           DST_OUT of C, then PLUS of A
+///     DST_IN                        DST_OUT of C less A's alpha: D * (1 - C)
+///                                   + D * A's alpha
+/// The rest worked out over a copy of the box, D, and copied into it: a copy
+/// ends Direct2D's drawing, and on a phone whose graphics processor has work
+/// waiting each such end waits for some of it.
 ///     the five blends               Blend(D, A)
-///     the seven that take colour    D * (1 - C) + mode(A, D), the mode a
-///     away                          Composite (SRC_IN, DST_IN, SRC_OUT,
-///                                   DST_ATOP), A itself (SRC), an
-///                                   ArithmeticComposite S*D (MODULATE) or
-///                                   nothing (CLEAR)
+///     those that take colour away   D * (1 - C) + mode(A, D), the mode a
+///                                   Composite (SRC_IN, SRC_OUT, DST_ATOP)
+///                                   or an ArithmeticComposite S*D (MODULATE)
+/// (With the flag gfx-modes-by-copy every mode that takes colour away is.)
 /// False when it cannot be done there.
-/// `a`'s corner is the box's, or `skipX`, `skipY` pixels to the left of and above it (a bounded mode alone takes such a one).
-bool gpuPut(Canvas& cv, Surface& target, const Box& box, ID2D1Image* a, ID2D1Image* c, int blend, int skipX = 0, int skipY = 0) {
+/// `a`'s corner is the box's, or `skipX`, `skipY` pixels to the left of and above it, and `c`'s with it (what goes on straight alone takes such
+/// ones: putsStraight). `plain`: `a` is a layer's own picture, given to no effect and drawn into no more: nothing has to be handed over for it.
+bool gpuPut(Canvas& cv, Surface& target, const Box& box, ID2D1Image* a, ID2D1Image* c, int blend, int skipX = 0, int skipY = 0, bool plain = false) {
     GpuContext& g = *cv.gc;
+    // (What DST puts on is what was there. It was taken for a mode that leaves nothing, and cleared the box.)
+    if (blend == MEGLER_GFX_BLEND_DST) return true;
     if (blend >= 0 && blend < State::blendModes) ++G().effectsMode[blend];
     const D2D1_POINT_2F at = D2D1::Point2F(float(box.l - target.ox), float(box.t - target.oy));
     const D2D1_RECT_F part = D2D1::RectF(float(skipX), float(skipY), float(skipX + box.width()), float(skipY + box.height()));
     D2D1_COMPOSITE_MODE composite = D2D1_COMPOSITE_MODE_SOURCE_OVER;
     bool bounded = false;
     const bool porterDuff = compositeOf(blend, &composite, &bounded);
-    if (porterDuff && bounded) {
+    if (putsStraight(blend, c != nullptr)) {
+        const auto put = [&](ID2D1Image* image, D2D1_COMPOSITE_MODE mode) {
+            g.dc->DrawImage(image, &at, &part, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, mode);
+        };
+        Ref<ID2D1Image> goes;
+        if (blend == MEGLER_GFX_BLEND_DST_IN && c) {
+            // (Input 0 is the source of the effect's formula, input 1 its destination: C * 1 - A * 1.)
+            ID2D1Effect* e = g.effect(GpuContext::modeArithmetic);
+            if (!e) return false;
+            e->SetValue(D2D1_ARITHMETICCOMPOSITE_PROP_COEFFICIENTS, D2D1::Vector4F(0, 1, -1, 0));
+            e->SetValue(D2D1_ARITHMETICCOMPOSITE_PROP_CLAMP_OUTPUT, TRUE);
+            e->SetInput(0, c);
+            e->SetInput(1, a);
+            e->GetOutput(goes.put());
+            if (!goes) return false;
+        }
         if (!target.begin()) return false;
+        if (blend == MEGLER_GFX_BLEND_CLEAR && !c) {
+            target.wipe(box, D2D1::ColorF(0, 0, 0, 0));
+            ++G().byEffects;
+            return true;
+        }
         target.useBoxClip(box);
-        g.dc->DrawImage(a, &at, &part, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, composite);
+        if (goes) {
+            put(goes.get(), D2D1_COMPOSITE_MODE_DESTINATION_OUT);
+        } else if (c && !bounded) {
+            // CLEAR and SRC, of pixels covered in part.
+            put(c, D2D1_COMPOSITE_MODE_DESTINATION_OUT);
+            if (blend == MEGLER_GFX_BLEND_SRC) put(a, D2D1_COMPOSITE_MODE_PLUS);
+        } else {
+            put(a, porterDuff ? composite : D2D1_COMPOSITE_MODE_BOUNDED_SOURCE_COPY);
+        }
+        ++G().effectsStraight;
+        if (plain) {
+            target.drew(box);
+            ++G().byEffects;
+            return true;
+        }
     } else {
         // What is there now, copied: the effects read the copy and their result replaces the box.
         Surface* d = workSurface(cv, Canvas::workD, box, true);
@@ -3195,7 +3312,12 @@ bool gpuPaintInk(Canvas& cv, Surface& target, const Ink& ink, const megler_gfx_p
     box.intersect(cv.clip().box);
     box.intersect(target.bounds());
     if (box.empty()) return true;
-    const bool keeps = keepsUncovered(paint.blend);
+    // (A filled rectangle whose edges are pixels' covers whole all that it covers: no coverage to be known, as Compose's fading edges, a gradient over
+    // the whole of a layer by DST_IN.)
+    const bool whole = ink.kind == Ink::rectangle && ink.style == MEGLER_GFX_FILL && paint.style == MEGLER_GFX_FILL && !cv.clip().g && !G().modesByCopy.load(std::memory_order_relaxed) &&
+                       wholeRect(ink.box, cv.matrix, ink.smooth, &box);
+    if (box.empty()) return true;
+    const bool keeps = keepsUncovered(paint.blend) || whole;
     const bool apart = (shader && (shader->kind == Shader::sweep || hasFilter(paint))) || paint.style == MEGLER_GFX_FILL_AND_STROKE;
     ++G().effectsBy[paint.blend != MEGLER_GFX_BLEND_SRC_OVER ? State::whyInkMode
                     : shader && shader->kind == Shader::sweep ? State::whyInkSweep
@@ -3205,6 +3327,11 @@ bool gpuPaintInk(Canvas& cv, Surface& target, const Ink& ink, const megler_gfx_p
     if (!keeps || apart) {
         c = gpuCoverage(cv, ink, box, true, Canvas::workC);
         if (!c) return false;
+    }
+    if (paint.blend == MEGLER_GFX_BLEND_CLEAR && !G().modesByCopy.load(std::memory_order_relaxed)) {
+        // (Whatever its colours are: its coverage is all there is to it.)
+        ID2D1Image* const covers = c ? c->gpu.get() : nullptr;
+        return gpuPut(cv, target, box, covers, covers, paint.blend);
     }
     Ref<ID2D1Image> a;
     if (!apart) {
@@ -3256,6 +3383,8 @@ bool gpuDrawColor(Canvas& cv, Surface& target, const Box& box, uint32_t colour, 
         c->brush->SetColor(D2D1::ColorF(1, 1, 1, 1));
         c->rt->FillRectangle(D2D1::RectF(float(box.l), float(box.t), float(box.r), float(box.b)), c->brush.get());
     }
+    ++G().effectsBy[State::whyColour];
+    if (c && blend == MEGLER_GFX_BLEND_CLEAR && !G().modesByCopy.load(std::memory_order_relaxed)) return gpuPut(cv, target, box, c->gpu.get(), c->gpu.get(), blend);
     Surface* s = workSurface(cv, Canvas::workA, box);
     if (!s) return false;
     s->useClip(clip);
@@ -3263,7 +3392,6 @@ bool gpuDrawColor(Canvas& cv, Surface& target, const Box& box, uint32_t colour, 
     s->rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
     s->brush->SetColor(colorOf(colour));
     s->rt->FillRectangle(D2D1::RectF(float(box.l), float(box.t), float(box.r), float(box.b)), s->brush.get());
-    ++G().effectsBy[State::whyColour];
     return gpuPut(cv, target, box, s->gpu.get(), c ? c->gpu.get() : nullptr, blend);
 }
 
@@ -3274,6 +3402,15 @@ bool gpuDrawColor(Canvas& cv, Surface& target, const Box& box, uint32_t colour, 
 bool gpuRestore(Canvas& cv, Surface& outer, Surface& layer, const Box& box, int alpha, int blend, const Filter& filter) {
     GpuContext& g = *cv.gc;
     ++G().effectsBy[State::whyRestore];
+    // By a mode that goes on straight: from the layer's own picture, which is not copied; and as the layer is, with no alpha and no filter, nothing has to be
+    // handed over for it either, as for a layer laid over the picture.
+    if (!cv.clip().g && putsStraight(blend, false) && !G().modesByCopy.load(std::memory_order_relaxed)) {
+        const bool plain = alpha >= 255 && !filter.any();
+        Ref<ID2D1Image> a = atAlpha(g, layer.gpu, uint32_t(alpha));
+        if (a && filter.any()) a = filtered(g, a.get(), filter.paint());
+        if (!a) return false;
+        return gpuPut(cv, outer, box, a.get(), nullptr, blend, box.l - layer.ox, box.t - layer.oy, plain);
+    }
     Surface* s = workSurface(cv, Canvas::workS, box, true);
     if (!s) return false;
     g.finish(State::endLayerMode);
@@ -3699,7 +3836,7 @@ bool drawsDirect(const megler_gfx_paint& paint, const Shader* shader, int style)
 /// One drawing call's ink onto the canvas, by the paint.
 void paintInk(Canvas& cv, const Ink& ink, const megler_gfx_paint& paint, Shader* shader) {
     Surface* target = cv.target();
-    if (!target || cv.clip().box.empty()) return;
+    if (!target || cv.clip().box.empty() || nothingToTake(*target, paint.blend)) return;
     if (paint.shadow_radius > 0 && (paint.shadow_color >> 24) != 0) drawShadow(cv, *target, ink, paint);
     const bool filterBitmap = (paint.flags & MEGLER_GFX_FILTER_BITMAP) != 0;
     if (drawsDirect(paint, shader, ink.style)) {
@@ -4048,6 +4185,7 @@ void noteDrawing() {
     t.readBackPixels = s.readBackPixels;
     t.readBackTicks = s.readBackTicks;
     t.byEffects = s.byEffects;
+    t.effectsStraight = s.effectsStraight;
     t.throughMemory = s.throughMemory;
     t.keptMade = s.keptMade;
     t.keptReused = s.keptReused;
@@ -4086,12 +4224,12 @@ void noteDrawing() {
             spareBytes = s.freeBytes;
         }
         const uint64_t windowBacks = t.windowReadBacks - l.windowReadBacks;
-        say("%.1f s (graphics processor): %llu drawings begun and ended (%.1f ms ending them), %llu calls drawn by Direct2D, %llu by its effects, %llu "
+        say("%.1f s (graphics processor): %llu drawings begun and ended (%.1f ms ending them), %llu calls drawn by Direct2D, %llu by its effects (%llu of them onto the picture as it is), %llu "
             "through memory (%.1f ms), %llu layers of %.1f Mpx (%llu of them blurred); %llu pictures shown without the memory (%.1f ms), %llu OpenGL ES frames composed under them (%.1f "
             "ms waiting for their copies; %llu in turn from Mesa's textures, the copy of the frame before waited for, %llu of those not done by then); %llu uploads of %.2f Mpx (%.1f ms); read-backs "
             "(the wait for the processor in them): %llu of other canvases, %.2f Mpx (%.1f ms), %llu of the shown window's, %.2f Mpx (%.1f ms); bitmaps: "
             "%llu uploaded, %llu drawn from those kept, %zu kept in %.1f MB; canvases' bitmaps there now: %lld in %.1f MB (%.1f MB of them spare)",
-            seconds, ull(t.sessions - l.sessions), ticksToMs(t.endTicks - l.endTicks), ull(t.direct - l.direct), ull(t.byEffects - l.byEffects),
+            seconds, ull(t.sessions - l.sessions), ticksToMs(t.endTicks - l.endTicks), ull(t.direct - l.direct), ull(t.byEffects - l.byEffects), ull(t.effectsStraight - l.effectsStraight),
             ull(t.throughMemory - l.throughMemory), ticksToMs(t.composeTicks - l.composeTicks), ull(t.layers - l.layers),
             double(t.layerPixels - l.layerPixels) / 1e6, ull(t.layerBlurs - l.layerBlurs), ull(t.shown - l.shown),
             ticksToMs(t.showTicks - l.showTicks), ull(t.glFrames - l.glFrames), ticksToMs(t.glWaitTicks - l.glWaitTicks),
@@ -6228,9 +6366,19 @@ void beginLayer(Canvas* cv, const float* bounds, int alpha, int blend, float sig
         }
         // (What is put onto the layer stays within its pixels.)
         if (reach) level.clip.box = extent;
+        // The clip's shape cuts the layer as it is put on (restoreLevel), and only then, as Skia has it (SkCanvas::internalSaveLayer: the layer's device has a
+        // clip of its own, which begins open): inside, the layer's pixels are all the clip there is. Cut inside too, a pixel half within a rounded clip kept a
+        // quarter of the layer, and each drawing in the layer paid for the shape.
+        if (level.clip.g) {
+            Clip inside;
+            inside.box = level.clip.box;
+            touchClip(inside);
+            level.clip = inside;
+        }
         if (!extent.empty()) {
             std::unique_ptr<Surface> layer(new Surface());
             // On the graphics processor where the canvas is: a target of the extent's size, cleared.
+            layer->layer = true;
             if (cv->gc ? layer->allocateGpu(extent, cv->gc) : layer->allocate(extent)) level.layer = std::move(layer);
             G().layerPixels += uint64_t(extent.width()) * uint64_t(extent.height());
         }
@@ -6589,7 +6737,7 @@ void drawColor(void*, void* canvas, uint32_t color, int blend) {
         if (!target) return;
         Box box = cv->clip().box;
         box.intersect(target->bounds());
-        if (box.empty()) return;
+        if (box.empty() || nothingToTake(*target, blend)) return;
         if (target->gc) {
             const Clip& clip = cv->clip();
             const bool replaces = blend == MEGLER_GFX_BLEND_SRC || blend == MEGLER_GFX_BLEND_CLEAR || (blend == MEGLER_GFX_BLEND_SRC_OVER && (color >> 24) == 255);
@@ -6633,26 +6781,6 @@ void drawColor(void*, void* canvas, uint32_t color, int blend) {
     });
 }
 
-/// The pixels between two edges of a rectangle, `a` before `b`, of those from `lo` up to `hi`: an edge past those is theirs. False where an edge
-/// that is to be smooth lies within a pixel, which it covers in part.
-bool wholePixels(float a, float b, int lo, int hi, bool smooth, int* from, int* to) {
-    const auto edge = [&](float at, int* pixel) {
-        if (at <= float(lo)) {
-            *pixel = lo;
-        } else if (at >= float(hi)) {
-            *pixel = hi;
-        } else if (smooth) {
-            const float whole = std::round(at);
-            if (std::fabs(at - whole) > 1.0f / 256) return false;
-            *pixel = int(whole);
-        } else {
-            *pixel = int(std::ceil(at - 0.5f)); // (not smoothed, a pixel is in where its middle is)
-        }
-        return true;
-    };
-    return edge(a, from) && edge(b, to);
-}
-
 /// A filled rectangle of one colour that takes the place of what is under it -- by CLEAR, or by SRC -- on the graphics processor: Direct2D's Clear within
 /// it, as a drawColor of that kind is, where its edges are pixels' or lie past the clip's. True when it was drawn so.
 ///
@@ -6668,18 +6796,8 @@ bool wipedRect(Canvas& cv, const Ink& ink, const megler_gfx_paint& paint, const 
     Box box = clip.box;
     box.intersect(target->bounds());
     if (box.empty()) return true;
-    const D2D1_POINT_2F p = cv.matrix.TransformPoint(D2D1::Point2F(ink.box.left, ink.box.top));
-    const D2D1_POINT_2F q = cv.matrix.TransformPoint(D2D1::Point2F(ink.box.right, ink.box.bottom));
-    const bool smooth = (paint.flags & MEGLER_GFX_ANTI_ALIAS) != 0;
-    int l, t, r, b;
-    if (!wholePixels(std::min(p.x, q.x), std::max(p.x, q.x), box.l, box.r, smooth, &l, &r) ||
-        !wholePixels(std::min(p.y, q.y), std::max(p.y, q.y), box.t, box.b, smooth, &t, &b))
-        return false;
-    if (l >= r || t >= b) return true;
-    box.l = l;
-    box.t = t;
-    box.r = r;
-    box.b = b;
+    if (!wholeRect(ink.box, cv.matrix, (paint.flags & MEGLER_GFX_ANTI_ALIAS) != 0, &box)) return false;
+    if (box.empty()) return true;
     if (box.covers(target->memAhead)) target->memAhead = Box();
     if (!target->begin()) return true;
     target->wipe(box, paint.blend == MEGLER_GFX_BLEND_CLEAR ? D2D1::ColorF(0, 0, 0, 0) : colorOf(paint.color));
@@ -7207,8 +7325,10 @@ void drawBitmap(void*, void* canvas, const megler_gfx_image* image, const float*
             Box box = inkCover(ink, cv->matrix);
             box.intersect(cv->clip().box);
             box.intersect(target->bounds());
+            if (box.empty() || nothingToTake(*target, paint->blend)) return;
+            const bool whole = !cv->clip().g && !G().modesByCopy.load(std::memory_order_relaxed) && wholeRect(ink.box, cv->matrix, ink.smooth, &box);
             if (box.empty()) return;
-            const bool keeps = keepsUncovered(paint->blend);
+            const bool keeps = keepsUncovered(paint->blend) || whole;
             Surface* c = keeps ? nullptr : gpuCoverage(*cv, ink, box, true, Canvas::workC);
             Surface* s = keeps || c ? workSurface(*cv, Canvas::workA, box) : nullptr;
             ++G().effectsBy[State::whyBitmapMode];
@@ -7313,7 +7433,7 @@ bool drawCanvas(void*, void* canvas, void* source, const float* src, const float
         Box box = inkCover(ink, cv->matrix);
         box.intersect(cv->clip().box);
         box.intersect(target->bounds());
-        if (box.empty()) { drawn = true; return; }
+        if (box.empty() || nothingToTake(*target, paint.blend)) { drawn = true; return; }
         from->base.end();
         if (!from->base.memAhead.empty()) {
             from->base.upload(from->base.memAhead);
@@ -7361,7 +7481,9 @@ bool drawCanvas(void*, void* canvas, void* source, const float* src, const float
                 if (!put(*target)) return;
                 ++G().direct;
             } else {
-                const bool keeps = keepsUncovered(paint.blend);
+                const bool whole = !cv->clip().g && !G().modesByCopy.load(std::memory_order_relaxed) && wholeRect(ink.box, cv->matrix, ink.smooth, &box);
+                if (box.empty()) { drawn = true; return; }
+                const bool keeps = keepsUncovered(paint.blend) || whole;
                 Surface* cover = keeps ? nullptr : gpuCoverage(*cv, ink, box, true, Canvas::workC);
                 Surface* colours = keeps || cover ? workSurface(*cv, Canvas::workA, box) : nullptr;
                 ++G().effectsBy[State::whyCanvas];
@@ -10060,6 +10182,7 @@ bool GfxHost::videoSupport() {
 }
 
 void GfxHost::setWipeWhole(bool whole) { G().wipeWhole.store(whole, std::memory_order_relaxed); }
+void GfxHost::setModesByCopy(bool copy) { G().modesByCopy.store(copy, std::memory_order_relaxed); }
 
 uint64_t GfxHost::wipedInHalves() const { return G().wipedInHalves.load(); }
 
@@ -10316,6 +10439,8 @@ GfxHost::Counts GfxHost::counts() {
     c.windowReadBacks = s.windowReadBacks;
     c.shown = s.shown;
     c.byEffects = s.byEffects;
+    c.effectsStraight = s.effectsStraight;
+    c.drawingsEnded = s.drawingsEnded.load();
     c.throughMemory = s.throughMemory;
     c.keptMade = s.keptMade;
     c.keptReused = s.keptReused;

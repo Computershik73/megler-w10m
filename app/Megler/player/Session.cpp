@@ -242,6 +242,12 @@ megler_gfx_host gfxCallbacks(bool translated = false) {
         shellLog::write("flag: gfx-wipe-whole is on: a picture is wiped whole by one Clear");
         gfx.setWipeWhole(true);
     }
+    // The flag "gfx-modes-by-copy": every transfer mode that takes colour away worked out over a copy of the picture, as before 1035
+    // (GfxHost::setModesByCopy) -- to compare.
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-modes-by-copy")) {
+        shellLog::write("flag: gfx-modes-by-copy is on: what takes colour away is worked out over a copy of the picture");
+        gfx.setModesByCopy(true);
+    }
     // The flag "no-gpu-trim": what the graphics processor keeps for use again is not cut when the addresses run short
     // (GfxHost.cpp, "addresses short").
     if (files::exists(platform::localStateDirectory() + L"\\flags\\no-gpu-trim")) {
