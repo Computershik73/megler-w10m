@@ -1219,6 +1219,13 @@ public final class AppRunner {
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }
+        // The phone's own choice of a wallpaper: Windows' settings of its looks.
+        if (Intent.ACTION_SET_WALLPAPER.equals(action)) {
+            android.util.Log.d("Megler", "startActivity " + action + " -> Windows' settings of its looks (ms-settings:personalization)");
+            Native.openUrl("ms-settings:personalization");
+            awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
+            return;
+        }
         // The app's own page of its notifications, or of one channel of them: Windows' page of them, where the package the app runs in
         // has its switch (megler.Notifications).
         if ("android.settings.APP_NOTIFICATION_SETTINGS".equals(action) || "android.settings.CHANNEL_NOTIFICATION_SETTINGS".equals(action)) {

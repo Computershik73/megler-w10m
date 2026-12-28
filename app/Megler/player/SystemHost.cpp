@@ -21,6 +21,7 @@
 
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.System.UserProfile.h>
 
 #include <roapi.h>
 
@@ -211,6 +212,43 @@ bool openFileThunk(void*, const char* hostPath) {
     std::future<bool> answer = found->get_future();
     findAndLaunch(std::move(path), found);
     return answer.wait_for(std::chrono::seconds(20)) == std::future_status::ready && answer.get();
+}
+
+/// The app's picture as Windows' background, its lock screen's or both, on a thread of Windows' pool: `told` which of them were set; with no path, which of them may be.
+fire_and_forget setWallpaper(std::wstring path, int which, std::shared_ptr<std::promise<int>> told) {
+    using winrt::Windows::System::UserProfile::UserProfilePersonalizationSettings;
+    co_await resume_background();
+    int done = 0;
+    try {
+        if (!UserProfilePersonalizationSettings::IsSupported()) {
+            shellLog::write("system: this Windows lets no app set its background");
+        } else if (path.empty()) {
+            done = 3;
+        } else {
+            const auto file = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(path).get();
+            const auto settings = UserProfilePersonalizationSettings::Current();
+            if ((which & 1) && settings.TrySetWallpaperImageAsync(file).get()) done |= 1;
+            if ((which & 2) && settings.TrySetLockScreenImageAsync(file).get()) done |= 2;
+            shellLog::write(format("system: the app's picture for Windows' background: asked %d, set %d (1 the start screen, 2 the lock screen)", which, done));
+        }
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: the app's picture was not set as Windows' background (0x%08X), %d done", unsigned(e.code().value), done));
+    }
+    told->set_value(done);
+}
+
+int setWallpaperThunk(void*, const char* hostPath, int which) {
+    std::wstring path = widen(hostPath ? hostPath : "");
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    static std::atomic<int> may{-1};
+    if (path.empty() && may.load() >= 0) return may.load();
+    const bool asks = path.empty();
+    const auto told = std::make_shared<std::promise<int>>();
+    std::future<int> answer = told->get_future();
+    setWallpaper(std::move(path), which, told);
+    const int done = answer.wait_for(std::chrono::seconds(30)) == std::future_status::ready ? answer.get() : 0;
+    if (asks) may = done;
+    return done;
 }
 
 void cannotLaunch(const std::string& why) {
@@ -452,6 +490,7 @@ megler_system_host callbacks() {
     host.share_text = &shareTextThunk;
     host.share = &shareThunk;
     host.open_file = &openFileThunk;
+    host.set_wallpaper = &setWallpaperThunk;
     host.install_apk = &installApkThunk;
     host.install_folder = &installFolderThunk;
     host.launch_app = &launchAppThunk;

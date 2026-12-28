@@ -2098,6 +2098,9 @@ typedef struct megler_display_host {
  *                name, in the app's data (megler.OpenFile), or the file itself where it is in the shared storage. True: the shell has it, and says
  *                itself where the phone has no app for it; false: the shell cannot get at the file. Never the app's main thread; it may wait. Left
  *                NULL: open_url is called with the URI, as with a link.
+ *   set_wallpaper  A picture (JPEG or PNG, `host_path`, in the app's own data) made the background of the phone's start screen (`which` 1), its lock
+ *                screen's (2) or both (3): what an app sets with WallpaperManager. It answers which of them were set, and with no path (NULL) which of
+ *                them may be. Any thread of the app's; it waits for it, some seconds at the most. Left NULL: there are none to set.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
@@ -2193,6 +2196,7 @@ typedef struct megler_system_host {
     bool web_tabs;
     void (MEGLER_CB *to_back)(void *user);
     bool (MEGLER_CB *open_file)(void *user, const char *host_path);
+    int (MEGLER_CB *set_wallpaper)(void *user, const char *host_path, int which);
 } megler_system_host;
 
 /*

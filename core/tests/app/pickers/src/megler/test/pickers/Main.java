@@ -85,7 +85,7 @@ public class Main extends Activity {
                                             "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
                                             "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
                                             "open-alone", "open-chosen", "open-shared", "open-gone",
-                                            "print" };
+                                            "print", "wallpaper", "set-as" };
 
     private void report(boolean good) {
         if (good) ok++;
@@ -234,6 +234,15 @@ public class Main extends Activity {
             case "open-gone":
                 startActivityForResult(new Intent(Intent.ACTION_VIEW).setDataAndType(mine("gone.jpg"), "image/jpeg"), 31);
                 return;
+            case "wallpaper": report(wallpaper()); next(); return;
+            case "set-as": {
+                // A gallery's "Set as": of this app's screens none takes it, so the phone's own window asks for which screen.
+                Intent set = new Intent(Intent.ACTION_ATTACH_DATA).setDataAndType(mine("photo-out.jpg"), "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (getPackageManager().queryIntentActivities(set, 0).size() != 1) { detail = "not one takes it"; report(false); next(); return; }
+                startActivityForResult(Intent.createChooser(set, "Set as"), 32);
+                getWindow().getDecorView().postDelayed(this::lockScreen, 500);
+                return;
+            }
             case "print":
                 Prints.run(this, got -> {
                     report(Prints.WANTED.equals(got) || fail(got));
@@ -357,6 +366,7 @@ public class Main extends Activity {
         case 23: return saved(code, data, "content://com.android.externalstorage.documents/document/primary%3ADocuments%2Fnote%201.5.txt", "note 1.5.txt", "text/plain");
         case 24: return saved(code, data, "content://megler.picked/saved/%7Bword-1%7D/backup_%20all.json", "backup_ all.json", "application/json");
         case 25: case 26: case 28: case 29: case 30: case 31: return code == RESULT_CANCELED && data == null || fail("code " + code);
+        case 32: return code == RESULT_OK || fail("code " + code);
         case 27: return code == 5 && data != null && String.valueOf(firstPicked).equals(data.getStringExtra("got")) || fail("code " + code + " " + data);
         default:
             return fail("request " + request);
@@ -408,6 +418,47 @@ public class Main extends Activity {
         }
     }
     /* "Share with" and "Open with" as they are on the screen (megler.Chooser), a line of them tapped: this app's own screen, or Windows' apps after it. */
+    /* Set as apps set it: a picture, a part of one, a file; and what an app asks before. */
+    private boolean wallpaper() throws Exception {
+        final android.app.WallpaperManager m = android.app.WallpaperManager.getInstance(this);
+        final StringBuilder b = new StringBuilder().append(m.isWallpaperSupported()).append(m.isSetWallpaperAllowed()).append(' ').append(m.getDesiredMinimumWidth()).append('x').append(m.getDesiredMinimumHeight());
+        b.append(' ').append(((android.graphics.drawable.BitmapDrawable) m.getDrawable()).getBitmap().getWidth() > 0);
+        final Bitmap p = Bitmap.createBitmap(40, 60, Bitmap.Config.ARGB_8888);
+        p.eraseColor(0xff336699);
+        final int was = m.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM);
+        m.setBitmap(p);
+        b.append(' ').append(m.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM) > was);
+        b.append(' ').append(m.setBitmap(p, new android.graphics.Rect(10, 20, 30, 50), true, android.app.WallpaperManager.FLAG_LOCK) > 0);
+        try (java.io.InputStream in = new FileInputStream(new File(getCacheDir(), "photo-out.jpg"))) { b.append(m.setStream(in, null, true, android.app.WallpaperManager.FLAG_SYSTEM) > 0); }
+        try { m.setBitmap(p, new android.graphics.Rect(), true); b.append(" set"); } catch (IllegalArgumentException e) { b.append(" refused"); }
+        final android.util.DisplayMetrics d = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(d);
+        return ("truetrue " + d.widthPixels + "x" + d.heightPixels + " true true truetrue refused").equals(b.toString()) || fail(b.toString());
+    }
+    /* "Set wallpaper" as it is on the screen, its second line tapped: the lock screen. */
+    private void lockScreen() {
+        try {
+            final Class<?> root = Class.forName("megler.ViewRoot");
+            final java.lang.reflect.Method all = root.getDeclaredMethod("windows"), view = root.getMethod("getView");
+            all.setAccessible(true);
+            android.widget.ListView list = null;
+            for (Object r : (List<?>) all.invoke(null)) if (list == null) list = list((android.view.View) view.invoke(r));
+            if (list == null) throw new IllegalStateException("nothing asks");
+            final StringBuilder lines = new StringBuilder();
+            for (int k = 0; k < list.getCount(); k++) lines.append(list.getItemAtPosition(k)).append('|');
+            Log.i(T, "which screen: " + lines);
+            list.performItemClick(list.getChildAt(1), 1, 1);
+        } catch (Throwable e) {
+            detail = e.toString();
+            report(false);
+            next();
+        }
+    }
+    private static android.widget.ListView list(android.view.View v) {
+        if (v instanceof android.widget.ListView && v.isShown()) return (android.widget.ListView) v;
+        if (v instanceof android.view.ViewGroup) for (int k = 0; k < ((android.view.ViewGroup) v).getChildCount(); k++) { final android.widget.ListView l = list(((android.view.ViewGroup) v).getChildAt(k)); if (l != null) return l; }
+        return null;
+    }
     private static Uri mine(String name) { return new Uri.Builder().scheme("content").authority(Files.AUTHORITY).appendPath(name).build(); }
     private void choose(int row) {
         try {
