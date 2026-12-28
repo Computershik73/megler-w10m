@@ -63,7 +63,7 @@ public class BiometricPrompt implements android.hardware.biometrics.BiometricAut
         if (can != megler.Biometrics.READY) {
             final boolean notSetUp = can == megler.Biometrics.NOT_SET_UP;
             executor.execute(() -> callback.onAuthenticationError(notSetUp ? BIOMETRIC_ERROR_NO_BIOMETRICS : BIOMETRIC_ERROR_HW_NOT_PRESENT,
-                                                                  notSetUp ? "Windows Hello is not set up" : "This phone has no Windows Hello"));
+                                                                  !megler.Words.onWindows() ? "This device does not have a fingerprint sensor" : notSetUp ? "Windows Hello is not set up" : "This phone has no Windows Hello"));
             return;
         }
         final java.util.concurrent.Executor negativeExecutor = (java.util.concurrent.Executor) meglerProps.get("NegativeExecutor");

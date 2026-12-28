@@ -639,7 +639,8 @@ public final class SystemScreens {
             super.onCreate(state);
             LinearLayout column = page(this, Words.of("Bluetooth received"));
             add(this, column, text(this, Words.of("No transfer history"), 20, false, 1f), 0);
-            add(this, column, text(this, Words.of("Files sent to this device over Bluetooth are received by Windows, not by Megler: look for them in File Explorer."), 14, false, 0.85f), 8);
+            add(this, column, text(this, Words.of(Words.onWindows() ? "Files sent to this device over Bluetooth are received by Windows, not by Megler: look for them in File Explorer."
+                : "Files sent to this device over Bluetooth are received by the phone itself, not by Megler: look for them in its own file manager."), 14, false, 0.85f), 8);
         }
     }
 }

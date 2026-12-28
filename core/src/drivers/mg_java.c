@@ -2172,6 +2172,15 @@ N(Native_notificationShow)
 /* nightMode(), accentColor(): the phone's look as the shell told it (megler_set_theme). paletteTone(seed, palette, tone). */
 N(Native_nightMode) { c->ret.z = g_theme_night != 0; }
 N(Native_accentColor) { c->ret.i = g_theme_accent; }
+/* systemName(): what the phone's own system is called where the user reads of it (megler.Words.here). */
+N(Native_systemName)
+{
+#if defined(__QNX__)
+    c->ret.l = mg_dvm_new_string("BlackBerry");
+#else
+    c->ret.l = mg_dvm_new_string("Windows");
+#endif
+}
 N(Native_paletteTone) { c->ret.i = (i32)megler_palette_tone((uint32_t)c->args[0].i, (int)c->args[1].i, (int)c->args[2].i); }
 
 /* share(text), openUrl(uri): to the shell (megler_system_host); said in the log either way. */
@@ -3190,6 +3199,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "insets", NULL, Native_insets },
     { "megler/Native", "nightMode", NULL, Native_nightMode },
     { "megler/Native", "accentColor", NULL, Native_accentColor },
+    { "megler/Native", "systemName", NULL, Native_systemName },
     { "megler/Native", "paletteTone", NULL, Native_paletteTone },
     { "megler/Native", "dnsServers", NULL, Native_dnsServers },
     { "megler/Native", "traffic", NULL, Native_traffic },
