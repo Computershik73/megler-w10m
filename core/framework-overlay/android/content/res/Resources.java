@@ -1061,6 +1061,8 @@ public class Resources {
         java.io.FileDescriptor fd = megler.Fd.made((int) (fdoff >>> 40));
         return new AssetFileDescriptor(path, fd, fdoff & 0xFFFFFFFFFFL, megler.Native.apkFileLength(apk, path));
     }
+    /** A font file of the APK that holds resource id: one however often it is asked for, read when it is needed (megler.FontFace). */
+    public megler.FontFace meglerFont(String file, int id) { return megler.FontFace.of(apkOf(id) + ":" + file, () -> meglerFile(file, id)); }
     public Typeface getFont(int id) {
         HashMap<Integer, Typeface> cache = mResourcesImpl.mFontCache;
         Typeface t = cache.get(id);
@@ -1069,7 +1071,12 @@ public class Resources {
         getValue(id, v, true);
         String file = v.string == null ? "" : v.string.toString();
         if (file.endsWith(".xml")) t = megler.ResInflate.fontFamily(this, meglerXml(file, id));
-        else t = Typeface.meglerFromData(meglerFile(file, id));
+        else {
+            final megler.FontFace f = meglerFont(file, id);
+            /* (A family's name in a string: no font of the app's, each time it is asked for.) */
+            if (!f.isFont()) throw new NotFoundException("Font resource ID #0x" + Integer.toHexString(id) + " could not be retrieved.");
+            t = Typeface.meglerFrom(f);
+        }
         cache.put(id, t);
         return t;
     }

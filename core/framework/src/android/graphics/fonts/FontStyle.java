@@ -8,7 +8,12 @@ public final class FontStyle {
             FONT_WEIGHT_BLACK = 900, FONT_WEIGHT_MAX = 1000;
     private final int mWeight, mSlant;
     public FontStyle() { this(FONT_WEIGHT_NORMAL, FONT_SLANT_UPRIGHT); }
-    public FontStyle(int weight, int slant) { mWeight = weight; mSlant = slant; }
+    public FontStyle(int weight, int slant) {
+        if (weight < FONT_WEIGHT_MIN || weight > FONT_WEIGHT_MAX) throw new IllegalArgumentException("weight value must be [" + FONT_WEIGHT_MIN + ", " + FONT_WEIGHT_MAX + "]");
+        if (slant != FONT_SLANT_UPRIGHT && slant != FONT_SLANT_ITALIC) throw new IllegalArgumentException("slant value must be FONT_SLANT_UPRIGHT or FONT_SLANT_UPRIGHT");
+        mWeight = weight;
+        mSlant = slant;
+    }
     public int getWeight() { return mWeight; }
     public int getSlant() { return mSlant; }
     /** How far apart two styles are, as the platform scores it: smaller is closer. */

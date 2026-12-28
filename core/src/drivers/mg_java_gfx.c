@@ -118,6 +118,7 @@
 #include "../webp/mg_webp.h"
 #include "../apk/mg_icon.h"
 #include "mg_agsl.h"
+#include "mg_font_vary.h"
 #include "mg_java_gfx.h"
 #include "mg_shade.h"
 
@@ -6580,6 +6581,26 @@ N(G_tfDerive)
     c->ret.j = handle(made);
 }
 
+/*
+ * (byte[] font, int index, int[] tags, float[] values) -> byte[]: that font of the file at that place of its axes, as an
+ * ordinary font file (mg_font_vary.h); null where the file is to be drawn as it is.
+ */
+N(G_tfAt)
+{
+    const u8 *font = (const u8 *)elements(c->args[0].l, 'B', 1);
+    const u32 *tags = (const u32 *)elements(c->args[2].l, 'I', 0);
+    const float *values = (const float *)elements(c->args[3].l, 'F', 0);
+    const u32 ntags = length_of(c->args[2].l), nvalues = length_of(c->args[3].l), n = !tags || !values ? 0 : ntags < nvalues ? ntags : nvalues;
+    size_t size = 0;
+    u8 *made = font ? mg_font_at(font, length_of(c->args[0].l), c->args[1].i, tags, values, (int)n, &size) : NULL;
+    mg_jobj *array;
+    if (!made) return;
+    array = mg_dvm_new_array("[B", (i32)size);
+    if (array && array->u.arr.data) memcpy(array->u.arr.data, made, size);
+    c->ret.l = array;
+    free(made);
+}
+
 /* (byte[] data) -> long, 0 when it is not a font: fonts out of the app's assets and resources */
 N(G_tfFromData)
 {
@@ -7610,6 +7631,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "tfCreate", "(Ljava/lang/String;I)J", G_tfCreate },
     { "megler/Gfx", "tfDefault", "()J", G_tfDefault },
     { "megler/Gfx", "tfDerive", "(JII)J", G_tfDerive },
+    { "megler/Gfx", "tfAt", "([BI[I[F)[B", G_tfAt },
     { "megler/Gfx", "tfFromData", "([B)J", G_tfFromData },
     { "megler/Gfx", "tfFromFile", "(Ljava/lang/String;)J", G_tfFromFile },
     { "megler/Gfx", "tfWeight", "(J)I", G_tfWeight },

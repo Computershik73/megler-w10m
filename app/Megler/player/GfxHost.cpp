@@ -9026,7 +9026,10 @@ void* typefaceFromData(void*, const void* data, size_t size) {
         int weight = 400;
         bool italic = false;
         DWRITE_FONT_STRETCH stretch = DWRITE_FONT_STRETCH_NORMAL;
-        if (SUCCEEDED(fontFamily->GetFont(0, font.put()))) {
+        // (A file with axes that comes as it is, its outlines PostScript's, is a family of all its named places to a DirectWrite
+        // that knows axes, the thinnest first: the regular one of them.)
+        if (SUCCEEDED(fontFamily->GetFontCount() > 1 ? fontFamily->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, font.put())
+                                                     : fontFamily->GetFont(0, font.put()))) {
             weight = int(font->GetWeight());
             italic = font->GetStyle() != DWRITE_FONT_STYLE_NORMAL;
             stretch = font->GetStretch();

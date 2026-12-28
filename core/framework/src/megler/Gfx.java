@@ -63,6 +63,8 @@ public final class Gfx {
     public static native long tfCreate(String family, int style);
     public static native long tfDefault();
     public static native long tfDerive(long tf, int style, int weight);
+    /** The index'th font of the file at that place of its axes, as an ordinary font file; null where the file is to be drawn as it is (megler.FontFace.at). */
+    public static native byte[] tfAt(byte[] font, int index, int[] tags, float[] values);
     public static native long tfFromData(byte[] data);
     /** A face from a font file by its path, through a view of it; 0 where it cannot be read or is no font (mg_java_gfx.c). */
     public static native long tfFromFile(String path);
