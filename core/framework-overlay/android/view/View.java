@@ -276,7 +276,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         /* Its size is one it had measured before (measure): what is in it is measured for that size as it is laid out. */
         PFLAG_MEASURE_BEFORE_LAYOUT = 0x40000,
         /* What an app says of it to a screen reader. */
-        PFLAG_ACCESSIBILITY_HEADING = 0x80000, PFLAG_SCREEN_READER_FOCUSABLE = 0x100000;
+        PFLAG_ACCESSIBILITY_HEADING = 0x80000, PFLAG_SCREEN_READER_FOCUSABLE = 0x100000,
+        /* The insets are on their way through it (dispatchApplyWindowInsets), and that because the app called its fitSystemWindows. */
+        PFLAG_APPLYING_INSETS = 0x200000, PFLAG_FITTING_SYSTEM_WINDOWS = 0x400000,
+        /* It draws itself at the strength it was given (onSetAlpha). */
+        PFLAG_ALPHA_SET = 0x800000;
     /* An app for Android 8.1 or earlier: something in a window has the focus whenever something can, and what has no size can have it. */
     static boolean focusBeforeP() { return megler.Manifest.targetSdk < 28; }
     /* What the measure is for older apps, by the Android they were written for (see measure and MeasureSpec); read as the first view is made. */
@@ -709,6 +713,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         }
         if (mPrivateFlags != 0 && (mPrivateFlags & PFLAG_DRAWABLE_STATE_DIRTY) != 0) refreshDrawableState();
         if (mKeepScreenOn) root.keepScreenOn(true);
+        if (mSystemUiVisibility != 0) root.systemUiChanged();
         if (mOverlay != null) mOverlay.meglerAttached(root);
     }
     /** Megler: while a window that is still to be seen going is taken away: its views, whose lists are let go once it has gone (megler.ViewRoot). */
@@ -720,6 +725,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mMeglerNode != null) { if (sMeglerKept != null) sMeglerKept.add(this); else mMeglerNode.discardDisplayList(); }
         mMeglerListValid = false;
         stopNestedScroll();
+        if (mSystemUiVisibility != 0) mRoot.systemUiLater();        /* (once it is out of its parent) */
         if (mOverlay != null) mOverlay.meglerDetached();
         if (mTooltip != null) mTooltip.hide();
         // (Its View.animate() animation runs on, as on Android: see the top of this file.)
@@ -811,6 +817,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         invalidateParent();
         if (mParent != null) mParent.onChildVisibilityChanged(this, old, v);
         dispatchVisibilityChanged(this, v);
+        if (mRoot != null && mRoot.systemUi() != 0 | mSystemUiVisibility != 0) mRoot.systemUiChanged();
         // In a window, where the parent is shown (or as the window's root): the subtree hears whether it is shown now (as
         // Android's setFlags). Not a view out of its parent for a while (RecyclerView's scrap): it hears it once it is back.
         if (mRoot != null && (mParent != null ? mParent.isShown() : mRoot.getView() == this)) dispatchVisibilityAggregated(v == VISIBLE);
@@ -886,7 +893,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setSaveEnabled(boolean e) { if (e) mPrivateFlags &= ~PFLAG_SAVE_DISABLED; else mPrivateFlags |= PFLAG_SAVE_DISABLED; }
     public void setSaveFromParentEnabled(boolean e) {}
     public boolean isSaveFromParentEnabled() { return true; }
-    public boolean isOpaque() { return mBackground != null && mBackground.getOpacity() == PixelFormat.OPAQUE && mAlpha * mTransitionAlpha >= 1; }
+    public boolean isOpaque() { return mBackground != null && mBackground.getOpacity() == PixelFormat.OPAQUE && meglerStrength() >= 1; }
     public boolean isDirty() { return (mPrivateFlags & PFLAG_DIRTY) != 0; }
     public boolean isLayoutRequested() { return (mPrivateFlags & PFLAG_FORCE_LAYOUT) != 0; }
     public boolean isInLayout() { return mRoot != null && mRoot.isInLayout(); }
@@ -1761,7 +1768,16 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         return v != v ? 0 : v < 0 ? -Float.MAX_VALUE : Float.MAX_VALUE;
     }
     public float getAlpha() { return mAlpha; }
-    public void setAlpha(float a) { if (a != mAlpha) { mAlpha = a; invalidateParent(); } }
+    public void setAlpha(float a) {
+        if (a == mAlpha) return;
+        mAlpha = a;
+        /* (One that says it draws itself at that strength is drawn as it draws itself.) */
+        if (onSetAlpha((int) (a * 255))) { mPrivateFlags |= PFLAG_ALPHA_SET; invalidate(true); }
+        else mPrivateFlags &= ~PFLAG_ALPHA_SET;
+        invalidateParent();
+    }
+    /* What the view is drawn at by whoever draws it. */
+    private float meglerStrength() { return (mPrivateFlags & PFLAG_ALPHA_SET) != 0 ? mTransitionAlpha : mAlpha * mTransitionAlpha; }
     /** What a transition makes of its alpha, beside its own: androidx's Fade sets it, and leaves the view's own as it is. */
     public void setTransitionAlpha(float a) { if (a != mTransitionAlpha) { mTransitionAlpha = a; invalidateParent(); } }
     public float getTransitionAlpha() { return mTransitionAlpha; }
@@ -2031,23 +2047,43 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void dispatchConfigurationChanged(android.content.res.Configuration c) { onConfigurationChanged(c); }
 
     // ---- insets
+    /*
+     * As Android's: a view that has a fitSystemWindows of its own, the insets' way before Android 5, is asked by that, and
+     * what the app calls by that name goes the newer way, through the listener and onApplyWindowInsets. It was called by
+     * nothing here, and a page that made room for the bars or the keyboard in it made none.
+     */
     public WindowInsets onApplyWindowInsets(WindowInsets i) {
-        if (mFitsSystemWindows && !meglerOptionalFitsNot()) {
-            setPadding(i.getSystemWindowInsetLeft(), i.getSystemWindowInsetTop(), i.getSystemWindowInsetRight(), i.getSystemWindowInsetBottom());
-            return i.consumeSystemWindowInsets();
-        }
-        return i;
+        final Rect r = i.getSystemWindowInsetsAsRect();
+        return ((mPrivateFlags & PFLAG_FITTING_SYSTEM_WINDOWS) == 0 ? fitSystemWindows(r) : fitSystemWindowsInt(r)) ? i.consumeSystemWindowInsets() : i;
     }
     public WindowInsets dispatchApplyWindowInsets(WindowInsets i) {
         mLastInsets = i;
-        return mOnApplyInsets != null ? mOnApplyInsets.onApplyWindowInsets(this, i) : onApplyWindowInsets(i);
+        mPrivateFlags |= PFLAG_APPLYING_INSETS;
+        try {
+            return mOnApplyInsets != null ? mOnApplyInsets.onApplyWindowInsets(this, i) : onApplyWindowInsets(i);
+        } finally {
+            mPrivateFlags &= ~PFLAG_APPLYING_INSETS;
+        }
     }
     public void setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener l) { mOnApplyInsets = l; }
     public WindowInsets getRootWindowInsets() { return mRoot != null ? mRoot.insets() : null; }
     public WindowInsets computeSystemWindowInsets(WindowInsets in, Rect outLocal) { outLocal.set(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(), in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom()); return in.consumeSystemWindowInsets(); }
     public void requestApplyInsets() { if (mRoot != null) mRoot.requestApplyInsets(); }
     @Deprecated public void requestFitSystemWindows() { requestApplyInsets(); }
-    protected boolean fitSystemWindows(Rect insets) { return false; }
+    @Deprecated protected boolean fitSystemWindows(Rect insets) {
+        if ((mPrivateFlags & PFLAG_APPLYING_INSETS) != 0) return fitSystemWindowsInt(insets);
+        if (insets == null) return false;
+        mPrivateFlags |= PFLAG_FITTING_SYSTEM_WINDOWS;
+        try { return dispatchApplyWindowInsets(new WindowInsets(insets)).isConsumed(); } finally { mPrivateFlags &= ~PFLAG_FITTING_SYSTEM_WINDOWS; }
+    }
+    private boolean fitSystemWindowsInt(Rect r) {
+        if (!mFitsSystemWindows || meglerOptionalFitsNot()) return false;
+        mUserPaddingStart = mUserPaddingEnd = UNDEFINED_PADDING;
+        mUserPaddingLeftInitial = r.left;
+        mUserPaddingRightInitial = r.right;
+        internalSetPadding(r.left, r.top, r.right, r.bottom);
+        return true;
+    }
     /*
      * The view's callback of inset animations (the keyboard's coming and going, megler.ViewRoot), and its part of their
      * dispatch, as Android's: the callback's own answer, which a ViewGroup then hands its children unless the callback's
@@ -2080,7 +2116,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         ViewParent p = getParent();
         return p instanceof View ? ((View) p).getWindowInsetsController() : null;
     }
-    public void setSystemUiVisibility(int v) { mSystemUiVisibility = v; if (mRoot != null) mRoot.systemUiChanged(v); }
+    /*
+     * The window's are those of every view of it that is seen, put together (meglerSystemUi), as Android's collectViewAttributes
+     * has them, asked again as a view with some of its own comes into the window, leaves it, or is shown or hidden. They were
+     * the last ones given while the view was in a window: an activity that gives its decor's in onCreate, before its window is
+     * there, kept its bars and was laid out beside them.
+     */
+    public void setSystemUiVisibility(int v) { if (v == mSystemUiVisibility) return; mSystemUiVisibility = v; if (mRoot != null) mRoot.systemUiChanged(); }
+    int meglerSystemUi() { return mVisibility == VISIBLE ? mSystemUiVisibility : 0; }
+    public final int meglerSystemUiOfAll() { return meglerSystemUi(); }
     public int getSystemUiVisibility() { return mSystemUiVisibility; }
     public int getWindowSystemUiVisibility() { return mRoot != null ? mRoot.systemUi() : mSystemUiVisibility; }
     public void setOnSystemUiVisibilityChangeListener(OnSystemUiVisibilityChangeListener l) { mOnSystemUi = l; }
@@ -2389,7 +2433,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         c.translate(mLeft, mTop);
         if (mMeglerAnimationMatrix != null) c.concat(mMeglerAnimationMatrix);
         if (!hasIdentityMatrix()) c.concat(getMatrix());
-        float alpha = mAlpha * mTransitionAlpha;
+        float alpha = meglerStrength();
         if (animated != null) { if (!animated.getMatrix().isIdentity()) c.concat(animated.getMatrix()); alpha *= animated.getAlpha(); }
         if (alpha <= 0.002f) {
             if (sMeglerTraceDraw) meglerTraceDraw(c, parent, alpha, "not drawn: its alpha is " + alpha);
@@ -2549,7 +2593,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      */
     final void meglerDrawShadow(Canvas c, Transformation animated, float alpha) {
         int w = getWidth(), h = getHeight();
-        alpha *= mAlpha * mTransitionAlpha;
+        alpha *= meglerStrength();
         if (animated != null) alpha *= animated.getAlpha();
         if (w <= 0 || h <= 0 || mOutlineProvider == null || alpha <= 0.002f) return;
         android.graphics.RenderNode n = meglerNode();
@@ -3624,7 +3668,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void dispatchProvideAutofillStructure(android.view.ViewStructure p0, int p1) {}
     public void dispatchProvideStructure(android.view.ViewStructure p0) {}
     public void dispatchScrollCaptureSearch(android.graphics.Rect p0, android.graphics.Point p1, java.util.function.Consumer p2) {}
-    public void dispatchWindowSystemUiVisiblityChanged(int p0) {}
+    public void dispatchWindowSystemUiVisiblityChanged(int v) { onWindowSystemUiVisibilityChanged(v); }
     protected boolean drawsWithRenderNode(android.graphics.Canvas p0) { return false; }
     public void encode(android.view.ViewHierarchyEncoder p0) {}
     protected void encodeProperties(android.view.ViewHierarchyEncoder p0) {}

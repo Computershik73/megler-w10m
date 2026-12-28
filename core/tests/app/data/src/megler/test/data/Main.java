@@ -3395,6 +3395,8 @@ public class Main extends Activity {
         step("view-told-plain", () -> (detail = Told.plain(this)).equals("[overScrollMode 1] null -1 -1 0 false"));
         step("view-told-bubble", () -> (detail = Told.bubble(this)).equals("-1 true"));
         step("transition-groups", () -> (detail = Told.groups(this)).equals("falsetruefalse truetruefalsetrue"));
+        step("fit-system-windows", () -> (detail = Heed.fits(this)).equals("false [1,2][3,4] [1,2][3,4] 0; 0 [1,2][3,4] ; 1234; listener 9 true"));
+        step("own-strength", () -> (detail = Heed.strength(this)).equals("127 0.5 true; 127 0.5 true;"));
         step("apk-optimization", () -> {
             Object info = Class.forName("dalvik.system.ApplicationRuntime")
                     .getMethod("getBaseApkOptimizationInfo").invoke(null);

@@ -2033,7 +2033,16 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void dispatchProvideContentCaptureStructure() {}
     public void dispatchProvideStructure(android.view.ViewStructure p0) {}
     public void dispatchScrollCaptureSearch(android.graphics.Rect p0, android.graphics.Point p1, java.util.function.Consumer p2) {}
-    public void dispatchWindowSystemUiVisiblityChanged(int p0) {}
+    @Override public void dispatchWindowSystemUiVisiblityChanged(int v) {
+        super.dispatchWindowSystemUiVisiblityChanged(v);
+        for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchWindowSystemUiVisiblityChanged(v);
+    }
+    @Override int meglerSystemUi() {
+        if (getVisibility() != VISIBLE) return 0;
+        int v = super.meglerSystemUi();
+        for (int i = 0; i < mChildrenCount; i++) v |= mChildren[i].meglerSystemUi();
+        return v;
+    }
     protected void encodeProperties(android.view.ViewHierarchyEncoder p0) {}
     public void findAutofillableViewsByTraversal(java.util.List p0) {}
     public void findNamedViews(java.util.Map p0) {}

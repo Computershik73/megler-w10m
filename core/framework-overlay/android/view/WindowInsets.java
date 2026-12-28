@@ -168,7 +168,7 @@ public final class WindowInsets {
     public android.util.Size getFrame() { return mFrame; }
     public android.graphics.Rect getPrivacyIndicatorBounds() { return null; }
     public int getSuppressScrimTypes() { return 0; }
-    public android.graphics.Rect getSystemWindowInsetsAsRect() { return null; }
+    public android.graphics.Rect getSystemWindowInsetsAsRect() { return new Rect(getSystemWindowInsetLeft(), getSystemWindowInsetTop(), getSystemWindowInsetRight(), getSystemWindowInsetBottom()); }
     public android.view.WindowInsets inset(android.graphics.Rect p0) { return this; }
     public android.view.WindowInsets insetUnchecked(int p0, int p1, int p2, int p3) { return this; }
     public boolean isForceConsumingOpaqueCaptionBar() { return false; }

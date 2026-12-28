@@ -831,10 +831,37 @@ public final class ViewRoot implements ViewParent {
      * whose full-screen controller gives its flags again as the window's insets come (ReVanced Extended, 0.1.0.734), was laid
      * out at every frame for as long as it was open -- 57 layouts a second, none of them drawing anything, on a user's Lumia.
      */
-    public void systemUiChanged(int v) {
+    public void systemUiChanged() {
+        final int v = mView.meglerSystemUiOfAll();
         if (v == mSystemUi) return;
         mSystemUi = v;
         requestApplyInsets();
+    }
+    /* The flags the views were told (View.onWindowSystemUiVisibilityChanged: AppCompat's window with its action bar over the page hides and shows the bar
+       by them), before the layout they lead to; and what the listener was told is hidden of the phone's bars, on a message of its own, as on Android. */
+    private int mSystemUiTold, mBarsTold;
+    private boolean mSystemUiAsked;
+    /** They may be others once what is under way is done: asked again before the next layout. */
+    public void systemUiLater() { mSystemUiAsked = true; scheduleFrame(); }
+    private void tellSystemUi() {
+        if (mSystemUi == mSystemUiTold) return;
+        mSystemUiTold = mSystemUi;
+        mView.dispatchWindowSystemUiVisiblityChanged(mSystemUi);
+    }
+    private int hiddenBars() {
+        final DecorView decor = mView instanceof DecorView ? (DecorView) mView : null;
+        final Window w = decor != null ? decor.getWindowMegler() : null;
+        final int hidden = decor != null ? decor.meglerHiddenBars() : 0;
+        int bars = 0;
+        if ((w != null && w.meglerFullscreen()) || (mSystemUi & View.SYSTEM_UI_FLAG_FULLSCREEN) != 0 || (hidden & WindowInsets.Type.statusBars()) != 0) bars |= 1;
+        if ((mSystemUi & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) != 0 || (hidden & WindowInsets.Type.navigationBars()) != 0) bars |= 2;
+        return bars;
+    }
+    private void tellBars(int bars) {
+        final int v = ((bars & 1) != 0 ? View.SYSTEM_UI_FLAG_FULLSCREEN : 0) | ((bars & 2) != 0 ? View.SYSTEM_UI_FLAG_HIDE_NAVIGATION : 0) | mSystemUi & View.SYSTEM_UI_FLAG_LOW_PROFILE;
+        if (v == mBarsTold) return;
+        mBarsTold = v;
+        handler().post(() -> { if (!mRemoved) mView.dispatchSystemUiVisibilityChanged(v); });
     }
     public void visibleDisplayFrame(Rect r) { r.set(sInsets[0], sInsets[1], screenW() - sInsets[2], screenH() - Math.max(sInsets[3], sImeBottom)); }
     public WindowInsetsController insetsController() {
@@ -1274,12 +1301,10 @@ public final class ViewRoot implements ViewParent {
             ViewRoot r = roots.get(i);
             if (!r.mRemoved && r.mLp.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION && r.mView instanceof DecorView) top = r;
         }
+        for (int i = 0, n = roots.size(); i < n; i++) { final ViewRoot r = roots.get(i); if (!r.mRemoved) r.tellBars(r.hiddenBars()); }
         if (top == null) return;
         DecorView decor = (DecorView) top.mView;
-        Window w = decor.getWindowMegler();
-        int sys = top.mSystemUi, hidden = decor.meglerHiddenBars(), bars = 0;
-        if ((w != null && w.meglerFullscreen()) || (sys & View.SYSTEM_UI_FLAG_FULLSCREEN) != 0 || (hidden & WindowInsets.Type.statusBars()) != 0) bars |= 1;
-        if ((sys & View.SYSTEM_UI_FLAG_HIDE_NAVIGATION) != 0 || (hidden & WindowInsets.Type.navigationBars()) != 0) bars |= 2;
+        int sys = top.mSystemUi, bars = top.hiddenBars();
         if ((sys & View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR) != 0 || (decor.meglerAppearance() & WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS) != 0) bars |= 4;
         if (bars == sBars) return;
         sBars = bars;
@@ -1427,6 +1452,8 @@ public final class ViewRoot implements ViewParent {
         // (a sub-window's first frame: attached now, before its first measure, as ViewRootImpl's first traversal does: add)
         if (mAttachPending) attach();
         int sw = screenW(), sh = screenH();
+        if (mSystemUiAsked) { mSystemUiAsked = false; systemUiChanged(); }
+        tellSystemUi();
         if (mInsetsDirty || mFirst) {
             mInsetsDirty = false;
             mWindowInsets = computeInsets();

@@ -90,6 +90,7 @@
         <!-- One screen over another (Covers.java). -->
         <activity android:name=".Covers$Below" android:exported="false" />
         <activity android:name=".Covers$Above" android:exported="false" />
+        <activity android:name=".Heed$Stages" android:exported="false" />
         <!-- How important the app is to the system, seen, out of sight and with a service (started so by the test's C side too). -->
         <activity android:name=".Main$Sight" android:exported="true" />
         <!-- Jobs that wait for a phone nobody uses. -->
