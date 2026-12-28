@@ -11,7 +11,7 @@ import java.util.ArrayList;
  * of each change (meglerOnChange), as Android's MenuBuilder tells its presenters: an app that finds an item and hides it, or gives
  * it another icon, sees that on the bar without saying so.
  */
-public class MenuImpl implements Menu, SubMenu, ContextMenu {
+public class MenuImpl implements Menu {
     private final Context mContext;
     final ArrayList<Item> mItems = new ArrayList<>();
     private Item mParent;
@@ -22,6 +22,29 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
     private Runnable mOnChange;
     private int mDefaultShowAs;
     public MenuImpl(Context c) { mContext = c; }
+    /*
+     * A menu within one, and one of a view's that was pressed. An app asks a menu it is given which it is (`menu instanceof SubMenu`, and then its item), as Android's are three
+     * classes: each menu here was all of them until 2026-12-29, and ZArchiver, told that its own menu opens, ended at the item this one is not of.
+     */
+    static final class Within extends MenuImpl implements SubMenu {
+        Within(Context c) { super(c); }
+        @Override public SubMenu setHeaderTitle(int r) { header(((MenuImpl) this).mContext.getText(r)); return this; }
+        @Override public SubMenu setHeaderTitle(CharSequence t) { header(t); return this; }
+        @Override public SubMenu setHeaderIcon(int r) { header(((MenuImpl) this).mContext.getDrawable(r)); return this; }
+        @Override public SubMenu setHeaderIcon(Drawable d) { header(d); return this; }
+        @Override public SubMenu setHeaderView(View v) { header(v); return this; }
+        @Override public SubMenu setIcon(int r) { getItem().setIcon(r); return this; }
+        @Override public SubMenu setIcon(Drawable d) { getItem().setIcon(d); return this; }
+        @Override public MenuItem getItem() { return ((MenuImpl) this).mParent; }
+    }
+    public static final class OfView extends MenuImpl implements ContextMenu {
+        public OfView(Context c) { super(c); }
+        @Override public ContextMenu setHeaderTitle(int r) { header(((MenuImpl) this).mContext.getText(r)); return this; }
+        @Override public ContextMenu setHeaderTitle(CharSequence t) { header(t); return this; }
+        @Override public ContextMenu setHeaderIcon(int r) { header(((MenuImpl) this).mContext.getDrawable(r)); return this; }
+        @Override public ContextMenu setHeaderIcon(Drawable d) { header(d); return this; }
+        @Override public ContextMenu setHeaderView(View v) { header(v); return this; }
+    }
     /** What is told of each change of the items or of one of them (it may come many times over before the bar is drawn again). */
     public void meglerOnChange(Runnable r) { mOnChange = r; }
     /** How items added without a word of it are shown (an action mode's: as actions where there is room). */
@@ -51,7 +74,7 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
     public static MenuImpl viewOf(Context c, java.util.List<MenuItem> items) { MenuImpl m = new MenuImpl(c); for (MenuItem i : items) m.mItems.add((Item) i); return m; }
     public class Item implements MenuItem {
         int id, group, order; CharSequence title, condensed; Drawable icon; Intent intent; boolean checkable, checked, visible = true, enabled = true;
-        char numeric, alpha; int numericModifiers = KeyEvent.META_CTRL_ON, alphaModifiers = KeyEvent.META_CTRL_ON; OnMenuItemClickListener click; View actionView; ActionProvider provider; MenuImpl sub; int showAs; OnActionExpandListener expand;
+        char numeric, alpha; int numericModifiers = KeyEvent.META_CTRL_ON, alphaModifiers = KeyEvent.META_CTRL_ON; OnMenuItemClickListener click; View actionView; ActionProvider provider; Within sub; int showAs; OnActionExpandListener expand;
         Tint tint; CharSequence description, tooltip;
         ContextMenu.ContextMenuInfo info; boolean exclusive;
         private Tint tint() { if (tint == null) tint = new Tint(); return tint; }
@@ -63,7 +86,7 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
         @Override public MenuItem setContentDescription(CharSequence d) { description = d; changed(); return this; } @Override public CharSequence getContentDescription() { return description; }
         @Override public MenuItem setTooltipText(CharSequence t) { tooltip = t; return this; } @Override public CharSequence getTooltipText() { return tooltip; }
         MenuImpl meglerMenu() { return MenuImpl.this; }
-        public SubMenu meglerSubMenu() { if (sub == null) { sub = new MenuImpl(mContext); sub.mParent = this; sub.mHeader = title; } return sub; }
+        public SubMenu meglerSubMenu() { if (sub == null) { sub = new Within(mContext); ((MenuImpl) sub).mParent = this; ((MenuImpl) sub).mHeader = title; } return sub; }
         public int getItemId() { return id; } public int getGroupId() { return group; } public int getOrder() { return order; }
         public MenuItem setTitle(CharSequence t) { title = t; changed(); return this; } public MenuItem setTitle(int r) { return setTitle(mContext.getText(r)); } public CharSequence getTitle() { return title; }
         public MenuItem setTitleCondensed(CharSequence t) { condensed = t; return this; } public CharSequence getTitleCondensed() { return condensed != null ? condensed : title; }
@@ -239,13 +262,8 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
         }
         return only;
     }
-    public MenuImpl setHeaderTitle(int r) { return setHeaderTitle(mContext.getText(r)); }
-    public MenuImpl setHeaderTitle(CharSequence t) { mHeader = t; mHeaderView = null; return this; }
-    public MenuImpl setHeaderIcon(int r) { return setHeaderIcon(mContext.getDrawable(r)); }
-    public MenuImpl setHeaderIcon(Drawable d) { mHeaderIcon = d; mHeaderView = null; return this; }
-    public MenuImpl setHeaderView(View v) { mHeader = null; mHeaderIcon = null; mHeaderView = v; return this; }
+    void header(CharSequence title) { mHeader = title; mHeaderView = null; }
+    void header(Drawable icon) { mHeaderIcon = icon; mHeaderView = null; }
+    void header(View view) { mHeader = null; mHeaderIcon = null; mHeaderView = view; }
     public void clearHeader() { mHeader = null; mHeaderIcon = null; mHeaderView = null; }
-    public MenuImpl setIcon(int r) { if (mParent != null) mParent.setIcon(r); return this; }
-    public MenuImpl setIcon(Drawable d) { if (mParent != null) mParent.setIcon(d); return this; }
-    public MenuItem getItem() { return mParent; }
 }

@@ -352,7 +352,7 @@ public final class DecorView extends FrameLayout {
     @Override public boolean showContextMenuForChild(View from, float x, float y) { return contextMenu(from, x, y); }
     private boolean contextMenu(View from, float x, float y) {
         closeContextMenu();
-        final MenuImpl menu = new MenuImpl(getContext());
+        final MenuImpl.OfView menu = new MenuImpl.OfView(getContext());
         from.createContextMenu(menu);
         final Runnable[] mine = new Runnable[1];
         mine[0] = android.widget.PopupMenu.showContextMenu(getContext(), from, menu, x, y,
