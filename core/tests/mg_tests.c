@@ -14312,6 +14312,70 @@ static void test_audio_track_end(void)
     }
 }
 
+/*
+ * A track holds as many frames as it was asked to, however small the pieces it is written in are, before it plays: an app that writes its sound whole and then plays it. As it
+ * plays there is room again, and it is heard to its end; and one asked for less than its ring would hold holds no more than that.
+ */
+static void test_audio_track_ahead(void)
+{
+    static const struct { int rate, frames, piece; } how[] = { { 8000, 9000, 50 }, { 48000, 48000, 480 }, { MG_AUDIO_RATE, 40000, 40000 }, { 16000, 1600, 7 } };
+    int k, waited;
+    say("a track holds what it was asked to hold, written in pieces before it plays");
+    for (k = 0; k < (int)MG_COUNT(how); k++) {
+        i16 *pcm = (i16 *)mg_alloc((size_t)how[k].piece * 2);
+        mg_pcm *p = mg_pcm_open(how[k].rate, 1, 1, 100);
+        int in = 0, took;
+        CHECK(p != NULL);
+        if (!p) return;
+        CHECK_INT(mg_pcm_buffer(p, how[k].frames), how[k].frames);
+        do in += took = mg_pcm_write(p, pcm, how[k].piece, true);
+        while (took == how[k].piece);
+        CHECK_INT(in, how[k].frames);
+        CHECK_INT(mg_pcm_pending(p), how[k].frames);
+        CHECK_INT(mg_pcm_write(p, pcm, how[k].piece, false), 0);
+        mg_pcm_play(p, true);
+        for (waited = 0; waited < 100 && (took = mg_pcm_write(p, pcm, how[k].piece, false)) == 0; waited++) mg_sleep_ns(10000000ull);
+        CHECK(took > 0);
+        in += took;
+        for (waited = 0; waited < 300 && mg_pcm_position(p) < (u64)in; waited++) mg_sleep_ns(10000000ull);
+        CHECK_INT((int)mg_pcm_position(p), in);
+        mg_pcm_close(p);
+        free(pcm);
+    }
+}
+
+/*
+ * What is written to a track after it was stopped is for its next play: the stop plays out what there was, and no more. (An app that stops its track and fills it for the next
+ * sound had that heard at once, until 2026-12-29.) At the mixer's rate, at another, and faster than it was made.
+ */
+static void test_audio_track_stopped(void)
+{
+    static const struct { int rate; float speed; } how[] = { { MG_AUDIO_RATE, 1 }, { 16000, 1 }, { 48000, 1.5f } };
+    int k, waited;
+    say("what is written after a track's stop waits for its next play");
+    for (k = 0; k < (int)MG_COUNT(how); k++) {
+        const int all = how[k].rate / 10 + 3;
+        i16 *pcm = (i16 *)mg_alloc((size_t)all * 2);
+        mg_pcm *p = mg_pcm_open(how[k].rate, 1, 1, 100);
+        CHECK(p != NULL);
+        if (!p) return;
+        if (how[k].speed != 1) CHECK(mg_pcm_speed(p, how[k].rate, how[k].speed, 1));
+        CHECK_INT(mg_pcm_buffer(p, 3 * all), 3 * all);
+        CHECK_INT(mg_pcm_write(p, pcm, all, true), all);
+        mg_pcm_play(p, true);
+        CHECK_INT((int)mg_pcm_stop(p), all);
+        CHECK_INT(mg_pcm_write(p, pcm, all, false), all);
+        for (waited = 0; waited < 60 && mg_pcm_position(p) < (u64)all; waited++) mg_sleep_ns(10000000ull);
+        mg_sleep_ns(100000000ull);
+        CHECK_INT((int)mg_pcm_position(p), all);
+        mg_pcm_play(p, true);
+        for (waited = 0; waited < 60 && mg_pcm_position(p) < (u64)all * 2; waited++) mg_sleep_ns(10000000ull);
+        CHECK_INT((int)mg_pcm_position(p), all * 2);
+        mg_pcm_close(p);
+        free(pcm);
+    }
+}
+
 static void test_audio_continuity(void)
 {
     say("a sine through a voice comes out whole, across its buffers' ends and the mixer's chunks (an app's memory queued again)");
@@ -23350,6 +23414,8 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_heard", test_audio_heard());
     GROUP("audio_continuity", test_audio_continuity());
     GROUP("audio_track_end", test_audio_track_end());
+    GROUP("audio_track_ahead", test_audio_track_ahead());
+    GROUP("audio_track_stopped", test_audio_track_stopped());
     GROUP("audio_speed", test_audio_speed());
     GROUP("audio_delay", test_audio_delay());
     GROUP("audio_rest", test_audio_rest());

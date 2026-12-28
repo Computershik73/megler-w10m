@@ -52,6 +52,7 @@ struct mg_voice {
     u32 dry;                           /* frames of silence since it ran dry while playing (0: it has not) */
     bool edge;                         /* it played to the end of the last chunk and had no more then */
     bool last;                         /* it plays what waits, and then rests (mg_voice_play_out) */
+    u32 left;                          /* ... which is so many buffers: what is queued after them waits for it to be set playing again */
     u64 due, due_at;                   /* mg_voice_heard: where it was at the end of the last chunk it is in, and when that is heard (0: not known) */
     u64 told;                          /* and the most that has said */
     u32 feeder;                        /* the thread that queued last (mg_thread_self_id), and when */
@@ -294,9 +295,13 @@ void mg_audio_limit(const float *mix, i16 *out, int frames, float *gain)
     *gain = to;
 }
 
+/* Whether a buffer waits that it is to play: of one that rests after what it had (mg_voice_play_out), none that came later. */
+static bool more(const mg_voice *v) { return v->count && !(v->last && !v->left); }
+
 /* The first buffer leaves the queue, played (or, its last frame kept, as good as played). Called with the lock held. */
 static void dequeue(mg_voice *v)
 {
+    if (v->left) v->left--;
     v->pos -= v->queue[v->head].frames;
     v->head = (v->head + 1) % MAX_QUEUE;
     v->count--;
@@ -331,7 +336,7 @@ static u32 mix_frames(mg_voice *v, float *mix, int from, int frames, bool tell_f
                 dequeue(v);
                 ended++;
             }
-            if ((ended && tell_first) || !v->count) break;
+            if ((ended && tell_first) || !more(v)) break;
             avail = v->queue[v->head].frames - v->pos;
             run = (u32)(frames - i) < avail ? (u32)(frames - i) : avail;
             if (v->channels == 2) {
@@ -385,7 +390,7 @@ static u32 mix_frames(mg_voice *v, float *mix, int from, int frames, bool tell_f
                 dequeue(v);
                 ended++;
             }
-            if ((ended && tell_first) || !v->count) break;
+            if ((ended && tell_first) || !more(v)) break;
             /* Fast inner run for resampled 16-bit stereo PCM while pos + 1 stays inside the current buffer. */
             if (v->bits == 16 && v->channels == 2 && v->pos + 1 < v->queue[v->head].frames) {
                 const i16 *s = (const i16 *)(const void *)v->queue[v->head].data;
@@ -434,7 +439,7 @@ static u32 mix_frames(mg_voice *v, float *mix, int from, int frames, bool tell_f
             const u8 *next;
             float nl, nr;
             if (v->carried) {
-                if (!v->count) break;              /* (the next buffer has not come yet) */
+                if (!more(v)) break;               /* (the next buffer has not come yet) */
                 next = v->queue[v->head].data;
             } else if (v->pos + 1 < v->queue[v->head].frames) {
                 next = v->queue[v->head].data + (size_t)(v->pos + 1) * v->frame_bytes;
@@ -445,7 +450,7 @@ static u32 mix_frames(mg_voice *v, float *mix, int from, int frames, bool tell_f
                 v->pos = v->queue[v->head].frames; /* (dequeue leaves 0) */
                 dequeue(v);
                 ended++;
-                if (tell_first || !v->count) break;
+                if (tell_first || !more(v)) break;
                 next = v->queue[v->head].data;
             }
             nl = sample_at(v, next, 0);
@@ -488,7 +493,7 @@ static u32 mix_stretched(mg_voice *v, float *mix, int from, int frames, bool tel
     float in[MG_AUDIO_CHUNK * 2];
     u32 ended = 0;
     int want, given;
-    while ((want = mg_stretch_wants(v->stretch)) > 0 && (v->count || v->carried)) {
+    while ((want = mg_stretch_wants(v->stretch)) > 0 && (more(v) || v->carried)) {
         const u64 before = v->position;
         const int n = want < MG_AUDIO_CHUNK ? want : MG_AUDIO_CHUNK;
         memset(in, 0, (size_t)n * 2 * sizeof(float));
@@ -502,7 +507,7 @@ static u32 mix_stretched(mg_voice *v, float *mix, int from, int frames, bool tel
         if (!v->mixed_to) break;       /* (between two of its frames, the second not there yet) */
     }
     v->unfed = want > 0 ? v->unfed + 1 : 0;
-    given = mg_stretch_mix(v->stretch, mix + (size_t)from * 2, frames - from, gl, gr, want > 0 && !v->count && (v->last || v->unfed > 4));
+    given = mg_stretch_mix(v->stretch, mix + (size_t)from * 2, frames - from, gl, gr, want > 0 && !more(v) && (v->last || v->unfed > 4));
     {
         const double held = mg_stretch_held(v->stretch);
         const u64 heard = held >= (double)v->position ? 0 : (u64)((double)v->position - held + 0.5);
@@ -519,7 +524,7 @@ static u32 mix_voice(mg_voice *v, float *mix, int from, int frames, bool tell_fi
 }
 
 /* Whether a voice has anything to be heard still: in its queue, or in what changes its speed. */
-static bool has_more(const mg_voice *v) { return v->count || v->carried || (v->stretch && mg_stretch_held(v->stretch) > 0.5); }
+static bool has_more(const mg_voice *v) { return more(v) || v->carried || (v->stretch && mg_stretch_held(v->stretch) > 0.5); }
 
 static bool voices_wait(void)
 {
@@ -771,7 +776,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
             }
             mg_lock_acquire(&g_lock);
             for (v = g_voices; v; v = v->next)
-                if (!v->dead && v->playing && v->last && !v->count && !(v->stretch && mg_stretch_held(v->stretch) > 0.5)) {
+                if (!v->dead && v->playing && v->last && !more(v) && !(v->stretch && mg_stretch_held(v->stretch) > 0.5)) {
                     /* (Heard to its end, but for the frame it would have gone from into the next buffer's.) */
                     if (v->carried) v->position++;
                     if (v->stretch) {
@@ -989,7 +994,7 @@ void mg_voice_set_queue_max(mg_voice *v, u32 max)
 void mg_voice_clear(mg_voice *v)
 {
     mg_lock_acquire(&g_lock);
-    v->head = v->count = v->pos = v->frac = 0;
+    v->head = v->count = v->left = v->pos = v->frac = 0;
     v->carried = false;
     v->played = 0;
     if (v->stretch) {
@@ -1005,6 +1010,7 @@ void mg_voice_set_playing(mg_voice *v, bool playing)
     mg_lock_acquire(&g_lock);
     v->playing = playing;
     v->last = false;
+    v->left = 0;
     if (g_rests && playing) mg_cond_signal(&g_wake);
     mg_lock_release(&g_lock);
 }
@@ -1012,7 +1018,10 @@ void mg_voice_set_playing(mg_voice *v, bool playing)
 void mg_voice_play_out(mg_voice *v)
 {
     mg_lock_acquire(&g_lock);
-    if (v->playing) v->last = true;
+    if (v->playing) {
+        v->last = true;
+        v->left = v->count;
+    }
     if (g_rests) mg_cond_signal(&g_wake);
     mg_lock_release(&g_lock);
 }
