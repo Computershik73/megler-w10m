@@ -2,7 +2,7 @@ package android.icu.util;
 
 /** Compile-only declarations: Android 9's core-libart.dex (ICU 60) has these classes at run time, with these signatures. */
 public final class ULocale implements java.io.Serializable, Comparable<ULocale> {
-    private ULocale() {}
+    public ULocale(String localeID) {}
     public static ULocale getDefault() { return null; }
     public static ULocale forLocale(java.util.Locale locale) { return null; }
     public boolean isRightToLeft() { return false; }

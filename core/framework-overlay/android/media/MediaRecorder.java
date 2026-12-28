@@ -1603,8 +1603,9 @@ public class MediaRecorder implements AudioRouting,
      */
     public void registerAudioRecordingCallback(Executor executor,
             AudioManager.AudioRecordingCallback cb) {
-        Objects.requireNonNull(executor);     // Megler: and never told: nothing changes while a recording runs
-        Objects.requireNonNull(cb);
+        if (cb == null) throw new IllegalArgumentException("Illegal null AudioRecordingCallback");
+        if (executor == null) throw new IllegalArgumentException("Illegal null Executor");
+        megler.Sounding.listen(cb, executor, mRecorder.session);
     }
 
     /**
@@ -1613,7 +1614,7 @@ public class MediaRecorder implements AudioRouting,
      * @param cb non-null callback to unregister
      */
     public void unregisterAudioRecordingCallback(AudioManager.AudioRecordingCallback cb) {
-        Objects.requireNonNull(cb);
+        megler.Sounding.leave(cb);
     }
 
     /**
@@ -1623,7 +1624,7 @@ public class MediaRecorder implements AudioRouting,
      * @see AudioRecordingConfiguration
      */
     public AudioRecordingConfiguration getActiveRecordingConfiguration() {
-        return null;
+        return mRecorder.activeRecording();
     }
 
     //---------------------------------------------------------
