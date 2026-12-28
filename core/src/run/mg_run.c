@@ -820,16 +820,21 @@ static bool said_in(const char *path, const char *text)
     return is;
 }
 
+/* One of Google's own apps, where a Google account is signed in to: the Play Store, Gmail. */
+static bool googles_own(const char *package) { return package && (!strncmp(package, "com.google.", 11) || !strcmp(package, "com.android.vending")); }
+
 /*
  * Whether Google's own Play services have registered this device already (their check-in's answer, the Android ID, is in their
  * Checkin preferences) and a Google account is signed in: then nothing at an app's start waits for their boot work (mg_java.c,
- * gms_boot_hold). A first sign-in waits for the check-in.
+ * gms_boot_hold). A first sign-in waits for the check-in. It is made in one of Google's own apps, as a rule: any other needs the
+ * registration alone. (Without an account every app had all of that work beside its own first seconds, at each of its starts: TikTok Lite's first
+ * film came 3 s later on a BlackBerry Leap.)
  */
-bool mg_run_services_settled(const char *storage_dir)
+bool mg_run_services_settled(const char *storage_dir, const char *package)
 {
     char *checkin = mg_sprintf("%s/services/data/com.google.android.gms/shared_prefs/Checkin.xml", storage_dir);
     char *accounts = mg_sprintf("%s/services/data/accounts/accounts.json", storage_dir);
-    const bool is = !g_services_microg && said_in(checkin, "android_id") && said_in(accounts, "\"com.google\"");
+    const bool is = !g_services_microg && said_in(checkin, "android_id") && (!googles_own(package) || said_in(accounts, "\"com.google\""));
     free(checkin);
     free(accounts);
     return is;
@@ -870,7 +875,7 @@ bool mg_run_services_boot_due(const char *storage_dir, const char *gms_apk, cons
     last = strtoll(text, &end, 10);
     /* (A clock set back since: due, as one that was never told.) */
     if (last > 0 && end && *end == ' ' && now >= last && note && !strcmp(end + 1, note))
-        due = now - last >= (!strncmp(package, "com.google.", 11) || !strcmp(package, "com.android.vending") ? BOOT_EVERY_S : BOOT_ANY_S);
+        due = now - last >= (googles_own(package) ? BOOT_EVERY_S : BOOT_ANY_S);
     free(said);
     free(note);
     free(path);
