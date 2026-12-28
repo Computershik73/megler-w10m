@@ -3493,7 +3493,9 @@ public class Main extends Activity {
             return !scanned && results != null && results.isEmpty()
                     && wm.isWifiEnabled() && wm.getWifiState() == android.net.wifi.WifiManager.WIFI_STATE_ENABLED && net != null && net.isConnected()
                     && info != null && "<unknown ssid>".equals(info.getSSID()) && info.getSupplicantState() == android.net.wifi.SupplicantState.COMPLETED
-                    && "02:00:00:00:00:00".equals(info.getBSSID()) && info.getRssi() == -50 && info.getLinkSpeed() > 0 && dhcp != null && dhcp.ipAddress == info.getIpAddress()
+                    && "02:00:00:00:00:00".equals(info.getBSSID()) && !info.getHiddenSSID()
+                    && info.getRssi() == -45 && info.getFrequency() == 2437 && info.getLinkSpeed() == 130 && info.getRxLinkSpeedMbps() == 144
+                    && dhcp != null && dhcp.ipAddress == info.getIpAddress()
                     && android.net.wifi.WifiManager.calculateSignalLevel(-50, 5) == 4 && android.net.wifi.WifiManager.calculateSignalLevel(-100, 5) == 0
                     && android.net.wifi.WifiManager.calculateSignalLevel(-80, 5) == 1;
         });
@@ -19810,18 +19812,31 @@ public class Main extends Activity {
             int open = (Integer) join.invoke(null, "\u041a\u0430\u0444\u0435".getBytes(utf8), null);
             Object[] c = (Object[]) connection.invoke(null, (Object) new long[2]);
             String joined = c != null ? new String((byte[]) c[1], 0, ((int[]) c[2])[0], utf8) : null;
+            /* Without location permission, getConnectionInfo still returns the 5 GHz connection's real frequency, band,
+               standard, RSSI and link rates while redacting SSID/BSSID (#161). */
+            Class.forName("megler.Wifi").getMethod("forget").invoke(null);
+            android.net.wifi.WifiManager wm = (android.net.wifi.WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            android.net.wifi.WifiInfo info5 = wm.getConnectionInfo();
+            boolean ok5 = info5 != null && "<unknown ssid>".equals(info5.getSSID()) && "02:00:00:00:00:00".equals(info5.getBSSID())
+                          && !info5.getHiddenSSID() && info5.getFrequency() == 5180 && info5.getRssi() == -67
+                          && info5.getLinkSpeed() == 130 && info5.getRxLinkSpeedMbps() == 144
+                          && Boolean.TRUE.equals(android.net.wifi.WifiInfo.class.getMethod("is5GHz").invoke(info5))
+                          && Boolean.FALSE.equals(android.net.wifi.WifiInfo.class.getMethod("is24GHz").invoke(info5))
+                          && Integer.valueOf(5).equals(android.net.wifi.WifiInfo.class.getMethod("getWifiStandard").invoke(info5));
             int wrong = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "not-it"), missing = (Integer) join.invoke(null, "Nowhere".getBytes(utf8), null);
             int right = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "megler-test");
+            Class.forName("megler.Wifi").getMethod("forget").invoke(null);
             c = (Object[]) connection.invoke(null, (Object) new long[2]);
             String back = c != null ? new String((byte[]) c[1], 0, ((int[]) c[2])[0], utf8) : null;
             boolean off = (Boolean) power.invoke(null, false);
             int offState = (Integer) state.invoke(null, false);
             boolean on = (Boolean) power.invoke(null, true);
             int onState = (Integer) state.invoke(null, false);
-            detail = "open " + open + " joined " + joined + ", wrong " + wrong + ", missing " + missing + ", right " + right + " back " + back + ", off " + off + "/" + offState
-                     + ", on " + on + "/" + onState;
-            return open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
-                   && on && onState == 1;
+            detail = "open " + open + " joined " + joined + " ok5=" + ok5 + " (" + (info5 == null ? "null" : info5.getSSID() + "/" + info5.getBSSID()
+                     + " " + info5.getFrequency() + "MHz rssi=" + info5.getRssi()) + "), wrong " + wrong + ", missing " + missing + ", right " + right
+                     + " back " + back + ", off " + off + "/" + offState + ", on " + on + "/" + onState;
+            return open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && ok5 && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back)
+                   && off && offState == 2 && on && onState == 1;
         });
     }
 

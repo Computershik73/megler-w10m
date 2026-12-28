@@ -32,9 +32,9 @@
 // Wi-Fi is off, or has none, or which Windows does not let Megler have: startScan false, and the broadcast with no update.
 // Android's own Settings (an app of the platform's own holding NETWORK_SETTINGS) may have them always, as Android 9 lets it.
 //
-// The connection. getConnectionInfo's network has its SSID, BSSID, signal and channel where the app may have the location,
-// as on Android 8.1 and later, else as before ("<unknown ssid>", 02:00:00:00:00:00); the shell is asked at most every two
-// seconds.
+// The connection. getConnectionInfo's network asks the shell for the active connection (at most every two seconds): its
+// signal, channel, band, standard and link rates are given to any caller, while its location-identifying SSID and BSSID are
+// kept only where the app may have the location (Android 10's rule), else redacted ("<unknown ssid>", 02:00:00:00:00:00).
 //
 // The log ("MeglerWifi", 40 lines at most a run) says who asked for the first scans and what each found, a refusal and why
 // (once each), and to whom results were first handed; the core says the first scans' numbers and then each minute's
@@ -70,6 +70,7 @@ public final class Wifi {
     private static int sState = -1;
     private static long sStateAt;
     private static WifiInfo sConnection;
+    private static boolean sConnectionRedacted;
     private static long sConnectionAt = Long.MIN_VALUE / 2;
     private static int sSaid;
     private static final java.util.HashSet<String> sSaidOnce = new java.util.HashSet<>();
@@ -375,14 +376,18 @@ public final class Wifi {
     }
 
     /**
-     * WifiManager.getConnectionInfo: the network the phone is connected to, with its name, BSSID, signal and channel where the
-     * app may have the location (Android 8.1's rule), else as Android tells an app without it; `ip` its address.
+     * WifiManager.getConnectionInfo: the network the phone is connected to, with its signal, channel, band, standard and link
+     * rates from the shell; its location-identifying SSID and BSSID are included only where the app may have the location
+     * (Android 10's rule), else redacted ("<unknown ssid>", 02:00:00:00:00:00); `ip` its address.
      */
     public static WifiInfo connection(int ip) {
-        if (refusal() != null) return WifiInfo.meglerConnected(ip);
+        String why = refusal();
+        boolean redacted = why != null;
+        if (redacted) sayOnce("connection SSID/BSSID withheld: " + why + " (non-location fields kept, as on Android)");
         long now = SystemClock.elapsedRealtime();
         synchronized (LOCK) {
-            if (sConnection != null && now - sConnectionAt < CONNECTION_MS && sConnection.getIpAddress() == ip) return sConnection;
+            if (sConnection != null && sConnectionRedacted == redacted && now - sConnectionAt < CONNECTION_MS && sConnection.getIpAddress() == ip)
+                return sConnection;
         }
         long[] meta = new long[WifiNative.M_SIZE];
         Object[] c = WifiNative.connection(meta);
@@ -391,13 +396,20 @@ public final class Wifi {
             w = WifiInfo.meglerConnected(ip);
         } else {
             int[] v = (int[]) c[2];
-            byte[] octets = java.util.Arrays.copyOfRange((byte[]) c[1], 0, Math.max(0, Math.min(32, v[WifiNative.I_SSID_SIZE])));
-            long bssid = ((long[]) c[0])[0];
-            w = WifiInfo.meglerConnected(ip, WifiSsid.fromBytes(octets), bssid != 0 ? mac(bssid) : "02:00:00:00:00:00", v[WifiNative.I_RSSI],
-                                         v[WifiNative.I_FREQUENCY], standard(v[WifiNative.I_PHY]), v[WifiNative.I_RX_MBPS], v[WifiNative.I_TX_MBPS]);
+            WifiSsid ssid = null;
+            String bssid = "02:00:00:00:00:00";
+            if (!redacted) {
+                byte[] octets = java.util.Arrays.copyOfRange((byte[]) c[1], 0, Math.max(0, Math.min(32, v[WifiNative.I_SSID_SIZE])));
+                long rawBssid = ((long[]) c[0])[0];
+                ssid = WifiSsid.fromBytes(octets);
+                if (rawBssid != 0) bssid = mac(rawBssid);
+            }
+            w = WifiInfo.meglerConnected(ip, ssid, bssid, v[WifiNative.I_RSSI], v[WifiNative.I_FREQUENCY], standard(v[WifiNative.I_PHY]),
+                                         v[WifiNative.I_RX_MBPS], v[WifiNative.I_TX_MBPS]);
         }
         synchronized (LOCK) {
             sConnection = w;
+            sConnectionRedacted = redacted;
             sConnectionAt = now;
         }
         return w;

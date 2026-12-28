@@ -552,20 +552,43 @@ void connectionNow() {
             c.rx_mbps = int(std::min<unsigned long long>(network.InboundMaxBitsPerSecond() / 1000000ull, 0x7FFFFFFF));
             c.tx_mbps = int(std::min<unsigned long long>(network.OutboundMaxBitsPerSecond() / 1000000ull, 0x7FFFFFFF));
             const WlanAssociation a = associationNow(network.NetworkAdapterId());
+            // When no scan has run yet in this process, Windows' cached NetworkReport still holds the last system report
+            // (channel frequency, PHY and RSSI) without triggering an active scan.
+            std::vector<megler_wifi_network> cachedReport;
+            std::vector<WiFiAvailableNetwork> cachedAvailable;
+            bool needCached = false;
+            {
+                std::lock_guard<std::mutex> lock(gMutex);
+                needCached = gLastReport.empty();
+            }
+            if (needCached) {
+                try {
+                    const WiFiNetworkReport report = adapter.NetworkReport();
+                    if (report) {
+                        for (const WiFiAvailableNetwork& n : report.AvailableNetworks()) {
+                            cachedReport.push_back(networkOf(n));
+                            cachedAvailable.push_back(n);
+                        }
+                    }
+                } catch (const winrt::hresult_error&) {
+                }
+            }
             std::lock_guard<std::mutex> lock(gMutex);
+            const auto& reportList = gLastReport.empty() ? cachedReport : gLastReport;
+            const auto& availList = gLastReport.empty() ? cachedAvailable : gLastAvailable;
             const megler_wifi_network* heard = nullptr;
             if (a.known) {
                 // The access point associated with: its channel and security as the last scan heard that BSSID.
-                for (size_t i = 0; i < gLastReport.size() && !heard; i++)
-                    if (gLastReport[i].bssid == a.bssid) heard = &gLastReport[i];
+                for (size_t i = 0; i < reportList.size() && !heard; i++)
+                    if (reportList[i].bssid == a.bssid) heard = &reportList[i];
             } else {
                 // Else the access point of the SSID the scan heard with the connection's signal bars, the strongest such (the
                 // strongest of the SSID where none has them).
                 bool barsMatch = false;
-                for (size_t i = 0; i < gLastReport.size() && i < gLastAvailable.size(); i++) {
-                    const megler_wifi_network& n = gLastReport[i];
+                for (size_t i = 0; i < reportList.size() && i < availList.size(); i++) {
+                    const megler_wifi_network& n = reportList[i];
                     if (n.ssid_size != c.ssid_size || memcmp(n.ssid, c.ssid, size_t(c.ssid_size))) continue;
-                    const bool same = bars >= 0 && int(gLastAvailable[i].SignalBars()) == bars;
+                    const bool same = bars >= 0 && int(availList[i].SignalBars()) == bars;
                     if (!heard || (same && !barsMatch) || (same == barsMatch && n.rssi_dbm > heard->rssi_dbm)) {
                         heard = &n;
                         barsMatch = same;
