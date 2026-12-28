@@ -88,6 +88,22 @@ static void gaps_note(mg_voice *v)
     v->edge = false;
 }
 
+/*
+ * What held the mixer's own thread, the longest of each in microseconds: waiting for its lock; mixing, with the app's callbacks; and its output, taking a block -- which
+ * waits for room there and so is the mixer's pace -- and saying when one is heard. Said every ten seconds in which the lock, the mixing or that word took longer than what
+ * the output holds ahead (50 ms): the sound breaks off then though every thread that feeds it is in time. (A phone's first twenty seconds of music, 0.1.0.1029: the mixer
+ * gave half of what it should have, and nothing said where the other half of its time was.)
+ */
+static struct { u32 lock, mix, take, word; } g_held;
+static u32 g_held_lines;
+
+static u64 held_until(u64 from, u32 *most)
+{
+    const u64 now = mg_time_monotonic_ns(), us = (now - from) / 1000u;
+    if (us > *most) *most = us > 0xFFFFFFFFu ? 0xFFFFFFFFu : (u32)us;
+    return now;
+}
+
 static void gaps_said(void)
 {
     u64 now = mg_time_monotonic_ns();
@@ -99,6 +115,11 @@ static void gaps_said(void)
         mg_info("audio: 10 s: %u gaps in the app's sound, %.0f ms in all, the longest %.0f ms: a track ran dry, the thread that feeds it late",
                 g_gaps, g_gap_frames * 1000.0 / MG_AUDIO_RATE, g_gap_longest * 1000.0 / MG_AUDIO_RATE);
     g_gaps = g_gap_frames = g_gap_longest = 0;
+    if ((g_held.lock > 50000u || g_held.mix > 50000u || g_held.word > 50000u) && g_held_lines++ < 200)
+        mg_info("audio: 10 s: the mixer's thread was held, at the longest %u ms for its lock, %u ms mixing (the app's callbacks in it), %u ms for the output to say when a block is heard; "
+                "the output took a block in %u ms at the longest",
+                (unsigned)(g_held.lock / 1000u), (unsigned)(g_held.mix / 1000u), (unsigned)(g_held.word / 1000u), (unsigned)(g_held.take / 1000u));
+    memset(&g_held, 0, sizeof(g_held));
     g_gaps_said = now;
 }
 
@@ -665,6 +686,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
         struct { mg_voice *v; u32 ended; mg_voice_done_fn fn; void *user; } done[32];
         int ndone = 0, i;
         bool mixed = false, heard = false;
+        u64 at;
         mg_voice *v, **link;
         if (g_rests) {
             const u64 from = mg_time_monotonic_ns();
@@ -682,6 +704,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
             if (g_silent_chunks < NEVER_HEARD - 1 - 1000) g_silent_chunks += (u32)(waited / 10000000ull);
         }
         memset(mix, 0, sizeof(mix));
+        at = mg_time_monotonic_ns();
         /*
          * A voice whose queue runs dry within the chunk has its callbacks called, and what they queued is mixed into the rest of
          * the same chunk. An app that keeps one buffer queued and gives the next from its callback (cocos2d-x's mixer: 512
@@ -698,6 +721,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
                 bool again = false;
                 ndone = 0;
                 mg_lock_acquire(&g_lock);
+                if (!round) at = held_until(at, &g_held.lock);
                 for (i = 0; round == 0 && i < SESSIONS; i++)
                     if (g_sessions[i] && g_sessions[i]->used) {
                         g_sessions[i]->mixed = false;
@@ -831,9 +855,12 @@ static MG_HOSTCB void mixer_thread(void *arg)
             static float limit_gain = 1.0f;
             mg_audio_limit(mix, out, MG_AUDIO_CHUNK, &limit_gain);
             record(out, MG_AUDIO_CHUNK);
+            at = held_until(at, &g_held.mix);
             /* Silence is written too: the output paces the mixer, and write returns when there is room for more. */
             run->audio.write(run->audio.user, out, MG_AUDIO_CHUNK);
+            at = held_until(at, &g_held.take);
             delay_learned(run);
+            held_until(at, &g_held.word);
             if (unplayed >= g_rest_after && run->audio.rest) {
                 mg_lock_acquire(&g_lock);
                 g_rests = true;

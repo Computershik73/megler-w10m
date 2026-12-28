@@ -87,6 +87,8 @@
 //   - the Probe's TPM step through the Windows Runtime (shell/TpmHello.cpp) without its flag: what it says of the system's
 //     id and of Windows Hello's keys, and that it makes no key and shows no dialog; and a device's own certificate names
 //     with their long runs of hex or base64 taken out;
+//   - an app's sound through Windows.Media's player (player/AudioHost.cpp, PlayerPlace.h), given silence as the core's mixer would give it: as many blocks a
+//     second as there are, how long one takes to be heard known, and a mixer that stands a moment heard by nobody. (A PC without a sound output: left out.)
 //   - an Android app's notification as a toast (player/ToastXml.h): its XML read by Windows' own reader -- the words whole,
 //     whatever is in them, the fields before the buttons, a call that rings, a quiet one's silence --, and what comes back with it
 //     when it is pressed. None is shown: that wants a package.
@@ -99,9 +101,12 @@
 #include "pch.h"
 
 #include "library/Library.h"
+#include "player/AudioHost.h"
+#include "player/MediaControls.h"
 #include "player/NetworkState.h"
 #include "player/PermissionHost.h"
 #include "player/PickerHost.h"
+#include "player/PlayerPlace.h"
 #include "player/ToastXml.h"
 #include "player/WindowsVolume.h"
 #include "shell/AfterUpdate.h"
@@ -139,6 +144,7 @@
 #include <bcrypt.h>
 
 #include <winrt/Windows.Data.Xml.Dom.h>
+#include <winrt/Windows.Media.Devices.h>
 #include <winrt/Windows.UI.Notifications.h>
 
 #include <atomic>
@@ -177,7 +183,16 @@ bool gmsName(const std::string& package) { return package == "com.google.android
 bool registerServiceApk(const ApkEntry&, const std::string&, bool) { return true; }
 } // namespace appPackage
 
+// What the sound's output asks: the player's own media controls are nobody's here.
+namespace mediaControls {
+void usePlayerControls(winrt::Windows::Media::SystemMediaTransportControls const&) {}
+} // namespace mediaControls
+
 } // namespace megler::app
+
+// What the sound's output tells the core: which output it is, and how loud Windows is.
+extern "C" void megler_set_audio_output(int, const char*) {}
+extern "C" void megler_set_media_volume(float, bool, bool) {}
 
 // The core is not in this program. An APK's report, for the tests: a file that begins "APK <package> <version code>" is that
 // app's, any other none; its icon, the package's name. How often one was read, for what is not to be read again.
@@ -3160,9 +3175,6 @@ void testGraphics() {
     for (const wchar_t* file : graphics::mesaFiles) files::remove(gInstall + L"\\" + file);
 }
 
-/// The screen saver (shell/ScreenSaver.h): its delay as Megler's Settings keep it, the clock of the time without input that
-/// shows it, and the mark's path -- within the room it has, from edge to edge at one speed, a new colour at each bounce,
-/// over the whole screen in time rather than along a few lines, and still where it has no room.
 /// A phone's links as Windows has them (shell/PhoneLinks.h): messages, places and the way to them, the settings' pages; what the log may say of one; and how an
 /// event comes again.
 void testPhoneLinks() {
@@ -3218,6 +3230,101 @@ void testPhoneLinks() {
     check(refused, "one that Windows' calendar has not, or that is none: refused");
 }
 
+/// Where Windows.Media's player plays (player/PlayerPlace.h): between two answers of its, once an answer is old, and past what it was given; and how long its
+/// request for a sample waits for the mixer's next block.
+void testPlayerPlace() {
+    printf("where Windows' player plays (player/PlayerPlace.h)\n");
+    constexpr int64_t ms = PlayerPlace::millisecond, after = 20 * ms, quiet = 150 * ms;
+    const int64_t t = 5000000 * ms;
+    PlayerPlace p;
+    check(p.now(t) == -1 && p.left(t, 100 * ms) == -1, "it has said nothing: not known");
+    check(p.waitUntil(t, 0, 0, after, quiet) == t + after, "nor has the mixer given a block: 20 ms, then silence");
+    check(p.waitUntil(t, 0, t - 10 * ms, after, quiet) == t + 140 * ms && p.waitUntil(t, 0, t - 400 * ms, after, quiet) == t + after,
+          "a mixer at work is waited for until 150 ms after its last block; one that has stopped is not");
+    p.said(1000 * ms, t);
+    check(p.now(t) == 1000 * ms && p.now(t + 250 * ms) == 1250 * ms, "between two answers it goes on as time does");
+    check(p.left(t + 250 * ms, 1330 * ms) == 80 * ms && p.left(t + 400 * ms, 1330 * ms) == -1, "what it has left to play; past that it has run dry");
+    check(p.now(t + 3001 * ms) == -1 && p.now(t - 1) == -1, "an answer three seconds old says nothing");
+    check(p.waitUntil(t, 1330 * ms, t - 100 * ms, after, quiet) == t + 210 * ms, "330 ms still to play: the mixer is waited for until 120 of them are left");
+    check(p.waitUntil(t, 1140 * ms, t - 100 * ms, after, quiet) == t + 50 * ms, "140 ms to play: as before, until 150 ms after its last block");
+    check(p.waitUntil(t, 3000 * ms, t - 10000 * ms, after, quiet) == t + 1880 * ms, "a phone's deep buffer, its screen off: two seconds to play, no silence meanwhile");
+    check(p.waitUntil(t, 3000 * ms, 0, after, quiet) == t + after, "no block yet at all: silence");
+    p.unknown();
+    check(p.now(t) == -1 && p.waitUntil(t, 1330 * ms, t - 100 * ms, after, quiet) == t + 50 * ms, "it stands: not known");
+    p.said(-1, t);
+    check(p.now(t) == -1, "a place before the stream's start is none");
+}
+
+/// An app's sound through Windows.Media's player (player/AudioHost.cpp), a thread of the test's giving it silence as the core's mixer gives it an app's sound: ten
+/// milliseconds at a time, each asked for when it is heard. It keeps Windows' pace; what a block takes to be heard is known, and never waited for; and where the mixer
+/// stands for longer than its 50 ms ahead, less than the player holds, no silence is put into the sound for it.
+void testPlayerSound() {
+    printf("an app's sound through Windows.Media's player (player/AudioHost.cpp)\n");
+    winrt::hstring output;
+    try {
+        output = winrt::Windows::Media::Devices::MediaDevice::GetDefaultAudioRenderId(winrt::Windows::Media::Devices::AudioDeviceRole::Default);
+    } catch (winrt::hresult_error const&) {
+    }
+    if (output.empty()) {
+        printf("  left out: this PC has no sound output\n");
+        return;
+    }
+    auto host = std::make_unique<AudioHost>();
+    host->setMedia(true);
+    host->mediaSession(true, false);
+    const megler_audio_host audio = host->callbacks();
+    check(audio.open(audio.user, 44100), "opened");
+    std::atomic<bool> quit{false};
+    std::atomic<unsigned> blocks{0};
+    std::atomic<int> stand{0}, delay{-1}, slowest{0};
+    std::thread mixer([&] {
+        const std::vector<int16_t> quiet(882, 0);
+        while (!quit) {
+            if (const int ms = stand.exchange(0)) Sleep(DWORD(ms));
+            audio.write(audio.user, quiet.data(), 441);
+            ++blocks;
+            const auto from = std::chrono::steady_clock::now();
+            delay = audio.delay(audio.user);
+            slowest = std::max(slowest.load(), int(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from).count()));
+        }
+    });
+    // (The player is made on a thread of the output's own, a second or two the first time.)
+    const auto playing = [&] { return host->describe().find("Windows.Media's player is playing") == 0; };
+    for (int i = 0; i < 200 && !(playing() && delay > 0); i++) Sleep(50);
+    check(playing() && delay > 0, "the player plays, and when a block is heard is known: " + host->describe());
+    Sleep(500);
+    const auto rate = [&](int ms) {
+        const unsigned from = blocks;
+        const auto began = std::chrono::steady_clock::now();
+        Sleep(DWORD(ms));
+        return double(blocks - from) / std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    };
+    slowest = 0;
+    const double steady = rate(2500);
+    check(steady > 95 && steady < 106, format("%.1f blocks a second taken of the 100 there are", steady));
+    check(delay > 0 && delay < 1500000, format("a block is heard %d ms after it is given", delay.load() / 1000));
+    // What was given in silence for want of blocks is said by the log's line of counts: up to here, and after the mixer has stood.
+    const auto silences = [&] {
+        const std::string said = host->describe();
+        const size_t at = said.find("samples of silence");
+        size_t from = said.rfind(' ', at == std::string::npos ? 0 : at - 2);
+        return at == std::string::npos || from == std::string::npos ? -1 : atoi(said.c_str() + from + 1);
+    };
+    const int silent = silences();
+    stand = 130;
+    const double after = rate(2000);
+    check(silent >= 0 && silences() == silent, format("the mixer stood for 130 ms: %d samples of silence for it (%d before)", silences() - silent, silent));
+    check(after > 90 && after < 106, format("and is back at its pace: %.1f blocks a second with that in them", after));
+    check(slowest < 20000, format("the longest it waited to be told when a block is heard: %.1f ms", slowest / 1000.0));
+    quit = true;
+    mixer.join();
+    host->end();
+    host.reset();
+}
+
+/// The screen saver (shell/ScreenSaver.h): its delay as Megler's Settings keep it, the clock of the time without input that
+/// shows it, and the mark's path -- within the room it has, from edge to edge at one speed, a new colour at each bounce,
+/// over the whole screen in time rather than along a few lines, and still where it has no room.
 void testScreenSaver() {
     using namespace screenSaver;
     printf("the screen saver (shell/ScreenSaver.h)\n");
@@ -3845,6 +3952,8 @@ int wmain(int argc, wchar_t** argv) {
     testGraphics();
     testScreenSaver();
     testPhoneLinks();
+    testPlayerPlace();
+    testPlayerSound();
     testAfterUpdate();
     testExtendedExecution();
     testWindowsVolume();
