@@ -115,8 +115,8 @@ public class WallpaperManager {
     public android.graphics.Rect peekBitmapDimensions(int p0) { return null; }
     public android.graphics.Rect peekBitmapDimensions(int p0, boolean p1) { return null; }
     public android.graphics.Rect peekBitmapDimensionsAsUser(int p0, boolean p1, int p2) { return null; }
-    public android.graphics.drawable.Drawable peekDrawable() { return null; }
-    public android.graphics.drawable.Drawable peekDrawable(int p0) { return null; }
+    public android.graphics.drawable.Drawable peekDrawable() { return mine(); }
+    public android.graphics.drawable.Drawable peekDrawable(int p0) { return mine(); }
     public android.graphics.drawable.Drawable peekFastDrawable() { return null; }
     public android.graphics.drawable.Drawable peekFastDrawable(int p0) { return null; }
     public void removeOnColorsChangedListener(android.app.WallpaperManager.LocalWallpaperColorConsumer p0) {}

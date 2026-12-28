@@ -81,6 +81,16 @@ public final class Broadcasts {
     private static final String[] STICKY = { Intent.ACTION_BATTERY_CHANGED, ConnectivityManager.CONNECTIVITY_ACTION, android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION,
                                              android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION, android.media.AudioManager.ACTION_HEADSET_PLUG };
     private Broadcasts() {}
+    private static final ArrayList<Intent> sKept = new ArrayList<>();
+    private static ArrayList<Intent> kept() { synchronized (sKept) { return new ArrayList<>(sKept); } }
+    /** A sticky broadcast of the app's, the last of each (Intent.filterEquals), for who registers for it later. */
+    public static void keep(Intent i) {
+        final Intent own = new Intent(i);
+        synchronized (sKept) { forget(i); sKept.add(own); }
+    }
+    public static void forget(Intent i) {
+        synchronized (sKept) { for (int k = sKept.size() - 1; k >= 0; k--) if (sKept.get(k).filterEquals(i)) sKept.remove(k); }
+    }
     public static Intent register(Context context, BroadcastReceiver r, IntentFilter f) { return register(context, r, f, null); }
     /** A receiver that hears on the thread of `handler` (the main thread when it is null). */
     public static Intent register(Context context, BroadcastReceiver r, IntentFilter f, Handler handler) {
@@ -97,6 +107,13 @@ public final class Broadcasts {
                            : action.equals(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION) ? wifiState(context)
                            : action.equals(android.media.AudioManager.ACTION_HEADSET_PLUG) ? AudioOutput.headsetPlug() : wifiNetwork();
             /* A sticky broadcast reaches the receiver it was registered with as any broadcast does: later, on its thread, if it is still registered then. Each the filter takes; the first is the value. */
+            if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
+            if (first == null) first = b;
+        }
+        /* And what the app itself sent to stay (sendStickyBroadcast). */
+        if (f != null) for (Intent kept : kept()) {
+            if (f.match(null, kept, false, "Broadcasts") < 0) continue;
+            final Intent b = new Intent(kept);
             if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
             if (first == null) first = b;
         }
