@@ -31,6 +31,7 @@ enum {
 typedef struct sb_surface {
     int w, h;
     u8 *px;                            /* R, G, B, A, rows bottom first */
+    u32 thread;                        /* whom it is current on (BlackBerry's ways alone: mg_gl_standin_set_blackberry); 0: no one */
     int km;                            /* its keyed mutex, as ANGLE's: 0 released (key 0), 1 held by this OpenGL ES, 2 by a shell */
     u32 lets;                          /* how many times this OpenGL ES has let go of that mutex */
 } sb_surface;
@@ -40,6 +41,10 @@ static volatile bool g_mesa_sharing;
 #if !MG_MOBILE_GRAPHICS
 static volatile i32 g_egl_fence_waits, g_egl_fence_timeout;
 #endif
+
+/* BlackBerry 10's EGL (mg_gl_standin_set_blackberry). */
+static volatile bool g_blackberry;
+#define BLACKBERRY_EGL_EXTENSIONS "EGL_KHR_image EGL_KHR_gl_texture_2D_image EGL_KHR_image_base EGL_KHR_fence_sync EGL_EXT_create_context_robustness"
 
 /* What this OpenGL ES does with a surface whose keyed mutex it does not hold: nothing, as Direct3D drops it. (Mesa's have none.) */
 static bool held(const sb_surface *s) { return s && (g_mesa_sharing || s->km == 1); }
@@ -107,7 +112,7 @@ static struct {
         float values[MAX_VARS][16];
     } programs[MAX_OBJECTS];
     struct { bool alive; u8 *data; size_t size; } buffers[MAX_OBJECTS];
-    struct { bool alive; int w, h; sb_store *store; u32 group; } textures[MAX_OBJECTS];
+    struct { bool alive; int w, h; sb_store *store; u32 group; i32 min_filter; } textures[MAX_OBJECTS];   /* (min_filter 0: as made) */
     struct { bool alive; u32 texture; } framebuffers[MAX_OBJECTS];   /* a framebuffer object's colour texture */
     sb_context *live[64];              /* the contexts made and not destroyed */
     u32 groups;                        /* the share groups made so far */
@@ -211,6 +216,7 @@ static MG_GLAPI const char *e_QueryString(void *d, int name)
         return "EGL_EXT_client_extensions EGL_EXT_platform_base EGL_EXT_platform_device EGL_ANGLE_platform_angle "
                "EGL_ANGLE_platform_angle_d3d EGL_ANGLE_platform_angle_d3d11on12 EGL_ANGLE_device_creation EGL_ANGLE_device_creation_d3d11 "
                "EGL_ANGLE_platform_angle_null EGL_KHR_client_get_all_proc_addresses EGL_KHR_debug";
+    if (name == 0x3055 && g_blackberry) return BLACKBERRY_EGL_EXTENSIONS;
 #if MG_MOBILE_GRAPHICS
     return name == 0x3055 ? "EGL_KHR_no_config_context EGL_KHR_surfaceless_context EGL_KHR_create_context EGL_ANGLE_query_surface_pointer "
                             "EGL_ANGLE_surface_d3d_texture_2d_share_handle EGL_KHR_image_base EGL_KHR_gl_texture_2D_image EGL_ANDROID_blob_cache"
@@ -355,6 +361,11 @@ static MG_GLAPI void *e_CreateContext(void *d, void *c, void *share, const int *
         t_egl_error = 0x3009;
         return NULL;
     }
+    if (g_blackberry && !c) {
+        mg_lock_release(&g_lock);
+        t_egl_error = 0x3005;
+        return NULL;
+    }
     x = (sb_context *)calloc(1, sizeof(*x));
     x->version = version;
     x->pack_align = x->unpack_align = 4;
@@ -440,7 +451,14 @@ static MG_GLAPI unsigned e_DestroySurface(void *d, void *surface)
 }
 static MG_GLAPI unsigned e_MakeCurrent(void *d, void *draw, void *read, void *ctx)
 {
+    const u32 me = mg_thread_self_id();
     (void)d; (void)read;
+    if (g_blackberry && ctx && (!draw || (((sb_surface *)draw)->thread && ((sb_surface *)draw)->thread != me))) {
+        t_egl_error = draw ? 0x3002 : 0x3009;
+        return 0;
+    }
+    if (g_blackberry && t_surf) t_surf->thread = 0;
+    if (g_blackberry && ctx) ((sb_surface *)draw)->thread = me;
     t_ctx = (sb_context *)ctx;
     t_surf = ctx ? (sb_surface *)draw : NULL;
     if (ctx) g_renderer = (sb_context *)ctx;
@@ -840,6 +858,7 @@ static u32 new_name(int kind)
         } else if (kind) {
             S.textures[i].alive = true;
             S.textures[i].group = t_ctx ? t_ctx->group : 0;
+            S.textures[i].min_filter = 0;
         } else {
             S.buffers[i].alive = true;
         }
@@ -1071,7 +1090,8 @@ static MG_GLAPI void *e_CreateImage(void *d, void *ctx, unsigned target, void *b
     (void)ctx; (void)attribs;
     mg_lock_acquire(&g_lock);
     g_image_display = d;
-    if (target == 0x30B1 && t && t < MAX_OBJECTS && S.textures[t].alive && S.textures[t].store) {
+    if (target == 0x30B1 && t && t < MAX_OBJECTS && S.textures[t].alive && S.textures[t].store &&
+        (!g_blackberry || (t_ctx && (S.textures[t].min_filter == 0x2600 || S.textures[t].min_filter == 0x2601)))) {
         im = (sb_image *)calloc(1, sizeof(*im));
         im->store = S.textures[t].store;
         im->store->refs++;
@@ -1158,7 +1178,17 @@ static sb_store *fb_store(i32 fb)
     return t && t < MAX_OBJECTS && S.textures[t].alive ? S.textures[t].store : NULL;
 }
 static MG_GLAPI u8 g_IsTexture(u32 name) { return name && name < MAX_OBJECTS && S.textures[name].alive; }
-static MG_GLAPI void g_TexParameteri(u32 target, u32 name, i32 v) { (void)target; (void)name; (void)v; }
+/* (Of what a texture is sampled by, the filter that wants mipmaps, or not: as made, GL_NEAREST_MIPMAP_LINEAR, it does.) */
+static MG_GLAPI void g_TexParameteri(u32 target, u32 name, i32 v)
+{
+    const u32 t = t_ctx && target == 0x0DE1 ? t_ctx->texture : 0;
+    if (name == 0x2801 && t && t < MAX_OBJECTS) S.textures[t].min_filter = v;
+}
+static MG_GLAPI void g_GetTexParameteriv(u32 target, u32 name, i32 *v)
+{
+    const u32 t = t_ctx && target == 0x0DE1 ? t_ctx->texture : 0;
+    if (v) v[0] = name != 0x2801 ? 0 : t && t < MAX_OBJECTS && S.textures[t].min_filter ? S.textures[t].min_filter : 0x2702;
+}
 static MG_GLAPI void g_PixelStorei(u32 name, i32 v)
 {
     if (!t_ctx) return;
@@ -1690,7 +1720,7 @@ static void *complete_fn(const char *name)
         { "glGenSamplers", (void *)g_Gen }, { "glGenTransformFeedbacks", (void *)g_Gen },
         { "glGetBooleanv", (void *)g_GetBooleanv },
         { "glGetShaderPrecisionFormat", (void *)g_GetShaderPrecisionFormat },
-        { "glGetRenderbufferParameteriv", (void *)g_GetParamiv3 }, { "glGetTexParameteriv", (void *)g_GetParamiv3 },
+        { "glGetRenderbufferParameteriv", (void *)g_GetParamiv3 }, { "glGetTexParameteriv", (void *)g_GetTexParameteriv },
         { "glGetTexParameterfv", (void *)g_GetParamiv3 }, { "glGetBufferParameteriv", (void *)g_GetParamiv3 },
         { "glGetVertexAttribiv", (void *)g_GetParamiv3 }, { "glGetVertexAttribfv", (void *)g_GetParamiv3 },
         { "glGetFramebufferAttachmentParameteriv", (void *)g_GetParamiv4 },
@@ -1751,7 +1781,7 @@ void *mg_gl_standin(const char *name)
         { "glGenBuffers", (void *)g_GenBuffers }, { "glDeleteBuffers", (void *)g_DeleteBuffers }, { "glBindBuffer", (void *)g_BindBuffer },
         { "glBufferData", (void *)g_BufferData }, { "glGenTextures", (void *)g_GenTextures }, { "glDeleteTextures", (void *)g_DeleteTextures },
         { "glBindTexture", (void *)g_BindTexture }, { "glTexImage2D", (void *)g_TexImage2D }, { "glIsTexture", (void *)g_IsTexture },
-        { "glTexParameteri", (void *)g_TexParameteri }, { "glPixelStorei", (void *)g_PixelStorei }, { "glBindFramebuffer", (void *)g_BindFramebuffer },
+        { "glTexParameteri", (void *)g_TexParameteri }, { "glGetTexParameteriv", (void *)g_GetTexParameteriv }, { "glPixelStorei", (void *)g_PixelStorei }, { "glBindFramebuffer", (void *)g_BindFramebuffer },
         { "glEnable", (void *)g_OneEnum }, { "glDisable", (void *)g_OneEnum }, { "glActiveTexture", (void *)g_OneEnum }, { "glCullFace", (void *)g_OneEnum },
         { "glFrontFace", (void *)g_OneEnum }, { "glDepthFunc", (void *)g_OneEnum }, { "glBlendFunc", (void *)g_TwoEnums }, { "glHint", (void *)g_TwoEnums },
         { "glFlush", (void *)g_Nothing }, { "glFinish", (void *)g_Nothing }, { "glReleaseShaderCompiler", (void *)g_Nothing },
@@ -1808,7 +1838,7 @@ void mg_gl_standin_reset(bool bgra, bool es1)
     g_last_warp = false;
     g_refuse = 0;
     S.copies_fail = S.share_groups = false;
-    g_mesa_sharing = false;
+    g_mesa_sharing = g_blackberry = false;
 #if MG_MOBILE_GRAPHICS
     mg_lock_release(&g_lock);
 #else
@@ -1824,6 +1854,7 @@ void mg_gl_standin_timeout_fence_at(int wait)
 }
 
 void mg_gl_standin_set_mesa_sharing(bool on) { g_mesa_sharing = on; }
+void mg_gl_standin_set_blackberry(bool on) { g_blackberry = on; }
 
 void mg_gl_standin_set_angle_images(bool copies_fail, bool share_groups)
 {

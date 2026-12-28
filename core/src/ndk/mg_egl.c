@@ -2517,9 +2517,10 @@ static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, cons
  * And by the textures they share (`textures`, for the images of textures ANGLE cannot copy, below): their share group's,
  * or, for a context made with EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE, the display's, whose textures every such context of
  * it has -- as Chromium's command decoders' contexts are made. And by when they were made, and how-manieth (live_said).
+ * `none` is the pbuffer that stands for no surface where the EGL underneath wants one (stand_in_for_none).
  */
 #define EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE 0x33AF
-static struct { EGLDisplay d; EGLContext ctx; EGLConfig config; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[64];
+static struct { EGLDisplay d; EGLContext ctx; EGLConfig config; EGLSurface none; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[64];
 static u32 g_live_groups, g_live_made;
 static mg_lock g_live_lock = MG_LOCK_INIT;
 
@@ -2546,6 +2547,7 @@ static void live_add(EGLDisplay d, EGLContext ctx, EGLConfig config, EGLContext 
             g_live[i].d = d;
             g_live[i].ctx = ctx;
             g_live[i].config = config;
+            g_live[i].none = NULL;
             g_live[i].group = group;
             g_live[i].textures = textures;
             g_live[i].display_textures = display_textures;
@@ -2629,13 +2631,20 @@ static bool live_group_has(u32 textures)
     return has;
 }
 
-static void live_remove(EGLContext ctx)
+/* A context of the app's destroyed: none of these any more. What stood for its surface, to be ended by the caller. */
+static EGLSurface live_remove(EGLContext ctx)
 {
+    EGLSurface none = NULL;
     size_t i;
     mg_lock_acquire(&g_live_lock);
     for (i = 0; i < MG_COUNT(g_live); i++)
-        if (g_live[i].ctx == ctx) g_live[i].ctx = NULL;
+        if (g_live[i].ctx == ctx) {
+            g_live[i].ctx = NULL;
+            none = g_live[i].none;
+            g_live[i].none = NULL;
+        }
     mg_lock_release(&g_live_lock);
+    return none;
 }
 
 bool mg_egl_objects_memory(u32 *mb)
@@ -3170,13 +3179,15 @@ static EGLBoolean g_eglDestroyContext(EGLDisplay d, EGLContext ctx)
 {
     fn_destroy_context real = A(fn_destroy_context, "eglDestroyContext");
     u32 textures = live_textures(ctx);
+    EGLSurface none;
     mg_trace("eglDestroyContext(%p)%s", ctx, ctx && turn_own_ctx() == ctx ? ", current here" : "");
     if (ctx && turn_own_ctx() == ctx) {
         static volatile i32 said;
         if (mg_atomic_add(&said, 1) < 5) mg_info("egl: a thread destroyed the context it has current: let go of on that thread, and ended");
         g_eglMakeCurrent(d, NULL, NULL, NULL);
     }
-    live_remove(ctx);
+    none = live_remove(ctx);
+    if (none && !doom(d, none, false)) surface_end_now(d, none);
     /* (Kept while EGL images of its textures live, and destroyed with the last of them: "images of textures ANGLE cannot copy".) */
     if (kept_context_ends(d, ctx, textures)) return 1;
     if (doom(d, ctx, true)) return 1;
@@ -4514,54 +4525,47 @@ static void note_mesa_d3d12_renderer(void)
 
 #endif
 /*
- * A context with no surface (EGL_KHR_surfaceless_context), which BB10's EGL does not have: its eglMakeCurrent refuses one
- * (EGL_BAD_MATCH). Chromium's ANGLE makes its GPU thread's context current so (the WebView's WebGL, and every page's
- * fingerprinting), and with it refused the context is never current and every eglCreateImageKHR of its textures fails.
- * A 1x1 pbuffer of the context's own configuration stands for the surface the app did not give; the app is told
- * EGL_NO_SURFACE as it asked (g_eglGetCurrentSurface).
+ * A context current with no surface (EGL_KHR_surfaceless_context) where the EGL underneath has none: BlackBerry 10's
+ * refuses it, EGL_BAD_MATCH, and does not name the extension. The ANGLE in Chromium has its GPU thread's context current so
+ * whatever the system's EGL names, and refused there it was never current: every EGL image of its textures was refused after
+ * it, and a WebView's page stayed white (Alex Nguyen, on a BlackBerry Classic). A pbuffer of one pixel, of the configuration
+ * the context was made with, stands for the surface: one for each context, as a surface is current on one thread alone. The
+ * app is told that there is none, as it asked (g_eglGetCurrentSurface). It goes with its context (live_remove).
  */
-static struct { EGLDisplay d; EGLConfig config; EGLSurface pb; } g_surfaceless[8];
-static mg_lock g_surfaceless_lock = MG_LOCK_INIT;
 static MG_THREAD_LOCAL bool t_surfaceless;
 
-static EGLSurface surfaceless_surface(EGLDisplay d, EGLContext ctx)
+static bool surfaceless_here(EGLDisplay d)
 {
-    fn_pbuffer real = A(fn_pbuffer, "eglCreatePbufferSurface");
-    EGLConfig config = NULL;
-    EGLSurface pb = NULL;
-    size_t i;
-    if (!real) return NULL;
-    mg_lock_acquire(&g_live_lock);
-    for (i = 0; i < MG_COUNT(g_live); i++)
-        if (g_live[i].ctx == ctx) config = g_live[i].config;
-    mg_lock_release(&g_live_lock);
-    if (!config) return NULL;
-    mg_lock_acquire(&g_surfaceless_lock);
-    for (i = 0; i < MG_COUNT(g_surfaceless); i++)
-        if (g_surfaceless[i].d == d && g_surfaceless[i].config == config) {
-            pb = g_surfaceless[i].pb;
-            break;
-        }
-    if (!pb) {
-        EGLint attribs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
-        pb = real(d, config, attribs);
-        if (pb) {
-            for (i = 0; i < MG_COUNT(g_surfaceless); i++)
-                if (!g_surfaceless[i].pb) {
-                    g_surfaceless[i].d = d;
-                    g_surfaceless[i].config = config;
-                    g_surfaceless[i].pb = pb;
-                    break;
-                }
-            if (i == MG_COUNT(g_surfaceless)) {
-                fn_destroy_surface destroy = A(fn_destroy_surface, "eglDestroySurface");
-                if (destroy) destroy(d, pb);
-                pb = NULL;
-            }
-        }
+    static const char *volatile looked;
+    static volatile bool has;
+    fn_query_string qs = A(fn_query_string, "eglQueryString");
+    const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
+    /* (The list is looked through once for each it gives: a display's is the same string every time.) */
+    if (ext && ext != looked) {
+        has = has_ext(ext, "EGL_KHR_surfaceless_context");
+        looked = ext;
     }
-    mg_lock_release(&g_surfaceless_lock);
-    return pb;
+    return !ext || has;
+}
+
+static EGLSurface stand_in_for_none(EGLDisplay d, EGLContext ctx)
+{
+    static const EGLint one[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    fn_pbuffer make = A(fn_pbuffer, "eglCreatePbufferSurface");
+    EGLSurface s = NULL;
+    size_t i;
+    if (!make) return NULL;
+    /* (Made under the lock: the context is this thread's to make current, and no other makes one for it meanwhile.) */
+    mg_lock_acquire(&g_live_lock);
+    for (i = 0; i < MG_COUNT(g_live); i++) {
+        if (g_live[i].ctx != ctx || g_live[i].d != d) continue;
+        if (!g_live[i].none) g_live[i].none = make(d, g_live[i].config, one);
+        s = g_live[i].none;
+        break;
+    }
+    mg_lock_release(&g_live_lock);
+    mg_note_once("egl: contexts with no surface: this EGL makes none current so, and a pbuffer of one pixel stands for the surface");
+    return s;
 }
 
 static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx)
@@ -4577,17 +4581,9 @@ static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface rea
     real_draw = wd ? window_real(wd, NULL, NULL) : draw;
     real_read = wr ? window_real(wr, NULL, NULL) : read;
     if (!real) return 0;
-    if (!ctx && (real_draw || real_read)) {
-        /* (BB10's EGL refuses an unbind that names surfaces, EGL_BAD_MATCH; EGL's unbind is the same with none.) */
-        wd = wr = NULL;
-        real_draw = real_read = NULL;
-    }
-    if (ctx && !real_draw && !real_read) {
-        EGLSurface pb = surfaceless_surface(d, ctx);
-        if (pb) {
-            real_draw = real_read = pb;
-            surfaceless = true;
-        }
+    if (ctx && !real_draw && !real_read && !surfaceless_here(d)) {
+        real_draw = real_read = stand_in_for_none(d, ctx);
+        surfaceless = real_draw != NULL;
     }
     if (g_lost && ctx) {
         /* Every context is lost with Mesa's device: as Android's EGL after a reset, EGL_CONTEXT_LOST ("a lost device"). */
@@ -4620,10 +4616,6 @@ static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface rea
         /* (Textures whose EGL images are gone, of this context's textures, deleted now: below.) */
         if (ctx) kept_sweep();
     } else {
-        static volatile i32 said_args;
-        if (mg_atomic_add(&said_args, 1) < 10)
-            mg_warn("egl: eglMakeCurrent(%p, draw %p, read %p, ctx %p) refused: real draw %p read %p, window surfaces %p %p", (void *)d, (void *)draw, (void *)read,
-                    (void *)ctx, (void *)real_draw, (void *)real_read, (void *)wd, (void *)wr);
         refused(wd || wr ? "eglMakeCurrent of a window surface on a view's window" : "eglMakeCurrent", &said);
     }
     turn_end();
@@ -6879,6 +6871,14 @@ static void texture_image_refused(EGLContext ctx, u32 texture, const EGLint *att
             kept, later);
 }
 
+/*
+ * An image of a texture the driver finds incomplete. The Adreno 225's (a BlackBerry Classic, a Leap, a Z10) makes one only
+ * of a texture it could draw from, and for one with its first level alone and the filter OpenGL gives a new texture, which
+ * wants mipmaps (GL_NEAREST_MIPMAP_LINEAR), gives none, and no error either: with GL_LINEAR, or with mipmaps, it does
+ * (Alex Nguyen's probe on a Classic). EGL_KHR_gl_texture_2D_image asks for no more than that the level is there, Chromium
+ * makes its shared images of just such textures, and every one was refused. So the filter is GL_LINEAR for the call, and
+ * the app's own again after it: the image keeps the level's memory, and how the texture is sampled stays the app's.
+ */
 static void *texture_image_complete(EGLDisplay d, EGLContext ctx, void *buffer, const EGLint *attribs)
 {
     enum { TEXTURE_2D = 0x0DE1, TEXTURE_BINDING_2D = 0x8069, TEXTURE_MIN_FILTER = 0x2801, LINEAR = 0x2601 };
@@ -6935,17 +6935,6 @@ static void *g_eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target, v
         mg_gltex_prepare_image(live_textures(ctx), (u32)(mg_addr)buffer);
     image = real ? real(d, ctx, target, buffer, attribs) : NULL;
     if (!image && target == EGL_GL_TEXTURE_2D_KHR) image = texture_image_complete(d, ctx, buffer, attribs);
-    if (!image && target == EGL_GL_TEXTURE_2D_KHR) {
-        static volatile i32 said;
-        const i32 n = mg_atomic_add(&said, 1) + 1;
-        if (n <= 5) {
-            fn_get_error err = A(fn_get_error, "eglGetError");
-            const EGLint e = err ? err() : 0;
-            mg_warn("egl: eglCreateImageKHR(%p, %p, 0x%x, %p) refused: real error 0x%x, the display %s, its first words %08x %08x, the context's %08x %08x, real %p",
-                    (void *)d, (void *)ctx, (unsigned)target, buffer, (unsigned)e, d == display() ? "the app's" : "ANOTHER", d ? ((const u32 *)d)[0] : 0,
-                    d ? ((const u32 *)d)[1] : 0, ctx ? ((const u32 *)ctx)[0] : 0, ctx ? ((const u32 *)ctx)[1] : 0, (void *)real);
-        }
-    }
     if (image && target == EGL_GL_TEXTURE_2D_KHR) kept_image_made(d, ctx, (u32)(mg_addr)buffer, attribs, image);
     if (!image && target == EGL_GL_TEXTURE_2D_KHR) texture_image_refused(ctx, (u32)(mg_addr)buffer, attribs);
     return image;
