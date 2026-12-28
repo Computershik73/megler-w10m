@@ -10,6 +10,8 @@ import org.xmlpull.v1.XmlPullParser;
 public final class Manifest {
     public static final class Component {
         public String name, kind, authorities, process, permission, readPermission, writePermission, parentActivity;
+        /** Its label where the manifest has it as a text, no resource (`label`, 0 then). */
+        public String labelText;
         /** An activity's android:taskAffinity (affinity() says how it is read); null when it has none. */
         public String taskAffinity;
         public int theme, label, icon, screenOrientation = -1, configChanges, launchMode, windowSoftInputMode, uiOptions, initOrder;
@@ -39,6 +41,8 @@ public final class Manifest {
     }
     public static String packageName, applicationClass, versionName, appComponentFactory, appTaskAffinity;
     public static int versionCode, minSdk = 21, targetSdk = 34, appTheme, appLabel, appIcon, appFlags;
+    /** The app's label where the manifest has it as a text (appLabel, 0 then). */
+    public static String appLabelText;
     /** android:supportsRtl, false where it does not say: without it an app has no layout from the right to the left. */
     public static boolean supportsRtl;
     public static boolean debuggable, largeHeap, hardwareAccelerated = true, extractNativeLibs = true, isGame;
@@ -173,6 +177,7 @@ public final class Manifest {
                     applicationClass = full(p.getAttributeValue(NS, "name"));
                     appTheme = p.getAttributeResourceValue(NS, "theme", 0);
                     appLabel = p.getAttributeResourceValue(NS, "label", 0);
+                    appLabelText = appLabel == 0 ? p.getAttributeValue(NS, "label") : null;
                     appIcon = p.getAttributeResourceValue(NS, "icon", 0);
                     debuggable = p.getAttributeBooleanValue(NS, "debuggable", false);
                     largeHeap = p.getAttributeBooleanValue(NS, "largeHeap", false);
@@ -194,12 +199,12 @@ public final class Manifest {
                     cur.taskAffinity = affinity(p.getAttributeValue(NS, "taskAffinity"), appTaskAffinity, packageName);
                     if ("activity-alias".equals(tag)) {
                         String target = full(p.getAttributeValue(NS, "targetActivity"));
-                        for (Component a : activities) if (a.name.equals(target)) { cur.backCallbacks = a.backCallbacks; cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.taskAffinity = a.taskAffinity; }
+                        for (Component a : activities) if (a.name.equals(target)) { cur.backCallbacks = a.backCallbacks; cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.taskAffinity = a.taskAffinity; cur.label = a.label; cur.labelText = a.labelText; cur.icon = a.icon; }
                         cur.parentActivity = target;
                     }
                     cur.theme = p.getAttributeResourceValue(NS, "theme", cur.theme);
-                    cur.label = p.getAttributeResourceValue(NS, "label", 0);
-                    cur.icon = p.getAttributeResourceValue(NS, "icon", 0);
+                    label(cur, p);
+                    cur.icon = p.getAttributeResourceValue(NS, "icon", cur.icon);
                     cur.screenOrientation = p.getAttributeIntValue(NS, "screenOrientation", cur.screenOrientation);
                     cur.configChanges = p.getAttributeIntValue(NS, "configChanges", cur.configChanges);
                     if (p.getAttributeValue(NS, "enableOnBackInvokedCallback") != null) cur.backCallbacks = p.getAttributeBooleanValue(NS, "enableOnBackInvokedCallback", false);
@@ -370,6 +375,14 @@ public final class Manifest {
      * The activities (and their aliases) of another APK's manifest, package `pkg`: what megler.MicroG starts of Google Play
      * services in an app that hosts it. An activity that names no theme has its application's, as on Android.
      */
+    /* Its label, a resource or a text; none of its own leaves what it has, which is an alias's activity's. */
+    private static void label(Component c, XmlBlock.Parser p) {
+        final int id = p.getAttributeResourceValue(NS, "label", 0);
+        final String text = id == 0 ? p.getAttributeValue(NS, "label") : null;
+        if (id == 0 && text == null) return;
+        c.label = id;
+        c.labelText = text;
+    }
     public static ArrayList<Component> activitiesIn(byte[] manifest, String label, String pkg) {
         ArrayList<Component> out = new ArrayList<>();
         try {
@@ -405,12 +418,12 @@ public final class Manifest {
                     cur.taskAffinity = affinity(p.getAttributeValue(NS, "taskAffinity"), appAffinity, pkg);
                     if ("activity-alias".equals(tag)) {
                         String target = full(p.getAttributeValue(NS, "targetActivity"), pkg);
-                        for (Component a : out) if (a.name.equals(target)) { cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.taskAffinity = a.taskAffinity; }
+                        for (Component a : out) if (a.name.equals(target)) { cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.taskAffinity = a.taskAffinity; cur.label = a.label; cur.labelText = a.labelText; cur.icon = a.icon; }
                         cur.parentActivity = target;
                     }
                     cur.theme = p.getAttributeResourceValue(NS, "theme", cur.theme);
-                    cur.label = p.getAttributeResourceValue(NS, "label", 0);
-                    cur.icon = p.getAttributeResourceValue(NS, "icon", 0);
+                    label(cur, p);
+                    cur.icon = p.getAttributeResourceValue(NS, "icon", cur.icon);
                     cur.screenOrientation = p.getAttributeIntValue(NS, "screenOrientation", cur.screenOrientation);
                     cur.configChanges = p.getAttributeIntValue(NS, "configChanges", cur.configChanges);
                     cur.launchMode = p.getAttributeIntValue(NS, "launchMode", 0);

@@ -164,6 +164,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
                     + " applied=" + getTheme());
         }
         if (info != null && info.label != 0) { try { mTitle = getResources().getText(info.label); } catch (Exception e) {} }
+        else if (info != null) mTitle = info.labelText;
         if (mTitle == null) mTitle = megler.AppRunner.appLabel(this);
         if (info != null && info.screenOrientation >= 0) mRequestedOrientation = info.screenOrientation;
     }

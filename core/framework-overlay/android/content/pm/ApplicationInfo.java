@@ -87,7 +87,7 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
             a.primaryCpuAbi = libs != null && libs.length > 0 ? megler.Abis.PRIMARY : null;
             a.className = megler.Manifest.applicationClass;
             a.name = megler.Manifest.applicationClass;
-            a.theme = megler.Manifest.appTheme; a.labelRes = megler.Manifest.appLabel; a.icon = megler.Manifest.appIcon;
+            a.theme = megler.Manifest.appTheme; a.labelRes = megler.Manifest.appLabel; a.nonLocalizedLabel = megler.Manifest.appLabelText; a.icon = megler.Manifest.appIcon;
             a.targetSdkVersion = megler.Manifest.targetSdk; a.minSdkVersion = megler.Manifest.minSdk;
             a.installLocation = megler.Manifest.installLocation;
             a.category = megler.Manifest.appCategory;

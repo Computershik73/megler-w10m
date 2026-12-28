@@ -727,7 +727,7 @@ public final class AppRunner {
         CharSequence hosted = HostedApps.label(c);
         if (hosted != null) return hosted;
         try { if (Manifest.appLabel != 0) return c.getResources().getText(Manifest.appLabel); } catch (Exception e) {}
-        return Native.packageName();
+        return Manifest.appLabelText != null ? Manifest.appLabelText : Native.packageName();
     }
     /*
      * Who starts the activity the shell starts for the user's tap on the app's tile, as Activity.getReferrer says it. On

@@ -56,7 +56,9 @@ public final class Resolver {
             try {
                 Context c = ContextImpl.app();
                 if (own.label != 0) return c.getResources().getText(own.label);
+                if (own.labelText != null) return own.labelText;
                 if (Manifest.appLabel != 0) return c.getResources().getText(Manifest.appLabel);
+                if (Manifest.appLabelText != null) return Manifest.appLabelText;
             } catch (RuntimeException e) {}
             return pkg;
         }
