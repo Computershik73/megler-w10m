@@ -18074,10 +18074,11 @@ public class Main extends Activity {
             for (android.view.View v : new android.view.View[] { out, moved, cleared, passing, other }) stage.addView(v, new android.widget.FrameLayout.LayoutParams(20, 20));
             ((android.view.ViewGroup) text.getParent()).addView(stage, new android.view.ViewGroup.LayoutParams(40, 40));
             stage.postDelayed(() -> {
-                out.fade(400);
+                // (Long enough to be taken out before their end on a machine that stands still for half a second.)
+                out.fade(2500);
                 final android.view.animation.Animation goes = moved.fade(60000);
                 cleared.fade(60000);
-                passing.fade(400);
+                passing.fade(2500);
                 stage.startViewTransition(passing);
                 /* (Once their animations have begun: the first frame may be late on a busy machine.) */
                 final Runnable leave = () -> {
