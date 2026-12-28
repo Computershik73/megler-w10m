@@ -4135,11 +4135,12 @@ void mg_mmap_zero_lazy(u64 *mapped, u64 *touched)
 
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
-    size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve = MG_ALIGN_UP(len, 65536);
+    size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve;
     region *r;
     u8 *p;
-    /* (ART's reservation for an oat file of its own whose code is there already: see "ART's code".) */
+    /* (ART's reservation for an oat file of its own whose code is there already: see "ART's code". Those are held by 64 KB everywhere.) */
     ahead_file *const ahead = g_aheads && !(flags & G_MAP_FIXED) && !(prot & 7) ? ahead_for((const u8 *)addr, size, fd) : NULL;
+    reserve = MG_ALIGN_UP(len, ahead ? (size_t)65536 : (size_t)MG_RESERVE_GRANULE);
     if (!ahead) {
         if (addr && !((flags & G_MAP_FIXED) && ahead_is((const u8 *)addr, len, prot, offset))) ahead_settle(addr, size, (flags & G_MAP_FIXED) != 0);
         art_hold_give((const u8 *)addr, reserve);

@@ -263,6 +263,19 @@ MG_HOSTAPI bool mg_section_code_views(void);
 #else
 #define MG_VIEW_GRANULE MG_PAGE
 #endif
+/*
+ * What an app's mapping takes of the addresses is a multiple of (bionic/mg_libc_mem.c, g_mmap_common): Windows gives them by
+ * 64 KB. iOS by a page, and there it is a page, as a process has some 750 MB to use in all: ART maps every large object by
+ * itself, a Java array of 64 KB takes 68 with its header, and 128 KB of addresses went for each -- 9 MB for Reddit's after four
+ * minutes of scrolling on the iPad 2, with 6 MB left free. Elsewhere 64 KB as before.
+ */
+#ifndef MG_RESERVE_GRANULE
+#if defined(__APPLE__)
+#define MG_RESERVE_GRANULE MG_PAGE
+#else
+#define MG_RESERVE_GRANULE 65536u
+#endif
+#endif
 MG_HOSTAPI void mg_section_unmap(void *base, size_t size);
 MG_HOSTAPI void mg_section_close(mg_section *s);
 /*

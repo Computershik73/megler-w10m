@@ -5166,6 +5166,62 @@ static void test_mmap_commit(void)
 }
 
 /*
+ * A mapping takes no more addresses than its pages where the host gives them by the page (MG_RESERVE_GRANULE): what follows
+ * one of 68 KB is another of them, or free. And mappings right beside each other are each their own: one unmapped, or given
+ * no access, leaves its neighbours as they are.
+ */
+static void test_mmap_beside(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*munmap_fn)(void *, size_t);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, ANONYMOUS = 0x20, COUNT = 16, SIZE = 17 * MG_PAGE };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    u8 *p[COUNT];
+    int i, k, beside = 0, open = 0, wrong = 0;
+    say("mmap: a mapping's addresses are its pages' where the host gives them by the page");
+    CHECK(mmap_ && mprotect_ && munmap_);
+    if (!mmap_ || !mprotect_ || !munmap_) return;
+    for (i = 0; i < COUNT; i++) {
+        p[i] = (u8 *)mmap_(NULL, SIZE - 100, RW, PRIVATE | ANONYMOUS, -1, 0);
+        CHECK(p[i] && p[i] != (u8 *)(mg_addr)-1);
+        if (!p[i] || p[i] == (u8 *)(mg_addr)-1) {
+            while (i-- > 0) munmap_(p[i], SIZE);
+            return;
+        }
+        memset(p[i], i + 1, SIZE);
+    }
+    for (i = 0; i < COUNT; i++) {
+        u8 *const past = p[i] + SIZE;
+        for (k = 0; k < COUNT && p[k] != past; k++) {}
+        if (k < COUNT) beside++;
+        else if (mg_mem_reserve_at(past, MG_PAGE) == past) {
+            open++;
+            mg_mem_release(past, MG_PAGE);
+        }
+    }
+    say("  of %d mappings of 68 KB %d have another right after them, %d a free page (addresses given by %u KB)", (int)COUNT, beside, open,
+        (unsigned)(MG_RESERVE_GRANULE >> 10));
+    if (MG_RESERVE_GRANULE == MG_PAGE) CHECK(beside + open > 0);
+    else CHECK(beside + open == 0);
+    for (i = 0; i < COUNT; i += 4) {
+        CHECK(munmap_(p[i], SIZE) == 0);
+        CHECK(mprotect_(p[i + 2], SIZE, NONE) == 0);
+    }
+    for (i = 1; i < COUNT; i += 2)
+        for (k = 0; k < SIZE; k++) wrong += p[i][k] != (u8)(i + 1);
+    for (i = 2; i < COUNT; i += 4) {
+        CHECK(mprotect_(p[i], SIZE, RW) == 0);
+        for (k = 0; k < SIZE; k++) wrong += p[i][k] != (u8)(i + 1);
+    }
+    CHECK(wrong == 0);
+    for (i = 0; i < COUNT; i++)
+        if (i & 3) CHECK(munmap_(p[i], SIZE) == 0);
+}
+
+/*
  * A big reservation is made of pieces on the host (bionic/mg_libc_mem.c, "pieces"): what the app unmaps of it goes back to
  * the system a piece at a time, there for another reservation at once -- Chrome's linker reserves 192 MB for its
  * libchrome.so and unmaps what the library did not take -- while access, commit and decommit go over the pieces as over
@@ -22115,6 +22171,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("syscall_fds", test_syscall_fds(scratch));
     GROUP("syscall_more", test_syscall_more(scratch));
     GROUP("mmap_commit", test_mmap_commit());
+    GROUP("mmap_beside", test_mmap_beside());
     GROUP("mmap_pieces", test_mmap_pieces());
     GROUP("mmap_heap_pieces", test_mmap_heap_pieces());
     GROUP("mmap_census_names", test_mmap_census_names());
