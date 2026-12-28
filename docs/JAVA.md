@@ -5798,6 +5798,16 @@ What a Java app asks of the phone beyond its window goes to the shell through
   own names and gone after a week. A caller that asked for a result hears that it was
   cancelled. The package manager answers a share with Android's sheet
   (`android/com.android.internal.app.ChooserActivity`) and the screens that take it.
+- **A file an app opens** (`ACTION_VIEW` of a `content:` or `file:` URI: a letter's
+  attachment, a chat's document, a download): the Android apps that take its type, and
+  Windows apps after them, in "Open with", which remembers "Always"; where no Android
+  app takes it, Windows' at once (`megler.OpenFile`; `Launcher.LaunchFileAsync`: Photos,
+  Word, Edge for a PDF). Windows is given a copy under the file's own name, as with
+  sharing; a file in the shared storage as it is, so that what the user writes into it
+  is there. Rows of the contacts or the calendar and folders are none of these. The
+  package manager names Windows' apps `android/com.android.internal.app.ResolverActivity`.
+  Before, such a file went to Windows as a link, which nothing there opens: nothing
+  happened.
 - **Installing.** An intent to install an APK goes to Megler's installer, as
   Android hands it to its package installer, before AppRunner looks for an
   activity of the app's own (`megler.Installs`). Such an intent is

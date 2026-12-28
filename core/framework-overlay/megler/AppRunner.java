@@ -1158,6 +1158,8 @@ public final class AppRunner {
         // app's that takes it, as Android resolves it -- a web link to the apps approved for its domain, else to the browser
         // --, or "Open with" where several do. Nothing taking it, it goes on below as before.
         if (Resolver.start(from, i, request)) return;
+        // (and a file for Windows' own apps, which an app that asks who takes it chose from the package manager's list)
+        if (OpenFile.named(i) && OpenFile.is(i)) { OpenFile.open(from, i, request); return; }
         Manifest.Component c = Manifest.resolve(i);
         android.util.Log.d("Megler", "startActivity " + i + (c != null ? " -> " + c.name : " (not an activity of this app)"));
         if (c != null) {

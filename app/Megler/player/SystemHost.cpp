@@ -28,6 +28,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <memory>
 
 namespace megler::app::systemHost {
@@ -175,6 +176,41 @@ bool shareThunk(void*, const megler_share* share) {
     for (int k = 0; k < share->file_count; k++) paths.push_back(widen(share->files[k]));
     shareAll(std::move(what), std::move(paths));
     return true;
+}
+
+/// The app's file opened by Windows' app of its kind. UI thread: Windows may ask the user which that is to be, or whether to look for one in its store.
+fire_and_forget launchFile(winrt::Windows::Storage::StorageFile file) {
+    bool ok = false;
+    try {
+        ok = co_await Launcher::LaunchFileAsync(file);
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: the app's file could not be handed to Windows (0x%08X)", unsigned(e.code().value)));
+    }
+    shellLog::write("system: a file of the app's, " + narrow(std::wstring(file.FileType())) + (ok ? ", opened by Windows" : ", was not opened: Windows has nothing for it"));
+    if (ok) co_return;
+    if (auto h = hooks(); h.ask) h.ask(i18n::t("shell.cannotOpenFile"), i18n::t("shell.cannotOpenFileWhy"), {i18n::t("common.ok")}, [](int) {});
+}
+
+/// The file found by its path, on a thread of Windows' pool (the app's own has a small stack), `found` told whether, and then opened.
+fire_and_forget findAndLaunch(std::wstring path, std::shared_ptr<std::promise<bool>> found) {
+    co_await resume_background();
+    winrt::Windows::Storage::StorageFile file{nullptr};
+    try {
+        file = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(path).get();
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: the file the app opens is not to be had (0x%08X)", unsigned(e.code().value)));
+    }
+    found->set_value(file != nullptr);
+    if (file) onUi([file] { launchFile(file); });
+}
+
+bool openFileThunk(void*, const char* hostPath) {
+    std::wstring path = widen(hostPath ? hostPath : "");
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    const auto found = std::make_shared<std::promise<bool>>();
+    std::future<bool> answer = found->get_future();
+    findAndLaunch(std::move(path), found);
+    return answer.wait_for(std::chrono::seconds(20)) == std::future_status::ready && answer.get();
 }
 
 void cannotLaunch(const std::string& why) {
@@ -415,6 +451,7 @@ megler_system_host callbacks() {
     host.open_url = &openUrlThunk;
     host.share_text = &shareTextThunk;
     host.share = &shareThunk;
+    host.open_file = &openFileThunk;
     host.install_apk = &installApkThunk;
     host.install_folder = &installFolderThunk;
     host.launch_app = &launchAppThunk;

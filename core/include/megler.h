@@ -2085,6 +2085,11 @@ typedef struct megler_display_host {
  *   remove_saved  That file deleted (DocumentsContract.deleteDocument, after an export that failed), and its word forgotten.
  *   share        What the app shares, handed to the phone's other apps (Windows' share sheet): see megler_share. True: the sheet comes up;
  *                false: there is none here. Any thread; returns at once. Left NULL: share_text is called with the text alone.
+ *   open_file    A file of the app's for the phone's own app of its kind (Windows' Photos, Word, Edge for a PDF): what it opens with ACTION_VIEW and a
+ *                content: or file: URI -- a letter's attachment, a chat's document, a page it printed. `host_path` is a copy of the file under its own
+ *                name, in the app's data (megler.OpenFile), or the file itself where it is in the shared storage. True: the shell has it, and says
+ *                itself where the phone has no app for it; false: the shell cannot get at the file. Never the app's main thread; it may wait. Left
+ *                NULL: open_url is called with the URI, as with a link.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
@@ -2179,6 +2184,7 @@ typedef struct megler_system_host {
     int (MEGLER_CB *vibrate_at)(void *user, int ms, int strength);
     bool web_tabs;
     void (MEGLER_CB *to_back)(void *user);
+    bool (MEGLER_CB *open_file)(void *user, const char *host_path);
 } megler_system_host;
 
 /*

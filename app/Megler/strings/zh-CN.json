@@ -118,6 +118,8 @@
   "tab.log": "日志",
   "tab.settings": "设置",
   "shell.cannotStart": "无法启动应用",
+  "shell.cannotOpenFile": "无法打开文件",
+  "shell.cannotOpenFileWhy": "Windows 没有可打开此类文件的应用，或不允许应用打开它们。",
   "shell.notInLibrary": "{package} 不在 Megler 的应用库中。",
   "shell.noSharedFolder": "Megler 没有共享文件夹",
   "shell.phoneApp": "手机自己的应用",

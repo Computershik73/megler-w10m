@@ -2218,6 +2218,20 @@ N(Native_openUrl)
     if (s->open_url) s->open_url(s->user, text_of(c->args[0].l));
 }
 
+/* openFile(path): a file of the app's for the phone's own app of its kind (megler_system_host.open_file, megler.OpenFile); true where the shell has it. Of null:
+   whether there is such a way here. */
+N(Native_openFile)
+{
+    const megler_system_host *s = &J.config->system;
+    char *host;
+    c->ret.z = s->open_file != NULL;
+    if (!s->open_file || !c->args[0].l) return;
+    host = mg_fs_host_path(text_of(c->args[0].l));
+    c->ret.z = host && s->open_file(s->user, host);
+    mg_info("java: the app opens a file with the phone's own app of its kind%s", c->ret.z ? "" : ": the shell could not get at it");
+    free(host);
+}
+
 /* webTabs(): whether a browser's Custom Tab is to be a screen of the app's own (megler_system_host.web_tabs, megler.BrowserTab). */
 N(Native_webTabs) { c->ret.z = J.config->system.web_tabs; }
 
@@ -3186,6 +3200,7 @@ static const mg_jhle k_native[] = {
     { "megler/Vibration", "nativeStrengths", "()Z", Vibration_nativeStrengths },
     { "megler/ViewRoot", "nativePointer", "(I)V", ViewRoot_nativePointer },
     { "megler/Native", "openUrl", NULL, Native_openUrl },
+    { "megler/Native", "openFile", NULL, Native_openFile },
     { "megler/Native", "webTabs", NULL, Native_webTabs },
     { "megler/Native", "exit", NULL, Native_exit },
     { "megler/Native", "backDone", NULL, Native_backDone },

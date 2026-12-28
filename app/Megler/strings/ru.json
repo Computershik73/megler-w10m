@@ -118,6 +118,8 @@
   "tab.log": "Журнал",
   "tab.settings": "Настройки",
   "shell.cannotStart": "Не удалось запустить приложение",
+  "shell.cannotOpenFile": "Не удалось открыть файл",
+  "shell.cannotOpenFileWhy": "В Windows нет приложения для таких файлов, или Windows не разрешает приложениям их открывать.",
   "shell.notInLibrary": "{package} нет в библиотеке Megler.",
   "shell.noSharedFolder": "У Megler нет общей папки",
   "shell.phoneApp": "Приложение телефона",

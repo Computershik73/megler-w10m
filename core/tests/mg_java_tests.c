@@ -1763,6 +1763,23 @@ static MEGLER_CB bool system_share(void *user, const megler_share *w)
     return true;
 }
 
+/* And a file of the app's opened with the phone's own app of its kind (megler_system_host.open_file): its name, what it begins with, and whether it is the shared
+   storage's own file and no copy. */
+static char g_open_heard[512];
+static MEGLER_CB bool system_open_file(void *user, const char *host_path)
+{
+    const size_t n = strlen(g_open_heard);
+    const char *name = strrchr(host_path, '/');
+    size_t len = 0;
+    u8 *data = (u8 *)mg_file_read_all(host_path, &len);
+    (void)user;
+    snprintf(g_open_heard + n, sizeof(g_open_heard) - n, "%s %s%s;", name ? name + 1 : host_path,
+             data && len == 5 && !memcmp(data, "noted", 5) ? "noted" : data && len > 8 && !memcmp(data + 1, "PNG", 3) ? "a picture" : "something else",
+             strstr(host_path, "megler-picked") ? "" : ", itself");
+    free(data);
+    return true;
+}
+
 static MG_HOSTCB void pick_answer(void *arg)
 {
     pick_job *job = (pick_job *)arg;
@@ -2692,6 +2709,7 @@ static bool start(const char *apk, const char *android_root)
         cfg.system.open_saved = saved_open;
         cfg.system.remove_saved = saved_remove;
         cfg.system.share = system_share;
+        cfg.system.open_file = system_open_file;
     }
     g_pick_heard[0] = g_share_heard[0] = 0;
     g_system_heard[0] = 0;
@@ -8820,7 +8838,8 @@ static int run_pickers(void)
 {
     static const char *const steps[] = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
                                          "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
-                                         "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen" };
+                                         "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
+                                         "open-alone", "open-chosen", "open-shared", "open-gone" };
     static const char heard[] = "0 image/* o0 s1 d0 q-1;0 image/*,application/pdf m0 s0 d0 q-1;0 image/* m5 s1 d0 q-1;0 image/* o0 s1 d0 q-1;"
                                 "0 */* o0 s0 d0 q-1;0 application/pdf o0 s0 d0 q-1;1 image/jpeg o0 s1 d0 q-1;1 image/jpeg o0 s1 d0 q-1;"
                                 "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;3  o0 s0 d0 q-1 iDocuments;"
@@ -8841,6 +8860,13 @@ static int run_pickers(void)
     say("  and given to share: %s", g_share_heard);
     CHECK(!strcmp(g_share_heard, shared));
     CHECK(find_line("I/PickersTest: asked with: Taker|Windows apps|Mail, messages and others|", 0) >= 0);
+    /* A file of the app's shown by Windows' app of its kind: where no Android app shows it, at once; where one does, asked about. A copy under the file's own name, but
+       for one of the shared storage; and one that is not there is said so, no more. */
+    say("  and to open: %s", g_open_heard);
+    CHECK(!strcmp(g_open_heard, "photo-out.jpg a picture;photo.png a picture;kept.txt noted, itself;"));
+    CHECK(find_line("I/PickersTest: asked with: Taker|Windows apps|Photos, documents and others|", 0) >= 0);
+    CHECK(find_line("links: file:// (text/plain) -> Windows' own apps: no Android app takes it", 0) >= 0);
+    CHECK(find_line("I/MeglerOpenFile: a file of content://megler.test.pickers.files, image/jpeg: it could not be read", 0) >= 0);
     /* The first: asked, the window hidden by its picker (onStop) and the screen turned meanwhile, answered; once the window is
        back the activity that asked is made again for the turn, and the result is the new one's, after its onStart and before
        its onResume, as Android hands a relaunched activity its pending result. */
