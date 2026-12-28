@@ -8790,6 +8790,8 @@ static bool external_upload(u32 external, u32 *helper, void **image, int *helper
     bool ok = true;
     int kinds;
     if (!get || !gen || !bind || !param || !storei || !tex_image || !sub_image || !create_image || !target || !current || !rgba || w <= 0 || h <= 0) return false;
+    /* (What the app's own calls left to be asked for goes first, as Android's GLConsumer has it: it is not this frame's.) */
+    if (error) for (kinds = 0; kinds < 16 && error(); kinds++) { }
     kinds = unpack_kinds();
     get(BINDING_2D, &was_2d);
     if (kinds > 1) get(UNPACK_BUFFER_BINDING, &was_buffer);
