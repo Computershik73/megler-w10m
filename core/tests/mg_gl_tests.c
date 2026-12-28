@@ -3963,11 +3963,11 @@ end:
 
 /*
  * The hand-over of a draw between the thread that asks for it and the render thread (mg_java_webview.c, wv_ask), with the
- * wait of four seconds made 300 ms. A draw the render thread has begun is waited for to its end, three times the wait
- * here, and answered with its picture: the asker is never back while Chromium is in the functor's callbacks. A request the
- * render thread does not take -- it is in the last callback of another functor, released, which does not return -- is
- * withdrawn at the wait's end: answered -1, as is the next at once, and when the render thread is let go it does not draw
- * what was withdrawn. It says it is back, and the next draw is drawn: the functors were not given up.
+ * wait made 300 ms. A draw the render thread has begun and not answered in the wait -- three times the wait
+ * here -- is withdrawn: answered -1, as is the next at once, and the UI thread goes on (Chromium's frame future is signaled
+ * on its loop). When the draw ends the render thread says it is back, and the next draw is drawn: the functors were not
+ * given up. A request the render thread does not take -- it is in the last callback of another functor, released, which
+ * does not return -- is withdrawn the same way, and when the render thread is let go it does not draw what was withdrawn.
  */
 static struct {
     volatile i32 slow_ms;              /* how long draw_gl takes */
@@ -4001,7 +4001,7 @@ static void test_draw_functor_handover(void)
     i32 id, held;
     u64 t0, first, second;
     int tries;
-    say("The draw functor's hand-over: a draw begun is waited for to its end, one not taken is withdrawn and never drawn");
+    say("The draw functor's hand-over: a draw not answered in the wait is withdrawn, and drawn again once the render thread answers");
     if (!table || !table->create_functor_v3 || !table->release_functor) return;
     memset(&FT, 0, sizeof(FT));
     memset(&FH, 0, sizeof(FH));
@@ -4020,17 +4020,25 @@ static void test_draw_functor_handover(void)
     CHECK(id > 0 && held > 0 && held != id);
     if (id <= 0 || held <= 0) goto end;
     mg_java_webview_wait_ms(WAIT_MS);
-    /* A draw that outlasts the wait three times: waited for, and its picture the answer. */
+    /* A draw that outlasts the wait three times: withdrawn at the wait's end, and the next at once is -1. */
     FH.slow_ms = 3 * WAIT_MS;
     t0 = mg_time_monotonic_ns();
     drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
     first = mg_time_monotonic_ns() - t0;
-    CHECK_HEX((u32)drawn, 0x40000000 + id);
-    CHECK(first >= 3ull * WAIT_MS * 1000000ull);
-    CHECK(FT.syncs == 1 && FT.draws == 1 && FT.frames == 1);
-    FH.slow_ms = 0;
-    /* And the next is drawn as any: a long draw gives nothing up. */
+    CHECK(drawn == -1);
+    CHECK(first >= (u64)WAIT_MS * 1000000ull && first < 2ull * WAIT_MS * 1000000ull);
+    /* Not asked again while the render thread is still drawing: -1 at once. */
+    t0 = mg_time_monotonic_ns();
     drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    second = mg_time_monotonic_ns() - t0;
+    CHECK(drawn == -1);
+    CHECK(second < (u64)WAIT_MS * 1000000ull / 2);
+    /* The draw ends, the render thread answers again, and the next draw is drawn: once. */
+    FH.slow_ms = 0;
+    for (tries = 0, drawn = -1; tries < 400 && drawn == -1; tries++) {
+        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+        if (drawn == -1) mg_sleep_ns(5000000ull);
+    }
     CHECK_HEX((u32)drawn, 0x40000000 + id);
     CHECK(FT.syncs == 2 && FT.draws == 2 && FT.frames == 2);
     /* The render thread kept in the other functor's last callback: a draw asked for now is not taken. */
