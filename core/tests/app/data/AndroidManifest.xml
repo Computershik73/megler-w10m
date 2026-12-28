@@ -169,8 +169,8 @@
             android:process=":faraway" />
         <!-- A sync adapter and the provider it syncs (Main's step "sync"), as Gmail has them. -->
         <provider android:name=".Main$Synced" android:authorities="megler.test.sync" android:exported="false" />
-        <!-- One that gives a pipe, and a file by openAssetFile alone (the step provider-streams). -->
-        <provider android:name=".Main$Streams" android:authorities="megler.test.streams" android:exported="false" />
+        <!-- One that gives a pipe, and a file by openAssetFile alone (the step provider-streams); its authority a string of the resources', as some apps have theirs. -->
+        <provider android:name=".Main$Streams" android:authorities="@string/streams_authority" android:exported="false" />
         <!-- A documents provider of the app's own (the step documents-provider), declared as Android asks one to be. -->
         <provider android:name=".Docs" android:authorities="megler.test.data.docs" android:exported="true" android:grantUriPermissions="true"
             android:permission="android.permission.MANAGE_DOCUMENTS">

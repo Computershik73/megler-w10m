@@ -7428,8 +7428,11 @@ public class Main extends Activity {
             }
             try (android.content.res.AssetFileDescriptor afd = cr.openTypedAssetFileDescriptor(file, "text/*", null)) { said.append(' ').append(afd.getLength()); }
             try { cr.openTypedAssetFileDescriptor(file, "image/*", null).close(); said.append(" any"); } catch (java.io.FileNotFoundException e) { said.append(" refused"); }
+            final android.content.pm.ProviderInfo by = getPackageManager().resolveContentProvider("megler.test.streams", 0);
+            said.append(' ').append(by == null ? "unknown" : by.authority).append(' ')
+                .append(getPackageManager().getProviderInfo(new android.content.ComponentName(this, Streams.class), 0).authority);
             detail = said.toString();
-            return detail.equals("piped: through written 7 refused");
+            return detail.equals("piped: through written 7 refused megler.test.streams megler.test.streams");
         });
         /*
          * A CursorWindow through a parcel as the DataHolder of Google Play services writes its windows: the array in place, each
