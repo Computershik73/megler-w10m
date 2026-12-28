@@ -306,7 +306,7 @@ static i32 open_stream(aa_builder *b, aa_stream **out, bool java)
         mg_note_once("aaudio: a stream in %s samples was asked for; only 16-bit, 32-bit and float are mixed", format_name(format));
         return AA_ERROR_INVALID_FORMAT;
     }
-    if (rate < 8000 || rate > 192000) return AA_ERROR_INVALID_RATE;
+    if (rate < (java ? 4000 : 8000) || rate > 192000) return AA_ERROR_INVALID_RATE;     /* (AudioTrack goes down to 4000 Hz) */
     if (channels > 8) return AA_ERROR_OUT_OF_RANGE;
     s = (aa_stream *)mg_alloc(sizeof(*s));
     s->b = *b;
@@ -792,6 +792,7 @@ void mg_pcm_session(mg_pcm *p, int session)
 
 u64 mg_pcm_position(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_position(p->voice) : 0; }
 u64 mg_pcm_heard(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_heard(p->voice) : 0; }
+u32 mg_pcm_dry(mg_pcm *p) { return p ? p->xruns : 0; }
 int mg_pcm_pending(mg_pcm *p) { return p && !p->released ? (int)(p->waiting_frames + p->fill + mg_voice_held(p->voice)) : 0; }
 
 void mg_pcm_close(mg_pcm *p)

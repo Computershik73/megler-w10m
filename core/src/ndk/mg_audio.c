@@ -896,6 +896,17 @@ static MG_HOSTCB void mixer_thread(void *arg)
 
 void mg_audio_rest_after(int ms) { g_rest_after = ms / 10; }
 
+bool mg_audio_stream_sounds(int stream)
+{
+    const mg_voice *v;
+    bool sounds = false;
+    mg_lock_acquire(&g_lock);
+    for (v = g_voices; v && !sounds; v = v->next)
+        sounds = !v->dead && v->playing && v->stream == stream && (has_more(v) || (v->dry && v->dry < MG_AUDIO_RATE / 10));
+    mg_lock_release(&g_lock);
+    return sounds;
+}
+
 bool mg_audio_heard_within(u32 ms)
 {
     const u32 silent = g_silent_chunks;

@@ -106,6 +106,8 @@ void mg_audio_film_begins(void);
  * first voice. Any thread. The Java driver's sampler asks, to rest while the app is neither seen nor heard (drivers/mg_java.c).
  */
 bool mg_audio_heard_within(u32 ms);
+/* Whether something plays in Android's stream `stream` now, whichever of the app's ways of playing it is: a voice set playing that has sound to give, or ran out of it less than a tenth of a second ago. */
+bool mg_audio_stream_sounds(int stream);
 /* The tests' word: after how long with nothing played the mixer rests (megler_audio_host.rest), 3000 ms as Android's until then. */
 void mg_audio_rest_after(int ms);
 
@@ -133,6 +135,7 @@ void mg_pcm_session(mg_pcm *p, int session);  /* its audio session (mg_voice_set
 u64 mg_pcm_position(mg_pcm *p);           /* frames played */
 u64 mg_pcm_heard(mg_pcm *p);              /* frames heard by now (mg_voice_heard) */
 int mg_pcm_pending(mg_pcm *p);            /* frames written and not yet heard */
+u32 mg_pcm_dry(mg_pcm *p);                /* how often it ran dry while it played (AudioTrack.getUnderrunCount) */
 void mg_pcm_close(mg_pcm *p);
 
 #define MG_AUDIO_RATE 44100

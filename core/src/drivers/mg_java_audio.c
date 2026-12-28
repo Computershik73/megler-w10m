@@ -2,8 +2,8 @@
  * Sound for Java apps: megler.Audio's natives, which the framework's AudioTrack, MediaPlayer and SoundPool play through.
  *
  * - A track (AudioTrack; the music MediaPlayer decodes and writes) is a written stream of the mixer (mg_pcm_*,
- *   ndk/mg_aaudio.c): 16-bit PCM at the track's own rate and channels, 100 ms of it waiting at most, a blocking
- *   write waiting for room as AudioTrack's does, paused or not.
+ *   ndk/mg_aaudio.c): 16-bit PCM at the track's own rate and channels, as much of it waiting as the app asked for, a
+ *   blocking write waiting for room as AudioTrack's does. One of more than two channels is heard in two (write_down).
  * - A sound (SoundPool) is decoded whole when it is loaded; each play of it is a voice of the mixer at the sound's
  *   rate times the play's, its two volumes, and its loops (the decoded sound queued again while loops are left;
  *   -1 for ever).
@@ -59,9 +59,12 @@ static mg_lock g_lock = MG_LOCK_INIT;
 
 /* ------------------------------------------------------------------ tracks */
 
+#define MAX_CHANNELS 28
+
 typedef struct track {
     mg_pcm *pcm;
-    int channels;
+    int channels;                      /* the app's; of more than two, `pcm` takes two, as floats */
+    float side[MAX_CHANNELS][2];       /* ... and how loud each of them is in either (side_of) */
 } track;
 
 static track g_tracks[MAX_TRACKS];
@@ -70,17 +73,47 @@ static track g_tracks[MAX_TRACKS];
  * under its writer by the framework (AudioTrack.release and MediaPlayer stop their writing first). */
 static track *track_of(i32 id) { return id >= 0 && id < MAX_TRACKS && g_tracks[id].pcm ? &g_tracks[id] : NULL; }
 
+/*
+ * How loud a channel of AudioFormat's CHANNEL_OUT_* is in the left and in the right of two, as Android's downmix has it (audio_utils' ChannelMix): the front pair as it is, the
+ * centre in both and what is behind or beside in its own, three decibels less; the bass at half.
+ */
+static void side_of(u32 bit, float to[2])
+{
+    const u32 left = 0x4 | 0x4000 | 0x400000, right = 0x8 | 0x10000 | 0x1000000, centre = 0x10 | 0x8000 | 0x800000 | 0x2000;
+    const u32 left_behind = 0x40 | 0x800 | 0x20000 | 0x100000 | 0x4000000, right_behind = 0x80 | 0x1000 | 0x80000 | 0x200000 | 0x8000000;
+    to[0] = to[1] = 0;
+    if (bit & left) to[0] = 1.0f;
+    else if (bit & right) to[1] = 1.0f;
+    else if (bit & centre) to[0] = to[1] = 0.70710678f;
+    else if (bit & left_behind) to[0] = 0.70710678f;
+    else if (bit & right_behind) to[1] = 0.70710678f;
+    else if (bit & 0x100) to[0] = 0.6057043f, to[1] = 0.2508910f;                  /* FRONT_LEFT_OF_CENTER */
+    else if (bit & 0x200) to[0] = 0.2508910f, to[1] = 0.6057043f;                  /* FRONT_RIGHT_OF_CENTER */
+    else if (bit & (0x400 | 0x40000)) to[0] = to[1] = 0.3552344f;                  /* BACK_CENTER, TOP_BACK_CENTER */
+    else if (bit & (0x20 | 0x2000000)) to[0] = to[1] = 0.5f;                       /* LOW_FREQUENCY, LOW_FREQUENCY_2 */
+}
+
+/*
+ * trackOpen(int rate, int channels, int mask): a track of the app's; its id, or -1. The mask (AudioFormat.CHANNEL_OUT_*) says what the channels of more than two are; 0: nothing
+ * does, and the first two are heard.
+ */
 N(Audio_trackOpen)
 {
-    i32 rate = c->args[0].i, channels = c->args[1].i == 1 ? 1 : 2, id = -1, i;
-    mg_pcm *p = mg_pcm_open(rate > 0 ? rate : MG_AUDIO_RATE, channels, 1, 100);
+    const i32 rate = c->args[0].i, channels = c->args[1].i < 1 ? 2 : c->args[1].i > MAX_CHANNELS ? MAX_CHANNELS : c->args[1].i;
+    i32 id = -1, i, k = 0;
+    u32 bits = (u32)c->args[2].i;
+    mg_pcm *p = mg_pcm_open(rate > 0 ? rate : MG_AUDIO_RATE, channels == 1 ? 1 : 2, channels > 2 ? 2 : 1, 100);
     if (p) {
         mg_lock_acquire(&g_lock);
         for (i = 0; i < MAX_TRACKS && id < 0; i++)
             if (!g_tracks[i].pcm) id = i;
         if (id >= 0) {
-            g_tracks[id].pcm = p;
-            g_tracks[id].channels = channels;
+            track *t = &g_tracks[id];
+            t->pcm = p;
+            t->channels = channels;
+            memset(t->side, 0, sizeof(t->side));
+            t->side[0][0] = t->side[1][1] = 1.0f;
+            for (; bits && k < channels; bits &= bits - 1, k++) side_of(bits & (0u - bits), t->side[k]);
         }
         mg_lock_release(&g_lock);
         if (id < 0) mg_pcm_close(p);
@@ -108,6 +141,46 @@ static const u8 *elements(mg_jobj *arr, i32 off, i32 n, u32 esz)
     return (const u8 *)arr->u.arr.data + (size_t)off * esz;
 }
 
+/* One sample of an encoding of AudioFormat's as a float: 3 is 8-bit, 4 float, 21 24-bit packed, 22 32-bit, else 16-bit. */
+static float sample_of(const u8 *p, i32 enc)
+{
+    if (enc == 3) return ((float)*p - 128.0f) / 128.0f;
+    if (enc == 4) return mg_f(mg_rd32(p));
+    if (enc == 21) return (float)(i32)((u32)p[0] << 8 | (u32)p[1] << 16 | (u32)p[2] << 24) / 2147483648.0f;
+    if (enc == 22) return (float)(i32)mg_rd32(p) / 2147483648.0f;
+    return (float)(i16)mg_rd16(p) / 32768.0f;
+}
+
+/*
+ * Frames of more than two channels into the two of the mixer's (side_of), as floats, so that nothing is cut off before the mixer's limiter: how many were taken. Until
+ * 2026-12-29 they were read as so many frames of two: 5.1 was three times as long, and noise.
+ */
+static i32 write_down(track *t, const u8 *p, i32 frames, i32 enc, bool wait)
+{
+    enum { PIECE = 512 };
+    const i32 size = enc == 3 ? 1 : enc == 21 ? 3 : enc == 4 || enc == 22 ? 4 : 2;
+    float two[2 * PIECE];
+    i32 done = 0;
+    while (done < frames) {
+        const i32 n = frames - done < PIECE ? frames - done : PIECE;
+        i32 i, k, took;
+        for (i = 0; i < n; i++) {
+            float l = 0, r = 0;
+            for (k = 0; k < t->channels; k++, p += size) {
+                const float x = sample_of(p, enc);
+                l += x * t->side[k][0];
+                r += x * t->side[k][1];
+            }
+            two[2 * i] = l;
+            two[2 * i + 1] = r;
+        }
+        took = mg_pcm_write(t->pcm, two, n, wait);
+        done += took;
+        if (took < n) break;
+    }
+    return done;
+}
+
 /* trackWrite(int id, short[] data, int off, int n, boolean blocking): samples taken. */
 N(Audio_trackWrite)
 {
@@ -116,7 +189,7 @@ N(Audio_trackWrite)
     const u8 *p = elements(c->args[1].l, c->args[2].i, c->args[3].i, 2);
     c->ret.i = 0;
     if (!t || !p) return;
-    c->ret.i = mg_pcm_write(t->pcm, p, c->args[3].i / t->channels, c->args[4].z != 0) * t->channels;
+    c->ret.i = (t->channels > 2 ? write_down(t, p, c->args[3].i / t->channels, 2, c->args[4].z != 0) : mg_pcm_write(t->pcm, p, c->args[3].i / t->channels, c->args[4].z != 0)) * t->channels;
 }
 
 /* Floats to 16-bit, `n` samples, into a buffer of the caller's to free. */
@@ -138,6 +211,11 @@ N(Audio_trackWriteBytes)
     bool wait = c->args[5].z != 0;
     c->ret.i = 0;
     if (!t || !p) return;
+    if (t->channels > 2) {
+        const i32 frame = (enc == 3 ? 1 : enc == 21 ? 3 : enc == 4 || enc == 22 ? 4 : 2) * t->channels;
+        c->ret.i = write_down(t, p, n / frame, enc, wait) * frame;
+        return;
+    }
     if (enc == 3) {
         i16 *tmp = (i16 *)mg_alloc((size_t)n * 2);
         i32 i;
@@ -147,6 +225,14 @@ N(Audio_trackWriteBytes)
     } else if (enc == 4) {
         i16 *tmp = from_floats((const float *)p, n / 4);
         c->ret.i = mg_pcm_write(t->pcm, tmp, n / 4 / t->channels, wait) * t->channels * 4;
+        free(tmp);
+    } else if (enc == 21 || enc == 22) {
+        /* (24 bits packed, and 32: the upper sixteen of each. Until 2026-12-29 they were taken for 16-bit samples, and were noise.) */
+        const i32 size = enc == 21 ? 3 : 4, count = n / size;
+        i16 *tmp = (i16 *)mg_alloc((size_t)(count > 0 ? count : 1) * 2);
+        i32 i;
+        for (i = 0; i < count; i++) tmp[i] = (i16)mg_rd16(p + i * size + size - 2);
+        c->ret.i = mg_pcm_write(t->pcm, tmp, count / t->channels, wait) * t->channels * size;
         free(tmp);
     } else {
         c->ret.i = mg_pcm_write(t->pcm, p, n / 2 / t->channels, wait) * t->channels * 2;
@@ -162,6 +248,10 @@ N(Audio_trackWriteFloat)
     i16 *tmp;
     c->ret.i = 0;
     if (!t || !p) return;
+    if (t->channels > 2) {
+        c->ret.i = write_down(t, p, c->args[3].i / t->channels, 4, c->args[4].z != 0) * t->channels;
+        return;
+    }
     tmp = from_floats((const float *)p, c->args[3].i);
     c->ret.i = mg_pcm_write(t->pcm, tmp, c->args[3].i / t->channels, c->args[4].z != 0) * t->channels;
     free(tmp);
@@ -251,6 +341,16 @@ N(Audio_trackHeard)
     track *t = track_of(c->args[0].i);
     c->ret.j = t ? (i64)mg_pcm_heard(t->pcm) : 0;
 }
+
+/* trackDry(id): how often it had nothing to give while it played. */
+N(Audio_trackDry)
+{
+    track *t = track_of(c->args[0].i);
+    c->ret.i = t ? (i32)mg_pcm_dry(t->pcm) : 0;
+}
+
+/* streamSounds(stream): whether something of the app's plays in that stream of Android's now, a native player too. */
+N(Audio_streamSounds) { c->ret.z = mg_audio_stream_sounds(c->args[0].i); }
 
 /* outputDelay(): how long after it is mixed the app's sound is heard, in ms; 0 while that is not known. */
 N(Audio_outputDelay)
@@ -825,6 +925,14 @@ N(Audio_voiceStop)
     mg_lock_release(&g_lock);
 }
 
+/* voicePlaying(int voice): whether it has something to be heard still, paused or not. */
+N(Audio_voicePlaying)
+{
+    mg_lock_acquire(&g_lock);
+    c->ret.z = play_of(c->args[0].i) != NULL;
+    mg_lock_release(&g_lock);
+}
+
 N(Audio_voicePause)
 {
     play *p;
@@ -893,6 +1001,8 @@ static const mg_jhle k_audio[] = {
     { "megler/Audio", "trackVolume", NULL, Audio_trackVolume },
     { "megler/Audio", "trackPosition", NULL, Audio_trackPosition },
     { "megler/Audio", "trackHeard", NULL, Audio_trackHeard },
+    { "megler/Audio", "trackDry", NULL, Audio_trackDry },
+    { "megler/Audio", "streamSounds", NULL, Audio_streamSounds },
     { "megler/Audio", "outputDelay", NULL, Audio_outputDelay },
     { "megler/Audio", "trackStream", NULL, Audio_trackStream },
     { "megler/Audio", "streamGain", NULL, Audio_streamGain },
@@ -909,6 +1019,7 @@ static const mg_jhle k_audio[] = {
     { "megler/Audio", "soundDuration", NULL, Audio_soundDuration },
     { "megler/Audio", "soundPlay", NULL, Audio_soundPlay },
     { "megler/Audio", "voiceStop", NULL, Audio_voiceStop },
+    { "megler/Audio", "voicePlaying", NULL, Audio_voicePlaying },
     { "megler/Audio", "voicePause", NULL, Audio_voicePause },
     { "megler/Audio", "voiceVolume", NULL, Audio_voiceVolume },
     { "megler/Audio", "voiceRate", NULL, Audio_voiceRate },
