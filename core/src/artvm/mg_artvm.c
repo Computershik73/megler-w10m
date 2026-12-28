@@ -1263,6 +1263,120 @@ static void trace_when_flagged(void)
     if (g_trace_ms[1] && (t = mg_thread_start(trace_main, mg_strdup(mg_fs_package()), 256u << 10, "art-trace")) != NULL) mg_thread_detach(t);
 }
 
+/*
+ * The flag say-views-<s>: every so many seconds the trees of the app's windows are said: each view's class, its name in the resources, its place in the view above it and its size, what
+ * keeps it from being seen, and its text. A thread of its own reads them while the main thread goes on, so what changes just then may be said askew. For what an app's screen lacks.
+ */
+static int g_views_s;
+static void views_flag(const char *rest, void *user)
+{
+    const int n = atoi(rest);
+    (void)user;
+    if (n >= 1 && n <= 3600) g_views_s = n;
+}
+
+static u64 view_asked(void *env, jref v, const char *name, const char *sig, const void *args)
+{
+    jref c = MG_GFN(f_r_er, FN(env, J_GetObjectClass))(env, v), m = MG_GFN(f_r_errs, FN(env, J_GetMethodID))(env, c, name, sig);
+    const char back = strrchr(sig, ')')[1];
+    u64 r = 0;
+    if (!exc(env) && m) r = call_a(env, v, m, back == '[' ? 'L' : back, args, false);
+    if (exc(env)) { exc_clear(env); r = 0; }
+    del_local(env, c);
+    return r;
+}
+static float view_float(void *env, jref v, const char *name)
+{
+    const u32 bits = (u32)view_asked(env, v, name, "()F", NULL);
+    float f;
+    memcpy(&f, &bits, sizeof(f));
+    return f;
+}
+
+static void view_said(void *env, jref v, jref group, jref text, int depth, int *left)
+{
+    static const char *const kept[3] = { "", ", INVISIBLE", ", GONE" };
+    const int seen = (int)view_asked(env, v, "getVisibility", "()I", NULL) / 4, id = (int)view_asked(env, v, "getId", "()I", NULL);
+    const float alpha = view_float(env, v, "getAlpha"), tx = view_float(env, v, "getTranslationX"), ty = view_float(env, v, "getTranslationY"), scale = view_float(env, v, "getScaleX");
+    char line[600];
+    size_t at = 0;
+    jref c = MG_GFN(f_r_er, FN(env, J_GetObjectClass))(env, v);
+    char *name = class_name_of(env, c);
+    if ((*left)-- <= 0) { free(name); return; }
+    at += mg_put(line + at, sizeof(line) - at, "views: %*s%s", depth * 2, "", name);
+    free(name);
+    if (id > 0) {
+        const u64 arg = (u32)id;
+        jref res = (jref)(mg_addr)view_asked(env, v, "getResources", "()Landroid/content/res/Resources;", NULL);
+        jref s = res ? (jref)(mg_addr)view_asked(env, res, "getResourceEntryName", "(I)Ljava/lang/String;", &arg) : NULL;
+        char *n = s ? string_chars(env, s) : NULL;
+        at += mg_put(line + at, sizeof(line) - at, " %s", n ? n : "#?");
+        free(n);
+    }
+    at += mg_put(line + at, sizeof(line) - at, " %d,%d %dx%d%s", (int)view_asked(env, v, "getLeft", "()I", NULL), (int)view_asked(env, v, "getTop", "()I", NULL), (int)view_asked(env, v, "getWidth", "()I", NULL),
+                 (int)view_asked(env, v, "getHeight", "()I", NULL), seen >= 0 && seen < 3 ? kept[seen] : "");
+    if (alpha != 1.0f) at += mg_put(line + at, sizeof(line) - at, ", alpha %.2f", (double)alpha);
+    if (tx != 0 || ty != 0) at += mg_put(line + at, sizeof(line) - at, ", moved %.0f,%.0f", (double)tx, (double)ty);
+    if (scale != 1.0f) at += mg_put(line + at, sizeof(line) - at, ", scale %.2f", (double)scale);
+    if (text && (MG_GFN(f_w_err, FN(env, J_IsInstanceOf))(env, v, text) & 0xFF)) {
+        jref t = (jref)(mg_addr)view_asked(env, v, "getText", "()Ljava/lang/CharSequence;", NULL), s = t ? (jref)(mg_addr)view_asked(env, t, "toString", "()Ljava/lang/String;", NULL) : NULL;
+        char *n = s ? string_chars(env, s) : NULL;
+        if (n && n[0]) at += mg_put(line + at, sizeof(line) - at, " \"%.60s\"", n);
+        free(n);
+    }
+    if (group && (MG_GFN(f_w_err, FN(env, J_IsInstanceOf))(env, v, group) & 0xFF)) {
+        const int n = (int)view_asked(env, v, "getChildCount", "()I", NULL);
+        int i;
+        if (n) at += mg_put(line + at, sizeof(line) - at, ", %d in it", n);
+        mg_info("%s", line);
+        for (i = 0; seen != 2 && i < n && *left > 0; i++) {
+            const u64 arg = (u32)i;
+            jref w;
+            if (MG_GFN(u32 (*)(void *, u32), FN(env, J_PushLocalFrame))(env, 32) != 0) { exc_clear(env); return; }
+            w = (jref)(mg_addr)view_asked(env, v, "getChildAt", "(I)Landroid/view/View;", &arg);
+            if (w && depth < 60) view_said(env, w, group, text, depth + 1, left);
+            MG_GFN(f_r_er, FN(env, J_PopLocalFrame))(env, NULL);
+        }
+    } else mg_info("%s", line);
+}
+
+static MG_HOSTCB void views_main(void *unused)
+{
+    void *env;
+    (void)unused;
+    mg_sleep_ns((u64)g_views_s * 1000000000);
+    if (mg_run_over() || !mg_artvm_attach("Megler views", true) || !(env = live_env())) return;
+    while (!mg_run_over()) {
+        int left = 3000, i, n;
+        jref c, m, list;
+        if (MG_GFN(u32 (*)(void *, u32), FN(env, J_PushLocalFrame))(env, 64) != 0) break;
+        c = find_class(env, "megler/ViewRoot");
+        m = c ? MG_GFN(f_r_errs, FN(env, J_GetStaticMethodID))(env, c, "roots", "()Ljava/util/ArrayList;") : NULL;
+        list = m ? (jref)(mg_addr)call_a(env, c, m, 'L', NULL, true) : NULL;
+        if (exc(env)) exc_clear(env);
+        n = list ? (int)view_asked(env, list, "size", "()I", NULL) : 0;
+        mg_info("views: %d windows (the flag say-views-%d)", n, g_views_s);
+        for (i = 0; i < n; i++) {
+            const u64 arg = (u32)i;
+            jref r = (jref)(mg_addr)view_asked(env, list, "get", "(I)Ljava/lang/Object;", &arg), v;
+            jref f = r ? MG_GFN(f_r_errs, FN(env, J_GetFieldID))(env, c, "mView", "Landroid/view/View;") : NULL;
+            if (exc(env)) exc_clear(env);
+            v = f ? (jref)(mg_addr)MG_GFN(f_w_err0, FN(env, J_GetField0))(env, r, f) : NULL;
+            if (v) view_said(env, v, find_class(env, "android/view/ViewGroup"), find_class(env, "android/widget/TextView"), 0, &left);
+        }
+        MG_GFN(f_r_er, FN(env, J_PopLocalFrame))(env, NULL);
+        mg_sleep_ns((u64)g_views_s * 1000000000);
+    }
+    mg_artvm_detach();
+}
+
+static void views_when_flagged(void)
+{
+    mg_thread *t;
+    mg_flags_each("say-views-", views_flag, NULL);
+    if (g_views_s && (t = mg_thread_start(views_main, NULL, 512u << 10, "views")) != NULL) mg_thread_detach(t);
+}
+
 static MG_HOSTCB void stuck_main(void *seconds)
 {
     mg_jvalue v;
@@ -5858,6 +5972,7 @@ static bool create_vm(void)
     HS.report = (mg_addr)mg_ld_sym(art, "MeglerHotReport");
     HS.interval = (mg_addr)mg_ld_sym(art, "MeglerHotInterval");
     trace_when_flagged();
+    views_when_flagged();
     /* The flag trace-stacks: ART's dump of its threads every 10 s, 60 times (tools/android9-art/patch-art.py, "dumper"); trace-stacks-<s>-<times>: as often as that, for a start. */
     {
         int every[2] = { mg_flag("trace-stacks") ? 10 : 0, 60 };
