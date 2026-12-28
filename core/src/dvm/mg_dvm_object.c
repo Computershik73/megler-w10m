@@ -1543,6 +1543,11 @@ bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **i
         if (idle_on) *idle_on = on;
         return false;
     }
+    /* (It has left its wait since the sampler saw it there: it does not stand.) */
+    if (main_copied && seconds > 0 && !on && !s[0].object) {
+        mg_dvm_unlock();
+        return false;
+    }
     for (t = g_threads; t; t = t->next) {
         if (t == main_thread || !t->waiting_monitor) continue;
         ++blocked;
