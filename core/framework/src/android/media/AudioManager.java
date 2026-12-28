@@ -366,10 +366,18 @@ public class AudioManager {
     @Deprecated public void setStreamMute(int s, boolean m) {}
     @Deprecated public void setStreamSolo(int s, boolean m) {}
     public boolean isVolumeFixed() { return false; }
-    public int requestAudioFocus(OnAudioFocusChangeListener l, int s, int d) { return AUDIOFOCUS_REQUEST_GRANTED; }
-    public int requestAudioFocus(AudioFocusRequest r) { return AUDIOFOCUS_REQUEST_GRANTED; }
-    public int abandonAudioFocus(OnAudioFocusChangeListener l) { return AUDIOFOCUS_REQUEST_GRANTED; }
-    public int abandonAudioFocusRequest(AudioFocusRequest r) { return AUDIOFOCUS_REQUEST_GRANTED; }
+    /* Among the app's own players (megler.AudioFocus). A listener hears on the thread this manager was made on, or the main one, unless the request says where. */
+    private final android.os.Handler mFocusHandler = new android.os.Handler(android.os.Looper.myLooper() != null ? android.os.Looper.myLooper() : android.os.Looper.getMainLooper());
+    public int requestAudioFocus(OnAudioFocusChangeListener l, int s, int d) { return megler.AudioFocus.request(l, mFocusHandler, d); }
+    public int requestAudioFocus(AudioFocusRequest r) {
+        if (r == null) throw new NullPointerException("Illegal null AudioFocusRequest");
+        return megler.AudioFocus.request(r.getOnAudioFocusChangeListener(), r.getOnAudioFocusChangeListenerHandler() != null ? r.getOnAudioFocusChangeListenerHandler() : mFocusHandler, r.getFocusGain());
+    }
+    public int abandonAudioFocus(OnAudioFocusChangeListener l) { return megler.AudioFocus.abandon(l); }
+    public int abandonAudioFocusRequest(AudioFocusRequest r) {
+        if (r == null) throw new IllegalArgumentException("Illegal null AudioFocusRequest");
+        return megler.AudioFocus.abandon(r.getOnAudioFocusChangeListener());
+    }
     public int getRingerMode() { return RINGER_MODE_NORMAL; }
     public void setRingerMode(int m) {}
     /* Android's hidden ringer mode as the system's own screens read it: the phone's, normal, as getRingerMode says. It said
@@ -662,7 +670,7 @@ public class AudioManager {
     public static int releaseAudioPatch(android.media.AudioPatch p0) { return 0; }
     public static void setPortIdForMicrophones(java.util.ArrayList p0) {}
     public static void setRttEnabled(boolean p0) {}
-    public int abandonAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, android.media.AudioAttributes p1) { return 0; }
+    public int abandonAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, android.media.AudioAttributes p1) { return abandonAudioFocus(p0); }
     public void abandonAudioFocusForCall() {}
     public int abandonAudioFocusForTest(android.media.AudioFocusRequest p0, java.lang.String p1) { return 0; }
     public void addAssistantServicesUids(int[] p0) {}
@@ -821,7 +829,7 @@ public class AudioManager {
     public void removeOnStreamAliasingChangedListener(java.lang.Runnable p0) {}
     public boolean removePreferredDeviceForStrategy(android.media.audiopolicy.AudioProductStrategy p0) { return false; }
     public int requestAudioFocus(android.media.AudioFocusRequest p0, android.media.audiopolicy.AudioPolicy p1) { return 0; }
-    public int requestAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, android.media.AudioAttributes p1, int p2, int p3) { return 0; }
+    public int requestAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, android.media.AudioAttributes p1, int p2, int p3) { return requestAudioFocus(p0, STREAM_MUSIC, p2); }
     public int requestAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, android.media.AudioAttributes p1, int p2, int p3, android.media.audiopolicy.AudioPolicy p4) { return 0; }
     public void requestAudioFocusForCall(int p0, int p1) {}
     public int requestAudioFocusForTest(android.media.AudioFocusRequest p0, java.lang.String p1, int p2, int p3) { return 0; }
