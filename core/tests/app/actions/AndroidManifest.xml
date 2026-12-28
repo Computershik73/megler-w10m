@@ -20,6 +20,8 @@
             </intent-filter>
             <meta-data android:name="android.app.searchable" android:resource="@xml/searchable" />
         </activity>
+        <activity android:name=".Kept" />
+        <activity android:name=".Kept$Small" android:theme="@android:style/Theme.Material.Light.Dialog" />
         <provider android:name=".Recent" android:authorities="megler.test.actions.recent" android:exported="false" />
     </application>
 </manifest>

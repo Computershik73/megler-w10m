@@ -2108,6 +2108,34 @@ public final class AppRunner {
         if (mouse) pointerAgain();
     }
 
+    /**
+     * A key or a touch the app itself sends to its own windows (android.app.Instrumentation, InputManager.injectInputEvent), on the main thread, after what came before it: whether
+     * something took it.
+     */
+    public static boolean sent(android.view.InputEvent e) {
+        movesDispatched();
+        ViewRoot.imeKeysNow();
+        if (e instanceof KeyEvent) {
+            final KeyEvent k = (KeyEvent) e;
+            final ViewRoot r = ViewRoot.top();
+            final Activity a = top();
+            /* (Back in the activity's own window as the shell's: to whom the window's dispatcher knows, else as both of the key's events.) */
+            if (k.getKeyCode() == KeyEvent.KEYCODE_BACK && r != null && a != null && r.getView() == a.getWindow().peekDecorView()) {
+                if (k.getAction() == KeyEvent.ACTION_UP && !k.isCanceled()) a.meglerBack();
+                return true;
+            }
+            return ViewRootDispatch.key(k);
+        }
+        final MotionEvent m = (MotionEvent) e;
+        if (m.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER) && !hovers(m)) return ViewRoot.dispatchTouch(m);
+        final Activity a = top();
+        return a != null && (m.isFromSource(android.view.InputDevice.SOURCE_CLASS_TRACKBALL) ? a.dispatchTrackballEvent(m) : a.dispatchGenericMotionEvent(m));
+    }
+    private static boolean hovers(MotionEvent m) {
+        final int a = m.getActionMasked();
+        return a == MotionEvent.ACTION_HOVER_ENTER || a == MotionEvent.ACTION_HOVER_MOVE || a == MotionEvent.ACTION_HOVER_EXIT || a == MotionEvent.ACTION_SCROLL;
+    }
+
     static final class ViewRootDispatch {
         /** A key to the window keys go to, or to the top activity where no window took it: whether it was handled. */
         static boolean key(KeyEvent e) {

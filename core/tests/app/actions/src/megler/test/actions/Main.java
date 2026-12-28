@@ -263,6 +263,7 @@ public class Main extends Activity {
         drags();
         menus();
         searches();
+        kept();
         taps();
         main.postDelayed(this::run, 500);
     }
@@ -595,6 +596,17 @@ public class Main extends Activity {
         picture("search");
         step("search-dialog-sent", () -> { final Bundle data = new Bundle(); data.putString("from", "the dialog"); manager.stopSearch(); triggerSearch("one more", data); },
             () -> first(same("sent", "android.intent.action.SEARCH one more of one more with the dialog;", Found.heard), (Boolean) shown.invoke(manager) ? "the dialog gone" : null, same("told of", 2, gone[0])));
+    }
+    /** An activity made again with its dialog and its fragments, the keys and the touches an app sends itself, and what a touch does to a screen that looks like a dialog (Kept). */
+    private void kept() {
+        step("dialog-shown", () -> { Kept.heard.setLength(0); Kept.made = 0; startActivity(new android.content.Intent(this, Kept.class)); },
+            () -> Kept.now == null || !Kept.now.dialogShown() ? "the dialog" : same("heard", " made Ann ready Ann", Kept.heard));
+        step("dialog-kept", () -> { Kept.now.field().setText("half"); Kept.now.field().setSelection(4); Kept.now.recreate(); },
+            () -> first(same("made", 2, Kept.made), Kept.now.dialogShown() ? null : "the dialog", same("written", "half", Kept.now.field().getText()), same("heard", " made Ann ready Ann again made Ann ready Ann", Kept.heard)));
+        step("fragments-kept", () -> {}, () -> same("the fragments", "the same, made 1, here true; within saved in true", Kept.now.fragments()));
+        step("keys-sent", () -> { Kept.heard.setLength(0); Kept.now.field().requestFocus(); Kept.now.keys(); },
+            () -> first(same("sent", "refused, written half Hi5, then the dialog gone, then finishing true", Kept.sent), same("heard", " cancelled over", Kept.heard)));
+        step("dialog-screen-touched", () -> { Kept.Small.said = null; startActivity(new android.content.Intent(this, Kept.Small.class)); }, () -> same("touched", "within it there/there, beside it there/gone", Kept.Small.said));
     }
     private int R(String kind, String name) { return getResources().getIdentifier(name, kind, getPackageName()); }
 
