@@ -4783,7 +4783,7 @@ static MG_HOSTCB void hot_main(void *arg)
                 art_wait = kind;
                 wait_since = kind ? at : 0;
                 wait_said = false;
-            } else if (kind && !wait_said && stuck_said < 3 && at - wait_since >= STUCK_AFTER_NS) {
+            } else if (kind && !wait_said && stuck_said < 6 && at - wait_since >= STUCK_AFTER_NS) {      /* (Six times a run: the wait an app never leaves may come after some that it did.) */
                 wait_said = true;
                 stuck_said++;
                 mg_artvm_stuck_say((int)((at - wait_since) / 1000000000ull));
