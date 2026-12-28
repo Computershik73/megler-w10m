@@ -48,6 +48,7 @@
 #   MEGLER_ANDROID_SDK  an Android SDK with build-tools 29.0.3 and
 #                          platforms/android-29 (the user's Documents folder)
 #   MEGLER_INTEGRITY_TOOLS  1: the integrity tools in the framework; unset (or 0): not
+#   MEGLER_TEST_TOOLS       1: megler.Monkey in the framework, for the tests; unset (or 0): not
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FW="$ROOT/core/framework"
@@ -73,10 +74,13 @@ if [ "$INTEGRITY" = 0 ]; then
   for f in megler/IntegrityProfile.java megler/KeyboxAttestation.java; do LEAVE_OUT+=(--leave-out "$f"); done
   INTEGRITY_SAID="without the integrity tools (MEGLER_INTEGRITY_TOOLS=1 has them)"
 fi
+# megler.Monkey, which tries an app's buttons for the tests (the flag monkey): MEGLER_TEST_TOOLS=1 has it, a package never.
+TEST_TOOLS=${MEGLER_TEST_TOOLS:-0}
+[ "$TEST_TOOLS" = 1 ] || LEAVE_OUT+=(--leave-out megler/Monkey.java)
 [ -x "$JDK/bin/javac" ] || [ -f "$JDK/bin/javac.exe" ] || { echo "no javac in $JDK (MEGLER_JDK)" >&2; exit 1; }
 [ -f "$D8" ] && [ -f "$LIB" ] || { echo "no build-tools/$BUILD_TOOLS/lib/d8.jar or platforms/$PLATFORM/android.jar in $SDK (MEGLER_ANDROID_SDK)" >&2; exit 1; }
 
-if [ "$FORCE" = 0 ] && [ -f "$DEX" ] && [ "$(cat "$OUT/integrity-tools" 2> /dev/null)" = "$INTEGRITY" ] \
+if [ "$FORCE" = 0 ] && [ -f "$DEX" ] && [ "$(cat "$OUT/integrity-tools" 2> /dev/null)" = "$INTEGRITY" ] && [ "$(cat "$OUT/test-tools" 2> /dev/null || echo 0)" = "$TEST_TOOLS" ] \
    && [ -z "$(find "$FW/src" "$FW/gen-src" "$FW/stubs" "$OVERLAY" "$0" "$ROOT/tools/framework-sources.py" -newer "$DEX" -type f -print -quit)" ]; then
   echo "build/framework/megler-framework.dex is newer than its sources ($(( $(wc -c < "$DEX" | tr -d " ") / 1024 )) KB), $INTEGRITY_SAID"
   exit 0
@@ -84,7 +88,7 @@ fi
 
 mkdir -p "$OUT"
 # (Until this build has made its DEX files, none here says which way it was built.)
-rm -f "$OUT/integrity-tools"
+rm -f "$OUT/integrity-tools" "$OUT/test-tools"
 rm -rf "$OUT/stubs" "$OUT/classes" "$OUT/dex"
 mkdir -p "$OUT/stubs" "$OUT/classes" "$OUT/dex"
 # javac is a Windows program: it is given the lists as files, with drive letters and forward slashes.
@@ -146,3 +150,4 @@ if [ -x "$DEXDUMP" ] && [ -f "$SDKJAR" ]; then
       rm -f "$OUT"/megler-framework*.dex; exit 1; }
 fi
 echo "$INTEGRITY" > "$OUT/integrity-tools"
+echo "$TEST_TOOLS" > "$OUT/test-tools"

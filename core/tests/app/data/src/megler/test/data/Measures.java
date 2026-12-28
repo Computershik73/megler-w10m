@@ -150,8 +150,8 @@ final class Measures {
         is(bad, "two flags", "4 8", places(flags, null));
         is(bad, "a thumb of a colour", "4", places(thumb, null));
         is(bad, "a thumb of a colour, one glyph", "4", places(thumb, new float[] { 20, 0, 0, 0 }));
-        is(bad, "a thumb and its colour, two glyphs", "2 4", places(thumb, new float[] { 20, 0, 20, 0 }));
-        is(bad, "a flag drawn as two letters", "2 4", places(flags.substring(0, 4), new float[] { 9, 0, 9, 0 }));
+        is(bad, "a thumb and its colour, two glyphs: one character all the same", "4", places(thumb, new float[] { 20, 0, 20, 0 }));
+        is(bad, "a flag drawn as two letters: one, too", "4", places(flags.substring(0, 4), new float[] { 9, 0, 9, 0 }));
         is(bad, "two words", "1 2 3 4 5", places("ab cd", new float[] { 1, 1, 1, 1, 1 }));
     }
 

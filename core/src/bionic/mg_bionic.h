@@ -235,6 +235,8 @@ typedef struct mg_gthread {
     void *altstack_sp;
     u32 altstack_size;
     volatile i32 altstack_in;
+    /* The thread it is telling of a signal just now (mg_libc_misc.c, sig_kick). */
+    struct mg_gthread *sig_kicks;
     /* The look it makes for signals next is that of a thread stopped in the middle of the app's code (mg_libc_misc.c, signals_interrupted). */
     bool sig_cut;
     /* Signals sent to the thread (mg_libc_misc.c, "signals"). */
@@ -330,8 +332,13 @@ u32 mg_pthread_stack_cap(void);
 void mg_pthread_set_stack_lazy(u32 kb);
 u32 mg_pthread_stack_lazy(void);
 size_t mg_pthread_stack_cap_said(char *out, size_t cap);
+/* From how many threads alive on a new one gets a smaller stack, 0 for never (mg_pthread.c, stack_of_many; the flag many-threads-<N>). */
+void mg_pthread_set_many(u32 n);
+u32 mg_pthread_many(void);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);
+/* How many threads have one. */
+i32 mg_gthreads_alive(void);
 void mg_gthread_release_tid(i32 tid);
 /* What the runtime does as a thread the layer started ends (the host's end hook, mg_thread_set_end_hook, is the records'). */
 void mg_gthread_set_runtime_end(void (*fn)(void));
@@ -450,6 +457,8 @@ static inline bool mg_signals_sent(const mg_gthread *t)
 {
     return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0;
 }
+/* How many threads were stopped in the middle of the app's code for a signal they no longer had (for the tests and the log). */
+u32 mg_signals_late(void);
 /* Whether the calling thread (`t`) has something to look at (mg_signals_check). */
 static inline bool mg_signals_ready(const mg_gthread *t)
 {

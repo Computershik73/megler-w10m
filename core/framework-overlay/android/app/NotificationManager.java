@@ -400,7 +400,7 @@ public class NotificationManager {
     public int getAutomaticZenRuleState(java.lang.String p0) { return 0; }
     public java.util.Map getAutomaticZenRules() { return new java.util.HashMap(); }
     public int getBubblePreference() { return 0; }
-    public android.app.NotificationManager.Policy getConsolidatedNotificationPolicy() { return null; }
+    public android.app.NotificationManager.Policy getConsolidatedNotificationPolicy() { return getNotificationPolicy(); }
     public android.service.notification.ZenPolicy getDefaultZenPolicy() { return null; }
     public android.content.ComponentName getEffectsSuppressor() { return null; }
     public java.util.List getEnabledNotificationListenerPackages() { return new java.util.ArrayList(); }

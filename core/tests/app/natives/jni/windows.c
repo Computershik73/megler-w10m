@@ -398,7 +398,9 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_textureLock(JNIEnv *e
         }
         post = ANativeWindow_unlockAndPost(win);
     }
-    snprintf(text, sizeof(text), "%dx%d stride=%d format=%d geometry=%d rc=%d post=%d", buffer.width, buffer.height, buffer.stride, buffer.format, geometry, rc, post);
+    /* (The window says its own size still, whatever its buffers are: ijkplayer asks it for the size its pictures are to have, issue #165.) */
+    snprintf(text, sizeof(text), "%dx%d stride=%d format=%d geometry=%d rc=%d post=%d window=%dx%d", buffer.width, buffer.height, buffer.stride, buffer.format, geometry, rc, post,
+             ANativeWindow_getWidth(win), ANativeWindow_getHeight(win));
     ANativeWindow_release(win);
     return (*env)->NewStringUTF(env, text);
 }

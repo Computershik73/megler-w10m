@@ -27,6 +27,10 @@ final class Chooser {
     static AlertDialog sShown;
 
     static void show(Activity over, List<Resolver.Target> targets, boolean always, Chosen chosen, Runnable closed) {
+        show(over, targets, always, Words.of("Open with"), null, Words.of("Windows' browser"), chosen, closed);
+    }
+    /** With a head of its own, and what Windows' line and the one under it say (null: "Windows"). */
+    static void show(Activity over, List<Resolver.Target> targets, boolean always, String head, String windows, String under, Chosen chosen, Runnable closed) {
         boolean night = (over.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                         == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         int theme = night ? android.R.style.Theme_DeviceDefault_Dialog_Alert : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
@@ -56,10 +60,10 @@ final class Chooser {
             LinearLayout texts = new LinearLayout(over);
             texts.setOrientation(LinearLayout.VERTICAL);
             TextView name = new TextView(over);
-            name.setText(t.label());
+            name.setText(t.windows() && windows != null ? windows : t.label());
             name.setTextSize(16);
             texts.addView(name);
-            String second = t.windows() ? Words.of("Windows' browser") : sameLabel(targets, t) ? t.pkg : null;
+            String second = t.windows() ? under : sameLabel(targets, t) ? t.pkg : null;
             if (second != null) {
                 TextView sub = new TextView(over);
                 sub.setText(second);
@@ -95,7 +99,7 @@ final class Chooser {
         }
         ScrollView scroll = new ScrollView(over);
         scroll.addView(list);
-        AlertDialog.Builder b = new AlertDialog.Builder(over, theme).setTitle(Words.of("Open with")).setView(scroll);
+        AlertDialog.Builder b = new AlertDialog.Builder(over, theme).setTitle(head).setView(scroll);
         if (always) {
             b.setNegativeButton(Words.of("Just once"), null);
             b.setPositiveButton(Words.of("Always"), null);

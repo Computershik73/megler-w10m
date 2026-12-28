@@ -532,7 +532,7 @@ public class Resources {
             if (e == null) return false;
             out.resourceId = id;
             out.changingConfigurations = 0;
-            out.assetCookie = (id >>> 24) == 1 ? 1 : 0;
+            out.assetCookie = AssetManager.meglerCookie(id >>> 24);
             out.sourceResourceId = id;
             if (e.complex()) { out.type = TypedValue.TYPE_NULL; out.data = 0; out.string = null; out.density = e.density; return true; }
             t.value(e, out);
@@ -671,6 +671,8 @@ public class Resources {
                 v.type = TypedValue.TYPE_INT_COLOR_ARGB8;
                 v.string = null;
             }
+            // (Words are not broken at hyphens unless an app asks: Android's own since Android 10, where Android 9's styles of text views say NORMAL.)
+            if (t == sFramework && name == android.R.attr.hyphenationFrequency) v.data = android.text.Layout.HYPHENATION_FREQUENCY_NONE;
             b.put(name, v.type, v.data, v.string, v.density);
         }
         cache.put(id, b);

@@ -68,7 +68,10 @@ public class Process {
          * libc++ abort, and Bilibili concept, killed by its own crash reporter, ended with status 134, issue #141. Where
          * another of the app's processes asks, halt ends that one, and the app goes on.)
          */
-        if (myPid() == 4242) megler.Native.killing();
+        if (myPid() == 4242) {
+            megler.Installs.settle();   // (an APK the app has just handed over to be installed: its own update, as a rule)
+            megler.Native.killing();
+        }
         Runtime.getRuntime().halt(0);
     }
     /* when the process started: the first use of this class, early in the app's start */

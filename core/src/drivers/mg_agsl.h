@@ -36,6 +36,13 @@ typedef struct mg_agsl mg_agsl;
 mg_agsl *mg_agsl_new(const char *src, char *err, size_t cap);
 void mg_agsl_free(mg_agsl *s);
 
+/*
+ * The same program once more, with its uniforms and inputs as they are now: what is set in either from now on the other does
+ * not see. The code and an input's pixels are shared, an input program is copied with it. What an effect keeps of a shader
+ * (RenderEffect.createRuntimeShaderEffect). NULL: no memory, or inputs nested too deep.
+ */
+mg_agsl *mg_agsl_copy(const mg_agsl *s);
+
 /* What a name is in the program. */
 enum { MG_AGSL_NONE = 0, MG_AGSL_FLOAT = 1, MG_AGSL_INT = 2, MG_AGSL_COLOR = 3, MG_AGSL_SHADER = 4 };
 int mg_agsl_kind(const mg_agsl *s, const char *name);
@@ -60,6 +67,9 @@ bool mg_agsl_child_image(mg_agsl *s, const char *name, const u32 *px, int w, int
                          int tile_x, int tile_y, bool filter, const float *inv);
 bool mg_agsl_child_shader(mg_agsl *s, const char *name, mg_agsl *child, const float *inv);
 bool mg_agsl_child_none(mg_agsl *s, const char *name);
+
+/* How many nanoseconds a pixel takes it on this device, by its last runs and its copies'; 0 before the first. */
+float mg_agsl_cost(const mg_agsl *s);
 
 /* A number that changes whenever a uniform or an input of it, or of the programs it reads, does: for a cache of renders. */
 u64 mg_agsl_serial(const mg_agsl *s);

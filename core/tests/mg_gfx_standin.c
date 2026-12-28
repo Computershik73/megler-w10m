@@ -600,7 +600,8 @@ static MEGLER_CB void s_save_layer_paint(void *user, void *canvas, const float *
 
 /*
  * A layer blurred as it is put on: its own pixels, transparent to begin with, the size of the canvas's, in which what follows
- * is drawn until the restore (s_restore, blur_put). Without memory for it, a plain layer.
+ * is drawn until the restore (s_restore, blur_put), outside the clip too as far as the blur carries it in. Without memory for
+ * it, a plain layer.
  */
 static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *bounds, int alpha, float radius_x, float radius_y, bool clamp)
 {
@@ -609,9 +610,20 @@ static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *b
     sstate *s;
     u8 *own;
     double det, radius = ((radius_x > 0 ? radius_x : 0) + (radius_y > 0 ? radius_y : 0)) / 2;
-    i32 box[4];
+    i32 box[4], reach;
     s_save(user, canvas);
     s = state(v);
+    det = fabs((double)s->m[0] * s->m[4] - (double)s->m[1] * s->m[3]);
+    s->sigma = radius > 0 && radius < 1e6 ? (0.57735 * radius + 0.5) * (det > 0 ? sqrt(det) : 1) : 0;
+    if (s->sigma > 250) s->sigma = 250;
+    if (s->clip[2] > s->clip[0] && s->clip[3] > s->clip[1]) {
+        reach = (i32)ceil(3 * s->sigma) + 1;
+        s->clip[0] = s->clip[0] > reach ? s->clip[0] - reach : 0;
+        s->clip[1] = s->clip[1] > reach ? s->clip[1] - reach : 0;
+        s->clip[2] = s->clip[2] + reach < v->w ? s->clip[2] + reach : v->w;
+        s->clip[3] = s->clip[3] + reach < v->h ? s->clip[3] + reach : v->h;
+        s->cuts = 0;
+    }
     if (bounds) {
         pixel_box(s->m, bounds[0], bounds[1], bounds[2], bounds[3], box);
         clip_to(s, box);
@@ -623,9 +635,6 @@ static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *b
         s->alpha = mul255(s->alpha, (u32)alpha);
         return;
     }
-    det = fabs((double)s->m[0] * s->m[4] - (double)s->m[1] * s->m[3]);
-    s->sigma = radius > 0 && radius < 1e6 ? (0.57735 * radius + 0.5) * (det > 0 ? sqrt(det) : 1) : 0;
-    if (s->sigma > 250) s->sigma = 250;
     s->clamp = clamp;
     s->layer_alpha = (u32)alpha;
     s->under = v->px;
@@ -667,7 +676,7 @@ static u32 blur_pixel(const double *c)
 }
 
 /*
- * A blurred layer's restore: its pixels within its box (the clip at its save) blurred, across and then down, what lies beyond
+ * A blurred layer's restore: its pixels within its box (s_save_layer_blur) blurred, across and then down, what lies beyond
  * the box transparent or, with `clamp`, the box's edge; then laid over the pixels under it by its alpha, as far as the clip
  * outside it lets them be drawn.
  */
@@ -1650,14 +1659,22 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
 
 static float advance_of(const megler_gfx_paint *p) { return (0.6f + p->letter_spacing) * p->text_size * p->text_scale_x; }
 static float box_width(const megler_gfx_paint *p) { return 0.5f * p->text_size * p->text_scale_x; }
-static bool inked(u16 unit) { return unit > 0x20 && unit != 0xA0; }
+/* (A soft hyphen within a word is nothing, as in every font, and so is a space without width that does not end a line: Android fills the place of what an ellipsis stands for with those.) */
+static bool nothing(u16 unit) { return unit == 0xAD || unit == 0xFEFF; }
+static bool inked(u16 unit) { return unit > 0x20 && unit != 0xA0 && !nothing(unit); }
+/* How many of the units take room. */
+static int taking(const uint16_t *text, int count)
+{
+    int i, n = 0;
+    for (i = 0; i < count; i++) n += !text || !nothing(text[i]);
+    return n;
+}
 
 static MEGLER_CB float s_text_measure(void *user, const uint16_t *text, int count, const megler_gfx_paint *paint, void *typeface)
 {
     (void)user;
-    (void)text;
     (void)typeface;
-    return count > 0 ? (float)count * advance_of(paint) : 0;
+    return count > 0 ? (float)taking(text, count) * advance_of(paint) : 0;
 }
 
 /* (No font here has the last characters of the first private area.) */
@@ -1696,9 +1713,9 @@ static MEGLER_CB void s_text_bounds(void *user, const uint16_t *text, int count,
         }
     out[0] = out[1] = out[2] = out[3] = 0;
     if (first < 0) return;
-    out[0] = (float)first * advance_of(paint);
+    out[0] = (float)taking(text, first) * advance_of(paint);
     out[1] = -0.7f * paint->text_size;
-    out[2] = (float)last * advance_of(paint) + box_width(paint);
+    out[2] = (float)taking(text, last) * advance_of(paint) + box_width(paint);
 }
 
 static bool spacing(u16 unit) { return unit == ' ' || unit == '\t' || unit == '\n'; }
@@ -1731,9 +1748,8 @@ static MEGLER_CB void s_text_widths(void *user, const uint16_t *text, int count,
 {
     int i;
     (void)user;
-    (void)text;
     (void)typeface;
-    for (i = 0; i < count; i++) out[i] = advance_of(paint);
+    for (i = 0; i < count; i++) out[i] = text && nothing(text[i]) ? 0 : advance_of(paint);
 }
 
 static MEGLER_CB void s_draw_text(void *user, void *canvas, const uint16_t *text, int count, float x, float y, const megler_gfx_paint *paint, void *typeface,
@@ -1741,16 +1757,18 @@ static MEGLER_CB void s_draw_text(void *user, void *canvas, const uint16_t *text
 {
     if (canvas) pend_out((scanvas *)canvas);
     scanvas *v = (scanvas *)canvas;
-    float advance = advance_of(paint), width = (float)count * advance;
+    float advance = advance_of(paint), width = (float)taking(text, count) * advance;
     spoints p;
-    int i;
+    int i, k = 0;
     (void)user;
     (void)typeface;
     if (paint->text_align == MEGLER_GFX_ALIGN_CENTER) x -= width / 2;
     else if (paint->text_align == MEGLER_GFX_ALIGN_RIGHT) x -= width;
     memset(&p, 0, sizeof(p));
-    for (i = 0; i < count; i++)
-        if (inked(text[i])) points_rect(&p, x + (float)i * advance, y - 0.7f * paint->text_size, x + (float)i * advance + box_width(paint), y);
+    for (i = 0; i < count; i++) {
+        if (inked(text[i])) points_rect(&p, x + (float)k * advance, y - 0.7f * paint->text_size, x + (float)k * advance + box_width(paint), y);
+        k += !nothing(text[i]);
+    }
     mask_fill(v, &p, MEGLER_GFX_WINDING);
     if (shaded(shader)) mask_shade(v, paint, (const sshader *)shader);
     else mask_paint(v, source_of(v, paint, (const sshader *)shader), paint->blend);
@@ -1761,16 +1779,17 @@ static MEGLER_CB void s_draw_text(void *user, void *canvas, const uint16_t *text
 static MEGLER_CB bool s_text_path(void *user, const uint16_t *text, int count, float x, float y, const megler_gfx_paint *paint, void *typeface,
                                   megler_gfx_write write, void *sink)
 {
-    float advance = advance_of(paint), width = (float)count * advance;
-    int i;
+    float advance = advance_of(paint), width = (float)taking(text, count) * advance;
+    int i, k = 0;
     (void)user;
     (void)typeface;
     if (paint->text_align == MEGLER_GFX_ALIGN_CENTER) x -= width / 2;
     else if (paint->text_align == MEGLER_GFX_ALIGN_RIGHT) x -= width;
     for (i = 0; i < count; i++) {
-        float l = x + (float)i * advance, r = l + box_width(paint), t = y - 0.7f * paint->text_size;
+        float l = x + (float)k * advance, r = l + box_width(paint), t = y - 0.7f * paint->text_size;
         float figure[] = { MEGLER_GFX_PATH_MOVE, l, t, MEGLER_GFX_PATH_LINE, r, t, MEGLER_GFX_PATH_LINE, r, y, MEGLER_GFX_PATH_LINE, l, y, MEGLER_GFX_PATH_CLOSE };
         if (inked(text[i]) && !write(sink, figure, sizeof(figure))) return false;
+        k += !nothing(text[i]);
     }
     return true;
 }

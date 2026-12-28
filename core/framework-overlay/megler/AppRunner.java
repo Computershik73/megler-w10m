@@ -510,6 +510,12 @@ public final class AppRunner {
         } else {
             launch(activityClass, main, null, -1, launcher, null, SHELL_REFERRER);
         }
+        /* (For the tests: megler.Monkey, which no package has.) */
+        if (Native.flag("monkey")) try {
+            java.lang.reflect.Method m = Class.forName("megler.Monkey").getDeclaredMethod("start");
+            m.setAccessible(true);
+            m.invoke(null);
+        } catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "the flag monkey is on, and megler.Monkey is not in this build"); }
         Looper.loop();
     }
     public static Application application() { return sApp; }
@@ -723,7 +729,7 @@ public final class AppRunner {
         CharSequence hosted = HostedApps.label(c);
         if (hosted != null) return hosted;
         try { if (Manifest.appLabel != 0) return c.getResources().getText(Manifest.appLabel); } catch (Exception e) {}
-        return Native.packageName();
+        return Manifest.appLabelText != null ? Manifest.appLabelText : Native.packageName();
     }
     /*
      * Who starts the activity the shell starts for the user's tap on the app's tile, as Activity.getReferrer says it. On
@@ -1087,6 +1093,8 @@ public final class AppRunner {
         // (an app that takes GET_CONTENT itself, a file manager, asks the system's when it wants a file); and before Google
         // Play services', whose own photo picker an app may name.
         if (Pickers.start(from instanceof Activity ? (Activity) from : top(), i, request)) return;
+        // What the app shares, as a rule from Intent.createChooser (megler.Share): "Share with", or Windows' share sheet.
+        if (Share.start(from, i, request)) return;
         // Android's account chooser (AccountManager.newChooseAccountIntent), over the app.
         if (AccountPicker.start(from, i, request)) return;
         // An activity of Google Play services, which this app hosts (megler.MicroG.activity): it runs here, in GmsCore's class
@@ -1168,11 +1176,6 @@ public final class AppRunner {
             if (s.startsWith("market://")) s = "https://play.google.com/store/apps/" + s.substring(9);
             if (BrowserTab.takes(i)) { tab(from, i, request); return; }
             Native.openUrl(s);
-            return;
-        }
-        if (Intent.ACTION_SEND.equals(action)) {
-            String text = i.getStringExtra(Intent.EXTRA_TEXT);
-            if (text != null) Native.share(text);
             return;
         }
         // The phone's mail or messages app as a category of MAIN names it (Intent.CATEGORY_APP_EMAIL, APP_MESSAGING): Windows'

@@ -1478,6 +1478,29 @@ public class Main extends Activity {
             detail = "cookie=" + cookie + " package=" + pkg;
             return cookie != 0 && getPackageName().equals(pkg);
         });
+        // The file a resource's value names, opened by the cookie the value says, as Bilibili's theme library reads a colour that is
+        // a file (issue #164): the platform's text colour of a check box, a theme's attribute, and a colour of the app's own.
+        step("value-cookies", () -> {
+            android.util.TypedValue its = new android.util.TypedValue(), own = new android.util.TypedValue();
+            new android.view.ContextThemeWrapper(this, android.R.style.Theme_Material).getTheme().resolveAttribute(android.R.attr.textColorPrimaryDisableOnly, its, true);
+            getResources().getValue(R.color.states_own, own, true);
+            StringBuilder s = new StringBuilder();
+            boolean ok = its.assetCookie != own.assetCookie;
+            for (android.util.TypedValue v : new android.util.TypedValue[] { its, own }) {
+                String name = null;
+                try (android.content.res.XmlResourceParser p = getAssets().openXmlResourceParser(v.assetCookie, v.string.toString())) {
+                    for (int ev = p.next(); ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT && name == null; ev = p.next()) if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) name = p.getName();
+                } catch (java.io.IOException e) { name = e.toString(); }
+                int bytes = 0;
+                try (java.io.InputStream in = (java.io.InputStream) android.content.res.AssetManager.class.getMethod("openNonAsset", int.class, String.class)
+                        .invoke(getAssets(), v.assetCookie, v.string.toString())) { bytes = in.available(); }
+                catch (java.lang.reflect.InvocationTargetException e) { name += ", " + e.getCause(); }
+                s.append(v.assetCookie).append(' ').append(v.string).append(' ').append(name).append(' ').append(bytes).append("; ");
+                ok &= "selector".equals(name) && bytes > 0;
+            }
+            detail = s.toString();
+            return ok;
+        });
         // A large asset the APK deflates, read through AssetManager.open as it is inflated (not whole into an array first):
         // every byte as made, available() what is left, and the bytes after a mark read again after reset().
         step("big-asset", () -> {
@@ -2722,6 +2745,16 @@ public class Main extends Activity {
         });
         // Typeface.Builder(String path), added in Android 8: loads the same font face as Builder(File), throws on null,
         // and falls back when the file is absent.
+        /* A family's name is one typeface, which apps compare: the default for one Android has not; and bold is 300 more than the family's own weight. */
+        step("typeface-families", () -> {
+            final android.graphics.Typeface medium = android.graphics.Typeface.create("sans-serif-medium", 0), bold = android.graphics.Typeface.create(medium, android.graphics.Typeface.BOLD);
+            detail = (android.graphics.Typeface.create("serif", 0) == android.graphics.Typeface.SERIF) + " " + (android.graphics.Typeface.create("monospace", 0) == android.graphics.Typeface.MONOSPACE) + " "
+                + (android.graphics.Typeface.create((String) null, 0) == android.graphics.Typeface.DEFAULT) + " " + (android.graphics.Typeface.create("nobody's", 0) == android.graphics.Typeface.DEFAULT) + " "
+                + (android.graphics.Typeface.create("sans-serif-medium", 0) == medium) + " " + (android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD) == android.graphics.Typeface.DEFAULT_BOLD)
+                + "; " + medium.getWeight() + " " + bold.getWeight() + " " + android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.BOLD).getWeight() + " "
+                + android.graphics.Typeface.create(bold, android.graphics.Typeface.BOLD_ITALIC).getWeight() + " " + android.graphics.Typeface.DEFAULT_BOLD.getWeight();
+            return "true true true true true true; 500 800 600 800 700".equals(detail);
+        });
         step("typeface-path", () -> {
             java.io.File font = new java.io.File("/system/fonts/ComingSoon.ttf");
             android.graphics.Typeface byPath = new android.graphics.Typeface.Builder(font.getPath()).build();
@@ -3349,6 +3382,12 @@ public class Main extends Activity {
             detail = "apk=" + apkMapped + " javacore in /system=" + systemLib + " in the app's folder=" + foreign;
             return apkMapped && systemLib && !foreign;
         });
+        step("runtime-library-file", this::runtimeLibraryFile);
+        step("shared-memory", () -> (detail = NeverNull.memory()).equals("8192 12345678 true 8192; ReadOnlyBufferException; true ErrnoException 7; 8192 12345678; IllegalStateException IllegalStateException 7 IllegalArgumentException; "
+                + "100 [0, 1, 2, 3] 11 2[2, 3] 87 IOException"));
+        step("bundle-stream", () -> (detail = NeverNull.bundle()).equals("5 [1, 1099511627776] a <b> & \"c\""));
+        step("never-null", () -> (detail = NeverNull.others(this)).equals("devices 1[1,2][3,4] true /storage true ru_RU ru-RU 1truenull true InvocationTargetException"));
+        step("own-renderer", () -> (detail = NeverNull.renderer()).equals("0 204060"));
         step("apk-optimization", () -> {
             Object info = Class.forName("dalvik.system.ApplicationRuntime")
                     .getMethod("getBaseApkOptimizationInfo").invoke(null);
@@ -7031,13 +7070,32 @@ public class Main extends Activity {
      * and not H.265 (core/tests/mg_codec_standin.c), and those of plain sound, the telephone's and FLAC, which are
      * Megler's own. They are listed every way the list is asked for, one is found for a
      * film's format, one is made by its type, and asking for H.265 is the IOException Android throws when there is none.
+     * Each is there by a name of before Android 10 too, an alias right behind it, and is made by that as well: ijkplayer takes no
+     * decoder whose name begins otherwise (issue #165).
      */
     private void codecs() {
         step("codecs", () -> {
             int count = android.media.MediaCodecList.getCodecCount();
             android.media.MediaCodecList list = new android.media.MediaCodecList(android.media.MediaCodecList.ALL_CODECS);
             StringBuilder names = new StringBuilder();
-            for (android.media.MediaCodecInfo i : list.getCodecInfos()) names.append(i.getName()).append(' ');
+            StringBuilder aliases = new StringBuilder();
+            android.media.MediaCodecInfo last = null;
+            boolean behind = true;
+            java.lang.reflect.Method isAlias = android.media.MediaCodecInfo.class.getMethod("isAlias"), canonical = android.media.MediaCodecInfo.class.getMethod("getCanonicalName"),
+                    hardware = android.media.MediaCodecInfo.class.getMethod("isHardwareAccelerated");
+            for (android.media.MediaCodecInfo i : list.getCodecInfos()) {
+                boolean alias = (Boolean) isAlias.invoke(i);
+                (alias ? aliases : names).append(i.getName()).append(' ');
+                if (alias) behind &= last != null && last.getName().equals(canonical.invoke(i)) && i.isEncoder() == last.isEncoder()
+                        && hardware.invoke(i).equals(hardware.invoke(last)) && Arrays.equals(i.getSupportedTypes(), last.getSupportedTypes());
+                last = i;
+            }
+            String byAlias;
+            try {
+                android.media.MediaCodec c = android.media.MediaCodec.createByCodecName("OMX.megler.avc.decoder");
+                byAlias = c.getName() + " is " + android.media.MediaCodec.class.getMethod("getCanonicalName").invoke(c);
+                c.release();
+            } catch (Exception e) { byAlias = String.valueOf(e); }
             String found = list.findDecoderForFormat(android.media.MediaFormat.createVideoFormat("video/avc", 640, 360));
             String made, hevc;
             try {
@@ -7052,8 +7110,10 @@ public class Main extends Activity {
             } catch (java.io.IOException e) {
                 hevc = "IOException";
             }
-            detail = "count=" + count + " " + names + "avc=" + found + " create=" + made + " hevc=" + hevc;
-            return count == 11 && ("c2.megler.avc.decoder c2.android.vp9.decoder c2.android.vp8.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.megler.raw.decoder "
+            detail = "count=" + count + " " + names + "aliases " + aliases + "right behind " + behind + ", " + byAlias + "; avc=" + found + " create=" + made + " hevc=" + hevc;
+            return count == 22 && behind && "OMX.megler.avc.decoder is c2.megler.avc.decoder".equals(byAlias)
+                    && ("OMX.megler.avc.decoder OMX.google.vp9.decoder OMX.google.vp8.decoder OMX.megler.aac.decoder OMX.megler.mp3.decoder OMX.megler.raw.decoder "
+                    + "OMX.megler.g711.alaw.decoder OMX.megler.g711.mlaw.decoder OMX.megler.flac.decoder OMX.google.aac.encoder OMX.megler.avc.encoder ").equals(aliases.toString()) && ("c2.megler.avc.decoder c2.android.vp9.decoder c2.android.vp8.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.megler.raw.decoder "
                     + "c2.megler.g711.alaw.decoder c2.megler.g711.mlaw.decoder c2.megler.flac.decoder c2.android.aac.encoder c2.megler.avc.encoder ").equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
                     && "made".equals(made) && "IOException".equals(hevc);
         });
@@ -8411,9 +8471,22 @@ public class Main extends Activity {
         @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return rows(u) ? 3 : 0; }
         /** "content://megler.test.sync/config": the file Main's step provider-client-file wrote, read-only (as Google Play services' Chimera configuration); "/Handed.apk", install-provider's. */
         @Override public android.os.ParcelFileDescriptor openFile(android.net.Uri u, String mode) throws java.io.FileNotFoundException {
-            String file = "/config".equals(u.getPath()) ? "provider-config" : "/Handed.apk".equals(u.getPath()) ? "Handed.apk" : null;
+            if ("/Handed.apk".equals(u.getPath())) return slowly(new java.io.File(getContext().getFilesDir(), "Handed.apk"));
+            String file = "/config".equals(u.getPath()) ? "provider-config" : null;
             if (file == null) throw new java.io.FileNotFoundException(String.valueOf(u));
             return android.os.ParcelFileDescriptor.open(new java.io.File(getContext().getFilesDir(), file), android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+        }
+        /** The file's bytes through a pipe, one every tenth of a second: an APK that takes its time to be read. */
+        private static android.os.ParcelFileDescriptor slowly(java.io.File f) throws java.io.FileNotFoundException {
+            try {
+                android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
+                new Thread(() -> {
+                    try (java.io.FileInputStream in = new java.io.FileInputStream(f); java.io.OutputStream out = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
+                        for (int b; (b = in.read()) >= 0; Thread.sleep(100)) { out.write(b); out.flush(); }
+                    } catch (Exception e) { Log.w("DataTest", "slowly: " + e); }
+                }, "slowly").start();
+                return pipe[0];
+            } catch (java.io.IOException e) { throw new java.io.FileNotFoundException(String.valueOf(e)); }
         }
     }
 
@@ -9992,6 +10065,20 @@ public class Main extends Activity {
             detail = PlayerSteps.stream(this);
             return ("film: prepared=true 64x48 2000 ended=true last=3 read=100 asked=anew where it broke off"
                     + "; radio: prepared=true length=-1 0x0 plays=true,true sought=true goes on=true").equals(detail);
+        });
+        /* A transport stream read as the film it was made of, and HTTP live streams: MediaPlayer said of each that it could not. */
+        step("stream-file", () -> {
+            detail = StreamSteps.file(this);
+            return "as the film: video/avc 60,4 1967 ms; audio/mp4a-latm 87,87 1997 ms; 64x48 44100,1 length=2 s; before 1.3 s: 102, after it: 152, nearest: 152, to 1.2 s: 102, again from 2".equals(detail);
+        });
+        step("stream-played", () -> {
+            detail = StreamSteps.played(this);
+            final String each = ": prepared 64x48 2000 sought 1100 ended, the last picture seen; ";
+            return ("stream" + each + "fragments" + each + "secret" + each + "sizes" + each + "missing" + each + "protected: refused").equals(detail);
+        });
+        step("stream-live", () -> {
+            detail = StreamSteps.live(this);
+            return "prepared 64x48 -1, plays on, pictures, let go of".equals(detail);
         });
         step("codec-gl", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau");
@@ -12290,6 +12377,66 @@ public class Main extends Activity {
             return !mask.isEmpty() && box.width() > 90 && box.width() <= 101 && layer.left == -25 && layer.right == 125 && middle == 0xFF0000FF
                     && android.graphics.drawable.AdaptiveIconDrawable.getExtraInsetFraction() == 0.25f;
         });
+    }
+
+    /**
+     * libart.so as code that hooks the runtime finds it: the first line of /proc/self/maps with its name is where it begins, and the file
+     * of that line's path is the one that lies there. Where the runtime is ART, a function of its own is looked up in the file as such code
+     * does, and its first bytes compared with those in memory.
+     */
+    private boolean runtimeLibraryFile() throws Exception {
+        long base = 0, offset = -1;
+        String path = null;
+        boolean art = false;
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/self/maps"))) {
+            for (String line; (line = r.readLine()) != null; ) {
+                art |= line.endsWith("/libdexfile.so");
+                if (path != null || !line.endsWith("/libart.so")) continue;
+                base = Long.parseUnsignedLong(line.substring(0, line.indexOf('-')), 16);
+                offset = Long.parseLong(line.trim().split("\\s+")[2], 16);
+                path = line.substring(line.indexOf('/'));
+            }
+        }
+        if (path == null) {
+            detail = "no libart.so in maps";
+            return false;
+        }
+        java.nio.ByteBuffer f;
+        try (java.io.RandomAccessFile in = new java.io.RandomAccessFile(path, "r")) {
+            byte[] all = new byte[(int) in.length()];
+            in.readFully(all);
+            f = java.nio.ByteBuffer.wrap(all).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        }
+        java.lang.reflect.Method peek = Class.forName("libcore.io.Memory").getMethod("peekByteArray", long.class, byte[].class, int.class, int.class);
+        boolean wide = f.get(4) == 2;
+        byte[] head = new byte[wide ? 64 : 52];
+        peek.invoke(null, base, head, 0, head.length);
+        int same = 0;
+        while (same < head.length && head[same] == f.get(same)) same++;
+        detail = path + " at 0x" + Long.toHexString(base) + " offset " + offset + ", " + f.capacity() + " bytes, " + same + " of its header's " + head.length
+                + " there in memory; ART " + art;
+        if (offset != 0 || same != head.length || !art) return offset == 0 && same == head.length;
+        // The dynamic symbols by the section headers, as a hook's resolver reads them.
+        int sh = f.getInt(wide ? 0x28 : 0x20), size = f.getShort(wide ? 0x3a : 0x2e), n = f.getShort(wide ? 0x3c : 0x30);
+        for (int i = 0; i < n; i++) {
+            int at = sh + i * size;
+            if (f.getInt(at + 4) != 11 /* SHT_DYNSYM */) continue;
+            int syms = f.getInt(at + (wide ? 0x18 : 0x10)), bytes = f.getInt(at + (wide ? 0x20 : 0x14)), str = sh + f.getInt(at + (wide ? 0x28 : 0x18)) * size;
+            int names = f.getInt(str + (wide ? 0x18 : 0x10));
+            for (int k = 0; k < bytes; k += wide ? 24 : 16) {
+                int name = names + f.getInt(syms + k), e = name;
+                while (f.get(e) != 0) e++;
+                if (!new String(f.array(), name, e - name, "ISO-8859-1").startsWith("_ZN3art11ClassLinker11DefineClassE")) continue;
+                int value = f.getInt(syms + k + (wide ? 8 : 4)) & ~1, equal = 0;
+                byte[] code = new byte[8];
+                peek.invoke(null, base + value, code, 0, code.length);
+                for (int b = 0; b < code.length; b++) if (code[b] == f.get(value + b)) equal++;
+                detail += ", ClassLinker::DefineClass at +0x" + Integer.toHexString(value) + ", " + equal + " of its first 8 bytes there in memory";
+                return equal == code.length;
+            }
+        }
+        detail += ", no ClassLinker::DefineClass in it";
+        return false;
     }
 
     /**
@@ -16607,12 +16754,18 @@ public class Main extends Activity {
             return id > 0 && names.length == 3;
         });
         // An APK of a provider's, as a browser opens its download through androidx's FileProvider: copied out of the provider on
-        // a thread of its own, and the copy handed over (the last the test hears of).
+        // a thread of its own, and the copy handed over (the last the test hears of). And an app that ends its process right
+        // after it asked, as Bilibili's updater does (issue #166), has it handed over first: what killProcess waits for.
         step("install-provider", () -> {
             try (java.io.FileOutputStream o = new java.io.FileOutputStream(new java.io.File(getFilesDir(), "Handed.apk"))) { o.write(new byte[] { 'P', 'K', 3, 4 }); }
+            long at = android.os.SystemClock.uptimeMillis();
             startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW)
                     .setDataAndType(android.net.Uri.parse("content://megler.test.sync/Handed.apk"), "application/vnd.android.package-archive"));
-            return true;
+            long asked = android.os.SystemClock.uptimeMillis() - at;
+            Class.forName("megler.Installs").getMethod("settle").invoke(null);
+            long handed = android.os.SystemClock.uptimeMillis() - at;
+            detail = "asked in " + asked + " ms, handed over after " + handed;
+            return handed >= 300 && handed < 60000;
         });
         // A session left open when the process ends is the app's again at its next run, as Android keeps one: Google Play goes
         // on with its session when it starts anew (TikTok Lite's feature module failed when it found none, issue #6). The first
@@ -18096,10 +18249,11 @@ public class Main extends Activity {
             for (android.view.View v : new android.view.View[] { out, moved, cleared, passing, other }) stage.addView(v, new android.widget.FrameLayout.LayoutParams(20, 20));
             ((android.view.ViewGroup) text.getParent()).addView(stage, new android.view.ViewGroup.LayoutParams(40, 40));
             stage.postDelayed(() -> {
-                out.fade(400);
+                // (Long enough to be taken out before their end on a machine that stands still for half a second.)
+                out.fade(2500);
                 final android.view.animation.Animation goes = moved.fade(60000);
                 cleared.fade(60000);
-                passing.fade(400);
+                passing.fade(2500);
                 stage.startViewTransition(passing);
                 /* (Once their animations have begun: the first frame may be late on a busy machine.) */
                 final Runnable leave = () -> {
@@ -20954,6 +21108,12 @@ public class Main extends Activity {
         step("states", () -> (detail = States.all(this)).isEmpty());
         step("list-positions", () -> (detail = Lists.all(this)).isEmpty());
         step("outlines", () -> (detail = Outlines.all(this)).isEmpty());
+        /*
+         * RenderEffects, of a node and of a view: a blur, a colour filter, an offset, a bitmap, a shader, two blended or chained, a
+         * RuntimeShader over the picture; and a part drawn alone is what the whole has there. A node's drew nothing of any (Compose's
+         * Modifier.blur), a view's nothing but a blur (#129).
+         */
+        step("render-effects", () -> (detail = Effects.all(this)).isEmpty());
         step("shadows", () -> (detail = Shadows.all(this)).isEmpty());
         step("resource-addresses", () -> (detail = Addresses.all(this)).isEmpty());
         step("nine-patches", () -> (detail = NinePatches.all(this)).isEmpty());
@@ -20978,6 +21138,7 @@ public class Main extends Activity {
         step("text-moves", () -> (detail = TextMoves.all(this)).isEmpty());
         step("focus-rules", () -> (detail = Focus.all(this)).isEmpty());
         step("text-lines", () -> (detail = TextLines.all(this)).isEmpty());
+        step("text-directions", () -> (detail = Directions.all(this)).isEmpty());
         step("text-scrolls", () -> (detail = TextScrolls.all(this)).isEmpty());
         step("text-fields", () -> (detail = Fields.all(this)).isEmpty());
         step("ripple-drawn", () -> (detail = Presses.drawn(this)).isEmpty());

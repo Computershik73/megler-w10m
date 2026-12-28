@@ -1549,7 +1549,10 @@ ANGLE's functions. This layer adds the display, the window, and the float adapte
   and presents. The shell owns the swap chain because it has to live on a
   `SwapChainPanel` in the app's XAML.
 - `ANativeWindow_setBuffersGeometry` sets the size frames are rendered at, as on
-  Android.
+  Android, and `ANativeWindow_getWidth` and `getHeight` say the window's own size
+  still. ijkplayer has buffers of 16x16 for a first black picture and asks the
+  window then for the size its films are to have: told 16x16 until 0.1.0.1033, every
+  picture it decoded itself had 16x16 points (Bilibili, issue #165).
 - The surface can change size while the app runs (`megler_set_surface`: a PC's
   window resized, a phone turned; `run/mg_run.c` keeps it as `mg_run_surface`,
   which every driver reads). A pbuffer over the shell's texture cannot grow, so
@@ -2003,25 +2006,41 @@ drawn through a bitmap, and `saveLayer` puts its layer on unfiltered.
   is animated has another matrix every frame.
 - In memory the same arithmetic a pixel at a time (`throughMatrix`).
 
+**RenderEffects.** What Android's `RenderEffect` makes of a node's picture before it is put
+where the node is (`RenderNode.setRenderEffect`; a View's is its node's, and Compose's `Modifier.blur`
+and `graphicsLayer` give a layer's node one) is drawn by the core (`mg_java_gfx.c`, "a node's
+RenderEffect"), from the outside in, by layers inside each other: a blur is a layer the shell blurs, a
+colour filter one it puts on by a paint, what is moved is drawn moved, what is blended is a layer put on
+another. Only a `RuntimeShader` over the picture needs the picture itself: that is drawn into a bitmap at
+the canvas's scale and the program run over it on the processor (`mg_agsl.c`), for what of the canvas can
+be drawn on; one that takes more than 25 ms of a frame is run on fewer pixels, which is decided for the whole of what the effect draws and kept for a part drawn again. An
+effect keeps what it is made of as it was: a shader's uniforms set later change nothing in it
+(`mg_agsl_copy`). The node's clips, alpha and layer paint are for what the effect makes, as on Android. The
+frame walk takes all an effect draws for changed where anything in the node changed.
+
 **Blur.** A view with Android's `RenderEffect.createBlurEffect`
 (`View.setRenderEffect`) is drawn into a layer that is put onto the picture
-blurred: megler.h's `save_layer_blur`, from `View.drawFromParent` through
+blurred: megler.h's `save_layer_blur`, from its node's effect or, for one with no list of its own (a
+TextureView, a WebView), from `View.drawFromParent` through
 `Canvas.meglerSaveLayerBlur` (all overlaid). The radii are Android's, and the
 blur's standard deviation is Skia's, 0.57735 * radius + 0.5, grown with the
 matrix's scale as a shadow's is. Past the layer's edge is transparent for
-`Shader.TileMode.DECAL`, or the edge carried on for the others.
+`Shader.TileMode.DECAL`, or the edge carried on for the others. The layer reaches
+three deviations beyond the clip, within its bounds, and the clip cuts the blurred
+picture: with the clip for its edge, a part of the screen drawn again was
+blurred as if nothing lay beyond that part, and the part's edge was seen.
 
-- On the graphics processor (`gpuBlurRestore` in `GfxHost.cpp`): the layer's
-  part is copied out and cropped to that part (the work surface may be
+- On the graphics processor (`gpuBlurRestore` in `GfxHost.cpp`): the layer
+  is copied out and cropped to its size (the work surface may be
   larger, with older pictures in the rest), then goes through Direct2D's
-  GaussianBlur, the soft border for DECAL and the hard one otherwise, and is
-  laid over the picture at the layer's alpha, under the clip.
+  GaussianBlur, the soft border for DECAL and the hard one otherwise, and
+  what of it lies in the clip is laid over the picture at the layer's alpha.
 - In memory: three box blurs each way, which make the same Gaussian at the
   same cost whatever its width.
 
-A blur of a blur, or two chained, is one blur of both, their deviations added
-as squares. Other kinds of effect are drawn as if absent. The log's `gfx:`
-line counts the layers blurred. The scene "25-layer-blur" checks both paths
+For a view with no list of its own a blur of a blur, or two chained, is one blur of
+both, their deviations added as squares, and other kinds of effect are left out. The
+log's `gfx:` line counts the layers blurred. The scene "25-layer-blur" checks both paths
 on the PC: a square inside a layer comes out soft, its colour a little past
 its edges and not far, nothing beyond the layer; a square that fills its layer
 stays solid to the edge when clamped and fades there with DECAL. Instagram's
@@ -2553,6 +2572,17 @@ Android 14) and its camera app (`ACTION_IMAGE_CAPTURE`, `ACTION_VIDEO_CAPTURE`;
   app reads a picked file after the picker has gone, and the access Windows'
   broker gives to a picked file is the shell's alone, through the
   `StorageFile` the picker handed it. A request's folder goes a week later.
+- **A place for a file the app makes** (`ACTION_CREATE_DOCUMENT`: an export, a backup,
+  a picture to save): Windows' `FileSavePicker`, with the name the app proposes and the
+  extension of its type, as Android names it. The file is there, empty, as the answer
+  comes, and the app writes into it when it likes, in a later run too. In one of the
+  phone's folders linked into `/sdcard` it is a document of Android's external storage;
+  anywhere else `content://megler.picked/saved/<word>/<name>`, where the word is Windows'
+  `FutureAccessList`'s: the core has one root more than the links for these
+  (`/storage/megler-saved`), and the shell opens a file there by Windows' own handle
+  (`megler_system_host.open_saved`, `StorageHost::openSavedThunk`), so that it is read,
+  written, cut and measured as any other. Nothing is copied. The flags `pick-save` and
+  `pick-save-apart` have it made in the Pictures library's folder `Megler`.
 - **The package manager** answers those intents with the system's activity
   of them (`com.android.documentsui`, and `com.android.camera2` where the
   device has a camera), so that apps that ask before they offer the button

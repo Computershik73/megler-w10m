@@ -35,6 +35,11 @@
 //    Android's external storage provider over it (megler.ExternalStorage: content://com.android.externalstorage.documents/
 //    tree/primary%3A<path>), with read, write, prefix and persistable grants, as Android's documents UI gives it; it keeps
 //    it with takePersistableUriPermission (megler.UriGrants) and works in it through DocumentsContract. Nothing is copied.
+//  - A file the app makes (Intent.ACTION_CREATE_DOCUMENT: an export, a backup, a picture to save): Windows' FileSavePicker, with the name
+//    and the type's extension the app proposes. The file is there, empty, as the answer comes, and the app writes into it when it likes, in
+//    a later run too: where the user chose one of the phone's folders linked into /sdcard, as a document of Android's external storage; and
+//    anywhere else as content://megler.picked/saved/<word>/<name>, which the shell opens by Windows' own handle (StorageHost::openSaved).
+//    There was no such intent here: RedReader had "no file manager" to save a picture with, and every app's export the same (report #377).
 //  - A camera's photo goes where the app said (MediaStore.EXTRA_OUTPUT, its own FileProvider's URI as a rule), through the
 //    app's ContentResolver, copied on a thread of its own, and the copy here goes; RESULT_OK with no data, as Android's camera
 //    answers. Without EXTRA_OUTPUT the result has a small Bitmap in its "data" extra, of at most 50,000 pixels as Android's
@@ -87,9 +92,9 @@ public final class Pickers {
     /** The authority of the files picked and taken here: content://megler.picked/<request>/<name>. */
     public static final String AUTHORITY = "megler.picked";
 
-    /* What an intent asks for: files (Windows' picker), a photo or a video (its camera), or the camera app itself. The first
-       three are Native.pick's kinds. */
-    static final int NONE = -1, FILES = 0, PHOTO = 1, VIDEO = 2, FOLDER = 3, CAMERA_APP = 4;
+    /* What an intent asks for: files or a folder (Windows' picker), a place for a file the app makes, a photo or a video (its camera), or the camera
+       app itself. All but the last are Native.pick's kinds. */
+    static final int NONE = -1, FILES = 0, PHOTO = 1, VIDEO = 2, FOLDER = 3, SAVE = 4, CAMERA_APP = 5;
     /* The shell's answers (megler.h, MEGLER_PICK_*). */
     private static final int OK = 0, CANCELED = 1;
     static final String ACTION_PICK_IMAGES = "android.provider.action.PICK_IMAGES",
@@ -122,6 +127,8 @@ public final class Pickers {
             return FILES;
         case Intent.ACTION_OPEN_DOCUMENT_TREE:
             return FOLDER;
+        case Intent.ACTION_CREATE_DOCUMENT:
+            return SAVE;
         case Intent.ACTION_PICK:
             return mediaPick(i) ? FILES : NONE;
         case ACTION_PICK_IMAGES: case ACTION_PICK_IMAGES_ANDROIDX: case ACTION_PICK_IMAGES_GMS:
@@ -228,7 +235,7 @@ public final class Pickers {
     public static ResolveInfo resolveInfo(Intent i) {
         int k = request(i);
         if (k == NONE) return null;
-        boolean documents = k == FILES || k == FOLDER;
+        boolean documents = k == FILES || k == FOLDER || k == SAVE;
         if (!documents && (CameraNative.features() & CameraNative.FEATURE_ANY) == 0) return null;
         String pkg = documents ? "com.android.documentsui" : "com.android.camera2";
         String cls = documents ? "com.android.documentsui.picker.PickActivity" : k == PHOTO ? "com.android.camera.CaptureActivity"
@@ -268,13 +275,13 @@ public final class Pickers {
         int max, durationS, quality = -1;
         Uri output;
         ValueCallback<Uri[]> web;
-        /* FOLDER: the folder in the shared storage the picker is to open in (EXTRA_INITIAL_URI), "" for none. */
+        /* FOLDER: the folder in the shared storage the picker is to open in (EXTRA_INITIAL_URI), "" for none. SAVE: the name the app proposes. */
         String initial = "";
         File folder;
         int status = -1;
         String[] names = new String[0];
         String what() {
-            return "request " + id + " (" + (action != null ? action : "a WebView's file input") + " of " + (kind == FOLDER ? "a folder" : String.join(" ", types)) + ")";
+            return "request " + id + " (" + (action != null ? action : "a WebView's file input") + " of " + (kind == FOLDER ? "a folder" : kind == SAVE ? "a file to save, " + String.join(" ", types) : String.join(" ", types)) + ")";
         }
     }
     /* Asked of the shell, by number; answered and waiting for the app to be in front. Main thread only. */
@@ -334,6 +341,8 @@ public final class Pickers {
         p.types = types(i, kind);
         if (kind == FOLDER) {
             p.initial = initialFolder(i);
+        } else if (kind == SAVE) {
+            p.initial = proposed(i);
         } else if (kind == FILES) {
             int max = 0;
             try { max = i.getIntExtra(EXTRA_PICK_IMAGES_MAX, 0); } catch (RuntimeException e) {}
@@ -477,6 +486,17 @@ public final class Pickers {
             result(p, Activity.RESULT_OK, data, "a folder of the phone's storage, as a tree of " + ExternalStorage.AUTHORITY);
             return;
         }
+        if (p.kind == SAVE) {
+            // As Android's documents UI answers CREATE_DOCUMENT: the new, empty file's URI, to read and write, to keep. In one of the phone's folders
+            // linked into the shared storage it is a document of Android's external storage; anywhere else one of this provider's, which the shell
+            // opens by the word it gave.
+            removeTree(p.folder);
+            Uri made = p.names.length == 1 ? android.provider.DocumentsContract.buildDocumentUri(ExternalStorage.AUTHORITY, ExternalStorage.idOf(p.names[0]))
+                : new Uri.Builder().scheme(ContentResolver.SCHEME_CONTENT).authority(AUTHORITY).appendPath(SAVED).appendPath(p.names[1]).appendPath(p.names[0]).build();
+            Intent data = new Intent().setData(made).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            result(p, Activity.RESULT_OK, data, "a file made " + (p.names.length == 1 ? "in the phone's storage" : "where the user chose, elsewhere than in it") + " (" + extensions(new String[] { p.names[0] }) + ")");
+            return;
+        }
         if (p.web != null) {
             Uri[] uris = uris(p).toArray(new Uri[0]);
             Log.i(TAG, p.what() + ": the page's file input has " + uris.length + " file" + (uris.length == 1 ? "" : "s") + " (" + extensions(p.names) + ")");
@@ -581,6 +601,21 @@ public final class Pickers {
         }
         String rel = ExternalStorage.relativeOf(id);
         return rel == null ? "" : rel;
+    }
+
+    /* What a file is called that the app makes, by its title and type (EXTRA_TITLE), as Android's makes it (FileUtils.splitFileName): the title's own extension
+       where that says the type, else the type's put behind it; "Untitled" for none, and nothing in it that no name can have. */
+    static String proposed(Intent i) {
+        CharSequence title = null;
+        try { title = i.getCharSequenceExtra(Intent.EXTRA_TITLE); } catch (RuntimeException e) {}
+        String name = title == null ? "" : title.toString().replaceAll("[\\x00-\\x1f\\x7f/\\\\:*?\"<>|]", "_").trim();
+        if (name.isEmpty()) name = Words.of("Untitled");
+        String type = i.getType() == null ? "*/*" : i.getType().toLowerCase(Locale.ROOT);
+        MimeTypeMap map = MimeTypeMap.getSingleton();
+        int dot = name.lastIndexOf('.');
+        String ext = dot > 0 ? name.substring(dot + 1) : null, says = ext == null ? null : map.getMimeTypeFromExtension(ext.toLowerCase(Locale.ROOT)),
+            of = type.equals("application/octet-stream") || type.indexOf('*') >= 0 ? null : map.getExtensionFromMimeType(type);
+        return of == null || type.equals(says) || of.equalsIgnoreCase(ext) ? name : name + "." + of;
     }
 
     private static ArrayList<Uri> uris(Pending p) {
@@ -740,7 +775,15 @@ public final class Pickers {
         return m != null ? m : "application/octet-stream";
     }
 
-    // ---- the provider of content://megler.picked/<request>/<name>
+    // ---- the provider of content://megler.picked/<request>/<name>, and of saved/<word>/<name>
+
+    /** The files the user chose a place for (SAVE): content://megler.picked/saved/<the shell's word>/<name>, and where the app's process has them (mg_run.c). */
+    private static final String SAVED = "saved", SAVED_FILES = "/storage/megler-saved";
+    /** Whether a URI names one of those, which the app may write as it reads. */
+    static boolean saved(Uri u) {
+        List<String> seg = u == null || !AUTHORITY.equals(u.getAuthority()) ? null : u.getPathSegments();
+        return seg != null && seg.size() == 3 && seg.get(0).equals(SAVED);
+    }
 
     private static ContentProvider sProvider;
     /** The provider, registered for the app's ContentResolver (AppRunner.run): the files of earlier runs too, for links an app kept. */
@@ -762,11 +805,12 @@ public final class Pickers {
         static File file(Uri u) {
             if (u == null || !AUTHORITY.equals(u.getAuthority())) return null;
             List<String> seg = u.getPathSegments();
-            if (seg == null || seg.size() != 2) return null;
-            String req = seg.get(0), name = seg.get(1);
-            if (req.isEmpty() || !req.chars().allMatch(Character::isDigit)) return null;
+            final boolean saved = saved(u);
+            if (seg == null || seg.size() != (saved ? 3 : 2)) return null;
+            String req = seg.get(saved ? 1 : 0), name = seg.get(saved ? 2 : 1);
+            if (saved ? !req.matches("[-A-Za-z0-9{}]+") : req.isEmpty() || !req.chars().allMatch(Character::isDigit)) return null;
             if (name.isEmpty() || name.equals(".") || name.equals("..") || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) return null;
-            return new File(new File(root(), req), name);
+            return new File(new File(saved ? new File(SAVED_FILES) : root(), req), name);
         }
 
         @Override
@@ -801,9 +845,9 @@ public final class Pickers {
             case "_size": return f.length();
             case "mime_type": return mimeOf(f.getName());
             case "_data": return f.getPath();
-            case "document_id": return u.getPathSegments().get(0) + "/" + f.getName();
-            case "_id": return (long) (u.getPathSegments().get(0) + "/" + f.getName()).hashCode() & 0x7fffffffL;
-            case "flags": return 0;
+            case "document_id": return documentId(u);
+            case "_id": return (long) documentId(u).hashCode() & 0x7fffffffL;
+            case "flags": return saved(u) ? android.provider.DocumentsContract.Document.FLAG_SUPPORTS_WRITE | android.provider.DocumentsContract.Document.FLAG_SUPPORTS_DELETE : 0;
             case "last_modified": case "datetaken": return f.lastModified();
             case "date_modified": case "date_added": return f.lastModified() / 1000;
             case "width": return size != null ? size[0] : 0;
@@ -813,6 +857,8 @@ public final class Pickers {
             default: return null;
             }
         }
+
+        private static String documentId(Uri u) { return String.join("/", u.getPathSegments()); }
 
         /* A picture's size, read from its header (BitmapFactory's bounds); 0 x 0 for anything else. */
         private static int[] imageSize(File f) {
@@ -837,6 +883,7 @@ public final class Pickers {
         public ParcelFileDescriptor openFile(Uri u, String mode) throws FileNotFoundException {
             File f = file(u);
             if (f == null || !f.isFile()) throw new FileNotFoundException("no picked file " + u);
+            if (saved(u)) return ParcelFileDescriptor.open(f, ParcelFileDescriptor.parseMode(mode == null ? "r" : mode));
             if (mode != null && (mode.indexOf('w') >= 0 || mode.indexOf('a') >= 0 || mode.indexOf('t') >= 0)) {
                 // A copy of what the user picked: a write would change it and not the file the user sees.
                 Log.w(TAG, "a picked file opened to write (mode " + mode + "): refused, it is a copy the user never sees");
@@ -846,8 +893,15 @@ public final class Pickers {
         }
 
         @Override public Uri insert(Uri u, ContentValues v) { return null; }
-        @Override public int delete(Uri u, String selection, String[] args) { return 0; }
+        @Override public int delete(Uri u, String selection, String[] args) { return saved(u) && file(u) != null && file(u).delete() ? 1 : 0; }
         @Override public int update(Uri u, ContentValues v, String selection, String[] args) { return 0; }
+        /* DocumentsContract.deleteDocument (an export that failed): of a file saved here. */
+        @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+            if (!"android:deleteDocument".equals(method) || extras == null) return super.call(method, arg, extras);
+            Uri u = extras.getParcelable("uri");
+            if (delete(u, null, null) == 0) throw new IllegalStateException("Failed to delete " + u);
+            return new android.os.Bundle();
+        }
     }
 
     // ---- a WebView without a chrome client of the app's

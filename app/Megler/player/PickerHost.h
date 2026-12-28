@@ -23,6 +23,11 @@
 //                    the links is added as one (StorageHost::add: Windows remembers it for Megler, FutureAccessList), which
 //                    apps have from their next start, and this request is answered as Windows failing.
 //
+//   FileSavePicker   for a place and a name for a file the app makes (MEGLER_PICK_SAVE, Android's ACTION_CREATE_DOCUMENT), the name and the
+//                    extension those the app proposes (saveNameOf). Nothing is copied: a file in one of the links is answered by its path there,
+//                    and one anywhere else by its name and the word Windows' FutureAccessList keeps it under (StorageHost::keepSaved), which the
+//                    app's process opens it by, through Windows' own handles, when it likes (megler_system_host.open_saved).
+//
 // The log says what was asked and what came back: the types, how many files and their extensions -- never their names, nor
 // a folder's.
 //
@@ -36,6 +41,8 @@
 //                      first. A name the folder does not have is answered as Windows failing.
 //   pick-folder-<path> the next request for a folder is answered with <path> in the app's shared storage, '~' standing for
 //                      '/' ("pick-folder-Documents~Notes": /sdcard/Documents/Notes), as if the user had picked it.
+//   pick-save          the next file to save is made in the Pictures library's folder Megler, under the name the app proposes (made another where
+//                      it is taken); pick-save-apart: likewise, and opened as one in none of the links is, by its word.
 // (tools/phone-flags.py set pick-file-photo.jpg; then the app's "attach" or "take a photo".)
 #pragma once
 
@@ -61,6 +68,13 @@ struct Filter {
     bool thumbnails = false;
 };
 Filter filterFor(const std::string& types, int start);
+
+/// What Windows' picker of a place to save to is given for the name an app proposes ("notes.json"): the name without its extension, the extension
+/// with its dot, and what the list of types calls it ("JSON"). A name with none, or with one Windows takes for none, has "." for it: any.
+struct SaveName {
+    std::wstring stem, extension, choice;
+};
+SaveName saveNameOf(const std::string& proposed);
 
 /// The flags' answer to a request (see above), the flags it used removed: `found` false when there is none.
 struct FlagAnswer {
@@ -90,6 +104,9 @@ struct LinkedFolder {
 /// UI thread, once (systemHost::attach): the links a picked folder is found among (StorageHost::links), and how a folder in
 /// none of them is added as one for the apps' next start (StorageHost::add on the UI thread: the name it got, or empty).
 void setStorage(std::function<std::vector<LinkedFolder>()> links, std::function<std::string(winrt::Windows::Storage::StorageFolder const&)> add);
+/// UI thread, once (systemHost::attach): how a file saved in none of the links is kept for the app's process to open (StorageHost::keepSaved):
+/// the word it is opened by, or empty with why.
+void setSaved(std::function<std::string(winrt::Windows::Storage::StorageFile const&, std::string& why)> keep);
 /// UI thread, once (systemHost::attach): what is done, off the UI thread, when a folder picked for the running app was added
 /// for its next start and the request is to be answered as failed (issue #118) -- the user told so, `answer` called (the
 /// request answered; at most once, and anyway once this returns), and the app maybe restarted. Kept out of this file, which

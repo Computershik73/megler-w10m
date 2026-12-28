@@ -311,9 +311,11 @@ final class Edges {
         made.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
         made.setText("ab");
         laid(made, 100, 20);
-        final float wider = made.getLayout().getLineLeft(0);
+        made.onPreDraw();       /* (as before a frame: it is scrolled to where its text is, on a line without an end) */
+        final float wider = made.getLayout().getLineLeft(0) - made.getScrollX();
         laid(made, 60, 20);
-        is(bad, "a short one in the middle of a view made narrower", String.valueOf(wider - 20), String.valueOf(made.getLayout().getLineLeft(0)));
+        made.onPreDraw();
+        is(bad, "a short one in the middle of a view made narrower", "44.0 24.0", wider + " " + (made.getLayout().getLineLeft(0) - made.getScrollX()));
         return bad.toString();
     }
 
@@ -356,7 +358,7 @@ final class Edges {
         f.setAccessible(true);
         return f.get(v);
     }
-    private static String running(TextView v) throws ReflectiveOperationException { Object m = marquee(v); return m == null ? "none" : String.valueOf(of(m, "mRunning").getBoolean(m) || of(m, "mStarting").getBoolean(m)); }
+    private static String running(TextView v) throws ReflectiveOperationException { Object m = marquee(v); return m == null ? "none" : String.valueOf(of(m, "mStatus").getByte(m) != 0); }
     static void start(Activity a) {
         final StringBuilder bad = new StringBuilder();
         /* (By a finger: what has the focus by a key is lit up all over.) */
@@ -413,15 +415,15 @@ final class Edges {
         final Object m = marquee(v);
         is(bad, "the line runs, being selected", "true", running(v));
         v.setSelected(false);
-        is(bad, "and stops, let go", "false 0.0", running(v) + " " + of(m, "mAt").getFloat(m));
+        is(bad, "and stops, let go", "false 0.0", running(v) + " " + of(m, "mScroll").getFloat(m));
         v.setSelected(true);
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             try {
-                final float first = of(m, "mAt").getFloat(m), wide = v.getLayout().getLineWidth(0);
+                final float first = of(m, "mScroll").getFloat(m), wide = v.getLayout().getLineWidth(0);
                 is(bad, "again", "true", String.valueOf(first > 0 && first < wide));
                 /* Somewhere on its way, where the second copy is coming in: a third of the view after the first. */
                 final float at = wide - 60;
-                of(m, "mAt").setFloat(m, at);
+                of(m, "mScroll").setFloat(m, at);
                 final StringBuilder moved = new StringBuilder();
                 v.draw(new Canvas(Bitmap.createBitmap(100, 20, Bitmap.Config.ARGB_8888)) {
                     @Override public void translate(float x, float y) { if (y == 0 && x != 0) moved.append(Math.round(x)).append(' '); super.translate(x, y); }
@@ -441,7 +443,7 @@ final class Edges {
             try {
                 final long now = SystemClock.uptimeMillis() - since;
                 if (running(v).equals("true") && now < 30000) { over(bad, d, v, m, since); return; }
-                is(bad, "twice, and still after that", "true 0.0", (now >= 2400 && now < 30000) + " " + of(m, "mAt").getFloat(m));
+                is(bad, "twice, and still after that", "true 0.0", (now >= 2400 && now < 30000) + " " + of(m, "mScroll").getFloat(m));
                 d.dismiss();
                 Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
                 Menus.start((Activity) v.getContext());

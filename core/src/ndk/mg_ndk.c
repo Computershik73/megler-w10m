@@ -52,15 +52,21 @@ bool mg_nwindow_valid(const mg_nwindow *w) { return w && (!w->ops || !w->ops->va
 #define NW_GONE (-19)
 #define NW_BAD_VALUE (-22)             /* status_t BAD_VALUE */
 
-static int g_nw_width(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_buffer_size(w, &a, &b); return a; }
-static int g_nw_height(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_buffer_size(w, &a, &b); return b; }
+/*
+ * The surface's own size, whatever ANativeWindow_setBuffersGeometry asked for, as Android's answers it (NATIVE_WINDOW_WIDTH is
+ * the consumer's default size: Surface::query leaves it to BufferQueueProducer::query). ijkplayer draws its first picture, a
+ * black one, into buffers of 16x16 and then asks the window for its size to have buffers of that: told 16x16, it drew every
+ * picture of a film it decoded itself into 16x16 points, blown up to the video's place, in Bilibili (issue #165).
+ */
+static int g_nw_width(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_surface_size(w, &a, &b); return a; }
+static int g_nw_height(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_surface_size(w, &a, &b); return b; }
 static int g_nw_format(mg_nwindow *w) { return !w ? -1 : !mg_nwindow_valid(w) ? NW_GONE : w->format; }
 
 /*
  * The flag raise-buffers-<N>: a size the app's native code asks its window's buffers for whose longer side is under N pixels
  * is raised to N there, the same shape (its other side even), where the window is that large: what an engine that picks its
- * rendering size by the phone it is told of renders at, if it draws at the size its window says. The size it is asked about
- * after (ANativeWindow_getWidth, the EGL surface's) is the raised one. Asphalt 9 does not: told of a Moto G5 Plus (the flag
+ * rendering size by the phone it is told of renders at, if it draws at the size its window says. The size its EGL surface
+ * is said to have after is the raised one. Asphalt 9 does not: told of a Moto G5 Plus (the flag
  * device-midrange) it asks for 888x499 on the HP Elite x3's 2560x1440, and given 1280x720 it drew its 888x499 into the
  * lower left two thirds of it (its resolution is its GPU profile's render_targetDpi; the flag memory-<MB> chooses its
  * textures instead).

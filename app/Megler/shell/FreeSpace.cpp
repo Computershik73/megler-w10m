@@ -120,6 +120,9 @@ std::vector<Thing> look(const Places& places, const Phone& phone) {
     for (const wchar_t* folder : {L"clear-cache", L"clear-data"})
         for (const auto& name : files::list(places.shared + L"\\" + folder, L"*"))
             if (apps.gone(narrow(name))) addFile(left, places.shared + L"\\" + folder + L"\\" + name);
+    // (The private files of a ZIP that wait for the start of an app that is gone: megler_data_zip_install.)
+    for (const auto& name : files::listFolders(places.shared + L"\\put-data", L"*"))
+        if (apps.gone(narrow(name))) addFolder(left, places.shared + L"\\put-data\\" + name);
     std::vector<Thing> data;
     for (const auto& name : files::listFolders(places.shared + L"\\apps", L"*")) {
         const std::string package = narrow(name);

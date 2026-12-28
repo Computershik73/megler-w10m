@@ -533,14 +533,14 @@ public final class ResTable {
             if (size >= 52) { c[LAYOUT2] = b.get(o + 48) & 255; c[COLOR] = b.get(o + 49) & 255; }
         }
         /** The device: its language (two letters, packed as in the table), screen in dp, density, orientation, night mode. */
-        public Config(String lang, String country, int widthDp, int heightDp, int densityDpi, boolean night, int sdk) {
+        public Config(String lang, String country, int widthDp, int heightDp, int densityDpi, boolean night, boolean fromRight, int sdk) {
             d[LANG] = pack(lang); d[COUNTRY] = pack(country);
             d[ORIENTATION] = widthDp > heightDp ? 2 : 1;
             d[TOUCH] = 3; d[DENSITY] = densityDpi; d[KEYBOARD] = 1; d[NAV] = 1;
             d[SDK] = sdk;
             int sw = Math.min(widthDp, heightDp);
             int size = sw >= 720 ? 4 : sw >= 600 ? 3 : sw >= 320 ? 2 : 1;
-            d[LAYOUT] = size | 0x20 /* long */ | 0x40 /* ltr */;
+            d[LAYOUT] = size | 0x20 /* long */ | (fromRight ? 0x80 /* rtl */ : 0x40 /* ltr */);
             d[UIMODE] = 1 | (night ? 0x20 : 0x10);
             d[SMALLEST_W] = sw; d[WIDTH_DP] = widthDp; d[HEIGHT_DP] = heightDp;
             d[LAYOUT2] = 0x1;   /* not round */
@@ -565,12 +565,12 @@ public final class ResTable {
         /** Whether the night resources are chosen (uiMode's night bits: night). */
         public boolean night() { return (d[UIMODE] & 0x30) == 0x20; }
         /**
-         * Whether a style chosen for this configuration may be another for `o`: their night bits, languages or densities
+         * Whether a style chosen for this configuration may be another for `o`: their night bits, languages, directions or densities
          * differ. (Not their screens' sizes and orientation, which change at each step of a window's resizing, and by which
          * hardly any style differs.)
          */
         boolean stylesDiffer(Config o) {
-            return o == null || ((d[UIMODE] ^ o.d[UIMODE]) & 0x30) != 0 || d[LANG] != o.d[LANG] || d[COUNTRY] != o.d[COUNTRY] || d[DENSITY] != o.d[DENSITY];
+            return o == null || ((d[UIMODE] ^ o.d[UIMODE]) & 0x30) != 0 || ((d[LAYOUT] ^ o.d[LAYOUT]) & 0xc0) != 0 || d[LANG] != o.d[LANG] || d[COUNTRY] != o.d[COUNTRY] || d[DENSITY] != o.d[DENSITY];
         }
         /** Whether a resource configuration can be used on this device at all. */
         boolean matches(int[] c) {
@@ -590,7 +590,7 @@ public final class ResTable {
             int llong = c[LAYOUT] & 0x30;
             if (llong != 0 && llong != (d[LAYOUT] & 0x30)) return false;
             int ldir = c[LAYOUT] & 0xc0;
-            if (ldir != 0 && ldir != 0x40) return false;
+            if (ldir != 0 && ldir != (d[LAYOUT] & 0xc0)) return false;
             int round = c[LAYOUT2] & 3;
             if (round != 0 && round != 1) return false;
             int ut = c[UIMODE] & 0xf;

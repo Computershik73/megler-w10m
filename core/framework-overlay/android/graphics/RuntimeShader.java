@@ -153,6 +153,19 @@ public class RuntimeShader extends android.graphics.Shader {
         return true;
     }
 
+    /**
+     * Megler: the shader as an effect, with its uniforms and inputs as they are now, as Android's RenderEffect takes it; `input` the
+     * one given the picture (null: none). 0 where the program is not run here.
+     */
+    long meglerEffect(String input) {
+        synchronized (this) {
+            // (4: a shader, megler.Gfx.rsKind.)
+            if (input != null && mRs != 0 && megler.Gfx.rsKind(mRs, input) != 4)
+                throw new IllegalArgumentException("unable to find a uniform with the name '" + input + "' of the correct type defined by the provided RuntimeShader");
+            return mRs != 0 && !mRsBroken && meglerInputs(0) ? megler.Gfx.fxProgram(mRs, input) : 0;
+        }
+    }
+
     /*
      * The program run over l, t, r, b of the canvas (NaN: over its clip), clipped, at the canvas's scale; the bitmap shader of
      * that picture, or 0 for nothing to fill (left out).

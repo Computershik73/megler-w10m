@@ -22,7 +22,8 @@
 //    manager does: a window with a scroll container is resized.
 //  - meglerWillNotDraw, which the original does not have: setWillNotDraw's flag, set without calling it, for ViewGroup's
 //    constructor (overlaid; see there).
-//  - setRenderEffect is kept, and drawFromParent draws a view whose effect blurs into a layer that is put onto what is under
+//  - setRenderEffect is the view's node's (android.graphics.RenderNode, overlaid), which is drawn through it. A view with no
+//    list of its own is drawn into a layer that is put onto what is under
 //    it blurred (Canvas.meglerSaveLayerBlur, the shell's save_layer_blur), at the view's alpha. The original did nothing with
 //    it, and Instagram's sign-up screen, pastel patches blurred into one another, was hard-edged bands.
 //  - makeOptionalFitsSystemWindows is kept (ViewGroup's passes it to the children), and a view so marked that fits system
@@ -682,13 +683,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             if (isShown()) onVisibilityAggregated(false);
         }
         onDetachedFromWindow();
-        mAnimation = null;                          /* (as Android's onDetachedFromWindowInternal: its listener hears nothing) */
+        onDetachedFromWindowInternal();
         if (mOnAttach != null) for (OnAttachStateChangeListener l : new ArrayList<>(mOnAttach)) l.onViewDetachedFromWindow(this);
         if (mRoot != null) mRoot.meglerFocusGone(this);
         mRoot = null;
         mPrivateFlags &= ~PFLAG_IS_LAID_OUT;
         mTemporarilyDetached = false;       /* (for good now) */
-        resetRtlProperties();               /* (resolved again before its next measure) */
     }
     /** As Android's, its drawables are at once what the view's state says: nothing is still coming in, or turning, as a view appears. */
     protected void onAttachedToWindow() {
@@ -697,6 +697,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     boolean mMeglerAttaching;               /* (a group's children do it for themselves as each is attached) */
     protected void onDetachedFromWindow() {}
+    /** What a class of the platform's does as its view goes, whatever an app's class over it does in onDetachedFromWindow. */
+    protected void onDetachedFromWindowInternal() {
+        mAnimation = null;                  /* (its listener hears nothing) */
+    }
     /* (The scroll bars show for a moment as the view comes, longer than after a scroll.) */
     protected void onWindowVisibilityChanged(int v) { if (v == VISIBLE && mEdges != null) awakenScrollBars(mEdges.delay * 4, true); }
     public int getWindowVisibility() { return mRoot != null && !mRoot.hidden() ? VISIBLE : GONE; }
@@ -1136,11 +1140,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public android.view.accessibility.AccessibilityNodeProvider getAccessibilityNodeProvider() { return mAccessibilityDelegate != null ? mAccessibilityDelegate.getAccessibilityNodeProvider(this) : null; }
     public CharSequence getAccessibilityClassName() { return getClass().getName(); }
     public boolean isAccessibilityFocused() { return false; }
-    public void setImportantForAutofill(int m) {}
-    public int getImportantForAutofill() { return 0; }
+    private int mImportantForAutofill, mImportantForContentCapture;
+    public void setImportantForAutofill(int m) { mImportantForAutofill = m; }
+    public int getImportantForAutofill() { return mImportantForAutofill; }
     public void setAutofillHints(String... h) { mAutofillHints = h; }
     public int getAutofillType() { return AUTOFILL_TYPE_NONE; }
-    public void setImportantForContentCapture(int m) {}
+    public void setImportantForContentCapture(int m) { mImportantForContentCapture = m; }
     public void setLayoutDirection(int d) {
         if (mLayoutDirection == d) return;
         mLayoutDirection = d;
@@ -1295,6 +1300,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (isActivated()) m |= android.util.StateSet.VIEW_STATE_ACTIVATED;
         if (mRoot != null && isHardwareAccelerated()) m |= android.util.StateSet.VIEW_STATE_ACCELERATED;
         if (isHovered()) m |= android.util.StateSet.VIEW_STATE_HOVERED;
+        if (mMeglerDrag != 0) m |= ((mMeglerDrag & 1) != 0 ? android.util.StateSet.VIEW_STATE_DRAG_CAN_ACCEPT : 0) | ((mMeglerDrag & 2) != 0 ? android.util.StateSet.VIEW_STATE_DRAG_HOVERED : 0);
         /* (One array for all views in the same state, where there is nothing to add to it.) */
         final int[] s = android.util.StateSet.get(m);
         return extraSpace == 0 ? s : java.util.Arrays.copyOf(s, s.length + extraSpace);
@@ -1635,7 +1641,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void getLocationOnScreen(int[] out) { getLocationInWindow(out); if (mRoot != null) { out[0] += mRoot.windowX(); out[1] += mRoot.windowY(); } }
     public void getLocationInWindow(int[] out) {
         if (out == null || out.length < 2) throw new IllegalArgumentException("outLocation must be an array of two integers");
-        float x = 0, y = 0;
+        toWindow(out, 0, 0);
+    }
+    /** A place in the view, where it is in the window: through what each view over it is scrolled and turned by. */
+    public void transformFromViewToWindowSpace(int[] at) {
+        if (at == null || at.length < 2) throw new IllegalArgumentException("inOutLocation must be an array of two integers");
+        toWindow(at, at[0], at[1]);
+    }
+    private void toWindow(int[] out, float x, float y) {
         float[] p = null;
         for (View v = this; v != null; v = v.mParent) {
             if (!v.hasIdentityMatrix()) {
@@ -2151,6 +2164,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (!sQuiet && (!self || mVisibility == VISIBLE || mAnimation != null)) meglerTellParents(this, this);
         meglerDamage(l, t, r, b, self);
     }
+    private static final float MEGLER_FAR = 1 << 20;
     /** Megler: that rectangle of the view's box drawn again on the screen, every list as it is (meglerDirty without the lists). */
     final void meglerDamage(float l, float t, float r, float b, boolean self) {
         megler.ViewRoot root = mRoot;
@@ -2160,6 +2174,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         View v = this;
         for (;;) {
             if (v.mAnimation != null) { root.invalidate(this); return; }
+            // (What changes in a view drawn through an effect changes all of what the effect makes, as far as nothing cuts it.)
+            if (v.mRenderEffect != null) box.set(-MEGLER_FAR, -MEGLER_FAR, MEGLER_FAR, MEGLER_FAR);
             ViewGroup p = v.mParent;
             if (p != null && p.getClipChildren() && !box.intersect(0, 0, v.getWidth(), v.getHeight())) return;
             if (!v.hasIdentityMatrix()) v.getMatrix().mapRect(box);
@@ -2335,9 +2351,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mClipBounds != null) c.clipRect(mClipBounds);
         if (mRevealClip != null) { Path p = new Path(); p.addCircle(mRevealClip[0], mRevealClip[1], mRevealClip[2], Path.Direction.CW); c.clipPath(p); }
         // Megler: a view drawn through a list of its own is clipped to its outline by its node (meglerNodeOutline). One with no
-        // list, or blurred, is clipped here, its background's bounds made its size first, as its draw makes them.
+        // list is clipped here, its background's bounds made its size first, as its draw makes them.
         boolean listed = w > 0 && h > 0 && meglerListable() && meglerListsOn();
-        if (getClipToOutline() && mOutlineProvider != null && (!listed || meglerBlurred())) {
+        if (getClipToOutline() && mOutlineProvider != null && !listed) {
             if (mBackground != null) mBackground.setBounds(0, 0, w, h);
             Outline o = new Outline();
             o.setAlpha(1f);
@@ -2356,8 +2372,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (sMeglerTraceDraw) meglerTraceDraw(c, parent, alpha, null);
         /* a view with a layer (software or hardware) draws into one of its own, as Android's: its blending (a DST_IN mask, a CLEAR)
            then stays inside it instead of reaching what is under it in the window */
-        /* a view with a blur RenderEffect draws into a layer that is put onto what is under it blurred (the shell's save_layer_blur) */
-        if (meglerBlurred()) {
+        /* a view with a blur RenderEffect and no list draws into a layer that is put onto what is under it blurred (the shell's
+           save_layer_blur); one with a list is drawn through its effect by its node */
+        if (!listed && mRenderEffect != null && mRenderEffect.meglerBlurs()) {
             int a = Math.round(alpha * 255);
             if (mLayerPaint != null) a = a * mLayerPaint.getAlpha() / 255;
             c.meglerSaveLayerBlur(0, 0, w, h, a, mRenderEffect.meglerBlurX(), mRenderEffect.meglerBlurY(), mRenderEffect.meglerClamp());
@@ -2466,6 +2483,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             n.meglerSetView();
             n.setElevation(mElevation);
             n.setTranslationZ(mTranslationZ);
+            if (mRenderEffect != null) n.setRenderEffect(mRenderEffect);
             mMeglerNode = n;
         }
         return n;
@@ -2564,14 +2582,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      * whose bounds were empty when the parent recorded the card. Its outline was a rectangle of nothing, and neither the card
      * nor its button was ever drawn, scrolled to or not (0.1.0.685, a Lumia 650).
      *
-     * A blurred view is clipped by its parent still (drawFromParent): Android clips the blurred picture to the outline, not
-     * what is blurred. The Outline is one for all (the main thread's), as Android's AttachInfo has one.
+     * What a view's RenderEffect makes of it is clipped so, not what it is made of (mg_java_gfx.c, node_through_effect), as on
+     * Android. The Outline is one for all (the main thread's), as Android's AttachInfo has one.
      */
     private static final Outline sMeglerOutline = new Outline();
     /** The node has the view's outline as it was when its list was recorded last: a view neither clipped to it nor raised does without. */
     private boolean mMeglerOutlined;
     private void meglerNodeOutline(android.graphics.RenderNode n) {
-        boolean clip = getClipToOutline() && !meglerBlurred();
+        boolean clip = getClipToOutline();
         mMeglerOutlined = mOutlineProvider != null && (clip || getZ() > 0);
         if (!mMeglerOutlined) {
             n.meglerViewOutline(null, false);
@@ -2583,9 +2601,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         mOutlineProvider.getOutline(this, o);
         n.meglerViewOutline(o, clip);
     }
-
-    /** Whether the view is drawn blurred, through a layer of the shell's (drawFromParent): its RenderEffect's blur. */
-    private boolean meglerBlurred() { return mRenderEffect != null && mRenderEffect.meglerBlurs(); }
 
     /**
      * Megler: before a frame, every invalid list of this view's subtree under a valid one recorded again where it stands. One
@@ -2994,18 +3009,68 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      */
     public boolean showContextMenu() { return getParent() != null && getParent().showContextMenuForChild(this); }
     public boolean showContextMenu(float x, float y) { return getParent() != null && getParent().showContextMenuForChild(this, x, y); }
+    // ---- what is dragged from one view to another (megler.Drag), as Android's
+    private byte mMeglerDrag;           // 1: it said it takes what is dragged now; 2: that is over it
     public void setOnDragListener(OnDragListener l) { mOnDrag = l; }
-    public boolean startDrag(android.content.ClipData d, DragShadowBuilder s, Object local, int flags) { return false; }
-    public final boolean startDragAndDrop(android.content.ClipData d, DragShadowBuilder s, Object local, int flags) { return false; }
-    public boolean onDragEvent(DragEvent e) { return false; }
-    public boolean dispatchDragEvent(DragEvent e) { return mOnDrag != null && mOnDrag.onDrag(this, e) || onDragEvent(e); }
+    @Deprecated public final boolean startDrag(android.content.ClipData d, DragShadowBuilder s, Object local, int flags) { return startDragAndDrop(d, s, local, flags); }
+    public final boolean startDragAndDrop(android.content.ClipData d, DragShadowBuilder s, Object local, int flags) {
+        if (mRoot == null) { android.util.Log.w("View", "startDragAndDrop called on a detached view."); return false; }
+        return megler.Drag.start(mRoot, d, s, local, flags);
+    }
+    public final void cancelDragAndDrop() {
+        if (mRoot == null) android.util.Log.w("View", "cancelDragAndDrop called on a detached view.");
+        else megler.Drag.cancel(mRoot);
+    }
+    public final void updateDragShadow(DragShadowBuilder s) {
+        if (mRoot == null) android.util.Log.w("View", "updateDragShadow called on a detached view.");
+        else megler.Drag.update(mRoot, s);
+    }
+    public boolean onDragEvent(DragEvent e) {
+        if (mOnReceiveContent == null) return false;
+        if (e.getAction() == DragEvent.ACTION_DRAG_STARTED) return true;
+        if (e.getAction() != DragEvent.ACTION_DROP) return false;
+        final ContentInfo c = new ContentInfo.Builder(e.getClipData(), ContentInfo.SOURCE_DRAG_AND_DROP).build();
+        return performReceiveContent(c) != c;
+    }
+    public boolean dispatchDragEvent(DragEvent e) {
+        e.mEventHandlerWasCalled = true;
+        if (e.mAction == DragEvent.ACTION_DRAG_LOCATION || e.mAction == DragEvent.ACTION_DROP) megler.Drag.has(this, e);
+        return meglerHearsDrag(e);
+    }
+    private boolean meglerHearsDrag(DragEvent e) {
+        final boolean yes = mOnDrag != null && mEnabled && mOnDrag.onDrag(this, e) || onDragEvent(e);
+        if (e.mAction == DragEvent.ACTION_DRAG_ENTERED) meglerDragState(mMeglerDrag | 2);
+        else if (e.mAction == DragEvent.ACTION_DRAG_EXITED) meglerDragState(mMeglerDrag & ~2);
+        else if (e.mAction == DragEvent.ACTION_DRAG_ENDED) meglerDragState(0);
+        return yes;
+    }
+    private void meglerDragState(int s) { if (s != mMeglerDrag) { mMeglerDrag = (byte) s; refreshDrawableState(); } }
+    /** Megler: what is dragged comes to the view, or leaves it (megler.Drag.has): without a place, and nothing said of what it holds. */
+    public final void meglerDragged(DragEvent e, int action) {
+        e.mAction = action;
+        e.mX = e.mY = 0;
+        e.mClipData = null;
+        meglerHearsDrag(e);
+    }
+    /** Megler: whether the view said it takes what is dragged now, for its parent, which asked it. */
+    final boolean meglerTakesDrag() { return (mMeglerDrag & 1) != 0; }
+    final void meglerTakesDrag(boolean takes) { meglerDragState(takes ? 1 : 0); }
     public static class DragShadowBuilder {
-        private final View mView;
-        public DragShadowBuilder(View v) { mView = v; }
-        public DragShadowBuilder() { mView = null; }
-        public final View getView() { return mView; }
-        public void onProvideShadowMetrics(Point size, Point touch) {}
-        public void onDrawShadow(Canvas c) {}
+        private final java.lang.ref.WeakReference<View> mView;
+        public DragShadowBuilder(View v) { mView = new java.lang.ref.WeakReference<>(v); }
+        public DragShadowBuilder() { mView = new java.lang.ref.WeakReference<>(null); }
+        public final View getView() { return mView.get(); }
+        /** The view's own size, held by its middle. */
+        public void onProvideShadowMetrics(Point size, Point touch) {
+            final View v = mView.get();
+            if (v == null) { android.util.Log.e("View", "Asked for drag thumb metrics but no view"); return; }
+            size.set(v.getWidth(), v.getHeight());
+            touch.set(size.x / 2, size.y / 2);
+        }
+        public void onDrawShadow(Canvas c) {
+            final View v = mView.get();
+            if (v != null) v.draw(c); else android.util.Log.e("View", "Asked to draw drag shadow but no view");
+        }
     }
     public void addOnUnhandledKeyEventListener(OnUnhandledKeyEventListener l) { if (mOnUnhandledKey == null) mOnUnhandledKey = new ArrayList<>(); mOnUnhandledKey.add(l); }
     public void removeOnUnhandledKeyEventListener(OnUnhandledKeyEventListener l) { if (mOnUnhandledKey != null) mOnUnhandledKey.remove(l); }
@@ -3330,8 +3395,20 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (!hasIdentityMatrix()) m.postConcat(inverseMatrix());
     }
     public boolean isAggregatedVisible() { return isShown(); }
-    public void setOnReceiveContentListener(String[] mime, OnReceiveContentListener l) {}
-    public ContentInfo performReceiveContent(ContentInfo c) { return c; }
+    // ---- what comes to the view from elsewhere: pasted, dropped on it, given by the keyboard
+    private OnReceiveContentListener mOnReceiveContent;
+    private String[] mReceiveContentMimeTypes;
+    /** Who takes it first, and of which kinds; what the listener gives back is the view's own to take (onReceiveContent: a text's). */
+    public void setOnReceiveContentListener(String[] mime, OnReceiveContentListener l) {
+        if (l != null && (mime == null || mime.length == 0)) throw new IllegalArgumentException("When the listener is set, MIME types must also be set");
+        if (mime != null) for (String t : mime) if (t.startsWith("*")) throw new IllegalArgumentException("A MIME type set here must not start with *: " + java.util.Arrays.toString(mime));
+        mReceiveContentMimeTypes = mime == null || mime.length == 0 ? null : mime;
+        mOnReceiveContent = l;
+    }
+    public ContentInfo performReceiveContent(ContentInfo c) {
+        if (mOnReceiveContent != null && (c = mOnReceiveContent.onReceiveContent(this, c)) == null) return null;
+        return onReceiveContent(c);
+    }
     public ContentInfo onReceiveContent(ContentInfo c) { return c; }
     public void requestUnbufferedDispatch(MotionEvent e) {}
     public void requestUnbufferedDispatch(int sources) {}
@@ -3461,7 +3538,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean canHaveDisplayList() { return false; }
     public boolean canNotifyAutofillEnterExitEvent() { return false; }
     protected boolean canReceivePointerEvents() { return mVisibility == VISIBLE || getAnimation() != null; }
-    public void cancelDragAndDrop() {}
     public void captureTransitioningViews(java.util.List p0) {}
     public void clearAccessibilityFocus() {}
     public void clearPendingCredentialRequest() {}
@@ -3475,7 +3551,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected void damageInParent() { invalidateParent(); }
     public void debug() {}
     protected void debug(int p0) {}
-    public boolean dispatchActivityResult(java.lang.String p0, int p1, int p2, android.content.Intent p3) { return false; }
+    /** The result of an activity this view started (startActivityForResult), if it is the view of that name. */
+    public boolean dispatchActivityResult(java.lang.String who, int request, int result, android.content.Intent data) {
+        if (mStartActivityRequestWho == null || !mStartActivityRequestWho.equals(who)) return false;
+        onActivityResult(request, result, data);
+        mStartActivityRequestWho = null;
+        return true;
+    }
+    private String mStartActivityRequestWho;
     public void dispatchCreateViewTranslationRequest(java.util.Map p0, int[] p1, android.view.translation.TranslationCapability p2, java.util.List p3) {}
     public void dispatchDisplayHint(int hint) { onDisplayHint(hint); }
     protected boolean dispatchGenericFocusedEvent(android.view.MotionEvent p0) { return false; }
@@ -3504,8 +3587,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void finishMovingTask() {}
     public void generateDisplayHash(java.lang.String p0, android.graphics.Rect p1, java.util.concurrent.Executor p2, android.view.displayhash.DisplayHashResultCallback p3) {}
     public java.lang.CharSequence getAccessibilityPaneTitle() { return null; }
-    public int getAccessibilitySelectionEnd() { return 0; }
-    public int getAccessibilitySelectionStart() { return 0; }
+    public int getAccessibilitySelectionEnd() { return getAccessibilitySelectionStart(); }
+    public int getAccessibilitySelectionStart() { return -1; }
     public int getAccessibilityTraversalAfter() { return 0; }
     public int getAccessibilityTraversalBefore() { return 0; }
     public int getAccessibilityViewId() { return 0; }
@@ -3547,7 +3630,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public java.lang.Runnable getHandwritingDelegatorCallback() { return null; }
     protected float getHorizontalScrollFactor() { return ViewConfiguration.get(getContext()).getScaledHorizontalScrollFactor(); }
     public void getHotspotBounds(android.graphics.Rect out) { if (mBackground != null) mBackground.getHotspotBounds(out); else getBoundsOnScreen(out); }
-    public int getImportantForContentCapture() { return 0; }
+    public int getImportantForContentCapture() { return mImportantForContentCapture; }
     public final android.graphics.Matrix getInverseMatrix() { return hasIdentityMatrix() ? new Matrix() : inverseMatrix(); }
     public CharSequence getIterableTextForAccessibility() { return getContentDescription(); }
     protected int getLeftPaddingOffset() { return 0; }
@@ -3559,7 +3642,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public android.os.OutcomeReceiver getPendingCredentialCallback() { return null; }
     public android.credentials.GetCredentialRequest getPendingCredentialRequest() { return (android.credentials.GetCredentialRequest) megler.Fill.get(meglerFill, "PendingCredentialRequest"); }
     public java.util.List getPreferKeepClearRects() { return (megler.Fill.get(meglerFill, "PreferKeepClearRects") != null ? (java.util.List) megler.Fill.get(meglerFill, "PreferKeepClearRects") : new java.util.ArrayList()); }
-    public java.lang.String[] getReceiveContentMimeTypes() { return null; }
+    public java.lang.String[] getReceiveContentMimeTypes() { return mReceiveContentMimeTypes; }
     public float getRequestedFrameRate() { return (megler.Fill.get(meglerFill, "RequestedFrameRate") instanceof Float ? (Float) megler.Fill.get(meglerFill, "RequestedFrameRate") : 0f); }
     protected int getRightPaddingOffset() { return 0; }
     public android.view.AttachedSurfaceControl getRootSurfaceControl() { return null; }
@@ -3636,8 +3719,21 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if ((sys & (SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION)) != 0) return true;
         return r instanceof megler.DecorView && !((megler.DecorView) r).getWindowMegler().meglerDecorFits();
     }
-    public void mapRectFromViewToScreenCoords(android.graphics.RectF p0, boolean p1) {}
-    public void mapRectFromViewToWindowCoords(android.graphics.RectF p0, boolean p1) {}
+    public void mapRectFromViewToScreenCoords(android.graphics.RectF r, boolean clipToParent) {
+        mapRectFromViewToWindowCoords(r, clipToParent);
+        if (mRoot != null) r.offset(mRoot.windowX(), mRoot.windowY());
+    }
+    /** A part of the view, where it is in the window; no more of it than each group over it shows, if asked. */
+    public void mapRectFromViewToWindowCoords(android.graphics.RectF r, boolean clipToParent) {
+        for (View v = this; v != null; v = v.mParent) {
+            if (!v.hasIdentityMatrix()) v.getMatrix().mapRect(r);
+            r.offset(v.mLeft, v.mTop);
+            final View group = v.mParent;
+            if (group == null) return;
+            r.offset(-group.mScrollX, -group.mScrollY);
+            if (clipToParent) r.set(Math.max(r.left, 0), Math.max(r.top, 0), Math.min(r.right, group.getWidth()), Math.min(r.bottom, group.getHeight()));
+        }
+    }
     public void notifyEnterOrExitForAutoFillIfNeeded(boolean p0) {}
     public void notifySubtreeAccessibilityStateChangedIfNeeded() {}
     public void notifyViewAccessibilityStateChangedIfNeeded(int p0) {}
@@ -3702,10 +3798,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setOpticalInsets(android.graphics.Insets p0) { meglerFill = megler.Fill.put(meglerFill, "OpticalInsets", p0); }
     public void setPendingCredentialRequest(android.credentials.GetCredentialRequest p0, android.os.OutcomeReceiver p1) {}
     public void setPreferKeepClearRects(java.util.List p0) { meglerFill = megler.Fill.put(meglerFill, "PreferKeepClearRects", p0); }
-    /** The view drawn through its effect: a blur is drawn (drawFromParent), its other kinds are not (android.graphics.RenderEffect, overlaid). */
+    /** The view drawn through its effect, by its node (meglerNode); of one with no list, a TextureView or a WebView, a blur alone (drawFromParent). */
     public void setRenderEffect(android.graphics.RenderEffect effect) {
         if (effect == mRenderEffect) return;
         mRenderEffect = effect;
+        if (mMeglerNode != null) mMeglerNode.setRenderEffect(effect);
         invalidateParent();
         invalidate(true);
     }
@@ -3725,14 +3822,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setUsageHint(int p0) {}
     public void setViewTranslationCallback(android.view.translation.ViewTranslationCallback p0) { meglerFill = megler.Fill.put(meglerFill, "ViewTranslationCallback", p0); }
     public boolean shouldTrackHandwritingArea() { return false; }
-    public void startActivityForResult(android.content.Intent p0, int p1) {}
+    public void startActivityForResult(android.content.Intent i, int request) {
+        mStartActivityRequestWho = "@android:view:" + System.identityHashCode(this);
+        getContext().startActivityForResult(mStartActivityRequestWho, i, request, null);
+    }
     public boolean startMovingTask(float p0, float p1) { return false; }
     public boolean toGlobalMotionEvent(MotionEvent e) { if (mRoot == null) return false; final Matrix m = new Matrix(); transformMatrixToGlobal(m); e.transform(m); return true; }
     public boolean toLocalMotionEvent(MotionEvent e) { if (mRoot == null) return false; final Matrix m = new Matrix(); transformMatrixToLocal(m); e.transform(m); return true; }
-    public void transformFromViewToWindowSpace(int[] p0) {}
     public void transformMatrixRootToLocal(android.graphics.Matrix p0) {}
     public android.graphics.RenderNode updateDisplayListIfDirty() { return null; }
-    public void updateDragShadow(android.view.View.DragShadowBuilder p0) {}
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public static final class InspectionCompanion implements android.view.inspector.InspectionCompanion {

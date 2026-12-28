@@ -4370,11 +4370,7 @@ and the clip then happen), and drawn again from its record by Direct2D and
 DirectWrite on a PC (`--gfx-replay`); DirectWrite's measures, bounds and
 breaks of the font's digits through the shell's own functions are sane. The
 paragraphs, the clips (`getClipBounds` is never false for them) and the
-lists are as on Android. Where Megler differs from Android on this path, and
-was not found to matter here: `BoringLayout.isBoring` and `make` of API 33
-are signatures alone (Compose then lays every text out as a `StaticLayout`),
-and `isFallbackLineSpacingEnabled` is false (Compose then pads a line by its
-glyphs' ink where it reaches beyond the font's ascent or descent).
+lists are as on Android.
 
 The flag `trace-text` says on the phone where a short run of text goes: the
 framework who is told by `getClipBounds` that nothing is left of the clip
@@ -4496,9 +4492,39 @@ follow it too (docs/ARCHITECTURE.md, "Graphics"). Tested by the screen app
 Written after Android 14's own classes, since the version after 0.1.0.989. The checks are the data app's
 (`core/tests/app/data`, a class for each), on both runtimes.
 
-- **Text.** Lines are measured and broken as Android's (`StaticLayout`); the cursor is scrolled to;
-  a double tap or the mouse chooses words; a long press opens the menu; links are found by
-  Android's patterns; Backspace takes an emoji whole (`megler/Backspace.java`).
+- **Text** (`android/text`, `android/text/method`, `android/graphics/text`): Android's own `Layout`,
+  `StaticLayout`, `DynamicLayout`, `BoringLayout`, `MeasuredParagraph`, `PrecomputedText` and `TextLine`,
+  its key listeners, movement methods and transformations. What they ask native code for on Android is
+  written here in Java: `megler/LineBreaks.java` ends the lines (minikin's two ways: each line as long as
+  it can be, or all of them as even as they can be), `megler/LineWords.java` says where a line may end
+  (ICU's line breaks, with minikin's rules for addresses and e-mail), `android/graphics/text/MeasuredText.java`
+  keeps each character's advance, asked of the shell once a paragraph, `megler/Graphemes.java` tells where a
+  character ends. A line ends within a word at a hyphen or a soft hyphen alone: there are no hyphenation
+  patterns.
+  - *From right to left.* A paragraph goes the way of its first letter that has one (ICU's `Bidi`), and each run of a
+    line is measured and drawn in its own direction: `Paint.PF_RTL` in the packet, `MEGLER_GFX_TEXT_RTL` in
+    `megler_gfx_paint.flags`. `app/Megler/player/GfxHost.cpp` gives it to DirectWrite; a shell that does not
+    know the flag draws the letters right and a mark at a run's end on the wrong side of it. The order of a line's
+    runs is put right over Android 14's own (`AndroidBidi.directions`), which leaves the first word of a second such
+    group where it was. In a language written so (Arabic, Hebrew, Persian, Urdu) a window whose app has
+    `android:supportsRtl` is laid out from the right as a whole (`ViewRoot.direct`), and resources for `ldrtl` are
+    taken (`ResTable.Config`). `MG_JAVA_LANGUAGE=ar-EG` shows an app so in the tests' program.
+  - *Widths* come from the core in 64ths of a pixel (`in_64ths`, `mg_java_gfx.c`), as FreeType's do: a text
+    is as wide whether it is added up from the left, from the right or by pieces. `Paint.measureText` rounds up
+    to whole pixels, as Android's; `Paint.meglerWidth` does not.
+  - *An edit* lays out the paragraphs it is in and no others (`DynamicLayout`).
+- **Where a cursor may stand** (`megler/Graphemes.java`): Android's rules, but a mark or an emoji made of several is
+  one character whatever the font. Windows' fonts draw some side by side, and half a flag was left behind.
+- **Text fields**: Android's own `TextView`, `EditText` and `Editor`, and its input connections
+  (`android/view/inputmethod`): selection handles, the floating toolbar with cut, copy, paste, share and what other
+  apps do with a text (`ACTION_PROCESS_TEXT`), suggestions, undo and redo (Ctrl+Z, Ctrl+Y), the cursor dragged
+  by the finger, an error's popup. Taken out of them: the translation of a screen, handwriting, the system's metrics. Words are
+  chosen by a double tap or the mouse; links are found by Android's patterns; Backspace takes an emoji whole (`megler/Backspace.java`).
+  - *The magnifier* over a dragged handle or cursor (`android/widget/Magnifier.java`): what it shows and where it stands is Android's
+    way; its picture is the window's views drawn once more, larger, into a popup of the app's own window. A window with a surface
+    in it (a film, a web page's) shows the views over it alone.
+  - *A typeface asked for twice is one* (`Typeface.create` of a family and a style): apps, and `TextView` itself, compare them to know
+    whether a text has to be laid out anew.
 - **What moves by itself.** Scroll bars, fading edges, tooltips, the marquee, the items of a list that
   come one after another, a switch's thumb. All are drawn through the Choreographer, which counts
   a frame for them only while they move.
@@ -4508,6 +4534,10 @@ Written after Android 14's own classes, since the version after 0.1.0.989. The c
 - **Popups.** `PopupWindow` follows its anchor, goes above it where there is no room below, and
   takes the touch outside when it has the focus. `ListPopupWindow`, `Spinner`, the menus and completing
   fields stand on it.
+- **Dragging** (`megler/Drag.java`, `View.startDragAndDrop`): Android's, within the app's own windows. The finger that is
+  down is the drag's to its end; the views that say at the beginning that they take what is dragged hear where it is,
+  and the one it is let go of over has it. Its picture is under the finger, over every window, and goes back where nobody takes it.
+  A selected text is taken up by a long press on it. Nothing is dragged to other programs of Windows, nor to Megler's other apps.
 - **Windows come and go** (`megler/ViewRoot.java`, `moveWindows`): a dialog's, a menu's and a popup's
   enter and exit animations. A window that goes is a recording of its last frame, for its views may
   belong to somebody else already. Not animated: activities, and windows with a surface or a web
@@ -4536,9 +4566,11 @@ What is Android's own:
 - `android.app`: `AlertDialog`, `DatePickerDialog`, `TimePickerDialog`, `ProgressDialog`, `ListActivity`, `ExpandableListActivity`.
 - `android.text`, `.style`, `.util`, `.format`: the texts, their spans, `Html` with TagSoup, `Linkify`, `Rfc822*`.
 
-What is the layer's own on purpose: `TextView`, `Editor` and the layouts of text (they stand on Windows' text and on the
-phone's keyboard), `ProgressBar`, `Switch`, `Toolbar`, `ActionMenuView`, `PopupWindow`, `PopupMenu`, `Toast` (they stand on the
-layer's windows and frames), `RemoteViews`, `Magnifier`, `SlidingDrawer`, `AnalogClock`.
+- `android.text`'s layouts and `android.widget`'s `TextView`, `EditText`, `Editor` with their helpers, `android.view.inputmethod`: over
+  the layer's own measures, line ends and keyboard ("Widgets and windows as Android 14 has them", "Text").
+
+What is the layer's own on purpose: `ProgressBar`, `Switch`, `Toolbar`, `ActionMenuView`, `PopupWindow`, `PopupMenu`, `Toast` (they
+stand on the layer's windows and frames), `RemoteViews`, `SlidingDrawer`, `AnalogClock`.
 
 **Taking one in.** The source goes to `core/framework-overlay` under its own name; the layer's class of that name goes, with
 its `.members`. Annotations for tools are dropped; whatever else is changed or cut has a comment that begins with
@@ -5752,8 +5784,20 @@ What a Java app asks of the phone beyond its window goes to the shell through
 - **Links and sharing.** A link, an address or a file of a type is resolved
   as Android resolves it (next section): an activity of the app's own or of
   another app's, the default browser, or "Open with". One that no app takes
-  opens in Windows (`Launcher.LaunchUriAsync`). Shared text goes to Windows'
-  share sheet.
+  opens in Windows (`Launcher.LaunchUriAsync`).
+- **What an app shares** (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`, as a rule from
+  `Intent.createChooser`: `megler.Share`): "Share with" lists the screens that take
+  it, this app's own (but for `EXTRA_EXCLUDE_COMPONENTS`) and the phone's other
+  Android apps', and Windows apps, one line, for Windows' share sheet is the one
+  that knows them; where nothing but Windows takes it, that sheet comes at once
+  (`player/SystemHost.cpp`, `DataTransferManager`: the text, a page's form of it, a
+  link, the files, and one picture as a picture too). The files are the app's own
+  provider's as a rule, which no other process reads: Windows is given copies in the
+  app's data, another Android app copies in the shared storage, as documents of
+  Android's external storage (`Android/media/megler.shared`), both under the files'
+  own names and gone after a week. A caller that asked for a result hears that it was
+  cancelled. The package manager answers a share with Android's sheet
+  (`android/com.android.internal.app.ChooserActivity`) and the screens that take it.
 - **Installing.** An intent to install an APK goes to Megler's installer, as
   Android hands it to its package installer, before AppRunner looks for an
   activity of the app's own (`megler.Installs`). Such an intent is
@@ -5762,6 +5806,15 @@ What a Java app asks of the phone beyond its window goes to the shell through
   browser's download or an app store sends one.
   - A file:// APK is handed over as it is. A content:// one, such as an
     androidx `FileProvider`'s, is first copied into the app's cache.
+  - An app may end its process at once after it asked, as Bilibili's updater
+    does (`killProcess` two milliseconds after `startActivity`, issue #166):
+    on Android the installer is another process and reads the APK itself.
+    Here the copy went with the app and nothing was installed. So such an
+    end waits until the APK is with Megler's installer, two minutes at most
+    (`Installs.settle`: `Process.killProcess` asks it, `exit` runs it as a
+    shutdown hook), and the package's process does not close before Windows
+    has opened Megler on it (`systemHost::handingOver`). The data app's step
+    `install-provider` hands over an APK its provider gives slowly.
   - A `PackageInstaller` session is real as far as the app sees it. The files
     written into it are kept in a folder of the app's cache. Committed, it
     hands over its one APK under the app's package name (`<package>.apk`; the
@@ -6154,7 +6207,7 @@ link, `geo:`, `market:`, `mailto:`, a file of a type) is resolved by
   (`PhoneApps.startWith`), the app's own by `AppRunner.startOwn`, Windows'
   browser by `Native.openUrl`. The log says each with the link's scheme and
   host only (`links: https://github.com -> Windows' browser: ...`).
-- Not resolved so: `ACTION_SEND` and `ACTION_SEND_MULTIPLE` (Windows' share),
+- Not resolved so: `ACTION_SEND` and `ACTION_SEND_MULTIPLE` (`megler.Share`, above),
   `ACTION_CHOOSER` (what it holds is), Android's Settings screens, an intent
   without action, and the launcher's.
 
@@ -8407,13 +8460,19 @@ class to it (its log: `packageId=2`). Its assets are found through the app's
 snapshot out of the APK with `openNonAssetFd`.
 
 **An APK's compiled XML.** `AssetManager.openXmlResourceParser(cookie, name)`
-reads a compiled XML file of the cookie's APK (1 the app's, 2 on a library's,
-0 the first that has it) into an `XmlBlock` parser; it answered null.
+reads a compiled XML file of the cookie's APK (1 the platform's framework-res,
+2 the app's, 3 on a library's, as Android numbers them; 0 the first that has
+it) into an `XmlBlock` parser; it answered null.
 Google Play services 26 makes an `AssetManager` of its own for each of its
 modules' APKs, adds the APK (`addAssetPath`, which here adds it as a library)
 and reads the module's `AndroidManifest.xml` so; its Application ended in a
 NullPointerException before anything ran. The data app's step
-`asset-manager-manifest` does the same with its own APK. (The core reads an
+`asset-manager-manifest` does the same with its own APK. A value says the
+cookie of the APK its file is in (`TypedValue.assetCookie`), and Bilibili's
+theme library opens a colour that is a file by it: the platform's values said
+1 while 1 was the app's, and the page of the watch history, whose check box
+has the platform's text colour, ended the app each time (issue #164, the
+step `value-cookies`). (The core reads an
 APK's `resources.arsc` for its label and icon up to 256 MB, `ARSC_MAX` in
 `apk/mg_apk.c`: Google Play services 26's is 88 MB, and at 64 MB it had its
 package's name and no icon.)
@@ -10634,19 +10693,7 @@ on a looper thread of its own and takes it back with `next()`.
   off the screen: Apktool M's preference screens showed a sliver of each
   (half of each on the phone). They are 70 x 47 now, off and on as Material
   draws them.
-- `megler/TextRuns.java`, one statement of `draw`: a span that changes the
-  text's measure is applied to the paint once when the text is drawn. A
-  `MetricAffectingSpan` has `updateMeasureState` for measuring and
-  `updateDrawState` for drawing, and they do the same thing to a paint;
-  Android's `TextLine` calls the one or the other. The framework's own `draw`
-  called both. For a span that sets something that is harmless; a
-  `RelativeSizeSpan` multiplied the size twice, a `ScaleXSpan` likewise, a
-  superscript rose twice as far. Lines were broken for one size and drawn in
-  another: the heading of Apktool M's licence (`Html.fromHtml` makes an
-  `<h1>` a `RelativeSizeSpan(1.5f)` and bold) was laid out at 1.5 times the
-  text's size and drawn at 2.25 times, every line running out of the dialog
-  on the right. Bold had nothing to do with it: the stand-in, whose bold is
-  as wide as its regular, cut the heading off exactly as the phone did.
+
 - `android/widget/ListPopupWindow.java`, one statement of `show`: a popup
   that wraps its content is as high as its rows and, around them, what the
   list and the popup's background keep clear (Android's `buildDropDown`:
@@ -10898,13 +10945,6 @@ on a looper thread of its own and takes it back with `next()`.
   so a drawable named so never saw its attributes; one named by its tag (a
   class's name as the element) was inflated already. The data app's step
   "drawable-class".
-- `android/text/TextLine.java`, added: Android's hidden `TextLine`, its cache
-  of three lines (`private static final TextLine[] sCached`) and the
-  `obtain` and `recycle` that keep lines there, for the apps that reach into
-  it by reflection -- the common workaround for the cache leaking the last
-  texts drawn empties it. Megler's layouts do not use it. Apple Music's
-  `com.apple.android.music.k.e` logged a `ClassNotFoundException` for it at
-  every start (0.1.0.826). The data app's step "text-line".
 
 - `android/app/Activity.java`, two methods: `initWindowDecorActionBar` makes
   the window's decor before it asks whether the window has an action bar, as
@@ -11577,52 +11617,7 @@ on a looper thread of its own and takes it back with `next()`.
   that kept its request did not hear them. The step "cleanup-layout-state"
   has such a group hear each request of its child.
 
-- `android/widget/TextView.java`, the cursor's and the selection handles'
-  drawables (API 29): `getTextCursorDrawable` gives what the style or
-  `setTextCursorDrawable` set, else a stand-in made once (2 dp wide, in the
-  text's colour); `getTextSelectHandle`, `Left` and `Right` give what was set,
-  else a stand-in 22 dp square; their setters keep what they are given. The
-  framework's own getters returned null, which Android's never do for an
-  `EditText` of a platform theme, and its setters dropped what they were
-  given or kept an `Integer` the getter cast to a `Drawable`. Chromium's
-  omnibox (Brave 1.97) tints all four with `mutate().setTint(...)` and the
-  browser's activity ended there. Nothing draws them here; the cursor is
-  drawn as before. The data app's step "text-drawables" asks an `EditText`
-  for all four, tints them, and sets one.
-  And `onMeasure` makes the layout again for another width where the text
-  ends in an ellipsis, as Android's does when the width it ellipsizes at
-  changes. A single line scrolls horizontally, so a layout wider than the
-  view was kept as good enough, its ellipsis where that wider width ended. A
-  `LinearLayout` not given an exact width measures a weighted child at its
-  own width first and at its share after: Transit's search cards'
-  single-line titles kept the layout of the first measure, and the line was
-  cut at the view's edge with no ellipsis (0.1.0.684). The data app's step
-  "ellipsis-narrower" measures such a title at 500 pixels and then at 200:
-  the ellipsis at 200.
-  And a view that scrolls horizontally is laid out as wide as its text
-  whatever its lines, as Android's `makeNewLayout` does (`VERY_WIDE`), and a
-  text with a key listener (editable) is never ellipsized (Android's
-  `shouldEllipsize`). Megler widened only a view of one line and ellipsized
-  an editable one too: Chrome 158's address bar is a field of up to 5 lines
-  (`setSingleLine(false)`, `setMaxLines`) that scrolls horizontally while it
-  shows the page's address and asks an end ellipsis, and a long address took
-  two lines of it (0.1.0.794). The data app's step "scrolling-lines": such a
-  field is one line wider than the view, not ellipsized, and wraps once it no
-  longer scrolls.
 
-- `android/text/BoringLayout.java` and `android/text/StaticLayout.java`: a
-  BoringLayout is one line whatever its width, as Android's -- the width
-  places the line, and with an ellipsis the line is shortened to the
-  ellipsized width. It was a StaticLayout made at the width, broken wherever
-  the shell's line breaking found the text wider than that. Facebook's
-  `TextLayoutBuilder` makes a BoringLayout of a single-line text at its own
-  measured width (the ceiling of `Layout.getDesiredWidth`, or less where the
-  text may take less), and Messenger's time badge on a story circle ("3 ч.")
-  came out in two lines in its pill (0.1.0.687). The StaticLayout inside is
-  told not to break its lines (`Builder.oneLine`, package-private). The data
-  app's step "boring-layout-one-line" makes a badge's BoringLayout at half
-  its width and at its own, and a name's with an ellipsis at half its width:
-  one line each, all of the badge's text on it.
 
 - `android/os/ParcelFileDescriptor.java`, what `dup` and the descriptors it
   is given own, which is now Android's: `dup(FileDescriptor)`, `dup()` and
@@ -13014,7 +13009,24 @@ last byte, never did.
 - A player its app has forgotten is released as it is collected, but not
   while it plays.
 
-HLS and DASH are not read: `MediaPlayer` says it cannot (apps have ExoPlayer for them).
+**HTTP live streams** (`.m3u8`, `megler.media.Hls`) are played as Android's `MediaPlayer` plays
+them (a page in a WebView has no need of it: Chromium reads such streams by itself): the film's parts read one after the other as one
+film. A part is a transport stream (`megler.media.Ts`: H.264, H.265, AAC, MP3), a fragment of MP4 with
+the head the list names, or AAC and MP3 by themselves; AES-128 is taken off with the key the list names.
+
+- Of a list of sizes those that have a decoder here and are no larger than the screen are left, and the
+  largest under 2.5 Mbit/s is begun with. After each part the next larger one is taken where the network
+  brought, twice in a row, more than it needs by a third, and a smaller one where it brought less than
+  this one needs. Sound that has a list of its own is read beside the pictures.
+- A film has its parts' lengths for its duration and is sought by them. A live stream begins three parts'
+  lengths before its end, has the duration -1 and no place to be sought; its list is looked at again when
+  another part may be in it.
+- One part that does not answer is left out, three in a row end the film. A protected stream (SAMPLE-AES,
+  Widevine) is refused. DASH is not read (apps have ExoPlayer for it).
+
+A transport stream in a file (`.ts`, `.m2ts`: a recording of a television or a camera) is read by
+`MediaExtractor`, `MediaMetadataRetriever` and `MediaPlayer` alike; its length is by the last times in it, and a place in it is found by halving.
+
 The data app's "player-film", "player-large" and "player-stream" play a film so from
 its file, one with 300 MB behind it, one from an address that breaks off every
 5000 bytes, and a radio station.
@@ -13236,7 +13248,13 @@ has and as many a second as its rate gives (a smaller picture faster, up to
 240), the performance points, and each profile at the highest level whose
 usual stream fits (H.264 4.1 is 1080p at 30, 5.1 4K at 30; HEVC 4 and 5
 the same), with that level's bit rate. `createFromProfileLevel` gives a
-level's own limits. The log says each kind's limits once ("codec: H.264
+level's own limits. Every codec is there twice, by its name and right after
+by one of the kind from before Android 10, an alias (`c2.megler.avc.decoder`
+and `OMX.megler.avc.decoder`, `c2.android.vp9.decoder` and
+`OMX.google.vp9.decoder`), as every phone since Android 10 lists its own:
+ijkplayer takes no decoder whose name does not begin with `OMX.`, and
+Bilibili decoded on the processor (issue #165); ExoPlayer passes aliases by.
+The log says each kind's limits once ("codec: H.264
 pictures up to ...").
 
 The AAC decoder lists AAC LC, HE-AAC v1 and v2, AAC-LD, AAC-ELD and xHE-AAC, so

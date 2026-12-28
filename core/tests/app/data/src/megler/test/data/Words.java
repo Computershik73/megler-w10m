@@ -158,7 +158,7 @@ final class Words {
         e.setSelection(4);
         is(bad, "and the one after", "one -\\u000afour", escaped(at(e, KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON)));
         laid(e, 300, 100);
-        is(bad, "with Alt, the line", "four", escaped(at(e, KeyEvent.KEYCODE_DEL, KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON)));
+        is(bad, "with Alt, the line up to the cursor", "-\\u000afour", escaped(at(e, KeyEvent.KEYCODE_DEL, KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON)));
         e.setText(man + with + woman + with + girl + "x");
         e.setSelection(0);
         is(bad, "forwards, a family", "x", escaped(at(e, KeyEvent.KEYCODE_FORWARD_DEL, 0)));
@@ -222,16 +222,18 @@ final class Words {
     private static final class Room extends FrameLayout {
         int commands;
         Room(Context c) { super(c); }
-        @Override public ActionMode startActionModeForChild(View v, ActionMode.Callback asked, int type) { commands++; return new Commands(); }
+        @Override public ActionMode startActionModeForChild(View v, ActionMode.Callback asked, int type) { commands++; return new Commands(asked); }
     }
     private static final class Commands extends ActionMode {
+        private final ActionMode.Callback asked;
+        Commands(ActionMode.Callback asked) { this.asked = asked; }
         @Override public void setTitle(CharSequence t) {}
         @Override public void setTitle(int t) {}
         @Override public void setSubtitle(CharSequence t) {}
         @Override public void setSubtitle(int t) {}
         @Override public void setCustomView(View v) {}
         @Override public void invalidate() {}
-        @Override public void finish() {}
+        @Override public void finish() { asked.onDestroyActionMode(this); }
         @Override public Menu getMenu() { return null; }
         @Override public CharSequence getTitle() { return null; }
         @Override public CharSequence getSubtitle() { return null; }
@@ -251,6 +253,7 @@ final class Words {
             setText(text);
             room = new Room(c);
             room.addView(this, new FrameLayout.LayoutParams(400, 60));
+            room.setLayoutParams(new android.view.WindowManager.LayoutParams());      /* (a window of its own, so far as the text can tell: only there it is chosen by the finger) */
             laid(room, 400, 60);
         }
         /* The middle of a letter; and a finger or a mouse there. */
@@ -317,11 +320,14 @@ final class Words {
         f.now += 5000;
         f.send(MotionEvent.ACTION_DOWN, 27, false);
         f.room.commands = 0;
-        is(bad, "a long press, with commands for it", "true [six] 1", f.performLongClick() + " " + f.taken() + " " + f.room.commands);
-        f.send(MotionEvent.ACTION_MOVE, 33, false);
+        is(bad, "a long press", "true [six] 0", f.performLongClick() + " " + f.taken() + " " + f.room.commands);
+        /* (On another line the finger is over what it chooses, by as much as a handle would stand under it: the first move there tells only that it is.) */
+        int y = 0;
+        while (y < 60 && !f.taken().endsWith("seven]")) f.send(MotionEvent.ACTION_MOVE, f.x(33), f.y(33) + ++y, false);
         is(bad, "and on, the lines too", "[six\nseven]", f.taken());
-        f.up(33, false);
-        is(bad, "let go", "[six\nseven]", f.taken());
+        f.now += 40;
+        f.send(MotionEvent.ACTION_UP, f.x(33), f.y(33) + y, false);
+        is(bad, "let go, with commands for it", "[six\nseven] 1", f.taken() + " " + f.room.commands);
         f.now += 5000;
         f.send(MotionEvent.ACTION_DOWN, 390, f.y(32), false);
         f.performLongClick();
@@ -331,6 +337,7 @@ final class Words {
         f.taps(5, 3, 100, true);
         is(bad, "a mouse's third click", "[one two-three, four  5 ... six\n]", f.taken());
         f.up(5, true);
+        f.setSelection(0);                  /* (what is chosen would be dragged) */
         f.taps(4, 1, 0, true);
         f.send(MotionEvent.ACTION_MOVE, 9, true);
         is(bad, "a mouse drawn over it", "[two-t]", f.taken());

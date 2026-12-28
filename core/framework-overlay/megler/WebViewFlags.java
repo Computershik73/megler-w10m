@@ -77,6 +77,11 @@ public final class WebViewFlags {
      * chromium_extensions); but no texture of depth can be read there (Direct3D has it from level 10 on), so pages are not
      * offered WEBGL_depth_texture: Chromium's own switch disable-gl-extensions. A page that finds none draws its shadows another
      * way, or without them.
+     *
+     * The flag no-ref-guard, to see what it is worth and in no run without it: Chromium's guard against a pointer used after what it points to is gone
+     * (PartitionAllocBackupRefPtr) left out. In a 32-bit process that guard never puts memory of its own where such a pointer once
+     * pointed to memory that was not its: a place of 2 MB so banned stays so, and an app short of addresses ended with free places left,
+     * each of which Chromium had been given and had refused (Amazon's shop, Yandex' Smart Home, Bilibili: reports #376, #366, #379).
      */
     public static synchronized Map<String, String> switches() {
         if (sSwitches == null) {
@@ -97,12 +102,15 @@ public final class WebViewFlags {
                 s.put("js-flags", had == null ? js : had + " " + js);
             }
             if (EGLNative.glesVersion() < 0x30000) s.put("disable-gl-extensions", "GL_ANGLE_depth_texture,GL_OES_depth_texture");
+            // (With what flags() has the developer mode put there, whose own switch of that name would come after this one and stand alone.)
+            if (guardless()) s.put("disable-features", (Native.flag("webview-hit-test-opaqueness") ? "" : "HitTestOpaqueness,") + "PartitionAllocBackupRefPtr");
             sSwitches = s;
         }
         return sSwitches;
     }
 
     private static Map<String, String> sSwitches;
+    private static boolean guardless() { return !Abis.IS_64 && Native.flag("no-ref-guard"); }
 
     /** The V8 flags of the app's flags/webview-js-flags, one line; null when there are none. */
     private static String jsFlags() {
@@ -226,7 +234,7 @@ public final class WebViewFlags {
             if (!version.startsWith("128.")) {
                 android.util.Log.w("Megler", "the WebView's developer-mode flags are not set: they were checked against its version 128, and it is " + version);
             } else {
-                if (!Native.flag("webview-hit-test-opaqueness")) f.put("HitTestOpaqueness", false);
+                if (!Native.flag("webview-hit-test-opaqueness") && !guardless()) f.put("HitTestOpaqueness", false);
                 if (Native.flag("webview-layer-borders")) f.put("show-composited-layer-borders", true);
                 if (Native.flag("webview-verbose-logging")) f.put("webview-verbose-logging", true);
                 if (!f.isEmpty()) android.util.Log.i("Megler", "the WebView's developer-mode flags: " + f);

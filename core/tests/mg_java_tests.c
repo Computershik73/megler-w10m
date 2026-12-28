@@ -215,11 +215,20 @@ static int count_lines(const char *text)
 static const char *line_at(int i) { return i >= 0 && i < g_nlines ? g_lines[i] : ""; }
 const char *megler_data_dir(void);
 
-/* Waits for a line of the log, up to `seconds`, while the app runs; its number, or -1. */
+/* Waits for a line of the log, up to `seconds`, while the app runs; its number, or -1. That a step is "ok" is not waited for once the app has said it FAILED. */
 static int wait_line(const char *text, int from, int seconds)
 {
+    char failed[200] = "";
+    size_t n = strlen(text);
     int tries, at = -1;
-    for (tries = 0; tries < seconds * 100 && (at = find_line(text, from)) < 0 && running(); tries++) mg_sleep_ns(10000000ull);
+    if (n > 3 && n + 8 < sizeof(failed) && !strcmp(text + n - 3, " ok")) {
+        memcpy(failed, text, n - 2);
+        strcpy(failed + n - 2, "FAILED");
+    }
+    for (tries = 0; tries < seconds * 100 && (at = find_line(text, from)) < 0 && running(); tries++) {
+        if (failed[0] && tries % 20 == 19 && find_line(failed, from) >= 0) break;
+        mg_sleep_ns(10000000ull);
+    }
     return at >= 0 ? at : find_line(text, from);
 }
 
@@ -841,6 +850,77 @@ static MEGLER_CB void angle_draw_texture(void *user, void *canvas, int id, float
     mg_lock_release(&AT.lock);
 }
 
+/*
+ * A shell's own drawing in place of the stand-in's: the PC's test program gives its shell's (app/Megler/player/GfxHost.cpp, Direct2D and DirectWrite,
+ * where MEGLER_TESTS_SHELL=1 tools/build-desktop.sh put it in) as the environment's MG_TEST_DRAWN_BY=shell asks, with Android's own fonts from the folder
+ * MEGLER_GFX_FONTS names: text as a phone has it, its widths and its lines, where the stand-in has a box for each letter. Of each canvas the memory it draws
+ * for is kept here, for the pictures.
+ */
+static const megler_gfx_host *g_shell_gfx;
+static struct {
+    mg_lock lock;
+    struct { void *canvas; const void *pixels; int w, h, stride; } of[512];
+} g_shell_canvases = { MG_LOCK_INIT, { { 0, 0, 0, 0, 0 } } };
+
+MEGLER_API void mg_tests_drawn_by(const megler_gfx_host *shell) { g_shell_gfx = shell; }
+
+/* And its decoders and encoders in place of the stand-in's, as MG_TEST_DECODED_BY=shell asks: a film is seen as Windows decodes it. */
+static const megler_codec_host *g_shell_codec;
+MEGLER_API void mg_tests_decoded_by(const megler_codec_host *shell) { g_shell_codec = shell; }
+
+static MEGLER_CB void *shell_canvas_new(void *user, void *pixels, int width, int height, int stride)
+{
+    void *canvas = g_shell_gfx->canvas_new(user, pixels, width, height, stride);
+    int i;
+    mg_lock_acquire(&g_shell_canvases.lock);
+    for (i = 0; canvas && i < (int)MG_COUNT(g_shell_canvases.of) && g_shell_canvases.of[i].canvas; i++) { }
+    if (canvas && i < (int)MG_COUNT(g_shell_canvases.of)) {
+        g_shell_canvases.of[i].canvas = canvas;
+        g_shell_canvases.of[i].pixels = pixels;
+        g_shell_canvases.of[i].w = width;
+        g_shell_canvases.of[i].h = height;
+        g_shell_canvases.of[i].stride = stride;
+    }
+    mg_lock_release(&g_shell_canvases.lock);
+    return canvas;
+}
+
+static void shell_canvas_gone(void *canvas)
+{
+    int i;
+    mg_lock_acquire(&g_shell_canvases.lock);
+    for (i = 0; i < (int)MG_COUNT(g_shell_canvases.of); i++)
+        if (g_shell_canvases.of[i].canvas == canvas) g_shell_canvases.of[i].canvas = NULL;
+    mg_lock_release(&g_shell_canvases.lock);
+}
+static MEGLER_CB void shell_canvas_free(void *user, void *canvas)
+{
+    shell_canvas_gone(canvas);
+    g_shell_gfx->canvas_free(user, canvas);
+}
+static MEGLER_CB void shell_canvas_discard(void *user, void *canvas)
+{
+    shell_canvas_gone(canvas);
+    g_shell_gfx->canvas_discard(user, canvas);
+}
+
+static bool canvas_pixels(void *canvas, const void **pixels, int *width, int *height, int *stride)
+{
+    int i;
+    if (!g_shell_gfx) return mg_gfx_standin_pixels(canvas, pixels, width, height, stride);
+    g_shell_gfx->flush(g_shell_gfx->user, canvas);
+    mg_lock_acquire(&g_shell_canvases.lock);
+    for (i = 0; i < (int)MG_COUNT(g_shell_canvases.of) && g_shell_canvases.of[i].canvas != canvas; i++) { }
+    if (i < (int)MG_COUNT(g_shell_canvases.of)) {
+        *pixels = g_shell_canvases.of[i].pixels;
+        *width = g_shell_canvases.of[i].w;
+        *height = g_shell_canvases.of[i].h;
+        *stride = g_shell_canvases.of[i].stride;
+    }
+    mg_lock_release(&g_shell_canvases.lock);
+    return i < (int)MG_COUNT(g_shell_canvases.of);
+}
+
 /* With MG_GFX_RECORD: the app's drawing written to that file (mg_gfx_record.c), the window's canvas last shown, which each
    picture written puts into the record, for `tools/build-tests.sh win`'s --gfx-replay to draw again with Direct2D. */
 static bool g_recording;
@@ -850,7 +930,7 @@ static MEGLER_CB bool present_canvas(void *user, void *canvas, int x, int y, int
 {
     const void *pixels;
     int w, h, stride, r;
-    if (!mg_gfx_standin_pixels(canvas, &pixels, &w, &h, &stride)) return false;
+    if (!canvas_pixels(canvas, &pixels, &w, &h, &stride) || !pixels) return false;
     g_shown_canvas = canvas;
     mg_atomic_xchg(&g_canvas_showing, 1);
     mg_lock_acquire(&GL.lock);
@@ -1546,12 +1626,12 @@ static char g_pick_heard[1024];
 static volatile i32 g_picks;
 static const char *const g_pick_script[] = { "photo.png", "photo.png doc.pdf", "photo.png", "photo.png", "-", "doc.pdf",
                                              "IMG_20261111_120000.jpg", "IMG_20261111_120001.jpg", "VID_20261111_120002.mp4", "photo.png",
-                                             "turned.jpg", "dir:Documents/Picked" };
+                                             "turned.jpg", "dir:Documents/Picked", "-", "save:", "apart:" };
 
 typedef struct pick_job {
     unsigned id;
     int number;                        /* which request of the run, from 0 */
-    char folder[600];
+    char folder[600], name[200];       /* and the name the app proposes for a file to save */
 } pick_job;
 
 /* A PNG of w x h, its rows a gradient: zlib's deflate, the chunks' checksums. The caller frees it. */
@@ -1630,6 +1710,55 @@ static bool write_pick_file(const char *folder, const char *name)
     return ok;
 }
 
+/*
+ * Files the user chose a place for that is in none of the phone's folders (megler_system_host.open_saved): the stand-in's, in a folder of its own
+ * under the word it gave, opened by the operating system's plain calls. And what the app shares (megler_system_host.share), into g_share_heard: its
+ * text, what it is about, and each file by its name with what it begins with.
+ */
+static char *saved_path(const char *path)
+{
+    const char *slash = strchr(path, '/');
+    char *dir = mg_sprintf("%s/chosen-elsewhere", megler_data_dir()), *file;
+    mg_path_mkdirs(dir);
+    file = mg_sprintf("%s/%.*s", dir, slash ? (int)(slash - path) : (int)strlen(path), path);
+    free(dir);
+    return file;
+}
+static MEGLER_CB void *saved_open(void *user, const char *path, int flags, int kind, int *err)
+{
+    char *file = saved_path(path);
+    void *h = mg_host_open_handle(file, flags, kind, err);
+    (void)user;
+    free(file);
+    return h;
+}
+static MEGLER_CB bool saved_remove(void *user, const char *path, int *err)
+{
+    char *file = saved_path(path);
+    bool ok = mg_path_remove(file, err);
+    (void)user;
+    free(file);
+    return ok;
+}
+static char g_share_heard[1024];
+static MEGLER_CB bool system_share(void *user, const megler_share *w)
+{
+    size_t n = strlen(g_share_heard);
+    int i;
+    (void)user;
+    n += (size_t)snprintf(g_share_heard + n, sizeof(g_share_heard) - n, "%s|%s", w->text ? w->text : "-", w->subject ? w->subject : "-");
+    for (i = 0; i < w->file_count && n < sizeof(g_share_heard) - 80; i++) {
+        size_t len = 0;
+        u8 *data = (u8 *)mg_file_read_all(w->files[i], &len);
+        const char *name = strrchr(w->files[i], '/');
+        n += (size_t)snprintf(g_share_heard + n, sizeof(g_share_heard) - n, "|%s %s", name ? name + 1 : w->files[i],
+                              data && len == 5 && !memcmp(data, "noted", 5) ? "noted" : data && len > 8 && !memcmp(data + 1, "PNG", 3) ? "a picture" : "something else");
+        free(data);
+    }
+    mg_strlcpy(g_share_heard + n, ";", sizeof(g_share_heard) - n);
+    return true;
+}
+
 static MG_HOSTCB void pick_answer(void *arg)
 {
     pick_job *job = (pick_job *)arg;
@@ -1648,6 +1777,23 @@ static MG_HOSTCB void pick_answer(void *arg)
     }
     mg_sleep_ns(200000000ull);
     mg_strlcpy(copy, script, sizeof(copy));
+    if (!strcmp(script, "save:") || !strcmp(script, "apart:")) {
+        /* A file the app makes, empty when the answer comes, by the name the app proposed: in the shared storage's Documents, or anywhere else. */
+        const bool apart = script[0] == 'a';
+        char *path = apart ? saved_path("{word-1}/") : NULL, *guest = apart ? NULL : mg_sprintf("/sdcard/Documents/%s", job->name);
+        if (guest) path = mg_fs_host_path(guest);
+        if (path && mg_file_write_all(path, "", 0)) {
+            names[0] = apart ? job->name : guest + sizeof("/sdcard/") - 1;
+            names[1] = "{word-1}";
+            megler_pick_done(job->id, MEGLER_PICK_OK, apart ? 2 : 1, names);
+        } else {
+            megler_pick_done(job->id, MEGLER_PICK_FAILED, 0, NULL);
+        }
+        free(path);
+        free(guest);
+        free(job);
+        return;
+    }
     for (word = copy; strcmp(script, "-") && word && *word && n < 4; word = space ? space + 1 : NULL) {
         space = strchr(word, ' ');
         if (space) *space = 0;
@@ -1687,6 +1833,7 @@ static MEGLER_CB bool system_pick(void *user, const megler_pick_request *r)
     job->id = r->id;
     job->number = (int)mg_atomic_add(&g_picks, 1) - 1;
     mg_strlcpy(job->folder, r->folder, sizeof(job->folder));
+    mg_strlcpy(job->name, r->initial ? r->initial : "", sizeof(job->name));
     t = mg_thread_start(pick_answer, job, 0, "test picker");
     if (!t) {
         free(job);
@@ -2466,7 +2613,12 @@ static bool start(const char *apk, const char *android_root)
     cfg.on_exit = on_exit_cb;
     cfg.window.present_pixels = present_pixels;
     cfg.window.present_pixels_part = present_pixels_part;
-    cfg.gfx = *mg_gfx_standin();
+    cfg.gfx = g_shell_gfx ? *g_shell_gfx : *mg_gfx_standin();
+    if (g_shell_gfx) {
+        cfg.gfx.canvas_new = shell_canvas_new;
+        cfg.gfx.canvas_free = shell_canvas_free;
+        if (cfg.gfx.canvas_discard) cfg.gfx.canvas_discard = shell_canvas_discard;
+    }
     cfg.gfx.present = present_canvas;
     cfg.gfx.gl_frame = gl_frame;
     cfg.gfx.gl_place = gl_place;
@@ -2526,13 +2678,18 @@ static bool start(const char *apk, const char *android_root)
     /* The phone's picker and camera, answered by the test for the pickers app and the WebView's file input (system_pick); any
        other app has none here. */
     if (g_pickers_app || g_webview_app) cfg.system.pick = system_pick;
-    g_pick_heard[0] = 0;
+    if (g_pickers_app) {
+        cfg.system.open_saved = saved_open;
+        cfg.system.remove_saved = saved_remove;
+        cfg.system.share = system_share;
+    }
+    g_pick_heard[0] = g_share_heard[0] = 0;
     g_system_heard[0] = 0;
     g_links_heard[0] = 0;
     g_permissions_asked[0] = 0;
     cfg.apps_dir = phone_apps_fixture();
     /* Decoders for MediaCodec that decode nothing but take samples only as a real one must have them (mg_codec_standin.c). */
-    cfg.codec = *mg_codec_standin();
+    cfg.codec = g_shell_codec ? *g_shell_codec : *mg_codec_standin();
     /* And the pictures an app's own decoder draws in memory, kept as a phone's shell keeps them; `natives`' second run's keeps none. */
     if (!AT.on && !GL.refuse) cfg.codec.put_planes = standin_put_planes;
     /* (The pickers app has them too: the package manager answers a camera app's intents where the device has a camera.) */
@@ -2729,6 +2886,7 @@ static bool start(const char *apk, const char *android_root)
         static mg_apk_info info;
         say("  (megler_run: %s -- the Java driver is started directly)", megler_last_error());
         if (mg_apk_read_info(apk, &info) && !strcmp(info.engine, "java")) {
+            mg_run_saved_files(&cfg.system);
             mg_run_files(megler_data_dir(), megler_storage_dir(), info.package, &cfg.storage);
             g_direct = mg_driver_java.start(&cfg, &info);
             if (g_direct) return true;
@@ -4528,11 +4686,12 @@ static void natives_windows(const int tap_at[2])
     /*
      * A SurfaceTexture's window: half the texture's size asked for (ANativeWindow_setBuffersGeometry) and given, RGBX_8888,
      * posted to the texture -- which keeps the frame at that size, not the view's (Facebook's decoder's 536x670 pictures for a
-     * 1440x1800 view: a bitmap of 1440x1800 could not be had, 0.1.0.872) -- and drawn by the TextureView scaled to it.
+     * 1440x1800 view: a bitmap of 1440x1800 could not be had, 0.1.0.872) -- and drawn by the TextureView scaled to it. The
+     * window's own size stays the texture's.
      */
     CHECK(find_line("java: ANativeWindow_fromSurface: a window of android/graphics/SurfaceTexture, ", 0) >= 0);
-    snprintf(text, sizeof(text), "I/NativesWindow: texture-lock %dx%d %dx%d stride=%d format=2 geometry=0 rc=0 post=0", texture[2], texture[3], texture[2] / 2,
-             texture[3] / 2, texture[2] / 2);
+    snprintf(text, sizeof(text), "I/NativesWindow: texture-lock %dx%d %dx%d stride=%d format=2 geometry=0 rc=0 post=0 window=%dx%d", texture[2], texture[3],
+             texture[2] / 2, texture[3] / 2, texture[2] / 2, texture[2], texture[3]);
     CHECK(find_line(text, 0) >= 0);
     snprintf(text, sizeof(text), "I/NativesWindow: texture-front %dx%d", texture[2] / 2, texture[3] / 2);
     CHECK(find_line(text, 0) >= 0);
@@ -6388,7 +6547,7 @@ static int run_data(void)
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "typed-object", "parcel-descriptors", "asset-streams", "provider-streams", "cursor-window-parcel", "bitmap-heap-buffer", "notification-parcel", "pfd-pipe",
                                          /* (receiver-made-late: a manifest's receiver made as its broadcast is given to it, on the main thread: Facebook Lite's second start.) */
-                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "receiver-made-late", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "recording-refused", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-path", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
+                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "receiver-made-late", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "recording-refused", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "value-cookies", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-families", "typeface-path", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "runtime-library-file", "shared-memory", "bundle-stream", "never-null", "own-renderer", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -6660,7 +6819,7 @@ static int run_data(void)
                                             headers, a decoder that fills while its pictures wait, MP3; AAC's profiles, xHE-AAC's found
                                             the AAC decoder; xHE-AAC decoded by libxaac; mono AAC in one channel, by the stand-in and
                                             by libxaac; VP9 and VP8, which the stand-in has no decoder of, by libvpx. */
-                                         "codec-avc", "image-readers", "message-queue", "message-life", "small-classes", "api-access", "descriptors", "descriptors-read", "clocks", "vibration", "foreground-padding", "phone-and-memory", "clipboard", "aac-encoder", "recorder", "film-bytes", "film-surface", "film-recorder", "table-viewed", "managers-there", "db-windows", "db-statements", "db-text", "db-log", "view-wishes", "measured-once", "backgrounds-said", "from-the-right", "platform-names", "finger-speed", "touch-uncopied", "codec-no-surface", "film-upright", "player-film", "player-large", "player-stream", "codec-gl", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
+                                         "codec-avc", "image-readers", "message-queue", "message-life", "small-classes", "api-access", "descriptors", "descriptors-read", "clocks", "vibration", "foreground-padding", "phone-and-memory", "clipboard", "aac-encoder", "recorder", "film-bytes", "film-surface", "film-recorder", "table-viewed", "managers-there", "db-windows", "db-statements", "db-text", "db-log", "view-wishes", "measured-once", "backgrounds-said", "from-the-right", "platform-names", "finger-speed", "touch-uncopied", "codec-no-surface", "film-upright", "player-film", "player-large", "player-stream", "stream-file", "stream-played", "stream-live", "codec-gl", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
                                          "codec-aac-mono", "codec-aac-mono-xaac", "codec-avc-full", "codec-size-changed", "codec-configured-again", "codec-texture-time", "codec-at-its-time", "codec-forgotten", "codec-mp3", "codec-aac-profiles", "codec-xhe",
                                          /* And a TextureView whose listener keeps its texture when it is detached: given back, and not
                                             said available again when attached again; not given back, a new one (textureview-kept-done). */
@@ -6814,8 +6973,8 @@ static int run_data(void)
                                          /* And members of Android's classes that real apps name: PdfDocument, a cutout's
                                             bounds, Android 13's BoringLayout, Android 12's focal gradient ... */
                                          "named-members", "picture-regions", "shapes", "colour-filters", "tints", "text-measures", "animations", "vectors", "states",
-                                         "list-positions", "outlines", "shadows", "resource-addresses", "nine-patches", "quarter-turns", "bitmap-copies",
-                                         "drawable-paints", "text-moves", "focus-rules", "text-lines", "text-scrolls", "text-fields", "ripple-drawn", "animation-matrix", "scrolled-first", "scroll-bars", "fading-edges", "running-line", "late-frames", "text-told", "words-taken", "backspace-whole", "paint-has-glyph", "texts", "text-long-line", "text-drawn", "links-made", "drawable-same", "menus-inflated", "layout-turns", "layers-nested", "seek-bar", "picture-bars", "progress-moves", "switch-slides", "page-kept", "pictures-told", "values-equal", "films-read", "film-muxed", "sounds-read", "sounds-decoded", "photos-told", "scripts-run",
+                                         "list-positions", "outlines", "render-effects", "shadows", "resource-addresses", "nine-patches", "quarter-turns", "bitmap-copies",
+                                         "drawable-paints", "text-moves", "focus-rules", "text-lines", "text-directions", "text-scrolls", "text-fields", "ripple-drawn", "animation-matrix", "scrolled-first", "scroll-bars", "fading-edges", "running-line", "late-frames", "text-told", "words-taken", "backspace-whole", "paint-has-glyph", "texts", "text-long-line", "text-drawn", "links-made", "drawable-same", "menus-inflated", "layout-turns", "layers-nested", "seek-bar", "picture-bars", "progress-moves", "switch-slides", "page-kept", "pictures-told", "values-equal", "films-read", "film-muxed", "sounds-read", "sounds-decoded", "photos-told", "scripts-run",
                                          /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
                                             react-native-splash-screen). */
                                          "run-on-ui-thread",
@@ -8601,7 +8760,8 @@ static int run_actions(void)
         "list-long-press", "list-release", "list-tap-chooses", "wants picture list", "list-item", "list-tap-leaves", "list-tap-ends", "list-tap-opens",
         "text-long-press", "text-release", "wants picture text", "text-copy", "text-insert", "text-insert-release", "text-paste", "text-all-press",
         "text-all-release", "text-all", "text-tap-ends", "text-custom", "text-custom-release", "text-custom-click", "wants back", "text-back",
-        "text-refused", "text-refused-release", "menu-added", "menu-click", "menu-own-listener", "menu-retitled", "menu-hidden", "visible-part", "visible-none", "quick-taps", "wants tap", "slow-press",
+        "text-refused", "text-refused-release", "drag-stage", "drag-begins", "drag-over", "drag-out", "wants picture drag", "drag-drop", "drag-again", "drag-back",
+        "drag-to-text", "drag-text-drop", "drag-word", "drag-word-released", "drag-word-up", "drag-word-down", "menu-added", "menu-click", "menu-own-listener", "menu-retitled", "menu-hidden", "visible-part", "visible-none", "quick-taps", "wants tap", "slow-press",
     };
     char text[160];
     int at = -1, i, own = 0;
@@ -8644,10 +8804,14 @@ static int run_actions(void)
 static int run_pickers(void)
 {
     static const char *const steps[] = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
-                                         "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree" };
+                                         "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
+                                         "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen" };
     static const char heard[] = "0 image/* o0 s1 d0 q-1;0 image/*,application/pdf m0 s0 d0 q-1;0 image/* m5 s1 d0 q-1;0 image/* o0 s1 d0 q-1;"
                                 "0 */* o0 s0 d0 q-1;0 application/pdf o0 s0 d0 q-1;1 image/jpeg o0 s1 d0 q-1;1 image/jpeg o0 s1 d0 q-1;"
-                                "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;3  o0 s0 d0 q-1 iDocuments;";
+                                "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;3  o0 s0 d0 q-1 iDocuments;"
+                                "4 text/plain o0 s0 d0 q-1 inote.txt;4 text/plain o0 s0 d0 q-1 inote 1.5.txt;4 application/json o0 s0 d0 q-1 ibackup_ all.json;";
+    /* (A picture's end of a name in the app's provider, and a file's with what no name of Windows' has and no end that says its type.) */
+    static const char shared[] = "https://example.org/post|About it;-|-|photo-out.jpg a picture|with_ a note.txt noted;";
     char text[160];
     int at = -1, i, asked, stop, made, started, result, resume;
     expect_line("I/PickersTest: onCreate", &at, 120);
@@ -8659,6 +8823,9 @@ static int run_pickers(void)
     expect_line(text, &at, 60);
     say("  the shell was asked: %s", g_pick_heard);
     CHECK(!strcmp(g_pick_heard, heard));
+    say("  and given to share: %s", g_share_heard);
+    CHECK(!strcmp(g_share_heard, shared));
+    CHECK(find_line("I/PickersTest: asked with: Taker|Windows apps|Mail, messages and others|", 0) >= 0);
     /* The first: asked, the window hidden by its picker (onStop) and the screen turned meanwhile, answered; once the window is
        back the activity that asked is made again for the turn, and the result is the new one's, after its onStart and before
        its onResume, as Android hands a relaunched activity its pending result. */
@@ -8690,9 +8857,15 @@ static int run_pickers(void)
     /* The folder (ACTION_OPEN_DOCUMENT_TREE): asked as a folder opening where the app said, answered as a folder, given as a
        tree of the external storage provider -- its name said nowhere of Megler's. */
     CHECK(find_line("java: the app asks for the phone's picker (request 12): a folder, opening in one it names", 0) >= 0);
-    CHECK(find_line("java: the phone's answer to request 12: a folder", 0) >= 0);
+    CHECK(find_line("java: the phone's answer to request 12: a place", 0) >= 0);
     CHECK(find_line("I/MeglerPickers: request 12 (android.intent.action.OPEN_DOCUMENT_TREE of a folder): RESULT_OK, a folder of the phone's storage, "
                     "as a tree of com.android.externalstorage.documents, to megler.test.pickers.Main (request code 21)", 0) >= 0);
+    /* And a place for a file the app makes (ACTION_CREATE_DOCUMENT), in the shared storage and out of it. */
+    CHECK(find_line("java: the app asks for the phone's picker (request 14): a place to save a file of text/plain", 0) >= 0);
+    CHECK(find_line("I/MeglerPickers: request 14 (android.intent.action.CREATE_DOCUMENT of a file to save, text/plain): RESULT_OK, a file made in the phone's storage (.txt), "
+                    "to megler.test.pickers.Main (request code 23)", 0) >= 0);
+    CHECK(find_line("I/MeglerPickers: request 15 (android.intent.action.CREATE_DOCUMENT of a file to save, application/json): RESULT_OK, a file made where the user chose, "
+                    "elsewhere than in it (.json)", 0) >= 0);
     mg_lock_acquire(&g_log_lock);
     for (i = 0; i < g_nlines; i++)
         if ((strstr(g_lines[i], "java: ") || strstr(g_lines[i], "/MeglerPickers: ")) && (strstr(g_lines[i], "photo.png") || strstr(g_lines[i], "doc.pdf") || strstr(g_lines[i], "IMG_") || strstr(g_lines[i], "VID_")
@@ -9707,7 +9880,8 @@ static int run_gms_host(void)
 /* -------------------------------------------------------------- any app */
 
 /*
- * The script: "tap:X,Y", "drag:X,Y,X2,Y2", "wait:MILLISECONDS", "back", "key:CODE", "start:REQUEST" (another app asks for an
+ * The script: "tap:X,Y", "drag:X,Y,X2,Y2", "press:X,Y", "move:X,Y" and "lift" (a finger that stays, for what shows meanwhile),
+ * "wait:MILLISECONDS", "back", "key:CODE", "start:REQUEST" (another app asks for an
  * activity of the app's, MG_JAVA_START_ACTIVITY's way but while the app runs), in the order given. After each the app is waited for
  * until it is still (a minute at most) and its picture written as app-N. And the keyboard's part, as a phone's shell plays it:
  * "type:TEXT" (megler_text_commit), "textkey:N" (megler_text_key, MEGLER_TEXT_*), "kbd:PIXELS" (megler_keyboard_height).
@@ -9715,7 +9889,7 @@ static int run_gms_host(void)
 static int run_app(void)
 {
     char name[40];
-    int i, n = 1, x, y, x2, y2, k, ms, code, tries;
+    int i, n = 1, x = 0, y = 0, x2, y2, k, ms, code, tries;
     /* MG_JAVA_PROFILE=after:N: the profile from the end of the script's Nth step (0: from the start of the script) to its end. */
     int after = g_profile_step && !strncmp(g_profile_step, "after:", 6) ? atoi(g_profile_step + 6) : -1;
     i32 pictures = W.pictures;
@@ -9739,6 +9913,20 @@ static int run_app(void)
             }
             mg_sleep_ns(400000000ull);
             megler_touch(2, 1, (float)x2, (float)y2);
+            mg_sleep_ns(300000000ull);
+        } else if (sscanf(s, "press:%d,%d", &x, &y) == 2) {
+            megler_touch(0, 1, (float)x, (float)y);
+            mg_sleep_ns(900000000ull);
+        } else if (sscanf(s, "move:%d,%d", &x2, &y2) == 2) {
+            for (k = 1; k <= 12; k++) {
+                mg_sleep_ns(30000000ull);
+                megler_touch(1, 1, (float)(x + (x2 - x) * k / 12), (float)(y + (y2 - y) * k / 12));
+            }
+            x = x2;
+            y = y2;
+            mg_sleep_ns(400000000ull);
+        } else if (!strcmp(s, "lift")) {
+            megler_touch(2, 1, (float)x, (float)y);
             mg_sleep_ns(300000000ull);
         } else if (sscanf(s, "wait:%d", &ms) == 1) {
             mg_sleep_ns((u64)ms * 1000000ull);
@@ -10413,6 +10601,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     if (!strcmp(which, "data")) megler_set_timezone(g_script_count && !strcmp(g_script[0], "run:2") ? "Nowhere/At_All" : "Europe/Berlin");
     /* And in the language and region the shell names, likewise before the start: English (United States), and in the second run Russian (Russia). */
     if (!strcmp(which, "data")) megler_set_locale(g_script_count && !strcmp(g_script[0], "run:2") ? "ru-RU" : "en-US");
+    if (getenv("MG_JAVA_LANGUAGE")) megler_set_locale(getenv("MG_JAVA_LANGUAGE"));      /* (for a look at an app in another: ar-EG, he-IL) */
     /* For an app that is not a test's, MG_JAVA_TIMEZONE names the zone it is started in: a real app as on a phone that has one. */
     if (!strcmp(which, "app") && getenv("MG_JAVA_TIMEZONE")) megler_set_timezone(getenv("MG_JAVA_TIMEZONE"));
     /* The test apps' frames drawn in part are each checked against the whole screen drawn again (megler.ViewRoot.checkPart). */

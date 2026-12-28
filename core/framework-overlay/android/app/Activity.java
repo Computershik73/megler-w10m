@@ -164,6 +164,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
                     + " applied=" + getTheme());
         }
         if (info != null && info.label != 0) { try { mTitle = getResources().getText(info.label); } catch (Exception e) {} }
+        else if (info != null) mTitle = info.labelText;
         if (mTitle == null) mTitle = megler.AppRunner.appLabel(this);
         if (info != null && info.screenOrientation >= 0) mRequestedOrientation = info.screenOrientation;
     }
@@ -992,7 +993,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             public static final int FULLSCREEN_MODE_REQUEST_ENTER = 1;
             public static final int FULLSCREEN_MODE_REQUEST_EXIT = 0;
             public boolean addDumpable(android.util.Dumpable p0) { return false; }
-            public boolean canStartActivityForResult() { return false; }
+            public boolean canStartActivityForResult() { return true; }
             public android.content.ComponentName contentCaptureClientGetComponentName() { return null; }
             public void convertFromTranslucent() {}
             public boolean convertToTranslucent(android.app.Activity.TranslucentConversionListener p0, android.app.ActivityOptions p1) { return false; }
@@ -1080,7 +1081,25 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
                 // the phone has one user
                 startActivity(p0);
             }
-            public void startActivityForResult(java.lang.String p0, android.content.Intent p1, int p2, android.os.Bundle p3) {}
+            /**
+             * What a view asks for a result of its own (View.startActivityForResult: a text's words given to a translator): the result is that
+             * view's onActivityResult's, found by its name in the activity's windows, as Android's dispatchActivityResult gives it. Nothing started.
+             */
+            @Override public void startActivityForResult(final java.lang.String who, android.content.Intent i, final int request, android.os.Bundle o) {
+                android.net.Uri referrer = onProvideReferrer();
+                if (referrer != null && i != null) i.putExtra(Intent.EXTRA_REFERRER, referrer);
+                int code = -1;
+                if (request >= 0 && who != null) {
+                    code = MEGLER_REQUESTS + (sMeglerNextRequest++ & 0xffff);
+                    sMeglerRequests.put(code, (result, data) -> {
+                        for (megler.ViewRoot r : new java.util.ArrayList<>(megler.ViewRoot.roots())) {
+                            final View v = r.getView();
+                            if (v != null && v.dispatchActivityResult(who, request, result, data)) return;
+                        }
+                    });
+                }
+                megler.AppRunner.startActivity(this, i, code, o);
+            }
             public void startActivityForResultAsUser(android.content.Intent p0, int p1, android.os.Bundle p2, android.os.UserHandle p3) {
                 // the phone has one user
                 startActivityForResult(p0, p1, p2);

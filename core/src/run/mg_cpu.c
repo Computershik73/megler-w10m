@@ -1045,7 +1045,7 @@ static void say_exceptions(u64 wall)
     if (d[MG_EXC_RESUME]) {
         char report[640];
         mg_thread_interrupt_report(report, sizeof(report));
-        mg_info("cpu: threads interrupted for a signal, since the start: %s", report);
+        mg_info("cpu: threads interrupted for a signal, since the start: %s; %u of them had taken it themselves by then", report, (unsigned)mg_signals_late());
     }
     was_wx = wx;
     was_back = back;

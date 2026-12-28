@@ -791,16 +791,21 @@ static void test_udp(void)
      * A socket with a peer of its own whose port nobody listens on hears of the refusal: its next receive fails with
      * ECONNREFUSED, as Linux's does -- a QUIC client then goes over to TCP at once instead of waiting out its handshake.
      *
-     * Windows does not always send the notice (plain_refusal above), and then nobody hears it. One that comes is there within
-     * a millisecond. So up to forty tries of a fiftieth of a second, a new port each, and after each that heard nothing a plain
-     * socket's of Windows' own asked the same: a layer that keeps the refusal to itself fails where Windows tells that one.
+     * Windows does not always send the notice (plain_refusal above), and then nobody hears it: two hundred a second at most, of all
+     * programs together, and for minutes none. One that comes is there within a millisecond. So up to forty tries of a fifth of
+     * a second, a new port each, and with each that heard nothing a plain socket's of Windows' own asked the same: a layer that
+     * keeps the refusal to itself fails where Windows tells that one. The one that is asked second has the better chance of a
+     * notice while they are few (once the plain one was told five times of five, and this one never), so they take turns.
      */
     {
         u8 sa_c[16];
-        t_timeval tv = { 0, 20000 };
-        int r = 0, e = 0, tries = 0, told = 0;
+        t_timeval tv = { 0, 200000 };
+        int r = 0, e = 0, tries = 0, told = 0, plain = 0, late = 0;
         do {
-            int c = N.socket(AF_INET_, SOCK_DGRAM_, 0), d = N.socket(AF_INET_, SOCK_DGRAM_, 0);
+            int c, d;
+            if (tries & 1) plain = plain_refusal();
+            c = N.socket(AF_INET_, SOCK_DGRAM_, 0);
+            d = N.socket(AF_INET_, SOCK_DGRAM_, 0);
             CHECK(c >= 0 && d >= 0 && N.bind(d, sa_c, sa4(sa_c, k_lo4, 0)) == 0);
             len = sizeof(sa_c);
             CHECK(N.getsockname(d, sa_c, &len) == 0 && port_of(sa_c) > 0);
@@ -809,10 +814,15 @@ static void test_udp(void)
             CHECK(N.setsockopt(c, SOL_SOCKET_, SO_RCVTIMEO_, tv, sizeof(tv)) == 0);
             r = N.recv(c, buf, sizeof(buf), 0);
             e = err();
+            if (r == -1 && e == GE_AGAIN) {
+                if (!(tries & 1)) plain = plain_refusal();
+                told += plain;
+                late += N.recv(c, buf, sizeof(buf), MSG_DONTWAIT_) == -1 && err() == GE_CONNREFUSED;
+            }
             N.close(c);
-            if (r == -1 && e == GE_AGAIN) told += plain_refusal();
         } while (++tries < 40 && told < 5 && r == -1 && e == GE_AGAIN);
-        say("  a peer of its own that nobody listens for: the receive %d, errno %d, at try %d", r, r < 0 ? e : 0, tries);
+        say("  a peer of its own that nobody listens for: the receive %d, errno %d, at try %d; a plain socket told %d times, this one %d times after its wait", r, r < 0 ? e : 0, tries,
+            told, late);
         if (r == -1 && e == GE_AGAIN && tries == 40 && told < 5)
             say("  (not checked: this Windows told a plain program's socket of %d such refusals in %d, too)", told, tries);
         else CHECK(r == -1 && e == GE_CONNREFUSED);

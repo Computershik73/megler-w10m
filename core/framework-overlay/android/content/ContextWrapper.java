@@ -112,8 +112,8 @@ public class ContextWrapper extends Context {
     public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, android.content.Context.BindServiceFlags p2, android.os.UserHandle p3) {
         return b().bindServiceAsUser(p0, p1, p2, p3);
     }
-    public boolean canLoadUnsafeResources() { return false; }
-    public boolean canStartActivityForResult() { return false; }
+    public boolean canLoadUnsafeResources() { return b().canLoadUnsafeResources(); }
+    public boolean canStartActivityForResult() { return b().canStartActivityForResult(); }
     public int checkCallingOrSelfUriPermission(android.net.Uri p0, int p1) { return 0; }
     public int[] checkCallingOrSelfUriPermissions(java.util.List p0, int p1) { return null; }
     public int[] checkCallingUriPermissions(java.util.List p0, int p1) { return null; }
@@ -143,8 +143,8 @@ public class ContextWrapper extends Context {
     public android.view.autofill.AutofillManager.AutofillClient getAutofillClient() { return (android.view.autofill.AutofillManager.AutofillClient) megler.Fill.get(meglerFill, "AutofillClient"); }
     public android.content.ContentCaptureOptions getContentCaptureOptions() { return (android.content.ContentCaptureOptions) megler.Fill.get(meglerFill, "ContentCaptureOptions"); }
     public java.io.File getCrateDir(java.lang.String p0) { return null; }
-    public android.view.Display getDisplayNoVerify() { return null; }
-    public android.os.Handler getMainThreadHandler() { return null; }
+    public android.view.Display getDisplayNoVerify() { return b().getDisplayNoVerify(); }
+    public android.os.Handler getMainThreadHandler() { return b().getMainThreadHandler(); }
     public int getNextAutofillId() { return 0; }
     public android.content.ContextParams getParams() { return null; }
     public int getPermissionRequestState(java.lang.String p0) { return 0; }
@@ -152,7 +152,7 @@ public class ContextWrapper extends Context {
     public android.os.IBinder getProcessToken() { return null; }
     public java.util.List getRegisteredIntentFilters(android.content.BroadcastReceiver p0) { return new java.util.ArrayList(); }
     public android.app.IServiceConnection getServiceDispatcher(android.content.ServiceConnection p0, android.os.Handler p1, long p2) { return null; }
-    public android.os.UserHandle getUser() { return null; }
+    public android.os.UserHandle getUser() { return b().getUser(); }
     public android.graphics.drawable.Drawable getWallpaper() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "Wallpaper"); }
     public int getWallpaperDesiredMinimumHeight() { return 0; }
     public int getWallpaperDesiredMinimumWidth() { return 0; }
@@ -214,13 +214,17 @@ public class ContextWrapper extends Context {
     public void startActivityAsUser(android.content.Intent p0, android.os.UserHandle p1) {
         startActivity(p0);
     }
-    public void startActivityForResult(java.lang.String p0, android.content.Intent p1, int p2, android.os.Bundle p3) {}
+    public void startActivityForResult(java.lang.String who, android.content.Intent i, int request, android.os.Bundle o) { b().startActivityForResult(who, i, request, o); }
     public android.content.ComponentName startForegroundServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) {
         return startForegroundService(p0);
     }
     public boolean startInstrumentation(android.content.ComponentName p0, java.lang.String p1, android.os.Bundle p2) { return false; }
-    public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4) {}
-    public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4, android.os.Bundle p5) {}
+    public void startIntentSender(android.content.IntentSender s, android.content.Intent fill, int mask, int values, int more) throws IntentSender.SendIntentException {
+        b().startIntentSender(s, fill, mask, values, more);
+    }
+    public void startIntentSender(android.content.IntentSender s, android.content.Intent fill, int mask, int values, int more, android.os.Bundle options) throws IntentSender.SendIntentException {
+        b().startIntentSender(s, fill, mask, values, more, options);
+    }
     public android.content.ComponentName startServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) {
         return startService(p0);
     }

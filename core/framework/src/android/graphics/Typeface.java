@@ -8,10 +8,13 @@ public class Typeface {
     private static final HashMap<String, Typeface> sCache = new HashMap<>();
     static {
         DEFAULT = new Typeface(megler.Gfx.tfDefault(), NORMAL);
-        DEFAULT_BOLD = new Typeface(megler.Gfx.tfCreate("sans-serif", BOLD), BOLD);
+        DEFAULT.mFamily = "sans-serif";
+        DEFAULT_BOLD = made(DEFAULT, BOLD, BOLD, 0);
         SANS_SERIF = DEFAULT;
         SERIF = new Typeface(megler.Gfx.tfCreate("serif", NORMAL), NORMAL);
+        SERIF.mFamily = "serif";
         MONOSPACE = new Typeface(megler.Gfx.tfCreate("monospace", NORMAL), NORMAL);
+        MONOSPACE.mFamily = "monospace";
     }
     /** The native face (megler.Gfx). */
     public final long native_instance;
@@ -25,23 +28,52 @@ public class Typeface {
     public int getWeight() { return megler.Gfx.tfWeight(native_instance); }
     public String getSystemFontFamilyName() { return mFamily; }
 
-    public static Typeface create(String family, int style) {
-        String key = family + "/" + style;
+    public static Typeface create(String family, int style) { return create(named(family), style); }
+    /*
+     * A family of the phone's by its name, one object for each as on Android, where apps and TextView compare them: the default for the names of its
+     * sans serif, for none, and for one that Android's fonts.xml has not.
+     */
+    private static Typeface named(String family) {
+        if (family == null) return DEFAULT;
+        switch (family) {
+        case "serif": case "times": case "times new roman": case "palatino": case "georgia": case "baskerville": case "goudy": case "fantasy": case "ITC Stone Serif": return SERIF;
+        case "monospace": case "sans-serif-monospace": return MONOSPACE;
+        case "sans-serif-thin": case "sans-serif-light": case "sans-serif-medium": case "sans-serif-black": case "sans-serif-condensed": case "sans-serif-condensed-light":
+        case "sans-serif-condensed-medium": case "sans-serif-smallcaps": case "serif-bold": case "serif-monospace": case "courier": case "courier new": case "monaco": case "casual":
+        case "cursive": case "source-sans-pro": case "source-sans-pro-semi-bold": break;
+        default: return DEFAULT;
+        }
         synchronized (sCache) {
-            Typeface t = sCache.get(key);
-            if (t == null) { t = new Typeface(megler.Gfx.tfCreate(family, style), style); t.mFamily = family; sCache.put(key, t); }
+            Typeface t = sCache.get(family);
+            if (t == null) { t = new Typeface(megler.Gfx.tfCreate(family, NORMAL), NORMAL); t.mFamily = family; sCache.put(family, t); }
             return t;
         }
     }
     public static Typeface create(Typeface family, int style) {
         if (family == null) family = DEFAULT;
         if (family.mStyle == style) return family;
-        return new Typeface(megler.Gfx.tfDerive(family.native_instance, style, 0), style);
+        return made(family, style, style, 0);
     }
     public static Typeface create(Typeface family, int weight, boolean italic) {
+        if (weight < 0 || weight > 1000) throw new IllegalArgumentException("weight is out of range of [0, 1000]");
         if (family == null) family = DEFAULT;
         int style = (weight >= 600 ? BOLD : 0) | (italic ? ITALIC : 0);
-        return new Typeface(megler.Gfx.tfDerive(family.native_instance, style, weight), style);
+        return made(family, 16 + 2 * weight + (italic ? 1 : 0), style, weight);
+    }
+    /* What was made of this one, by its style or its weight: one of each, as Android keeps them. (There was a new face of the shell's each time -- for every row
+       of a list that sets a bold text --, which had its texts shaped anew, and stayed.) */
+    private android.util.SparseArray<Typeface> mMade;
+    private static Typeface made(Typeface of, int key, int style, int weight) {
+        synchronized (of) {
+            if (of.mMade == null) of.mMade = new android.util.SparseArray<>(4);
+            Typeface t = of.mMade.get(key);
+            if (t == null) {
+                t = new Typeface(megler.Gfx.tfDerive(of.native_instance, style, weight), style);
+                t.mFamily = of.mFamily;
+                of.mMade.put(key, t);
+            }
+            return t;
+        }
     }
     public static Typeface defaultFromStyle(int style) { return style == NORMAL ? DEFAULT : create(DEFAULT, style); }
     public static Typeface createFromAsset(android.content.res.AssetManager mgr, String path) {

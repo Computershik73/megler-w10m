@@ -268,6 +268,10 @@
     "one": "1 Datei ({size}), davon {obbs} Erweiterungsdateien, ist jetzt im Speicher von {app}.",
     "other": "{n} Dateien ({size}), davon {obbs} Erweiterungsdateien, sind jetzt im Speicher von {app}."
   },
+  "app.data.private": {
+    "one": "1 davon gehört der App allein (Einstellungen, Datenbanken) und kommt beim nächsten Start von {app} an seinen Platz.",
+    "other": "{n} davon gehören der App allein (Einstellungen, Datenbanken) und kommen beim nächsten Start von {app} an ihren Platz."
+  },
   "app.data.installed": "Daten installiert",
   "app.data.failed": "Daten konnten nicht installiert werden",
   "app.sdcard.nothing.title": "Nichts auf der SD-Karte",
@@ -682,6 +686,7 @@
   "settings.thanks.a7ex": "TikTok Lite auf einem Lumia 830, schnellerer Ton und schnelleres Zeichnen, weniger Speicher auf Telefonen mit 1 GB",
   "settings.thanks.pedro": "Megler auf der Xbox: Bildausgabe, Anmeldung am Geräteportal, Erholung nach dem Verlust des Grafikgeräts; Spielton ohne Lücken",
   "settings.thanks.airisu": "Megler auf ARM64-PCs, wo es an C++-Ausnahmen endete; Fenster, die sich öffnen, wie sie verlassen wurden, und große",
+  "settings.thanks.vietsman": "Ein Gamepad auf Webseiten, die Taschenlampe, private App-Dateien aus einem ZIP und mehr, gefunden auf einem BlackBerry Classic",
   "settings.thanks.starkka": "Androids eigene Laufzeit (ART) aus Android 9 unter Megler: ihr JIT und vorab kompilierte Apps",
   "settings.thanks.benli": "Eine Android-Dateiauswahl für Apps und Bilder in Webseiten bei knappem Speicher",
   "settings.thanks.testers": "Tester",

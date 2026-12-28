@@ -260,6 +260,7 @@ public class Main extends Activity {
         contextual();
         lists();
         texts();
+        drags();
         menus();
         taps();
         main.postDelayed(this::run, 500);
@@ -376,13 +377,15 @@ public class Main extends Activity {
         step("list-tap-opens", () -> tap(row(2)), () -> first(same("clicks", 1, clicks[0]), same("the row", 2, clicks[1]), same("chosen", 0, list.getCheckedItemCount())));
     }
 
+    /** (As Android's editor has it: a long press takes the word under the finger at once, and the toolbar comes when the finger is lifted.) */
     private void texts() {
         step("text-long-press", () -> {
             getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(null, "before"));
             started = null;
             window.setLength(0);
             press(field, 7);
-        }, () -> {
+        }, () -> first(same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), bar(started) == null ? null : "a toolbar under the finger", same("the window heard", "", window)));
+        step("text-release", () -> release(), () -> {
             View bar = bar(started);
             ArrayList<String> shown = texts(bar);
             Rect at = on(field);
@@ -390,15 +393,14 @@ public class Main extends Activity {
                          shown.size() >= 3 && shown.get(0).equalsIgnoreCase(text(android.R.string.cut)) && shown.get(1).equalsIgnoreCase(text(android.R.string.copy)) && shown.get(2).equalsIgnoreCase(text(android.R.string.paste)) ? null : "shown " + shown,
                          on(bar).bottom <= at.top + at.height() / 2 || on(bar).top >= at.top + at.height() / 2 ? null : "the bar at " + on(bar).toShortString() + " covers the text at " + at.toShortString());
         });
-        step("text-release", () -> release(), () -> first(same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), bar(started) != null ? null : "the toolbar"));
         picture("text");
         step("text-copy", () -> tap(find(bar(started), text(android.R.string.copy))),
              () -> first(same("the clipboard", "beta", clip()), same("the window heard", "+F-F", window), same("selected", "10..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), bar(started) == null ? null : "the toolbar is still there"));
         step("text-insert", () -> { started = null; Rect r = on(empty); touch(MotionEvent.ACTION_DOWN, r.exactCenterX(), r.exactCenterY()); }, () -> same("shown", "[" + text(android.R.string.paste) + "]", texts(bar(started))));
         step("text-insert-release", () -> release(), () -> bar(started) != null ? null : "the toolbar");
         step("text-paste", () -> tap(find(bar(started), text(android.R.string.paste))), () -> first(same("the text", "beta", empty.getText()), bar(started) == null ? null : "the toolbar is still there"));
-        step("text-all-press", () -> { started = null; press(field, 12); }, () -> bar(started) != null ? null : "the toolbar");
-        step("text-all-release", () -> release(), () -> same("selected", "11..16", field.getSelectionStart() + ".." + field.getSelectionEnd()));
+        step("text-all-press", () -> { started = null; press(field, 12); }, () -> same("selected", "11..16", field.getSelectionStart() + ".." + field.getSelectionEnd()));
+        step("text-all-release", () -> release(), () -> first(same("selected", "11..16", field.getSelectionStart() + ".." + field.getSelectionEnd()), bar(started) != null ? null : "the toolbar"));
         step("text-all", () -> {
             View all = find(bar(started), text(android.R.string.selectAll));
             if (all != null) tap(all); else { tap(find(bar(started), more())); main.postDelayed(() -> { try { tap(find(bar(started), text(android.R.string.selectAll))); } catch (Exception e) { Log.w(TAG, "all", e); } }, 700); }
@@ -414,13 +416,91 @@ public class Main extends Activity {
             started = null;
             // (Long enough after the tap before: a second one right after it takes a word at once, and no long press comes of it.)
             main.postDelayed(() -> { try { press(field, 7); } catch (Exception e) { Log.w(TAG, "custom", e); } }, 500);
-        }, () -> { ArrayList<String> shown = texts(bar(started)); return shown.contains("Look up") && !shown.contains(text(android.R.string.copy)) ? null : "shown " + shown; });
-        step("text-custom-release", () -> release(), () -> bar(started) != null ? null : "the toolbar");
+        }, () -> same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd()));
+        step("text-custom-release", () -> release(), () -> { ArrayList<String> shown = texts(bar(started)); return shown.contains("Look up") && !shown.contains(text(android.R.string.copy)) ? null : "shown " + shown; });
         step("text-custom-click", () -> tap(find(bar(started), "Look up")), () -> first(same("clicks", 1, said.count("click:Look up")), same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd())));
         step("text-back", () -> Log.i(TAG, "wants back"),
              () -> first(same("ends", 1, said.count("destroy")), bar(started) == null ? null : "the toolbar is still there", same("selected", "10..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), same("the activity's backs", 0, backs)));
-        step("text-refused", () -> { said.takes = false; said.log.setLength(0); started = null; press(field, 7); }, () -> first(same("heard", " create", said.log), same("selected", "10..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), started == null ? null : "a mode"));
-        step("text-refused-release", () -> { release(); field.setCustomSelectionActionModeCallback(null); }, () -> started == null ? null : "a mode");
+        step("text-refused", () -> { said.takes = false; said.log.setLength(0); started = null; press(field, 7); }, () -> same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd()));
+        step("text-refused-release", () -> release(), () -> {
+            String bad = first(same("heard", " create", said.log), same("selected", "10..10", field.getSelectionStart() + ".." + field.getSelectionEnd()), started == null ? null : "a mode");
+            if (bad == null) field.setCustomSelectionActionModeCallback(null);
+            return bad;
+        });
+    }
+    private void move(float x, float y) throws Exception { downX = x; downY = y; touch(MotionEvent.ACTION_MOVE, x, y); }
+    private void move(View v) throws Exception { Rect r = on(v); move(r.exactCenterX(), r.exactCenterY()); }
+
+    /**
+     * What is dragged from one view to another (View.startDragAndDrop, which said no to everything): the views that say at the beginning that they take
+     * it hear where it is, and the one it is let go of over has it; it goes back where nobody has. And a selected text, dragged by a long press on it.
+     */
+    private void drags() {
+        final StringBuilder heard = new StringBuilder();
+        final android.widget.FrameLayout stage = new android.widget.FrameLayout(this), group = new android.widget.FrameLayout(this);
+        final View source = new View(this), refuses = new View(this), inner = new View(this);
+        final Rect at = new Rect();
+        step("drag-stage", () -> {
+            source.setBackgroundColor(0xFF2060C0);
+            refuses.setBackgroundColor(0xFFC04020);
+            inner.setBackgroundColor(0xFF208040);
+            stage.addView(source, new android.widget.FrameLayout.LayoutParams(50, 50));
+            android.widget.FrameLayout.LayoutParams p = new android.widget.FrameLayout.LayoutParams(40, 40);
+            p.leftMargin = 60;
+            stage.addView(refuses, p);
+            p = new android.widget.FrameLayout.LayoutParams(100, 100);
+            p.leftMargin = 110;
+            stage.addView(group, p);
+            p = new android.widget.FrameLayout.LayoutParams(50, 50);
+            p.leftMargin = p.topMargin = 40;
+            group.addView(inner, p);
+            for (View v : new View[] { refuses, inner }) {
+                final String name = v == inner ? "inner" : "refuses";
+                v.setOnDragListener((w, e) -> {
+                    final String[] what = { "?", "started", "at", "drop", "ended", "entered", "exited" };
+                    heard.append(' ').append(name).append(':').append(what[e.getAction()]);
+                    if (e.getAction() == android.view.DragEvent.ACTION_DRAG_STARTED)
+                        heard.append('(').append(e.getClipDescription().getMimeType(0)).append(',').append(e.getClipData()).append(',').append(e.getLocalState()).append(')');
+                    if (e.getAction() == android.view.DragEvent.ACTION_DRAG_LOCATION) heard.append(Math.round(e.getX())).append(',').append(Math.round(e.getY()));
+                    if (e.getAction() == android.view.DragEvent.ACTION_DROP) heard.append('(').append(e.getClipData().getItemAt(0).getText()).append(')');
+                    if (e.getAction() == android.view.DragEvent.ACTION_DRAG_ENDED) heard.append(e.getResult());
+                    return w == inner;
+                });
+            }
+            source.setOnTouchListener((v, e) -> { if (e.getAction() == MotionEvent.ACTION_CANCEL) heard.append(" cancelled"); return true; });
+            android.widget.FrameLayout.LayoutParams where = new android.widget.FrameLayout.LayoutParams(220, 100, android.view.Gravity.BOTTOM);
+            where.bottomMargin = 60;
+            ((ViewGroup) getWindow().getDecorView()).addView(stage, where);
+        }, () -> inner.getWidth() != 50 ? "no stage" : same("with no finger down", "false", source.startDragAndDrop(ClipData.newPlainText("label", "dragged"), new View.DragShadowBuilder(source), null, 0)));
+        final Act lift = () -> {
+            heard.setLength(0);
+            Rect r = on(source);
+            touch(MotionEvent.ACTION_DOWN, r.exactCenterX(), r.exactCenterY());
+            heard.append(source.startDragAndDrop(ClipData.newPlainText("label", "dragged"), new View.DragShadowBuilder(source), "mine", 0));
+            heard.append(source.startDragAndDrop(ClipData.newPlainText("label", "another"), new View.DragShadowBuilder(source), "mine", 0));
+        };
+        final String begun = "truefalse cancelled refuses:started(text/plain,null,mine) inner:started(text/plain,null,mine)";
+        step("drag-begins", lift, () -> same("heard", begun, heard));
+        step("drag-over", () -> { heard.setLength(0); move(refuses); move(inner); }, () -> same("heard", " inner:entered inner:at25,25", heard));
+        step("drag-out", () -> { heard.setLength(0); Rect r = on(stage); move(r.right - 4, r.top + 4); }, () -> same("heard", " inner:exited", heard));
+        picture("drag");
+        step("drag-drop", () -> { heard.setLength(0); move(inner); release(); }, () -> same("heard", " inner:entered inner:at25,25 inner:drop(dragged) inner:ended" + true, heard));
+        step("drag-again", lift, () -> same("heard", begun, heard));
+        step("drag-back", () -> { heard.setLength(0); move(refuses); release(); }, () -> same("heard", " inner:ended" + false, heard));
+        step("drag-to-text", () -> { lift.run(); empty.setText("beta"); }, () -> same("heard", begun, heard));
+        step("drag-text-drop", () -> { heard.setLength(0); Rect r = on(empty); move(r.left + empty.getTotalPaddingLeft() + 1, r.exactCenterY()); release(); },
+             () -> first(same("the text", "draggedbeta", empty.getText()), same("heard", " inner:ended" + true, heard)));
+        // A word selected, and taken up by a second long press on it: its toolbar goes, and it is put down before the first word.
+        step("drag-word", () -> { ((ViewGroup) stage.getParent()).removeView(stage); started = null; press(field, 7); }, () -> same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd()));
+        step("drag-word-released", () -> release(), () -> bar(started) != null ? null : "the toolbar");
+        step("drag-word-up", () -> main.postDelayed(() -> { try { press(field, 8); } catch (Exception e) { Log.w(TAG, "word", e); } }, 500), () -> bar(started) == null ? null : "the toolbar is still there");
+        step("drag-word-down", () -> main.postDelayed(() -> {
+            try {
+                Rect r = on(field);
+                move(r.left + field.getTotalPaddingLeft() + field.getLayout().getPrimaryHorizontal(0), r.exactCenterY());
+                release();
+            } catch (Exception e) { Log.w(TAG, "word", e); }
+        }, 300), () -> same("the text", "betaalpha gamma", field.getText()));
     }
     private String clip() { ClipData d = getSystemService(ClipboardManager.class).getPrimaryClip(); return d == null || d.getItemCount() == 0 ? null : String.valueOf(d.getItemAt(0).getText()); }
 

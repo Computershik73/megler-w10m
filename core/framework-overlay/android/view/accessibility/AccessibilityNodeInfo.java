@@ -521,16 +521,26 @@ public class AccessibilityNodeInfo implements android.os.Parcelable {
         public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
         SelectionPosition() { this((android.view.View) null, (int) 0); }
     }
+    /** The regions of a view whose touches another view has, and those views (android.view.TouchDelegate). */
     public static final class TouchDelegateInfo implements android.os.Parcelable {
-        private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.accessibility.AccessibilityNodeInfo.TouchDelegateInfo.class);
-        public TouchDelegateInfo(java.util.Map p0) {}
+        private final java.util.ArrayList<android.graphics.Region> mRegions = new java.util.ArrayList<>();
+        private final java.util.ArrayList<android.view.View> mTargets = new java.util.ArrayList<>();
+        public TouchDelegateInfo(java.util.Map<android.graphics.Region, android.view.View> targetMap) {
+            if (targetMap == null || targetMap.isEmpty() || targetMap.containsKey(null) || targetMap.containsValue(null)) throw new IllegalArgumentException("targetMap must not be empty");
+            for (java.util.Map.Entry<android.graphics.Region, android.view.View> e : targetMap.entrySet()) {
+                mRegions.add(e.getKey());
+                mTargets.add(e.getValue());
+            }
+        }
+        public int getRegionCount() { return mRegions.size(); }
+        public android.graphics.Region getRegionAt(int index) { return mRegions.get(index); }
+        public AccessibilityNodeInfo getTargetForRegion(android.graphics.Region region) {
+            final int at = mRegions.indexOf(region);
+            return at < 0 ? null : mTargets.get(at).createAccessibilityNodeInfo();
+        }
+        public long getAccessibilityIdForRegion(android.graphics.Region region) { return 0L; }
         public int describeContents() { return 0; }
-        public long getAccessibilityIdForRegion(android.graphics.Region p0) { return 0L; }
-        public android.graphics.Region getRegionAt(int p0) { return null; }
-        public int getRegionCount() { return (meglerProps.get("RegionCount") instanceof Integer ? (Integer) meglerProps.get("RegionCount") : 0); }
-        public android.view.accessibility.AccessibilityNodeInfo getTargetForRegion(android.graphics.Region p0) { return null; }
         public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
-        TouchDelegateInfo() { this((java.util.Map) null); }
     }
 }

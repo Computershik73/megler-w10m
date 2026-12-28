@@ -82,7 +82,8 @@ public class Main extends Activity {
     @Override protected void onDestroy() { super.onDestroy(); Log.i(T, "onDestroy"); }
 
     private static final String[] STEPS = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
-                                            "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree" };
+                                            "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
+                                            "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen" };
 
     private void report(boolean good) {
         if (good) ok++;
@@ -160,6 +161,47 @@ public class Main extends Activity {
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(DocumentsContract.EXTRA_INITIAL_URI,
                                        DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents")), 21);
                 return;
+            case "save-cancel":
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "note"), 22);
+                return;
+            case "save-linked":
+                // (No extension of its own that says the type: Android puts the type's behind it.)
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "note 1.5"), 23);
+                return;
+            case "save-apart":
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE)
+                                       .putExtra(Intent.EXTRA_TITLE, "backup: all.json"), 24);
+                return;
+            case "share-text":
+                // (A link, as an app shares one: styled text, which is no String.)
+                startActivityForResult(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "About it")
+                                       .putExtra(Intent.EXTRA_TEXT, new android.text.SpannableString("https://example.org/post")), "Share it"), 25);
+                return;
+            case "share-files": {
+                // Two of the app's own, from its provider: one whose name its provider knows, one it says nothing of.
+                java.util.ArrayList<Uri> all = new java.util.ArrayList<>();
+                all.add(new Uri.Builder().scheme("content").authority(Files.AUTHORITY).appendPath("photo-out.jpg").build());
+                File note = new File(getCacheDir(), "with: a note");
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(note)) { o.write("noted".getBytes("UTF-8")); }
+                all.add(Uri.fromFile(note));
+                startActivityForResult(new Intent(Intent.ACTION_SEND_MULTIPLE).setType("text/plain").putParcelableArrayListExtra(Intent.EXTRA_STREAM, all), 26);
+                return;
+            }
+            case "share-chosen": {
+                // A type a screen of this app's takes as well: asked about, and that one chosen here as a tap on its line would.
+                Intent send = new Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, firstPicked);
+                ResolveInfo sheet = getPackageManager().resolveActivity(send, PackageManager.MATCH_DEFAULT_ONLY);
+                int takers = getPackageManager().queryIntentActivities(send, PackageManager.MATCH_DEFAULT_ONLY).size();
+                if (sheet == null || !"android".equals(sheet.activityInfo.packageName) || takers != 2) {
+                    detail = "resolved to " + (sheet == null ? null : sheet.activityInfo.packageName + "/" + sheet.activityInfo.name) + ", " + takers + " take it";
+                    report(false);
+                    next();
+                    return;
+                }
+                startActivityForResult(Intent.createChooser(send, "Share it"), 27);
+                getWindow().getDecorView().postDelayed(this::choose, 300);
+                return;
+            }
             default: next();
             }
         } catch (Throwable e) {
@@ -273,9 +315,87 @@ public class Main extends Activity {
         case 21:
             if (code != RESULT_OK || data == null || data.getData() == null) return fail("no result");
             return tree(data);
+        case 22: return code == RESULT_CANCELED && data == null || fail("code " + code);
+        case 23: return saved(code, data, "content://com.android.externalstorage.documents/document/primary%3ADocuments%2Fnote%201.5.txt", "note 1.5.txt", "text/plain");
+        case 24: return saved(code, data, "content://megler.picked/saved/%7Bword-1%7D/backup_%20all.json", "backup_ all.json", "application/json");
+        case 25: case 26: return code == RESULT_CANCELED && data == null || fail("code " + code);
+        case 27: return code == 5 && data != null && String.valueOf(firstPicked).equals(data.getStringExtra("got")) || fail("code " + code + " " + data);
         default:
             return fail("request " + request);
         }
+    }
+
+    /*
+     * A place for a file the app makes (ACTION_CREATE_DOCUMENT): the file is there, empty; written, read back, written over by less, added to and cut
+     * short through a descriptor; what its provider says of it; the grants, kept; and deleted, as after an export that failed.
+     */
+    private boolean saved(int code, Intent data, String uri, String name, String type) throws Exception {
+        if (code != RESULT_OK || data == null || data.getData() == null) return fail("no result");
+        final Uri u = data.getData();
+        final int rw = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        if (!uri.equals(u.toString())) return fail("made " + u);
+        if ((data.getFlags() & (rw | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)) != (rw | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)) return fail("flags 0x" + Integer.toHexString(data.getFlags()));
+        final ContentResolver r = getContentResolver();
+        r.takePersistableUriPermission(u, rw);
+        final StringBuilder said = new StringBuilder(row(u));
+        try (java.io.OutputStream o = r.openOutputStream(u)) { o.write("a longer text".getBytes("UTF-8")); }
+        said.append("; ").append(new String(head(r.openInputStream(u), 100), "UTF-8"));
+        try (java.io.OutputStream o = r.openOutputStream(u, "wt")) { o.write("short".getBytes("UTF-8")); }
+        try (java.io.OutputStream o = r.openOutputStream(u, "wa")) { o.write("er".getBytes("UTF-8")); }
+        said.append("; ").append(new String(head(r.openInputStream(u), 100), "UTF-8"));
+        try (android.os.ParcelFileDescriptor d = r.openFileDescriptor(u, "rw")) {
+            android.system.Os.pwrite(d.getFileDescriptor(), new byte[] { 'S' }, 0, 1, 0);
+            android.system.Os.ftruncate(d.getFileDescriptor(), 3);
+        }
+        said.append("; ").append(new String(head(r.openInputStream(u), 100), "UTF-8")).append("; ").append(row(u));
+        said.append("; ").append(DocumentsContract.deleteDocument(r, u) ? "deleted" : "not deleted");
+        try { r.openInputStream(u).close(); said.append(", still there"); } catch (FileNotFoundException e) { said.append(", gone"); }
+        final String want = name + " 0 " + type + " may be written and deleted; a longer text; shorter; Sho; " + name + " 3 " + type + " may be written and deleted; deleted, gone";
+        return want.equals(said.toString()) || fail(said.toString());
+    }
+    private String row(Uri u) {
+        try (Cursor c = getContentResolver().query(u, new String[] { "_display_name", "_size", "mime_type", "flags" }, null, null, null)) {
+            if (c == null || !c.moveToFirst()) return "no row";
+            final int can = DocumentsContract.Document.FLAG_SUPPORTS_WRITE | DocumentsContract.Document.FLAG_SUPPORTS_DELETE;
+            return c.getString(0) + " " + c.getLong(1) + " " + c.getString(2) + ((c.getInt(3) & can) == can ? " may be written and deleted" : " flags " + c.getInt(3));
+        }
+    }
+
+    /** The screen of this app's that takes a PDF shared (Main$Taker): it answers with what it got. */
+    public static final class Taker extends Activity {
+        @Override protected void onCreate(Bundle state) {
+            super.onCreate(state);
+            setResult(5, new Intent().putExtra("got", String.valueOf(getIntent().<Uri>getParcelableExtra(Intent.EXTRA_STREAM))));
+            finish();
+        }
+    }
+    /* "Share with" as it is on the screen (megler.Chooser), its first line tapped: this app's own screen, before Windows' apps. */
+    private void choose() {
+        try {
+            java.lang.reflect.Field shown = Class.forName("megler.Chooser").getDeclaredField("sShown");
+            shown.setAccessible(true);
+            android.app.AlertDialog d = (android.app.AlertDialog) shown.get(null);
+            if (d == null || !d.isShowing()) throw new IllegalStateException("nothing asks");
+            java.util.ArrayList<android.view.View> found = new java.util.ArrayList<>();
+            rows(d.getWindow().getDecorView(), found);
+            StringBuilder lines = new StringBuilder();
+            for (android.view.View v : found) for (String s : texts(v, new java.util.ArrayList<>())) lines.append(s).append('|');
+            Log.i(T, "asked with: " + lines);
+            found.get(0).performClick();
+        } catch (Throwable e) {
+            detail = e.toString();
+            report(false);
+            next();
+        }
+    }
+    private static void rows(android.view.View v, List<android.view.View> out) {
+        if (v instanceof android.widget.LinearLayout && v.hasOnClickListeners()) { out.add(v); return; }
+        if (v instanceof android.view.ViewGroup) for (int k = 0; k < ((android.view.ViewGroup) v).getChildCount(); k++) rows(((android.view.ViewGroup) v).getChildAt(k), out);
+    }
+    private static List<String> texts(android.view.View v, List<String> out) {
+        if (v instanceof TextView) out.add(((TextView) v).getText().toString());
+        if (v instanceof android.view.ViewGroup) for (int k = 0; k < ((android.view.ViewGroup) v).getChildCount(); k++) texts(((android.view.ViewGroup) v).getChildAt(k), out);
+        return out;
     }
 
     /*

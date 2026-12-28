@@ -5909,18 +5909,25 @@ static void on_sb_signal(int sig, void *info, void *context)
     if (&here < g_sb.stack || &here >= g_sb.stack + 32768) g_sb.elsewhere++;
     g_sb.handled++;
 }
-static void *sb_spinner(void *arg)
+/* 32 KB at addresses below `here`, an address of the calling thread's stack; NULL where there is no such place. */
+static char *low_stack(const char *here)
 {
-    char here;
-    unsigned long at = (unsigned long)&here & ~0xFFFFul, down;
-    t_sc_altstack s;
-    (void)arg;
-    for (down = 0x4000000ul; !g_sb.stack && down < at && down < 0x4000000ul * 512; down += 0x4000000ul) {
+    const unsigned long at = (unsigned long)here & ~0xFFFFul;
+    unsigned long down;
+    for (down = 0x4000000ul; down < at && down < 0x4000000ul * 512; down += 0x4000000ul) {
         char *m = (char *)mmap((void *)(at - down), 32768, 3, 0x22, -1, 0);
         if (m == (char *)-1) continue;
-        if (m < &here) g_sb.stack = m;
-        else munmap(m, 32768);
+        if (m < here) return m;
+        munmap(m, 32768);
     }
+    return 0;
+}
+static void *sb_spinner(void *arg)
+{
+    char here = 0;
+    t_sc_altstack s;
+    (void)arg;
+    g_sb.stack = low_stack(&here);
     if (g_sb.stack) {
         memset(&s, 0, sizeof(s));
         s.sp = g_sb.stack;
@@ -5961,6 +5968,156 @@ long t_signal_alt_below(int signals)
     sigaction(12, &old, 0);
     return r ? r : g_sb.elsewhere ? -3 : 0;
 }
+
+/*
+ * A signal handled inside a system call that a library makes by itself on a small stack of its own, as Go's do on a goroutine's, and
+ * a second one, which the first's handler does not hold back: it stops that handler. t_signal_in_call(times): a thread that sleeps by such calls,
+ * its alternate stack at addresses below its own stack, is sent the two so many times, each handler on that stack. 0; 1 the same, but with no
+ * such place found, its alternate stack anywhere; 2 not here (32-bit x86); -1 a handler not set, -2 the thread not started, -4 the first not handled,
+ * -5 the second not, -6 the first's handler not gone on with, -3 a handler elsewhere. (On Windows the thread's record of its stack names the core's
+ * own stack for such calls meanwhile: host/mg_host_win32.c, interrupt_landing.)
+ */
+#if defined(__x86_64__)
+#define T_SK_SLEEP 35
+#define T_SK_MASK 14
+__asm__(".text\n"
+        ".globl t_sk_call\n.type t_sk_call, @function\n"
+        "t_sk_call:\n"
+        "  pushq %rbx\n"
+        "  movq %rsp, %rbx\n"
+        "  movq %rdi, %rsp\n"
+        "  movq %rsi, %rax\n"
+        "  movq %rdx, %rdi\n"
+        "  movq %rcx, %rsi\n"
+        "  movq %r8, %rdx\n"
+        "  movq %r9, %r10\n"
+        "  syscall\n"
+        "  movq %rbx, %rsp\n"
+        "  popq %rbx\n"
+        "  ret\n"
+        ".size t_sk_call, .-t_sk_call\n");
+#elif defined(__aarch64__)
+#define T_SK_SLEEP 101
+#define T_SK_MASK 135
+__asm__(".text\n"
+        ".globl t_sk_call\n.type t_sk_call, %function\n"
+        "t_sk_call:\n"
+        "  stp x19, x30, [sp, #-16]!\n"
+        "  mov x19, sp\n"
+        "  mov sp, x0\n"
+        "  mov x8, x1\n"
+        "  mov x0, x2\n"
+        "  mov x1, x3\n"
+        "  mov x2, x4\n"
+        "  mov x3, x5\n"
+        "  svc #0\n"
+        "  mov sp, x19\n"
+        "  ldp x19, x30, [sp], #16\n"
+        "  ret\n"
+        ".size t_sk_call, .-t_sk_call\n");
+#elif defined(__arm__)
+#define T_SK_SLEEP 162
+#define T_SK_MASK 175
+__asm__(".text\n"
+        ".syntax unified\n" T_SR_STATE
+        ".globl t_sk_call\n.type t_sk_call, %function\n" T_SR_THUMB_FUNC
+        "t_sk_call:\n"
+        "  push {r4, r5, r7, lr}\n"
+        "  mov r4, sp\n"
+        "  mov sp, r0\n"
+        "  mov r7, r1\n"
+        "  mov r0, r2\n"
+        "  mov r1, r3\n"
+        "  ldr r2, [r4, #16]\n"
+        "  ldr r3, [r4, #20]\n"
+        "  svc #0\n"
+        "  mov sp, r4\n"
+        "  pop {r4, r5, r7, pc}\n"
+        ".size t_sk_call, .-t_sk_call\n");
+#endif
+#if defined(T_SK_SLEEP)
+long t_sk_call(void *top, long nr, const void *a, const void *b, const void *c, const void *d);
+static struct { volatile long there, stop, first, second, gone_on, elsewhere; char *stack; } g_sk;
+static unsigned char g_sk_small[16384] __attribute__((aligned(4096))), g_sk_stack[32768] __attribute__((aligned(4096)));
+static void sk_where(const char *here)
+{
+    if (here < g_sk.stack || here >= g_sk.stack + 32768) g_sk.elsewhere++;
+}
+static void on_sk_first(int sig, void *info, void *context)
+{
+    char here = 0;
+    long n;
+    (void)sig; (void)info; (void)context;
+    sk_where(&here);
+    g_sk.first++;
+    /* (No call from here: the thread is to be stopped in the library's own code. Some seconds at most.) */
+    for (n = 0; n < 2000000000l && g_sk.second < g_sk.first && !g_sk.stop; n++) __asm__ volatile("" ::: "memory");
+    g_sk.gone_on++;
+}
+static void on_sk_second(int sig, void *info, void *context)
+{
+    char here = 0;
+    (void)sig; (void)info; (void)context;
+    sk_where(&here);
+    g_sk.second++;
+}
+static void *sk_sleeper(void *arg)
+{
+    const struct { long s, ns; } nap = { 0, 20000000 };
+    t_sc_altstack s;
+    char here = 0, *low = low_stack(&here);
+    (void)arg;
+    g_sk.stack = low ? low : (char *)g_sk_stack;
+    memset(&s, 0, sizeof(s));
+    s.sp = g_sk.stack;
+    s.size = 32768;
+    sigaltstack(&s, 0);
+    g_sk.there = low ? 2 : 1;
+    while (!g_sk.stop) t_sk_call(g_sk_small + sizeof(g_sk_small) - 64, T_SK_SLEEP, &nap, 0, 0, 0);
+    s.flags = 2;                       /* SS_DISABLE */
+    sigaltstack(&s, 0);
+    if (low) munmap(low, 32768);
+    return 0;
+}
+static long sk_reached(volatile long *word, long value)
+{
+    const long until = now_ms() + 3000;
+    while (*word < value)
+        if (now_ms() > until) return 0;
+        else usleep(100);
+    return 1;
+}
+long t_signal_in_call(int times)
+{
+    t_sigaction one = T_SIGACTION(on_sk_first, 0, 4 | 0x10000000 | 0x08000000), two = T_SIGACTION(on_sk_second, 0, 4 | 0x10000000 | 0x08000000), old1, old2;
+    pthread_t t;
+    long r = 0;
+    int i;
+    memset(&g_sk, 0, sizeof(g_sk));
+    if (sigaction(10, &one, &old1)) return -1;
+    if (sigaction(12, &two, &old2)) {
+        sigaction(10, &old1, 0);
+        return -1;
+    }
+    if (pthread_create(&t, 0, sk_sleeper, 0) != 0) r = -2;
+    if (!r) {
+        if (!sk_reached(&g_sk.there, 1)) r = -2;
+        for (i = 1; i <= times && !r; i++) {
+            usleep(1000 + i % 7 * 500);
+            if (pthread_kill(t, 10) || !sk_reached(&g_sk.first, i)) r = -4;
+            else if (pthread_kill(t, 12) || !sk_reached(&g_sk.second, i)) r = -5;
+            else if (!sk_reached(&g_sk.gone_on, i)) r = -6;
+        }
+        g_sk.stop = 1;
+        pthread_join(t, 0);
+    }
+    sigaction(10, &old1, 0);
+    sigaction(12, &old2, 0);
+    return r ? r : g_sk.elsewhere ? -3 : g_sk.there == 1;
+}
+#else
+long t_signal_in_call(int times) { (void)times; return 2; }
+#endif
 
 /* --------------------------------------------------- a thread on a small stack sent signals */
 
@@ -6038,7 +6195,7 @@ __asm__(".text\n"
 
 enum { T_SS_BLOCK = 65536, T_SS_TOP = 50 * 1024, T_SS_SIZE = 2048 };
 static unsigned char g_ss_block[T_SS_BLOCK] __attribute__((aligned(4096)));
-static volatile long g_ss_stop, g_ss_ready, g_ss_handled;
+static volatile long g_ss_stop, g_ss_ready, g_ss_handled, g_ss_calls;
 static pthread_t g_ss_target;
 static int g_ss_times;
 
@@ -6054,6 +6211,16 @@ static void *ss_spinner(void *arg)
     (void)arg;
     sigaltstack(&s, 0);
     g_ss_ready = 1;
+#if defined(T_SK_SLEEP)
+    while (g_ss_calls && !g_ss_stop) {
+        const unsigned long long urg = 1ull << 22;
+        volatile int n;
+        t_sk_call(g_ss_block + T_SS_TOP, T_SK_MASK, (void *)0 /* SIG_BLOCK */, &urg, 0, (void *)8);
+        for (n = 0; n < 200; n++) {}
+        t_sk_call(g_ss_block + T_SS_TOP, T_SK_MASK, (void *)1 /* SIG_UNBLOCK */, &urg, 0, (void *)8);
+        for (n = 0; n < 200; n++) {}
+    }
+#endif
     t_ss_spin(&g_ss_stop, g_ss_block + T_SS_TOP);
     s.flags = 2;                       /* SS_DISABLE */
     sigaltstack(&s, 0);
@@ -6094,6 +6261,17 @@ long t_small_stack(int senders, int times)
     for (i = 0; i < T_SS_BLOCK; i++)
         if ((i < T_SS_TOP - T_SS_SIZE || i >= T_SS_TOP) && g_ss_block[i] != 0xa5) bad++;
     return n < senders ? -2 : !g_ss_handled ? -3 : bad;
+}
+
+/* The same with the thread blocking the signal and letting it through again, over and over, by system calls of the library's own there, as
+   Go's runtime does (not on 32-bit x86): it comes to most of its signals by itself, or blocks one as those who send it tell it. */
+long t_small_stack_calls(int senders, int times)
+{
+    long r;
+    g_ss_calls = 1;
+    r = t_small_stack(senders, times);
+    g_ss_calls = 0;
+    return r;
 }
 
 /* How many times the handler ran for the last one, and how far below the small stack something was written (0 nowhere). */

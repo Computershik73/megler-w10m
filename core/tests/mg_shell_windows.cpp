@@ -3043,6 +3043,15 @@ void testPicker(const std::wstring& root) {
     check(pickerHost::pathInStorage(L"D:\\Work\\notes\\a", links) == "Notes/a", "a link's path with a backslash at its end");
     check(pickerHost::pathInStorage(L"C:\\Users\\Someone\\Musical", links).empty(), "a folder beside a link's, its name beginning alike, is in none");
     check(pickerHost::pathInStorage(L"E:\\Other", links).empty(), "a folder in no link is in none");
+    // What Windows' picker of a place to save to is given for the name an app proposes.
+    const auto named = [](const char* proposed) {
+        const pickerHost::SaveName n = pickerHost::saveNameOf(proposed);
+        return narrow(n.stem) + "|" + narrow(n.extension) + "|" + narrow(n.choice);
+    };
+    check(named("notes.json") == "notes|.json|JSON", "a name's extension apart, and what the list of types calls it");
+    check(named("note 1.5.txt") == "note 1.5|.txt|TXT", "the last dot's");
+    check(named("library.tachibk") == "library|.tachibk|TACHIBK", "an app's own type");
+    check(named("README") == "README|.|*" && named("v1.2 final") == "v1.2 final|.|*" && named(".nomedia") == ".nomedia|.|*", "a name with none: any");
     files::write(flags + L"\\pick-folder-Documents~Picked", "");
     r.id = 12;
     r.kind = MEGLER_PICK_FOLDER;

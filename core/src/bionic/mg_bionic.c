@@ -161,6 +161,10 @@ static void thread_unlock(void)
     mg_lock_release(&g_thread_lock);
 }
 
+/* The ids taken: the threads alive (a joinable one's until it is joined). Under the lock. */
+static volatile i32 g_tids_taken;
+i32 mg_gthreads_alive(void) { return g_tids_taken; }
+
 i32 mg_gthread_take_tid(mg_gthread *thread)
 {
     i32 n;
@@ -179,6 +183,7 @@ i32 mg_gthread_take_tid(mg_gthread *thread)
         if (!(g_tid_used[t >> 3] & (1 << (t & 7)))) {
             g_tid_used[t >> 3] |= (u8)(1 << (t & 7));
             g_tid_thread[t] = thread;
+            g_tids_taken++;
             thread_unlock();
             return t;
         }
@@ -254,7 +259,7 @@ void mg_stacks_census(char *out, size_t cap)
                          (unsigned)used[i], (unsigned)(((u8 *)s.v[i].hi - (u8 *)s.v[i].lo) >> 10));
     /* (And the stacks of native code's threads made smaller than they asked for: mg_pthread.c, stack_capped.) */
     if (at + 3 < cap) {
-        char capped[300];
+        char capped[480];
         if (mg_pthread_stack_cap_said(capped, sizeof(capped))) at += mg_put(out + at, cap - at, "; %s", capped);
     }
     /* (And ART's threads' stacks committed as they grow: mg_pthread.c, stack_lazy_kb.) */
@@ -363,6 +368,7 @@ void mg_bionic_after_fork_child(int pid)
 void mg_gthread_release_tid(i32 tid)
 {
     thread_lock("mg_gthread_release_tid");
+    if (g_tid_used[tid >> 3] & (1 << (tid & 7))) g_tids_taken--;
     g_tid_used[tid >> 3] &= (u8)~(1 << (tid & 7));
     g_tid_thread[tid] = NULL;
     thread_unlock();

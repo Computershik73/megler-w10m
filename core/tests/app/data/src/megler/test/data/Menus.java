@@ -215,10 +215,12 @@ final class Menus {
         at.y = 10;
         p.field.onTouchEvent(MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, 1, new MotionEvent.PointerProperties[] { id }, new MotionEvent.PointerCoords[] { at }, 0,
             MotionEvent.BUTTON_SECONDARY, 1, 1, 1, 0, InputDevice.SOURCE_MOUSE, 0));
-        is(bad, "a text's, under a mouse", "Cut (not now); Copy (not now); Paste; Share (not now); Select all; ",
-            p.made.replace("Paste (not now)", "Paste").replace("Вырезать", "Cut").replace("Копировать", "Copy").replace("Вставить", "Paste").replace("Поделиться", "Share").replace("Отправить", "Share")
-                .replace("Выбрать все", "Select all").replace("Выделить все", "Select all").replace("Paste (not now)", "Paste"));
-        is(bad, "its cursor put there", "6 6 true", p.field.getSelectionStart() + " " + p.field.getSelectionEnd() + " " + p.field.isFocused());
+        final StringBuilder all = new StringBuilder();
+        for (String name : new String[] { "undo", "redo", "cut", "copy", "paste", "paste_as_plain_text", "selectAll", "share", "autofill" })
+            all.append(a.getResources().getString(a.getResources().getIdentifier(name, "string", "android"))).append(name.equals("selectAll") || name.equals("paste") ? "; " : " (not now); ");
+        final String paste = a.getResources().getString(android.R.string.paste);
+        is(bad, "a text's, under a mouse", all.toString(), p.made.replace(paste + " (not now)", paste));      /* (there may be nothing to paste) */
+        is(bad, "its cursor put there, and the focus left where it was", "6 6 false", p.field.getSelectionStart() + " " + p.field.getSelectionEnd() + " " + p.field.isFocused());
         p.getWindow().closePanel(Window.FEATURE_CONTEXT_MENU);
 
         // A tooltip: where the press comes to nothing else, until the next touch, or for a moment once the finger is up.

@@ -31,6 +31,9 @@ public abstract class Bytes implements Closeable {
     public abstract long size();
     /** Whether each look into it goes over the network: nothing is read then that can do without. */
     public boolean far() { return false; }
+    /** Where on the network they are, after all that sent it on, and what is said with each question; null for what is not there. */
+    public URL address() { return null; }
+    public Map<String, String> headers() { return null; }
     /** Up to n of them from a place into b; how many there were, or -1 at the end. */
     protected abstract int readAt(long at, byte[] b, int off, int n) throws IOException;
     @Override public void close() throws IOException {}
@@ -73,6 +76,20 @@ public abstract class Bytes implements Closeable {
         final byte[] b = new byte[(int) n];
         if (read(at, b, 0, b.length) < b.length) throw new EOFException("the file ends before " + (at + n));
         return b;
+    }
+    /** So many from a place on, or all there are (-1), read on as a network gives them: never from the beginning of a block, for which it would be asked again. */
+    final byte[] on(long at, long n) throws IOException {
+        if (n > 64 << 20) throw new IOException("a part of " + n + " bytes");
+        byte[] b = new byte[n >= 0 ? (int) n : BLOCK];
+        int got = 0;
+        for (int k; (got < b.length || n < 0) && (k = readAt(at + got, b, got, b.length - got)) > 0;) {
+            got += k;
+            if (n >= 0 || got < b.length) continue;
+            if (got > 64 << 20) throw new IOException("more than " + got + " bytes");
+            b = Arrays.copyOf(b, 2 * got);
+        }
+        if (got < n) throw new EOFException("they end before " + (at + n));
+        return got == b.length ? b : Arrays.copyOf(b, got);
     }
     public final int u8(long at) throws IOException {
         final long block = at / BLOCK * BLOCK;
@@ -167,15 +184,20 @@ public abstract class Bytes implements Closeable {
         };
     }
     /** An address, asked for a part at a time; one that gives only the whole is read on from where the last part ended. */
-    public static Bytes of(URL url, Map<String, String> headers) throws IOException { return new Web(url, headers); }
+    public static Bytes of(URL url, Map<String, String> headers) throws IOException { return new Web(url, headers, 0); }
+    /** The same, asked from a place on the first time. */
+    static Bytes of(URL url, Map<String, String> headers, long from) throws IOException { return new Web(url, headers, from); }
     private static final class Web extends Bytes {
         @Override public boolean far() { return true; }
+        @Override public URL address() { return mThere; }
+        @Override public Map<String, String> headers() { return mHeaders; }
         private final URL mUrl;
+        private URL mThere;
         private final Map<String, String> mHeaders;
         private HttpURLConnection mOpen;
         private InputStream mIn;
         private long mNext, mSize = -1;
-        Web(URL url, Map<String, String> headers) throws IOException { mUrl = url; mHeaders = headers; open(0); }
+        Web(URL url, Map<String, String> headers, long from) throws IOException { mUrl = mThere = url; mHeaders = headers; open(from); }
         private void open(long at) throws IOException {
             shut();
             URL url = mUrl;
@@ -201,6 +223,7 @@ public abstract class Bytes implements Closeable {
                 if (mClosed) { c.disconnect(); throw new IOException("closed"); }
                 mOpen = c;
             }
+            mThere = url;
             mIn = c.getInputStream();
             final long left = c.getContentLengthLong();
             /* (A stream without an end goes on from now, wherever it was: it has no places to go back to.) */

@@ -2788,10 +2788,23 @@ static int g_raise(int sig)
 
 static void process_park(mg_gthread *t);
 
+/* Whether the thread has anything to look at in mg_signals_check: a signal it does not block, its own or the process's, or a stop. */
+static bool sig_to_look_at(const mg_gthread *t)
+{
+    return mg_signals_sent(t) || (t->park && !t->parked) || (mg_proc_stop_all && !t->proc_stopped) || ((u32)g_sig_shared & ~t->sig_blocked) != 0 ||
+           ((u32)g_sig_shared_rt & ~t->sig_blocked_rt) != 0;
+}
+
+/* The threads stopped in the middle of the app's code for a signal, and found there without one (sig_in_guest_code). */
+static volatile i32 g_sig_late;
+u32 mg_signals_late(void) { return (u32)g_sig_late; }
+
 /* The look of a thread stopped in the middle of the app's code: a handler it runs is given that code's registers (handler_run). */
 static MG_HOSTCB void signals_interrupted(void)
 {
-    mg_gthread_self()->sig_cut = true;
+    mg_gthread *t = mg_gthread_self();
+    if (!sig_to_look_at(t)) mg_atomic_add(&g_sig_late, 1);
+    t->sig_cut = true;
     mg_signals_check();
 }
 
@@ -2899,6 +2912,16 @@ void mg_signal_wait_on(mg_gthread *t, mg_cond *cond)
     mg_lock_release(&t->sig_cond_lock);
 }
 
+/* Whom the calling thread tells of a signal now (sig_kick): a word of its record's, or this one where it has none (the signals' pump).
+   (None is made here: it is asked in an exception's handler too, sig_in_guest_code.) */
+static mg_gthread *g_sig_kicks;
+static mg_gthread **sig_kicks(void)
+{
+    void **tp = (void **)mg_guest_tp_get();
+    mg_gthread *self = tp ? (mg_gthread *)tp[1] : NULL;
+    return self ? &self->sig_kicks : &g_sig_kicks;
+}
+
 /* Whatever the thread is doing, it is told: woken where it waits, or interrupted where it runs guest code. */
 static void sig_kick(mg_gthread *t)
 {
@@ -2912,11 +2935,12 @@ static void sig_kick(mg_gthread *t)
     if (cond) mg_cond_broadcast(cond);
     mg_lock_release(&t->sig_cond_lock);
     /* (Nothing to look at any more: the other who tells it came first. It is not stopped for nothing.) */
-    if (!mg_signals_sent(t) && !(t->park && !t->parked) && !(mg_proc_stop_all && !t->proc_stopped) &&
-        !((u32)g_sig_shared & ~t->sig_blocked) && !((u32)g_sig_shared_rt & ~t->sig_blocked_rt)) return;
+    if (!sig_to_look_at(t)) return;
     if (!addr && !cond && t->sig_thread && !g_sig_no_interrupt) {
         mg_addr lo = 0, hi = 0;
+        mg_gthread **const kicks = sig_kicks();
         kick_stack(t, &lo, &hi);
+        *kicks = t;
         /*
          * Only a host thread that is there now: a record's host thread may have ended long ago -- any thread that called
          * into the layer has a record (mg_gthread_self), kept after it ends, its host thread's freed -- and interrupting
@@ -2927,6 +2951,7 @@ static void sig_kick(mg_gthread *t)
          */
         if (!mg_thread_interrupt_live(t->sig_thread, lo, hi) && (t->tid == 1 || t->tid == mg_proc_pid()))
             mg_thread_interrupt_on(t->sig_thread, lo, hi);
+        *kicks = NULL;
     }
 }
 
@@ -2978,7 +3003,20 @@ static MG_HOSTCB void sigpump_main(void *arg)
     }
 }
 
-static MG_HOSTCB bool sig_in_guest_code(mg_addr pc) { return mg_ld_is_guest_code(pc); }
+/*
+ * Whether a thread stopped there may be sent to look at its signals: in the app's code. Asked with the thread stopped, and on Windows by
+ * the thread that stopped it (sig_kick), so that what it has to look at is looked at once more then: between sig_kick's look and the
+ * stop the thread may have come to a system call or a wait and taken the signal itself, and be running its handler. Stopped there it
+ * found nothing, for a trip through Windows' exceptions and back; and where that call was one a library makes by itself on a small stack
+ * (Go's on a goroutine's), with the thread's record of its stack naming another (host/mg_host_win32.c, interrupt_landing): WhatsApp
+ * ended so on a PC, its Go code sending its threads SIGURG by the hundred.
+ */
+static MG_HOSTCB bool sig_in_guest_code(mg_addr pc)
+{
+    const mg_gthread *t = *sig_kicks();
+    if (t && !sig_to_look_at(t)) return false;
+    return mg_ld_is_guest_code(pc);
+}
 
 static void sigpump_add(mg_gthread *t)
 {
