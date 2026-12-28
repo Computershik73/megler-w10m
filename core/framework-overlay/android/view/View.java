@@ -2233,7 +2233,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         mPrivateFlags &= ~PFLAG_DIRTY;
         drawBackground(c);
         final int fading = mHorizontalFades || mVerticalFades ? edges().begin(c, mHorizontalFades, mVerticalFades) : -1;
-        onDraw(c);
+        // Megler: a page's element in full screen, a view of Chromium's own, where pages are drawn in software (megler.FullPage)
+        if (megler.FullPage.is(this) && !c.isHardwareAccelerated()) megler.FullPage.draw(this, c, this::onDraw);
+        else onDraw(c);
         dispatchDraw(c);
         if (fading >= 0) mEdges.end(c, fading);
         if (mOverlay != null && !mOverlay.isEmpty()) mOverlay.meglerDraw(c);
@@ -2422,9 +2424,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     /** Megler: whether views draw through lists of their own, for megler.ViewRoot. */
     public static boolean meglerViewLists() { return meglerListsOn(); }
 
-    /** Whether this view draws through a list of its own: not a surface's, a texture's or a WebView's. */
+    /** Whether this view draws through a list of its own: not a surface's, a texture's or a WebView's, nor a page's in full screen that is drawn in software. */
     boolean meglerListable() {
-        return !(this instanceof SurfaceView) && !(this instanceof TextureView) && !(this instanceof android.webkit.WebView);
+        return !(this instanceof SurfaceView) && !(this instanceof TextureView) && !(this instanceof android.webkit.WebView) && !megler.FullPage.is(this);
     }
 
     /** Whether this is a WebView whose page is drawn on the graphics processor, through its draw functor (megler.WebFunctors). */

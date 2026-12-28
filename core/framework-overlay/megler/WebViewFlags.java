@@ -156,6 +156,8 @@ public final class WebViewFlags {
 
     /** The WebView's class loader, as WebViewFactory makes it, before the WebView's provider is made. */
     public static void loaderMade(ClassLoader loader) { sLoader = loader; }
+    /** That class loader; null before there is a WebView. */
+    static ClassLoader loader() { return sLoader; }
 
     /**
      * The WebView's command line (org.chromium.base.CommandLine), which its code obfuscates: in the WebView of the Android
