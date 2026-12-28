@@ -5140,11 +5140,23 @@ void mg_host_exception_counts(u32 out[MG_EXC_KINDS])
 /* Set in a copy the fork probe makes (mg_host_fork_win32.c): no guest code runs there, and its exceptions are its own. */
 extern volatile LONG mg_host_probe_copy;
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+/* The core's tests under AddressSanitizer: what it notes of each eight bytes lies in 16 TB from here, given room by its own handler, after this one, as it is touched. */
+extern uintptr_t __asan_shadow_memory_dynamic_address;
+#define ASAN_OWN(er) ((er)->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && (er)->NumberParameters >= 2 && \
+                      (er)->ExceptionInformation[1] - __asan_shadow_memory_dynamic_address < ((ULONG_PTR)1 << 44))
+#endif
+#endif
+#if !defined(ASAN_OWN)
+#define ASAN_OWN(er) 0
+#endif
+
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
 {
     mg_fault f;
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    if (mg_host_probe_copy) return EXCEPTION_CONTINUE_SEARCH;
+    if (mg_host_probe_copy || ASAN_OWN(er)) return EXCEPTION_CONTINUE_SEARCH;
     {
         const DWORD c = er->ExceptionCode;
         InterlockedIncrement(&g_exceptions[c == EXCEPTION_ACCESS_VIOLATION || c == EXCEPTION_IN_PAGE_ERROR ? MG_EXC_ACCESS
