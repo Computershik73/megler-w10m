@@ -254,8 +254,8 @@ cookies' names (never their values), each refusal, each install.
   on-screen keyboard restore pointer interaction while they are open.
 - **The screen.** A XAML app on an Xbox is drawn at 200 percent on 1920 by
   1080: 960 by 540 of its pixels, within the television's safe area (the
-  library: `UseVisible`), the player on the whole of it. The phone-shaped
-  window Megler opens on a PC is not asked for there, and the window is never
+  library: `UseVisible`), the player on the whole of it. The shape Megler
+  gives a window on a PC is not asked for there, and the window is never
   resized or turned: an app that asks for portrait gets a surface of that
   shape in the middle of the television, letterboxed (docs/DESKTOP.md, "The
   window").
