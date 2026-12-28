@@ -89,6 +89,12 @@ public final class WebViewFlags {
                    984 KB below where it starts, is told 400, so that deep JavaScript ends in a RangeError, not past the stack.) */
                 if (few) s.put("js-flags", "--stack-size=400");
             }
+            /* The app's own V8 flags, in its data folder's flags/webview-js-flags (one line), for trying them without a build. */
+            final String js = jsFlags();
+            if (js != null) {
+                final String had = s.get("js-flags");
+                s.put("js-flags", had == null ? js : had + " " + js);
+            }
             if (EGLNative.glesVersion() < 0x30000) s.put("disable-gl-extensions", "GL_ANGLE_depth_texture,GL_OES_depth_texture");
             sSwitches = s;
         }
@@ -96,6 +102,30 @@ public final class WebViewFlags {
     }
 
     private static Map<String, String> sSwitches;
+
+    /** The V8 flags of the app's flags/webview-js-flags, one line; null when there are none. */
+    private static String jsFlags() {
+        try {
+            java.io.File f = new java.io.File(Native.dataDir(), "flags/webview-js-flags");
+            if (!f.isFile()) return null;
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+            try {
+                StringBuilder b = new StringBuilder();
+                for (String line; (line = r.readLine()) != null; ) {
+                    line = line.trim();
+                    if (line.isEmpty() || line.startsWith("#")) continue;
+                    if (b.length() > 0) b.append(' ');
+                    b.append(line);
+                }
+                return b.length() == 0 ? null : b.toString();
+            } finally {
+                r.close();
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Megler", "the WebView's js-flags file could not be read: " + t);
+            return null;
+        }
+    }
 
     /**
      * Whether the WebView runs its renderer in a process of its own (WebViewDelegate.isMultiProcessEnabled, which Chromium's
