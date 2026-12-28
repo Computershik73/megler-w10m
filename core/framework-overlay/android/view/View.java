@@ -2427,6 +2427,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         meglerDrawIn(c, parent, a != null ? mAnimTx : parent.meglerStaticTransformation(this));
         if (a != null && !more) parent.meglerFinishAnimating(this, a);
     }
+    /** The view that draws this one elsewhere, over all of its window, while a transition moves it (android.transition.ChangeTransform), or null. */
+    GhostView mGhostView;
+    /** For it: the view drawn as its parent would draw it, which does not while the ghost does. */
+    final void meglerDrawGhost(Canvas c) {
+        if (mParent == null) return;
+        final int was = mVisibility;
+        mVisibility = VISIBLE;
+        try { meglerDrawIn(c, mParent, null); } finally { mVisibility = was; }
+    }
     /* (drawFromParent's drawing, with what the view's animation makes of it in this frame, if it has one.) */
     private void meglerDrawIn(Canvas c, ViewGroup parent, Transformation animated) {
         int save = c.save();
@@ -3915,7 +3924,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setScrollCaptureCallback(android.view.ScrollCaptureCallback p0) {}
     public void setShowingLayoutBounds(boolean p0) {}
     public void setSupplementalDescription(java.lang.CharSequence p0) { meglerFill = megler.Fill.put(meglerFill, "SupplementalDescription", p0); }
-    public void setTagInternal(int p0, java.lang.Object p1) {}
+    /** A tag of the platform's own, under an id of the platform's (a scene's of the view it is in, a view a transition has laid over its own). */
+    public void setTagInternal(int key, Object t) {
+        if (key >>> 24 != 1) throw new IllegalArgumentException("The key must be a framework-specific resource id.");
+        setTag(key, t);
+    }
     public void setUnrestrictedPreferKeepClearRects(java.util.List p0) { meglerFill = megler.Fill.put(meglerFill, "UnrestrictedPreferKeepClearRects", p0); }
     public void setUsageHint(int p0) {}
     public void setViewTranslationCallback(android.view.translation.ViewTranslationCallback p0) { meglerFill = megler.Fill.put(meglerFill, "ViewTranslationCallback", p0); }

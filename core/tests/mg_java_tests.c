@@ -7655,6 +7655,7 @@ static int run_data(void)
     /* The sound's focus among an app's own players; and what Android tells one at once as it begins to listen: the heat, the bars, a key, the phone (Heed.focus, first). */
     CHECK(wait_line("I/DataTest: audio-focus ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: told-at-once ok", 0, 90) >= 0);
+    CHECK(wait_line("I/DataTest: transitions ok", 0, 90) >= 0);
     /* A player of before Android 5: a RemoteControlClient and a receiver for the buttons, which are a media session's since (Players.java). */
     CHECK(wait_line("I/DataTest: old-player ok", 0, 90) >= 0);
     notifications_shown(run);
