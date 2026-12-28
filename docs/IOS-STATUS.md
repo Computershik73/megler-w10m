@@ -339,5 +339,17 @@ Reddit on the iPad 2, a frame's work on the main thread on average (the same swi
   Not seen since pictures are unpacked one at a time.
 - After an update that changes the framework an app is compiled again at its next start, before it runs.
 
-Open: addresses (what an app loads of Google's own modules, 46 MB in Reddit; 64 KB of them for each small mapping; ICU's data);
+Open: addresses (what an app loads of Google's own modules, 46 MB in Reddit; ICU's data);
 the memory of Google Play services' process, 42 MB at its start and 96 after two minutes; games; sound; ART as the default.
+
+## 2026-12-28, the day: addresses and memory, not on the iPad yet
+
+Found in the night's logs, tried on the PC only (the whole ARM suite, 36 jobs, with the page and with 64 KB):
+
+- **A mapping takes its pages and no more** (`MG_RESERVE_GRANULE`, mg_host.h: a page on iOS, 64 KB elsewhere as before). ART maps
+  each large object by itself; an array of 64 KB is 68 with its header and took 128 KB of addresses. In Reddit's log of 146
+  that was 1.6 MB as it started, 9.2 after four minutes, when 6 MB were free. To test it on the PC:
+  `MEGLER_TESTS_DEFS=-DMG_RESERVE_GRANULE=4096 tools/build-tests.sh arm`.
+- **An app's own big resource table is viewed in its file** from its second start on, as another package's was, not read into
+  the Java heap: Google Play services' is 9.4 MB, of the 22 MB of Java objects their own process began with.
+- To do, with ART built again: its allocation stack and live stack are 8 MB of addresses each, for a heap of 80 MB at most.
