@@ -12955,7 +12955,24 @@ last byte, never did.
 - A player its app has forgotten is released as it is collected, but not
   while it plays.
 
-HLS and DASH are not read: `MediaPlayer` says it cannot (apps have ExoPlayer for them).
+**HTTP live streams** (`.m3u8`, `megler.media.Hls`) are played as Android's `MediaPlayer` plays
+them (a page in a WebView has no need of it: Chromium reads such streams by itself): the film's parts read one after the other as one
+film. A part is a transport stream (`megler.media.Ts`: H.264, H.265, AAC, MP3), a fragment of MP4 with
+the head the list names, or AAC and MP3 by themselves; AES-128 is taken off with the key the list names.
+
+- Of a list of sizes those that have a decoder here and are no larger than the screen are left, and the
+  largest under 2.5 Mbit/s is begun with. After each part the next larger one is taken where the network
+  brought, twice in a row, more than it needs by a third, and a smaller one where it brought less than
+  this one needs. Sound that has a list of its own is read beside the pictures.
+- A film has its parts' lengths for its duration and is sought by them. A live stream begins three parts'
+  lengths before its end, has the duration -1 and no place to be sought; its list is looked at again when
+  another part may be in it.
+- One part that does not answer is left out, three in a row end the film. A protected stream (SAMPLE-AES,
+  Widevine) is refused. DASH is not read (apps have ExoPlayer for it).
+
+A transport stream in a file (`.ts`, `.m2ts`: a recording of a television or a camera) is read by
+`MediaExtractor`, `MediaMetadataRetriever` and `MediaPlayer` alike; its length is by the last times in it, and a place in it is found by halving.
+
 The data app's "player-film", "player-large" and "player-stream" play a film so from
 its file, one with 300 MB behind it, one from an address that breaks off every
 5000 bytes, and a radio station.

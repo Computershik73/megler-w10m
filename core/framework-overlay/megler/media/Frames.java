@@ -45,9 +45,9 @@ final class Frames extends Container {
     private static final int[] RATES1 = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 }, RATES2 = { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },
         RATES1_2 = { 0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384 }, RATES1_1 = { 0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448 }, RATES2_1 = { 0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256 };
     /* A frame's size, 0 where there is none; out: samples a second, channels, samples in it, thousands of bits a second. */
-    private static int mpeg(Bytes in, long at, long all, int[] out) throws IOException {
-        if (at + 4 > all) return 0;
-        final int h = in.s32(at), version = h >> 19 & 3, layer = h >> 17 & 3, rate = h >> 12 & 15, freq = h >> 10 & 3;
+    private static int mpeg(Bytes in, long at, long all, int[] out) throws IOException { return at + 4 > all ? 0 : mpeg(in.s32(at), out); }
+    static int mpeg(int h, int[] out) {
+        final int version = h >> 19 & 3, layer = h >> 17 & 3, rate = h >> 12 & 15, freq = h >> 10 & 3;
         if (h >>> 21 != 0x7FF || version == 1 || layer == 0 || rate == 0 || rate == 15 || freq == 3) return 0;
         final boolean one = version == 3;
         final int hz = (freq == 0 ? 44100 : freq == 1 ? 48000 : 32000) >> (one ? 0 : version == 2 ? 1 : 2);
@@ -55,6 +55,12 @@ final class Frames extends Container {
         if (out != null) { out[0] = hz; out[1] = (h >> 6 & 3) == 3 ? 1 : 2; out[2] = samples; out[3] = kbit; }
         final int pad = h >> 9 & 1;
         return layer == 3 ? (12000 * kbit / hz + pad) * 4 : samples / 8 * 1000 * kbit / hz + pad;
+    }
+    static void mpeg(int[] how, MediaFormat f) {
+        f.setString(MediaFormat.KEY_MIME, "audio/mpeg");
+        f.setInteger(MediaFormat.KEY_SAMPLE_RATE, how[0]);
+        f.setInteger(MediaFormat.KEY_CHANNEL_COUNT, how[1]);
+        f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4096);
     }
     private static final class Mpeg extends Growing {
         private final Bytes mIn;
@@ -74,10 +80,7 @@ final class Frames extends Container {
             endless = in.size() < 0;
             mAll = all;
             final int first = mpeg(in, at, all, mHow);
-            format.setString(MediaFormat.KEY_MIME, "audio/mpeg");
-            format.setInteger(MediaFormat.KEY_SAMPLE_RATE, mHow[0]);
-            format.setInteger(MediaFormat.KEY_CHANNEL_COUNT, mHow[1]);
-            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4096);
+            mpeg(mHow, format);
             /* The first may say how many there are (Xing, Info, VBRI) and has no sound; else as many as the first's size says. */
             final boolean one = (in.u8(at + 1) & 8) != 0;
             final long said = at + 4 + (one ? mHow[1] == 1 ? 17 : 32 : mHow[1] == 1 ? 9 : 17);
@@ -122,6 +125,21 @@ final class Frames extends Container {
         final int size = (in.u8(at + 3) & 3) << 11 | in.u8(at + 4) << 3 | in.u8(at + 5) >> 5;
         return size < 7 ? 0 : size;
     }
+    /** The same of what is in memory: seven bytes at least. */
+    static int adts(byte[] b, int at) {
+        if ((b[at] & 0xFF) != 0xFF || (b[at + 1] & 0xF6) != 0xF0 || (b[at + 2] >> 2 & 15) > 12) return 0;
+        final int size = (b[at + 3] & 3) << 11 | (b[at + 4] & 0xFF) << 3 | (b[at + 5] & 0xFF) >> 5;
+        return size < 7 ? 0 : size;
+    }
+    static void adts(byte[] b, int at, MediaFormat f) {
+        final int c = b[at + 2] & 0xFF, channels = (c & 1) << 2 | (b[at + 3] & 0xFF) >> 6;
+        f.setString(MediaFormat.KEY_MIME, "audio/mp4a-latm");
+        f.setInteger(MediaFormat.KEY_SAMPLE_RATE, Units.rate(c >> 2 & 15));
+        f.setInteger(MediaFormat.KEY_CHANNEL_COUNT, channels == 0 ? 2 : channels == 7 ? 8 : channels);
+        f.setByteBuffer("csd-0", java.nio.ByteBuffer.wrap(Units.aac((c >> 6) + 1, c >> 2 & 15, channels)));
+        f.setInteger(MediaFormat.KEY_AAC_PROFILE, (c >> 6) + 1);
+        f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192);
+    }
     private static final class Adts extends Growing {
         private final Bytes mIn;
         private final long mAll;
@@ -140,14 +158,8 @@ final class Frames extends Container {
             endless = in.size() < 0;
             mAll = all;
             mNext = mStart = at;
-            final int b = in.u8(at + 2), channels = (b & 1) << 2 | in.u8(at + 3) >> 6;
-            mRate = Units.rate(b >> 2 & 15);
-            format.setString(MediaFormat.KEY_MIME, "audio/mp4a-latm");
-            format.setInteger(MediaFormat.KEY_SAMPLE_RATE, mRate);
-            format.setInteger(MediaFormat.KEY_CHANNEL_COUNT, channels == 0 ? 2 : channels);
-            csd(0, Units.aac((b >> 6) + 1, b >> 2 & 15, channels));
-            format.setInteger(MediaFormat.KEY_AAC_PROFILE, (b >> 6) + 1);
-            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192);
+            adts(in.take(at, 7), 0, format);
+            mRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
             /* (Its length: every frame is counted, as Android does, in a file that is not large; else by the first thousands, or, over the network, some.) */
             final int most = in.size() < 0 ? 0 : in.far() ? 128 : 4096;
             long p = at;

@@ -105,7 +105,7 @@ public final class Player {
         mFile = Container.open(in);
         mTold = told;
         mFar = in.far();
-        mEndless = mFar && in.size() < 0;
+        mEndless = mFile instanceof Hls ? ((Hls) mFile).live : mFar && in.size() < 0;
         Line v = null, s = null;
         String lack = null;
         final MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);

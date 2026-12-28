@@ -52,6 +52,8 @@ public abstract class Container implements Closeable {
                 else if (in.is(0, "OggS")) c = new Ogg(in);
                 else if (in.is(0, "RIFF") && in.is(8, "WAVE")) c = new Wave(in);
                 else if (in.is(0, "#!AMR")) c = new Frames.Amr(in);
+                else if (Hls.is(in)) c = new Hls(in);
+                else if (Ts.is(in)) c = new Ts(in);
             }
             if (c == null && in.is(from, "fLaC")) c = new Flac(in, from);
             if (c == null) c = Frames.open(in, from);

@@ -31,6 +31,9 @@ public abstract class Bytes implements Closeable {
     public abstract long size();
     /** Whether each look into it goes over the network: nothing is read then that can do without. */
     public boolean far() { return false; }
+    /** Where on the network they are, after all that sent it on, and what is said with each question; null for what is not there. */
+    public URL address() { return null; }
+    public Map<String, String> headers() { return null; }
     /** Up to n of them from a place into b; how many there were, or -1 at the end. */
     protected abstract int readAt(long at, byte[] b, int off, int n) throws IOException;
     @Override public void close() throws IOException {}
@@ -167,15 +170,20 @@ public abstract class Bytes implements Closeable {
         };
     }
     /** An address, asked for a part at a time; one that gives only the whole is read on from where the last part ended. */
-    public static Bytes of(URL url, Map<String, String> headers) throws IOException { return new Web(url, headers); }
+    public static Bytes of(URL url, Map<String, String> headers) throws IOException { return new Web(url, headers, 0); }
+    /** The same, asked from a place on the first time. */
+    static Bytes of(URL url, Map<String, String> headers, long from) throws IOException { return new Web(url, headers, from); }
     private static final class Web extends Bytes {
         @Override public boolean far() { return true; }
+        @Override public URL address() { return mThere; }
+        @Override public Map<String, String> headers() { return mHeaders; }
         private final URL mUrl;
+        private URL mThere;
         private final Map<String, String> mHeaders;
         private HttpURLConnection mOpen;
         private InputStream mIn;
         private long mNext, mSize = -1;
-        Web(URL url, Map<String, String> headers) throws IOException { mUrl = url; mHeaders = headers; open(0); }
+        Web(URL url, Map<String, String> headers, long from) throws IOException { mUrl = mThere = url; mHeaders = headers; open(from); }
         private void open(long at) throws IOException {
             shut();
             URL url = mUrl;
@@ -201,6 +209,7 @@ public abstract class Bytes implements Closeable {
                 if (mClosed) { c.disconnect(); throw new IOException("closed"); }
                 mOpen = c;
             }
+            mThere = url;
             mIn = c.getInputStream();
             final long left = c.getContentLengthLong();
             /* (A stream without an end goes on from now, wherever it was: it has no places to go back to.) */

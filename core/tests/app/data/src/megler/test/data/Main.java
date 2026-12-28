@@ -9962,6 +9962,20 @@ public class Main extends Activity {
             return ("film: prepared=true 64x48 2000 ended=true last=3 read=100 asked=anew where it broke off"
                     + "; radio: prepared=true length=-1 0x0 plays=true,true sought=true goes on=true").equals(detail);
         });
+        /* A transport stream read as the film it was made of, and HTTP live streams: MediaPlayer said of each that it could not. */
+        step("stream-file", () -> {
+            detail = StreamSteps.file(this);
+            return "as the film: video/avc 60,4 1967 ms; audio/mp4a-latm 87,87 1997 ms; 64x48 44100,1 length=2 s; before 1.3 s: 102, after it: 152, again from 2".equals(detail);
+        });
+        step("stream-played", () -> {
+            detail = StreamSteps.played(this);
+            final String each = ": prepared 64x48 2000 sought 1100 ended, the last picture seen; ";
+            return ("stream" + each + "fragments" + each + "secret" + each + "sizes" + each + "missing" + each + "protected: refused").equals(detail);
+        });
+        step("stream-live", () -> {
+            detail = StreamSteps.live(this);
+            return "prepared 64x48 -1, plays on, pictures, let go of".equals(detail);
+        });
         step("codec-gl", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau");
             GlTexture g = new GlTexture();
