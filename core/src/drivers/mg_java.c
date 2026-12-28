@@ -507,11 +507,11 @@ N(Native_traffic)
     c->ret.l = a;
 }
 
-/* megler.Native.dnsServers: the phone's name servers (mg_net_dns_servers), for LinkProperties.getDnsServers. */
+/* megler.Native.dnsServers: the phone's name servers (mg_net_dns_servers), for LinkProperties.getDnsServers. The flag no-dns-servers: none, to compare. */
 N(Native_dnsServers)
 {
     char servers[8][48];
-    int n = mg_net_dns_servers(servers, 8), i;
+    int n = mg_flag("no-dns-servers") ? 0 : mg_net_dns_servers(servers, 8), i;
     mg_jobj *a = mg_dvm_new_array("[Ljava/lang/String;", n);
     for (i = 0; a && i < n; i++) a->u.oarr.v[i] = mg_dvm_new_string(servers[i]);
     c->ret.l = a;
@@ -1093,7 +1093,7 @@ static bool gms_boot_hold(void)
     if (!mg_flag_kept("gms-boot-later")) return false;
 #endif
     if (g_gms_boot != BOOT_NOT_ASKED) return g_gms_boot == BOOT_HELD;
-    if (!strcmp(mg_fs_package(), "com.google.android.gms") || !mg_run_services_settled(megler_storage_dir())) return false;
+    if (!strcmp(mg_fs_package(), "com.google.android.gms") || !mg_run_services_settled(megler_storage_dir(), mg_fs_package())) return false;
     mg_atomic_xchg(&g_gms_boot, BOOT_HELD);
     t = mg_thread_start(gms_boot_wait, NULL, (size_t)64 << 10, "gms-boot");
     if (!t) {
