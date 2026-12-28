@@ -128,7 +128,9 @@ public final class AppRunner {
      */
     private static final java.util.Set<String> PERMISSION_SCREENS = new java.util.HashSet<>(java.util.Arrays.asList(
         "android.intent.action.MANAGE_PERMISSIONS", "android.intent.action.MANAGE_APP_PERMISSIONS", "android.intent.action.MANAGE_PERMISSION_APPS",
-        "android.intent.action.REVIEW_PERMISSIONS", "android.intent.action.REVIEW_PERMISSION_USAGE", "android.intent.action.MANAGE_PERMISSION_USAGE"));
+        "android.intent.action.REVIEW_PERMISSIONS", "android.intent.action.REVIEW_PERMISSION_USAGE", "android.intent.action.MANAGE_PERMISSION_USAGE",
+        "android.intent.action.MANAGE_APP_PERMISSION", "android.intent.action.REVIEW_PERMISSION_HISTORY", "android.intent.action.REVIEW_PERMISSION_DECISIONS",
+        "android.intent.action.AUTO_REVOKE_PERMISSIONS", Intent.ACTION_MANAGE_UNUSED_APPS));
     /*
      * Android's screens where the phone's lock is set (DevicePolicyManager.ACTION_SET_NEW_PASSWORD, Settings' security page)
      * and its fingerprints or face enrolled: Windows' sign-in options, where the phone's PIN and Windows Hello are set up --
@@ -1219,7 +1221,7 @@ public final class AppRunner {
         // of what can go (ui/FreeSpaceScreen.cpp), which has a link to Windows' storage settings; the shell opens Megler on it
         // (player/SystemHost.cpp), or Windows' settings where it cannot. Android's Settings opens it from Storage's "Free up
         // space" and ended on the ActivityNotFoundException below (report #278).
-        if ("android.os.storage.action.MANAGE_STORAGE".equals(action)) {
+        if ("android.os.storage.action.MANAGE_STORAGE".equals(action) || Intent.ACTION_MANAGE_PACKAGE_STORAGE.equals(action)) {
             android.util.Log.d("Megler", "startActivity " + i + " -> Megler's page of what can be freed (megler:storage)");
             Native.openUrl("megler:storage");
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
@@ -1244,12 +1246,14 @@ public final class AppRunner {
             return;
         }
         boolean system = "android".equals(pkg) || "com.android.settings".equals(pkg) || "com.android.permissioncontroller".equals(pkg)
-            || "com.android.certinstaller".equals(pkg)
+            || "com.google.android.permissioncontroller".equals(pkg) || "com.android.certinstaller".equals(pkg)
             || (action != null && (action.startsWith("android.settings.") || action.startsWith("android.provider.Settings") || PERMISSION_SCREENS.contains(action)));
         if (system) {
             final Activity caller = from instanceof Activity ? (Activity) from : top();
             if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
-            else if (Native.platformApp()) notHere(i, caller);
+            /* (Play Store's settings have a row for the apps not used for long, and name Google's permission controller: it ended there with
+               ActivityNotFoundException, on a BlackBerry Passport. Whoever tapped it is told why nothing opens.) */
+            else if (Native.platformApp() || Intent.ACTION_MANAGE_UNUSED_APPS.equals(action)) notHere(i, caller);
             return;
         }
         // Android's own Settings expects no such exception where it opens a screen of another of the system's apps: on a phone each is

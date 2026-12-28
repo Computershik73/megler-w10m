@@ -1196,6 +1196,7 @@ public class Main extends Activity {
         // Megler's page of what can go opens (the test sees the core say so), no ActivityNotFoundException (report #278).
         step("manage-storage", () -> {
             startActivity(new android.content.Intent("android.os.storage.action.MANAGE_STORAGE"));
+            startActivity(new android.content.Intent("android.intent.action.MANAGE_PACKAGE_STORAGE"));
             return true;
         });
         // An ordered broadcast with a result receiver, as Play Store sends its own receivers one when it takes an install up:
@@ -21176,13 +21177,16 @@ public class Main extends Activity {
     }
 
     /*
-     * The permission controller's screens, which Megler has none of (Android's Settings' "App permissions"), opening nothing
-     * instead of throwing ActivityNotFoundException.
+     * The permission controller's screens, which Megler has none of (Android's Settings' "App permissions", Play Store's "Permissions for
+     * unused apps", which names Google's controller), opening nothing instead of throwing ActivityNotFoundException.
      */
     private void permissionScreens() {
         step("permission-screens", () -> {
             startActivity(new android.content.Intent("android.intent.action.MANAGE_PERMISSIONS"));
             startActivity(new android.content.Intent("android.intent.action.MANAGE_APP_PERMISSIONS").putExtra("android.intent.extra.PACKAGE_NAME", getPackageName()));
+            startActivity(new android.content.Intent("android.intent.action.AUTO_REVOKE_PERMISSIONS", android.net.Uri.parse("package:" + getPackageName())));
+            startActivity(new android.content.Intent("android.intent.action.MANAGE_UNUSED_APPS").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                .setClassName("com.google.android.permissioncontroller", "com.android.permissioncontroller.permission.ui.ManagePermissionsActivity"));
             return true;
         });
     }
