@@ -123,7 +123,7 @@ final class InputEvents {
         return bad.toString();
     }
 
-    static String devices() {
+    static String devices() throws Exception {
         StringBuilder bad = new StringBuilder();
         java.util.List<Integer> ids = new java.util.ArrayList<>();
         for (int id : InputDevice.getDeviceIds()) ids.add(id);
@@ -134,6 +134,12 @@ final class InputEvents {
         InputDevice t = InputDevice.getDevice(1);
         check(bad, t != null && t.supportsSource(InputDevice.SOURCE_TOUCHSCREEN) && t.getMotionRange(MotionEvent.AXIS_X) != null, "the touch screen");
         check(bad, InputDevice.getDevice(0) == null, "a device 0");
+        // Each has a manager of its vibrators (API 31), one without a vibrator too, which then names none: Chromium asks a gamepad's without a look for null.
+        for (int id : ids) {
+            Object m = InputDevice.class.getMethod("getVibratorManager").invoke(InputDevice.getDevice(id));
+            int[] some = m == null ? null : (int[]) Class.forName("android.os.VibratorManager").getMethod("getVibratorIds").invoke(m);
+            check(bad, some != null && some.length > 0 == InputDevice.getDevice(id).getVibrator().hasVibrator(), "the vibrators of the device " + id);
+        }
         return bad.toString();
     }
 }

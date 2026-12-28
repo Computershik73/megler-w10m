@@ -40,7 +40,8 @@ import java.util.Map;
  *   webview-hit-test-opaqueness  HitTestOpaqueness left as the field trial testing config has it (on)
  *
  * And switches no flag of the list has, put on the WebView's command line by Megler itself (switches(), below): the
- * graphics processor's memory Chromium may take, in a 32-bit process, and the extensions a page is not to be offered.
+ * graphics processor's memory Chromium may take, in a 32-bit process, and the extensions a page is not to be offered; and the
+ * flags of V8 named in the app's file flags/webview-js-flags (jsFlags), for trying them.
  */
 public final class WebViewFlags {
     private WebViewFlags() {}

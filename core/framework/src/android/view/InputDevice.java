@@ -177,16 +177,6 @@ public final class InputDevice implements android.os.Parcelable {
     /** USB or Bluetooth: Android's bus types are Linux's (BUS_USB 3); unknown (0) for the built-in ones. */
     public int getDeviceBus() { return kind != 0 ? 3 : 0; }
     public KeyCharacterMap getKeyCharacterMap() { return KeyCharacterMap.load(id); }
-    /*
-     * The device's vibrator: the phone's one, as Android's InputDevice has its own (a gamepad's is not here). Chromium's
-     * GamepadDevice asks it as a key goes to a WebView (ContentUiEventHandler.dispatchKeyEvent) and calls getVibratorIds() on
-     * it without looking for null: with null the app ended on its first key (Brochure, the Classic, 0.1.0.51).
-     */
-    private android.os.VibratorManager mVibratorManager;
-    public android.os.VibratorManager getVibratorManager() {
-        if (mVibratorManager == null) mVibratorManager = new android.os.VibratorManager();
-        return mVibratorManager;
-    }
     public boolean hasMicrophone() { return false; }
     public boolean isPhysicalDevice() { return id >= 0; }
 
@@ -258,6 +248,19 @@ public final class InputDevice implements android.os.Parcelable {
         @Override public void vibrate(long ms) {}
         @Override public void vibrate(long[] pattern, int repeat) {}
         @Override public void vibrate(android.os.VibrationEffect e) {}
+        @Override public void cancel() {}
+    };
+    /**
+     * The vibrators of the device, never null: as getVibrator() the phone's one for the touch screen, and none (no ids) for the others. Chromium's
+     * GamepadDevice asks it as the first key or button of what it takes for a gamepad goes to a WebView (ContentUiEventHandler.dispatchKeyEvent) and
+     * calls getVibratorIds() on it without looking for null: with null the app ended there (Brochure on a BlackBerry Classic, 0.1.0.51).
+     */
+    public android.os.VibratorManager getVibratorManager() { return id == MEGLER_TOUCHSCREEN ? new android.os.VibratorManager() : NO_VIBRATORS; }
+    private static final android.os.VibratorManager NO_VIBRATORS = new android.os.VibratorManager() {
+        @Override public int[] getVibratorIds() { return new int[0]; }
+        @Override public android.os.Vibrator getVibrator(int id) { return NO_VIBRATOR; }
+        @Override public android.os.Vibrator getDefaultVibrator() { return NO_VIBRATOR; }
+        @Override public void vibrate(android.os.CombinedVibration v) {}
         @Override public void cancel() {}
     };
     @Override public String toString() {
