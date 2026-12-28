@@ -19285,7 +19285,10 @@ public class Main extends Activity {
                 else { d.cancel(); Posted.ended(d, true); }
                 said.append(" picker ").append(k).append(": ").append(n).append(" choices, ").append(first).append(" / ").append(second).append(", checked ").append(checked)
                     .append(" -> result ").append(sPickedResult).append(" ").append(sPicked);
-                held &= n >= 2 && "Default notification sound".equals(first) && "None".equals(second) && f.get(null) == null;
+                // (Its words are the phone's language's: the app's second run is in Russian.)
+                held &= n >= 2 && f.get(null) == null && ("ru".equals(java.util.Locale.getDefault().getLanguage())
+                    ? "\u0417\u0432\u0443\u043a \u0443\u0432\u0435\u0434\u043e\u043c\u043b\u0435\u043d\u0438\u044f \u043f\u043e \u0443\u043c\u043e\u043b\u0447\u0430\u043d\u0438\u044e / \u0411\u0435\u0437 \u0437\u0432\u0443\u043a\u0430"
+                    : "Default notification sound / None").equals(first + " / " + second);
                 if (k == 0) held &= checked == 0 && sPickedResult == RESULT_OK && android.provider.Settings.System.DEFAULT_NOTIFICATION_URI.equals(sPicked);
                 if (k == 1) held &= checked == 1 && sPickedResult == RESULT_OK && sPicked == null && sPickedHad;
                 if (k == 2) held &= sPickedResult == RESULT_CANCELED;
