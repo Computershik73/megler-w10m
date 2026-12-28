@@ -51,11 +51,11 @@ public final class MediaMetadata implements Parcelable {
     public static final String METADATA_KEY_YEAR = "android.media.metadata.YEAR";
 
     /* The editor's numeric keys (MediaMetadataEditor, MediaMetadataRetriever's METADATA_KEY_*) and the names they stand for. */
-    private static final int[] EDITOR_KEYS = { 1, 13, 2, 3, 7, 4, 5, 6, 8, 9, 11, 14, 0, 10, 15, 268435457, 101 };
+    private static final int[] EDITOR_KEYS = { 1, 13, 2, 3, 7, 4, 5, 6, 8, 9, 11, 14, 0, 10, 15, 268435457, 101, 100 };
     private static final String[] EDITOR_NAMES = { METADATA_KEY_ALBUM, METADATA_KEY_ALBUM_ARTIST, METADATA_KEY_ARTIST, METADATA_KEY_AUTHOR,
             METADATA_KEY_TITLE, METADATA_KEY_COMPOSER, METADATA_KEY_DATE, METADATA_KEY_GENRE, METADATA_KEY_YEAR, METADATA_KEY_DURATION,
             METADATA_KEY_WRITER, METADATA_KEY_DISC_NUMBER, METADATA_KEY_TRACK_NUMBER, METADATA_KEY_NUM_TRACKS, METADATA_KEY_COMPILATION,
-            METADATA_KEY_USER_RATING, METADATA_KEY_ALBUM_ART };
+            METADATA_KEY_USER_RATING, METADATA_KEY_RATING, METADATA_KEY_ART };
 
     private final Bundle mBundle;
     private final int mBitmapDimensionLimit;

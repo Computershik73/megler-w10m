@@ -5724,6 +5724,12 @@ carried forward and stopped at the duration); "session-controller-command"
 "session-remote-volume" (a `VolumeProvider` set and adjusted through the
 controller, then the stream again); "rating".
 
+A player of before Android 5 has none: a `RemoteControlClient`, which says what plays,
+and a receiver for a headset's buttons (`AudioManager.registerRemoteControlClient`,
+`registerMediaButtonEventReceiver`). They are Android 14's own classes, which make a
+media session of the two (`MediaSessionLegacyHelper`): what is pressed on Windows'
+controls or a headset comes to the receiver as keys. Pandora 5.0 is such a player.
+
 ### Installing, and the phone's other apps
 
 What a Java app asks of the phone beyond its window goes to the shell through
