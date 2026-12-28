@@ -591,6 +591,16 @@ static MG_HOSTCB void mixer_thread(void *arg)
     u64 next = mg_time_monotonic_ns();
     int unplayed = 0;                    /* chunks in a row nothing was mixed in */
     (void)arg;
+    /*
+     * Above the app's threads, as Android's mixer is above them all: it has little to do and that each ten milliseconds. It ran as any thread does; where the highest
+     * thread runs and no other (QNX) it had the processor after all that were busy: TikTok Lite's sound stood still for up to 110 ms a hundred times in ten seconds
+     * on a BlackBerry Leap, while the threads that fed it ran at an audio thread's priority (mg_gthread_feeds_audio).
+     */
+#if defined(__QNXNTO__)
+    mg_thread_set_priority(NULL, 3);
+#else
+    mg_thread_set_priority(NULL, 2);
+#endif
     for (;;) {
         const megler_run_config *run = mg_run_config();
         struct { mg_voice *v; u32 ended; mg_voice_done_fn fn; void *user; } done[32];
