@@ -90,7 +90,7 @@ public final class SystemScreens {
             case BluetoothFiles.ACTION:
                 return BLUETOOTH_FILES;
             default:
-                return null;
+                return DocumentPicker.shown(i) != null ? DocumentPicker.class.getName() : null;
         }
     }
 

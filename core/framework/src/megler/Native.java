@@ -60,6 +60,10 @@ public final class Native {
     /** Whether the screen is to stay on while the app runs (megler.h, megler_display_host.keep_awake; megler.PhoneSettings). */
     public static native void keepScreenAwake(boolean awake);
     public static native void openUrl(String url);
+    /** Whether the phone has an app for a link of that scheme (megler.WindowsApps); true where the shell cannot tell. */
+    public static native boolean canOpen(String url);
+    /** The phone's own page for a new event of its calendar, filled in (megler.WindowsApps); false where there is none. Times in milliseconds since 1970, a whole day's by its date in UTC. */
+    public static native boolean addEvent(String title, String place, String notes, String rule, long begin, long end, boolean day);
     /** A file of the app's to Windows' app of its kind (megler.OpenFile): whether the shell has it; of null, whether there is such a way here. */
     public static native boolean openFile(String path);
     /** A picture of the app's files to the start screen (1), the lock screen (2) or both (megler.Wallpaper): which were set; of null, which may be. */

@@ -12,6 +12,8 @@
 
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
+#include "shell/PhoneLinks.h"
+#include "shell/Platform.h"
 #include "shell/Relaunch.h"
 #include "shell/ShareSheet.h"
 #include "shell/SharedApks.h"
@@ -19,7 +21,9 @@
 #include "shell/Strings.h"
 #include "shell/Text.h"
 
+#include <winrt/Windows.ApplicationModel.Appointments.h>
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
+#include <winrt/Windows.ApplicationModel.Email.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.System.UserProfile.h>
 
@@ -30,6 +34,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <future>
+#include <map>
 #include <memory>
 
 namespace megler::app::systemHost {
@@ -62,13 +67,88 @@ void onUi(std::function<void()> f) {
     if (d) d.RunAsync(CoreDispatcherPriority::Normal, [f = std::move(f)] { f(); });
 }
 
-fire_and_forget openUri(std::wstring uri) {
+/// A letter by Windows' own way for one, its parts out of its link (RFC 6068): for a link Windows did not take, as one with a long text may be.
+fire_and_forget writeLetter(std::wstring link) {
+    using namespace winrt::Windows::ApplicationModel::Email;
+    using phoneLinks::decoded;
     try {
-        const bool ok = co_await Launcher::LaunchUriAsync(Uri(uri));
-        shellLog::write("system: " + narrow(uri) + (ok ? " opened" : " was not opened: Windows has nothing for it"));
+        std::wstring to = link.substr(link.find(L':') + 1), query;
+        if (const size_t at = to.find(L'?'); at != std::wstring::npos) {
+            query = to.substr(at + 1);
+            to.resize(at);
+        }
+        EmailMessage letter;
+        letter.Subject(decoded(phoneLinks::valueOf(query, L"subject")));
+        letter.Body(decoded(phoneLinks::valueOf(query, L"body")));
+        const auto put = [](std::wstring list, winrt::Windows::Foundation::Collections::IVector<EmailRecipient> const& into) {
+            while (!list.empty()) {
+                const size_t comma = std::min(list.find(L','), list.size());
+                if (const std::wstring one = decoded(list.substr(0, comma)); !one.empty()) into.Append(EmailRecipient(one));
+                list.erase(0, comma + 1);
+            }
+        };
+        put(to, letter.To());
+        put(phoneLinks::valueOf(query, L"cc"), letter.CC());
+        put(phoneLinks::valueOf(query, L"bcc"), letter.Bcc());
+        co_await EmailManager::ShowComposeNewEmailAsync(letter);
+        shellLog::write("system: a letter, by its parts");
     } catch (const hresult_error& e) {
-        shellLog::write(format("system: %s could not be opened (0x%08X)", narrow(uri).c_str(), unsigned(e.code().value)));
+        shellLog::write(format("system: a letter could not be begun (0x%08X)", unsigned(e.code().value)));
     }
+}
+
+/// A link opened by the phone's app for it, or a page of Windows' settings; a phone's link as Windows has it (shell/PhoneLinks.h).
+fire_and_forget openUri(std::wstring link) {
+    const phoneLinks::Address address = phoneLinks::forWindows(link, platform::isMobile());
+    const std::string said = narrow(phoneLinks::said(address.uri));
+    bool ok = false;
+    try {
+        LauncherOptions options;
+        if (!address.otherwise.empty()) options.FallbackUri(Uri(address.otherwise));
+        ok = co_await Launcher::LaunchUriAsync(Uri(address.uri), options);
+        shellLog::write("system: " + said + (ok ? " opened" : " was not opened: Windows has nothing for it"));
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: %s could not be opened (0x%08X)", said.c_str(), unsigned(e.code().value)));
+    }
+    if (!ok && phoneLinks::schemeOf(link) == L"mailto") writeLetter(link);
+}
+
+/// Whether Windows has an app for a link of that scheme, `told` of it. On a thread of Windows' pool: the app's own waits.
+fire_and_forget askWhoOpens(std::wstring uri, std::shared_ptr<std::promise<bool>> told) {
+    using namespace winrt::Windows::System;
+    co_await resume_background();
+    bool is = true;
+    std::string how;
+    try {
+        const LaunchQuerySupportStatus status = Launcher::QueryUriSupportAsync(Uri(uri), LaunchQuerySupportType::Uri).get();
+        is = status != LaunchQuerySupportStatus::AppNotInstalled;
+        how = format("%s (%d)", is ? "there is" : "there is none", int(status));
+    } catch (const hresult_error& e) {
+        how = format("Windows does not say (0x%08X)", unsigned(e.code().value));
+    }
+    shellLog::write("system: an app for " + narrow(phoneLinks::schemeOf(uri)) + ": " + how);
+    told->set_value(is);
+}
+
+bool canOpenThunk(void*, const char* link) {
+    const std::wstring uri = phoneLinks::forWindows(widen(link ? link : ""), platform::isMobile()).uri, scheme = phoneLinks::schemeOf(uri);
+    if (scheme.empty()) return false;
+    // (Asked again and again as an app fills a menu; an app may come or go meanwhile.)
+    static std::mutex mutex;
+    static std::map<std::wstring, std::pair<uint64_t, bool>> known;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto at = known.find(scheme);
+        if (at != known.end() && GetTickCount64() - at->second.first < 30000) return at->second.second;
+    }
+    const auto told = std::make_shared<std::promise<bool>>();
+    std::future<bool> answer = told->get_future();
+    askWhoOpens(uri, told);
+    if (answer.wait_for(std::chrono::seconds(3)) != std::future_status::ready) return true;
+    const bool is = answer.get();
+    std::lock_guard<std::mutex> lock(mutex);
+    known[scheme] = {GetTickCount64(), is};
+    return is;
 }
 
 /// The hooks as they are now, for calling outside the lock.
@@ -249,6 +329,93 @@ int setWallpaperThunk(void*, const char* hostPath, int which) {
     const int done = answer.wait_for(std::chrono::seconds(30)) == std::future_status::ready ? answer.get() : 0;
     if (asks) may = done;
     return done;
+}
+
+/// The start of the day that a time in milliseconds since 1970 is in by its date in UTC, on this phone's clock.
+winrt::Windows::Foundation::DateTime localDay(int64_t ms) {
+    ULARGE_INTEGER t;
+    t.QuadPart = uint64_t(ms) * 10000ull + 116444736000000000ull;
+    FILETIME ft = {t.LowPart, t.HighPart};
+    SYSTEMTIME date = {}, utc = {};
+    FileTimeToSystemTime(&ft, &date);
+    date.wHour = date.wMinute = date.wSecond = date.wMilliseconds = 0;
+    TzSpecificLocalTimeToSystemTime(nullptr, &date, &utc);
+    SystemTimeToFileTime(&utc, &ft);
+    return winrt::clock::from_file_time(winrt::file_time(ft));
+}
+
+/// What an app says of an event, kept past its call.
+struct Event {
+    std::string title, place, notes;
+    int64_t begin = 0, end = 0;
+    bool allDay = false, repeats = false;
+    phoneLinks::Repeats how;
+};
+
+/// The phone's own page for a new event of its calendar, on the UI thread: `told` once it is closed, or false where Windows has none.
+fire_and_forget showNewEvent(Event e, std::shared_ptr<std::promise<bool>> told) {
+    using namespace winrt::Windows::ApplicationModel::Appointments;
+    bool shown = false;
+    try {
+        Appointment a;
+        a.Subject(hs(e.title));
+        a.Location(hs(e.place));
+        a.Details(hs(e.notes));
+        a.AllDay(e.allDay);
+        a.StartTime(e.allDay ? localDay(e.begin) : winrt::clock::from_sys(std::chrono::system_clock::time_point(std::chrono::milliseconds(e.begin))));
+        a.Duration(e.allDay ? std::chrono::hours(24) * std::max<int64_t>(1, (e.end - e.begin + 86399999) / 86400000) : std::chrono::duration_cast<winrt::Windows::Foundation::TimeSpan>(std::chrono::milliseconds(e.end - e.begin)));
+        if (e.repeats) {
+            using phoneLinks::Repeats;
+            AppointmentRecurrence again;
+            SYSTEMTIME date = {};
+            const FILETIME ft = winrt::clock::to_file_time(a.StartTime());
+            FILETIME local = {};
+            FileTimeToLocalFileTime(&ft, &local);
+            FileTimeToSystemTime(&local, &date);
+            again.Unit(e.how.unit == Repeats::Weekly ? AppointmentRecurrenceUnit::Weekly : e.how.unit == Repeats::Monthly ? AppointmentRecurrenceUnit::Monthly
+                       : e.how.unit == Repeats::Yearly ? AppointmentRecurrenceUnit::Yearly : AppointmentRecurrenceUnit::Daily);
+            again.Interval(e.how.every);
+            if (e.how.unit == Repeats::Weekly) again.DaysOfWeek(AppointmentDaysOfWeek(e.how.days ? e.how.days : 1u << date.wDayOfWeek));
+            if (e.how.unit == Repeats::Monthly || e.how.unit == Repeats::Yearly) again.Day(date.wDay);
+            if (e.how.unit == Repeats::Yearly) again.Month(date.wMonth);
+            if (e.how.times > 0) again.Occurrences(e.how.times);
+            else if (!e.how.until.empty()) {
+                SYSTEMTIME last = {};
+                last.wYear = WORD(_wtoi(e.how.until.substr(0, 4).c_str()));
+                last.wMonth = WORD(_wtoi(e.how.until.substr(4, 2).c_str()));
+                last.wDay = WORD(_wtoi(e.how.until.substr(6, 2).c_str()));
+                last.wHour = 12;
+                FILETIME until = {};
+                if (SystemTimeToFileTime(&last, &until)) again.Until(winrt::clock::from_file_time(winrt::file_time(until)));
+            }
+            a.Recurrence(again);
+        }
+        const winrt::hstring made = co_await AppointmentManager::ShowEditNewAppointmentAsync(a);
+        shown = true;
+        shellLog::write(made.empty() ? "system: the calendar's page for a new event was closed" : "system: a new event is in the calendar");
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: the calendar has no page for a new event (0x%08X)", unsigned(e.code().value)));
+    }
+    told->set_value(shown);
+}
+
+bool addEventThunk(void*, const megler_event* event) {
+    if (!event) return false;
+    Event e;
+    e.title = event->title ? event->title : "";
+    e.place = event->place ? event->place : "";
+    e.notes = event->notes ? event->notes : "";
+    e.begin = event->begin;
+    e.end = std::max(event->begin, event->end);
+    e.allDay = event->all_day;
+    e.repeats = event->rule && event->rule[0];
+    // (One that comes again in a way Windows' calendar does not know goes on as a file, which says it in full.)
+    if (e.repeats && !phoneLinks::repeatsBy(widen(event->rule), e.how)) return false;
+    const auto told = std::make_shared<std::promise<bool>>();
+    std::future<bool> answer = told->get_future();
+    onUi([e, told] { showNewEvent(e, told); });
+    // (It says at once that it has no page; one that is there stays as long as the user takes.)
+    return answer.wait_for(std::chrono::seconds(5)) != std::future_status::ready || answer.get();
 }
 
 void cannotLaunch(const std::string& why) {
@@ -491,6 +658,8 @@ megler_system_host callbacks() {
     host.share = &shareThunk;
     host.open_file = &openFileThunk;
     host.set_wallpaper = &setWallpaperThunk;
+    host.can_open = &canOpenThunk;
+    host.add_event = &addEventThunk;
     host.install_apk = &installApkThunk;
     host.install_folder = &installFolderThunk;
     host.launch_app = &launchAppThunk;

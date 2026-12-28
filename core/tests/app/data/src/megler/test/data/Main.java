@@ -52,7 +52,7 @@ public class Main extends Activity {
     private static final boolean sStandIn = flagged("stand-in-phone");
     private static final java.util.Set<String> THE_PHONES = new java.util.HashSet<>(java.util.Arrays.asList("google-signed-out", "account-removed", "account-chooser", "sync",
         "wifi-join", "clipboard", "microphone", "recorder", "recording-refused", "stream-volumes", "look-shared", "locales-shared", "animation-scales", "screen-brightness",
-        "phone-settings-store", "lock-settings", "location-switch", "date-format-letters", "render-node-memory", "lock-screens", "manage-storage", "permission-screens",
+        "phone-settings-store", "lock-settings", "location-switch", "date-format-letters", "render-node-memory", "lock-screens", "manage-storage", "permission-screens", "asks-phone",
         "install-intent", "install-provider", "phone-apps-activities", "google-play-services"));
     private static boolean thePhones(String name) {
         return THE_PHONES.contains(name) || name.startsWith("link-") || name.startsWith("media-") || name.startsWith("install-") || name.startsWith("keystore-hosted");
@@ -3403,6 +3403,7 @@ public class Main extends Activity {
         step("photo-turned", () -> (detail = Pictures.turned()).equals(Pictures.TURNED));
         step("picture-by-descriptor", () -> (detail = Pictures.byDescriptor(this)).equals(Pictures.BY_DESCRIPTOR));
         step("provider-by-bundle", () -> (detail = Contents.provider(this)).equals(Contents.PROVIDER));
+        step("asks-phone", () -> (detail = AsksPhone.all(this)).equals(AsksPhone.TAKEN));
         step("intents-and-filters", () -> (detail = Contents.intents(this)).equals(Contents.INTENTS));
         step("constants-given", () -> (detail = Contents.given()).equals(Contents.GIVEN_IS));
         step("own-fonts-family", () -> (detail = OwnFonts.family(this)).equals(OwnFonts.FAMILY));

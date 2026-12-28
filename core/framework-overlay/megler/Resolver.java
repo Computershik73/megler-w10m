@@ -87,6 +87,11 @@ public final class Resolver {
             boolean withFilter = (flags & android.content.pm.PackageManager.GET_RESOLVED_FILTER) != 0;
             if (windows() && OpenFile.is(i)) return OpenFile.resolveInfo();
             if (windows() && Wallpaper.is(i)) return Wallpaper.resolveInfo();
+            if (windows() && !IntentMatch.isWebIntent(i) && WindowsApps.takes(i)) {
+                r = WindowsApps.resolveInfo(i);
+                if (withFilter) r.filter = windowsFilter(i);
+                return r;
+            }
             if (windows()) {
                 r.activityInfo = new ActivityInfo();
                 r.activityInfo.name = "com.android.browser.Browser";
@@ -118,14 +123,16 @@ public final class Resolver {
 
     static final Target WINDOWS = new Target();
 
-    /* Windows' browser's filter for the intent: a browser's for web links, the mail app's for a mailto: address. */
+    /* Windows' browser's filter for the intent: a browser's for web links, the mail app's for a mailto: address, another of its apps' for a link of its own. */
     static android.content.IntentFilter windowsFilter(Intent i) {
-        android.content.IntentFilter f = new android.content.IntentFilter(Intent.ACTION_VIEW);
+        android.net.Uri d = i != null ? i.getData() : null;
+        final String scheme = d != null ? d.getScheme() : null;
+        final boolean web = scheme == null || "http".equals(scheme) || "https".equals(scheme);
+        android.content.IntentFilter f = new android.content.IntentFilter(web || i.getAction() == null ? Intent.ACTION_VIEW : i.getAction());
         f.addCategory(Intent.CATEGORY_DEFAULT);
         f.addCategory(Intent.CATEGORY_BROWSABLE);
-        android.net.Uri d = i != null ? i.getData() : null;
-        if (d != null && "mailto".equals(d.getScheme())) f.addDataScheme("mailto");
-        else { f.addDataScheme("http"); f.addDataScheme("https"); }
+        if (web) { f.addDataScheme("http"); f.addDataScheme("https"); }
+        else f.addDataScheme(scheme);
         return f;
     }
 
@@ -209,23 +216,59 @@ public final class Resolver {
             d.targets.addAll(all);
             d.why = all.size() == 1 ? "the one activity that takes it" : all.size() + " activities take it";
             // (A file: Windows' own apps show it too, and where nothing else does, they alone. On Android the phone's own gallery or viewer is among the takers so.)
-            if (OpenFile.is(i) || Wallpaper.is(i)) {
+            if (OpenFile.is(i) || Wallpaper.is(i) || WindowsApps.ownKind(i)) {
                 d.targets.add(WINDOWS);
                 d.why = all.isEmpty() ? "no Android app takes it" : d.why + ", and Windows";
             }
         }
-        if (d.targets.size() > 1) {
-            String always = Defaults.get(Defaults.ALWAYS + kind(i));
-            if (always != null)
-                for (Target t : d.targets)
-                    if (t.id().equals(always)) {
-                        d.targets.clear();
-                        d.targets.add(t);
-                        d.why = "the user's \"Always\" for " + kind(i);
-                        break;
-                    }
-        }
+        byAlways(d, i);
         return d;
+    }
+    /* The one of several that the user said "Always" to for that kind of intent, alone. */
+    private static void byAlways(Decision d, Intent i) {
+        if (d.targets.size() < 2) return;
+        final String always = Defaults.get(Defaults.ALWAYS + kind(i));
+        if (always != null)
+            for (Target t : d.targets)
+                if (t.id().equals(always)) {
+                    d.targets.clear();
+                    d.targets.add(t);
+                    d.why = "the user's \"Always\" for " + kind(i);
+                    break;
+                }
+    }
+
+    /*
+     * An action with nothing it is about, for nobody in particular: the clock's SET_ALARM, the phone's calculator as MAIN names it by its category
+     * (APP_CALCULATOR). The other apps' activities that take it are looked for as Android does. (Android's Settings' pages are megler.WindowsApps'.)
+     */
+    private static boolean plain(Intent i) {
+        final String a = i.getAction();
+        if (a == null || i.getComponent() != null || i.getPackage() != null || i.getData() != null || i.getType() != null || a.startsWith("android.settings.")) return false;
+        return !Intent.ACTION_MAIN.equals(a) || app(i) != null;
+    }
+    /* The category MAIN names one of the phone's apps by, else null. */
+    private static String app(Intent i) {
+        if (Intent.ACTION_MAIN.equals(i.getAction()) && i.getCategories() != null) for (String c : i.getCategories()) if (c.startsWith("android.intent.category.APP_")) return c;
+        return null;
+    }
+    /** startActivity's way to such an activity of another app's, once nothing of this app's takes the intent; false when nobody does. */
+    static boolean startOther(Context from, Intent i, int request) {
+        if (!plain(i)) return false;
+        final Decision d = new Decision();
+        for (Target t : candidates(i, null, true)) if (t.own == null) d.targets.add(t);
+        if (d.targets.isEmpty()) return false;
+        d.why = d.targets.size() + " of the other apps' activities take it";
+        if (WindowsApps.ownKind(i)) d.targets.add(WINDOWS);
+        byAlways(d, i);
+        main(() -> go(from, i, request, d));
+        return true;
+    }
+    /** And PackageManager's list of them, for what a phone's own apps are asked by (megler.WindowsApps.standard). For an action of an app's own the others are not looked
+     *  through: a library asks about many as its app starts, and the first look reads what every app of the phone's has. */
+    public static void addOthers(Intent i, List<ResolveInfo> l, int flags) {
+        if (!plain(i) || !WindowsApps.standard(i)) return;
+        for (Target t : candidates(i, null, (flags & 0x00010000) != 0)) if (t.own == null) l.add(t.resolveInfo(i, flags));
     }
 
     static final int VERIFIED = 2, SELECTED = 1;
@@ -308,12 +351,14 @@ public final class Resolver {
         String scheme = d != null && d.getScheme() != null ? d.getScheme() : "", type = i.getType() != null ? i.getType() : "";
         StringBuilder b = new StringBuilder(i.getAction()).append('|').append(scheme).append('|').append(type);
         if (IntentMatch.isWebIntent(i) && d.getHost() != null) b.append('|').append(d.getHost().toLowerCase(java.util.Locale.ROOT));
+        if (app(i) != null) b.append('|').append(app(i));
         return b.toString().replace('=', '_').replace('\n', ' ');
     }
 
     /** The link as the log may say it: its scheme and host, no path, no query (which may carry a code or a token). */
     static String said(Intent i) {
         android.net.Uri d = i.getData();
+        if (d == null && i.getType() == null) return String.valueOf(app(i) != null ? app(i) : i.getAction());
         if (d == null) return "data of type " + i.getType();
         String host = d.getHost();
         return d.getScheme() + (host != null ? "://" + host : ":") + (i.getType() != null ? " (" + i.getType() + ")" : "");
@@ -353,28 +398,28 @@ public final class Resolver {
     private static void go(Context from, Intent i, int request, Decision d) {
         if (d.targets.size() == 1) {
             Target t = d.targets.get(0);
-            android.util.Log.i("Megler", "links: " + said(i) + " -> " + describe(t, OpenFile.is(i)) + ": " + d.why);
+            android.util.Log.i("Megler", "links: " + said(i) + " -> " + describe(t, i) + ": " + d.why);
             launch(from, i, request, t);
             return;
         }
         Activity over = from instanceof Activity && !((Activity) from).isFinishing() ? (Activity) from : AppRunner.top();
         StringBuilder names = new StringBuilder();
-        for (Target t : d.targets) names.append(names.length() > 0 ? ", " : "").append(describe(t, OpenFile.is(i)));
+        for (Target t : d.targets) names.append(names.length() > 0 ? ", " : "").append(describe(t, i));
         if (over == null) {
-            android.util.Log.i("Megler", "links: " + said(i) + " -> " + describe(d.targets.get(0), false) + ", the first of " + names + ": no screen to ask on");
+            android.util.Log.i("Megler", "links: " + said(i) + " -> " + describe(d.targets.get(0), i) + ", the first of " + names + ": no screen to ask on");
             launch(from, i, request, d.targets.get(0));
             return;
         }
         android.util.Log.i("Megler", "links: " + said(i) + " -> Open with: " + names + " (" + d.why + ")");
         final String kind = kind(i);
-        final boolean file = OpenFile.is(i), paper = !file && Wallpaper.is(i);
-        Chooser.show(over, d.targets, true, Words.of("Open with"), paper ? Words.of("Wallpaper") : file ? Words.of("Windows apps") : null,
-            Words.of(paper ? "Home and lock screens" : file ? "Photos, documents and others" : "Windows' browser"), (t, always) -> {
+        final boolean file = OpenFile.is(i), paper = !file && Wallpaper.is(i), phone = !file && !paper && WindowsApps.ownKind(i);
+        Chooser.show(over, d.targets, true, Words.of("Open with"), paper ? Words.of("Wallpaper") : file ? Words.of("Windows apps") : phone ? WindowsApps.label(i) : null,
+            phone ? "Windows" : Words.of(paper ? "Home and lock screens" : file ? "Photos, documents and others" : "Windows' browser"), (t, always) -> {
             if (always) {
                 Defaults.set(Defaults.ALWAYS + kind, t.id());
-                android.util.Log.i("Megler", "links: \"Always\" " + describe(t, file) + " for " + kind);
+                android.util.Log.i("Megler", "links: \"Always\" " + describe(t, i) + " for " + kind);
             }
-            android.util.Log.i("Megler", "links: " + said(i) + " -> " + describe(t, file) + ", the user's choice");
+            android.util.Log.i("Megler", "links: " + said(i) + " -> " + describe(t, i) + ", the user's choice");
             launch(from, i, request, t);
         }, () -> {
             android.util.Log.i("Megler", "links: " + said(i) + " -> Open with was closed, nothing opened");
@@ -382,8 +427,8 @@ public final class Resolver {
         });
     }
 
-    private static String describe(Target t, boolean file) {
-        return t.windows() ? file ? "Windows' own apps" : "Windows' browser" : (t.own != null ? "this app's " : "") + t.pkg + "/" + t.cls.substring(t.cls.lastIndexOf('.') + 1);
+    private static String describe(Target t, Intent i) {
+        return t.windows() ? IntentMatch.isWebIntent(i) ? "Windows' browser" : "Windows' own apps" : (t.own != null ? "this app's " : "") + t.pkg + "/" + t.cls.substring(t.cls.lastIndexOf('.') + 1);
     }
 
     /** The intent to the target: this app's activity (AppRunner), another app's (the shell), or Windows. */
@@ -396,6 +441,7 @@ public final class Resolver {
             Wallpaper.ask(from, i, request);
             return;
         }
+        if (t.windows() && !IntentMatch.isWebIntent(i) && WindowsApps.start(from, i, request, null)) return;
         if (t.windows()) {
             String s = i.getData() != null ? i.getData().toString() : "";
             if (s.startsWith("market://")) s = "https://play.google.com/store/apps/" + s.substring(9);
@@ -440,8 +486,7 @@ public final class Resolver {
         // package as the default browser so (issue #92).
         else if (web) for (Target t : d.targets) if (t.browser()) { add(l, seen, t, i, flags); break; }
         for (Target t : candidates(i, IntentMatch.typeOf(i), defaultOnly)) add(l, seen, t, i, flags);
-        android.net.Uri data = i.getData();
-        if (web || (data != null && "mailto".equals(data.getScheme())) || OpenFile.is(i) || Wallpaper.is(i)) add(l, seen, WINDOWS, i, flags);
+        if (web || OpenFile.is(i) || Wallpaper.is(i) || WindowsApps.ownKind(i) || l.isEmpty() && WindowsApps.takes(i)) add(l, seen, WINDOWS, i, flags);
         return l;
     }
 

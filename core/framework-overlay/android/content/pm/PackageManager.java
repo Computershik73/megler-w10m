@@ -573,6 +573,8 @@ public class PackageManager {
     public String getInstallerPackageName(String pkg) { return "com.android.vending"; }
     public InstallSourceInfo getInstallSourceInfo(String pkg) throws NameNotFoundException { return new InstallSourceInfo(); }
     public List<ResolveInfo> queryIntentActivities(Intent i, int flags) {
+        // (By its selector alone where it has one and names no component, as Android's resolver asks.)
+        if (i.getSelector() != null && i.getComponent() == null) i = i.getSelector();
         ArrayList<ResolveInfo> l = new ArrayList<>();
         String target = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
         // (VIEW and nothing more, asked by the platform's own Settings: megler.Resolver.bareView.)
@@ -605,7 +607,12 @@ public class PackageManager {
         megler.Manifest.Component hosted = c == null ? megler.MicroG.activity(i) : null;
         // A link, an address, a file of a type, for no package: the app's activities and the other apps' whose filters take
         // it, a web link's as Android 12 resolves it (megler.Resolver), with Windows' browser.
-        if (hosted == null && megler.Resolver.applies(i)) return megler.Resolver.query(i, flags);
+        if (hosted == null && megler.Resolver.applies(i)) {
+            final List<ResolveInfo> of = megler.Resolver.query(i, flags);
+            final ResolveInfo ours = of.isEmpty() ? megler.AppRunner.systemResolveInfo(i) : null;
+            if (ours != null) of.add(ours);
+            return of;
+        }
         if (c != null) {
             // Every activity of the app's own whose filters take an implicit intent, as Android lists them, not the first
             // alone (Android's Settings finds its own screens for its main list so: com.android.settings.action.SETTINGS);
@@ -638,6 +645,13 @@ public class PackageManager {
             if (a != null) { ResolveInfo r = new ResolveInfo(); r.activityInfo = megler.PhoneApps.activityInfo(a, i.getComponent().getClassName()); l.add(r); }
         } else if (i.getComponent() == null && (other || target == null)) {
             l.addAll(megler.PhoneApps.query(i));
+        }
+        // (And what a phone's own apps are asked by with nothing it is about, the clock's alarms: the other apps' that take it. Then, where nobody does, the
+        // system's own for what Megler or Windows does: megler.AppRunner.systemResolveInfo.)
+        if (l.isEmpty() && i.getComponent() == null && target == null) megler.Resolver.addOthers(i, l, flags);
+        if (l.isEmpty()) {
+            final ResolveInfo ours = megler.AppRunner.systemResolveInfo(i);
+            if (ours != null) l.add(ours);
         }
         return l;
     }

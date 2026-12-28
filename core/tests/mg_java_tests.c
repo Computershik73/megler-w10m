@@ -1773,10 +1773,49 @@ static MEGLER_CB bool system_open_file(void *user, const char *host_path)
     size_t len = 0;
     u8 *data = (u8 *)mg_file_read_all(host_path, &len);
     (void)user;
+    if (data && (strstr(host_path, ".ics") || strstr(host_path, ".vcf"))) {
+        /* (An event or a contact handed on as a file: its lines, but for those that are of this moment.) */
+        char *text = mg_sprintf("%.*s", (int)len, (const char *)data), *line, *end;
+        for (line = text; *line; line = end) {
+            end = strstr(line, "\r\n");
+            if (end) *end = 0, end += 2;
+            else end = line + strlen(line);
+            if (strncmp(line, "UID:", 4) && strncmp(line, "DTSTAMP:", 8)) mg_info("test: a file's line: %s", line);
+        }
+        free(text);
+        free(data);
+        return true;
+    }
     snprintf(g_open_heard + n, sizeof(g_open_heard) - n, "%s %s%s;", name ? name + 1 : host_path,
              data && len == 5 && !memcmp(data, "noted", 5) ? "noted" : data && len > 8 && !memcmp(data + 1, "PNG", 3) ? "a picture" : "something else",
              strstr(host_path, "megler-picked") ? "" : ", itself");
     free(data);
+    return true;
+}
+
+/* What the phone's own apps are asked to open (megler_system_host.open_url), whole: the core's log has a web page's site and the scheme of any other address. The
+   phone has the apps that Windows brings and no other -- and none for its contacts where the pickers app runs, whose contact goes on as a file. */
+static MEGLER_CB void system_open_url(void *user, const char *uri)
+{
+    (void)user;
+    mg_info("test: opened %s", uri);
+}
+static MEGLER_CB bool system_can_open(void *user, const char *uri)
+{
+    static const char *const has[] = { "ms-people:", "ms-clock:", "ms-photos:", "ms-settings", "outlookcal:", "calculator:", "bingmaps:", "mswindowsmusic:", "msnweather:" };
+    int i;
+    (void)user;
+    for (i = g_pickers_app ? 1 : 0; i < (int)MG_COUNT(has); i++)
+        if (!strncmp(uri, has[i], strlen(has[i]))) return true;
+    return false;
+}
+/* And its calendar's page for a new event (megler_system_host.add_event); there is none for the pickers app. */
+static MEGLER_CB bool system_add_event(void *user, const megler_event *e)
+{
+    (void)user;
+    if (g_pickers_app) return false;
+    mg_info("test: an event: %s, at %s, %s, %lld to %lld%s, %s", e->title ? e->title : "-", e->place ? e->place : "-", e->notes ? e->notes : "-", (long long)e->begin,
+            (long long)e->end, e->all_day ? ", whole days" : "", e->rule ? e->rule : "once");
     return true;
 }
 
@@ -2704,6 +2743,9 @@ static bool start(const char *apk, const char *android_root)
     cfg.notifications.show = notices_show;
     cfg.notifications.hide = notices_hide;
     g_nnotices = 0;
+    cfg.system.open_url = system_open_url;
+    cfg.system.can_open = system_can_open;
+    cfg.system.add_event = system_add_event;
     cfg.system.install_apk = system_install;
     /* (The data app's second run has a shell that takes no folder, as Megler's was up to 0.1.0.971 and other shells are.) */
     cfg.system.install_folder = g_data_app && !(g_script_count && !strcmp(g_script[0], "run:2")) ? system_install_folder : NULL;
@@ -6356,6 +6398,54 @@ static void media_session_keys(void)
 }
 
 /*
+ * What the data app asked of the phone's own apps (its step asks-phone, megler.WindowsApps): each address whole, in this order, as the shell is to open it -- a
+ * letter with whom it is to, what about and its text out of the intent's extras, what its link says itself before those; a call; a message with its text; a
+ * contact, by its extras and by its rows; a search, in the browser; a page of the settings; the clock; the mail app and the calculator by their categories -- and
+ * the two events for the calendar. The core's log has none of it but the schemes.
+ */
+static void asks_phone(void)
+{
+    static const char *const opened[] = {
+        "mailto:help@megler.example,b%20c@megler.example?cc=one@megler.example&subject=%C3%9Cber%20%26%20under&body=line%0D%0A%D1%82%D0%B5%D0%BA%D1%81%D1%82%3F",
+        "mailto:a@megler.example?subject=Own&body=x%20y",
+        "mailto:a@megler.example?bcc=b@megler.example",
+        "tel:+123456",
+        "tel:",
+        "sms:+123,+456?body=hi%20%26%20by",
+        "sms:+789?body=old",
+        "ms-people:savetocontact?PhoneNumber=%2B123&ContactName=Ann%20B",
+        "ms-people:savetocontact?PhoneNumber=%2B77&Email=c%40megler.example&ContactName=C",
+        "https://www.google.com/search?q=a%20b",
+        "https://megler.example/x",
+        "ms-settings:network-wifi",
+        "ms-settings:network-status",
+        "ms-clock:",
+        "mailto:",
+        "calculator:" };
+    char text[400];
+    int at = find_line("I/DataTest: intents-and-filters", 0), i, from = 0;
+    /* (The step's own part of the log: what other steps open is not looked at.) */
+    from = find_line("startActivity android.intent.action.SENDTO -> Windows, mailto:", 0);
+    if (from < 0 || at < 0) {
+        CHECK(from >= 0 && at >= 0);
+        return;
+    }
+    for (i = 0; i < (int)MG_COUNT(opened); i++) {
+        snprintf(text, sizeof(text), "test: opened %s", opened[i]);
+        from = find_line("test: opened ", i ? from + 1 : from);
+        if (from < 0 || !strstr(line_at(from), text) || strlen(strstr(line_at(from), text)) != strlen(text)) say("  opened %d: %s", i, from < 0 ? "nothing" : line_at(from));
+        CHECK(from >= 0 && strstr(line_at(from), text) && strlen(strstr(line_at(from), text)) == strlen(text));
+        if (from < 0) return;
+    }
+    CHECK(from < at);
+    CHECK(wait_line("test: an event: Tea, at Home, -, 1800000000000 to 1800003600000, FREQ=WEEKLY;COUNT=3", 0, 30) >= 0);
+    CHECK(wait_line("test: an event: Trip, at -, -, 1799971200000 to 1800057600000, whole days, once", 0, 30) >= 0);
+    CHECK(find_line("java: the phone has no app for nobodys:", 0) >= 0);
+    CHECK(find_line("startActivity Intent { act=android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS }: a screen of the system's that is not here", 0) >= 0);
+    CHECK(find_line("java: the app opens mailto:a", 0) < 0 && find_line("java: the app opens sms:+", 0) < 0);
+}
+
+/*
  * Where the data app's links went (its steps "link-...", megler.Resolver): its own sign-in page on a site its filter is not
  * verified for, to Windows' browser and not to itself, the log saying the link's scheme and host and not its code; a web link
  * to the browser the user chose; geo: to the app chosen "Always"; "Open with" shown with this app and the maps app, and
@@ -6368,11 +6458,12 @@ static void links_requests(void)
     int tries;
     CHECK(wait_line("I/Megler: links: https://github.example -> Windows' browser: the browser: ", 0, 30) >= 0);
     CHECK(find_line("is not approved for github.example (not verified, not allowed in its settings)", 0) >= 0);
-    CHECK(wait_line("java: the app opens https://github.example/login/device?user_code=AB-CD", 0, 30) >= 0);
+    CHECK(wait_line("test: opened https://github.example/login/device?user_code=AB-CD", 0, 30) >= 0);
+    CHECK(find_line("java: the app opens https://github.example", 0) >= 0 && find_line("java: the app opens https://github.example/", 0) < 0);
     CHECK(find_line("links: https://github.example/login", 0) < 0 && find_line("I/DataTest: linked ", 0) < 0);
     CHECK(wait_line("I/Megler: links: https://example.net -> com.example.browser/Main: the browser", 0, 30) >= 0);
     CHECK(wait_line("I/Megler: links: geo: -> com.example.maps/Main: the user's \"Always\" for android.intent.action.VIEW|geo|", 0, 30) >= 0);
-    CHECK(wait_line("I/Megler: links: geo: -> Open with: this app's megler.test.data/Main$Linked, com.example.maps/Main (2 activities take it)", 0, 30) >= 0);
+    CHECK(wait_line("I/Megler: links: geo: -> Open with: this app's megler.test.data/Main$Linked, com.example.maps/Main, Windows' own apps (2 activities take it, and Windows)", 0, 30) >= 0);
     CHECK(wait_line("I/Megler: links: geo: -> Open with was closed, nothing opened", 0, 30) >= 0);
     CHECK(wait_line("I/Megler: links: https://maps.example.org -> Windows' browser: the browser: Example Maps is not approved for maps.example.org", 0, 60) >= 0);
     for (tries = 0; tries < 150; tries++) {
@@ -6590,7 +6681,7 @@ static int run_data(void)
                                             makes one. And a proxy of an interface of 600 methods. And sound from Java: an
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "typed-object", "parcel-descriptors", "asset-streams", "provider-streams", "cursor-window-parcel", "bitmap-heap-buffer", "notification-parcel", "pfd-pipe",
-                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "recording-refused", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "value-cookies", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-families", "typeface-path", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "runtime-library-file", "shared-memory", "bundle-stream", "never-null", "own-renderer", "view-told", "view-told-plain", "view-told-bubble", "transition-groups", "fit-system-windows", "own-strength", "animated-pictures", "shaders-and-points", "photo-turned", "picture-by-descriptor", "provider-by-bundle", "intents-and-filters", "constants-given", "own-fonts-family", "own-fonts-axes", "own-fonts-views", "own-fonts-mapped", "movie", "pdf-pages", "sound-effects", "apk-optimization",
+                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "recording-refused", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "value-cookies", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-families", "typeface-path", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "runtime-library-file", "shared-memory", "bundle-stream", "never-null", "own-renderer", "view-told", "view-told-plain", "view-told-bubble", "transition-groups", "fit-system-windows", "own-strength", "animated-pictures", "shaders-and-points", "photo-turned", "picture-by-descriptor", "provider-by-bundle", "asks-phone", "intents-and-filters", "constants-given", "own-fonts-family", "own-fonts-axes", "own-fonts-views", "own-fonts-mapped", "movie", "pdf-pages", "sound-effects", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -7164,10 +7255,12 @@ static int run_data(void)
     /* Android's "free up space" (the step manage-storage: StorageManager.ACTION_MANAGE_STORAGE) opened Megler's page of what
        can go, where Android's Settings' Storage ended on an ActivityNotFoundException (report #278); and so did the older name of it,
        MANAGE_PACKAGE_STORAGE, which Play Store has. */
-    CHECK(count_lines("-> Megler's page of what can be freed (megler:storage)") >= 2);
+    CHECK(count_lines("startActivity android.os.storage.action.MANAGE_STORAGE -> Windows, megler:storage") == 1);
+    CHECK(count_lines("startActivity android.intent.action.MANAGE_PACKAGE_STORAGE -> Windows, megler:storage") == 1);
     /* Play Store's row of the apps not used for long names Google's permission controller (the step permission-screens): said not to be here. */
     CHECK(find_line("com.android.permissioncontroller.permission.ui.ManagePermissionsActivity }: a screen of the system's that is not here", 0) >= 0);
     CHECK(find_line("java: the app opens megler:storage", 0) >= 0);
+    asks_phone();
     /* android.test.base was put on its class path before its code, as for an app made for Android 10 or before (mg_java.c). */
     CHECK(count_lines("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code") == 1);
     /*
@@ -8857,7 +8950,8 @@ static int run_pickers(void)
     static const char *const steps[] = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
                                          "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
                                          "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
-                                         "open-alone", "open-chosen", "open-shared", "open-gone", "print", "wallpaper", "set-as" };
+                                         "open-alone", "open-chosen", "open-shared", "open-gone", "print", "wallpaper", "set-as",
+                                         "event-file", "contact-file", "downloads" };
     static const char heard[] = "0 image/* o0 s1 d0 q-1;0 image/*,application/pdf m0 s0 d0 q-1;0 image/* m5 s1 d0 q-1;0 image/* o0 s1 d0 q-1;"
                                 "0 */* o0 s0 d0 q-1;0 application/pdf o0 s0 d0 q-1;1 image/jpeg o0 s1 d0 q-1;1 image/jpeg o0 s1 d0 q-1;"
                                 "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;3  o0 s0 d0 q-1 iDocuments;"
@@ -8882,7 +8976,9 @@ static int run_pickers(void)
     /* A file of the app's shown by Windows' app of its kind: where no Android app shows it, at once; where one does, asked about. A copy under the file's own name, but
        for one of the shared storage; and one that is not there is said so, no more. */
     say("  and to open: %s", g_open_heard);
-    CHECK(!strcmp(g_open_heard, "photo-out.jpg a picture;photo.png a picture;kept.txt noted, itself;"));
+    CHECK(!strcmp(g_open_heard, "photo-out.jpg a picture;photo.png a picture;kept.txt noted, itself;kept.txt noted, itself;"));
+    /* (The second time out of the list of the phone's downloads, where it is the last that came.) */
+    CHECK(find_line("I/PickersTest: downloads: Downloads: kept.txt|", 0) >= 0 && find_line("|a-before.txt|", 0) >= 0);
     CHECK(find_line("I/PickersTest: asked with: Taker|Windows apps|Photos, documents and others|", 0) >= 0);
     CHECK(find_line("links: file:// (text/plain) -> Windows' own apps: no Android app takes it", 0) >= 0);
     CHECK(find_line("I/MeglerOpenFile: a file of content://megler.test.pickers.files, image/jpeg: it could not be read", 0) >= 0);
@@ -8891,6 +8987,24 @@ static int run_pickers(void)
     say("  and for the background: %s", g_paper_heard);
     CHECK(!strcmp(g_paper_heard, "3 png;2 png;1 png;2 png;"));
     CHECK(find_line("I/PickersTest: which screen: Home screen|Lock screen|Home and lock screens|", 0) >= 0);
+    /* An event for the calendar and a contact, where the phone has no page of its own for either: a calendar's file and a card, each line of it (folded where it is long, a
+       letter never cut; a comma and a semicolon of the text written out). */
+    {
+        static const char *const lines[] = { "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Megler//Android app//EN", "BEGIN:VEVENT", "DTSTART:20270115T080000Z", "DTEND:20270115T090000Z",
+                                             "SUMMARY:Tea\\, and more\\; \xD1\x87\xD0\xB0\xD0\xB9",
+                                             "DESCRIPTION:one\\ntwo \xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6",
+                                             " \xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6", "RRULE:FREQ=MONTHLY;BYDAY=2TU", "END:VEVENT",
+                                             "END:VCALENDAR", "BEGIN:VCARD", "VERSION:3.0", "FN:Ann\\, B", "N:Ann\\, B", "TEL:+123", "EMAIL:a@megler.example", "END:VCARD" };
+        int from = -1;
+        for (i = 0; i < (int)MG_COUNT(lines); i++) {
+            const char *got = NULL;
+            from = find_line("test: a file's line: ", from + 1);
+            if (from >= 0) got = strstr(line_at(from), "line: ") + 6;
+            if (!got || strcmp(got, lines[i])) say("  line %d of the files: \"%s\", not \"%s\"", i, got ? got : "none", lines[i]);
+            CHECK(got && !strcmp(got, lines[i]));
+            if (!got) break;
+        }
+    }
     /* The first: asked, the window hidden by its picker (onStop) and the screen turned meanwhile, answered; once the window is
        back the activity that asked is made again for the turn, and the result is the new one's, after its onStart and before
        its onResume, as Android hands a relaunched activity its pending result. */

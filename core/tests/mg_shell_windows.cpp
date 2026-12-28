@@ -115,6 +115,7 @@
 #include "shell/OwnDelta.h"
 #include "shell/OwnUpdate.h"
 #include "shell/PackageVersions.h"
+#include "shell/PhoneLinks.h"
 #include "shell/PickedFile.h"
 #include "shell/Placement.h"
 #include "shell/Platform.h"
@@ -3162,6 +3163,61 @@ void testGraphics() {
 /// The screen saver (shell/ScreenSaver.h): its delay as Megler's Settings keep it, the clock of the time without input that
 /// shows it, and the mark's path -- within the room it has, from edge to edge at one speed, a new colour at each bounce,
 /// over the whole screen in time rather than along a few lines, and still where it has no room.
+/// A phone's links as Windows has them (shell/PhoneLinks.h): messages, places and the way to them, the settings' pages; what the log may say of one; and how an
+/// event comes again.
+void testPhoneLinks() {
+    using namespace phoneLinks;
+    printf("a phone's links for Windows (shell/PhoneLinks.h)\n");
+    const auto is = [](const wchar_t* link, const wchar_t* uri, const wchar_t* otherwise = L"", bool phone = true) {
+        const Address a = forWindows(link, phone);
+        const bool good = a.uri == uri && a.otherwise == otherwise;
+        if (!good) printf("  %s: %s, else \"%s\"\n", narrow(link).c_str(), narrow(a.uri).c_str(), narrow(a.otherwise).c_str());
+        check(good, "as Windows has it: " + narrow(link));
+    };
+    is(L"sms:+123,+456?body=hi%20%26%20by", L"ms-chat:?Addresses=%2B123%2C%2B456&Body=hi%20%26%20by");
+    is(L"smsto:%2B7%20999", L"ms-chat:?Addresses=%2B7%20999");
+    is(L"sms:?body=a", L"ms-chat:?Body=a");
+    is(L"SMS:", L"ms-chat:");
+    is(L"tel:+7%20(999)", L"tel:+7%20(999)");
+    is(L"mailto:a@b.example?subject=x", L"mailto:a@b.example?subject=x");
+    is(L"tg:resolve?domain=x", L"tg:resolve?domain=x");
+    is(L"ms-settings:sound", L"ms-settings:sounds");
+    is(L"ms-settings:sound", L"ms-settings:sound", L"", false);
+    is(L"ms-settings:network-wifi", L"ms-settings:network-wifi");
+    is(L"geo:55.75,37.61", L"bingmaps:?cp=55.75~37.61&lvl=16", L"https://www.google.com/maps/@?api=1&map_action=map&center=55.75%2C37.61&zoom=16");
+    is(L"geo:55.75,-37.61;u=35?z=9", L"bingmaps:?cp=55.75~-37.61&lvl=9", L"https://www.google.com/maps/@?api=1&map_action=map&center=55.75%2C-37.61&zoom=9");
+    is(L"geo:0,0?q=55.75,37.61(Red+Square)", L"bingmaps:?cp=55.75~37.61&lvl=16&collection=point.55.75_37.61_Red%20Square", L"https://www.google.com/maps/search/?api=1&query=55.75%2C37.61");
+    is(L"geo:0,0?q=55.75%2C%2037.61&z=12", L"bingmaps:?cp=55.75~37.61&lvl=12&collection=point.55.75_37.61_55.75%2C%2037.61", L"https://www.google.com/maps/search/?api=1&query=55.75%2C37.61");
+    is(L"geo:0,0?q=%D0%9A%D0%B0%D1%84%D0%B5", L"bingmaps:?q=%D0%9A%D0%B0%D1%84%D0%B5", L"https://www.google.com/maps/search/?api=1&query=%D0%9A%D0%B0%D1%84%D0%B5");
+    is(L"geo:55.75,37.61?q=1600 Main St", L"bingmaps:?q=1600%20Main%20St&cp=55.75~37.61", L"https://www.google.com/maps/search/?api=1&query=1600%20Main%20St");
+    is(L"geo:0,0", L"bingmaps:", L"https://www.google.com/maps/");
+    is(L"geo:91,0?z=x", L"bingmaps:", L"https://www.google.com/maps/");
+    is(L"google.navigation:q=55.75,37.61", L"ms-drive-to:?destination.latitude=55.75&destination.longitude=37.61", L"https://www.google.com/maps/dir/?api=1&destination=55.75%2C37.61&travelmode=driving");
+    is(L"google.navigation:q=Main+St,+1&mode=w", L"bingmaps:?rtp=~adr.Main%20St%2C%201&mode=w", L"https://www.google.com/maps/dir/?api=1&destination=Main%20St%2C%201&travelmode=walking");
+    is(L"google.navigation:q=1.5,2.5&mode=w", L"ms-walk-to:?destination.latitude=1.5&destination.longitude=2.5", L"https://www.google.com/maps/dir/?api=1&destination=1.5%2C2.5&travelmode=walking");
+    is(L"nothing at all", L"nothing at all");
+
+    check(said(L"https://user:word@site.example/login?code=1") == L"https://site.example" && said(L"http://site.example?q") == L"http://site.example", "the log: a page's site alone");
+    check(said(L"mailto:a@b.example?subject=x") == L"mailto:" && said(L"ms-chat:?Addresses=1") == L"ms-chat:" && said(L"tel:+7") == L"tel:", "a letter, a message, a number: the scheme alone");
+    check(said(L"ms-settings:network-wifi") == L"ms-settings:network-wifi" && said(L"megler:install?name=x") == L"megler:install", "a page of the settings whole");
+
+    Repeats r;
+    check(repeatsBy(L"FREQ=WEEKLY;BYDAY=MO,WE;COUNT=10", r) && r.unit == Repeats::Weekly && r.days == (2 | 8) && r.times == 10 && r.every == 1, "each Monday and Wednesday, ten times");
+    r = {};
+    check(repeatsBy(L"RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20270131T000000Z;WKST=MO", r) && r.unit == Repeats::Daily && r.every == 2 && r.until == L"20270131" && r.times == 0, "every other day until one");
+    r = {};
+    check(repeatsBy(L"FREQ=YEARLY", r) && r.unit == Repeats::Yearly && repeatsBy(L"FREQ=MONTHLY", r) && r.unit == Repeats::Monthly, "each year, each month");
+    bool refused = true;
+    for (const wchar_t* rule : {L"FREQ=MONTHLY;BYDAY=2TU", L"FREQ=MONTHLY;BYMONTHDAY=3", L"FREQ=HOURLY", L"COUNT=3", L"FREQ=DAILY;COUNT=0", L"FREQ", L"FREQ=YEARLY;BYDAY=MO", L"FREQ=DAILY;UNTIL=soon"}) {
+        Repeats n;
+        if (repeatsBy(rule, n)) {
+            printf("  taken: %s\n", narrow(rule).c_str());
+            refused = false;
+        }
+    }
+    check(refused, "one that Windows' calendar has not, or that is none: refused");
+}
+
 void testScreenSaver() {
     using namespace screenSaver;
     printf("the screen saver (shell/ScreenSaver.h)\n");
@@ -3788,6 +3844,7 @@ int wmain(int argc, wchar_t** argv) {
     testPicker(root);
     testGraphics();
     testScreenSaver();
+    testPhoneLinks();
     testAfterUpdate();
     testExtendedExecution();
     testWindowsVolume();

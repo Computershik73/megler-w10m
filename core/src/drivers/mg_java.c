@@ -2211,11 +2211,56 @@ N(Native_shareFiles)
     for (i = 0; i < 3; i++) free(kept[i]);
     free(files);
 }
+/* What the log may say of an address: a web page's site, a page of the settings whole, and of any other its scheme alone -- what follows may be a code to sign in by, a
+   letter, a number. */
+static const char *address_said(const char *uri, char *out, size_t size)
+{
+    const char *colon = strchr(uri, ':');
+    size_t n = colon ? (size_t)(colon - uri) + 1 : 0;
+    if (!strncmp(uri, "ms-settings", 11) || !strncmp(uri, "megler:", 7)) n = strlen(uri);
+    else if (!strncmp(uri, "http://", 7) || !strncmp(uri, "https://", 8)) n += 2 + strcspn(uri + n + 2, "/?#");
+    if (n >= size) n = size - 1;
+    memcpy(out, uri, n);
+    out[n] = 0;
+    return out;
+}
 N(Native_openUrl)
 {
     const megler_system_host *s = &J.config->system;
-    mg_info("java: the app opens %s%s", text_of(c->args[0].l), s->open_url ? "" : " (nothing here to open it)");
+    char said[200];
+    mg_info("java: the app opens %s%s", address_said(text_of(c->args[0].l), said, sizeof(said)), s->open_url ? "" : " (nothing here to open it)");
     if (s->open_url) s->open_url(s->user, text_of(c->args[0].l));
+}
+
+/* canOpen(uri): whether the phone has an app for a link of that scheme (megler_system_host.can_open, megler.WindowsApps). */
+N(Native_canOpen)
+{
+    const megler_system_host *s = &J.config->system;
+    char said[200];
+    c->ret.z = !s->can_open || s->can_open(s->user, text_of(c->args[0].l));
+    if (!c->ret.z) mg_info("java: the phone has no app for %s", address_said(text_of(c->args[0].l), said, sizeof(said)));
+}
+
+/* addEvent(title, place, notes, rule, begin, end, day): the phone's own page for a new event of its calendar (megler_system_host.add_event, megler.WindowsApps). */
+N(Native_addEvent)
+{
+    const megler_system_host *s = &J.config->system;
+    megler_event e = { 0 };
+    char *kept[4];
+    int i;
+    c->ret.z = s->add_event != NULL;
+    if (!s->add_event) return;
+    for (i = 0; i < 4; i++) kept[i] = c->args[i].l ? mg_strdup(text_of(c->args[i].l)) : NULL;
+    e.title = kept[0];
+    e.place = kept[1];
+    e.notes = kept[2];
+    e.rule = kept[3];
+    e.begin = c->args[4].j;
+    e.end = c->args[5].j;
+    e.all_day = c->args[6].z;
+    c->ret.z = s->add_event(s->user, &e);
+    mg_info("java: an event for the phone's calendar%s", c->ret.z ? "" : ": it has no page for one");
+    for (i = 0; i < 4; i++) free(kept[i]);
 }
 
 /* openFile(path): a file of the app's for the phone's own app of its kind (megler_system_host.open_file, megler.OpenFile); true where the shell has it. Of null:
@@ -3210,6 +3255,8 @@ static const mg_jhle k_native[] = {
     { "megler/Vibration", "nativeStrengths", "()Z", Vibration_nativeStrengths },
     { "megler/ViewRoot", "nativePointer", "(I)V", ViewRoot_nativePointer },
     { "megler/Native", "openUrl", NULL, Native_openUrl },
+    { "megler/Native", "canOpen", NULL, Native_canOpen },
+    { "megler/Native", "addEvent", NULL, Native_addEvent },
     { "megler/Native", "openFile", NULL, Native_openFile },
     { "megler/Native", "wallpaper", NULL, Native_wallpaper },
     { "megler/Native", "webTabs", NULL, Native_webTabs },
