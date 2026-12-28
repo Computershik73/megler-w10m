@@ -226,7 +226,7 @@ public final class Permissions {
         }
         say(permissions, results, ask);
         if (ask.isEmpty()) {
-            main().post(() -> activity.meglerPermissionsResult(code, permissions, results, fragment, false));
+            answer(activity, () -> activity.meglerPermissionsResult(code, permissions, results, fragment, false));
             return;
         }
         Thread t = new Thread(() -> {
@@ -242,10 +242,27 @@ public final class Permissions {
             // leaves the app as it was, and an app that asks again in onResume does not ask for ever.)
             final boolean answered = changed;
             if (changed) Peers.permissionsChanged(true);
-            main().post(() -> activity.meglerPermissionsResult(code, permissions, results, fragment, answered));
+            answer(activity, () -> activity.meglerPermissionsResult(code, permissions, results, fragment, answered));
         }, "megler-permissions");
         t.setDaemon(true);
         t.start();
+    }
+
+    /*
+     * The answer to the activity, once its window has been laid out. On a phone it comes from the permission dialog, another activity, also where there is nobody to
+     * ask: always after the one that asks -- from its onCreate, as a rule -- has started, resumed and been laid out. At once, on the main thread's next turn, it came
+     * before the pages of a ViewPager were made, which are made as it is measured, and GPS Data ended at each start on the first of none (IndexOutOfBoundsException
+     * out of onRequestPermissionsResult, site report 387). An activity that shows nothing hears it after two seconds.
+     */
+    private static void answer(final Activity activity, final Runnable tell) {
+        final long until = android.os.SystemClock.uptimeMillis() + 2000;
+        main().post(new Runnable() {
+            @Override public void run() {
+                final android.view.View page = activity.getWindow() == null ? null : activity.getWindow().peekDecorView();
+                if (page != null && page.isLaidOut() || activity.isFinishing() || activity.isDestroyed() || android.os.SystemClock.uptimeMillis() >= until) tell.run();
+                else main().postDelayed(this, 10);
+            }
+        });
     }
 
     /** In the log: what was asked for and how it stands; with `ask`, which groups the user is asked about. */

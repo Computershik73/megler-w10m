@@ -7787,6 +7787,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: covered-screen ok", 0, 90) >= 0);
     /* What an activity is told of its stages, one made again on the way with its state saved (Heed.Stages). */
     CHECK(wait_line("I/DataTest: activity-stages ok", 0, 90) >= 0);
+    /* And what it asks for in its onCreate, which nobody need be asked about, is answered once it has been laid out, as from Android's dialog. */
+    CHECK(wait_line("I/DataTest: permission-answered ok", 0, 10) >= 0);
     /* The flags of the system UI: those of all the window's views that are seen, given before the window is there too, and who is told of them (Heed.systemUi). */
     CHECK(wait_line("I/DataTest: system-ui-flags ok", 0, 90) >= 0);
     /* The sound's focus among an app's own players; and what Android tells one at once as it begins to listen: the heat, the bars, a key, the phone (Heed.focus, first). */
