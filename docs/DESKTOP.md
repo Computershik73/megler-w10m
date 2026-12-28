@@ -804,9 +804,10 @@ What differs:
 
 ## The window
 
-Megler's window on a PC opens phone-shaped (400 x 760) and is the user's to
-resize, maximize or put in full screen; the running app's surface follows it,
-as an Android app's window follows a freeform window on a Chromebook or in
+Megler's window on a PC opens phone-shaped (500 x 760) the first time, then as
+it was left, and is the user's to resize, maximize or put in full screen; the
+running app's surface follows it, as an
+Android app's window follows a freeform window on a Chromebook or in
 Samsung DeX (`ui/PlayerScreen.cpp`, docs/JAVA.md "The screen resized and
 turned").
 
