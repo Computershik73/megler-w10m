@@ -1263,6 +1263,22 @@ static void trace_when_flagged(void)
     if (g_trace_ms[1] && (t = mg_thread_start(trace_main, mg_strdup(mg_fs_package()), 256u << 10, "art-trace")) != NULL) mg_thread_detach(t);
 }
 
+static MG_HOSTCB void stuck_main(void *seconds)
+{
+    mg_jvalue v;
+    if (mg_run_over() || !mg_artvm_attach("Megler stuck", true)) return;
+    memset(&v, 0, sizeof(v));
+    v.i = (i32)(mg_addr)seconds;
+    if (!mg_artvm_call_static("megler/Stuck", "say", "(I)V", &v, NULL)) mg_warn("stuck: the main thread has stood in a wait for %d s, and where the others are could not be read", (int)v.i);
+    mg_artvm_detach();
+}
+
+void mg_artvm_stuck_say(int seconds)
+{
+    mg_thread *t = mg_thread_start(stuck_main, (void *)(mg_addr)seconds, 512u << 10, "stuck");
+    if (t) mg_thread_detach(t);
+}
+
 bool mg_artvm_hot_say(void)
 {
     static char text[3200];            /* (hot_main's alone) */

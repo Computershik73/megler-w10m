@@ -98,9 +98,14 @@ void *mg_artvm_out(mg_jobj *o);
 /* The calling thread's JNIEnv, attaching the thread to the VM when it is not yet. */
 void *mg_artvm_env(void);
 /*
- * What ART says thread `t`, the calling one, does (art/runtime/thread_state.h; 0: it is none of ART's), and whether an address is
- * in libart.so: for the end of one of the app's processes (bionic/mg_libc_misc.c, mg_process_may_stop).
+ * What ART says thread `t` does (art/runtime/thread_state.h; 0: it is none of ART's), the calling one or one that does not end meanwhile, and whether an address is
+ * in libart.so: for the end of one of the app's processes (bionic/mg_libc_misc.c, mg_process_may_stop), and for a main thread that stands (mg_artvm_stuck_say).
  */
+/*
+ * The app's main thread has stood in one wait for so many seconds, ART's state of it says (drivers/mg_java.c, hot_main): where it and the app's other threads are is said by
+ * megler.Stuck, on a thread of its own, which ART stops none of the others for longer than it takes to read each one's stack.
+ */
+void mg_artvm_stuck_say(int seconds);
 enum { MG_ART_TIMED_WAITING = 68, MG_ART_SLEEPING = 69, MG_ART_BLOCKED = 70, MG_ART_WAITING = 71, MG_ART_NATIVE = 91 };
 struct mg_gthread;
 int mg_artvm_thread_state(const struct mg_gthread *t);

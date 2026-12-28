@@ -7572,6 +7572,9 @@ static int run_data(void)
     if (!mg_artvm_routed())
         CHECK(find_line("stuck: the main thread has stood ", 0) >= 0 && find_line("in wait() of a java/lang/Object", 0) >= 0
               && find_line("stuck:   megler/test/data/Main.stuckMain line ", 0) >= 0);
+    else
+        CHECK(find_line("stuck: the main thread has stood in a wait for ", 0) >= 0 && find_line("thread \"main\" (WAITING)", 0) >= 0
+              && find_line("at megler.test.data.Main.stuckMain(", 0) >= 0 && find_line("stuck: thread \"stuck-releaser\" (TIMED_WAITING", 0) >= 0);
     /* And not its looper's wait for the next message, which is the main thread with nothing to do (looper_idle). */
     CHECK(find_line("in wait() of a android/os/MessageQueue", 0) < 0);
     /*
@@ -7610,6 +7613,10 @@ static int run_data(void)
         CHECK(find_line("waiting on a java/lang/Object in wait() from megler/test/data/Main.stuckMain", 0) >= 0);
         CHECK(find_line("and 1 holder of the monitors waited for:", 0) >= 0 && find_line("stuck: thread ", 0) >= 0
               && find_line("stuck:   megler/test/data/Main.stuckHolder line ", 0) >= 0);
+    } else {
+        int who = find_line("thread \"main\" (BLOCKED, to enter the monitor of a java.lang.Object ", 0);
+        CHECK(who >= 0 && strstr(line_at(who), "that \"stuck-holder\" holds)") != NULL);
+        CHECK(find_line("stuck: thread \"stuck-holder\" (TIMED_WAITING", 0) >= 0);
     }
     /* An Instrumentation of the app's own put in ActivityThread.mInstrumentation (F10, Main.replacedInstrumentation): it is asked
        for the next activity started, makes one of another class for a name of no class, and is called at each step of that
