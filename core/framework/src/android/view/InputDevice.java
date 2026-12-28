@@ -243,6 +243,21 @@ public final class InputDevice implements android.os.Parcelable {
     }
     /** The phone's vibrator for the touch screen; none (hasVibrator false) for a keyboard, a mouse or a controller, whose rumble is not passed on. */
     public android.os.Vibrator getVibrator() { return id == MEGLER_TOUCHSCREEN ? new android.os.Vibrator() : NO_VIBRATOR; }
+    public android.os.VibratorManager getVibratorManager() {
+        return id == MEGLER_TOUCHSCREEN ? DeviceVibrators.TOUCH : DeviceVibrators.NONE;
+    }
+
+    // Chrome enumerates vibrator IDs when it discovers a gamepad. Devices
+    // without rumble still have a manager, with no IDs and an inert vibrator.
+    private static final class DeviceVibrators {
+        static final android.os.VibratorManager TOUCH = new android.os.VibratorManager();
+        static final android.os.VibratorManager NONE = new android.os.VibratorManager() {
+            @Override public int[] getVibratorIds() { return new int[0]; }
+            @Override public android.os.Vibrator getVibrator(int id) { return NO_VIBRATOR; }
+            @Override public android.os.Vibrator getDefaultVibrator() { return NO_VIBRATOR; }
+            @Override public void vibrate(android.os.CombinedVibration effect) {}
+        };
+    }
     private static final android.os.Vibrator NO_VIBRATOR = new android.os.Vibrator() {
         @Override public boolean hasVibrator() { return false; }
         @Override public void vibrate(long ms) {}
@@ -281,7 +296,6 @@ public final class InputDevice implements android.os.Parcelable {
     public java.lang.String getKeyboardLayoutType() { return null; }
     public android.hardware.lights.LightsManager getLightsManager() { return null; }
     public android.hardware.SensorManager getSensorManager() { return null; }
-    public android.os.VibratorManager getVibratorManager() { return null; }
     public android.view.InputDevice.ViewBehavior getViewBehavior() { return null; }
     public boolean hasBattery() { return false; }
     public boolean hasSensor() { return false; }

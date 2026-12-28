@@ -2042,6 +2042,7 @@ typedef struct epoll_item {
 
 typedef struct gobj {
     int type;
+    int flock_mode;                /* Shared by dup descriptors, protected by g_io_lock. */
     /* Its holds: the descriptors that name it, the calls under way on it, a shared mapping's (mg_fd_hold). Changed atomically
        (mg_fd_held_ref adds one without the lock); the last one let go under the lock (fd_put). */
     volatile i32 refs;
@@ -8192,7 +8193,34 @@ static int g_fchmod(int fd, int mode)
     fd_put(o);
     return r;
 }
-static int g_flock(int fd, int op) { (void)fd; (void)op; return 0; }
+static int g_flock(int fd, int op)
+{
+    enum { shared = 1, exclusive = 2, nonblock = 4, unlock = 8 };
+    int mode = op & ~nonblock, error = 0;
+    WITH_FD(fd, o, -1);
+    if (mode != shared && mode != exclusive && mode != unlock) error = 22;
+    else if (o->type == OBJ_FILE) {
+        mg_lock_acquire(&g_io_lock);
+        /* Realm probes for the first opener with LOCK_EX | LOCK_NB.
+         * Only that opener may initialize the shared transaction ring. */
+        o->flock_mode = 0;
+        while (mode != unlock) {
+            int i;
+            for (i = 0; i < MAX_FDS; ++i) {
+                gobj *peer = g_fds[i];
+                if (peer && peer != o && peer->flock_mode && peer->ino == o->ino &&
+                    (mode == exclusive || peer->flock_mode == exclusive)) break;
+            }
+            if (i == MAX_FDS) { o->flock_mode = mode; break; }
+            if (op & nonblock) { error = 11; break; }
+            if (io_wait_for(NULL, 2000000ull) >= MG_FD_HANDLER_RAN) { error = 4; break; }
+        }
+        mg_lock_release(&g_io_lock);
+    }
+    fd_put(o);
+    if (error) { mg_set_errno(error); return -1; }
+    return 0;
+}
 static void g_sync(void) { }
 
 /* The calls that name a file, as guest code makes them: each said under the flags trace-files-<library> (file_said). */
@@ -8241,6 +8269,7 @@ const mg_sym mg_tab_io[] = {
     /* (close_range is for a child about to exec, and no child is started here.) */
     IO("close_range", g_io_nosys),
     IO("tcgetattr", g_io_notty), IO("tcsetattr", g_io_notty), IO("tcdrain", g_io_notty), IO("tcsendbreak", g_io_notty),
+    IO("tcflush", g_io_notty),
     IO("posix_openpt", g_posix_openpt), IO("getpt", g_getpt), IO("grantpt", g_grantpt), IO("unlockpt", g_unlockpt),
     IO("ptsname_r", g_ptsname_r), IO("ptsname", g_ptsname), IO("openpty", g_openpty), IO("forkpty", g_forkpty),
     IO("readv", g_readv), IO("writev", g_writev), IO("preadv", g_preadv), IO("pwritev", g_pwritev), IO("preadv64", g_preadv64),

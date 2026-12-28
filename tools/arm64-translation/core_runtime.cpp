@@ -224,6 +224,8 @@ CoreResult runTranslated(const CoreOptions& options) {
             return 0;
         });
     }
+    if (bridge && options.resolve_host)
+        bridge->bindNative(imports, options.resolve_host, attach_window_device ? &*graphics : nullptr);
     AudioOutput audio(options);
     Address audio_open = 0, audio_write = 0, audio_route = 0;
     if (launch && options.audio_open && options.audio_write) {
@@ -381,7 +383,7 @@ CoreResult runTranslated(const CoreOptions& options) {
             scheduler->terminateProcess();
             return 0;
         };
-        for (const auto* name : {"exit", "_Exit"})
+        for (const auto* name : {"exit", "_Exit", "mg_host_exit_now"})
             imports.bind(name, [terminate](const auto& args) { return terminate(static_cast<std::int32_t>(args[0])); });
         imports.bind("abort", [terminate](const auto&) { return terminate(134); });
     }

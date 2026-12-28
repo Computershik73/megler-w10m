@@ -64,8 +64,13 @@ public class Fragment implements android.content.ComponentCallbacks2, View.OnCre
     public final String getString(int id) { return getResources().getString(id); }
     public final String getString(int id, Object... args) { return getResources().getString(id, args); }
     public final FragmentManager getFragmentManager() { return mFragmentManager; }
-    public final FragmentManager getChildFragmentManager() { return mActivity.getFragmentManager(); }
-    public final Fragment getParentFragment() { return null; }
+    FragmentManager mChildren;
+    public final FragmentManager getChildFragmentManager() {
+        if (mActivity == null) throw new IllegalStateException("Fragment is detached");
+        if (mChildren == null) mChildren = new FragmentManager(mActivity, this);
+        return mChildren;
+    }
+    public final Fragment getParentFragment() { return mFragmentManager == null ? null : mFragmentManager.mParent; }
     public final boolean isAdded() { return mActivity != null && mAdded; }
     public final boolean isDetached() { return mDetached; }
     public final boolean isRemoving() { return mRemoving; }

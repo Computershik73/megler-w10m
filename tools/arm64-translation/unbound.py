@@ -3,10 +3,8 @@
 
     python tools/arm64-translation/unbound.py build/desktop-arm64/app/megler-core.so [llvm-nm]
 
-The translator stops at a call of such a name ("Unbound ARM64 import ..."), so after the core has gained host functions
-this says which are to be bound in core_bridge.cpp and its neighbours before the DLL is built again. A name is taken as
-bound where the translator's sources have it in quotes, as they give every one of them, in a loop's list too, or in one
-of their macros for the C library's mathematics. (tools/build-desktop.sh arm64 core builds the core.)
+Static coverage only. Recognizes binding calls, grouped names, math macros and
+ELF data slots. An explicit unsupported result still counts as a handled import.
 """
 import glob
 import os
@@ -24,18 +22,34 @@ def main():
     asked = sorted({line.split()[-1].split("@")[0] for line in out.splitlines() if line.strip()})
     if not asked:
         sys.exit("no undefined names in " + sys.argv[1])
-    text = ""
-    for path in glob.glob(os.path.join(here, "*.cpp")) + glob.glob(os.path.join(here, "*.h")):
-        with open(path, encoding="utf-8") as f:
-            text += f.read()
-    quoted = set(re.findall(r'"([A-Za-z_][A-Za-z0-9_]*)"', text))
-    for name in re.findall(r"\bMEGLER_MATH_[A-Z]+\((\w+)\);", text):
-        quoted |= {name, name + "f"}
-    missing = [name for name in asked if name not in quoted]
+    handled = bound_names(here)
+    missing = [name for name in asked if name not in handled]
     for name in missing:
         print(name)
-    print("%d names asked, %d bound, %d not" % (len(asked), len(asked) - len(missing), len(missing)), file=sys.stderr)
+    print("%d imports, %d handled in source, %d missing" % (len(asked), len(asked) - len(missing), len(missing)), file=sys.stderr)
     return 1 if missing else 0
+
+
+def bound_names(here):
+    text = ""
+    for path in glob.glob(os.path.join(here, "*.cpp")) + glob.glob(os.path.join(here, "*.h")):
+        if os.path.basename(path) in ("probe.cpp", "media_probe_host.cpp"):
+            continue
+        with open(path, encoding="utf-8") as f:
+            text += "\n" + f.read()
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
+    quoted = set(re.findall(r'\b(?:bind\w*|extra_math)\("(\w+)"', text))
+    quoted.update(re.findall(r'extra_math\("\w+",\s*"(\w+)"', text))
+    quoted.update(re.findall(r'\{"(\w+)",\s*Class::', text))
+    for names in re.findall(r'for\s*\([^:()]+:\s*\{([^}]+)\}\s*\)\s*\{?\s*imports\.bind\w*\(', text):
+        quoted.update(re.findall(r'"(\w+)"', names))
+    quoted.update(re.findall(r'name == "(stdout|stderr)"', text))
+    math_list = os.path.join(here, "../../core/src/host/win32/mg_crt_math.inc")
+    with open(math_list, encoding="utf-8") as entries:
+        math_text = entries.read()
+    for name in re.findall(r"^MEGLER_MATH_(?:UNARY|BINARY|TERNARY)\((\w+)\)$", math_text, re.M):
+        quoted |= {name, name + "f"}
+    return quoted
 
 
 if __name__ == "__main__":

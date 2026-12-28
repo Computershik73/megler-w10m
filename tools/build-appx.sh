@@ -32,13 +32,11 @@
 #              expandedResources: a game's share of the processor and the
 #              graphics processor). Its objects
 #              in build/appx-xbox-x64; the package
-#              Megler_<version>_Xbox_x64.appx (docs/RELEASES.md). Its identity
-#              and publisher are Megler's own, as on every other Windows.
-#              MEGLER_XBOX_EDGE_IDENTITY=1 (with --xbox, for one's own builds
-#              alone, never a release's: docs/XBOX.md, "Mouse support") gives
-#              it Microsoft Edge's identity and Microsoft's publisher instead,
-#              objects in obj-edge, the package Megler_<version>_Xbox-Edge_x64.appx
-#              and its certificate Megler-Xbox-Edge.cer.
+#              and publisher are Microsoft's by default; set
+#              MEGLER_XBOX_EDGE_IDENTITY=0 to use Megler's own identity.
+#              The default uses objects in obj-edge, the package
+#              Megler_<version>_Xbox-Edge_x64.appx and its certificate
+#              Megler-Xbox-Edge.cer (docs/XBOX.md, "Mouse support").
 #   --auto MODES  an unattended on-device run at start-up (app/Megler/auto,
 #              tools/phone.py auto): `probe` runs megler_probe, `selftest` runs
 #              megler_selftest, or `probe,selftest`; `gfx` draws the scenes of
@@ -163,7 +161,7 @@
 #   MEGLER_MESA_XBOX    a folder with Mesa-UWP x64 DLLs and a LICENSES directory (Xbox only): Mesa D3D12 goes into the
 #                          package only when this names one -- prebuilt binaries, never in a release's package
 #   MEGLER_ARM64_RUNTIME_DLL  the ARM64 translator's DLL (tools/arm64-translation, x64 Desktop and Xbox): it, the ARM64
-#                          core and its Android root go into the package only when this names one -- never in a release's
+#                          core and Android root are included by default on Desktop x64. Set 0 to opt out there.
 #   MEGLER_MESA         where Mesa's DLLs are (drivers/mesa-arm32, the repository's; or a Mesa build folder)
 #   MEGLER_ANGLE_MAPS   ANGLE's linker maps (build/angle/maps for Megler's own;
 #                          else <ANGLE>/../../third_party/angle)
@@ -178,8 +176,8 @@
 #                          IntegrityProfile, the core's megler_set_integrity_profile, Settings' Play Integrity section,
 #                          the templates of profiles/pif) and the external-keybox attestation (KeyboxAttestation).
 #                          Unset (or 0): none of them, which the build says in a line of its own
-#   MEGLER_XBOX_EDGE_IDENTITY  1 with --xbox: Microsoft Edge's identity and Microsoft's publisher (docs/XBOX.md); never a
-#                       release's package. MEGLER_PFX must then name a certificate of that publisher (made where it is not)
+#   MEGLER_XBOX_EDGE_IDENTITY  0 with --xbox: Megler's identity instead of the default Microsoft Edge identity
+#                       (docs/XBOX.md). MEGLER_PFX must name a certificate of Microsoft's publisher for the default.
 #   MEGLER_PFX          the certificate to sign with, and
 #   MEGLER_PFX_PASSWORD its password (see "sign" below for the defaults)
 set -euo pipefail
@@ -253,17 +251,20 @@ while [ $# -gt 0 ]; do
 done
 # (An Xbox is an x64 machine: its Megler is x64's, with all else that x64's takes.)
 if [ "$XBOX" = 1 ] && [ "$ARCH" != x64 ]; then echo "--xbox goes with x64" >&2; exit 2; fi
-# Microsoft Edge's identity on an Xbox (docs/XBOX.md, "Mouse support"): asked for, never by default.
+# Microsoft Edge's identity on an Xbox (docs/XBOX.md, "Mouse support"): default for --xbox, unless explicitly disabled.
 EDGE=0
-case "${MEGLER_XBOX_EDGE_IDENTITY:-0}" in
+[ "$XBOX" = 1 ] && EDGE=1
+case "${MEGLER_XBOX_EDGE_IDENTITY:-$EDGE}" in
   0|"") ;;
   1) EDGE=1 ;;
   *) echo "MEGLER_XBOX_EDGE_IDENTITY is 1 or nothing, not \"$MEGLER_XBOX_EDGE_IDENTITY\"" >&2; exit 2 ;;
 esac
 if [ "$EDGE" = 1 ]; then
   [ "$XBOX" = 1 ] || { echo "MEGLER_XBOX_EDGE_IDENTITY=1 goes with x64 --xbox" >&2; exit 2; }
-  [ -n "${MEGLER_PFX:-}" ] || { echo "MEGLER_XBOX_EDGE_IDENTITY=1: set MEGLER_PFX to the certificate of its publisher (made there if it is not; never app/Megler/Megler.pfx): docs/XBOX.md" >&2; exit 2; }
-  case "$(cygpath -u "$MEGLER_PFX")" in */app/Megler/Megler.pfx) echo "MEGLER_XBOX_EDGE_IDENTITY=1: MEGLER_PFX is Megler's own certificate, whose publisher is not this package's" >&2; exit 2 ;; esac
+  if [ "$PACK" = 1 ]; then
+    [ -n "${MEGLER_PFX:-}" ] || { echo "MEGLER_XBOX_EDGE_IDENTITY=1: set MEGLER_PFX to the certificate of its publisher (made there if it is not; never app/Megler/Megler.pfx): docs/XBOX.md" >&2; exit 2; }
+    case "$(cygpath -u "$MEGLER_PFX")" in */app/Megler/Megler.pfx) echo "MEGLER_XBOX_EDGE_IDENTITY=1: MEGLER_PFX is Megler's own certificate, whose publisher is not this package's" >&2; exit 2 ;; esac
+  fi
   echo "    MEGLER_XBOX_EDGE_IDENTITY=1: Microsoft Edge's identity and Microsoft's publisher -- a package for one's own Xbox, never a release's"
 fi
 # The integrity tools: only when asked for, never by default (tools/build-framework.sh and tools/build-desktop.sh read the
@@ -275,12 +276,19 @@ case "${MEGLER_INTEGRITY_TOOLS:-}" in
   *) echo "MEGLER_INTEGRITY_TOOLS is 1 or nothing, not \"$MEGLER_INTEGRITY_TOOLS\"" >&2; exit 2 ;;
 esac
 ARM64_RUNTIME_DLL=""
-if [ -n "${MEGLER_ARM64_RUNTIME_DLL:-}" ]; then
+if [ "$ARCH" = x64 ] && [ "$XBOX" = 0 ] && [ "${MEGLER_ARM64_RUNTIME_DLL:-}" = 0 ]; then
+  : # Explicit Desktop opt-out.
+elif [ -n "${MEGLER_ARM64_RUNTIME_DLL:-}" ]; then
   [ "$ARCH" = x64 ] || { echo "MEGLER_ARM64_RUNTIME_DLL requires an x64 package" >&2; exit 2; }
   ARM64_RUNTIME_DLL="$(cygpath -u "$MEGLER_ARM64_RUNTIME_DLL")"
-  [ -f "$ARM64_RUNTIME_DLL" ] || { echo "ARM64 runtime DLL not found: $ARM64_RUNTIME_DLL" >&2; exit 2; }
+elif [ "$ARCH" = x64 ] && [ "$XBOX" = 0 ]; then
+  ARM64_RUNTIME_DLL="$ROOT/build/arm64-probe/Release/megler-arm64-runtime.dll"
 fi
-# (Only when asked for: a DLL left in build/arm64-probe by an earlier build is not taken into a package of its own accord.)
+if [ -n "$ARM64_RUNTIME_DLL" ] && [ ! -f "$ARM64_RUNTIME_DLL" ]; then
+  echo "ARM64 runtime DLL not found: $ARM64_RUNTIME_DLL. Run python tools/build-arm64-runtime.py first." >&2
+  exit 2
+fi
+# Xbox still requires an explicit path from the project or environment.
 AUTO_MODES=""
 [ "$AUTO_PROBE" = 1 ] && AUTO_MODES="probe"
 [ "$AUTO_SELFTEST" = 1 ] && AUTO_MODES="${AUTO_MODES:+$AUTO_MODES,}selftest"
@@ -375,7 +383,7 @@ if [ -n "$ARM64_RUNTIME_DLL" ]; then
   if ! "$VC/bin/Hostx64/x64/dumpbin.exe" /nologo /exports "$(w "$ARM64_RUNTIME_DLL")" |
        awk -v entry="megler_arm64_execute_v$ARM64_LAUNCH_ABI" '{ sub(/\r$/, ""); if ($4 == entry) found = 1 } END { exit !found }'; then
     echo "ARM64 runtime DLL does not export the launch ABI $ARM64_LAUNCH_ABI: $ARM64_RUNTIME_DLL" >&2
-    echo "Rebuild the megler-arm64-runtime target in Release and point MEGLER_ARM64_RUNTIME_DLL at the new DLL." >&2
+    echo "Run python tools/build-arm64-runtime.py or point MEGLER_ARM64_RUNTIME_DLL at a compatible DLL." >&2
     exit 1
   fi
 fi
@@ -795,7 +803,7 @@ echo "=== stage: version $VERSION ($PKGARCH$([ "$RT" = 1 ] && echo ", Windows.De
 case "$ARCH" in arm) ARCHNAME=ARM ;; arm64) ARCHNAME=ARM64 ;; *) ARCHNAME="$ARCH" ;; esac
 # (A package for another Windows than the phone's or the PC's carries its Windows in its name: docs/RELEASES.md.)
 [ "$XBOX" = 1 ] && ARCHNAME="Xbox_$ARCHNAME"
-# (Edge's identity: a name of its own, so that no Megler takes it for the release's Xbox package, nor the other way round.)
+# (Edge's identity: a distinct package name and publisher from the Megler identity.)
 [ "$EDGE" = 1 ] && ARCHNAME="Xbox-Edge_$ARCH"
 # (_ARM is Windows 10 Mobile's alone: another Windows on 32-bit ARM says its own name, docs/RELEASES.md.)
 [ "$RT" = 1 ] && ARCHNAME=RT_ARM
@@ -808,14 +816,27 @@ cp "$BUILD/link/Megler.map" "$ROOT/build/maps/Megler_${VERSION}_${ARCHNAME}.map"
 echo "arch=$PKGARCH xbox=$XBOX auto=${AUTO_MODES:-none} java=$JAVA libcore=$LIBCORE$([ "$RT" = 1 ] && echo " rt=1")" > "$ROOT/build/maps/Megler_${VERSION}_${ARCHNAME}.txt"
 echo "    map: build/maps/Megler_${VERSION}_${ARCHNAME}.map"
 
+# Keep the complete ELF locally, including DWARF and the static symbol table.
+# Only package the runtime image. llvm-objcopy retains the dynamic tables,
+# loadable sections, unwind information and GNU build ID.
+stage_core() {
+  local source="$1" name="$2" llvm="${MEGLER_LLVM:-/c/Program Files/LLVM/bin}"
+  local symbols="$ROOT/build/maps/${VERSION}_${ARCHNAME}"
+  mkdir -p "$symbols" || return 1
+  gzip -1 -c "$source" > "$symbols/$name.gz.tmp" || return 1
+  mv -f "$symbols/$name.gz.tmp" "$symbols/$name.gz" || return 1
+  "$llvm/llvm-objcopy.exe" --strip-all "$(w "$source")" "$(w "$STAGE/$name")" || return 1
+  echo "    $name: $(stat -c %s "$source") -> $(stat -c %s "$STAGE/$name") bytes; symbols in $symbols"
+}
+
 cp "$BUILD/link/Megler.exe" "$STAGE/"
 if [ "$DESKTOP" = 1 ]; then
-  cp "$DESKTOP_OUT/app/megler-core.so" "$STAGE/"
+  stage_core "$DESKTOP_OUT/app/megler-core.so" megler-core.so || exit 1
   echo "    megler-core.so: $(stat -c %s "$STAGE/megler-core.so") bytes, the core of Android's $ABI ABI"
 fi
 if [ -n "$ARM64_RUNTIME_DLL" ]; then
   cp "$ARM64_RUNTIME_DLL" "$STAGE/megler-arm64-runtime.dll"
-  cp "$ARM64_CORE_OUT/app/megler-core.so" "$STAGE/megler-core-arm64.so"
+  stage_core "$ARM64_CORE_OUT/app/megler-core.so" megler-core-arm64.so || exit 1
   echo "    ARM64 translation preview: runtime DLL and ARM64 core staged"
 fi
 # The Android root of the package's ABI (tools/dvm-android-root.sh --abi).

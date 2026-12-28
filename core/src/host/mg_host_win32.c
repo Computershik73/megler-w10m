@@ -8949,6 +8949,15 @@ done:
     CloseHandle(f);
 }
 
+#if MG_UWP && (defined(_M_ARM) || (defined(_M_X64) && defined(MG_APPX_XBOX)))
+/* Installed by the ARM32 or Xbox shell before core initialization. */
+static int (*g_driver_loader)(const wchar_t *, HMODULE *);
+void mg_win32_driver_loader(int (*open_driver)(const wchar_t *, HMODULE *))
+{
+    g_driver_loader = open_driver;
+}
+#endif
+
 void *mg_dl_open(const char *name)
 {
     wchar_t *w = wide_path(name);
@@ -8956,7 +8965,10 @@ void *mg_dl_open(const char *name)
     DWORD e;
     SetLastError(0);
 #if MG_UWP
-    h = LoadPackagedLibrary(w, 0);
+#if defined(_M_ARM) || (defined(MG_APPX_XBOX) && defined(_M_X64))
+    if (!g_driver_loader || !g_driver_loader(w, &h))
+#endif
+        h = LoadPackagedLibrary(w, 0);
 #else
     h = LoadLibraryW(w);
 #endif

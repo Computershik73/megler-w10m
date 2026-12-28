@@ -32,6 +32,23 @@ bool mg_artvm_presumed(void);
 void mg_artvm_compile_left(void);
 const char *megler_data_dir(void) { return g_data_dir; }
 
+#if defined(MG_APPX_XBOX) || defined(_M_ARM)
+/* Preflight only. The shell verifies the signed digests before loading.
+ * Two ANGLE hashes, three Mesa hashes or both sets. */
+bool mg_package_shared_drivers(bool mesa)
+{
+    char path[700];
+    mg_stat st;
+#if defined(_M_ARM)
+    snprintf(path, sizeof(path), "%s/ArmDrivers-v1.txt", g_package_dir);
+#else
+    snprintf(path, sizeof(path), "%s/XboxDrivers-v1.txt", g_package_dir);
+#endif
+    return g_package_dir[0] && mg_path_stat(path, &st, NULL) && !st.is_dir &&
+           (st.size == 320 || (mesa ? st.size == 192 : st.size == 128));
+}
+#endif
+
 bool mg_arm64_translation_available(void)
 {
 #if MG_ARCH_X86_64
@@ -42,7 +59,21 @@ bool mg_arm64_translation_available(void)
     mg_stat st;
     size_t i;
     if (!g_package_dir[0]) return false;
-    for (i = 0; i < MG_COUNT(files); i++) {
+    i = 0;
+#if defined(MG_APPX_XBOX)
+    /* The signed runtime record contains one x64 hash and, for translated
+     * apps only, the translator and ARM64 ELF hashes. The shell verifies all
+     * three files before use. Older packages keep their runtime locally. */
+    snprintf(path, sizeof(path), "%s/XboxRuntime-v1.txt", g_package_dir);
+    if (mg_path_stat(path, &st, NULL)) {
+        if (st.is_dir || st.size != 192) return false;
+        i = 2;
+    }
+#endif
+    for (; i < MG_COUNT(files); i++) {
+#if defined(MG_APPX_XBOX)
+        if (i == 2 && mg_package_shared_drivers(false)) return true;
+#endif
         snprintf(path, sizeof(path), "%s/%s", g_package_dir, files[i]);
         if (!mg_path_stat(path, &st, NULL) || st.is_dir) return false;
     }

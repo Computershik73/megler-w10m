@@ -240,10 +240,23 @@ void runHeapCase() {
     GuestMemory memory;
     GuestImports imports;
     const auto alloc = imports.resolve("malloc"), release = imports.resolve("free");
+    const auto reservePages = imports.resolve("mg_mem_reserve");
+    const auto releasePages = imports.resolve("mg_mem_release");
+    const auto sharedAlloc = imports.resolve("mg_shared_alloc");
+    const auto nativeFork = imports.resolve("mg_host_fork");
+    const auto stream = imports.resolve("stderr");
+    imports.mapThunks(memory);
+    require(memory.read<Address>(stream) == GuestImports::err_token, "stderr is not an ELF data slot");
     CoreBridge bridge(memory, imports, std::filesystem::temp_directory_path());
     auto call = [&](Address fn, Address arg) {
         return imports.invoke(fn, HostArguments{arg}, 0, [] { return HostVectorArguments{}; }).bits;
     };
+    require(call(nativeFork, 0) == Address(-1), "Refused host fork returned a child result");
+    const auto shared = call(sharedAlloc, GuestMemory::page_size);
+    require(shared && memory.write(shared, Address{1}), "Guest shared allocation failed");
+    auto snapshot = memory.snapshotPrivate(memory.mappedBytes());
+    require(snapshot && snapshot->write(shared, Address{2}) && memory.read<Address>(shared) == 2,
+            "Virtual fork privatized shared pages");
     const auto first = call(alloc, 2048);
     require(first && memory.write(first, Address{1234}), "Small allocation was not writable");
     call(release, first);
@@ -253,9 +266,97 @@ void runHeapCase() {
     for (unsigned i = 0; i < 31; ++i) require(call(alloc, 2048) != first, "Slot was reused out of order");
     const auto reused = call(alloc, 2048);
     require(reused == first && memory.read<Address>(reused) == 0, "Recycled guest storage was not cleared");
+
+    // Unity reserves an arena before committing its allocation metadata.
+    constexpr Address arenaSize = 256ull << 20;
+    constexpr Address page = GuestMemory::page_size;
+    const auto before = memory.mappedBytes();
+    const auto arena = call(reservePages, arenaSize);
+    require(arena && memory.mappedBytes() == before && !memory.view(arena, 1),
+            "Unity arena reservation consumed the commit budget or exposed uncommitted memory");
+    const auto tail = arena + arenaSize - page;
+    require(memory.commit(tail, page, PF_R | PF_W) && memory.write(tail, Address{42}) &&
+            memory.commit(tail, page, PF_R | PF_W) && memory.mappedBytes() == before + page,
+            "Repeated arena commit charged the same page twice");
+    auto child = memory.snapshotPrivate(before + page);
+    require(child && child->read<Address>(tail) == 42 && !child->view(arena, 1) &&
+            child->mappedBytes() == before + page, "Fork lost sparse arena state");
+    require(memory.decommit(tail, page) && memory.mappedBytes() == before &&
+            memory.commit(tail, page, PF_R | PF_W) && memory.read<Address>(tail) == 0 &&
+            child->read<Address>(tail) == 42, "Arena decommit did not isolate or clear the page");
+    call(releasePages, arena);
+    require(memory.mappedBytes() == before && !memory.view(tail, 1), "Arena release leaked guest memory");
+}
+
+// Exercise the optional native resolver without loading Megler.exe. Only
+// these entries exist in the fake host. All other imports must stay local.
+void runNativeHostCases() {
+    GuestMemory memory;
+    memory.map(data, GuestMemory::page_size, PF_R | PF_W);
+    GuestImports imports;
+    const auto physical = imports.resolve("mg_mem_physical");
+    const auto convert = imports.resolve("mg_ticks_ns");
+    const auto charge = imports.resolve("mg_mem_commit_charge");
+    const auto volume = imports.resolve("mg_path_volume");
+    const auto list = imports.resolve("mg_path_list_stat");
+    const auto fma = imports.resolve("fma");
+    CoreBridge bridge(memory, imports, std::filesystem::temp_directory_path());
+    bridge.bindNative(imports, [](const char* name) -> void* {
+        if (!std::strcmp(name, "mg_mem_physical"))
+            return reinterpret_cast<void*>(+[]() -> u64 { return 0x100000032ull; });
+        if (!std::strcmp(name, "mg_ticks_ns"))
+            return reinterpret_cast<void*>(+[](u64) -> u64 { return 99; });
+        if (!std::strcmp(name, "mg_mem_commit_charge"))
+            return reinterpret_cast<void*>(+[](u64* priv, u64* shared) {
+                *priv = 4096; *shared = 8192; return true;
+            });
+        if (!std::strcmp(name, "mg_path_volume"))
+            return reinterpret_cast<void*>(+[](const char*) -> u64 { return 7; });
+        if (!std::strcmp(name, "mg_path_list_stat"))
+            return reinterpret_cast<void*>(+[](const char*, mg_dir_stat_cb cb, void* user, int*) {
+                mg_stat st{};
+                st.size = 1234;
+                cb("item", &st, user);
+                return true;
+            });
+        return nullptr;
+    }, nullptr);
+    const auto invoke = [&](Address thunk, HostArguments args = {}) {
+        return imports.invoke(thunk, args, 0, [] { return HostVectorArguments{}; }).bits;
+    };
+    require(invoke(physical) == 0x100000032ull, "Native 64-bit result was truncated");
+    require(invoke(convert, {17}) == 17, "Incomplete native tick pair replaced the fallback");
+    require(invoke(charge, {data, data + 8}) && memory.read<u64>(data) == 4096 &&
+            memory.read<u64>(data + 8) == 8192, "Native outputs did not reach guest memory");
+    bool rejected = false;
+    try { invoke(charge, {1, data}); } catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "Native output accepted an unmapped address");
+    const auto put = [&](const char* text) {
+        const auto n = std::strlen(text) + 1;
+        std::memcpy(memory.writable(data, n), text, n);
+    };
+    put("/megler-data/../outside");
+    rejected = false;
+    try { invoke(volume, {data}); } catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "Native host bypassed the guest mount check");
+    put("/megler-data");
+    bool called = false;
+    bridge.setGuestCallbackFactory([&](Address entry) -> CoreBridge::GuestCallback {
+        require(entry == 101, "Directory callback entry changed");
+        return [&](const HostArguments& a) {
+            const auto st = memory.read<mg_stat>(a[1]);
+            called = bridge.readString(a[0]) == "item" && st && st->size == 1234 && a[2] == 202;
+        };
+    });
+    require(invoke(list, {data, 101, 202}) && called, "Native directory callback lost guest data");
+    const auto result = imports.invoke(fma, {}, 0, [] {
+        return HostVectorArguments{std::bit_cast<uint64_t>(2.0), std::bit_cast<uint64_t>(3.0), std::bit_cast<uint64_t>(4.0)};
+    });
+    require(result.in_vector && std::bit_cast<double>(result.bits) == 10.0, "ARM64 ternary FP adapter failed");
 }
 
 void runCpuCases() {
+    runNativeHostCases();
     runHeapCase();
     runFrameCopyCases();
     runMemoryLookupCases();
@@ -278,6 +379,24 @@ void runCpuCases() {
     const auto raw_halt = raw_cpu.call(0x9000, 3, 7);
     require(raw_cpu.normalReturn(raw_halt) && raw_cpu.result == 3 + 56 + 0x9004 + 7,
             "ARM64 raw syscall dispatch or register restoration failed");
+    constexpr std::array<std::uint32_t, 6> parked_syscall{
+        svc(0), 0x8b010000, ret, 0xd2800001, 0xd503203f, ret
+    }; // svc; add x0,x0,x1; ret; handler: clear x1; yield; ret
+    memory.map(0xb000, sizeof(parked_syscall), PF_X, std::as_bytes(std::span(parked_syscall)));
+    GuestImports parked_imports;
+    parked_imports.syscall_entry = 0xb00c;
+    Guest parked_cpu(memory, &parked_imports);
+    require(parked_cpu.call(0xb000, 3, data) == Dynarmic::HaltReason::UserDefined3,
+            "Translated syscall did not park in its handler");
+    const auto saved_regs = parked_cpu.saveContext().registers();
+    const auto live_regs = parked_cpu.registers();
+    require(saved_regs.r[1] == 0 && saved_regs.n_was == 31 && saved_regs.was[1] == data &&
+                saved_regs.was_sp == stack_top && live_regs.n_was == 31 && live_regs.was[1] == data,
+            "The collector did not receive the interrupted guest registers");
+    require(parked_cpu.normalReturn(parked_cpu.resume()) && parked_cpu.result == 3 + data &&
+                parked_cpu.registers().n_was == 0,
+            "Translated syscall failed to restore its original registers");
+
     const auto unsupported = guest.call(0x9000);
     require(guest.faulted && guest.describeFailure(unsupported).find("unexpected SVC") != std::string::npos,
             "An SVC without a core handler did not fail closed");
@@ -1166,6 +1285,8 @@ void runComputeCase(const std::filesystem::path& directory) {
     NativeTest test;
     test.loadGraphics(directory);
     GuestImports imports;
+    imports.resolve("mg_dl_open");
+    imports.resolve("mg_dl_sym");
     GuestMemory memory;
     CoreBridge core(memory, imports, std::filesystem::temp_directory_path());
     const GraphicsBridge::Resolver resolve = [&](const char* library, const char* name) {
@@ -1218,6 +1339,23 @@ void runComputeCase(const std::filesystem::path& directory) {
     require(call("eglMakeCurrent", {display, first, first, context}) &&
             call("eglGetCurrentSurface", {0x3059}) == first, "Mesa could not bind the first offscreen surface");
     const auto extensions = core.readString(call("glGetString", {0x1f03}), 65536);
+    // Resolve the same guest pointers Unity caches before its first frame.
+    write(text, "libGLESv2.dll");
+    const auto library = call("mg_dl_open", {text});
+    require(library != 0, "Missing guest GLES library");
+    const auto checkEntry = [&](const char* extension, const auto& entry) {
+        if ((" " + extensions + " ").find(std::string(" ") + extension + " ") == std::string::npos)
+            return;
+        write(text, entry);
+        require(call("mg_dl_sym", {library, text}) != 0, "Advertised extension has a null guest entry");
+    };
+    checkEntry("GL_EXT_debug_label", "glLabelObjectEXT");
+    checkEntry("GL_EXT_debug_marker", "glPushGroupMarkerEXT");
+    checkEntry("GL_EXT_copy_image", "glCopyImageSubDataEXT");
+    checkEntry("GL_EXT_draw_elements_base_vertex", "glDrawElementsInstancedBaseVertexEXT");
+    checkEntry("GL_EXT_multisampled_render_to_texture", "glFramebufferTexture2DMultisampleEXT");
+    checkEntry("GL_EXT_discard_framebuffer", "glDiscardFramebufferEXT");
+    checkEntry("GL_OVR_multiview", "glFramebufferTextureMultiviewOVR");
     bool checked_reset = false;
     for (const auto* suffix : {"KHR", "EXT"}) {
         if (extensions.find(std::string("GL_") + suffix + "_robustness") == std::string::npos)
@@ -1227,6 +1365,14 @@ void runComputeCase(const std::filesystem::path& directory) {
         checked_reset = true;
     }
     if (checked_reset) std::puts("Mesa reset status checked through the ARM64 bridge.");
+    // Cube maps, renderbuffers, subpixel precision and GLES 3 shader limits.
+    for (unsigned limit : {0x851cu, 0x84e8u, 0x0d50u, 0x8b49u, 0x8b4au, 0x8b4bu}) {
+        require(memory.write(output, -1) && memory.write(output + sizeof(int), 12345),
+                "Could not initialize scalar GLES output");
+        call("glGetIntegerv", {limit, output});
+        require(memory.read<int>(output).value_or(-1) > 0 && memory.read<int>(output + sizeof(int)) == 12345,
+                "GLES capability query did not return one positive integer");
+    }
     call("glGetIntegerv", {0x0ba2, output}); // GL_VIEWPORT
     require(memory.read<std::array<int, 4>>(output) == std::array<int, 4>{0, 0, 8, 6},
             "Mesa offscreen viewport did not match the pbuffer");

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "guest_imports.h"
+#include "megler_arm64_runtime.h"
 
 #include <deque>
 #include <filesystem>
@@ -11,12 +12,15 @@ struct mg_sock;
 
 namespace megler::arm64 {
 
+class GraphicsBridge;
+
 // Host services for one translated Megler core.
 class CoreBridge {
 public:
     static constexpr std::string_view data_dir = "/megler-data";
 
     CoreBridge(GuestMemory& memory, GuestImports& imports, std::filesystem::path scratch);
+    void bindNative(GuestImports& imports, megler_arm64_host_resolver resolve, GraphicsBridge* graphics);
 
     static constexpr std::string_view apk_path = "/megler-data/probe.apk";
     void setApk(std::filesystem::path path);
@@ -35,6 +39,8 @@ public:
     void releaseControlText(Address address) { release(address, false); }
     using GuestCallback = std::function<void(const HostArguments&)>;
     using GuestCallbackFactory = std::function<GuestCallback(Address)>;
+    GuestCallback guestCallback(Address entry) const { return make_guest_callback(entry); }
+    static std::pair<Address, Address> workerTimes();
     void setGuestCallbackFactory(GuestCallbackFactory make) { make_guest_callback = std::move(make); }
     void setLogObserver(std::function<void(std::string_view)> observer) { on_log = std::move(observer); }
     void log(std::string_view message) const;
@@ -55,6 +61,7 @@ private:
 
     struct ThreadLocal {
         Address guard = 0, errno_address = 0;
+        Address local_time = 0;
         std::unordered_map<Address, Address> emulated;
         std::unordered_map<std::uint32_t, Address> slots;
     };
@@ -74,7 +81,11 @@ public:
         std::uint32_t next_slot = 0;
         std::unordered_map<std::uint32_t, Address> tls_destructors;
         std::unordered_map<Address, NativeFile> files;
+        std::unordered_map<Address, GuestMemory::SharedBytes> sections;
         std::unordered_map<Address, std::shared_ptr<mg_sock>> sockets;
+        std::unordered_map<std::string, std::string> environment;
+        Address before_read = 0, before_write = 0;
+        std::shared_ptr<std::vector<std::uint32_t>> events;
         Address next_handle = 0x70000000;
         std::unordered_map<Address, Allocation> allocations;
         struct Slab {
@@ -95,11 +106,17 @@ public:
 
 private:
     ProcessState state;
+    std::vector<std::weak_ptr<std::vector<std::byte>>> section_storage;
     GuestMemory& memory;
     std::filesystem::path scratch;
     std::filesystem::path apk;
     Address* active_tp = &thread_pointer;
     GuestCallbackFactory make_guest_callback;
+    // The host enumerator may remove stale rename files. Use it only for the
+    // writable scratch tree. Package directories keep read-only enumeration.
+    using DirectoryEntry = std::function<void(const char*, bool, const void*)>;
+    using DirectoryList = std::function<bool(const char*, const DirectoryEntry&, int*)>;
+    DirectoryList list_native, list_stat_native;
     std::function<void(HostCompletion)> await_host;
     std::function<void(std::string_view)> on_log;
     Address host_name = 0;

@@ -27,11 +27,15 @@ extern "C" {
 #define MEGLER_ARM64_STRINGIFY_(name) #name
 #define MEGLER_ARM64_STRINGIFY(name) MEGLER_ARM64_STRINGIFY_(name)
 #define MEGLER_ARM64_EXECUTE_NAME MEGLER_ARM64_STRINGIFY(MEGLER_ARM64_EXECUTE)
+#define MEGLER_ARM64_HOST_EXECUTE_FOR_ABI_(abi) megler_arm64_execute_host_v##abi
+#define MEGLER_ARM64_HOST_EXECUTE_FOR_ABI(abi) MEGLER_ARM64_HOST_EXECUTE_FOR_ABI_(abi)
+#define MEGLER_ARM64_HOST_EXECUTE MEGLER_ARM64_HOST_EXECUTE_FOR_ABI(MEGLER_ARM64_LAUNCH_ABI)
+#define MEGLER_ARM64_HOST_EXECUTE_NAME MEGLER_ARM64_STRINGIFY(MEGLER_ARM64_HOST_EXECUTE)
 
 /* Internal calls from the translated Linux core to the process scheduler. */
 enum megler_arm64_process_operation {
     MEGLER_PROCESS_FORK, MEGLER_PROCESS_PID, MEGLER_PROCESS_PPID, MEGLER_PROCESS_WAIT, MEGLER_PROCESS_EXIT,
-    MEGLER_PROCESS_CHILD_TID
+    MEGLER_PROCESS_CHILD_TID, MEGLER_PROCESS_TRACEME
 };
 typedef int64_t (*megler_arm64_process_fn)(uint64_t operation, uint64_t a, uint64_t b, uint64_t c);
 
@@ -118,6 +122,17 @@ __declspec(dllexport)
 #endif
 int MEGLER_ARM64_EXECUTE(const megler_arm64_launch *launch, int32_t *exit_status,
                          char *error, size_t error_capacity);
+
+/* Optional companion entry point. The resolver is borrowed for this synchronous
+ * call. Only the translator selects names, never translated code. */
+typedef void *(*megler_arm64_host_resolver)(const char *name);
+typedef int (*megler_arm64_host_execute_fn)(const megler_arm64_launch *, int32_t *, char *, size_t,
+                                            megler_arm64_host_resolver);
+#ifdef MEGLER_ARM64_EXPORTS
+__declspec(dllexport)
+#endif
+int MEGLER_ARM64_HOST_EXECUTE(const megler_arm64_launch *launch, int32_t *exit_status,
+                              char *error, size_t error_capacity, megler_arm64_host_resolver resolve);
 
 #ifdef __cplusplus
 }

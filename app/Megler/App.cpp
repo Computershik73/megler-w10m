@@ -35,6 +35,7 @@
 #include "shell/Platform.h"
 #include "shell/Report.h"
 #include "shell/Settings.h"
+#include "shell/SharedDriverProbe.h"
 #include "shell/ShellLog.h"
 #include "shell/Startup.h"
 #include "shell/Strings.h"
@@ -430,6 +431,11 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     void makeCore() {
         // The folder of the flag files (core: mg_flag; ui/UiShots.h): the Device Portal puts files into a folder, but makes none.
         files::makeDirectories(platform::localStateDirectory() + L"\\flags");
+#if defined(_M_X64)
+        if (platform::isXbox()) sharedDriverProbe::run();
+#elif defined(_M_ARM)
+        if (!appPackage::isSingleApp()) sharedDriverProbe::run();
+#endif
         startStep("reading the settings", [] { settings::load(platform::localStateDirectory(), appPackage::sharedFolder(), appPackage::single().package); });
         // Megler's own language, as Settings choose it (shell/Text.h): before any screen is made.
         i18n::choose(settings::get(settings::uiLanguage, ""));

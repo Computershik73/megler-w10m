@@ -1427,7 +1427,7 @@ static volatile i32 g_shared_views, g_shared_views_any, g_shared_copies_flag = -
 void mg_mmap_set_shared_views_any(int on) { g_shared_views_any = on ? 1 : 0; }
 u32 mg_mmap_shared_views(void) { return (u32)g_shared_views; }
 
-static bool shared_view_wanted(mg_addr caller)
+static bool shared_view_wanted(mg_addr caller, int fd)
 {
     mg_addr site;
     const mg_lib *maker;
@@ -1436,7 +1436,18 @@ static bool shared_view_wanted(mg_addr caller)
     if (g_shared_copies_flag) return false;
     site = mg_bionic_syscall_site();
     maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
-    return maker && mg_ld_lib_is_runtime(maker);
+    if (maker && mg_ld_lib_is_runtime(maker)) return true;
+    /* Realm readers and its notifier open the same transaction ring independently.
+     * A delayed write-back copy can expose a version before its slot is visible. */
+    if (maker && !strcmp(mg_ld_lib_name(maker), "librealm-jni.so")) {
+        const char suffix[] = ".realm.lock";
+        char *path = mg_fd_file_path(fd, NULL);
+        size_t n = path ? strlen(path) : 0;
+        bool lock = n >= sizeof(suffix) - 1 && !strcmp(path + n - (sizeof(suffix) - 1), suffix);
+        free(path);
+        return lock;
+    }
+    return false;
 }
 
 typedef struct region {
@@ -4386,7 +4397,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 return p;
             }
         }
-        if ((prot & G_PROT_WRITE) && !(prot & G_PROT_EXEC) && shared_view_wanted(caller)) {
+        if ((prot & G_PROT_WRITE) && !(prot & G_PROT_EXEC) && shared_view_wanted(caller, fd)) {
             /*
              * Writable, by the Java runtime's own code (a runtime library, ld/mg_ld.h): a view of the file itself
              * (mg_fd_file_map_shared), not a copy -- the file's pages, which Windows writes out and charges to no one's

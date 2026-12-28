@@ -23,7 +23,86 @@ public:
             thread.host_poll = Clock::time_point::min();
             thread.cpu->yield();
         });
+        imports.bind("mg_host_pid", [this](const auto&) { return active ? active->pid : initial_pid; });
+        imports.bind("mg_thread_set_leave_hook", [this](const auto& a) {
+            if (!isChildRunning()) leave_hook = a[0];
+            return 0;
+        });
+        imports.bind("mg_thread_each", [this](const auto& a) {
+            if (!a[0] || isChildRunning()) return 0;
+            auto visit = bridge.guestCallback(a[0]);
+            std::vector<Address> handles;
+            for (const auto& thread : threads)
+                if (!thread.finished) handles.push_back(thread.handle);
+            for (auto handle : handles) visit(HostArguments{handle, a[1]});
+            return 0;
+        });
+        imports.bind("mg_thread_name", [this](const auto& a) -> Address {
+            auto* t = lookup(a[0]);
+            if (!t) {
+                auto& caller = running();
+                if (!caller.empty_name) caller.empty_name = bridge.copyControlText("");
+                return caller.empty_name;
+            }
+            if (!t->name_ptr) t->name_ptr = bridge.copyControlText(t->name);
+            return t->name_ptr;
+        });
+        imports.bind("mg_thread_note", [this](const auto& a) {
+            auto& t = find(a[0]);
+            if (!t.note) t.note = bridge.copyControlText(std::string(sizeof(Address), '\0'));
+            return t.note;
+        });
+        imports.bind("mg_thread_waiting", [this](const auto& a) {
+            const auto* t = lookup(a[0]);
+            return t && (t->wait_kind != WaitKind::none || t->child_wait || t->join_target ||
+                         t->host_completion || t->wake > Clock::now());
+        });
+        imports.bind("mg_thread_cpu_parts", [this](const auto& a) {
+            auto* t = a[0] ? lookup(a[0]) : active;
+            return t && memory.write(a[1], t->user_ns) && memory.write(a[2], t->kernel_ns);
+        });
+        for (auto name : {"mg_thread_cpu_ns", "mg_thread_cycles"})
+            imports.bind(name, [this](const auto& a) -> Address {
+                const auto* t = a[0] ? lookup(a[0]) : active;
+                return t ? t->user_ns + t->kernel_ns : 0;
+            });
+        imports.bind("mg_thread_snapshot_id", [this](const auto& a) -> Address {
+            auto* t = lookup(root_handle + static_cast<unsigned>(a[0]));
+            if (main && !isChildRunning() && main->id == a[0]) t = main;
+            if (!t || t == active || t->finished || (!t->saved && !t->cpu)) {
+                memory.write(a[1], mg_thread_regs{});
+                return Address(-1);
+            }
+            const auto regs = t->saved ? t->saved->registers() : t->cpu->registers();
+            if (!memory.write(a[1], regs)) return Address(-1);
+            int count = 0;
+            for (Address at = regs.sp; count < static_cast<int>(a[3]) && at >= t->bottom && at < t->top; at += 8) {
+                auto word = memory.read<Address>(at);
+                if (!word || !memory.write(a[2] + 8ULL * count, *word)) break;
+                ++count;
+            }
+            return count;
+        });
         imports.bind("mg_thread_start", [this](const auto& a) { return start(a); });
+        imports.bind("mg_thread_there", [this](const auto& a) {
+            const auto* thread = lookup(a[0]);
+            return thread && !thread->finished;
+        });
+        imports.bind("mg_thread_join", [this](const auto& a) -> Address {
+            auto& caller = running();
+            auto& target = find(a[0]);
+            if (&target == &caller || target.detached)
+                throw std::runtime_error("invalid translated thread join");
+            // Unity stops its FMOD mixer before joining it. Keep running the
+            // other guest threads until the mixer has left its processing loop.
+            if (target.finished) {
+                target.detached = true;
+                return 0;
+            }
+            caller.join_target = target.handle;
+            caller.cpu->yield();
+            return 0;
+        });
         // Host TLS keeps its per-thread identity. Generated code reads the
         // current value through the shared JIT's stable TPIDR_EL0 pointer.
         imports.bind("mg_guest_tp_set", [this](const auto& a) {
@@ -47,6 +126,21 @@ public:
             const auto& thread = running();
             if (!memory.write(a[0], thread.bottom) || !memory.write(a[1], thread.top))
                 throw std::runtime_error("invalid translated stack bounds output");
+            return 0;
+        });
+        imports.bind("mg_thread_stack_limits", [this](const auto& a) {
+            auto& thread = running();
+            if ((a[2] && !memory.write(a[2], thread.bottom)) ||
+                (a[3] && !memory.write(a[3], thread.top)))
+                throw std::runtime_error("invalid previous stack limits output");
+            thread.bottom = a[0];
+            thread.top = a[1];
+            return 0;
+        });
+        // Guest stacks are mapped eagerly, so neither lazy stack counter grows.
+        imports.bind("mg_thread_stacks_lazy", [this](const auto& a) {
+            if (!memory.write(a[0], std::uint32_t{0}) || !memory.write(a[1], std::uint32_t{0}))
+                throw std::runtime_error("invalid lazy stack counters output");
             return 0;
         });
         // A guest cannot execute concurrently with this host call. Hold its saved state for the collector.
@@ -105,6 +199,8 @@ public:
             running().cpu->yield();
             return 0;
         });
+        // Translated stacks already have their entire backing store.
+        imports.bind("mg_thread_stack_lazy", [](const auto&) { return 0; });
         imports.bind("mg_thread_whole_stack", [this](const auto&) {
             const auto& thread = running();
             if (!memory.writable(thread.bottom, thread.top - thread.bottom))
@@ -235,6 +331,16 @@ public:
             return 0;
         case MEGLER_PROCESS_CHILD_TID:
             return isChildRunning() ? active->pid : 0;
+        case MEGLER_PROCESS_TRACEME: {
+            // Only a virtual child can register its own parent as tracer.
+            if (!isChildRunning()) return negativeError(1); // EPERM
+            auto& child = children.at(active->pid);
+            if (child.tracer) return negativeError(1);
+            child.tracer = child.parent;
+            bridge.log("ARM64 child " + std::to_string(active->pid) +
+                       ": TRACEME registered parent " + std::to_string(child.tracer));
+            return 0;
+        }
         }
         return negativeError(38);
     }
@@ -395,6 +501,8 @@ private:
         Guest* cpu = nullptr;
         std::optional<Guest::Context> saved;
         std::string name;
+        Address name_ptr = 0, empty_name = 0, note = 0, user_ns = 0, kernel_ns = 0;
+        bool leaving = false;
         Address handle = 0;
         unsigned id = 0, suspend_count = 0, holds = 0, pid = initial_pid;
         int priority = 0;
@@ -404,6 +512,7 @@ private:
         Clock::time_point host_poll{};
         WaitKind wait_kind = WaitKind::none;
         Address waiting_on = 0, lock = 0;
+        Address join_target = 0;
         Clock::time_point wait_until{}, wake{}, audio_deadline{};
         bool finished = false, detached = false, ending = false;
 
@@ -420,6 +529,7 @@ private:
         std::unique_ptr<GuestMemory> memory;
         CoreBridge::ProcessState bridge_state;
         unsigned parent = initial_pid;
+        unsigned tracer = 0;
         std::optional<int> status;
     };
 
@@ -502,7 +612,7 @@ private:
     Thread* main = nullptr;
     Thread* active = nullptr;
     Address next_stack = guest_worker_stacks_start;
-    Address end_hook = 0;
+    Address end_hook = 0, leave_hook = 0;
     Thread control;
     Address control_text = 0;
     unsigned next_id = root_id + 2;
@@ -541,6 +651,10 @@ private:
             } else if (const auto cleanup = bridge.takeThreadCleanup(thread.tp)) {
                 thread.finished = false;
                 thread.cpu->prepare(cleanup->first, cleanup->second, 0, thread.top);
+            } else if (leave_hook && !thread.leaving) {
+                thread.leaving = true;
+                thread.finished = false;
+                thread.cpu->prepare(leave_hook, thread.handle, 0, thread.top);
             } else {
                 thread.finished = true;
             }
@@ -678,8 +792,12 @@ private:
             try {
                 if (runnable(child.thread)) {
                     const auto halt = resume(child.thread, child.thread.tp);
-                    if (!child.status && !yielded(*child.thread.cpu, halt))
-                        child.status = child.thread.cpu->normalReturn(halt) ? 0 : 11; // SIGSEGV
+                    if (!child.status && !yielded(*child.thread.cpu, halt)) {
+                        const bool returned = child.thread.cpu->normalReturn(halt);
+                        if (!returned)
+                            bridge.log("ARM64 child " + std::to_string(pid) + ": " + child.thread.cpu->describeFailure(halt));
+                        child.status = returned ? 0 : 11; // SIGSEGV
+                    }
                 }
             } catch (...) {
                 bridge.swapProcessState(child.bridge_state);
@@ -695,7 +813,10 @@ private:
                 child.memory.reset();
                 child.bridge_state = {};
                 for (auto& [other_pid, other] : children)
-                    if (other.parent == pid) other.parent = initial_pid;
+                    if (other.parent == pid) {
+                        other.tracer = 0;
+                        other.parent = initial_pid;
+                    }
             }
         }
     }
@@ -737,6 +858,9 @@ private:
         for (auto it = threads.begin(); it != threads.end();) {
             if (it->detached && it->finished && !it->holds) {
                 bridge.forgetThread(it->tp);
+                bridge.releaseControlText(it->note);
+                bridge.releaseControlText(it->name_ptr);
+                bridge.releaseControlText(it->empty_name);
                 if (!memory.unmap(it->bottom, it->top - it->bottom))
                     throw std::runtime_error("translated worker stack could not be released");
                 it = threads.erase(it);
@@ -794,6 +918,12 @@ private:
         const auto now = Clock::now();
         if (thread.finished || thread.suspend_count || now < thread.wake)
             return false;
+        if (thread.join_target) {
+            auto& target = find(thread.join_target);
+            if (!target.finished) return false;
+            target.detached = true;
+            thread.join_target = 0;
+        }
         if (thread.child_wait && !childWaitReady(thread.pid, thread.child_wait->target))
             return false;
         if (thread.host_completion) {
@@ -825,6 +955,10 @@ private:
     Clock::time_point readyAt(const Thread& thread, Clock::time_point deadline, const GuestMemory* address_space = nullptr) const {
         if (thread.finished || thread.suspend_count)
             return deadline;
+        if (thread.join_target) {
+            for (const auto& target : threads)
+                if (target.handle == thread.join_target && !target.finished) return deadline;
+        }
         if (thread.child_wait && !childWaitReady(thread.pid, thread.child_wait->target))
             return deadline;
         if (thread.host_completion)
@@ -864,7 +998,13 @@ private:
         // All guest workers share the host thread. Shorter guest turns keep a
         // renderer or a startup worker from delaying socket readiness and input.
         constexpr std::uint64_t ticks_per_turn = 500000;
+        const auto before = CoreBridge::workerTimes();
         const auto halt = turn_timer.run(*thread.cpu, ticks_per_turn);
+        const auto after = CoreBridge::workerTimes();
+        if (after.first >= before.first && after.second >= before.second) {
+            thread.user_ns += after.first - before.first;
+            thread.kernel_ns += after.second - before.second;
+        }
         bridge.useThreadPointer(bridge.thread_pointer);
         active = nullptr;
         return halt;

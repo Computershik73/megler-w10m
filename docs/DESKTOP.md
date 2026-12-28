@@ -34,6 +34,15 @@ is in the code that test now skips (`ID_AA64ISAR0_EL1`).
 
 ## The core as an ELF
 
+For x64, x86 and native ARM64, `tools/build-appx.sh` strips the staged ELF
+with LLVM objcopy. This also applies to the translated ARM64 core on Xbox
+and desktop x64. The build output remains unstripped. A compressed copy of
+each original is saved under `build/maps/<version>_<architecture>/<name>.gz`
+outside the package. For offline symbolication, decompress the matching ELF
+and verify its GNU build ID against the deployed core. The packaged file
+retains its dynamic symbols, relocations and unwind tables. Windows ARM32
+links its core directly into Megler.exe and uses a separate PDB.
+
 On the phone, guest code and the core share one convention but for how
 floats are passed (Android's softfp), and the core bridges that by hand
 (ARCHITECTURE.md, "Two ABIs in one process"). On the desktop the two

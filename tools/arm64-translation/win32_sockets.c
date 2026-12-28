@@ -51,7 +51,13 @@ static void network_log(int level, const char *message, ...)
 #define mg_realloc network_realloc
 #define mg_log network_log
 #define mg_strlcpy network_strlcpy
-#define BEFORE_SYSTEM_READ(p, n) ((void)0)
+/* CoreBridge::readable validates the entire send buffer up front. There is
+ * no native page repair callback here, so propagate the original WSA error. */
+static bool read_mended(const void *p, size_t n, DWORD error, bool *tried)
+{
+    (void)p; (void)n; (void)error; (void)tried;
+    return false;
+}
 #define BEFORE_SYSTEM_WRITE(p, n) ((void)0)
 
 static char *utf8_of(const wchar_t *w)

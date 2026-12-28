@@ -15,6 +15,7 @@
 namespace megler::arm64 {
 
 struct CoreOptions {
+    megler_arm64_host_resolver resolve_host = nullptr;
     std::filesystem::path core, apk, data_directory, splits_directory, android_root;
     bool initialize = false, launch = false, gamepad_connected = false;
     int width = 320, height = 240, dpi = 160, rotation = 0;

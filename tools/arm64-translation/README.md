@@ -2,7 +2,120 @@
 
 This standalone executable exercises Dynarmic's A64 frontend on Windows x64. It calls a small ARM64 function with an AAPCS64 integer argument and a return address, checks a guest memory round trip, and takes the result back through a synthetic SVC. The SVC is a probe callback and does not dispatch a system call. The probe also checks that fetches from data memory and out-of-bounds stores are rejected.
 
-## Build
+## Reusing Megler's Windows host on x64
+
+The translator already runs the original Android ARM64 ELF. The optional host
+entry point lets it call the same Windows implementations that serve Megler's
+x64 ELF. This applies to Desktop x64 and Xbox. Enabling it requires both the
+updated Megler.exe and the updated runtime DLL. CMP 1027 requires ABI 24 for the codec changes. The optional host resolver
+preserves the v24 launch structure and megler_arm64_execute_v24 entry point.
+A v22 DLL must be rebuilt before packaging.
+
+| Executable | Translator DLL | Behavior |
+| --- | --- | --- |
+| Updated | Updated | Calls megler_arm64_execute_host_v24 with a per-launch resolver |
+| Updated | Earlier v24 | Calls the original v24 entry point |
+| Earlier v24 | Updated | Uses the standalone adapters through the original entry point |
+
+The shell still requires the matching baseline ABI export. The companion
+entry point follows the same ABI number. A standalone probe needs no Megler
+process. An unavailable service retains its existing adapter.
+
+### Dispatch and ownership
+
+The shell passes mg_core_host_symbol from the x64 ELF loader. It searches
+mg_core_host_imports only. The translator chooses literal service names from
+[native_host.cpp](native_host.cpp) and checks that the ARM64 ELF requested each
+one. It never forwards an arbitrary guest-supplied symbol to the resolver.
+Addresses stay in native code. The original thunks and guest addresses remain
+stable. The log reports the number installed for the launch.
+
+- Scalar adapters derive the native function pointer type from mg_host.h.
+  Templates accept integral arguments in x0 through x7. Pointer and floating
+  signatures require explicit handling. Raw ticks and their conversion are
+  replaced together so a partial host cannot mix clock units.
+- Memory telemetry describes the Windows process. Guest allocation limits,
+  mapped pages, thread state, locks, affinity and scheduling stay virtual.
+- File operations first validate the mount, read-only policy and path components.
+  Native directory callbacks copy names and metadata into guest memory. Callback
+  failures propagate after Windows closes the enumeration. Read-only mounts keep
+  their previous enumerator because the native one can clean up old rename files.
+  Open file handles remain local to the translator. Its exclusive file-copy
+  operation must not use the native helper that truncates an existing target.
+- Native window targets can query D3D11 options, feature level, removal reason
+  and GPU budget through validated device tokens. Mesa and off-screen paths keep
+  their own device policy. EGL and GLES still require guest pointer conversion.
+- The [math list](../../core/src/host/win32/mg_crt_math.inc) feeds both the C
+  CRT wrappers and the ARM64 floating-register adapters. Calling x64 ELF CRT
+  wrappers from Windows C++ directly would use the wrong calling convention.
+  The two bridges share the operation list and keep their ABI-specific calls.
+
+### Verification scope
+
+Static inspection of the available Xbox artifacts found all 35 selected
+services in both the x64 host import table and ARM64 ELF imports. Five D3D11
+bindings require a native window target. The shared math list describes 88
+float and double names, of which the inspected ARM64 ELF requested 77.
+The import audit recognized 461 of 461 names, including explicit unsupported
+responses. These are coverage checks on existing artifacts.
+
+The probe's runNativeHostCases uses a partial resolver to check 64-bit values,
+clock fallback, guest outputs, path rejection, directory callbacks and a
+three-argument floating-point call. The standalone x64 runtime DLL built
+successfully with both ABI 24 exports. The translated socket backend reports
+the original send error when page repair is unavailable. The bridge checks
+guest buffers before calling Winsock. The probe, paired Megler build and
+Desktop and Xbox launches remain pending. On a paired build, check the
+original Megler host bindings log, compare a translated app with the legacy
+entry point and exercise both a native window and an off-screen renderer.
+
+## Rebuild only the runtime DLL
+
+From the repository root on Windows x64, use Python 3.9 or newer and Visual Studio
+2022 with MSVC x64 and the Windows SDK. A normal PowerShell window works.
+
+```powershell
+python tools/build-arm64-runtime.py --check
+python tools/build-arm64-runtime.py
+```
+
+The first command checks paths and audits imports without compiling. The second
+builds the translator with MSVC and replaces
+`build/arm64-probe/Release/megler-arm64-runtime.dll` only after checking both ABI
+exports. It does not invoke the Megler solution, build the Android core, run the
+probe, package or deploy anything. A staged Xbox core triggers an import audit
+using llvm-nm from PATH or the standard LLVM installation. Use `--core PATH`
+to select another ELF.
+
+The script locates MSVC through vswhere. It reads the cached headers and five
+Release static libraries from `%LOCALAPPDATA%\Megler\arm64-sdk\x64-release`.
+Use `--sdk PATH` or `MEGLER_ARM64_SDK` to select a different cache. Keep this
+directory outside temporary folders and build outputs. It is local to the user
+and survives cleaning the repository. Both build paths read `core-sources.txt`.
+
+## Prepare the cache on a new machine
+
+Use the patched Dynarmic checkout described below. Configure the CMake project
+using the first two commands in the next section. Then run the following in
+PowerShell. Adjust the checkout path to match the configuration.
+
+```powershell
+$source = 'C:\src\dynarmic'
+$sdk = Join-Path $env:LOCALAPPDATA 'Megler\arm64-sdk\x64-release'
+cmake --build build/arm64-probe --config Release --target dynarmic
+if ($LASTEXITCODE) { throw 'Dynarmic build failed' }
+New-Item -ItemType Directory -Force -Path "$sdk\include", "$sdk\lib" | Out-Null
+Copy-Item "$source\src\dynarmic" "$sdk\include" -Recurse -Force
+Get-ChildItem build/arm64-probe/dynarmic -Recurse -Filter *.lib |
+    Where-Object { $_.Directory.Name -eq 'Release' -and $_.BaseName -in 'dynarmic','fmt','mcl','Zydis','Zycore' } |
+    Copy-Item -Destination "$sdk\lib" -Force
+python tools/build-arm64-runtime.py --check
+```
+
+Refresh headers and libraries together when changing Dynarmic or its patch.
+The cache uses x64 Release libraries built with the static MSVC runtime.
+
+## Full standalone probe build
 
 Use an x64 Visual Studio 2022 C++ toolchain, CMake, and Boost headers. Provide a [Dynarmic checkout](https://github.com/azahar-emu/dynarmic) with its submodules initialized. The probe targets revision `a46601580d5512d324104f985b5f0209dc980ddc`. Apply the patch below to the pinned checkout before configuring. It installs the Windows exception callback before the JIT pages become executable and makes the W^X path use the AppContainer memory APIs. The probe builds separately from the Megler solution.
 
@@ -68,7 +181,7 @@ Set `MEGLER_ARM64_CORE`, `MEGLER_ARM64_GRAPHICS_APK` and `MEGLER_ARM64_ANGLE_DIR
 
 The ARM64 core and APK run through Dynarmic. The bridge forwards supported EGL and GLES calls to ANGLE on x64. It passes float arguments from AArch64 vector registers, reads the texture upload pointer from the guest stack and represents native EGL handles with guest tokens. See the [Arm procedure-call standard](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst#parameter-passing-rules).
 
-The bridge acquires the Direct3D keyed mutex for ANGLE's shared pbuffers. The test checks one 320×240 BGRA frame at four sample points covering both background halves and both triangles. It also checks that the activity exits with status zero. Vertex and index arrays use GLES buffer objects. Texture uploads support common uncompressed formats with row alignment.
+The bridge acquires the Direct3D keyed mutex for ANGLE's shared pbuffers. The test checks one 320Ã—240 BGRA frame at four sample points covering both background halves and both triangles. It also checks that the activity exits with status zero. Vertex and index arrays use GLES buffer objects. Texture uploads support common uncompressed formats with row alignment.
 
 ## Running the NDK app thread
 
@@ -123,7 +236,7 @@ For a Java APK, the diagnostic runner accepts an ARM64 Android root. Prepare it 
 & build/arm64-probe/Release/megler-arm64-probe.exe --java build/desktop-arm64/app/megler-core.so example.apk build/android9/root-arm64-v8a
 ```
 
-The runner boots the Android VM inside the translated core and reports failures in its host bridge. A fixture should load its ARM64 library with `System.loadLibrary`, assert the JNI result and finish its activity. Pass its success marker as the last argument to require it in the log. Use `--java-frame` to require a rendered frame as well. Use `--java-keyboard` with a fixture that requests the keyboard, checks that committing `olá!` and sending Backspace leaves `olá`, then hides the keyboard and exits. Configure the probe with `-DMEGLER_ARM64_TEST_NATIVE_GFX=ON` to use the player's Windows renderer in the Java keyboard test. With the same option, `--java-text` requires magenta glyph pixels in a presented frame from a fixture that draws text in `0xffff00ff`.
+The runner boots the Android VM inside the translated core and reports failures in its host bridge. A fixture should load its ARM64 library with `System.loadLibrary`, assert the JNI result and finish its activity. Pass its success marker as the last argument to require it in the log. Use `--java-frame` to require a rendered frame as well. Use `--java-keyboard` with a fixture that requests the keyboard, checks that committing `olÃ¡!` and sending Backspace leaves `olÃ¡`, then hides the keyboard and exits. Configure the probe with `-DMEGLER_ARM64_TEST_NATIVE_GFX=ON` to use the player's Windows renderer in the Java keyboard test. With the same option, `--java-text` requires magenta glyph pixels in a presented frame from a fixture that draws text in `0xffff00ff`.
 
 ## Backend choice and integration
 

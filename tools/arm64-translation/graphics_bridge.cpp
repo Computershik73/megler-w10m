@@ -82,10 +82,17 @@ float asFloat(std::uint64_t bits) {
     return std::bit_cast<float>(static_cast<std::uint32_t>(bits));
 }
 
-std::size_t stateValueCount(unsigned pname) {
+// Fixed output widths for GLES 2/3 state, including ANGLE extensions.
+// The driver decides whether the current context supports each query.
+// Binary and compressed format lists are sized separately in bindGles.
+constexpr std::size_t stateValueCount(unsigned pname) {
     switch (pname) {
     case gl_pack_alignment: case gl_unpack_alignment:
     case 0x0d33: // GL_MAX_TEXTURE_SIZE
+    case 0x851c: // GL_MAX_CUBE_MAP_TEXTURE_SIZE
+    case 0x84e8: // GL_MAX_RENDERBUFFER_SIZE
+    case 0x0d50: // GL_SUBPIXEL_BITS
+    case 0x8514: // GL_TEXTURE_BINDING_CUBE_MAP
     case 0x8869: // GL_MAX_VERTEX_ATTRIBS
     case 0x8b4c: case 0x8b4d: case 0x8872: // texture units
     case 0x8dfb: case 0x8dfc: case 0x8dfd: // uniform and varying vectors
@@ -112,7 +119,8 @@ std::size_t stateValueCount(unsigned pname) {
     case 0x9111: // GL_MAX_SERVER_WAIT_TIMEOUT
     case 0x90d3: case 0x90dd: case 0x90de: case 0x90df: // shader storage buffers
     case 0x90ef: case 0x8f43: // indirect dispatch and draw buffers
-    case 0x90eb: case 0x91bf: // compute work group invocations and shared memory size
+    case 0x90eb: // GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS
+    case 0x91bf: // GL_MAX_COMPUTE_WORK_GROUP_SIZE (indexed query, let the driver validate)
     case 0x910e: case 0x910f: case 0x9110: case 0x8e59: // texture samples and sample mask words
     case 0x82d9: case 0x82da: case 0x82e5: // vertex attribute relative offset, binding count and stride limits
     case 0x0b71: case 0x0b72: case 0x0b73: case 0x0b74: // depth test, mask, clear value and function
@@ -121,15 +129,236 @@ std::size_t stateValueCount(unsigned pname) {
     case 0x8037: case 0x8038: case 0x2a00: // polygon offset
     case 0x8ca7: // GL_RENDERBUFFER_BINDING
     case 0x0d52: case 0x0d53: case 0x0d54: case 0x0d55: case 0x0d56: case 0x0d57: // color, depth and stencil bits
+    case 0x0b40: // GL_POLYGON_MODE_NV
+    case 0x0b91: // GL_STENCIL_CLEAR_VALUE
+    case 0x0b92: // GL_STENCIL_FUNC
+    case 0x0b93: // GL_STENCIL_VALUE_MASK
+    case 0x0b94: // GL_STENCIL_FAIL
+    case 0x0b95: // GL_STENCIL_PASS_DEPTH_FAIL
+    case 0x0b96: // GL_STENCIL_PASS_DEPTH_PASS
+    case 0x0b97: // GL_STENCIL_REF
+    case 0x0b98: // GL_STENCIL_WRITEMASK
+    case 0x0bf2: // GL_COLOR_LOGIC_OP
+    case 0x0d32: // GL_MAX_CLIP_DISTANCES_EXT
+    case 0x2a01: // GL_POLYGON_OFFSET_POINT_NV
+    case 0x2a02: // GL_POLYGON_OFFSET_LINE_NV
+    case 0x3000: // GL_CLIP_DISTANCE0_EXT
+    case 0x3001: // GL_CLIP_DISTANCE1_EXT
+    case 0x3002: // GL_CLIP_DISTANCE2_EXT
+    case 0x3003: // GL_CLIP_DISTANCE3_EXT
+    case 0x3004: // GL_CLIP_DISTANCE4_EXT
+    case 0x3005: // GL_CLIP_DISTANCE5_EXT
+    case 0x3006: // GL_CLIP_DISTANCE6_EXT
+    case 0x3007: // GL_CLIP_DISTANCE7_EXT
+    case 0x8009: // GL_BLEND_EQUATION_RGB
+    case 0x806a: // GL_TEXTURE_BINDING_3D
+    case 0x809d: // GL_MULTISAMPLE_EXT
+    case 0x809e: // GL_SAMPLE_ALPHA_TO_COVERAGE
+    case 0x809f: // GL_SAMPLE_ALPHA_TO_ONE_EXT
+    case 0x80a0: // GL_SAMPLE_COVERAGE
+    case 0x80a8: // GL_SAMPLE_BUFFERS
+    case 0x80c8: // GL_BLEND_DST_RGB
+    case 0x80c9: // GL_BLEND_SRC_RGB
+    case 0x80ca: // GL_BLEND_DST_ALPHA
+    case 0x80cb: // GL_BLEND_SRC_ALPHA
+    case 0x80e8: // GL_MAX_ELEMENTS_VERTICES
+    case 0x80e9: // GL_MAX_ELEMENTS_INDICES
+    case 0x8192: // GL_GENERATE_MIPMAP_HINT
+    case 0x821e: // GL_CONTEXT_FLAGS
+    case 0x8221: // GL_PRIMITIVE_RESTART_FOR_PATCHES_SUPPORTED
+    case 0x8242: // GL_DEBUG_OUTPUT_SYNCHRONOUS
+    case 0x8243: // GL_DEBUG_NEXT_LOGGED_MESSAGE_LENGTH
+    case 0x8256: // GL_RESET_NOTIFICATION_STRATEGY_EXT
+    case 0x825e: // GL_LAYER_PROVOKING_VERTEX_EXT
+    case 0x8262: // GL_MAX_COMPUTE_SHARED_MEMORY_SIZE
+    case 0x8263: // GL_MAX_COMPUTE_UNIFORM_COMPONENTS
+    case 0x8264: // GL_MAX_COMPUTE_ATOMIC_COUNTER_BUFFERS
+    case 0x8265: // GL_MAX_COMPUTE_ATOMIC_COUNTERS
+    case 0x8266: // GL_MAX_COMBINED_COMPUTE_UNIFORM_COMPONENTS
+    case 0x826c: // GL_MAX_DEBUG_GROUP_STACK_DEPTH
+    case 0x826d: // GL_DEBUG_GROUP_STACK_DEPTH
+    case 0x826e: // GL_MAX_UNIFORM_LOCATIONS
+    case 0x82e8: // GL_MAX_LABEL_LENGTH
+    case 0x82f9: // GL_MAX_CULL_DISTANCES_EXT
+    case 0x82fa: // GL_MAX_COMBINED_CLIP_AND_CULL_DISTANCES_EXT
+    case 0x84f6: // GL_TEXTURE_BINDING_RECTANGLE_ANGLE
+    case 0x84f8: // GL_MAX_RECTANGLE_TEXTURE_SIZE_ANGLE
+    case 0x84fd: // GL_MAX_TEXTURE_LOD_BIAS
+    case 0x84ff: // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+    case 0x864f: // GL_DEPTH_CLAMP_EXT
+    case 0x8800: // GL_STENCIL_BACK_FUNC
+    case 0x8801: // GL_STENCIL_BACK_FAIL
+    case 0x8802: // GL_STENCIL_BACK_PASS_DEPTH_FAIL
+    case 0x8803: // GL_STENCIL_BACK_PASS_DEPTH_PASS
+    case 0x8826: // GL_DRAW_BUFFER1
+    case 0x8827: // GL_DRAW_BUFFER2
+    case 0x8828: // GL_DRAW_BUFFER3
+    case 0x8829: // GL_DRAW_BUFFER4
+    case 0x882a: // GL_DRAW_BUFFER5
+    case 0x882b: // GL_DRAW_BUFFER6
+    case 0x882c: // GL_DRAW_BUFFER7
+    case 0x882d: // GL_DRAW_BUFFER8
+    case 0x882e: // GL_DRAW_BUFFER9
+    case 0x882f: // GL_DRAW_BUFFER10
+    case 0x8830: // GL_DRAW_BUFFER11
+    case 0x8831: // GL_DRAW_BUFFER12
+    case 0x8832: // GL_DRAW_BUFFER13
+    case 0x8833: // GL_DRAW_BUFFER14
+    case 0x8834: // GL_DRAW_BUFFER15
+    case 0x883d: // GL_BLEND_EQUATION_ALPHA
+    case 0x8864: // GL_QUERY_COUNTER_BITS_EXT
+    case 0x886c: // GL_MAX_TESS_CONTROL_INPUT_COMPONENTS_EXT
+    case 0x886d: // GL_MAX_TESS_EVALUATION_INPUT_COMPONENTS_EXT
+    case 0x88fc: // GL_MAX_DUAL_SOURCE_DRAW_BUFFERS_EXT
+    case 0x8904: // GL_MIN_PROGRAM_TEXEL_OFFSET
+    case 0x8905: // GL_MAX_PROGRAM_TEXEL_OFFSET
+    case 0x8a2b: // GL_MAX_VERTEX_UNIFORM_BLOCKS
+    case 0x8a2c: // GL_MAX_GEOMETRY_UNIFORM_BLOCKS_EXT
+    case 0x8a2d: // GL_MAX_FRAGMENT_UNIFORM_BLOCKS
+    case 0x8a2e: // GL_MAX_COMBINED_UNIFORM_BLOCKS
+    case 0x8a31: // GL_MAX_COMBINED_VERTEX_UNIFORM_COMPONENTS
+    case 0x8a32: // GL_MAX_COMBINED_GEOMETRY_UNIFORM_COMPONENTS_EXT
+    case 0x8a33: // GL_MAX_COMBINED_FRAGMENT_UNIFORM_COMPONENTS
+    case 0x8b49: // GL_MAX_FRAGMENT_UNIFORM_COMPONENTS
+    case 0x8b4a: // GL_MAX_VERTEX_UNIFORM_COMPONENTS
+    case 0x8b4b: // GL_MAX_VARYING_COMPONENTS
+    case 0x8b8b: // GL_FRAGMENT_SHADER_DERIVATIVE_HINT
+    case 0x8c1d: // GL_TEXTURE_BINDING_2D_ARRAY
+    case 0x8c29: // GL_MAX_GEOMETRY_TEXTURE_IMAGE_UNITS_EXT
+    case 0x8c2a: // GL_TEXTURE_BUFFER_BINDING
+    case 0x8c2b: // GL_MAX_TEXTURE_BUFFER_SIZE
+    case 0x8c2c: // GL_TEXTURE_BINDING_BUFFER
+    case 0x8c36: // GL_SAMPLE_SHADING
+    case 0x8c37: // GL_MIN_SAMPLE_SHADING_VALUE
+    case 0x8c80: // GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_COMPONENTS
+    case 0x8c89: // GL_RASTERIZER_DISCARD
+    case 0x8c8a: // GL_MAX_TRANSFORM_FEEDBACK_INTERLEAVED_COMPONENTS
+    case 0x8c8b: // GL_MAX_TRANSFORM_FEEDBACK_SEPARATE_ATTRIBS
+    case 0x8ca3: // GL_STENCIL_BACK_REF
+    case 0x8ca4: // GL_STENCIL_BACK_VALUE_MASK
+    case 0x8ca5: // GL_STENCIL_BACK_WRITEMASK
+    case 0x8d67: // GL_TEXTURE_BINDING_EXTERNAL_OES
+    case 0x8d69: // GL_PRIMITIVE_RESTART_FIXED_INDEX
+    case 0x8db9: // GL_FRAMEBUFFER_SRGB_EXT
+    case 0x8ddf: // GL_MAX_GEOMETRY_UNIFORM_COMPONENTS_EXT
+    case 0x8de0: // GL_MAX_GEOMETRY_OUTPUT_VERTICES_EXT
+    case 0x8de1: // GL_MAX_GEOMETRY_TOTAL_OUTPUT_COMPONENTS_EXT
+    case 0x8dfa: // GL_SHADER_COMPILER
+    case 0x8e1b: // GL_POLYGON_OFFSET_CLAMP_EXT
+    case 0x8e1e: // GL_MAX_COMBINED_TESS_CONTROL_UNIFORM_COMPONENTS_EXT
+    case 0x8e1f: // GL_MAX_COMBINED_TESS_EVALUATION_UNIFORM_COMPONENTS_EXT
+    case 0x8e28: // GL_TIMESTAMP_EXT
+    case 0x8e4f: // GL_PROVOKING_VERTEX_ANGLE
+    case 0x8e51: // GL_SAMPLE_MASK
+    case 0x8e5a: // GL_MAX_GEOMETRY_SHADER_INVOCATIONS_EXT
+    case 0x8e5b: // GL_MIN_FRAGMENT_INTERPOLATION_OFFSET_OES
+    case 0x8e5c: // GL_MAX_FRAGMENT_INTERPOLATION_OFFSET_OES
+    case 0x8e5d: // GL_FRAGMENT_INTERPOLATION_OFFSET_BITS_OES
+    case 0x8e5e: // GL_MIN_PROGRAM_TEXTURE_GATHER_OFFSET
+    case 0x8e5f: // GL_MAX_PROGRAM_TEXTURE_GATHER_OFFSET
+    case 0x8e72: // GL_PATCH_VERTICES
+    case 0x8e7d: // GL_MAX_PATCH_VERTICES_EXT
+    case 0x8e7e: // GL_MAX_TESS_GEN_LEVEL_EXT
+    case 0x8e7f: // GL_MAX_TESS_CONTROL_UNIFORM_COMPONENTS_EXT
+    case 0x8e80: // GL_MAX_TESS_EVALUATION_UNIFORM_COMPONENTS_EXT
+    case 0x8e81: // GL_MAX_TESS_CONTROL_TEXTURE_IMAGE_UNITS_EXT
+    case 0x8e82: // GL_MAX_TESS_EVALUATION_TEXTURE_IMAGE_UNITS_EXT
+    case 0x8e83: // GL_MAX_TESS_CONTROL_OUTPUT_COMPONENTS_EXT
+    case 0x8e84: // GL_MAX_TESS_PATCH_COMPONENTS_EXT
+    case 0x8e85: // GL_MAX_TESS_CONTROL_TOTAL_OUTPUT_COMPONENTS_EXT
+    case 0x8e86: // GL_MAX_TESS_EVALUATION_OUTPUT_COMPONENTS_EXT
+    case 0x8e89: // GL_MAX_TESS_CONTROL_UNIFORM_BLOCKS_EXT
+    case 0x8e8a: // GL_MAX_TESS_EVALUATION_UNIFORM_BLOCKS_EXT
+    case 0x8f36: // GL_COPY_READ_BUFFER_BINDING
+    case 0x8f37: // GL_COPY_WRITE_BUFFER_BINDING
+    case 0x8f38: // GL_MAX_IMAGE_UNITS
+    case 0x8f39: // GL_MAX_COMBINED_SHADER_OUTPUT_RESOURCES
+    case 0x8f65: // GL_FETCH_PER_SAMPLE_ARM
+    case 0x8f66: // GL_FRAGMENT_SHADER_FRAMEBUFFER_FETCH_MRT_ARM
+    case 0x8f6f: // GL_FRAGMENT_SHADING_RATE_NON_TRIVIAL_COMBINERS_SUPPORTED_EXT
+    case 0x8fbb: // GL_GPU_DISJOINT_EXT
+    case 0x900a: // GL_TEXTURE_BINDING_CUBE_MAP_ARRAY
+    case 0x90ca: // GL_MAX_VERTEX_IMAGE_UNIFORMS
+    case 0x90cb: // GL_MAX_TESS_CONTROL_IMAGE_UNIFORMS_EXT
+    case 0x90cc: // GL_MAX_TESS_EVALUATION_IMAGE_UNIFORMS_EXT
+    case 0x90cd: // GL_MAX_GEOMETRY_IMAGE_UNIFORMS_EXT
+    case 0x90ce: // GL_MAX_FRAGMENT_IMAGE_UNIFORMS
+    case 0x90cf: // GL_MAX_COMBINED_IMAGE_UNIFORMS
+    case 0x90d6: // GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS
+    case 0x90d7: // GL_MAX_GEOMETRY_SHADER_STORAGE_BLOCKS_EXT
+    case 0x90d8: // GL_MAX_TESS_CONTROL_SHADER_STORAGE_BLOCKS_EXT
+    case 0x90d9: // GL_MAX_TESS_EVALUATION_SHADER_STORAGE_BLOCKS_EXT
+    case 0x90da: // GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS
+    case 0x90db: // GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS
+    case 0x90dc: // GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS
+    case 0x90f3: // GL_CONTEXT_ROBUST_ACCESS_EXT
+    case 0x9104: // GL_TEXTURE_BINDING_2D_MULTISAMPLE
+    case 0x9105: // GL_TEXTURE_BINDING_2D_MULTISAMPLE_ARRAY
+    case 0x9122: // GL_MAX_VERTEX_OUTPUT_COMPONENTS
+    case 0x9123: // GL_MAX_GEOMETRY_INPUT_COMPONENTS_EXT
+    case 0x9124: // GL_MAX_GEOMETRY_OUTPUT_COMPONENTS_EXT
+    case 0x9125: // GL_MAX_FRAGMENT_INPUT_COMPONENTS
+    case 0x9143: // GL_MAX_DEBUG_MESSAGE_LENGTH
+    case 0x9144: // GL_MAX_DEBUG_LOGGED_MESSAGES
+    case 0x9145: // GL_DEBUG_LOGGED_MESSAGES
+    case 0x919f: // GL_TEXTURE_BUFFER_OFFSET_ALIGNMENT
+    case 0x91b0: // GL_MAX_SHADER_COMPILER_THREADS_KHR
+    case 0x91bb: // GL_MAX_COMPUTE_UNIFORM_BLOCKS
+    case 0x91bc: // GL_MAX_COMPUTE_TEXTURE_IMAGE_UNITS
+    case 0x91bd: // GL_MAX_COMPUTE_IMAGE_UNIFORMS
+    case 0x9244: // GL_BIND_GENERATES_RESOURCE_CHROMIUM
+    case 0x9285: // GL_BLEND_ADVANCED_COHERENT_KHR
+    case 0x92c1: // GL_ATOMIC_COUNTER_BUFFER_BINDING
+    case 0x92cc: // GL_MAX_VERTEX_ATOMIC_COUNTER_BUFFERS
+    case 0x92cd: // GL_MAX_TESS_CONTROL_ATOMIC_COUNTER_BUFFERS_EXT
+    case 0x92ce: // GL_MAX_TESS_EVALUATION_ATOMIC_COUNTER_BUFFERS_EXT
+    case 0x92cf: // GL_MAX_GEOMETRY_ATOMIC_COUNTER_BUFFERS_EXT
+    case 0x92d0: // GL_MAX_FRAGMENT_ATOMIC_COUNTER_BUFFERS
+    case 0x92d1: // GL_MAX_COMBINED_ATOMIC_COUNTER_BUFFERS
+    case 0x92d2: // GL_MAX_VERTEX_ATOMIC_COUNTERS
+    case 0x92d3: // GL_MAX_TESS_CONTROL_ATOMIC_COUNTERS_EXT
+    case 0x92d4: // GL_MAX_TESS_EVALUATION_ATOMIC_COUNTERS_EXT
+    case 0x92d5: // GL_MAX_GEOMETRY_ATOMIC_COUNTERS_EXT
+    case 0x92d6: // GL_MAX_FRAGMENT_ATOMIC_COUNTERS
+    case 0x92d7: // GL_MAX_COMBINED_ATOMIC_COUNTERS
+    case 0x92d8: // GL_MAX_ATOMIC_COUNTER_BUFFER_SIZE
+    case 0x92dc: // GL_MAX_ATOMIC_COUNTER_BUFFER_BINDINGS
+    case 0x92e0: // GL_DEBUG_OUTPUT
+    case 0x9315: // GL_MAX_FRAMEBUFFER_WIDTH
+    case 0x9316: // GL_MAX_FRAMEBUFFER_HEIGHT
+    case 0x9317: // GL_MAX_FRAMEBUFFER_LAYERS_EXT
+    case 0x9318: // GL_MAX_FRAMEBUFFER_SAMPLES
+    case 0x9332: // GL_COVERAGE_MODULATION_CHROMIUM
+    case 0x935c: // GL_CLIP_ORIGIN_EXT
+    case 0x935d: // GL_CLIP_DEPTH_MODE_EXT
+    case 0x9382: // GL_MULTISAMPLE_LINE_WIDTH_GRANULARITY
+    case 0x93a9: // GL_NUM_REQUESTABLE_EXTENSIONS_ANGLE
+    case 0x93aa: // GL_CLIENT_ARRAYS_ANGLE
+    case 0x93ab: // GL_ROBUST_RESOURCE_INITIALIZATION_ANGLE
+    case 0x93ac: // GL_PROGRAM_CACHE_ENABLED_ANGLE
+    case 0x9631: // GL_MAX_VIEWS_OVR
+    case 0x96a4: // GL_SHADING_RATE_QCOM
+    case 0x96b9: // GL_ROBUST_FRAGMENT_SHADER_OUTPUT_ANGLE
+    case 0x96d0: // GL_SHADING_RATE_EXT
+    case 0x96e0: // GL_MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE
+    case 0x96e1: // GL_MAX_COMBINED_DRAW_BUFFERS_AND_PIXEL_LOCAL_STORAGE_PLANES_ANGLE
+    case 0x96e2: // GL_PIXEL_LOCAL_STORAGE_ACTIVE_PLANES_ANGLE
         return 1;
+    case 0x9381: // GL_MULTISAMPLE_LINE_WIDTH_RANGE
     case 0x0b70: case 0x0d3a: case 0x846d: case 0x846e: // depth range, max viewport dimensions, point/line ranges
         return 2;
     case 0x0ba2: case 0x0c10: case 0x0c22: case 0x0c23: case 0x8005: // viewport, scissor, clear color, color mask, blend color
         return 4;
+    case 0x92be: // GL_PRIMITIVE_BOUNDING_BOX
+        return 8;
     default:
         return 0;
     }
 }
+
+static_assert(stateValueCount(34076) == 1 && stateValueCount(0x9381) == 2 &&
+              stateValueCount(0x0ba2) == 4 && stateValueCount(0x92be) == 8 &&
+              stateValueCount(0x86a3) == 0);
 
 } // namespace
 
@@ -142,6 +371,18 @@ GraphicsBridge::GraphicsBridge(GuestMemory& memory, GuestImports& imports, const
     bindTextures();
     bindVertexArrays();
     bindBufferMapping();
+    // Some Unity loaders try alternate spellings for the same function slot.
+    // Reuse the checked guest thunk, never the address of a host function.
+    const auto alias = [this](const char* name, const char* implementation) {
+        if (const auto it = symbols.find(implementation); it != symbols.end()) {
+            const Symbol entry = it->second;
+            symbols.try_emplace(name, entry);
+        }
+    };
+    alias("glUnmapBufferEXT", "glUnmapBufferOES");
+    alias("glUnmapBufferEXT", "glUnmapBuffer");
+    alias("glGetQueryObjectui64vNV", "glGetQueryObjectui64vEXT");
+    alias("glTexPageCommitmentARB", "glTexPageCommitmentEXT");
     imports.bind("mg_dl_open", [this](const auto& a) -> Address {
         const auto name = this->core.readString(a[0]);
         if (name == libraryName(egl))
@@ -183,6 +424,12 @@ GraphicsBridge::GraphicsBridge(GuestMemory& memory, GuestImports& imports, const
     // (So a video's picture for a page goes through the memory.)
     imports.bind("mg_host_d3d11_shared_texture", [](const auto&) -> Address { return 0; });
     imports.bind("mg_host_d3d11_texture_free", [](const auto&) -> Address { return 0; });
+    // Before EGL supplies an actual device, let ANGLE select the feature
+    // level. The device-specific query below reports its negotiated level.
+    imports.bind("mg_host_d3d11_hardware_level", [](const auto&) { return 0; });
+    // GPU budget telemetry is optional. The guest cannot query a DXGI
+    // device directly with its opaque handle.
+    imports.bind("mg_host_gpu_memory", [](const auto&) { return false; });
 }
 
 void GraphicsBridge::enableWindowTargets() {
@@ -294,8 +541,72 @@ Address GraphicsBridge::copyString(const char* string) {
 bool GraphicsBridge::hasExtensionSupport(std::string_view name) const {
     // Only gate families with explicit bridge entry points. Format and shader
     // extensions can use the commands already present in the base API.
-    struct Requirement { std::string_view extension; const char* calls[7]; };
+    struct Requirement { std::string_view extension; const char* calls[11]; };
     static constexpr Requirement requirements[] = {
+        {"EGL_ANDROID_get_frame_timestamps", {"eglGetNextFrameIdANDROID", "eglGetFrameTimestampsANDROID",
+            "eglGetFrameTimestampSupportedANDROID"}},
+        {"EGL_ANDROID_presentation_time", {"eglPresentationTimeANDROID"}},
+        {"GL_EXT_direct_state_access", {"glGetTextureParameteriv"}},
+        {"GL_EXT_discard_framebuffer", {"glDiscardFramebufferEXT"}},
+        {"GL_EXT_texture_storage", {"glTexStorage2DEXT", "glTexStorage3DEXT"}},
+        {"GL_EXT_sparse_texture", {"glTexPageCommitmentEXT"}},
+        {"GL_EXT_texture_buffer", {"glTexBufferEXT", "glTexBufferRangeEXT"}},
+        {"GL_OES_texture_buffer", {"glTexBufferOES", "glTexBufferRangeOES"}},
+        {"GL_OES_mapbuffer", {"glMapBufferOES", "glUnmapBufferOES", "glGetBufferPointervOES"}},
+        {"GL_OES_texture_3D", {"glTexImage3DOES", "glTexSubImage3DOES", "glFramebufferTexture3DOES"}},
+        {"GL_OES_texture_storage_multisample_2d_array", {"glTexStorage3DMultisampleOES"}},
+        {"GL_NV_timer_query", {"glGetQueryObjectui64vNV"}},
+        {"GL_NV_draw_buffers", {"glDrawBuffersNV"}},
+        {"GL_NV_read_buffer", {"glReadBufferNV"}},
+        {"GL_NV_framebuffer_multisample", {"glRenderbufferStorageMultisampleNV"}},
+        {"GL_NV_framebuffer_blit", {"glBlitFramebufferNV"}},
+        {"GL_ANGLE_framebuffer_blit", {"glBlitFramebufferANGLE"}},
+        {"GL_ANGLE_framebuffer_multisample", {"glRenderbufferStorageMultisampleANGLE"}},
+        {"GL_APPLE_framebuffer_multisample", {"glRenderbufferStorageMultisampleAPPLE",
+            "glResolveMultisampleFramebufferAPPLE"}},
+        {"GL_OVR_multiview", {"glFramebufferTextureMultiviewOVR"}},
+        {"GL_OVR_multiview2", {"glFramebufferTextureMultiviewOVR"}},
+        {"GL_OVR_multiview_multisampled_render_to_texture", {"glFramebufferTextureMultisampleMultiviewOVR"}},
+        {"GL_EXT_multisampled_render_to_texture", {"glFramebufferTexture2DMultisampleEXT",
+            "glRenderbufferStorageMultisampleEXT"}},
+        {"GL_IMG_multisampled_render_to_texture", {"glFramebufferTexture2DMultisampleIMG",
+            "glRenderbufferStorageMultisampleIMG"}},
+        {"GL_EXT_multisampled_render_to_texture2", {"glFramebufferTexture2DMultisampleEXT",
+            "glRenderbufferStorageMultisampleEXT"}},
+        {"GL_KHR_blend_equation_advanced", {"glBlendBarrierKHR"}},
+        {"GL_KHR_blend_equation_advanced_coherent", {"glBlendBarrierKHR"}},
+        {"GL_NV_blend_equation_advanced", {"glBlendBarrierNV"}},
+        {"GL_NV_blend_equation_advanced_coherent", {"glBlendBarrierNV"}},
+        {"GL_OES_geometry_shader", {"glFramebufferTextureOES"}},
+        {"GL_OES_tessellation_shader", {"glPatchParameteriOES"}},
+        {"GL_OES_copy_image", {"glCopyImageSubDataOES"}},
+        {"GL_OES_texture_view", {"glTextureViewOES"}},
+        {"GL_OES_draw_elements_base_vertex", {"glDrawElementsBaseVertexOES", "glDrawElementsInstancedBaseVertexOES",
+            "glDrawRangeElementsBaseVertexOES"}},
+        {"GL_OES_draw_buffers_indexed", {"glBlendEquationiOES", "glBlendEquationSeparateiOES", "glBlendFunciOES",
+            "glBlendFuncSeparateiOES",
+            "glEnableiOES",
+            "glDisableiOES",
+            "glIsEnablediOES",
+            "glColorMaskiOES"}},
+        {"GL_EXT_geometry_shader", {"glFramebufferTextureEXT"}},
+        {"GL_EXT_tessellation_shader", {"glPatchParameteriEXT"}},
+        {"GL_EXT_copy_image", {"glCopyImageSubDataEXT"}},
+        {"GL_EXT_texture_view", {"glTextureViewEXT"}},
+        {"GL_EXT_draw_elements_base_vertex", {"glDrawElementsBaseVertexEXT", "glDrawElementsInstancedBaseVertexEXT",
+            "glDrawRangeElementsBaseVertexEXT"}},
+        {"GL_EXT_draw_buffers_indexed", {"glBlendEquationiEXT", "glBlendEquationSeparateiEXT", "glBlendFunciEXT",
+            "glBlendFuncSeparateiEXT",
+            "glEnableiEXT",
+            "glDisableiEXT",
+            "glIsEnablediEXT",
+            "glColorMaskiEXT"}},
+        // Unity can call a label setter based on the extension string alone.
+        {"GL_EXT_debug_label", {"glLabelObjectEXT", "glGetObjectLabelEXT"}},
+        {"GL_EXT_debug_marker", {"glPushGroupMarkerEXT", "glPopGroupMarkerEXT", "glInsertEventMarkerEXT"}},
+        // A native debug callback cannot call an ARM64 function pointer directly.
+        {"GL_KHR_debug", {"glObjectLabelKHR", "glGetObjectLabelKHR", "glDebugMessageCallbackKHR",
+                          "glPushDebugGroupKHR", "glPopDebugGroupKHR"}},
         {"EGL_KHR_fence_sync", {"eglCreateSyncKHR", "eglDestroySyncKHR", "eglClientWaitSyncKHR", "eglGetSyncAttribKHR"}},
         {"EGL_KHR_wait_sync", {"eglCreateSyncKHR", "eglWaitSyncKHR"}},
         {"EGL_KHR_image", {"eglCreateImageKHR", "eglDestroyImageKHR"}},
@@ -310,7 +621,10 @@ bool GraphicsBridge::hasExtensionSupport(std::string_view name) const {
         {"GL_OES_EGL_image_external_essl3", {"glEGLImageTargetTexture2DOES"}},
         {"GL_OES_vertex_array_object", {"glGenVertexArraysOES", "glBindVertexArrayOES", "glDeleteVertexArraysOES", "glIsVertexArrayOES"}},
         {"GL_OES_get_program_binary", {"glGetProgramBinaryOES", "glProgramBinaryOES"}},
-        {"GL_EXT_disjoint_timer_query", {"glGenQueriesEXT", "glBeginQueryEXT", "glEndQueryEXT", "glGetQueryObjectui64vEXT", "glQueryCounterEXT"}},
+        {"GL_EXT_disjoint_timer_query", {"glGenQueriesEXT", "glDeleteQueriesEXT", "glIsQueryEXT",
+                                         "glBeginQueryEXT", "glEndQueryEXT", "glQueryCounterEXT", "glGetQueryivEXT",
+                                         "glGetQueryObjectivEXT", "glGetQueryObjectuivEXT",
+                                         "glGetQueryObjecti64vEXT", "glGetQueryObjectui64vEXT"}},
         {"GL_EXT_occlusion_query_boolean", {"glGenQueriesEXT", "glDeleteQueriesEXT", "glIsQueryEXT",
                                              "glBeginQueryEXT", "glEndQueryEXT", "glGetQueryivEXT", "glGetQueryObjectuivEXT"}},
         {"GL_EXT_map_buffer_range", {"glMapBufferRangeEXT", "glFlushMappedBufferRangeEXT"}},
@@ -939,7 +1253,7 @@ void GraphicsBridge::bindGles() {
             auto* output = memory.writable(a[1], count * sizeof(T));
             if (!output)
                 throw std::runtime_error("invalid GLES state result buffer");
-            std::array<T, 4> local{};
+            std::array<T, 8> local{};
             std::vector<T> formats(count > local.size() ? count : 0);
             auto* values = formats.empty() ? local.data() : formats.data();
             std::memcpy(values, output, count * sizeof(T));
@@ -1017,13 +1331,14 @@ void GraphicsBridge::bindGles() {
             fn(static_cast<unsigned>(a[0]));
             return 0;
         });
-    bind<void (*)(unsigned)>(gles, "glReadBuffer", [this](auto fn, const auto& a) {
-        auto name = static_cast<unsigned>(a[0]);
-        if (name == 0x0405 && offscreenBound(0x8ca8))
-            name = 0x8ce0; // GL_BACK maps to the first color attachment.
-        fn(name);
-        return 0;
-    });
+    for (auto entry : {"glReadBuffer", "glReadBufferNV"})
+        bind<void (*)(unsigned)>(gles, entry, [this](auto fn, const auto& a) {
+            auto name = static_cast<unsigned>(a[0]);
+            if (name == 0x0405 && offscreenBound(0x8ca8))
+                name = 0x8ce0; // GL_BACK maps to the first color attachment.
+            fn(name);
+            return 0;
+        });
     bind<void (*)(int, int, int, int)>(gles, "glScissor", [](auto fn, const auto& a) {
         fn(integer(a[0]), integer(a[1]), integer(a[2]), integer(a[3]));
         return 0;
@@ -1205,6 +1520,85 @@ void GraphicsBridge::bindProgrammableGles() {
             }(std::index_sequence_for<Arg...>{});
         });
     };
+    // AAPCS64 places scalar arguments after x7 in eight-byte stack slots.
+    const auto longCall = [this]<class... Arg>(const char* name, void (*)(Arg...)) {
+        bindStack<void (*)(Arg...)>(gles, name, [this](auto fn, const HostArguments& args, Address sp) {
+            const auto arg = [&](unsigned i) { return i < 8 ? args[i] : stackArgument(sp, i - 8); };
+            [&]<std::size_t... I>(std::index_sequence<I...>) {
+                fn(static_cast<Arg>(arg(I))...);
+            }(std::index_sequence_for<Arg...>{});
+            return 0;
+        });
+    };
+    using CopyImage = void (*)(unsigned, unsigned, int, int, int, int, unsigned, unsigned, int, int, int, int, int, int, int);
+    for (auto name : {"glCopyImageSubData", "glCopyImageSubDataEXT", "glCopyImageSubDataOES"})
+        longCall(name, static_cast<CopyImage>(nullptr));
+    longCall("glTexPageCommitmentEXT", static_cast<void (*)(unsigned, int, int, int, int, int, int, int, unsigned char)>(nullptr));
+
+    // Protect the backing framebuffer just as glFramebufferTexture2D does.
+    const auto attach = [this]<class... Arg>(const char* name, void (*)(Arg...)) {
+        static_assert(sizeof...(Arg) <= 8);
+        bind<void (*)(Arg...)>(gles, name, [this](auto fn, const HostArguments& args) {
+            if (offscreenBound(static_cast<unsigned>(args[0]))) {
+                gl_error = 0x0502;
+                return 0;
+            }
+            [&]<std::size_t... I>(std::index_sequence<I...>) {
+                fn(static_cast<Arg>(args[I])...);
+            }(std::index_sequence_for<Arg...>{});
+            return 0;
+        });
+    };
+    for (auto name : {"glFramebufferTexture", "glFramebufferTextureEXT", "glFramebufferTextureOES"})
+        attach(name, static_cast<void (*)(unsigned, unsigned, unsigned, int)>(nullptr));
+    for (auto name : {"glFramebufferTexture3D", "glFramebufferTexture3DOES", "glFramebufferTexture2DMultisampleEXT", "glFramebufferTexture2DMultisampleIMG"})
+        attach(name, static_cast<void (*)(unsigned, unsigned, unsigned, unsigned, int, int)>(nullptr));
+    // Unity's desktop spelling takes an explicit texture target before the
+    // texture name. ES 3 attaches a 3D slice with glFramebufferTextureLayer.
+    if (!symbols.contains("glFramebufferTexture3D")) {
+        using Layer = void (*)(unsigned, unsigned, unsigned, int, int);
+        if (auto layer = reinterpret_cast<Layer>(nativeSymbol(gles, "glFramebufferTextureLayer"))) {
+            const auto thunk = imports.resolve("glFramebufferTexture3D");
+            imports.bind("glFramebufferTexture3D", [this, layer](const auto& a) {
+                const auto target = static_cast<unsigned>(a[0]);
+                if (offscreenBound(target))
+                    gl_error = 0x0502;
+                else if (a[3] && static_cast<unsigned>(a[2]) != 0x806f) // GL_TEXTURE_3D
+                    gl_error = 0x0500;
+                else
+                    layer(target, static_cast<unsigned>(a[1]), static_cast<unsigned>(a[3]), integer(a[4]), integer(a[5]));
+                return 0;
+            });
+            symbols.emplace("glFramebufferTexture3D", Symbol{gles, thunk});
+        }
+    }
+    attach("glFramebufferTextureMultiviewOVR", static_cast<void (*)(unsigned, unsigned, unsigned, int, int, int)>(nullptr));
+    attach("glFramebufferTextureMultisampleMultiviewOVR",
+           static_cast<void (*)(unsigned, unsigned, unsigned, int, int, int, int)>(nullptr));
+    for (auto name : {"glBlendBarrier", "glBlendBarrierKHR", "glBlendBarrierNV", "glResolveMultisampleFramebufferAPPLE"})
+        scalar(name, static_cast<void (*)()>(nullptr));
+    for (auto name : {"glPatchParameteri", "glPatchParameteriEXT", "glPatchParameteriOES"})
+        scalar(name, static_cast<void (*)(unsigned, int)>(nullptr));
+    for (auto name : {"glTexBufferRange", "glTexBufferRangeEXT", "glTexBufferRangeOES"})
+        scalar(name, static_cast<void (*)(unsigned, unsigned, unsigned, std::ptrdiff_t, std::ptrdiff_t)>(nullptr));
+    for (auto name : {"glTexBuffer", "glTexBufferEXT", "glTexBufferOES"})
+        scalar(name, static_cast<void (*)(unsigned, unsigned, unsigned)>(nullptr));
+    for (auto name : {"glTextureView", "glTextureViewEXT", "glTextureViewOES"})
+        scalar(name, static_cast<void (*)(unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned)>(nullptr));
+    for (auto name : {"glTexStorage3DMultisample", "glTexStorage3DMultisampleOES"})
+        scalar(name, static_cast<void (*)(unsigned, int, unsigned, int, int, int, unsigned char)>(nullptr));
+    for (auto name : {"glBlendEquationi", "glBlendEquationiEXT", "glBlendEquationiOES",
+                      "glEnablei", "glEnableiEXT", "glEnableiOES", "glDisablei", "glDisableiEXT", "glDisableiOES"})
+        scalar(name, static_cast<void (*)(unsigned, unsigned)>(nullptr));
+    for (auto name : {"glIsEnabledi", "glIsEnablediEXT", "glIsEnablediOES"})
+        scalar(name, static_cast<unsigned char (*)(unsigned, unsigned)>(nullptr));
+    for (auto name : {"glBlendEquationSeparatei", "glBlendEquationSeparateiEXT", "glBlendEquationSeparateiOES",
+                      "glBlendFunci", "glBlendFunciEXT", "glBlendFunciOES"})
+        scalar(name, static_cast<void (*)(unsigned, unsigned, unsigned)>(nullptr));
+    for (auto name : {"glBlendFuncSeparatei", "glBlendFuncSeparateiEXT", "glBlendFuncSeparateiOES"})
+        scalar(name, static_cast<void (*)(unsigned, unsigned, unsigned, unsigned, unsigned)>(nullptr));
+    for (auto name : {"glColorMaski", "glColorMaskiEXT", "glColorMaskiOES"})
+        scalar(name, static_cast<void (*)(unsigned, unsigned char, unsigned char, unsigned char, unsigned char)>(nullptr));
     scalar("glCreateShader", static_cast<unsigned (*)(unsigned)>(nullptr));
     scalar("glCreateProgram", static_cast<unsigned (*)()>(nullptr));
     for (const char* name : {"glGetGraphicsResetStatus", "glGetGraphicsResetStatusKHR", "glGetGraphicsResetStatusEXT"})
@@ -1222,7 +1616,7 @@ void GraphicsBridge::bindProgrammableGles() {
     scalar("glUniform4ui", static_cast<void (*)(int, unsigned, unsigned, unsigned, unsigned)>(nullptr));
     scalar("glCopyBufferSubData",
            static_cast<void (*)(unsigned, unsigned, std::ptrdiff_t, std::ptrdiff_t, std::ptrdiff_t)>(nullptr));
-    for (const char* name : {"glBindSampler", "glBeginQuery", "glBeginQueryEXT", "glBindTransformFeedback"})
+    for (const char* name : {"glBindSampler", "glBeginQuery", "glBeginQueryEXT", "glQueryCounterEXT", "glBindTransformFeedback"})
         scalar(name, static_cast<void (*)(unsigned, unsigned)>(nullptr));
     for (const char* name : {"glEndQuery", "glEndQueryEXT", "glBeginTransformFeedback"})
         scalar(name, static_cast<void (*)(unsigned)>(nullptr));
@@ -1305,15 +1699,24 @@ void GraphicsBridge::bindProgrammableGles() {
                 fn(target, static_cast<unsigned>(a[1]), static_cast<unsigned>(a[2]), static_cast<unsigned>(a[3]), integer(a[4]));
             return 0;
         });
-    scalar("glTexStorage2D", static_cast<void (*)(unsigned, int, unsigned, int, int)>(nullptr));
+    for (auto name : {"glTexStorage2D", "glTexStorage2DEXT"})
+        scalar(name, static_cast<void (*)(unsigned, int, unsigned, int, int)>(nullptr));
     scalar("glTexStorage2DMultisample", static_cast<void (*)(unsigned, int, unsigned, int, int, unsigned char)>(nullptr));
+    scalar("glTexImage2DMultisample", static_cast<void (*)(unsigned, int, unsigned, int, int, unsigned char)>(nullptr));
+    // ES has only immutable multisample storage. Unity allocates a fresh
+    // texture here. Reallocation and unsupported contexts retain driver errors.
+    if (const auto it = symbols.find("glTexStorage2DMultisample"); it != symbols.end()) {
+        const Symbol storage = it->second;
+        symbols.try_emplace("glTexImage2DMultisample", storage);
+    }
     scalar("glSampleMaski", static_cast<void (*)(unsigned, unsigned)>(nullptr));
     scalar("glBindVertexBuffer", static_cast<void (*)(unsigned, unsigned, std::ptrdiff_t, int)>(nullptr));
     scalar("glVertexAttribFormat", static_cast<void (*)(unsigned, int, unsigned, unsigned char, unsigned)>(nullptr));
     scalar("glVertexAttribIFormat", static_cast<void (*)(unsigned, int, unsigned, unsigned)>(nullptr));
     scalar("glVertexAttribBinding", static_cast<void (*)(unsigned, unsigned)>(nullptr));
     scalar("glVertexBindingDivisor", static_cast<void (*)(unsigned, unsigned)>(nullptr));
-    scalar("glTexStorage3D", static_cast<void (*)(unsigned, int, unsigned, int, int, int)>(nullptr));
+    for (auto name : {"glTexStorage3D", "glTexStorage3DEXT"})
+        scalar(name, static_cast<void (*)(unsigned, int, unsigned, int, int, int)>(nullptr));
     bind<void (*)(unsigned, unsigned, unsigned, int, int)>(
         gles, "glFramebufferTextureLayer", [this](auto fn, const auto& a) {
             const auto target = static_cast<unsigned>(a[0]);
@@ -1323,34 +1726,37 @@ void GraphicsBridge::bindProgrammableGles() {
                 fn(target, static_cast<unsigned>(a[1]), static_cast<unsigned>(a[2]), integer(a[3]), integer(a[4]));
             return 0;
         });
-    scalar("glRenderbufferStorageMultisample", static_cast<void (*)(unsigned, int, unsigned, int, int)>(nullptr));
+    for (auto name : {"glRenderbufferStorageMultisample", "glRenderbufferStorageMultisampleEXT", "glRenderbufferStorageMultisampleIMG", "glRenderbufferStorageMultisampleNV", "glRenderbufferStorageMultisampleAPPLE", "glRenderbufferStorageMultisampleANGLE"})
+        scalar(name, static_cast<void (*)(unsigned, int, unsigned, int, int)>(nullptr));
     scalar("glBlendFuncSeparate", static_cast<void (*)(unsigned, unsigned, unsigned, unsigned)>(nullptr));
     scalar("glBlendEquationSeparate", static_cast<void (*)(unsigned, unsigned)>(nullptr));
     scalar("glStencilMaskSeparate", static_cast<void (*)(unsigned, unsigned)>(nullptr));
 
-    bind<void (*)(int, const unsigned*)>(gles, "glDrawBuffers", [this](auto fn, const auto& a) {
-        const int count = integer(a[0]);
-        if (count < 0 || count > 64)
-            throw std::runtime_error("invalid GLES draw buffer count");
-        std::array<unsigned, 64> buffers;
-        if (count)
-            std::memcpy(buffers.data(), readable(a[1], count * sizeof(unsigned)), count * sizeof(unsigned));
-        if (count && buffers[0] == 0x0405 && offscreenBound(0x8ca9))
-            buffers[0] = 0x8ce0;
-        fn(count, count ? buffers.data() : nullptr);
-        return 0;
-    });
-    bindStack<void (*)(int, int, int, int, int, int, int, int, unsigned, unsigned)>(
-        gles, "glBlitFramebuffer", [this](auto fn, const auto& a, Address stack) {
-            const auto mask = memory.read<Address>(stack);
-            const auto filter = memory.read<Address>(stack + sizeof(Address));
-            if (!mask || !filter)
-                throw std::runtime_error("invalid GLES blit arguments");
-            fn(integer(a[0]), integer(a[1]), integer(a[2]), integer(a[3]),
-               integer(a[4]), integer(a[5]), integer(a[6]), integer(a[7]),
-               static_cast<unsigned>(*mask), static_cast<unsigned>(*filter));
+    for (auto entry : {"glDrawBuffers", "glDrawBuffersEXT", "glDrawBuffersNV"})
+        bind<void (*)(int, const unsigned*)>(gles, entry, [this](auto fn, const auto& a) {
+            const int count = integer(a[0]);
+            if (count < 0 || count > 64)
+                throw std::runtime_error("invalid GLES draw buffer count");
+            std::array<unsigned, 64> buffers;
+            if (count)
+                std::memcpy(buffers.data(), readable(a[1], count * sizeof(unsigned)), count * sizeof(unsigned));
+            if (count && buffers[0] == 0x0405 && offscreenBound(0x8ca9))
+                buffers[0] = 0x8ce0;
+            fn(count, count ? buffers.data() : nullptr);
             return 0;
         });
+    for (auto entry : {"glBlitFramebuffer", "glBlitFramebufferNV", "glBlitFramebufferANGLE"})
+        bindStack<void (*)(int, int, int, int, int, int, int, int, unsigned, unsigned)>(
+            gles, entry, [this](auto fn, const auto& a, Address stack) {
+                const auto mask = memory.read<Address>(stack);
+                const auto filter = memory.read<Address>(stack + sizeof(Address));
+                if (!mask || !filter)
+                    throw std::runtime_error("invalid GLES blit arguments");
+                fn(integer(a[0]), integer(a[1]), integer(a[2]), integer(a[3]),
+                   integer(a[4]), integer(a[5]), integer(a[6]), integer(a[7]),
+                   static_cast<unsigned>(*mask), static_cast<unsigned>(*filter));
+                return 0;
+            });
     scalar("glActiveTexture", static_cast<void (*)(unsigned)>(nullptr));
     scalar("glBindTexture", static_cast<void (*)(unsigned, unsigned)>(nullptr));
     scalar("glTexParameteri", static_cast<void (*)(unsigned, unsigned, int)>(nullptr));
@@ -1445,6 +1851,76 @@ void GraphicsBridge::bindProgrammableGles() {
             int written = 0;
             fn(static_cast<unsigned>(a[0]), capacity, &written, log);
             putInt(a[2], written);
+            return 0;
+        });
+    // EXT uses zero for a terminated string. Core and KHR use negative lengths.
+    // Keep a host copy so even a terminated string crossing guest pages is validated.
+    const auto debugText = [this](Address address, int length, bool ext) -> std::string {
+        if (!address || (ext && length < 0)) return {};
+        if (ext ? length == 0 : length < 0)
+            return core.readString(address, max_log_size);
+        if (!length) return {};
+        if (static_cast<Address>(length) > max_log_size)
+            throw std::runtime_error("invalid GLES debug text length");
+        return std::string(reinterpret_cast<const char*>(readable(address, length)), length);
+    };
+    for (auto name : {"glPushDebugGroup", "glPushDebugGroupKHR"})
+        bind<void (*)(unsigned, unsigned, int, const char*)>(gles, name, [debugText](auto fn, const auto& a) {
+            const int length = integer(a[2]);
+            const auto text = debugText(a[3], length, false);
+            fn(static_cast<unsigned>(a[0]), static_cast<unsigned>(a[1]), length, text.c_str());
+            return 0;
+        });
+    for (auto name : {"glPopDebugGroup", "glPopDebugGroupKHR"})
+        scalar(name, static_cast<void (*)()>(nullptr));
+    for (auto name : {"glDebugMessageInsert", "glDebugMessageInsertKHR"})
+        bind<void (*)(unsigned, unsigned, unsigned, unsigned, int, const char*)>(
+            gles, name, [debugText](auto fn, const auto& a) {
+                const int length = integer(a[4]);
+                const auto text = debugText(a[5], length, false);
+                fn(static_cast<unsigned>(a[0]), static_cast<unsigned>(a[1]), static_cast<unsigned>(a[2]),
+                   static_cast<unsigned>(a[3]), length, text.c_str());
+                return 0;
+            });
+    for (auto name : {"glDebugMessageControl", "glDebugMessageControlKHR"})
+        bind<void (*)(unsigned, unsigned, unsigned, int, const unsigned*, unsigned char)>(
+            gles, name, [this](auto fn, const auto& a) {
+                const int count = integer(a[3]);
+                if (count > 0 && (a[4] % alignof(unsigned) || Address(count) > max_buffer_upload / sizeof(unsigned)))
+                    throw std::runtime_error("invalid GLES debug message IDs");
+                const auto* ids = count > 0 ? reinterpret_cast<const unsigned*>(readable(a[4], Address(count) * sizeof(unsigned))) : nullptr;
+                fn(static_cast<unsigned>(a[0]), static_cast<unsigned>(a[1]), static_cast<unsigned>(a[2]),
+                   count, ids, static_cast<unsigned char>(a[5]));
+                return 0;
+            });
+    for (const char* name : {"glObjectLabel", "glObjectLabelKHR", "glLabelObjectEXT"}) {
+        const bool ext = std::string_view(name) == "glLabelObjectEXT";
+        bind<void (*)(unsigned, unsigned, int, const char*)>(gles, name, [debugText, ext](auto fn, const auto& a) {
+            const int length = integer(a[2]);
+            const auto text = debugText(a[3], length, ext);
+            fn(static_cast<unsigned>(a[0]), static_cast<unsigned>(a[1]), length, a[3] ? text.c_str() : nullptr);
+            return 0;
+        });
+    }
+    for (const char* name : {"glInsertEventMarkerEXT", "glPushGroupMarkerEXT"})
+        bind<void (*)(int, const char*)>(gles, name, [debugText](auto fn, const auto& a) {
+            const int length = integer(a[0]);
+            const auto text = debugText(a[1], length, true);
+            fn(length, a[1] ? text.c_str() : nullptr);
+            return 0;
+        });
+    scalar("glPopGroupMarkerEXT", static_cast<void (*)()>(nullptr));
+    for (const char* name : {"glGetObjectLabel", "glGetObjectLabelKHR", "glGetObjectLabelEXT"})
+        bind<void (*)(unsigned, unsigned, int, int*, char*)>(gles, name, [this](auto fn, const auto& a) {
+            const int capacity = integer(a[2]);
+            if (capacity < 0 || static_cast<Address>(capacity) > max_log_size)
+                throw std::runtime_error("invalid GLES object label capacity");
+            auto* label = capacity ? reinterpret_cast<char*>(memory.writable(a[4], capacity)) : nullptr;
+            if (capacity && !label)
+                throw std::runtime_error("invalid guest object label buffer");
+            int written = 0;
+            fn(static_cast<unsigned>(a[0]), static_cast<unsigned>(a[1]), capacity, &written, label);
+            putInt(a[3], written);
             return 0;
         });
     for (const char* name : {"glGetAttribLocation", "glGetUniformLocation"})
@@ -1735,11 +2211,12 @@ void GraphicsBridge::bindProgrammableGles() {
             throw std::runtime_error("invalid GLES framebuffer attachment list");
         return reinterpret_cast<const unsigned*>(readable(address, Address(count) * sizeof(unsigned)));
     };
-    bind<void (*)(unsigned, int, const unsigned*)>(
-        gles, "glInvalidateFramebuffer", [attachments](auto fn, const auto& a) {
-            fn(static_cast<unsigned>(a[0]), integer(a[1]), attachments(integer(a[1]), a[2]));
-            return 0;
-        });
+    for (auto entry : {"glInvalidateFramebuffer", "glDiscardFramebufferEXT"})
+        bind<void (*)(unsigned, int, const unsigned*)>(
+            gles, entry, [attachments](auto fn, const auto& a) {
+                fn(static_cast<unsigned>(a[0]), integer(a[1]), attachments(integer(a[1]), a[2]));
+                return 0;
+            });
     bind<void (*)(unsigned, int, const unsigned*, int, int, int, int)>(
         gles, "glInvalidateSubFramebuffer", [attachments](auto fn, const auto& a) {
             fn(static_cast<unsigned>(a[0]), integer(a[1]), attachments(integer(a[1]), a[2]),
@@ -1776,6 +2253,9 @@ void GraphicsBridge::bindProgrammableGles() {
         query_result(name, int{});
     for (const char* name : {"glGetQueryObjectuiv", "glGetQueryObjectuivEXT"})
         query_result(name, unsigned{});
+    query_result("glGetQueryObjectivEXT", int{});
+    query_result("glGetQueryObjecti64vEXT", std::int64_t{});
+    query_result("glGetQueryObjectui64vEXT", std::uint64_t{});
     const auto shader_names = [this](Address address, int count) {
         if (count > 16384)
             throw std::runtime_error("too many GLES shader variable names");
@@ -2146,7 +2626,7 @@ std::vector<GraphicsBridge::ClientAttribute> GraphicsBridge::clientAttributes() 
     return attributes;
 }
 
-Address GraphicsBridge::lastVertex(int count, unsigned type, const std::byte* data) const {
+Address GraphicsBridge::lastVertex(int count, unsigned type, const std::byte* data, int base) const {
     const unsigned size = type == 0x1401 ? 1 : type == 0x1403 ? 2 : 4;
     const auto version = reinterpret_cast<const char* (*)(unsigned)>(nativeSymbol(gles, "glGetString"))(0x1f02);
     const auto enabled = reinterpret_cast<unsigned char (*)(unsigned)>(nativeSymbol(gles, "glIsEnabled"));
@@ -2156,8 +2636,11 @@ Address GraphicsBridge::lastVertex(int count, unsigned type, const std::byte* da
     for (int i = 0; i < count; ++i) {
         std::uint32_t index = 0;
         std::memcpy(&index, data + Address(i) * size, size);
-        if (!restart || index != restart_index)
-            last = std::max(last, Address(index));
+        if (restart && index == restart_index)
+            continue;
+        // Restart is tested before adding the signed base. An invalid negative
+        // vertex becomes an out-of-range address, rejected by drawFromArrays.
+        last = std::max(last, Address(std::int64_t(index) + base));
     }
     return last;
 }
@@ -2202,7 +2685,7 @@ void GraphicsBridge::drawFromArrays(Address last, int instances, const std::vect
 }
 
 void GraphicsBridge::drawElements(int count, unsigned type, Address address, int instances,
-                                  const std::function<void(const void*)>& draw) {
+                                  const std::function<void(const void*)>& draw, int base) {
     constexpr unsigned element_buffer = 0x8893;
     const auto buffer = boundBuffer(element_buffer);
     if (buffer && address > max_buffer_upload)
@@ -2224,7 +2707,7 @@ void GraphicsBridge::drawElements(int count, unsigned type, Address address, int
             throw std::runtime_error("invalid GLES client index range");
         const auto* data = readable(address, size);
         if (needs_indices)
-            last = lastVertex(count, type, data);
+            last = lastVertex(count, type, data, base);
         drawFromArrays(last, instances, attributes, [&] { draw(data); });
         return;
     }
@@ -2241,7 +2724,7 @@ void GraphicsBridge::drawElements(int count, unsigned type, Address address, int
         const auto* data = static_cast<const std::byte*>(map(element_buffer, address, size, 1)); // GL_MAP_READ_BIT
         if (!data)
             return; // The native driver has set a GL error.
-        last = lastVertex(count, type, data);
+        last = lastVertex(count, type, data, base);
         if (!unmap(element_buffer))
             throw std::runtime_error("GLES index buffer contents were lost");
     }
@@ -2325,6 +2808,25 @@ void GraphicsBridge::bindVertexArrays() {
         });
         return 0;
     });
+    for (auto name : {"glDrawElementsBaseVertex", "glDrawElementsBaseVertexEXT", "glDrawElementsBaseVertexOES"})
+        bind<void (*)(unsigned, int, unsigned, const void*, int)>(gles, name, [this](auto fn, const auto& a) {
+            const int count = integer(a[1]), base = integer(a[4]);
+            const auto type = static_cast<unsigned>(a[2]);
+            drawElements(count, type, a[3], 1, [&](const void* indices) {
+                fn(static_cast<unsigned>(a[0]), count, type, indices, base);
+            }, base);
+            return 0;
+        });
+    for (auto name : {"glDrawElementsInstancedBaseVertex", "glDrawElementsInstancedBaseVertexEXT",
+                      "glDrawElementsInstancedBaseVertexOES"})
+        bind<void (*)(unsigned, int, unsigned, const void*, int, int)>(gles, name, [this](auto fn, const auto& a) {
+            const int count = integer(a[1]), instances = integer(a[4]), base = integer(a[5]);
+            const auto type = static_cast<unsigned>(a[2]);
+            drawElements(count, type, a[3], instances, [&](const void* indices) {
+                fn(static_cast<unsigned>(a[0]), count, type, indices, instances, base);
+            }, base);
+            return 0;
+        });
     for (const char* name : {"glDrawElementsInstanced", "glDrawElementsInstancedANGLE", "glDrawElementsInstancedEXT"})
         bind<void (*)(unsigned, int, unsigned, const void*, int)>(gles, name, [this](auto fn, const auto& a) {
             const auto count = integer(a[1]), instances = integer(a[4]);
@@ -2334,6 +2836,17 @@ void GraphicsBridge::bindVertexArrays() {
             });
             return 0;
         });
+    for (auto name : {"glDrawRangeElementsBaseVertex", "glDrawRangeElementsBaseVertexEXT", "glDrawRangeElementsBaseVertexOES"})
+        bind<void (*)(unsigned, unsigned, unsigned, int, unsigned, const void*, int)>(
+            gles, name, [this](auto fn, const auto& a) {
+                const int count = integer(a[3]), base = integer(a[6]);
+                const auto type = static_cast<unsigned>(a[4]);
+                drawElements(count, type, a[5], 1, [&](const void* indices) {
+                    fn(static_cast<unsigned>(a[0]), static_cast<unsigned>(a[1]), static_cast<unsigned>(a[2]),
+                       count, type, indices, base);
+                }, base);
+                return 0;
+            });
     bind<void (*)(unsigned, unsigned, unsigned, int, unsigned, const void*)>(
         gles, "glDrawRangeElements", [this](auto fn, const auto& a) {
             const auto count = integer(a[3]);
@@ -2421,9 +2934,10 @@ void GraphicsBridge::bindBufferMapping() {
             }
         });
     }
-    if (unmap_core) {
+    for (auto entry : {"glMapBufferRange", "glMapBufferRangeEXT"}) {
+        if (!unmap_core) break;
         bind<void* (*)(unsigned, std::ptrdiff_t, std::ptrdiff_t, unsigned)>(
-            gles, "glMapBufferRange", [this, unmap_core](auto fn, const auto& a) {
+            gles, entry, [this, unmap_core](auto fn, const auto& a) {
                 if (a[1] > max_buffer_upload || a[2] > max_buffer_upload - a[1])
                     throw std::runtime_error("invalid GLES mapping range");
                 const auto target = static_cast<unsigned>(a[0]);
@@ -2480,10 +2994,11 @@ void GraphicsBridge::bindBufferMapping() {
                 throw std::runtime_error("invalid GLES buffer pointer output");
             return 0;
         });
-    bind<void (*)(unsigned, std::ptrdiff_t, std::ptrdiff_t)>(gles, "glFlushMappedBufferRange", [](auto fn, const auto& a) {
-        fn(static_cast<unsigned>(a[0]), std::bit_cast<std::int64_t>(a[1]), std::bit_cast<std::int64_t>(a[2]));
-        return 0;
-    });
+    for (auto entry : {"glFlushMappedBufferRange", "glFlushMappedBufferRangeEXT"})
+        bind<void (*)(unsigned, std::ptrdiff_t, std::ptrdiff_t)>(gles, entry, [](auto fn, const auto& a) {
+            fn(static_cast<unsigned>(a[0]), std::bit_cast<std::int64_t>(a[1]), std::bit_cast<std::int64_t>(a[2]));
+            return 0;
+        });
     for (const char* name : {"glUnmapBuffer", "glUnmapBufferOES"})
         bind<Unmap>(gles, name, [this](auto fn, const auto& a) {
             const auto target = static_cast<unsigned>(a[0]);
@@ -2620,26 +3135,28 @@ void GraphicsBridge::bindTextures() {
         return 0;
     });
     using TexImage3D = void (*)(unsigned, int, int, int, int, int, int, unsigned, unsigned, const void*);
-    bindStack<TexImage3D>(gles, "glTexImage3D", [this](auto fn, const auto& a, Address stack) {
-        if (!current_context)
+    for (auto entry : {"glTexImage3D", "glTexImage3DOES"})
+        bindStack<TexImage3D>(gles, entry, [this](auto fn, const auto& a, Address stack) {
+            if (!current_context)
+                return 0;
+            const int width = integer(a[3]), height = integer(a[4]), depth = integer(a[5]);
+            const auto format = static_cast<unsigned>(a[7]), type = static_cast<unsigned>(stackArgument(stack, 0));
+            const auto* pixels = texturePixels(stackArgument(stack, 1), width, height, depth, format, type, true, true);
+            fn(static_cast<unsigned>(a[0]), integer(a[1]), integer(a[2]), width, height, depth, integer(a[6]), format, type, pixels);
             return 0;
-        const int width = integer(a[3]), height = integer(a[4]), depth = integer(a[5]);
-        const auto format = static_cast<unsigned>(a[7]), type = static_cast<unsigned>(stackArgument(stack, 0));
-        const auto* pixels = texturePixels(stackArgument(stack, 1), width, height, depth, format, type, true, true);
-        fn(static_cast<unsigned>(a[0]), integer(a[1]), integer(a[2]), width, height, depth, integer(a[6]), format, type, pixels);
-        return 0;
-    });
+        });
     using TexSubImage3D = void (*)(unsigned, int, int, int, int, int, int, int, unsigned, unsigned, const void*);
-    bindStack<TexSubImage3D>(gles, "glTexSubImage3D", [this](auto fn, const auto& a, Address stack) {
-        if (!current_context)
+    for (auto entry : {"glTexSubImage3D", "glTexSubImage3DOES"})
+        bindStack<TexSubImage3D>(gles, entry, [this](auto fn, const auto& a, Address stack) {
+            if (!current_context)
+                return 0;
+            const int width = integer(a[5]), height = integer(a[6]), depth = integer(a[7]);
+            const auto format = static_cast<unsigned>(stackArgument(stack, 0)), type = static_cast<unsigned>(stackArgument(stack, 1));
+            const auto* pixels = texturePixels(stackArgument(stack, 2), width, height, depth, format, type, false, true);
+            fn(static_cast<unsigned>(a[0]), integer(a[1]), integer(a[2]), integer(a[3]), integer(a[4]),
+               width, height, depth, format, type, pixels);
             return 0;
-        const int width = integer(a[5]), height = integer(a[6]), depth = integer(a[7]);
-        const auto format = static_cast<unsigned>(stackArgument(stack, 0)), type = static_cast<unsigned>(stackArgument(stack, 1));
-        const auto* pixels = texturePixels(stackArgument(stack, 2), width, height, depth, format, type, false, true);
-        fn(static_cast<unsigned>(a[0]), integer(a[1]), integer(a[2]), integer(a[3]), integer(a[4]),
-           width, height, depth, format, type, pixels);
-        return 0;
-    });
+        });
 }
 
 } // namespace megler::arm64

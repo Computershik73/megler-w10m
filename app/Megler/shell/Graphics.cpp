@@ -3,6 +3,9 @@
 #include "shell/Graphics.h"
 
 #include "shell/Files.h"
+#if defined(_M_ARM) || (defined(MEGLER_XBOX) && defined(_M_X64))
+#include "shell/SharedDrivers.h"
+#endif
 #include "shell/Strings.h"
 
 namespace megler::app::graphics {
@@ -26,8 +29,12 @@ bool isMesaFolder(const std::wstring& name) { return _wcsicmp(name.c_str(), mesa
 
 bool hasMesaFiles(const std::wstring& folder, std::string* missing) {
     std::string lacking;
-    for (const wchar_t* file : mesaFiles)
+    for (const wchar_t* file : mesaFiles) {
+#if defined(_M_ARM) || (defined(MEGLER_XBOX) && defined(_M_X64))
+        if (folder == platform::installDirectory() && sharedDrivers::available(file)) continue;
+#endif
         if (folder.empty() || !files::exists(folder + L"\\" + file)) lacking += (lacking.empty() ? "" : ", ") + narrow(file);
+    }
     if (missing) *missing = lacking;
     return lacking.empty();
 }

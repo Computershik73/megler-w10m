@@ -9,12 +9,17 @@
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
 #include "shell/Graphics.h"
+#include "shell/SharedDrivers.h"
+#include "shell/SharedRuntime.h"
 #include "shell/Platform.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 
 #if defined(_M_X64)
 #include "megler_arm64_runtime.h"
+#if defined(MG_ELF_HOST)
+extern "C" void* mg_core_host_symbol(const char* name);
+#endif
 #include "megler_arm64_egl.h"
 
 #include <string_view>
@@ -44,9 +49,18 @@ std::wstring translatedAndroidRoot() {
 }
 
 struct Module {
+    bool borrowed = false;
     HMODULE value;
-    explicit Module(const wchar_t* name) : value(name ? LoadPackagedLibrary(name, 0) : nullptr) {}
-    ~Module() { if (value) FreeLibrary(value); }
+    explicit Module(const wchar_t* name) : value(nullptr) {
+#if defined(MEGLER_XBOX) && defined(_M_X64)
+        if (name && !_wcsicmp(name, dllName) && !sharedRuntime::manifest().empty()) {
+            value = sharedRuntime::loadTranslator();
+            return;
+        }
+#endif
+        if (name) value = sharedDrivers::open(name, &borrowed);
+    }
+    ~Module() { if (value && !borrowed) FreeLibrary(value); }
     Module(const Module&) = delete;
     Module& operator=(const Module&) = delete;
 };
@@ -144,9 +158,16 @@ const char* translationProblem(const ApkEntry& entry) {
     if (entry.report.engine != "java" && entry.report.engine != "native-activity")
         return "ARM64 translation does not support this app's engine yet.";
     const auto& install = platform::installDirectory();
+#if defined(MEGLER_XBOX)
+    if (!sharedRuntime::manifest().empty()) {
+        if (!sharedRuntime::available(sharedRuntime::translator) || !sharedRuntime::available(sharedRuntime::translatedCore))
+            return "The shared ARM64 runtime is missing. Update this app in Megler.";
+    } else
+#endif
     if (!files::exists(install + L"\\" + dllName) || !files::exists(install + L"\\" + coreName))
         return "This package is missing the ARM64 translator DLL or core.";
-    if (!files::exists(install + L"\\" + eglName) || !files::exists(install + L"\\" + glesName))
+    if ((!files::exists(install + L"\\" + eglName) && !sharedDrivers::available(eglName)) ||
+        (!files::exists(install + L"\\" + glesName) && !sharedDrivers::available(glesName)))
         return "This package is missing the ANGLE libraries needed for ARM64 translation.";
     if (entry.report.engine == "java" && translatedAndroidRoot().empty())
         return "The Android files needed by translated ARM64 Java apps are missing or incomplete.";
@@ -226,7 +247,15 @@ Result run(const ApkEntry& entry, int width, int height, int densityDpi, int rot
 
     Host host{mesa ? mesaEgl.value : egl.value, mesa ? mesaGles.value : gles.value,
               window, audio, keyboard, controls, started};
-    const auto core = platform::installDirectory() + L"\\" + coreName;
+    auto core = platform::installDirectory() + L"\\" + coreName;
+#if defined(MEGLER_XBOX)
+    sharedRuntime::Verified verified;
+    if (!sharedRuntime::manifest().empty()) {
+        if (!verified.prepare(sharedRuntime::translatedCore))
+            return {0, "The shared ARM64 core could not be verified. Update this app in Megler."};
+        core = verified.path;
+    }
+#endif
     megler_arm64_launch launch{};
     megler_network network{};
     if (networkState::current(network)) launch.network = &network;
@@ -267,7 +296,16 @@ Result run(const ApkEntry& entry, int width, int height, int densityDpi, int rot
 
     int32_t status = 0;
     char error[1024]{};
-    if (!execute(&launch, &status, error, sizeof(error)))
+    int ok;
+#if defined(MG_ELF_HOST)
+    const auto withHost = reinterpret_cast<megler_arm64_host_execute_fn>(
+        GetProcAddress(runtime.value, MEGLER_ARM64_HOST_EXECUTE_NAME));
+    if (withHost)
+        ok = withHost(&launch, &status, error, sizeof(error), mg_core_host_symbol);
+    else
+#endif
+        ok = execute(&launch, &status, error, sizeof(error));
+    if (!ok)
         return {0, *error ? error : "The ARM64 runtime could not run this app."};
     return {status, {}};
 #else

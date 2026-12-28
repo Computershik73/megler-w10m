@@ -1,6 +1,9 @@
 #include "core_bridge.h"
 #include <sstream>
 #include "host/mg_host.h"
+extern "C" {
+#include "appx/mg_appx.h"
+}
 #include "host/mg_host_names.h"
 
 #include <algorithm>
@@ -28,9 +31,8 @@ namespace {
 
 constexpr auto page = GuestMemory::page_size;
 constexpr std::uint64_t allocation_limit = 64 * 1024 * 1024;
-// ELF reservations include gaps and zero-initialized data. A library can need more virtual
-// space than its file size. The guest's total mapped-memory budget still applies.
-constexpr std::uint64_t page_range_limit = 128 * 1024 * 1024;
+// A virtual arena may exceed the commit budget. GuestMemory charges pages as they are committed.
+constexpr std::uint64_t page_range_limit = GuestMemory::max_reserved_bytes;
 // Larger application heap blocks still count toward the guest's total memory limit.
 constexpr std::uint64_t heap_block_limit = 128 * 1024 * 1024;
 
@@ -254,14 +256,16 @@ Address CoreBridge::allocate(std::uint64_t size, bool pages, bool commit) {
         state.allocations.emplace(ptr, Allocation{bytes, false, start});
         return ptr;
     }
-    if (bytes > GuestMemory::max_mapped_bytes - memory.mappedBytes() ||
+    if (((!pages || commit) && bytes > GuestMemory::max_mapped_bytes - memory.mappedBytes()) ||
         base >= guest_worker_stacks_start || bytes > guest_worker_stacks_start - base)
         return 0;
     if (pages) {
         if (!memory.reserve(base, bytes))
             return 0;
-        if (commit && !memory.commit(base, bytes, PF_R | PF_W))
-            throw std::runtime_error("cannot commit a new guest reservation");
+        if (commit && !memory.commit(base, bytes, PF_R | PF_W)) {
+            memory.unmap(base, bytes);
+            return 0;
+        }
     } else {
         memory.map(base, bytes, PF_R | PF_W);
     }
@@ -338,6 +342,7 @@ void CoreBridge::forgetThread(Address& pointer) {
         if (allocation != state.allocations.end())
             release(allocation->first, allocation->second.pages);
     }
+    release(thread->second.local_time, false);
     release(thread->second.errno_address, false);
     state.tls.erase(thread);
 }
@@ -401,49 +406,15 @@ void CoreBridge::bindCrt(GuestImports& imports) {
     };
 #define MEGLER_MATH_UNARY(name) \
     bind_math(#name, static_cast<double (*)(double)>(std::name)); \
-    bind_math(#name "f", static_cast<float (*)(float)>(std::name))
+    bind_math(#name "f", static_cast<float (*)(float)>(std::name));
 #define MEGLER_MATH_BINARY(name) \
     bind_math(#name, static_cast<double (*)(double, double)>(std::name)); \
-    bind_math(#name "f", static_cast<float (*)(float, float)>(std::name))
-    MEGLER_MATH_UNARY(sin);
-    MEGLER_MATH_UNARY(cos);
-    MEGLER_MATH_UNARY(tan);
-    MEGLER_MATH_UNARY(asin);
-    MEGLER_MATH_UNARY(acos);
-    MEGLER_MATH_UNARY(atan);
-    MEGLER_MATH_BINARY(atan2);
-    MEGLER_MATH_UNARY(sinh);
-    MEGLER_MATH_UNARY(cosh);
-    MEGLER_MATH_UNARY(tanh);
-    MEGLER_MATH_UNARY(asinh);
-    MEGLER_MATH_UNARY(acosh);
-    MEGLER_MATH_UNARY(atanh);
-    MEGLER_MATH_UNARY(sqrt);
-    MEGLER_MATH_UNARY(cbrt);
-    MEGLER_MATH_BINARY(hypot);
-    MEGLER_MATH_UNARY(exp);
-    MEGLER_MATH_UNARY(exp2);
-    MEGLER_MATH_UNARY(expm1);
-    MEGLER_MATH_UNARY(log);
-    MEGLER_MATH_UNARY(log2);
-    MEGLER_MATH_UNARY(log10);
-    MEGLER_MATH_UNARY(log1p);
-    MEGLER_MATH_UNARY(logb);
-    MEGLER_MATH_BINARY(pow);
-    MEGLER_MATH_BINARY(fmod);
-    MEGLER_MATH_BINARY(remainder);
-    MEGLER_MATH_BINARY(fdim);
-    MEGLER_MATH_BINARY(nextafter);
-    MEGLER_MATH_UNARY(ceil);
-    MEGLER_MATH_UNARY(floor);
-    MEGLER_MATH_UNARY(trunc);
-    MEGLER_MATH_UNARY(nearbyint);
-    MEGLER_MATH_UNARY(rint);
-    MEGLER_MATH_UNARY(round);
-    MEGLER_MATH_UNARY(erf);
-    MEGLER_MATH_UNARY(erfc);
-    MEGLER_MATH_UNARY(tgamma);
-    MEGLER_MATH_UNARY(lgamma);
+    bind_math(#name "f", static_cast<float (*)(float, float)>(std::name));
+#define MEGLER_MATH_TERNARY(name) \
+    bind_math(#name, static_cast<double (*)(double, double, double)>(std::name)); \
+    bind_math(#name "f", static_cast<float (*)(float, float, float)>(std::name));
+#include "host/win32/mg_crt_math.inc"
+#undef MEGLER_MATH_TERNARY
 #undef MEGLER_MATH_BINARY
 #undef MEGLER_MATH_UNARY
     imports.bindRegisters("mg_crt_format_double", [this](const auto& a, const auto& fp) {
@@ -559,6 +530,63 @@ void CoreBridge::bindCrt(GuestImports& imports) {
             return std::bit_cast<Bits>(value);
         }, true);
     };
+    imports.bindRegisters("atof", [this](const auto& a, const auto&) {
+        return std::bit_cast<Address>(std::atof(readString(a[0]).c_str()));
+    }, true);
+    const auto extra_math = [this, &imports]<class T>(const char* nan_name, const char* rem_name, T (*make_nan)(const char*)) {
+        using Bits = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
+        imports.bindRegisters(nan_name, [this, make_nan](const auto& a, const auto&) {
+            return std::bit_cast<Bits>(make_nan(readString(a[0]).c_str()));
+        }, true);
+        imports.bindRegisters(rem_name, [this](const auto& a, const auto& fp) {
+            int quotient = 0;
+            const T result = std::remquo(std::bit_cast<T>(static_cast<Bits>(fp[0])),
+                                         std::bit_cast<T>(static_cast<Bits>(fp[1])), &quotient);
+            if (!memory.write(a[0], quotient))
+                throw std::runtime_error("invalid remquo quotient");
+            return std::bit_cast<Bits>(result);
+        }, true);
+    };
+    extra_math("nan", "remquo", std::nan);
+    extra_math("nanf", "remquof", std::nanf);
+    imports.bind("wcslen", [this](const auto& a) -> Address {
+        // Bionic wchar_t is 32 bits even on hosts using UTF-16.
+        for (Address i = 0; i < allocation_limit / 4; ++i) {
+            const auto ch = memory.read<std::uint32_t>(a[0] + 4 * i);
+            if (!ch) break;
+            if (!*ch) return i;
+        }
+        throw std::runtime_error("invalid wide string");
+    });
+    imports.bind("__assert2", [this](const auto& a) -> Address {
+        throw std::runtime_error(readString(a[0]) + ":" + std::to_string(static_cast<int>(a[1])) +
+                                 ": assertion failed: " + readString(a[3]));
+    });
+    imports.bind("time", [this](const auto& a) {
+        const auto now = std::time(nullptr);
+        if (a[0] && !memory.write(a[0], now)) throw std::runtime_error("invalid time output");
+        return now;
+    });
+    imports.bind("localtime", [this](const auto& a) -> Address {
+        const auto when = memory.read<std::time_t>(a[0]);
+        std::tm tm{};
+        if (!when || localtime_s(&tm, &*when)) return 0;
+        struct AndroidTm {
+            int sec, min, hour, day, month, year, weekday, yearday, dst, padding;
+            std::int64_t offset;
+            Address zone;
+            char abbreviation[32];
+        };
+        auto& addr = state.tls[active_tp].local_time;
+        if (!addr) addr = allocate(sizeof(AndroidTm), false);
+        if (!addr) return 0;
+        auto copy = tm;
+        AndroidTm value{tm.tm_sec, tm.tm_min, tm.tm_hour, tm.tm_mday, tm.tm_mon, tm.tm_year,
+                        tm.tm_wday, tm.tm_yday, tm.tm_isdst, 0, _mkgmtime64(&copy) - *when,
+                        addr + offsetof(AndroidTm, abbreviation), {}};
+        std::strftime(value.abbreviation, sizeof(value.abbreviation), "%Z", &tm);
+        return memory.write(addr, value) ? addr : 0;
+    });
     bind_decimal("strtod", std::strtod);
     bind_decimal("strtof", std::strtof);
     const auto bind_split = [this, &imports]<class T, class Output>(const char* name, T (*split)(T, Output*)) {
@@ -757,7 +785,55 @@ std::filesystem::path CoreBridge::hostPath(Address guest_path, bool read_only) c
     return win32Path(path);
 }
 
+std::pair<Address, Address> CoreBridge::workerTimes() {
+    FILETIME created{}, ended{}, kernel{}, user{};
+    if (!GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)) return {};
+    const auto ns = [](FILETIME t) { return ((Address(t.dwHighDateTime) << 32) | t.dwLowDateTime) * 100; };
+    return {ns(user), ns(kernel)};
+}
+
 void CoreBridge::bindHost(GuestImports& imports) {
+    const auto outString = [this](Address at, Address size) {
+        return at && size ? reinterpret_cast<char*>(writable(at, size)) : nullptr;
+    };
+    imports.bind("mg_appx_app_identity", [this, outString](const auto& a) {
+        return a[1] && a[2] && mg_appx_app_identity(readString(a[0]).c_str(), outString(a[1], a[2]), a[2]);
+    });
+    imports.bind("mg_appx_capabilities", [this](const auto& a) -> Address {
+        const int count = static_cast<int>(a[1]);
+        if (count < 0 || count > 65536) return 0;
+        std::vector<std::string> names;
+        std::vector<const char*> pointers;
+        names.reserve(count);
+        for (int i = 0; i < count; ++i) {
+            const auto ptr = memory.read<Address>(a[0] + sizeof(Address) * i);
+            if (!ptr || !*ptr) return 0;
+            names.push_back(readString(*ptr));
+            pointers.push_back(names.back().c_str());
+        }
+        return mg_appx_capabilities(pointers.data(), count, a[2] != 0);
+    });
+    imports.bind("mg_appx_app_manifest", [this, outString](const auto& a) -> Address {
+        const auto optional = [this](Address at) { return at ? readString(at) : std::string{}; };
+        std::unique_ptr<char, decltype(&std::free)> xml(mg_appx_app_manifest(
+            readString(a[0], allocation_limit).c_str(), readString(a[1]).c_str(), optional(a[2]).c_str(),
+            optional(a[3]).c_str(), optional(a[4]).c_str(), static_cast<int>(a[5]), outString(a[6], a[7]), a[7]), &std::free);
+        return xml ? copyControlText(xml.get()) : 0;
+    });
+    imports.bindStack("mg_appx_pri_rename", [this, outString](const auto& a, Address sp) {
+        const auto len = memory.read<Address>(sp);
+        if (!len || !a[1] || a[1] > allocation_limit) return false;
+        return mg_appx_pri_rename(reinterpret_cast<const u8*>(readable(a[0], a[1])), a[1], readString(a[2]).c_str(),
+                                  static_cast<u32>(a[3]), static_cast<u32>(a[4]), readString(a[5]).c_str(),
+                                  reinterpret_cast<u8*>(writable(a[6], a[1])), outString(a[7], *len), *len);
+    });
+    imports.bind("mg_fault_resume_at", [this](const auto& a) {
+        // ARM64 mg_fault.regs is at byte 24. The x64 host's PC index differs.
+        const auto regs = memory.read<Address>(a[0] + 24);
+        if (!regs || !*regs || !memory.write(*regs + 32 * sizeof(Address), a[1]))
+            throw std::runtime_error("invalid ARM64 fault context");
+        return 0;
+    });
     imports.bind("mg_host_frame_bgra", [this](const auto& a) {
         const auto width = static_cast<std::int32_t>(a[2]);
         const auto height = static_cast<std::int32_t>(a[3]);
@@ -890,18 +966,45 @@ void CoreBridge::bindHost(GuestImports& imports) {
             throw std::runtime_error("guest directory callback is unavailable");
 
         const auto path = hostPath(a[0], true);
-        std::error_code error;
-        auto it = std::filesystem::directory_iterator(path, error);
         const auto writeError = [&](int code) {
             if (a[3] && !memory.write(a[3], code))
                 throw std::runtime_error("invalid directory listing error pointer");
         };
+        GuestCallback callback;
+        const DirectoryEntry deliver = [&](const char* name, bool directory, const void* metadata) {
+            const auto size = std::strlen(name) + 1;
+            const auto metadata_size = with_stat ? sizeof(mg_stat) : 0;
+            const auto buffer = allocate(metadata_size + size, false);
+            if (!buffer) throw std::runtime_error("guest directory item allocation failed");
+            try {
+                const auto name_ptr = buffer + metadata_size;
+                std::memcpy(writable(name_ptr, size), name, size);
+                if (with_stat) std::memcpy(writable(buffer, metadata_size), metadata, metadata_size);
+                if (!callback) callback = make_guest_callback(a[1]);
+                callback({name_ptr, with_stat ? buffer : Address{directory}, a[2]});
+            } catch (...) {
+                release(buffer, false);
+                throw;
+            }
+            release(buffer, false);
+        };
+        const auto& native = with_stat ? list_stat_native : list_native;
+        if (native) {
+            const auto guest = readString(a[0]);
+            if (!guest.starts_with(android_path) && !guest.starts_with(splits_path) && guest != apk_path) {
+                const auto text = hostPath(a[0]).u8string();
+                int code = 0;
+                const bool ok = native(reinterpret_cast<const char*>(text.c_str()), deliver, &code);
+                if (!ok) writeError(code);
+                return ok;
+            }
+        }
+        std::error_code error;
+        auto it = std::filesystem::directory_iterator(path, error);
         if (error) {
             writeError(error == std::errc::no_such_file_or_directory ? MG_E_NOENT : MG_E_IO);
             return false;
         }
-
-        GuestCallback callback;
         const auto report = [&](const std::filesystem::path& entry, const std::u8string& name) {
             mg_stat st{};
             if (const auto status = statPath(entry, st); status != ERROR_SUCCESS) {
@@ -910,24 +1013,7 @@ void CoreBridge::bindHost(GuestImports& imports) {
             }
             std::string decoded(name.begin(), name.end());
             mg_decode_host_name(decoded.data());
-            const auto size = std::strlen(decoded.c_str()) + 1;
-            const auto metadata_size = with_stat ? sizeof(st) : 0;
-            const auto buffer = allocate(metadata_size + size, false);
-            if (!buffer)
-                throw std::runtime_error("guest directory item allocation failed");
-            const auto name_ptr = buffer + metadata_size;
-            std::memcpy(writable(name_ptr, size), decoded.c_str(), size);
-            if (with_stat && !memory.write(buffer, st))
-                throw std::runtime_error("invalid guest directory metadata");
-            try {
-                if (!callback)
-                    callback = make_guest_callback(a[1]);
-                callback({name_ptr, with_stat ? buffer : Address{st.is_dir}, a[2]});
-            } catch (...) {
-                release(buffer, false);
-                throw;
-            }
-            release(buffer, false);
+            deliver(decoded.c_str(), st.is_dir, &st);
             return true;
         };
         if (with_stat && !report(path, u8"."))
@@ -960,6 +1046,19 @@ void CoreBridge::bindHost(GuestImports& imports) {
         if (error != ERROR_SUCCESS && a[3] && !memory.write(a[3], ioError(error)))
             throw std::runtime_error("invalid guest file time error pointer");
         return error == ERROR_SUCCESS;
+    });
+    imports.bind("mg_path_volume", [this](const auto& a) -> Address {
+        const auto path = hostPath(a[0], true);
+        CREATEFILE2_EXTENDED_PARAMETERS params{};
+        params.dwSize = sizeof(params);
+        params.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;
+        const auto file = CreateFile2(path.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, &params);
+        if (file == INVALID_HANDLE_VALUE) return 0;
+        BY_HANDLE_FILE_INFORMATION info{};
+        const auto ok = GetFileInformationByHandle(file, &info);
+        CloseHandle(file);
+        return ok ? info.dwVolumeSerialNumber : 0;
     });
     imports.bind("mg_path_space", [this](const auto& a) {
         const auto path = hostPath(a[0], true);
@@ -1008,7 +1107,21 @@ void CoreBridge::bindHost(GuestImports& imports) {
             throw std::runtime_error("invalid guest write-combined count output");
         return 0;
     });
-    imports.bind("mg_host_getenv", [](const auto&) { return false; });
+    imports.bind("mg_host_setenv", [this](const auto& a) {
+        const auto key = readString(a[0]);
+        if (key.empty() || key.find('=') != std::string::npos) return false;
+        state.environment[key] = readString(a[1]);
+        return true;
+    });
+    imports.bind("mg_host_getenv", [this](const auto& a) {
+        const auto it = state.environment.find(readString(a[0]));
+        if (it == state.environment.end() || !a[2]) return false;
+        const auto n = std::min<std::size_t>(it->second.size(), a[2] - 1);
+        auto* dst = writable(a[1], n + 1);
+        std::memcpy(dst, it->second.data(), n);
+        dst[n] = std::byte{};
+        return true;
+    });
     imports.bind("mg_host_address_space", [](const auto&) { return false; });
     imports.bind("mg_host_address_census", [](const auto&) { return false; });
     imports.bind("mg_mem_page_faults", [](const auto&) { return 0; });
@@ -1018,13 +1131,81 @@ void CoreBridge::bindHost(GuestImports& imports) {
             throw std::runtime_error("high-address file views are unavailable in the probe");
         return 0;
     });
+    imports.bind("mg_mem_set_before_system_read", [this](const auto& a) { state.before_read = a[0]; return 0; });
+    imports.bind("mg_mem_set_before_system_write", [this](const auto& a) { state.before_write = a[0]; return 0; });
+    // Event counters are inherited by virtual children. All turns are serialized.
+    imports.bind("mg_proc_events_make", [this](const auto& a) {
+        const int count = static_cast<int>(a[0]);
+        if (count <= 0 || count > 65536) return false;
+        state.events = std::make_shared<std::vector<std::uint32_t>>(count);
+        return true;
+    });
+    imports.bind("mg_proc_event_seq", [this](const auto& a) {
+        return state.events && a[0] < state.events->size() ? state.events->at(a[0]) : 0u;
+    });
+    imports.bind("mg_proc_event_set", [this](const auto& a) {
+        if (state.events && a[0] < state.events->size()) ++state.events->at(a[0]);
+        return 0;
+    });
+    imports.bind("mg_proc_event_wait", [this](const auto& a) -> Address {
+        const auto events = state.events;
+        if (!events || a[0] >= events->size()) return 0;
+        const auto changed = [events, i = a[0], seq = static_cast<std::uint32_t>(a[1])] {
+            return events->at(i) != seq;
+        };
+        if (changed()) return 1;
+        if (!a[2] || !await_host) return 0;
+        using Clock = std::chrono::steady_clock;
+        const auto start = Clock::now();
+        await_host([start, changed, timeout = a[2]]() -> std::optional<Address> {
+            if (changed()) return 1;
+            if (static_cast<Address>(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count()) >= timeout)
+                return 0;
+            return std::nullopt;
+        });
+        return 0;
+    });
+    // Native process cloning is distinct from MEGLER_PROCESS_FORK. Never return a child
+    // result (zero) here or hand a guest an OS process handle.
+    const auto explain = [this](Address dst, Address len) {
+        constexpr std::string_view reason = "Unavailable on the cooperative ARM64 translator";
+        if (!dst || !len) return;
+        const auto n = std::min<std::size_t>(len - 1, reason.size());
+        auto* out = writable(dst, n + 1);
+        std::memcpy(out, reason.data(), n);
+        out[n] = std::byte{};
+    };
+    imports.bind("mg_host_fork", [explain](const auto& a) { explain(a[2], a[3]); return -1; });
+    imports.bind("mg_host_probe_fork", [explain](const auto& a) { explain(a[2], a[3]); return false; });
+    imports.bind("mg_host_kmt_trace_start", [explain](const auto& a) { explain(a[1], a[2]); return 0; });
+    for (auto name : {"mg_thread_interrupt_report", "mg_thread_suspend_report", "mg_host_probe_breakpoints",
+                      "mg_host_core_busy", "mg_host_power_state", "mg_host_fast_cores_now"})
+        imports.bind(name, [explain](const auto& a) { explain(a[0], a[1]); return false; });
+    imports.bind("mg_host_gpu_adapter", [this](const auto& a) {
+        if (a[0] && a[1]) memory.write(a[0], char{});
+        if (a[2]) memory.write(a[2], std::uint32_t{});
+        return false;
+    });
+    // No native child process, debugger context, OS module loader or hardware affinity.
+    // These optional queries return false, zero frames or a null handle.
+    for (auto name : {"mg_host_parent", "mg_hproc_open", "mg_hproc_read", "mg_hproc_write", "mg_hproc_kill",
+                      "mg_hproc_ended", "mg_breakpoints_arm", "mg_thread_interrupted_regs", "mg_host_repair_known_fault",
+                      "mg_host_unwind", "mg_dl_open_file", "mg_host_module_dump", "mg_host_kmt_probe",
+                      "mg_host_fast_cores_hard", "mg_thread_prefer_fast_cores", "mg_host_stderr_to_log_begin",
+                      "mg_mem_commit_peak", "mg_host_reserve_refill", "mg_host_reserve_take"})
+        imports.bind(name, [](const auto&) { return 0; });
+    // No corresponding native lifecycle. File and section handles already follow ProcessState.
+    for (auto name : {"mg_host_fork_started", "mg_hproc_close", "mg_host_reserve_want", "mg_host_tpm_probe",
+                      "mg_host_stderr_to_log_end", "mg_host_stderr_watch", "mg_thread_priorities_off",
+                      "mg_mem_set_available_probe", "mg_file_set_inherit", "mg_section_set_inherit", "mg_sock_set_notify_one"})
+        imports.bind(name, [](const auto&) { return 0; });
     // The guest has one cooperative CPU and private copies of file mappings.
     // No host address-space best-fit allocator, per-core clocks or Windows exception stream.
     for (auto name : {"mg_mem_alloc_fit", "mg_mem_fit_window", "mg_host_reserve_carve",
                       "mg_view_holds_file", "mg_host_export_near", "mg_host_core_clocks",
                       "mg_machine_cpu_ns", "mg_thread_ran_by_priority", "mg_thread_lock_lifts",
                       "mg_thread_watch_starved", "mg_host_timer_fine", "mg_thread_wait_say",
-                      "mg_thread_wait_of", "mg_thread_interrupt_on", "mg_thread_wakes",
+                      "mg_thread_wait_of", "mg_thread_wakes",
                       "mg_cpu_current", "mg_thread_set_app",
                       // What QNX's strict priorities need: each app thread's level, name and time. And no file is mapped over the caller's own pages.
                       "mg_thread_set_priority_of_app", "mg_thread_told", "mg_thread_budgets",
@@ -1032,6 +1213,12 @@ void CoreBridge::bindHost(GuestImports& imports) {
                       // No separate host reservation or file-view counters for guest mappings.
                       "mg_host_reserved_in", "mg_views_kb", "mg_views_high_made"})
         imports.bind(name, [](const auto&) -> Address { return 0; });
+    // Guest threads share a cooperative CPU. Never install a guest callback
+    // on the Windows worker. Report no asynchronous delivery so sig_kick
+    // leaves the signal pending for a guest signal check or a wait wakeup.
+    imports.bind("mg_thread_set_interrupt", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_thread_interrupt_live", [](const auto&) { return false; });
+    imports.bind("mg_thread_interrupt_on", [](const auto&) { return false; });
     // Guest threads are scheduled cooperatively. No Windows priority was changed.
     imports.bind("mg_thread_lift_begin", [](const auto&) { return intResult(-1); });
     imports.bind("mg_thread_lift_end", [](const auto&) -> Address { return 0; });
@@ -1114,6 +1301,13 @@ void CoreBridge::bindHost(GuestImports& imports) {
         }
         return pages->size();
     });
+    imports.bind("mg_mem_protect_copies", [this](const auto& a) {
+        return a[1] && a[1] <= page_range_limit && memory.protect(a[0], a[1], PF_R | PF_W);
+    });
+    imports.bind("mg_mem_stack_end", [this](const auto& a) {
+        return a[1] && a[1] <= page_range_limit && memory.protect(a[0], a[1], 0);
+    });
+    imports.bind("mg_mem_reserve_largest", [this](const auto& a) { return allocate(a[0], true, false); });
     imports.bind("mg_mem_reserve", [this](const auto& a) { return allocate(a[0], true, false); });
     imports.bind("mg_mem_reserve_at", [this](const auto& a) -> Address {
         const Address base = a[0], bytes = a[1];
@@ -1162,6 +1356,15 @@ void CoreBridge::bindHost(GuestImports& imports) {
         if (!a[1] || a[1] > page_range_limit)
             return false;
         return memory.decommit(a[0], (a[1] + page - 1) & ~(page - 1));
+    });
+    // As on the POSIX host, ask the core to count open pages for its memory report.
+    imports.bind("mg_mem_committed", [](const auto&) -> Address { return ~Address{0}; });
+    imports.bind("mg_mem_protect_committed", [this](const auto& a) {
+        if (!a[1] || a[1] > page_range_limit) return false;
+        const auto permissions = elfPermissions(a[2]);
+        const bool changed = memory.protect(a[0], (a[1] + page - 1) & ~(page - 1), permissions, true);
+        if (changed && (permissions & PF_X)) state.tested_execute = true;
+        return changed;
     });
     imports.bind("mg_mem_protect", [this](const auto& a) {
         if (!a[1] || a[1] > page_range_limit)
@@ -1401,11 +1604,18 @@ void CoreBridge::bindFiles(GuestImports& imports) {
         if (address && !memory.write(address, error))
             throw std::runtime_error("invalid guest file error pointer");
     };
+    // Cross-instance locking and foreign handles require an OS-backed shared mapping.
+    // Refuse them at open time, as on hosts without the corresponding lock primitive.
+    imports.bind("mg_xfile_open", [setError](const auto& a) { setError(a[2], MG_E_INVAL); return 0; });
+    imports.bind("mg_host_open_handle", [setError](const auto& a) { setError(a[3], MG_E_ACCESS); return 0; });
+    for (auto name : {"mg_xfile_close", "mg_xfile_map", "mg_xfile_take", "mg_xfile_give", "mg_xfile_cancel",
+                      "mg_xfile_unmap", "mg_file_by_handle", "mg_section_map_over"})
+        imports.bind(name, [](const auto&) { return 0; });
     const auto handle = [this](Address token) -> HANDLE {
         const auto file = state.files.find(token);
         return file != state.files.end() ? file->second.handle.get() : INVALID_HANDLE_VALUE;
     };
-    imports.bind("mg_file_open", [this, setError](const auto& a) -> Address {
+    const auto openFile = [this, setError](const auto& a) -> Address {
         constexpr Address supported = MG_O_READ | MG_O_WRITE | MG_O_CREATE | MG_O_EXCL | MG_O_TRUNC | MG_O_APPEND;
         const auto flags = a[1];
         const bool read_only = !(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND));
@@ -1440,6 +1650,72 @@ void CoreBridge::bindFiles(GuestImports& imports) {
         const auto token = state.next_handle++;
         state.files.emplace(token, NativeFile{std::shared_ptr<void>(file, CloseNativeFile{}), (flags & MG_O_APPEND) != 0});
         return token;
+    };
+    imports.bind("mg_file_open", openFile);
+    imports.bind("fopen", [this, openFile](const auto& a) -> Address {
+        const auto mode = readString(a[1]);
+        if (mode.empty() || mode.find_first_not_of("rwa+bxet") != std::string::npos) return 0;
+        Address flags = 0;
+        switch (mode.front()) {
+        case 'r': flags = MG_O_READ; break;
+        case 'w': flags = MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC; break;
+        case 'a': flags = MG_O_WRITE | MG_O_CREATE | MG_O_APPEND; break;
+        default: return 0;
+        }
+        if (mode.find('+') != std::string::npos) flags |= MG_O_READ | MG_O_WRITE;
+        if (mode.find('x') != std::string::npos) flags |= MG_O_EXCL;
+        return openFile(HostArguments{a[0], flags, guestErrno()});
+    });
+    imports.bind("fclose", [this](const auto& a) { return state.files.erase(a[0]) ? 0 : EOF; });
+    // Writes go directly to the handle or log. There is no userspace buffer to flush.
+    const auto standard = [](Address stream) {
+        return stream == GuestImports::out_token || stream == GuestImports::err_token;
+    };
+    imports.bind("fflush", [this, standard](const auto& a) {
+        return !a[0] || standard(a[0]) || state.files.contains(a[0]) ? 0 : EOF;
+    });
+    const auto output = [this, standard, handle](Address stream, const char* data, Address size) -> Address {
+        if (standard(stream)) {
+            log(std::string_view(data, size));
+            return size;
+        }
+        const auto file = handle(stream);
+        if (file == INVALID_HANDLE_VALUE ||
+            (state.files.at(stream).append && !SetFilePointerEx(file, LARGE_INTEGER{}, nullptr, FILE_END)))
+            return 0;
+        DWORD written = 0;
+        return WriteFile(file, data, static_cast<DWORD>(size), &written, nullptr) ? written : 0;
+    };
+    imports.bind("fwrite", [this, output](const auto& a) -> Address {
+        if (!a[1] || !a[2] || a[2] > MAXDWORD / a[1]) return 0;
+        const auto bytes = a[1] * a[2];
+        return output(a[3], reinterpret_cast<const char*>(readable(a[0], bytes)), bytes) / a[1];
+    });
+    imports.bind("fputc", [output](const auto& a) {
+        const char c = static_cast<char>(a[0]);
+        return output(a[1], &c, 1) ? static_cast<unsigned char>(c) : EOF;
+    });
+    imports.bind("fputs", [this, output](const auto& a) {
+        const auto text = readString(a[0], allocation_limit);
+        return output(a[1], text.data(), text.size()) == text.size() ? 0 : EOF;
+    });
+    imports.bind("mg_file_copy", [this, openFile, handle](const auto& a) {
+        auto source = openRead(a[0]);
+        if (!source.stream.is_open()) return false;
+        const auto target = openFile(HostArguments{a[1], MG_O_WRITE | MG_O_CREATE | MG_O_EXCL});
+        if (!target) return false;
+        std::array<char, 16384> buf;
+        auto left = source.size;
+        while (left) {
+            const auto n = static_cast<DWORD>(std::min<std::uint64_t>(left, buf.size()));
+            DWORD done = 0;
+            if (!source.stream.read(buf.data(), n) ||
+                !WriteFile(handle(target), buf.data(), n, &done, nullptr) || done != n) break;
+            left -= done;
+        }
+        state.files.erase(target);
+        if (left) DeleteFileW(hostPath(a[1]).c_str());
+        return !left;
     });
 
     const auto transfer = [this, handle, setError](const HostArguments& a, bool write, bool positioned) -> Address {
@@ -1447,6 +1723,8 @@ void CoreBridge::bindFiles(GuestImports& imports) {
         const auto size = static_cast<DWORD>(std::min<Address>(a[2], MAXDWORD));
         if (!size)
             return 0;
+        const auto before = write ? state.before_read : state.before_write;
+        if (before && make_guest_callback) make_guest_callback(before)(HostArguments{a[1], size});
         if (write && !positioned && file != INVALID_HANDLE_VALUE && state.files.at(a[0]).append &&
             !SetFilePointerEx(file, LARGE_INTEGER{}, nullptr, FILE_END)) {
             setError(a[3], ioError(GetLastError()));
@@ -1512,6 +1790,32 @@ void CoreBridge::bindFiles(GuestImports& imports) {
             throw std::runtime_error("invalid guest file view");
         return bytes;
     };
+    imports.bind("mg_file_map_shared", [this, handle](const auto& a) -> Address {
+        const auto file = handle(a[0]);
+        LARGE_INTEGER length{};
+        if (!a[2] || !GetFileSizeEx(file, &length) || a[1] >= static_cast<Address>(length.QuadPart) ||
+            a[2] > static_cast<Address>(length.QuadPart) - a[1]) return 0;
+        const Address aligned = a[1] & ~Address(65535), delta = a[1] - aligned;
+        const Address size = (delta + a[2] + page - 1) & ~(page - 1);
+        const Address base = (state.next + 65535) & ~Address(65535);
+        if (size > GuestMemory::max_mapped_bytes - memory.mappedBytes() || base >= guest_worker_stacks_start ||
+            size > guest_worker_stacks_start - base) return 0;
+        const auto mapping = CreateFileMappingFromApp(file, nullptr, PAGE_READWRITE, 0, nullptr);
+        if (!mapping) return 0;
+        auto* view = static_cast<std::byte*>(MapViewOfFileFromApp(mapping, FILE_MAP_WRITE, aligned, delta + a[2]));
+        CloseHandle(mapping);
+        if (!view) return 0;
+        std::shared_ptr<std::byte> storage(view, [](std::byte* p) { UnmapViewOfFile(p); });
+        if (!memory.mapShared(base, size, PF_R | PF_W, std::move(storage))) return 0;
+        state.allocations.emplace(base, Allocation{size, true});
+        state.next = base + size;
+        if (!memory.write(a[3], base) || !memory.write(a[4], delta + a[2])) {
+            release(base, true);
+            return 0;
+        }
+        return base + delta;
+    });
+    imports.bind("mg_file_map_cow", mapFile);
     imports.bind("mg_file_map", mapFile);
     imports.bind("mg_file_read_view", mapFile);
     // No memory is one with a file here: a database that other processes open has no write-ahead log (sqlite/mg_sqlite.c).
@@ -1519,6 +1823,97 @@ void CoreBridge::bindFiles(GuestImports& imports) {
     // Contiguous, read-only copies are used for DEX. The core falls back to them when holed views are unavailable.
     for (auto name : {"mg_file_map_holed", "mg_file_read_view_holed"})
         imports.bind(name, [](const auto&) { return 0; });
+    // A section survives its last handle while views remain, including views in virtual children.
+    const auto createSection = [this](Address size) -> Address {
+        if (!size || size > GuestMemory::max_mapped_bytes) return 0;
+        size = (size + page - 1) & ~(page - 1);
+        std::erase_if(section_storage, [](const auto& ref) { return ref.expired(); });
+        Address total = size;
+        for (const auto& ref : section_storage)
+            if (const auto live = ref.lock()) total += live->size();
+        if (total > GuestMemory::max_mapped_bytes) return 0;
+        try {
+            auto block = std::make_shared<std::vector<std::byte>>(size);
+            section_storage.emplace_back(block);
+            const auto token = state.next_handle++;
+            state.sections.emplace(token, std::move(block));
+            return token;
+        } catch (const std::bad_alloc&) { return 0; }
+    };
+    for (auto name : {"mg_section_create", "mg_section_create_code"})
+        imports.bind(name, [createSection](const auto& a) { return createSection(a[0]); });
+    imports.bind("mg_section_of_file", [this, createSection](const auto& a) -> Address {
+        auto file = openRead(a[0]);
+        if (!file.stream.is_open()) return 0;
+        const auto token = createSection(file.size);
+        if (token && !file.stream.read(reinterpret_cast<char*>(state.sections.at(token)->data()), file.size)) {
+            state.sections.erase(token);
+            return 0;
+        }
+        return token;
+    });
+    imports.bind("mg_section_close", [this](const auto& a) { state.sections.erase(a[0]); return 0; });
+    imports.bind("mg_section_write", [this](const auto& a) {
+        const auto it = state.sections.find(a[0]);
+        if (it == state.sections.end() || a[1] > it->second->size() || a[3] > it->second->size() - a[1]) return false;
+        if (a[3]) std::memmove(it->second->data() + a[1], readable(a[2], a[3]), a[3]);
+        return true;
+    });
+    const auto mapSection = [this](Address token, Address offset, Address size, unsigned prot, Address out) -> Address {
+        const auto it = state.sections.find(token);
+        if (it == state.sections.end() || !size || size > it->second->size()) return 0;
+        const Address base = (state.next + 65535) & ~Address(65535);
+        size = (size + page - 1) & ~(page - 1);
+        if (base >= guest_worker_stacks_start || size > guest_worker_stacks_start - base ||
+            offset > it->second->size() - size ||
+            !memory.mapShared(base, size, prot, std::shared_ptr<std::byte>(it->second, it->second->data() + offset))) return 0;
+        state.allocations.emplace(base, Allocation{size, true});
+        state.next = base + size;
+        if (out && !memory.write(out, base)) {
+            release(base, true);
+            return 0;
+        }
+        return base;
+    };
+    imports.bind("mg_section_map", [mapSection](const auto& a) {
+        return mapSection(a[0], a[1], a[2], a[3] ? PF_R | PF_W : PF_R, a[4]);
+    });
+    imports.bind("mg_section_map_code", [mapSection](const auto& a) {
+        return mapSection(a[0], a[1], a[2], PF_R | PF_X, a[3]);
+    });
+    imports.bind("mg_shared_alloc", [this, createSection, mapSection](const auto& a) {
+        const auto token = createSection(a[0]);
+        const auto ptr = mapSection(token, 0, a[0], PF_R | PF_W, 0);
+        state.sections.erase(token);
+        return ptr;
+    });
+    imports.bind("mg_section_map_private", [this](const auto& a) -> Address {
+        const auto it = state.sections.find(a[0]);
+        const Address at = a[3], size = a[2];
+        if (it == state.sections.end() || a[1] > it->second->size() || !size || size > it->second->size() - a[1] ||
+            at < guest_heap_start || at >= guest_worker_stacks_start || size > guest_worker_stacks_start - at ||
+            !memory.reserve(at, size)) return 0;
+        if (!memory.commit(at, size, PF_R | PF_W)) {
+            memory.unmap(at, size);
+            return 0;
+        }
+        std::memcpy(writable(at, size), it->second->data() + a[1], size);
+        if (!memory.protect(at, size, 0)) {
+            memory.unmap(at, size);
+            return 0;
+        }
+        state.allocations.emplace(at, Allocation{size, true});
+        state.next = std::max(state.next, at + size);
+        return at;
+    });
+    imports.bind("mg_section_unmap_reserve", [this](const auto& a) -> Address {
+        const auto it = state.allocations.find(a[0]);
+        if (it == state.allocations.end() || !it->second.pages || it->second.size != a[1]) return 0;
+        release(a[0], true);
+        if (!memory.reserve(a[0], a[1])) return 0;
+        state.allocations.emplace(a[0], Allocation{a[1], true});
+        return a[0];
+    });
     // The guest loader can copy ELF text into private memory instead of using shared code sections.
     imports.bind("mg_section_code_views", [](const auto&) { return false; });
     imports.bind("mg_file_map_code", [this](const auto& a) -> Address {

@@ -1244,7 +1244,9 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     /* The app's processes (mg_proc.c): vfork, the waits, ptrace, exec; fork, clone, wait4 and exit below. */
     case 190: return g_vfork();                                            /* vfork */
     case 280: return g_waitid((int)a, (int)b, (void *)(mg_addr)c, (int)d);                                    /* waitid */
-    case 26: return mg_proc_ptrace((int)a, (int)b, (mg_addr)c, (mg_addr)d);                                   /* ptrace, raw */
+    case 26: /* ptrace, raw */
+        if (g_virtual_process && (int)a == 0) return process_call(MEGLER_PROCESS_TRACEME, 0, 0, 0);
+        return mg_proc_ptrace((int)a, (int)b, (mg_addr)c, (mg_addr)d);
     case 11: return g_execve((const char *)(mg_addr)a, (char *const *)(mg_addr)b, (char *const *)(mg_addr)c); /* execve */
     case 0xF0002: return g_cacheflush(a, b, c);                            /* __ARM_NR_cacheflush */
     case 345: return mg_g_getcpu((u32 *)(mg_addr)a, (u32 *)(mg_addr)b);    /* getcpu */
@@ -4454,6 +4456,7 @@ static long g_ptrace(int request, int pid, void *addr, void *data)
     gulong word = 0;
     long r;
     bool peek = request == 1 || request == 2 || request == 3;
+    if (g_virtual_process && request == 0) return process_call(MEGLER_PROCESS_TRACEME, 0, 0, 0);
     r = mg_proc_ptrace(request, pid, (mg_addr)addr, peek ? (mg_addr)&word : (mg_addr)data);
     if (r == 0 && peek) return (long)word;
     return r;

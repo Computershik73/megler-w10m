@@ -26,19 +26,44 @@ Advertising ARM64 is one part of Play Store selection. Catalog visibility, avail
 | `graphics_bridge.cpp` and `java_graphics_bridge.cpp` | Connect EGL and OpenGL ES to the x64 graphics driver and Java drawing to the Windows renderer. |
 | `core/framework-overlay/megler/Abis.java` | Exposes the supported ABIs to the Android environment. |
 
-The guest uses its own virtual addresses and import thunks to call host functions. The translator checks buffer bounds and permissions before forwarding calls. Worker stacks occupy a separate address range from the guest heap. The current configuration limits total mapped guest memory to 640 MiB, individual heap blocks to 128 MiB, and guest worker contexts to 192. Worker stacks count toward the same memory limit. The scheduler shares execution time between guest threads and exposes suspended thread registers to Java's garbage collector.
+The guest uses its own virtual addresses and import thunks to call host functions. The translator checks buffer bounds and permissions before forwarding calls. Worker stacks occupy a separate address range from the guest heap. The current configuration limits charged guest memory to 640 MiB, individual heap blocks to 128 MiB, and guest worker contexts to 192. Worker stacks count toward the same memory limit. The scheduler shares execution time between guest threads and exposes suspended thread registers to Java's garbage collector.
+
+Page reservations of at least 16 MiB use Windows virtual memory with a separate 16 GiB address reservation limit per guest. Only committed pages in those ranges count toward the 640 MiB budget. Private snapshots copy committed runs and preserve the gaps. Smaller reservations retain their full charge.
+
+Bounty of One 1.0.244 uses 256 MiB Unity arenas. Its ARM64 code stores this size at offset 0x178 and passes it to the reservation callback before initializing the arena. The previous 128 MiB range limit rejected such requests. The Xbox log recorded a null write at libunity.so+0x175388, without recording the callback result. Confirmation on the console is pending.
 
 The graphics bridge forwards supported EGL and OpenGL ES operations to x64 ANGLE and delivers pixels to the player. Java drawing uses the Windows renderer, with Direct2D and DirectWrite exercised by the text tests. Tests also exercised touch, focus, pause, resize, text entry, Backspace, and `System.exit`. The graphics bridge covers a subset of OpenGL ES operations. The translated network bridge uses Megler’s Winsock backend for sockets, DNS and interface queries. DNS lookups run off the guest scheduler. The Windows player supplies its network profile at launch. Translated apps verified name resolution, TCP transfer and shutdown, and an HTTPS GET using the Android TLS stack on the Windows desktop.
 
 ## Building and packaging
 
+For a DLL-only rebuild with a prepared SDK, run `python tools/build-arm64-runtime.py`
+from the repository root. Use `--check` to verify paths without compiling.
+See the [runtime guide](../tools/arm64-translation/README.md) for cache setup
+and overrides. The remaining steps cover the full toolchain and packaging.
+
 1. Use Visual Studio 2022 with the x64 C++ tools, CMake, Boost, and the Android NDK for the guest core. Prepare Dynarmic with its submodules at revision `a46601580d5512d324104f985b5f0209dc980ddc` and apply `tools/arm64-translation/dynarmic-windows-wx.patch`. The patch adapts executable JIT memory to AppContainer APIs and separates writable and executable states.
 2. Configure the CMake project in `tools/arm64-translation` for x64 with `DYNARMIC_SOURCE_DIR` and `BOOST_ROOT`. Build the Release target `megler-arm64-runtime` in `build/arm64-probe`.
 3. For Java apps, prepare the framework and ARM64 Android libraries using `tools/build-framework.sh`, `tools/android9-natives.sh arm64-v8a`, and `tools/dvm-android-root.sh --abi arm64-v8a`. This requires the NDK, JDK, Android SDK components used by the project tools, and the Android 9 system image.
-4. The local `Desktop|x64` and `Xbox|x64` configurations look for the Release DLL at `build/arm64-probe/Release/megler-arm64-runtime.dll`. Override the path with the `MeglerArm64RuntimeDll` MSBuild property. `tools/build-appx.sh` run by itself takes the DLL only when `MEGLER_ARM64_RUNTIME_DLL` names it, so Megler's release packages have no translator.
+4. Desktop x64 includes the translator by default in Visual Studio and direct APPX builds. Build the DLL first with `python tools/build-arm64-runtime.py`. The default path is `build/arm64-probe/Release/megler-arm64-runtime.dll`. Override it with `MeglerArm64RuntimeDll` in MSBuild or `MEGLER_ARM64_RUNTIME_DLL` in the environment. Set the value to `0` to omit the translator on Desktop x64. Xbox still discovers the DLL in Visual Studio and requires an explicit path for direct script builds.
 5. When the DLL is available, the packaging script builds and stages `megler-core-arm64.so`. When libcore staging is enabled, it also includes the `android-arm64` root with the available dependencies. Translated apps store their data under `LocalState/arm64-translation`.
 
 See [the translation probe README](../tools/arm64-translation/README.md) for the CMake commands and optional test suite parameters. This integration applies to x64 hosts. Megler's native ARM configurations do not use the translation DLL.
+
+## Virtual child processes on x64
+
+The translated ARM64 core and the runtime DLL must be built together. The
+scheduler keeps a separate memory snapshot and CPU for each child. During
+`execve`, the new image installs its initial stack using
+`mg_thread_stack_limits`. The binding saves the old bounds when requested and
+updates only the running guest thread. Guest stacks are mapped eagerly, so
+`mg_thread_stacks_lazy` reports zero lazy allocations and growth events.
+
+For a virtual child, `PTRACE_TRACEME` registers the parent in the scheduler.
+The root and a second request from the same child get `EPERM`. This is limited
+to registration. It does not provide a full debugger, trace stops on exec,
+or support for inspecting other processes. An abnormal child halt now logs
+the virtual PID and the translator's failure description before wait returns
+the signal status.
 
 ## Verified behavior
 

@@ -95,6 +95,16 @@ constexpr auto menuTapWindow = std::chrono::milliseconds(700);
 /// one put on a console among them -- turns the panel over itself, as it always did.
 bool xboxPresentation() { return !MG_MOBILE_GRAPHICS && platform::isXbox(); }
 
+int androidSurfaceDensity(int width, int height, double panelDpi) {
+    if (platform::isXbox()) {
+        // Keep the short side at 600 dp across render caps. Round DPI down
+        // so Android's integer dp conversion still selects sw600dp resources.
+        constexpr int smallestWidthDp = 600;
+        return std::max(1, std::min(width, height) * 160 / smallestWidthDp);
+    }
+    return std::max(120, std::min(640, int(panelDpi + 0.5)));
+}
+
 // MARK: Saving the log
 //
 // The end panel's Save the Log: the shell's log of this run and of the two before (LocalState\megler.log,
@@ -447,7 +457,8 @@ public:
             busyText_.Text(hs(i18n::t("player.starting", {{"app", title_}})));
         }
         const auto window = session::window();
-        if (window && platform::isXbox()) {
+        const bool ended = snap.state == session::State::exited || snap.state == session::State::failed;
+        if (!ended && window && platform::isXbox()) {
             // Native renderers may acquire a surface of a different aspect ratio.
             layoutXboxPanel({float(host_.ActualWidth()), float(host_.ActualHeight())}, window->surfaceWidth(), window->surfaceHeight());
         }
@@ -458,7 +469,6 @@ public:
         measureFrameRate(frames);
         if (window && running_ && !snap.stopRequested && platform::isXbox()) window->retryPanelPresent();
 
-        const bool ended = snap.state == session::State::exited || snap.state == session::State::failed;
         if (ended && window && platform::isXbox()) window->detachPanel();
         // A Java app's sound goes on in the background only while the system media controls stand for it. (Windows' media
         // controls may refuse: the app plays on without them, and the rest of this poll is done all the same.)
@@ -485,11 +495,20 @@ public:
             closeMegler();
             return;
         }
-        if (ended && !endShown_) showEnd(snap);
+        if (ended && !endShown_) {
+            showEnd(snap);
+        } else if (ended && !snap.reason.empty() && !snap.stopRequested && !snap.restart &&
+                   !endAlertShown_ && platform::isXbox() && host_.ActualWidth() > 0) {
+            // XAML can fail during layout, after Visibility was set successfully.
+            if (endOverlay_.ActualHeight() > 0 && endReason_.ActualHeight() > 0)
+                endLayoutChecks_ = 0;
+            else if (++endLayoutChecks_ >= 3)
+                showEndAlert(snap);
+        }
         if (menuShown_ && window) {
             const auto audio = session::audio();
-            menuStatus_.Text(hs(window->description() + " · " + i18n::plural("player.fps", framesPerSecond_) +
-                                (audio ? " · " + i18n::t("player.sound", {{"status", audio->status()}}) : std::string())));
+            menuStatus_.Text(hs(window->description() + " Â· " + i18n::plural("player.fps", framesPerSecond_) +
+                                (audio ? " Â· " + i18n::t("player.sound", {{"status", audio->status()}}) : std::string())));
         }
     }
 
@@ -790,7 +809,7 @@ private:
             }
         }
         const int surfaceWidth = std::max(2, int(area.Width * ppd + 0.5) & ~1), surfaceHeight = std::max(2, int(area.Height * ppd + 0.5) & ~1);
-        const int density = std::max(120, std::min(640, int(dpi + 0.5))), rotation = currentRotation();
+        const int density = androidSurfaceDensity(surfaceWidth, surfaceHeight, dpi), rotation = currentRotation();
         const bool windowChanged = width != windowW_ || height != windowH_;
         windowW_ = width;
         windowH_ = height;
@@ -876,7 +895,7 @@ private:
         // phone: 494 real dots an inch, a scale of 3.5 -- Android would call
         // it 560, and its apps would be 411 units wide, as they are here.)
         const double dpi = (java_ ? 160.0 * scale : (rawDpi > 0 ? rawDpi : logicalDpi * 160.0 / 96.0)) * shrink;
-        const int density = std::max(120, std::min(640, int(dpi + 0.5)));
+        const int density = androidSurfaceDensity(surfaceWidth, surfaceHeight, dpi);
         const int rotation = early_ ? earlyRotation_ : currentRotation();
         shellLog::write(format("player: panel %.0fx%.0f DIPs%s at scale %.2f (%.0fx%.0f pixels, %.0f dpi), render cap %d -> surface %dx%d, "
                                "density %d, turned %d degrees",
@@ -1215,8 +1234,25 @@ private:
         return endOverlay_;
     }
 
+    void showEndAlert(const session::Snapshot& snap) {
+        if (shell_.dialogShown()) return;
+        const auto heading = i18n::t("player.end.stopped", {{"app", title_}});
+        shell_.alert(heading, snap.reason.empty() ? i18n::t("player.end.status", {{"status", std::to_string(snap.exitStatus)}}) : snap.reason);
+        endAlertShown_ = shell_.dialogShown();
+    }
+
     void showEnd(const session::Snapshot& snap) {
+        try {
+            showEndOverlay(snap);
+        } catch (const hresult_error& e) {
+            shellLog::write(format("player: end overlay failed (0x%08X): ", unsigned(e.code())) + narrow(e.message()));
+            showEndAlert(snap);
+            if (!endAlertShown_) return;
+        }
         endShown_ = true;
+    }
+
+    void showEndOverlay(const session::Snapshot& snap) {
         releaseAllTouches();
         const bool neverStarted = snap.state == session::State::failed;
         std::string heading;
@@ -2646,6 +2682,8 @@ private:
     bool menuShown_ = false;
     bool settingsShown_ = false; // an app's own package: its settings are over the menu
     bool endShown_ = false;
+    bool endAlertShown_ = false;
+    int endLayoutChecks_ = 0;
     bool exitWhenEnded_ = false; // the app ended its last activity with Back in its own package, or the flag ui-quit stopped it
     bool backLeaves_ = false;    // the app went to the back with the last Back: it is the system's
     double lastWidth_ = 0, lastHeight_ = 0;                     // the panel's size as last looked at (waitForShape)

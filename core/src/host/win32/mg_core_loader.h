@@ -33,6 +33,8 @@ typedef struct mg_core_export {
 
 /* The tables the build makes (tools/desktop-stubs.py): the host layer's functions the core imports, and the stubs' slots. */
 extern const mg_core_import mg_core_host_imports[];
+/* Native host functions only. CRT objects and ELF exports stay private. */
+void *mg_core_host_symbol(const char *name);
 extern const mg_core_export mg_core_exports[];
 /* The C library functions of Windows' that the core imports, under their Android names (mg_crt_bridge.c). */
 extern const mg_core_import mg_crt_bridge_imports[];

@@ -64,17 +64,16 @@ typedef uint32_t gulong;
 #define D2(n) static MGC double mgc_##n(double x, double y) { return n(x, y); }
 #define F2(n) static MGC float mgc_##n(float x, float y) { return n(x, y); }
 
-D1(acos) F1(acosf) D1(acosh) F1(acoshf) D1(asin) F1(asinf) D1(asinh) F1(asinhf) D1(atan) F1(atanf) D1(atanh) F1(atanhf)
-D1(cbrt) F1(cbrtf) D1(ceil) F1(ceilf) D1(cos) F1(cosf) D1(cosh) F1(coshf) D1(erf) F1(erff) D1(erfc) F1(erfcf)
-D1(exp) F1(expf) D1(exp2) F1(exp2f) D1(expm1) F1(expm1f) D1(floor) F1(floorf) D1(lgamma) F1(lgammaf)
-D1(log) F1(logf) D1(log10) F1(log10f) D1(log1p) F1(log1pf) D1(log2) F1(log2f) D1(logb) F1(logbf)
-D1(rint) F1(rintf) D1(round) F1(roundf) D1(sin) F1(sinf) D1(sinh) F1(sinhf) D1(sqrt) F1(sqrtf) D1(tan) F1(tanf)
-D1(tanh) F1(tanhf) D1(tgamma) F1(tgammaf) D1(trunc) F1(truncf) D1(nearbyint) F1(nearbyintf) D1(fabs) F1(fabsf)
-D2(atan2) F2(atan2f) D2(fdim) F2(fdimf) D2(fmod) F2(fmodf) D2(hypot) F2(hypotf) D2(nextafter) F2(nextafterf)
-D2(pow) F2(powf) D2(remainder) F2(remainderf) D2(copysign) F2(copysignf) D2(fmax) F2(fmaxf) D2(fmin) F2(fminf)
+#define MEGLER_MATH_UNARY(n) D1(n) F1(n##f)
+#define MEGLER_MATH_BINARY(n) D2(n) F2(n##f)
+#define MEGLER_MATH_TERNARY(n) \
+    static MGC double mgc_##n(double x, double y, double z) { return n(x, y, z); } \
+    static MGC float mgc_##n##f(float x, float y, float z) { return n##f(x, y, z); }
+#include "mg_crt_math.inc"
+#undef MEGLER_MATH_UNARY
+#undef MEGLER_MATH_BINARY
+#undef MEGLER_MATH_TERNARY
 
-static MGC double mgc_fma(double x, double y, double z) { return fma(x, y, z); }
-static MGC float mgc_fmaf(float x, float y, float z) { return fmaf(x, y, z); }
 static MGC double mgc_frexp(double x, int *e) { return frexp(x, e); }
 static MGC float mgc_frexpf(float x, int *e) { return frexpf(x, e); }
 static MGC int mgc_ilogb(double x) { return ilogb(x); }

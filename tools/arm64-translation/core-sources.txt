@@ -1,0 +1,13 @@
+core_runtime.cpp
+guest_elf.cpp
+core_bridge.cpp
+native_host.cpp
+graphics_bridge.cpp
+java_graphics_bridge.cpp
+media_bridge.cpp
+core_network.cpp
+win32_sockets.c
+../../core/src/host/mg_host_frame.c
+../../core/src/appx/mg_appx_manifest.c
+../../core/src/appx/mg_appx_pri.c
+../../core/third_party/zlib/crc32.c

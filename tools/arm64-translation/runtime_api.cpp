@@ -6,6 +6,11 @@
 
 int MEGLER_ARM64_EXECUTE(const megler_arm64_launch* launch, int32_t* exit_status,
                         char* error, std::size_t error_capacity) {
+    return MEGLER_ARM64_HOST_EXECUTE(launch, exit_status, error, error_capacity, nullptr);
+}
+
+int MEGLER_ARM64_HOST_EXECUTE(const megler_arm64_launch* launch, int32_t* exit_status,
+                             char* error, std::size_t error_capacity, megler_arm64_host_resolver resolve) {
     if (error && error_capacity)
         error[0] = '\0';
     try {
@@ -15,6 +20,7 @@ int MEGLER_ARM64_EXECUTE(const megler_arm64_launch* launch, int32_t* exit_status
             throw std::runtime_error("Invalid ARM64 launch configuration");
 
         megler::arm64::CoreOptions options;
+        options.resolve_host = resolve;
         options.core = launch->core_path;
         options.apk = launch->apk_path;
         if (launch->splits_directory) options.splits_directory = launch->splits_directory;
