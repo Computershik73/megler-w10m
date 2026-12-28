@@ -553,6 +553,38 @@ static void test_error_last_call(void)
     CHECK_HEX(after_choose, 0x3000);
 }
 
+/*
+ * And a call that did what it was asked leaves no error, though one of the driver's own calls for it was refused something of no matter: Media3 asks eglGetError after
+ * eglCreateWindowSurface, was told EGL_BAD_ATTRIBUTE by Mesa's driver beside a surface that was there, and gave up the film (Animeko, issue #170). One that is refused has
+ * its error still.
+ */
+static void test_error_of_a_done_call(void)
+{
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    void *(*pbuffer)(void *, void *, const int *) = (void *(*)(void *, void *, const int *))mg_egl_resolve("eglCreatePbufferSurface");
+    unsigned (*destroy)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroySurface");
+    int (*get_error)(void) = (int (*)(void))mg_egl_resolve("eglGetError");
+    static const int size[] = { 0x3057, 24, 0x3056, 16, 0x3038 };
+    void *d, *s;
+    int after_done, after_refused;
+    say("EGL: a call that is done leaves none of the driver's errors, a refused one its own");
+    CHECK(get_display && pbuffer && destroy && get_error);
+    if (!get_display || !pbuffer || !destroy || !get_error) return;
+    d = get_display(NULL);
+    mg_gl_standin_leave_egl_error(0x3004);
+    s = pbuffer(d, NULL, size);
+    after_done = get_error();
+    CHECK(s != NULL);
+    CHECK_HEX(after_done, 0x3000);
+    if (s) destroy(d, s);
+    mg_gl_standin_refuse_surfaces(1, 24, 16);
+    s = pbuffer(d, NULL, size);
+    after_refused = get_error();
+    CHECK(s == NULL);
+    CHECK_HEX(after_refused, 0x3003);
+    say("  after a surface made 0x%x, after one refused 0x%x", (unsigned)after_done, (unsigned)after_refused);
+}
+
 /* The core's log while test_reset_said listens: its lines of contexts said to be reset, the first one kept, and of how many. */
 static int t_resets_said, t_reset_counts_said;
 static char t_reset_line[600], t_reset_count_line[600];
@@ -4189,6 +4221,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_client_extensions();
     test_context_versions();
     test_error_last_call();
+    test_error_of_a_done_call();
     test_reset_said();
     test_out_of_memory_said();
     test_device_lost();

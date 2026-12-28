@@ -412,6 +412,9 @@ static MG_GLAPI unsigned e_DestroyContext(void *d, void *ctx)
 }
 /* Surfaces to refuse (mg_gl_standin_refuse_surfaces): how many more, and of what size. */
 static int g_refuse, g_refuse_w, g_refuse_h;
+/* What the next surface leaves as the thread's error (mg_gl_standin_leave_egl_error). */
+static int g_leaves_error;
+void mg_gl_standin_leave_egl_error(int error) { g_leaves_error = error; }
 static MG_GLAPI void *e_CreatePbuffer(void *d, void *c, const int *attribs)
 {
     sb_surface *s = (sb_surface *)calloc(1, sizeof(*s));
@@ -440,6 +443,8 @@ static MG_GLAPI void *e_CreatePbuffer(void *d, void *c, const int *attribs)
     mg_lock_acquire(&g_lock);
     S.stats.surfaces++;
     S.stats.surfaces_alive++;
+    if (g_leaves_error) t_egl_error = g_leaves_error;
+    g_leaves_error = 0;
     mg_lock_release(&g_lock);
     return s;
 }

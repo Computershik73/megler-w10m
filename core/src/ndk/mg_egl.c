@@ -1619,7 +1619,8 @@ typedef struct surface {
     int current;                       /* a window's own: the threads it is current on, as draw and as read, each counted */
     bool doomed;                       /* eglDestroySurface came while it was current: it ends once the last thread lets it go */
 } surface;
-static surface g_surfaces[16];
+/* (As many as an app can have before the graphics' memory ends: an app that never ends its surfaces -- a player that fails and begins anew -- had sixteen, issue #170.) */
+static surface g_surfaces[64];
 static mg_lock g_surfaces_lock = MG_LOCK_INIT;
 #if !MG_MOBILE_GRAPHICS
 /* Serializes the ANGLE surface that owns the shell's single window target. */
@@ -7350,13 +7351,33 @@ static const adapter g_adapters[] = { GL_FLOAT_FUNCTIONS(X) };
  * app's until its next one, as on Android. The layer's own calls of the g_ functions leave the error to the caller.
  * (eglGetDisplay, which looks at whose code called it, starts its own; eglGetError and eglGetProcAddress are no calls that
  * change it.)
+ *
+ * And one that did what it was asked leaves none of the driver's either: this layer makes several calls of the driver's for one
+ * of the app's. Once a surface is made it asks for its keyed mutex, which Mesa's have not (EGL_BAD_ATTRIBUTE), and that stayed
+ * the thread's error: Media3 asks eglGetError after every eglCreateWindowSurface, read the refusal beside a surface that was
+ * there, left it and gave up the film (Animeko, issue #170: 55 films, and sixteen surfaces nobody ended).
  */
-#define FRESH(ret, name, params, args)  \
-    static ret e_##name params            \
-    {                                     \
-        g_error = EGL_SUCCESS;            \
-        return g_##name args;             \
+static void driver_error_done(void)
+{
+    fn_get_error real = A(fn_get_error, "eglGetError");
+    EGLint e = real ? real() : EGL_SUCCESS;
+#if MG_MOBILE_GRAPHICS
+    (void)e;
+#else
+    mesa_d3d12_note_egl_loss(e, "Mesa D3D12 reported EGL_CONTEXT_LOST");
+#endif
+}
+#define FRESH_IF(ret, name, params, args, done) \
+    static ret e_##name params                  \
+    {                                           \
+        ret r;                                  \
+        g_error = EGL_SUCCESS;                  \
+        r = g_##name args;                      \
+        if ((done) && g_error == EGL_SUCCESS)   \
+            driver_error_done();                \
+        return r;                               \
     }
+#define FRESH(ret, name, params, args) FRESH_IF(ret, name, params, args, r != 0)
 FRESH(EGLBoolean, eglInitialize, (EGLDisplay d, EGLint *major, EGLint *minor), (d, major, minor))
 /* (And EGL_VENDOR as Android's EGL says it on every device, "Android", for everyone's code but Chromium's: mg_gpuname.c.) */
 static const char *e_eglQueryString(EGLDisplay d, EGLint name)
@@ -7365,6 +7386,7 @@ static const char *e_eglQueryString(EGLDisplay d, EGLint name)
     const char *s;
     g_error = EGL_SUCCESS;
     s = g_eglQueryString(d, name);
+    if (s && g_error == EGL_SUCCESS) driver_error_done();
     return name == EGL_VENDOR && s && ours(d) && gpu_named_for(guest_return(pc)) ? mg_gpu_told_egl_vendor(s) : s;
 }
 FRESH(void *, eglGetNativeClientBufferANDROID, (const void *buffer), (buffer))
@@ -7375,7 +7397,7 @@ FRESH(EGLBoolean, eglDestroySyncKHR, (EGLDisplay d, void *sync), (d, sync))
 FRESH(EGLint, eglClientWaitSyncKHR, (EGLDisplay d, void *sync, EGLint flags, u64 timeout), (d, sync, flags, timeout))
 FRESH(EGLBoolean, eglGetSyncAttribKHR, (EGLDisplay d, void *sync, EGLint attribute, EGLint *value), (d, sync, attribute, value))
 FRESH(EGLint, eglWaitSyncKHR, (EGLDisplay d, void *sync, EGLint flags), (d, sync, flags))
-FRESH(EGLint, eglDupNativeFenceFDANDROID, (EGLDisplay d, void *sync), (d, sync))
+FRESH_IF(EGLint, eglDupNativeFenceFDANDROID, (EGLDisplay d, void *sync), (d, sync), r >= 0)
 FRESH(EGLBoolean, eglTerminate, (EGLDisplay d), (d))
 FRESH(EGLBoolean, eglChooseConfig, (EGLDisplay d, const EGLint *attribs, EGLConfig *configs, EGLint size, EGLint *num), (d, attribs, configs, size, num))
 FRESH(EGLBoolean, eglGetConfigAttrib, (EGLDisplay d, EGLConfig c, EGLint attrib, EGLint *value), (d, c, attrib, value))
@@ -7392,6 +7414,7 @@ FRESH(EGLBoolean, eglSurfaceAttrib, (EGLDisplay d, EGLSurface handle, EGLint att
 FRESH(EGLBoolean, eglSwapInterval, (EGLDisplay d, EGLint interval), (d, interval))
 FRESH(EGLBoolean, eglQueryContext, (EGLDisplay d, EGLContext ctx, EGLint attrib, EGLint *value), (d, ctx, attrib, value))
 #undef FRESH
+#undef FRESH_IF
 
 static const mg_sym g_egl_overrides[] = {
     MG_WRAP("eglGetError", g_eglGetError),

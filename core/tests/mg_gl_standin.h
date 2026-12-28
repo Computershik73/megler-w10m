@@ -109,6 +109,8 @@ void mg_gl_standin_set_reset_status(u32 status);
  * (ANGLE's "ANGLE (Qualcomm, ...)"); NULL for the stand-in's own, "Megler" and "stand-in for OpenGL ES", as at first.
  */
 void mg_gl_standin_set_strings(const char *vendor, const char *renderer);
+/* An EGL error the next pbuffer made leaves behind although it is made, as a driver does whose last call for it was refused something of no matter. */
+void mg_gl_standin_leave_egl_error(int error);
 /* An error for the calling thread's current context to give glGetError next, as if one of its calls had failed so. */
 void mg_gl_standin_set_error(u32 error);
 /* The colour of a pixel of the calling thread's current surface as 0xRRGGBBAA, (0, 0) its bottom left; 0 with none. */
