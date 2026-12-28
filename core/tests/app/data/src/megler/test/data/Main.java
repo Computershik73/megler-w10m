@@ -20275,6 +20275,9 @@ public class Main extends Activity {
             Thread.sleep(2100);
             android.net.wifi.WifiInfo w = ((android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo();
             String told = w.getFrequency() + " " + w.getRssi() + " " + android.net.wifi.WifiInfo.class.getMethod("getWifiStandard").invoke(w) + " " + w.getSSID() + " " + w.getBSSID() + " " + w.getNetworkId();
+            // (its band and its two rates as well, and that its name is no hidden one's: a7ex-turcan's checks)
+            told += " " + android.net.wifi.WifiInfo.class.getMethod("is5GHz").invoke(w) + " " + android.net.wifi.WifiInfo.class.getMethod("is24GHz").invoke(w) + " " + w.getLinkSpeed() + " "
+                    + w.getRxLinkSpeedMbps() + " " + w.getHiddenSSID();
             int wrong = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "not-it"), missing = (Integer) join.invoke(null, "Nowhere".getBytes(utf8), null);
             int right = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "megler-test");
             c = (Object[]) connection.invoke(null, new long[2], true);
@@ -20285,7 +20288,7 @@ public class Main extends Activity {
             int onState = (Integer) state.invoke(null, false);
             detail = "open " + open + " joined " + joined + ", wrong " + wrong + ", missing " + missing + ", right " + right + " back " + back + ", off " + off + "/" + offState
                      + ", on " + on + "/" + onState + ", told " + told;
-            return "5180 -67 5 <unknown ssid> 02:00:00:00:00:00 -1".equals(told) && open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
+            return "5180 -67 5 <unknown ssid> 02:00:00:00:00:00 -1 true false 130 144 false".equals(told) && open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
                    && on && onState == 1;
         });
     }
