@@ -2209,12 +2209,19 @@ N(Native_installFolder)
     free(host);
 }
 
-/* nativeVibrate(ms): the phone's vibration on for so long, 0: off, below 0 only whether there is one (megler_system_host.vibrate). */
+/*
+ * nativeVibrate(ms, strength): the phone's vibration on for so long, 0: off, below 0 only whether there is one, as strongly as 1 to 255 say, -1 as it does by itself
+ * (megler_system_host.vibrate_at, or vibrate where its strength is not to be set). nativeStrengths(): whether it is.
+ */
 N(Vibration_nativeVibrate)
 {
     const megler_system_host *s = &J.config->system;
-    c->ret.i = s->vibrate && !mg_flag("no-vibration") ? s->vibrate(s->user, c->args[0].i) : 0;
+    if (mg_flag("no-vibration")) c->ret.i = 0;
+    else if (s->vibrate_at) c->ret.i = s->vibrate_at(s->user, c->args[0].i, c->args[1].i);
+    else c->ret.i = s->vibrate ? s->vibrate(s->user, c->args[0].i) : 0;
 }
+
+N(Vibration_nativeStrengths) { c->ret.z = J.config->system.vibrate_at != NULL; }
 
 /* nativePointer(shape): the mouse pointer over the app's window looks so now (megler_system_host.pointer). */
 N(ViewRoot_nativePointer)
@@ -3126,7 +3133,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "paletteTone", NULL, Native_paletteTone },
     { "megler/Native", "dnsServers", NULL, Native_dnsServers },
     { "megler/Native", "traffic", NULL, Native_traffic },
-    { "megler/Vibration", "nativeVibrate", "(I)I", Vibration_nativeVibrate },
+    { "megler/Vibration", "nativeVibrate", "(II)I", Vibration_nativeVibrate },
+    { "megler/Vibration", "nativeStrengths", "()Z", Vibration_nativeStrengths },
     { "megler/ViewRoot", "nativePointer", "(I)V", ViewRoot_nativePointer },
     { "megler/Native", "openUrl", NULL, Native_openUrl },
     { "megler/Native", "exit", NULL, Native_exit },

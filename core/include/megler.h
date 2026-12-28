@@ -2011,6 +2011,8 @@ typedef struct megler_display_host {
  *   vibrate      The phone's vibration (android.os.Vibrator; megler.Vibration has the patterns): on for `ms` milliseconds from now, in place of what it
  *                did, five seconds at the most; 0: off; below 0: nothing changed. What it answers: 1 where there is one, 0 where nothing vibrates (a
  *                PC). At once, on any thread. Left NULL: none.
+ *   vibrate_at   The same as strongly as an app asks (VibrationEffect's amplitude): `strength` 1 to 255, or -1, as strongly as the phone does by itself.
+ *                Left NULL: its strength is not to be set (Vibrator.hasAmplitudeControl says so), and `vibrate` is called for all.
  *   pointer      The mouse pointer's shape over the app's window (View.setPointerIcon, View.onResolvePointerIcon), as it changes: Android's number for it,
  *                android.view.PointerIcon.TYPE_* -- 0 none is shown, 1000 the arrow, 1002 a hand, 1008 a text's beam, 1010 to 1021 the others; a
  *                picture of the app's own is said as the arrow. The app's main thread; returns at once. Left NULL: the shell's own pointer stays.
@@ -2085,6 +2087,7 @@ typedef struct megler_system_host {
     bool (MEGLER_CB *install_folder)(void *user, const char *host_path, const char *name);
     int (MEGLER_CB *vibrate)(void *user, int ms);
     void (MEGLER_CB *pointer)(void *user, int shape);
+    int (MEGLER_CB *vibrate_at)(void *user, int ms, int strength);
 } megler_system_host;
 
 /*

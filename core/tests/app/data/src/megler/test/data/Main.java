@@ -9775,7 +9775,7 @@ public class Main extends Activity {
         step("vibration", () -> {
             detail = Small.vibration(this);
             return ("true; ArrayIndexOutOfBoundsException; IllegalArgumentException IllegalArgumentException IllegalArgumentException; "
-                + "160 9223372036854775807 150; true true false").equals(detail);
+                + "160 9223372036854775807 150; true true false; true").equals(detail);
         });
         step("foreground-padding", () -> "10 8 90 102 false true false true".equals(detail = Small.foreground(this)));
         step("phone-and-memory", () -> "1 1 1 1 1 1 true false true true".equals(detail = Small.phoneAndMemory(this)));

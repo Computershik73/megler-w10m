@@ -1976,11 +1976,12 @@ static MEGLER_CB int system_permission(void *user, const char *group, bool ask)
     return state;
 }
 
-/* The phone's vibration (megler_system_host.vibrate), a line for each time it is asked (the data app's step "vibration"). */
-static MEGLER_CB int system_vibrate(void *user, int ms)
+/* The phone's vibration (megler_system_host.vibrate_at), a line for each time it is asked (the data app's step "vibration"). */
+static MEGLER_CB int system_vibrate_at(void *user, int ms, int strength)
 {
     (void)user;
-    if (ms >= 0) mg_info("shell: vibrate %d", ms);
+    if (ms >= 0 && strength > 0) mg_info("shell: vibrate %d at %d", ms, strength);
+    else if (ms >= 0) mg_info("shell: vibrate %d", ms);
     return 1;
 }
 
@@ -2496,7 +2497,7 @@ static bool start(const char *apk, const char *android_root)
     cfg.system.permission = system_permission;
     cfg.system.adb_key = system_adb_key;
     cfg.system.background_app = system_background;
-    cfg.system.vibrate = system_vibrate;
+    cfg.system.vibrate_at = system_vibrate_at;
     cfg.system.pointer = system_pointer;
     /* The phone's picker and camera, answered by the test for the pickers app and the WebView's file input (system_pick); any
        other app has none here. */
@@ -6876,9 +6877,9 @@ static int run_data(void)
         expect_line(text, &at, 60);
     }
     /* What the step "vibration" had the phone's motor do, in order: a buzz; a pattern's two; a call's again and again, and off; one called off by another that
-       begins with a pause; a long press. */
+       begins with a pause; a long press; and as strongly as asked, a pattern's two and half a click. */
     {
-        static const char *const buzzes[] = { "50", "61", "82", "33", "33", "33", "0", "4000", "0", "71", "30" };
+        static const char *const buzzes[] = { "50", "61", "82", "33", "33", "33", "0", "4000", "0", "71", "30", "41 at 100", "43 at 255", "20 at 128" };
         int at = -1, k;
         for (k = 0; k < (int)MG_COUNT(buzzes); k++) {
             snprintf(text, sizeof(text), "shell: vibrate %s", buzzes[k]);
