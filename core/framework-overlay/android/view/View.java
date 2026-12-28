@@ -1300,6 +1300,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (isActivated()) m |= android.util.StateSet.VIEW_STATE_ACTIVATED;
         if (mRoot != null && isHardwareAccelerated()) m |= android.util.StateSet.VIEW_STATE_ACCELERATED;
         if (isHovered()) m |= android.util.StateSet.VIEW_STATE_HOVERED;
+        if (mMeglerDrag != 0) m |= ((mMeglerDrag & 1) != 0 ? android.util.StateSet.VIEW_STATE_DRAG_CAN_ACCEPT : 0) | ((mMeglerDrag & 2) != 0 ? android.util.StateSet.VIEW_STATE_DRAG_HOVERED : 0);
         /* (One array for all views in the same state, where there is nothing to add to it.) */
         final int[] s = android.util.StateSet.get(m);
         return extraSpace == 0 ? s : java.util.Arrays.copyOf(s, s.length + extraSpace);
@@ -3006,18 +3007,68 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      */
     public boolean showContextMenu() { return getParent() != null && getParent().showContextMenuForChild(this); }
     public boolean showContextMenu(float x, float y) { return getParent() != null && getParent().showContextMenuForChild(this, x, y); }
+    // ---- what is dragged from one view to another (megler.Drag), as Android's
+    private byte mMeglerDrag;           // 1: it said it takes what is dragged now; 2: that is over it
     public void setOnDragListener(OnDragListener l) { mOnDrag = l; }
-    public boolean startDrag(android.content.ClipData d, DragShadowBuilder s, Object local, int flags) { return false; }
-    public final boolean startDragAndDrop(android.content.ClipData d, DragShadowBuilder s, Object local, int flags) { return false; }
-    public boolean onDragEvent(DragEvent e) { return false; }
-    public boolean dispatchDragEvent(DragEvent e) { return mOnDrag != null && mOnDrag.onDrag(this, e) || onDragEvent(e); }
+    @Deprecated public final boolean startDrag(android.content.ClipData d, DragShadowBuilder s, Object local, int flags) { return startDragAndDrop(d, s, local, flags); }
+    public final boolean startDragAndDrop(android.content.ClipData d, DragShadowBuilder s, Object local, int flags) {
+        if (mRoot == null) { android.util.Log.w("View", "startDragAndDrop called on a detached view."); return false; }
+        return megler.Drag.start(mRoot, d, s, local, flags);
+    }
+    public final void cancelDragAndDrop() {
+        if (mRoot == null) android.util.Log.w("View", "cancelDragAndDrop called on a detached view.");
+        else megler.Drag.cancel(mRoot);
+    }
+    public final void updateDragShadow(DragShadowBuilder s) {
+        if (mRoot == null) android.util.Log.w("View", "updateDragShadow called on a detached view.");
+        else megler.Drag.update(mRoot, s);
+    }
+    public boolean onDragEvent(DragEvent e) {
+        if (mOnReceiveContent == null) return false;
+        if (e.getAction() == DragEvent.ACTION_DRAG_STARTED) return true;
+        if (e.getAction() != DragEvent.ACTION_DROP) return false;
+        final ContentInfo c = new ContentInfo.Builder(e.getClipData(), ContentInfo.SOURCE_DRAG_AND_DROP).build();
+        return performReceiveContent(c) != c;
+    }
+    public boolean dispatchDragEvent(DragEvent e) {
+        e.mEventHandlerWasCalled = true;
+        if (e.mAction == DragEvent.ACTION_DRAG_LOCATION || e.mAction == DragEvent.ACTION_DROP) megler.Drag.has(this, e);
+        return meglerHearsDrag(e);
+    }
+    private boolean meglerHearsDrag(DragEvent e) {
+        final boolean yes = mOnDrag != null && mEnabled && mOnDrag.onDrag(this, e) || onDragEvent(e);
+        if (e.mAction == DragEvent.ACTION_DRAG_ENTERED) meglerDragState(mMeglerDrag | 2);
+        else if (e.mAction == DragEvent.ACTION_DRAG_EXITED) meglerDragState(mMeglerDrag & ~2);
+        else if (e.mAction == DragEvent.ACTION_DRAG_ENDED) meglerDragState(0);
+        return yes;
+    }
+    private void meglerDragState(int s) { if (s != mMeglerDrag) { mMeglerDrag = (byte) s; refreshDrawableState(); } }
+    /** Megler: what is dragged comes to the view, or leaves it (megler.Drag.has): without a place, and nothing said of what it holds. */
+    public final void meglerDragged(DragEvent e, int action) {
+        e.mAction = action;
+        e.mX = e.mY = 0;
+        e.mClipData = null;
+        meglerHearsDrag(e);
+    }
+    /** Megler: whether the view said it takes what is dragged now, for its parent, which asked it. */
+    final boolean meglerTakesDrag() { return (mMeglerDrag & 1) != 0; }
+    final void meglerTakesDrag(boolean takes) { meglerDragState(takes ? 1 : 0); }
     public static class DragShadowBuilder {
-        private final View mView;
-        public DragShadowBuilder(View v) { mView = v; }
-        public DragShadowBuilder() { mView = null; }
-        public final View getView() { return mView; }
-        public void onProvideShadowMetrics(Point size, Point touch) {}
-        public void onDrawShadow(Canvas c) {}
+        private final java.lang.ref.WeakReference<View> mView;
+        public DragShadowBuilder(View v) { mView = new java.lang.ref.WeakReference<>(v); }
+        public DragShadowBuilder() { mView = new java.lang.ref.WeakReference<>(null); }
+        public final View getView() { return mView.get(); }
+        /** The view's own size, held by its middle. */
+        public void onProvideShadowMetrics(Point size, Point touch) {
+            final View v = mView.get();
+            if (v == null) { android.util.Log.e("View", "Asked for drag thumb metrics but no view"); return; }
+            size.set(v.getWidth(), v.getHeight());
+            touch.set(size.x / 2, size.y / 2);
+        }
+        public void onDrawShadow(Canvas c) {
+            final View v = mView.get();
+            if (v != null) v.draw(c); else android.util.Log.e("View", "Asked to draw drag shadow but no view");
+        }
     }
     public void addOnUnhandledKeyEventListener(OnUnhandledKeyEventListener l) { if (mOnUnhandledKey == null) mOnUnhandledKey = new ArrayList<>(); mOnUnhandledKey.add(l); }
     public void removeOnUnhandledKeyEventListener(OnUnhandledKeyEventListener l) { if (mOnUnhandledKey != null) mOnUnhandledKey.remove(l); }
@@ -3485,7 +3536,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean canHaveDisplayList() { return false; }
     public boolean canNotifyAutofillEnterExitEvent() { return false; }
     protected boolean canReceivePointerEvents() { return mVisibility == VISIBLE || getAnimation() != null; }
-    public void cancelDragAndDrop() {}
     public void captureTransitioningViews(java.util.List p0) {}
     public void clearAccessibilityFocus() {}
     public void clearPendingCredentialRequest() {}
@@ -3779,7 +3829,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean toLocalMotionEvent(MotionEvent e) { if (mRoot == null) return false; final Matrix m = new Matrix(); transformMatrixToLocal(m); e.transform(m); return true; }
     public void transformMatrixRootToLocal(android.graphics.Matrix p0) {}
     public android.graphics.RenderNode updateDisplayListIfDirty() { return null; }
-    public void updateDragShadow(android.view.View.DragShadowBuilder p0) {}
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public static final class InspectionCompanion implements android.view.inspector.InspectionCompanion {

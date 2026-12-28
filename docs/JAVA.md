@@ -4520,6 +4520,10 @@ Written after Android 14's own classes, since the version after 0.1.0.989. The c
 - **Popups.** `PopupWindow` follows its anchor, goes above it where there is no room below, and
   takes the touch outside when it has the focus. `ListPopupWindow`, `Spinner`, the menus and completing
   fields stand on it.
+- **Dragging** (`megler/Drag.java`, `View.startDragAndDrop`): Android's, within the app's own windows. The finger that is
+  down is the drag's to its end; the views that say at the beginning that they take what is dragged hear where it is,
+  and the one it is let go of over has it. Its picture is under the finger, over every window, and goes back where nobody takes it.
+  A selected text is taken up by a long press on it. Nothing is dragged to other programs of Windows, nor to Megler's other apps.
 - **Windows come and go** (`megler/ViewRoot.java`, `moveWindows`): a dialog's, a menu's and a popup's
   enter and exit animations. A window that goes is a recording of its last frame, for its views may
   belong to somebody else already. Not animated: activities, and windows with a surface or a web

@@ -665,11 +665,78 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (child.isLayoutDirectionInherited()) child.resetRtlProperties();     /* (it had them of another parent, or for want of one: resolved anew as it is measured) */
         onViewAdded(child);
         if (mOnHierarchy != null) mOnHierarchy.onChildViewAdded(this, child);
+        if (mMeglerDragged != null && child.getVisibility() == VISIBLE) meglerTellDrag(child);
         if (child.hasDefaultFocus()) setDefaultFocus(child);
         if (child.hasTransientState()) childHasTransientStateChanged(child, true);
     }
     public void onViewAdded(View child) {}
     public void onViewRemoved(View child) {}
+
+    // ---- what is dragged over the group (megler.Drag), as Android's: who of its children takes it is asked at the beginning, and those alone hear of it
+    private static final class Dragged {
+        DragEvent begun;
+        final java.util.LinkedHashSet<View> take = new java.util.LinkedHashSet<>();
+        boolean own;
+    }
+    private Dragged mMeglerDragged;
+    @Override public boolean dispatchDragEvent(DragEvent e) {
+        final float x = e.mX, y = e.mY;
+        boolean yes = false;
+        switch (e.mAction) {
+        case DragEvent.ACTION_DRAG_STARTED: {
+            final Dragged d = mMeglerDragged = new Dragged();
+            d.begun = DragEvent.obtain(e);
+            for (View c : java.util.Arrays.copyOf(mChildren, mChildrenCount)) if (c.getVisibility() == VISIBLE) yes |= meglerTellDrag(c); else c.meglerTakesDrag(false);
+            d.own = super.dispatchDragEvent(e);
+            if (yes | d.own) return true;
+            mMeglerDragged = null;
+            d.begun.recycle();
+            return false;
+        }
+        case DragEvent.ACTION_DRAG_ENDED: {
+            final Dragged d = mMeglerDragged;
+            if (d == null) return false;
+            mMeglerDragged = null;
+            for (View c : d.take) yes |= c.dispatchDragEvent(e);
+            d.begun.recycle();
+            return d.own && super.dispatchDragEvent(e) || yes;
+        }
+        case DragEvent.ACTION_DRAG_LOCATION: case DragEvent.ACTION_DROP: {
+            final Dragged d = mMeglerDragged;
+            if (d == null) return false;
+            final PointF at = new PointF();
+            for (int i = mChildrenCount - 1; i >= 0; i--) {
+                final View c = mChildren[i];
+                if (!c.meglerTakesDrag() || !isTransformedTouchPointInView(x, y, c, at)) continue;
+                e.mX = at.x;
+                e.mY = at.y;
+                yes = c.dispatchDragEvent(e);
+                e.mX = x;
+                e.mY = y;
+                /* (A group in which nothing takes it at that place leaves it to this one.) */
+                return e.mEventHandlerWasCalled || !d.own ? yes : super.dispatchDragEvent(e);
+            }
+            return d.own && super.dispatchDragEvent(e);
+        }
+        default: return false;
+        }
+    }
+    private boolean meglerTellDrag(View c) {
+        final Dragged d = mMeglerDragged;
+        final DragEvent e = d.begun;
+        final float x = e.mX, y = e.mY;
+        final float[] at = { x, y };
+        transformPointToViewLocal(at, c);
+        e.mX = at[0];
+        e.mY = at[1];
+        final boolean takes = c.dispatchDragEvent(e);
+        e.mX = x;
+        e.mY = y;
+        e.mEventHandlerWasCalled = false;
+        if (takes) d.take.add(c);
+        c.meglerTakesDrag(takes);
+        return takes;
+    }
     protected void attachViewToParent(View child, int index, LayoutParams p) {
         if (child.mMeglerLeaves != null) child.mMeglerLeaves.meglerLetGo(child);
         child.mLayoutParams = p;
@@ -755,6 +822,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     private boolean removeViewInternal(int index, boolean alone) { return removeViewInternal(mChildren[index], index, alone); }
     /* (index -1: it is no more among the children.) */
     private boolean removeViewInternal(View v, int index, boolean alone) {
+        if (mMeglerDragged != null) mMeglerDragged.take.remove(v);
         if (v == null) return false;
         if (mTransition != null) mTransition.removeChild(this, v);
         if (mVisibilityChanging != null) mVisibilityChanging.remove(v);     /* (hidden a moment ago, and out now) */
@@ -1117,6 +1185,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchWindowInsetsAnimationEnd(animation);
     }
     protected void onChildVisibilityChanged(View child, int old, int now) {
+        if (now == VISIBLE && mMeglerDragged != null && !mMeglerDragged.take.contains(child)) meglerTellDrag(child);
         if (mTransition == null) return;
         if (now == VISIBLE) { mTransition.showChild(this, child, old); return; }
         mTransition.hideChild(this, child, now);
