@@ -589,17 +589,26 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         init();
         meglerPaddingSet();
         if (a == null && defStyleAttr == 0 && defStyleRes == 0) return;
-        TypedArray t = c.obtainStyledAttributes(a, megler.S.ViewGroup, defStyleAttr, defStyleRes);
-        groupFlag(FLAG_CLIP_CHILDREN, t.getBoolean(megler.S.ViewGroup_clipChildren, true));
-        groupFlag(FLAG_CLIP_TO_PADDING, t.getBoolean(megler.S.ViewGroup_clipToPadding, true));
-        int df = t.getInt(megler.S.ViewGroup_descendantFocusability, 0);
-        mDescendantFocusability = df == 1 ? FOCUS_AFTER_DESCENDANTS : df == 2 ? FOCUS_BLOCK_DESCENDANTS : FOCUS_BEFORE_DESCENDANTS;
-        mAddStatesFromChildren = t.getBoolean(megler.S.ViewGroup_addStatesFromChildren, false);
-        mMotionSplit = t.getBoolean(megler.S.ViewGroup_splitMotionEvents, true);
-        if (t.getBoolean(megler.S.ViewGroup_animateLayoutChanges, false)) setLayoutTransition(new android.animation.LayoutTransition());
-        mTouchscreenBlocksFocus = t.getBoolean(megler.S.ViewGroup_touchscreenBlocksFocus, false);
-        final int animates = t.getResourceId(megler.S.ViewGroup_layoutAnimation, 0);
-        if (animates > 0) setLayoutAnimation(android.view.animation.AnimationUtils.loadLayoutAnimation(getContext(), animates));
+        /* (By the setters, as Android's: a class of an app's may have its own, View.readViewAttributes. RecyclerView has a setClipToPadding, Compose's view a setTransitionGroup.) */
+        final TypedArray t = c.obtainStyledAttributes(a, com.android.internal.R.styleable.ViewGroup, defStyleAttr, defStyleRes);
+        for (int i = 0, n = t.getIndexCount(); i < n; i++) {
+            final int at = t.getIndex(i);
+            switch (at) {
+            case com.android.internal.R.styleable.ViewGroup_clipChildren: setClipChildren(t.getBoolean(at, true)); break;
+            case com.android.internal.R.styleable.ViewGroup_clipToPadding: setClipToPadding(t.getBoolean(at, true)); break;
+            case com.android.internal.R.styleable.ViewGroup_animationCache: setAnimationCacheEnabled(t.getBoolean(at, true)); break;
+            case com.android.internal.R.styleable.ViewGroup_persistentDrawingCache: setPersistentDrawingCache(t.getInt(at, PERSISTENT_SCROLLING_CACHE)); break;
+            case com.android.internal.R.styleable.ViewGroup_addStatesFromChildren: setAddStatesFromChildren(t.getBoolean(at, false)); break;
+            case com.android.internal.R.styleable.ViewGroup_alwaysDrawnWithCache: setAlwaysDrawnWithCacheEnabled(t.getBoolean(at, true)); break;
+            case com.android.internal.R.styleable.ViewGroup_layoutAnimation: { final int animates = t.getResourceId(at, -1); if (animates > 0) setLayoutAnimation(android.view.animation.AnimationUtils.loadLayoutAnimation(getContext(), animates)); break; }
+            case com.android.internal.R.styleable.ViewGroup_descendantFocusability: { final int d = t.getInt(at, 0); setDescendantFocusability(d == 1 ? FOCUS_AFTER_DESCENDANTS : d == 2 ? FOCUS_BLOCK_DESCENDANTS : FOCUS_BEFORE_DESCENDANTS); break; }
+            case com.android.internal.R.styleable.ViewGroup_splitMotionEvents: setMotionEventSplittingEnabled(t.getBoolean(at, false)); break;
+            case com.android.internal.R.styleable.ViewGroup_animateLayoutChanges: if (t.getBoolean(at, false)) setLayoutTransition(new android.animation.LayoutTransition()); break;
+            case com.android.internal.R.styleable.ViewGroup_layoutMode: setLayoutMode(t.getInt(at, -1)); break;
+            case com.android.internal.R.styleable.ViewGroup_transitionGroup: setTransitionGroup(t.getBoolean(at, false)); break;
+            case com.android.internal.R.styleable.ViewGroup_touchscreenBlocksFocus: setTouchscreenBlocksFocus(t.getBoolean(at, false)); break;
+            }
+        }
         t.recycle();
     }
     /** Megler: this group's class has an onDescendantInvalidated of its own, which its descendants' invalidations call
@@ -992,8 +1001,10 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (mTransition != null) mTransition.layoutChange(this);
         super.layout(l, t, r, b);
     }
-    public void setLayoutMode(int m) {}
-    public int getLayoutMode() { return LAYOUT_MODE_CLIP_BOUNDS; }
+    /* (Kept and told, its parent's where it was given none; no layout here takes the optical bounds into account.) */
+    private int mLayoutMode = -1;
+    public void setLayoutMode(int m) { if (m == mLayoutMode) return; mLayoutMode = m; requestLayout(); }
+    public int getLayoutMode() { return mLayoutMode != -1 ? mLayoutMode : getParent() instanceof ViewGroup ? ((ViewGroup) getParent()).getLayoutMode() : LAYOUT_MODE_CLIP_BOUNDS; }
     public void setPersistentDrawingCache(int c) { mPersistentDrawingCache = c & PERSISTENT_ALL_CACHES; }
     /* (Kept where Android's keeps them, and asked: no child is drawn from a picture of it here but the ones that say so themselves.) */
     public void setAlwaysDrawnWithCacheEnabled(boolean e) { groupFlag(FLAG_ALWAYS_DRAWN_WITH_CACHE, e); }
@@ -1083,8 +1094,18 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isLayoutDirectionInherited()) mChildren[i].resetResolvedDrawables();
     }
 
-    public void setTransitionGroup(boolean g) {}
-    public boolean isTransitionGroup() { return false; }
+    /*
+     * Whether a transition takes the group for one thing, as Android has it: where it says so, and else where it has a background, a transition name or an
+     * outline of its own. androidx's fragments ask (ViewGroupCompat.isTransitionGroup) which views to fade: a page whose root had a background was taken
+     * apart, its children faded one by one, and the background came at once.
+     */
+    private static final int FLAG_IS_TRANSITION_GROUP = 0x1000000, FLAG_IS_TRANSITION_GROUP_SET = 0x2000000;
+    public void setTransitionGroup(boolean g) { groupFlag(FLAG_IS_TRANSITION_GROUP_SET, true); groupFlag(FLAG_IS_TRANSITION_GROUP, g); }
+    public boolean isTransitionGroup() {
+        if (groupFlag(FLAG_IS_TRANSITION_GROUP_SET)) return groupFlag(FLAG_IS_TRANSITION_GROUP);
+        final ViewOutlineProvider o = getOutlineProvider();
+        return getBackground() != null || getTransitionName() != null || o != null && o != ViewOutlineProvider.BACKGROUND;
+    }
     /* What a group makes of a child as it draws it, its place and strength changed (Gallery, and the coverflows made of it). */
     private android.view.animation.Transformation mStaticTransformation;
     protected void setStaticTransformationsEnabled(boolean e) { groupFlag(FLAG_SUPPORT_STATIC_TRANSFORMATIONS, e); }
@@ -1987,7 +2008,11 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, java.lang.String p1, android.os.Bundle p2) {}
     public void addTransientView(android.view.View p0, int p1) {}
     public java.util.ArrayList buildTouchDispatchChildList() { return new java.util.ArrayList(); }
-    public void captureTransitioningViews(java.util.List p0) {}
+    @SuppressWarnings("unchecked") public void captureTransitioningViews(java.util.List to) {
+        if (getVisibility() != VISIBLE) return;
+        if (isTransitionGroup()) to.add(this);
+        else for (int i = 0; i < mChildrenCount; i++) mChildren[i].captureTransitioningViews(to);
+    }
     protected void cleanupLayoutState(android.view.View child) {
         child.mPrivateFlags &= ~View.PFLAG_FORCE_LAYOUT;
     }

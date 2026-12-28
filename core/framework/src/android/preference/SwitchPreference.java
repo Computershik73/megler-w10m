@@ -15,7 +15,7 @@ public class SwitchPreference extends TwoStatePreference {
         super(context, attrs, defStyleAttr, defStyleRes);
         if (attrs != null) {
             TypedArray a = context.obtainStyledAttributes(attrs, new int[] { android.R.attr.switchTextOn, android.R.attr.switchTextOff });
-            mOn = a.getText(0); mOff = a.getText(1);
+            setSwitchTextOn(a.getString(0)); setSwitchTextOff(a.getString(1));
             a.recycle();
         }
     }

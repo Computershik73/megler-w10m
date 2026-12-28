@@ -3387,6 +3387,14 @@ public class Main extends Activity {
         step("bundle-stream", () -> (detail = NeverNull.bundle()).equals("5 [1, 1099511627776] a <b> & \"c\""));
         step("never-null", () -> (detail = NeverNull.others(this)).equals("devices 1[1,2][3,4] true /storage true ru_RU ru-RU 1truenull true InvocationTargetException"));
         step("own-renderer", () -> (detail = NeverNull.renderer()).equals("0 204060"));
+        step("view-told", () -> (detail = Told.heard(this)).equals("after true; alpha 0.5; autofillHints name|phone; background; before true; blocksFocus true; clipChildren false; "
+                + "clipToPadding false; cluster true; contentDescription said; descendants 60000; elevation 3.0; focusedByDefault true; foreground 40102030; foregroundGravity 11; "
+                + "foregroundTint ff112233; highlight false; importantForAccessibility 1; labelFor true; liveRegion 1; outline true; overScrollMode 2; paneTitle pane; pivotX 5.0; "
+                + "rotation 90.0; rotationX 0.0; rotationY 0.0; scaleX 2.0; scaleY 1.0; scrollContainer true; scrollTo 7,8; split false; tooltip tip; transitionGroup false; "
+                + "translationX 2.0; translationY 0.0; translationZ 0.0; true 1 pane true true 3,3 false"));
+        step("view-told-plain", () -> (detail = Told.plain(this)).equals("[overScrollMode 1] null -1 -1 0 false"));
+        step("view-told-bubble", () -> (detail = Told.bubble(this)).equals("-1 true"));
+        step("transition-groups", () -> (detail = Told.groups(this)).equals("falsetruefalse truetruefalsetrue"));
         step("apk-optimization", () -> {
             Object info = Class.forName("dalvik.system.ApplicationRuntime")
                     .getMethod("getBaseApkOptimizationInfo").invoke(null);

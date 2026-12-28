@@ -54,6 +54,11 @@ public class InsetDrawable extends DrawableWrapper {
         out.set(l.of(w), t.of(h), r.of(w), b.of(h));
     }
 
+    @Override public int getOpacity() {
+        final int o = super.getOpacity();
+        insets(getBounds(), mTmp);
+        return o == PixelFormat.OPAQUE && (mTmp.left > 0 || mTmp.top > 0 || mTmp.right > 0 || mTmp.bottom > 0) ? PixelFormat.TRANSLUCENT : o;
+    }
     @Override protected void onBoundsChange(Rect bo) {
         Drawable d = getDrawable();
         if (d == null) return;
