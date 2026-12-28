@@ -18,8 +18,8 @@ extern "C" {
  * (megler_system_host.vibrate), 22 where the apps' compiled code and what the loader found of their libraries is
  * kept (megler_run_config.code_dir, ld_records_dir), 23 the encoders of pictures (megler_codec_host.encode_limits to
  * encode_bits), 24 an app's own pictures shown as a decoder's (megler_codec_host.put_planes; none in a translated app),
- * 25 the mouse pointer's shape (megler_system_host.pointer) and whether an app may hear its Wi-Fi's name
- * (megler_wifi_host.connection's `located`). */
+ * 25 the mouse pointer's shape (megler_system_host.pointer), whether an app may hear its Wi-Fi's name
+ * (megler_wifi_host.connection's `located`) and the output's rest while nothing plays (megler_audio_host.rest). */
 #define MEGLER_ARM64_LAUNCH_ABI 25
 
 /* Export the launch entry point under its ABI so stale runtime DLLs are rejected before launch. */
