@@ -118,6 +118,8 @@
   "tab.log": "Nhật ký",
   "tab.settings": "Cài đặt",
   "shell.cannotStart": "Không thể khởi động ứng dụng",
+  "shell.cannotOpenFile": "Không thể mở tệp",
+  "shell.cannotOpenFileWhy": "Windows không có ứng dụng cho loại tệp này hoặc không cho phép ứng dụng mở chúng.",
   "shell.notInLibrary": "{package} không có trong thư viện của Megler.",
   "shell.noSharedFolder": "Megler không có thư mục chung",
   "shell.phoneApp": "Một ứng dụng riêng của điện thoại",

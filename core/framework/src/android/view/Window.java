@@ -71,6 +71,7 @@ public class Window {
         mTranslucent = a.getBoolean(megler.S.Window_windowIsTranslucent, false);
         if (a.getBoolean(megler.S.Window_windowNoTitle, false)) requestFeature(FEATURE_NO_TITLE);
         else if (a.getBoolean(megler.S.Window_windowActionBar, false)) requestFeature(FEATURE_ACTION_BAR);
+        if (a.getBoolean(megler.S.Window_windowActionBarOverlay, false)) requestFeature(FEATURE_ACTION_BAR_OVERLAY);
         if (a.getBoolean(megler.S.Window_windowFullscreen, false)) themed(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         if (a.getBoolean(megler.S.Window_windowTranslucentStatus, false)) themed(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
         if (a.getBoolean(megler.S.Window_windowTranslucentNavigation, false)) themed(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
@@ -320,13 +321,18 @@ public class Window {
     public View meglerTakenSurfaceView() { return mTakeSurface != null ? mTakenView : null; }
     /** Megler: an event of the window's for the queue of its input, while one takes it: true when it went there. */
     public boolean meglerTakenInput(InputEvent e) { InputQueue q = mInputQueue; return q != null && q.meglerSend(e); }
-    public void openPanel(int f, KeyEvent e) {}
-    public void closePanel(int f) { if (f == FEATURE_CONTEXT_MENU && mDecor != null) mDecor.closeContextMenu(); }
-    public void togglePanel(int f, KeyEvent e) {}
-    public void invalidatePanelMenu(int f) {}
+    /** The options menu of a window without an action bar, at its foot (megler.DecorView); and its context menu. */
+    public void openPanel(int f, KeyEvent e) { if (f == FEATURE_OPTIONS_PANEL && mDecor != null) mDecor.openOptions(); }
+    public void closePanel(int f) {
+        if (mDecor == null) return;
+        if (f == FEATURE_CONTEXT_MENU) mDecor.closeContextMenu();
+        else if (f == FEATURE_OPTIONS_PANEL) mDecor.closeOptions();
+    }
+    public void togglePanel(int f, KeyEvent e) { if (f == FEATURE_OPTIONS_PANEL && mDecor != null && !mDecor.closeOptions()) mDecor.openOptions(); }
+    public void invalidatePanelMenu(int f) { if (f == FEATURE_OPTIONS_PANEL && mDecor != null) mDecor.invalidateOptions(); }
     public boolean performPanelShortcut(int f, int code, KeyEvent e, int flags) { return false; }
     public boolean performPanelIdentifierAction(int f, int id, int flags) { return false; }
-    public void closeAllPanels() {}
+    public void closeAllPanels() { closePanel(FEATURE_OPTIONS_PANEL); closePanel(FEATURE_CONTEXT_MENU); }
     public boolean performContextMenuIdentifierAction(int id, int flags) { return false; }
     public void onConfigurationChanged(android.content.res.Configuration c) {}
     public void setChildDrawable(int f, Drawable d) {}

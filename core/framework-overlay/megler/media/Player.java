@@ -72,7 +72,7 @@ public final class Player {
     private boolean mPlaying, mLooping;
     private Surface mSurface;
     private boolean mSurfaceNew;
-    private int mScaling = MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT, mStream = android.media.AudioManager.STREAM_MUSIC;
+    private int mScaling = MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT, mStream = android.media.AudioManager.STREAM_MUSIC, mSession;
     private float mLeft = 1, mRight = 1, mSpeed = 1, mPitch = 1;
     private boolean mSoundNew;
     private long mSeekUs = -1;
@@ -171,6 +171,8 @@ public final class Player {
     public void scaling(int mode) { synchronized (mLock) { mScaling = mode; mSurfaceNew = true; news(); } }
     public void volume(float l, float r) { synchronized (mLock) { mLeft = l; mRight = r; mSoundNew = true; news(); } }
     public void stream(int stream) { synchronized (mLock) { mStream = stream; mSoundNew = true; news(); } }
+    /** The audio session its sound is of, whose effects it has (android.media.audiofx). */
+    public void session(int session) { synchronized (mLock) { mSession = session; mSoundNew = true; news(); } }
     public void speed(float speed, float pitch) {
         synchronized (mLock) {
             if (!mStands) rebase(positionLocked());
@@ -532,10 +534,11 @@ public final class Player {
     /** The mixer's track as the app wants it. */
     private void mixer() {
         final float l, r, speed, pitch;
-        final int stream;
-        synchronized (mLock) { l = mLeft; r = mRight; speed = mSpeed; pitch = mPitch; stream = mStream; }
+        final int stream, session;
+        synchronized (mLock) { l = mLeft; r = mRight; speed = mSpeed; pitch = mPitch; stream = mStream; session = mSession; }
         megler.Audio.trackVolume(mTrack, l, r);
         megler.Audio.trackStream(mTrack, stream);
+        megler.Audio.trackSession(mTrack, session);
         megler.Audio.trackSpeed(mTrack, mRate, speed, pitch);
     }
     /** The sound: into its decoder, and what that has made into the mixer. In how many milliseconds there is something to do again. */

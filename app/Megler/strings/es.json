@@ -118,6 +118,8 @@
   "tab.log": "Registro",
   "tab.settings": "Ajustes",
   "shell.cannotStart": "No se pudo iniciar la aplicación",
+  "shell.cannotOpenFile": "No se pudo abrir el archivo",
+  "shell.cannotOpenFileWhy": "Windows no tiene ninguna aplicación para archivos de este tipo o no permite que las aplicaciones los abran.",
   "shell.notInLibrary": "{package} no está en la biblioteca de Megler.",
   "shell.noSharedFolder": "Megler no tiene carpeta compartida",
   "shell.phoneApp": "Una aplicación propia del teléfono",

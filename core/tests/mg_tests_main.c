@@ -97,6 +97,12 @@
  *       marks checked, and one long utterance stopped as it is made; the first written to <scratch dir>/speech.wav. A PC
  *       without voices says so and has nothing to check. Only in the build tools/build-tests.sh win makes; any other says so
  *       and does nothing
+ *   mg_tests --pdf-windows <scratch dir>
+ *       the shell's PDF files (app/Megler/player/PdfHost.cpp: Windows.Data.Pdf) through megler_gfx_host's pdf_ functions, as
+ *       android.graphics.pdf.PdfRenderer uses them: a file of the tests' own of two pages opened, the pages' sizes in points,
+ *       the second one's being turned, a page drawn whole and a part of it larger, their colours looked at -- a red square, a
+ *       half transparent blue one over it, nothing beside them -- and a file that is none refused. Only in the build
+ *       tools/build-tests.sh win makes; any other says so and does nothing
  *   mg_tests --portal-windows <address> <user> <password> <scratch dir> <received dir> <mock's log>
  *       the Xbox build's client of the console's Device Portal (app/Megler/shell/DevicePortal.cpp) against a portal of the
  *       tests' own at that address (tools/device-portal-mock.py, which tools/build-tests.sh win starts): its handshake, user
@@ -2203,6 +2209,108 @@ static int speech_windows_mode(int argc, char **argv)
 #endif
 }
 
+/* ------------------------------------------------------------ --pdf-windows */
+
+#ifdef MG_PDF_WINDOWS
+/* mg_pdf_windows.cpp: the shell's own. */
+MG_HOSTAPI const megler_gfx_host *mg_pdf_windows_host(void);
+
+/* A4 with a red square from (100, 100) to (200, 200) in points, a half transparent blue one from (150, 150) to (250, 250) and a line of text; and a page of
+   200x300, turned a quarter round, with a green square in the corner that is the upper left one then. */
+static const char k_pdf[] =
+    "%PDF-1.4\n"
+    "1 0 obj<</Type/Catalog/Pages 2 0 R>> endobj\n"
+    "2 0 obj<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>> endobj\n"
+    "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595.28 841.89]/Contents 5 0 R/Resources<</Font<</F 7 0 R>>/ExtGState<</G<</ca 0.5>>/H<</ca 1>>>>>>>> endobj\n"
+    "4 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 300]/Rotate 90/Contents 6 0 R/Resources<<>>>> endobj\n"
+    "5 0 obj<</Length 139>>stream\n"
+    "1 0 0 rg 100 641.89 100 100 re f /G gs 0 0 1 rg 150 591.89 100 100 re f /H gs 0 0 0 rg BT /F 24 Tf 72 400 Td (Megler shows this page) Tj ET\n"
+    "endstream endobj\n"
+    "6 0 obj<</Length 23>>stream\n"
+    "0 1 0 rg 0 0 40 40 re f\n"
+    "endstream endobj\n"
+    "7 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>> endobj\n"
+    "xref\n"
+    "0 8\n"
+    "0000000000 65535 f \n"
+    "0000000009 00000 n \n"
+    "0000000053 00000 n \n"
+    "0000000109 00000 n \n"
+    "0000000263 00000 n \n"
+    "0000000366 00000 n \n"
+    "0000000552 00000 n \n"
+    "0000000621 00000 n \n"
+    "trailer<</Size 8/Root 1 0 R>>\n"
+    "startxref\n"
+    "683\n"
+    "%%EOF\n";
+
+static bool near_colour(u32 got, u32 want)
+{
+    int i;
+    for (i = 0; i < 32; i += 8)
+        if ((int)(got >> i & 255) - (int)(want >> i & 255) > 3 || (int)(want >> i & 255) - (int)(got >> i & 255) > 3) return false;
+    return true;
+}
+static int pdf_colours(const char *what, const u32 *px, int stride, const int (*at)[2], const u32 *want, int n)
+{
+    int i, failed = 0;
+    for (i = 0; i < n; i++) {
+        const u32 got = px[at[i][1] * stride + at[i][0]];
+        if (near_colour(got, want[i])) continue;
+        failed++;
+        printf("  FAIL %s: at %d,%d it is %08x, expected %08x\n", what, at[i][0], at[i][1], got, want[i]);
+    }
+    return failed;
+}
+static int pdf_windows_mode(int argc, char **argv)
+{
+    static const int whole_at[][2] = { { 110, 110 }, { 175, 175 }, { 225, 225 }, { 300, 300 }, { 5, 5 } }, part_at[][2] = { { 5, 5 }, { 95, 95 }, { 110, 110 }, { 195, 195 } },
+                     turned_at[][2] = { { 5, 5 }, { 35, 35 }, { 50, 5 }, { 295, 195 } };
+    static const u32 whole[] = { 0xFFFF0000u, 0xFF800080u, 0x80000080u, 0, 0 }, part[] = { 0xFFFF0000u, 0xFFFF0000u, 0xFF800080u, 0xFF800080u },
+                     turned[] = { 0xFF00FF00u, 0xFF00FF00u, 0, 0 };
+    static const float of_part[4] = { 140, 140, 160, 160 };
+    const megler_gfx_host *h = mg_pdf_windows_host();
+    float w = 0, hi = 0, all[4] = { 0, 0, 595.28f, 841.89f }, second[4] = { 0, 0, 300, 200 };
+    int pages = 0, why = -1, checks = 0, failed = 0;
+    u32 *px = (u32 *)malloc(595 * 842 * 4);
+    void *pdf;
+    (void)argc;
+    (void)argv;
+#define PDF_CHECK(c) do { checks++; if (!(c)) { failed++; printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+    pdf = h->pdf_open(h->user, k_pdf, sizeof(k_pdf) - 1, NULL, &pages, &why);
+    PDF_CHECK(pdf && pages == 2);
+    if (pdf && px) {
+        PDF_CHECK(h->pdf_page(h->user, pdf, 0, &w, &hi) && w > 595 && w < 596 && hi > 841 && hi < 843);
+        printf("  the first page is %.2f x %.2f points\n", (double)w, (double)hi);
+        PDF_CHECK(h->pdf_page(h->user, pdf, 1, &w, &hi) && w > 299.5f && w < 300.5f && hi > 199.5f && hi < 200.5f);
+        PDF_CHECK(h->pdf_draw(h->user, pdf, 0, all, px, 595, 842, 595 * 4));
+        checks += 5;
+        failed += pdf_colours("the whole page", px, 595, whole_at, whole, 5);
+        PDF_CHECK(h->pdf_draw(h->user, pdf, 0, of_part, px, 200, 200, 595 * 4));
+        checks += 4;
+        failed += pdf_colours("a part, ten times as large", px, 595, part_at, part, 4);
+        PDF_CHECK(h->pdf_draw(h->user, pdf, 1, second, px, 300, 200, 300 * 4));
+        checks += 4;
+        failed += pdf_colours("the turned page", px, 300, turned_at, turned, 4);
+        h->pdf_close(h->user, pdf);
+    }
+    PDF_CHECK(!h->pdf_open(h->user, "<html>no such file</html>", 25, NULL, &pages, &why) && why == MEGLER_PDF_BROKEN);
+#undef PDF_CHECK
+    free(px);
+    printf("%d checks, %d failed\n", checks, failed);
+    return failed ? 1 : 0;
+}
+#else
+static int pdf_windows_mode(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    printf("(the shell's PDF files -- Windows.Data.Pdf -- are not in this build of the tests: --pdf-windows does nothing here; tools/build-tests.sh win runs it)\n");
+    return 0;
+}
+#endif
+
 /* ------------------------------------------------------- --portal-windows */
 
 #ifdef MG_PORTAL_WINDOWS
@@ -2386,6 +2494,7 @@ int main(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "--bluetooth-windows")) return bluetooth_windows_mode(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "--wifi-windows")) return wifi_windows_mode(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "--speech-windows")) return speech_windows_mode(argc, argv);
+    if (argc >= 3 && !strcmp(argv[1], "--pdf-windows")) return pdf_windows_mode(argc, argv);
     if (argc >= 8 && !strcmp(argv[1], "--portal-windows")) return portal_windows_mode(argv);
     if (argc >= 2 && !strcmp(argv[1], "--window-windows")) return window_windows_mode();
     if (argc >= 4 && !strcmp(argv[1], "--angle-windows")) return angle_windows_mode(argc, argv);

@@ -29,6 +29,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     private void meglerStream() {
         if (mId < 0) return;
         megler.Audio.trackStream(mId, mStream);
+        megler.Audio.trackSession(mId, mSession);
         AudioManager.meglerSounding();
     }
     private byte[] mStatic; private int mStaticLen;
@@ -41,7 +42,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
         mRate = sampleRate > 0 ? sampleRate : 44100;
         mChannels = AudioFormat.channelCount(channelConfig);
         mEncoding = audioFormat == AudioFormat.ENCODING_DEFAULT ? AudioFormat.ENCODING_PCM_16BIT : audioFormat;
-        mMode = mode; mBufferBytes = bufferSizeInBytes; mSession = sessionId; mStream = streamType;
+        mMode = mode; mBufferBytes = bufferSizeInBytes; mSession = sessionId > 0 ? sessionId : AudioManager.meglerNewSession(); mStream = streamType;
         if (mode == MODE_STREAM) {
             mId = megler.Audio.trackOpen(mRate, mChannels);
             meglerStream();
@@ -195,8 +196,9 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     public int setStereoVolume(float l, float r) { mL = l; mR = r; applyVolume(); return SUCCESS; }
     public int setVolume(float v) { mVolume = v; applyVolume(); return SUCCESS; }
     private void applyVolume() { if (mId >= 0) megler.Audio.trackVolume(mId, Math.max(0, Math.min(1, mVolume * mL)), Math.max(0, Math.min(1, mVolume * mR))); }
-    public int setAuxEffectSendLevel(float l) { return SUCCESS; }
-    public int attachAuxEffect(int id) { return SUCCESS; }
+    /** The reverb of that number (AudioEffect.getId) is heard of this track, as much as it is sent; 0: none. */
+    public int attachAuxEffect(int id) { megler.SoundEffects.attach(mSession, id); return SUCCESS; }
+    public int setAuxEffectSendLevel(float l) { megler.SoundEffects.send(mSession, l); return SUCCESS; }
     public int setPresentation(AudioPresentation p) { return SUCCESS; }
     /*
      * A streaming track's changes of state said in the log (MeglerMedia): played, paused, stopped -- with the frames written and

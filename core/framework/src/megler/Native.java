@@ -60,6 +60,8 @@ public final class Native {
     /** Whether the screen is to stay on while the app runs (megler.h, megler_display_host.keep_awake; megler.PhoneSettings). */
     public static native void keepScreenAwake(boolean awake);
     public static native void openUrl(String url);
+    /** A file of the app's to Windows' app of its kind (megler.OpenFile): whether the shell has it; of null, whether there is such a way here. */
+    public static native boolean openFile(String path);
     public static native void exit();
     /** The class scope of the service (Google Play services hosted here) whose thread threw it, else 0 (core: mg_java.c). */
     public static native int thrownInService(Throwable t);

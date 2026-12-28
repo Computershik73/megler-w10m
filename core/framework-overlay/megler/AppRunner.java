@@ -147,6 +147,8 @@ public final class AppRunner {
      * passwords.google.com in the browser and finished ("Need to start password manager in browser", 0.1.0.957: its entry in
      * the Credential Manager's chooser closed at once).
      */
+    /** And the phone's equalizer (EqualizerPanel). */
+    public static android.content.pm.ResolveInfo equalizerResolveInfo(Intent i) { return EqualizerPanel.resolveInfo(i); }
     public static android.content.pm.ResolveInfo lockScreenResolveInfo(Intent i) {
         if (!isLockScreen(i)) return null;
         String action = i.getAction();
@@ -1156,6 +1158,8 @@ public final class AppRunner {
         // app's that takes it, as Android resolves it -- a web link to the apps approved for its domain, else to the browser
         // --, or "Open with" where several do. Nothing taking it, it goes on below as before.
         if (Resolver.start(from, i, request)) return;
+        // (and a file for Windows' own apps, which an app that asks who takes it chose from the package manager's list)
+        if (OpenFile.named(i) && OpenFile.is(i)) { OpenFile.open(from, i, request); return; }
         Manifest.Component c = Manifest.resolve(i);
         android.util.Log.d("Megler", "startActivity " + i + (c != null ? " -> " + c.name : " (not an activity of this app)"));
         if (c != null) {
@@ -1193,6 +1197,8 @@ public final class AppRunner {
         // Android's sound picker (RingtoneManager.ACTION_RINGTONE_PICKER, the system's SoundPicker): Megler's, over the app
         // (megler.RingtonePicker). WhatsApp's "Notification tone" ended the app on the ActivityNotFoundException below.
         if (RingtonePicker.start(from, i, request)) return;
+        // (and its equalizer, which a music player opens from its settings)
+        if (EqualizerPanel.start(from, i, request)) return;
         // A screen of Android's Settings that Megler has (megler.SystemScreens): shown on top of the app.
         final String screen = SystemScreens.screenFor(i);
         if (screen != null) {

@@ -1,4 +1,5 @@
 #include "mg_audio.h"
+#include "mg_audio_fx.h"
 #include "mg_audio_stretch.h"
 
 #include "../mg_core.h"
@@ -39,6 +40,7 @@ struct mg_voice {
     u64 heard;                         /* with a stretcher: `position` less what that holds */
     float gain, gain_l, gain_r;
     int stream;                        /* Android's stream (STREAM_*), whose gain the mix applies too */
+    int session;                       /* its audio session, whose effects the mix applies too (g_sessions) */
     u32 played;
     u64 position;
     mg_voice_done_fn done;
@@ -135,6 +137,63 @@ static volatile u32 g_silent_chunks = NEVER_HEARD;
 static int g_rest_after = 3000 / 10;     /* chunks (the tests' is shorter: mg_audio_rest_after) */
 static mg_cond g_wake = MG_COND_INIT;
 static bool g_rests;                     /* set by the mixer's thread alone, under g_lock */
+/*
+ * The sessions with effects on them (mg_audio_session_fx), or that are listened to (mg_audio_capture): their voices are mixed apart, by themselves, and what comes of it
+ * goes into the mix. Session 0 is the whole mix. Under g_lock.
+ */
+enum { SESSIONS = 8, HEARD_KEPT = 1024 };
+typedef struct session_sound {
+    int id;
+    bool used, fx;
+    int listeners;
+    bool mixed;                        /* one of its voices has given something in this chunk */
+    int rings_on;                      /* chunks its filters have still something to give in after the last sound */
+    mg_fx_state state;
+    float buf[MG_AUDIO_CHUNK * 2];
+    float heard[HEARD_KEPT];
+    int heard_at;
+    u32 quiet;                         /* frames of nothing at the end of `heard` */
+} session_sound;
+static session_sound *g_sessions[SESSIONS];
+static session_sound *session_of(int id)
+{
+    int i;
+    for (i = 0; i < SESSIONS; i++)
+        if (g_sessions[i] && g_sessions[i]->used && g_sessions[i]->id == id) return g_sessions[i];
+    return NULL;
+}
+static session_sound *session_make(int id)
+{
+    session_sound *s = session_of(id);
+    int i;
+    for (i = 0; !s && i < SESSIONS; i++) {
+        if (g_sessions[i] && g_sessions[i]->used) continue;
+        if (!g_sessions[i]) g_sessions[i] = (session_sound *)calloc(1, sizeof(session_sound));
+        s = g_sessions[i];
+        if (!s) return NULL;
+        memset(s, 0, sizeof(*s));
+        s->id = id;
+        s->used = true;
+    }
+    return s;
+}
+/* What it sounds like with its effects, kept for whoever listens. */
+static void session_done(session_sound *s, float *lr, bool sounds)
+{
+    int i;
+    if (s->fx && (sounds || s->rings_on)) {
+        mg_fx_run(&s->state, lr, MG_AUDIO_CHUNK);
+        s->rings_on = sounds ? mg_fx_rings(&s->state) / MG_AUDIO_CHUNK : s->rings_on - 1;
+    }
+    if (!s->listeners) return;
+    for (i = 0; i < MG_AUDIO_CHUNK; i++) {
+        const float x = (lr[2 * i] + lr[2 * i + 1]) * 0.5f;
+        s->heard[s->heard_at] = x;
+        s->heard_at = (s->heard_at + 1) % HEARD_KEPT;
+        s->quiet = x > 1e-5f || x < -1e-5f ? 0 : s->quiet < 1000000 ? s->quiet + 1 : s->quiet;
+    }
+}
+
 /* Under g_lock: whether a voice has something for the mixer to do -- to be played, to be stopped where it ended, to be freed. */
 static bool voices_wait(void);
 
@@ -639,6 +698,11 @@ static MG_HOSTCB void mixer_thread(void *arg)
                 bool again = false;
                 ndone = 0;
                 mg_lock_acquire(&g_lock);
+                for (i = 0; round == 0 && i < SESSIONS; i++)
+                    if (g_sessions[i] && g_sessions[i]->used) {
+                        g_sessions[i]->mixed = false;
+                        memset(g_sessions[i]->buf, 0, sizeof(g_sessions[i]->buf));
+                    }
                 for (link = &g_voices; (v = *link) != NULL;) {
                     if (v->dead) {
                         *link = v->next;
@@ -653,8 +717,12 @@ static MG_HOSTCB void mixer_thread(void *arg)
                     }
                     if (v->resume && v->playing && has_more(v) && v->mixed_to < MG_AUDIO_CHUNK) {
                         const u32 from = v->mixed_to;
-                        u32 ended = mix_voice(v, mix, (int)from, MG_AUDIO_CHUNK, round < ROUNDS - 1);
-                        if (v->mixed_to > from) mixed = true;
+                        session_sound *const apart = v->session ? session_of(v->session) : NULL;
+                        u32 ended = mix_voice(v, apart ? apart->buf : mix, (int)from, MG_AUDIO_CHUNK, round < ROUNDS - 1);
+                        if (v->mixed_to > from) {
+                            mixed = true;
+                            if (apart) apart->mixed = true;
+                        }
                         v->resume = ended && v->mixed_to < MG_AUDIO_CHUNK;
                         if (v->resume) again = true;
                         if (ended && v->done && ndone < (int)MG_COUNT(done)) {
@@ -706,6 +774,28 @@ static MG_HOSTCB void mixer_thread(void *arg)
             }
             gaps_said();
         }
+        mg_lock_acquire(&g_lock);
+        {
+            session_sound *all = NULL;
+            int k;
+            for (k = 0; k < SESSIONS; k++) {
+                session_sound *const s = g_sessions[k];
+                if (!s || !s->used) continue;
+                if (!s->id) {
+                    all = s;
+                    continue;
+                }
+                session_done(s, s->buf, s->mixed);
+                if (!s->mixed && !s->rings_on) continue;
+                mixed = true;
+                for (i = 0; i < MG_AUDIO_CHUNK * 2; i++) mix[i] += s->buf[i];
+            }
+            if (all) {
+                session_done(all, mix, mixed);
+                if (all->rings_on) mixed = true;
+            }
+        }
+        mg_lock_release(&g_lock);
         if (g_tap) g_tap(g_tap_user, mix, MG_AUDIO_CHUNK);
         /*
          * Whether anything of this chunk is heard: a voice playing zeroes, or too low for 16 bits (a sample is cut towards
@@ -908,6 +998,62 @@ void mg_voice_set_gains(mg_voice *v, float left, float right)
 }
 
 void mg_voice_set_stream(mg_voice *v, int stream) { v->stream = stream >= 0 && stream < 16 ? stream : 3; }
+
+void mg_voice_set_session(mg_voice *v, int session) { v->session = session > 0 ? session : 0; }
+
+/* A session with nothing left on it is mixed with the others again. */
+static void session_leave(session_sound *s)
+{
+    if (!s->fx && !s->listeners) s->used = false;
+}
+
+bool mg_audio_session_fx(int session, const mg_fx *fx)
+{
+    const bool any = fx && mg_fx_any(fx);
+    session_sound *s;
+    mg_lock_acquire(&g_lock);
+    s = any ? session_make(session) : session_of(session);
+    if (s) {
+        s->fx = any;
+        if (any) mg_fx_set(&s->state, fx);
+        else mg_fx_clear(&s->state);
+        session_leave(s);
+    }
+    mg_lock_release(&g_lock);
+    return s || !any;
+}
+
+bool mg_audio_capture(int session, bool on)
+{
+    session_sound *s;
+    mg_lock_acquire(&g_lock);
+    s = on ? session_make(session) : session_of(session);
+    if (s) {
+        if (on && !s->listeners) s->quiet = HEARD_KEPT;
+        s->listeners += on ? 1 : s->listeners > 0 ? -1 : 0;
+        session_leave(s);
+    }
+    mg_lock_release(&g_lock);
+    return s != NULL;
+}
+
+bool mg_audio_captured(int session, float *mono, int frames)
+{
+    session_sound *s;
+    bool any = false;
+    int i;
+    if (frames < 0 || frames > HEARD_KEPT) return false;
+    mg_lock_acquire(&g_lock);
+    s = session_of(session);
+    /* (While the mixer rests nothing is put behind the last sound: what there is is old.) */
+    if (s && s->listeners && !g_rests && s->quiet < (u32)frames) {
+        for (i = 0; i < frames; i++) mono[i] = s->heard[(s->heard_at + HEARD_KEPT - frames + i) % HEARD_KEPT];
+        any = true;
+    }
+    mg_lock_release(&g_lock);
+    if (!any) memset(mono, 0, sizeof(float) * (size_t)frames);
+    return any;
+}
 
 int mg_voice_stream(const mg_voice *v) { return v ? v->stream : 3; }
 float mg_audio_stream_gain_of(int stream) { return stream >= 0 && stream < 16 ? g_stream_gain[stream] : 1.0f; }

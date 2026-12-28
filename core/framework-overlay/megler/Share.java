@@ -220,7 +220,7 @@ public final class Share {
     // ---- a file of a URI's, by its name
 
     private static ContentResolver resolver(Context c) { return c != null ? c.getContentResolver() : ContextImpl.app().getContentResolver(); }
-    private static File copied(ContentResolver r, Uri u, String type, File folder) {
+    static File copied(ContentResolver r, Uri u, String type, File folder) {
         final File to = named(name(r, u, type), folder);
         try (InputStream in = r.openInputStream(u); OutputStream out = in == null ? null : new FileOutputStream(to)) {
             if (in == null) return null;
@@ -228,7 +228,7 @@ public final class Share {
             for (int n; (n = in.read(some)) > 0;) out.write(some, 0, n);
             return to;
         } catch (Exception e) {
-            Log.w(TAG, "a file shared by the app (" + u.getScheme() + "://" + u.getAuthority() + ") could not be read: " + e);
+            Log.w(TAG, "a file of the app's (" + u.getScheme() + "://" + u.getAuthority() + ") could not be read: " + e);
             to.delete();
             return null;
         }
@@ -269,7 +269,7 @@ public final class Share {
         }, "megler-share").start();
     }
     /** A caller that asked for a result hears that there is none, as from Android's sheet left by Back and from most apps that take a share. */
-    private static void canceled(Activity caller, int request) {
+    static void canceled(Activity caller, int request) {
         if (caller != null && request >= 0) main(() -> { if (!caller.isFinishing() && !caller.isDestroyed()) caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null); });
     }
 }

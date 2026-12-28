@@ -1,0 +1,212 @@
+package megler.test.data;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ImageDecoder;
+import android.graphics.Matrix;
+import android.graphics.Movie;
+import android.graphics.Rect;
+import android.graphics.drawable.Animatable2;
+import android.graphics.drawable.AnimatedImageDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.pdf.PdfRenderer;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+import android.util.Base64;
+import android.widget.ImageView;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.zip.CRC32;
+
+/** Pictures that move (a GIF and a WebP: ImageDecoder's AnimatedImageDrawable, Movie), which showed their first frame alone, and PDF files, which had no pages. */
+final class Pictures {
+    private Pictures() {}
+
+    /* Five frames of 14x9 each, made by PIL, which says what each looks like (the CRC-32 of its colours, nothing where it is empty): some a part of the picture, laid over the
+       one before or in its place, some gone with the next. */
+    private static final byte[] GIF = Base64.decode("R0lGODlhDgAJAIEAAAAAAMgAPAnIWgAAACH/C05FVFNDQVBFMi4wAwEBAAAh+QQFBgAAACwAAAAADgAJAAAIIAADCBwIoKDBggMJHjSYUOBChg0fSpxIsaLFixgBCAgIACH5BA0GAAAALAAAAAAOAA"
+            + "kAgQAAAKAePAnIWgAAAAghAAEIHEiwIIAACBMaFJhQ4cKGCBcehCixosWLGC0KABAQACH5BAkAAAAALAIAAQALAAgAgQAAAHg8PAnIWgAAAAgdAAEIHEhwYICDCAsiTEhw4UGFDgtKnEiRogAAAQEA"
+            + "IfkEBQYAAAAsAAAAAA4ACQCBAAAAUFo8CchaAAAACCAAAQgcSLCgwYMIEw4MwLAhwoYOD0Jk+HCiwosFBQwMCAAh+QQFBgAAACwGAAMACAAGAIEAAAAoeDwJyFoAAAAIFwABCBxIMIDBgwIPIgSg0G"
+            + "DChgMFEAwIADs=", 0);
+    private static final String GIF_FRAMES = "26e5d55e 04dc9650 9ba351ab 828905da 1424975a";
+    private static final byte[] WEBP = Base64.decode("UklGRrIBAABXRUJQVlA4WAoAAAASAAAADQAACAAAQU5JTQYAAAAAAAAAAgBBTk1GTAAAAAAAAAAAAA0AAAgAACgAAANWUDhMMwAAAC8NAAIQFyAWTIaV/xWiWDDZmz9QagKBJM7xJ5n/gGsPpiLZ2I"
+            + "cv/VMIKkNE/+OWHwAAAwBBTk1GSAAAAAEAAAAAAAoAAAgAACgAAAFWUDhMLwAAAC8KAAIQFyAQSKKceUQhQUL1f/CuQCCJc/xJ5j/g2gOZMMRul/4RBJUhov+B5QGgAEFOTUZEAAAAAgAAAQAABwAA"
+            + "BgAAKAAAAVZQOEwsAAAALweAARAXIBBIgh5yRCFBiqmuVSCQxDn+JPMfcO2BTBhit1TyyilERP9jeVBBTk1GRgAAAAMAAAEAAAUAAAYAACgAAAFWUDhMLQAAAC8FgAEQFyAWTOZ/RhWiWDDFeyNLIJ"
+            + "DEOf4k8x9w7YFMGGJe/VPIKURE/4P1EQBBTk1GSAAAAAQAAAIAAAUAAAQAACgAAABWUDhMLwAAAC8FAAEQFyAQSPKnGWNEsWCK90aRQCCJc/xJ5j/g2oOaAAQY69I/hZxCRPQ/1g8AAA==", 0);
+    private static final String WEBP_FRAMES = "26e5d55e 50089186 abebe267 d65d020c 79f231e1";
+
+    private static String crc(int[] colors) {
+        final ByteBuffer b = ByteBuffer.allocate(4 * colors.length);
+        for (int c : colors) b.putInt(c >>> 24 == 0 ? 0 : c);
+        final CRC32 crc = new CRC32();
+        crc.update(b.array());
+        return String.format("%08x", crc.getValue());
+    }
+    private static String frames(byte[] data) throws Exception {
+        final Class<?> k = Class.forName("megler.AnimatedPicture");
+        final Object p = k.getMethod("of", byte[].class, boolean.class).invoke(null, data, false);
+        if (p == null) return "none";
+        final StringBuilder b = new StringBuilder();
+        final int n = (Integer) k.getMethod("frames").invoke(p);
+        for (int i = 0; i < n; i++) b.append(crc((int[]) k.getMethod("at", int.class).invoke(p, i))).append(' ');
+        // (Again from the middle, and backwards: the frames before are drawn anew.)
+        return b.append(crc((int[]) k.getMethod("at", int.class).invoke(p, 2)).equals(b.substring(18, 26))).toString();
+    }
+    static String decoded() throws Exception {
+        final StringBuilder b = new StringBuilder();
+        if (!frames(GIF).equals(GIF_FRAMES + " true")) b.append("gif ").append(frames(GIF)).append("; ");
+        if (!frames(WEBP).equals(WEBP_FRAMES + " true")) b.append("webp ").append(frames(WEBP)).append("; ");
+        for (byte[] data : new byte[][] { GIF, WEBP }) {
+            final boolean[] animated = new boolean[2];
+            final Drawable d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(data)), (decoder, info, source) -> {
+                animated[0] = info.isAnimated();
+                b.append(info.getMimeType()).append(' ').append(info.getSize()).append(' ');
+                decoder.setTargetSize(28, 18);
+            });
+            final Bitmap still = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(data)), (decoder, info, source) -> animated[1] = info.isAnimated());
+            b.append(d instanceof AnimatedImageDrawable).append(animated[0]).append(animated[1]).append(' ').append(d.getIntrinsicWidth()).append('x').append(d.getIntrinsicHeight()).append(' ')
+                .append(still.getWidth()).append('x').append(still.getHeight());
+            if (d instanceof AnimatedImageDrawable) b.append(' ').append(((AnimatedImageDrawable) d).getRepeatCount()).append(' ').append(((AnimatedImageDrawable) d).isRunning());
+            b.append("; ");
+        }
+        // One cut off in its third frame has what there is of it.
+        b.append(frames(java.util.Arrays.copyOf(GIF, 200)).length() / 9).append(' ');
+        // A post-processor draws over each frame; a crop shows a part.
+        final Drawable cut = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(GIF)), (decoder, info, source) -> {
+            decoder.setCrop(new Rect(0, 0, 7, 9));
+            decoder.setPostProcessor(canvas -> { canvas.drawRect(5, 0, 7, 2, paint(Color.BLUE)); return android.graphics.PixelFormat.UNKNOWN; });
+        });
+        final Bitmap to = Bitmap.createBitmap(7, 9, Bitmap.Config.ARGB_8888);
+        cut.setBounds(0, 0, 7, 9);
+        cut.draw(new Canvas(to));
+        // One shown much smaller than it is has its frames kept so: a pixel of it the mean of those it stands for.
+        final Drawable small = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(GIF)), (decoder, info, source) -> decoder.setTargetSize(7, 3));
+        final Bitmap little = Bitmap.createBitmap(7, 3, Bitmap.Config.ARGB_8888);
+        small.setBounds(0, 0, 7, 3);
+        small.draw(new Canvas(little));
+        b.append(Integer.toHexString(little.getPixel(0, 0))).append(' ').append(Integer.toHexString(little.getPixel(6, 0))).append(' ');
+        return b.append(cut.getIntrinsicWidth()).append(' ').append(Integer.toHexString(to.getPixel(1, 1))).append(' ').append(Integer.toHexString(to.getPixel(6, 1))).append(' ')
+            .append(Integer.toHexString(to.getPixel(3, 7))).toString();
+    }
+    static final String DECODED = "image/gif 14x9 truetruetrue 28x18 14x9 1 false; image/webp 14x9 truetruetrue 28x18 14x9 1 false; 3 ffc8003c 0 7 ffc8003c ff0000ff 0";
+    private static android.graphics.Paint paint(int color) { final android.graphics.Paint p = new android.graphics.Paint(); p.setColor(color); return p; }
+
+    /** Android's first way: put to a time, and drawn. */
+    static String movie() {
+        final Movie m = Movie.decodeByteArray(GIF, 0, GIF.length);
+        if (m == null) return "none";
+        final StringBuilder b = new StringBuilder().append(m.width()).append('x').append(m.height()).append(' ').append(m.duration()).append(' ');
+        for (int t : new int[] { 0, 30, 61, 119, 200, 1000 }) {
+            b.append(m.setTime(t)).append(' ');
+            final Bitmap to = Bitmap.createBitmap(14, 9, Bitmap.Config.ARGB_8888);
+            m.draw(new Canvas(to), 0, 0);
+            final int[] c = new int[14 * 9];
+            to.getPixels(c, 0, 14, 0, 0, 14, 9);
+            b.append(crc(c)).append(' ');
+        }
+        return b.append(Movie.decodeByteArray(WEBP, 0, WEBP.length) == null).toString();
+    }
+    static String movieWanted() {
+        final String[] f = GIF_FRAMES.split(" ");
+        return "14x9 240 true " + f[0] + " false " + f[0] + " true " + f[1] + " false " + f[1] + " true " + f[4] + " false " + f[4] + " true";
+    }
+
+    /** Played on the screen: its frames in their time, its end told. Then `then`. */
+    static void play(Activity a, java.util.function.Consumer<String> then) {
+        final StringBuilder b = new StringBuilder();
+        final AnimatedImageDrawable d;
+        try {
+            d = (AnimatedImageDrawable) ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(GIF)));
+        } catch (Exception e) {
+            then.accept(e.toString());
+            return;
+        }
+        final ImageView v = new ImageView(a);
+        v.setImageDrawable(d);
+        final Dialog dialog = new Dialog(a);
+        dialog.setContentView(v, new android.view.ViewGroup.LayoutParams(140, 90));
+        dialog.show();
+        final Handler h = new Handler(Looper.getMainLooper());
+        final long[] started = new long[1];
+        d.registerAnimationCallback(new Animatable2.AnimationCallback() {
+            @Override public void onAnimationStart(Drawable who) { b.append("start "); }
+            @Override public void onAnimationEnd(Drawable who) {
+                // Twice 60, 60, 100 (0 in the file), 60, 60, but for its last frame's, which stays.
+                final long took = SystemClock.uptimeMillis() - started[0];
+                b.append("end ").append(took >= 600 && took < 1500 ? "in its time" : took + " ms").append(' ').append(d.isRunning());
+            }
+        });
+        final java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        final Runnable look = new Runnable() {
+            @Override public void run() {
+                final Bitmap to = Bitmap.createBitmap(14, 9, Bitmap.Config.ARGB_8888);
+                final Rect was = d.copyBounds();
+                d.setBounds(0, 0, 14, 9);
+                d.draw(new Canvas(to));
+                d.setBounds(was);
+                final int[] c = new int[14 * 9];
+                to.getPixels(c, 0, 14, 0, 0, 14, 9);
+                seen.add(crc(c));
+                if (SystemClock.uptimeMillis() - started[0] < 1600) h.postDelayed(this, 15);
+                else {
+                    final StringBuilder all = new StringBuilder();
+                    for (String s : seen) all.append(s).append(' ');
+                    dialog.dismiss();
+                    then.accept(b + "; " + all.toString().trim().equals(GIF_FRAMES) + (all.toString().trim().equals(GIF_FRAMES) ? "" : " " + all));
+                }
+            }
+        };
+        h.postDelayed(() -> { b.append(d.isRunning()).append(' '); started[0] = SystemClock.uptimeMillis(); d.start(); look.run(); }, 200);
+    }
+    static final String PLAYED = "false start end in its time false; true";
+
+    /** PDF files: the tests' graphics have pages of 300.5 x 200.25 points, every second one turned, whose colours say where one is (mg_gfx_standin.c). */
+    static String pages(Activity a) throws Exception {
+        final StringBuilder b = new StringBuilder();
+        final File f = new File(a.getCacheDir(), "pages.pdf");
+        write(f, "%PDF-1.7 pages=3");
+        try (PdfRenderer r = new PdfRenderer(ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY))) {
+            b.append(r.getPageCount()).append(' ');
+            try (PdfRenderer.Page p = r.openPage(0)) {
+                b.append(p.getWidth()).append('x').append(p.getHeight()).append(' ');
+                try { r.openPage(1); b.append("two at once "); } catch (IllegalStateException e) { b.append("one at a time "); }
+                // The whole page over the whole bitmap; what it leaves empty stays as it was.
+                Bitmap to = Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888);
+                to.eraseColor(Color.WHITE);
+                p.render(to, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                b.append(Integer.toHexString(to.getPixel(2, 2))).append(' ').append(Integer.toHexString(to.getPixel(401, 201))).append("; ");
+                // A part of it ten times as large, into a clip.
+                to.eraseColor(Color.WHITE);
+                final Matrix m = new Matrix();
+                m.setScale(10, 10);
+                m.postTranslate(-1000, -500);
+                p.render(to, new Rect(100, 100, 300, 300), m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                b.append(Integer.toHexString(to.getPixel(99, 150))).append(' ').append(Integer.toHexString(to.getPixel(105, 105))).append(' ').append(Integer.toHexString(to.getPixel(299, 299))).append(' ')
+                    .append(Integer.toHexString(to.getPixel(300, 299))).append("; ");
+                // Turned: a quarter round, its left edge up.
+                to = Bitmap.createBitmap(200, 300, Bitmap.Config.ARGB_8888);
+                m.setRotate(90);
+                m.postTranslate(200.25f, 0);
+                p.render(to, null, m, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
+                final int c = to.getPixel(100, 50);
+                b.append(Math.abs((c >> 8 & 255) - 50) < 3 && Math.abs((c & 255) - 100) < 3 && c >>> 16 == 0xFF28).append(' ').append(Integer.toHexString(to.getPixel(100, 3))).append("; ");
+            }
+            try (PdfRenderer.Page p = r.openPage(1)) { b.append(p.getIndex()).append(' ').append(p.getWidth()).append('x').append(p.getHeight()).append(' '); }
+            try { r.openPage(3); } catch (IllegalArgumentException e) { b.append("no fourth "); }
+        }
+        write(f, "%PDF-1.7 pages=3 locked");
+        try { new PdfRenderer(ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)); } catch (SecurityException e) { b.append("locked "); }
+        write(f, "<html>no such file</html>");
+        try { new PdfRenderer(ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)); } catch (IOException e) { b.append("broken"); }
+        return b.toString();
+    }
+    static final String PAGES = "3 300x200 one at a time ffffffff ff28c864; ffffffff ff286e3c ff28814f ffffffff; true 0; 1 200x300 no fourth locked broken";
+    private static void write(File f, String s) throws IOException { try (FileOutputStream o = new FileOutputStream(f)) { o.write(s.getBytes("UTF-8")); } }
+}

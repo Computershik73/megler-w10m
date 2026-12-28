@@ -62,6 +62,33 @@ public class BitmapFactory {
     public static Bitmap decodeByteArray(byte[] data, int offset, int length, Options o) { return decode(data, offset, length, null, o); }
     /** Megler: decodeStream of a file's bytes, which its reader has (megler.ResInflate's pictures). */
     public static Bitmap meglerDecode(byte[] data, Rect outPadding, Options o) { return decode(data, 0, data.length, outPadding, o); }
+    /*
+     * A picture's bytes into a native bitmap (megler.Gfx.bmDecode). A GIF's, and an animated WebP's, is its first frame on the whole of the picture, as Android
+     * has it (megler.AnimatedPicture): Windows' decoder gives the frame alone, which may be a part of the picture, and the core's WebP decoder none.
+     */
+    private static long read(byte[] data, int offset, int length, int sample, int[] wh, boolean bounds) {
+        final boolean may = offset >= 0 && length > 14 && offset + 14 < data.length && (data[offset] == 'G' && data[offset + 1] == 'I' || data[offset] == 'R' && data[offset + 1] == 'I');
+        final megler.AnimatedPicture p = !may ? null
+            : megler.AnimatedPicture.of(offset == 0 && length == data.length ? data : java.util.Arrays.copyOfRange(data, offset, Math.min(data.length, offset + length)), true);
+        if (p == null) return megler.Gfx.bmDecode(data, offset, length, sample, wh, bounds);
+        final int w = Math.max(1, p.width / sample), h = Math.max(1, p.height / sample);
+        wh[0] = w;
+        wh[1] = h;
+        if (bounds) return 0;
+        final int[] all = p.at(0);
+        int[] seen = all;
+        if (sample > 1) {
+            seen = new int[w * h];
+            for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+                seen[y * w + x] = megler.AnimatedPicture.mean(all, p.width, x * sample, y * sample, Math.min(sample, p.width), Math.min(sample, p.height));
+        }
+        boolean clear = false;
+        for (int i = 0; i < w * h && !clear; i++) clear = seen[i] >>> 24 != 255;
+        if (wh.length > 2) wh[2] = clear ? 1 : 0;
+        final long n = megler.Gfx.bmNew(w, h);
+        if (n != 0) megler.Gfx.bmPixels(n, seen, 0, w, 0, 0, w, h, true);
+        return n;
+    }
     /* outPadding: a nine-patch's padding, four times -1 for any other picture; left as it is where there is no bitmap (Android's). */
     private static Bitmap decode(byte[] data, int offset, int length, Rect outPadding, Options o) {
         if (data == null) return null;
@@ -70,11 +97,11 @@ public class BitmapFactory {
         String mime = mime(data, offset);
         Bitmap reuse = reusable(o);
         if (o != null && o.inJustDecodeBounds) {
-            megler.Gfx.bmDecode(data, offset, length, sample, wh, true);
+            read(data, offset, length, sample, wh, true);
             o.outWidth = wh[0]; o.outHeight = wh[1]; o.outMimeType = mime; o.outConfig = configOf(o, wh[2] != 0);
             return null;
         }
-        long n = megler.Gfx.bmDecode(data, offset, length, sample, wh, false);
+        long n = read(data, offset, length, sample, wh, false);
         if (n == 0) {
             if (o != null) { o.outWidth = -1; o.outHeight = -1; }
             // (Android's decode methods say so when there was a bitmap to decode into: Fresco catches it and decodes plainly.)

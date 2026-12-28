@@ -52,7 +52,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     private volatile int mSeekTo = -1;
     private long mPosBase; private int mPosBaseMs;
     private float mL = 1, mR = 1;
-    private int mSession;
+    private int mSession = AudioManager.meglerNewSession();
     private OnCompletionListener mOnCompletion; private OnPreparedListener mOnPrepared; private OnErrorListener mOnError; private OnSeekCompleteListener mOnSeek; private OnInfoListener mOnInfo; private MediaPlayer mNext;
     public MediaPlayer() { Looper l = Looper.myLooper(); mMain = new Handler(l != null ? l : Looper.getMainLooper()); }
     public MediaPlayer(Context c) { this(); }
@@ -211,6 +211,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
                 mHeight = film.height();
                 film.volume(mL, mR);
                 film.stream(mStream);
+                film.session(mSession);
                 film.speed(mSpeed, mPitch);
                 film.looping(mLooping);
                 film.scaling(mScaling);
@@ -297,7 +298,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
                 mTrack = megler.Audio.trackOpen(mRate, mChannels);
                 megler.Audio.trackVolume(mTrack, mL, mR);
                 // (in its stream, at that stream's volume, the phone's: AudioManager)
-                if (mTrack >= 0) { megler.Audio.trackStream(mTrack, mStream); AudioManager.meglerSounding(); }
+                if (mTrack >= 0) { megler.Audio.trackStream(mTrack, mStream); megler.Audio.trackSession(mTrack, mSession); AudioManager.meglerSounding(); }
                 if (mTrack >= 0 && (mSpeed != 1 || mPitch != 1)) megler.Audio.trackSpeed(mTrack, mRate, mSpeed, mPitch);
                 resetPosition(mPosBaseMs);
             }
@@ -519,10 +520,14 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     private volatile int mStream = AudioManager.STREAM_MUSIC;
     @Deprecated public void setAudioStreamType(int t) { synchronized (mLock) { mStream = t; if (mFilm != null) mFilm.stream(t); else if (mTrack >= 0) megler.Audio.trackStream(mTrack, t); } }
     public void setAudioAttributes(AudioAttributes a) { setAudioStreamType(AudioManager.meglerStreamOf(a)); }
-    public void setAudioSessionId(int id) { mSession = id; }
+    public void setAudioSessionId(int id) {
+        if (mState != IDLE) throw new IllegalStateException();
+        if (id > 0) mSession = id;
+    }
     public int getAudioSessionId() { return mSession; }
-    public void setAuxEffectSendLevel(float l) {}
-    public void attachAuxEffect(int id) {}
+    /** The reverb of that number (AudioEffect.getId) is heard of this player, as much as it is sent; 0: none. */
+    public void attachAuxEffect(int id) { megler.SoundEffects.attach(mSession, id); }
+    public void setAuxEffectSendLevel(float l) { megler.SoundEffects.send(mSession, l); }
     /*
      * PlaybackParams' speed and pitch (AudioTrack's words on them). Once it is prepared, as Android has it: a speed of 0 pauses, and any other
      * starts it; before that it is kept for the start. (Nothing was done with them until 2026-12-26.)

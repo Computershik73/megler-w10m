@@ -83,7 +83,9 @@ public class Main extends Activity {
 
     private static final String[] STEPS = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
                                             "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
-                                            "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen" };
+                                            "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
+                                            "open-alone", "open-chosen", "open-shared", "open-gone",
+                                            "print" };
 
     private void report(boolean good) {
         if (good) ok++;
@@ -199,9 +201,45 @@ public class Main extends Activity {
                     return;
                 }
                 startActivityForResult(Intent.createChooser(send, "Share it"), 27);
-                getWindow().getDecorView().postDelayed(this::choose, 300);
+                getWindow().getDecorView().postDelayed(() -> choose(0), 300);
                 return;
             }
+            case "open-alone": {
+                // A picture of the app's own provider, which no screen of any app here shows: Windows' apps do, and the package manager names them.
+                Intent see = new Intent(Intent.ACTION_VIEW).setDataAndType(mine("photo-out.jpg"), "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                ResolveInfo who = getPackageManager().resolveActivity(see, PackageManager.MATCH_DEFAULT_ONLY);
+                int takers = getPackageManager().queryIntentActivities(see, 0).size();
+                if (who == null || !"android".equals(who.activityInfo.packageName) || takers != 1) {
+                    detail = "resolved to " + (who == null ? null : who.activityInfo.packageName + "/" + who.activityInfo.name) + ", " + takers + " take it";
+                    report(false);
+                    next();
+                    return;
+                }
+                // (Started by its name, as an app does that shows a list of the takers of its own.)
+                startActivityForResult(see.setClassName(who.activityInfo.packageName, who.activityInfo.name), 28);
+                return;
+            }
+            case "open-chosen":
+                // A type a screen of this app's shows as well: asked about, and Windows' apps chosen.
+                startActivityForResult(new Intent(Intent.ACTION_VIEW).setDataAndType(firstPicked, "application/pdf"), 29);
+                getWindow().getDecorView().postDelayed(() -> choose(1), 300);
+                return;
+            case "open-shared": {
+                File kept = new File(android.os.Environment.getExternalStorageDirectory(), "Download/kept.txt");
+                kept.getParentFile().mkdirs();
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(kept)) { o.write("noted".getBytes("UTF-8")); }
+                startActivityForResult(new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.fromFile(kept), "text/plain"), 30);
+                return;
+            }
+            case "open-gone":
+                startActivityForResult(new Intent(Intent.ACTION_VIEW).setDataAndType(mine("gone.jpg"), "image/jpeg"), 31);
+                return;
+            case "print":
+                Prints.run(this, got -> {
+                    report(Prints.WANTED.equals(got) || fail(got));
+                    next();
+                });
+                return;
             default: next();
             }
         } catch (Throwable e) {
@@ -318,7 +356,7 @@ public class Main extends Activity {
         case 22: return code == RESULT_CANCELED && data == null || fail("code " + code);
         case 23: return saved(code, data, "content://com.android.externalstorage.documents/document/primary%3ADocuments%2Fnote%201.5.txt", "note 1.5.txt", "text/plain");
         case 24: return saved(code, data, "content://megler.picked/saved/%7Bword-1%7D/backup_%20all.json", "backup_ all.json", "application/json");
-        case 25: case 26: return code == RESULT_CANCELED && data == null || fail("code " + code);
+        case 25: case 26: case 28: case 29: case 30: case 31: return code == RESULT_CANCELED && data == null || fail("code " + code);
         case 27: return code == 5 && data != null && String.valueOf(firstPicked).equals(data.getStringExtra("got")) || fail("code " + code + " " + data);
         default:
             return fail("request " + request);
@@ -369,8 +407,9 @@ public class Main extends Activity {
             finish();
         }
     }
-    /* "Share with" as it is on the screen (megler.Chooser), its first line tapped: this app's own screen, before Windows' apps. */
-    private void choose() {
+    /* "Share with" and "Open with" as they are on the screen (megler.Chooser), a line of them tapped: this app's own screen, or Windows' apps after it. */
+    private static Uri mine(String name) { return new Uri.Builder().scheme("content").authority(Files.AUTHORITY).appendPath(name).build(); }
+    private void choose(int row) {
         try {
             java.lang.reflect.Field shown = Class.forName("megler.Chooser").getDeclaredField("sShown");
             shown.setAccessible(true);
@@ -381,7 +420,9 @@ public class Main extends Activity {
             StringBuilder lines = new StringBuilder();
             for (android.view.View v : found) for (String s : texts(v, new java.util.ArrayList<>())) lines.append(s).append('|');
             Log.i(T, "asked with: " + lines);
-            found.get(0).performClick();
+            found.get(row).performClick();
+            // ("Open with", which asks for how long as well: a second tap on the same line opens.)
+            if (d.isShowing()) found.get(row).performClick();
         } catch (Throwable e) {
             detail = e.toString();
             report(false);

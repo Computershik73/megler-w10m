@@ -868,6 +868,10 @@ MEGLER_API void mg_tests_drawn_by(const megler_gfx_host *shell) { g_shell_gfx = 
 static const megler_codec_host *g_shell_codec;
 MEGLER_API void mg_tests_decoded_by(const megler_codec_host *shell) { g_shell_codec = shell; }
 
+/* And its PDF files (the pdf_ functions of its drawing: app/Megler/player/PdfHost.cpp, Windows.Data.Pdf), with its drawing. */
+static const megler_gfx_host *g_shell_pdf;
+MEGLER_API void mg_tests_pdf_by(const megler_gfx_host *shell) { g_shell_pdf = shell; }
+
 static MEGLER_CB void *shell_canvas_new(void *user, void *pixels, int width, int height, int stride)
 {
     void *canvas = g_shell_gfx->canvas_new(user, pixels, width, height, stride);
@@ -1626,7 +1630,7 @@ static char g_pick_heard[1024];
 static volatile i32 g_picks;
 static const char *const g_pick_script[] = { "photo.png", "photo.png doc.pdf", "photo.png", "photo.png", "-", "doc.pdf",
                                              "IMG_20261111_120000.jpg", "IMG_20261111_120001.jpg", "VID_20261111_120002.mp4", "photo.png",
-                                             "turned.jpg", "dir:Documents/Picked", "-", "save:", "apart:" };
+                                             "turned.jpg", "dir:Documents/Picked", "-", "save:", "apart:", "save:" };
 
 typedef struct pick_job {
     unsigned id;
@@ -1756,6 +1760,23 @@ static MEGLER_CB bool system_share(void *user, const megler_share *w)
         free(data);
     }
     mg_strlcpy(g_share_heard + n, ";", sizeof(g_share_heard) - n);
+    return true;
+}
+
+/* And a file of the app's opened with the phone's own app of its kind (megler_system_host.open_file): its name, what it begins with, and whether it is the shared
+   storage's own file and no copy. */
+static char g_open_heard[512];
+static MEGLER_CB bool system_open_file(void *user, const char *host_path)
+{
+    const size_t n = strlen(g_open_heard);
+    const char *name = strrchr(host_path, '/');
+    size_t len = 0;
+    u8 *data = (u8 *)mg_file_read_all(host_path, &len);
+    (void)user;
+    snprintf(g_open_heard + n, sizeof(g_open_heard) - n, "%s %s%s;", name ? name + 1 : host_path,
+             data && len == 5 && !memcmp(data, "noted", 5) ? "noted" : data && len > 8 && !memcmp(data + 1, "PNG", 3) ? "a picture" : "something else",
+             strstr(host_path, "megler-picked") ? "" : ", itself");
+    free(data);
     return true;
 }
 
@@ -2619,6 +2640,12 @@ static bool start(const char *apk, const char *android_root)
         cfg.gfx.canvas_free = shell_canvas_free;
         if (cfg.gfx.canvas_discard) cfg.gfx.canvas_discard = shell_canvas_discard;
     }
+    if (g_shell_pdf) {
+        cfg.gfx.pdf_open = g_shell_pdf->pdf_open;
+        cfg.gfx.pdf_page = g_shell_pdf->pdf_page;
+        cfg.gfx.pdf_draw = g_shell_pdf->pdf_draw;
+        cfg.gfx.pdf_close = g_shell_pdf->pdf_close;
+    }
     cfg.gfx.present = present_canvas;
     cfg.gfx.gl_frame = gl_frame;
     cfg.gfx.gl_place = gl_place;
@@ -2682,6 +2709,7 @@ static bool start(const char *apk, const char *android_root)
         cfg.system.open_saved = saved_open;
         cfg.system.remove_saved = saved_remove;
         cfg.system.share = system_share;
+        cfg.system.open_file = system_open_file;
     }
     g_pick_heard[0] = g_share_heard[0] = 0;
     g_system_heard[0] = 0;
@@ -6547,7 +6575,7 @@ static int run_data(void)
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "typed-object", "parcel-descriptors", "asset-streams", "provider-streams", "cursor-window-parcel", "bitmap-heap-buffer", "notification-parcel", "pfd-pipe",
                                          /* (receiver-made-late: a manifest's receiver made as its broadcast is given to it, on the main thread: Facebook Lite's second start.) */
-                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "receiver-made-late", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "recording-refused", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "value-cookies", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-families", "typeface-path", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "runtime-library-file", "shared-memory", "bundle-stream", "never-null", "own-renderer", "view-told", "view-told-plain", "view-told-bubble", "transition-groups", "fit-system-windows", "own-strength", "apk-optimization",
+                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "receiver-made-late", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "recording-refused", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "value-cookies", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-families", "typeface-path", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "runtime-library-file", "shared-memory", "bundle-stream", "never-null", "own-renderer", "view-told", "view-told-plain", "view-told-bubble", "transition-groups", "fit-system-windows", "own-strength", "animated-pictures", "movie", "pdf-pages", "sound-effects", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -7659,6 +7687,15 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: audio-focus ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: told-at-once ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: transitions ok", 0, 90) >= 0);
+    CHECK(wait_line("I/DataTest: animated-picture-plays ok", 0, 90) >= 0);
+    CHECK(wait_line("I/DataTest: tones ok", 0, 90) >= 0);
+    CHECK(wait_line("I/DataTest: equalizer-panel ok", 0, 90) >= 0);
+    /* The action bar of a plain activity, with a view of the app's own, an item that opens into one, a list and tabs; and the options menu of a window without one. */
+    CHECK(wait_line("I/DataTest: action-bars ok", 0, 90) >= 0);
+    /* 40 ms and 250 ms at 44.1 kHz, all of each heard; at nine tenths of the most there is, by one sine. */
+    CHECK(find_line("audio: a Java track closed: 1764 frames written, 1764 played", 0) >= 0);
+    CHECK(find_line("audio: a Java track closed: 11025 frames written, 11025 played", 0) >= 0);
+    CHECK(find_line("the loudest sample written 29489 of 32767", 0) >= 0 || find_line("the loudest sample written 29490 of 32767", 0) >= 0);
     /* A player of before Android 5: a RemoteControlClient and a receiver for the buttons, which are a media session's since (Players.java). */
     CHECK(wait_line("I/DataTest: old-player ok", 0, 90) >= 0);
     notifications_shown(run);
@@ -8813,11 +8850,13 @@ static int run_pickers(void)
 {
     static const char *const steps[] = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
                                          "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
-                                         "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen" };
+                                         "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
+                                         "open-alone", "open-chosen", "open-shared", "open-gone", "print" };
     static const char heard[] = "0 image/* o0 s1 d0 q-1;0 image/*,application/pdf m0 s0 d0 q-1;0 image/* m5 s1 d0 q-1;0 image/* o0 s1 d0 q-1;"
                                 "0 */* o0 s0 d0 q-1;0 application/pdf o0 s0 d0 q-1;1 image/jpeg o0 s1 d0 q-1;1 image/jpeg o0 s1 d0 q-1;"
                                 "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;3  o0 s0 d0 q-1 iDocuments;"
-                                "4 text/plain o0 s0 d0 q-1 inote.txt;4 text/plain o0 s0 d0 q-1 inote 1.5.txt;4 application/json o0 s0 d0 q-1 ibackup_ all.json;";
+                                "4 text/plain o0 s0 d0 q-1 inote.txt;4 text/plain o0 s0 d0 q-1 inote 1.5.txt;4 application/json o0 s0 d0 q-1 ibackup_ all.json;"
+                                "4 application/pdf o0 s0 d0 q-1 iLetter_ 1.pdf;";
     /* (A picture's end of a name in the app's provider, and a file's with what no name of Windows' has and no end that says its type.) */
     static const char shared[] = "https://example.org/post|About it;-|-|photo-out.jpg a picture|with_ a note.txt noted;";
     char text[160];
@@ -8834,6 +8873,13 @@ static int run_pickers(void)
     say("  and given to share: %s", g_share_heard);
     CHECK(!strcmp(g_share_heard, shared));
     CHECK(find_line("I/PickersTest: asked with: Taker|Windows apps|Mail, messages and others|", 0) >= 0);
+    /* A file of the app's shown by Windows' app of its kind: where no Android app shows it, at once; where one does, asked about. A copy under the file's own name, but
+       for one of the shared storage; and one that is not there is said so, no more. */
+    say("  and to open: %s", g_open_heard);
+    CHECK(!strcmp(g_open_heard, "photo-out.jpg a picture;photo.png a picture;kept.txt noted, itself;"));
+    CHECK(find_line("I/PickersTest: asked with: Taker|Windows apps|Photos, documents and others|", 0) >= 0);
+    CHECK(find_line("links: file:// (text/plain) -> Windows' own apps: no Android app takes it", 0) >= 0);
+    CHECK(find_line("I/MeglerOpenFile: a file of content://megler.test.pickers.files, image/jpeg: it could not be read", 0) >= 0);
     /* The first: asked, the window hidden by its picker (onStop) and the screen turned meanwhile, answered; once the window is
        back the activity that asked is made again for the turn, and the result is the new one's, after its onStart and before
        its onResume, as Android hands a relaunched activity its pending result. */

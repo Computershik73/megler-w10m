@@ -206,7 +206,7 @@ if [ "$TESTS_SHELL" = 1 ]; then
     fi
     objs+=("$(w "$o")")
   done
-  for s in app/Megler/player/{StorageHost,CodecHost,PictureEncoder,MediaHost}.cpp app/Megler/shell/Strings.cpp core/tests/mg_{storage,codec}_windows.cpp; do
+  for s in app/Megler/player/{StorageHost,CodecHost,PictureEncoder,MediaHost,PdfHost}.cpp app/Megler/shell/Strings.cpp core/tests/mg_{storage,codec,pdf}_windows.cpp; do
     o="$OUT/shell/$(basename "$s" .cpp).obj"
     if [ ! -f "$o" ] || [ "$s" -nt "$o" ] || [ core/include/megler.h -nt "$o" ]; then
       INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \

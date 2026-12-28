@@ -49,6 +49,20 @@ void mg_audio_stream_gain(int stream, float gain);
 /* The voice's stream, and a stream's gain now (for the log). */
 int mg_voice_stream(const mg_voice *v);
 float mg_audio_stream_gain_of(int stream);
+/*
+ * The audio session a voice belongs to (AudioTrack's, MediaPlayer's), 0 when made: what android.media.audiofx's effects are for. A session's effects from now on
+ * (mg_audio_fx.h), NULL or ones that change nothing: none; session 0's are for everything that is heard, the other sessions' after their own. False: there are
+ * too many sessions with effects at once.
+ */
+void mg_voice_set_session(mg_voice *v, int session);
+struct mg_fx;
+bool mg_audio_session_fx(int session, const struct mg_fx *fx);
+/*
+ * What a session sounds like (0: all of it), for android.media.audiofx.Visualizer: kept while `on`. mg_audio_captured gives the last `frames` (1024 at most) of it,
+ * left and right together, -1 to 1, and says whether anything has been heard of it in them.
+ */
+bool mg_audio_capture(int session, bool on);
+bool mg_audio_captured(int session, float *mono, int frames);
 /* The mix, `frames` frames of stereo floats, to 16 bits through the mixer's limiter: brought down only where it goes past
    full scale, the gain moving smoothly across the chunk from `*gain` (the last chunk's, 1 at first), which it updates. */
 void mg_audio_limit(const float *mix, i16 *out, int frames, float *gain);
@@ -115,6 +129,7 @@ u64 mg_pcm_stop(mg_pcm *p);
 bool mg_pcm_speed(mg_pcm *p, int rate, float speed, float pitch);
 void mg_pcm_volume(mg_pcm *p, float left, float right);
 void mg_pcm_stream(mg_pcm *p, int stream);  /* Android's stream it plays in (mg_voice_set_stream) */
+void mg_pcm_session(mg_pcm *p, int session);  /* its audio session (mg_voice_set_session) */
 u64 mg_pcm_position(mg_pcm *p);           /* frames played */
 u64 mg_pcm_heard(mg_pcm *p);              /* frames heard by now (mg_voice_heard) */
 int mg_pcm_pending(mg_pcm *p);            /* frames written and not yet heard */

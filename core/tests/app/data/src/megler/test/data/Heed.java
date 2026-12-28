@@ -19,7 +19,7 @@ final class Heed {
     private Heed() {}
     private static void said(String name, String got, String wanted) { android.util.Log.i("DataTest", name + (wanted.equals(got) ? " ok" : " FAILED: " + got)); }
 
-    /** Those that take their time or the screen, one after another (steps activity-stages, system-ui-flags, audio-focus, told-at-once, transitions); then `then`. */
+    /** Those that take their time or the screen, one after another (steps activity-stages, system-ui-flags, audio-focus, told-at-once, transitions, animated-picture-plays, tones, equalizer-panel); then `then`. */
     static void start(Activity a, Runnable then) {
         stages(a, got -> {
             said("activity-stages", got, "create start unsaved resume first there | not-first pause stop before-save save after-save destroy create start unsaved resume first there | "
@@ -31,7 +31,19 @@ final class Heed {
                     try {
                         first(a, told -> {
                             said("told-at-once", told, "0; 11; null; service true call 0 data true; xy");
-                            Moves.start(a, moved -> { said("transitions", moved, Moves.WANTED); then.run(); });
+                            Moves.start(a, moved -> {
+                                said("transitions", moved, Moves.WANTED);
+                                Pictures.play(a, played -> {
+                                    said("animated-picture-plays", played, Pictures.PLAYED);
+                                    tones(heard -> {
+                                        said("tones", heard, "true true seen half false released 0");
+                                        Sounds.panel(a, panel -> {
+                                            said("equalizer-panel", panel, Sounds.PANEL);
+                                            ActionBars.start(a, bars -> { said("action-bars", bars, ActionBars.WANTED); then.run(); });
+                                        });
+                                    });
+                                });
+                            });
                         });
                     } catch (Exception e) {
                         said("told-at-once", e.toString(), "");
@@ -40,6 +52,42 @@ final class Heed {
                 });
             });
         });
+    }
+
+    /**
+     * A generator's tones: a beep of 40 ms, its own length though 150 are asked for; then a dial tone, which has no end of its own, for a quarter of a second. (How much of
+     * them was written and how loud, the mixer's lines say: mg_java_tests.c.) A Visualizer on its session sees that one: 425 Hz, the tenth of the 43 Hz its spectrum goes by,
+     * at half the volume.
+     */
+    static void tones(java.util.function.Consumer<String> then) {
+        final StringBuilder b = new StringBuilder();
+        final android.media.ToneGenerator g = new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 50);
+        final Handler h = new Handler(Looper.getMainLooper());
+        final android.media.audiofx.Visualizer v = new android.media.audiofx.Visualizer(g.getAudioSessionId());
+        v.setMeasurementMode(android.media.audiofx.Visualizer.MEASUREMENT_MODE_PEAK_RMS);
+        v.setEnabled(true);
+        b.append(g.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 150)).append(' ');
+        h.postDelayed(() -> {
+            final byte[] fft = new byte[v.getCaptureSize()];
+            final android.media.audiofx.Visualizer.MeasurementPeakRms m = new android.media.audiofx.Visualizer.MeasurementPeakRms();
+            v.setScalingMode(android.media.audiofx.Visualizer.SCALING_MODE_AS_PLAYED);
+            v.getFft(fft);
+            v.getMeasurementPeakRms(m);
+            int at = 0;
+            double most = 0;
+            for (int i = 1; i < fft.length / 2; i++) { final double much = Math.hypot(fft[2 * i], fft[2 * i + 1]); if (much > most) { most = much; at = i; } }
+            b.append(at == 9 || at == 10 || at == 11 ? "seen" : "at " + at).append(' ').append(m.mPeak > -760 && m.mPeak < -620 ? "half" : "peak " + m.mPeak).append(' ');
+            v.release();
+        }, 580);
+        h.postDelayed(() -> b.append(g.startTone(android.media.ToneGenerator.TONE_CDMA_DIAL_TONE_LITE, 250)).append(' '), 400);
+        h.postDelayed(() -> {
+            b.append(g.startTone(99)).append(' ');
+            g.release();
+            try { g.startTone(1); } catch (RuntimeException e) { b.append("released "); }
+            int left = 0;
+            for (Thread t : Thread.getAllStackTraces().keySet()) if (t.getName().equals("ToneGenerator")) left++;
+            then.accept(b.append(left).toString());
+        }, 1300);
     }
 
     /** A group that notes what it is told of the window's system UI. */

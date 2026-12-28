@@ -118,6 +118,8 @@
   "tab.log": "Journal",
   "tab.settings": "Paramètres",
   "shell.cannotStart": "Impossible de lancer l'appli",
+  "shell.cannotOpenFile": "Impossible d'ouvrir le fichier",
+  "shell.cannotOpenFileWhy": "Windows n'a pas d'application pour ce type de fichier ou ne permet pas aux applications de l'ouvrir.",
   "shell.notInLibrary": "{package} n'est pas dans la bibliothèque de Megler.",
   "shell.noSharedFolder": "Megler n'a pas de dossier partagé",
   "shell.phoneApp": "Une application à part entière du téléphone",

@@ -2586,6 +2586,59 @@ N(G_bmDecode)
 }
 
 /*
+ * PDF files (megler.Pdf, for android.graphics.pdf.PdfRenderer): the shell's pages.
+ *
+ * (byte[] data, byte[] password, ended by a zero, or null, int[] out) -> long: how many pages in `out`; 0, and why.
+ */
+N(Pdf_open)
+{
+    const void *data = elements(c->args[0].l, 'B', 1), *password = elements(c->args[1].l, 'B', 1);
+    i32 *out = (i32 *)elements(c->args[2].l, 'I', 1);
+    int pages = 0, why = MEGLER_PDF_BROKEN;
+    void *pdf = NULL;
+    if (!out) return;
+    out[0] = 2;
+    if (!G.pdf_open || !G.pdf_page || !G.pdf_draw || !G.pdf_close) {
+        mg_note_once("gfx: the app opens a PDF file, and this shell shows none");
+        return;
+    }
+    if (data) GFX(pdf = G.pdf_open(G.user, data, (size_t)length_of(c->args[0].l), (const char *)password, &pages, &why));
+    out = (i32 *)elements(c->args[2].l, 'I', 1);
+    out[0] = pdf ? pages : why;
+    c->ret.j = handle(pdf);
+}
+
+/* (long pdf, int page, float[] out) -> boolean: its size in points */
+N(Pdf_page)
+{
+    float w = 0, h = 0, *out = (float *)elements(c->args[2].l, 'F', 2);
+    bool there = false;
+    if (!out || !c->args[0].j) return;
+    GFX(there = G.pdf_page(G.user, pointer(c->args[0].j), c->args[1].i, &w, &h));
+    if (!there || !(w > 0) || !(h > 0)) return;
+    out = (float *)elements(c->args[2].l, 'F', 2);
+    out[0] = w;
+    out[1] = h;
+    c->ret.z = true;
+}
+
+/* (long pdf, int page, float[] part, long bitmap) -> boolean */
+N(Pdf_draw)
+{
+    const float *part = (const float *)elements(c->args[2].l, 'F', 4);
+    gbitmap *b = bm_of(c->args[3].j);
+    bool drawn = false;
+    float p[4];
+    if (!part || !b || !c->args[0].j) return;
+    memcpy(p, part, sizeof(p));
+    bm_settle(b);
+    GFX(drawn = G.pdf_draw(G.user, pointer(c->args[0].j), c->args[1].i, p, b->px, b->w, b->h, b->stride));
+    bm_changed(b);
+    c->ret.z = drawn;
+}
+N(Pdf_close) { if (c->args[0].j) GFX(G.pdf_close(G.user, pointer(c->args[0].j))); }
+
+/*
  * (byte[] data, int offset, int length, int[] part) -> long
  *
  * A part of an image file in a new bitmap (BitmapRegionDecoder). `part` is ten numbers: the picture's own pixels, left, top,
@@ -7500,6 +7553,10 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "bmAddress", "(J)J", G_bmAddress },
     { "megler/Gfx", "bmDecode", "([BIII[IZ)J", G_bmDecode },
     { "megler/Gfx", "bmDecodePart", "([BII[I)J", G_bmDecodePart },
+    { "megler/Pdf", "open", "([B[B[I)J", Pdf_open },
+    { "megler/Pdf", "page", "(JI[F)Z", Pdf_page },
+    { "megler/Pdf", "draw", "(JI[FJ)Z", Pdf_draw },
+    { "megler/Pdf", "close", "(J)V", Pdf_close },
     { "megler/Gfx", "bmCompress", "(JII)[B", G_bmCompress },
     { "megler/Gfx", "bmCopy", "(JIIII[FZ)J", G_bmCopy },
     { "megler/Gfx", "cvNew", "(J)J", G_cvNew },

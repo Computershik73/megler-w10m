@@ -1650,12 +1650,29 @@ typedef struct megler_storage_host {
  *   bitmap_gone    a bitmap whose image was passed in (megler_gfx_image.id) is
  *                  freed. See below.
  *
+ * PDF FILES (optional, the four together: android.graphics.pdf.PdfRenderer)
+ *
+ *   pdf_open       the file's bytes, the call's alone; `password` UTF-8 or NULL.
+ *                  How many pages it has in `pages`. NULL: `why` is
+ *                  MEGLER_PDF_BROKEN, or MEGLER_PDF_PASSWORD where it wants one,
+ *                  or another than this.
+ *   pdf_page       the page's size, in points (1/72 inch), as it is to be seen:
+ *                  one that is turned has its sides changed.
+ *   pdf_draw       `part` of the page (left, top, right, bottom, in points from
+ *                  its top left corner) over the whole of the bitmap, of the
+ *                  format above. What the page leaves empty is transparent, and
+ *                  so is what of `part` is outside the page, by a pixel.
+ *   pdf_close      done with.
+ *
+ *                  From any thread, one call at a time.
+ *
  * An image handed to draw_bitmap or shader_bitmap comes with two numbers for
  * a shell that keeps textures: `id` is the bitmap's own for as long as it
  * lives, and `version` is different whenever the pixels may have changed. A
  * copy kept under (id, version) can be used again, and bitmap_gone says when
  * to drop it. A shell that copies every time needs none of the three.
  */
+enum { MEGLER_PDF_BROKEN = 0, MEGLER_PDF_PASSWORD = 1 };
 enum { MEGLER_GFX_FILL = 0, MEGLER_GFX_STROKE = 1, MEGLER_GFX_FILL_AND_STROKE = 2 };
 enum { MEGLER_GFX_CAP_BUTT = 0, MEGLER_GFX_CAP_ROUND = 1, MEGLER_GFX_CAP_SQUARE = 2 };
 enum { MEGLER_GFX_JOIN_MITER = 0, MEGLER_GFX_JOIN_ROUND = 1, MEGLER_GFX_JOIN_BEVEL = 2 };
@@ -1799,6 +1816,11 @@ typedef struct megler_gfx_host {
     void (MEGLER_CB *save_layer_paint)(void *user, void *canvas, const float *bounds, const megler_gfx_paint *paint);
     /* Optional: how many of a run's glyphs would be the box that stands for one that no font has (see TEXT above). */
     int (MEGLER_CB *text_missing)(void *user, const uint16_t *text, int count, const megler_gfx_paint *paint, void *typeface);
+    /* Optional: PDF files (see above). */
+    void *(MEGLER_CB *pdf_open)(void *user, const void *data, size_t size, const char *password, int *pages, int *why);
+    bool (MEGLER_CB *pdf_page)(void *user, void *pdf, int page, float *width, float *height);
+    bool (MEGLER_CB *pdf_draw)(void *user, void *pdf, int page, const float *part, void *pixels, int width, int height, int stride);
+    void (MEGLER_CB *pdf_close)(void *user, void *pdf);
     /*
      * Optional: the shell's OpenGL ES context (an EGLContext), which the WebView's render thread's context shares with, so that
      * a texture the render thread draws a page into is the shell's to draw by its name (texture_frame's share_handle: the
@@ -2071,6 +2093,11 @@ typedef struct megler_display_host {
  *   remove_saved  That file deleted (DocumentsContract.deleteDocument, after an export that failed), and its word forgotten.
  *   share        What the app shares, handed to the phone's other apps (Windows' share sheet): see megler_share. True: the sheet comes up;
  *                false: there is none here. Any thread; returns at once. Left NULL: share_text is called with the text alone.
+ *   open_file    A file of the app's for the phone's own app of its kind (Windows' Photos, Word, Edge for a PDF): what it opens with ACTION_VIEW and a
+ *                content: or file: URI -- a letter's attachment, a chat's document, a page it printed. `host_path` is a copy of the file under its own
+ *                name, in the app's data (megler.OpenFile), or the file itself where it is in the shared storage. True: the shell has it, and says
+ *                itself where the phone has no app for it; false: the shell cannot get at the file. Never the app's main thread; it may wait. Left
+ *                NULL: open_url is called with the URI, as with a link.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
@@ -2165,6 +2192,7 @@ typedef struct megler_system_host {
     int (MEGLER_CB *vibrate_at)(void *user, int ms, int strength);
     bool web_tabs;
     void (MEGLER_CB *to_back)(void *user);
+    bool (MEGLER_CB *open_file)(void *user, const char *host_path);
 } megler_system_host;
 
 /*

@@ -6,7 +6,8 @@ import java.io.IOException;
 import java.io.InputStream;
 
 /** ImageDecoder over BitmapFactory: a source's bytes, the header handed to the app's listener (which may ask for a target size,
- *  a sample size, a crop or a post-processor), then the decode. Animated images decode as their first frame. */
+ *  a sample size, a crop or a post-processor), then the decode. An animated picture (a GIF, a WebP) is an AnimatedImageDrawable, or its
+ *  first frame where a bitmap is asked for. */
 public final class ImageDecoder implements AutoCloseable {
     public static final int ALLOCATOR_DEFAULT = 0, ALLOCATOR_SOFTWARE = 1, ALLOCATOR_SHARED_MEMORY = 2, ALLOCATOR_HARDWARE = 3;
     public static final int MEMORY_POLICY_DEFAULT = 1, MEMORY_POLICY_LOW_RAM = 0;
@@ -58,6 +59,8 @@ public final class ImageDecoder implements AutoCloseable {
         // ---- end of generated members (AssetInputStreamSource)
     }
 
+    /** (For Drawable's own reading of one.) */
+    public static byte[] meglerReadAll(InputStream in) throws IOException { return readAll(in); }
     static byte[] readAll(InputStream in) throws IOException {
         ByteArrayOutputStream o = new ByteArrayOutputStream(16384);
         byte[] buf = new byte[16384];
@@ -91,11 +94,11 @@ public final class ImageDecoder implements AutoCloseable {
 
     /** What the header says. */
     public static class ImageInfo {
-        private final int mW, mH; private final String mMime;
-        ImageInfo(int w, int h, String mime) { mW = w; mH = h; mMime = mime; }
+        private final int mW, mH; private final String mMime; private final boolean mAnimated;
+        ImageInfo(int w, int h, String mime, boolean animated) { mW = w; mH = h; mMime = mime; mAnimated = animated; }
         public android.util.Size getSize() { return new android.util.Size(mW, mH); }
         public String getMimeType() { return mMime != null ? mMime : ""; }
-        public boolean isAnimated() { return false; }
+        public boolean isAnimated() { return mAnimated; }
         public ColorSpace getColorSpace() { return ColorSpace.get(ColorSpace.Named.SRGB); }
     }
 
@@ -146,13 +149,18 @@ public final class ImageDecoder implements AutoCloseable {
         catch (IOException e) { throw new DecodeException(DecodeException.SOURCE_EXCEPTION, "Failed to read the source", e, s); }
     }
 
+    /* What is said of an animated picture: its canvas is its size, which its first frame need not fill. */
+    private static ImageInfo info(megler.AnimatedPicture a) { return new ImageInfo(a.width, a.height, a.mimeType(), true); }
+
     public static ImageInfo decodeHeader(Source s) throws IOException {
         byte[] b = read(s);
+        final megler.AnimatedPicture moving = megler.AnimatedPicture.of(b, false);
+        if (moving != null) return info(moving);
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(b, 0, b.length, o);
         if (o.outWidth <= 0 || o.outHeight <= 0) throw new DecodeException(DecodeException.SOURCE_MALFORMED_DATA, "Failed to create image decoder with message 'unimplemented'Input contained an error.", null, s);
-        return new ImageInfo(o.outWidth, o.outHeight, o.outMimeType);
+        return new ImageInfo(o.outWidth, o.outHeight, o.outMimeType, false);
     }
 
     public static Bitmap decodeBitmap(Source s) throws IOException { return decodeBitmap(s, null); }
@@ -162,7 +170,7 @@ public final class ImageDecoder implements AutoCloseable {
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(b, 0, b.length, o);
         if (o.outWidth <= 0 || o.outHeight <= 0) throw new DecodeException(DecodeException.SOURCE_MALFORMED_DATA, "Failed to create image decoder with message 'unimplemented'Input contained an error.", null, s);
-        ImageDecoder d = new ImageDecoder(s, new ImageInfo(o.outWidth, o.outHeight, o.outMimeType));
+        ImageDecoder d = new ImageDecoder(s, new ImageInfo(o.outWidth, o.outHeight, o.outMimeType, megler.AnimatedPicture.of(b, false) != null));
         if (l != null) l.onHeaderDecoded(d, d.mInfo, s);
         int density = d.density(s, b);
         // the largest power-of-two sample that stays at or above the target, then an exact scale
@@ -206,7 +214,7 @@ public final class ImageDecoder implements AutoCloseable {
         android.content.res.Resources r = s.resources();
         int to = r != null ? r.getDisplayMetrics().densityDpi : android.util.DisplayMetrics.DENSITY_DEVICE_STABLE;
         if (from == 0 || from == to || (from < to && megler.Manifest.targetSdk >= 28)) return from;
-        NinePatch.Parts nine = mPost != null ? null : NinePatch.Parts.of(picture, 0, picture.length);
+        NinePatch.Parts nine = mPost != null || picture == null ? null : NinePatch.Parts.of(picture, 0, picture.length);
         if (nine != null && nine.isPatch()) return from;
         float k = to / (float) from;
         setTargetSize(Math.max(1, (int) (mInfo.mW * k + 0.5f)), Math.max(1, (int) (mInfo.mH * k + 0.5f)));
@@ -215,6 +223,19 @@ public final class ImageDecoder implements AutoCloseable {
 
     public static Drawable decodeDrawable(Source s) throws IOException { return decodeDrawable(s, null); }
     public static Drawable decodeDrawable(Source s, OnHeaderDecodedListener l) throws IOException {
+        final megler.AnimatedPicture moving = megler.AnimatedPicture.of(read(s), false);
+        if (moving != null) {
+            final ImageDecoder d = new ImageDecoder(s, info(moving));
+            if (l != null) l.onHeaderDecoded(d, d.mInfo, s);
+            if (d.mUnpremul) throw new IllegalStateException("Cannot decode a Drawable with unpremultiplied pixels!");
+            if (d.mMutable) throw new IllegalStateException("Cannot decode a mutable Drawable!");
+            if (d.mCrop != null && (d.mCrop.isEmpty() || !new Rect(0, 0, d.mTargetW, d.mTargetH).contains(d.mCrop)))
+                throw new IllegalStateException("Subset " + d.mCrop + " not contained by scaled image bounds: (" + d.mTargetW + " x " + d.mTargetH + ")");
+            final int density = d.density(s, null);
+            final android.content.res.Resources r = s.resources();
+            return new android.graphics.drawable.AnimatedImageDrawable(moving, d.mTargetW, d.mTargetH, density,
+                r != null ? r.getDisplayMetrics().densityDpi : android.util.DisplayMetrics.DENSITY_DEVICE_STABLE, d.mCrop, d.mPost);
+        }
         Rect[] pad = { new Rect() };
         Bitmap bm = decodeBitmap(s, (d, info, source) -> {
             if (l != null) l.onHeaderDecoded(d, info, source);

@@ -587,6 +587,8 @@ public class PackageManager {
         if (system == null) system = megler.Speech.activityResolveInfo(i);
         // (or Android's Settings' screens of the phone's lock, SET_NEW_PASSWORD and the like: Windows' sign-in options open)
         if (system == null) system = megler.AppRunner.lockScreenResolveInfo(i);
+        // (or its equalizer, for a music player)
+        if (system == null) system = megler.AppRunner.equalizerResolveInfo(i);
         if (system != null) {
             if (c != null) { ResolveInfo r = new ResolveInfo(); r.activityInfo = activity(c); l.add(r); }
             l.add(system);

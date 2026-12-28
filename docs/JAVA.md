@@ -5798,6 +5798,28 @@ What a Java app asks of the phone beyond its window goes to the shell through
   own names and gone after a week. A caller that asked for a result hears that it was
   cancelled. The package manager answers a share with Android's sheet
   (`android/com.android.internal.app.ChooserActivity`) and the screens that take it.
+- **A file an app opens** (`ACTION_VIEW` of a `content:` or `file:` URI: a letter's
+  attachment, a chat's document, a download): the Android apps that take its type, and
+  Windows apps after them, in "Open with", which remembers "Always"; where no Android
+  app takes it, Windows' at once (`megler.OpenFile`; `Launcher.LaunchFileAsync`: Photos,
+  Word, Edge for a PDF). Windows is given a copy under the file's own name, as with
+  sharing; a file in the shared storage as it is, so that what the user writes into it
+  is there. Rows of the contacts or the calendar and folders are none of these. The
+  package manager names Windows' apps `android/com.android.internal.app.ResolverActivity`.
+  Before, such a file went to Windows as a link, which nothing there opens: nothing
+  happened.
+- **Printing** (`android.print.PrintManager`: a browser's page, a letter, a receipt in
+  a WebView). There is no printer here and no print spooler; what an app prints is made
+  a PDF file, as with Android's "Save as PDF" (`megler.Printing`): its
+  `PrintDocumentAdapter` is asked for its pages in the order Android's spooler asks
+  (`onStart`, `onLayout`, `onWrite`, `onFinish`, on the main thread), on the paper it
+  asked for, else A4 or, in the United States, Canada and Mexico, Letter, without
+  margins and in colour. Then a window shows the first page and saves the file where
+  the user says (Windows' own window for that) or opens it with an app that shows PDF
+  files and has a printer. The app's `PrintJob` goes through `STARTED` to `COMPLETED`,
+  `CANCELED` or `FAILED`. A WebView's pages are Chromium's own PDF, text as text; the
+  pages of an app that draws them (`PdfDocument`) are pictures. `print` had answered
+  null.
 - **Installing.** An intent to install an APK goes to Megler's installer, as
   Android hands it to its package installer, before AppRunner looks for an
   activity of the app's own (`megler.Installs`). Such an intent is
@@ -6168,6 +6190,36 @@ harness takes it out of `apps.txt`, and the app hears
 app hears `STATUS_FAILURE_ABORTED`. The other app's
 signatures are the fixture's certificate, given only when asked for, and its
 uid names it (`phone-apps-signatures`).
+
+### The action bar of a plain activity, and its options menu
+
+An app that does without androidx's AppCompat has the platform's action bar (Android's own
+Settings, ZArchiver, most apps of 2012 to 2014). It is a `Toolbar` at the top of the
+window (`megler.DecorView`), which `megler.SimpleActionBar` fills as Android's
+`WindowDecorActionBar`, `ToolbarActionBar` and `ToolbarWidgetWrapper` do:
+
+- The bar is in the theme's words: a toolbar in the theme `actionBarTheme`, on the
+  background and with the title's style of `actionBarStyle`, which an app gives its own as
+  a rule; 48 dp high with the activity's icon in the themes before Material
+  (`windowActionBarFullscreenDecorLayout`). Its id is `android:id/action_bar`, by which
+  apps look for it.
+- Title, subtitle, icon, logo, the arrow of "up" (also by the manifest's
+  `parentActivityName`) and the app's own view (`setCustomView`) are there as the
+  display options say; a list to choose from (`NAVIGATION_MODE_LIST`) is on it, tabs in
+  Android's own row under it (`ScrollingTabContainerView`).
+- `android.widget.Toolbar` is Android 14's, with its layout, but for the menu, which
+  is `megler.MenuImpl`, shown by this framework's own `ActionMenuView`: the items that
+  get a place are chosen as `ActionMenuPresenter` chooses them, the rest are behind the
+  three dots. An item with `collapseActionView` is a button until it is picked; then its
+  view (a search field as a rule) has the bar until the arrow or Back puts it away.
+- With `windowActionBarOverlay` the bar lies over the content, whose insets then
+  have the bar's height at their top (`DecorView.Overlaid`).
+- A window without an action bar has its options menu at its foot
+  (`Window.openPanel`): by the app's `openOptionsMenu`, or by the Menu key.
+
+Until 2026-12-28 the bar was of the theme's main colour, and an app's own view on it was
+kept and not shown: ZArchiver had no folder's name, no path to choose the storage by and no
+search. The data app's step `action-bars` looks at all of these.
 
 ### Links, addresses and default apps
 

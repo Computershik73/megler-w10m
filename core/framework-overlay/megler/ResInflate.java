@@ -115,8 +115,13 @@ public final class ResInflate {
     /**
      * A PNG, JPEG or WebP resource: a BitmapDrawable, or a NinePatchDrawable when the PNG has a compiled nine-patch chunk, whatever the file is called (an app's
      * packer may have given it another name than .9.png). It is scaled to the screen's density as it is read, a nine-patch's parts with it.
+     * A GIF or WebP that moves: an AnimatedImageDrawable, which stands at its first frame till it is started, as since Android 9.
      */
     public static Drawable image(Resources r, byte[] data, String path, int density) {
+        final AnimatedPicture moving = AnimatedPicture.of(data, false);
+        if (moving != null)
+            return new android.graphics.drawable.AnimatedImageDrawable(moving, moving.width, moving.height, density == 0 ? 160 : density == 0xffff ? 0 : density,
+                r.getDisplayMetrics().densityDpi, null, null);
         BitmapFactory.Options o = new BitmapFactory.Options();
         o.inTargetDensity = r.getDisplayMetrics().densityDpi;
         o.inDensity = density == 0 ? 160 : density == 0xffff ? o.inTargetDensity : density;
@@ -294,6 +299,7 @@ public final class ResInflate {
         }
         case "vector": return VectorDrawable.meglerInflate(r, p, t, set);
         case "animated-vector": return read(new AnimatedVectorDrawable(), r, p, t, set);
+        case "animated-image": return read(new android.graphics.drawable.AnimatedImageDrawable(), r, p, t, set);
         case "adaptive-icon": case "maskable-icon": {
             Drawable background = null, foreground = null, monochrome = null;
             int depth = p.getDepth() + 1, tt;
