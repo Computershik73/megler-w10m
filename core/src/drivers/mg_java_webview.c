@@ -380,6 +380,8 @@ typedef struct wv_functor {
     mg_java_gl_share share;
     u32 tex[2], fbo[2];                /* by name: the textures the page is drawn into (taking turns), and their framebuffers */
     int cur;                           /* the one drawn into next */
+    u32 old_tex[2], old_fbo[2];        /* those of the size before, which the shell may be drawing a frame with yet; and the draws since */
+    int old_age;
     u32 draws;
     u64 draw_ns;
 } wv_functor;
@@ -686,15 +688,39 @@ static bool wv_egl(void)
     return true;
 }
 
+/* Two textures of a functor's and their framebuffers deleted, the context current. */
+static void wv_two_free(u32 *tex, u32 *fbo)
+{
+    if (W.delete_framebuffers) W.delete_framebuffers(2, fbo);
+    if (W.delete_textures) W.delete_textures(2, tex);
+    tex[0] = tex[1] = fbo[0] = fbo[1] = 0;
+}
+
 /* The textures a functor is drawn into (by name), let go: the context current on its pbuffer for it. */
 static void wv_textures_free(wv_functor *f)
 {
-    if (!f->tex[0] && !f->tex[1] && !f->fbo[0] && !f->fbo[1]) return;
+    if (!f->tex[0] && !f->tex[1] && !f->fbo[0] && !f->fbo[1] && !f->old_tex[0]) return;
     if (W.egl == 1 && W.context && f->surface && W.make_current(W.display, f->surface, f->surface, W.context)) {
-        if (W.delete_framebuffers) W.delete_framebuffers(2, f->fbo);
-        if (W.delete_textures) W.delete_textures(2, f->tex);
+        wv_two_free(f->tex, f->fbo);
+        wv_two_free(f->old_tex, f->old_fbo);
     }
-    f->tex[0] = f->tex[1] = f->fbo[0] = f->fbo[1] = 0;
+    memset(f->tex, 0, sizeof(f->tex)), memset(f->fbo, 0, sizeof(f->fbo));
+    memset(f->old_tex, 0, sizeof(f->old_tex)), memset(f->old_fbo, 0, sizeof(f->old_fbo));
+    f->cur = 0;
+}
+
+/*
+ * The part has another size: the textures it was drawn into are kept until two draws later (wv_draw). The shell draws the frame before on a thread of its own, by a texture's
+ * name: deleted under it, that name is nobody's, or already another picture's. (Those of a size before that go now.) The context current on the functor's pbuffer.
+ */
+static void wv_textures_retire(wv_functor *f)
+{
+    if (!f->tex[0]) return;
+    if (!W.make_current(W.display, f->surface, f->surface, W.context)) return;
+    wv_two_free(f->old_tex, f->old_fbo);
+    memcpy(f->old_tex, f->tex, sizeof(f->tex)), memcpy(f->old_fbo, f->fbo, sizeof(f->fbo));
+    memset(f->tex, 0, sizeof(f->tex)), memset(f->fbo, 0, sizeof(f->fbo));
+    f->old_age = 0;
     f->cur = 0;
 }
 
@@ -736,10 +762,12 @@ static bool wv_textures_make(wv_functor *f, int pw, int ph)
     return true;
 }
 
-static void wv_surface_free(wv_functor *f)
+/* The functor's pbuffer let go, for one of another size (`again`: its pictures are kept a while) or for good. */
+static void wv_surface_free(wv_functor *f, bool again)
 {
-    wv_textures_free(f);
     if (!f->surface) return;
+    if (again) wv_textures_retire(f);
+    else wv_textures_free(f);
     W.make_current(W.display, NULL, NULL, NULL);
     W.destroy_surface(W.display, f->surface);
     f->surface = NULL;
@@ -823,7 +851,7 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
     /* A new pbuffer where the part has outgrown this one, or shrunk to under half of it either way. */
     if (!f->surface || pw > f->pw || ph > f->ph || pw * 2 < f->pw || ph * 2 < f->ph) {
         EGLint attribs[] = { EGL_WIDTH, 0, EGL_HEIGHT, 0, EGL_NONE };
-        wv_surface_free(f);
+        wv_surface_free(f, true);
         attribs[1] = pw;
         attribs[3] = ph;
         f->surface = W.create_pbuffer(W.display, W.config, attribs);
@@ -842,6 +870,7 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
         mg_warn("webview: no %dx%d texture for draw functor %d: pages are drawn in software", f->pw, f->ph, (int)f->id);
         return 0;
     }
+    if (f->old_tex[0] && ++f->old_age > 2) wv_two_free(f->old_tex, f->old_fbo);
     ready = mg_time_monotonic_ns();
     memset(&sync, 0, sizeof(sync));
     sync.version = AW_DRAW_FN_VERSION;
@@ -897,7 +926,7 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
         wv_trace(f, l, t, w, h);
         if (!mg_java_gl_share_frame(W.display, f->surface, &f->share, WV_PICTURES + f->id, f->pw, f->ph)) {
 #if !MG_MOBILE_GRAPHICS
-            if (f->share.mutex_failed) wv_surface_free(f);
+            if (f->share.mutex_failed) wv_surface_free(f, false);
 #endif
             mg_note_once("webview: the shell did not take a functor's picture: pages are drawn in software");
             return 0;
@@ -932,7 +961,7 @@ static void wv_releases(void)
         if (f->cb.on_destroyed) MG_GFN(void (*)(i32, void *), f->cb.on_destroyed)(f->id, f->data);
         /* (The shell lets its picture go first: the textures are deleted after.) */
         mg_java_gl_share_gone(WV_PICTURES + f->id);
-        if (f->surface) wv_surface_free(f);
+        if (f->surface) wv_surface_free(f, false);
         mg_info("webview: draw functor %d gone, drawn %u times", (int)f->id, (unsigned)f->draws);
         /* (What a draw asked for meanwhile waited for: wv_ask.) */
         if (mg_time_monotonic_ns() - t0 >= 1000000000ull)
