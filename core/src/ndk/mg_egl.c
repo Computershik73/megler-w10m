@@ -8751,6 +8751,20 @@ static int unpack_kinds(void)
     return has_ext(string(0x1F03), "GL_EXT_unpack_subimage") ? 1 : 0;     /* GL_EXTENSIONS */
 }
 
+/*
+ * The errors the app's own calls left to be asked for go before a picture is put on its texture, as Android's GLConsumer has it (bindTextureImageLocked): they are not the
+ * picture's. An app that makes one with each picture it draws, and asks for none, saw no film at all (the data app's codec-gl on an HP Elite x3: the first picture alone).
+ */
+static void errors_gone(void)
+{
+    typedef u32 (*fn_error)(void);
+    fn_error error = A(fn_error, "glGetError");
+    u32 e;
+    int n;
+    for (n = 0; n < 16 && error && (e = error()) != 0; n++)
+        if (!n) mg_note_once("egl: OpenGL error 0x%x was left by the app's own calls as a picture for its texture came: let go of, as on Android", (unsigned)e);
+}
+
 static bool external_upload(u32 external, u32 *helper, void **image, int *helper_w, int *helper_h, const u8 *rgba, int w, int h)
 {
     enum {
@@ -8790,8 +8804,7 @@ static bool external_upload(u32 external, u32 *helper, void **image, int *helper
     bool ok = true;
     int kinds;
     if (!get || !gen || !bind || !param || !storei || !tex_image || !sub_image || !create_image || !target || !current || !rgba || w <= 0 || h <= 0) return false;
-    /* (What the app's own calls left to be asked for goes first, as Android's GLConsumer has it: it is not this frame's.) */
-    if (error) for (kinds = 0; kinds < 16 && error(); kinds++) { }
+    errors_gone();
     kinds = unpack_kinds();
     get(BINDING_2D, &was_2d);
     if (kinds > 1) get(UNPACK_BUFFER_BINDING, &was_buffer);
@@ -8909,6 +8922,7 @@ bool mg_egl_external_picture(u32 external, mg_ahb *b)
     d = current_display && current_display() ? current_display() : g_display;
     image = mg_egl_ahb_image(b, d);
     if (image) {
+        errors_gone();
         get(BINDING_EXTERNAL, &was);
         bind(TEXTURE_EXTERNAL, external);
         target(TEXTURE_EXTERNAL, image);
