@@ -95,6 +95,10 @@ final class Sounds {
         final android.content.Intent i = new android.content.Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).putExtra(AudioEffect.EXTRA_AUDIO_SESSION, session)
             .putExtra(AudioEffect.EXTRA_PACKAGE_NAME, a.getPackageName());
         b.append(i.resolveActivity(a.getPackageManager()) != null).append(' ');
+        // (Off at first; the app's second run finds it on, as the first left it.)
+        final android.content.SharedPreferences ran = a.getSharedPreferences("sounds", 0);
+        final boolean before = ran.getBoolean("equalizer", false);
+        ran.edit().putBoolean("equalizer", true).commit();
         a.startActivity(i);
         final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
         h.postDelayed(() -> {
@@ -105,7 +109,7 @@ final class Sounds {
                 final java.util.ArrayList<android.widget.SeekBar> bars = new java.util.ArrayList<>();
                 final android.widget.Switch[] on = new android.widget.Switch[1];
                 find(d.getWindow().getDecorView(), bars, on);
-                b.append(bars.size()).append(' ').append(bars.get(0).isEnabled()).append(' ');
+                b.append(bars.size()).append(bars.get(0).isEnabled() == before ? " as left " : " not as left ");
                 on[0].setChecked(true);
                 bars.get(1).setProgress(22);
                 bars.get(5).setProgress(60);
@@ -134,7 +138,7 @@ final class Sounds {
         if (v instanceof android.widget.Switch) on[0] = (android.widget.Switch) v;
         if (v instanceof android.view.ViewGroup) for (int k = 0; k < ((android.view.ViewGroup) v).getChildCount(); k++) find(((android.view.ViewGroup) v).getChildAt(k), bars, on);
     }
-    static final String PANEL = "true 7 false true 0,700,0,0,0 true600 true 0,700,0,0,0 true";
+    static final String PANEL = "true 7 as left true 0,700,0,0,0 true600 true 0,700,0,0,0 true";
     static final String EFFECTS = "6 5 -1500..1500 910000 120001-460000 2 10 Heavy Metal -1 300,0,0,0,300; 9 500,300,-100,300,500 "
         + "Equalizer;curPreset=-1;numBands=5;band1Level=500;band2Level=-750;band3Level=-100;band4Level=300;band5Level=500 0truetrue 0,0,0,0,0 IllegalArgumentException IllegalArgumentException; "
         + "falsetruefalsetrue -5 UnsupportedOperationException -100,200,500,100,-200 true IllegalStateException; true700 true400 600.0 000 50 -6000 -200 20000 00 nothing; 80 0";
