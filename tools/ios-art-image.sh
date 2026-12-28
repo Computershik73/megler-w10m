@@ -24,12 +24,18 @@ cp "$A9/root-art/framework/"*.jar "$OUT/root-art/framework/"
 cp build/framework/megler-framework.dex build/framework/megler-framework-classes2.dex build/libcore-overlay/megler-libcore.dex \
       build/android9/root/framework/org.apache.http.legacy.dex "$OUT/root/framework/"
 # (wsl.exe hands the command to a shell of its own first: no variables but HOME in it.)
+# (ART's libraries and jars put there anew each time: android9-art-image.sh does so only where it makes the boot image, and
+# keeps one made from the same files.)
+HERE="$(MSYS_NO_PATHCONV=1 wsl.exe -- wslpath -a "$(pwd -W)" | tr -d '\r')"
 W="\$HOME${WB#\~}"
 MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
   mkdir -p $W-art/android-root
   cp -u $W/mg_tests $W-art/
   cp -ru $W/android-root/. $W-art/android-root/
-  rm -rf $W-art/android-root/lib-art $W-art/android-root/framework/art $W-art/android-root/framework/arm $W-art/android-root/megler-art $W-art/android-root/framework/megler-*"
+  rm -rf $W-art/android-root/lib-art $W-art/android-root/framework/art $W-art/android-root/framework/arm $W-art/android-root/megler-art $W-art/android-root/framework/megler-*
+  mkdir -p $W-art/android-root/lib-art $W-art/android-root/framework/art
+  cp '$HERE/$OUT/lib-art/'*.so $W-art/android-root/lib-art/
+  cp '$HERE/$OUT/root-art/framework/'*.jar $W-art/android-root/framework/art/"
 AT="$(sed -n 's/^#define MG_ART_IMAGE_AT_IOS \(0x[0-9a-f]*\)u.*/\1/p' core/src/bionic/mg_bionic.h | head -1)"
 [ -n "$AT" ] || { echo "ios-art-image: no MG_ART_IMAGE_AT_IOS in core/src/bionic/mg_bionic.h" >&2; exit 1; }
 # (The code for a Cortex-A9: the A4 and the A5, of the iPhone 4 to the iPad mini, have no instruction that divides.)
