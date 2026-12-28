@@ -192,6 +192,48 @@ public class Main extends Activity {
     }
 
     /** Runs `r` on the camera's looper thread and waits for it. */
+    /**
+     * Camera2's torch, whose camera nobody has open: on and off as asked, a callback told of the camera with a light alone, and
+     * of its torch at once. A camera the app opens has the torch go out, and closed again it may be lit; asked for meanwhile it
+     * is not to be had, and is tried that once.
+     */
+    private boolean flashlight() throws Exception {
+        final android.hardware.camera2.CameraManager cm = (android.hardware.camera2.CameraManager) getSystemService(Context.CAMERA_SERVICE);
+        final StringBuffer heard = new StringBuffer();
+        final android.hardware.camera2.CameraManager.TorchCallback told = new android.hardware.camera2.CameraManager.TorchCallback() {
+            @Override public void onTorchModeChanged(String id, boolean on) { heard.append(id).append(on ? "+ " : "- "); }
+            @Override public void onTorchModeUnavailable(String id) { heard.append(id).append("x "); }
+        };
+        cm.registerTorchCallback(told, new android.os.Handler(android.os.Looper.getMainLooper()));
+        boolean right = heardSoon(heard, "0- ");
+        cm.setTorchMode("0", true);
+        right &= heardSoon(heard, "0- 0+ ");
+        cm.setTorchMode("0", false);
+        right &= heardSoon(heard, "0- 0+ 0- ");
+        cm.setTorchMode("0", true);
+        right &= heardSoon(heard, "0- 0+ 0- 0+ ");
+        final Camera own = onLooper(() -> Camera.open(0));
+        right &= heardSoon(heard, "0- 0+ 0- 0+ 0x ");
+        cm.setTorchMode("0", true);
+        right &= heardSoon(heard, "0- 0+ 0- 0+ 0x 0x ");
+        Thread.sleep(400);
+        own.release();
+        right &= heardSoon(heard, "0- 0+ 0- 0+ 0x 0x 0- ");
+        cm.unregisterTorchCallback(told);
+        cm.setTorchMode("0", true);
+        Thread.sleep(700);
+        cm.setTorchMode("0", false);
+        Thread.sleep(700);
+        Log.i(T, "flashlight heard " + heard);
+        return right && heard.toString().equals("0- 0+ 0- 0+ 0x 0x 0- ");
+    }
+
+    /** Whether the torch's callback has been told just that within some seconds. */
+    private static boolean heardSoon(StringBuffer heard, String what) throws InterruptedException {
+        for (int i = 0; i < 400 && !heard.toString().equals(what); i++) Thread.sleep(20);
+        return heard.toString().equals(what);
+    }
+
     private <V> V onLooper(java.util.concurrent.Callable<V> r) throws Exception {
         final Object[] out = new Object[2];
         final CountDownLatch done = new CountDownLatch(1);
@@ -506,6 +548,7 @@ public class Main extends Activity {
          * own thread.
          */
         step("camera2", this::camera2);
+        step("flashlight", this::flashlight);
         /* The front camera, opened on this thread, which has no looper: its callbacks come on the main one. Fixed focus, no light. */
         step("front", () -> {
             Camera front = Camera.open(1);

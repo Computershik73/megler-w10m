@@ -8323,7 +8323,7 @@ static bool camera_shown(const int r[4], const int want[4], int seconds)
  * known colours, numbered. The app checks what it is given -- the information, the parameters as Android keeps them, the
  * buffers in their order (a too-small one taken off and the frame given as null, as Android's JNI does), each frame's every
  * byte, the threads the callbacks come on (the opener's looper; the main one for an opener without), a slow preview callback
- * missing frames rather than queueing them, autofocus and its cancelling, the torch, stop and release -- and says how each
+ * missing frames rather than queueing them, autofocus and its cancelling, the torch, stop and release, Camera2's torch -- and says how each
  * step went. The test looks at the window while each preview runs: the back camera's picture in the SurfaceView turned 90
  * degrees (its orientation, as the app set the display's), the front camera's in the TextureView mirrored and then turned,
  * as Android shows a front camera; then it taps, and the app goes on. The TextureView is framed as VK mp3 mod frames its QR
@@ -8334,7 +8334,7 @@ static bool camera_shown(const int r[4], const int want[4], int seconds)
 static int run_camera(void)
 {
     static const char *const steps[] = { "permission", "features", "info", "open", "busy", "parameters", "orientation", "buffers" };
-    static const char *const after[] = { "preview", "autofocus", "torch", "callback", "one-shot", "stop", "release", "camera2" };
+    static const char *const after[] = { "preview", "autofocus", "torch", "callback", "one-shot", "stop", "release", "camera2", "flashlight" };
     /* Top left, top right, bottom left, bottom right: the back camera's quarters turned 90 degrees; the front's mirrored, then turned 90. */
     static const int back[4] = { CQ_B, CQ_R, CQ_W, CQ_G }, front[4] = { CQ_W, CQ_G, CQ_B, CQ_R };
     mg_camera_standin_counts k;
