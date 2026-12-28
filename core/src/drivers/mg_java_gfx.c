@@ -3358,8 +3358,9 @@ N(G_cvDrawPath)
 /*
  * drawLines: every four floats a line, stroked whatever the paint's style.
  * drawPoints: every two floats a point as wide as the stroke -- a square, or
- * a circle when the cap is round --, filled. A hairline point is a pixel, by
- * the matrix the canvas has when it is drawn.
+ * a circle when the cap is round --, filled. A hairline point is the pixel it
+ * lies in, by the matrix the canvas has when it is drawn: centred on a corner
+ * of the pixels, as whole numbers are, it was a quarter of each of four.
  */
 static void draw_lines(gcanvas *v, const float *f, i32 n, bool points, const gpaint *paint, void *shader)
 {
@@ -3372,9 +3373,13 @@ static void draw_lines(gcanvas *v, const float *f, i32 n, bool points, const gpa
     if (points) {
         const float *m = cv_state(v)->m;
         double det = fabs((double)m[0] * m[4] - (double)m[1] * m[3]);
+        const bool pixel = !(p.p.stroke_width > 0) && m[1] == 0 && m[3] == 0 && m[0] > 0 && m[4] > 0;
         half = p.p.stroke_width > 0 ? p.p.stroke_width / 2 : det > 0 ? (float)(0.5 / sqrt(det)) : 0.5f;
         for (i = 0; i + 1 < n; i += 2) {
-            if (p.p.cap == MEGLER_GFX_CAP_ROUND) path_oval(&path, f[i] - half, f[i + 1] - half, f[i] + half, f[i + 1] + half);
+            if (pixel) {
+                const float x = (floorf(f[i] * m[0] + m[2]) - m[2]) / m[0], y = (floorf(f[i + 1] * m[4] + m[5]) - m[5]) / m[4];
+                path_rect(&path, x, y, x + 1 / m[0], y + 1 / m[4]);
+            } else if (p.p.cap == MEGLER_GFX_CAP_ROUND) path_oval(&path, f[i] - half, f[i + 1] - half, f[i] + half, f[i + 1] + half);
             else path_rect(&path, f[i] - half, f[i + 1] - half, f[i] + half, f[i + 1] + half);
         }
         p.p.style = MEGLER_GFX_FILL;

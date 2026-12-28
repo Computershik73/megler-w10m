@@ -98,6 +98,38 @@ final class Pictures {
     static final String DECODED = "image/gif 14x9 truetruetrue 28x18 14x9 1 false; image/webp 14x9 truetruetrue 28x18 14x9 1 false; 3 ffc8003c 0 7 ffc8003c ff0000ff 0";
     private static android.graphics.Paint paint(int color) { final android.graphics.Paint p = new android.graphics.Paint(); p.setColor(color); return p; }
 
+    /** Two shaders in one, as a colour chooser's square and a picture that fades have them; and a point no wider than a hair, which is a pixel. */
+    static String shaders() throws Exception {
+        final StringBuilder b = new StringBuilder();
+        final Bitmap to = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+        final Canvas c = new Canvas(to);
+        final android.graphics.Paint p = new android.graphics.Paint();
+        // (Of one colour each: the tests' own drawing knows no more of a shader. Android's own tests of ComposeShader, drawn by the shell, look at the rest.)
+        final int[][] pairs = { { 0xffff0000, 0xff00ffff }, { 0xff80c0ff, 0xffff8000 }, { 0xff0000ff, 0x80ffffff }, { 0xff0000ff, 0x00000000 } };
+        final android.graphics.PorterDuff.Mode[] modes = { android.graphics.PorterDuff.Mode.ADD, android.graphics.PorterDuff.Mode.MULTIPLY, android.graphics.PorterDuff.Mode.DST_IN, android.graphics.PorterDuff.Mode.DST_IN };
+        for (int k = 0; k < pairs.length; k++) {
+            final android.graphics.Shader[] two = new android.graphics.Shader[2];
+            for (int i = 0; i < 2; i++) {
+                final Bitmap one = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
+                one.eraseColor(pairs[k][i]);
+                two[i] = new android.graphics.BitmapShader(one, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT);
+            }
+            p.setShader(new android.graphics.ComposeShader(two[0], two[1], modes[k]));
+            to.eraseColor(0);
+            c.drawRect(10, 10, 90, 90, p);
+            b.append(Integer.toHexString(to.getPixel(50, 50))).append(to.getPixel(5, 5) == 0 ? " " : "? ");
+        }
+        p.setShader(null);
+        p.setColor(Color.GREEN);
+        to.eraseColor(0);
+        c.drawPoint(7, 8, p);
+        c.scale(3, 3);
+        c.drawPoint(5, 5, p);
+        b.append(Integer.toHexString(to.getPixel(7, 8))).append(to.getPixel(6, 7) == 0 && to.getPixel(8, 8) == 0).append(' ').append(Integer.toHexString(to.getPixel(15, 15))).append(to.getPixel(14, 14) == 0 && to.getPixel(16, 15) == 0);
+        return b.toString();
+    }
+    static final String SHADERS = "ffffffff ff806000 800000ff 0 ff00ff00true ff00ff00true";
+
     /**
      * How a camera was held, by what its photo says of itself, for ImageDecoder, which turns it: read out of a JPEG's and a WebP's Exif, either way round; and where the picture's corners go then.
      * (The tests' own drawing reads no JPEG; Android's own testRespectOrientation, drawn by the shell, looks at the photos.)

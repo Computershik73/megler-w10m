@@ -18,9 +18,53 @@ public class Shader {
     /** Megler: the same for a paint drawn over l, t, r, b of the canvas c (its coordinates; NaN where that is not known): a
      *  RuntimeShader renders its program over them. */
     long meglerFallbackNative(Canvas c, float l, float t, float r, float b) { return meglerFallbackNative(); }
+    /**
+     * Megler: the part of the canvas such a shader makes a picture of for a paint drawn over l, t, r, b (NaN: over the canvas's clip), cut to that clip: w x h pixels from x, y on at that scale,
+     * which is the canvas's; a pixel's place on the canvas is (x + its own) / scale.
+     */
+    static final class Region {
+        static final int MAX_PIXELS = 3 << 20;
+        int x, y, w, h;
+        float scale = 1;
+        /** False where there is nothing to fill. */
+        boolean of(Canvas c, float l, float t, float r, float b) {
+            final int[] clip = new int[4];
+            final float[] aff = new float[6];
+            final boolean hasClip = c != null && c.meglerClipBounds(clip);
+            if (!(l <= r) || !(t <= b)) {
+                if (l > r && t > b) { float v = l; l = r; r = v; v = t; t = b; b = v; }   // NaN stays NaN
+                else if (l > r) { float v = l; l = r; r = v; }
+                else if (t > b) { float v = t; t = b; b = v; }
+            }
+            if (Float.isNaN(l) || Float.isNaN(t) || Float.isNaN(r) || Float.isNaN(b)) {
+                if (!hasClip) return false;
+                l = clip[0]; t = clip[1]; r = clip[2]; b = clip[3];
+            } else if (hasClip && clip[2] > clip[0] && clip[3] > clip[1]) {
+                l = Math.max(l, clip[0]); t = Math.max(t, clip[1]); r = Math.min(r, clip[2]); b = Math.min(b, clip[3]);
+            }
+            if (!(r > l) || !(b > t)) return false;
+            if (c != null && c.meglerMatrix(aff)) {
+                final float det = Math.abs(aff[0] * aff[4] - aff[1] * aff[3]);
+                if (det > 0 && !Float.isInfinite(det)) scale = (float) Math.sqrt(det);
+            }
+            scale = Math.max(0.25f, Math.min(4f, scale));
+            for (;;) {
+                x = (int) Math.floor(l * scale); y = (int) Math.floor(t * scale);
+                w = (int) Math.ceil(r * scale) - x; h = (int) Math.ceil(b * scale) - y;
+                if ((long) w * h <= MAX_PIXELS || scale < 0.05f) break;
+                scale *= 0.7f;
+            }
+            return w > 0 && h > 0;
+        }
+        boolean same(Region o) { return o != null && x == o.x && y == o.y && w == o.w && h == o.h && scale == o.scale; }
+    }
+    /** Megler: another number whenever what the shader draws may have changed (its local matrix, a program's uniforms, a bitmap's pixels). */
+    long meglerSerial() { return mSerial; }
+    private int mSerial;
     public boolean getLocalMatrix(Matrix m) { if (mLocal == null) { m.reset(); return false; } m.set(mLocal); return !mLocal.isIdentity(); }
     public void setLocalMatrix(Matrix m) {
         mLocal = m == null ? null : new Matrix(m);
+        mSerial++;
         if (mNative != 0) megler.Gfx.shMatrix(mNative, m == null ? null : m.meglerAffine());
     }
     static int tile(TileMode t) { return t == null ? 0 : t == TileMode.REPEAT ? 1 : t == TileMode.MIRROR ? 2 : 0; }
