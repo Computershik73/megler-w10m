@@ -4281,15 +4281,18 @@ Ref<ID2D1Bitmap1> backBitmapFor(const GpuDevice* d, ID3D11Texture2D* texture, bo
 }
 
 /// The parts the last two pictures that went straight into the swap chain's buffers changed, newest first (present's and
-/// showComposed's, under windowMutex).
+/// showComposed's, under windowMutex). `gDirectWhole`: direct frames still to be drawn whole after a failed EndDraw
+/// without device loss, so none of the three swap-chain buffers keeps an older frame's pixels.
 Box gDirectParts[2];
+int gDirectWhole = 0;
 
 Box directDamage(const Box& part, const Box& all, int age, bool fresh) {
     State& s = G();
     std::lock_guard<std::mutex> lock(s.windowMutex);
     Box draw = part;
-    if (age < 3 || fresh || !s.windowDirect.load()) {
+    if (age < 3 || fresh || !s.windowDirect.load() || gDirectWhole > 0) {
         draw = all;
+        if (gDirectWhole > 0) --gDirectWhole;
     } else {
         draw.include(gDirectParts[0]);
         draw.include(gDirectParts[1]);
@@ -4302,8 +4305,15 @@ Box directDamage(const Box& part, const Box& all, int age, bool fresh) {
 void noteDirectWhole(const Box& all) {
     State& s = G();
     std::lock_guard<std::mutex> lock(s.windowMutex);
+    if (gDirectWhole > 0) --gDirectWhole;
     gDirectParts[1] = gDirectParts[0];
     gDirectParts[0] = all;
+}
+
+void resetDirectDamage() {
+    State& s = G();
+    std::lock_guard<std::mutex> lock(s.windowMutex);
+    gDirectWhole = 3;
 }
 
 /// The bitmap over the swap chain's back buffer let go of (no context keeps it as its target between pictures, present):
@@ -4314,6 +4324,7 @@ void releaseBack() {
     s.backBitmap.reset();
     s.backTexture = nullptr;
     s.backDev = nullptr;
+    gDirectWhole = 0;
 }
 
 // MARK: The window composed of OpenGL ES frames and the views (megler_gfx_host.gl_frame, gl_place)
@@ -5003,6 +5014,7 @@ bool showStraight(const GfxHost::Window& window) {
     // (No context keeps the buffer as its target between pictures: resizing the swap chain's buffers wants every reference gone.)
     dc->SetTarget(nullptr);
     if (FAILED(hr)) {
+        resetDirectDamage();
         gpuFailed("ID2D1DeviceContext::EndDraw", hr, c.dev);
         return false;
     }
@@ -5074,7 +5086,10 @@ bool showComposed(Box part, bool fresh) {
     c.pending = Box();
     const Box draw = direct ? directDamage(part, all, age, fresh || newTexture) : part;
     if (!composeWindow(onto.get(), draw)) {
-        if (direct && c.dc) c.dc->SetTarget(nullptr);
+        if (direct) {
+            if (c.dc) c.dc->SetTarget(nullptr);
+            resetDirectDamage();
+        }
         return false;
     }
     const uint64_t ended = s.drawingsEnded.load();
@@ -5626,6 +5641,7 @@ bool windowFrame(void*, void* handle, int width, int height) {
         const HRESULT hr = dc->EndDraw();
         dc->SetTarget(nullptr);
         if (FAILED(hr)) {
+            if (back) resetDirectDamage();
             gpuFailed("ID2D1DeviceContext::EndDraw", hr, d);
             return;
         }
@@ -6111,6 +6127,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
             g.target = nullptr;
         }
         if (FAILED(hr)) {
+            if (direct) resetDirectDamage();
             gpuFailed("ID2D1DeviceContext::EndDraw", hr, d);
             return;
         }
