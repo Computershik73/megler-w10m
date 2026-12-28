@@ -697,6 +697,21 @@ first picture, two starts each without and with it (the flag `no-early-start` le
 1.14 s, Via 1.76 and 1.29, Telegram 2.95 and 2.50, Spotify 3.16 and 2.87, Subway Surfers 2.29 and 2.08; WhatsApp's 2.48 and
 2.53 say nothing (its two were 2.94 and 2.12); the first activity began 0.27 to 0.43 s sooner in all of them.
 
+**What an app with Google Play services reads of theirs as it starts** (2026-12-29). Play Store's main thread on a BlackBerry Leap (2 GB, two
+cores; ART's own samples of the stacks, the flag `art-trace-<from>-<to>`) spent 0.24 s of its start reading what Google Play services are, as
+every app does that asks for one of their services or providers, and stood 0.35 s waiting for others, 0.2 of it for Google's settings:
+
+- their resources' table looked through and cut to the app's languages, 0.07 s; their manifest, 1 MB, copied three times and read twice, once for
+  its activities, 0.13. The table and the activities wait until one of them is asked for now, and a compiled XML is read as the words it is
+  made of, a name found once compared by its object from then on (`XmlBlock`: every manifest and layout). Under qemu 365 ms became 33;
+- Google's settings, 1600 names and values, each read by itself and all of them digested by Google Services Framework's provider as it is made:
+  0.16 s of a processor. They are read as one text now, in some 10 ms, and answered from there (docs/MICROG.md);
+- a database's collators (`LOCALIZED`, `UNICODE`) were made as a process opened its first one, 20 to 30 ms of ICU's under qemu, and hardly any app compares by them: they are made at the first
+  comparison.
+
+The samples mislead where the sampler does not get to run: it had the priority of the threads it samples, and with both cores busy took none for
+170 ms, whose time was then put down to whatever stood on the stacks before -- one read of a file. It runs before them now (`mg_pthread.c`).
+
 ## A game on ANGLE: Minecraft's GL thread (2026-12-16)
 
 Minecraft 1.14.60 on the Lumia 950 XL (ARM64, ANGLE over Qualcomm's desktop Direct3D 11 driver) made 12 frames a second

@@ -24,7 +24,7 @@ public final class MicroG {
     private final ArrayList<Receiver> receivers = new ArrayList<>();
     private final ArrayList<ProviderInfo> providers = new ArrayList<>();
     /* GmsCore's activities, which an app that hosts it starts here (activity, newActivity). */
-    private ArrayList<Manifest.Component> activities = new ArrayList<>();
+    private ArrayList<Manifest.Component> activities;   // (null: nobody has asked for them yet, theirs)
     private final HashMap<String, ContentProvider> runningProviders = new HashMap<>();
     private final HashMap<String, Running> running = new HashMap<>();
     /* The id of the latest start of each of GmsCore's services here (megler.Services.postStart). */
@@ -57,11 +57,11 @@ public final class MicroG {
         Binding(Running r, Intent i) { running = r; intent = i; }
     }
     /*
-     * GmsCore read whole -- its resources, and its manifest's 395 services, 80 receivers and 41 providers with their filters, 1
-     * MB of binary XML -- the first time something of it is used here: 2.7 to 3.8 s of an app's start on a Lumia 650. Every
-     * app paid that as it started, AIDA64 and Apktool M too, before what is asked of GmsCore without its components
-     * (installed, hosts, activity's first checks, packageInfoBasic, isMicroG) stopped reading it: where it still is, the log
-     * says what asked for it first.
+     * GmsCore's manifest read whole -- 395 services, 80 receivers and 41 providers with their filters, 1 MB of binary XML -- the
+     * first time something of it is used here; its activities and its resources when one of those is asked for (Theirs). With all of
+     * them it was 2.7 to 3.8 s of an app's start on a Lumia 650. Every app paid that as it started, AIDA64 and Apktool M too, before
+     * what is asked of GmsCore without its components (installed, hosts, activity's first checks, packageInfoBasic, isMicroG)
+     * stopped reading it: where it still is, the log says what asked for it first.
      */
     private static synchronized MicroG get() {
         if (GooglePackages.GMS.equals(Native.packageName())) return null;
@@ -106,7 +106,7 @@ public final class MicroG {
         MicroG g = get();
         if (g == null) return null;
         java.util.ArrayList<Manifest.Component> on = new java.util.ArrayList<>();
-        for (Manifest.Component c : g.activities) if (enabled(c)) on.add(c);
+        for (Manifest.Component c : g.activities()) if (enabled(c)) on.add(c);
         return Manifest.resolveIn(on, i);
     }
     /* Whether one of GmsCore's components is enabled: as GmsCore set it while it ran (PackageManager.setComponentEnabledSetting,
@@ -120,7 +120,7 @@ public final class MicroG {
     }
     /** Whether a component is one of GmsCore's activities (activity), which run in its scope here: asked of every activity an
         app starts, and none is until GmsCore was read for one (activity), so it is not read for the answer. */
-    public static boolean hosts(Manifest.Component c) { MicroG g = loaded(); return g != null && c != null && g.activities.contains(c); }
+    public static boolean hosts(Manifest.Component c) { MicroG g = loaded(); return g != null && c != null && g.activities != null && g.activities().contains(c); }
     /** An activity of GmsCore's, made in its class scope, its Application made first as for anything of GmsCore's that runs here. */
     public static Activity newActivity(String cls) throws Exception {
         MicroG g = get();
@@ -351,6 +351,41 @@ public final class MicroG {
         android.util.Log.i("MicroG", "Google Play services' splits, whose resources and files join their base's: " + names
             + " (" + assets.getApkPaths().length + " APKs)");
     }
+    /*
+     * What an app asks of them as it starts is what their package is and which providers and services it has. Their resources and their activities are read when the first of them is asked for: the
+     * table looked through and cut took 70 ms of Play Store's main thread on the BlackBerry Leap, the manifest read a second time, for a thousand activities, 60.
+     */
+    private static final class Theirs {
+        final AssetManager assets;
+        private volatile Resources made;
+        Theirs(AssetManager assets) { this.assets = assets; }
+        Theirs(Resources made) { assets = made.getAssets(); this.made = made; }
+        Resources get() {
+            Resources r = made;
+            if (r == null) synchronized (this) { if ((r = made) == null) made = r = new Resources(assets); }
+            return r;
+        }
+    }
+    private final Theirs resources;
+    private synchronized ArrayList<Manifest.Component> activities() {
+        if (activities == null) try {
+            ArrayList<Manifest.Component> read = Manifest.activitiesIn(manifest(resources.assets), APK, GooglePackages.GMS);
+            // An activity of theirs that names no theme, of an application that names none (Google's own names none), has the
+            // platform's default for their target, as Android gives it (Theme.DeviceDefault.Light.DarkActionBar). Activity's own
+            // default is the app's theme, a style of the app's package, under whose number theirs has something else or nothing.
+            for (Manifest.Component c : read) if (c.theme == 0) c.theme = IR.style.Theme_DeviceDefault_Light_DarkActionBar;
+            activities = read;
+        } catch (java.io.IOException e) { throw new IllegalStateException("Google Play services' manifest", e); }
+        return activities;
+    }
+    private static byte[] manifest(AssetManager assets) throws java.io.IOException {
+        try (java.io.InputStream in = assets.openNonAsset("AndroidManifest.xml")) {
+            byte[] all = new byte[in.available()];   // (a file of the APK, inflated whole)
+            int n = 0, r;
+            while (n < all.length && (r = in.read(all, n, all.length - n)) > 0) n += r;
+            return all;
+        }
+    }
     private MicroG() throws Exception {
         // With their splits, where they came in several APKs (Native.gmsSplitPaths): Play Store installs Google's own as a base
         // and splits of the phone's density and languages, and a resource whose every value is a density's is in the
@@ -358,19 +393,14 @@ public final class MicroG {
         // Account" ended Play Store on Resources$NotFoundException (0.1.0.685).
         String[] splits = Native.gmsSplitPaths();
         AssetManager assets = AssetManager.meglerForPackage(APK, GooglePackages.GMS, splits);
-        Resources resources = new Resources(assets);
+        resources = new Theirs(assets);
         if (splits != null && splits.length > 0) saySplits(assets, splits);
-        byte[] manifest;
-        try (java.io.InputStream in = assets.openNonAsset("AndroidManifest.xml"); java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192]; int n;
-            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-            manifest = out.toByteArray();
-        }
+        byte[] manifest = manifest(assets);
         ApplicationInfo a = newApplicationInfo();
         info.applicationInfo = a;
         XmlBlock.Parser p = new XmlBlock(manifest, APK).newParser();
         Entry current = null; Receiver receiver = null; IntentFilter filter = null; boolean inApp = false;
-        ArrayList<String> permissions = new ArrayList<>();
+        java.util.LinkedHashSet<String> permissions = new java.util.LinkedHashSet<>();
         int event;
         while ((event = p.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
             String tag = p.getName();
@@ -393,7 +423,7 @@ public final class MicroG {
             } else if (!inApp && ("uses-permission".equals(tag) || "uses-permission-sdk-23".equals(tag) || "uses-permission-sdk-m".equals(tag))) {
                 String name = p.getAttributeValue(NS, "name");
                 int max = p.getAttributeIntValue(NS, "maxSdkVersion", 0);
-                if (name != null && (max <= 0 || max >= Build.VERSION.SDK_INT) && !permissions.contains(name)) permissions.add(name);
+                if (name != null && (max <= 0 || max >= Build.VERSION.SDK_INT)) permissions.add(name);
             } else if ("application".equals(tag)) {
                 inApp = true; a.className = full(p.getAttributeValue(NS, "name"));
                 a.enabled = p.getAttributeBooleanValue(NS, "enabled", true);
@@ -447,11 +477,6 @@ public final class MicroG {
         // The existing Google compatibility identity is also used for the separately installed replacement.
         info.signatures = new Signature[] {GooglePackages.signature()};
         info.signingInfo = new SigningInfo(info.signatures);
-        activities = Manifest.activitiesIn(manifest, APK, GooglePackages.GMS);
-        // An activity of theirs that names no theme, of an application that names none (Google's own names none), has the
-        // platform's default for their target, as Android gives it (Theme.DeviceDefault.Light.DarkActionBar). Activity's own
-        // default is the app's theme, a style of the app's package, under whose number theirs has something else or nothing.
-        for (Manifest.Component c : activities) if (c.theme == 0) c.theme = IR.style.Theme_DeviceDefault_Light_DarkActionBar;
         /*
          * Google's own Play services run in this process, and their application is told so: its process name is the one
          * Application.getProcessName gives their code here, this process's. They take the process whose name is their
@@ -1382,11 +1407,11 @@ public final class MicroG {
     private final HashMap<String, SharedPreferences> prefs = new HashMap<>(), devicePrefs = new HashMap<>();
     private volatile File credentialData, deviceData;
     private final class PackageContext extends ContextWrapper {
-        private final Resources resources;
+        private final Theirs resources;
         private final boolean deviceProtected;
         final boolean isLent;   /* the app's code has it (MicroG.lent) */
-        PackageContext(Resources r) { this(r, false, false); }
-        private PackageContext(Resources r, boolean deviceProtected, boolean isLent) {
+        PackageContext(Theirs r) { this(r, false, false); }
+        private PackageContext(Theirs r, boolean deviceProtected, boolean isLent) {
             super(ContextImpl.app());
             resources = r;
             this.deviceProtected = deviceProtected;
@@ -1411,9 +1436,10 @@ public final class MicroG {
          * there, its drawables and strings under their numbers, or none.
          */
         @Override public Context createConfigurationContext(Configuration c) {
-            Configuration config = new Configuration(resources.getConfiguration());
+            Resources r = resources.get();
+            Configuration config = new Configuration(r.getConfiguration());
             if (c != null) config.updateFrom(c);
-            return new PackageContext(new Resources(resources.getAssets(), resources.getDisplayMetrics(), config), deviceProtected, isLent);
+            return new PackageContext(new Theirs(new Resources(r.getAssets(), r.getDisplayMetrics(), config)), deviceProtected, isLent);
         }
         /*
          * A theme of their own, as Android's ContextImpl has: of their resources, the platform's default for their target
@@ -1428,7 +1454,7 @@ public final class MicroG {
         @Override public synchronized int getThemeResId() { return themeId; }
         @Override public synchronized Resources.Theme getTheme() {
             if (theme == null) {
-                theme = resources.newTheme();
+                theme = resources.get().newTheme();
                 theme.applyStyle(themeId != 0 ? themeId : IR.style.Theme_DeviceDefault_Light_DarkActionBar, true);
             }
             return theme;
@@ -1473,8 +1499,8 @@ public final class MicroG {
             if (isLent) return this;   // (their Application is theirs: none of it is in the app's process on a phone)
             Application a = application != null ? application : attached; return a == null ? this : a;
         }
-        @Override public Resources getResources() { return resources; }
-        @Override public AssetManager getAssets() { return resources.getAssets(); }
+        @Override public Resources getResources() { return resources.get(); }
+        @Override public AssetManager getAssets() { return resources.assets; }
         /* (Its folder is looked for once, not at every question of one in it.) */
         @Override public File getDataDir() {
             File data = deviceProtected ? deviceData : credentialData;

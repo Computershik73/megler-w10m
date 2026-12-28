@@ -67,6 +67,8 @@ public final class ResTable {
             String s = cache[i];
             if (s != null) return s;
             int p = stringsStart + b.getInt(base + hsz + 4 * i);
+            // (Megler: of a file read whole, as every compiled XML is, straight from its array.)
+            if (b.hasArray()) return cache[i] = read(b.array(), b.arrayOffset() + p);
             if (utf8) {
                 int n = b.get(p) & 255; p += (n & 0x80) != 0 ? 2 : 1;
                 n = b.get(p) & 255;
@@ -83,6 +85,20 @@ public final class ResTable {
             }
             cache[i] = s;
             return s;
+        }
+        private String read(byte[] d, int p) {
+            if (utf8) {
+                p += d[p] < 0 ? 2 : 1;   // (how many UTF-16 units it is)
+                int n = d[p++];
+                if (n < 0) n = (n & 0x7f) << 8 | (d[p++] & 255);
+                return new String(d, p, n, java.nio.charset.StandardCharsets.UTF_8);
+            }
+            int n = (d[p] & 255) | (d[p + 1] & 255) << 8;
+            p += 2;
+            if ((n & 0x8000) != 0) { n = (n & 0x7fff) << 16 | (d[p] & 255) | (d[p + 1] & 255) << 8; p += 2; }
+            char[] c = new char[n];
+            for (int k = 0; k < n; k++, p += 2) c[k] = (char) ((d[p] & 255) | d[p + 1] << 8);
+            return new String(c);
         }
     }
 

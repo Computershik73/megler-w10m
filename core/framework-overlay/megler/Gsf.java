@@ -25,7 +25,8 @@ public final class Gsf {
     private static Gsf instance;
     private static boolean checked;
     private final PackageInfo info;
-    private final Resources resources;
+    private final AssetManager assets;
+    private Resources resources;   // (made when one of them is asked for: resources())
     private final ArrayList<ProviderInfo> providers = new ArrayList<>();
     private final HashMap<String, ContentProvider> running = new HashMap<>();
     private final Context context = new PackageContext();
@@ -34,8 +35,7 @@ public final class Gsf {
     private Gsf() throws Exception {
         info = ArchiveInfo.read(APK);
         if (info == null || !GooglePackages.GSF.equals(info.packageName)) throw new IllegalArgumentException("Not GSF");
-        AssetManager assets = AssetManager.meglerForPackage(APK, GooglePackages.GSF);
-        resources = new Resources(assets);
+        assets = AssetManager.meglerForPackage(APK, GooglePackages.GSF);
         ApplicationInfo a = info.applicationInfo;
         File shared = new File(MicroG.SHARED);
         a.dataDir = new File(shared.isDirectory() ? shared : new File(Native.dataDir(), "megler-services"), GooglePackages.GSF).getPath();
@@ -72,6 +72,10 @@ public final class Gsf {
         android.util.Log.i("Gsf", "Google Services Framework " + info.versionName + ": " + providers.size() + " providers");
     }
 
+    private synchronized Resources resources() {
+        if (resources == null) resources = new Resources(assets);
+        return resources;
+    }
     private static synchronized Gsf get() {
         if (GooglePackages.GSF.equals(Native.packageName())) return null;
         if (!checked) {
@@ -356,8 +360,8 @@ public final class Gsf {
         @Override public String getPackageResourcePath() { return APK; }
         @Override public ClassLoader getClassLoader() { return loader(); }
         @Override public Context getApplicationContext() { return this; }
-        @Override public Resources getResources() { return resources; }
-        @Override public AssetManager getAssets() { return resources.getAssets(); }
+        @Override public Resources getResources() { return resources(); }
+        @Override public AssetManager getAssets() { return assets; }
         @Override public File getDataDir() { return new File(info.applicationInfo.dataDir); }
         private File dir(String name) { File f = new File(getDataDir(), name); f.mkdirs(); return f; }
         @Override public File getDatabasePath(String name) { return name.startsWith("/") ? new File(name) : new File(dir("databases"), name); }
