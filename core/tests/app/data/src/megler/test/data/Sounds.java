@@ -56,7 +56,25 @@ final class Sounds {
         bass.release();
         wide.release();
         loud.release();
-        b.append(thrown(() -> new PresetReverb(0, session))).append("; ");
+        // A reverb by its preset, and one by its numbers; one on session 0 that a track is attached to; and a kind of effect there is none of.
+        final PresetReverb hall = new PresetReverb(0, session);
+        hall.setPreset(PresetReverb.PRESET_LARGEHALL);
+        final android.media.audiofx.EnvironmentalReverb room = new android.media.audiofx.EnvironmentalReverb(0, session + 1);
+        final short begins = room.getRoomLevel();
+        room.setProperties(new android.media.audiofx.EnvironmentalReverb.Settings("EnvironmentalReverb;roomLevel=-400;roomHFLevel=-600;decayTime=1300;decayHFRatio=830;reflectionsLevel=-1000;"
+            + "reflectionsDelay=20;reverbLevel=-200;reverbDelay=20;diffusion=1000;density=1000"));
+        room.setDecayTime(99999);
+        final android.media.AudioTrack track = new android.media.AudioTrack(AudioManager.STREAM_MUSIC, 44100, 4, 2, 8192, android.media.AudioTrack.MODE_STREAM);
+        final PresetReverb everybodys = new PresetReverb(1, 0);
+        everybodys.setPreset(PresetReverb.PRESET_PLATE);
+        everybodys.setEnabled(true);
+        b.append(hall.getPreset()).append(hall.setEnabled(true)).append(' ').append(begins).append(' ').append(room.getProperties().reverbLevel).append(' ').append(room.getDecayTime()).append(' ')
+            .append(track.attachAuxEffect(everybodys.getId())).append(track.setAuxEffectSendLevel(0.5f)).append(' ');
+        everybodys.release();
+        track.release();
+        room.release();
+        hall.release();
+        b.append(thrown(() -> new android.media.audiofx.DynamicsProcessing(session).release())).append("; ");
         // A sine of 16 waves in 256 bytes, 20 high: Android's scale is four times that at its place, and next to nothing beside it.
         final byte[] wave = new byte[256], fft = new byte[256];
         for (int i = 0; i < 256; i++) wave[i] = (byte) (128 + Math.round(20 * Math.cos(2 * Math.PI * 16 * i / 256)));
@@ -117,7 +135,7 @@ final class Sounds {
         if (v instanceof android.view.ViewGroup) for (int k = 0; k < ((android.view.ViewGroup) v).getChildCount(); k++) find(((android.view.ViewGroup) v).getChildAt(k), bars, on);
     }
     static final String PANEL = "true 7 false true 0,700,0,0,0 true600 true 0,700,0,0,0 true";
-    static final String EFFECTS = "4 5 -1500..1500 910000 120001-460000 2 10 Heavy Metal -1 300,0,0,0,300; 9 500,300,-100,300,500 "
+    static final String EFFECTS = "6 5 -1500..1500 910000 120001-460000 2 10 Heavy Metal -1 300,0,0,0,300; 9 500,300,-100,300,500 "
         + "Equalizer;curPreset=-1;numBands=5;band1Level=500;band2Level=-750;band3Level=-100;band4Level=300;band5Level=500 0truetrue 0,0,0,0,0 IllegalArgumentException IllegalArgumentException; "
-        + "falsetruefalsetrue -5 UnsupportedOperationException -100,200,500,100,-200 true IllegalStateException; true700 true400 600.0 000 RuntimeException; 80 0";
+        + "falsetruefalsetrue -5 UnsupportedOperationException -100,200,500,100,-200 true IllegalStateException; true700 true400 600.0 000 50 -6000 -200 20000 00 nothing; 80 0";
 }

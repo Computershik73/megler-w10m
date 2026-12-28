@@ -209,7 +209,7 @@ N(Audio_trackStream)
 
 N(Audio_streamGain) { mg_audio_stream_gain(c->args[0].i, c->args[1].f); }
 
-/* trackSession(id, session), sessionEffects(session, float[8]), capture(session, on), captured(session, float[]): the sound sessions of android.media.audiofx (megler.SoundEffects,
+/* trackSession(id, session), sessionEffects(session, float[13]), capture(session, on), captured(session, float[]): the sound sessions of android.media.audiofx (megler.SoundEffects,
    Visualizer), which the mixer keeps (ndk/mg_audio.h). */
 N(Audio_trackSession)
 {
@@ -218,13 +218,18 @@ N(Audio_trackSession)
 }
 N(Audio_sessionEffects)
 {
-    const float *p = (const float *)(const void *)elements(c->args[1].l, 0, MG_FX_BANDS + 3, 4);
+    const float *p = (const float *)(const void *)elements(c->args[1].l, 0, MG_FX_BANDS + 8, 4);
     mg_fx fx;
     if (!p) return;
     memcpy(fx.band_db, p, sizeof(fx.band_db));
     fx.bass = p[MG_FX_BANDS];
     fx.wide = p[MG_FX_BANDS + 1];
     fx.loud_db = p[MG_FX_BANDS + 2];
+    fx.room = p[MG_FX_BANDS + 3];
+    fx.room_decay = p[MG_FX_BANDS + 4];
+    fx.room_high = p[MG_FX_BANDS + 5];
+    fx.room_delay = p[MG_FX_BANDS + 6];
+    fx.room_dull = p[MG_FX_BANDS + 7];
     c->ret.z = mg_audio_session_fx(c->args[0].i, &fx);
 }
 N(Audio_capture) { c->ret.z = mg_audio_capture(c->args[0].i, c->args[1].z); }

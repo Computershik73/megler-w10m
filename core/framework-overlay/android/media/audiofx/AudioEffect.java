@@ -466,8 +466,7 @@ public class AudioEffect {
      * @hide
      */
     public AudioEffect(UUID uuid, AudioDeviceAttributes device) {
-        this(EFFECT_TYPE_NULL, Objects.requireNonNull(uuid),
-                0, -2, Objects.requireNonNull(device));
+        this(uuid == null && device == null ? null : EFFECT_TYPE_NULL, uuid, 0, -2, device);
     }
 
     private AudioEffect(UUID type, UUID uuid, int priority,
@@ -485,6 +484,12 @@ public class AudioEffect {
         Descriptor[] desc = new Descriptor[1];
 
         // (An effect of a device's own there is none.)
+        if (type == null && uuid == null) {
+            /* (Megler: a kind whose class is its signatures alone here, DynamicsProcessing and the like: one that is made, and does nothing.) */
+            mHandle = null;
+            mState = STATE_INITIALIZED;
+            return;
+        }
         final WeakReference<AudioEffect> me = new WeakReference<>(this);
         mHandle = device != null ? null : megler.SoundEffects.open(type, uuid, priority, audioSession, desc, (what, arg1, arg2, obj) -> {
             final AudioEffect e = me.get();

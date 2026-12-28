@@ -183,7 +183,7 @@ static void session_done(session_sound *s, float *lr, bool sounds)
     int i;
     if (s->fx && (sounds || s->rings_on)) {
         mg_fx_run(&s->state, lr, MG_AUDIO_CHUNK);
-        s->rings_on = sounds ? 50 : s->rings_on - 1;
+        s->rings_on = sounds ? mg_fx_rings(&s->state) / MG_AUDIO_CHUNK : s->rings_on - 1;
     }
     if (!s->listeners) return;
     for (i = 0; i < MG_AUDIO_CHUNK; i++) {
@@ -1016,7 +1016,7 @@ bool mg_audio_session_fx(int session, const mg_fx *fx)
     if (s) {
         s->fx = any;
         if (any) mg_fx_set(&s->state, fx);
-        else memset(&s->state, 0, sizeof(s->state));
+        else mg_fx_clear(&s->state);
         session_leave(s);
     }
     mg_lock_release(&g_lock);

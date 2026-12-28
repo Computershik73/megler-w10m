@@ -196,8 +196,9 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     public int setStereoVolume(float l, float r) { mL = l; mR = r; applyVolume(); return SUCCESS; }
     public int setVolume(float v) { mVolume = v; applyVolume(); return SUCCESS; }
     private void applyVolume() { if (mId >= 0) megler.Audio.trackVolume(mId, Math.max(0, Math.min(1, mVolume * mL)), Math.max(0, Math.min(1, mVolume * mR))); }
-    public int setAuxEffectSendLevel(float l) { return SUCCESS; }
-    public int attachAuxEffect(int id) { return SUCCESS; }
+    /** The reverb of that number (AudioEffect.getId) is heard of this track, as much as it is sent; 0: none. */
+    public int attachAuxEffect(int id) { megler.SoundEffects.attach(mSession, id); return SUCCESS; }
+    public int setAuxEffectSendLevel(float l) { megler.SoundEffects.send(mSession, l); return SUCCESS; }
     public int setPresentation(AudioPresentation p) { return SUCCESS; }
     /*
      * A streaming track's changes of state said in the log (MeglerMedia): played, paused, stopped -- with the frames written and

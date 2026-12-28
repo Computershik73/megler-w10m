@@ -525,8 +525,9 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         if (id > 0) mSession = id;
     }
     public int getAudioSessionId() { return mSession; }
-    public void setAuxEffectSendLevel(float l) {}
-    public void attachAuxEffect(int id) {}
+    /** The reverb of that number (AudioEffect.getId) is heard of this player, as much as it is sent; 0: none. */
+    public void attachAuxEffect(int id) { megler.SoundEffects.attach(mSession, id); }
+    public void setAuxEffectSendLevel(float l) { megler.SoundEffects.send(mSession, l); }
     /*
      * PlaybackParams' speed and pitch (AudioTrack's words on them). Once it is prepared, as Android has it: a speed of 0 pauses, and any other
      * starts it; before that it is kept for the start. (Nothing was done with them until 2026-12-26.)

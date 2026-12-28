@@ -13968,6 +13968,42 @@ static void test_audio_effects(void)
         mg_fx_run(&s, lr, MG_AUDIO_CHUNK);
     }
     say("  all of them at once: %.1f ms for ten seconds of sound", (double)(mg_time_monotonic_ns() - t) / 1e6);
+    /* A room: noise for half a second comes back as loud as it is asked for, and falls by 60 dB in the time it is given. */
+    {
+        const float decay = 1.2f;
+        double before = 0, during = 0, after[2] = { 0, 0 };
+        u32 seed = 1;
+        mg_fx_clear(&s);
+        fx = none;
+        fx.room = 1;
+        fx.room_decay = decay;
+        fx.room_high = 1.1f;                            /* (high notes as long as the low ones) */
+        fx.room_dull = 1;
+        mg_fx_set(&s, &fx);
+        for (k = 0; k < 250; k++) {
+            for (i = 0; i < 2 * MG_AUDIO_CHUNK; i += 2) {
+                seed = seed * 1664525u + 1013904223u;
+                lr[i] = lr[i + 1] = k < 150 ? (float)(int)(seed >> 16 & 0x3FFF) / 81920.0f - 0.1f : 0;
+                if (k >= 100 && k < 150) before += (double)lr[i] * (double)lr[i];
+            }
+            mg_fx_run(&s, lr, MG_AUDIO_CHUNK);
+            for (i = 0; i < 2 * MG_AUDIO_CHUNK; i += 2) {
+                if (k >= 100 && k < 150) during += (double)lr[i] * (double)lr[i];
+                if (k >= 160 && k < 170) after[0] += (double)lr[i] * (double)lr[i];
+                if (k >= 220 && k < 230) after[1] += (double)lr[i] * (double)lr[i];
+            }
+        }
+        g = 10.0 * log10(after[0] / after[1]);
+        say("  a room: with it noise is %.1f dB louder; it falls by %.1f dB in 0.6 s, %.1f expected", 10.0 * log10(during / before), g, 60.0 * 0.6 / (double)decay);
+        CHECK(10.0 * log10(during / before) > 1.5 && 10.0 * log10(during / before) < 4.5);
+        CHECK(g > 24 && g < 38);
+        CHECK(mg_fx_rings(&s) > MG_AUDIO_RATE);
+        t = mg_time_monotonic_ns();
+        for (k = 0; k < 1000; k++) mg_fx_run(&s, lr, MG_AUDIO_CHUNK);
+        say("  its own cost: %.1f ms for ten seconds of sound", (double)(mg_time_monotonic_ns() - t) / 1e6);
+        mg_fx_clear(&s);
+        CHECK(!s.echo);
+    }
     /* In the mixer. */
     fx = none;
     fx.loud_db = 6.0206f;
