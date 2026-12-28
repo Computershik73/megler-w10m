@@ -3478,6 +3478,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     }
     if (notes_arg) argv[argc++] = notes_arg;
     if (image_arg) argv[argc++] = image_arg, argv[argc++] = image_at_arg;
+    if (image_arg && mg_flag("art-image-lz4")) argv[argc++] = (char *)"--image-format=lz4";
     if (code_arg || notes_arg) argv[argc++] = (char *)"--megler-framework=" FACTS_GUEST;
     if (in_memory) argv[argc++] = (char *)"--megler-in-memory";
     if (files->more) argv[argc++] = (char *)"--megler-keep-context";
@@ -3755,7 +3756,8 @@ static void app_code_bring(const char *host_oat, bool wait)
     char *image = beside_oat(host_oat, "art");
     mg_stat st;
     if (mg_path_stat(image, &st, NULL)) mg_file_bring(image, wait);
-    mg_file_bring(host_oat, wait);
+    /* (The flag files-ahead-image: the image alone. The code is two and a half times what a start uses of it.) */
+    if (!mg_flag("files-ahead-image")) mg_file_bring(host_oat, wait);
     free(image);
 }
 
