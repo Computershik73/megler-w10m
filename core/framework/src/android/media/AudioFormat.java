@@ -137,7 +137,7 @@ public final class AudioFormat implements android.os.Parcelable {
     public static final int ENCODING_OPUS = 20;
     public static int SAMPLE_RATE_HZ_MAX;
     public static int SAMPLE_RATE_HZ_MIN;
-    public static int[] SURROUND_SOUND_ENCODING;
+    public static final int[] SURROUND_SOUND_ENCODING = { ENCODING_AC3, ENCODING_E_AC3, ENCODING_DTS, ENCODING_DTS_HD, ENCODING_AAC_LC, ENCODING_DOLBY_TRUEHD, ENCODING_AC4, ENCODING_E_AC3_JOC, ENCODING_DOLBY_MAT, ENCODING_MPEGH_BL_L3, ENCODING_MPEGH_BL_L4, ENCODING_MPEGH_LC_L3, ENCODING_MPEGH_LC_L4, ENCODING_DTS_UHD_P1, ENCODING_DRA, ENCODING_DTS_HD_MA, ENCODING_DTS_UHD_P2 };
     public static int channelCountFromInChannelMask(int p0) { return 0; }
     public static int channelCountFromOutChannelMask(int p0) { return 0; }
     public static int convertChannelOutMaskToNativeMask(int p0) { return 0; }

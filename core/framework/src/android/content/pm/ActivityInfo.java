@@ -40,7 +40,7 @@ public class ActivityInfo extends ComponentInfo implements android.os.Parcelable
     public static final int COLOR_MODE_HDR10 = 3;
     public static final int COLOR_MODE_WIDE_COLOR_GAMUT = 1;
     public static final int CONFIG_ASSETS_PATHS = -2147483648;
-    public static int[] CONFIG_NATIVE_BITS;
+    public static final int[] CONFIG_NATIVE_BITS = new int[] { android.content.res.Configuration.NATIVE_CONFIG_MNC, android.content.res.Configuration.NATIVE_CONFIG_MCC, android.content.res.Configuration.NATIVE_CONFIG_LOCALE, android.content.res.Configuration.NATIVE_CONFIG_TOUCHSCREEN, android.content.res.Configuration.NATIVE_CONFIG_KEYBOARD, android.content.res.Configuration.NATIVE_CONFIG_KEYBOARD_HIDDEN, android.content.res.Configuration.NATIVE_CONFIG_NAVIGATION, android.content.res.Configuration.NATIVE_CONFIG_ORIENTATION, android.content.res.Configuration.NATIVE_CONFIG_SCREEN_LAYOUT, android.content.res.Configuration.NATIVE_CONFIG_UI_MODE, android.content.res.Configuration.NATIVE_CONFIG_SCREEN_SIZE, android.content.res.Configuration.NATIVE_CONFIG_SMALLEST_SCREEN_SIZE, android.content.res.Configuration.NATIVE_CONFIG_DENSITY, android.content.res.Configuration.NATIVE_CONFIG_LAYOUTDIR, android.content.res.Configuration.NATIVE_CONFIG_COLOR_MODE, android.content.res.Configuration.NATIVE_CONFIG_GRAMMATICAL_GENDER, };
     public static final int CONFIG_RESOURCES_UNUSED = 134217728;
     public static final int CONFIG_WINDOW_CONFIGURATION = 536870912;
     public static final int CONTENT_URI_PERMISSION_NONE = 0;

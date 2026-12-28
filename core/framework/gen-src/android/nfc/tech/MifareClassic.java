@@ -5,9 +5,9 @@ package android.nfc.tech;
 public abstract class MifareClassic extends android.nfc.tech.BasicTagTechnology {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final int BLOCK_SIZE = 16;
-    public static byte[] KEY_DEFAULT;
-    public static byte[] KEY_MIFARE_APPLICATION_DIRECTORY;
-    public static byte[] KEY_NFC_FORUM;
+    public static final byte[] KEY_DEFAULT = {(byte)0xFF,(byte)0xFF,(byte)0xFF,(byte)0xFF,(byte)0xFF,(byte)0xFF};
+    public static final byte[] KEY_MIFARE_APPLICATION_DIRECTORY = {(byte)0xA0,(byte)0xA1,(byte)0xA2,(byte)0xA3,(byte)0xA4,(byte)0xA5};
+    public static final byte[] KEY_NFC_FORUM = {(byte)0xD3,(byte)0xF7,(byte)0xD3,(byte)0xF7,(byte)0xD3,(byte)0xF7};
     public static final int SIZE_1K = 1024;
     public static final int SIZE_2K = 2048;
     public static final int SIZE_4K = 4096;

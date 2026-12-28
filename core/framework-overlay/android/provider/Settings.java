@@ -630,7 +630,9 @@ public final class Settings {
         public static final java.lang.String INSTALL_CARRIER_APP_NOTIFICATION_SLEEP_MILLIS = "install_carrier_app_notification_sleep_millis";
         public static final java.lang.String INSTALL_NON_MARKET_APPS = "install_non_market_apps";
         public static final java.lang.String INSTANT_APP_DEXOPT_ENABLED = "instant_app_dexopt_enabled";
-        public static java.util.Set INSTANT_APP_SETTINGS;
+        public static final java.lang.String[] TRANSIENT_SETTINGS = { CLOCKWORK_HOME_READY, };
+        public static final java.lang.String[] LEGACY_RESTORE_SETTINGS = { };
+        public static final java.util.Set INSTANT_APP_SETTINGS = new android.util.ArraySet<>();
         public static final java.lang.String INTEGRITY_CHECK_INCLUDES_RULE_PROVIDER = "verify_integrity_for_rule_provider";
         public static final java.lang.String INTENT_FIREWALL_UPDATE_CONTENT_URL = "intent_firewall_content_url";
         public static final java.lang.String INTENT_FIREWALL_UPDATE_METADATA_URL = "intent_firewall_metadata_url";
@@ -639,7 +641,6 @@ public final class Settings {
         public static final java.lang.String KEY_CHORD_POWER_VOLUME_UP = "key_chord_power_volume_up";
         public static final java.lang.String LANG_ID_UPDATE_CONTENT_URL = "lang_id_content_url";
         public static final java.lang.String LANG_ID_UPDATE_METADATA_URL = "lang_id_metadata_url";
-        public static java.lang.String[] LEGACY_RESTORE_SETTINGS;
         public static final java.lang.String LID_BEHAVIOR = "lid_behavior";
         public static final java.lang.String LOCATION_BACKGROUND_THROTTLE_INTERVAL_MS = "location_background_throttle_interval_ms";
         public static final java.lang.String LOCATION_BACKGROUND_THROTTLE_PACKAGE_WHITELIST = "location_background_throttle_package_whitelist";
@@ -859,7 +860,6 @@ public final class Settings {
         public static final java.lang.String TIME_REMAINING_ESTIMATE_BASED_ON_USAGE = "time_remaining_estimate_based_on_usage";
         public static final java.lang.String TIME_REMAINING_ESTIMATE_MILLIS = "time_remaining_estimate_millis";
         public static final java.lang.String TIME_ZONE_NOTIFICATIONS = "time_zone_notifications";
-        public static java.lang.String[] TRANSIENT_SETTINGS;
         public static final java.lang.String TRANSITION_ANIMATION_SCALE = "transition_animation_scale";
         public static final java.lang.String TRUSTED_SOUND = "trusted_sound";
         public static final java.lang.String TZINFO_UPDATE_CONTENT_URL = "tzinfo_content_url";
@@ -1529,7 +1529,8 @@ public final class Settings {
         public static final java.lang.String INPUT_METHOD_SELECTOR_VISIBILITY = "input_method_selector_visibility";
         public static final java.lang.String INSTALL_NON_MARKET_APPS = "install_non_market_apps";
         public static final java.lang.String INSTANT_APPS_ENABLED = "instant_apps_enabled";
-        public static java.util.Set INSTANT_APP_SETTINGS;
+        public static final java.lang.String[] LEGACY_RESTORE_SETTINGS = { ENABLED_NOTIFICATION_LISTENERS, ENABLED_NOTIFICATION_ASSISTANT, ENABLED_NOTIFICATION_POLICY_ACCESS_PACKAGES };
+        public static final java.util.Set INSTANT_APP_SETTINGS = new android.util.ArraySet<>();
         public static final java.lang.String IN_CALL_NOTIFICATION_ENABLED = "in_call_notification_enabled";
         public static final java.lang.String KEYGUARD_SLICE_URI = "keyguard_slice_uri";
         public static final java.lang.String KEY_REPEAT_DELAY_MS = "key_repeat_delay";
@@ -1538,7 +1539,6 @@ public final class Settings {
         public static final java.lang.String KNOWN_TRUST_AGENTS_INITIALIZED = "known_trust_agents_initialized";
         public static final java.lang.String LAST_SETUP_SHOWN = "last_setup_shown";
         public static final java.lang.String LAUNCHER_TASKBAR_EDUCATION_SHOWING = "launcher_taskbar_education_showing";
-        public static java.lang.String[] LEGACY_RESTORE_SETTINGS;
         public static final java.lang.String LOCATION_ACCESS_CHECK_DELAY_MILLIS = "location_access_check_delay_millis";
         public static final java.lang.String LOCATION_ACCESS_CHECK_INTERVAL_MILLIS = "location_access_check_interval_millis";
         public static final java.lang.String LOCATION_CHANGER = "location_changer";
@@ -1882,7 +1882,14 @@ public final class Settings {
         public static final java.lang.String AIRPLANE_MODE_TOGGLEABLE_RADIOS = "airplane_mode_toggleable_radios";
         public static final java.lang.String ALARM_ALERT = "alarm_alert";
         public static final java.lang.String ALARM_ALERT_CACHE = "alarm_alert_cache";
-        public static android.net.Uri ALARM_ALERT_CACHE_URI;
+        public static final android.net.Uri RINGTONE_CACHE_URI = getUriFor("ringtone_cache");
+        public static final android.net.Uri NOTIFICATION_SOUND_CACHE_URI = getUriFor("notification_sound_cache");
+        public static final android.net.Uri ALARM_ALERT_CACHE_URI = getUriFor(ALARM_ALERT_CACHE);
+        public static final java.lang.String[] LEGACY_RESTORE_SETTINGS = { };
+        public static final java.util.Set PUBLIC_SETTINGS = new android.util.ArraySet<>();
+        public static final java.util.Set PRIVATE_SETTINGS = new android.util.ArraySet<>();
+        public static final java.util.Map CLONE_FROM_PARENT_ON_VALUE = new android.util.ArrayMap<>();
+        public static final java.util.Set INSTANT_APP_SETTINGS = new android.util.ArraySet<>();
         public static final java.lang.String ALARM_VIBRATION_INTENSITY = "alarm_vibration_intensity";
         public static final java.lang.String ALWAYS_FINISH_ACTIVITIES = "always_finish_activities";
         public static final java.lang.String ANDROID_ID = "android_id";
@@ -1899,7 +1906,6 @@ public final class Settings {
         public static final java.lang.String CAR_DOCK_SOUND = "car_dock_sound";
         public static final java.lang.String CAR_UNDOCK_SOUND = "car_undock_sound";
         public static final java.lang.String CLOCKWORK_BLUETOOTH_SETTINGS_PREF = "cw_bt_settings_pref";
-        public static java.util.Map CLONE_FROM_PARENT_ON_VALUE;
         public static android.net.Uri CONTENT_URI = android.net.Uri.parse("content://settings/system");
         public static final java.lang.String CV_DYNAMIC_ENABLED = "cv_dynamic_enabled";
         public static final java.lang.String CV_ENABLED = "cv_enabled";
@@ -1937,9 +1943,7 @@ public final class Settings {
         public static final java.lang.String HTTP_PROXY = "http_proxy";
         public static final java.lang.String INPUT_GAIN_INDEX_SETTINGS = "input_gain_index_settings";
         public static final java.lang.String INSTALL_NON_MARKET_APPS = "install_non_market_apps";
-        public static java.util.Set INSTANT_APP_SETTINGS;
         public static final java.lang.String KEYBOARD_VIBRATION_ENABLED = "keyboard_vibration_enabled";
-        public static java.lang.String[] LEGACY_RESTORE_SETTINGS;
         public static final java.lang.String LOCALE_PREFERENCES = "locale_preferences";
         public static final java.lang.String LOCATION_PROVIDERS_ALLOWED = "location_providers_allowed";
         public static final java.lang.String LOCKSCREEN_DISABLED = "lockscreen.disabled";
@@ -1974,7 +1978,6 @@ public final class Settings {
         public static final java.lang.String NOTIFICATION_LIGHT_PULSE = "notification_light_pulse";
         public static final java.lang.String NOTIFICATION_SOUND = "notification_sound";
         public static final java.lang.String NOTIFICATION_SOUND_CACHE = "notification_sound_cache";
-        public static android.net.Uri NOTIFICATION_SOUND_CACHE_URI;
         public static final java.lang.String NOTIFICATION_VIBRATION_INTENSITY = "notification_vibration_intensity";
         public static final java.lang.String PARENTAL_CONTROL_ENABLED = "parental_control_enabled";
         public static final java.lang.String PARENTAL_CONTROL_LAST_UPDATE = "parental_control_last_update";
@@ -1987,8 +1990,6 @@ public final class Settings {
         public static final java.lang.String POINTER_STROKE_STYLE = "pointer_stroke_style";
         public static final java.lang.String POWER_SOUNDS_ENABLED = "power_sounds_enabled";
         public static final java.lang.String PREFERRED_REGION = "preferred_region";
-        public static java.util.Set PRIVATE_SETTINGS;
-        public static java.util.Set PUBLIC_SETTINGS;
         public static final java.lang.String RADIO_BLUETOOTH = "bluetooth";
         public static final java.lang.String RADIO_CELL = "cell";
         public static final java.lang.String RADIO_NFC = "nfc";
@@ -1996,7 +1997,6 @@ public final class Settings {
         public static final java.lang.String RADIO_WIMAX = "wimax";
         public static final java.lang.String RINGTONE = "ringtone";
         public static final java.lang.String RINGTONE_CACHE = "ringtone_cache";
-        public static android.net.Uri RINGTONE_CACHE_URI;
         public static final java.lang.String RING_VIBRATION_INTENSITY = "ring_vibration_intensity";
         public static final java.lang.String SCREEN_AUTO_BRIGHTNESS_ADJ = "screen_auto_brightness_adj";
         public static final java.lang.String SCREEN_BRIGHTNESS = "screen_brightness";

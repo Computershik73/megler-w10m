@@ -6,10 +6,10 @@ public class CallLog {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final java.lang.String AUTHORITY = "call_log";
     public static android.net.Uri CALL_COMPOSER_PICTURE_URI;
+    public static android.net.Uri SHADOW_CALL_COMPOSER_PICTURE_URI;
     public static final java.lang.String CALL_COMPOSER_SEGMENT = "call_composer";
     public static android.net.Uri CONTENT_URI = android.net.Uri.parse("content://call_log");
     public static final java.lang.String SHADOW_AUTHORITY = "call_log_shadow";
-    public static android.net.Uri SHADOW_CALL_COMPOSER_PICTURE_URI;
     public CallLog() {}
     public static void storeCallComposerPicture(android.content.Context p0, java.io.InputStream p1, java.util.concurrent.Executor p2, android.os.OutcomeReceiver p3) {}
     public static class CallComposerLoggingException extends java.lang.Throwable {
@@ -107,7 +107,7 @@ public class CallLog {
         public static final int PRIORITY_NORMAL = 0;
         public static final int PRIORITY_URGENT = 1;
         public static final int REJECTED_TYPE = 5;
-        public static android.net.Uri SHADOW_CONTENT_URI;
+        public static final android.net.Uri SHADOW_CONTENT_URI = android.net.Uri.parse("content://call_log_shadow/calls");
         public static final long SHORT_RING_THRESHOLD = 5000L;
         public static final java.lang.String SUBJECT = "subject";
         public static final java.lang.String SUB_ID = "sub_id";
@@ -137,7 +137,7 @@ public class CallLog {
         public static final java.lang.String AUTHORITY = "call_composer_locations";
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/call_composer_location";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/call_composer_location";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://" + CallLog.Locations.AUTHORITY);
         public static final java.lang.String LATITUDE = "latitude";
         public static final java.lang.String LONGITUDE = "longitude";
         protected Locations() {}

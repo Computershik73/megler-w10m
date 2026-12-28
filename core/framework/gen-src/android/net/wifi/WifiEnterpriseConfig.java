@@ -157,7 +157,7 @@ public class WifiEnterpriseConfig implements android.os.Parcelable {
         public static final int TTLS = 2;
         public static final int UNAUTH_TLS = 7;
         public static final int WAPI_CERT = 8;
-        public static java.lang.String[] strings;
+        public static final java.lang.String[] strings = { "PEAP", "TLS", "TTLS", "PWD", "SIM", "AKA", "AKA'", "WFA-UNAUTH-TLS" };
         protected Eap() {}
     }
     public static final class Phase2 {
@@ -170,7 +170,7 @@ public class WifiEnterpriseConfig implements android.os.Parcelable {
         public static final int NONE = 0;
         public static final int PAP = 1;
         public static final int SIM = 5;
-        public static java.lang.String[] strings;
+        public static final java.lang.String[] strings = { "NULL", "PAP", "MSCHAP", "MSCHAPV2", "GTC", "SIM", "AKA", "AKA'" };
         protected Phase2() {}
     }
     public interface SupplicantLoader {

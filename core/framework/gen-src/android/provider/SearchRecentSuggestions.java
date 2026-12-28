@@ -4,8 +4,8 @@ package android.provider;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class SearchRecentSuggestions {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public static java.lang.String[] QUERIES_PROJECTION_1LINE;
-    public static java.lang.String[] QUERIES_PROJECTION_2LINE;
+    public static final java.lang.String[] QUERIES_PROJECTION_1LINE = { "_id", "date", "query", "display1" };
+    public static final java.lang.String[] QUERIES_PROJECTION_2LINE = { "_id", "date", "query", "display1", "display2" };
     public static final int QUERIES_PROJECTION_DATE_INDEX = 1;
     public static final int QUERIES_PROJECTION_DISPLAY1_INDEX = 3;
     public static final int QUERIES_PROJECTION_DISPLAY2_INDEX = 4;

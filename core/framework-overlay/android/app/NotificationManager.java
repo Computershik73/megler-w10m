@@ -464,7 +464,7 @@ public class NotificationManager {
     }
     public static class Policy implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static int[] ALL_PRIORITY_CATEGORIES;
+        public static final int[] ALL_PRIORITY_CATEGORIES = { NotificationManager.Policy.PRIORITY_CATEGORY_ALARMS, NotificationManager.Policy.PRIORITY_CATEGORY_MEDIA, NotificationManager.Policy.PRIORITY_CATEGORY_SYSTEM, NotificationManager.Policy.PRIORITY_CATEGORY_REMINDERS, NotificationManager.Policy.PRIORITY_CATEGORY_EVENTS, NotificationManager.Policy.PRIORITY_CATEGORY_MESSAGES, NotificationManager.Policy.PRIORITY_CATEGORY_CALLS, NotificationManager.Policy.PRIORITY_CATEGORY_REPEAT_CALLERS, NotificationManager.Policy.PRIORITY_CATEGORY_CONVERSATIONS, };
         public static final int CONVERSATION_SENDERS_ANYONE = 1;
         public static final int CONVERSATION_SENDERS_IMPORTANT = 2;
         public static final int CONVERSATION_SENDERS_NONE = 3;

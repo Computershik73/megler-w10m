@@ -308,7 +308,7 @@ public class PackageInstaller {
     public static final class InstallConstraints implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.content.pm.PackageInstaller.InstallConstraints.class);
-        public static android.content.pm.PackageInstaller.InstallConstraints GENTLE_UPDATE;
+        public static final android.content.pm.PackageInstaller.InstallConstraints GENTLE_UPDATE = new Builder().setAppNotInteractingRequired().build();
         public InstallConstraints(boolean p0, boolean p1, boolean p2, boolean p3, boolean p4) {}
         public int describeContents() { return 0; }
         public boolean isAppNotForegroundRequired() { return (meglerProps.get("AppNotForegroundRequired") instanceof Boolean ? (Boolean) meglerProps.get("AppNotForegroundRequired") : false); }

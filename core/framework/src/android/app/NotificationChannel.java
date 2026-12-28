@@ -539,7 +539,7 @@ public final class NotificationChannel implements Parcelable {
     public static final java.lang.String EDIT_SOUND = "sound";
     public static final java.lang.String EDIT_VIBRATION = "vibration";
     public static final java.lang.String EDIT_ZEN = "zen";
-    public static int[] LOCKABLE_FIELDS;
+    public static final int[] LOCKABLE_FIELDS = new int[] { NotificationChannel.USER_LOCKED_PRIORITY, NotificationChannel.USER_LOCKED_VISIBILITY, NotificationChannel.USER_LOCKED_IMPORTANCE, NotificationChannel.USER_LOCKED_LIGHTS, NotificationChannel.USER_LOCKED_VIBRATION, NotificationChannel.USER_LOCKED_SOUND, NotificationChannel.USER_LOCKED_SHOW_BADGE, NotificationChannel.USER_LOCKED_ALLOW_BUBBLE };
     public static final int MAX_SERIALIZED_VIBRATION_LENGTH = 32768;
     public static final int MAX_TEXT_LENGTH = 1000;
     public static final int MAX_VIBRATION_LENGTH = 500;

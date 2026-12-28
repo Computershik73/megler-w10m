@@ -739,7 +739,7 @@ public final class Parcel {
     }
     public static class ReadWriteHelper {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.os.Parcel.ReadWriteHelper DEFAULT;
+        public static final android.os.Parcel.ReadWriteHelper DEFAULT = new ReadWriteHelper();
         public ReadWriteHelper() {}
         public java.lang.String readString16(android.os.Parcel p0) { return null; }
         public java.lang.String readString8(android.os.Parcel p0) { return null; }

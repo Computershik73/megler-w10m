@@ -94,7 +94,7 @@ public final class Telephony {
     }
     public interface CarrierColumns extends android.provider.BaseColumns {
         java.lang.String CARRIER_ID = "carrier_id";
-        android.net.Uri CONTENT_URI = null;
+        android.net.Uri CONTENT_URI = android.net.Uri.parse("content://carrier_information/carrier");
         java.lang.String EXPIRATION_TIME = "expiration_time";
         java.lang.String KEY_IDENTIFIER = "key_identifier";
         java.lang.String KEY_TYPE = "key_type";
@@ -108,7 +108,7 @@ public final class Telephony {
         public static final java.lang.String AUTHORITY = "carrier_id";
         public static final java.lang.String CARRIER_ID = "carrier_id";
         public static final java.lang.String CARRIER_NAME = "carrier_name";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://carrier_id");
         public static final java.lang.String PARENT_CARRIER_ID = "parent_carrier_id";
         public static final java.lang.String SPECIFIC_CARRIER_ID = "specific_carrier_id";
         public static final java.lang.String SPECIFIC_CARRIER_ID_NAME = "specific_carrier_id_name";
@@ -118,7 +118,7 @@ public final class Telephony {
         public static final class All implements android.provider.BaseColumns {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
             public static final java.lang.String APN = "apn";
-            public static android.net.Uri CONTENT_URI;
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://carrier_id/all");
             public static final java.lang.String GID1 = "gid1";
             public static final java.lang.String GID2 = "gid2";
             public static final java.lang.String ICCID_PREFIX = "iccid_prefix";
@@ -151,9 +151,12 @@ public final class Telephony {
         public static android.net.Uri DPC_URI;
         public static final java.lang.String EDITED_STATUS = "edited";
         public static final java.lang.String ENFORCE_KEY = "enforced";
-        public static android.net.Uri ENFORCE_MANAGED_URI;
+        public static final android.net.Uri SIM_APN_URI = android.net.Uri.parse( "content://telephony/carriers/sim_apn_list");
+        public static final android.net.Uri FILTERED_URI = android.net.Uri.parse("content://telephony/carriers/filtered");
+        public static final android.net.Uri ENFORCE_MANAGED_URI = android.net.Uri.parse( "content://telephony/carriers/enforce_managed");
+        public static final android.net.Uri PREFERRED_APN_URI = android.net.Uri.parse( "content://telephony/carriers/preferapn/subId");
+        public static final android.net.Uri PREFERRED_APN_SET_URI = android.net.Uri.parse( "content://telephony/carriers/preferapnset/subId");
         public static final java.lang.String ESIM_BOOTSTRAP_PROVISIONING = "esim_bootstrap_provisioning";
-        public static android.net.Uri FILTERED_URI;
         public static final java.lang.String INFRASTRUCTURE_BITMASK = "infrastructure_bitmask";
         public static final int INVALID_APN_ID = -1;
         public static final java.lang.String LINGERING_NETWORK_TYPE_BITMASK = "lingering_network_type_bitmask";
@@ -179,14 +182,11 @@ public final class Telephony {
         public static final int OWNED_BY_OTHERS = 1;
         public static final java.lang.String PASSWORD = "password";
         public static final java.lang.String PORT = "port";
-        public static android.net.Uri PREFERRED_APN_SET_URI;
-        public static android.net.Uri PREFERRED_APN_URI;
         public static final java.lang.String PROFILE_ID = "profile_id";
         public static final java.lang.String PROTOCOL = "protocol";
         public static final java.lang.String PROXY = "proxy";
         public static final java.lang.String ROAMING_PROTOCOL = "roaming_protocol";
         public static final java.lang.String SERVER = "server";
-        public static android.net.Uri SIM_APN_URI;
         public static final java.lang.String SKIP_464XLAT = "skip_464xlat";
         public static final int SKIP_464XLAT_DEFAULT = -1;
         public static final int SKIP_464XLAT_DISABLE = 0;
@@ -216,7 +216,7 @@ public final class Telephony {
         public static final java.lang.String CMAS_RESPONSE_TYPE = "cmas_response_type";
         public static final java.lang.String CMAS_SEVERITY = "cmas_severity";
         public static final java.lang.String CMAS_URGENCY = "cmas_urgency";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://cellbroadcasts");
         public static final java.lang.String DATA_CODING_SCHEME = "dcs";
         public static final java.lang.String DEFAULT_SORT_ORDER = "date DESC";
         public static final java.lang.String DELIVERY_TIME = "date";
@@ -232,11 +232,11 @@ public final class Telephony {
         public static final java.lang.String MESSAGE_BROADCASTED = "message_broadcasted";
         public static final java.lang.String MESSAGE_DISPLAYED = "message_displayed";
         public static final java.lang.String MESSAGE_FORMAT = "format";
-        public static android.net.Uri MESSAGE_HISTORY_URI;
+        public static final android.net.Uri MESSAGE_HISTORY_URI = android.net.Uri.parse("content://cellbroadcasts/history");
+        public static java.lang.String[] QUERY_COLUMNS;
         public static final java.lang.String MESSAGE_PRIORITY = "priority";
         public static final java.lang.String MESSAGE_READ = "read";
         public static final java.lang.String PLMN = "plmn";
-        public static java.lang.String[] QUERY_COLUMNS;
         public static final java.lang.String RECEIVED_TIME = "received_time";
         public static final java.lang.String SERIAL_NUMBER = "serial_number";
         public static final java.lang.String SERVICE_CATEGORY = "service_category";
@@ -263,9 +263,9 @@ public final class Telephony {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static android.net.Uri CONTENT_URI = android.net.Uri.parse("content://mms");
         public static final java.lang.String DEFAULT_SORT_ORDER = "date DESC";
-        public static java.util.regex.Pattern NAME_ADDR_EMAIL_PATTERN;
-        public static android.net.Uri REPORT_REQUEST_URI;
-        public static android.net.Uri REPORT_STATUS_URI;
+        public static final android.net.Uri REPORT_REQUEST_URI = android.net.Uri.withAppendedPath( CONTENT_URI, "report-request");
+        public static final android.net.Uri REPORT_STATUS_URI = android.net.Uri.withAppendedPath( CONTENT_URI, "report-status");
+        public static final java.util.regex.Pattern NAME_ADDR_EMAIL_PATTERN = java.util.regex.Pattern.compile("\\s*(\"[^\"]*\"|[^<>\"]+)\\s*<([^<>]+)>\\s*");
         public static java.lang.String extractAddrSpec(java.lang.String p0) { return null; }
         public static boolean isEmailAddress(java.lang.String p0) { return false; }
         public static boolean isPhoneNumber(java.lang.String p0) { return false; }
@@ -285,13 +285,13 @@ public final class Telephony {
         }
         public static final class Draft implements android.provider.Telephony.BaseMmsColumns {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-            public static android.net.Uri CONTENT_URI;
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://mms/drafts");
             public static final java.lang.String DEFAULT_SORT_ORDER = "date DESC";
             protected Draft() {}
         }
         public static final class Inbox implements android.provider.Telephony.BaseMmsColumns {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-            public static android.net.Uri CONTENT_URI;
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://mms/inbox");
             public static final java.lang.String DEFAULT_SORT_ORDER = "date DESC";
             protected Inbox() {}
         }
@@ -303,7 +303,7 @@ public final class Telephony {
         }
         public static final class Outbox implements android.provider.Telephony.BaseMmsColumns {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-            public static android.net.Uri CONTENT_URI;
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://mms/outbox");
             public static final java.lang.String DEFAULT_SORT_ORDER = "date DESC";
             protected Outbox() {}
         }
@@ -314,7 +314,7 @@ public final class Telephony {
             public static final java.lang.String CONTENT_ID = "cid";
             public static final java.lang.String CONTENT_LOCATION = "cl";
             public static final java.lang.String CONTENT_TYPE = "ct";
-            public static android.net.Uri CONTENT_URI;
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.withAppendedPath(Mms.CONTENT_URI, ("part"));
             public static final java.lang.String CT_START = "ctt_s";
             public static final java.lang.String CT_TYPE = "ctt_t";
             public static final java.lang.String FILENAME = "fn";
@@ -329,25 +329,26 @@ public final class Telephony {
         }
         public static final class Rate {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-            public static android.net.Uri CONTENT_URI;
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.withAppendedPath( Mms.CONTENT_URI, "rate");
             public static final java.lang.String SENT_TIME = "sent_time";
             public static final java.lang.String SUBSCRIPTION_ID = "sub_id";
             protected Rate() {}
         }
         public static final class Sent implements android.provider.Telephony.BaseMmsColumns {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-            public static android.net.Uri CONTENT_URI;
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://mms/sent");
             public static final java.lang.String DEFAULT_SORT_ORDER = "date DESC";
             protected Sent() {}
         }
     }
     public static final class MmsSms implements android.provider.BaseColumns {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.net.Uri CONTENT_CONVERSATIONS_URI;
-        public static android.net.Uri CONTENT_DRAFT_URI;
-        public static android.net.Uri CONTENT_FILTER_BYPHONE_URI;
-        public static android.net.Uri CONTENT_LOCKED_URI;
-        public static android.net.Uri CONTENT_UNDELIVERED_URI;
+        public static final android.net.Uri CONTENT_CONVERSATIONS_URI = android.net.Uri.parse( "content://mms-sms/conversations");
+        public static final android.net.Uri CONTENT_FILTER_BYPHONE_URI = android.net.Uri.parse( "content://mms-sms/messages/byphone");
+        public static final android.net.Uri CONTENT_UNDELIVERED_URI = android.net.Uri.parse( "content://mms-sms/undelivered");
+        public static final android.net.Uri CONTENT_DRAFT_URI = android.net.Uri.parse( "content://mms-sms/draft");
+        public static final android.net.Uri CONTENT_LOCKED_URI = android.net.Uri.parse( "content://mms-sms/locked");
+        public static final android.net.Uri SEARCH_URI = android.net.Uri.parse( "content://mms-sms/search");
         public static android.net.Uri CONTENT_URI = android.net.Uri.parse("content://mms-sms/");
         public static final int ERR_TYPE_GENERIC = 1;
         public static final int ERR_TYPE_GENERIC_PERMANENT = 10;
@@ -358,13 +359,12 @@ public final class Telephony {
         public static final int ERR_TYPE_TRANSPORT_FAILURE = 4;
         public static final int MMS_PROTO = 1;
         public static final int NO_ERROR = 0;
-        public static android.net.Uri SEARCH_URI;
         public static final int SMS_PROTO = 0;
         public static final java.lang.String TYPE_DISCRIMINATOR_COLUMN = "transport_type";
         protected MmsSms() {}
         public static final class PendingMessages implements android.provider.BaseColumns {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-            public static android.net.Uri CONTENT_URI;
+            public static final android.net.Uri CONTENT_URI = android.net.Uri.withAppendedPath( MmsSms.CONTENT_URI, "pending");
             public static final java.lang.String DUE_TIME = "due_time";
             public static final java.lang.String ERROR_CODE = "err_code";
             public static final java.lang.String ERROR_TYPE = "err_type";
@@ -390,7 +390,7 @@ public final class Telephony {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final java.lang.String COLUMN_DATAGRAM = "datagram";
         public static final java.lang.String COLUMN_UNIQUE_KEY_DATAGRAM_ID = "datagram_id";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse(("content://" + Telephony.SatelliteDatagrams.PROVIDER_NAME + "/" + Telephony.SatelliteDatagrams.TABLE_NAME));
         public static final java.lang.String PROVIDER_NAME = "satellite";
         public static final java.lang.String TABLE_NAME = "incoming_datagrams";
         public static java.util.List getAllColumns() { return new java.util.ArrayList(); }
@@ -399,7 +399,7 @@ public final class Telephony {
     public static final class ServiceStateTable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final java.lang.String AUTHORITY = "service-state";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://service-state/");
         public static final java.lang.String DATA_NETWORK_TYPE = "data_network_type";
         public static final java.lang.String DATA_REG_STATE = "data_reg_state";
         public static final java.lang.String DUPLEX_MODE = "duplex_mode";
@@ -494,7 +494,7 @@ public final class Telephony {
         public static final java.lang.String COLUMN_WFC_IMS_MODE = "wfc_ims_mode";
         public static final java.lang.String COLUMN_WFC_IMS_ROAMING_ENABLED = "wfc_ims_roaming_enabled";
         public static final java.lang.String COLUMN_WFC_IMS_ROAMING_MODE = "wfc_ims_roaming_mode";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://telephony/siminfo");
         public static final int DATA_ROAMING_DISABLE = 0;
         public static final int DATA_ROAMING_ENABLE = 1;
         public static final int DISPLAY_NUMBER_DEFAULT = 1;
@@ -623,7 +623,7 @@ public final class Telephony {
         }
     }
     public interface TextBasedSmsChangesColumns {
-        android.net.Uri CONTENT_URI = null;
+        android.net.Uri CONTENT_URI = android.net.Uri.parse("content://sms-changes");
         java.lang.String ID = "_id";
         java.lang.String NEW_READ_STATUS = "new_read_status";
         java.lang.String ORIG_ROW_ID = "orig_rowid";
@@ -673,7 +673,7 @@ public final class Telephony {
         public static final int BROADCAST_THREAD = 1;
         public static int COMMON_THREAD;
         public static android.net.Uri CONTENT_URI = android.net.Uri.parse("content://mms-sms/conversations");
-        public static android.net.Uri OBSOLETE_THREADS_URI;
+        public static final android.net.Uri OBSOLETE_THREADS_URI = android.net.Uri.withAppendedPath( CONTENT_URI, "obsolete");
         public static long getOrCreateThreadId(android.content.Context p0, java.lang.String p1) { return 0L; }
         public static long getOrCreateThreadId(android.content.Context p0, java.util.Set p1) { return 0L; }
         protected Threads() {}

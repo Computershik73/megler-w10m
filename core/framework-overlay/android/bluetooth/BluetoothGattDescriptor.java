@@ -46,7 +46,7 @@ public class BluetoothGattDescriptor implements android.os.Parcelable {
         out.writeInt(mInstance);
         out.writeInt(mPermissions);
     }
-    public static android.os.Parcelable.Creator CREATOR;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(BluetoothGattDescriptor.class);
     public static final int PERMISSION_READ = 1;
     public static final int PERMISSION_READ_ENCRYPTED = 2;
     public static final int PERMISSION_READ_ENCRYPTED_MITM = 4;

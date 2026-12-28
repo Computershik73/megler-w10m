@@ -18,8 +18,8 @@ public final class MicrophoneInfo {
     public static final int LOCATION_MAINBODY_MOVABLE = 2;
     public static final int LOCATION_PERIPHERAL = 3;
     public static final int LOCATION_UNKNOWN = 0;
-    public static android.media.MicrophoneInfo.Coordinate3F ORIENTATION_UNKNOWN;
     public static android.media.MicrophoneInfo.Coordinate3F POSITION_UNKNOWN;
+    public static android.media.MicrophoneInfo.Coordinate3F ORIENTATION_UNKNOWN;
     public static final float SENSITIVITY_UNKNOWN = -3.4028234663852886e+38f;
     public static final float SPL_UNKNOWN = -3.4028234663852886e+38f;
     public java.lang.String getAddress() { return (java.lang.String) meglerProps.get("Address"); }
