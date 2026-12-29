@@ -2180,6 +2180,15 @@ N(Native_notificationShow)
 /* nightMode(), accentColor(): the phone's look as the shell told it (megler_set_theme). paletteTone(seed, palette, tone). */
 N(Native_nightMode) { c->ret.z = g_theme_night != 0; }
 N(Native_accentColor) { c->ret.i = g_theme_accent; }
+/* systemName(): what the phone's own system is called where the user reads of it (megler.Words.here). */
+N(Native_systemName)
+{
+#if defined(__QNX__)
+    c->ret.l = mg_dvm_new_string("BlackBerry");
+#else
+    c->ret.l = mg_dvm_new_string("Windows");
+#endif
+}
 N(Native_paletteTone) { c->ret.i = (i32)megler_palette_tone((uint32_t)c->args[0].i, (int)c->args[1].i, (int)c->args[2].i); }
 
 /* share(text), openUrl(uri): to the shell (megler_system_host); said in the log either way. */
@@ -3254,6 +3263,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "insets", NULL, Native_insets },
     { "megler/Native", "nightMode", NULL, Native_nightMode },
     { "megler/Native", "accentColor", NULL, Native_accentColor },
+    { "megler/Native", "systemName", NULL, Native_systemName },
     { "megler/Native", "paletteTone", NULL, Native_paletteTone },
     { "megler/Native", "dnsServers", NULL, Native_dnsServers },
     { "megler/Native", "traffic", NULL, Native_traffic },
@@ -3426,6 +3436,12 @@ void mg_java_get_stats(mg_java_stats *out)
     const i32 since = g_main_idle_since;
     *out = J.stats;
     out->idle_ms = g_main_idle_ms + (since ? (i32)(u32)(mg_time_monotonic_ns() / 1000000u) - since : 0);
+}
+
+const char *mg_java_apk_path(int number, bool *own)
+{
+    *own = number >= 0 && number < FIRST_LIBRARY_APK;
+    return mg_java_apk(number) ? J.apk_path[number] : NULL;
 }
 
 const struct mg_zip *mg_java_apk(int number)
@@ -4231,6 +4247,20 @@ static bool main_waits(const mg_dvm_thread *t, const mg_dvm_method *m)
                                                 (!strcmp(m->name, "nativePollOnce") && !strcmp(m->cls->name, "android/os/MessageQueue")));
 }
 
+/*
+ * Under ART, whose threads write none of that: the main thread's state as ART has it (mg_artvm_thread_state), which is a native method's while its looper waits for a
+ * message. Looked at ten times a second while it is in a wait; one it is in every time for STUCK_AFTER_NS is said with where every other thread is (megler.Stuck),
+ * three times a run at most.
+ */
+static const mg_gthread *volatile g_art_main;
+/* The wait it is in: 0 for none, else which kind, so that a monitor waited for straight after an Object.wait is another wait. */
+static int art_main_waits(void)
+{
+    const mg_gthread *t = g_art_main;
+    const int state = t ? mg_artvm_thread_state(t) : 0;
+    return state == MG_ART_WAITING || state == MG_ART_TIMED_WAITING ? 1 : state == MG_ART_SLEEPING ? 2 : state == MG_ART_BLOCKED ? 3 : 0;
+}
+
 /* Whether the main thread, in a wait(), waits from MessageQueue.next: its looper's, for the next message. The method found once is kept. */
 static bool main_idle(const mg_dvm_thread *t)
 {
@@ -4810,11 +4840,12 @@ static MG_HOSTCB void hot_main(void *arg)
     i32 idle_ms = 0;
     const void *wait_on = NULL, *idle_on = NULL, *slot_on = NULL;
     bool wait_said = false, idle_before = false;
+    int art_wait = 0;                  /* under ART: the kind of wait the main thread was in when last looked at (art_main_waits) */
     int slot = -1;                     /* the wait() the last sample found the main thread in (g_waits), -1 none */
     /*
      * Under ART the main thread is sampled by ART's sampler (artvm/mg_artvm.c, mg_artvm_hot_start): the method this one
      * reads is the one Megler's own interpreter writes, which ART never does ("outside Java 100%"). This thread then wakes
-     * every 500 ms (100 before the app's first frame) for the memory's look and says ART's sampler's lines every 10 s in place
+     * every 500 ms (100 before the app's first frame, and while the main thread stands in a wait) for the memory's look and says ART's sampler's lines every 10 s in place
      * of its own -- and once at the first frame, what they hold of its start: it was lost among the waits that come after it.
      */
     const bool art = mg_artvm_routed();
@@ -4841,10 +4872,23 @@ static MG_HOSTCB void hot_main(void *arg)
          * memory's look and the ten seconds' lines alone.
          */
         const u32 weight = art ? 100 : idle_before ? 4 : 1;
-        mg_sleep_ns(art ? started ? 500000000ull : 100000000ull : idle_before ? 20000000ull : 5000000ull);
+        mg_sleep_ns(art ? started && !wait_since ? 500000000ull : 100000000ull : idle_before ? 20000000ull : 5000000ull);
         idle_before = false;
         /* An app that has ended has no main thread to sample: the sampler ends with it, and wakes an ended app's process no more. */
         if (mg_run_over()) return;
+        if (art) {
+            const u64 at = mg_time_monotonic_ns();
+            const int kind = art_main_waits();
+            if (kind != art_wait) {
+                art_wait = kind;
+                wait_since = kind ? at : 0;
+                wait_said = false;
+            } else if (kind && !wait_said && stuck_said < 6 && at - wait_since >= STUCK_AFTER_NS) {      /* (Six times a run: the wait an app never leaves may come after some that it did.) */
+                wait_said = true;
+                stuck_said++;
+                mg_artvm_stuck_say((int)((at - wait_since) / 1000000000ull));
+            }
+        }
         t = art ? NULL : g_hot_main;
         m = t ? t->running : NULL;
         if (m && (m->flags & DVM_ACC_NATIVE)) from = t->running_from;
@@ -5037,7 +5081,10 @@ N(Native_mainStarted)
 {
     mg_cpu_mark(MG_CPU_MAIN);
     /* Under ART its Java frames are ART's to read: ART's sampler of this thread (artvm/mg_artvm.c), whose lines hot_main says. */
-    if (mg_artvm_routed()) mg_artvm_hot_start();
+    if (mg_artvm_routed()) {
+        g_art_main = mg_gthread_self();
+        mg_artvm_hot_start();
+    }
     hot_watch(mg_dvm_self());
 }
 

@@ -520,6 +520,11 @@ void megler_compile_ahead_only(megler_compiled_fn done, void *user)
     mg_info("art: this process compiles the app's code ahead of time and runs nothing of the app (the shell's request)");
 }
 
+static unsigned g_compile_left_out;
+void megler_compile_leaves_out(unsigned what) { g_compile_left_out = what; }
+bool mg_compile_shared(void) { return !(g_compile_left_out & MEGLER_COMPILE_NOT_SHARED); }
+bool mg_compile_into_memory(void) { return !(g_compile_left_out & MEGLER_COMPILE_NOT_IN_MEMORY); }
+
 /* (The flag art-compile-only: so with no shell to tell -- a test's run of an app (tools/android9-art-app.sh): the process
    ends once the compile is over, with 0, or 1 where it failed.) */
 static volatile i32 g_compile_flag = -1;

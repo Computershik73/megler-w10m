@@ -593,6 +593,7 @@ public class Main extends Activity {
         queueNext();
         storageStats(run);
         broadcastExplicit();
+        receiverMadeLate();
         serviceStopThread();
         boundServiceLifetime();
         serviceBindings();
@@ -2732,6 +2733,39 @@ public class Main extends Activity {
                 + android.graphics.Typeface.create(bold, android.graphics.Typeface.BOLD_ITALIC).getWeight() + " " + android.graphics.Typeface.DEFAULT_BOLD.getWeight();
             return "true true true true true true; 500 800 600 800 700".equals(detail);
         });
+        // A locale's data is kept for the app's next start (libcore.icu.LocaleData in core/libcore-overlay): what is read of the file is what ICU's bundles gave, every field of it. "not here" where the runtime names no
+        // folder for it (Megler's own VM).
+        step("locale-kept", () -> {
+            final Class<?> c = Class.forName("libcore.icu.LocaleData");
+            final java.lang.reflect.Field folder = c.getDeclaredField("meglerFolder");
+            final java.lang.reflect.Method read = c.getDeclaredMethod("meglerKept", String.class);
+            folder.setAccessible(true);
+            read.setAccessible(true);
+            if (folder.get(null) == null) { detail = "not here"; return true; }
+            final Object made = c.getMethod("get", java.util.Locale.class).invoke(null, java.util.Locale.FRANCE), kept = read.invoke(null, "fr-FR");
+            int same = 0, other = 0;
+            for (java.lang.reflect.Field f : c.getFields()) {
+                if (java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                if (kept != null && java.util.Objects.deepEquals(f.get(made), f.get(kept))) same++; else other++;
+            }
+            final String[] files = new File((String) folder.get(null)).list();
+            java.util.Arrays.sort(files);
+            detail = same + " fields the same, " + other + " not; " + c.getField("today").get(kept) + " " + java.util.Arrays.asList(files) + " " + System.getenv("MEGLER_LOCALE_DATA");
+            return same == 50 && other == 0 && detail.contains("fr-FR") && detail.endsWith(" null");
+        });
+        // A font of the app's resources, deflated in the APK (Roboto, 300 KB): one face for its file however it is asked for, its bytes read where somebody wants them, and kept inflated in the app's
+        // code_cache for the next start (megler.Gfx.tfFromApk). Google's Calculator inflated its Google Sans twice at every start.
+        step("font-of-apk", () -> {
+            final int id = getResources().getIdentifier("roboto", "font", getPackageName());
+            final android.graphics.fonts.Font a = new android.graphics.fonts.Font.Builder(getResources(), id).build(), b = new android.graphics.fonts.Font.Builder(getResources(), id).setWeight(700).build(),
+                c = new android.graphics.fonts.Font.Builder(getResources(), id).build();
+            final android.graphics.Typeface one = getResources().getFont(id), two = new android.graphics.Typeface.CustomFallbackBuilder(new android.graphics.fonts.FontFamily.Builder(a).build()).build();
+            final java.nio.ByteBuffer bytes = a.getBuffer();
+            final String[] kept = new File(getCodeCacheDir(), "megler-fonts").list();
+            detail = bytes.remaining() + " bytes, " + Integer.toHexString(bytes.getInt(0)) + ", " + a.equals(c) + " " + a.equals(b) + " " + one.equals(two) + " " + (one != android.graphics.Typeface.DEFAULT) + ", kept "
+                + (kept == null ? "none" : kept.length + " of " + new File(new File(getCodeCacheDir(), "megler-fonts"), kept[0]).length());
+            return detail.equals(bytes.remaining() + " bytes, 10000, true false true true, kept 1 of " + bytes.remaining()) && bytes.remaining() > 200000;
+        });
         step("typeface-path", () -> {
             java.io.File font = new java.io.File("/system/fonts/ComingSoon.ttf");
             android.graphics.Typeface byPath = new android.graphics.Typeface.Builder(font.getPath()).build();
@@ -3389,6 +3423,7 @@ public class Main extends Activity {
         step("own-fonts-mapped", () -> (detail = OwnFonts.mapped(this)).equals(OwnFonts.MAPPED));
         step("movie", () -> (detail = Pictures.movie()).equals(Pictures.movieWanted()));
         step("pdf-pages", () -> (detail = Pictures.pages(this)).equals(Pictures.PAGES));
+        step("pdfium", () -> (detail = Pictures.pdfium(this)).equals(Pictures.PDFIUM) || detail.equals("not here"));
         step("sound-effects", () -> (detail = Sounds.effects(this)).equals(Sounds.EFFECTS));
         step("apk-optimization", () -> {
             Object info = Class.forName("dalvik.system.ApplicationRuntime")
@@ -7921,6 +7956,40 @@ public class Main extends Activity {
     /** A receiver of the manifest without a filter: it hears what names it. */
     public static final class Target extends android.content.BroadcastReceiver {
         @Override public void onReceive(Context c, android.content.Intent i) { targetHeard++; }
+    }
+
+    /** A receiver of the manifest that says which thread made it (the step "receiver-made-late"). */
+    public static final class Made extends android.content.BroadcastReceiver {
+        static volatile Thread by;
+        static volatile int heard;
+        public Made() { by = Thread.currentThread(); }
+        @Override public void onReceive(Context c, android.content.Intent i) { heard++; }
+    }
+
+    /**
+     * A receiver of the manifest is made as its broadcast is given to it, on the main thread, not as the broadcast is sent, on the sender's. Facebook Lite's component factory
+     * holds one back until its Application's onCreate has ended, which runs on a thread of its own there and sends such a broadcast: that thread waited for itself.
+     */
+    private void receiverMadeLate() {
+        step("receiver-made-late", () -> {
+            final Thread sender = new Thread(() -> sendBroadcast(new android.content.Intent(this, Made.class)), "made-sender");
+            sender.start();
+            sender.join(20000);
+            /* (The main thread is here and gives nobody anything meanwhile.) */
+            final boolean back = !sender.isAlive(), early = Made.by != null;
+            final android.os.Handler h = new android.os.Handler();
+            h.postDelayed(new Runnable() {
+                int looks;
+
+                @Override public void run() {
+                    if (++looks < 20 && Made.heard == 0) { h.postDelayed(this, 200); return; }
+                    boolean held = Made.heard == 1 && Made.by == android.os.Looper.getMainLooper().getThread();
+                    Log.i("DataTest", "receiver-made " + (held ? "ok" : "FAILED") + " heard=" + Made.heard + " by=" + Made.by);
+                }
+            }, 500);
+            detail = "the sender back " + back + ", the receiver made by then " + early;
+            return back && !early;
+        });
     }
 
     /** A receiver the manifest disables, with Relay's filter: it hears nothing. */

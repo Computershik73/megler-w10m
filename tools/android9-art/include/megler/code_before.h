@@ -37,6 +37,7 @@
 #include "gc/heap.h"
 #include "gc/space/image_space.h"
 #include "index_bss_mapping.h"
+#include "linker/file_output_stream.h"
 #include "linker/linker_patch.h"
 #include "mem_map.h"
 #include "method_info.h"
@@ -79,18 +80,56 @@ class CodeBefore {
     uint32_t image_checksum;         // Of the boot image's OAT files.
   };
 
-  // Null, with `why`, where the file is not to be used.
-  static std::unique_ptr<CodeBefore> Open(unix_file::FdFile* file,
+  // The file, or with `in_memory` all it has, read in turn: all of it is gone over, from many places at a time, and a phone's flash gives a page met so 0.3 to 0.9 ms (a BlackBerry
+  // Leap: 48 MB of an app's code in 4 to 12 s, 1.9 when read a megabyte at a time). Null, with `why`, where that cannot be.
+  static std::unique_ptr<MemMap> Bytes(unix_file::FdFile* file, bool in_memory, std::string* why) {
+    const int64_t size = file->GetLength();
+    if (size < static_cast<int64_t>(sizeof(Elf32_Ehdr))) {
+      *why = "it is too short";
+      return nullptr;
+    }
+    std::unique_ptr<MemMap> map(in_memory
+        ? MemMap::MapAnonymous("an OAT file read", nullptr, size, PROT_READ | PROT_WRITE, /* low_4gb */ false, /* reuse */ false, why)
+        : MemMap::MapFile(size, PROT_READ, MAP_PRIVATE, file->Fd(), /* start */ 0, /* low_4gb */ false, "an OAT file read", why));
+    for (int64_t at = 0; in_memory && map != nullptr && at < size; at += kRead) {
+      if (!file->PreadFully(map->Begin() + at, std::min(kRead, size - at), at)) {
+        *why = "it cannot be read";
+        return nullptr;
+      }
+    }
+    return map;
+  }
+
+  // The same of one kept as it was written, in pieces (linker/file_output_stream.h), which go as they are put together.
+  static std::unique_ptr<MemMap> Bytes(std::vector<std::unique_ptr<uint8_t[]>> pieces, size_t size, std::string* why) {
+    std::unique_ptr<MemMap> map(size < sizeof(Elf32_Ehdr) ? nullptr :
+        MemMap::MapAnonymous("an OAT file written", nullptr, size, PROT_READ | PROT_WRITE, /* low_4gb */ false, /* reuse */ false, why));
+    for (size_t i = 0; map != nullptr && i != pieces.size(); ++i) {
+      const size_t at = i * linker::MeglerWritten::kPiece;
+      if (pieces[i] != nullptr && at < size) {
+        memcpy(map->Begin() + at, pieces[i].get(), std::min(linker::MeglerWritten::kPiece, size - at));
+      }
+      pieces[i].reset();
+    }
+    return map;
+  }
+
+  // Null, with `why`, where the file whose bytes are in `map` is not to be used.
+  static std::unique_ptr<CodeBefore> Open(std::unique_ptr<MemMap> map,
                                           const std::vector<const DexFile*>& dex_files,
                                           const Expected& expected,
                                           size_t threads,
                                           std::string* why) {
+    if (map == nullptr) {
+      return nullptr;
+    }
     if (expected.instruction_set != InstructionSet::kThumb2) {
       *why = "not for this instruction set";
       return nullptr;
     }
     std::unique_ptr<CodeBefore> before(new CodeBefore);
-    if (!before->Map(file, why) || !before->ReadHeader(expected, dex_files.size(), why)) {
+    before->map_ = std::move(map);
+    if (!before->FindOatData(why) || !before->ReadHeader(expected, dex_files.size(), why)) {
       return nullptr;
     }
     const uint8_t* at = before->oat_ + before->Header().GetOatDexFilesOffset();
@@ -119,6 +158,12 @@ class CodeBefore {
       sums[i] = OfBytes(oat_ + i * kSummed, std::min(kSummed, oat_size_ - i * kSummed));
     });
     return OfBytes(sums.data(), sums.size() * sizeof(uint64_t));
+  }
+
+  // No code is asked of it any more, only which methods it has: the bytes go.
+  void LetGo() {
+    map_.reset();
+    oat_ = nullptr;
   }
 
   // Whether the method has code in the file.
@@ -195,6 +240,7 @@ class CodeBefore {
 
   static constexpr size_t kReferenceSize = 10u;  // movw, movt, add
   static constexpr size_t kSummed = 256u * 1024u;
+  static constexpr int64_t kRead = 1024 * 1024;
 
   CodeBefore() = default;
 
@@ -207,28 +253,6 @@ class CodeBefore {
 
   // Whether [offset, offset + size) is in the OAT data.
   bool In(size_t offset, size_t size) const { return offset <= oat_size_ && size <= oat_size_ - offset; }
-
-  bool Map(unix_file::FdFile* file, std::string* why) {
-    const int64_t size = file->GetLength();
-    if (size < static_cast<int64_t>(sizeof(Elf32_Ehdr))) {
-      *why = "it is too short";
-      return false;
-    }
-    std::string error_msg;
-    map_.reset(MemMap::MapFile(static_cast<size_t>(size),
-                               PROT_READ,
-                               MAP_PRIVATE,
-                               file->Fd(),
-                               /* start */ 0,
-                               /* low_4gb */ false,
-                               "an OAT file read",
-                               &error_msg));
-    if (map_ == nullptr) {
-      *why = error_msg;
-      return false;
-    }
-    return FindOatData(why);
-  }
 
   // The OAT data in the ELF file, by its dynamic symbols (linker/elf_builder.h, PrepareDynamicSection).
   bool FindOatData(std::string* why) {

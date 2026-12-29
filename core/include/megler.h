@@ -1584,6 +1584,10 @@ typedef struct megler_storage_host {
  *   typeface_from_data  a face out of a font file's bytes (TrueType or
  *                       OpenType; apps carry their own fonts). The bytes are
  *                       the app's: copy them. NULL when it is not a font.
+ *   typeface_from_kept  optional: the same of bytes that stay where they are,
+ *                       as they are, for the process's life, a view of a file
+ *                       as a rule: read there and not copied. Left NULL:
+ *                       typeface_from_data is called.
  *
  *   A typeface is never freed: megler.Gfx has no call for it. The layer makes
  *   each derived face once. The default face, NULL, is the upright
@@ -1824,6 +1828,16 @@ typedef struct megler_gfx_host {
     bool (MEGLER_CB *pdf_page)(void *user, void *pdf, int page, float *width, float *height);
     bool (MEGLER_CB *pdf_draw)(void *user, void *pdf, int page, const float *part, void *pixels, int width, int height, int stride);
     void (MEGLER_CB *pdf_close)(void *user, void *pdf);
+    /*
+     * Optional: the shell's OpenGL ES context (an EGLContext), which the WebView's render thread's context shares with, so that
+     * a texture the render thread draws a page into is the shell's to draw by its name (texture_frame's share_handle: the
+     * texture's name, a GLuint as a pointer). NULL: none yet, or the shell cannot share; the WebView's context is then made
+     * without one, and the shell's may be made with the WebView's (mg_java_webview_context). Where this is NULL the WebView's
+     * pictures reach the shell as EGL shares them (EGL_ANGLE_surface_d3d_texture_2d_share_handle), as before.
+     */
+    void *(MEGLER_CB *gl_share_context)(void *user);
+    /* Optional: a font out of bytes that stay (see TEXT above). */
+    void *(MEGLER_CB *typeface_from_kept)(void *user, const void *data, size_t size);
 } megler_gfx_host;
 
 /*
@@ -3152,6 +3166,12 @@ MEGLER_API void megler_start_activity(const char *activity_class);
 enum { MEGLER_COMPILED = 0, MEGLER_COMPILED_ALREADY = 1, MEGLER_COMPILE_FAILED = 2, MEGLER_COMPILE_NONE = 3 };
 typedef void (MEGLER_CB *megler_compiled_fn)(void *user, int result, const char *said);
 MEGLER_API void megler_compile_ahead_only(megler_compiled_fn done, void *user);
+/*
+ * What such a compile leaves out, said before the app is started: what every app has, Google Play services' code, where no app's compile has made it yet -- for one of two that a
+ * shell has done at once: both would write the same files; and the look into memory at what it made, for the app's start -- where others are to follow, and no app is opened.
+ */
+enum { MEGLER_COMPILE_NOT_SHARED = 1, MEGLER_COMPILE_NOT_IN_MEMORY = 2 };
+MEGLER_API void megler_compile_leaves_out(unsigned what);
 /*
  * How far that compile is, in thousandths of its work, for who waits for it to be told: from 0 as it begins, as dex2oat's
  * threads go over the app's classes; never less than said before. -1 where nothing compiles: before, after, or where there is

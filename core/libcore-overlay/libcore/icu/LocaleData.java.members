@@ -1,0 +1,127 @@
+
+    /*
+     * Megler: a locale's data as an earlier start of the app had it made, read out of a file of some 3 KB. Android has it made of ICU's bundles once, in its zygote, for every app; here every app's start is a start of the runtime too, and the
+     * three locales of this class's initializer took 0.2 to 0.35 s of the BlackBerry Leap's processor at each, for some apps on their main thread, whose first number was formatted before Megler's thread had them (megler.Preload).
+     *
+     * The folder is in the app's own code_cache, its name a sum of ICU's data's; the runtime names it as it starts (MEGLER_LOCALE_DATA in the environment, core/src/artvm/mg_artvm.c), and it is there no more once it is read here. Without it all
+     * is as on Android. The files go round java.io, which would tell an app's StrictMode of a read from the disk on its main thread.
+     */
+    private static final int MEGLER_FORM = 1;
+    private static String meglerFolder() {
+        final String folder = libcore.io.Libcore.rawOs.getenv("MEGLER_LOCALE_DATA");
+        if (folder != null) try { libcore.io.Libcore.rawOs.unsetenv("MEGLER_LOCALE_DATA"); } catch (android.system.ErrnoException e) { /* it stays, then */ }
+        return folder;
+    }
+    static LocaleData meglerKept(String tag) {
+        if (meglerFolder == null) return null;
+        java.io.FileDescriptor f = null;
+        try {
+            f = libcore.io.Libcore.rawOs.open(meglerFolder + "/" + tag, android.system.OsConstants.O_RDONLY, 0);
+            final byte[] b = new byte[32768];
+            int n = 0;
+            for (int got; n < b.length && (got = libcore.io.Libcore.rawOs.read(f, b, n, b.length - n)) > 0; ) n += got;
+            final java.io.DataInputStream in = new java.io.DataInputStream(new java.io.ByteArrayInputStream(b, 0, n));
+            if (in.readInt() != MEGLER_FORM) return null;
+            final LocaleData d = new LocaleData();
+            d.firstDayOfWeek = in.readInt();
+            d.minimalDaysInFirstWeek = in.readInt();
+            d.amPm = meglerList(in);
+            d.eras = meglerList(in);
+            d.longMonthNames = meglerList(in);
+            d.shortMonthNames = meglerList(in);
+            d.tinyMonthNames = meglerList(in);
+            d.longStandAloneMonthNames = meglerList(in);
+            d.shortStandAloneMonthNames = meglerList(in);
+            d.tinyStandAloneMonthNames = meglerList(in);
+            d.longWeekdayNames = meglerList(in);
+            d.shortWeekdayNames = meglerList(in);
+            d.tinyWeekdayNames = meglerList(in);
+            d.longStandAloneWeekdayNames = meglerList(in);
+            d.shortStandAloneWeekdayNames = meglerList(in);
+            d.tinyStandAloneWeekdayNames = meglerList(in);
+            d.yesterday = meglerText(in);
+            d.today = meglerText(in);
+            d.tomorrow = meglerText(in);
+            d.fullTimeFormat = meglerText(in);
+            d.longTimeFormat = meglerText(in);
+            d.mediumTimeFormat = meglerText(in);
+            d.shortTimeFormat = meglerText(in);
+            d.fullDateFormat = meglerText(in);
+            d.longDateFormat = meglerText(in);
+            d.mediumDateFormat = meglerText(in);
+            d.shortDateFormat = meglerText(in);
+            d.narrowAm = meglerText(in);
+            d.narrowPm = meglerText(in);
+            d.timeFormat_hm = meglerText(in);
+            d.timeFormat_Hm = meglerText(in);
+            d.timeFormat_hms = meglerText(in);
+            d.timeFormat_Hms = meglerText(in);
+            d.percent = meglerText(in);
+            d.perMill = meglerText(in);
+            d.minusSign = meglerText(in);
+            d.exponentSeparator = meglerText(in);
+            d.infinity = meglerText(in);
+            d.NaN = meglerText(in);
+            d.currencySymbol = meglerText(in);
+            d.internationalCurrencySymbol = meglerText(in);
+            d.numberPattern = meglerText(in);
+            d.integerPattern = meglerText(in);
+            d.currencyPattern = meglerText(in);
+            d.percentPattern = meglerText(in);
+            d.zeroDigit = in.readChar();
+            d.decimalSeparator = in.readChar();
+            d.groupingSeparator = in.readChar();
+            d.patternSeparator = in.readChar();
+            d.monetarySeparator = in.readChar();
+            return in.readInt() == ~MEGLER_FORM ? d : null;          // (all of it is there)
+        } catch (android.system.ErrnoException | java.io.IOException | RuntimeException e) {
+            return null;
+        } finally {
+            if (f != null) try { libcore.io.Libcore.rawOs.close(f); } catch (android.system.ErrnoException e) { /* read already */ }
+        }
+    }
+    private static void meglerKeep(String tag, LocaleData d) {
+        if (meglerFolder == null || d.firstDayOfWeek == null || d.minimalDaysInFirstWeek == null) return;
+        final String path = meglerFolder + "/" + tag, part = path + "." + Thread.currentThread().getId() + ".part";
+        try {
+            final java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream(4096);
+            final java.io.DataOutputStream out = new java.io.DataOutputStream(all);
+            out.writeInt(MEGLER_FORM);
+            out.writeInt(d.firstDayOfWeek);
+            out.writeInt(d.minimalDaysInFirstWeek);
+            for (String[] l : new String[][] {
+                d.amPm, d.eras, d.longMonthNames, d.shortMonthNames, d.tinyMonthNames, d.longStandAloneMonthNames, d.shortStandAloneMonthNames,
+                d.tinyStandAloneMonthNames, d.longWeekdayNames, d.shortWeekdayNames, d.tinyWeekdayNames, d.longStandAloneWeekdayNames,
+                d.shortStandAloneWeekdayNames, d.tinyStandAloneWeekdayNames }) {
+                out.writeInt(l == null ? -1 : l.length);
+                if (l != null) for (String s : l) meglerText(out, s);
+            }
+            for (String s : new String[] {
+                d.yesterday, d.today, d.tomorrow, d.fullTimeFormat, d.longTimeFormat, d.mediumTimeFormat, d.shortTimeFormat, d.fullDateFormat,
+                d.longDateFormat, d.mediumDateFormat, d.shortDateFormat, d.narrowAm, d.narrowPm, d.timeFormat_hm, d.timeFormat_Hm, d.timeFormat_hms,
+                d.timeFormat_Hms, d.percent, d.perMill, d.minusSign, d.exponentSeparator, d.infinity, d.NaN, d.currencySymbol,
+                d.internationalCurrencySymbol, d.numberPattern, d.integerPattern, d.currencyPattern, d.percentPattern }) meglerText(out, s);
+            for (char c : new char[] { d.zeroDigit, d.decimalSeparator, d.groupingSeparator, d.patternSeparator, d.monetarySeparator }) out.writeChar(c);
+            out.writeInt(~MEGLER_FORM);
+            final byte[] b = all.toByteArray();
+            final java.io.FileDescriptor f = libcore.io.Libcore.rawOs.open(part, android.system.OsConstants.O_WRONLY | android.system.OsConstants.O_CREAT | android.system.OsConstants.O_TRUNC, 0600);
+            boolean whole;
+            try { whole = libcore.io.Libcore.rawOs.write(f, b, 0, b.length) == b.length; } finally { libcore.io.Libcore.rawOs.close(f); }
+            if (whole) libcore.io.Libcore.rawOs.rename(part, path);
+            else libcore.io.Libcore.rawOs.unlink(part);
+        } catch (android.system.ErrnoException | java.io.IOException e) {
+            // (Made again at the next start, then.)
+        }
+    }
+    private static String meglerText(java.io.DataInputStream in) throws java.io.IOException { return in.readBoolean() ? in.readUTF() : null; }
+    private static void meglerText(java.io.DataOutputStream out, String s) throws java.io.IOException {
+        out.writeBoolean(s != null);
+        if (s != null) out.writeUTF(s);
+    }
+    private static String[] meglerList(java.io.DataInputStream in) throws java.io.IOException {
+        final int n = in.readInt();
+        if (n < 0) return null;
+        final String[] l = new String[n];
+        for (int i = 0; i < n; i++) l[i] = meglerText(in);
+        return l;
+    }

@@ -94,10 +94,10 @@ public final class AssetManager implements AutoCloseable {
         final String n = norm(name);
         if (cookie != PLATFORM && (lib == null || lib == mPackage)) return fontIn(n);
         final int apk = lib == null ? PLATFORM_APK : lib.apk;
-        return megler.FontFace.of(apk + ":" + n, () -> megler.Native.readApkFile(apk, n));
+        return megler.FontFace.ofApk(apk, n, () -> megler.Native.readApkFile(apk, n));
     }
     private megler.FontFace fontIn(String inApk) {
-        return megler.FontFace.of(meglerPackageApk() + ":" + inApk, () -> {
+        return megler.FontFace.ofApk(meglerPackageApk(), inApk, () -> {
             if (mPackage != null) return mPackage.read(inApk);
             final byte[] b = megler.Native.readAsset(inApk.startsWith("assets/") ? inApk.substring(7) : "/" + inApk);
             return b != null ? b : libraryFile(inApk);

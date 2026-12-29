@@ -616,6 +616,8 @@ static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *b
     det = fabs((double)s->m[0] * s->m[4] - (double)s->m[1] * s->m[3]);
     s->sigma = radius > 0 && radius < 1e6 ? (0.57735 * radius + 0.5) * (det > 0 ? sqrt(det) : 1) : 0;
     if (s->sigma > 250) s->sigma = 250;
+    /* (Another's app looked at in the emulator, MG_GFX_NO_BLUR: this kernel over a whole screen takes minutes there, and its main thread waits for the frame.) */
+    if (getenv("MG_GFX_NO_BLUR")) s->sigma = 0;
     if (s->clip[2] > s->clip[0] && s->clip[3] > s->clip[1]) {
         reach = (i32)ceil(3 * s->sigma) + 1;
         s->clip[0] = s->clip[0] > reach ? s->clip[0] - reach : 0;

@@ -403,6 +403,14 @@ public final class Words {
           "Os arquivos enviados a este dispositivo por Bluetooth são recebidos pelo Windows, não pelo Megler: procure-os no Explorador de Arquivos.",
           "Các tệp gửi đến thiết bị này qua Bluetooth do Windows nhận, không phải Megler: hãy tìm chúng trong File Explorer.",
           "通过蓝牙发送到此设备的文件由 Windows 接收，而不是 Megler：请在文件资源管理器中查找。" },
+        { "Files sent to this device over Bluetooth are received by the phone itself, not by Megler: look for them in its own file manager.",
+          "Файлы, отправленные на это устройство по Bluetooth, принимает сам телефон, а не Megler: ищите их в его диспетчере файлов.",
+          "Dateien, die per Bluetooth an dieses Gerät gesendet werden, empfängt das Telefon selbst, nicht Megler: Du findest sie in seinem Dateimanager.",
+          "Los archivos enviados a este dispositivo por Bluetooth los recibe el propio teléfono, no Megler: búscalos en su gestor de archivos.",
+          "Les fichiers envoyés à cet appareil par Bluetooth sont reçus par le téléphone lui-même, pas par Megler : cherchez-les dans son gestionnaire de fichiers.",
+          "Os arquivos enviados a este dispositivo por Bluetooth são recebidos pelo próprio telefone, não pelo Megler: procure-os no gerenciador de arquivos dele.",
+          "Các tệp gửi đến thiết bị này qua Bluetooth do chính điện thoại nhận, không phải Megler: hãy tìm chúng trong trình quản lý tệp của điện thoại.",
+          "通过蓝牙发送到此设备的文件由手机自身接收，而不是 Megler：请在手机自带的文件管理器中查找。" },
         { "Open with", "Открыть с помощью", "Öffnen mit", "Abrir con", "Ouvrir avec", "Abrir com", "Mở bằng", "打开方式" },
         { "Just once", "Только сейчас", "Nur diesmal", "Solo una vez", "Une seule fois", "Só uma vez", "Chỉ một lần", "仅此一次" },
         { "Always", "Всегда", "Immer", "Siempre", "Toujours", "Sempre", "Luôn luôn", "始终" },
@@ -584,11 +592,18 @@ public final class Words {
         String language = Locale.getDefault().getLanguage();
         for (int l = 0; l < LANGUAGES.length; l++) {
             if (!LANGUAGES[l].equals(language)) continue;
-            for (String[] w : ALL) if (w[0].equals(english)) return w[l + 1];
+            for (String[] w : ALL) if (w[0].equals(english)) return here(w[l + 1]);
             android.util.Log.w("Megler", "words: no \"" + english + "\" in the table");
             break;
         }
-        return english;
+        return here(english);
+    }
+
+    /** What the phone's own system is called. The words are written of Windows, and on another system say that one's name in its place ("Windows apps", "BlackBerry apps"). */
+    private static final String SYSTEM = Native.systemName();
+    public static boolean onWindows() { return "Windows".equals(SYSTEM); }
+    public static String here(String text) {
+        return onWindows() || !text.contains("Windows") ? text : text.replace("Windows'", SYSTEM + "'s").replace("Windows", SYSTEM);
     }
 
     /** The same with values put in, numbers as the language writes them. */

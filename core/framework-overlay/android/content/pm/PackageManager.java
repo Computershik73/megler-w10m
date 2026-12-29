@@ -244,7 +244,7 @@ public class PackageManager {
     private static ApplicationInfo windowsBrowser() {
         ApplicationInfo a = new ApplicationInfo();
         a.packageName = a.processName = megler.Resolver.WINDOWS_PACKAGE;
-        a.nonLocalizedLabel = "Windows' browser";
+        a.nonLocalizedLabel = megler.Words.here("Windows' browser");
         a.flags = ApplicationInfo.FLAG_INSTALLED | ApplicationInfo.FLAG_SYSTEM;
         a.enabled = true;
         a.uid = 1000;

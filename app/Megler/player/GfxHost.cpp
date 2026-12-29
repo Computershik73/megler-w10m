@@ -332,6 +332,19 @@ struct Filter {
 };
 
 /// Everything of the host's that outlives a call.
+/// A font file's bytes: the app's, copied, or bytes that stay where they are for the process's life (typeface_from_kept: a view of the file, as a rule).
+struct FontBytes {
+    std::vector<uint8_t> own;
+    const uint8_t* at = nullptr;
+    size_t size = 0;
+    FontBytes(const void* data, size_t n, bool stays) : size(n) {
+        if (!stays) own.assign(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + n);
+        at = stays ? static_cast<const uint8_t*>(data) : own.data();
+    }
+    FontBytes(const FontBytes&) = delete;
+    FontBytes& operator=(const FontBytes&) = delete;
+};
+
 struct State {
     // The log.
     std::mutex logMutex;
@@ -500,7 +513,7 @@ struct State {
     std::mutex fontMutex;
     bool fontLoadersRegistered = false;
     uint64_t nextFontKey = 1;
-    std::unordered_map<uint64_t, std::shared_ptr<std::vector<uint8_t>>> fontData;
+    std::unordered_map<uint64_t, std::shared_ptr<const FontBytes>> fontData;
 
     // Android's own fonts (GfxHost::setFontFolder): a collection for each of Android's families, made when first asked for.
     struct AndroidFamily {
@@ -7781,7 +7794,7 @@ std::wstring systemFamily(const char* family, int generic) {
 /// as the process does (typefaces are never freed).
 class MemoryFontStream final : public IDWriteFontFileStream, public Counted {
 public:
-    explicit MemoryFontStream(std::shared_ptr<std::vector<uint8_t>> data) : data_(std::move(data)) {}
+    explicit MemoryFontStream(std::shared_ptr<const FontBytes> data) : data_(std::move(data)) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         if (!out) return E_POINTER;
         if (iid == __uuidof(IUnknown) || iid == __uuidof(IDWriteFontFileStream)) {
@@ -7796,16 +7809,16 @@ public:
     ULONG STDMETHODCALLTYPE Release() override { return release(); }
     HRESULT STDMETHODCALLTYPE ReadFileFragment(const void** start, UINT64 offset, UINT64 size, void** context) override {
         if (context) *context = nullptr;
-        if (!start || offset > data_->size() || size > data_->size() - offset) {
+        if (!start || offset > data_->size || size > data_->size - offset) {
             if (start) *start = nullptr;
             return E_FAIL;
         }
-        *start = data_->data() + size_t(offset);
+        *start = data_->at + size_t(offset);
         return S_OK;
     }
     void STDMETHODCALLTYPE ReleaseFileFragment(void*) override {}
     HRESULT STDMETHODCALLTYPE GetFileSize(UINT64* size) override {
-        *size = data_->size();
+        *size = data_->size;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetLastWriteTime(UINT64* time) override {
@@ -7814,7 +7827,7 @@ public:
     }
 
 private:
-    std::shared_ptr<std::vector<uint8_t>> data_;
+    std::shared_ptr<const FontBytes> data_;
 };
 
 /// A font file's key here is the number its bytes were kept under.
@@ -7838,7 +7851,7 @@ public:
         if (!key || keySize != sizeof(uint64_t)) return E_INVALIDARG;
         uint64_t number;
         memcpy(&number, key, sizeof(number));
-        std::shared_ptr<std::vector<uint8_t>> data;
+        std::shared_ptr<const FontBytes> data;
         {
             State& s = G();
             std::lock_guard<std::mutex> lock(s.fontMutex);
@@ -9091,9 +9104,9 @@ void* typefaceDerive(void*, void* typeface, int weight, bool italic) {
     return made;
 }
 
-void* typefaceFromData(void*, const void* data, size_t size) {
+void* typefaceOf(const char* what, const void* data, size_t size, bool stays) {
     Typeface* made = nullptr;
-    guarded("typeface_from_data", [&] {
+    guarded(what, [&] {
         if (!started() || !data || size < 12 || size > 0x7fffffffu) return;
         State& s = G();
         uint64_t key;
@@ -9109,8 +9122,8 @@ void* typefaceFromData(void*, const void* data, size_t size) {
                 s.fontLoadersRegistered = true;
             }
             key = s.nextFontKey++;
-            // (The bytes are the app's: this is the copy.)
-            s.fontData.emplace(key, std::make_shared<std::vector<uint8_t>>(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size));
+            // (The bytes are the app's, and copied here, but where they stay.)
+            s.fontData.emplace(key, std::make_shared<const FontBytes>(data, size, stays));
         }
         auto forget = [&] {
             std::lock_guard<std::mutex> lock(s.fontMutex);
@@ -9161,6 +9174,8 @@ void* typefaceFromData(void*, const void* data, size_t size) {
     });
     return made;
 }
+void* typefaceFromData(void*, const void* data, size_t size) { return typefaceOf("typeface_from_data", data, size, false); }
+void* typefaceFromKept(void*, const void* data, size_t size) { return typefaceOf("typeface_from_kept", data, size, true); }
 
 // MARK: megler_gfx_host: image files
 
@@ -10483,6 +10498,7 @@ megler_gfx_host GfxHost::callbacks() {
     host.typeface_create = &typefaceCreate;
     host.typeface_derive = &typefaceDerive;
     host.typeface_from_data = &typefaceFromData;
+    host.typeface_from_kept = &typefaceFromKept;
     host.shader_linear = &shaderLinear;
     host.shader_radial = &shaderRadial;
     host.shader_sweep = &shaderSweep;

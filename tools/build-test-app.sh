@@ -90,6 +90,13 @@ FORCE=0
 m() { cygpath -m "$1"; }
 mkdir -p "$OUT"
 
+# A font for the data app's resources, large enough to be kept inflated (step font-of-apk): the SDK's Roboto, not kept in this repository.
+ROBOTO="$ROOT/core/tests/app/data/res/font/roboto.ttf"
+if [ ! -f "$ROBOTO" ]; then
+  mkdir -p "$(dirname "$ROBOTO")"
+  cp "$SDK/platforms/android-29/data/fonts/Roboto-Regular.ttf" "$ROBOTO"
+fi
+
 MARK="$ROOT/core/tests/app/hello/res/drawable/mark.png"
 if [ ! -f "$MARK" ]; then
   python - "$(m "$MARK")" <<'EOF'

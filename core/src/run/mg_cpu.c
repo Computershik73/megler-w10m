@@ -104,6 +104,7 @@ static mg_lock g_work = MG_LOCK_INIT;
 static struct {
     volatile i32 state;                /* 0 not started, 1 running, 2 off */
     bool dense;
+    bool starting;                     /* the flag trace-start: the busiest threads up to the first frame, and the files' calls one by one */
     u64 period_ns, window_ns;
     mg_thread *self;
     bool seeding;                      /* the first pass: what threads used before the profile began is not counted */
@@ -1336,6 +1337,30 @@ static void files_say(const char *what, struct files_seen *last)
     *last = now;
 }
 
+/* The files' calls one by one, with their threads (the flag trace-start). */
+typedef struct named { u32 id, n; char name[24]; } named;
+static void MG_HOSTCB thread_named(mg_thread *t, void *user)
+{
+    named *all = (named *)user;
+    if (all->n >= 200) return;
+    all[++all->n].id = mg_thread_number(t);
+    snprintf(all[all->n].name, sizeof(all->name), "%s", mg_thread_name(t));
+}
+
+static void calls_say(void)
+{
+    named *all;
+    char line[200];
+    u32 i, k, id;
+    if (!mg_host_call_kept(0, &id, line, sizeof(line)) || !(all = (named *)calloc(201, sizeof(*all)))) return;
+    mg_thread_each(thread_named, all);
+    for (i = 0; mg_host_call_kept(i, &id, line, sizeof(line)); i++) {
+        for (k = 1; k <= all->n && all[k].id != id; k++) {}
+        mg_info("files: thread %u (%s) %s", (unsigned)id, k <= all->n ? all[k].name : "one that is no more, or not started here", line);
+    }
+    free(all);
+}
+
 /* What the app's databases read, wrote and waited for the disk for since they were last said. */
 static void databases_say(void)
 {
@@ -1466,7 +1491,7 @@ void mg_cpu_mark(int step)
      * The first frame: the time to it, its steps, the main thread's processor time from AppRunner.run on, and the process's
      * time split as the windows' are, from the session's start.
      */
-    account_all(false);
+    account_all(C.starting);
     mg_lock_acquire(&g_lock);
     C.start = C.run;
     mg_lock_release(&g_lock);
@@ -1493,6 +1518,10 @@ void mg_cpu_mark(int step)
         mg_info("cpu: startup's time, the process %.2f s of processor time to the first frame: %s", (double)proc / 1e9, text);
     }
     files_say(" up to the first frame", &C.files_began);
+    if (C.starting) {
+        say_threads(C.mark_at[step]);
+        calls_say();
+    }
     faults_say(" up to the first frame", &C.faults_began, C.mark_at[step]);
     memory_calls_say(" up to the first frame", C.memory_began);
 #if defined(__QNXNTO__)
@@ -1619,6 +1648,7 @@ void mg_cpu_start(void)
     C.began = mg_time_monotonic_ns();
     C.proc_began = mg_process_cpu_ns();
     files_seen(&C.files_began);
+    if ((C.starting = mg_flag("trace-start")) != false) mg_host_calls_keep(6000);
     C.files = C.files_began;
     C.faults = C.faults_began = mg_mem_page_faults();
     mg_host_memory_costs(C.memory_began);

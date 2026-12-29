@@ -1113,12 +1113,22 @@ public final class ViewRoot implements ViewParent {
             if (shown == roots) shown = new ArrayList<>(roots);
             shown.remove(r);
         }
-        if (!any) { Native.frameMark(3, 0); return; }
+        if (!any) { Native.frameMark(3, 0); firstFramePast(); return; }
         Native.frameMark(2, 0);
         drawAll(shown);
         for (ViewRoot r : shown) if (!r.mRemoved) r.mObserver.dispatchOnDraw();
         Native.frameMark(3, sRedrawn);
+        if (!roots.isEmpty()) firstFramePast();
     }
+    /* A window of the app's has been laid out, and drawn or held back by the app: what waited for that on the main thread goes on (megler.Later). */
+    private static boolean sFramePast;
+    private static void firstFramePast() {
+        if (sFramePast) return;
+        sFramePast = true;
+        Later.framePassed();
+    }
+    /** Whether a frame is to come that has something to draw. */
+    static boolean awaitsFrame() { return sScheduled && !sHostHidden && !sRoots.isEmpty(); }
 
     /*
      * The layout transitions whose views were moved by the layout that is to be drawn (LayoutTransition, by way of ViewGroup.requestTransitionStart): they

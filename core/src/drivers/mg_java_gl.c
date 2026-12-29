@@ -2543,6 +2543,11 @@ bool mg_java_gl_share_frame(void *display, void *pbuffer, mg_java_gl_share *shar
 
 bool mg_java_gl_shares_frames(void) { return g_shell && g_shell->texture_frame && g_shell->draw_texture && egl_ready() && E.share; }
 
+bool mg_java_gl_shares_textures(void)
+{
+    return g_shell && g_shell->texture_frame && g_shell->draw_texture && g_shell->gl_share_context && egl_ready();
+}
+
 void mg_java_gl_share_gone(int id)
 {
     if (id > 0 && g_shell && g_shell->texture_frame) g_shell->texture_frame(g_shell->user, id, NULL, 0, 0);

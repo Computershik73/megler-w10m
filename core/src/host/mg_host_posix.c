@@ -2503,12 +2503,15 @@ static void suspend_setup(void)
  * priority alone, and sched_yield lets only a thread of this one's priority or higher run: a thread of a lower one, the
  * collector and its helper spinning on both of the Leap's processors, waited -- a stop of Play Store's 445 and 662 ms. So,
  * after a few turns, t is given this thread's priority while it is waited for, and this one sleeps a little between looks.
+ *
+ * It is given back what it had only if it still has what it was given: let go, it runs on above this thread, and may have been put elsewhere by then, by itself or
+ * by another -- which would be undone for good, for a thread that asks for the level it has already is not given it again (prio_set).
  */
 static void flag_wait(mg_thread *t, int want)
 {
     int spins = 0;
 #if defined(__QNXNTO__)
-    struct sched_param was, mine;
+    struct sched_param was, mine, up;
     int policy = 0, mine_policy;
     bool boosted = false;
 #endif
@@ -2521,7 +2524,6 @@ static void flag_wait(mg_thread *t, int want)
         if (spins == 64 && pthread_getschedparam(t->t, &policy, &was) == 0 && pthread_getschedparam(pthread_self(), &mine_policy, &mine) == 0 &&
             was.sched_curpriority <= mine.sched_curpriority) {
             /* (By what each stands at now, a thread out of its budget at the lower of its two; and above this one, not in its line.) */
-            struct sched_param up;
             memset(&up, 0, sizeof(up));
             up.sched_priority = mine.sched_curpriority + 1;
             boosted = pthread_setschedparam(t->t, SCHED_RR, &up) == 0;
@@ -2535,7 +2537,11 @@ static void flag_wait(mg_thread *t, int want)
 #endif
     }
 #if defined(__QNXNTO__)
-    if (boosted) pthread_setschedparam(t->t, policy, &was);
+    if (boosted) {
+        struct sched_param is;
+        int its;
+        if (pthread_getschedparam(t->t, &its, &is) == 0 && its == SCHED_RR && is.sched_priority == up.sched_priority) pthread_setschedparam(t->t, policy, &was);
+    }
 #endif
 }
 
@@ -5056,13 +5062,10 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     dev_t dev = 0;
     ino_t ino = 0;
     /* (What the file is, of a folder known by heart: the open need not ask it again. An empty one may be a pipe.) */
-    if (!mg_path_is_foreign(path) && !(flags & (MG_O_CREATE | MG_O_TRUNC)) && mg_known_root(path)) {
+    if (!mg_path_is_foreign(path) && !(flags & (MG_O_CREATE | MG_O_TRUNC))) {
         mg_stat st;
-        int why = MG_E_OK;
-        u32 asked = 0;
-        const u32 before = mg_known_ticket(path);
-        heard = mg_known_stat(path, &st, &why, &asked) == 1 && !st.is_dir && st.size && st.id;
-        if (heard) id = st.id, ino = (ino_t)st.id, ticket = before;
+        heard = mg_known_here(path, &st, &ticket) && !st.is_dir && st.size && st.id;
+        if (heard) id = st.id, ino = (ino_t)st.id;
     }
     if (!mg_path_is_foreign(path)) {
         const int known = (flags & MG_O_WRITE) && !(flags & MG_O_CREATE) ? mg_known_open(path) : MG_E_OK;      /* (to be read: asked above) */
@@ -5093,7 +5096,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         if (fd < 0) {
             SET_ERR();
 #if defined(__QNXNTO__)
-            mg_known_refused(path, err_of(errno));
+            mg_known_refused(path, err_of(errno), ticket);
 #endif
             return NULL;
         }
@@ -6221,11 +6224,11 @@ static bool path_stat_now(const char *path, mg_stat *st, int *err)
         const int known = mg_known_stat(path, st, err, &ticket);
         if (known >= 0) return known == 1;
     }
-    const bool keep = ours && strlen(path) < sizeof(g_stat_kept[0].path);
-    if (keep) {
+    /* (Not in a folder known by heart: there the changes of Megler's other processes are heard of, and what this one alone keeps of a path may be of before one.) */
+    const bool keep = ours && !mg_known_root(path) && strlen(path) < sizeof(g_stat_kept[0].path);
+    if (ours) {
         int kerr = 0;
-        h = path_hash(path);
-        if (stat_look(path, h, st, &kerr, &kept_ok)) {
+        if (keep && stat_look(path, h = path_hash(path), st, &kerr, &kept_ok)) {
             if (!kept_ok && err) *err = kerr;
             return kept_ok;
         }
@@ -6240,12 +6243,12 @@ static bool path_stat_now(const char *path, mg_stat *st, int *err)
         }
         if (r != 0) {
             if (err) *err = e;
-            stat_keep(path, h, gen, at, false, NULL, e);
+            if (keep) stat_keep(path, h, gen, at, false, NULL, e);
             mg_known_told(path, ticket, false, NULL, e);
             return false;
         }
         fill_stat(&s, st);
-        stat_keep(path, h, gen, at, true, st, 0);
+        if (keep) stat_keep(path, h, gen, at, true, st, 0);
         mg_known_told(path, ticket, true, st, 0);
         return true;
     }
@@ -6368,10 +6371,12 @@ static bool path_set_times_now(const char *path, i64 atime_ns, i64 mtime_ns, int
 bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 {
     bool ok;
+    int why = MG_E_OK;
     HELD_FIRST();
-    ok = path_set_times_now(path, atime_ns, mtime_ns, err);
+    ok = path_set_times_now(path, atime_ns, mtime_ns, &why);
+    if (err && !ok) *err = why;
     stat_changed(path);
-    KNOWN(mg_known_ask(path));
+    KNOWN(ok ? mg_known_ask(path) : mg_known_refused(path, why, 0));
     return ok;
 }
 
@@ -6389,7 +6394,7 @@ bool mg_path_mkdir(const char *path, int *err)
     if (ok) stat_changed(path);
     else if (err) *err = why;
     if (why == MG_E_EXIST) stat_there(path);
-    KNOWN(ok ? mg_known_made_dir(path) : mg_known_refused(path, why));
+    KNOWN(ok ? mg_known_made_dir(path) : mg_known_refused(path, why, 0));
     return ok;
 }
 
@@ -6421,7 +6426,7 @@ bool mg_raw_path_remove(const char *path, int *err)
     ok = path_remove_now(path, &why);
     if (!ok && err) *err = why;
     stat_changed(path);
-    KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why));
+    KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why, 0));
     return ok;
 }
 
@@ -6443,7 +6448,7 @@ bool mg_path_rmdir(const char *path, int *err)
     bool ok = path_rmdir_now(path, &why);
     if (!ok && err) *err = why;
     stat_changed(path);
-    KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why));
+    KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why, 0));
     return ok;
 }
 
@@ -6491,8 +6496,8 @@ bool mg_raw_path_rename(const char *from, const char *to, int *err)
         written_moved(from, to);
         mg_known_moved(from, to);
     } else {
-        mg_known_refused(from, why);
-        mg_known_refused(to, why);
+        mg_known_refused(from, why, 0);
+        mg_known_refused(to, why, 0);
     }
     /* (A folder: all that is in it has another path now.) */
     if (ok && (!mg_raw_path_stat(to, &st, NULL) || st.is_dir)) stat_forget_all();
@@ -6516,9 +6521,11 @@ static bool path_set_writable_now(const char *path, bool writable, int *err)
 
 bool mg_path_set_writable(const char *path, bool writable, int *err)
 {
-    bool ok = path_set_writable_now(path, writable, err);
+    int why = MG_E_OK;
+    const bool ok = path_set_writable_now(path, writable, &why);
+    if (err && !ok) *err = why;
     stat_changed(path);
-    KNOWN(mg_known_ask(path));
+    KNOWN(ok ? mg_known_ask(path) : mg_known_refused(path, why, 0));
     return ok;
 }
 

@@ -65,7 +65,7 @@ public final class Speech {
     private static final String TAG = "MeglerSpeech";
     /** The engine's package, as TextToSpeech and the package manager name it. */
     public static final String PACKAGE = "megler.speech";
-    static final String LABEL = "Windows' speech";
+    static final String LABEL = Words.here("Windows' speech");
     static final String SERVICE = Engine.class.getName();
     /* Its activities, as the package manager tells of them (request answers them). */
     private static final String CHECK = "megler.speech.CheckVoiceData", INSTALL = "megler.speech.InstallVoiceData", SAMPLE = "megler.speech.GetSampleText";

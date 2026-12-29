@@ -21,6 +21,10 @@ public final class FontFace {
     private ByteBuffer mHeld;                                           /* else its bytes, the app's or a view of the file, until the shell has them */
     private java.lang.ref.SoftReference<byte[]> mLast;                  /* (those last asked for: its face is most often made next) */
     private final String mFile;
+    /* An APK's file: the APK's number and its name there (ofApk), as long as its bytes are not known to be had only one by one. The core keeps those of a big one, inflated once for all starts. */
+    private int mApk;
+    private String mInApk;
+    private boolean mKept;
     private long mFace;
     private boolean mRead, mFont, mItalic, mStuck;
     private int mWeight = 400, mFonts = 1;
@@ -44,6 +48,24 @@ public final class FontFace {
             if (f == null) sAll.put(key, f = new FontFace(key, bytes, held, file));
             return f;
         }
+    }
+    /**
+     * A font file of an APK's, an asset or a resource. A big one is inflated once and kept in the app's code_cache for its next starts (Gfx.fontOfApk), and read where it is kept; `bytes` where
+     * there is none such.
+     */
+    public static FontFace ofApk(int apk, String inApk, Supplier<byte[]> bytes) {
+        final FontFace f = of(apk + ":" + inApk, bytes);
+        synchronized (f) { if (!f.mRead && f.mInApk == null) { f.mApk = apk; f.mInApk = inApk; } }
+        return f;
+    }
+    private synchronized void keep() {
+        if (mInApk == null || mKept) return;
+        int apk = Native.apkFileLength(mApk, mInApk) >= 0 ? mApk : -1;
+        /* (Of the app's own base: a split of its may hold it.) */
+        if (apk < 0 && mApk == 0) for (int k = 2, end = android.content.res.Resources.meglerSplitsEnd(); k < end && apk < 0; k++) if (Native.apkFileLength(k, mInApk) >= 0) apk = k;
+        mHeld = apk < 0 ? null : Gfx.fontOfApk(apk, mInApk);
+        mKept = mHeld != null;
+        if (mKept) mApk = apk; else mInApk = null;
     }
     /** Bytes the app has, and leaves as they are. */
     public static FontFace ofBytes(ByteBuffer all) { return of(sums(all), null, all, null); }
@@ -87,6 +109,7 @@ public final class FontFace {
     public synchronized byte[] bytes() {
         byte[] d = mLast != null ? mLast.get() : null;
         if (d != null) return d;
+        keep();
         if (mHeld != null) {
             d = new byte[mHeld.capacity()];
             final ByteBuffer all = mHeld.duplicate();
@@ -114,11 +137,12 @@ public final class FontFace {
         if ((mAxes.length != 0 || mFonts > 1) && mOf == null) return mFace = placed(0, usual()).face();
         /* (Of a file still at its place the shell reads no more than it draws with, and nothing of it is brought here: Gfx.tfFromFile.) */
         if (mFile != null && same()) mFace = Gfx.tfFromFile(mFile);
+        if (mKept) mFace = Gfx.tfFromApk(mApk, mInApk);
         if (mFace == 0) {
             final byte[] d = bytes();
             if (d != null) mFace = Gfx.tfFromData(d);
         }
-        if (mFace != 0) { mHeld = null; mLast = null; }
+        if (mFace != 0) { if (!mKept) mHeld = null; mLast = null; }
         return mFace;
     }
     private boolean same() {
@@ -195,6 +219,7 @@ public final class FontFace {
     private synchronized void look() {
         if (mRead) return;
         mRead = true;
+        keep();
         final byte[] d = mHeld == null ? bytes() : null;
         final ByteBuffer all = d != null ? ByteBuffer.wrap(d) : mHeld;
         if (all == null) return;

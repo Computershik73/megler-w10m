@@ -1315,6 +1315,12 @@ typedef struct mg_call_cost {
     u64 ns;
 } mg_call_cost;
 MG_HOSTAPI void mg_host_call_costs(mg_call_cost out[MG_CALLS]);
+/*
+ * Each of these calls by itself, from now on, the first `most` of them: when it began, how long it took and what it was about, the `i`th in words, and whose it was, the
+ * mg_thread_self_id of its thread (false: there is none). For the flag trace-start (run/mg_cpu.c), which says them once the app's first frame is there: a line of the log for each would be a write among them.
+ */
+MG_HOSTAPI void mg_host_calls_keep(u32 most);
+MG_HOSTAPI bool mg_host_call_kept(u32 i, u32 *thread, char *out, size_t size);
 /* The files opened most since it was last asked, by folder and ending, `most` of them in words. */
 MG_HOSTAPI void mg_host_opened_most(char *out, size_t size, int most);
 /* And what the memory's calls cost, those of the host's own (Windows; zeros elsewhere): count and time alone. */
@@ -1335,11 +1341,12 @@ MG_HOSTAPI void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]);
 void mg_path_lasting(const char *path);
 /*
  * All that is in the folder `path` is changed by this core's processes alone (an app's own files, the services' shared data), or
- * by nobody (the Android root): it is known by heart once it was asked about first (host/mg_host_known.c), for `keep_ms` until it is
+ * by nobody (the Android root): it is known by heart once a dozen of names in it were asked about (host/mg_host_known.c), for `keep_ms` until it is
  * read anew, 0 for as long as the process runs. Nothing on other hosts. mg_path_known_counts: how many questions were answered so, and how
- * many folders read for them.
+ * many folders read for them. mg_path_known_at: at which question about a folder it is read.
  */
 void mg_path_known(const char *path, u32 keep_ms);
+void mg_path_known_at(u32 asked);
 void mg_path_known_counts(u32 *answered, u32 *listed);
 /* What was written into a shared view of a file (mg_file_map_shared) in [p, p + size) put into the file, where the host does not have it there at once (QNX). */
 void mg_view_write_out(const void *p, size_t size);

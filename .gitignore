@@ -8,3 +8,4 @@
 __pycache__/
 /packages/
 /.vs
+/core/tests/app/data/res/font/roboto.ttf

@@ -103,6 +103,14 @@ typedef struct mg_java_gl_share {
 bool mg_java_gl_share_frame(void *display, void *pbuffer, mg_java_gl_share *share, int id, int width, int height);
 /* Whether the shell keeps pictures so (megler_gfx_host.texture_frame and draw_texture) and EGL shares pbuffers' textures. */
 bool mg_java_gl_shares_frames(void);
+/*
+ * Whether the shell shares textures with the WebView's render thread by name (megler_gfx_host.gl_share_context): the render
+ * thread's context is made with the shell's as share_context (or the shell's with the render thread's, mg_java_webview_context),
+ * and a texture the render thread draws a page into is the shell's to draw by its name (texture_frame's share_handle).
+ */
+bool mg_java_gl_shares_textures(void);
+/* The WebView's render thread's EGL context (drivers/mg_java_webview.c), once it has one; NULL before. */
+void *mg_java_webview_context(void);
 /* The shell's picture of `id` let go. */
 void mg_java_gl_share_gone(int id);
 #if MG_MOBILE_GRAPHICS

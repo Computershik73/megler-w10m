@@ -280,6 +280,8 @@ public class Resources {
     static final int PLATFORM_RESOURCES_SDK = 28;
     /** After the core's number of the app's last split: its splits are APKs 2 on, as many as it is run with (Native.splitPaths). */
     private static int sSplitsEnd = -1;
+    /** The number after the last split's of the app (megler.FontFace). */
+    public static int meglerSplitsEnd() { return splitsEnd(); }
     private static int splitsEnd() {
         if (sSplitsEnd < 0) {
             String[] splits = megler.Native.splitPaths();
@@ -1062,7 +1064,7 @@ public class Resources {
         return new AssetFileDescriptor(path, fd, fdoff & 0xFFFFFFFFFFL, megler.Native.apkFileLength(apk, path));
     }
     /** A font file of the APK that holds resource id: one however often it is asked for, read when it is needed (megler.FontFace). */
-    public megler.FontFace meglerFont(String file, int id) { return megler.FontFace.of(apkOf(id) + ":" + file, () -> meglerFile(file, id)); }
+    public megler.FontFace meglerFont(String file, int id) { return megler.FontFace.ofApk(fileApk(file, id), file, () -> meglerFile(file, id)); }
     public Typeface getFont(int id) {
         HashMap<Integer, Typeface> cache = mResourcesImpl.mFontCache;
         Typeface t = cache.get(id);

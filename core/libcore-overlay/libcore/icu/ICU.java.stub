@@ -1,0 +1,9 @@
+package libcore.icu;
+
+import java.util.Locale;
+
+/** A stand-in for javac (the platform's own class runs): what libcore.icu.LocaleData asks of ICU. */
+public final class ICU {
+    static native boolean initLocaleDataNative(String languageTag, LocaleData result);
+    public static String getBestDateTimePattern(String skeleton, Locale locale) { return null; }
+}

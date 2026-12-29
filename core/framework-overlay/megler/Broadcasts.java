@@ -250,11 +250,26 @@ public final class Broadcasts {
         // its own, as on Android: what goAsync takes, and who sent the broadcast (getSentFromUid) where the sender shared it.
         for (Object[] target : targets) (target[3] != null ? (Handler) target[3] : main).post(() -> {
             if (gone(target)) return;
-            BroadcastReceiver r = (BroadcastReceiver) target[0];
+            BroadcastReceiver r = receiver(target, i);
+            if (r == null) return;
             BroadcastReceiver.PendingResult p = r.meglerBegin(false, 0, null, null, null);
             if (sender != null) p.meglerSentFrom((Integer) sender[0], (String) sender[1]);
             try { r.onReceive((Context) target[2], Processes.forLoader(i, r.getClass().getClassLoader())); } finally { r.meglerEnd(p); }
         });
+    }
+
+    /*
+     * The receiver a broadcast is given to: the one registered, or the manifest's, made now, on the main thread, by the app's component factory, as Android's handleReceiver
+     * makes it. It was made as the broadcast was sent, on the sender's thread. Facebook Lite's factory holds a receiver back until its Application's onCreate has ended;
+     * where its server has the app start quickly, that onCreate runs on a thread of its own, which sends a receiver of the app's own a broadcast: the thread waited for itself and
+     * the main thread for it, and the app stood at its logo from its second start on (compatibility reports #136, #154 and #217; a BlackBerry Passport, 0.1.0.52).
+     * Null where it cannot be made, which is said: nobody hears it then.
+     */
+    private static BroadcastReceiver receiver(Object[] target, Intent i) {
+        if (target[0] instanceof BroadcastReceiver) return (BroadcastReceiver) target[0];
+        final Manifest.Component c = (Manifest.Component) target[0];
+        try { return AppRunner.componentFactory().instantiateReceiver(Splits.loaderOf(c), c.name, i); }
+        catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); return null; }
     }
 
     /*
@@ -316,8 +331,8 @@ public final class Broadcasts {
         final Object[] target = targets.get(at);
         (target[3] != null ? (Handler) target[3] : main).post(() -> {
             // (Unregistered since the broadcast was sent: it goes on to the next, with the result as it stands.)
-            if (gone(target)) { next(targets, at + 1, i, code, data, extras, last, scheduler, ctx, sender); return; }
-            final BroadcastReceiver r = (BroadcastReceiver) target[0];
+            final BroadcastReceiver r = gone(target) ? null : receiver(target, i);
+            if (r == null) { next(targets, at + 1, i, code, data, extras, last, scheduler, ctx, sender); return; }
             final BroadcastReceiver.PendingResult[] mine = new BroadcastReceiver.PendingResult[1];
             mine[0] = r.meglerBegin(true, code, data, extras, () -> {
                 BroadcastReceiver.PendingResult p = mine[0];
@@ -328,7 +343,8 @@ public final class Broadcasts {
         });
     }
 
-    /** The receivers a broadcast reaches, each as {receiver, filter or null, context, handler or null}: registered ones first, by their priority; the manifest's only with `manifest`. */
+    /** The receivers a broadcast reaches, each as {receiver, filter or null, context, handler or null}: registered ones first, by their priority; the manifest's only with `manifest`, as
+     *  their Manifest.Component, each made when the broadcast is given to it (receiver). */
     private static ArrayList<Object[]> targets(Context from, Intent i, String permission, String also, boolean holdsAlso, boolean manifest) {
         final Context ctx = AppRunner.application() != null ? AppRunner.application() : from;
         ArrayList<Object[]> targets = new ArrayList<>();
@@ -353,7 +369,7 @@ public final class Broadcasts {
                 continue;
             }
             // (one of an isolated split's: made by the split's class loader and given the split's context, as handleReceiver does)
-            try { targets.add(new Object[] { AppRunner.componentFactory().instantiateReceiver(Splits.loaderOf(c), c.name, i), null, Splits.contextOf(ctx, c), null }); } catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); }
+            try { targets.add(new Object[] { c, null, Splits.contextOf(ctx, c), null }); } catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); }
         }
         // (A stable sort: the registered ones by their filters' priority, higher first, ahead of the manifest's.)
         java.util.Collections.sort(targets, (a, b) -> Integer.compare(b[1] != null ? ((IntentFilter) b[1]).getPriority() : Integer.MIN_VALUE,

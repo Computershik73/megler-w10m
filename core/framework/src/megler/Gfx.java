@@ -66,6 +66,10 @@ public final class Gfx {
     /** The index'th font of the file at that place of its axes, as an ordinary font file; null where the file is to be drawn as it is (megler.FontFace.at). */
     public static native byte[] tfAt(byte[] font, int index, int[] tags, float[] values);
     public static native long tfFromData(byte[] data);
+    /** A face from a font file of an APK, one for the file, whose bytes are kept inflated for every later start; 0 for a small one, or none. */
+    public static native long tfFromApk(int apk, String path);
+    /** That file's bytes, read where they lie for as long as the process runs; null for a small one, or none. */
+    public static native java.nio.ByteBuffer fontOfApk(int apk, String path);
     /** A face from a font file by its path, through a view of it; 0 where it cannot be read or is no font (mg_java_gfx.c). */
     public static native long tfFromFile(String path);
     public static native int tfWeight(long tf);

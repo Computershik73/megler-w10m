@@ -335,5 +335,93 @@ final class Pictures {
         return b.toString();
     }
     static final String PAGES = "3 300x200 one at a time ffffffff ff28c864; ffffffff ff286e3c ff28814f ffffffff; true 0; 1 200x300 no fourth locked broken";
+    /**
+     * The same by PDFium, which Megler's Android has for a phone whose shell reads no PDF files (megler.Pdfium, tools/build-pdfium.sh; "not here" on a root without it): a square, half a colour over the paper, words in
+     * a font that the file only names, a note with a look of its own, a page that is turned; a file behind a password, and one that is none.
+     */
+    static String pdfium(Activity a) throws Exception {
+        final java.lang.reflect.Method load = Class.forName("megler.Pdfium").getDeclaredMethod("load"), open = Class.forName("megler.Pdf").getMethod("open", int.class, long.class, String.class, int[].class);
+        final java.lang.reflect.Field which = Class.forName("megler.Pdf").getDeclaredField("sPdfium");
+        load.setAccessible(true);
+        which.setAccessible(true);
+        if (!(Boolean) load.invoke(null)) return "not here";
+        final int was = which.getInt(null);
+        which.setInt(null, 1);
+        final StringBuilder b = new StringBuilder();
+        final File f = new File(a.getCacheDir(), "real.pdf");
+        try {
+            final String page = "1 0 0 rg 50 50 100 100 re f /H gs 0 0 1 rg 150 50 50 100 re f /W gs 0 g BT /F 40 Tf 20 160 Td (Megler) Tj ET", turned = "0 1 0 rg 0 0 50 50 re f", note = "0 0.5 0.5 rg 0 0 60 20 re f";
+            write(f, file("<</Type/Catalog/Pages 2 0 R/ViewerPreferences<</PrintScaling/None>>>>", "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 300.5 200.25]/Contents 5 0 R/Annots[7 0 R]/Resources<</Font<</F 6 0 R>>/ExtGState<</H<</ca 0.5>>/W<</ca 1>>>>>>>>",
+                "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/Rotate 90/Contents 8 0 R/Resources<<>>>>", "<</Length " + page.length() + ">>stream\n" + page + "\nendstream",
+                "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>", "<</Type/Annot/Subtype/Square/Rect[220 20 280 40]/F 4/AP<</N 9 0 R>>>>", "<</Length " + turned.length() + ">>stream\n" + turned + "\nendstream",
+                "<</Type/XObject/Subtype/Form/BBox[0 0 60 20]/Length " + note.length() + ">>stream\n" + note + "\nendstream"));
+            try (PdfRenderer r = new PdfRenderer(ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY))) {
+                b.append(r.getPageCount()).append(' ').append(r.shouldScaleForPrinting()).append(' ');
+                try (PdfRenderer.Page p = r.openPage(0)) {
+                    b.append(p.getWidth()).append('x').append(p.getHeight()).append(' ');
+                    final Bitmap to = Bitmap.createBitmap(600, 400, Bitmap.Config.ARGB_8888);
+                    to.eraseColor(Color.WHITE);
+                    p.render(to, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    b.append(near(to, 200, 200, 0xffff0000)).append(near(to, 350, 200, 0xff7f7fff)).append(near(to, 500, 340, 0xff008080)).append(near(to, 20, 390, 0xffffffff)).append(' ');
+                    int dark = 0;
+                    for (int y = 10; y < 90; y++) for (int x = 30; x < 330; x++) if ((to.getPixel(x, y) >> 8 & 255) < 100) dark++;
+                    b.append(dark > 1500 && dark < 5000 ? "words" : "words of " + dark + " dots").append("; ");
+                    // On nothing: what is half there is half there, its colour whole.
+                    to.eraseColor(0);
+                    p.render(to, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    b.append(near(to, 350, 200, 0x800000ff)).append(near(to, 20, 390, 0)).append("; ");
+                    // A part of it ten times as large: the square's corner where it is to be, to a fifth of a point.
+                    to.eraseColor(Color.WHITE);
+                    final Matrix m = new Matrix();
+                    m.setScale(10, 10);
+                    m.postTranslate(-400, -400);
+                    p.render(to, new Rect(50, 50, 350, 350), m, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+                    b.append(near(to, 97, 200, 0xffffffff)).append(near(to, 103, 200, 0xffff0000)).append(near(to, 200, 99, 0xffffffff)).append(near(to, 200, 106, 0xffff0000)).append(near(to, 360, 200, 0xffffffff)).append("; ");
+                }
+                try (PdfRenderer.Page p = r.openPage(1)) {
+                    final Bitmap to = Bitmap.createBitmap(p.getWidth(), p.getHeight(), Bitmap.Config.ARGB_8888);
+                    p.render(to, null, null, PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
+                    b.append(p.getWidth()).append('x').append(p.getHeight()).append(' ').append(near(to, 10, 10, 0xff00ff00)).append(near(to, 90, 190, 0)).append("; ");
+                }
+            }
+            try (FileOutputStream o = new FileOutputStream(f)) { o.write(android.util.Base64.decode(LOCKED, android.util.Base64.DEFAULT)); }
+            try { new PdfRenderer(ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)); } catch (SecurityException e) { b.append("locked "); }
+            try (ParcelFileDescriptor d = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)) {
+                final int[] out = new int[1];
+                final long pdf = (Long) open.invoke(null, d.getFd(), f.length(), "open sesame", out);
+                b.append(pdf != 0 ? out[0] + " by its word " : "its word is not taken ");
+                if (pdf != 0) Class.forName("megler.Pdf").getMethod("close", long.class).invoke(null, pdf);
+            }
+            write(f, "<html>no such file</html>");
+            try { new PdfRenderer(ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)); } catch (IOException e) { b.append("broken"); }
+        } finally {
+            which.setInt(null, was);
+        }
+        return b.toString();
+    }
+    static final String PDFIUM = "2 false 300x200 yyyy words; yy; yyyyy; 100x200 yy; locked 1 by its word broken";
+    private static String near(Bitmap b, int x, int y, int color) {
+        final int c = b.getPixel(x, y);
+        for (int s = 0; s < 32; s += 8) if (Math.abs((c >> s & 255) - (color >> s & 255)) > 2) return "(" + Integer.toHexString(c) + " for " + Integer.toHexString(color) + ")";
+        return "y";
+    }
+    /** A PDF file of these objects, the first its catalog, with its table of them. */
+    private static String file(String... objects) {
+        final StringBuilder b = new StringBuilder("%PDF-1.4\n"), table = new StringBuilder("xref\n0 " + (objects.length + 1) + "\n0000000000 65535 f \n");
+        for (int i = 0; i < objects.length; i++) {
+            table.append(String.format(java.util.Locale.ROOT, "%010d 00000 n \n", b.length()));
+            b.append(i + 1).append(" 0 obj").append(objects[i]).append("endobj\n");
+        }
+        final int at = b.length();
+        return b.append(table).append("trailer<</Size ").append(objects.length + 1).append("/Root 1 0 R>>\nstartxref\n").append(at).append("\n%%EOF\n").toString();
+    }
+    /** A page of 100 x 100 points behind the password "open sesame" (the standard security handler, revision 2: RC4 of 40 bits). */
+    private static final String LOCKED = "JVBERi0xLjQKMSAwIG9iajw8L1R5cGUvQ2F0YWxvZy9QYWdlcyAyIDAgUj4+ZW5kb2JqCjIgMCBvYmo8PC9UeXBlL1BhZ2VzL0tpZHNbMyAwIFJdL0NvdW50IDE+PmVuZG9iagozIDAgb2JqPDwvVHlwZS9QYWdlL1BhcmVudCAyIDAgUi9N"
+        + "ZWRpYUJveFswIDAgMTAwIDEwMF0vQ29udGVudHMgNCAwIFIvUmVzb3VyY2VzPDw+Pj4+ZW5kb2JqCjQgMCBvYmo8PC9MZW5ndGggMjU+PnN0cmVhbQqZRC3NHBZeK3UF0JBHDwuihdGzdkDRGawiCmVuZHN0cmVhbWVuZG9iago1IDAgb2Jq"
+        + "PDwvRmlsdGVyL1N0YW5kYXJkL1YgMS9SIDIvUCAtNC9PPDI5NTgxNTA5NjI5MGQ4OWY4ODFhZDg1MDA4NDBiY2E3N2ZhYjllOTAyNzYyMWQxYjBhZjRhNmQ2MjJhNmY5YWY+L1U8OTYzOTBkMjc5ZjI5M2JkOGQyOWVhMGJkNGU2NTFiOGJm"
+        + "OTM3YzI4NmNlYWRjZjViOTU2YTZlMTBjNDQwZjFhYj4+PmVuZG9iagp4cmVmCjAgNgowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAwMDAwMDkgMDAwMDAgbiAKMDAwMDAwMDA1MiAwMDAwMCBuIAowMDAwMDAwMTAxIDAwMDAwIG4gCjAwMDAw"
+        + "MDAxOTMgMDAwMDAgbiAKMDAwMDAwMDI2MyAwMDAwMCBuIAp0cmFpbGVyPDwvU2l6ZSA2L1Jvb3QgMSAwIFIvRW5jcnlwdCA1IDAgUi9JRFs8MDAwMTAyMDMwNDA1MDYwNzA4MDkwYTBiMGMwZDBlMGY+PDAwMDEwMjAzMDQwNTA2MDcwODA5"
+        + "MGEwYjBjMGQwZTBmPl0+PgpzdGFydHhyZWYKNDQ2CiUlRU9GCg==";
     private static void write(File f, String s) throws IOException { try (FileOutputStream o = new FileOutputStream(f)) { o.write(s.getBytes("UTF-8")); } }
 }

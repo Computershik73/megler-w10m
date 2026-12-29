@@ -5,9 +5,14 @@
  * the way through for a user that is not root, its access list with it (probe/userstat.c) --, and while an app starts its
  * threads stand in one queue for the answers: 19 ms each in Play Store's first seven seconds, 221 of them about its own
  * files, half of all the time its threads waited for the disk. But an app's private files are changed by its own process and
- * nobody else, and the Android root's by nobody. So a folder of one declared so (mg_path_known) is listed whole when something in
- * it is asked about first -- one question, each entry's stat comes with it --, and from then on what is in it, and what is
+ * nobody else, and the Android root's by nobody. So a folder of one declared so (mg_path_known) is listed whole when a dozen of
+ * names in it were asked about -- one question, each entry's stat comes with it --, and from then on what is in it, and what is
  * not, is answered from here.
+ *
+ * Until then each name is a question of its own, whose answer is kept, and nothing is known of the others (part). A listing takes
+ * half a millisecond an entry, a question one to two: read at the first, a folder of Google Play services' with 332 files held the
+ * main thread of every app that uses them for 0.2 s, for two names in it, and all the listings together were half a second of the
+ * three to Play Store's first frame (the flag trace-start says each; known-folders-at-<n>: read at another question, 0 the first).
  *
  * What this process changes mg_host_posix.c says as it does it. An entry's stat is what the system gave: the listing, the fstat
  * every open makes anyway and one at the close of a file that was written, or a question by its path where it was changed and
@@ -30,10 +35,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { GONE, ASK, KNOWN };
+/* What is known of an entry: that there is none; that there is one, which was changed since; how it is; nothing, it is being asked (in a folder that is not read). */
+enum { GONE, ASK, KNOWN, UNSURE };
 typedef struct entry {
     u32 hash, name;                    /* its name, and where that is in the folder's `names` */
-    u32 changes;                       /* how often it was changed: an answer of before a change is of the entry as it was */
+    u32 changes;                       /* the number of what was said of it last (g_said), 0 before anything was: an answer of before a change is of the entry as it was */
     u8 state;
     mg_stat st;
 } entry;
@@ -46,7 +52,11 @@ typedef struct folder {
     int err;                           /* MG_E_OK; else why nothing is in it: MG_E_NOENT, MG_E_NOTDIR */
     bool reading;                      /* a thread lists it now: who asks meanwhile waits, who changes something in it says so here */
     bool dropped;                      /* taken out of the table meanwhile: that thread frees it */
-    bool big;                          /* more in it than is kept: each question is the system's */
+    bool big;                          /* more in it than is kept, as it is read */
+    bool part;                         /* not read: `e` has what was asked about by itself, and of a name that is not among them nothing is known */
+    bool never;                        /* ... nor will it be: it is a big one */
+    u32 asked;                         /* ... the names the system was asked about so far */
+    u32 serial;                        /* this record of it, no other (g_said): what was seen before there was one says nothing of a name it has not (mg_known_ticket) */
     entry *e;
     u32 n, cap, gone;
     u32 *slot, slots;                  /* the entries by their names: a number in `e` and one, 0 free */
@@ -73,7 +83,8 @@ static volatile int g_nroots;
 static volatile bool g_off, g_shared;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_read = PTHREAD_COND_INITIALIZER;
-static u32 g_answered, g_listed;
+static u32 g_answered, g_listed, g_said;
+static u32 g_read_at = 12;             /* the question about a folder at which it is read whole: by the starts of Play Store and Reddit 10 to 20 cost the least */
 
 static u32 hash_of(const char *p, size_t n)
 {
@@ -166,6 +177,8 @@ void mg_path_known(const char *path, u32 keep_ms)
     pthread_mutex_unlock(&g_lock);
 }
 
+void mg_path_known_at(u32 asked) { g_read_at = asked; }
+
 void mg_path_known_counts(u32 *answered, u32 *listed)
 {
     *answered = g_answered;
@@ -212,6 +225,7 @@ static void entries_free(folder *d)
     d->slot = NULL;
     d->names = NULL;
     d->n = d->cap = d->gone = d->slots = d->nnames = d->cnames = 0;
+    d->serial = ++g_said;              /* (that it has not a name says no longer that nothing was said of it) */
 }
 
 /* The entries that are gone taken out: an app that writes a file under a new name each time leaves one behind each time. */
@@ -234,6 +248,7 @@ static void entries_squeeze(folder *d)
     d->nnames = at;
     d->n = n;
     d->gone = 0;
+    d->serial = ++g_said;
     slots_make(d, d->slots);
 }
 
@@ -275,12 +290,14 @@ static entry *entry_put(folder *d, const char *name, u32 h)
     return e;
 }
 
+/* mg_known_ticket's for a name its folder's record does not have: this bit and the record's number. */
+#define NOT_HERE 0x80000000u
 static void entry_set(folder *d, entry *e, int state, const mg_stat *st)
 {
     if (e->state == GONE && state != GONE) d->gone--;
     if (e->state != GONE && state == GONE) d->gone++;
     e->state = (u8)state;
-    e->changes++;
+    e->changes = ++g_said & ~NOT_HERE;
     if (st) e->st = *st;
 }
 
@@ -376,11 +393,26 @@ static bool read_entry(const char *name, const mg_stat *st, void *ctx)
     return more;
 }
 
+static folder *above(const char *path, const char **name);
+
+/* Whether a folder is not there, by what is known of the one it lies in. */
+static bool nowhere(const char *path)
+{
+    const char *name;
+    const folder *d = above(path, &name);
+    const entry *e;
+    if (!d || d->reading || mg_time_monotonic_ns() - d->at > g_roots[d->root].keep_ns) return false;
+    if (d->err) return d->err == MG_E_NOENT;
+    e = entry_of(d, name, hash_of(name, strlen(name)));
+    return e ? e->state == GONE : !d->part;
+}
+
 /*
- * The folder a path of `root`'s names (its first `len` bytes), read where it is not here yet or was too long ago (`read`); NULL
- * where the system is to be asked, or nothing is known of it. The lock is let go of while it is read.
+ * The folder a path of `root`'s names (its first `len` bytes): AS_IT_IS, what is here of it, NULL if nothing; BEGUN, a record of it, if one that knows nothing yet; WHOLE, all
+ * that is in it, read where it was not yet or too long ago (but `part` still where there is too much, or NULL where the system is to be asked). The lock is let go of while it is read.
  */
-static folder *folder_of(const char *path, size_t len, int root, bool read)
+enum { AS_IT_IS, BEGUN, WHOLE };
+static folder *folder_of(const char *path, size_t len, int root, int want)
 {
     const u32 h = hash_of(path, len);
     folder **p, *d;
@@ -389,15 +421,14 @@ static folder *folder_of(const char *path, size_t len, int root, bool read)
         p = folder_at(path, len, h);
         d = *p;
         if (!d || !d->reading) break;
-        if (!read) return d;
+        if (want == AS_IT_IS) return d;
         pthread_cond_wait(&g_read, &g_lock);
     }
-    if (d && mg_time_monotonic_ns() - d->at > g_roots[root].keep_ns) {
-        if (!read) return d;           /* (what is said of it now is kept with the rest until it is read anew) */
+    if (d && want != AS_IT_IS && (mg_time_monotonic_ns() - d->at > g_roots[root].keep_ns || (want == WHOLE && d->part && !d->never))) {
         folder_drop(p);
         d = NULL;
     }
-    if (d || !read) return d;
+    if (d || want == AS_IT_IS) return d;   /* (too old as it is: what is said of it now is kept with the rest until it is read anew) */
     if (g_kept > KEPT_MOST) {
         int i;
         for (i = 0; i < BUCKETS; i++) while (g_table[i]) folder_drop(&g_table[i]);
@@ -408,10 +439,15 @@ static folder *folder_of(const char *path, size_t len, int root, bool read)
     d->len = len;
     d->hash = h;
     d->root = root;
-    d->reading = true;
+    d->serial = ++g_said;
     d->at = mg_time_monotonic_ns();
+    if (want == BEGUN) {
+        if (nowhere(d->path)) d->err = MG_E_NOENT;
+        else d->part = true;
+    } else d->reading = true;
     d->next = g_table[h % BUCKETS];
     g_table[h % BUCKETS] = d;
+    if (want == BEGUN) return d;
     g_listed++;
     pthread_mutex_unlock(&g_lock);
     dfd = mg_qnx_dir_open(d->path, false, &err);
@@ -420,6 +456,7 @@ static folder *folder_of(const char *path, size_t len, int root, bool read)
         close(dfd);
     }
     pthread_mutex_lock(&g_lock);
+    mg_host_call_listed(d->path, d->at, d->n);
     d->reading = false;
     pthread_cond_broadcast(&g_read);
     if (d->dropped) {
@@ -434,7 +471,11 @@ static folder *folder_of(const char *path, size_t len, int root, bool read)
             return NULL;
         }
     }
-    if (d->big) entries_free(d);
+    if (d->big) {
+        entries_free(d);
+        d->big = false;
+        d->part = d->never = true;
+    }
     return d;
 }
 
@@ -447,7 +488,7 @@ static folder *above(const char *path, const char **name)
     if (root < 0 || !plain(path)) return NULL;
     slash = strrchr(path, '/');
     *name = slash + 1;
-    d = folder_of(path, (size_t)(slash - path), root, false);
+    d = folder_of(path, (size_t)(slash - path), root, AS_IT_IS);
     return d && !d->big ? d : NULL;
 }
 
@@ -482,33 +523,66 @@ static void not_as_it_was(const char *path)
 int mg_known_stat(const char *path, mg_stat *st, int *err, u32 *ticket)
 {
     const int root = g_nroots && !g_off ? root_of(path) : -1;
-    const char *slash;
+    const char *name;
+    size_t len;
     folder *d;
+    u32 h;
     int r = -1;
     *ticket = 0;
     if (root < 0 || !plain(path)) return -1;
-    slash = strrchr(path, '/');
+    name = strrchr(path, '/') + 1;
+    len = (size_t)(name - 1 - path);
+    h = hash_of(name, strlen(name));
     pthread_mutex_lock(&g_lock);
     looked(root);
-    d = folder_of(path, (size_t)(slash - path), root, true);
-    if (d && !d->big) {
+    d = folder_of(path, len, root, g_read_at ? BEGUN : WHOLE);
+    if (d && d->part && !d->never && d->asked + 1 >= g_read_at && !entry_of(d, name, h)) d = folder_of(path, len, root, WHOLE);
+    if (d) {
         if (d->err) {
             if (err) *err = d->err;
             r = 0;
         } else {
-            entry *e = entry_of(d, slash + 1, hash_of(slash + 1, strlen(slash + 1)));
-            if (!e || e->state == GONE) {
+            entry *e = entry_of(d, name, h);
+            if (!e && d->part) {
+                if (d->n >= ENTRIES_MOST) entries_free(d);
+                if ((e = entry_put(d, name, h)) != NULL) entry_set(d, e, UNSURE, NULL);
+                d->asked++;
+                if (e) *ticket = e->changes;
+            } else if (!e || e->state == GONE) {
                 if (err) *err = MG_E_NOENT;
                 r = 0;
             } else if (e->state == KNOWN) {
                 if (st) *st = e->st;
                 r = 1;
-            } else *ticket = e->changes;       /* (1 at least: it was set to ASK) */
+            } else *ticket = e->changes;       /* (not 0: something was said of it) */
         }
         if (r >= 0) g_answered++;
     }
     pthread_mutex_unlock(&g_lock);
     return r;
+}
+
+/* A file that is to be opened, where it is known how it is: no question of it (an open is one anyway), but there is a record of its folder from here on, for what the open says. */
+bool mg_known_here(const char *path, mg_stat *st, u32 *ticket)
+{
+    const int root = g_nroots && !g_off ? root_of(path) : -1;
+    const char *slash;
+    folder *d;
+    entry *e;
+    bool is = false;
+    if (root < 0 || !plain(path)) return false;
+    slash = strrchr(path, '/');
+    pthread_mutex_lock(&g_lock);
+    looked(root);
+    d = folder_of(path, (size_t)(slash - path), root, BEGUN);
+    e = d && !d->err ? entry_of(d, slash + 1, hash_of(slash + 1, strlen(slash + 1))) : NULL;
+    if (e && e->state == KNOWN) {
+        *st = e->st;
+        *ticket = e->changes;
+        is = true;
+    }
+    pthread_mutex_unlock(&g_lock);
+    return is;
 }
 
 void mg_known_told(const char *path, u32 ticket, bool ok, const mg_stat *st, int err)
@@ -521,7 +595,7 @@ void mg_known_told(const char *path, u32 ticket, bool ok, const mg_stat *st, int
     d = above(path, &name);
     e = d ? entry_of(d, name, hash_of(name, strlen(name))) : NULL;
     /* (Changed since it was asked: this answer may be of before.) */
-    if (e && e->state == ASK && e->changes == ticket) {
+    if (e && (e->state == ASK || e->state == UNSURE) && e->changes == ticket) {
         if (ok) entry_set(d, e, KNOWN, st);
         else if (err == MG_E_NOENT) entry_set(d, e, GONE, NULL);
     }
@@ -543,8 +617,8 @@ int mg_known_open(const char *path)
         else if (d->err) r = d->err;
         else {
             e = entry_of(d, name, hash_of(name, strlen(name)));
-            if (!e || e->state == GONE) r = MG_E_NOENT;
-            else if (e->state == KNOWN && e->st.is_dir) r = MG_E_ISDIR;
+            if (e ? e->state == GONE : !d->part) r = MG_E_NOENT;
+            else if (e && e->state == KNOWN && e->st.is_dir) r = MG_E_ISDIR;
         }
         if (r != MG_E_OK) g_answered++;
     }
@@ -568,17 +642,17 @@ int mg_known_list(const char *path, bool self, void (*cb)(const char *name, cons
     if (root < 0) return -1;
     pthread_mutex_lock(&g_lock);
     looked(root);
-    d = folder_of(path, len, root, true);
-    if (d && !d->big && !d->err) {
+    d = folder_of(path, len, root, WHOLE);
+    if (d && !d->part && !d->err) {
         /* (Several changed since: the folder read anew is one question, each of them one of its own.) */
         for (k = 0; k < d->n; k++) asked += d->e[k].state == ASK;
         if (asked > 2) {
             folder_drop(folder_at(path, len, d->hash));
-            d = folder_of(path, len, root, true);
+            d = folder_of(path, len, root, WHOLE);
         }
     }
-    if (!d || d->big || d->err) {
-        const int e = d && !d->big ? d->err : MG_E_OK;
+    if (!d || d->part || d->err) {
+        const int e = d && !d->part ? d->err : MG_E_OK;
         pthread_mutex_unlock(&g_lock);
         if (!e) return -1;
         if (err) *err = e;
@@ -627,9 +701,11 @@ u32 mg_known_ticket(const char *path)
     u32 r;
     if (!g_nroots || g_off || root_of(path) < 0) return 0;
     pthread_mutex_lock(&g_lock);
+    /* (A file another process took away is made anew by what is about to be done with it, and that one has to be told: mg_known_is.) */
+    looked(root_of(path));
     d = above(path, &name);
     e = d ? entry_of(d, name, hash_of(name, strlen(name))) : NULL;
-    r = e ? e->changes : 0;
+    r = e ? e->changes : d ? NOT_HERE | d->serial : 0;
     pthread_mutex_unlock(&g_lock);
     return r;
 }
@@ -645,14 +721,14 @@ void mg_known_is(const char *path, const mg_stat *st, int flags, u32 ticket)
     const char *name;
     folder *d;
     entry *e;
-    bool made = (flags & MG_O_CREATE) != 0;
+    bool made = (flags & MG_O_CREATE) != 0;        /* (it may have been: said so where nothing was known of it) */
     if (!g_nroots || g_off || root_of(path) < 0) return;
     pthread_mutex_lock(&g_lock);
     d = above(path, &name);
     if (d && !d->err && (e = entry_put(d, name, hash_of(name, strlen(name)))) != NULL) {
-        made = e->state == GONE;
+        if (e->changes ? e->state != UNSURE : !d->part && !d->reading) made = e->state == GONE;
         /* (Written by another thread since: how it was when it was opened is how it was.) */
-        if (e->changes != ticket) entry_set(d, e, ASK, st);
+        if ((e->changes ? e->changes : NOT_HERE | d->serial) != ticket) entry_set(d, e, ASK, st);
         else if (e->state != KNOWN || !same(&e->st, st)) entry_set(d, e, KNOWN, st);
         if (made) {
             touched(path);
@@ -696,8 +772,8 @@ void mg_known_ask(const char *path)
     pthread_mutex_unlock(&g_lock);
 }
 
-/* A change that was refused, for a reason that is not what is known: something of the path is not as it is kept here. */
-void mg_known_refused(const char *path, int err)
+/* A change that was refused, or an open (then with the `ticket` of before it), for a reason that is not what is known: something of the path is not as it is kept here. */
+void mg_known_refused(const char *path, int err, u32 ticket)
 {
     const char *name;
     folder *d;
@@ -708,7 +784,12 @@ void mg_known_refused(const char *path, int err)
     e = d ? entry_of(d, name, hash_of(name, strlen(name))) : NULL;
     if (err == MG_E_NOENT) {
         if (e && e->state == KNOWN) entry_set(d, e, ASK, NULL);
-    } else if (d && (err == MG_E_EXIST || err == MG_E_ISDIR || err == MG_E_NOTEMPTY) && (d->err || !e || e->state == GONE)) {
+        else if (e ? e->state == UNSURE && e->changes == ticket : d && !d->err && d->part && ticket == (NOT_HERE | d->serial)) {
+            /* (Nothing was known of it, and now it is that there is none.) */
+            if (!e) d->asked++;
+            if ((e = entry_put(d, name, hash_of(name, strlen(name)))) != NULL) entry_set(d, e, GONE, NULL);
+        }
+    } else if (d && (err == MG_E_EXIST || err == MG_E_ISDIR || err == MG_E_NOTEMPTY) && (d->err || (e ? e->state == GONE : !d->part))) {
         not_as_it_was(d->path);        /* (there is something, and not by this process) */
     }
     pthread_mutex_unlock(&g_lock);
@@ -756,6 +837,7 @@ void mg_known_made_dir(const char *path)
             made->len = len;
             made->hash = hash_of(path, len);
             made->root = root;
+            made->serial = ++g_said;
             made->at = mg_time_monotonic_ns();
             made->next = g_table[made->hash % BUCKETS];
             g_table[made->hash % BUCKETS] = made;

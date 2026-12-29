@@ -522,7 +522,7 @@ public final class PlatformInterfaces {
             Defaults.set(HASH, hash(credential, null));
             Defaults.set(TYPE, Integer.toString(type));
             android.util.Log.i("Megler", "Android's screen lock: a " + (type == 1 ? "pattern" : "password") + ", kept for Android's apps; the phone is locked by Windows");
-            String text = "Megler keeps this screen lock for Android's apps and asks for it before it is changed. It doesn't lock the phone: Windows does, with its own PIN.";
+            String text = Words.here("Megler keeps this screen lock for Android's apps and asks for it before it is changed. It doesn't lock the phone: Windows does, with its own PIN.");
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> android.widget.Toast.makeText(ContextImpl.app(), text, android.widget.Toast.LENGTH_LONG).show());
         }
         public Object checkCredential(String credential, int type, int user, Object progress) { return verify(credential); }

@@ -152,7 +152,7 @@ public final class PhoneSettings {
     /** AlarmManager.setTime or setTimeZone, which Windows keeps to itself: the user told, nothing changed. */
     public static void clockRefused(String what) {
         android.util.Log.w("Megler", "the phone's " + what + " is Windows' own, which an app may not set: not changed");
-        say(ContextImpl.app(), "Windows keeps the phone's " + what + "; an app can't change it.");
+        say(ContextImpl.app(), Words.here("Windows keeps the phone's " + what + "; an app can't change it."));
     }
 
     private static void say(android.content.Context c, String text) {

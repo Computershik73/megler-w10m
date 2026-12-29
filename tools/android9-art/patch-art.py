@@ -4001,7 +4001,7 @@ patch('dex2oat/dex2oat.cc', [
                << times.GetExclusiveTime(i) / MsToNs(100) / 10.0;
       }
     }
-    LOG(INFO) << "dex2oat's stages, in seconds: " << stages.str();
+    LOG(INFO) << "dex2oat's stages, in seconds: " << stages.str() << "; " << timings_->GetTotalNs() / MsToNs(100) / 10.0 << " in all";
 ''', 'after'),
 ])
 
@@ -4722,6 +4722,91 @@ patch('compiler/linker/file_output_stream.cc', [
   return true;  // MEGLER: streamnotsynced -- the file has it all, and so have its views; the disk, once it is closed.
 }
 ''', 'replace'),
+])
+# What dex2oat wrote as an app's OAT file it reads back whole, to say of each method whether the file gives its code as it was made (include/megler/compiled_before.h): Play
+# Store's 48 MB were not in a BlackBerry Leap's memory any more by then, and took 3 to 12 s to come from its flash. Where there is the room (--megler-in-memory) they are kept.
+patch('compiler/linker/file_output_stream.h', [
+    ('streamkeeper', '''}  // namespace linker
+''', '''// MEGLER: streamkeeper -- what is written of one file, kept in memory as well for who is to read it back.
+class MeglerWritten {
+ public:
+  static constexpr size_t kPiece = 1024u * 1024u;
+
+  // From now on, of this file alone.
+  static void Keep(const File* file);
+  // What was written of it, `size` bytes in pieces of kPiece, null where nothing was. Nothing more is kept.
+  static std::vector<std::unique_ptr<uint8_t[]>> Take(size_t* size);
+
+ private:
+  static void Wrote(size_t at, const void* buffer, size_t byte_count);
+
+  static const File* file_;
+  static std::vector<std::unique_ptr<uint8_t[]>> pieces_;
+  static size_t size_;
+  friend class FileOutputStream;
+};
+
+''', 'before'),
+    ('streamkeeperneeds', '''#include "base/os.h"
+''', '''#include <memory>  // MEGLER: streamkeeperneeds
+#include <vector>
+
+''', 'before'),
+])
+patch('compiler/linker/file_output_stream.cc', [
+    ('streamkept', '''bool FileOutputStream::WriteFully(const void* buffer, size_t byte_count) {
+''', '''const File* MeglerWritten::file_ = nullptr;  // MEGLER: streamkept
+std::vector<std::unique_ptr<uint8_t[]>> MeglerWritten::pieces_;
+size_t MeglerWritten::size_ = 0u;
+
+void MeglerWritten::Keep(const File* file) {
+  pieces_.clear();
+  size_ = 0u;
+  file_ = file;
+}
+
+std::vector<std::unique_ptr<uint8_t[]>> MeglerWritten::Take(size_t* size) {
+  std::vector<std::unique_ptr<uint8_t[]>> pieces = std::move(pieces_);
+  *size = size_;
+  Keep(nullptr);
+  return pieces;
+}
+
+void MeglerWritten::Wrote(size_t at, const void* buffer, size_t byte_count) {
+  const uint8_t* from = static_cast<const uint8_t*>(buffer);
+  size_ = std::max(size_, at + byte_count);
+  while (byte_count != 0u) {
+    const size_t piece = at / kPiece, begin = at % kPiece, count = std::min(kPiece - begin, byte_count);
+    if (piece >= pieces_.size()) {
+      pieces_.resize(piece + 1u);
+    }
+    if (pieces_[piece] == nullptr) {
+      pieces_[piece].reset(new uint8_t[kPiece]());
+    }
+    memcpy(pieces_[piece].get() + begin, from, count);
+    at += count;
+    from += count;
+    byte_count -= count;
+  }
+}
+
+''', 'before'),
+    ('streamcopied', '''  return file_->WriteFully(buffer, byte_count);
+''', '''  if (file_ == MeglerWritten::file_) {  // MEGLER: streamcopied
+    MeglerWritten::Wrote(lseek(file_->Fd(), 0, SEEK_CUR), buffer, byte_count);
+  }
+''', 'before'),
+    ('streamkeptneeds', '''#include <sys/types.h>
+''', '''#include <string.h>  // MEGLER: streamkeptneeds
+#include <algorithm>
+''', 'before'),
+])
+patch('dex2oat/dex2oat.cc', [
+    ('outputkept', '''    for (const std::unique_ptr<File>& oat_file : oat_files_) {
+      elf_writers_.emplace_back(linker::CreateElfWriterQuick(instruction_set_,
+''', '''    linker::MeglerWritten::Keep(g_megler_compiled.in_memory && !g_megler_compiled.notes.empty() && !IsBootImage() &&  // MEGLER: outputkept
+                                        oat_files_.size() == 1u ? oat_files_[0].get() : nullptr);
+''', 'before'),
 ])
 # Where dex2oat compiles nothing it goes over an app's DEX files one by one, each with class loaders of its own, let go before
 # the next ones are made. Of the ones it makes for the class path, the parents, it let go none: a global reference to each
@@ -5967,7 +6052,7 @@ static std::string g_megler_verified;
 
   void MeglerKeepVerified(jobject class_loader) {
     // (Nothing is quickened by the filter verify: the vdex says it all then too.)
-    if (g_megler_verified.empty() || IsImage() || class_loader == nullptr || driver_->MeglerDexStays() ||
+    if (g_megler_verified.empty() || IsBootImage() || class_loader == nullptr || driver_->MeglerDexStays() ||
         !compiler_options_->IsQuickeningCompilationEnabled()) {
       return;
     }
@@ -6449,18 +6534,20 @@ static void MeglerNoteCameTo(HGraph* outermost_graph, ArtMethod* method) REQUIRE
 ''', 'replace'),
 ])
 patch('runtime/jit/profile_compilation_info.h', [
-    ('anyinlinecaches', '''  // Return the number of methods that were profiled.
+    ('withinlinecaches', '''  // Return the number of methods that were profiled.
   uint32_t GetNumberOfMethods() const;
-''', '''  // MEGLER: anyinlinecaches -- whether it says of any call what classes were called.
-  bool MeglerHasInlineCaches() const {
-    for (const DexFileData* data : info_) {
+''', '''  // MEGLER: withinlinecaches -- the methods of the DEX file of which it says at a call what classes were called there, in order.
+  std::vector<uint16_t> MeglerWithInlineCaches(const DexFile* dex_file) const {
+    std::vector<uint16_t> methods;
+    const DexFileData* const data = FindDexData(dex_file);
+    if (data != nullptr) {
       for (const auto& method : data->method_map) {
         if (!method.second.empty()) {
-          return true;
+          methods.push_back(method.first);
         }
       }
     }
-    return false;
+    return methods;
   }
 
 ''', 'before'),
@@ -6483,7 +6570,7 @@ static std::string g_megler_describe_framework;
 static bool MeglerSaysNothingOfCode(const char* argument) {
   for (const char* start : { "--megler-", "--dex-file=", "--dex-fd=", "--dex-location=", "--oat-", "--output-vdex", "--input-vdex",
                              "--swap-", "--profile-file", "--boot-image=", "--class-loader-context=", "--dump-", "-j",
-                             "--avoid-storing-invocation" }) {
+                             "--avoid-storing-invocation", "--app-image-", "--compiler-filter=speed" }) {
     if (strncmp(argument, start, strlen(start)) == 0) {
       return true;
     }
@@ -6518,9 +6605,11 @@ static void MeglerTakeCompiledArguments(int* argc, char** argv) {
       }
     }
     const bool all = strcmp(argument, "--megler-take-all") == 0, check = strcmp(argument, "--megler-check-taken") == 0;
+    const bool memory = strcmp(argument, "--megler-in-memory") == 0;
     g_megler_compiled.all |= all;
     g_megler_compiled.check |= check;
-    return all || check;
+    g_megler_compiled.in_memory |= memory;
+    return all || check || memory;
   }) - argv;
 }
 
@@ -6536,23 +6625,20 @@ static void MeglerTakeCompiledArguments(int* argc, char** argv) {
     ('compiledreader', '''  // MEGLER: beforereader
 ''', '''  // MEGLER: compiledreader
   void MeglerReadCompiled() {
-    if ((g_megler_compiled.oat_before.empty() && g_megler_compiled.notes.empty()) || IsImage() ||
+    if ((g_megler_compiled.oat_before.empty() && g_megler_compiled.notes.empty()) || IsBootImage() ||
         !compiler_options_->IsAotCompilationEnabled() || oat_filenames_.size() != 1u) {
       return;
     }
-    if (profile_compilation_info_ != nullptr && profile_compilation_info_->MeglerHasInlineCaches()) {
-      LOG(INFO) << "No earlier code: the profile has inline caches";  // (Those of an APK have none; no notes are of them.)
-      return;
-    }
-    if (UseProfile()) {  // (The DEX files are laid out by it.)
-      std::unique_ptr<File> file(profile_file_.empty() ? nullptr : OS::OpenFileForReading(profile_file_.c_str()));
-      std::vector<uint8_t> profile(file == nullptr ? 0u : std::max<int64_t>(file->GetLength(), 0));
-      if (file == nullptr || !file->ReadFully(profile.data(), profile.size())) {
-        return;
+    for (const DexFile* dex_file : dex_files_) {  // (A profile may lay them out.)
+      std::vector<uint16_t> order(dex_file->NumClassDefs());
+      for (size_t i = 0; i != order.size(); ++i) {
+        order[i] = dex_file->GetClassDef(i).class_idx_.index_;
       }
       g_megler_compiled.options =
-          megler::Mix(g_megler_compiled.options, megler::OfBytes(profile.data(), profile.size()));
+          megler::Mix(g_megler_compiled.options, megler::OfBytes(order.data(), order.size() * sizeof(order[0])));
     }
+    // (Of a method's code it says one thing alone, what was called at a call: such a method is made anew. An app's own profile grows with each of its starts.)
+    g_megler_compiled.profile = profile_compilation_info_.get();
     driver_->MeglerSetCompiledBefore(std::make_unique<MeglerCompiledBefore>(
         g_megler_compiled,
         dex_files_,
@@ -6596,6 +6682,114 @@ static void MeglerTakeCompiledArguments(int* argc, char** argv) {
 ''', '''  dex2oat.MeglerKeepVerified(class_loader.get());  // MEGLER: verifiedkept
 
 ''', 'before'),
+])
+
+# And beside an app image (--app-image-file), and by another profile than the earlier compile's, or by one where that had none. What the compiler makes of a method is the same with an
+# image and without: it takes a class for loaded only where the boot image has it (CompilerDriver::CanAssumeClassIsLoaded), and the image's writer leaves an app's OAT file as it is. A
+# profile says which methods are compiled -- one that the earlier compile was not asked for is compiled now --, which classes the image has, and how the DEX files of a vdex are laid out:
+# of that the order of their classes shows in the OAT file's tables, by which its code is found (code_before.h). So that order is among what has to be as it was, and not the profile.
+# Nor does "speed" make other code of a method than "speed-profile".
+#
+# But for the profile that ART's own saver writes of what an app ran on this phone: it has inline caches, which classes were seen at a call, and by those the inliner compiles their methods
+# into the caller. A method that a cache was looked at for, in it or in what was tried to be compiled into it, is compiled anew each time (MeglerCompiledBefore::ByCache), and of the
+# others nothing is taken unless the profile is the very one: another says of other methods what they called.
+# (BlackBerry 10 makes an image for each app, by such a profile: Play Store's compile was 110 s of a Leap after every update of Megler's, all of its code made anew.)
+patch('dex2oat/dex2oat.cc', [
+    # An image is made in a way of its own (CompileImage): the OAT file is written and closed, then the classes that are none of the image's are thrown away and what is left is
+    # written down. What the notes say by the classes is said before that, and the code compared with the file's after.
+    ('compiledclosed', '''    driver_->MeglerKeepCompiled(oat_files_[0].get());
+''', '''    // MEGLER: compiledclosed
+    std::unique_ptr<File> closed(IsAppImage() ? OS::OpenFileForReading(oat_filenames_[0]) : nullptr);
+    if (!IsAppImage() || closed != nullptr) {
+      driver_->MeglerKeepCompiled(IsAppImage() ? closed.get() : oat_files_[0].get());
+    }
+''', 'replace'),
+    ('keptaheadofimage', '''  dex2oat.LoadClassProfileDescriptors();
+  // Keep the class loader that was used for compilation live for the rest of the compilation
+  // process.
+  ScopedGlobalRef class_loader(dex2oat.Compile());
+
+''', '''  if (dex2oat.IsAppImage()) {  // MEGLER: keptaheadofimage
+    dex2oat.MeglerKeepVerified(class_loader.get());
+    dex2oat.MeglerNameCompiled();
+  }
+
+''', 'after'),
+    ('keptbehindimage', '''  // Creates the boot.art and patches the oat files.
+  if (!dex2oat.HandleImage()) {
+    return dex2oat::ReturnCode::kOther;
+  }
+
+''', '''  if (dex2oat.IsAppImage() && !dex2oat.MeglerKeepCompiled(class_loader.get())) {  // MEGLER: keptbehindimage
+    return dex2oat::ReturnCode::kOther;
+  }
+
+''', 'after'),
+    ('compiledname', '''  bool MeglerKeepCompiled(jobject class_loader) {
+''', '''  void MeglerNameCompiled() {  // MEGLER: compiledname
+    TimingLogger::ScopedTiming t("Name Calls", timings_);
+    driver_->MeglerNameCompiled();
+  }
+
+''', 'before'),
+])
+patch('compiler/driver/compiler_driver.h', [
+    ('compilednametold', '''  // Once `oat` is written.
+  void MeglerKeepCompiled(unix_file::FdFile* oat);
+''', '''  // Before that, where the classes are gone by then.
+  void MeglerNameCompiled();  // MEGLER: compilednametold
+''', 'after'),
+])
+patch('compiler/driver/compiler_driver.cc', [
+    ('compilednametell', '''void CompilerDriver::MeglerKeepCompiled(unix_file::FdFile* oat) {
+''', '''void CompilerDriver::MeglerNameCompiled() {  // MEGLER: compilednametell
+  if (megler_compiled_before_ != nullptr) {
+    megler_compiled_before_->NameCameTo();
+  }
+}
+
+''', 'before'),
+])
+patch('compiler/optimizing/nodes.h', [
+    ('bycacheof', '''  void MeglerSetCameTo(MeglerInlineMemo::CameTo* came_to) { megler_came_to_ = came_to; }
+''', '''  // MEGLER: bycacheof -- whether a call in it, or in what was tried to be compiled into it, was looked at by the classes a profile has seen there.
+  bool MeglerByCache() const { return megler_by_cache_; }
+  void MeglerSetByCache() { megler_by_cache_ = true; }
+''', 'after'),
+    ('bycachefield', '''  MeglerInlineMemo::CameTo* megler_came_to_ = nullptr;
+''', '''  bool megler_by_cache_ = false;  // MEGLER: bycachefield
+''', 'after'),
+])
+patch('compiler/optimizing/inliner.cc', [
+    ('bycacheseen', '''      ? GetInlineCacheAOT(caller_dex_file, invoke_instruction, &hs, &inline_cache)
+      : GetInlineCacheJIT(invoke_instruction, &hs, &inline_cache);
+''', '''  if (inline_cache_type == kInlineCacheMonomorphic || inline_cache_type == kInlineCachePolymorphic ||
+      inline_cache_type == kInlineCacheMissingTypes) {  // MEGLER: bycacheseen
+    outermost_graph_->MeglerSetByCache();
+  }
+''', 'after'),
+])
+patch('compiler/driver/compiler_driver.h', [
+    ('bycachetold', '''  void MeglerCameTo(const MethodReference& method, MeglerInlineMemo::CameTo* methods);
+''', '''  void MeglerByCache(const MethodReference& method);  // MEGLER: bycachetold
+''', 'after'),
+])
+patch('compiler/driver/compiler_driver.cc', [
+    ('bycachetell', '''void CompilerDriver::MeglerCompiledMade(const MethodReference& method, const CompiledMethod* compiled) {
+''', '''void CompilerDriver::MeglerByCache(const MethodReference& method) {  // MEGLER: bycachetell
+  if (MeglerNotesCameTo()) {
+    megler_compiled_before_->ByCache(method);
+  }
+}
+
+''', 'before'),
+])
+patch('compiler/optimizing/optimizing_compiler.cc', [
+    ('bycachekept', '''  compiler_driver->MeglerCameTo(MethodReference(&dex_file, method_idx), &came_to);
+''', '''  if (graph->MeglerByCache()) {  // MEGLER: bycachekept
+    compiler_driver->MeglerByCache(MethodReference(&dex_file, method_idx));
+  }
+''', 'after'),
 ])
 
 # What tells the classes of two fields apart in the analysis of loads and stores: the fields themselves. Android goes by the

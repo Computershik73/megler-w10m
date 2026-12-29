@@ -1129,8 +1129,11 @@ static int g_setname_np(mg_gthread *t, const char *name)
         mg_strlcpy(t->name, name, sizeof(t->name));
         if (t->host || t == mg_gthread_self()) mg_thread_told(t == mg_gthread_self() ? NULL : t->host, t->name);
 #if defined(__QNXNTO__)
-        /* (ART's helpers of the collector have work in its pauses alone, which every thread waits for: mg_thread_stops_others.) */
-        if (!strncmp(name, "Heap thread poo", 15) && (t->host || t == mg_gthread_self())) mg_thread_set_priority(t == mg_gthread_self() ? NULL : t->host, 3);
+        /*
+         * (ART's helpers of the collector have work in its pauses alone, which every thread waits for: mg_thread_stops_others. And its sampler of the threads' stacks, the flag art-trace-<from>-<to>'s,
+         * at the priority of those it samples came to a processor once in 170 ms while an app started: what ran meanwhile was put down to whatever had stood on the stacks before.)
+         */
+        if ((!strncmp(name, "Heap thread poo", 15) || !strncmp(name, "Sampling Profil", 15)) && (t->host || t == mg_gthread_self())) mg_thread_set_priority(t == mg_gthread_self() ? NULL : t->host, 3);
 #endif
     }
     return 0;

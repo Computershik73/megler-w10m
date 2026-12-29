@@ -15,9 +15,14 @@ typedef bool (*mg_qnx_entry_fn)(const char *name, const mg_stat *st, void *ctx);
 int mg_qnx_dir_open(const char *path, bool foreign, int *err);
 void mg_qnx_dir_each(int dfd, const char *path, bool foreign, mg_qnx_entry_fn fn, void *ctx);
 
+/* mg_host_common.c's: a folder was listed, for the flag trace-start. */
+void mg_host_call_listed(const char *path, u64 began, u32 entries);
+
 /* 1: what is there is *st; 0: nothing is, and *err says why; -1: the system is to be asked, and mg_known_told what it said, with *ticket (0: it need not be). */
 int mg_known_stat(const char *path, mg_stat *st, int *err, u32 *ticket);
 void mg_known_told(const char *path, u32 ticket, bool ok, const mg_stat *st, int err);
+/* Whether it is known how the file is that is to be opened: *st, and the ticket for what the open says of it. No question to the system. */
+bool mg_known_here(const char *path, mg_stat *st, u32 *ticket);
 /* Before a file is opened that is not to be made: MG_E_NOENT or MG_E_ISDIR where that is known, else MG_E_OK. */
 int mg_known_open(const char *path);
 /* As mg_path_list_stat lists (cb with "." first where `self`): 1 done, 0 refused with *err, -1 the system is to be asked. */
@@ -29,7 +34,7 @@ u32 mg_known_ticket(const char *path);
 void mg_known_is(const char *path, const mg_stat *st, int flags, u32 ticket);
 void mg_known_closed(const char *path, const mg_stat *st, u32 ticket);
 void mg_known_ask(const char *path);
-void mg_known_refused(const char *path, int err);
+void mg_known_refused(const char *path, int err, u32 ticket);        /* (an open's: the ticket of before it; else 0) */
 void mg_known_gone(const char *path);
 void mg_known_made_dir(const char *path);
 void mg_known_moved(const char *from, const char *to);
