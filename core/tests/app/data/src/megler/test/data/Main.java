@@ -3994,6 +3994,12 @@ public class Main extends Activity {
     /** The mouse pointer's shape over views of every kind (Pointing.java). */
     private void pointer() { Pointing.start(this, this::layoutTransition); }
 
+    /** `then` as soon as `now` says so, asked every 10 ms; after ten seconds without it. */
+    private static void whenever(android.os.Handler h, java.util.function.BooleanSupplier now, Runnable then) { whenever(h, now, then, android.os.SystemClock.uptimeMillis() + 10000); }
+    private static void whenever(android.os.Handler h, java.util.function.BooleanSupplier now, Runnable then, long until) {
+        h.postDelayed(() -> { if (now.getAsBoolean() || android.os.SystemClock.uptimeMillis() > until) then.run(); else whenever(h, now, then, until); }, 10);
+    }
+
     /**
      * A group whose children are animated as they come, go and are hidden (LayoutTransition), as animateLayoutChanges="true" has it: what each child's listener hears and
      * in what order; the children beside it stand where they were in the first picture and move from there; one taken out or hidden is drawn until its animation is over,
@@ -4012,7 +4018,7 @@ public class Main extends Activity {
             if (i > 0) group.addView(v[i], new android.widget.LinearLayout.LayoutParams(60, 20));
         }
         final android.animation.LayoutTransition t = new android.animation.LayoutTransition();
-        t.setDuration(300);
+        t.setDuration(1000);
         for (int k = 0; k < 4; k++) t.setStartDelay(k, 0);
         final StringBuilder heard = new StringBuilder();
         t.addTransitionListener(new android.animation.LayoutTransition.TransitionListener() {
@@ -4044,13 +4050,9 @@ public class Main extends Activity {
             // (The first picture after it: the others where they were.)
             root.getViewTreeObserver().addOnDrawListener(first[0] = () -> { if (tops[0] < 0) tops[0] = v[1].getTop(); });
         }, 300);
-        h.postDelayed(() -> look.accept("added"), 450);
-        h.postDelayed(() -> { look.accept("there"); v[0].setVisibility(android.view.View.GONE); }, 1000);
-        h.postDelayed(() -> look.accept("hiding"), 1150);
-        h.postDelayed(() -> { look.accept("hidden"); v[0].setVisibility(android.view.View.VISIBLE); }, 1700);
-        h.postDelayed(() -> { look.accept("shown"); group.removeView(v[0]); }, 2400);
-        h.postDelayed(() -> look.accept("leaving"), 2550);
-        h.postDelayed(() -> {
+        // (Looked at in the middle of the movement and once all of it is over, not at times of a clock: on a busy machine 700 ms were not enough for 300 of them.)
+        final java.util.function.BooleanSupplier midway = () -> v[1].getTop() > 4 && v[1].getTop() < 16, over = () -> !t.isRunning() && heard.indexOf("-") > 0;
+        final Runnable gone = () -> {
             look.accept("gone");
             final String want = "added: between seen in child runs 2a+ 0b+ 0c+; there: at 20 seen in child still 2a- 0b- 0c-; hiding: between seen in child runs 3a+ 1b+ 1c+; "
                     + "hidden: at 0 unseen in child still 3a- 1b- 1c-; shown: at 20 seen in child still 2a+ 0b+ 0c+ 2a- 0b- 0c-; leaving: between seen in none runs 3a+ 1b+ 1c+; "
@@ -4059,7 +4061,15 @@ public class Main extends Activity {
             Log.i("DataTest", "layout-transition-runs " + (ok ? "ok" : "FAILED") + " first=" + tops[0] + " " + said);
             getWindowManager().removeView(root);
             quietPopup();
-        }, 3100);
+        };
+        h.postDelayed(() ->
+            whenever(h, midway, () -> { look.accept("added");
+            whenever(h, over, () -> { look.accept("there"); v[0].setVisibility(android.view.View.GONE);
+            whenever(h, midway, () -> { look.accept("hiding");
+            whenever(h, over, () -> { look.accept("hidden"); v[0].setVisibility(android.view.View.VISIBLE);
+            whenever(h, over, () -> { look.accept("shown"); group.removeView(v[0]);
+            whenever(h, midway, () -> { look.accept("leaving");
+            whenever(h, over, gone); }); }); }); }); }); }), 310);
     }
 
     private boolean touchSeen;
