@@ -6738,6 +6738,27 @@ call `System.exit(0)` in their service's `onDestroy`, and the whole app ended
 with them (issue #32). The test app `procs` has such a service (`Exiting`, in
 `:exiting`). The threads the process started go on, as above.
 
+One of those threads may be the one that ends the process, by its exit or by
+a fault of its native code, while the main thread is in the process's code
+and waits there for an answer: on Android that process dies with all its
+threads, here the main thread, every process's, waited for ever, and the app
+stood still. WeChat 6.6.7's ":tools" ended so on a Lumia 950 as its
+Application started tasks and waited for them (site report #402). So the main
+thread says whose code it is in (`Processes.inside`: a process's Application
+and providers as it starts, `make`; its services' callbacks, `InScope`), and
+where that process has ended meanwhile it is taken out: the wait it is in
+ends with `Processes.Exited`, asked again every 20 ms until it has left, as
+code that catches everything may wait once more. That is
+`Native.mayLeave`/`leaveWait`: in the core's own runtime what an interrupt
+does, with that exception instead of InterruptedException
+(`mg_dvm_leave_wait`); in ART what its tools interface does to stop a thread
+(`SetAsyncException`), but only for the one thread that says it may be, and
+only out of a wait of Java's (`Object.wait`, `Thread.sleep`, and with them
+park, locks and latches), never out of the runtime's wait for another thread
+to have a class ready, which would leave that class failed for everybody.
+A wait in native code is not left. Tests: `data`,
+"process-ends-as-it-starts" and "process-ends-in-its-service".
+
 An app that restarts its own process does it Android's way: it starts an
 activity and ends the process, and Android starts a process anew for the
 activities its task still has. Jake Wharton's ProcessPhoenix 1.x

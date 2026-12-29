@@ -929,6 +929,13 @@ N(Native_shareCode)
     }
     mg_artvm_share_code(on);
 }
+/* mayLeave(on), leaveWait(throwable): the wait of a thread that says it may be is left from outside, with that exception (dvm/mg_dvm_internal.h, mg_dvm_leave_wait; ART's: tools/android9-art/patch-art.py, "leavewait"). */
+N(Native_mayLeave)
+{
+    if (mg_artvm_routed()) mg_artvm_may_leave(c->args[0].z);
+    else mg_dvm_may_leave(c->args[0].z);
+}
+N(Native_leaveWait) { c->ret.z = c->args[0].l && (mg_artvm_routed() ? mg_artvm_leave_wait(c->args[0].l) : mg_dvm_leave_wait(c->args[0].l)); }
 /* processEnded(scope): that process has ended (megler.Processes.end); what it held goes back (mg_bionic_end_process). */
 N(Native_processEnded) { mg_bionic_end_process(mg_dvm_library_scope(c->args[0].i)); }
 /* fdProcess(fd, scope): the descriptor is that process's own from now on (mg_fd_set_process); scope 0, the app's. */
@@ -3303,6 +3310,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "setProcessName", NULL, Native_setProcessName },
     { "megler/Native", "processScope", NULL, Native_processScope },
     { "megler/Native", "shareCode", NULL, Native_shareCode },
+    { "megler/Native", "mayLeave", NULL, Native_mayLeave },
+    { "megler/Native", "leaveWait", NULL, Native_leaveWait },
     { "megler/Native", "processEnded", NULL, Native_processEnded },
     { "megler/Native", "fdProcess", NULL, Native_fdProcess },
     { "megler/Native", "platformApp", NULL, Native_platformApp },

@@ -247,6 +247,10 @@
     public static native void fdProcess(int fd, int scope);
     /** Whether the class loader made next goes without the app's compiled code (1; 2: where addresses are few; 0: over). */
     public static native void shareCode(int how);
+    /** From now on, or no more: another thread may have the calling one leave a wait of its (Object.wait, Thread.sleep, and what is made of them) by leaveWait. One thread at a time. */
+    public static native void mayLeave(boolean on);
+    /** The thread that said so leaves the wait it is in now with `t` thrown out of it; false where it is in none. */
+    public static native boolean leaveWait(Throwable t);
     /**
      * The apps the phone has (megler_run_config.apps_dir), a line for each: package, launcher activity, label, version name,
      * version code, separated by tabs; null when the shell told none. megler.PhoneApps reads it.

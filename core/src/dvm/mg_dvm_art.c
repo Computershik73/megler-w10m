@@ -1102,10 +1102,7 @@ N(Thread_sleep)
     mg_dvm_thread *t = mg_dvm_self();
     i64 ms = c->args[1].j + (c->args[2].i ? 1 : 0);
     if (!c->args[0].l || !mg_dvm_monitor_wait(c->args[0].l, ms > 0 ? ms : 1)) mg_sleep_ns((u64)(ms > 0 ? ms : 1) * 1000000ull);
-    if (t->interrupted) {
-        t->interrupted = false;
-        mg_dvm_throw("java/lang/InterruptedException", NULL);
-    }
+    if (t->interrupted) mg_dvm_wait_cut(t);
 }
 
 /* ------------------------------------------------------------------- Object */
@@ -1138,10 +1135,7 @@ static void wait_on(mg_jcall *c, i64 ms)
         not_owner("wait");
         return;
     }
-    if (t->interrupted) {
-        t->interrupted = false;
-        mg_dvm_throw("java/lang/InterruptedException", NULL);
-    }
+    if (t->interrupted) mg_dvm_wait_cut(t);
 }
 
 N(Object_wait) { wait_on(c, 0); }

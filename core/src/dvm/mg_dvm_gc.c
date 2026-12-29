@@ -1029,6 +1029,7 @@ static void exact_thread_roots(mg_dvm_thread *t, void *user)
 {
     (void)user;
     reach_ref(t->pending, NULL);
+    reach_ref(t->leave_with, NULL);
     reach_ref(t->peer, NULL);
     reach_ref(t->waiting_monitor, NULL);
     reach_word(&G.main, (mg_addr)t->scratch.l);
@@ -2642,6 +2643,7 @@ static void pin_thread(mg_dvm_thread *t, void *user)
 {
     (void)user;
     pin_root(t->pending, NULL);
+    pin_root(t->leave_with, NULL);
     pin_root(t->peer, NULL);
     pin_root(t->waiting_monitor, NULL);
     pin_root(t->waiting_on, NULL);
@@ -2715,6 +2717,7 @@ static void fix_thread(mg_dvm_thread *t, void *user)
     int i;
     (void)user;
     fix_ref(&t->pending);
+    fix_ref(&t->leave_with);
     fix_ref(&t->traced);
     fix_ref(&t->native_target);
     for (i = 0; i < (int)MG_COUNT(t->jni_locals); i++) fix_ref(&t->jni_locals[i]);

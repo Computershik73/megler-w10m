@@ -1166,6 +1166,30 @@ public class Main extends Activity {
                      + " security=" + (security == null ? null : security.activityInfo.name);
             return settings;
         });
+        // A process that ends as it starts, by a thread of its own that the main thread waits for there: its provider is nobody's, and the app goes on.
+        step("process-ends-as-it-starts", () -> {
+            final long from = android.os.SystemClock.uptimeMillis();
+            final android.content.ContentProviderClient c = getContentResolver().acquireContentProviderClient("megler.test.data.ends");
+            final long took = android.os.SystemClock.uptimeMillis() - from;
+            Object interrupted = Thread.interrupted();
+            // (And no wait of the app's own is cut short later.)
+            final Object lock = new Object();
+            synchronized (lock) { lock.wait(50); }
+            detail = "client=" + c + " after " + took + " ms, interrupted=" + interrupted;
+            return c == null && took >= 150 && took < 5000 && Boolean.FALSE.equals(interrupted);
+        });
+        // And one that ends as the main thread is in its service's onCreate: that thread comes back to the app's messages (said then).
+        step("process-ends-in-its-service", () -> {
+            final long[] from = new long[1];
+            final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            h.post(() -> from[0] = android.os.SystemClock.uptimeMillis());
+            startService(new android.content.Intent(this, EndsService.class));
+            h.post(() -> {
+                final long took = android.os.SystemClock.uptimeMillis() - from[0];
+                Log.i("DataTest", "service-ended-its-process " + (took >= 150 && took < 5000 ? "ok" : "FAILED") + ": the main thread came back after " + took + " ms");
+            });
+            return true;
+        });
         // A provider of another process (":faraway"): not made in this one as the app started (its class's static here stays
         // unset), made in its own as the first call starts that process, which it names, and its answer's Note one of this
         // process's class.
@@ -8573,6 +8597,35 @@ public class Main extends Activity {
 
     static volatile int syncSeen;
     static volatile boolean syncSaid;
+
+    /**
+     * The provider of process ":ends" (the step process-ends-as-it-starts): as it is made it waits for a thread of its own, by which its process ends, as by a fault of it or its exit.
+     * On Android that process dies with all its threads; here the main thread makes it, and would wait for ever.
+     */
+    public static final class Ends extends android.content.ContentProvider {
+        static void end() {
+            final Object never = new Object();
+            new Thread(() -> { android.os.SystemClock.sleep(200); android.os.Process.killProcess(android.os.Process.myPid()); }, "Ends").start();
+            synchronized (never) {
+                for (;;) {
+                    try { never.wait(); }
+                    catch (InterruptedException e) { /* (as many an app's loop has it) */ }
+                }
+            }
+        }
+        @Override public boolean onCreate() { end(); return true; }
+        @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
+        @Override public String getType(android.net.Uri u) { return null; }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }
+        @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
+    }
+
+    /** The service of process ":endsserve" (the step process-ends-in-its-service). */
+    public static final class EndsService extends android.app.Service {
+        @Override public void onCreate() { Ends.end(); }
+        @Override public android.os.IBinder onBind(android.content.Intent i) { return null; }
+    }
 
     /** The provider Main's sync adapter syncs: it holds nothing. */
     /*

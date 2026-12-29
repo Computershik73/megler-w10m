@@ -7784,7 +7784,79 @@ static int MeglerPoolWaitedFor(Thread* self, pid_t* tids, int most) REQUIRES_SHA
 }
 
 '''
+# A wait of one thread left from outside (megler.Native.mayLeave and leaveWait, for megler.Processes): the main thread runs the code of every process of the app's here, and starts
+# each; where one ends meanwhile, by a thread the main one waits for there, that wait would last for ever (WeChat's ":tools", site report #402). ART's tools interface stops a thread
+# with an exception of the caller's so (openjdkjvmti/ti_thread.cc, StopThread); this one only while the thread says it may be, and only out of a wait of Java's: Object.wait and
+# Thread.sleep, which park, locks and latches are made of, throw it as they come back. Not out of the runtime's own, for another thread to have a class ready: thrown there it would mark
+# that class, which may be everybody's, as one that failed (ClassLinker::WaitForInitializeClass).
+LEAVE_WAIT = r'''// MEGLER: leavewait
+static Atomic<Thread*> megler_may_leave(nullptr);
+static Atomic<bool> megler_waits(false);     // that thread is in a wait of Java's
+
+extern "C" __attribute__((visibility("default"))) void MeglerMayLeave(JNIEnv* env, int on) {
+  ScopedObjectAccess soa(env);
+  Thread* const self = soa.Self();
+  // What it was to leave with is over with that code, or it is in another's now. (Runnable here, so that no other thread is just setting one: that is done with this one stopped.)
+  if (megler_may_leave.LoadSequentiallyConsistent() == self && self->IsAsyncExceptionPending()) {
+    self->ObserveAsyncException();
+    self->ClearException();
+  }
+  if (on != 0) {
+    megler_may_leave.StoreSequentiallyConsistent(self);
+  } else if (megler_may_leave.LoadSequentiallyConsistent() == self) {
+    megler_may_leave.StoreSequentiallyConsistent(nullptr);
+  }
+}
+
+extern "C" __attribute__((visibility("default"))) int MeglerLeaveWait(JNIEnv* env, jobject throwable) {
+  ScopedObjectAccess soa(env);
+  Thread* const self = soa.Self();
+  StackHandleScope<1> hs(self);
+  struct Leave : public Closure {
+    explicit Leave(Handle<mirror::Throwable> e) : exception(e), left(false) {}
+    void Run(Thread* me) OVERRIDE REQUIRES_SHARED(Locks::mutator_lock_) {
+      const ThreadState state = me->GetState();
+      if (megler_may_leave.LoadSequentiallyConsistent() == me && megler_waits.LoadSequentiallyConsistent() &&
+          (state == kWaiting || state == kTimedWaiting || state == kSleeping)) {
+        me->SetAsyncException(exception.Get());
+        me->Notify();
+        left = true;
+      }
+    }
+    Handle<mirror::Throwable> exception;
+    bool left;
+  };
+  Leave leave(hs.NewHandle(soa.Decode<mirror::Throwable>(throwable)));
+  Locks::thread_list_lock_->ExclusiveLock(self);
+  Thread* const target = megler_may_leave.LoadSequentiallyConsistent();
+  if (target == nullptr || target == self) {
+    Locks::thread_list_lock_->ExclusiveUnlock(self);
+    return 0;
+  }
+  return target->RequestSynchronousCheckpoint(&leave) && leave.left ? 1 : 0;
+}
+
+'''
 patch('runtime/monitor.cc', [
+    ('leavewait', 'void Monitor::Wait(Thread* self, mirror::Object *obj, int64_t ms, int32_t ns,\n                   bool interruptShouldThrow, ThreadState why) {\n', LEAVE_WAIT, 'before'),
+    ('leavewaitinclude', '#include "well_known_classes.h"\n', '#include "mirror/throwable.h"  // MEGLER: leavewaitinclude\n#include "thread_pool.h"  // (Closure)\n', 'before'),
+    ('leavewaitthrows', '''  Monitor* mon = lock_word.FatLockMonitor();
+  mon->Wait(self, ms, ns, interruptShouldThrow, why);
+}
+''', '''  Monitor* mon = lock_word.FatLockMonitor();
+  const bool leaves = interruptShouldThrow && megler_may_leave.LoadSequentiallyConsistent() == self;  // MEGLER: leavewaitthrows
+  if (UNLIKELY(leaves)) {
+    megler_waits.StoreSequentiallyConsistent(true);
+  }
+  mon->Wait(self, ms, ns, interruptShouldThrow, why);
+  if (UNLIKELY(leaves)) {
+    megler_waits.StoreSequentiallyConsistent(false);
+    if (self->IsAsyncExceptionPending()) {
+      self->ObserveAsyncException();
+    }
+  }
+}
+''', 'replace'),
     ('lendinclude', '#include "lock_word-inl.h"\n', '#include "art_field-inl.h"  // MEGLER: lendinclude\n#include "jni_internal.h"\n#include "thread_list.h"\n', 'before'),
     ('lend', 'namespace art {\n\nusing android::base::StringPrintf;\n', MONITOR_LEND, 'before'),
     ('lendwait', '''          monitor_contenders_.Wait(self);  // Still contended so wait.
