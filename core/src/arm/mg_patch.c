@@ -1069,6 +1069,7 @@ static volatile i32 g_written_svc = -1;
 void mg_patch_set_written_svc(int mode) { g_written_svc = mode; }
 
 static mg_lock g_written_lock = MG_LOCK_INIT;
+mg_lock *mg_patch_fork_lock(void) { return &g_written_lock; }        /* (for mg_ld_fork_locks) */
 static mg_addr *g_written;             /* the sites' addresses, ascending; bit 0 set for a Thumb one */
 static u32 g_written_n, g_written_cap;
 

@@ -101,8 +101,9 @@ static volatile i32 g_nblocks;
 static sh_place *g_places;
 static u32 g_nplaces;
 static i32 *g_hash;
-static mg_lock g_lock;
+static mg_lock g_lock = MG_LOCK_INIT;
 static mg_shadow_stats g_stats;
+static u32 g_links[CODE_SIZE / 128];           /* a bit for each word of the translation that is a jump to a block of it (exit_to, linked) */
 /* Where the library's addresses that were come to by a fault are in the translation: the address in the low word, the place in the high one, both with their Thumb bit; 0: none. Read
    by the dispatcher in one (ldrexd), written in one, by the number of the address' halfword. */
 enum { WAYS = 4096 };                          /* (the dispatcher's ubfx has it) */
@@ -128,6 +129,13 @@ static void way_put(volatile i64 *way, i64 now)
 {
     i64 was = *way, seen;
     while ((seen = mg_atomic_cas64(way, was, now)) != was) was = seen;
+}
+
+/* The jump at `at`, whose word behind it says where to, goes to a block of the translation. */
+static void linked(mg_addr at)
+{
+    const u32 word = (u32)(at - (mg_addr)g_code) / 4;
+    g_links[word / 32] |= 1u << (word & 31);
 }
 
 static void way_add(mg_addr from, mg_addr to)
@@ -301,6 +309,7 @@ static void exit_to(sh_state *s, mg_addr to)
     } else {
         put(s, go ? 0xE51FF004u : A_TRAP(TRAP_EXIT));  /* ldr pc, [pc, #-4] */
     }
+    if (go && go != to) linked((mg_addr)s->at - 4);
     put(s, (u32)(go ? go : to));
 }
 
@@ -1119,6 +1128,7 @@ bool mg_shadow_fault(mg_fault *f)
                     fence();
                     *(volatile u32 *)pc = thumb ? 0xF000F8DFu : 0xE51FF004u;
                     mg_icache_flush((void *)pc, 8);
+                    linked(pc);
                     g_stats.links++;
                 }
             }
@@ -1180,7 +1190,6 @@ static bool ready(void)
     if (tried) return g_code != NULL;
     tried = true;
     if (mg_flag("no-shadow-code") || !mg_mem_rwx()) return false;
-    mg_lock_init(&g_lock);
     g_told = mg_flag("shadow-stats");
     g_blocks = (sh_block *)calloc(BLOCKS, sizeof(*g_blocks));
     g_places = (sh_place *)calloc(PLACES, sizeof(*g_places));
@@ -1263,6 +1272,36 @@ u32 mg_shadow_protect(const u8 *p, size_t size)
     return pages;
 }
 
+mg_lock *mg_shadow_fork_lock(void) { return &g_lock; }
+
+/* Whether a block may have something of [lo, hi): one that starts before may reach into it. */
+static bool reaches(const sh_block *b, mg_addr lo, mg_addr hi) { return b->from + 4 * (INSNS + 4) > lo && b->from < hi; }
+
+/*
+ * The jumps of other blocks to those of [lo, hi) are the traps again that they were before (TRAP_EXIT), with the library's address behind them: a function that is written over once it has run -- one that
+ * decrypts itself, say -- was gone to as it had been from wherever a call had been linked to it. The address first: a thread in the midst of the jump comes to the library's own page, which is shut, and from there to its new block.
+ */
+static void unlink_to(mg_addr lo, mg_addr hi)
+{
+    u32 i, k;
+    for (i = 0; i <= g_used / 128 && i < MG_COUNT(g_links); i++) {
+        for (k = 0; g_links[i] >> k && k < 32; k++) {
+            const mg_addr at = (mg_addr)g_code + 128 * i + 4 * k;
+            const sh_block *b;
+            mg_addr to;
+            if (!(g_links[i] >> k & 1)) continue;
+            to = mg_rd32((const void *)(at + 4));
+            b = block_at(to & ~(mg_addr)1);
+            if (!b || (to & ~(mg_addr)1) != (mg_addr)g_code + b->code || !reaches(b, lo, hi)) continue;
+            mg_wr32((void *)(at + 4), (u32)((b->from & ~(mg_addr)1) | (to & 1)));
+            fence();
+            *(volatile u32 *)at = *(volatile u32 *)at == 0xE51FF004u ? A_TRAP(TRAP_EXIT) : T_NOP << 16 | T_TRAP(TRAP_EXIT);
+            mg_icache_flush((void *)at, 8);
+            g_links[i] &= ~(1u << k);
+        }
+    }
+}
+
 void mg_shadow_drop(const u8 *p, size_t size, bool forget)
 {
     const mg_addr lo = (mg_addr)p, hi = lo + size;
@@ -1274,11 +1313,12 @@ void mg_shadow_drop(const u8 *p, size_t size, bool forget)
     mg_lock_acquire(&g_lock);
     for (i = 0; g_ways && i < WAYS; i++)
         if ((u32)g_ways[i] + 4 * (INSNS + 4) > lo && (u32)g_ways[i] < hi && g_ways[i]) way_put(&g_ways[i], 0);
-    /* (A thread in one of the blocks goes on in it: what is dropped is the way to it. A block that starts before the pages may reach into them.) */
+    unlink_to(lo, hi);
+    /* (A thread in one of the blocks goes on in it: what is dropped is the way to it.) */
     for (i = 0; i < HASH; i++)
         for (at = &g_hash[i]; *at >= 0;) {
             sh_block *b = &g_blocks[*at];
-            if (b->from + 4 * (INSNS + 4) > lo && b->from < hi) {
+            if (reaches(b, lo, hi)) {
                 b->from &= ~(mg_addr)1;                /* (its places are still told) */
                 *at = b->next;
             } else {

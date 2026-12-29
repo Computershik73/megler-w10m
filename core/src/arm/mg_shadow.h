@@ -22,6 +22,8 @@ bool mg_shadow_add(const u8 *at, size_t size, const u8 *seg, size_t seg_size);
 u32 mg_shadow_protect(const u8 *p, size_t size);
 /* Pages in [p, p + size) are to be written, or their library is unloaded (`forget`): what was translated of them is dropped. */
 void mg_shadow_drop(const u8 *p, size_t size, bool forget);
+/* (For mg_ld_fork_locks.) */
+struct mg_lock *mg_shadow_fork_lock(void);
 /*
  * A fault: a fetch from such a page, or a trap of the translation's own. True when the thread goes on (f's registers say
  * where). False for any other fault; one at an instruction of the translation has its pc made the library's.

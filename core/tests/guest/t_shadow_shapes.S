@@ -617,6 +617,10 @@ L_a_ways:
 L_a_value:
  mov r0, #1
  bx lr
+ FT sh_t_value
+L_t_value:
+ movs r0, #1
+ bx lr
  FA sh_a_asks
  push {r4, lr}
  adr r3, L_a_value
@@ -658,3 +662,19 @@ L_a_seelr:
  add r0, r2, r3, lsl #4
  add sp, sp, #8
  bx lr
+/* ---- from another page, by calls that are led to the blocks of sh_a_value and sh_t_value once */
+ .balign 4096
+ FA sh_a_links
+ push {r4, lr}
+ bl L_a_value
+ mov r4, r0
+ bl L_a_value
+ add r0, r0, r4, lsl #4
+ pop {r4, pc}
+ FT sh_t_links
+ push {r4, lr}
+ bl L_t_value
+ mov r4, r0
+ bl L_t_value
+ add r0, r0, r4, lsl #4
+ pop {r4, pc}

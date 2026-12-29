@@ -18429,19 +18429,21 @@ static void test_shadow(void)
         say("  %s: %u fetches for a hundred calls", g_shadow_shapes[i], (unsigned)(st.fetches - before));
         CHECK(st.fetches - before <= 100 + (mg_flag("no-shadow-ways") ? 100000 : 60));
     }
-    /* Code written over: what was made of the old, and the way to it, are forgotten with the page. */
-    {
-        u32 *value = (u32 *)SYM(lib, "sh_a_value");
+    /* Code written over: what was made of the old, and the way to it, are forgotten with the page; and the calls from another page that were led to its block. */
+    for (i = 0; i < 3; i++) {
+        static const char *const k_value[3] = { "sh_a_value", "sh_a_value", "sh_t_value" }, *const k_asks[3] = { "sh_a_asks", "sh_a_links", "sh_t_links" };
+        u32 *value = (u32 *)((mg_addr)SYM(lib, k_value[i]) & ~(mg_addr)1);
         const u32 had = value ? *value : 0;
         u8 *page = (u8 *)MG_ALIGN_DOWN((mg_addr)value, (mg_addr)MG_PAGE);
-        CHECK(value && (had & 0xFFFFF000u) == 0xE3A00000u);                             /* mov r0, #... */
+        CHECK(value && (i == 2 ? (had & 0xFF00u) == 0x2000u : (had & 0xFFFFF000u) == 0xE3A00000u));                             /* mov r0, #... */
+        CHECK(!i || (u8 *)MG_ALIGN_DOWN((mg_addr)SYM(lib, k_asks[i]), (mg_addr)MG_PAGE) != page);
         for (k = 1; value && k < 6; k++) {
             CHECK(mg_mem_protect(page, MG_PAGE, MG_PROT_RW));
             *value = (had & ~0xFFu) | (u32)k;
             CHECK(mg_mem_protect(page, MG_PAGE, MG_PROT_R));
             mg_shadow_drop(page, MG_PAGE, false);
-            CHECK_INT(FN(lib, u32 (*)(int), "sh_a_asks")(0), 17 * k);
-            CHECK_INT(FN(lib, u32 (*)(int), "sh_a_asks")(0), 17 * k);
+            CHECK_INT(FN(lib, u32 (*)(int), k_asks[i])(0), 17 * k);
+            CHECK_INT(FN(lib, u32 (*)(int), k_asks[i])(0), 17 * k);
         }
         if (value && mg_mem_protect(page, MG_PAGE, MG_PROT_RW)) {
             *value = had;

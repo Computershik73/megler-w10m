@@ -7,6 +7,7 @@
 #include "../ld/mg_ld.h"
 #include "../ld/mg_ld_internal.h"
 #include "../run/mg_run.h"
+#include "../arm/mg_shadow.h"
 #include "../arm/mg_stubs.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../artvm/mg_artvm.h"
@@ -986,6 +987,10 @@ static int g_cacheflush(long start, long end, long flags)
 {
     (void)flags;
     if (end > start) mg_icache_flush((void *)(mg_addr)start, (size_t)(end - start));
+#if MG_ARCH_ARM32
+    /* (Code run from a translation of it, on a page that was made writable and executable once and is written over without another mprotect.) */
+    if (end > start) mg_shadow_drop((const u8 *)(mg_addr)start, (size_t)(end - start), false);
+#endif
     return 0;
 }
 

@@ -322,6 +322,8 @@ void mg_patch_set_trap_svc(bool on);
 void mg_patch_set_far_only(bool on);
 /* Exact registered trap lookup; returns the continuation with its ISA bit. */
 bool mg_patch_svc_target(mg_addr pc, mg_addr *target);
+/* (For mg_ld_fork_locks.) */
+struct mg_lock *mg_patch_fork_lock(void);
 /* The same of an svc with a number of its own in it, refused by the host (ARM; `pc` with no bit for Thumb). */
 bool mg_patch_svc_immediate(mg_addr pc, bool thumb, mg_addr *target);
 /*
