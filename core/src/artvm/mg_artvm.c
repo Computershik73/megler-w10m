@@ -2233,6 +2233,12 @@ void *mg_artvm_out(mg_jobj *o)
     return new_local(env, mg_artvm_ref(o));
 }
 
+bool mg_artvm_is_app_loader(mg_jobj *loader)
+{
+    void *env = live_env();
+    return env && loader && A.app_loader && same(env, mg_artvm_ref(loader), A.app_loader);
+}
+
 void mg_artvm_set_app_loader(mg_jobj *loader)
 {
     void *env = mg_artvm_env();
@@ -6075,6 +6081,7 @@ void mg_artvm_note_gsf(const char *host_apk) { (void)host_apk; }
 void mg_artvm_gms_mount(void) { }
 void mg_artvm_compile_left(void) { }
 void mg_artvm_set_app_loader(mg_jobj *loader) { (void)loader; }
+bool mg_artvm_is_app_loader(mg_jobj *loader) { (void)loader; return false; }
 void mg_artvm_add_root(mg_jobj **slot) { (void)slot; }
 void *mg_artvm_env(void) { return NULL; }
 void mg_artvm_register(const mg_jhle *table) { (void)table; }

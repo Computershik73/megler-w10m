@@ -2775,7 +2775,8 @@ int mg_dvm_art_scope_of_loader(mg_jobj *loader)
 
 /*
  * code_scope under ART: there are no frames of Megler's to read, so the innermost loader of an app's code or a service's on
- * the stack is ART's own VMStack.getClosestUserClassLoader, and the scope that of it or of a loader it is under.
+ * the stack is ART's own VMStack.getClosestUserClassLoader, and the scope that of it or of a loader it is under. The app's own loader, which it nearly always is, is under none: each
+ * MessageDigest and Cipher an app with Google Play services in it asks for comes here.
  */
 N(code_scope_art)
 {
@@ -2785,7 +2786,7 @@ N(code_scope_art)
         mg_dvm_clear_pending();
         r.l = NULL;
     }
-    c->ret.i = mg_dvm_art_scope_of_loader(r.l);
+    c->ret.i = mg_artvm_is_app_loader(r.l) ? 0 : mg_dvm_art_scope_of_loader(r.l);
 }
 
 /*

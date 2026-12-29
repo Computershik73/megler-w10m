@@ -81,6 +81,8 @@ void mg_artvm_gms_mount(void);
 void mg_artvm_compile_left(void);
 /* The app's class loader: classes C asks for by name and the system's loaders have not are looked for there. */
 void mg_artvm_set_app_loader(mg_jobj *loader);
+/* Whether it is that one. */
+bool mg_artvm_is_app_loader(mg_jobj *loader);
 /* A slot C keeps an object in (mg_dvm_add_root): its handle keeps its object for good. */
 void mg_artvm_add_root(mg_jobj **slot);
 
