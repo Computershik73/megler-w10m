@@ -7843,18 +7843,22 @@ extern "C" __attribute__((visibility("default"))) int MeglerLeaveWait(JNIEnv* en
 # frames its collections read, and so it stood there for good with its stack of 5 MB. Edge unpacks each component it fetches in a process of its own: eleven of them in the three minutes
 # after it was opened, 55 MB, and the next page that needed a renderer of its own had no 96 MB left for its libchrome.so and stayed black (HP Elite x3, 0.1.0.1040). On Android the whole Java
 # machine goes with the process. Not so a thread one of whose methods holds a lock: that would be held for good, by a thread ART knows nothing of any more.
+# Nor one that waits in a native method of libcore's own (Linux.readBytes, accept, poll): the AsynchronousCloseMonitor on its stack is in a list each later one is put before.
 FORGET_FRAMES = r'''// MEGLER: forgetframes
 extern "C" __attribute__((visibility("default"))) int MeglerForgetFrames(JNIEnv* env) {
   struct HeldLocks : public StackVisitor {
     explicit HeldLocks(Thread* t) REQUIRES_SHARED(Locks::mutator_lock_)
-        : StackVisitor(t, nullptr, StackVisitor::StackWalkKind::kIncludeInlinedFrames), any(false) {}
+        : StackVisitor(t, nullptr, StackVisitor::StackWalkKind::kIncludeInlinedFrames), any(false), waits(false) {}
     bool VisitFrame() OVERRIDE REQUIRES_SHARED(Locks::mutator_lock_) {
       ArtMethod* const m = GetMethod();
       if (m == nullptr || m->IsRuntimeMethod() || m->IsProxyMethod()) {
         return true;
       }
       if (m->IsNative()) {
-        any = m->IsSynchronized();
+        // (Where it waits in one of libcore's own, an AsynchronousCloseMonitor of that stack is in a list of the whole process's: the next thread to read would write into it.)
+        const char* const of = m->GetDeclaringClassDescriptor();
+        any = m->IsSynchronized() || (!waits && (strncmp(of, "Llibcore/", 9) == 0 || strncmp(of, "Ljava/", 6) == 0 || strncmp(of, "Lsun/", 5) == 0));
+        waits = true;
         return !any;
       }
       // (As VisitLocks has it: no "tries", no lock taken.)
@@ -7873,6 +7877,7 @@ extern "C" __attribute__((visibility("default"))) int MeglerForgetFrames(JNIEnv*
       return !any;
     }
     bool any;
+    bool waits;  // the native method it waits in has been seen, the first of them
   };
   ScopedObjectAccess soa(env);
   Thread* const self = soa.Self();

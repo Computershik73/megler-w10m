@@ -1703,7 +1703,7 @@ bool mg_artvm_monitor_exit(mg_jobj *o)
  * The calling thread is about to stop for good, its process ended (bionic/mg_libc_misc.c, process_thread_end): true where ART knows nothing of
  * it any more and it may end -- it never did, or it is detached now, in native code (kNative). Java's frames below that, of the native methods it is in and
  * of what called them, are forgotten first (patch-art.py, MeglerForgetFrames), or a collection would read them where the stack was. A thread one
- * of whose methods holds a lock stays, and waits.
+ * of whose methods holds a lock stays, and waits, and so does one that waits in a native method of libcore's, whose stack others' reads go through.
  */
 bool mg_artvm_leave(const mg_gthread *t)
 {

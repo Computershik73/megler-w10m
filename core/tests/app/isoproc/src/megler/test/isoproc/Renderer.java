@@ -52,12 +52,19 @@ public class Renderer extends Service {
 
     /**
      * The process's main thread as Chromium's are: a thread of Java's with a stack of some megabytes, whose native code calls Java, whose native code _exits. With
-     * `locked` one of those methods holds a lock as it does, the one Main waits for afterwards.
+     * `how` 1 one of those methods holds a lock as it does; with 2 it reads from a pipe nobody writes to, and another thread _exits.
      */
-    private static void mainExit(final int status, final boolean locked) {
+    private static void mainExit(final int status, final int how) {
         final Runnable last = () -> Lib.exitHere(status);
-        final Runnable in = locked ? () -> { synchronized (Renderer.class) { last.run(); } } : last;
-        new Thread(null, () -> Lib.through(in), locked ? "LockedMain" : "ChildMain", 4 << 20).start();
+        final Runnable in = how == 1 ? () -> { synchronized (Renderer.class) { last.run(); } } : how == 2 ? () -> read(last) : last;
+        new Thread(null, () -> Lib.through(in), how == 1 ? "LockedMain" : how == 2 ? "ReadingMain" : "ChildMain", 4 << 20).start();
+    }
+    private static void read(final Runnable end) {
+        try {
+            final java.io.FileDescriptor[] pipe = android.system.Os.pipe();
+            new Thread(() -> { android.os.SystemClock.sleep(300); end.run(); }, "Ender").start();
+            android.system.Os.read(pipe[0], new byte[1], 0, 1);
+        } catch (android.system.ErrnoException | java.io.IOException e) { Log.e(Main.T, "no pipe", e); }
     }
     /* A descriptor handed over that the process does nothing with. */
     private static android.os.ParcelFileDescriptor sHanded;
@@ -88,7 +95,7 @@ public class Renderer extends Service {
                     else new Thread(() -> System.loadLibrary(how == 2 ? "dieonload" : how == 3 ? "dieinctor" : "neverload"), "Loader").start();
                     reply.writeInt(0);
                     return true;
-                case MAIN_EXIT: mainExit(8, data.readInt() != 0); reply.writeInt(0); return true;
+                case MAIN_EXIT: mainExit(8, data.readInt()); reply.writeInt(0); return true;
                 case HANDED:
                     // The end of a channel in a Bundle, as Chromium's browser hands its renderer one, and a thread that reports what it could not do and throws that.
                     sHanded = data.readBundle(Renderer.class.getClassLoader()).getParcelable("fd");

@@ -173,7 +173,7 @@ public class Main extends Activity {
                             // (No thread of an ended process is one a collection waits for.)
                             for (int i = 0; i < 3; i++) Runtime.getRuntime().gc();
                             Log.i(T, "collected");
-                            Log.i(T, "threads of ended processes " + threads("ChildMain", "LockedMain", "Reporter"));
+                            Log.i(T, "threads of ended processes " + threads("ChildMain", "LockedMain", "ReadingMain", "Reporter"));
                             // (Nor has one stopped with what the loading of a library needs.)
                             Slow.load();
                             Log.i(T, "loaded after it: " + Slow.value());
@@ -216,20 +216,20 @@ public class Main extends Activity {
     }
 
     /*
-     * Two whose main threads are as Chromium's -- Java's, with a big stack -- and _exit in the middle of Java's code and their native code's: the thread goes with its process, but
-     * where one of the methods it is in holds a lock (1).
+     * Three whose main threads are as Chromium's -- Java's, with a big stack -- and which _exit in the middle of Java's code and their native code's: the thread goes with its process, but
+     * where one of the methods it is in holds a lock (1), and where it is in a read of libcore's (2), which has a thing of its stack's in a list all of the process's reads go through.
      */
-    private void mainExit(final int locked) {
-        boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "e" + locked, getMainExecutor(),
+    private void mainExit(final int how) {
+        boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "e" + how, getMainExecutor(),
             new ServiceConnection() {
                 private boolean told;
-                @Override public void onServiceConnected(ComponentName cn, IBinder b) { call(b, Renderer.MAIN_EXIT, locked); }
+                @Override public void onServiceConnected(ComponentName cn, IBinder b) { call(b, Renderer.MAIN_EXIT, how); }
                 @Override public void onServiceDisconnected(ComponentName cn) {
                     if (told) return;
                     told = true;
-                    Log.i(T, "main-exit " + locked + " disconnected");
+                    Log.i(T, "main-exit " + how + " disconnected");
                     unbindService(this);
-                    if (locked == 0) mainExit(1); else handed();
+                    if (how < 2) mainExit(how + 1); else handed();
                 }
             });
         if (!ok) {

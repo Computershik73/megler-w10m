@@ -9919,16 +9919,18 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: crasher 4 disconnected; main bump=9", 0, 60) >= 0);
     CHECK(running());
     /*
-     * The main threads of the next two are Java's and _exit in the middle of its methods, as Chromium's do. ART forgets the first, frames and all, so that it can go with its stack; the second is in a
-     * method that holds a lock, and stays. What is collected after that is collected.
+     * The main threads of the next three are Java's, and their processes end in the middle of its methods, as Chromium's do. ART forgets the first, frames and all, so that it can go with its stack; the
+     * second is in a method that holds a lock, and stays, and so does the third, in a read of libcore's: its AsynchronousCloseMonitor is on that stack, in a list the next read goes through (the one of
+     * the channel's other end below). What is collected after that is collected.
      */
     CHECK(wait_line("guest: _exit(8) by the process of scope ", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: main-exit 0 disconnected", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: main-exit 1 disconnected", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: main-exit 2 disconnected", 0, 60) >= 0);
     if (mg_artvm_routed()) {
         CHECK(wait_line(" (ChildMain) of an ended process goes, and what it was in the middle of in Java, 2 native methods deep, with it", 0, 60) >= 0);
-        CHECK(wait_line("I/IsoprocTest: threads of ended processes [LockedMain]", 0, 120) >= 0);
-        CHECK(find_line(" (LockedMain) of an ended process goes", 0) < 0);
+        CHECK(wait_line("I/IsoprocTest: threads of ended processes [LockedMain, ReadingMain]", 0, 120) >= 0);
+        CHECK(find_line(" (LockedMain) of an ended process goes", 0) < 0 && find_line(" (ReadingMain) of an ended process goes", 0) < 0);
     }
     /* And one with an end of a channel it was handed ends by an exception it had put in words before: it is that process's all the same, and the channel's other end hears it. */
     CHECK(wait_line("I/IsoprocTest: handed 1", 0, 60) >= 0);
@@ -9956,7 +9958,7 @@ static int run_isoproc(void)
      */
     {
         int k, from = 0, given = 0;
-        /* (Fifty-four end: "1" and "0", which held all that, "0" again, the chain's, the two throwers, the five crashers and what comes after them, which held nothing.) */
+        /* (Fifty-five end: "1" and "0", which held all that, "0" again, the chain's, the two throwers, the five crashers and what comes after them, which held nothing.) */
         for (k = 0; k < 60 && given < 2; k++) {
             int at2 = wait_line(" ended: ", from, 60), stopped = -1, ended = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1,
                 keys = -1;
