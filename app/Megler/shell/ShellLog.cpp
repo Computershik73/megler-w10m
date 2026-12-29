@@ -38,6 +38,26 @@ std::vector<std::string> gPending; // before initialize
 // waited meanwhile (package 531). The file still is never kept open: the
 // Device Portal refuses to copy one a process holds open (Files.h).
 std::string gBuffer;
+// What a write puts into the file, under gFileMutex: gBuffer has its room
+// back empty at the next. gBuffer began from nothing after every write and
+// grew to what 200 ms bring, a hundred KB in one piece five times a second.
+std::string gWriting;
+
+// Nothing is thrown out of the log. What calls it is the core's C mostly, on
+// any thread of the app's, and std::bad_alloc on its way through that ended
+// the process with no word of it: a game whose pictures, advertisements and
+// Google's code had taken the last of a phone's 2 GB of addresses went on
+// after each malloc of its own that failed, and ended at its next line here
+// (site report 318: "it closes silently"). A line there is no memory for is
+// lost, and the next there is some for says how many were.
+std::atomic<unsigned> gLost{0};
+template <typename Say> void kept(Say&& say) noexcept {
+    try {
+        say();
+    } catch (...) {
+        gLost.fetch_add(1);
+    }
+}
 
 // The tests' (setWriteHook): called as lines are written out.
 std::atomic<void (*)()> gWriteHook{nullptr};
@@ -60,17 +80,28 @@ struct Owner {
 void writeOut() {
     std::lock_guard<std::mutex> file(gFileMutex);
     Owner fileOwner(gFileOwner);
-    std::string lines;
-    std::wstring path;
     {
         std::lock_guard<std::mutex> lock(gMutex);
         Owner owner(gOwner);
         if (gBuffer.empty() || gPathW.empty()) return;
-        lines.swap(gBuffer);
-        path = gPathW;
+        gWriting.clear();
+        gWriting.swap(gBuffer);
     }
     if (const auto hook = gWriteHook.load()) hook();
-    files::append(path, lines);
+    files::append(gPathW, gWriting);       // (gPathW never changes once it is there)
+    if (gWriting.capacity() > 1024 * 1024) std::string().swap(gWriting);
+}
+
+// A line into gBuffer, all of it or nothing. gMutex held.
+void queue(const std::string& line) {
+    const size_t was = gBuffer.size();
+    try {
+        gBuffer += line;
+        gBuffer += "\r\n";
+    } catch (...) {
+        gBuffer.resize(was);
+        throw;
+    }
 }
 
 bool urgent(int level, const std::string& message) {
@@ -94,7 +125,8 @@ char levelLetter(int level) {
 }
 
 void emit(int level, const std::string& message) {
-    const std::string line = timeOfDay() + " " + levelLetter(level) + " " + message;
+    std::string line = timeOfDay() + " " + levelLetter(level) + " " + message;
+    if (const unsigned lost = gLost.exchange(0)) line += format(" [%u lines before this one are lost: there was no memory for them]", lost);
     // To a debugger only: with none, OutputDebugStringA's exception reaches
     // nobody (and its dispatch faulted on the phone; see mg_host_print).
     if (IsDebuggerPresent()) OutputDebugStringA(("[megler] " + line + "\n").c_str());
@@ -106,21 +138,35 @@ void emit(int level, const std::string& message) {
         return;
     }
     bool now;
-    {
-        std::lock_guard<std::mutex> lock(gMutex);
-        Owner owner(gOwner);
-        gRing.push_back(line);
-        if (gRing.size() > ringCapacity) {
-            gRing.pop_front();
-            ++gFirst;
+    for (bool again = false;; again = true) {
+        {
+            std::lock_guard<std::mutex> lock(gMutex);
+            Owner owner(gOwner);
+            if (!again) {
+                try {
+                    gRing.push_back(line);
+                } catch (...) {
+                    // (the Log screen does without it)
+                }
+                if (gRing.size() > ringCapacity) {
+                    gRing.pop_front();
+                    ++gFirst;
+                }
+            }
+            if (gPathW.empty()) {
+                if (gPending.size() < 500) gPending.push_back(line);
+                return;
+            }
+            try {
+                queue(line);
+                now = gBuffer.size() >= 64 * 1024 || urgent(level, message);
+                break;
+            } catch (...) {
+                if (again) throw;
+            }
         }
-        if (gPathW.empty()) {
-            if (gPending.size() < 500) gPending.push_back(line);
-            return;
-        }
-        gBuffer += line;
-        gBuffer += "\r\n";
-        now = gBuffer.size() >= 64 * 1024 || urgent(level, message);
+        // (No piece of memory for what waits and this line together: what waits goes out, and this has its room.)
+        writeOut();
     }
     // (Past gMutex: the other threads' lines go into gBuffer meanwhile.)
     if (now) writeOut();
@@ -129,7 +175,7 @@ void emit(int level, const std::string& message) {
 void writer() {
     for (;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
-        writeOut();
+        flush();
     }
 }
 
@@ -166,14 +212,20 @@ void initialize(const std::wstring& localStateDirectory) {
     std::thread(writer).detach();
 }
 
-void flush() { writeOut(); }
+void flush() {
+    try {
+        writeOut();
+    } catch (...) {
+        // (what waits waits on)
+    }
+}
 
 void write(const std::string& line) {
     // The first line of a run says which thread the shell's own is: a crash
     // report names the thread it happened on by the same number.
     static std::atomic<bool> said{false};
-    if (!said.exchange(true)) emit(1, format("shell: the UI thread is %lu", static_cast<unsigned long>(GetCurrentThreadId())));
-    emit(1, "shell: " + line);
+    if (!said.exchange(true)) kept([] { emit(1, format("shell: the UI thread is %lu", static_cast<unsigned long>(GetCurrentThreadId()))); });
+    kept([&] { emit(1, "shell: " + line); });
 }
 
 void writeNow(const std::string& line) {
@@ -181,7 +233,9 @@ void writeNow(const std::string& line) {
     flush();
 }
 
-void core(int level, const char* line, void*) { emit(level, line ? line : ""); }
+void core(int level, const char* line, void*) {
+    kept([&] { emit(level, line ? line : ""); });
+}
 
 void setWriteHook(void (*hook)()) { gWriteHook.store(hook); }
 

@@ -10994,6 +10994,16 @@ static void test_address_reserve(void)
     CHECK_INT(mg_host_reserve_held(&count), 8);
     mg_host_reserve_take(8);
     CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)4 << 20), 1);
+    /* What the shell's operator new calls where it found no room (App.cpp, std::set_new_handler): one more given each time. */
+    {
+        const u32 held = mg_host_reserve_held(&count), were = count;
+        CHECK(were > 0 && megler_spare_addresses());
+        CHECK(mg_host_reserve_held(&count) < held && count == were - 1);
+        while (megler_spare_addresses()) { }
+        CHECK_INT(mg_host_reserve_held(&count), 0);
+        CHECK(!megler_spare_addresses());
+        for (count = 0; count < were; count++) mg_host_reserve_take(8);
+    }
     CHECK_INT(mg_host_reserve_held(&count), 8);
     /* A block of the app's malloc the host's heap found no room for (mg_libc_mem.c, no_room): none for one bigger than the
        reserve, the reserve for one it holds, and none once there is none. */
