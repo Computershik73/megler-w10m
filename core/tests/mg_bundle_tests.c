@@ -382,8 +382,11 @@ static void test_app_bundle(const char *java_dir, const char *scratch, const cha
         CHECK(has_name(names, n, k_kept[i]));
         path = mg_sprintf("%s/split_%s.apk", splits, k_kept[i]);
         CHECK(exists(path));
+        /* (A split has no name of the app's: megler_apk_label.) */
+        CHECK(!megler_apk_label(path, text, sizeof(text)) && !text[0]);
         free(path);
     }
+    CHECK(megler_apk_label(apk, text, sizeof(text)) && text[0]);
     /* Left out by their names, without being unpacked: the other processors, the third density, the third language. */
     n = names_in(json ? json : "{}", "leftOut", names, 32);
     joined(names, n, text, sizeof(text));
@@ -539,6 +542,13 @@ static void test_engine_app_as(const char *java_dir, const char *scratch, const 
         char want[64];
         snprintf(want, sizeof(want), "\"engine\":\"%s\"", engine);
         CHECK(report && strstr(report, want) && strstr(report, "\"runnable\":true") && strstr(report, note) && (!note2 || strstr(report, note2)));
+    }
+    /* Its name alone is the report's (megler_apk_label). */
+    {
+        char name[200], want[220];
+        CHECK(megler_apk_label(apk, name, sizeof(name)) && name[0]);
+        snprintf(want, sizeof(want), "\"label\":\"%s\"", name);
+        CHECK(report && strstr(report, want));
     }
     megler_free(report);
     /* And whether the native code of the app's ABI has Flutter's engine (mg_apk_info.flutter: drivers/mg_java_compat.c). */
@@ -901,6 +911,14 @@ static void test_odd_bundles(const char *java_dir, const char *scratch)
     CHECK(report && strstr(report, "\"runnable\":true") && strstr(report, "only the base of an app that comes in several APKs") && strstr(report, "\"hasIcon\":false"));
     CHECK(report && !strstr(report, "\"splits\""));
     megler_free(report);
+    /* A file that is no APK has no name, nor one that is not there. */
+    {
+        char name[200] = "?";
+        CHECK(megler_apk_label(base, name, sizeof(name)) && name[0]);
+        CHECK(!megler_apk_label(xapk, name, sizeof(name)) && !name[0]);
+        snprintf(name, sizeof(name), "?");
+        CHECK(!megler_apk_label("not/there.apk", name, sizeof(name)) && !name[0]);
+    }
 
     /* Damaged: the first half of the .xapk, which has no central directory. */
     bundle = mg_sprintf("%s/damaged.xapk", dir);

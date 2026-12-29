@@ -1928,6 +1928,21 @@ static char *report(const char *apk_path, char *const *splits, int nsplits, cons
 
 char *megler_apk_report(const char *apk_path) { return report(apk_path, NULL, 0, NULL); }
 
+bool megler_apk_label(const char *apk_path, char *out, size_t cap)
+{
+    mg_apk_info *info = (mg_apk_info *)malloc(sizeof(*info));
+    mg_zip z;
+    bool ok = false;
+    if (cap) out[0] = 0;
+    if (info && apk_path && cap && read_manifest(apk_path, &z, info)) {
+        mg_zip_close(&z);
+        if (!info->split[0]) mg_strlcpy(out, info->label[0] ? info->label : info->package, cap);
+        ok = out[0] != 0;
+    }
+    free(info);
+    return ok;
+}
+
 char *megler_apk_report_splits(const char *apk_path, const char *splits_dir)
 {
     char **splits = NULL, *out;

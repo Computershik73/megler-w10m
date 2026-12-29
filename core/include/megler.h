@@ -158,6 +158,12 @@ MEGLER_API void megler_free(void *p);
 MEGLER_API char *megler_apk_report(const char *apk_path);
 
 /*
+ * The app's name alone, as its APK has it: the manifest and the resources are read, and neither code nor libraries, which
+ * the report of an app of 180 MB takes seconds over. False, with "" in `out`, where the file is no APK or an app's split.
+ */
+MEGLER_API bool megler_apk_label(const char *apk_path, char *out, size_t cap);
+
+/*
  * The APK's launcher icon as the bytes of its image file (free with megler_free),
  * or false when it has none this layer can find. A PNG when the APK has one in
  * any density; otherwise a WebP, which Windows 10 Mobile cannot decode.
