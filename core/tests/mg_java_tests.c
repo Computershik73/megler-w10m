@@ -9779,6 +9779,8 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: named own=3 app=3", 0, 60) >= 0);
     /* A library loaded by its path into the APK, as SoLoader loads one: a copy of each process's own too, the app's among them. */
     CHECK(wait_line("I/IsoprocTest: by path 0=1 1=1 app=1 and again 0=2 app=2", 0, 60) >= 0);
+    /* The app's own code run by two of them and by the app, compiled as it runs: what it resolves is each one's own (on ART theirs is not the code compiled ahead, "scopeshares"). */
+    CHECK(wait_line("I/IsoprocTest: worked 0=350046 60000 1 true app=350046 60000 1 true 1=350046 60000 1 true app again=350046 120000 2 true", 0, 60) >= 0);
     exit_at = wait_line("guest: _exit(7) by the process of scope ", 0, 60);
     CHECK(exit_at >= 0);
     /* A library of its was in its JNI_OnLoad then: its thread stops there and lets go of what every loading holds. A native method called after is refused, on the

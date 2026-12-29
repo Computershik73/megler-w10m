@@ -48,6 +48,22 @@ public class Main extends Activity {
         }
     }
 
+    private static String text(IBinder b, int code) {
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        try {
+            d.writeInt(0);
+            if (!b.transact(code, d, r, 0)) return "no answer";
+            r.readInt();
+            return r.readString();
+        } catch (Exception e) {
+            Log.e(T, "call " + code, e);
+            return e.toString();
+        } finally {
+            d.recycle();
+            r.recycle();
+        }
+    }
+
     private ServiceConnection connection(final String name) {
         return new ServiceConnection() {
             @Override public void onServiceConnected(ComponentName cn, IBinder b) {
@@ -80,6 +96,8 @@ public class Main extends Activity {
                     // A library loaded by its path into the APK is each process's own as well: each of the three counts from 1.
                     Log.i(T, "by path 0=" + call(firstZero, Renderer.BY_PATH, 0) + " 1=" + call(lastOne, Renderer.BY_PATH, 0) + " app=" + ByPath.next(Main.this)
                         + " and again 0=" + call(firstZero, Renderer.BY_PATH, 0) + " app=" + ByPath.next(Main.this));
+                    // The same code run by a sandboxed process and then by the app's: each has its own classes, strings and counts of it.
+                    Log.i(T, "worked 0=" + text(firstZero, Renderer.WORK) + " app=" + Work.all() + " 1=" + text(lastOne, Renderer.WORK) + " app again=" + Work.all());
                     // Instance "1" _exits from a thread of its native code, another in the JNI_OnLoad of a library just loaded.
                     call(lastOne, Renderer.SLOW, 0);
                     call(lastOne, Renderer.EXIT, 7);
