@@ -334,8 +334,8 @@ bool mg_patch_svc_immediate(mg_addr pc, bool thumb, mg_addr *target);
 /*
  * 32-bit ARM: the system calls by number in code the app wrote into anonymous memory of its own, which it is making
  * executable (bionic/mg_libc_mem.c's mprotect, while the pages are still writable), made registered traps, as a library's
- * are; how many. mg_patch_code_forget lets those of a range go as the app unmaps it. By default those shaped as a system
- * call stub's (MG_WRITTEN_SVC_DEFAULT); every one with the flag written-svc, none with no-written-svc; mg_patch_set_written_svc
+ * are; how many. mg_patch_code_forget lets those of a range go as the app unmaps it. By default those with the shape of a
+ * system call (MG_WRITTEN_SVC_DEFAULT); every one with the flag written-svc, none with no-written-svc; mg_patch_set_written_svc
  * sets which for the tests (-1: as the flags say). arm/mg_patch.c says why. (Nothing elsewhere, yet.)
  */
 enum { MG_WRITTEN_SVC_NEVER = 0, MG_WRITTEN_SVC_ALWAYS = 1, MG_WRITTEN_SVC_DEFAULT = 2 };

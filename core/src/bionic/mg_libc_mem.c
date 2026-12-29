@@ -6393,12 +6393,28 @@ static bool own_stack_bottom(const u8 *p, size_t size)
     return lo && hi && size && p >= (const u8 *)lo + MG_PAGE && p + size <= (const u8 *)lo + 64 * 1024 && p + size <= (const u8 *)hi;
 }
 
+/*
+ * Whether the app could write into its anonymous memory at `p` until now, so that what it asks to run holds code it put there. Asked before
+ * the mprotect gives it more; where the host cannot say a page's access, by some page of the region having been opened. (The caller holds
+ * the region lock.)
+ */
+static bool could_be_written(const region *r, const u8 *p)
+{
+    bool committed = false;
+    int had = -1;
+    if (!r || !r->anon || r->view || !r->opened) return false;
+    return !mg_mem_page_state(p, &committed, &had) || (committed && had == MG_PROT_RW);
+}
+
+/* How much memory asked for as writable and executable at once is looked through for system calls written there: a library's code, not a JIT's whole area. */
+#define WRITTEN_AND_RUN_MOST (1u << 20)
+
 static int mprotect_done(void *addr, size_t len, int prot)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE);
     u8 *p = (u8 *)addr, *past = NULL;
     region *in;
-    bool owned;
+    bool owned, filled = false;
     /*
      * An address inside a page is refused, as Linux refuses it. Rounding it down protected a page the caller did not name:
      * Gojek's protection library asks for a guard page at an address it has not aligned (a block's start plus its header and
@@ -6516,6 +6532,7 @@ static int mprotect_done(void *addr, size_t len, int prot)
             noaccess_mark(r, off, n, !(prot & 7));
             ro_mark(p, n, r->anon && only_read(prot));
             if (r->oat) oat_prots(r, off, n, prot);
+            filled = (prot & G_PROT_WRITE) && (prot & G_PROT_EXEC) && size <= WRITTEN_AND_RUN_MOST && could_be_written(r, p);
             if (prot & 7) r->opened = true;
             if (r->file) r->file_prot = host_prot(prot);
             mem_note((prot & 7) ? 'A' : 'P', p, n);
@@ -6533,6 +6550,7 @@ static int mprotect_done(void *addr, size_t len, int prot)
     if ((prot & G_PROT_WRITE) && (prot & G_PROT_EXEC)) {
         region *r;
         bool kept, rwx = rwx_on(), libc_code;
+        size_t held = 0;
         /*
          * The system's libc.so's own pages and its linker's (tools/libc-so.py: stubs, nothing of them walked or patched), as Android's libc.so's
          * are once an app asks so: run while they are written. An app hooks its functions inline -- AppGuard, Ark ReCode's
@@ -6551,7 +6569,11 @@ static int mprotect_done(void *addr, size_t len, int prot)
            into its code is looked at as the page goes back to executable, for the traps it sets, wx_code_written; and a page
            of code a library unpacked is walked as it first runs, mg_ld_code_unpacked.) */
         rwx = rwx && (r ? !r->view : libc_code);
+        if (r && filled) held = (size_t)(r->base + r->size - p) < size ? (size_t)(r->base + r->size - p) : size;
         mg_lock_release(&g_region_lock);
+        /* What the app wrote there before it asked: the system calls of it, as below where it asks to run it alone (a library of Tencent's
+           fills a page with its own copies of bionic's syscall() and asks for all three at once). What it writes there after is not looked at. */
+        if (held) mg_patch_code_written(p, held);
         if (!kept) mg_note_once("mprotect: writable and executable at once, more library pages than are kept (%p); it stays as it is", addr);
         else if (rwx && mg_mem_protect(p, size, MG_PROT_RWX)) mg_icache_flush(p, size);
         else mg_mem_protect(p, size, MG_PROT_RW);
@@ -6567,8 +6589,8 @@ static int mprotect_done(void *addr, size_t len, int prot)
         wx = r && r->wx;
         /*
          * Anonymous memory of the app's made executable: code it wrote there, whose system calls by number are made the
-         * core's before it runs where the flag written-svc says so (arm/mg_patch.c, mg_patch_code_written, says why only
-         * then), as a library's are as it is loaded -- T-Bank's and Mir Pay's protection unpacks its code so. Its pages are
+         * core's before it runs where they have a call's shape (arm/mg_patch.c, mg_patch_code_written, says why only
+         * those), as a library's are as it is loaded -- T-Bank's and Mir Pay's protection unpacks its code so. Its pages are
          * writable still (committed so above); a view of shared memory is left as it is, its pages another mapping's too.
          */
         if (r && r->anon && !r->view && (prot & G_PROT_EXEC)) {

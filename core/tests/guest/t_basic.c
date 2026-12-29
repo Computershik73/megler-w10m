@@ -4211,41 +4211,55 @@ int t_anon_code_svc(void)
 }
 
 /*
- * A Thumb getpid by number written into anonymous memory, made executable and called, in one of three shapes: 0 a stub's,
- * r7 set just before the svc and again just after it (push {r7, lr}; movs r7, #20; svc 0; pop {r7, pc}); 1 a nop between
- * the movs and the svc; 2 a nop between the svc and the pop. 1 when the layer answered it (its pid, 4242: the svc was made
- * a trap), 0 when the host did (under qemu, Linux: left as written), or the negated step that failed. With no flag the core
- * makes only the first shape a trap, with written-svc all three (arm/mg_patch.c). The code is data here, not a constant: a
- * small constant array is copied from a literal pool among the library's code, where the loader takes the svc after the
- * movs for one of the library's own and makes it its trap. 32-bit ARM's alone (-100 elsewhere).
+ * getpid by number written into anonymous memory, made executable (`prot`: 5, or 7, to be written still) and called, its number
+ * in r0, in one of nine shapes. Thumb: 0 a stub's, r7 set just before the svc and popped just after it; 1 a nop before the svc;
+ * 2 an instruction after it that takes no answer; 3 one that does (cmp r0, #0); 4 that with a nop before the svc. ARM: 5 bionic's
+ * syscall(), the number first and the arguments moved down after it; 6 the same with instructions between that do nothing, r7
+ * set fourteen before the svc (Tencent's libtersafe.so has such ones); 7 r7 set three before, and nothing after that shows a
+ * call; 8 the same with r7 set just before. 1 when the layer answered it (its pid, 4242: the svc was made a trap), 0 when the
+ * host did (under qemu, Linux: left as written), or the negated step that failed. With no flag the core leaves 2, 4 and 7, with
+ * written-svc none (arm/mg_patch.c). The code is data here, not a constant: a small constant array is copied from a literal
+ * pool among the library's code, where the loader takes the svc after the movs for one of the library's own and makes it its
+ * trap. 32-bit ARM's alone (-100 elsewhere).
  */
-static volatile unsigned short t_svc_shapes[3][6] = {
+static volatile unsigned short t_svc_thumb[5][6] = {
     { 0xb580, 0x2714, 0xdf00, 0xbd80, 0xbf00, 0xbf00 },
     { 0xb580, 0x2714, 0xbf00, 0xdf00, 0xbd80, 0xbf00 },
-    { 0xb580, 0x2714, 0xdf00, 0xbf00, 0xbd80, 0xbf00 },
+    { 0xb580, 0x2714, 0xdf00, 0x1c09, 0xbd80, 0xbf00 },
+    { 0xb580, 0x2714, 0xdf00, 0x2800, 0xbd80, 0xbf00 },
+    { 0xb580, 0x2714, 0xbf00, 0xdf00, 0x2800, 0xbd80 },
+};
+static volatile unsigned t_svc_arm[4][20] = {
+    /* mov ip, sp; push {r4-r7}; mov r7, r0; mov r0, r1; mov r1, r2; mov r2, r3; ldm ip, {r3-r6}; svc 0; pop {r4-r7}; bx lr */
+    { 0xe1a0c00d, 0xe92d00f0, 0xe1a07000, 0xe1a00001, 0xe1a01002, 0xe1a02003, 0xe89c0078, 0xef000000, 0xe8bd00f0, 0xe12fff1e },
+    { 0xe1a0c00d, 0xe92d00f0, 0xe1a07000, 0xe320f000, 0xe1a00001, 0xe1a0c00c, 0xe320f000, 0xe1a01002, 0xe28cc000, 0xe320f000,
+      0xe1a02003, 0xe1a0c00c, 0xe320f000, 0xe28cc000, 0xe320f000, 0xe89c0078, 0xef000000, 0xe8bd00f0, 0xe12fff1e },
+    /* push {r7, lr}; mov r7, #20; mov r1, r1; mov r2, r2; svc 0; mov r1, r1; mov r2, r2; mov r3, r3; pop {r7, pc} */
+    { 0xe92d4080, 0xe3a07014, 0xe1a01001, 0xe1a02002, 0xef000000, 0xe1a01001, 0xe1a02002, 0xe1a03003, 0xe8bd8080 },
+    { 0xe92d4080, 0xe3a07014, 0xef000000, 0xe1a01001, 0xe1a02002, 0xe1a03003, 0xe8bd8080 },
 };
 
-int t_anon_code_svc_shape(int shape)
+int t_anon_code_svc_shape(int shape, int prot)
 {
 #if defined(__arm__)
-    unsigned short code[6];
     unsigned char *p;
-    long (*call)(void);
+    long (*call)(long);
     long pid;
     int i;
-    if (shape < 0 || shape > 2) return -1;
+    if (shape < 0 || shape > 8) return -1;
     p = (unsigned char *)mmap(0, 4096, 0, 0x22, -1, 0);
     if (p == (unsigned char *)-1) return -2;
     if (mprotect(p, 4096, 3)) return -3;
-    for (i = 0; i < 6; i++) code[i] = t_svc_shapes[shape][i];
-    memcpy(p, code, sizeof(code));
-    if (mprotect(p, 4096, 5)) return -4;
-    call = (long (*)(void))((size_t)p | 1);
-    pid = call();
+    if (shape < 5) for (i = 0; i < 6; i++) ((volatile unsigned short *)p)[i] = t_svc_thumb[shape][i];
+    else for (i = 0; i < 20; i++) ((volatile unsigned *)p)[i] = t_svc_arm[shape - 5][i];
+    if (mprotect(p, 4096, prot)) return -4;
+    call = (long (*)(long))((size_t)p | (shape < 5));
+    pid = call(20);
     munmap(p, 4096);
     return pid == getpid() ? 1 : 0;
 #else
     (void)shape;
+    (void)prot;
     return -100;
 #endif
 }

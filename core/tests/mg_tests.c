@@ -17631,22 +17631,36 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     mg_patch_set_written_svc(MG_WRITTEN_SVC_ALWAYS);
     CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
 #if MG_ARCH_ARM32
-    /* Every shape with written-svc; without a flag only a system call stub's (r7 set just before the svc and just after it),
-       which is what DexProtector's code in T-Bank and Avito has, both calls of t_anon_code_svc too; the others are left as
-       written, to the host (under qemu, Linux); none with no-written-svc. */
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 1);
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(1), 1);
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(2), 1);
-    mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
+    /* Every shape with written-svc; without a flag those of a system call (r7 set before the svc, and after it given back or the
+       answer taken), as DexProtector's code in T-Bank and Avito has it, both calls of t_anon_code_svc too, and Tencent's
+       libtersafe2.so; the others are left as written, to the host (under qemu, Linux); none with no-written-svc. The same where
+       the app asks to write and run its memory at once. */
+    {
+        static const signed char plain[9] = { 1, 1, 0, 1, 0, 1, 1, 0, 1 };
+        int shape, prot;
+        for (prot = 5; prot <= 7; prot += 2)
+            for (shape = 0; shape < 9; shape++) {
+                int r;
+                mg_patch_set_written_svc(MG_WRITTEN_SVC_ALWAYS);
+                r = FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(shape, prot);
+                if (r != 1) say("  a system call written into memory of the app's, shape %d, prot %d, with written-svc: %d", shape, prot, r);
+                CHECK_INT(r, 1);
+                mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
+#if defined(__QNXNTO__)
+                /* (Not on QNX, the shapes left as written: a Linux system call so is one of QNX's kernel calls there, with Linux's
+                   registers -- the Leap's ran on into the next page, unmapped, now one and now another. Under qemu it is Linux's own.) */
+                if (!plain[shape]) continue;
+#endif
+                r = FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(shape, prot);
+                if (r != plain[shape]) say("  a system call written into memory of the app's, shape %d, prot %d: %d", shape, prot, r);
+                CHECK_INT(r, plain[shape]);
+            }
+    }
     CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 1);
 #if !defined(__QNXNTO__)
-    /* (Not on QNX, the shapes left as written: a Linux system call so is one of QNX's kernel calls there, with Linux's
-       registers -- the Leap's ran on into the next page, unmapped, now one and now another. Under qemu it is Linux's own.) */
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(1), 0);
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(2), 0);
     mg_patch_set_written_svc(MG_WRITTEN_SVC_NEVER);
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 0);
+    CHECK_INT(FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(0, 5), 0);
+    CHECK_INT(FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(5, 5), 0);
 #endif
     mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
 #endif

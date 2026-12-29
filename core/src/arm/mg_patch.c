@@ -1028,7 +1028,7 @@ bool mg_patch_tp_use_fault(mg_addr pc, bool thumb, mg_addr address, mg_addr *reg
  *
  * So, where the app makes pages of its anonymous memory executable (bionic/mg_libc_mem.c, mprotect), what they hold is
  * walked as the loader walks a file's code: a Thumb svc 0 with r7 set within the eight halfwords before it
- * (t_svc_numbered) and an ARM svc 0 with r7 set within the six words before it (a_svc_numbered) are made the registered
+ * (t_svc_numbered) and an ARM svc 0 with r7 set within the 24 words before it (a_svc_numbered) are made the registered
  * trap, as patch_svc makes them, the fault handler makes the call (mg_patch_svc_target), and the thread goes on after it,
  * as the kernel would answer it. There are no sections to say what is code, hence the r7 producer for ARM too: a word
  * of a literal pool that is 0xEF000000 is left as it is. The sites are kept by address (written_svc), not by library,
@@ -1054,13 +1054,21 @@ bool mg_patch_tp_use_fault(mg_addr pc, bool thumb, mg_addr address, mg_addr *reg
  * it (T-Bank's does not get that far; Avito's library stops before, at a DexFile constructor of Android 10's this
  * runtime does not have).
  *
- * So by default (MG_WRITTEN_SVC_DEFAULT) a site is made a trap where it has a system call stub's shape: r7 set by the
- * instruction just before the svc and set again by the one just after it -- bionic's stubs (mov ip, r7; ldr r7, =NR;
- * svc 0; mov r7, ip), a compiler's inline call where r7 is the frame pointer (mov r7, rN; svc 0; mov r7, rM), a stub
- * that saved r7 with the registers of a six-argument call (mov r7, #NR; svc 0; pop {r4-r7}). Each of T-Bank's 238 sites
- * (237 Thumb, one ARM) and Avito's 11 ARM ones has it. A JIT's code makes no system call (V8's, whose context register
- * is r7, calls into the runtime), and data among it that looked like one would need an svc with r7 set on both sides of
- * it. The flag written-svc makes every site found a trap (MG_WRITTEN_SVC_ALWAYS), and no-written-svc none
+ * So by default (MG_WRITTEN_SVC_DEFAULT) a site is made a trap where it has a system call's shape (written_call_shape):
+ * r7 set before the svc, and after it either r7 given back or the call's answer taken. At first that was r7 set by the
+ * instruction just before the svc and again by the one just after it -- bionic's stubs (mov ip, r7; ldr r7, =NR; svc 0;
+ * mov r7, ip), a compiler's inline call where r7 is the frame pointer (mov r7, rN; svc 0; mov r7, rM), a stub that saved
+ * r7 with the registers of a six-argument call (mov r7, #NR; svc 0; pop {r4-r7}); each of T-Bank's 238 sites (237 Thumb,
+ * one ARM) and Avito's 11 ARM ones has it. Tencent's libtersafe2.so in Fate/Grand Order (com.bilibili.fatego, issue 183,
+ * 0.1.0.1035 on an IDOL 4S) made one page of code so that was not taken, asked for 196 KB through it and wrote to
+ * 0xC000001C. What the same library of two other games of Tencent's (libtersafe.so) writes into that page is bionic's
+ * syscall(), the number first and the arguments moved down after it (mov r7, r0; mov r0, r1; mov r1, r2; mov r2, r3; ldm ip,
+ * {r3-r6}; svc 0; pop {r4-r7}), and it makes all its calls through it, 140 as it loads; among its code are others like it
+ * with instructions between that do nothing, r7 set up to fifteen before the svc.
+ *
+ * A JIT's code makes no system call (V8's, whose context register is r7, calls into the runtime), and data among it that
+ * looked like one would need all of that around a word 0xEF000000, or, for a halfword 0xDF00, r7 set just before it or
+ * popped just after. The flag written-svc makes every site found a trap (MG_WRITTEN_SVC_ALWAYS), and no-written-svc none
  * (MG_WRITTEN_SVC_NEVER): the code as the app wrote it, its calls where an svc goes on the host (on Windows, Windows'
  * own dispatcher; under qemu, Linux).
  */
@@ -1148,11 +1156,12 @@ static bool a_ends_flow(u32 w)
            (w & 0x0C50F000u) == 0x0410F000u || (w & 0x0DEFF000u) == 0x01A0F000u;
 }
 
-/* Whether the ARM svc at seg + i makes a system call: r7 set within the six words before it, none between ending the flow. */
+/* Whether the ARM svc at seg + i makes a system call: r7 set within the 24 words before it, none between ending the flow. */
+enum { A_NUMBERED = 24 * 4 };
 static bool a_svc_numbered(const u8 *seg, size_t i)
 {
     size_t k;
-    for (k = 4; k <= 24 && k <= i; k += 4) {
+    for (k = 4; k <= A_NUMBERED && k <= i; k += 4) {
         u32 w = mg_rd32(seg + i - k);
         if (a_ends_flow(w)) return false;
         if (a_sets_r7(w)) return true;
@@ -1171,24 +1180,48 @@ static int written_site(const u8 *p, size_t size, size_t i)
 /* ARM instructions that load r7 from memory with others (ldm/pop with r7 in the list). */
 static bool a_loads_r7(u32 w) { return (w & 0x0E100000u) == 0x08100000u && (w & 0x80u); }
 
-/*
- * Whether the system call at p + i (`site`: 1 Thumb, 2 ARM) has a stub's shape: r7 set by the instruction just before it
- * and by the one just after it (mg_patch_code_written says why). Thumb after: mov r7, rN; movs r7, #n; ldr r7, [pc]; ldr r7,
- * [sp, #n]; pop with r7; and their 32-bit forms.
- */
-static bool written_stub_shape(const u8 *p, size_t size, size_t i, int site)
+/* What takes a system call's answer: r0 held against an error's number or its sign (cmn r0, #n; cmp r0, #n; movs r0, r0), or a return (bx lr; a load of pc). */
+static bool a_takes_answer(u32 w)
 {
+    return (w & 0x0FFFF000u) == 0x03700000u || (w & 0x0FFFF000u) == 0x03500000u || (w & 0x0FFFFFFFu) == 0x01B00000u ||
+           (w & 0x0FFFFFFFu) == 0x012FFF1Eu || (w & 0x0E108000u) == 0x08108000u;
+}
+
+/* The same of Thumb's, its halfwords `f` and `s`: cmp r0, #n; cmn r0, rN; cmn.w and cmp.w r0, #n; bx lr; pop. */
+static bool t_takes_answer(u16 f, u16 s)
+{
+    return (f & 0xFF00) == 0x2800 || (f & 0xFFC7) == 0x42C0 || (((f & 0xFBFF) == 0xF110 || (f & 0xFBFF) == 0xF1B0) && (s & 0x8F00) == 0x0F00) ||
+           f == 0x4770 || (f & 0xFE00) == 0xBC00 || f == 0xE8BD;
+}
+
+/* Thumb instructions that pop r7, alone or with others. */
+static bool t_pops_r7(u16 f, u16 s) { return (f & 0xFE80) == 0xBC80 || (f == 0xE8BD && (s & 0x80)) || (f == 0xF85D && (s & 0xF000) == 0x7000); }
+
+/*
+ * Whether the system call at p + i (`site`, as written_site found it, r7 set before it: 1 Thumb, 2 ARM) has a call's shape too
+ * (mg_patch_code_written says why). ARM: r7 set just before the svc, or, of the three instructions after it, one that gives r7
+ * back or takes the answer. Thumb, whose svc is a halfword and so far likelier to be data: r7 popped just after it, or set just
+ * before it and just after it given back (mov r7, rN; movs r7, #n; ldr r7, [pc]; ldr r7, [sp, #n]) or the answer taken.
+ */
+static bool written_call_shape(const u8 *p, size_t size, size_t i, int site)
+{
+    size_t k;
     if (site == 1) {
-        u16 b1 = mg_rd16(p + i - 2), b2 = i >= 4 ? mg_rd16(p + i - 4) : 0, a1, a2;
-        bool before = (t16_sets_r7(b1) && !is_t32_first(b2)) || (i >= 4 && is_t32_first(b2) && t32_sets_r7(b2, b1));
-        if (!before || i + 4 > size) return false;
+        const u16 b1 = mg_rd16(p + i - 2), b2 = i >= 4 ? mg_rd16(p + i - 4) : 0;
+        const bool before = (t16_sets_r7(b1) && !is_t32_first(b2)) || (i >= 4 && is_t32_first(b2) && t32_sets_r7(b2, b1));
+        u16 a1, a2;
+        if (i + 4 > size) return false;
         a1 = mg_rd16(p + i + 2);
         a2 = i + 6 <= size ? mg_rd16(p + i + 4) : 0;
-        return t16_sets_r7(a1) || (a1 & 0xFF00) == 0x9F00 || (a1 & 0xFE80) == 0xBC80 || t32_sets_r7(a1, a2) ||
-               (a1 == 0xE8BD && (a2 & 0x80)) || (a1 == 0xF85D && (a2 & 0xF000) == 0x7000);
+        return t_pops_r7(a1, a2) || (before && (t16_sets_r7(a1) || (a1 & 0xFF00) == 0x9F00 || t32_sets_r7(a1, a2) || t_takes_answer(a1, a2)));
     }
-    if (i < 4 || i + 8 > size || !a_sets_r7(mg_rd32(p + i - 4))) return false;
-    return a_sets_r7(mg_rd32(p + i + 4)) || a_loads_r7(mg_rd32(p + i + 4));
+    if (i >= 4 && a_sets_r7(mg_rd32(p + i - 4))) return true;
+    for (k = i + 4; k + 4 <= size && k <= i + 12; k += 4) {
+        const u32 w = mg_rd32(p + k);
+        if (a_sets_r7(w) || a_loads_r7(w) || a_takes_answer(w)) return true;
+        if (a_ends_flow(w)) return false;
+    }
+    return false;
 }
 
 u32 mg_patch_code_written(u8 *p, size_t size)
@@ -1213,7 +1246,7 @@ u32 mg_patch_code_written(u8 *p, size_t size)
         u8 *page = (u8 *)MG_ALIGN_DOWN((mg_addr)(p + i), (mg_addr)MG_PAGE);
         bool kept;
         if (!site) continue;
-        if (g_written_svc == MG_WRITTEN_SVC_DEFAULT && !written_stub_shape(p, size, i, site)) {
+        if (g_written_svc == MG_WRITTEN_SVC_DEFAULT && !written_call_shape(p, size, i, site)) {
             if (arm) i += 2;
             continue;
         }
@@ -1301,7 +1334,7 @@ static bool copied_numbered_trap(const u8 *p, bool thumb, mg_addr *target)
     const u8 *page = (const u8 *)MG_ALIGN_DOWN((mg_addr)p, (mg_addr)MG_PAGE), *base = page;
     bool numbered, kept;
     static volatile i32 said;
-    if ((size_t)(p - page) < 32 && copy_page_readable(page - MG_PAGE)) base = page - MG_PAGE;
+    if ((size_t)(p - page) < A_NUMBERED && copy_page_readable(page - MG_PAGE)) base = page - MG_PAGE;
     if (p - base < 4) return false;
     numbered = thumb ? t_svc_numbered(base, (size_t)(p - base)) : a_svc_numbered(base, (size_t)(p - base));
     if (!numbered) return false;
@@ -1770,7 +1803,7 @@ bool mg_patch_lib_watched(const mg_lib *lib)
  * copies before it asks for anything, the second in what it XORs, and what the unpacking gave was garbled at both (0.1.0.844;
  * Android's linker writes nothing into a library's code). So such a library's other executable segments are not walked as
  * it loads: their pages are marked packed (mg_lib's packed) and walked, as code an app writes into memory of its own is
- * (mg_patch_code_written: its system calls with a stub's shape made traps), once the app has made them executable again
+ * (mg_patch_code_written: its system calls with a call's shape made traps), once the app has made them executable again
  * (mg_patch_unpacked, from mprotect). The stub's own segment is walked as any library's. Its thread-pointer reads and PLT
  * are not looked for in what it unpacks: libil2cpp.so's code (Unity's IL2CPP, built for API 24) reads its thread-local
  * data through emutls and calls through its PLT as ARM code, which the phones keep running ("ARM mode" in
