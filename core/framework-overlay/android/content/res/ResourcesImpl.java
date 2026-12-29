@@ -78,6 +78,7 @@ public class ResourcesImpl {
         mDisplayAdjustments = displayAdjustments != null ? displayAdjustments : new android.view.DisplayAdjustments();
         updateCfg();
         Resources.meglerLoadTables();
+        if (mConfiguration.locale != null) Resources.meglerLanguage(mConfiguration.locale.getLanguage());
         mPackageTable = assets.meglerPackageApk() != 0 ? Resources.meglerPackageTable(assets.meglerPackageApk(), assets.meglerPackageSplits()) : null;
         synchronized (sAll) {
             // (Those gone are dropped as the list grows: an app that makes a configuration context's Resources at every
@@ -100,6 +101,7 @@ public class ResourcesImpl {
         if (config != null) mConfiguration.updateFrom(config);
         if (metrics != null) mMetrics.setTo(metrics);
         updateCfg();
+        if (mConfiguration.locale != null) Resources.meglerLanguage(mConfiguration.locale.getLanguage());
         mDrawableCache.clear();
         mColorCache.clear();
         /* And the styles' bags, where the night, the languages or the density changed: each was chosen for the configuration it

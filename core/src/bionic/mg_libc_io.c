@@ -3071,6 +3071,7 @@ static int g_open(const char *path, int flags, int mode)
             return -1;
         }
         if ((flags & G_O_TRUNC) && existed && o->type == OBJ_FILE && mg_mem_file_copies()) mg_mem_file_cut(o);
+        if ((flags & G_O_TRUNC) && existed && o->type == OBJ_FILE && mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, 0, MG_CUT_OFF);
         /* What its watches and its directory's are told (inotify, below): a file made, one emptied by O_TRUNC, the open. */
         if (g_ino_watches) {
             if (o->type == OBJ_FILE && (flags & G_O_CREAT) && !existed) ino_path(g, G_IN_CREATE, 0, false);
@@ -3763,10 +3764,13 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
             mg_warn("files: a write of %u bytes to %s came to %ld (errno %d)", (unsigned)n, o->path, (long)r, r < 0 ? mg_errno_of(err) : 0);
         if (r < 0) {
             mg_set_errno(mg_errno_of(err));
-        } else if (r > 0 && mg_mem_file_copies()) {
-            /* What was written, into the copies of the file that are mapped shared (mg_mem_file_written): where it went. */
+        } else if (r > 0 && (mg_mem_file_copies() || mg_mem_file_viewed(o->ino))) {
+            /* What was written, into the copies of the file that are mapped shared (mg_mem_file_written), and its views: where it went. */
             i64 end = positioned ? (i64)offset + r : mg_file_seek(o->file, 0, 1, &err);
-            if (end >= r) mg_mem_file_written(o, (u64)(end - r), buf, (size_t)r);
+            if (end >= r) {
+                mg_mem_file_written(o, (u64)(end - r), buf, (size_t)r);
+                if (mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, (u64)(end - r), (u64)r);
+            }
         }
         if (r > 0 && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
         return (i32)r;
@@ -4479,13 +4483,23 @@ bool mg_fd_file_map_own(int fd, u64 offset, size_t len, void *at)
     return made;
 }
 
+/*
+ * A file kept in the host's memory; and one of compiled code's DEX files ("....vdex"), of a megabyte and more, wherever it is: ART looks at a part of it -- of the boot image's 10.5 MB at
+ * 3.8 as Play Store starts --, and a copy is all of it, read for each app and its own.
+ */
+static bool shown_over(const gobj *o, size_t len)
+{
+    const size_t n = o->path ? strlen(o->path) : 0;
+    return mg_file_in_memory(o->file) || (len >= (size_t)1 << 20 && n > 5 && !strcmp(o->path + n - 5, ".vdex"));
+}
+
 bool mg_fd_file_map_over(int fd, u64 offset, size_t len, void *at)
 {
     bool made = false;
     mg_stat st;
     size_t n;
     WITH_FD(fd, o, false)
-    if (o->type == OBJ_FILE && (o->flags & G_O_ACCMODE) == 0 && mg_file_in_memory(o->file) && mg_file_stat(o->file, &st) && (n = view_bytes(&st, offset, len)) != 0)
+    if (o->type == OBJ_FILE && (o->flags & G_O_ACCMODE) == 0 && shown_over(o, len) && mg_file_stat(o->file, &st) && (n = view_bytes(&st, offset, len)) != 0)
         made = mg_file_map_over(o->file, offset, n, at);
     fd_put(o);
     return made;
@@ -4575,6 +4589,7 @@ static int g_ftruncate64(int fd, i64 size)
     } else {
         r = 0;
         if (mg_mem_file_copies()) mg_mem_file_cut(o);
+        if (mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, (u64)size, MG_CUT_OFF);
     }
     if (!r && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
     fd_put(o);

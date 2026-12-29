@@ -202,6 +202,17 @@ size_t mg_aot_same_but_splits(const char *was, size_t n, const char *stamp)
     return 0;
 }
 
+size_t mg_aot_stamp_light(const char *was, size_t n, const char *stamp)
+{
+    static const char filter[] = " filter ", light[] = "quicken: compiled in ";
+    const char *at = stamp ? strstr(stamp, filter) : NULL;
+    size_t same;
+    if (!was || !at) return 0;
+    same = (size_t)(at - stamp) + sizeof(filter) - 1;
+    if (n < same + sizeof(light) - 1 || memcmp(was, stamp, same) || memcmp(was + same, light, sizeof(light) - 1)) return 0;
+    return mg_aot_stamp_cut(was, n) || mg_aot_splits_left(was, n) ? 0 : same + sizeof("quicken") - 1;
+}
+
 bool mg_aot_verifier_same(const char *was, size_t n, const char *stamp, const char *rules, bool splits, u64 *sum)
 {
     const size_t same = stamp_dex(stamp, splits);

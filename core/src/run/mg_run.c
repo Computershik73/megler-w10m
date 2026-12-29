@@ -13,6 +13,7 @@
 #include "../adb/mg_adbd.h"
 #include "../apk/mg_apk.h"
 #include "../apk/mg_bundle.h"
+#include "../artvm/mg_artvm.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../drivers/mg_driver.h"
@@ -177,10 +178,14 @@ void mg_run_ended(int status, const char *reason)
     if (status && reason) mg_apart_faulted();
     /* An app that ended for want of addresses is started again at once, its next run another than this one was: mg_apart.h. */
     if (status && reason && !mg_run_restart_wanted() && mg_apart_starts_again()) mg_run_restart_asked("Google Play services to be in a process of their own");
+    if (!status && mg_proc_slot() <= 0) mg_artvm_ended(false);
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
     /* (Last: a thread that faulted holding a lock this needs stops here, its end told.) */
     /* (Nor a copy of the process: one TikTok Lite made ended so on the BlackBerry Leap, out of the first's sight, and the next start looked through the WebView's library anew, 12 s.) */
-    if (status && mg_proc_slot() <= 0) mg_ld_records_doubted();
+    if (status && mg_proc_slot() <= 0) {
+        mg_ld_records_doubted();
+        mg_artvm_ended(true);
+    }
 }
 
 /* ------------------------------------------------------ the battery (mg_run.h) */

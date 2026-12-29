@@ -90,6 +90,11 @@ public final class ServiceClassLoader extends dalvik.system.PathClassLoader {
     }
     @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
         ClassNotFoundException none;
+        // (Google Play services' installer of their security provider, which an app's client library loads from here and calls.)
+        if (name.endsWith(".ProviderInstallerImpl")) {
+            final Class<?> ours = GmsSecurity.installer(this, name);
+            if (ours != null) return ours;
+        }
         if (ART) {
             // (No monitor, as Android's ClassLoader.loadClass takes none: two threads defining one class get the one the class
             // linker took first. Under the loader's monitor Google Play services' threads waited on each other's lookups.)

@@ -123,6 +123,17 @@ MG_HOSTAPI size_t mg_mem_discard(void *p, size_t size, void (MG_HOSTCB *fn)(u8 *
  */
 MG_HOSTAPI bool mg_mem_touch_fills(void);
 /*
+ * Whether a page of a file's view (mg_file_map) that was read once does not show what is written to the file later through a descriptor -- on QNX, where msync with MS_INVALIDATE has it read again --, and
+ * the pages of [p, p + n) made to show it.
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI bool mg_mem_view_stale(void);
+MG_HOSTAPI void mg_mem_view_again(void *p, size_t n);
+#else
+#define mg_mem_view_stale() false
+#define mg_mem_view_again(p, n) ((void)(p), (void)(n))
+#endif
+/*
  * Called with memory the system itself is about to write into (a file's or a socket's bytes read into a buffer the app
  * gave): the layer above commits pages of it that it gave back (bionic/mg_libc_mem.c, madvise), which the system would
  * refuse to write into -- the call failing -- where the app's own code faults and has them committed again.
@@ -1224,9 +1235,9 @@ MG_HOSTAPI void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, si
  * mg_ram_files_counts: how many files of it this run was given from memory, and their bytes.
  */
 /*
- * mg_file_in_memory: whether an open file is one of them. mg_file_map_over: a view of such a file's [offset, offset + size) put at
+ * mg_file_in_memory: whether an open file is one of them. mg_file_map_over: a view of a file's [offset, offset + size) put at
  * `at`, over whatever the process has mapped there (both on a page's edge): read-only, private -- a page made writable later is a
- * copy of its own --, and not to be run. False, nothing done, for any other file or elsewhere.
+ * copy of its own --, and not to be run. False, nothing done, where the host shows none so (a Windows view begins at 64 KB).
  */
 #if defined(__QNXNTO__)
 void mg_ram_files_root(const char *root, u32 most_mb);
@@ -1247,10 +1258,10 @@ int mg_ram_files_test(int what);
  */
 bool mg_file_code_shown(const char *path, u64 offset, size_t size, void *at);
 /*
- * A whole file about to be looked at here and there through a view: its pages brought into memory in turn, by a thread beside, where they are not there. `wait`: they
+ * A file about to be looked at here and there through a view, all of it (`size` 0) or a part: its pages brought into memory in turn, by a thread beside, where they are not there. `wait`: they
  * are when this returns, for another process (this one ends without giving the view back).
  */
-void mg_file_bring(const char *path, bool wait);
+void mg_file_bring(const char *path, u64 offset, u64 size, bool wait);
 void mg_file_code_keep(const char *path, u64 offset, size_t size);
 bool mg_file_in_memory(const mg_file *f);
 bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
@@ -1258,8 +1269,12 @@ bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
 #define mg_ram_files_root(root, most_mb) ((void)(root), (void)(most_mb))
 #define mg_ram_files_give_back(views) ((void)(views))
 #define mg_file_in_memory(f) ((void)(f), false)
+#if defined(__linux__)
+bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
+#else
 #define mg_file_map_over(f, offset, size, at) ((void)(f), (void)(offset), (void)(size), (void)(at), false)
-#define mg_file_bring(path, wait) ((void)(path), (void)(wait))
+#endif
+#define mg_file_bring(path, offset, size, wait) ((void)(path), (void)(offset), (void)(size), (void)(wait))
 #endif
 /* Whether the host runs no memory that two mappings share but a file's (QNX), so that a library's code is no section's: ld/mg_ld_text.c. */
 #if defined(__QNXNTO__)

@@ -660,6 +660,9 @@ public class PackageManager {
         } else if (i.getComponent() == null && (other || target == null)) {
             l.addAll(megler.PhoneApps.query(i));
         }
+        // (The phone's home screen, where no app is one.)
+        final ResolveInfo home = l.isEmpty() ? megler.AppRunner.homeResolveInfo(i) : null;
+        if (home != null) l.add(home);
         // (And what a phone's own apps are asked by with nothing it is about, the clock's alarms: the other apps' that take it. Then, where nobody does, the
         // system's own for what Megler or Windows does: megler.AppRunner.systemResolveInfo.)
         if (l.isEmpty() && i.getComponent() == null && target == null) megler.Resolver.addOthers(i, l, flags);

@@ -47,6 +47,7 @@
 #include "../src/bionic/mg_bionic.h"
 #include "../src/bionic/mg_fd.h"
 #include "../src/drivers/mg_agsl.h"
+#include "../src/drivers/mg_agsl_lanes.h"
 #include "../src/drivers/mg_java.h"
 #include "../src/dvm/mg_dvm.h"
 #include "../src/mg_core.h"
@@ -1743,6 +1744,70 @@ static const char *const AGSL_MISC =
     "    if (p.x < 4) return tint.rgb1;\n"
     "    float2x2 q = inverse(float2x2(1, 2, 3, 4));\n    return half4(q[0], q[1]);\n}\n";
 
+/* A rim of light on a rounded button, of the kind YouTube draws (its uniforms' names were in a log): distances, slopes, normals, a light's diffuse and mirrored part and its fall. */
+static const char *const AGSL_RIM =
+    "uniform float2 uHalf;\n uniform float2 uLight;\n uniform float uLightZ;\n uniform float uRadius;\n uniform float uLower;\n uniform float uUpper;\n uniform float uSteep;\n"
+    "uniform float uShine;\n uniform float uDiffuse;\n uniform float uSpecular;\n uniform float uAmbient;\n uniform float uFallStart;\n uniform float uFallEnd;\n uniform float3 uColor;\n"
+    "float sdf(float2 p) {\n    float2 q = abs(p) - uHalf + uRadius;\n    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uRadius;\n}\n"
+    "half4 main(float2 at) {\n"
+    "    float2 p = at - uHalf;\n    float d = -sdf(p);\n    if (d < 0.0) return half4(0.0);\n"
+    "    float2 e = float2(1.0, 0.0);\n    float2 g = float2(sdf(p + e.xy) - sdf(p - e.xy), sdf(p + e.yx) - sdf(p - e.yx));\n"
+    "    float2 dir = g / max(length(g), 0.0001);\n    float flatness = smoothstep(uLower, uUpper, d);\n"
+    "    float3 n = normalize(float3(dir * pow(1.0 - flatness, uSteep), 0.05 + flatness));\n"
+    "    float3 l = normalize(float3(uLight - p, uLightZ));\n    float3 h = normalize(l + float3(0.0, 0.0, 1.0));\n"
+    "    float diffuse = max(dot(n, l), 0.0) * uDiffuse;\n    float shine = pow(max(dot(n, h), 0.0), uShine) * uSpecular;\n"
+    "    float fall = 1.0 - smoothstep(uFallStart, uFallEnd, distance(uLight, p));\n"
+    "    float a = clamp((uAmbient + diffuse + shine) * mix(0.25, 1.0, fall), 0.0, 1.0);\n    return half4(half3(uColor * a), a);\n}\n";
+
+static double rim_sdf(double x, double y, double hw, double hh, double r)
+{
+    const double qx = fabs(x) - hw + r, qy = fabs(y) - hh + r, mx = qx > 0 ? qx : 0, my = qy > 0 ? qy : 0, in = qx > qy ? qx : qy;
+    return sqrt(mx * mx + my * my) + (in < 0 ? in : 0) - r;
+}
+
+static double rim_step(double lo, double hi, double v)
+{
+    double t = (v - lo) / (hi - lo);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return t * t * (3 - 2 * t);
+}
+
+/* The same in C, and in double precision: its alpha at a point. */
+static double rim_alpha(double atx, double aty, double hw, double hh)
+{
+    const double r = 40, lx = -120, ly = -60, lz = 90, x = atx - hw, y = aty - hh, d = -rim_sdf(x, y, hw, hh, r);
+    double gx, gy, gl, flat, nx, ny, nz, nl, vx, vy, vz, vl, hx, hy, hz, hl, diffuse, shine, fall, a, k;
+    if (d < 0) return 0;
+    gx = rim_sdf(x + 1, y, hw, hh, r) - rim_sdf(x - 1, y, hw, hh, r);
+    gy = rim_sdf(x, y + 1, hw, hh, r) - rim_sdf(x, y - 1, hw, hh, r);
+    gl = sqrt(gx * gx + gy * gy);
+    if (gl < 0.0001) gl = 0.0001;
+    flat = rim_step(1, 9, d);
+    k = pow(1 - flat, 1.5);
+    nx = gx / gl * k;
+    ny = gy / gl * k;
+    nz = 0.05 + flat;
+    nl = sqrt(nx * nx + ny * ny + nz * nz);
+    vx = lx - x;
+    vy = ly - y;
+    vz = lz;
+    vl = sqrt(vx * vx + vy * vy + vz * vz);
+    vx /= vl;
+    vy /= vl;
+    vz /= vl;
+    hx = vx;
+    hy = vy;
+    hz = vz + 1;
+    hl = sqrt(hx * hx + hy * hy + hz * hz);
+    diffuse = (nx * vx + ny * vy + nz * vz) / nl;
+    shine = (nx * hx + ny * hy + nz * hz) / (nl * hl);
+    diffuse = (diffuse > 0 ? diffuse : 0) * 0.35;
+    shine = pow(shine > 0 ? shine : 0, 24) * 0.5;
+    fall = 1 - rim_step(60, 340, sqrt((lx - x) * (lx - x) + (ly - y) * (ly - y)));
+    a = (0.06 + diffuse + shine) * (0.25 + 0.75 * fall);
+    return a < 0 ? 0 : a > 1 ? 1 : a;
+}
+
 static bool agsl_px_near(u32 got, u32 want, int eps)
 {
     int i;
@@ -1752,6 +1817,182 @@ static bool agsl_px_near(u32 got, u32 want, int eps)
     }
     return true;
 }
+
+/*
+ * What AGSL's programs are run with (mg_agsl_lanes.h), L pixels at once, against C's own functions of double precision: how far off they are at most, in units of the last place of a float where the
+ * result has them, or as a difference where it goes through 0. And whole quotients, roots and floors, which a program counts on.
+ */
+static double lanes_off(float got, double want)
+{
+    const float w = (float)want;
+    if (isnan(got) || isnan(w)) return isnan(got) && isnan(w) ? 0 : 1e9;
+    if (isinf(got) || isinf(w)) return got == w ? 0 : 1e9;
+    if (fabsf(w) < FLT_MIN) return fabsf(got) < 2 * FLT_MIN ? 0 : 1e9;
+    return fabs((double)got - want) / ((double)(nextafterf(fabsf(w), FLT_MAX) - fabsf(w)));
+}
+
+static double lanes_worst(void (*f)(float *, const float *), double (*want)(double), double lo, double hi, bool apart, const char *name)
+{
+    double worst = 0;
+    float a[L], o[L];
+    int i, l;
+    for (i = 0; i < 4000; i++) {
+        for (l = 0; l < L; l++) a[l] = (float)(lo + (hi - lo) * ((i * L + l) * 0.6180339887498949 - floor((i * L + l) * 0.6180339887498949)));
+        f(o, a);
+        for (l = 0; l < L; l++) {
+            const double off = apart ? fabs((double)o[l] - want((double)a[l])) : lanes_off(o[l], want((double)a[l]));
+            if (off > worst) worst = off;
+        }
+    }
+    printf("  %s from %g to %g: at most %.3g %s off\n", name, lo, hi, worst, apart ? "" : "units of the last place");
+    return worst;
+}
+
+static double d_invsqrt(double x) { return 1 / sqrt(x); }
+static double d_exp2(double x) { return pow(2, x); }
+static double d_log2(double x) { return log(x) / 0.69314718055994530942; }
+static void f_sin(float *o, const float *a) { lanes_wave(o, a, false); }
+static void f_cos(float *o, const float *a) { lanes_wave(o, a, true); }
+
+static void test_agsl_lanes(void)
+{
+    static const float odd[L] = { 0, -0.0f, 1, -1, 2, 0.5f, -2.5f, 3.99999f, -3.99999f, 1e-20f, 1e20f, 8388607.5f, 8388608, -8388609, 16777217, 1e30f,
+                                  INFINITY, -INFINITY, NAN, 255, 256, -0.99999f, 0.99999f, 1e-7f, -1e-7f, 65535.5f, 100, 10, 7, 3, -7, 0.1f };
+    float a[L], b[L], c[L], o[L], v[4 * L];
+    u32 px[L];
+    int i, j, l, bad;
+    double worst = 0;
+
+    CHECK(lanes_worst(lanes_sqrt, sqrt, 0, 100, false, "sqrt") <= 1.01);
+    CHECK(lanes_worst(lanes_sqrt, sqrt, 0, 1e12, false, "sqrt") <= 1.01);
+    CHECK(lanes_worst(lanes_invsqrt, d_invsqrt, 1e-6, 1e6, false, "1 / sqrt") <= 4);
+    CHECK(lanes_worst(lanes_exp, exp, -86, 88, false, "exp") <= 3);
+    CHECK(lanes_worst(lanes_exp2, d_exp2, -125, 127.9, false, "exp2") <= 3);
+    CHECK(lanes_worst(lanes_log, log, 1e-6, 0.9, false, "log") <= 3);
+    CHECK(lanes_worst(lanes_log, log, 0.9, 1.1, true, "log") <= 2e-7);
+    CHECK(lanes_worst(lanes_log, log, 1.1, 1e9, false, "log") <= 3);
+    CHECK(lanes_worst(lanes_log2, d_log2, 1e-6, 0.9, false, "log2") <= 3);
+    CHECK(lanes_worst(lanes_log2, d_log2, 0.9, 1.1, true, "log2") <= 2e-7);
+    CHECK(lanes_worst(lanes_log2, d_log2, 1.1, 1e9, false, "log2") <= 3);
+    CHECK(lanes_worst(f_sin, sin, -10, 10, true, "sin") <= 3e-7);
+    CHECK(lanes_worst(f_cos, cos, -10, 10, true, "cos") <= 3e-7);
+    CHECK(lanes_worst(f_sin, sin, -8000, 8000, true, "sin") <= 4e-4);
+    CHECK(lanes_worst(f_cos, cos, -8000, 8000, true, "cos") <= 4e-4);
+    CHECK(lanes_worst(f_sin, sin, 1e5, 1e6, true, "sin") <= 1e-6);
+
+    /* A power, as light falls off: a base of 0 to 1 and an exponent of up to 256; as a colour has it. */
+    for (i = 0; i < 3000; i++) {
+        for (l = 0; l < L; l++) {
+            const double t = (i * L + l) * 0.7548776662466927, u = (i * L + l) * 0.5698402909980532;
+            a[l] = (float)(t - floor(t));
+            b[l] = (float)((u - floor(u)) * (i & 1 ? 256 : 4));
+        }
+        lanes_pow(o, a, b);
+        for (l = 0; l < L; l++) {
+            const double off = fabs((double)o[l] - pow((double)a[l], (double)b[l]));
+            if (off > worst) worst = off;
+        }
+    }
+    printf("  pow of 0 to 1 by up to 256: at most %.3g off\n", worst);
+    CHECK(worst < 2e-5);
+    for (l = 0; l < L; l++) a[l] = (float)(l % 4 == 0 ? 0 : l % 4 == 1 ? 1 : l % 4 == 2 ? -2 : 3), b[l] = (float)(l / 4 - 3);
+    lanes_pow(o, a, b);
+    for (l = 0; l < L; l++) CHECK(lanes_off(o[l], (double)powf(a[l], b[l])) <= 8);
+
+    /* Whole quotients and roots are whole; and what is left of a division. */
+    for (bad = 0, i = 1; i <= 2048; i++)
+        for (j = i & 31; j < 2048; j += L) {
+            for (l = 0; l < L; l++) b[l] = (float)i, c[l] = (float)(j + l), a[l] = b[l] * c[l];
+            lanes_div(o, a, b);
+            for (l = 0; l < L; l++) bad += o[l] != c[l];
+        }
+    CHECK(bad == 0);
+    if (bad) printf("  %d whole quotients are none\n", bad);
+    for (bad = 0, i = 0; i < 4096; i += L) {
+        for (l = 0; l < L; l++) c[l] = (float)(i + l), a[l] = c[l] * c[l];
+        lanes_sqrt(o, a);
+        for (l = 0; l < L; l++) bad += o[l] != c[l];
+        lanes_dot(o, a, a, 1);
+        for (l = 0; l < L; l++) b[l] = 2.5f;
+        lanes_mod(o, c, b);
+        for (l = 0; l < L; l++) bad += fabsf(o[l] - fmodf(c[l], 2.5f)) > 1e-3f;
+    }
+    CHECK(bad == 0);
+    for (worst = 0, i = 0; i < 3000; i++) {
+        for (l = 0; l < L; l++) {
+            const double t = (i * L + l) * 0.7548776662466927, u = (i * L + l) * 0.5698402909980532;
+            a[l] = (float)((t - floor(t)) * 2000 - 1000);
+            b[l] = (float)((u - floor(u)) * 20 - 10);
+        }
+        lanes_div(o, a, b);
+        for (l = 0; l < L; l++) {
+            const double off = lanes_off(o[l], (double)a[l] / (double)b[l]);
+            if (off > worst) worst = off;
+        }
+    }
+    printf("  quotients: at most %.3g units of the last place off\n", worst);
+    CHECK(worst <= 2.5);                                         /* (GLSL ES asks for no more) */
+
+    /* The rest as C has it, of odd numbers too. */
+#define SAME1(f, expr) do { f(o, odd); for (bad = 0, l = 0; l < L; l++) { const float x = odd[l], w = (expr); bad += !(o[l] == w || (isnan(o[l]) && isnan(w))); } CHECK(bad == 0); } while (0)
+    SAME1(lanes_floor, floorf(x));
+    SAME1(lanes_ceil, ceilf(x));
+    SAME1(lanes_abs, fabsf(x));
+    SAME1(lanes_neg, -x);
+    SAME1(lanes_sign, x > 0 ? 1.0f : x < 0 ? -1.0f : 0.0f);
+    SAME1(lanes_saturate, x < 0 ? 0.0f : x > 1 ? 1.0f : x);
+    SAME1(lanes_fract, isinf(x) ? NAN : x - floorf(x));
+    for (l = 0; l < L; l++) b[l] = odd[(l * 7 + 3) % L], c[l] = b[l] + 1;
+#define SAME2(f, expr) do { f(o, odd, b); for (bad = 0, l = 0; l < L; l++) { const float x = odd[l], y = b[l], w = (expr); bad += !(o[l] == w || (isnan(o[l]) && isnan(w)) || isnan(x) || isnan(y)); } CHECK(bad == 0); } while (0)
+    SAME2(lanes_add, x + y);
+    SAME2(lanes_sub, x - y);
+    SAME2(lanes_mul, x * y);
+    SAME2(lanes_lt, x < y ? 1.0f : 0.0f);
+    SAME2(lanes_le, x <= y ? 1.0f : 0.0f);
+    SAME2(lanes_min, x < y ? x : y);
+    SAME2(lanes_max, x > y ? x : y);
+    SAME2(lanes_step, y < x ? 0.0f : 1.0f);
+#undef SAME1
+#undef SAME2
+    lanes_clamp(o, odd, b, c);
+    for (bad = 0, l = 0; l < L; l++) bad += !isnan(odd[l]) && !isnan(b[l]) && o[l] != (odd[l] < b[l] ? b[l] : odd[l] > c[l] ? c[l] : odd[l]);
+    CHECK(bad == 0);
+    for (l = 0; l < L; l++) a[l] = 0, b[l] = 1, c[l] = (float)l / 16 - 0.5f;
+    lanes_smoothstep(o, a, b, c);
+    for (bad = 0, l = 0; l < L; l++) {
+        const float t = c[l] < 0 ? 0 : c[l] > 1 ? 1 : c[l];
+        bad += fabsf(o[l] - t * t * (3 - 2 * t)) > 1e-6f;
+    }
+    CHECK(bad == 0 && o[8] == 0 && o[24] == 1);
+    lanes_mix(o, b, a, c);
+    for (bad = 0, l = 0; l < L; l++) bad += fabsf(o[l] - (1 - c[l])) > 1e-6f;
+    CHECK(bad == 0);
+    CHECK(lanes_true(odd) == ~3u);                               /* (0 and -0 are not, no number is) */
+    for (i = 0; i < 32; i++) {
+        const u32 m = 0x9E3779B9u * (u32)(i + 1);
+        lanes_choose(o, b, c, m);
+        for (bad = 0, l = 0; l < L; l++) bad += o[l] != ((m >> l) & 1 ? b[l] : c[l]);
+        CHECK(bad == 0);
+    }
+    /* Colours: no number and less than 0 are 0, no colour is more than its alpha, and any number of pixels is written, and no more. */
+    for (l = 0; l < L; l++) {
+        v[l] = odd[l];
+        v[L + l] = (float)l / 31;
+        v[2 * L + l] = 0.5f;
+        v[3 * L + l] = l == 5 ? NAN : l == 6 ? -1.0f : l == 7 ? 3.0f : (float)l / 31;
+    }
+    for (i = 0; i <= L; i++) {
+        memset(px, 0x5A, sizeof(px));
+        lanes_pixels(px, v, i);
+        for (bad = 0, l = 0; l < L; l++) {
+            const u32 A = lanes_channel(v[3 * L + l], 1);
+            const float hi = (float)A / 255;
+            bad += px[l] != (l < i ? A << 24 | lanes_channel(v[l], hi) << 16 | lanes_channel(v[L + l], hi) << 8 | lanes_channel(v[2 * L + l], hi) : 0x5A5A5A5Au);
+        }
+        CHECK(bad == 0);
+    }
+}
+#undef L
 
 static void test_agsl(void)
 {
@@ -1785,6 +2026,37 @@ static void test_agsl(void)
         for (i = 12; i < 16; i++) CHECK((px[i] & 0xFF) == ((px[i] >> 16) & 0xFF) && (px[i] & 0xFF) <= 0x25);   /* never the grain's grey */
         fill[3] = 0.5f;
         CHECK(mg_agsl_set_floats(s, "fillColor", fill, 4) && mg_agsl_serial(s) != serial);
+        mg_agsl_free(s);
+    }
+
+    /* A rim of light over 587 x 107 pixels, as large as YouTube's largest: every pixel against the same in C; and how long one takes. */
+    s = mg_agsl_new(AGSL_RIM, err, sizeof(err));
+    CHECK(s != NULL);
+    if (s) {
+        const int w = 587, h = 107;
+        float half[2] = { 293.5f, 53.5f }, light[2] = { -120, -60 }, color[3] = { 1, 0.8f, 0.4f };
+        static const struct { const char *name; float v; } one[] = { { "uLightZ", 90 }, { "uRadius", 40 }, { "uLower", 1 }, { "uUpper", 9 }, { "uSteep", 1.5f }, { "uShine", 24 },
+                                                                     { "uDiffuse", 0.35f }, { "uSpecular", 0.5f }, { "uAmbient", 0.06f }, { "uFallStart", 60 }, { "uFallEnd", 340 } };
+        u32 *all = (u32 *)malloc((size_t)w * h * 4);
+        int x, y, bad = 0, lit = 0, k;
+        u64 t0, best = ~(u64)0;
+        CHECK(mg_agsl_set_floats(s, "uHalf", half, 2) && mg_agsl_set_floats(s, "uLight", light, 2) && mg_agsl_set_floats(s, "uColor", color, 3));
+        for (k = 0; k < (int)MG_COUNT(one); k++) CHECK(mg_agsl_set_floats(s, one[k].name, &one[k].v, 1));
+        for (k = 0; all && k < 3; k++) {
+            t0 = mg_time_monotonic_ns();
+            CHECK(mg_agsl_render(s, all, w, h, w * 4, ident));
+            if (mg_time_monotonic_ns() - t0 < best) best = mg_time_monotonic_ns() - t0;
+        }
+        for (y = 0; all && y < h; y++)
+            for (x = 0; x < w; x++) {
+                const double a = rim_alpha(x + 0.5, y + 0.5, 293.5, 53.5);
+                const u32 A = (u32)(a * 255 + 0.5);
+                lit += A > 128;
+                bad += !agsl_px_near(all[y * w + x], A << 24 | A << 16 | (u32)(a * 0.8 * 255 + 0.5) << 8 | (u32)(a * 0.4 * 255 + 0.5), 1);
+            }
+        printf("  a rim of light, %d x %d: %.1f ms, %.0f ns a pixel; %d pixels of it bright, %d not as in C\n", w, h, (double)best / 1e6, (double)best / (w * h), lit, bad);
+        CHECK(bad == 0 && lit > 100);
+        free(all);
         mg_agsl_free(s);
     }
 
@@ -6353,6 +6625,108 @@ static void test_mmap_file(const char *scratch)
 }
 
 /*
+ * What is written to a file through a descriptor is seen in a view of it that another one opened read-only was mapped by. The pages are the file's own on Linux and Windows. On QNX one that was
+ * read stays as it was until it is read again (mg_mem_view_again): the views of the very file are found by its number and path at each write, the pages the write touches alone, a view given back or
+ * a copy-on-write one not. (Any host as QNX is, by mg_mmap_set_views_stale: how often pages were read again is counted.)
+ */
+static void test_mmap_view_written(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*open_fn)(const char *, int, int);
+    typedef gssize (*pwrite_fn)(int, const void *, size_t, goff);
+    typedef gssize (*write_fn)(int, const void *, size_t);
+    typedef goff (*lseek_fn)(int, goff, int);
+    typedef int (*close_fn)(int);
+    enum { READ = 1, WRITE = 2, SHARED = 1, PRIVATE = 2, PAGE = 4096, PAGES = 40 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    pwrite_fn pwrite_ = (pwrite_fn)mg_bionic_find("pwrite");
+    write_fn write_ = (write_fn)mg_bionic_find("write");
+    lseek_fn lseek_ = (lseek_fn)mg_bionic_find("lseek");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    int (*ftruncate_)(int, goff) = (int (*)(int, goff))mg_bionic_find("ftruncate");
+    static const char *const k_name[2] = { "/view-written/one.bin", "/view-written/two.bin" };
+    u8 *data = (u8 *)mg_alloc(PAGES * PAGE), *all = NULL, *part = NULL, *again = NULL, *own = NULL, *q;
+    int rd[2] = { -1, -1 }, wr[2] = { -1, -1 }, i;
+    u32 n;
+    say("mmap: what is written to a file is seen in the views of it");
+    CHECK(mmap_ && munmap_ && open_ && pwrite_ && write_ && lseek_ && close_ && ftruncate_);
+    if (!mmap_ || !munmap_ || !open_ || !pwrite_ || !write_ || !lseek_ || !close_ || !ftruncate_) goto out;
+    mg_mmap_set_views_stale(1);
+    mg_fs_mount("/view-written", scratch);
+    for (i = 0; i < 2; i++) {
+        wr[i] = open_(k_name[i], 02 | 0100 | 01000, 0600);                           /* O_RDWR | O_CREAT | O_TRUNC */
+        CHECK(wr[i] >= 0 && write_(wr[i], data, PAGES * PAGE) == PAGES * PAGE);
+        rd[i] = open_(k_name[i], 0, 0);
+        CHECK(rd[i] >= 0);
+    }
+    all = (u8 *)mmap_(NULL, PAGES * PAGE, READ, SHARED, rd[0], 0);
+    part = (u8 *)mmap_(NULL, 4 * PAGE, READ, SHARED, rd[0], 16 * PAGE);
+    q = (u8 *)mmap_(NULL, PAGES * PAGE, READ, SHARED, rd[1], 0);
+    CHECK(all && all != (u8 *)(mg_addr)-1 && part && part != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1);
+    if (!all || all == (u8 *)(mg_addr)-1 || !part || part == (u8 *)(mg_addr)-1 || !q || q == (u8 *)(mg_addr)-1) goto out;
+    for (i = 0; i < PAGES; i++) CHECK(all[i * PAGE] == 0 && q[i * PAGE] == 0);         /* (read once) */
+    /* In the one view alone. */
+    n = mg_mmap_views_read_again();
+    CHECK(pwrite_(wr[0], "abc", 3, 5 * PAGE + 7) == 3 && all[5 * PAGE + 7] == 'a' && all[5 * PAGE + 9] == 'c' && mg_mmap_views_read_again() == n + 1);
+    /* In both, across a page's end, by a write from where the descriptor is. */
+    n = mg_mmap_views_read_again();
+    CHECK(lseek_(wr[0], 18 * PAGE - 2, 0) == 18 * PAGE - 2 && write_(wr[0], "defg", 4) == 4 && !memcmp(all + 18 * PAGE - 2, "defg", 4) && !memcmp(part + 2 * PAGE - 2, "defg", 4));
+    CHECK(mg_mmap_views_read_again() == n + 2);
+    /* Right before the second one, and right behind it: in the first alone. */
+    n = mg_mmap_views_read_again();
+    CHECK(pwrite_(wr[0], "h", 1, 16 * PAGE - 1) == 1 && all[16 * PAGE - 1] == 'h' && mg_mmap_views_read_again() == n + 1);
+    CHECK(pwrite_(wr[0], "i", 1, 20 * PAGE) == 1 && all[20 * PAGE] == 'i' && mg_mmap_views_read_again() == n + 2);
+    /* Past the end of what is mapped, and in another file: in none, and in that one's. */
+    n = mg_mmap_views_read_again();
+    CHECK(pwrite_(wr[0], "j", 1, PAGES * PAGE + 5) == 1 && mg_mmap_views_read_again() == n);
+    CHECK(pwrite_(wr[1], "k", 1, 3 * PAGE) == 1 && q[3 * PAGE] == 'k' && all[3 * PAGE] == 0 && mg_mmap_views_read_again() == n + 1);
+    /* A second mapping of the same bytes has the same view; a copy-on-write one is its own. */
+    again = (u8 *)mmap_(NULL, PAGES * PAGE, READ, SHARED, rd[0], 0);
+    mg_mmap_set_cow_any(1);
+    own = (u8 *)mmap_(NULL, PAGES * PAGE, READ | WRITE, PRIVATE, rd[1], 0);
+    mg_mmap_set_cow_any(0);
+    CHECK(again && again != (u8 *)(mg_addr)-1 && own && own != (u8 *)(mg_addr)-1);
+    CHECK(munmap_(all, PAGES * PAGE) == 0);
+    n = mg_mmap_views_read_again();
+    CHECK(pwrite_(wr[0], "l", 1, 9 * PAGE) == 1 && again[9 * PAGE] == 'l' && mg_mmap_views_read_again() == n + 1);
+    CHECK(pwrite_(wr[1], "m", 1, 9 * PAGE) == 1 && q[9 * PAGE] == 'm' && mg_mmap_views_read_again() == n + 2);
+    /* By the file's other name, as an app's data has two. */
+    mg_fs_mount("/view-written-too", scratch);
+    i = open_("/view-written-too/two.bin", 02, 0);
+    n = mg_mmap_views_read_again();
+    CHECK(i >= 0 && pwrite_(i, "p", 1, 11 * PAGE) == 1 && q[11 * PAGE] == 'p' && mg_mmap_views_read_again() == n + 1);
+    if (i >= 0) close_(i);
+    /* Cut short, and grown again: what was there is gone. */
+    n = mg_mmap_views_read_again();
+    CHECK(ftruncate_(wr[1], 9 * PAGE) == 0 && ftruncate_(wr[1], PAGES * PAGE) == 0 && q[9 * PAGE] == 0 && q[11 * PAGE] == 0 && q[3 * PAGE] == 'k' && mg_mmap_views_read_again() == n + 1);
+    /* Given back: nothing to read again. */
+    CHECK(munmap_(again, PAGES * PAGE) == 0 && munmap_(part, 4 * PAGE) == 0 && munmap_(q, PAGES * PAGE) == 0 && munmap_(own, PAGES * PAGE) == 0);
+    n = mg_mmap_views_read_again();
+    CHECK(pwrite_(wr[0], "n", 1, 17 * PAGE) == 1 && pwrite_(wr[1], "o", 1, 0) == 1 && mg_mmap_views_read_again() == n);
+    /* But the next view is read anew, whole: the host may have kept the pages of the last. One of a file that was never written so is not. */
+    q = (u8 *)mmap_(NULL, PAGES * PAGE, READ, SHARED, rd[1], 0);
+    CHECK(q && q != (u8 *)(mg_addr)-1 && q[0] == 'o' && mg_mmap_views_read_again() == n + 1);
+    if (q && q != (u8 *)(mg_addr)-1) CHECK(munmap_(q, PAGES * PAGE) == 0);
+    i = open_("/view-written/three.bin", 02 | 0100 | 01000, 0600);
+    CHECK(i >= 0 && write_(i, data, PAGE) == PAGE);
+    n = mg_mmap_views_read_again();
+    q = (u8 *)mmap_(NULL, PAGE, READ, SHARED, i, 0);
+    CHECK(q && q != (u8 *)(mg_addr)-1 && q[0] == 0 && mg_mmap_views_read_again() == n);
+    if (q && q != (u8 *)(mg_addr)-1) CHECK(munmap_(q, PAGE) == 0);
+    if (i >= 0) close_(i);
+out:
+    for (i = 0; i < 2; i++) {
+        if (rd[i] >= 0) close_(rd[i]);
+        if (wr[i] >= 0) close_(wr[i]);
+    }
+    mg_mmap_set_views_stale(-1);
+    free(data);
+}
+
+/*
  * A copy-on-write view written page after page, as dex2oat writes an app's DEX files: its first faults give a page each,
  * those after them the 64 KB and then the 256 KB around the page (cow_run), so that 600 pages take 16 + 32 + a few faults;
  * every byte is as written or as in the file, a page the app closed (PROT_NONE) stays closed and one it unmapped is left
@@ -7904,6 +8278,25 @@ static void test_aot_cutoffs(const char *scratch)
     CHECK(mg_aot_level_for(9, true, false, &why) == MG_AOT_FULL && !strcmp(why, "the flag art-aot-full"));
     CHECK(mg_aot_level_for(0, false, true, &why) == MG_AOT_LIGHT && !strcmp(why, "the flag art-aot-light"));
     CHECK(mg_aot_level_for(3, true, true, &why) == MG_AOT_FULL);
+    /* Light code made before the whole: of the same things as the stamp says, whole, and quickened. */
+    {
+        static const char stamp[] = "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter speed-profile profile 6 classes";
+        static const struct { const char *was; bool is; } l[] = {
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter quicken: compiled in 9.8 s, 1476 KB, light (quickened only); verifier 7 8 9\n", true },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter quicken: compiled in 9.8 s, 1476 KB; splits started", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter quicken: compiled in 9.8 s; the splits' compile ended unfinished\n", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter quicken: started out of sight", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter quicken: dex2oat failed in 2.0 s, run interpreted and by the JIT\n", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 6 filter quicken: compiled in 9.8 s\n", false },
+            { "apk 5 dex 2 splits 2 3 ctx2 libraries 4 image 5 filter quicken: compiled in 9.8 s\n", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter speed: compiled in 9.8 s\n", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter ", false },
+            { "", false },
+        };
+        for (i = 0; i < MG_COUNT(l); i++) CHECK((mg_aot_stamp_light(l[i].was, strlen(l[i].was), stamp) != 0) == l[i].is);
+        CHECK(!strncmp(l[0].was + mg_aot_stamp_light(l[0].was, strlen(l[0].was), stamp), ": compiled in", 13));
+        CHECK(!mg_aot_stamp_light(NULL, 0, stamp) && !mg_aot_stamp_light(l[0].was, strlen(l[0].was), "apk 5"));
+    }
     /* The count, in its file beside the app's code: none, one, two of an APK, none again (the file gone). */
     mg_path_remove(path, NULL);
     CHECK(mg_aot_cutoffs_read(path) == 0 && !mg_aot_cutoffs_of_apk(path, 153798178));
@@ -9975,6 +10368,28 @@ __asm__(".text\n.balign 4\n"
 );
 extern i32 mg_t_sdiv(i32 a, i32 b), mg_t_sdiv_arm(i32 a, i32 b), mg_t_itdiv(i32 a, i32 b, i32 does);
 extern u32 mg_t_udiv(u32 a, u32 b), mg_t_udiv_arm(u32 a, u32 b);
+
+#if MG_ARCH_ARM32
+/* An svc with a number of its own in it, as a host that refuses it hands it over (mg_patch_svc_immediate): Thumb's and ARM's, and what is none. */
+static void test_svc_immediate(void)
+{
+    static const u16 thumb[] = { 0xDF41, 0xDF00, 0xDEA6, 0x4607, 0xBF00, 0xE7FE };
+    static const u32 arm[] = { 0xEF000041u, 0xEF000000u, 0x1F900004u, 0xFF000041u, 0xE7F00AF6u, 0xEE1D0F70u };
+    int i;
+    for (i = 0; i < 6; i++) {
+        mg_addr to = 0;
+        const bool is = mg_patch_svc_immediate((mg_addr)&thumb[i], true, &to);
+        CHECK_INT(is, i < 2);
+        CHECK(to == (is ? ((mg_addr)&thumb[i] + 2) | 1 : 0));
+    }
+    for (i = 0; i < 6; i++) {
+        mg_addr to = 0;
+        const bool is = mg_patch_svc_immediate((mg_addr)&arm[i], false, &to);
+        CHECK_INT(is, i < 3);
+        CHECK(to == (is ? (mg_addr)&arm[i] + 4 : 0));
+    }
+}
+#endif
 
 /* The processor's division, by itself or -- where it has none: qemu's cortex-a9, the first Z10's -- done for it where it stops (mg_host_posix.c, divided). */
 static void test_divided(void)
@@ -18138,8 +18553,8 @@ static void test_vfork_in_place(void)
  * (Two are told what they are to come to: a system call and a read of the thread pointer under a condition, in ARM code, which no compiler makes, are left as they
  * are in a patched library, and only the translation answers them.)
  */
-static const char *const g_shadow_shapes[] = { "sh_t_pcs", "sh_t_adds", "sh_t_its", "sh_t_tables", "sh_t_calls", "sh_t_vfp", "sh_t_svc", "sh_t_junk", "sh_t_lr", "sh_t_tp", "sh_t_wide",
-                                               "sh_a_pcs", "sh_a_conds", "sh_a_tables", "sh_a_vfp", "sh_a_svc", "sh_a_tp", "sh_a_lr" };
+static const char *const g_shadow_shapes[] = { "sh_t_pcs", "sh_t_adds", "sh_t_its", "sh_t_tables", "sh_t_calls", "sh_t_vfp", "sh_t_svc", "sh_t_junk", "sh_t_lr", "sh_t_keeps", "sh_t_tp", "sh_t_wide",
+                                               "sh_a_pcs", "sh_a_conds", "sh_a_tables", "sh_a_vfp", "sh_a_svc", "sh_a_keeps", "sh_a_tp", "sh_a_lr" };
 static const char *const g_shadow_works[] = { "work_t", "work_a" };
 enum { SHADOW_ARGS = 24, SHADOW_SEEDS = 6 };
 static bool shadow_tp(size_t i) { return strstr(g_shadow_shapes[i], "_tp") != NULL; }       /* (gives the thread's own pointer) */
@@ -18204,6 +18619,39 @@ static void test_shadow(void)
             for (k = 0; k < SHADOW_SEEDS; k++) CHECK(FN(lib, u32 (*)(u32, u8 *, u32), g_shadow_works[i])((u32)k * 77 + 1, mem, 1500) == g_shadow_work[i][k]);
         /* (The second turn anew: what was translated is forgotten, the pages stay shut.) */
         if (!turn) mg_shadow_drop(text, size, false);
+    }
+    /* A jump through a register and a return go on in the translation: what faults is the call from outside, one for each. */
+    for (i = 0; i < MG_COUNT(g_shadow_shapes); i++) {
+        u32 before;
+        if (!strstr(g_shadow_shapes[i], "_keeps")) continue;
+        mg_shadow_get_stats(&st);
+        before = st.fetches;
+        for (k = 0; k < 100; k++) CHECK(FN(lib, u32 (*)(int), g_shadow_shapes[i])(k % SHADOW_ARGS) == g_shadow_shape[i][k % SHADOW_ARGS]);
+        mg_shadow_get_stats(&st);
+        say("  %s: %u fetches for a hundred calls", g_shadow_shapes[i], (unsigned)(st.fetches - before));
+        CHECK(st.fetches - before <= 100 + (mg_flag("no-shadow-ways") ? 100000 : 60));
+    }
+    /* Code written over: what was made of the old, and the way to it, are forgotten with the page; and the calls from another page that were led to its block. */
+    for (i = 0; i < 3; i++) {
+        static const char *const k_value[3] = { "sh_a_value", "sh_a_value", "sh_t_value" }, *const k_asks[3] = { "sh_a_asks", "sh_a_links", "sh_t_links" };
+        u32 *value = (u32 *)((mg_addr)SYM(lib, k_value[i]) & ~(mg_addr)1);
+        const u32 had = value ? *value : 0;
+        u8 *page = (u8 *)MG_ALIGN_DOWN((mg_addr)value, (mg_addr)MG_PAGE);
+        CHECK(value && (i == 2 ? (had & 0xFF00u) == 0x2000u : (had & 0xFFFFF000u) == 0xE3A00000u));                             /* mov r0, #... */
+        CHECK(!i || (u8 *)MG_ALIGN_DOWN((mg_addr)SYM(lib, k_asks[i]), (mg_addr)MG_PAGE) != page);
+        for (k = 1; value && k < 6; k++) {
+            CHECK(mg_mem_protect(page, MG_PAGE, MG_PROT_RW));
+            *value = (had & ~0xFFu) | (u32)k;
+            CHECK(mg_mem_protect(page, MG_PAGE, MG_PROT_R));
+            mg_shadow_drop(page, MG_PAGE, false);
+            CHECK_INT(FN(lib, u32 (*)(int), k_asks[i])(0), 17 * k);
+            CHECK_INT(FN(lib, u32 (*)(int), k_asks[i])(0), 17 * k);
+        }
+        if (value && mg_mem_protect(page, MG_PAGE, MG_PROT_RW)) {
+            *value = had;
+            CHECK(mg_mem_protect(page, MG_PAGE, MG_PROT_R));
+            mg_shadow_drop(page, MG_PAGE, false);
+        }
     }
     g_shadow_wrong = 0;
     mg_shadow_drop(text, size, false);
@@ -24276,7 +24724,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("unlink_open", test_unlink_open(scratch));
     GROUP("mesa_cache_bound", test_mesa_cache_bound(scratch));
     GROUP("gpu_names", test_gpu_names());
-    GROUP("agsl", test_agsl());
+    GROUP("agsl", (test_agsl_lanes(), test_agsl()));
     GROUP("fd_links", test_fd_links(scratch));
     GROUP("fs_ownership", test_fs_ownership(scratch));
 #if defined(MG_DL_TESTS)
@@ -24332,6 +24780,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("trim_level", test_trim_level());
     GROUP("stack_said", test_stack_said());
     GROUP("mmap_file", test_mmap_file(scratch));
+    GROUP("mmap_view_written", test_mmap_view_written(scratch));
     GROUP("mmap_cow", test_mmap_cow(scratch));
     GROUP("mmap_cow_runs", test_mmap_cow_runs(scratch));
     GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
@@ -24360,6 +24809,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("libm_rounding", test_libm_rounding());
 #if defined(__arm__) && !defined(__APPLE__) && !MG_HOST_WINDOWS
     GROUP("divided", test_divided());
+#if MG_ARCH_ARM32
+    GROUP("svc-immediate", test_svc_immediate());
+#endif
 #endif
     GROUP("inotify", test_inotify(scratch));
     GROUP("mmap_madvise", test_mmap_madvise(scratch));

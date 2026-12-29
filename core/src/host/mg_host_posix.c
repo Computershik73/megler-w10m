@@ -146,6 +146,41 @@ int dirfd(DIR *dirp);
 #define shm_open(name, how, mode) AGAIN(shm_open(name, how, mode))
 #define shm_unlink(name) AGAIN(shm_unlink(name))
 #define opendir(path) ({ DIR *again_d_; do again_d_ = opendir(path); while (!again_d_ && errno == EINTR); again_d_; })
+#define readdir(d) ({ struct dirent *again_e_; do { errno = 0; again_e_ = readdir(d); } while (!again_e_ && errno == EINTR); again_e_; })
+#define open(...) AGAIN(open(__VA_ARGS__))
+#define utimes(path, tv) AGAIN(utimes(path, tv))
+#define futime(fd, ub) AGAIN(futime(fd, ub))
+/*
+ * And the sockets', whose server is the network's stack. They were not here, and a recv or a send that a signal met was an I/O error to the app (net_err has no name for EINTR), which gives the
+ * connection up: "Read error: ssl=...: I/O error during system call, I/O error" in the middle of Aurora Store's download of an app, "recv() failed ... errno = 5" and "writev failed ... errno = 5"
+ * in Facebook Lite and Instagram Lite, net::ERR_FAILED in TikTok Lite's WebView (users of a BlackBerry with a screen of 720 x 720 and of two Passports, 2026-12-28 and 29): the longer a download, the
+ * surer.
+ */
+#define socket(af, type, protocol) AGAIN(socket(af, type, protocol))
+#define bind(fd, a, n) AGAIN(bind(fd, a, n))
+#define listen(fd, n) AGAIN(listen(fd, n))
+#define accept(fd, a, n) AGAIN(accept(fd, a, n))
+#define shutdown(fd, how) AGAIN(shutdown(fd, how))
+#define getsockopt(fd, level, name, v, n) AGAIN(getsockopt(fd, level, name, v, n))
+#define setsockopt(fd, level, name, v, n) AGAIN(setsockopt(fd, level, name, v, n))
+#define getsockname(fd, a, n) AGAIN(getsockname(fd, a, n))
+#define getpeername(fd, a, n) AGAIN(getpeername(fd, a, n))
+#define sendto(fd, p, n, how, a, an) AGAIN(sendto(fd, p, n, how, a, an))
+#define recvmsg(fd, m, how) AGAIN(recvmsg(fd, m, how))
+#define recv(fd, p, n, how) AGAIN(recv(fd, p, n, how))
+#define ioctl(...) AGAIN(ioctl(__VA_ARGS__))
+/* (A connection goes on by itself where a signal took the asking back: asked again it is "already", or there.) */
+static int connect_again(int fd, const struct sockaddr *a, socklen_t n)
+{
+    int r = connect(fd, a, n);
+    while (r < 0 && errno == EINTR) {
+        r = connect(fd, a, n);
+        if (r < 0 && errno == EALREADY) errno = EINPROGRESS;
+        else if (r < 0 && errno == EISCONN) r = 0;
+    }
+    return r;
+}
+#define connect(fd, a, n) connect_again(fd, a, n)
 
 /* QNX libc lacks fstatat/fdopendir/accept4 (prototypes exist, symbols don't),
  * so entries are stat'd by their full path. */
@@ -1230,6 +1265,8 @@ i64 mg_mem_touched_from(const void *lo, const void *hi)
  */
 #if defined(__QNXNTO__)
 bool mg_mem_touch_fills(void) { return true; }
+bool mg_mem_view_stale(void) { return true; }
+void mg_mem_view_again(void *p, size_t n) { msync(p, n, MS_INVALIDATE); }
 #else
 bool mg_mem_touch_fills(void) { return false; }     /* (Linux could: closed as on Windows, which is what the layer above is tried by.) */
 #endif
@@ -4047,6 +4084,11 @@ i32 mg_time_utc_offset(i64 unix_seconds, bool *dst)
 
 /* ------------------------------------------------------------------ files */
 
+#if defined(__QNXNTO__)
+static void touch_new(void *p, size_t n);
+#include "mg_file_ahead.h"
+#endif
+
 struct mg_file {
     int fd;
     char *written;                     /* QNX: the path of a file opened for writing, whose kept stat its writes forget */
@@ -4070,9 +4112,7 @@ struct mg_file {
     volatile bool cut;                 /* it was opened to be cut to nothing, and is as long as it was yet: cut_from bytes */
     u64 cut_from;
     bool fresh;                        /* made or cut to nothing by this open: small writes one after another are one */
-    u8 *ahead;                         /* what was read ahead: ahead_n bytes from ahead_at on */
-    u64 ahead_at, ahead_ns;
-    u32 ahead_n, ahead_cap, ahead_writes;
+    file_ahead ahead;                  /* what was read of it before it was asked for */
 #endif
 };
 
@@ -4317,14 +4357,21 @@ bool mg_file_in_memory(const mg_file *f) { return f && in_memory(f); }
 
 bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at)
 {
-    if (!f || !in_memory(f) || !size || (offset & (MG_PAGE - 1)) || ((mg_addr)at & (MG_PAGE - 1))) return false;
+    if (!f || !size || (offset & (MG_PAGE - 1)) || ((mg_addr)at & (MG_PAGE - 1))) return false;
 #if MG_WATCH_BY_PROTECTION
     if (g_nwatched && watch_overlaps(at, size)) return false;
 #endif
+    HELD_FIRST();
     RAM_OWN_GOES(at, size);
     if (mmap(at, size, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, f->fd, (off_t)offset) != at) return false;
-    ram_view_add(f->ram, at, size, true);
+    if (in_memory(f)) ram_view_add(f->ram, at, size, true);
     return true;
+}
+#elif defined(__linux__)
+bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at)
+{
+    if (!f || !size || (offset & (MG_PAGE - 1)) || ((mg_addr)at & (MG_PAGE - 1))) return false;
+    return mmap(at, size, PROT_READ, MAP_PRIVATE | MAP_FIXED, f->fd, (off_t)offset) == at;
 }
 #endif
 
@@ -5095,8 +5142,8 @@ static void code_bring(void)
  * code and classes are, each page is 0.56 ms (probe/coldfile.c). The first start of an app after its compile, its code and its image in nobody's memory, was so 5.7 s
  * to Play Store's first frame, not 2.4. The view stays until what is to use the file has one of its own, for the pages go with the last.
  */
-#define BRING_MOST 4
-static struct { char *path; void *view; size_t size; } g_bring[BRING_MOST];
+#define BRING_MOST 8
+static struct { char *path; void *view; u64 offset, part; size_t size; } g_bring[BRING_MOST];
 static volatile i32 g_nbring, g_bringing;
 
 static void bring_one(int i)
@@ -5104,14 +5151,22 @@ static void bring_one(int i)
     const u64 start = mg_time_monotonic_ns();
     struct stat s;
     const int fd = open(g_bring[i].path, O_RDONLY | O_CLOEXEC);
-    void *v = fd >= 0 && fstat(fd, &s) == 0 && s.st_size >= (off_t)(CODE_LOOKS * MG_PAGE) ? mmap(NULL, (size_t)s.st_size, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA, fd, 0) : MAP_FAILED;
+    const u64 from = g_bring[i].offset & ~(u64)(MG_PAGE - 1);
+    void *v = MAP_FAILED;
+    size_t size = 0;
+    if (fd >= 0 && fstat(fd, &s) == 0 && (u64)s.st_size > from) {
+        size = (size_t)((u64)s.st_size - from);
+        if (g_bring[i].part && g_bring[i].part + (g_bring[i].offset - from) < size) size = (size_t)(g_bring[i].part + (g_bring[i].offset - from));
+        if (size >= CODE_LOOKS * MG_PAGE) v = mmap(NULL, size, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA, fd, (off_t)from);
+    }
     if (fd >= 0) close(fd);
     if (v == MAP_FAILED) return;
     g_bring[i].view = v;
-    g_bring[i].size = (size_t)s.st_size;
-    if (view_there(v, (size_t)s.st_size)) return;
-    view_bring(v, (size_t)s.st_size);
-    mg_info("host: %s, %u KB, was not in memory: brought there in %u ms", strrchr(g_bring[i].path, '/') + 1, (unsigned)(s.st_size >> 10), (unsigned)((mg_time_monotonic_ns() - start) / 1000000u));
+    g_bring[i].size = size;
+    if (view_there(v, size)) return;
+    view_bring(v, size);
+    mg_info("host: %s, %u of its %u KB, from %u on, were not in memory: brought there in %u ms", strrchr(g_bring[i].path, '/') + 1, (unsigned)(size >> 10), (unsigned)(s.st_size >> 10),
+            (unsigned)(from >> 10), (unsigned)((mg_time_monotonic_ns() - start) / 1000000u));
 }
 
 static MG_HOSTCB void bring_main(void *arg)
@@ -5125,7 +5180,7 @@ static MG_HOSTCB void bring_main(void *arg)
 
 bool mg_flag(const char *name);           /* (mg_core.h) */
 
-void mg_file_bring(const char *path, bool wait)
+void mg_file_bring(const char *path, u64 offset, u64 size, bool wait)
 {
     mg_thread *t;
     int i;
@@ -5134,6 +5189,8 @@ void mg_file_bring(const char *path, bool wait)
     i = g_nbring;
     if (i < BRING_MOST) {
         g_bring[i].path = mg_strdup(path);
+        g_bring[i].offset = offset;
+        g_bring[i].part = size;
         __sync_synchronize();
         g_nbring++;
     }
@@ -5472,7 +5529,7 @@ void mg_file_close(mg_file *f)
         pthread_mutex_unlock(&f->place_lock);
         free(f->held);
     }
-    free(f->ahead);
+    ahead_gone(&f->ahead);
     if (f->ram) {
         free(f);
         return;
@@ -5573,6 +5630,8 @@ static void held_out(mg_file *f)
         at += (u32)r;
     }
     if (f->cut && f->cut_from > at) ftruncate(f->fd, (off_t)at);
+    /* (Once more: a piece that a reader brought in while these bytes were here has the count of their write, and not them.) */
+    mg_known_written(f->id);
     f->cut = false;
     f->held_n = 0;
     mg_atomic_add(&g_smalls, -1);
@@ -5644,17 +5703,6 @@ static void held_begins(void)
 
 void mg_files_settle(void) { HELD_FIRST(); }
 
-/*
- * A small read of a file, out of 8 KB read at once, and of 32 and 64 where one such piece was read to its end after another: a file read whole is
- * so few messages, its end known without one more. What a read costs Linux a microsecond is a message to
- * the file system here, a fifth of a millisecond when nobody else asks it and five when an app starts, whatever its
- * size; and Java's RandomAccessFile reads an int a byte at a time, DataInputStream a short: Google Play services read a table of
- * theirs two bytes a message for as long as Play Store was looked at. What was read ahead is good while nobody of
- * Megler's has written into the file (mg_known_writes), and for half a second, for others. -1: read as any other.
- */
-#define AHEAD_SMALL 8192
-#define AHEAD_SIZE 8192
-#define AHEAD_MOST 65536
 #define AHEAD_LOCKS 16
 static pthread_mutex_t g_ahead_lock[AHEAD_LOCKS] = { [0 ... AHEAD_LOCKS - 1] = PTHREAD_MUTEX_INITIALIZER };
 /*
@@ -5677,47 +5725,21 @@ static void touch_first(int fd, void *buf, size_t n, u64 offset)
     }
 }
 
+/* A read out of what was read of the file before (mg_file_ahead.h); -1: to be made as any other. */
 static i64 ahead_read(mg_file *f, void *buf, size_t n, u64 offset)
 {
+    static volatile bool asked;
     pthread_mutex_t *m = &g_ahead_lock[((uintptr_t)f >> 5) % AHEAD_LOCKS];
-    const u64 now = mg_time_monotonic_ns();
     u32 writes;
-    i64 got = -1;
+    i64 got;
     /* (Not of a file this process writes by a view: that is in it unsaid.) */
     if (!mg_known_writes(f->id, &writes) || out_has(f->id)) return -1;
+    if (f->ahead.row && !asked) {
+        g_next_off = mg_flag("no-next-piece");
+        asked = true;
+    }
     pthread_mutex_lock(m);
-    /* (Short of its size, it ends with the file.) */
-    if (!f->ahead || offset < f->ahead_at || offset + n > f->ahead_at + (f->ahead_n < f->ahead_cap ? ~0ull - f->ahead_at : f->ahead_n) || f->ahead_writes != writes ||
-        now - f->ahead_ns > 500000000ull) {
-        ssize_t r;
-        u32 cap = f->ahead_cap ? f->ahead_cap : AHEAD_SIZE;
-        /* (On from inside the last piece or right behind it: the rest of the piece again with the next, a longer one.) */
-        if (f->ahead && f->ahead_n == f->ahead_cap && offset > f->ahead_at && offset <= f->ahead_at + f->ahead_n && cap < AHEAD_MOST) cap = cap < 32768 ? 32768 : AHEAD_MOST;
-        if (cap != f->ahead_cap) {
-            u8 *more = (u8 *)realloc(f->ahead, cap);
-            if (more) {
-                touch_new(more, cap);
-                f->ahead = more;
-                f->ahead_cap = cap;
-            }
-        }
-        if (f->ahead) {
-            do r = pread(f->fd, f->ahead, f->ahead_cap, (off_t)offset); while (r < 0 && errno == EINTR);
-            f->ahead_at = offset;
-            f->ahead_n = r > 0 ? (u32)r : 0;
-            f->ahead_writes = writes;
-            f->ahead_ns = r < 0 ? 0 : now;
-            if (r < 0) goto done;
-        } else goto done;
-    }
-    {
-        const u64 in = offset - f->ahead_at, have = in < f->ahead_n ? f->ahead_n - in : 0;
-        if (n > have) n = (size_t)have;
-        BEFORE_SYSTEM_WRITE(buf, n);
-        memcpy(buf, f->ahead + in, n);
-        got = (i64)n;
-    }
-done:
+    got = ahead_from(&f->ahead, f->fd, buf, (u32)n, offset, writes);
     pthread_mutex_unlock(m);
     return got;
 }
@@ -5815,7 +5837,7 @@ static i64 file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
         memcpy(buf, f->ram->base + offset, n);
         return (i64)n;
     }
-    if (n && n <= AHEAD_SMALL && placed(f)) {
+    if (n && n <= AHEAD_MOST && placed(f)) {
         const i64 got = ahead_read(f, buf, n, offset);
         if (got >= 0) return got;
     }
@@ -7748,7 +7770,7 @@ int mg_sock_ready(mg_sock *k)
     p.events = POLLIN | POLLOUT | POLLPRI | POLLRDHUP;
     p.revents = 0;
 #if defined(__QNXNTO__)
-    if (poll(&p, 1, 0) < 0) p.revents = 0;
+    if (AGAIN(poll(&p, 1, 0)) < 0) p.revents = 0;
     /* What is not there now is to be told of when it comes (the watcher's EPOLLET by hand). */
     if (!(p.revents & (POLLERR | POLLHUP | POLLNVAL))) watch_arm(k->fd, WATCH_EVENTS & ~(int)p.revents);
     /*
@@ -9185,7 +9207,7 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
 static pthread_mutex_t *host_lock_at(int i)
 {
     static pthread_mutex_t *const own[] = { &g_views_lock, &g_watch_mx, &g_stat_kept_lock, &g_held_lock, &g_pair_lock, &g_ifs_lock, &g_reserve_lock,
-                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock, &g_random_lock, &g_sync_lock };
+                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock, &g_random_lock, &g_sync_lock, &g_next_lock };
     if (i < (int)MG_COUNT(own)) return own[i];
     i -= (int)MG_COUNT(own);
     if (i < AHEAD_LOCKS) return &g_ahead_lock[i];
@@ -9243,6 +9265,10 @@ static void host_locks_anew(void)
     pthread_mutex_init(&g_smalls_lock, NULL);
     pthread_cond_init(&g_smalls_wake, NULL);
     g_smalls_thread = g_smalls_rests = false;
+    pthread_cond_init(&g_next_wake, NULL);
+    pthread_cond_init(&g_next_done, NULL);
+    g_next_line = NULL;
+    g_next_thread = false;
 }
 
 /* The places of the files open to be written, the kernel's again before the process is copied: they are the copy's and the parent's together, as Linux has them. */

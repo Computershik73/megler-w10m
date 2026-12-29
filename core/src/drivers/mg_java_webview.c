@@ -381,6 +381,8 @@ typedef struct wv_functor {
     bool drawn;                        /* draw_gl has run: on_context_destroyed is owed at the end */
     EGLSurface surface;                /* its pbuffer, pw x ph */
     int pw, ph;
+    EGLSurface win;                    /* the surface of its page's own window (the shell's webview_window), win_w x win_h; NULL: none, or it draws into a texture */
+    int win_w, win_h;
     mg_java_gl_share share;
     u32 tex[2], fbo[2];                /* by name: the textures the page is drawn into (taking turns), and their framebuffers */
     int cur;                           /* the one drawn into next */
@@ -389,6 +391,7 @@ typedef struct wv_functor {
     void *fence;                       /* the EGL fence sync of the last draw into tex[cur ^ 1], until the shell takes it (mg_java_webview_fence) */
     u32 draws;
     u64 draw_ns;
+    u64 setup_ns, chromium_ns, swap_ns;
 } wv_functor;
 
 /* The functors, the render thread and what is asked of it, under g_wv_lock; one draw is asked for at a time (g_wv_serial). */
@@ -402,10 +405,13 @@ static struct {
     /* the draw asked for (asked: until the render thread takes it, or the asker withdraws it), and its answer */
     bool asked, done;
     i32 ask_id, ask_l, ask_t, ask_w, ask_h;
+    bool ask_solid;
     i64 answer;
     bool behind;                       /* a request was withdrawn: none is made until the render thread is back at its wait */
     u64 behind_since;
     i32 wait_ms;                       /* a test's, in place of WV_WAIT_MS (mg_java_webview_wait_ms) */
+    u64 ask_ns;                        /* the UI thread's wait for a draw, summed over asks */
+    u32 asks;
     /* the render thread's own */
     i32 egl;                           /* 0 not tried, 1 ready, 2 none */
     EGLDisplay display;
@@ -414,6 +420,10 @@ static struct {
     int version;
     EGLContext (*create_context)(EGLDisplay, EGLConfig, EGLContext, const EGLint *);
     EGLSurface (*create_pbuffer)(EGLDisplay, EGLConfig, const EGLint *);
+    EGLSurface (*create_window_surface)(EGLDisplay, EGLConfig, void *, const EGLint *);
+    u32 (*swap)(EGLDisplay, EGLSurface);
+    u32 (*swap_interval)(EGLDisplay, EGLint);
+    i32 windows;                       /* whether pages may have windows of their own (the flag no-webview-direct: not): 0 not asked yet, 1, -1 */
     u32 (*destroy_surface)(EGLDisplay, EGLSurface);
     u32 (*make_current)(EGLDisplay, EGLSurface, EGLSurface, EGLContext);
     EGLint (*get_error)(void);
@@ -642,6 +652,9 @@ static bool wv_egl(void)
     W.egl = 2;
     W.create_context = (EGLContext(*)(EGLDisplay, EGLConfig, EGLContext, const EGLint *))mg_egl_host("eglCreateContext");
     W.create_pbuffer = (EGLSurface(*)(EGLDisplay, EGLConfig, const EGLint *))mg_egl_host("eglCreatePbufferSurface");
+    W.create_window_surface = (EGLSurface(*)(EGLDisplay, EGLConfig, void *, const EGLint *))mg_egl_host_native("eglCreateWindowSurface");
+    W.swap = (u32(*)(EGLDisplay, EGLSurface))mg_egl_host_native("eglSwapBuffers");
+    W.swap_interval = (u32(*)(EGLDisplay, EGLint))mg_egl_host_native("eglSwapInterval");
     W.destroy_surface = (u32(*)(EGLDisplay, EGLSurface))mg_egl_host("eglDestroySurface");
     W.make_current = (u32(*)(EGLDisplay, EGLSurface, EGLSurface, EGLContext))mg_egl_host("eglMakeCurrent");
     W.get_error = (EGLint(*)(void))mg_egl_host("eglGetError");
@@ -794,10 +807,10 @@ static int wv_round(int n) { return (n + WV_ROUND - 1) / WV_ROUND * WV_ROUND; }
  * the surface's framebuffer, cleared, its viewport the surface, its scissor the part (w x h, at the top left), no stencil test
  * (with one Chromium draws into a texture of its own and that through the stencil).
  */
-static void wv_prepare(wv_functor *f, int w, int h)
+static void wv_prepare(wv_functor *f, int w, int h, bool window)
 {
     enum { GL_FRAMEBUFFER = 0x8D40, GL_SCISSOR_TEST = 0x0C11, GL_STENCIL_TEST = 0x0B90, GL_COLOR_BUFFER_BIT = 0x4000 };
-    W.bind_framebuffer(GL_FRAMEBUFFER, mg_java_gl_shares_textures() && f->fbo[f->cur] ? f->fbo[f->cur] : 0);
+    W.bind_framebuffer(GL_FRAMEBUFFER, !window && mg_java_gl_shares_textures() && f->fbo[f->cur] ? f->fbo[f->cur] : 0);
     W.disable(GL_SCISSOR_TEST);
     W.disable(GL_STENCIL_TEST);
     if (W.color_mask) W.color_mask(1, 1, 1, 1);
@@ -846,7 +859,53 @@ static void wv_trace(wv_functor *f, int l, int t, int w, int h)
  * The functor drawn, the part of its view at (l, t), w x h in the view's coordinates (with its scroll): on the render thread.
  * The shell's id of its picture and the pbuffer's size (id | width << 32 | height << 48); 0 when it was not drawn.
  */
-static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
+/* The page's own window let go of: its surface, before the shell may do away with the window. */
+static void wv_window_free(wv_functor *f)
+{
+    if (!f->win) return;
+    W.make_current(W.display, NULL, NULL, W.context);
+    W.destroy_surface(W.display, f->win);
+    f->win = NULL;
+}
+
+/*
+ * A page drawn straight into a window of its own (megler_gfx_host.webview_window), pw x ph, where the shell has one for this frame: a child window under the shell's on BlackBerry 10, which
+ * the shell leaves open where the page is drawn. No texture, no fence, no picture handed over, and nothing of the page for the shell to draw. True: its surface is current. False: the frame goes
+ * into a texture, as where there is no such window: the shell says so for each frame, by what the views do with the page. (Alex Nguyen's, on a BlackBerry Classic.)
+ */
+static bool wv_window(wv_functor *f, const megler_gfx_host *sh, int pw, int ph)
+{
+    void *win;
+    if (!sh || !sh->webview_window || !sh->webview_window_shown || !W.create_window_surface || !W.swap || !mg_java_gl_shares_textures()) return false;
+    if (!W.windows) W.windows = mg_flag("no-webview-direct") ? -1 : 1;
+    if (W.windows < 0) return false;
+    if (f->win && (f->win_w != pw || f->win_h != ph)) wv_window_free(f);
+    win = sh->webview_window(sh->user, WV_PICTURES + f->id, pw, ph);
+    if (!win) return false;
+    if (!f->win) {
+        f->win = W.create_window_surface(W.display, W.config, win, NULL);
+        if (!f->win) {
+            mg_warn("webview: no surface of %dx%d on the window of draw functor %d's page (EGL error 0x%x): pages are drawn into textures", pw, ph, (int)f->id, (unsigned)W.get_error());
+            W.windows = -1;
+            return false;
+        }
+        f->win_w = pw;
+        f->win_h = ph;
+        if (!W.make_current(W.display, f->win, f->win, W.context)) {
+            mg_warn("webview: the surface of a page's window could not be made current (EGL error 0x%x): pages are drawn into textures", (unsigned)W.get_error());
+            wv_window_free(f);
+            W.windows = -1;
+            return false;
+        }
+        /* (Shown with the views' next frame, not at the screen's next refresh: this thread, and the UI thread that waits for the draw, are not to wait for that.) */
+        if (W.swap_interval) W.swap_interval(W.display, 0);
+        return true;
+    }
+    return W.make_current(W.display, f->win, f->win, W.context) != 0;
+}
+
+/* (`solid`: the page hides what is behind it. What a window under the views' would show there otherwise is not what lies behind the page among them: such a page is a texture, drawn over it.) */
+static i64 wv_draw(wv_functor *f, int l, int t, int w, int h, bool solid)
 {
     enum { EGL_WIDTH = 0x3057, EGL_HEIGHT = 0x3056, EGL_NONE = 0x3038 };
     /* sRGB, as skcms names it: the transfer function and the primaries to XYZ D50. */
@@ -854,35 +913,43 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
                                      0.060607910f, 0.013916016f, 0.097076416f, 0.714096069f };
     aw_sync_params sync;
     aw_draw_gl_params p;
+    const megler_gfx_host *sh = mg_java_gl_shell();
+    bool window;
     int pw, ph;
     u64 t0, ready, rendered, finished;
     t0 = mg_time_monotonic_ns();
     if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || !f->cb.draw_gl || !wv_egl()) return 0;
     pw = wv_round(w);
     ph = wv_round(h);
-    /* A new pbuffer where the part has outgrown this one, or shrunk to under half of it either way. */
-    if (!f->surface || pw > f->pw || ph > f->ph || pw * 2 < f->pw || ph * 2 < f->ph) {
-        EGLint attribs[] = { EGL_WIDTH, 0, EGL_HEIGHT, 0, EGL_NONE };
-        wv_surface_free(f, true);
-        attribs[1] = pw;
-        attribs[3] = ph;
-        f->surface = W.create_pbuffer(W.display, W.config, attribs);
-        if (!f->surface) {
-            mg_warn("webview: no %dx%d pbuffer for draw functor %d (EGL error 0x%x)", pw, ph, (int)f->id, (unsigned)W.get_error());
+    window = solid && wv_window(f, sh, pw, ph);
+    if (!window) {
+        /* A new pbuffer where the part has outgrown this one, or shrunk to under half of it either way. */
+        if (!f->surface || pw > f->pw || ph > f->ph || pw * 2 < f->pw || ph * 2 < f->ph) {
+            EGLint attribs[] = { EGL_WIDTH, 0, EGL_HEIGHT, 0, EGL_NONE };
+            wv_surface_free(f, true);
+            attribs[1] = pw;
+            attribs[3] = ph;
+            f->surface = W.create_pbuffer(W.display, W.config, attribs);
+            if (!f->surface) {
+                mg_warn("webview: no %dx%d pbuffer for draw functor %d (EGL error 0x%x)", pw, ph, (int)f->id, (unsigned)W.get_error());
+                return 0;
+            }
+            f->pw = pw;
+            f->ph = ph;
+        }
+        if (!W.make_current(W.display, f->surface, f->surface, W.context)) {
+            mg_warn("webview: the render thread's context could not be made current (EGL error 0x%x)", (unsigned)W.get_error());
             return 0;
         }
-        f->pw = pw;
-        f->ph = ph;
+        if (mg_java_gl_shares_textures() && !f->tex[0] && !wv_textures_make(f, f->pw, f->ph)) {
+            mg_warn("webview: no %dx%d texture for draw functor %d: pages are drawn in software", f->pw, f->ph, (int)f->id);
+            return 0;
+        }
+        if (f->old_tex[0] && ++f->old_age > 2) wv_two_free(f->old_tex, f->old_fbo);
+        /* (The surface's size, as large as the part or larger: what the picture handed over has.) */
+        pw = f->pw;
+        ph = f->ph;
     }
-    if (!W.make_current(W.display, f->surface, f->surface, W.context)) {
-        mg_warn("webview: the render thread's context could not be made current (EGL error 0x%x)", (unsigned)W.get_error());
-        return 0;
-    }
-    if (mg_java_gl_shares_textures() && !f->tex[0] && !wv_textures_make(f, f->pw, f->ph)) {
-        mg_warn("webview: no %dx%d texture for draw functor %d: pages are drawn in software", f->pw, f->ph, (int)f->id);
-        return 0;
-    }
-    if (f->old_tex[0] && ++f->old_age > 2) wv_two_free(f->old_tex, f->old_fbo);
     ready = mg_time_monotonic_ns();
     memset(&sync, 0, sizeof(sync));
     sync.version = AW_DRAW_FN_VERSION;
@@ -897,8 +964,8 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
     p.clip_top = 0;
     p.clip_right = w;
     p.clip_bottom = h;
-    p.width = f->pw;
-    p.height = f->ph;
+    p.width = pw;
+    p.height = ph;
     p.transform[0] = p.transform[5] = p.transform[10] = p.transform[15] = 1;
     p.transform[12] = (float)-l;
     p.transform[13] = (float)-t;
@@ -911,7 +978,7 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
     p.overlays_mode = 0;
     p.get_surface_control = (void *)wv_no_surface_control;
     p.merge_transaction = (void *)wv_no_transaction;
-    wv_prepare(f, w, h);
+    wv_prepare(f, w, h, window);
     MG_GFN(void (*)(i32, void *, aw_draw_gl_params *), f->cb.draw_gl)(f->id, f->data, &p);
     f->drawn = true;
     /*
@@ -920,14 +987,25 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
      */
     if (W.current_context() != W.context) {
         static volatile i32 said;
+        EGLSurface s = window ? f->win : f->surface;
         if (!mg_atomic_xchg(&said, 1)) mg_info("webview: draw functor %d left a context of Chromium's current; drawn again, in the render thread's", (int)f->id);
-        if (!W.make_current(W.display, f->surface, f->surface, W.context)) return 0;
-        wv_prepare(f, w, h);
+        if (!W.make_current(W.display, s, s, W.context)) return 0;
+        wv_prepare(f, w, h, window);
         MG_GFN(void (*)(i32, void *, aw_draw_gl_params *), f->cb.draw_gl)(f->id, f->data, &p);
-        if (W.current_context() != W.context && !W.make_current(W.display, f->surface, f->surface, W.context)) return 0;
+        if (W.current_context() != W.context && !W.make_current(W.display, s, s, W.context)) return 0;
     }
     rendered = mg_time_monotonic_ns();
-    if (mg_java_gl_shares_textures()) {
+    if (window) {
+        wv_trace(f, l, t, w, h);
+        if (!W.swap(W.display, f->win)) {
+            /* (This frame is then drawn in software, and the next into a texture.) */
+            mg_note_once("webview: a page's own window could not be shown: pages are drawn into textures");
+            wv_window_free(f);
+            W.windows = -1;
+            return 0;
+        }
+        sh->webview_window_shown(sh->user, WV_PICTURES + f->id);
+    } else if (mg_java_gl_shares_textures()) {
         /*
          * The texture is whole before the shell draws it: a fence sync of this context's commands (EGL_KHR_fence_sync), which
          * the shell waits for (eglClientWaitSyncKHR) before it draws the texture -- not glFinish here, which held the UI
@@ -939,7 +1017,6 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
          * laid on the page. Its GPU thread waits for those before it draws a tile anew, and with nothing given before this
          * thread's next draw, a page nobody asked to draw again kept it waiting (mg_egl.c, host_fence_wait).
          */
-        const megler_gfx_host *sh = mg_java_gl_shell();
         void *fence = W.create_sync && W.destroy_sync ? W.create_sync(W.display, 0x30F9 /* EGL_SYNC_FENCE_KHR */, NULL) : NULL;
         void *old;
         if (!fence && W.finish) W.finish();
@@ -977,14 +1054,18 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
     mg_java_gfx_page_drawn();
     finished = mg_time_monotonic_ns();
     f->draw_ns += finished - t0;
+    f->setup_ns += ready - t0;
+    f->chromium_ns += rendered - ready;
+    f->swap_ns += finished - rendered;
     if (finished - t0 >= 100000000ull && (f->draws < 20 || f->draws % 120 == 0))
-        mg_info("webview: slow frame %d: setup %.1f ms, Chromium %.1f ms, shared picture %.1f ms",
-                (int)f->id, (double)(ready - t0) / 1e6, (double)(rendered - ready) / 1e6,
+        mg_info("webview: slow frame %d: setup %.1f ms, Chromium %.1f ms, %s %.1f ms",
+                (int)f->id, (double)(ready - t0) / 1e6, (double)(rendered - ready) / 1e6, window ? "its window's swap" : "shared picture",
                 (double)(finished - rendered) / 1e6);
-    if (f->draws == 1 || f->draws % 600 == 0)
-        mg_info("webview: draw functor %d drawn %u times, %u us each (the last %dx%d of a %dx%d pbuffer)", (int)f->id, (unsigned)f->draws,
-                (unsigned)(f->draw_ns / f->draws / 1000), w, h, f->pw, f->ph);
-    return (i64)(u32)(WV_PICTURES + f->id) | ((i64)f->pw << 32) | ((i64)f->ph << 48);
+    if (f->draws == 1 || f->draws % 60 == 0)
+        mg_info("webview: draw functor %d drawn %u times, %u us each (setup %u, Chromium %u, %s %u) (the last %dx%d of a %dx%d %s)", (int)f->id, (unsigned)f->draws,
+                (unsigned)(f->draw_ns / f->draws / 1000), (unsigned)(f->setup_ns / f->draws / 1000), (unsigned)(f->chromium_ns / f->draws / 1000),
+                window ? "swap" : "picture", (unsigned)(f->swap_ns / f->draws / 1000), w, h, pw, ph, window ? "window of its own" : "pbuffer");
+    return (i64)(u32)(WV_PICTURES + f->id) | ((i64)pw << 32) | ((i64)ph << 48);
 }
 
 /* Released functors' last callbacks, on the render thread; called with g_wv_lock held, which is let go around them. */
@@ -997,11 +1078,17 @@ static void wv_releases(void)
         if (!f->id || !f->released) continue;
         mg_lock_release(&g_wv_lock);
         t0 = mg_time_monotonic_ns();
-        if (f->drawn && f->cb.on_context_destroyed && W.egl == 1 && f->surface && W.make_current(W.display, f->surface, f->surface, W.context))
+        if (f->drawn && f->cb.on_context_destroyed && W.egl == 1 && (f->surface || f->win) &&
+            W.make_current(W.display, f->surface ? f->surface : f->win, f->surface ? f->surface : f->win, W.context))
             MG_GFN(void (*)(i32, void *), f->cb.on_context_destroyed)(f->id, f->data);
         if (f->cb.on_destroyed) MG_GFN(void (*)(i32, void *), f->cb.on_destroyed)(f->id, f->data);
         /* (The shell lets its picture go first: the textures are deleted after.) */
         mg_java_gl_share_gone(WV_PICTURES + f->id);
+        wv_window_free(f);
+        {
+            const megler_gfx_host *const sh = mg_java_gl_shell();
+            if (sh && sh->webview_window_gone) sh->webview_window_gone(sh->user, WV_PICTURES + f->id);
+        }
         if (f->fence && W.destroy_sync) W.destroy_sync(W.display, f->fence);
         f->fence = NULL;
         if (f->surface) wv_surface_free(f, false);
@@ -1042,11 +1129,12 @@ static MG_HOSTCB void wv_main(void *arg)
         if (W.asked) {
             wv_functor *f = wv_find(W.ask_id);
             i32 l = W.ask_l, t = W.ask_t, w = W.ask_w, h = W.ask_h;
+            const bool solid = W.ask_solid;
             i64 answer = 0;
             W.asked = W.synced = false;
             mg_lock_release(&g_wv_lock);
             /* (Only this thread frees a slot: f stays this functor's while it draws.) */
-            if (f && !f->released) answer = wv_draw(f, l, t, w, h);
+            if (f && !f->released) answer = wv_draw(f, l, t, w, h, solid);
             if (mg_dvm_pending()) {
                 char what[300];
                 mg_dvm_describe_pending(what, sizeof(what));
@@ -1097,7 +1185,7 @@ N(WF_on) { c->ret.z = wv_wanted(); }
  * to be compiled, by D3DCompile on the phone's processor -- a Lumia 650's Cortex-A7 -- and the first frames of a page need
  * ten and more of them, which ANGLE keeps for the next start: EGL_ANDROID_blob_cache. There the log speaks later.)
  */
-static i64 wv_ask(i32 id, i32 l, i32 t, i32 w, i32 h)
+static i64 wv_ask(i32 id, i32 l, i32 t, i32 w, i32 h, bool solid)
 {
     const int wait_ms = W.wait_ms > 0 ? W.wait_ms : WP.version == 2 ? WV_WAIT_ES2_MS : WV_WAIT_MS;
     u64 t0, until;
@@ -1115,6 +1203,7 @@ static i64 wv_ask(i32 id, i32 l, i32 t, i32 w, i32 h)
     W.ask_t = t;
     W.ask_w = w;
     W.ask_h = h;
+    W.ask_solid = solid;
     W.done = false;
     W.asked = true;
     mg_cond_signal(&g_wv_wake);
@@ -1151,18 +1240,22 @@ static i64 wv_ask(i32 id, i32 l, i32 t, i32 w, i32 h)
                     (int)id, wait_ms);
     } else {
         answer = W.answer;
+        W.ask_ns += mg_time_monotonic_ns() - t0;
+        if (++W.asks % 60 == 0)
+            mg_info("webview: draw functor %d asked %u times, the UI thread waited %u us each", (int)id, (unsigned)W.asks,
+                    (unsigned)(W.ask_ns / W.asks / 1000));
     }
     mg_lock_release(&g_wv_lock);
     mg_lock_release(&g_wv_serial);
     return answer;
 }
 
-/* megler.WebFunctors.draw(int functor, int left, int top, int width, int height): wv_ask. */
-N(WF_draw) { c->ret.j = wv_wanted() ? wv_ask(c->args[0].i, c->args[1].i, c->args[2].i, c->args[3].i, c->args[4].i) : 0; }
+/* megler.WebFunctors.draw(int functor, int left, int top, int width, int height, boolean solid): wv_ask. */
+N(WF_draw) { c->ret.j = wv_wanted() ? wv_ask(c->args[0].i, c->args[1].i, c->args[2].i, c->args[3].i, c->args[4].i, c->args[5].i != 0) : 0; }
 
 const void *mg_java_webview_draw_fn_table(void) { return &k_draw_fn_table; }
 
-i64 mg_java_webview_draw_functor(i32 functor, int left, int top, int width, int height) { return wv_ask(functor, left, top, width, height); }
+i64 mg_java_webview_draw_functor(i32 functor, int left, int top, int width, int height, bool solid) { return wv_ask(functor, left, top, width, height, solid); }
 
 void mg_java_webview_wait_ms(int ms)
 {

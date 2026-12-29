@@ -3062,7 +3062,7 @@ public class WebView extends AbsoluteLayout
         if (v == null) return meglerDrawElsewhere(canvas, functor);
         v.mMeglerFunctorAsked = true;
         Rect a = v.mMeglerVisible;
-        long drawn = megler.WebFunctors.draw(functor, a.left, a.top, a.width(), a.height());
+        long drawn = megler.WebFunctors.draw(functor, a.left, a.top, a.width(), a.height(), !v.mMeglerSeeThrough);
         if (drawn == megler.WebFunctors.BUSY) {
             // The render thread is busy with something else of Chromium's and the functor was not drawn (the request
             // withdrawn before it began): its picture as it last was, where it was, and the view drawn again shortly. Not a
@@ -3111,7 +3111,7 @@ public class WebView extends AbsoluteLayout
         if (!megler.WebFunctors.on()) return false;
         Rect a = canvas.getClipBounds();
         if (!a.intersect(0, 0, canvas.getWidth(), canvas.getHeight())) return true;
-        long drawn = megler.WebFunctors.draw(functor, a.left, a.top, a.width(), a.height());
+        long drawn = megler.WebFunctors.draw(functor, a.left, a.top, a.width(), a.height(), true);
         if (drawn == megler.WebFunctors.BUSY) {
             // (Its next frame is asked for by Chromium: a film's, or what the finger does.)
             if (sMeglerElsewhereOf != functor) return true;
@@ -3262,8 +3262,11 @@ public class WebView extends AbsoluteLayout
 
     @Override
     public void setBackgroundColor(int color) {
+        mMeglerSeeThrough = color >>> 24 != 0xFF;
         mProvider.getViewDelegate().setBackgroundColor(color);
     }
+    // Megler: what lies behind the page is seen where the page draws nothing.
+    private boolean mMeglerSeeThrough;
 
     @Override
     public void setLayerType(int layerType, Paint paint) {

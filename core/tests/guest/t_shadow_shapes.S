@@ -270,6 +270,94 @@ L_t_leaf:
 L_t_seelr:
  mov r0, lr
  bx lr
+ FT sh_t_keeps                         /* every register and flag over a call through a register and each kind of return, but for the ones that say where */
+ push {r4-r11, lr}
+ sub sp, #8
+ movs r1, #0
+ mov r9, r1
+ mov r10, r1
+ str r0, [sp]
+41: ldr r0, [sp]
+ adr.w r3, L_t_ways
+ add.w r3, r3, r10, lsl #4
+ adds r3, #1
+ add.w r1, r0, #17
+ add.w r2, r1, r0, lsl #3
+ eor.w r4, r2, #0x5a00
+ add.w r5, r4, r1
+ mvn.w r6, r5
+ add.w r7, r6, r2, lsl #7
+ eor.w r8, r7, r4
+ add.w r11, r8, #3
+ eor.w r12, r11, r5, ror #5
+ cmp r0, #12
+ blx r3
+ bl L_t_sum
+ mov r12, r3
+ cmp r0, #5
+ blx r12
+ sub.w r12, r12, r3
+ bl L_t_sum
+ add.w r10, r10, #1
+ cmp.w r10, #8
+ blt 41b
+ mov r0, r9
+ add sp, #8
+ pop {r4-r11, pc}
+ .balign 4
+ FT sh_t_sum                           /* what all of them are now, into r9 (called by its own label: by its name it is the PLT's, which takes r12) */
+ .thumb_func
+L_t_sum:
+ push {r3, lr}
+ mrs lr, apsr
+ and.w lr, lr, #0xf0000000
+ add.w r9, lr, r9, ror #1
+ adr.w lr, L_t_ways
+ sub.w r3, r3, lr
+ eor.w r9, r9, r0
+ add.w r9, r1, r9, ror #3
+ eor.w r9, r2, r9, ror #5
+ add.w r9, r3, r9, ror #7
+ eor.w r9, r4, r9, ror #3
+ add.w r9, r5, r9, ror #5
+ eor.w r9, r6, r9, ror #7
+ add.w r9, r7, r9, ror #3
+ eor.w r9, r8, r9, ror #5
+ add.w r9, r11, r9, ror #7
+ eor.w r9, r12, r9, ror #3
+ pop {r3, pc}
+ .balign 16
+L_t_ways:
+ bx lr
+ .balign 16
+ push {lr}
+ pop {pc}
+ .balign 16
+ push {r4, lr}
+ mov.w r4, #1
+ pop {r4, pc}
+ .balign 16
+ push.w {r8, lr}
+ mov.w r8, #5
+ pop.w {r8, pc}
+ .balign 16
+ push.w {r4, r8, r11, lr}
+ mov.w r11, #7
+ pop.w {r4, r8, r11, pc}
+ .balign 16
+ push {r5, lr}
+ it eq
+ popeq {r5, pc}
+ it ne
+ popne {r5, pc}
+ .balign 16
+ it ge
+ bxge lr
+ bx lr
+ .balign 16
+ str.w lr, [sp, #-4]!
+ ldr.w pc, [sp], #4
+ .balign 16
  FT sh_t_tp
  mrc p15, 0, r1, c13, c0, 3
  push {r9}
@@ -447,6 +535,101 @@ L_a_end:
  svcne #0
  sub r0, r0, r1
  pop {r7, pc}
+ FA sh_a_keeps
+ push {r4-r11, lr}
+ sub sp, sp, #8
+ mov r9, #0
+ mov r10, #0
+ str r0, [sp]
+42: ldr r0, [sp]
+ adr r3, L_a_ways
+ add r3, r3, r10, lsl #5
+ add r1, r0, #17
+ add r2, r1, r0, lsl #3
+ eor r4, r2, #0x5a00
+ add r5, r4, r1
+ mvn r6, r5
+ add r7, r6, r2, lsl #7
+ eor r8, r7, r4
+ add r11, r8, #3
+ eor r12, r11, r5, ror #5
+ cmp r0, #12
+ blx r3
+ bl L_a_sum
+ mov r12, r3
+ cmp r0, #5
+ blxgt r12
+ blxle r12
+ sub r12, r12, r3
+ bl L_a_sum
+ add r10, r10, #1
+ cmp r10, #7
+ blt 42b
+ mov r0, r9
+ add sp, sp, #8
+ pop {r4-r11, pc}
+ FA sh_a_sum
+L_a_sum:
+ push {r3, lr}
+ mrs lr, cpsr
+ and lr, lr, #0xf0000000
+ add r9, lr, r9, ror #1
+ adr lr, L_a_ways
+ sub r3, r3, lr
+ eor r9, r9, r0
+ add r9, r1, r9, ror #3
+ eor r9, r2, r9, ror #5
+ add r9, r3, r9, ror #7
+ eor r9, r4, r9, ror #3
+ add r9, r5, r9, ror #5
+ eor r9, r6, r9, ror #7
+ add r9, r7, r9, ror #3
+ eor r9, r8, r9, ror #5
+ add r9, r11, r9, ror #7
+ eor r9, r12, r9, ror #3
+ pop {r3, pc}
+ .balign 32
+L_a_ways:
+ bx lr
+ .balign 32
+ mov pc, lr
+ .balign 32
+ push {lr}
+ pop {pc}
+ .balign 32
+ push {r4, r12, lr}
+ mov r4, #1
+ mov r12, #2
+ pop {r4, r12, pc}
+ .balign 32
+ push {r5, lr}
+ popeq {r5, pc}
+ popne {r5, pc}
+ .balign 32
+ bxge lr
+ bxlt lr
+ .balign 32
+ push {r4, lr}
+ pop {r4, lr}
+ bx lr
+ .balign 32
+ FA sh_a_value                        /* a number that the test writes over, asked for through a register from beside it */
+L_a_value:
+ mov r0, #1
+ bx lr
+ FT sh_t_value
+L_t_value:
+ movs r0, #1
+ bx lr
+ FA sh_a_asks
+ push {r4, lr}
+ adr r3, L_a_value
+ blx r3
+ mov r4, r0
+ adr r3, L_a_value
+ blx r3
+ add r0, r0, r4, lsl #4
+ pop {r4, pc}
  FA sh_a_tp
  mrc p15, 0, r1, c13, c0, 3
  push {r9, lr}
@@ -479,3 +662,19 @@ L_a_seelr:
  add r0, r2, r3, lsl #4
  add sp, sp, #8
  bx lr
+/* ---- from another page, by calls that are led to the blocks of sh_a_value and sh_t_value once */
+ .balign 4096
+ FA sh_a_links
+ push {r4, lr}
+ bl L_a_value
+ mov r4, r0
+ bl L_a_value
+ add r0, r0, r4, lsl #4
+ pop {r4, pc}
+ FT sh_t_links
+ push {r4, lr}
+ bl L_t_value
+ mov r4, r0
+ bl L_t_value
+ add r0, r0, r4, lsl #4
+ pop {r4, pc}

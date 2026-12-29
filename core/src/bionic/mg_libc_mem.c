@@ -2430,12 +2430,214 @@ static region *region_still(const region *r, u32 serial)
     return NULL;
 }
 
+/*
+ * The views of files opened to be read (mg_fd_file_map), by their files' numbers, where a page of a view that was read once does not show what is written to the file later through another descriptor. On
+ * Linux and Windows it does, the view's pages being the file's own, and none is noted here; on QNX it does not, until msync with MS_INVALIDATE has it read again (Alex Nguyen saw it on a BlackBerry
+ * Classic; probe/mapview.c of megler-bb10). Under the mappings' lock. By number alone, not by a descriptor held for each: an app has some hundred views, of its APKs, libraries and fonts. (Nor by the name
+ * a file was opened by: an app's data has two, /data/data/<package> and /data/user/0/<package>. Two files of one number, a hash of 32 bits, would have some pages read again that need not be.)
+ *
+ * The pages stay as they are after the view that brought them, too, as long as anything of the file is mapped (view_keep, host/mg_host_posix.c): so a file that is written once it has been mapped here is
+ * noted, and all of the next view of it read again.
+ */
+static region **g_viewed;
+static u32 *g_viewed_ino;
+static volatile i32 g_nviewed, g_views_stale = -1, g_views_read_again;
+static int g_viewed_room;
+static u32 g_view_written[128];                /* the files written so, by their numbers; the first g_nview_written, or the last 128 of more */
+static u32 g_nview_written;
+
+static bool views_stale(void)
+{
+    if (g_views_stale < 0) g_views_stale = mg_mem_view_stale() ? 1 : 0;
+    return g_views_stale > 0;
+}
+
+void mg_mmap_set_views_stale(int on) { g_views_stale = on; }
+u32 mg_mmap_views_read_again(void) { return (u32)g_views_read_again; }
+
+static bool view_written(u32 ino)
+{
+    u32 i;
+    for (i = 0; i < g_nview_written && i < MG_COUNT(g_view_written); i++)
+        if (g_view_written[i] == ino) return true;
+    return false;
+}
+
+static void viewed_add(region *r)
+{
+    if (!r->view || r->cow || r->oat || !r->path || (r->path_prot & (G_PROT_WRITE | G_PROT_EXEC)) || !views_stale()) return;
+    if (g_nviewed == g_viewed_room) {
+        g_viewed_room = g_viewed_room ? 2 * g_viewed_room : 64;
+        g_viewed = (region **)mg_realloc(g_viewed, sizeof(*g_viewed) * (size_t)g_viewed_room);
+        g_viewed_ino = (u32 *)mg_realloc(g_viewed_ino, sizeof(*g_viewed_ino) * (size_t)g_viewed_room);
+    }
+    g_viewed[g_nviewed] = r;
+    g_viewed_ino[g_nviewed++] = r->path_ino;
+    if (view_written(r->path_ino)) {
+        mg_mem_view_again(r->base, r->size);
+        mg_atomic_add(&g_views_read_again, 1);
+    }
+}
+
+static void viewed_drop(const region *r)
+{
+    i32 i;
+    if (!r->view) return;
+    for (i = 0; i < g_nviewed; i++)
+        if (g_viewed[i] == r) {
+            g_viewed[i] = g_viewed[g_nviewed - 1];
+            g_viewed_ino[i] = g_viewed_ino[g_nviewed - 1];
+            g_nviewed--;
+            return;
+        }
+}
+
+/* Whether a file of that number may have such a view, or have had one: asked at each write. */
+bool mg_mem_file_viewed(u32 ino) { return g_mapped_inos[ino & 4095] && views_stale(); }
+
+/* `n` bytes of the file `ino` are others from `at` on: noted, and the pages of its views that have some of them read again. Under the lock. */
+static void views_again(u32 ino, u64 at, u64 n)
+{
+    i32 i;
+    if (!view_written(ino)) g_view_written[g_nview_written++ % MG_COUNT(g_view_written)] = ino;
+    for (i = 0; i < g_nviewed; i++) {
+        const region *r;
+        u64 lo, hi;
+        if (g_viewed_ino[i] != ino) continue;
+        r = g_viewed[i];
+        lo = at > r->path_offset ? at - r->path_offset : 0;
+        hi = at + n > r->path_offset ? at + n - r->path_offset : 0;
+        if (hi > r->size) hi = r->size;
+        if (lo >= hi) continue;
+        lo = MG_ALIGN_DOWN(lo, (u64)MG_PAGE);
+        hi = MG_ALIGN_UP(hi, (u64)MG_PAGE);
+        mg_mem_view_again(r->base + (size_t)lo, (size_t)(hi - lo));
+        mg_atomic_add(&g_views_read_again, 1);
+    }
+}
+
+/* `n` bytes written to the file `ino` at `at` through a descriptor, or cut off there (n: as many as there may have been). */
+void mg_mem_views_written(u32 ino, u64 at, u64 n)
+{
+    bool any = false;
+    i32 i;
+    if (!n) return;
+    /* (Small writes may be held back before they go into the file, mg_host_posix.c: they go first, where there is a view to read them.) */
+    mg_lock_acquire(&g_region_lock);
+    for (i = 0; i < g_nviewed && !any; i++) any = g_viewed_ino[i] == ino;
+    if (!any) views_again(ino, at, n);
+    mg_lock_release(&g_region_lock);
+    if (!any) return;
+    mg_files_settle();
+    mg_lock_acquire(&g_region_lock);
+    views_again(ino, at, n);
+    mg_lock_release(&g_region_lock);
+}
+
+/*
+ * Who reads a file's page first (the flag first-touch-<the end of the file's name>), a diagnosis: the pages of its views are shut, and the first to come to one is written down, with its registers and what
+ * lies on its stack, in first-touch.bin of the app's data folder; then the page is open. What a cold start reads of a file, and for whom, on a PC or a phone (tools/first-touch.py).
+ */
+#if MG_ARCH_ARM32 && !MG_HOST_WINDOWS
+typedef struct touch_said { u32 magic, file, page, thread, ms, regs[16], stack[235]; } touch_said;      /* 256 words */
+static struct { u8 *at; size_t size; u64 offset; u32 file; bool writable; u8 *seen; } g_touch[48];
+static volatile i32 g_ntouch;
+volatile i32 mg_touch_on = -1;
+static char g_touch_name[96];
+static mg_file *g_touch_out;
+static u64 g_touch_began;
+
+const char *megler_data_dir(void);
+static void MG_HOSTCB touch_flag(const char *name, void *user) { (void)user; mg_strlcpy(g_touch_name, name, sizeof(g_touch_name)); }
+
+/* (Under the mappings' lock.) */
+static void touch_add(const region *r)
+{
+    const size_t n = r->path ? strlen(r->path) : 0;
+    size_t m;
+    int err = 0;
+    if (mg_touch_on < 0) {
+        mg_flags_each("first-touch-", touch_flag, NULL);
+        mg_touch_on = g_touch_name[0] ? 1 : 0;
+        if (mg_touch_on) {
+            char *path = mg_sprintf("%s/first-touch.bin", megler_data_dir());
+            g_touch_out = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+            g_touch_began = mg_time_monotonic_ns();
+            free(path);
+        }
+    }
+    m = strlen(g_touch_name);
+    if (!mg_touch_on || !g_touch_out || !r->view || n < m || strcmp(r->path + n - m, g_touch_name) != 0 || g_ntouch >= (i32)MG_COUNT(g_touch)) return;
+    /* (Where one was that is no more.) */
+    for (m = 0; m < (size_t)g_ntouch; m++)
+        if (g_touch[m].at < r->base + r->size && r->base < g_touch[m].at + g_touch[m].size) g_touch[m].size = 0;
+    g_touch[g_ntouch].at = r->base;
+    g_touch[g_ntouch].size = r->size;
+    g_touch[g_ntouch].offset = r->path_offset;
+    g_touch[g_ntouch].file = (u32)g_ntouch;
+    g_touch[g_ntouch].writable = (r->path_prot & G_PROT_WRITE) != 0;
+    mg_info("first-touch: view %d, %s from %llu, %u KB at %p", (int)g_ntouch, r->path, (unsigned long long)r->path_offset, (unsigned)(r->size >> 10), (void *)r->base);
+    g_touch[g_ntouch].seen = (u8 *)calloc(1, r->size / MG_PAGE + 1);
+    mg_atomic_add(&g_ntouch, 1);
+    mg_mem_protect(r->base, r->size, MG_PROT_NONE);
+}
+
+/* (Made readable by an mprotect of the app's: those that nobody has read are shut again.) */
+static void touch_again(const u8 *p, size_t size)
+{
+    i32 i;
+    size_t k;
+    for (i = 0; i < g_ntouch; i++)
+        for (k = 0; k < g_touch[i].size / MG_PAGE; k++) {
+            u8 *const page = g_touch[i].at + k * MG_PAGE;
+            if (page >= p && page < p + size && !g_touch[i].seen[k]) mg_mem_protect(page, MG_PAGE, MG_PROT_NONE);
+        }
+}
+
+/* A fault: true where it was such a page's, which is open now. (No lock: the thread may hold any.) */
+bool mg_mem_first_touch(mg_addr address, const mg_addr *regs)
+{
+    i32 i;
+    for (i = 0; i < g_ntouch; i++) {
+        u8 *const page = (u8 *)(address & ~(mg_addr)(MG_PAGE - 1));
+        touch_said t;
+        int err = 0;
+        u8 *seen;
+        if (page < g_touch[i].at || page >= g_touch[i].at + g_touch[i].size) continue;
+        /* (Open already, for reading: it is written, a copy of the process's own. More than that is a fault.) */
+        seen = &g_touch[i].seen[(size_t)(page - g_touch[i].at) / MG_PAGE];
+        if (*seen) return (*seen)++ == 1 && mg_mem_protect(page, MG_PAGE, MG_PROT_RW);
+        memset(&t, 0, sizeof(t));
+        t.magic = 0x48435554u;
+        t.file = g_touch[i].file;
+        t.page = (u32)((g_touch[i].offset + (u64)(page - g_touch[i].at)) / MG_PAGE);
+        t.thread = mg_thread_self_id();
+        t.ms = (u32)((mg_time_monotonic_ns() - g_touch_began) / 1000000u);
+        if (regs) {
+            memcpy(t.regs, regs, sizeof(t.regs));
+            memcpy(t.stack, (const void *)regs[13], sizeof(t.stack));
+        }
+        *seen = 1;
+        mg_mem_protect(page, MG_PAGE, g_touch[i].writable ? MG_PROT_RW : MG_PROT_R);
+        mg_file_write(g_touch_out, &t, sizeof(t), &err);
+        return true;
+    }
+    return false;
+}
+#else
+#define touch_add(r) ((void)(r))
+#define touch_again(p, size) ((void)(p), (void)(size))
+#define mg_touch_on 0
+#endif
+
 /* `r` into the list, with a number of its own. Under the lock. */
 static void region_link(region *r)
 {
     r->serial = ++g_region_serial;
     r->next = g_regions;
     g_regions = r;
+    viewed_add(r);
+    touch_add(r);
 }
 
 /* A writable shared file mapping as it was when the list was made: one write-back's worth of mg_mem_write_back_all. */
@@ -2473,7 +2675,7 @@ static bool write_back_out(region *r, u32 serial, size_t from, size_t size, u64 
     void *file = NULL;
     u64 file_offset = 0;
     size_t end = 0, at;
-    bool done = true;
+    bool done = true, views;
 #define WRITE_BACK_REGIONS_LOCK() (!deadline ? (mg_lock_acquire(&g_region_lock), true) : write_back_regions_by(deadline))
     if (!WRITE_BACK_REGIONS_LOCK()) return false;
     if (region_still(r, serial) && r->file && r->write_back && from < r->file_bytes) {
@@ -2528,13 +2730,17 @@ static bool write_back_out(region *r, u32 serial, size_t from, size_t size, u64 
                 written = false;
                 continue;
             }
-            if (g_file_copies <= 1) continue;
+            /* (Its views, too; not at the app's end, where nobody reads them any more and a held write may not be waited for.) */
+            views = !deadline && mg_mem_file_viewed((u32)mg_fd_held_key(file));
+            if (g_file_copies <= 1 && !views) continue;
+            if (views) mg_files_settle();
             /* The file's other mappings are given the bytes as a write through a descriptor gives them: memory alone, under the lock. */
             if (!WRITE_BACK_REGIONS_LOCK()) {
                 done = false;
                 continue;
             }
-            copies_written(region_still(r, serial), file, file_offset + a, g_page_copy + (a - at), b - a);
+            if (g_file_copies > 1) copies_written(region_still(r, serial), file, file_offset + a, g_page_copy + (a - at), b - a);
+            if (views) views_again((u32)mg_fd_held_key(file), file_offset + a, b - a);
             mg_lock_release(&g_region_lock);
         }
         /* (Of the copy, which the file has now: what the app writes meanwhile is another sum the next time.) */
@@ -4418,6 +4624,7 @@ static void region_drop(region *r)
     for (link = &g_regions; *link && *link != r; link = &(*link)->next) {}
     if (*link) *link = r->next;
     if (r->file) with_file_drop(r);
+    viewed_drop(r);
     region_free(r);
 }
 
@@ -5301,12 +5508,16 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
 /* (An off_t, a long: in 32-bit Android one past 2 GB is taken as unsigned, as it always was here.) */
 static void *g_mmap(void *addr, size_t len, int prot, int flags, int fd, goff offset)
 {
-    return g_mmap_common(addr, len, prot, flags, fd, (u64)(gulong)offset, (mg_addr)CALLER());
+    void *const p = g_mmap_common(addr, len, prot, flags, fd, (u64)(gulong)offset, (mg_addr)CALLER());
+    if (mg_touch_on > 0 && p != G_MAP_FAILED) touch_again((const u8 *)p, len);
+    return p;
 }
 
 static void *g_mmap64(void *addr, size_t len, int prot, int flags, int fd, i64 offset)
 {
-    return g_mmap_common(addr, len, prot, flags, fd, (u64)offset, (mg_addr)CALLER());
+    void *const p = g_mmap_common(addr, len, prot, flags, fd, (u64)offset, (mg_addr)CALLER());
+    if (mg_touch_on > 0 && p != G_MAP_FAILED) touch_again((const u8 *)p, len);
+    return p;
 }
 
 /* mmap2's offset is in pages. */
@@ -5461,6 +5672,7 @@ bool mg_mmap_lend(void *at, size_t size, const void *need_lo, const void *need_h
     } else {
         *link = r->next;
         if (r->file) with_file_drop(r);
+        viewed_drop(r);
         mg_mem_hold_places(true);
         region_release(r);
         region_free(r);
@@ -5620,6 +5832,7 @@ static int g_munmap(void *addr, size_t len)
             }
             *link = r->next;
             if (r->file) with_file_drop(r);
+            viewed_drop(r);
             if (r->file && r->write_back) mg_atomic_add(&g_write_backs, -1);
             if (r->oat) {
                 mg_atomic_add(&g_oat_count, -1);
@@ -5811,6 +6024,8 @@ static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
         if (r && !r->path) {
             r->path = path;
             r->path_ino = ino;
+            ino_mapped(ino);
+            viewed_add(r);
             path = NULL;
         }
         mg_lock_release(&g_region_lock);
@@ -6178,7 +6393,7 @@ static bool own_stack_bottom(const u8 *p, size_t size)
     return lo && hi && size && p >= (const u8 *)lo + MG_PAGE && p + size <= (const u8 *)lo + 64 * 1024 && p + size <= (const u8 *)hi;
 }
 
-static int g_mprotect(void *addr, size_t len, int prot)
+static int mprotect_done(void *addr, size_t len, int prot)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE);
     u8 *p = (u8 *)addr, *past = NULL;
@@ -6377,6 +6592,13 @@ static int g_mprotect(void *addr, size_t len, int prot)
     if (prot & G_PROT_EXEC) mg_shadow_protect(p, size);
 #endif
     return 0;
+}
+
+static int g_mprotect(void *addr, size_t len, int prot)
+{
+    const int r = mprotect_done(addr, len, prot);
+    if (mg_touch_on > 0 && !r) touch_again((const u8 *)addr, len);
+    return r;
 }
 
 /* A write-or-execute fault in a region, or a library's page, that wants both: give the page what this access needs. */

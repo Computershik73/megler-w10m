@@ -136,6 +136,11 @@ bool mg_aot_same_dex(const char *was, size_t n, const char *stamp, bool splits);
  * text `was` (`n` bytes) is what `stamp` says, where the splits' words alone are others; 0 where more is, or nothing.
  */
 size_t mg_aot_same_but_splits(const char *was, size_t n, const char *stamp);
+/*
+ * Light code (MG_AOT_LIGHT: quickened alone), whole, of the very things `stamp` is of -- the DEX files, the splits, the libraries, the framework --, which a shell may have made before the whole: it is there in
+ * half the time, and the verifier's finds in it are the whole compile's too. How much of the stamp file's text `was` (`n` bytes) says of what it is; 0 where it is no such code.
+ */
+size_t mg_aot_stamp_light(const char *was, size_t n, const char *stamp);
 /* The id of the framework that a file of notes is of, or a file of facts; 0 where the file is neither. */
 u64 mg_aot_framework_of(const char *path);
 /* Where the facts of the framework `id` are for every app, in `aot`. */

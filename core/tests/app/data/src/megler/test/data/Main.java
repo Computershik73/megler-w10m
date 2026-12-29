@@ -1508,6 +1508,20 @@ public class Main extends Activity {
             return cookie != 0 && getPackageName().equals(pkg);
         });
         step("attribute-by-number", () -> (detail = Attributes.byNumber(this)).equals("7 8 5 true 00 0; true threw -1 threw 16842960; -1 true; at its end -1 3; broken 1: TextView -1 null"));
+        /*
+         * A resource table cut to the languages the phone has (Resources.tableOf: for a big one on BlackBerry 10 and iOS; for any under the flag cut-tables, which this is run with too), and an app that
+         * chooses a language of its own: a word there is in English, German and Russian, as the phone's language has it, then in German, then as before; and one that is English alone.
+         */
+        step("cut-table-language", () -> {
+            android.content.res.Resources own = getResources();
+            String before = own.getString(R.string.house), language = own.getConfiguration().locale.getLanguage();
+            android.content.res.Configuration c = new android.content.res.Configuration();
+            c.setLocale(java.util.Locale.GERMANY);
+            android.content.res.Resources german = createConfigurationContext(c).getResources();
+            detail = language + " " + before + ", " + german.getString(R.string.house) + " " + german.getString(R.string.app_name) + ", " + own.getString(R.string.house);
+            String its = "de".equals(language) ? "Haus" : "ru".equals(language) ? "\u0434\u043e\u043c" : "house";
+            return detail.equals(language + " " + its + ", Haus Megler Data, " + its);
+        });
         // The file a resource's value names, opened by the cookie the value says, as Bilibili's theme library reads a colour that is
         // a file (issue #164): the platform's text colour of a check box, a theme's attribute, and a colour of the app's own.
         step("value-cookies", () -> {
@@ -16940,7 +16954,13 @@ public class Main extends Activity {
             try (java.io.FileOutputStream o = new java.io.FileOutputStream(apk)) { o.write(new byte[] { 'P', 'K', 3, 4 }); }
             startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW)
                     .setDataAndType(android.net.Uri.fromFile(apk), "application/vnd.android.package-archive"));
-            return getPackageManager().canRequestPackageInstalls();
+            /* And by its name alone, a bundle of APKs, as Telegram opens one it was sent: Android has no type for these. */
+            java.lang.reflect.Method takes = Class.forName("megler.Installs").getMethod("isInstall", android.content.Intent.class);
+            StringBuilder s = new StringBuilder();
+            for (String name : new String[] { "a.apk", "b.apks", "c.xapk", "D.APKM", "e.zip", "apkm" })
+                s.append(name).append(' ').append(takes.invoke(null, new android.content.Intent(android.content.Intent.ACTION_VIEW).setData(android.net.Uri.parse("content://org.example.provider/files/" + name)))).append(' ');
+            detail = s.toString();
+            return getPackageManager().canRequestPackageInstalls() && detail.equals("a.apk true b.apks true c.xapk true D.APKM true e.zip false apkm false ");
         });
         step("install-session", () -> {
             android.content.pm.PackageInstaller pi = getPackageManager().getPackageInstaller();
@@ -20027,8 +20047,22 @@ public class Main extends Activity {
             set.invoke(null, "window_animation_scale", null);
             look.getMethod("animatorScaleNow").invoke(null);
             float after = (Float) durationScale.invoke(null);
-            detail = "before " + before + "/" + animatorBefore + " refused " + refused + ", set " + animator + "/" + global + " window " + window + ", after " + after;
-            return before == 1f && animatorBefore == 1f && refused && animator == 0.5f && global == 0.5f && window == 0f && after == 1f;
+            /* Set by another app, which writes the file of all apps' settings: met a moment late, and whoever asks does not wait for the file. */
+            Class<?> natives = Class.forName("megler.Native");
+            byte[] was = (byte[]) natives.getMethod("appsFile", String.class).invoke(null, "defaults.ini");
+            java.io.ByteArrayOutputStream file = new java.io.ByteArrayOutputStream();
+            if (was != null) file.write(was);
+            file.write("window_animation_scale=0.25\n".getBytes("UTF-8"));
+            natives.getMethod("writeAppsFile", String.class, byte[].class).invoke(null, "defaults.ini", file.toByteArray());
+            float others = 1f;
+            for (int i = 0; i < 100 && others != 0.25f; i++) {
+                Thread.sleep(50);
+                others = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.WINDOW_ANIMATION_SCALE, -1f);
+            }
+            set.invoke(null, "window_animation_scale", null);
+            float last = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.WINDOW_ANIMATION_SCALE, -1f);
+            detail = "before " + before + "/" + animatorBefore + " refused " + refused + ", set " + animator + "/" + global + " window " + window + ", after " + after + ", by another app " + others + ", taken back " + last;
+            return before == 1f && animatorBefore == 1f && refused && animator == 0.5f && global == 0.5f && window == 0f && after == 1f && others == 0.25f && last == 1f;
         });
     }
 
