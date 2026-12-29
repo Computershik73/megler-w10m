@@ -606,6 +606,10 @@ public class Main extends Activity {
             }
             return true;
         }
+        if (besideIn != null && e.getKeyCode() == android.view.KeyEvent.KEYCODE_F10) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_UP) besideOver();
+            return true;
+        }
         // (The mouse's steps: F10 the wheel over the list, F9 the page taller than its WebView.)
         if (mouseWeb != null && (e.getKeyCode() == android.view.KeyEvent.KEYCODE_F10 || e.getKeyCode() == android.view.KeyEvent.KEYCODE_F9)) {
             if (e.getAction() == android.view.KeyEvent.ACTION_UP) {
@@ -988,10 +992,67 @@ public class Main extends Activity {
             for (android.view.View v : mouseHidden) v.setVisibility(android.view.View.VISIBLE);
             mouseHidden.clear();
             mouseWeb = null;
-            main.post(Main.this::renderer);
+            main.post(Main.this::beside);
             return;
         }
         main.postDelayed(() -> watchScroll(page, tries + 1), 300);
+    }
+
+    /** A WebView that keeps to itself, while `mute`, that its page has changed. */
+    private final class Mute extends WebView {
+        boolean mute;
+        Mute() { super(Main.this); }
+        @Override public void invalidate() { if (!mute) super.invalidate(); }
+        @Override public void invalidate(android.graphics.Rect r) { if (!mute) super.invalidate(r); }
+        @Override public void invalidate(int l, int t, int r, int b) { if (!mute) super.invalidate(l, t, r, b); }
+    }
+    /**
+     * A page with a view beside it, as a browser's bar of the page's progress is: one list draws both, and whatever has that list
+     * recorded again has Chromium give the page's newest picture, which it takes for shown. The page changes its colour here and
+     * its WebView says nothing of it, as where a page has come in the moment the bar grows; then the view beside it moves, and the
+     * page is to be seen as it is now (beside-at). It was drawn anew and not shown: the frame drew the bar's strip of the screen.
+     * F10 takes both away, and the renderer's step follows.
+     */
+    private android.widget.FrameLayout besideIn;
+    private void beside() {
+        besideIn = new android.widget.FrameLayout(this);
+        final Mute page = new Mute();
+        page.getSettings().setJavaScriptEnabled(true);
+        final android.view.View bar = new android.view.View(this);
+        bar.setBackgroundColor(0xFFE02040);
+        besideIn.addView(page, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        besideIn.addView(bar, new android.widget.FrameLayout.LayoutParams(60, 6));
+        ((android.view.ViewGroup) web.getParent()).addView(besideIn, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        page.setWebViewClient(new WebViewClient() {
+            boolean once;
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (once) return;
+                once = true;
+                painted(page, () -> {
+                    page.mute = true;
+                    page.evaluateJavascript("document.body.style.background = '#20A040'", null);
+                    main.postDelayed(() -> {
+                        bar.setTranslationX(30);
+                        main.postDelayed(() -> {
+                            int[] on = new int[2];
+                            page.getLocationOnScreen(on);
+                            // (Its lower left corner: the popup's window of a step before lies over its middle.)
+                            Log.i(T, "beside-at " + (on[0] + 10) + "," + (on[1] + page.getHeight() - 20));
+                        }, 1000);
+                    }, 1500);
+                });
+            }
+        });
+        page.loadDataWithBaseURL("https://beside.test/", "<html><body style='margin:0;background:#2040A0'></body></html>", "text/html", "utf-8", null);
+    }
+    private void besideOver() {
+        ((android.view.ViewGroup) besideIn.getParent()).removeView(besideIn);
+        ((WebView) besideIn.getChildAt(0)).destroy();
+        besideIn = null;
+        renderer();
     }
 
     private WebView popupWeb;

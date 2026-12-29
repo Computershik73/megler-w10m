@@ -2928,6 +2928,7 @@ public class WebView extends AbsoluteLayout
 
     @Override
     protected void onDraw(Canvas canvas) {
+        megler.ViewRoot.meglerDrewAlso(this);
         // Megler: a canvas that says it is hardware-accelerated -- a view list's, the shell's on the graphics processor, the
         // window's frame where the WebView is a child of the window's root (View.drawFromParent, megler.ViewRoot.ScreenCanvas,
         // where megler.WebFunctors.on) -- is drawn by Chromium through the platform's draw functor

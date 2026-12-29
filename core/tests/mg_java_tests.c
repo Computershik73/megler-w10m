@@ -10914,6 +10914,16 @@ static int run_webview(void)
     line = wait_line("I/WebViewTest: mouse-scroll ", find_line("I/WebViewTest: mouse-scroll-at ", 0) + 1, 120);
     CHECK(line >= 0 && strstr(line_at(line), "mouse-scroll ok"));
     if (line >= 0) say("  the wheel over a page taller than its WebView: %s", strstr(line_at(line), "mouse-scroll "));
+    /* A page that changed as the view beside it moved, and said nothing of it (Main.beside): on the screen as it is now. */
+    line = wait_line("I/WebViewTest: beside-at ", 0, 180);
+    x = y = 0;
+    CHECK(line >= 0 && sscanf(strstr(line_at(line), "beside-at ") + 10, "%d,%d", &x, &y) == 2);
+    settle();
+    CHECK(x > 0 && pixel(x, y) == 0x20A040);
+    if (x > 0) say("  a page that changed as the view beside it moved: %06x at %d,%d", (unsigned)pixel(x, y), x, y);
+    if (x > 0 && pixel(x, y) != 0x20A040) write_picture("webview-beside");
+    megler_key(140, true);     /* KEYCODE_F10 */
+    megler_key(140, false);
     /*
      * The renderer in a process of its own is ended (WebViewRenderProcess.terminate): its process ends (its last binding goes),
      * the WebView the app watches is told onRenderProcessGone -- not a crash -- and the app goes on; a new WebView's page is

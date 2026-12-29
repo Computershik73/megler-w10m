@@ -1632,6 +1632,7 @@ public final class ViewRoot implements ViewParent {
             r.mDirty.setEmpty();
             r.mDirtyAll = r.mOwnAsked = false;
         }
+        sAlso.setEmpty();
         // The views' display lists that went invalid under valid ones, recorded again before anything is drawn (View, overlaid).
         // A view whose drawing throws is left as far as it got, as when the window is drawn (drawWindows): Telegram's chat
         // list cell throws in its onDraw on every frame here, and the app ended on it once its lists were recorded before
@@ -1663,8 +1664,10 @@ public final class ViewRoot implements ViewParent {
                 drawWindows(sFrame, roots, sw, sh);
                 handOver();
                 if (Gfx.damage(sFrame.meglerNative(), sw, sh, sDamage, true, own)) part.union(sDamage[0], sDamage[1], sDamage[2], sDamage[3]);
+                part.union(sAlso);
             } else {
                 // (As before the walk: drawn through the part, so that View.drawFromParent skips what lies outside it.)
+                part.union(sAlso);
                 int save = sFrame.save();
                 sFrame.clipRect(part);
                 sDrawingPart = true;
@@ -1700,6 +1703,20 @@ public final class ViewRoot implements ViewParent {
         Gfx.frame(sCanvas.meglerNative(), sScreen.meglerNative(), sFrame.meglerNative(), 0, 0, any ? 0 : -1, 0);
         if (!any && sPresentedAny) Gfx.present(0);
         sPresentedAny = any;
+    }
+    /*
+     * What a view has drawn anew in the frame being recorded without having asked for it: in the part of the screen the frame draws, beside what was asked for and
+     * what the walk finds. A WebView draws by calls in its parent's list, and whatever has that list recorded again, the bar of the page's progress growing beside
+     * it, has Chromium give the page's newest picture, which it takes for shown from then on. The bar alone was drawn on the screen: a page that had come in just
+     * that moment stayed the white one before, until something else moved it.
+     */
+    private static final Rect sAlso = new Rect(), sAlsoBox = new Rect();
+    public static void meglerDrewAlso(View v) {
+        if (sFrameNow == 0 || Looper.myLooper() != Looper.getMainLooper()) return;
+        final ViewRoot r = of(v.getRootView());
+        if (r == null || !v.getGlobalVisibleRect(sAlsoBox)) return;
+        sAlsoBox.offset(r.mX, r.mY);
+        sAlso.union(sAlsoBox);
     }
     /*
      * The light that raised views throw their shadows by (Gfx.light), as Android has it for a window (ThreadedRenderer.setLightCenter,

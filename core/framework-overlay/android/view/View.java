@@ -2434,7 +2434,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         drawBackground(c);
         final int fading = mHorizontalFades || mVerticalFades ? edges().begin(c, mHorizontalFades, mVerticalFades) : -1;
         // Megler: a page's element in full screen, a view of Chromium's own, where pages are drawn in software (megler.FullPage)
-        if (megler.FullPage.is(this) && !c.isHardwareAccelerated()) megler.FullPage.draw(this, c, this::onDraw);
+        if (megler.FullPage.is(this) && !c.isHardwareAccelerated()) { megler.ViewRoot.meglerDrewAlso(this); megler.FullPage.draw(this, c, this::onDraw); }
         else onDraw(c);
         dispatchDraw(c);
         if (fading >= 0) mEdges.end(c, fading);
