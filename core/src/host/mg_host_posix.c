@@ -146,6 +146,41 @@ int dirfd(DIR *dirp);
 #define shm_open(name, how, mode) AGAIN(shm_open(name, how, mode))
 #define shm_unlink(name) AGAIN(shm_unlink(name))
 #define opendir(path) ({ DIR *again_d_; do again_d_ = opendir(path); while (!again_d_ && errno == EINTR); again_d_; })
+#define readdir(d) ({ struct dirent *again_e_; do { errno = 0; again_e_ = readdir(d); } while (!again_e_ && errno == EINTR); again_e_; })
+#define open(...) AGAIN(open(__VA_ARGS__))
+#define utimes(path, tv) AGAIN(utimes(path, tv))
+#define futime(fd, ub) AGAIN(futime(fd, ub))
+/*
+ * And the sockets', whose server is the network's stack. They were not here, and a recv or a send that a signal met was an I/O error to the app (net_err has no name for EINTR), which gives the
+ * connection up: "Read error: ssl=...: I/O error during system call, I/O error" in the middle of Aurora Store's download of an app, "recv() failed ... errno = 5" and "writev failed ... errno = 5"
+ * in Facebook Lite and Instagram Lite, net::ERR_FAILED in TikTok Lite's WebView (users of a BlackBerry with a screen of 720 x 720 and of two Passports, 2026-12-28 and 29): the longer a download, the
+ * surer.
+ */
+#define socket(af, type, protocol) AGAIN(socket(af, type, protocol))
+#define bind(fd, a, n) AGAIN(bind(fd, a, n))
+#define listen(fd, n) AGAIN(listen(fd, n))
+#define accept(fd, a, n) AGAIN(accept(fd, a, n))
+#define shutdown(fd, how) AGAIN(shutdown(fd, how))
+#define getsockopt(fd, level, name, v, n) AGAIN(getsockopt(fd, level, name, v, n))
+#define setsockopt(fd, level, name, v, n) AGAIN(setsockopt(fd, level, name, v, n))
+#define getsockname(fd, a, n) AGAIN(getsockname(fd, a, n))
+#define getpeername(fd, a, n) AGAIN(getpeername(fd, a, n))
+#define sendto(fd, p, n, how, a, an) AGAIN(sendto(fd, p, n, how, a, an))
+#define recvmsg(fd, m, how) AGAIN(recvmsg(fd, m, how))
+#define recv(fd, p, n, how) AGAIN(recv(fd, p, n, how))
+#define ioctl(...) AGAIN(ioctl(__VA_ARGS__))
+/* (A connection goes on by itself where a signal took the asking back: asked again it is "already", or there.) */
+static int connect_again(int fd, const struct sockaddr *a, socklen_t n)
+{
+    int r = connect(fd, a, n);
+    while (r < 0 && errno == EINTR) {
+        r = connect(fd, a, n);
+        if (r < 0 && errno == EALREADY) errno = EINPROGRESS;
+        else if (r < 0 && errno == EISCONN) r = 0;
+    }
+    return r;
+}
+#define connect(fd, a, n) connect_again(fd, a, n)
 
 /* QNX libc lacks fstatat/fdopendir/accept4 (prototypes exist, symbols don't),
  * so entries are stat'd by their full path. */
@@ -7724,7 +7759,7 @@ int mg_sock_ready(mg_sock *k)
     p.events = POLLIN | POLLOUT | POLLPRI | POLLRDHUP;
     p.revents = 0;
 #if defined(__QNXNTO__)
-    if (poll(&p, 1, 0) < 0) p.revents = 0;
+    if (AGAIN(poll(&p, 1, 0)) < 0) p.revents = 0;
     /* What is not there now is to be told of when it comes (the watcher's EPOLLET by hand). */
     if (!(p.revents & (POLLERR | POLLHUP | POLLNVAL))) watch_arm(k->fd, WATCH_EVENTS & ~(int)p.revents);
     /*
