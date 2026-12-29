@@ -2118,6 +2118,8 @@ static void pipe_unlock(pipe_buf *p)
     if (p->shared) mg_atomic_xchg(&p->lock, 0);
 }
 
+/* (Asked before the lock is let go under which the pipe was looked at -- as everywhere whether another process has a thing is asked before what that one may have done to it last (changed_elsewhere): asked
+   after, a process that closed its end, or wrote, and ended in between was waited for for good. A fork's child that had said its word and was gone left its parent reading so, one run of the tests in many.) */
 #define PIPE_WAIT_NS(p) (pipe_elsewhere(p) ? 2000000ull : 0)
 
 /*
@@ -3598,6 +3600,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
     case OBJ_FIFO: {
         pipe_buf *p = o->pipe;
         u32 got = 0;
+        u64 look;
         if (!pipe_reads(o)) break;     /* (a named pipe opened write-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
         pipe_lock(p);
@@ -3613,8 +3616,9 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
                 mg_set_errno(GE_AGAIN);
                 return -1;
             }
+            look = PIPE_WAIT_NS(p);
             pipe_unlock(p);
-            io_wait_for(o, PIPE_WAIT_NS(p));
+            io_wait_for(o, look);
             pipe_lock(p);
         }
         while (got < n && p->count) {
@@ -3637,6 +3641,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
         if (o->ev) {
             /* Shared since a fork: taken under its own lock, and waited for by looking again every 2 ms. */
             for (;;) {
+                const bool elsewhere = changed_elsewhere(o);     /* (before the counter: PIPE_WAIT_NS) */
                 event_lock(o->ev);
                 v = o->ev->counter;
                 if (v) {
@@ -3650,7 +3655,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
                     mg_set_errno(GE_AGAIN);
                     return -1;
                 }
-                io_wait_for(o, changed_elsewhere(o) ? 2000000ull : 0);
+                io_wait_for(o, elsewhere ? 2000000ull : 0);
             }
             wake_for(o);
             mg_lock_release(&g_io_lock);
@@ -3806,6 +3811,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
     case OBJ_FIFO: {
         pipe_buf *p = o->pipe;
         u32 put = 0;
+        u64 look;
         if (!pipe_writes(o)) break;    /* (a named pipe opened read-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
         pipe_lock(p);
@@ -3824,9 +3830,10 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
                     mg_set_errno(GE_AGAIN);
                     return -1;
                 }
+                look = PIPE_WAIT_NS(p);
                 pipe_unlock(p);
                 wake_for(o);
-                io_wait_for(o, PIPE_WAIT_NS(p));
+                io_wait_for(o, look);
                 pipe_lock(p);
                 continue;
             }
@@ -8128,8 +8135,9 @@ static int poll_check(void *ctx, bool *looks_itself)
         if (!o) {
             p->revents = G_POLLNVAL;
         } else {
-            p->revents = (i16)ready_locked(o, (u16)p->events);
+            /* (Whether to look again before what there is to see: PIPE_WAIT_NS.) */
             if ((o->type == OBJ_EXT && !o->ops->announces) || changed_elsewhere(o)) *looks_itself = true;
+            p->revents = (i16)ready_locked(o, (u16)p->events);
         }
         if (p->revents) hits++;
     }
