@@ -176,6 +176,7 @@ struct gcanvas {
     gcanvas *next;
     bool dirty;                        /* drawn through since its last flush */
     bool stale;                        /* the memory was written behind its back */
+    bool closing;                      /* cv_free has begun: not a candidate for canvas_from / canvas_rest */
     gstate *st;                        /* st[depth] is the current one */
     i32 depth, cap;
     float sent[6];                     /* the matrix the shell has */
@@ -659,13 +660,38 @@ static void bm_settle(gbitmap *b)
     mg_lock_release(&g_lock);
 }
 
+static bool cv_has_layer(const gcanvas *v)
+{
+    i32 i;
+    for (i = 1; i <= v->depth; i++)
+        if (v->st[i].layer) return true;
+    return false;
+}
+
+/* With g_lock held: the canvas whose shell surface currently holds `b`'s picture (or can draw it without reading memory
+   back), ignoring older stale or closing canvases still awaiting finalization on `b->canvases`. */
+static gcanvas *bm_current_canvas(const gbitmap *b)
+{
+    gcanvas *it, *clean = NULL;
+    if (b->rgba_locks || b->form_locks) return NULL;
+    for (it = b->canvases; it; it = it->next) {
+        if (it->dirty) return !it->closing && it->host && !it->stale ? it : NULL;
+        if (!clean && !it->closing && it->host && !it->stale) clean = it;
+    }
+    return clean;
+}
+
 /* After the pixels were written by anything but a canvas: the canvases are told before they next draw, and a kept copy is no good. */
 static void bm_changed(gbitmap *b)
 {
     gcanvas *v;
     mg_lock_acquire(&g_lock);
     b->version++;
-    for (v = b->canvases; v; v = v->next) v->stale = true;
+    for (v = b->canvases; v; v = v->next) {
+        v->stale = true;
+        if (!v->closing && !v->dirty && v->host && G.canvas_rest && !cv_has_layer(v))
+            GFX(G.canvas_rest(G.user, v->host));
+    }
     mg_lock_release(&g_lock);
 }
 
@@ -2162,6 +2188,8 @@ static void cv_changes(gcanvas *v, bool replaces)
             v->stale = true;
         }
         o->stale = true;
+        if (!o->closing && o->host && G.canvas_rest && !cv_has_layer(o))
+            GFX(G.canvas_rest(G.user, o->host));
     }
     if (v->stale) {
         if (G.touched && !replaces) GFX(G.touched(G.user, v->host));
@@ -2279,6 +2307,11 @@ static void cv_free(gcanvas *v)
     /* A recording canvas freed before cvEndRecord: what it recorded goes with it. */
     dl_unref(v->rec);
     v->rec = NULL;
+    if (v->bm) {
+        mg_lock_acquire(&g_lock);
+        v->closing = true;
+        mg_lock_release(&g_lock);
+    }
     while (v->depth > 0) cv_restore(v);
     mg_lock_acquire(&g_lock);
     if (v->bm) bm_wait_presented(v->bm);
@@ -2818,25 +2851,65 @@ static gcanvas *cv_alloc(i32 width, i32 height)
     return v;
 }
 
-static gcanvas *cv_make(gbitmap *b)
+static gcanvas *cv_make_ex(gbitmap *b, bool *reused_host)
 {
-    gcanvas *v = cv_alloc(b->w, b->h);
+    gcanvas *v = cv_alloc(b->w, b->h), *o;
+    if (reused_host) *reused_host = false;
     v->bm = b;
+    /* When an unfinalized or idle canvas on `b` already holds `b`'s current GPU picture with no open layers, hand that
+       surface straight to the new canvas and put older idle canvases on `b` to rest: an app that makes `new Canvas(b)` each
+       frame then pays neither a GPU readback+re-upload round-trip nor one retained GPU render target per uncollected Canvas. */
+    if (G.canvas_from && HAS(canvas_new)) {
+        mg_lock_acquire(&g_lock);
+        bm_wait_presented(b);
+        o = bm_current_canvas(b);
+        if (o && !cv_has_layer(o)) {
+            GFX(v->host = G.canvas_from(G.user, b->px, b->w, b->h, b->stride, o->host));
+            if (v->host) {
+                v->dirty = o->dirty;
+                if (o->dirty) {
+                    o->dirty = false;
+                    o->stale = true;
+                }
+                for (o = b->canvases; o; o = o->next)
+                    if (!o->closing && !o->dirty && o->host && G.canvas_rest && !cv_has_layer(o))
+                        GFX(G.canvas_rest(G.user, o->host));
+                v->next = b->canvases;
+                b->canvases = v;
+                if (reused_host) *reused_host = true;
+                mg_lock_release(&g_lock);
+                return v;
+            }
+        }
+        mg_lock_release(&g_lock);
+    }
     /* What other canvases have drawn is in the memory before the shell reads it as this one's picture. */
     bm_settle(b);
     /* Without the shell's half the canvas still counts saves and keeps its matrix and clip, so that the Java's bookkeeping holds; it draws nothing. */
     if (HAS(canvas_new)) GFX(v->host = G.canvas_new(G.user, b->px, b->w, b->h, b->stride));
     mg_lock_acquire(&g_lock);
+    for (o = b->canvases; o; o = o->next)
+        if (!o->closing && !o->dirty && o->host && G.canvas_rest && !cv_has_layer(o))
+            GFX(G.canvas_rest(G.user, o->host));
     v->next = b->canvases;
     b->canvases = v;
     mg_lock_release(&g_lock);
     return v;
 }
 
+static gcanvas *cv_make(gbitmap *b) { return cv_make_ex(b, NULL); }
+
 N(G_cvNew)
 {
     gbitmap *b = bm_of(c->args[0].j);
-    if (b) c->ret.j = handle(cv_make(b));
+    if (b) {
+        bool reused_host = false;
+        gcanvas *v = cv_make_ex(b, &reused_host);
+        /* Count newly allocated backing targets toward native GC pressure so discarded `(Bitmap, Canvas)` wrappers do not
+           accumulate GPU targets while waiting for finalization. */
+        if (v && v->host && !reused_host) mg_dvm_gc_native((i64)b->stride * (i64)b->h);
+        c->ret.j = handle(v);
+    }
 }
 
 /*
@@ -3475,8 +3548,8 @@ static void draw_bitmap(gcanvas *v, gbitmap *b, float *src, float *dst, const gp
         bool drawn = false;
         if (!(ready = cv_draw(v, false))) return;
         mg_lock_acquire(&g_lock);
-        gcanvas *source = b->canvases;
-        if (source && !source->next && source->host && !source->stale)
+        gcanvas *source = bm_current_canvas(b);
+        if (source)
             GFX(drawn = G.draw_canvas(G.user, v->host, source->host, src, dst, &p->p));
         mg_lock_release(&g_lock);
         if (drawn) return;
@@ -7636,13 +7709,15 @@ static void present_bitmap(gbitmap *b)
          * its own state under its own locks, and Direct2D's factory is a multithreaded one.
          */
         mg_lock_acquire(&g_lock);
-        only = b->canvases;
-        if (only && !only->next && only->host && !only->stale && !b->rgba_locks) {
+        only = bm_current_canvas(b);
+        if (only) {
             host = only->host;
             b->presenting++;
         } else {
-            why = !only ? "no canvas draws it" : only->next ? "more than one canvas draws it" : !only->host ? "its canvas is not the shell's"
-                : only->stale ? "its memory was written behind its canvas" : "its memory is locked in Android's order";
+            only = b->canvases;
+            why = !only ? "no canvas draws it" : (b->rgba_locks || b->form_locks) ? "its memory is locked in Android's order"
+                : !only->host ? "its canvas is not the shell's" : only->stale ? "its memory was written behind its canvas"
+                : "more than one canvas draws it";
         }
         mg_lock_release(&g_lock);
         if (host) {

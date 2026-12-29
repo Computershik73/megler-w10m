@@ -16,6 +16,7 @@
 #include "auto/AutoRun.h"
 #include "library/Library.h"
 #include "player/AudioHost.h"
+#include "player/GfxHost.h"
 #include "player/MediaControls.h"
 #include "player/NotificationHost.h"
 #include "player/NetworkState.h"
@@ -190,10 +191,13 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             EnteredBackground([](auto&&, auto&&) {
                 shellLog::write("app: in the background; memory: " + platform::memorySummary());
                 soundSaid("as the app goes to the background");
+                GfxHost::shared().trimForMemory(true);
                 session::setBackground(true);
             });
             LeavingBackground([](auto&&, auto&&) {
                 shellLog::write("app: leaving the background; memory: " + platform::memorySummary());
+                if (winrt::Windows::System::MemoryManager::AppMemoryUsageLevel() < winrt::Windows::System::AppMemoryUsageLevel::High)
+                    GfxHost::shared().restoreForForeground();
                 session::setBackground(false);
             });
             winrt::Windows::System::MemoryManager::AppMemoryUsageLimitChanging(
@@ -211,6 +215,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
                                    : level == AppMemoryUsageLevel::High   ? "high"
                                                                           : "over its limit";
                 shellLog::writeNow(std::string("memory: Windows counts the app's use as ") + said + " now: " + platform::memorySummary());
+                if (level >= AppMemoryUsageLevel::High) GfxHost::shared().trimForMemory(false);
             });
         } catch (const hresult_error& e) {
             shellLog::write("app: the background's events are not there: " + narrow(e.message()));

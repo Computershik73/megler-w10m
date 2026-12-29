@@ -1844,6 +1844,13 @@ typedef struct megler_gfx_host {
     void *(MEGLER_CB *gl_share_context)(void *user);
     /* Optional: a font out of bytes that stay (see TEXT above). */
     void *(MEGLER_CB *typeface_from_kept)(void *user, const void *data, size_t size);
+    /* Optional: a new canvas over `pixels` that takes over `from`'s current GPU picture of that same bitmap (where `from`
+       has no open layers), leaving `from` at rest without a GPU readback or re-upload. NULL when not supported or when
+       `from` cannot hand its picture over; the core then settles the bitmap and calls canvas_new. */
+    void *(MEGLER_CB *canvas_from)(void *user, void *pixels, int width, int height, int stride, void *from);
+    /* Optional: `canvas`'s picture is in memory (or stale behind memory) and no layer is open, so any private GPU target
+       it holds may be returned to the pool until the canvas draws again. */
+    void (MEGLER_CB *canvas_rest)(void *user, void *canvas);
 } megler_gfx_host;
 
 /*
