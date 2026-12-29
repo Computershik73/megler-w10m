@@ -580,8 +580,15 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             session::setVisible(e.Visible());
         });
         window.Activated([](auto&&, winrt::Windows::UI::Core::WindowActivatedEventArgs const& e) {
+            const bool focused = e.WindowActivationState() != winrt::Windows::UI::Core::CoreWindowActivationState::Deactivated;
             shellLog::write(format("app: window activation state %d", int(e.WindowActivationState())));
-            session::setFocused(e.WindowActivationState() != winrt::Windows::UI::Core::CoreWindowActivationState::Deactivated);
+            // (Another window is in front of it, still in sight: Windows' own question, a phone's action center with its switch of the location,
+            // Windows' Settings beside it on a PC. What was asked ahead may be otherwise after it.)
+            if (!focused) {
+                notificationHost::forgetAhead();
+                permissionHost::forgetAhead();
+            }
+            session::setFocused(focused);
         });
         window.SizeChanged([](auto&&, winrt::Windows::UI::Core::WindowSizeChangedEventArgs const& e) {
             shellLog::write(format("app: window size %.0fx%.0f", double(e.Size().Width), double(e.Size().Height)));

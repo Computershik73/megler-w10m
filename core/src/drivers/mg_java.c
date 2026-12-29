@@ -3830,7 +3830,8 @@ static void meter_census(addr_reading *addr_cached)
             const u64 now = mg_time_monotonic_ns();
             addr_cached->valid = true;
             addr_cached->at = now;
-            addr_cached->took = now - census_began;
+            /* (How long the plain walk takes decides how often it is done, mg_java_walk_due: the census, which asks whose each allocation is, takes longer.) */
+            if (!addr_cached->took) addr_cached->took = now - census_began;
             addr_cached->free_mb = census_k.free_mb;
             addr_cached->largest = census_k.largest_free_mb;
             addr_cached->reserved = census_k.reserved_mb;

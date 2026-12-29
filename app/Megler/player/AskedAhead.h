@@ -31,7 +31,7 @@ public:
         }
     }
 
-    /// Forgets any answer asked ahead (for instance when the window is no longer visible and the user may change Settings).
+    /// Forgets any answer asked ahead: wherever it may have become another (the window out of sight or not in front, a question of Windows' answered).
     void clear() {
         std::lock_guard<std::mutex> lock(mutex_);
         answer_ = {};

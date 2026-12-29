@@ -67,7 +67,7 @@ int MEGLER_CB thunk(void* user, const char* group, bool ask);
 /// Asks Windows whether this package may have the location, for the app's first question (player/AskedAhead.h). On a thread of
 /// the multithreaded apartment.
 void prepare();
-/// Forgets any answer asked ahead (App.cpp, when the window is no longer visible).
+/// Forgets any answer asked ahead (App.cpp, when the window is no longer visible or in front; LocationHost, once Windows' question is answered).
 void forgetAhead();
 
 enum class Decider { windows, megler, none };
