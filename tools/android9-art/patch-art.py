@@ -9743,11 +9743,29 @@ ObjPtr<mirror::MethodType> ClassLinker::ResolveMethodType(
       ClassDataItemIterator field_it(dex_file, class_data);
 ''', 'replace'),
 ])
-# A static method called before its class is initialized comes through the trampoline, which asks its DEX file for the types of its arguments: kept with the numbers (shortyknown).
+# A call "super.m()" is compiled for the method it comes to, and takes that one's word of the .bss; where the superclass does not have it itself the call names another number, the superclass' own. The trampoline knows the call by the
+# number it names (no stack map of ours says the other: kEnableDexLayoutOptimizations), found no word for it, and filled none: each such call came through it again for ever, one with each frame that any app draws, from one line of the
+# framework's (DecorView.draw). Bound now at its first (superbound).
+# And while a class is initialized its static methods keep the trampoline, for other threads to wait there: the initializer's own calls come through it each time, 1,600 of them in one of Play Store's classes (staticatonce).
 patch('runtime/entrypoints/quick/quick_trampoline_entrypoints.cc', [
     ('shortyknowndecl', '''// Lazily resolve a method for quick. Called by stub code.
 ''', '''const char* MeglerShortyOf(ArtMethod* method, char* text, uint32_t* length) REQUIRES_SHARED(Locks::mutator_lock_);  // MEGLER: shortyknowndecl (runtime/class_linker.cc)
 void MeglerNoteShorty(ArtMethod* method, const char* shorty, uint32_t length) REQUIRES_SHARED(Locks::mutator_lock_);
+''', 'before'),
+    ('staticatonce', '''  ArtMethod* caller = nullptr;
+  if (!called_method_known_on_entry) {
+    caller = QuickArgumentVisitor::GetCallingMethod(sp);
+    called_method.dex_file = caller->GetDexFile();
+''', '''  if (called_method_known_on_entry) {  // MEGLER: staticatonce
+    ObjPtr<mirror::Class> initialized = called->GetDeclaringClass();
+    if (initialized->GetStatus() == ClassStatus::kInitializing && initialized->GetClinitThreadId() == self->GetTid() && !Dbg::IsDebuggerActive()) {
+      const void* const own = linker->GetQuickOatCodeFor(called);
+      MeglerCalled(called);
+      self->EndAssertNoThreadSuspension(old_cause);
+      *sp = called;
+      return own;
+    }
+  }
 ''', 'before'),
     ('shortyknown', '''  uint32_t shorty_len;
   const char* shorty =
@@ -9764,6 +9782,18 @@ void MeglerNoteShorty(ArtMethod* method, const char* shorty, uint32_t length) RE
   }
   RememberForGcArgumentVisitor visitor(sp, invoke_type == kStatic, shorty, shorty_len, &soa);
 ''', 'replace'),
+    ('superbound', '''          called = caller->GetDeclaringClass()->GetSuperClass()->GetVTableEntry(
+              called->GetMethodIndex(), kRuntimePointerSize);
+        }
+''', '''        // MEGLER: superbound
+        const OatDexFile* const megler_oat = called != nullptr && called->GetDexFile() == called_method.dex_file && !called_method.dex_file->MeglerWithoutCode() ? called_method.dex_file->GetOatDexFile() : nullptr;
+        if (megler_oat != nullptr && called->GetDexMethodIndex() != called_method.index) {
+          const size_t offset = IndexBssMappingLookup::GetBssOffset(megler_oat->GetMethodBssMapping(), called->GetDexMethodIndex(), called_method.dex_file->NumMethodIds(), static_cast<size_t>(kRuntimePointerSize));
+          if (offset != IndexBssMappingLookup::npos) {
+            *reinterpret_cast<ArtMethod**>(const_cast<uint8_t*>(megler_oat->GetOatFile()->BssBegin() + offset)) = called;
+          }
+        }
+''', 'after'),
 ])
 
 
