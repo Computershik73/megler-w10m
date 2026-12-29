@@ -9990,6 +9990,28 @@ __asm__(".text\n.balign 4\n"
 extern i32 mg_t_sdiv(i32 a, i32 b), mg_t_sdiv_arm(i32 a, i32 b), mg_t_itdiv(i32 a, i32 b, i32 does);
 extern u32 mg_t_udiv(u32 a, u32 b), mg_t_udiv_arm(u32 a, u32 b);
 
+#if MG_ARCH_ARM32
+/* An svc with a number of its own in it, as a host that refuses it hands it over (mg_patch_svc_immediate): Thumb's and ARM's, and what is none. */
+static void test_svc_immediate(void)
+{
+    static const u16 thumb[] = { 0xDF41, 0xDF00, 0xDEA6, 0x4607, 0xBF00, 0xE7FE };
+    static const u32 arm[] = { 0xEF000041u, 0xEF000000u, 0x1F900004u, 0xFF000041u, 0xE7F00AF6u, 0xEE1D0F70u };
+    int i;
+    for (i = 0; i < 6; i++) {
+        mg_addr to = 0;
+        const bool is = mg_patch_svc_immediate((mg_addr)&thumb[i], true, &to);
+        CHECK_INT(is, i < 2);
+        CHECK(to == (is ? ((mg_addr)&thumb[i] + 2) | 1 : 0));
+    }
+    for (i = 0; i < 6; i++) {
+        mg_addr to = 0;
+        const bool is = mg_patch_svc_immediate((mg_addr)&arm[i], false, &to);
+        CHECK_INT(is, i < 3);
+        CHECK(to == (is ? (mg_addr)&arm[i] + 4 : 0));
+    }
+}
+#endif
+
 /* The processor's division, by itself or -- where it has none: qemu's cortex-a9, the first Z10's -- done for it where it stops (mg_host_posix.c, divided). */
 static void test_divided(void)
 {
@@ -23610,6 +23632,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("libm_rounding", test_libm_rounding());
 #if defined(__arm__) && !defined(__APPLE__) && !MG_HOST_WINDOWS
     GROUP("divided", test_divided());
+#if MG_ARCH_ARM32
+    GROUP("svc-immediate", test_svc_immediate());
+#endif
 #endif
     GROUP("inotify", test_inotify(scratch));
     GROUP("mmap_madvise", test_mmap_madvise(scratch));

@@ -322,6 +322,8 @@ void mg_patch_set_trap_svc(bool on);
 void mg_patch_set_far_only(bool on);
 /* Exact registered trap lookup; returns the continuation with its ISA bit. */
 bool mg_patch_svc_target(mg_addr pc, mg_addr *target);
+/* The same of an svc with a number of its own in it, refused by the host (ARM; `pc` with no bit for Thumb). */
+bool mg_patch_svc_immediate(mg_addr pc, bool thumb, mg_addr *target);
 /*
  * 32-bit ARM: the system calls by number in code the app wrote into anonymous memory of its own, which it is making
  * executable (bionic/mg_libc_mem.c's mprotect, while the pages are still writable), made registered traps, as a library's

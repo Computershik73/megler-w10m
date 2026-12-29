@@ -572,8 +572,17 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         mg_addr target = 0;
 #if MG_ARCH_ARM32
         int reg;
-        /* A patched svc's UDF, or an svc left as the file has it, stopped at its hardware breakpoint. */
-        if (mg_patch_svc_target(pc, &target)) {
+        const bool else_numbered = f->kind == MG_FAULT_ILLEGAL && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc))
+                                   && mg_patch_svc_immediate(pc, (f->regs[15] & 1u) || (f->cpsr && (*f->cpsr & 0x20u)), &target);
+        if (else_numbered) {
+            static volatile i32 said;
+            const mg_lib *of = mg_ld_lib_of((const void *)pc);
+            if (!said && !mg_atomic_xchg(&said, 1))
+                mg_info("a system call with a number of its own in its svc, which Linux passes by, in %s at %p: made as Linux makes it, by r7 (each is a fault here)",
+                        of ? mg_ld_lib_name(of) : "the app's code", (void *)pc);
+        }
+        /* A patched svc's UDF, or an svc left as the file has it, stopped at its hardware breakpoint, or refused for the number in it. */
+        if (else_numbered || mg_patch_svc_target(pc, &target)) {
             u32 nr = f->regs[7], args[4];
             pc = mg_shadow_pc(pc);                     /* (one in a translation: the library's place, in what is said) */
             /* (One in an IT block: made if its condition holds, and the thread on after it in the block.) */

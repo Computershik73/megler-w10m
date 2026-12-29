@@ -945,6 +945,23 @@ bool mg_patch_svc_target(mg_addr pc, mg_addr *target)
     return written_svc_target(pc, target) || copied_svc_target(pc, target);
 }
 
+/*
+ * A system call by number whose svc has a number of its own in it, svc 0x41: Linux's kernel passes that by, the call's is in r7. No patch above takes one for a call -- 256 halfwords for one, and
+ * numbers among code would be taken for it --, so it runs as the file has it, and a host that knows no such call refuses the instruction: QNX with SIGILL. Alibaba's libsgmainso makes its
+ * calls so (movs r0, #20; mov r7, r0; svc 0x41: its getpid), and UC Browser ended on the first (a BlackBerry with a screen of 720 x 720, 2026-12-28).
+ */
+bool mg_patch_svc_immediate(mg_addr pc, bool thumb, mg_addr *target)
+{
+    if (thumb) {
+        if (mg_rd16((const void *)pc) >> 8 != 0xDF) return false;
+    } else {
+        const u32 w = mg_rd32((const void *)pc);
+        if ((w & 0x0F000000u) != 0x0F000000u || w >> 28 == 0xF) return false;
+    }
+    *target = (pc + (thumb ? 2 : 4)) | (thumb ? 1u : 0u);
+    return true;
+}
+
 bool mg_patch_tp_target(mg_addr pc, int *reg, mg_addr *target)
 {
     mg_lib *lib = mg_ld_lib_of((const void *)pc);
