@@ -7901,18 +7901,43 @@ bool mg_sock_get(mg_sock *k, int option, int *value, int *err)
     return true;
 }
 
+#if defined(__QNXNTO__)
+/* An IPv4 address of the interface of that index: false where it has none, or there is no such interface. */
+static bool v4_of_interface(u32 index, struct in_addr *out)
+{
+    mg_netif *list = (mg_netif *)malloc(sizeof(*list) * 32);
+    const int n = list ? mg_net_interfaces(list, 32) : 0;
+    bool found = false;
+    int i, j;
+    for (i = 0; i < n && i < 32 && !found; i++)
+        for (j = 0; list[i].index == index && j < list[i].naddrs && !found; j++)
+            if (list[i].addrs[j].addr.family == MG_AF_INET) {
+                memcpy(out, list[i].addrs[j].addr.addr, 4);
+                found = true;
+            }
+    free(list);
+    return found;
+}
+#endif
+
 bool mg_sock_multicast(mg_sock *k, bool join, const mg_sockaddr *group, const mg_sockaddr *iface, u32 index, int *err)
 {
     int r;
     if (group->family == MG_AF_INET) {
 #if defined(__QNXNTO__)
-        /* QNX has no struct ip_mreqn (no imr_ifindex); use ip_mreq with the
-         * interface address (or INADDR_ANY) instead of an interface index. */
+        /*
+         * QNX has no struct ip_mreqn: an interface is named by its address. (Its index was left out: a socket that joined a
+         * group on each of the phone's interfaces, as Google Play services' search for Chromecasts does, joined it twice on
+         * the first, was told EADDRINUSE, and the search ended there, in every app: a Passport, 0.1.0.78.)
+         */
         struct ip_mreq m;
         memset(&m, 0, sizeof(m));
         memcpy(&m.imr_multiaddr, group->addr, 4);
         if (iface && iface->family == MG_AF_INET) memcpy(&m.imr_interface, iface->addr, 4);
-        (void)index;
+        else if (index && !v4_of_interface(index, &m.imr_interface)) {
+            *err = MG_NE_ADDRNOTAVAIL;
+            return false;
+        }
 #else
         struct ip_mreqn m;
         memset(&m, 0, sizeof(m));

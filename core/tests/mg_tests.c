@@ -3033,6 +3033,36 @@ static MG_HOSTCB void view_reads(void *user)
 }
 
 #if defined(__QNXNTO__)
+/* A group joined by one socket on each interface that has an IPv4 address, by the interface's index (MCAST_JOIN_GROUP), and left again; twice on one of them, and on none there is, refused. */
+static void test_multicast_interfaces(void)
+{
+    static mg_netif list[32];
+    const int n = mg_net_interfaces(list, 32);
+    mg_sockaddr group;
+    mg_sock *k;
+    int err = 0, i, j, joined = 0;
+    u32 first = 0;
+    memset(&group, 0, sizeof(group));
+    group.family = MG_AF_INET;
+    group.addr[0] = 224; group.addr[3] = 251;
+    k = mg_sock_open(MG_AF_INET, MG_SOCK_DGRAM, 0, &err);
+    CHECK(k != NULL && n > 0);
+    if (!k) return;
+    for (i = 0; i < n && i < 32; i++) {
+        for (j = 0; j < list[i].naddrs && list[i].addrs[j].addr.family != MG_AF_INET; j++) {}
+        if (j == list[i].naddrs || !(list[i].flags & MG_IFF_UP) || !(list[i].flags & MG_IFF_MULTICAST)) continue;
+        CHECK(mg_sock_multicast(k, true, &group, NULL, list[i].index, &err));
+        if (!first) first = list[i].index;
+        joined++;
+    }
+    say("a group joined on %d of %d interfaces by their indexes", joined, n);
+    CHECK(joined > 0);
+    CHECK(!mg_sock_multicast(k, true, &group, NULL, first, &err) && err == MG_NE_ADDRINUSE);
+    CHECK(!mg_sock_multicast(k, true, &group, NULL, 60000, &err) && err == MG_NE_ADDRNOTAVAIL);
+    CHECK(mg_sock_multicast(k, false, &group, NULL, first, &err));
+    mg_sock_close(k);
+}
+
 /*
  * The Android root's files kept in the phone's memory (mg_ram_files_root), and given back as it runs short (mg_ram_files_give_back): every view of them there was shows the same bytes
  * at the same place, with a thread that reads there all the while and never finds another; what was written into one is still there, what was put in a view's place too, what may not be
@@ -23201,6 +23231,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("stat_follows", test_stat_follows(scratch));
 #if defined(__QNXNTO__)
     GROUP("ram_files", test_ram_files(scratch));
+    GROUP("multicast", test_multicast_interfaces());
 #endif
     GROUP("small_reads", test_small_reads(scratch));
     GROUP("small_writes", test_small_writes(scratch));
