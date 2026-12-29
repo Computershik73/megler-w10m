@@ -7,6 +7,7 @@ java_graphics_bridge.cpp
 media_bridge.cpp
 core_network.cpp
 win32_sockets.c
+test_host.c
 ../../core/src/host/mg_host_frame.c
 ../../core/src/appx/mg_appx_manifest.c
 ../../core/src/appx/mg_appx_pri.c

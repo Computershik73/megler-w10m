@@ -3,6 +3,8 @@
 #include "host/mg_host.h"
 extern "C" {
 #include "appx/mg_appx.h"
+int mg_test_heap_whole(void);
+int mg_test_plain_refusal(void);
 }
 #include "host/mg_host_names.h"
 
@@ -1092,6 +1094,8 @@ void CoreBridge::bindHost(GuestImports& imports) {
         return 0;
     });
     // The native Windows address-space reporter does not describe guest allocations.
+    imports.bind("mg_test_heap_whole", [](const auto&) { return mg_test_heap_whole(); });
+    imports.bind("mg_test_plain_refusal", [](const auto&) { return mg_test_plain_refusal(); });
     imports.bind("mg_host_set_address_whose", [](const auto&) { return 0; });
     imports.bind("mg_host_address_map", [](const auto&) { return 0; });
     imports.bind("mg_host_free_stretches", [](const auto&) { return false; });
