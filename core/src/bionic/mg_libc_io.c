@@ -2483,6 +2483,14 @@ typedef struct io_waiter {
 } io_waiter;
 static io_waiter *g_waiters;           /* those waiting now */
 static io_waiter *g_looking;           /* the one whose look (wait_ready's check) is under way: ready_locked notes for it */
+static u32 g_wakes;                    /* how often one of them has been woken, with the lock held: for the tests */
+u32 mg_fd_wakes(void) { return g_wakes; }
+
+static void wake_one(io_waiter *w)
+{
+    g_wakes++;
+    mg_cond_signal(w->cond);
+}
 
 /* What every signalfd's waiters wait on: a signal that comes for one may be for any of them (mg_fd_signals_changed). */
 static const u8 g_signalfd_key = 0;
@@ -2518,7 +2526,7 @@ static void wake_for(const gobj *o)
     for (w = g_waiters; w; w = w->next) {
         bool hit = !o || w->all;
         for (i = 0; !hit && i < w->nwatch; i++) hit = w->watch[i] == k;
-        if (hit) mg_cond_signal(w->cond);
+        if (hit) wake_one(w);
     }
 }
 
@@ -2527,7 +2535,7 @@ static void wake_announced(void)
 {
     io_waiter *w;
     for (w = g_waiters; w; w = w->next)
-        if (w->all || w->announced) mg_cond_signal(w->cond);
+        if (w->all || w->announced) wake_one(w);
 }
 
 /* Wakes, with the lock held, only waiters watching `k` (or untargeted announcing waits); NULL falls back to wake_announced. */
@@ -2542,7 +2550,7 @@ static void wake_for_key(const void *k)
     for (w = g_waiters; w; w = w->next) {
         bool hit = w->all || w->announced_any;
         for (i = 0; !hit && i < w->nwatch; i++) hit = w->watch[i] == k;
-        if (hit) mg_cond_signal(w->cond);
+        if (hit) wake_one(w);
     }
 }
 
@@ -7134,7 +7142,7 @@ void mg_fd_signals_changed(void)
         for (w = g_waiters; w; w = w->next) {
             bool hit = w->all;
             for (i = 0; !hit && i < w->nwatch; i++) hit = w->watch[i] == (const void *)&g_signalfd_key;
-            if (hit) mg_cond_signal(w->cond);
+            if (hit) wake_one(w);
         }
     }
     mg_lock_release(&g_io_lock);

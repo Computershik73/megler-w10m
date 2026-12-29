@@ -16661,18 +16661,16 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     /* A wait is woken by what it waits on: a byte passed back and forth over two pipes, with 32 other threads waiting
        in epoll_wait each on an eventfd of its own (an app's Loopers), and with none. */
     {
-        long long alone = 0, herd = 0;
-        int tries;
-        /* (Each change woke every waiter: 87 ms and 1.76 s. On a PC busy with other work its scheduling alone makes a factor of
-           three and more -- 1056 and 3190 us once, 3252 and 21766 another time --, so 20 ms passes too, and of three tries the
-           quickest counts.) */
-        for (tries = 0; tries < 3 && (!tries || (herd >= alone * 3 && herd >= 20000)); tries++) {
-            const long long a = FN(lib, long long (*)(int, int), "t_wait_herd")(0, 2000), h = FN(lib, long long (*)(int, int), "t_wait_herd")(32, 2000);
-            if (!tries || a < alone) alone = a;
-            if (!tries || h < herd) herd = h;
-        }
-        say("  2000 round trips over two pipes: %lld us with no other waiter, %lld us with 32 waiting elsewhere", alone, herd);
-        CHECK(alone > 0 && herd > 0 && (herd < alone * 3 || herd < 20000));
+        /* (Each change woke every waiter: 87 ms and 1.76 s. How long it takes is the PC's other work's as well -- 79 ms and 274 beside a big build --, so the wakes are
+           counted: 4000 changes, each for the one that waits for it, and the ends of the 32.) */
+        const u32 before = mg_fd_wakes();
+        const long long alone = FN(lib, long long (*)(int, int), "t_wait_herd")(0, 2000);
+        const u32 between = mg_fd_wakes();
+        const long long herd = FN(lib, long long (*)(int, int), "t_wait_herd")(32, 2000);
+        const u32 woke_alone = between - before, woke_herd = mg_fd_wakes() - between;
+        say("  2000 round trips over two pipes: %lld us and %u wakes with no other waiter, %lld us and %u with 32 waiting elsewhere", alone, (unsigned)woke_alone, herd,
+            (unsigned)woke_herd);
+        CHECK(alone > 0 && herd > 0 && woke_alone <= 5000 && woke_herd <= 5000);
     }
     /* Four thousand megabytes mapped and unmapped in two pieces each: the addresses come back. */
     CHECK_INT(FN(lib, int (*)(int), "t_map_pieces")(4096), 0);

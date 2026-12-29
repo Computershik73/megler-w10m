@@ -56,6 +56,8 @@ void mg_fd_set_process(int fd, int ld_scope);
 /* That process has ended: its own sockets that no live process shares are shut, as the kernel's close of a dead process's
    last descriptor of them shuts them (their numbers stay taken); how many. */
 int mg_fd_close_process(int ld_scope);
+/* How often a thread that waits for a descriptor has been woken so far (for the tests). */
+u32 mg_fd_wakes(void);
 /* shutdown(fd, SHUT_RDWR) of a socket (mg_net.c): its peer hears its end. 0, or -1 for a descriptor that is no socket. */
 int mg_net_shutdown_fd(int fd);
 /* An open and a close that bionic makes inside its C library for an app's call (fopen's, fclose's...): through libc.so's
