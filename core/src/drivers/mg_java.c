@@ -4516,6 +4516,9 @@ static bool hot_rests(void) { return mg_run_paused() && !mg_audio_heard_within(1
  * free, under 70% of the limit, 220 MB of the phone's), as ActivityManager forgets it. An app's mapping refused for want of
  * room (mg_mmap_refused) is the critical level at once.
  *
+ * On BlackBerry 10 the first of those levels is also where the copies of the Android root's files in the phone's memory go (mg_ram_files_give_back): an app out
+ * of sight was closed by the phone with 35 MB left while Megler kept 200 there for the next app's start (Facebook Lite on two Passports, 0.1.0.78).
+ *
  * And what the core itself keeps goes first: at the critical level for want of addresses the bitmaps' region where no bitmap
  * is in it (mg_base.c), and the heap's tail (artvm/mg_artvm.c), 64 MB each. Arknights ended so on the HP Elite x3 (0.1.0.974),
  * 30 seconds after its start, with both kept: the game's own picture is its engine's, which draws no bitmap and no frame of
@@ -4695,6 +4698,8 @@ static void memory_look(u64 now)
     each = addresses && P.test_free < 0 && free_mb + reserved + committed <= 1100 ? 2 : 1;
     level = mg_java_trim_level(addresses, free_mb * each, largest * each, used, limit, &recovered);
     phone = P.phone = mg_java_room_level(room, &phone_back);
+    /* (What Megler itself keeps in the phone's memory for the next starts goes first: 200 MB, of which an app out of sight holds nearly all by itself.) */
+    if (phone) mg_ram_files_give_back(phone >= 10 || mg_run_paused());
     if (phone > level) level = phone;
     if (!phone_back) recovered = false;
     /* (And where they are nearly gone, the address map: what holds them before something finds no room. On iOS that is often

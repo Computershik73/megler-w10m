@@ -3032,6 +3032,145 @@ static MG_HOSTCB void view_reads(void *user)
     r->wrong = (i32)wrong;
 }
 
+#if defined(__QNXNTO__)
+/*
+ * The Android root's files kept in the phone's memory (mg_ram_files_root), and given back as it runs short (mg_ram_files_give_back): every view of them there was shows the same bytes
+ * at the same place, with a thread that reads there all the while and never finds another; what was written into one is still there, what was put in a view's place too, what may not be
+ * looked at may not be yet; the descriptors read on; and nothing of the copies is left.
+ */
+typedef struct ram_reader { const u8 *v[4], *is[4]; u32 size, wrong, reads; volatile i32 stop; } ram_reader;
+static MG_HOSTCB void ram_reads(void *user)
+{
+    ram_reader *r = (ram_reader *)user;
+    u32 lot = 88172645u;
+    while (!r->stop) {
+        lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
+        r->wrong += r->v[lot & 3][(lot >> 2) % r->size] != r->is[lot & 3][(lot >> 2) % r->size];
+        r->reads++;
+    }
+}
+static void ram_count(const char *name, bool is_dir, void *user) { (void)is_dir; if (strstr(name, "megler-tried")) ++*(int *)user; }
+
+static void test_ram_files(const char *scratch)
+{
+    enum { N = 6, PAGE = 4096, SIZE = 2 * 1024 * 1024 + 5 * PAGE + 700 };
+    char *root = mg_sprintf("%s/ramroot", scratch), *path[N], *stamp = mg_sprintf("%s/ramroot/.megler-stamp", scratch);
+    u8 *is[N], *shared, *cow, *wrote, *over, *shut, *place, *buf = (u8 *)malloc(PAGE * 3);
+    mg_file *f[N], *again;
+    void *base[3] = { NULL, NULL, NULL };
+    size_t mapped[3] = { 0, 0, 0 };
+    ram_reader r;
+    mg_thread *t;
+    u64 before, after;
+    int k, names = 0;
+    u32 i;
+    say("the Android root's files kept in memory, and given back");
+    CHECK(mg_path_mkdirs(root) && mg_file_write_all(stamp, "1", 1));
+    for (k = 0; k < N; k++) {
+        path[k] = mg_sprintf("%s/f%d", root, k);
+        is[k] = (u8 *)malloc(SIZE);
+        for (i = 0; i < SIZE; i++) is[k][i] = (u8)(i * 13 + (i >> 11) * 5 + (u32)k * 77);
+        CHECK(mg_file_write_all(path[k], is[k], SIZE));
+    }
+    CHECK_INT(mg_ram_files_test(0), 0);
+    mg_ram_files_root(root, 64);
+    {
+        /* (One that a start reads next to nothing of is not kept.) */
+        char *in = mg_sprintf("%s/framework", root), *little = mg_sprintf("%s/framework/megler-framework.dex", root);
+        CHECK(mg_path_mkdirs(in) && mg_file_write_all(little, is[0], SIZE));
+        f[0] = mg_file_open(little, MG_O_READ, NULL);
+        CHECK(f[0] != NULL);
+        if (f[0]) mg_file_close(f[0]);
+        CHECK(mg_ram_files_test(1) == 0 && mg_path_remove(little, NULL) && mg_path_rmdir(in, NULL));
+        free(in);
+        free(little);
+    }
+    for (k = 0; k < N; k++) {
+        f[k] = mg_file_open(path[k], MG_O_READ, NULL);
+        CHECK(f[k] && !mg_file_in_memory(f[k]));
+        if (f[k]) mg_file_close(f[k]);
+    }
+    CHECK_INT(mg_ram_files_test(1), N);
+    for (k = 0; k < N; k++) {
+        f[k] = mg_file_open(path[k], MG_O_READ, NULL);
+        CHECK(f[k] && mg_file_in_memory(f[k]));
+        if (!f[k]) return;
+    }
+    shared = (u8 *)mg_file_map(f[0], 3 * PAGE + 100, 1024 * 1024, &base[0], &mapped[0]);
+    cow = (u8 *)mg_file_map_cow(f[1], 0, SIZE, &base[1], &mapped[1]);
+    wrote = (u8 *)mg_file_map_cow(f[2], 0, SIZE, &base[2], &mapped[2]);
+    place = (u8 *)mg_mem_reserve(2 * 2 * 1024 * 1024);
+    over = place;
+    shut = place + 2 * 1024 * 1024;
+    CHECK(shared && cow && wrote && place && mg_file_map_over(f[3], 0, 2 * 1024 * 1024, over) && mg_file_map_over(f[4], PAGE, 2 * 1024 * 1024, shut));
+    if (!shared || !cow || !wrote || !place) return;
+    CHECK(mg_mem_protect(wrote + 9 * PAGE, PAGE, MG_PROT_RW));
+    wrote[9 * PAGE + 5] ^= 0xFF;
+    /* (Three pages in the middle of the one view zeros of its own; the other not to be looked at, all but its second half.) */
+    CHECK(mg_mem_commit(over + 64 * PAGE, 3 * PAGE, MG_PROT_R) && mg_mem_decommit(over + 64 * PAGE, 3 * PAGE) && mg_mem_commit(over + 64 * PAGE, 3 * PAGE, MG_PROT_RW));
+    CHECK(mg_mem_protect(shut, 1024 * 1024, MG_PROT_NONE));
+    memset(&r, 0, sizeof(r));
+    r.size = 1024 * 1024 - 200;
+    r.v[0] = shared; r.is[0] = is[0] + 3 * PAGE + 100;
+    r.v[1] = cow; r.is[1] = is[1];
+    r.v[2] = shut + 1024 * 1024; r.is[2] = is[4] + PAGE + 1024 * 1024;
+    r.v[3] = wrote + 16 * PAGE; r.is[3] = is[2] + 16 * PAGE;
+    t = mg_thread_start(ram_reads, &r, 64u * 1024u, "ram-reads");
+    mg_sleep_ns(100000000);
+    before = mg_mem_available();
+    mg_ram_files_give_back(false);
+    CHECK_INT(mg_ram_files_test(2), 0);
+    CHECK(mg_file_in_memory(f[0]));
+    mg_ram_files_give_back(true);
+    mg_sleep_ns(200000000);
+    after = mg_mem_available();
+    r.stop = 1;
+    if (t) mg_thread_join(t);
+    CHECK_INT((int)r.wrong, 0);
+    /* (All but the two that are not the file's alone any more: the one written into, and the one with pages of its own in the middle. By what the phone has again, 8 MB.) */
+    CHECK(after >= before + ((u64)6 << 20));
+    say("  %u reads meanwhile, %u wrong; the phone's free memory %u MB before and %u after", (unsigned)r.reads, (unsigned)r.wrong, (unsigned)(before >> 20), (unsigned)(after >> 20));
+    CHECK(!memcmp(shared, is[0] + 3 * PAGE + 100, 1024 * 1024) && !memcmp(cow, is[1], SIZE));
+    CHECK(wrote[9 * PAGE + 5] == (u8)(is[2][9 * PAGE + 5] ^ 0xFF));
+    wrote[9 * PAGE + 5] ^= 0xFF;
+    CHECK(!memcmp(wrote, is[2], SIZE));
+    for (i = 0; i < 3 * PAGE && !over[64 * PAGE + i]; i++) {}
+    CHECK(i == 3 * PAGE && !memcmp(over, is[3], 64 * PAGE) && !memcmp(over + 67 * PAGE, is[3] + 67 * PAGE, 2 * 1024 * 1024 - 67 * PAGE));
+    CHECK(mg_mem_writable(shut) <= 0);
+    CHECK(mg_mem_protect(shut, 1024 * 1024, MG_PROT_R) && !memcmp(shut, is[4] + PAGE, 2 * 1024 * 1024));
+    /* (A page of one that shows the file itself now, written: the process' own, and the file as it was.) */
+    CHECK(mg_mem_protect(cow + PAGE, PAGE, MG_PROT_RW));
+    cow[PAGE] ^= 0xFF;
+    for (k = 0; k < N; k++) {
+        CHECK(mg_file_seek(f[k], 5 * PAGE + 11, 0, NULL) == 5 * PAGE + 11 && mg_file_read(f[k], buf, 3 * PAGE, NULL) == 3 * PAGE && !memcmp(buf, is[k] + 5 * PAGE + 11, 3 * PAGE));
+        again = mg_file_open(path[k], MG_O_READ, NULL);
+        CHECK(again && !mg_file_in_memory(again));
+        if (again) {
+            CHECK(mg_file_read(again, buf, 3 * PAGE, NULL) == 3 * PAGE && !memcmp(buf, is[k], 3 * PAGE));
+            mg_file_close(again);
+        }
+        mg_file_close(f[k]);
+    }
+    /* (None made again so soon, and nothing left once all of it goes: the views stay as they are.) */
+    mg_ram_files_give_back(true);
+    CHECK_INT(mg_ram_files_test(3), 0);
+    mg_path_list("/dev/shmem", ram_count, &names, NULL);
+    CHECK_INT(names, 0);
+    CHECK(!memcmp(shared, is[0] + 3 * PAGE + 100, 1024 * 1024) && !memcmp(wrote, is[2], SIZE));
+    for (k = 0; k < 3; k++) mg_section_unmap(base[k], mapped[k]);
+    mg_mem_release(place, 2 * 2 * 1024 * 1024);
+    for (k = 0; k < N; k++) {
+        CHECK(mg_path_remove(path[k], NULL));
+        free(path[k]);
+        free(is[k]);
+    }
+    CHECK(mg_path_remove(stamp, NULL) && mg_path_rmdir(root, NULL));
+    free(stamp);
+    free(root);
+    free(buf);
+}
+#endif
+
 static void test_file_views(const char *scratch)
 {
     enum { SIZE = 3 * 1024 * 1024 + 5000, THREADS = 8 };
@@ -23060,6 +23199,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("host_fork", test_host_fork());
     GROUP("path_roots", test_path_roots(scratch));
     GROUP("stat_follows", test_stat_follows(scratch));
+#if defined(__QNXNTO__)
+    GROUP("ram_files", test_ram_files(scratch));
+#endif
     GROUP("small_reads", test_small_reads(scratch));
     GROUP("small_writes", test_small_writes(scratch));
     GROUP("seek_whence", test_seek_whence(scratch));

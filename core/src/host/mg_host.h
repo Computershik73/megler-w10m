@@ -1215,6 +1215,14 @@ MG_HOSTAPI void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, si
 void mg_ram_files_root(const char *root, u32 most_mb);
 void mg_ram_files_counts(u32 *files, u64 *bytes);
 /*
+ * The phone's memory runs short, and the system is about to end apps for want of it: the copies lose their names, so that those no process has open are its again at once and the
+ * others as the last process that has them lets go, and none is made for ten minutes. `views`: this process lets go of its own, the files themselves put in their places, at the
+ * same addresses, for whoever reads there: for an app out of sight, which reads little. Asked again it costs nothing where nothing is left.
+ * mg_ram_files_test: tests; 0 other names than the phone's apps use, and no thread, before mg_ram_files_root; 1 the thread's work done now; 3 all of it taken away; the copies there are.
+ */
+void mg_ram_files_give_back(bool views);
+int mg_ram_files_test(int what);
+/*
  * Code of a file of the root's (whole pages of it, from `offset`) shown at `at`, over what is reserved there, to be run: from the file itself, whose pages all of
  * Megler's processes then share, where they are in the phone's memory already. False where they are not: `at` is reserved as it was, and a copy is made
  * of what is kept in memory (mg_ram_files_root), which cannot be run where it is. mg_file_code_keep has them brought in once the app has started, for the
@@ -1231,6 +1239,7 @@ bool mg_file_in_memory(const mg_file *f);
 bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
 #else
 #define mg_ram_files_root(root, most_mb) ((void)(root), (void)(most_mb))
+#define mg_ram_files_give_back(views) ((void)(views))
 #define mg_file_in_memory(f) ((void)(f), false)
 #define mg_file_map_over(f, offset, size, at) ((void)(f), (void)(offset), (void)(size), (void)(at), false)
 #define mg_file_bring(path, wait) ((void)(path), (void)(wait))
