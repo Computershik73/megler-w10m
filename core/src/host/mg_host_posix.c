@@ -4075,6 +4075,11 @@ i32 mg_time_utc_offset(i64 unix_seconds, bool *dst)
 
 /* ------------------------------------------------------------------ files */
 
+#if defined(__QNXNTO__)
+static void touch_new(void *p, size_t n);
+#include "mg_file_ahead.h"
+#endif
+
 struct mg_file {
     int fd;
     char *written;                     /* QNX: the path of a file opened for writing, whose kept stat its writes forget */
@@ -4098,9 +4103,7 @@ struct mg_file {
     volatile bool cut;                 /* it was opened to be cut to nothing, and is as long as it was yet: cut_from bytes */
     u64 cut_from;
     bool fresh;                        /* made or cut to nothing by this open: small writes one after another are one */
-    u8 *ahead;                         /* what was read ahead: ahead_n bytes from ahead_at on */
-    u64 ahead_at, ahead_ns;
-    u32 ahead_n, ahead_cap, ahead_writes;
+    file_ahead ahead;                  /* what was read of it before it was asked for */
 #endif
 };
 
@@ -5500,7 +5503,7 @@ void mg_file_close(mg_file *f)
         pthread_mutex_unlock(&f->place_lock);
         free(f->held);
     }
-    free(f->ahead);
+    ahead_gone(&f->ahead);
     if (f->ram) {
         free(f);
         return;
@@ -5672,17 +5675,6 @@ static void held_begins(void)
 
 void mg_files_settle(void) { HELD_FIRST(); }
 
-/*
- * A small read of a file, out of 8 KB read at once, and of 32 and 64 where one such piece was read to its end after another: a file read whole is
- * so few messages, its end known without one more. What a read costs Linux a microsecond is a message to
- * the file system here, a fifth of a millisecond when nobody else asks it and five when an app starts, whatever its
- * size; and Java's RandomAccessFile reads an int a byte at a time, DataInputStream a short: Google Play services read a table of
- * theirs two bytes a message for as long as Play Store was looked at. What was read ahead is good while nobody of
- * Megler's has written into the file (mg_known_writes), and for half a second, for others. -1: read as any other.
- */
-#define AHEAD_SMALL 8192
-#define AHEAD_SIZE 8192
-#define AHEAD_MOST 65536
 #define AHEAD_LOCKS 16
 static pthread_mutex_t g_ahead_lock[AHEAD_LOCKS] = { [0 ... AHEAD_LOCKS - 1] = PTHREAD_MUTEX_INITIALIZER };
 /*
@@ -5705,47 +5697,21 @@ static void touch_first(int fd, void *buf, size_t n, u64 offset)
     }
 }
 
+/* A read out of what was read of the file before (mg_file_ahead.h); -1: to be made as any other. */
 static i64 ahead_read(mg_file *f, void *buf, size_t n, u64 offset)
 {
+    static volatile bool asked;
     pthread_mutex_t *m = &g_ahead_lock[((uintptr_t)f >> 5) % AHEAD_LOCKS];
-    const u64 now = mg_time_monotonic_ns();
     u32 writes;
-    i64 got = -1;
+    i64 got;
     /* (Not of a file this process writes by a view: that is in it unsaid.) */
     if (!mg_known_writes(f->id, &writes) || out_has(f->id)) return -1;
+    if (f->ahead.row && !asked) {
+        g_next_off = mg_flag("no-next-piece");
+        asked = true;
+    }
     pthread_mutex_lock(m);
-    /* (Short of its size, it ends with the file.) */
-    if (!f->ahead || offset < f->ahead_at || offset + n > f->ahead_at + (f->ahead_n < f->ahead_cap ? ~0ull - f->ahead_at : f->ahead_n) || f->ahead_writes != writes ||
-        now - f->ahead_ns > 500000000ull) {
-        ssize_t r;
-        u32 cap = f->ahead_cap ? f->ahead_cap : AHEAD_SIZE;
-        /* (On from inside the last piece or right behind it: the rest of the piece again with the next, a longer one.) */
-        if (f->ahead && f->ahead_n == f->ahead_cap && offset > f->ahead_at && offset <= f->ahead_at + f->ahead_n && cap < AHEAD_MOST) cap = cap < 32768 ? 32768 : AHEAD_MOST;
-        if (cap != f->ahead_cap) {
-            u8 *more = (u8 *)realloc(f->ahead, cap);
-            if (more) {
-                touch_new(more, cap);
-                f->ahead = more;
-                f->ahead_cap = cap;
-            }
-        }
-        if (f->ahead) {
-            do r = pread(f->fd, f->ahead, f->ahead_cap, (off_t)offset); while (r < 0 && errno == EINTR);
-            f->ahead_at = offset;
-            f->ahead_n = r > 0 ? (u32)r : 0;
-            f->ahead_writes = writes;
-            f->ahead_ns = r < 0 ? 0 : now;
-            if (r < 0) goto done;
-        } else goto done;
-    }
-    {
-        const u64 in = offset - f->ahead_at, have = in < f->ahead_n ? f->ahead_n - in : 0;
-        if (n > have) n = (size_t)have;
-        BEFORE_SYSTEM_WRITE(buf, n);
-        memcpy(buf, f->ahead + in, n);
-        got = (i64)n;
-    }
-done:
+    got = ahead_from(&f->ahead, f->fd, buf, (u32)n, offset, writes);
     pthread_mutex_unlock(m);
     return got;
 }
@@ -5843,7 +5809,7 @@ static i64 file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
         memcpy(buf, f->ram->base + offset, n);
         return (i64)n;
     }
-    if (n && n <= AHEAD_SMALL && placed(f)) {
+    if (n && n <= AHEAD_MOST && placed(f)) {
         const i64 got = ahead_read(f, buf, n, offset);
         if (got >= 0) return got;
     }
@@ -9161,7 +9127,7 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
 static pthread_mutex_t *host_lock_at(int i)
 {
     static pthread_mutex_t *const own[] = { &g_views_lock, &g_watch_mx, &g_stat_kept_lock, &g_held_lock, &g_pair_lock, &g_ifs_lock, &g_reserve_lock,
-                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock, &g_random_lock, &g_sync_lock };
+                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock, &g_random_lock, &g_sync_lock, &g_next_lock };
     if (i < (int)MG_COUNT(own)) return own[i];
     i -= (int)MG_COUNT(own);
     if (i < AHEAD_LOCKS) return &g_ahead_lock[i];
@@ -9219,6 +9185,10 @@ static void host_locks_anew(void)
     pthread_mutex_init(&g_smalls_lock, NULL);
     pthread_cond_init(&g_smalls_wake, NULL);
     g_smalls_thread = g_smalls_rests = false;
+    pthread_cond_init(&g_next_wake, NULL);
+    pthread_cond_init(&g_next_done, NULL);
+    g_next_line = NULL;
+    g_next_thread = false;
 }
 
 /* The places of the files open to be written, the kernel's again before the process is copied: they are the copy's and the parent's together, as Linux has them. */
