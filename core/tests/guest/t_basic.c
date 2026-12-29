@@ -3483,6 +3483,22 @@ int t_go_net_files(const char *dir)
     }
     if (n < 0 || found != 1) return 33;
     if (lseek(dfd, 0, 0) != 0 || syscall(NR_getdents64, dfd, ents, sizeof(ents)) <= 0) return 34;
+#if defined(__arm__)
+    /* getdents, in the older form (TapTap's libthemis): the same file, its name behind the record's length, the type the record's last byte. */
+    if (lseek(dfd, 0, 0) != 0) return 135;
+    found = 0;
+    while ((n = syscall(141, dfd, ents, sizeof(ents))) > 0) {
+        for (off = 0; off < n;) {
+            unsigned short reclen;
+            memcpy(&reclen, ents + off + 8, 2);
+            if (reclen < 12 || reclen % 4 || off + reclen > n) return 136;
+            if (!strcmp(ents + off + 10, "bolt.db") && ents[off + reclen - 1] == 8 /* DT_REG */) found++;
+            off += reclen;
+        }
+    }
+    if (n < 0 || found != 1) return 137;
+    if (lseek(dfd, 0, 0) != 0 || syscall(141, dfd, ents, 8) != -1) return 138;
+#endif
     close(dfd);
     unlink(path);
     if (syscall(NR_prlimit64, 0, 7 /* RLIMIT_NOFILE */, 0, &lim) != 0 || !lim.cur || lim.cur > lim.max) return 35;

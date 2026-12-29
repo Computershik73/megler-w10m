@@ -6330,8 +6330,11 @@ static int g_closedir(g_dir *d)
  * d_reclen, d_type, then the name and its NUL, each record 8-byte aligned), from where the last call left off, as many as
  * fit; 0 at the end. Go's os package reads a directory so, by number (os.ReadDir: Psiphon's, in WhatsApp's libgojni.so).
  * The listing is made again for each call, as opendir makes it.
+ *
+ * And getdents (`old`), its forebear, by number alone: struct linux_dirent, whose d_ino and d_off are longs, the name behind d_reclen and the type in the record's last byte, each
+ * record aligned to a long. TapTap's libthemis-v7.so reads /proc/self's folders so.
  */
-static gssize g_getdents64(int fd, void *buf, size_t size)
+static gssize dents(int fd, void *buf, size_t size, bool old)
 {
     gobj *o = fd_get(fd);
     g_dir *d;
@@ -6355,18 +6358,27 @@ static gssize g_getdents64(int fd, void *buf, size_t size)
     while (d->at < d->count) {
         const char *name = d->names[d->at];
         size_t len = strlen(name);
-        u32 reclen = (u32)MG_ALIGN_UP(19 + len + 1, 8);
+        const u32 word = (u32)sizeof(gulong), before = old ? 2 * word + 2 : 19;          /* (what is before the name) */
+        u32 reclen = old ? (u32)MG_ALIGN_UP(before + len + 2, word) : (u32)MG_ALIGN_UP(before + len + 1, 8);
         u8 *rec = (u8 *)buf + used;
         u64 ino = path_hash(name);
         i64 off = (i64)d->at + 1;
         u16 rl = (u16)reclen;
         if (used + reclen > count) break;
         memset(rec, 0, reclen);
-        memcpy(rec, &ino, 8);
-        memcpy(rec + 8, &off, 8);
-        memcpy(rec + 16, &rl, 2);
-        rec[18] = d->types[d->at];
-        memcpy(rec + 19, name, len + 1);
+        if (old) {
+            const gulong i = (gulong)ino, o2 = (gulong)off;
+            memcpy(rec, &i, word);
+            memcpy(rec + word, &o2, word);
+            memcpy(rec + 2 * word, &rl, 2);
+            rec[reclen - 1] = d->types[d->at];
+        } else {
+            memcpy(rec, &ino, 8);
+            memcpy(rec + 8, &off, 8);
+            memcpy(rec + 16, &rl, 2);
+            rec[18] = d->types[d->at];
+        }
+        memcpy(rec + before, name, len + 1);
         used += reclen;
         d->at++;
     }
@@ -6380,6 +6392,9 @@ static gssize g_getdents64(int fd, void *buf, size_t size)
     }
     return (gssize)used;
 }
+
+static gssize g_getdents64(int fd, void *buf, size_t size) { return dents(fd, buf, size, false); }
+gssize mg_getdents(int fd, void *buf, size_t size) { return dents(fd, buf, size, true); }
 
 static void g_rewinddir(g_dir *d) { if (d) d->at = 0; }
 static long g_telldir(g_dir *d) { return d ? (long)d->at : -1; }

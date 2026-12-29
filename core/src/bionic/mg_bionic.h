@@ -1053,6 +1053,8 @@ bool mg_proc_raise_traced(int sig);
 char *mg_proc_file(int pid, const char *leaf, size_t *size);
 /* /proc/self/<leaf> of this process, malloc'd (mg_libc_io.c): what another process is told of this one. */
 char *mg_proc_self_file(const char *leaf, size_t *size);
+/* getdents, asked for by its number alone (mg_libc_io.c, dents). */
+gssize mg_getdents(int fd, void *buf, size_t size);
 /* The live guest thread of id `tid`, else the first live one with a host thread; NULL when none. */
 mg_gthread *mg_gthread_of_tid_or_first(i32 tid);
 /* In a fork's child (mg_proc.c): the parent's other threads gone, the caller's id the child's pid, the signals' pump anew. */
