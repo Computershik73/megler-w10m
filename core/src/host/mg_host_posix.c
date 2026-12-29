@@ -5142,8 +5142,8 @@ static void code_bring(void)
  * code and classes are, each page is 0.56 ms (probe/coldfile.c). The first start of an app after its compile, its code and its image in nobody's memory, was so 5.7 s
  * to Play Store's first frame, not 2.4. The view stays until what is to use the file has one of its own, for the pages go with the last.
  */
-#define BRING_MOST 4
-static struct { char *path; void *view; size_t size; } g_bring[BRING_MOST];
+#define BRING_MOST 8
+static struct { char *path; void *view; u64 offset, part; size_t size; } g_bring[BRING_MOST];
 static volatile i32 g_nbring, g_bringing;
 
 static void bring_one(int i)
@@ -5151,14 +5151,22 @@ static void bring_one(int i)
     const u64 start = mg_time_monotonic_ns();
     struct stat s;
     const int fd = open(g_bring[i].path, O_RDONLY | O_CLOEXEC);
-    void *v = fd >= 0 && fstat(fd, &s) == 0 && s.st_size >= (off_t)(CODE_LOOKS * MG_PAGE) ? mmap(NULL, (size_t)s.st_size, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA, fd, 0) : MAP_FAILED;
+    const u64 from = g_bring[i].offset & ~(u64)(MG_PAGE - 1);
+    void *v = MAP_FAILED;
+    size_t size = 0;
+    if (fd >= 0 && fstat(fd, &s) == 0 && (u64)s.st_size > from) {
+        size = (size_t)((u64)s.st_size - from);
+        if (g_bring[i].part && g_bring[i].part + (g_bring[i].offset - from) < size) size = (size_t)(g_bring[i].part + (g_bring[i].offset - from));
+        if (size >= CODE_LOOKS * MG_PAGE) v = mmap(NULL, size, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA, fd, (off_t)from);
+    }
     if (fd >= 0) close(fd);
     if (v == MAP_FAILED) return;
     g_bring[i].view = v;
-    g_bring[i].size = (size_t)s.st_size;
-    if (view_there(v, (size_t)s.st_size)) return;
-    view_bring(v, (size_t)s.st_size);
-    mg_info("host: %s, %u KB, was not in memory: brought there in %u ms", strrchr(g_bring[i].path, '/') + 1, (unsigned)(s.st_size >> 10), (unsigned)((mg_time_monotonic_ns() - start) / 1000000u));
+    g_bring[i].size = size;
+    if (view_there(v, size)) return;
+    view_bring(v, size);
+    mg_info("host: %s, %u of its %u KB, from %u on, were not in memory: brought there in %u ms", strrchr(g_bring[i].path, '/') + 1, (unsigned)(size >> 10), (unsigned)(s.st_size >> 10),
+            (unsigned)(from >> 10), (unsigned)((mg_time_monotonic_ns() - start) / 1000000u));
 }
 
 static MG_HOSTCB void bring_main(void *arg)
@@ -5172,7 +5180,7 @@ static MG_HOSTCB void bring_main(void *arg)
 
 bool mg_flag(const char *name);           /* (mg_core.h) */
 
-void mg_file_bring(const char *path, bool wait)
+void mg_file_bring(const char *path, u64 offset, u64 size, bool wait)
 {
     mg_thread *t;
     int i;
@@ -5181,6 +5189,8 @@ void mg_file_bring(const char *path, bool wait)
     i = g_nbring;
     if (i < BRING_MOST) {
         g_bring[i].path = mg_strdup(path);
+        g_bring[i].offset = offset;
+        g_bring[i].part = size;
         __sync_synchronize();
         g_nbring++;
     }

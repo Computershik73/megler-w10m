@@ -172,6 +172,8 @@ const char *mg_artvm_app_libraries(void);
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope);
 /* The class loaders this thread makes until it is off again have the DEX files another loader has open, without the code compiled from them and without a mapping of their own. */
 void mg_artvm_share_code(bool on);
+/* The app's first frame has come. */
+void mg_artvm_first_frame(void);
 /* A wait of the calling thread's may be left from outside from now on, or no more; and has the one that says so leave the wait it is in with `e` (dvm/mg_dvm_internal.h, mg_dvm_leave_wait). */
 void mg_artvm_may_leave(bool on);
 bool mg_artvm_leave_wait(mg_jobj *e);

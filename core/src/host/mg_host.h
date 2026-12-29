@@ -1258,10 +1258,10 @@ int mg_ram_files_test(int what);
  */
 bool mg_file_code_shown(const char *path, u64 offset, size_t size, void *at);
 /*
- * A whole file about to be looked at here and there through a view: its pages brought into memory in turn, by a thread beside, where they are not there. `wait`: they
+ * A file about to be looked at here and there through a view, all of it (`size` 0) or a part: its pages brought into memory in turn, by a thread beside, where they are not there. `wait`: they
  * are when this returns, for another process (this one ends without giving the view back).
  */
-void mg_file_bring(const char *path, bool wait);
+void mg_file_bring(const char *path, u64 offset, u64 size, bool wait);
 void mg_file_code_keep(const char *path, u64 offset, size_t size);
 bool mg_file_in_memory(const mg_file *f);
 bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
@@ -1274,7 +1274,7 @@ bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
 #else
 #define mg_file_map_over(f, offset, size, at) ((void)(f), (void)(offset), (void)(size), (void)(at), false)
 #endif
-#define mg_file_bring(path, wait) ((void)(path), (void)(wait))
+#define mg_file_bring(path, offset, size, wait) ((void)(path), (void)(offset), (void)(size), (void)(wait))
 #endif
 /* Whether the host runs no memory that two mappings share but a file's (QNX), so that a library's code is no section's: ld/mg_ld_text.c. */
 #if defined(__QNXNTO__)

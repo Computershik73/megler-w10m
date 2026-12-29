@@ -166,6 +166,7 @@ static struct {
     jref app_loader, m_load_class;           /* the app's PathClassLoader (AppRunner's), ClassLoader.loadClass */
     mg_addr set_app_loader;                  /* libart's MeglerSetAppLoader (tools/android9-art/patch-art.py), or 0 */
     mg_addr share_code;                      /* its MeglerShareCode, or 0 */
+    mg_addr first_frame;                     /* its MeglerFirstFrame, or 0 */
     mg_addr may_leave, leave_wait;           /* its MeglerMayLeave and MeglerLeaveWait, or 0 */
     mg_addr gc_totals;                       /* and its MeglerGcTotals, or 0 */
     mg_addr object_address;                  /* and its MeglerObjectAddress, or 0 */
@@ -2258,6 +2259,9 @@ void mg_artvm_set_app_loader(mg_jobj *loader)
 
 void mg_artvm_share_code(bool on) { if (A.share_code) MG_GFN(void (*)(int), A.share_code)(on ? 1 : 0); }
 
+/* The app's first frame has come: what ART notes of a start, and keeps of it for the next, waits for that (tools/android9-art/patch-art.py, "startover"). */
+void mg_artvm_first_frame(void) { if (A.first_frame) MG_GFN(void (*)(void), A.first_frame)(); }
+
 void mg_artvm_may_leave(bool on)
 {
     void *const env = live_env();
@@ -3231,19 +3235,30 @@ static void dex_size_one(const mg_zip_entry *e, void *user)
  *
  * Or, with `brought`, a profile Megler's package brings for these very DEX files, <root>/profiles/<apk_dex_id>.prof, which goes before
  * the APK's (tools/android9-art/profiles: Google Play services', whose APK's has 15,000 of the 49,000 methods they run in an app's
- * process, and names half of the classes they make there and as many again that they do not).
+ * process, and names half of the classes they make there and as many again that they do not). Beside it what of them ran in apps'
+ * first 45 seconds, <root>/profiles/<apk_dex_id>.ran, as an app's own "....ran" (own_profile_ready).
  */
 static bool profile_is(const u8 *p, size_t n);
 
+static char *brought_path(u64 dex_id, const char *what)
+{
+    char *path = P.root ? mg_sprintf("%s/profiles/%016llx.%s", P.root, (unsigned long long)dex_id, what) : NULL;
+    size_t n = 0;
+    u8 *data = path ? mg_file_read_all(path, &n) : NULL;
+    const bool is = profile_is(data, data ? n : 0);
+    free(data);
+    if (is) return path;
+    free(path);
+    return NULL;
+}
+
 static u8 *brought_profile(u64 dex_id, size_t *size)
 {
-    char *path = P.root ? mg_sprintf("%s/profiles/%016llx.prof", P.root, (unsigned long long)dex_id) : NULL;
+    char *path = brought_path(dex_id, "prof");
     u8 *data = path ? mg_file_read_all(path, size) : NULL;
     free(path);
-    if (profile_is(data, data ? *size : 0)) return data;
-    free(data);
-    *size = 0;
-    return NULL;
+    if (!data) *size = 0;
+    return data;
 }
 
 static u8 *app_profile(const char *host_apk, bool brought, size_t *size, u64 *dex_bytes, u64 *dex_id)
@@ -3376,13 +3391,14 @@ typedef struct aot_files {
     char *checks;                            /* where this one's goes, if its vdex has the APK's DEX files too */
     char *code, *code_notes, *code_facts;    /* its code, the notes of that, and the facts of the framework they are of */
     char *notes;                             /* where this one's notes go */
+    char *ran;                               /* the profile of what the app ran here alone (own_profile_ready) */
     bool more;                               /* another of the app's splits follows, with this one's context and this one */
     u32 image;                               /* an image of its classes is to lie beside it ("....art"), made for this place; 0: none */
 } aot_files;
 
 static void aot_files_free(aot_files *f)
 {
-    free(f->verified); free(f->checks); free(f->code); free(f->code_notes); free(f->code_facts); free(f->notes);
+    free(f->verified); free(f->checks); free(f->code); free(f->code_notes); free(f->code_facts); free(f->notes); free(f->ran);
     memset(f, 0, sizeof(*f));
 }
 
@@ -3441,6 +3457,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     char *notes_arg = files->notes ? mg_sprintf("--megler-notes=%s", files->notes) : NULL;
     char *image_arg = profile && files->image ? mg_sprintf("--app-image-file=%.*s.art", (int)(strrchr(oat, '.') - oat), oat) : NULL;
     char *image_at_arg = image_arg ? mg_sprintf("--base=0x%x", (unsigned)files->image) : NULL;
+    char *ran_arg = profile && files->ran ? mg_sprintf("--megler-ran=%s", files->ran) : NULL;
     char *host_apk = mg_fs_host_path(dex_file);
     /* (The code's file, this one and the last compile's: twice what a compile without a swap file has.) */
     const bool in_memory = (files->notes || files->code) && host_apk &&
@@ -3510,6 +3527,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     if (image_arg && mg_flag("art-image-lz4")) argv[argc++] = (char *)"--image-format=lz4";
     if (code_arg || notes_arg) argv[argc++] = (char *)"--megler-framework=" FACTS_GUEST;
     if (in_memory) argv[argc++] = (char *)"--megler-in-memory";
+    if (ran_arg) argv[argc++] = ran_arg;
     if (files->more) argv[argc++] = (char *)"--megler-keep-context";
     argv[argc] = NULL;
     /* (What it maps of the APK's DEX it writes, quickening it: none of it shares a view with the app's own DexFiles, bionic/mg_libc_mem.c, cow_again.) */
@@ -3518,7 +3536,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     mg_mmap_cow_writer(false);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
     free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg); free(verified_arg); free(checks_arg);
-    free(code_arg); free(code_notes_arg); free(code_facts_arg); free(notes_arg); free(image_arg); free(image_at_arg); free(host_apk);
+    free(code_arg); free(code_notes_arg); free(code_facts_arg); free(notes_arg); free(image_arg); free(image_at_arg); free(ran_arg); free(host_apk);
     return rc;
 }
 
@@ -3779,14 +3797,45 @@ static void image_gone(const char *host_oat)
     free(image);
 }
 
-/* An app's image and its code brought into memory where they are not (BlackBerry 10): beside its start, or (`wait`) as its compile ends, for its first start after it. */
-static void app_code_bring(const char *host_oat, bool wait)
+#define FIRST_PART "; what its starts ran lies at "     /* in a compile's stamp: from-to, from-to in the code file, of its frames' maps and its code (patch-art.py, gMeglerRanLaid) */
+
+/* Those words of a stamp, as they are there; false, and "": it has none. */
+static bool first_part_of(const char *stamp, size_t n, char *out, size_t cap)
 {
-    char *image = beside_oat(host_oat, "art");
+    const size_t word = sizeof(FIRST_PART) - 1;
+    size_t i, k = 0;
+    out[0] = 0;
+    for (i = 0; stamp && i + word <= n; i++) {
+        if (memcmp(stamp + i, FIRST_PART, word) != 0) continue;
+        while (k + 1 < cap && i + k < n && stamp[i + k] != '\n' && (k < word || stamp[i + k] != ';')) {
+            out[k] = stamp[i + k];
+            k++;
+        }
+        out[k] = 0;
+        return true;
+    }
+    return false;
+}
+
+/*
+ * An app's image and its code brought into memory where they are not (BlackBerry 10): beside its start, or (`wait`) as its compile ends, for its first start after it. `stamp`: what that compile
+ * wrote of itself. Of code laid by what its starts ran (own_profile_ready, "....ran") it says where that lies, FIRST_PART, and nothing of the rest is brought: Play Store's start uses 13 MB of 40.
+ */
+static void app_code_bring(const char *host_oat, const char *stamp, size_t stamp_size, bool wait)
+{
+    char *image = beside_oat(host_oat, "art"), first[96];
+    const bool said = first_part_of(stamp, stamp_size, first, sizeof(first));
+    unsigned at[4] = { 0, 0, 0, 0 };
     mg_stat st;
-    if (mg_path_stat(image, &st, NULL)) mg_file_bring(image, wait);
-    /* (The flag files-ahead-image: the image alone. The code is two and a half times what a start uses of it.) */
-    if (!mg_flag("files-ahead-image")) mg_file_bring(host_oat, wait);
+    if (mg_path_stat(image, &st, NULL)) mg_file_bring(image, 0, 0, wait);
+    /* (The flag files-ahead-image: the image alone. files-ahead-all: all of the code.) */
+    if (mg_flag("files-ahead-image")) {
+        /* nothing more */
+    } else if (said && !mg_flag("files-ahead-all") && sscanf(first + sizeof(FIRST_PART) - 1, "%x-%x, %x-%x", &at[0], &at[1], &at[2], &at[3]) == 4 && at[0] < at[1] && at[2] < at[3]) {
+        /* (The tables before the first are short, and the start's too.) */
+        mg_file_bring(host_oat, 0, at[1], wait);
+        mg_file_bring(host_oat, at[2], at[3] - at[2], wait);
+    } else mg_file_bring(host_oat, 0, 0, wait);
     free(image);
 }
 
@@ -3892,7 +3941,10 @@ static void aot_wanted(const char *pkg)
  * methods it interpreted or had compiled by the JIT, added to the profile its APK brings, in the file "....own" beside its code. Once the app has one it is compiled by it,
  * and its image made of those classes ("....used" is the copy its code was compiled by, whose sum the stamp says). Most of the classes an app's start makes are in no
  * profile of its APK's -- of Play Store's up to its first frame 1,034 of 1,217 --, and many an app brings none: then all its code is compiled as before, with an image now.
- * "....own.txt": the DEX files it is all of (apk_dex_id), how many starts were noted since the last compile by it, how long the file was before any was and that copy is.
+ * "....own.txt": the DEX files it is all of (apk_dex_id), how many starts were noted since the last compile by it, how long the file was before any was and that copy is, and how long
+ * "....ran" was as that compile laid the code by it.
+ * "....ran": the same without what the APK brought, which marks tens of thousands of methods as a start's: by this one the methods a start runs here lie beside each other in the code file
+ * (tools/android9-art/patch-art.py, "ranfirst"), and it reads their pages, not one in three of all.
  *
  * Noted are an app's first starts after such a compile, not all of them: ART goes through every class the app has for it, once twelve seconds after the start and then at
  * most once a minute while the JIT finds something new to compile. The app is said wanted, for Megler to compile it at its next look (aot_wanted), after the first start
@@ -3904,19 +3956,22 @@ static void aot_wanted(const char *pkg)
 #define OWN_PROFILE_WANTED() (mg_flag("art-own-profile"))
 #endif
 #define OWN_STARTS_AGAIN 5u                 /* starts noted after a compile by it, and then compared with what that had */
+#define OWN_STARTS_LAID 2u                  /* starts noted before code that is not laid by "....ran" yet is */
 #define OWN_STARTS_MOST 12u                 /* and not noted beyond these, compiled again or not */
-static char *g_own_profile;                 /* the guest's path of it, where this run is noted */
+static char *g_own_profile, *g_ran_profile; /* the guest's paths of it, where this run is noted, and of the one without the APK's */
 static char *g_gms_apk, *g_gms_splits_dir, *g_gsf_apk;   /* Google Play services' APKs, where the app has them in its process (mg_artvm_note_gms) */
 
 typedef struct own_profile {
     u64 dex;                                /* the DEX files it is of; 0: there is none */
     u32 starts, first;                      /* the starts noted since the last compile by it; how long the file was before any was */
     u64 size, used;                         /* how long it is, and how long what the code was compiled by was; 0: by none */
+    u64 ran, ran_used;                      /* how long "....ran" is, and was as the code was compiled by it */
+    bool laid;                              /* the code is laid by that (FIRST_PART in its stamp) */
 } own_profile;
 
 static void own_profile_gone(const char *host_oat)
 {
-    static const char *const ends[] = { "own", "own.txt", "used" };
+    static const char *const ends[] = { "own", "own.txt", "used", "ran" };
     size_t i;
     for (i = 0; i < MG_COUNT(ends); i++) {
         char *path = beside_oat(host_oat, ends[i]);
@@ -3931,7 +3986,7 @@ static void own_profile_look(const char *host_oat, u64 dex, own_profile *o)
     char *path = beside_oat(host_oat, "own.txt"), line[120];
     size_t n = 0;
     char *text = (char *)mg_file_read_all(path, &n);
-    unsigned long long of = 0, used = 0;
+    unsigned long long of = 0, used = 0, ran_used = 0;
     unsigned starts = 0, first = 0;
     mg_stat st;
     free(path);
@@ -3940,12 +3995,16 @@ static void own_profile_look(const char *host_oat, u64 dex, own_profile *o)
     snprintf(line, sizeof(line), "%.*s", (int)n, text);
     free(text);
     path = beside_oat(host_oat, "own");
-    if (sscanf(line, "dex %llx starts %u first %u used %llu", &of, &starts, &first, &used) == 4 && of == dex && mg_path_stat(path, &st, NULL)) {
+    if (sscanf(line, "dex %llx starts %u first %u used %llu ran %llu", &of, &starts, &first, &used, &ran_used) >= 4 && of == dex && mg_path_stat(path, &st, NULL)) {
         o->dex = dex;
         o->starts = starts;
         o->first = first;
         o->size = st.size;
         o->used = used;
+        free(path);
+        path = beside_oat(host_oat, "ran");
+        o->ran = mg_path_stat(path, &st, NULL) ? st.size : 0;
+        o->ran_used = ran_used;
     } else {
         own_profile_gone(host_oat);
     }
@@ -3955,7 +4014,8 @@ static void own_profile_look(const char *host_oat, u64 dex, own_profile *o)
 static void own_profile_say(const char *host_oat, const own_profile *o)
 {
     char *path = beside_oat(host_oat, "own.txt");
-    char *line = mg_sprintf("dex %016llx starts %u first %u used %llu\n", (unsigned long long)o->dex, (unsigned)o->starts, (unsigned)o->first, (unsigned long long)o->used);
+    char *line = mg_sprintf("dex %016llx starts %u first %u used %llu ran %llu\n", (unsigned long long)o->dex, (unsigned)o->starts, (unsigned)o->first, (unsigned long long)o->used,
+                            (unsigned long long)o->ran_used);
     mg_file_write_all(path, line, strlen(line));
     free(line);
     free(path);
@@ -3967,10 +4027,12 @@ static bool profile_is(const u8 *p, size_t n)
     return p && n > 17 && !memcmp(p, "pro\0" "010\0", 8) && n - 17 == ((size_t)p[13] | (size_t)p[14] << 8 | (size_t)p[15] << 16 | (size_t)p[16] << 24);
 }
 
-/* Whether what was noted is worth a compile: something was, and the code is by none of it, or by an eighth less after OWN_STARTS_AGAIN more starts. */
+/* Whether what was noted is worth a compile: something was, and the code is by none of it, or by an eighth less after OWN_STARTS_AGAIN more starts, or is not laid by what those ran. */
 static bool own_profile_ripe(const own_profile *o)
 {
-    return o->dex && o->size > o->first && (!o->used || (o->starts >= OWN_STARTS_AGAIN && o->size > o->used + o->used / 8));
+    if (!o->dex || o->size <= o->first) return false;
+    if (!o->used || (o->ran && !o->laid && o->starts >= OWN_STARTS_LAID)) return true;
+    return o->starts >= OWN_STARTS_AGAIN && (o->size > o->used + o->used / 8 || (o->laid && o->ran > o->ran_used + o->ran_used / 8));
 }
 
 /*
@@ -3992,6 +4054,7 @@ static u8 *own_profile_of(const char *host_oat, own_profile *o, bool here, bool 
         if (profile_is(data, *n) && *n > o->first && mg_file_write_all(used, data, *n)) {
             o->starts = 0;
             o->used = *n;
+            o->ran_used = o->ran;
             own_profile_say(host_oat, o);
         } else {
             free(data);
@@ -4027,11 +4090,20 @@ static void own_profile_ready(const char *pkg, const char *oat, const char *host
         free(brought);
         free(own);
     }
+    /* (One whose starts were noted by a Megler from before "....ran": anew, for that.) */
+    if (o->dex && o->used && !o->ran && !o->laid && o->starts >= OWN_STARTS_LAID) o->starts = 0;
     if (o->dex && o->starts < OWN_STARTS_MOST) {
         o->starts++;
         own_profile_say(host_oat, o);
         free(g_own_profile);
         g_own_profile = beside_oat(oat, "own");
+        {
+            char *ran = beside_oat(host_oat, "ran");
+            mg_stat st;
+            free(g_ran_profile);
+            g_ran_profile = mg_path_stat(ran, &st, NULL) || mg_file_write_all(ran, "", 0) ? beside_oat(oat, "ran") : NULL;
+            free(ran);
+        }
     }
 }
 
@@ -4048,15 +4120,17 @@ static void own_profile_failed(const char *host_oat, u64 dex)
 }
 
 /* ART is told to note what of the APK `apk` runs in the file `file` (paths of the guest's; the file is there). */
-static bool noted_into(const char *file, const char *apk)
+static bool noted_into(const char *file, const char *apk, const char *another)
 {
     mg_jvalue a[2], ret;
+    const u32 n = another ? 2 : 1;
     bool ok = false;
     memset(a, 0, sizeof(a));
     a[0].l = mg_artvm_new_string(file);
-    a[1].l = mg_artvm_new_array("[Ljava/lang/String;", 1);
-    if (a[0].l && a[1].l && a[1].l->u.oarr.len == 1) {
+    a[1].l = mg_artvm_new_array("[Ljava/lang/String;", n);
+    if (a[0].l && a[1].l && a[1].l->u.oarr.len == n) {
         a[1].l->u.oarr.v[0] = mg_artvm_new_string(apk);
+        if (another) a[1].l->u.oarr.v[1] = mg_artvm_new_string(another);
         ok = mg_artvm_call_static("dalvik/system/VMRuntime", "registerAppInfo", "(Ljava/lang/String;[Ljava/lang/String;)V", a, &ret);
     }
     mg_artvm_clear_pending();
@@ -4065,22 +4139,65 @@ static bool noted_into(const char *file, const char *apk)
 
 /*
  * What Google Play services run in this app's process noted too, for the profile Megler's package brings of theirs (brought_profile; tools/android9-art/class-profile.py --apk):
- * with the flag art-note-gms, into dalvik-cache/arm/gms.noted of the app's data, 45 seconds after the start -- as what the app itself runs is then.
+ * with the flag art-note-gms, into dalvik-cache/arm/gms.ran of the app's data, 45 seconds after the start -- as what the app itself runs is then: the methods that were called, and the
+ * classes of those.
  */
-#define GMS_NOTED "/data/dalvik-cache/arm/gms.noted"
+#define GMS_NOTED "/data/dalvik-cache/arm/gms.ran"
+#define GMS_PLACE "/system/priv-app/GmsCore/"
 static bool gms_noted_wanted(void) { return g_gms_apk && mg_flag("art-note-gms"); }
+
+/* And what of the boot class path and of Megler's framework runs, for the root's own code (tools/android9-art-image.sh): with the flag art-note-framework, into framework.ran there, as long after the start. */
+#define FRAMEWORK_NOTED "/data/dalvik-cache/arm/framework.ran"
+#define FRAMEWORK_PLACES "/system/framework/\n/system/megler-art/"
+#define FRAMEWORK_DEX "/system/megler-art/megler-framework.dex", "/system/megler-art/megler-framework-classes2.dex"
+static bool framework_noted_wanted(void) { return mg_flag("art-note-framework"); }
+
+/*
+ * And which methods of the app's compiled code are called, each as it is for the first time (tools/android9-art/patch-art.py, "firstcalls"): by itself the profile saver knows those alone that were interpreted.
+ * dex2oat lays a profile's methods beside each other in the code file; before, a start came to one or two in each page of it that it read. Said before ART is made. The flag art-no-first-calls: not.
+ */
+static void own_profile_calls(mg_lib *art)
+{
+    const mg_addr note = (mg_addr)mg_ld_sym(art, "MeglerNoteFirstCalls");
+    char *of;
+    if (!note || !(g_own_profile || gms_noted_wanted() || framework_noted_wanted()) || mg_flag("art-no-first-calls")) return;
+    of = mg_sprintf("/data/app/%s-1/%s%s", mg_fs_package(), gms_noted_wanted() ? "\n" GMS_PLACE : "", framework_noted_wanted() ? "\n" FRAMEWORK_PLACES : "");
+    MG_GFN(void (*)(const char *), note)(of);
+    free(of);
+}
+
+static void note_after_flag(const char *rest, void *user)
+{
+    const int ms = atoi(rest);
+    if (ms > 0) *(unsigned *)user = (unsigned)ms;
+}
+
+/* How long a start is said to take at the least: what it ran is noted then, if the app's first frame has come (mg_artvm_first_frame). The flag art-note-after-<ms>: for a test app whose run is a few seconds. */
+static unsigned start_takes_ms(void)
+{
+    unsigned ms = gms_noted_wanted() ? 45000 : 12000;
+    mg_flags_each("art-note-after-", note_after_flag, &ms);
+    return ms;
+}
 
 /* The app's class loader is made: ART is told of the app and of the file. */
 static void own_profile_begin(void)
 {
+    if (framework_noted_wanted()) {
+        /* (First of all: ART notes the boot class path with the first file it is told, -Xps-profile-boot-class-path.) */
+        char *host = mg_fs_host_path(FRAMEWORK_NOTED);
+        if (host && mg_file_write_all(host, "", 0) && noted_into(FRAMEWORK_NOTED, FRAMEWORK_DEX)) mg_info("art: what the framework runs in this app's process is noted (%s)", host);
+        free(host);
+    }
     if (g_own_profile) {
         char *apk = mg_sprintf("/data/app/%s-1/base.apk", mg_fs_package());
-        if (noted_into(g_own_profile, apk)) mg_info("art: what the app runs is noted for its next compile (%s)", g_own_profile);
+        if (noted_into(g_own_profile, apk, NULL)) mg_info("art: what the app runs is noted for its next compile (%s)", g_own_profile);
+        if (g_ran_profile) noted_into(g_ran_profile, apk, NULL);
         free(apk);
     }
     if (gms_noted_wanted()) {
         char *host = mg_fs_host_path(GMS_NOTED);
-        if (host && mg_file_write_all(host, "", 0) && noted_into(GMS_NOTED, "/system/priv-app/GmsCore/GmsCore.apk"))
+        if (host && mg_file_write_all(host, "", 0) && noted_into(GMS_NOTED, GMS_PLACE "GmsCore.apk", NULL))
             mg_info("art: what Google Play services run in this app's process is noted 45 s after its start (%s)", host);
         free(host);
     }
@@ -4141,6 +4258,8 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
     u64 dex_id = 0;
     own_profile own = { 0 };
     bool by_own = false, whole = false; /* compiled by the profile of its own runs here; that for its image of classes alone, the code all of it */
+    bool had_ran = false;               /* and there was one of what ran alone ("....ran") */
+    char first_part[96] = "";           /* where that lies in the code (FIRST_PART), for the stamp */
     bool base_kept = false;             /* its splits alone are others: the base's code stays, */
     u32 splits_kept = 0;                /* and that of these */
     char base_said[160] = "";
@@ -4239,6 +4358,7 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
             u8 *mine;
             snprintf(image_word, sizeof(image_word), " image %016llx", (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size));
             own_profile_look(host_oat, dex, &own);
+            own.laid = first_part_of((const char *)before, before_size, first_part, sizeof(first_part));
             mine = own_profile_of(host_oat, &own, here, !before || !has_text((const char *)before, before_size, image_word), &n);
             if (mine) {
                 by_own = true;
@@ -4345,7 +4465,7 @@ stamped:
                 mg_info("art: the compile of the app's splits was not over as its process ended: its base's code is taken, and that of the splits that were done; "
                         "Megler compiles the others at its next look");
                 mg_mmap_art_app(host_oat, oat);
-                app_code_bring(host_oat, false);
+                app_code_bring(host_oat, (const char *)before, before_size, false);
                 if (dex_id && level == MG_AOT_FULL && images && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, true);
                 snprintf(said, said_size, "%s", base_said);
                 result = MEGLER_COMPILED_ALREADY;
@@ -4372,7 +4492,7 @@ stamped:
             mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
             if (!only) {
                 mg_mmap_art_app(host_oat, oat);
-                app_code_bring(host_oat, false);
+                app_code_bring(host_oat, (const char *)before, before_size, false);
             }
             if (!only && dex_id && level == MG_AOT_FULL && images && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, true);
             snprintf(said, said_size, "%.*s", (int)tail_n > 2 ? (int)tail_n - 2 : 0, tail_n > 2 ? tail + 2 : "");
@@ -4407,7 +4527,7 @@ stamped:
                 mg_info("art: the app has other splits than it was compiled with: its base's code is taken, and that of the splits before them; "
                         "Megler compiles the others at its next look");
                 mg_mmap_art_app(host_oat, oat);
-                app_code_bring(host_oat, false);
+                app_code_bring(host_oat, (const char *)before, before_size, false);
                 if (dex_id && images && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, true);
                 snprintf(said, said_size, "%s", base_said);
                 result = MEGLER_COMPILED_ALREADY;
@@ -4431,7 +4551,7 @@ stamped:
             mg_info("art: the app's code: %.*s", (int)n, (const char *)before);
             mg_info("art: that is its first, quickened only: the app starts with it, and Megler compiles the whole at its next look");
             mg_mmap_art_app(host_oat, oat);
-            app_code_bring(host_oat, false);
+            app_code_bring(host_oat, (const char *)before, before_size, false);
             if (dex_id && images && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, false);
             snprintf(said, said_size, "%.*s", (int)(n > at + 2 ? n - at - 2 : 0), (const char *)before + at + 2);
             result = MEGLER_COMPILED_ALREADY;
@@ -4626,7 +4746,7 @@ stamped:
         mg_aot_watch_begin(pkg);
         free(verifier_said);
         verifier_said = verifier_words(rules, verified_sum, 0);
-        line = mg_sprintf("%s: %s%s\n", stamp, base_said, verifier_said);
+        line = mg_sprintf("%s: %s%s%s\n", stamp, base_said, verifier_said, first_part);
         mg_file_write_all(stamp_path, line, strlen(line));
         free(line);
         snprintf(said, said_size, "%s", base_said);
@@ -4721,6 +4841,15 @@ stamped:
         t0 = mg_time_monotonic_ns();
         image_gone(host_oat);
         files.image = profile_guest && images ? APP_IMAGE_AT : 0;
+        if (by_own) {
+            char *ran = beside_oat(host_oat, "ran");
+            size_t n = 0;
+            u8 *data = mg_file_read_all(ran, &n);
+            had_ran = profile_is(data, n);
+            if (had_ran && profile_guest && mg_ld_sym(lib, "gMeglerDex2oatTakesRan")) files.ran = beside_oat(oat, "ran");
+            free(data);
+            free(ran);
+        }
         rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd, &files);
         verified_done(host_oat);
         code_done(host_oat);
@@ -4737,12 +4866,20 @@ stamped:
         mg_stat oat_st;
         bool made = rc == 0 && mg_path_stat(host_oat, &oat_st, NULL) && oat_st.size > 0;
         char *line, *verified_now = verified_file(host_oat);
+        const mg_addr laid = files.ran && made ? (mg_addr)mg_ld_sym(lib, "gMeglerRanLaid") : 0;
+        static const u32 nowhere[4] = { 0, 0, 0, 0 };
         verified_sum = made ? mg_aot_vdex_sum(verified_now) : 0;
         free(verified_now);
         free(verifier_said);
         verifier_said = verifier_words(rules, verified_sum, 0);
-        line = mg_sprintf("%s: %s in %.1f s%s\n", stamp, made ? "compiled" : "dex2oat failed", (double)(mg_time_monotonic_ns() - t0) / 1e9,
-                          made ? verifier_said : ", run interpreted and by the JIT");
+        first_part[0] = 0;
+        if (had_ran && made) {
+            /* (Said where nothing of the code is laid so too: the code is not made again for that, own_profile_ripe.) */
+            const u32 *const at = laid ? (const u32 *)(uintptr_t)laid : nowhere;
+            snprintf(first_part, sizeof(first_part), FIRST_PART "%x-%x, %x-%x", (unsigned)at[0], (unsigned)at[1], (unsigned)at[2], (unsigned)at[3]);
+        }
+        line = mg_sprintf("%s: %s in %.1f s%s%s\n", stamp, made ? "compiled" : "dex2oat failed", (double)(mg_time_monotonic_ns() - t0) / 1e9,
+                          made ? verifier_said : ", run interpreted and by the JIT", first_part);
         /* (And the vdex's size where the DEX went into it as CompactDex: the addresses the app's DEX takes at its start now.) */
         char vdex_kb[64] = "";
         if (made && compact) {
@@ -4760,7 +4897,7 @@ stamped:
         else snprintf(said, said_size, "dex2oat failed (%d)", (int)rc);
         result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
         if (!made && by_own) own_profile_failed(host_oat, dex_id);
-        if (made && only && mg_compile_into_memory()) app_code_bring(host_oat, true);
+        if (made && only && mg_compile_into_memory()) app_code_bring(host_oat, first_part, strlen(first_part), true);
         /* (The flag art-keep-verified: of any app, for tools/android9-art-ready.sh.) */
         if (made && (gms_own_package(pkg) || mg_flag("art-keep-verified"))) {
             char *found = verified_file(host_oat);
@@ -4795,7 +4932,7 @@ stamped:
         if (!splits_kept) splits_forgotten(host_oat);
         if (suspended) mg_path_remove(now_path, NULL);     /* (nor is that one's split counted) */
         /* (Said before they begin, as the base's compile is: one the process ended during is known at the next start.) */
-        base_line = mg_sprintf("%s: %s; splits started", stamp, said);
+        base_line = mg_sprintf("%s: %s%s; splits started", stamp, said, first_part);
         mg_file_write_all(stamp_path, base_line, strlen(base_line));
         free(base_line);
         for (k = 0; k < P.nsplits; k++) {
@@ -4880,7 +5017,7 @@ stamped:
             char *line;
             free(verifier_said);
             verifier_said = verifier_words(rules, verified_sum, compiled && compiled == tried ? splits_sum(pkg, false) : 0);
-            line = mg_sprintf("%s: %s%s\n", stamp, said, verifier_said);
+            line = mg_sprintf("%s: %s%s%s\n", stamp, said, verifier_said, first_part);
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);
         }
@@ -5015,6 +5152,8 @@ static char *gms_done_dir(const char *dir)
     return NULL;
 }
 
+static char *g_gms_image;                   /* their image of classes, to be brought into memory after the app's own (create_vm) */
+
 void mg_artvm_gms_mount(void)
 {
     char *dir = gms_oat_dir(), *done = dir ? gms_done_dir(dir) : NULL;
@@ -5034,6 +5173,9 @@ void mg_artvm_gms_mount(void)
                 char *none = mg_sprintf("%s/none", done);
                 mg_fs_mount("/system/priv-app/GmsCore/oat/arm/GmsCore.art", none);
                 free(none);
+            } else if (mg_path_stat(image, &st, NULL)) {
+                free(g_gms_image);
+                g_gms_image = mg_strdup(image);
             }
             free(image);
             free(code);
@@ -5265,7 +5407,16 @@ static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char 
     if (profile_guest) {
         filter = "--compiler-filter=speed-profile";
         files.image = image;
-        mg_info("art: %s is compiled by its own profile (%u bytes)%s", location, (unsigned)profile_size, image ? ", its classes in an image" : "");
+        if (mg_ld_sym(lib, "gMeglerDex2oatTakesRan")) {
+            char *ran = brought_path(id, "ran");
+            if (ran) {
+                files.ran = mg_sprintf("/data/megler-aot/ran-%d", ++number);
+                mg_fs_mount(files.ran, ran);
+            }
+            free(ran);
+        }
+        mg_info("art: %s is compiled by its own profile (%u bytes)%s%s", location, (unsigned)profile_size, image ? ", its classes in an image" : "",
+                files.ran ? ", what runs of it in apps' processes laid first" : "");
     }
     dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(host_apk), filter));
     rc = dex2oat_one(entry, dex_file, location, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, false, plan, -1, &files);
@@ -5731,6 +5882,7 @@ static bool create_vm(void)
     }
     if (art) A.set_app_loader = (mg_addr)mg_ld_sym(art, "MeglerSetAppLoader");
     if (art) A.share_code = (mg_addr)mg_ld_sym(art, "MeglerShareCode");
+    if (art) A.first_frame = (mg_addr)mg_ld_sym(art, "MeglerFirstFrame");
     if (art) A.may_leave = (mg_addr)mg_ld_sym(art, "MeglerMayLeave");
     if (art) A.leave_wait = (mg_addr)mg_ld_sym(art, "MeglerLeaveWait");
     /*
@@ -5997,17 +6149,23 @@ static bool create_vm(void)
             mg_compile_only_done(compiled, said);
         }
         mg_aot_progress_end();
+        /* (Behind the app's own image and code, app_code_bring: ART reads it whole, when the app first asks for them.) */
+        if (g_gms_image) mg_file_bring(g_gms_image, 0, 0, false);
     }
-    /* What the app runs is noted this time (own_profile_ready): its classes twelve seconds after it starts, whether its code is compiled ahead of time or not. */
-    if (g_own_profile || gms_noted_wanted()) {
-        const char *const own[] = { "-Xjitsaveprofilinginfo", gms_noted_wanted() ? "-Xps-save-resolved-classes-delay-ms:45000" : "-Xps-save-resolved-classes-delay-ms:12000",
-                                    "-Xps-min-save-period-ms:60000", "-Xps-profile-aot-code" };
+    /* What the app runs is noted this time (own_profile_ready): its classes twelve seconds after it starts, whether its code is compiled ahead of time or not.
+       (start_takes_ms.) */
+    if (g_own_profile || gms_noted_wanted() || framework_noted_wanted()) {
+        static char after[64];
+        const char *const own[] = { "-Xjitsaveprofilinginfo", after, "-Xps-min-save-period-ms:60000", "-Xps-profile-aot-code", "-Xps-profile-boot-class-path" };
+        const size_t nown = MG_COUNT(own) - (framework_noted_wanted() ? 0 : 1);
         size_t k;
-        for (k = 0; k < MG_COUNT(own); k++) {
+        snprintf(after, sizeof(after), "-Xps-save-resolved-classes-delay-ms:%u", start_takes_ms());
+        for (k = 0; k < nown; k++) {
             options[n].option = own[k];
             options[n++].extra = NULL;
         }
         args.n = n;
+        own_profile_calls(art);
     }
     framework_images_mount();
     mg_info("art: starting ART: %s; %s", boot_path, class_path);
@@ -6124,6 +6282,7 @@ bool mg_artvm_add_app_library(const char *host_path) { (void)host_path; return f
 const char *mg_artvm_app_libraries(void) { return NULL; }
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope) { (void)loader; (void)scope; }
 void mg_artvm_share_code(bool on) { (void)on; }
+void mg_artvm_first_frame(void) { }
 void mg_artvm_may_leave(bool on) { (void)on; }
 bool mg_artvm_leave_wait(mg_jobj *e) { (void)e; return false; }
 bool mg_artvm_in_platform_native(void) { return false; }

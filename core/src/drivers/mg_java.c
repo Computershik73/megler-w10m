@@ -5362,7 +5362,12 @@ N(Native_frameMark)
         u64 took = now.wall - M.frame_started;
         meter_window *w[2];
         int i;
-        if (c->args[1].i > 0) mg_cpu_mark(MG_CPU_FIRST_FRAME);
+        if (c->args[1].i > 0) {
+            static bool told;
+            mg_cpu_mark(MG_CPU_FIRST_FRAME);
+            if (!told) mg_artvm_first_frame();
+            told = true;
+        }
         w[0] = &M.window;
         w[1] = &M.run;
         for (i = 0; i < 2; i++) {
