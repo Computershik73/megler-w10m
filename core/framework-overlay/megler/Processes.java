@@ -209,9 +209,20 @@ public final class Processes {
      * Why. Fennec (Firefox's Gecko) runs its GPU and content processes as services in processes of their own
      * (GeckoServiceChildProcess), and such a service calls System.exit(0) in its onDestroy, on the main thread: the whole
      * app ended with it as its first screen was left (issue #32).
+     *
+     * And called by Google Play services' own code, hosted here, it ends nothing either, as Process.killProcess does not: they
+     * end their process now and then to have it started again with new settings (their PhenotypeProcessReaper: "Killing process
+     * to refresh experiment configuration"), by killProcess and then exit, and that process is the app's, which closed with no
+     * word of why.
      */
     static void exiting(int status) {
         Scope s = scopeOf(dalvik.system.VMStack.getClosestUserClassLoader());
+        if (s == null && (MicroG.calledByHosted() || MicroG.calledByModule())) {
+            android.util.Log.w("Megler", "System.exit(" + status + "): Google Play services' own code ends their process to start them again; "
+                + "here that process is the app's, which goes on", new Throwable("asked here"));
+            runtimeGoesOn();
+            throw new Exited(GooglePackages.GMS, status);
+        }
         if (s == null) {
             try { Restarts.atExit(status); }
             catch (Throwable t) { android.util.Log.w("Megler", "the app ends; whether it is to be started again could not be told: " + t); }

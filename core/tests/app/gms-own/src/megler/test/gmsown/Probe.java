@@ -25,7 +25,8 @@ import com.google.android.gms.libs.identity.ClientIdentity;
  * answered.
  *
  * And, after that, who a provider of the hosting app's is told asks it when their code does (askTheApp); then what their daily
- * sync of keys asks of Android (keyStore), and an Error of a background task of theirs handed to the main thread (rethrown).
+ * sync of keys asks of Android (keyStore), an Error of a background task of theirs handed to the main thread (rethrown), and
+ * their process ended by themselves (reaped).
  */
 public class Probe extends Service {
     @Override
@@ -53,6 +54,7 @@ public class Probe extends Service {
             askTheApp();
             keyStore();
             rethrown();
+            reaped();
         }, "gms-own-probe");
         later.start();
         stopSelf(id);
@@ -115,6 +117,23 @@ public class Probe extends Service {
             @Override public void run() { throw new Error("rethrowing error from gms-own-probe", of); }
         });
         main.post(() -> Log.i("GmsOwnTest", "the main thread goes on after an Error of theirs"));
+    }
+
+    /*
+     * What their PhenotypeProcessReaper does when new experiment settings have come: their process ends itself, to be started
+     * again with them -- killProcess, and exit should that not have done it. The thread goes no further, and the app goes on.
+     */
+    private void reaped() {
+        final boolean[] on = new boolean[1];
+        Thread reaper = new Thread(() -> {
+            android.os.Process.killProcess(android.os.Process.myPid());
+            System.exit(0);
+            on[0] = true;
+        }, "gms-own-reaper");
+        reaper.start();
+        try { reaper.join(20000); } catch (InterruptedException e) { }
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> Log.i("GmsOwnTest", "the app goes on after their process ended itself; the thread that did "
+            + (reaper.isAlive() ? "still runs" : on[0] ? "went on" : "ended there")));
     }
 
     /** Whether the user has been asked in this process (Megler's framework, megler.Permissions.gmsAsked). */

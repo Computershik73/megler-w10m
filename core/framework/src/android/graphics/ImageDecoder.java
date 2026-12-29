@@ -259,6 +259,7 @@ public final class ImageDecoder implements AutoCloseable {
         BitmapFactory.Options decode = new BitmapFactory.Options();
         decode.inSampleSize = sample;
         decode.inPremultiplied = !d.mUnpremul;
+        if (d.mAlphaMask) decode.inPreferredConfig = Bitmap.Config.ALPHA_8;     // (a gray picture's brightness as a mask; any other is as it is: BitmapFactory.gray)
         Bitmap bm = BitmapFactory.decodeByteArray(b, 0, b.length, decode);
         if (bm == null) throw new DecodeException(DecodeException.SOURCE_MALFORMED_DATA, "Failed to decode the image", null, s);
         if (d.mOutPadding != null && bm.getNinePatchChunk() != null) {
@@ -285,7 +286,7 @@ public final class ImageDecoder implements AutoCloseable {
             bm = cropped;
         }
         if (d.mPost != null || d.mMutable) {
-            if (!bm.isMutable()) { Bitmap m = bm.copy(Bitmap.Config.ARGB_8888, true); bm.recycle(); bm = m; }
+            if (!bm.isMutable()) { Bitmap m = bm.copy(bm.getConfig() == Bitmap.Config.ALPHA_8 ? Bitmap.Config.ALPHA_8 : Bitmap.Config.ARGB_8888, true); bm.recycle(); bm = m; }
             if (d.mPost != null) {
                 final int now = d.mPost.onPostProcess(new Canvas(bm));
                 if (now == PixelFormat.TRANSLUCENT) bm.setHasAlpha(true);

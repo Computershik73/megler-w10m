@@ -266,6 +266,10 @@ final class Bitmaps {
                 if (alpha) rows[i++] = (byte) (colour >>> 24);
             }
         }
+        return png(w, h, 8, alpha ? 6 : 2, null, rows);
+    }
+    /* One of `depth` bits and the PNG's own number of a kind (0: gray), its rows as they are, each with its filter's byte first; `clear` its tRNS chunk, or null. */
+    private static byte[] png(int w, int h, int depth, int kind, byte[] clear, byte[] rows) throws java.io.IOException {
         Deflater z = new Deflater();
         z.setInput(rows);
         z.finish();
@@ -277,8 +281,9 @@ final class Bitmaps {
         DataOutputStream d = new DataOutputStream(head);
         d.writeInt(w);
         d.writeInt(h);
-        d.write(new byte[] { 8, (byte) (alpha ? 6 : 2), 0, 0, 0 });
+        d.write(new byte[] { (byte) depth, (byte) kind, 0, 0, 0 });
         chunk(out, "IHDR", head.toByteArray(), 13);
+        if (clear != null) chunk(out, "tRNS", clear, clear.length);
         chunk(out, "IDAT", packed, n);
         chunk(out, "IEND", packed, 0);
         return out.toByteArray();
@@ -326,5 +331,53 @@ final class Bitmaps {
         is(bad, "one of an ImageDecoder to be drawn into", true, b.isMutable());
         new Canvas(b).drawColor(GREEN);
         is(bad, "that one drawn into", hex(GREEN), hex(b.getPixel(0, 0)));
+        masks(bad);
+    }
+
+    /* A JPEG of one component, 16x8: white on its left, black on its right. */
+    private static final String GRAY_JPEG = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAIBAQEBAQIBAQECAgICAgQDAgICAgUEBAMEBgUGBgYFBgYGBwkIBgcJBwYGCAsICQoKCgoKBggLDAsKDAkKCgr/"
+        + "wAALCAAIABABAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0"
+        + "NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEB"
+        + "AAA/AP38r+AOv//Z";
+
+    /*
+     * A gray picture asked for as ALPHA_8 is a mask on Android, its brightness the alpha: WhatsApp's icons are PNGs of 4 bits of gray asked for so and coloured by a
+     * filter, and were squares of the colour. Of another picture nothing changes, and of a gray one that is not asked for so.
+     */
+    private static void masks(StringBuilder bad) throws Exception {
+        byte[] rows = new byte[5 * 4];                                /* 8 x 4 of 4 bits: four white, two of 0x88, two black */
+        for (int y = 0; y < 4; y++) { rows[y * 5 + 1] = rows[y * 5 + 2] = (byte) 0xFF; rows[y * 5 + 3] = (byte) 0x88; }
+        byte[] gray = png(8, 4, 4, 0, null, rows), clear = png(8, 4, 4, 0, new byte[] { 0, 0 }, rows), colour = png(8, 4, false, BLUE), jpeg = android.util.Base64.decode(GRAY_JPEG, 0);
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inDensity = 160;
+        Bitmap b = BitmapFactory.decodeByteArray(gray, 0, gray.length, o);
+        is(bad, "a gray picture", "8x4 ARGB_8888 160 opaque fixed ffffffff ff888888 ff000000", say(b) + " " + hex(b.getPixel(0, 0)) + " " + hex(b.getPixel(4, 1)) + " " + hex(b.getPixel(7, 3)));
+        o.inPreferredConfig = ALPHA;
+        b = BitmapFactory.decodeByteArray(gray, 0, gray.length, o);
+        is(bad, "a gray picture asked for as a mask", "8x4 ALPHA_8 160 alpha fixed ALPHA_8 ff000000 88000000 " + hex(0),
+            say(b) + " " + o.outConfig + " " + hex(b.getPixel(0, 0)) + " " + hex(b.getPixel(4, 1)) + " " + hex(b.getPixel(7, 3)));
+        Bitmap seen = Bitmap.createBitmap(8, 4, ARGB);
+        android.graphics.Paint tint = new android.graphics.Paint();
+        tint.setColorFilter(new android.graphics.PorterDuffColorFilter(GREEN, android.graphics.PorterDuff.Mode.SRC_IN));
+        new Canvas(seen).drawBitmap(b, 0, 0, tint);
+        is(bad, "that mask coloured", hex(GREEN) + " " + hex(0), hex(seen.getPixel(1, 1)) + " " + hex(seen.getPixel(7, 1)));
+        is(bad, "a gray picture with a clear colour", "8x4 ARGB_8888 160 alpha fixed", say(BitmapFactory.decodeByteArray(clear, 0, clear.length, o)));
+        is(bad, "a coloured one", "8x4 ARGB_8888 160 opaque fixed", say(BitmapFactory.decodeByteArray(colour, 0, colour.length, o)));
+        b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
+        /* (A shell that decodes no JPEG, as the tests' own: its header says what it would be.) */
+        if (b != null) is(bad, "a gray JPEG", "16x8 ALPHA_8 160 alpha fixed true true", say(b) + " " + (b.getPixel(1, 4) >>> 24 > 200) + " " + (b.getPixel(14, 4) >>> 24 < 50));
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
+        is(bad, "a gray JPEG's bounds", "ALPHA_8", "" + o.outConfig);
+        BitmapFactory.decodeByteArray(gray, 0, gray.length, o);
+        is(bad, "a mask's bounds", "8x4 ALPHA_8", o.outWidth + "x" + o.outHeight + " " + o.outConfig);
+        o = new BitmapFactory.Options();
+        o.inPreferredConfig = ALPHA;
+        o.inDensity = 160;
+        o.inTargetDensity = 320;
+        b = BitmapFactory.decodeByteArray(gray, 0, gray.length, o);
+        is(bad, "a mask made larger for the screen", "16x8 ALPHA_8 320 alpha fixed ff000000 " + hex(0), say(b) + " " + hex(b.getPixel(2, 2)) + " " + hex(b.getPixel(15, 7)));
+        b = ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(gray)), (d, i, from) -> { d.setDecodeAsAlphaMaskEnabled(true); d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE); });
+        is(bad, "a mask of an ImageDecoder", "8x4 ALPHA_8 ff000000 " + hex(0), b.getWidth() + "x" + b.getHeight() + " " + b.getConfig() + " " + hex(b.getPixel(0, 0)) + " " + hex(b.getPixel(7, 0)));
     }
 }
