@@ -627,9 +627,42 @@ public final class ResInflate {
     }
 
     // =============================================================== fonts
+    /* A family that is no file of the app's but another app's to give (android:fontProviderAuthority and the rest: Google's fonts, by Google Play services),
+       asked for as FontResourcesParser and Typeface.createFromResources do: one of the system's by its name where the family names one, else the provider's,
+       waited for half a second and there the next time, the usual font until then. Null for a family that names no provider. */
+    private static Typeface ofProvider(Resources r, AttributeSet set) {
+        final TypedArray a = r.obtainAttributes(set, android.R.styleable.FontFamily);
+        final String authority = a.getString(android.R.styleable.FontFamily_fontProviderAuthority), owner = a.getString(android.R.styleable.FontFamily_fontProviderPackage),
+            query = a.getString(android.R.styleable.FontFamily_fontProviderQuery), system = a.getString(android.R.styleable.FontFamily_fontProviderSystemFontFamily);
+        final int certificates = a.getResourceId(android.R.styleable.FontFamily_fontProviderCerts, 0);
+        a.recycle();
+        if (authority == null || owner == null || query == null) return null;
+        if (system != null) {
+            final Typeface t = Typeface.create(system, Typeface.NORMAL);
+            if (t != null && t != Typeface.DEFAULT) return t;
+        }
+        final java.util.List<java.util.List<byte[]>> trusted = new java.util.ArrayList<>();
+        if (certificates != 0) {
+            final TypedArray of = r.obtainTypedArray(certificates);
+            final boolean sets = of.length() > 0 && of.getResourceId(0, 0) != 0;   // (an array of arrays, or one set alone)
+            for (int i = 0; i < (sets ? of.length() : 1); i++) {
+                final java.util.List<byte[]> one = new java.util.ArrayList<>();
+                for (String c : r.getStringArray(sets ? of.getResourceId(i, 0) : certificates)) one.add(android.util.Base64.decode(c, android.util.Base64.DEFAULT));
+                trusted.add(one);
+            }
+            of.recycle();
+        }
+        final android.content.Context app = AppRunner.application();
+        if (app == null) return Typeface.DEFAULT;
+        android.provider.FontsContract.setApplicationContextForResources(app);
+        final Typeface t = android.provider.FontsContract.getFontSync(new android.provider.FontRequest(authority, owner, query, trusted));
+        return t == null ? Typeface.DEFAULT : t;
+    }
     public static Typeface fontFamily(Resources r, XmlPullParser p) {
         try {
             toStart(p);
+            final Typeface asked = ofProvider(r, as(p));
+            if (asked != null) return asked;
             /* Every file of the family with its style; it is the one nearest to a regular one until a bold or an italic is asked for (Typeface.Part). */
             final java.util.ArrayList<Typeface.Part> all = new java.util.ArrayList<>();
             int depth = p.getDepth() + 1, tt;

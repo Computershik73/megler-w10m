@@ -3419,6 +3419,13 @@ public class Main extends Activity {
         step("own-fonts-axes", () -> (detail = OwnFonts.axes(this)).equals(OwnFonts.AXES));
         step("own-fonts-views", () -> (detail = OwnFonts.views(this)).equals(OwnFonts.VIEWS));
         step("own-fonts-mapped", () -> (detail = OwnFonts.mapped(this)).equals(OwnFonts.MAPPED));
+        // (A font another app is to give, which is not here: at once, and the usual one.)
+        step("fonts-of-a-provider", () -> {
+            final long began = android.os.SystemClock.uptimeMillis();
+            android.graphics.Typeface given = getResources().getFont(R.font.given_nobody);
+            detail = given + " in " + (android.os.SystemClock.uptimeMillis() - began) + " ms";
+            return given == android.graphics.Typeface.DEFAULT && android.os.SystemClock.uptimeMillis() - began < 400;
+        });
         step("movie", () -> (detail = Pictures.movie()).equals(Pictures.movieWanted()));
         step("pdf-pages", () -> (detail = Pictures.pages(this)).equals(Pictures.PAGES));
         step("pdfium", () -> (detail = Pictures.pdfium(this)).equals(Pictures.PDFIUM) || detail.equals("not here"));
