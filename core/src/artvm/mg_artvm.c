@@ -3412,9 +3412,16 @@ static void aot_files_free(aot_files *f)
 #else
 #define APP_IMAGE_WANTED() (mg_flag("art-app-image"))
 #endif
-#define APP_IMAGE_AT 0x40000000u
+/* (Under qemu-arm the first of them has the C library's own mappings: with the flag art-images-high both are made for, and so opened at, addresses that nothing else has there. For measures on a PC, as they
+   are at their places on a phone.) */
+#if defined(__linux__)
+#define IMAGES_UP() (mg_flag("art-images-high") ? 0x60000000u : 0u)
+#else
+#define IMAGES_UP() 0u
+#endif
+#define APP_IMAGE_AT (0x40000000u + IMAGES_UP())
 /* And that of Google Play services' code in every app, below the framework's images. */
-#define GMS_IMAGE_AT MG_GMS_IMAGE_AT
+#define GMS_IMAGE_AT (MG_GMS_IMAGE_AT + IMAGES_UP())
 
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
                        const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
