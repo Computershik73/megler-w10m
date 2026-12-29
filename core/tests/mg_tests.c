@@ -1032,7 +1032,7 @@ static void test_thread_doing(void)
 #if MG_HOST_WINDOWS
     se_probe p;
     char asleep[300] = "", busy[300] = "";
-    u64 ran[3] = { 0 }, waited[3] = { 0 };
+    u64 ran[3] = { 0 }, waited[3] = { 0 }, from, took;
     u32 id;
     mg_thread *t;
     say("what a thread does now, and what it has run and waited");
@@ -1045,12 +1045,18 @@ static void test_thread_doing(void)
     CHECK(mg_thread_doing(id, asleep, sizeof(asleep)) && mg_thread_spent(id, &ran[0], &waited[0]));
     while (!p.there) mg_sleep_ns(1000000ull);
     CHECK(mg_thread_spent(id, &ran[1], &waited[1]));
-    mg_sleep_ns(100000000ull);
+    /* (Till it has had 40 ms of a processor: under a loaded one a tenth of a second is not enough for that.) */
+    from = mg_time_monotonic_ns();
+    do {
+        mg_sleep_ns(20000000ull);
+        CHECK(mg_thread_spent(id, &ran[2], &waited[2]));
+        took = mg_time_monotonic_ns() - from;
+    } while (ran[2] - ran[1] < 40000000ull && took < 10000000000ull);
     CHECK(mg_thread_doing(id, busy, sizeof(busy)) && mg_thread_spent(id, &ran[2], &waited[2]));
     mg_atomic_xchg(&p.go, 1);
     mg_thread_join(t);
     say("  asleep: %s; it had waited %.0f ms, and ran %.0f", asleep, (double)waited[0] / 1e6, (double)ran[0] / 1e6);
-    say("  busy: %s; in %.0f ms and more it ran %.0f, and waited %.0f", busy, 100.0, (double)(ran[2] - ran[1]) / 1e6, (double)(waited[2] - waited[1]) / 1e6);
+    say("  busy: %s; in %.0f ms and more it ran %.0f, and waited %.0f", busy, (double)took / 1e6, (double)(ran[2] - ran[1]) / 1e6, (double)(waited[2] - waited[1]) / 1e6);
     CHECK(strstr(asleep, "in a sleep") != NULL && strstr(busy, "in no wait of the layer's") != NULL && strstr(busy, "priority 0") != NULL);
     CHECK(waited[0] >= 20000000ull && waited[1] >= 110000000ull && waited[2] == waited[1]);
     CHECK(ran[2] - ran[1] >= 40000000ull);
@@ -11987,7 +11993,7 @@ static void test_libc_odds(void)
         typedef int (*rlimit64_fn)(int, u64 *);
         rlimit64_fn get64 = (rlimit64_fn)mg_bionic_find("getrlimit64");
         u64 lim[2] = { 7, 7 };
-        CHECK(get64 && get64(7, lim) == 0 && lim[0] == 1024 && lim[1] == 1024);
+        CHECK(get64 && get64(7, lim) == 0 && lim[0] == MG_MAX_FDS && lim[1] == MG_MAX_FDS);
         CHECK(get64 && get64(9, lim) == 0 && lim[0] == ~(u64)0 && lim[1] == ~(u64)0);
     }
     /*
@@ -12016,7 +12022,7 @@ static void test_libc_odds(void)
             *errno_() = 0;
             CHECK(get64(6, page + 64) == -1 && *errno_() == 14);
             CHECK(page[0] == 0x5A && page[64] == 0x5A && page[4095] == 0x5A);
-            CHECK(mprotect_(page, 4096, 3) == 0 && get(7, page) == 0 && ((u32 *)page)[0] == 1024);
+            CHECK(mprotect_(page, 4096, 3) == 0 && get(7, page) == 0 && ((u32 *)page)[0] == MG_MAX_FDS);
             munmap_(page, 4096);
         }
     }

@@ -236,8 +236,13 @@ final class Small {
     /* How many of the process's descriptors are open on the file. */
     private static int openOn(java.io.File f) {
         int n = 0;
-        for (int i = 0; i < 1024; i++) try { if (android.system.Os.readlink("/proc/self/fd/" + i).endsWith("/" + f.getName())) n++; } catch (android.system.ErrnoException e) { }
+        for (String i : new java.io.File("/proc/self/fd").list()) try { if (android.system.Os.readlink("/proc/self/fd/" + i).endsWith("/" + f.getName())) n++; } catch (android.system.ErrnoException e) { }
         return n;
+    }
+    /* The same, once they are `so` many: the finalizers' thread closes what nobody read, and on a loaded machine the collections are over before it has. */
+    private static int openOn(java.io.File f, int so) throws InterruptedException {
+        for (int i = 0; i < 60 && openOn(f) != so; i++) collected();
+        return openOn(f);
     }
     private static void collected() throws InterruptedException { for (int i = 0; i < 4; i++) { System.gc(); System.runFinalization(); Thread.sleep(20); } }
     private interface Into { void write(android.os.Parcel p) throws Exception; }
@@ -293,7 +298,7 @@ final class Small {
             } catch (Exception e) { is = e.toString(); }
             if (!"0123456789".equals(is)) said.append(i).append(": ").append(is).append("; ");
         }
-        said.append(got.size()).append(' ').append(numbers.size()).append(' ').append(openOn(f));
+        said.append(got.size()).append(' ').append(numbers.size()).append(' ').append(openOn(f, 9));
         for (ParcelFileDescriptor d : got) if (d != null) d.close();
         said.append(' ').append(openOn(f));
         // Nobody read them: gone with the parcel, and with one that was only dropped.
@@ -304,7 +309,7 @@ final class Small {
             t.join();   // (and nothing of its stack is left to hold the last)
         }
         collected();
-        said.append(' ').append(openOn(f));
+        said.append(' ').append(openOn(f, 0));
         f.delete();
         return said.toString();
     }
