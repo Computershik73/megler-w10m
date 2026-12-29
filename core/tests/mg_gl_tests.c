@@ -1786,7 +1786,10 @@ static void test_blackberry_fence(void)
     CHECK(g_fenced.fence != NULL && g_fenced.done);
     CHECK_HEX((u32)g_fenced.answer, 0x30F6);
     CHECK(g_fenced.waited_ns < 1000000000ull);
+#if MG_GUEST_CODE
+    /* (No thunks, no turns in a build whose convention is not Android's: test_turns.) */
     CHECK(after.overlaps == before.overlaps && after.stale == before.stale);
+#endif
     say("  the wait took %.1f ms and answered 0x%x", (double)g_fenced.waited_ns / 1e6, (unsigned)g_fenced.answer);
     if (g_fenced.fence) {
         /* (Open now: asked without waiting, it says so.) */
