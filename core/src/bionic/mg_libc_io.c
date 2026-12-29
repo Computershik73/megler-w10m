@@ -2951,12 +2951,16 @@ static int g_open(const char *path, int flags, int mode)
             if (flags & G_O_TRUNC) hf |= MG_O_TRUNC;
             if (flags & G_O_APPEND) hf |= MG_O_APPEND;
             if (!acc && (flags & G_O_TRUNC)) {
-                /* (Read only, and emptied all the same: Linux's O_TRUNC asks for no write access. Windows' does, so by an open of its own first.) */
-                mg_file *cut = mg_file_open(h, (hf & ~MG_O_READ) | MG_O_WRITE, &err);
+                /*
+                 * Read only, and emptied all the same: Linux's O_TRUNC goes with any access, where the file may be written.
+                 * Windows' asks for the access too, so by an open of its own first.
+                 */
+                mg_file *cut = read_only ? NULL : mg_file_open(h, (hf & ~MG_O_READ) | MG_O_WRITE, &err);
+                if (read_only) err = MG_E_ACCESS;
                 if (cut) mg_file_close(cut);
-                hf = MG_O_READ;
+                hf = cut ? MG_O_READ : 0;
             }
-            o->file = mg_file_open(h, hf, &err);
+            o->file = hf ? mg_file_open(h, hf, &err) : NULL;
             if (o->file) {
                 o->type = OBJ_FILE;
                 o->ino = file_ino(h);
@@ -2984,11 +2988,11 @@ static int g_open(const char *path, int flags, int mode)
             mg_set_errno(why);
             return -1;
         }
-        if ((flags & G_O_TRUNC) && acc && existed && o->type == OBJ_FILE && mg_mem_file_copies()) mg_mem_file_cut(o);
+        if ((flags & G_O_TRUNC) && existed && o->type == OBJ_FILE && mg_mem_file_copies()) mg_mem_file_cut(o);
         /* What its watches and its directory's are told (inotify, below): a file made, one emptied by O_TRUNC, the open. */
         if (g_ino_watches) {
             if (o->type == OBJ_FILE && (flags & G_O_CREAT) && !existed) ino_path(g, G_IN_CREATE, 0, false);
-            else if (o->type == OBJ_FILE && (flags & G_O_TRUNC) && acc) ino_path(g, G_IN_MODIFY, 0, false);
+            else if (o->type == OBJ_FILE && (flags & G_O_TRUNC)) ino_path(g, G_IN_MODIFY, 0, false);
             ino_path(g, G_IN_OPEN, 0, o->type == OBJ_DIRFD);
         }
     }
