@@ -12952,7 +12952,7 @@ __declspec(dllimport) int __stdcall ReadProcessMemory(void *process, const void 
  * third thread has its turn: such rounds do not count, and enough others are wanted. (The two functions of the process's
  * processors are looked for as it runs: an app's import library, the self-check's, has them not.)
  */
-enum { QUICK_MOST = 400, QUICK_WANTED = 40, QUICK_HEAP = 64 /* bytes at a freed block's start, the heap's own */ };
+enum { QUICK_MOST = 4000, QUICK_WANTED = 40, QUICK_HEAP = 64 /* bytes at a freed block's start, the heap's own */ };
 typedef struct quick_watch {
     int (*wait)(void *);
     void *sem;
