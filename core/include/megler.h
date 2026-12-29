@@ -1759,6 +1759,13 @@ typedef struct megler_gfx_host {
     void (MEGLER_CB *save_layer_paint)(void *user, void *canvas, const float *bounds, const megler_gfx_paint *paint);
     /* Optional: how many of a run's glyphs would be the box that stands for one that no font has (see TEXT above). */
     int (MEGLER_CB *text_missing)(void *user, const uint16_t *text, int count, const megler_gfx_paint *paint, void *typeface);
+    /* Optional: a new canvas over `pixels` that takes over `from`'s current GPU picture of that same bitmap (where `from`
+       has no open layers), leaving `from` at rest without a GPU readback or re-upload. NULL when not supported or when
+       `from` cannot hand its picture over; the core then settles the bitmap and calls canvas_new. */
+    void *(MEGLER_CB *canvas_from)(void *user, void *pixels, int width, int height, int stride, void *from);
+    /* Optional: `canvas`'s picture is in memory (or stale behind memory) and no layer is open, so any private GPU target
+       it holds may be returned to the pool until the canvas draws again. */
+    void (MEGLER_CB *canvas_rest)(void *user, void *canvas);
 } megler_gfx_host;
 
 /*

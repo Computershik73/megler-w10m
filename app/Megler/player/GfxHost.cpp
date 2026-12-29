@@ -1178,10 +1178,24 @@ bool gpuFailed(const char* what, HRESULT hr, const GpuDevice* on = nullptr) {
     return false;
 }
 
+/// Whether the machine has 1.5 GB of physical RAM or less (1 GB Windows 10 Mobile phones with a 390 MB app commit limit):
+/// Direct2D's and GfxHost's texture caches are sized to 16 MB / 16 MB / 6 MB instead of 48 MB / 48 MB / 12 MB so cached
+/// GPU textures do not push heavy apps over the UWP commit cap.
+bool lowMemoryDevice() {
+    static const bool low = [] {
+        MEMORYSTATUSEX ms = {};
+        ms.dwLength = sizeof(ms);
+        return GlobalMemoryStatusEx(&ms) && ms.ullTotalPhys > 0 && ms.ullTotalPhys <= (1536ull << 20);
+    }();
+    return low;
+}
+
 /// How many bytes of target bitmaps (and the bitmaps read-backs go through)
 /// of canvases that are gone are kept for the next ones: a few windows'
 /// worth, which is what an app makes again and again.
 constexpr uint64_t freeBitmapBytes = 12ull << 20;
+inline uint64_t defaultFreeBitmapBytes() { return lowMemoryDevice() ? (8ull << 20) : freeBitmapBytes; }
+inline uint64_t defaultD2dTextureBytes() { return lowMemoryDevice() ? (16ull << 20) : (48ull << 20); }
 
 /// A bitmap on the graphics processor of this size, B, G, R, A premultiplied,
 /// with these options, on the device `d`: a target, one the processor's
@@ -1232,13 +1246,15 @@ void giveBitmap(Ref<ID2D1Bitmap1>&& bitmap, bool readable, const GpuDevice* d) {
     if (!bitmap || !gpuCurrent(d)) return;
     const D2D1_SIZE_U size = bitmap->GetPixelSize();
     const uint64_t bytes = uint64_t(size.width) * size.height * 4;
-    if (bytes > freeBitmapBytes / 2) return;
+    const uint64_t limit = defaultFreeBitmapBytes();
+    const uint64_t maxSingle = lowMemoryDevice() ? (6ull << 20) : (limit / 2);
+    if (bytes > maxSingle) return;
     std::lock_guard<std::mutex> lock(s.gpuMutex);
     // (None kept while the addresses run short: gpuTrimForAddresses.)
     if (s.freeDev != d || s.trimmed) return;
     (readable ? s.freeReadables : s.freeTargets).push_back(std::move(bitmap));
     s.freeBytes += bytes;
-    while (s.freeBytes > freeBitmapBytes) {
+    while (s.freeBytes > limit) {
         std::vector<Ref<ID2D1Bitmap1>>& from = s.freeTargets.empty() ? s.freeReadables : s.freeReadables.empty() ? s.freeTargets
                                                 : s.freeTargets.size() >= s.freeReadables.size() ? s.freeTargets : s.freeReadables;
         const D2D1_SIZE_U gone = from.front()->GetPixelSize();
@@ -1649,6 +1665,7 @@ struct Surface {
         const D2D1_RECT_U part = D2D1::RectU(UINT32(box.l - ox), UINT32(box.t - oy), UINT32(box.r - ox), UINT32(box.b - oy));
         HRESULT hr = readable->CopyFromBitmap(&at, gpu.get(), &part);
         if (FAILED(hr)) {
+            giveBitmap(std::move(readable), true, gc->dev);
             gpuFailed("ID2D1Bitmap::CopyFromBitmap", hr, gc->dev);
             return false;
         }
@@ -1656,6 +1673,7 @@ struct Surface {
         D2D1_MAPPED_RECT mapped = {};
         hr = readable->Map(D2D1_MAP_OPTIONS_READ, &mapped);
         if (FAILED(hr) || !mapped.bits) {
+            giveBitmap(std::move(readable), true, gc->dev);
             gpuFailed("ID2D1Bitmap1::Map", hr, gc->dev);
             return false;
         }
@@ -1663,6 +1681,7 @@ struct Surface {
         for (int y = box.t; y < box.b; y++)
             memcpy(row(y) + (box.l - ox), mapped.bits + size_t(y - oy) * mapped.pitch + size_t(box.l - ox) * 4, bytes);
         readable->Unmap();
+        giveBitmap(std::move(readable), true, gc->dev);
         return true;
     }
 
@@ -2323,6 +2342,29 @@ struct Canvas {
         gc = nullptr;
     }
 
+    /// Return the canvas's GPU target and context to the pool once its GPU picture is no longer ahead of memory and no
+    /// layer is open; the next drawing call on this canvas re-enters the GPU via canvasOf().
+    void sleepGpu() {
+        if (!gc || !base.gpuAhead.empty()) return;
+        for (const Level& level : levels)
+            if (level.isLayer) return;
+        wantsGpu = true;
+        triedDev = nullptr;
+        for (Changing& c : changing) c = Changing();
+        for (Surface& s : work) {
+            s.unbind();
+            s.forgetGpu();
+        }
+        base.giveBackGpu();
+        base.px = memory;
+        base.w = memoryW;
+        base.h = memoryH;
+        base.stride = memoryStride;
+        base.ox = base.oy = 0;
+        giveContext(gc);
+        gc = nullptr;
+    }
+
     /// Drawn on the graphics processor from here on, with the device `d`: a
     /// context and a target bitmap of the canvas's size, the memory going up
     /// before the first drawing that does not replace it (as canvas_new makes
@@ -2424,14 +2466,14 @@ struct Canvas {
 /// A lost device made again, if it is time to (GfxHost.h, "A lost device"); by one thread, the others drawing in memory meanwhile.
 void maybeRecover();
 
-Canvas* canvasOf(void* handle) {
+Canvas* canvasOf(void* handle, bool wakeGpu = true) {
     Canvas* c = static_cast<Canvas*>(handle);
     if (!c || c->magic != canvasMagic) return nullptr;
     // (Every call on a canvas comes through here, on the thread that draws it: the place to leave a lost device, and to come
     // back to the graphics processor once another is made -- at a call with no layer open, which would have to move too.)
     maybeRecover();
     if (c->gc && !gpuCurrent(c->gc->dev)) c->leaveGpu();
-    if (!c->gc && c->wantsGpu && !gpuGone()) {
+    if (wakeGpu && !c->gc && c->wantsGpu && !gpuGone()) {
         GpuDevice* d = gpuDev();
         bool layer = false;
         for (const Level& level : c->levels) layer = layer || level.isLayer;
@@ -3944,10 +3986,79 @@ void* canvasNew(void*, void* pixels, int width, int height, int stride) {
     return cv;
 }
 
+void* canvasFrom(void*, void* pixels, int width, int height, int stride, void* fromHandle) {
+    Canvas* cv = nullptr;
+    guarded("canvas_from", [&] {
+        if (!started() || !pixels || width <= 0 || height <= 0 || stride < width * 4) return;
+        Canvas* from = canvasOf(fromHandle, false);
+        if (!from || !from->gc || !from->base.gpu || !gpuCurrent(from->gc->dev)) return;
+        if (from->memory != static_cast<uint8_t*>(pixels) || from->memoryW != width || from->memoryH != height ||
+            from->memoryStride != stride)
+            return;
+        for (const Level& level : from->levels)
+            if (level.isLayer) return;
+        from->base.detach();
+        for (Surface& s : from->work) {
+            s.unbind();
+            s.forgetGpu();
+        }
+        std::unique_ptr<Canvas> made(new Canvas());
+        made->memory = static_cast<uint8_t*>(pixels);
+        made->memoryW = width;
+        made->memoryH = height;
+        made->memoryStride = stride;
+        made->triedDev = from->triedDev;
+        made->gc = from->gc;
+        from->gc = nullptr;
+
+        made->base.px = made->memory;
+        made->base.w = width;
+        made->base.h = height;
+        made->base.stride = stride;
+        made->base.ox = 0;
+        made->base.oy = 0;
+        made->base.gc = made->gc;
+        made->base.gpu = std::move(from->base.gpu);
+        made->base.readPin = std::move(from->base.readPin);
+        made->base.readable = std::move(from->base.readable);
+        made->base.gpuAhead = from->base.gpuAhead;
+        made->base.memAhead = from->base.memAhead;
+        made->base.window = from->base.window;
+        made->base.drawnIn = from->base.drawnIn;
+        made->base.rt = Ref<ID2D1RenderTarget>(made->gc->dc);
+        made->base.brush = made->gc->brush;
+        made->base.second = made->gc->second;
+        for (int i = 0; i < Canvas::changings; i++) made->changing[i] = std::move(from->changing[i]);
+        made->changingClock = from->changingClock;
+
+        from->base.forgetGpu();
+        from->base.px = from->memory;
+        from->base.w = width;
+        from->base.h = height;
+        from->base.stride = stride;
+        from->base.ox = from->base.oy = 0;
+        from->wantsGpu = true;
+        from->triedDev = nullptr;
+
+        made->levels.emplace_back();
+        made->levels[0].clip.box = made->base.bounds();
+        touchClip(made->levels[0].clip);
+        ++G().canvases;
+        cv = made.release();
+    });
+    return cv;
+}
+
+void canvasRest(void*, void* canvas) {
+    Canvas* cv = canvasOf(canvas, false);
+    if (!cv || !cv->gc) return;
+    guarded("canvas_rest", [&] { cv->sleepGpu(); });
+}
+
 void restoreLevel(Canvas& cv);
 
 void releaseCanvas(void* canvas, bool preserveMemory) {
-    Canvas* cv = canvasOf(canvas);
+    Canvas* cv = canvasOf(canvas, false);
     if (!cv) return;
     guarded("canvas_free", [&] {
         // (Every save has been restored by now, and the canvas flushed: megler.h. Should one not have been, its layers are still joined to the picture.)
@@ -4181,7 +4292,7 @@ void noteDrawing() {
 }
 
 void flush(void*, void* canvas) {
-    Canvas* cv = canvasOf(canvas);
+    Canvas* cv = canvasOf(canvas, false);
     if (!cv) return;
     noteDrawing();
     // What is drawn into a layer that is still open is in the layer's picture, and reaches the memory at the layer's restore.
@@ -4212,13 +4323,14 @@ void flush(void*, void* canvas) {
 void touched(void*, void* canvas) {
     // In memory nothing is to be done: Direct2D reads the memory when it draws on it, and nothing drawn is waiting (the
     // core has flushed). On the graphics processor the memory is uploaded before the next drawing (Surface::beginGpu).
-    Canvas* cv = canvasOf(canvas);
+    Canvas* cv = canvasOf(canvas, false);
     if (!cv || !cv->base.gc) return;
     if (G().traceTextGpu.load(std::memory_order_relaxed) && !cv->base.gpuAhead.empty() && textGpuLine())
         say("canvas %llu touched: what the processor drew in %d,%d to %d,%d and nothing read back is given up for the memory",
             static_cast<unsigned long long>(cv->serial), cv->base.gpuAhead.l, cv->base.gpuAhead.t, cv->base.gpuAhead.r, cv->base.gpuAhead.b);
     cv->base.gpuAhead = Box();
     cv->base.memAhead = cv->base.bounds();
+    cv->sleepGpu();
 }
 
 /// Whether `texture` is of the device `d`: a texture of another device's (the window host's of a device lost and replaced,
@@ -6135,7 +6247,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
 }
 
 void save(void*, void* canvas) {
-    Canvas* cv = canvasOf(canvas);
+    Canvas* cv = canvasOf(canvas, false);
     if (!cv) return;
     guarded("save", [&] {
         Level level;
@@ -6324,13 +6436,13 @@ void restoreLevel(Canvas& cv) {
 }
 
 void restore(void*, void* canvas) {
-    Canvas* cv = canvasOf(canvas);
+    Canvas* cv = canvasOf(canvas, false);
     if (!cv) return;
     guarded("restore", [&] { restoreLevel(*cv); });
 }
 
 void setMatrix(void*, void* canvas, const float* m) {
-    Canvas* cv = canvasOf(canvas);
+    Canvas* cv = canvasOf(canvas, false);
     if (!cv || !m) return;
     for (int i = 0; i < 6; i++)
         if (!std::isfinite(m[i])) return;
@@ -6338,7 +6450,7 @@ void setMatrix(void*, void* canvas, const float* m) {
 }
 
 void clipRect(void*, void* canvas, float left, float top, float right, float bottom, int op) {
-    Canvas* cv = canvasOf(canvas);
+    Canvas* cv = canvasOf(canvas, false);
     if (!cv) return;
     guarded("clip_rect", [&] {
         Clip& clip = cv->clip();
@@ -6483,7 +6595,7 @@ bool roundRectOf(const float* path, int count, D2D1_ROUNDED_RECT* out) {
 }
 
 void clipPath(void*, void* canvas, const float* path, int count, int fill, int op) {
-    Canvas* cv = canvasOf(canvas);
+    Canvas* cv = canvasOf(canvas, false);
     if (!cv) return;
     guarded("clip_path", [&] {
         tlProfileAmount += uint64_t(std::max(count, 0)); // (gfx-profile's: the path's numbers)
@@ -6748,14 +6860,16 @@ constexpr int64_t sharedFromPixels = 256 * 256;
 /// larger than half of it (six million pixels) is not kept: the part drawn
 /// is copied for each drawing, as in memory.
 constexpr uint64_t keptBudget = 48ull << 20;
-/// What they may hold now: keptBudget, or less while the addresses run short (gpuTrimForAddresses).
-std::atomic<uint64_t> keptBudgetNow{keptBudget};
+inline uint64_t defaultKeptBudget() { return lowMemoryDevice() ? (16ull << 20) : keptBudget; }
+/// What they may hold now: defaultKeptBudget(), or less while addresses or commit run short.
+std::atomic<uint64_t> keptBudgetNow{0};
 
 /// Room for `bytes` more among the kept bitmaps, plain and tinted: the least
 /// recently drawn go. Under keptMutex.
 void makeRoomForKept(uint64_t bytes) {
     State& s = G();
-    const uint64_t budget = keptBudgetNow.load(std::memory_order_relaxed);
+    uint64_t budget = keptBudgetNow.load(std::memory_order_relaxed);
+    if (!budget) budget = defaultKeptBudget();
     while (s.keptBytes + bytes > budget && (!s.kept.empty() || !s.tinted.empty())) {
         auto oldest = s.kept.begin();
         for (auto it = s.kept.begin(); it != s.kept.end(); ++it)
@@ -6818,7 +6932,7 @@ void gpuTrimForAddresses() {
         {
             std::lock_guard<std::mutex> lock(s.keptMutex);
             keptWas = s.keptBytes;
-            keptBudgetNow.store(16ull << 20, std::memory_order_relaxed);
+            keptBudgetNow.store(std::min<uint64_t>(16ull << 20, defaultKeptBudget()), std::memory_order_relaxed);
             makeRoomForKept(0);
         }
         if (d->d2dDevice) {
@@ -6834,8 +6948,8 @@ void gpuTrimForAddresses() {
             std::lock_guard<std::mutex> lock(s.gpuMutex);
             s.trimmed = false;
         }
-        keptBudgetNow.store(keptBudget, std::memory_order_relaxed);
-        if (d->d2dDevice) d->d2dDevice->SetMaximumTextureMemory(48ull << 20);
+        keptBudgetNow.store(defaultKeptBudget(), std::memory_order_relaxed);
+        if (d->d2dDevice) d->d2dDevice->SetMaximumTextureMemory(defaultD2dTextureBytes());
         say("addresses no longer short (the largest free stretch %u MB): the graphics processor keeps as before", unsigned(largest));
     }
 }
@@ -7236,7 +7350,7 @@ void drawBitmap(void*, void* canvas, const megler_gfx_image* image, const float*
 // canvas can be changed or returned to the pool.
 bool drawCanvas(void*, void* canvas, void* source, const float* src, const float* dst, const megler_gfx_paint* given) {
     Canvas* cv = canvasOf(canvas);
-    Canvas* from = canvasOf(source);
+    Canvas* from = canvasOf(source, false);
     if (!cv || !from || cv == from || !src || !dst || !given) return false;
     bool drawn = false;
     guarded("draw_canvas", [&] {
@@ -7330,7 +7444,7 @@ bool drawCanvas(void*, void* canvas, void* source, const float* src, const float
             from->base.readPin->state.fetch_add(1, std::memory_order_acq_rel);
             g.heldReads.push_back({from->base.gpu, from->base.readPin});
         }
-        if (left > freeBitmapBytes) g.finish(State::endOther);
+        if (left > defaultFreeBitmapBytes()) g.finish(State::endOther);
         drawn = true;
     });
     return drawn;
@@ -9466,13 +9580,14 @@ GpuDevice* makeGpuDevice(std::string* why) {
     // graphics processor's memory is the process's own 2 GB of addresses: Yandex Maps ended in GL_OUT_OF_MEMORY with 357 MB
     // of it in use and no 16 MB stretch of addresses left (package 540). 48 MB is a screen of 1440x2560 three times over.
     const UINT64 kept = d->d2dDevice->GetMaximumTextureMemory();
+    const uint64_t d2dCap = defaultD2dTextureBytes();
     // (A device made again after a loss while the addresses run short keeps as little as the one before: gpuTrimForAddresses.)
-    d->d2dDevice->SetMaximumTextureMemory(s.trimmed ? 8ull << 20 : 48ull << 20);
+    d->d2dDevice->SetMaximumTextureMemory(s.trimmed ? 8ull << 20 : d2dCap);
     if (!s.dev.load()) {
         const uint32_t combinedMbAfter = combinedMb(&combinedAfter);
-        say("Direct2D keeps at most 48 MB of textures for use again (it would have kept %llu MB); the graphics driver's write-combined memory "
-            "as its device was made: %u blocks, %u MB (%u, %u MB before)", static_cast<unsigned long long>(kept >> 20), unsigned(combinedAfter),
-            unsigned(combinedMbAfter), unsigned(combinedBefore), unsigned(combinedMbBefore));
+        say("Direct2D keeps at most %u MB of textures for use again (it would have kept %llu MB); the graphics driver's write-combined memory "
+            "as its device was made: %u blocks, %u MB (%u, %u MB before)", unsigned(d2dCap >> 20), static_cast<unsigned long long>(kept >> 20),
+            unsigned(combinedAfter), unsigned(combinedMbAfter), unsigned(combinedBefore), unsigned(combinedMbBefore));
     }
     if (!drawsOnGpu(d.get())) {
         snprintf(text, sizeof(text), "a canvas on %s does not draw or read back as it should", described);
@@ -9967,6 +10082,58 @@ void GfxHost::trimForSuspend() {
     }
 }
 
+void GfxHost::trimForMemory(bool background) {
+    State& s = G();
+    if (s.started.load(std::memory_order_acquire) <= 0 || !s.gpu) return;
+    std::unique_lock<std::mutex> lock(s.recoverMutex, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    const GpuDevice* d = gpuDev();
+    if (!gpuCurrent(d)) return;
+    uint64_t spare = 0, keptWas = 0;
+    {
+        std::lock_guard<std::mutex> gpuLock(s.gpuMutex);
+        spare = s.freeBytes;
+        s.freeTargets.clear();
+        s.freeReadables.clear();
+        s.freeBytes = 0;
+    }
+    {
+        std::lock_guard<std::mutex> shadowLock(s.shadowMutex);
+        s.shadows.clear();
+        s.shadowBytes = 0;
+    }
+    const uint64_t targetBudget = background ? (4ull << 20) : (8ull << 20);
+    {
+        std::lock_guard<std::mutex> keptLock(s.keptMutex);
+        keptWas = s.keptBytes;
+        keptBudgetNow.store(targetBudget, std::memory_order_relaxed);
+        makeRoomForKept(0);
+    }
+    if (d->d2dDevice) {
+        d->d2dDevice->SetMaximumTextureMemory(targetBudget);
+        d->d2dDevice->ClearResources(0);
+    }
+    if (background) {
+        if (Ref<IDXGIDevice3> compositor = d->d3d.as<IDXGIDevice3>()) {
+            if (gpuCurrent(d)) compositor->Trim();
+        }
+    }
+    say("memory pressure (%s): trimmed GPU caches (kept bitmaps %.1f -> %.1f MB, Direct2D cap %u MB, %.1f MB of spare targets freed)",
+        background ? "background" : "high usage", double(keptWas) / 1048576.0, double(s.keptBytes) / 1048576.0,
+        unsigned(targetBudget >> 20), double(spare) / 1048576.0);
+}
+
+void GfxHost::restoreForForeground() {
+    State& s = G();
+    if (s.started.load(std::memory_order_acquire) <= 0 || !s.gpu || s.trimmed) return;
+    std::unique_lock<std::mutex> lock(s.recoverMutex, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    const GpuDevice* d = gpuDev();
+    if (!gpuCurrent(d)) return;
+    keptBudgetNow.store(defaultKeptBudget(), std::memory_order_relaxed);
+    if (d->d2dDevice) d->d2dDevice->SetMaximumTextureMemory(defaultD2dTextureBytes());
+}
+
 void GfxHost::lockDevice() {
     State& s = G();
     if (s.started.load(std::memory_order_acquire) <= 0 || !s.gpu) return;
@@ -10305,6 +10472,8 @@ megler_gfx_host GfxHost::callbacks() {
     host.canvas_discard = &canvasDiscard;
     host.save_layer_paint = &saveLayerPaint;
     host.text_missing = &textMissing;
+    host.canvas_from = &canvasFrom;
+    host.canvas_rest = &canvasRest;
     return host;
 }
 

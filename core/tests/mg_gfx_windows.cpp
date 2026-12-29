@@ -629,6 +629,74 @@ int mg_gfx_windows_check_canvas(const megler_gfx_host* h, void (*line)(const cha
     }
     h->canvas_free(h->user, ac); h->canvas_free(h->user, ec);
     h->bitmap_gone(h->user, 0x7F000001u);
+    // canvas_from / canvas_rest: repeated per-frame Canvas wrappers over one bitmap transfer the live GPU target with zero
+    // readbacks of the source or extra live GPU targets, and waking a rested canvas preserves its saved clip and matrix.
+    check(h->canvas_from && h->canvas_rest, "  FAIL canvas_from or canvas_rest callback missing");
+    if (h->canvas_from && h->canvas_rest) {
+        enum { w = 128, hgt = 128, turns = 12 };
+        std::vector<uint32_t> buf(w * hgt, 0), dstBuf(w * hgt, 0);
+        std::vector<void*> old;
+        void* cur = h->canvas_new(h->user, buf.data(), w, hgt, w * 4);
+        void* dstCv = h->canvas_new(h->user, dstBuf.data(), w, hgt, w * 4);
+        check(cur && dstCv, "  FAIL canvas_from fixture could not be created");
+        if (cur && dstCv) {
+            h->draw_color(h->user, cur, 0xFF102030u, MEGLER_GFX_BLEND_SRC);
+            h->save(h->user, cur);
+            h->clip_rect(h->user, cur, 0, 0, 64, 128, MEGLER_GFX_CLIP_INTERSECT);
+            h->draw_color(h->user, dstCv, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+            h->flush(h->user, dstCv); // warm dstCv's pooled readable once before counting
+            const auto startCounts = gfx.counts();
+            const float whole[] = {0, 0, float(w), float(hgt)};
+            paint.color = 0xFFFFFFFFu; paint.blend = MEGLER_GFX_BLEND_SRC_OVER; paint.filter_mode = -1; paint.flags = 0;
+            for (int i = 0; i < turns; i++) {
+                void* next = h->canvas_from(h->user, buf.data(), w, hgt, w * 4, cur);
+                check(next != nullptr, "  FAIL canvas_from refused an eligible canvas");
+                if (!next) break;
+                old.push_back(cur);
+                cur = next;
+                megler_gfx_paint step = paint;
+                step.color = 0xFF000000u | (unsigned(i + 1) * 0x110509u);
+                h->draw_rect(h->user, cur, float(i * 8), 8, float(i * 8 + 8), 40, &step, nullptr);
+                check(h->draw_canvas(h->user, dstCv, cur, whole, whole, &paint), "  FAIL draw_canvas after canvas_from rejected");
+                h->flush(h->user, dstCv); // end destination frame so ReadPin releases before next frame's handoff
+            }
+            const auto afterCounts = gfx.counts();
+            check(afterCounts.readBacks == startCounts.readBacks + turns, "  FAIL canvas_from loop read back the source canvas");
+            check(afterCounts.bitmapsLive == startCounts.bitmapsLive, "  FAIL retired canvas_from wrappers allocated extra GPU targets");
+            // Flush current picture to memory, rest `cur`, and wake `old[0]` (which still has its saved left-half clip!).
+            h->flush(h->user, cur);
+            h->canvas_rest(h->user, cur);
+            h->touched(h->user, old[0]);
+            megler_gfx_paint green = paint;
+            green.color = 0xFF00E040u;
+            h->draw_rect(h->user, old[0], 0, 80, 128, 120, &green, nullptr);
+            h->restore(h->user, old[0]);
+            h->flush(h->user, old[0]);
+            check(buf[20 * w + 4] == (0xFF000000u | 0x110509u) && buf[20 * w + (turns - 1) * 8 + 4] == (0xFF000000u | (unsigned(turns) * 0x110509u)),
+                  "  FAIL canvas_from lost incremental GPU drawings across handoffs");
+            check(buf[96 * w + 16] == 0xFF00E040u && buf[96 * w + 96] == 0xFF102030u,
+                  "  FAIL waking a rested canvas lost its saved clip or prior memory");
+            // Flushing 6 separate canvases of the same size reuses 1 pooled readable staging bitmap rather than pinning 6.
+            const auto beforeFlushes = gfx.counts().bitmapsLive;
+            std::vector<void*> many;
+            std::vector<std::vector<uint32_t>> manyMem(6, std::vector<uint32_t>(96 * 96, 0));
+            for (int i = 0; i < 6; i++) {
+                void* mc = h->canvas_new(h->user, manyMem[size_t(i)].data(), 96, 96, 96 * 4);
+                if (mc) {
+                    h->draw_color(h->user, mc, 0xFF336699u, MEGLER_GFX_BLEND_SRC);
+                    many.push_back(mc);
+                }
+            }
+            const auto afterMake = gfx.counts().bitmapsLive;
+            for (void* mc : many) h->flush(h->user, mc);
+            check(gfx.counts().bitmapsLive <= afterMake + 1 && beforeFlushes >= 0,
+                  "  FAIL flushed canvases pinned one readable staging bitmap per canvas");
+            for (void* mc : many) h->canvas_free(h->user, mc);
+        }
+        for (void* c : old) if (c) h->canvas_free(h->user, c);
+        if (cur) h->canvas_free(h->user, cur);
+        if (dstCv) h->canvas_free(h->user, dstCv);
+    }
     // A changing upload must preserve earlier unflushed drawings, other
     // canvases and a shader made from the original immutable image.
     {
