@@ -850,11 +850,27 @@ void mg_sysprop_set(const char *name, const char *value);
  * The phone's time zone as tzdata names it ("Europe/Moscow"), which the shell knows and says (megler_set_timezone); "" until
  * it has, and after NULL or "". The property persist.sys.timezone says the same, "UTC" while there is none: it is where
  * Android's own code looks (ICU's default zone, an app's __system_property_get). The Java runtime asks mg_timezone_id for
- * libcore's default zone (dvm/mg_dvm_art.c). Set before an app runs: both read it once. The C library's localtime does not
- * read it; it has the host's offset for each instant (mg_time_utc_offset).
+ * libcore's default zone (dvm/mg_dvm_art.c). Set before an app runs: Java reads it once, the C library's localtime each time.
  */
 void mg_timezone_set(const char *id);
 const char *mg_timezone_id(void);
+/*
+ * The C library's local time (mg_libc_tz.c): TZ's zone, else the phone's, by Android's tzdata; the host's offsets without it.
+ * mg_tz_set is tzset, which sets the three below it. mg_tz_at: the offset from UTC at an instant, whether that is daylight
+ * time, and the zone's name then, kept for good; `again`: TZ is looked at first (localtime; not localtime_r).
+ * mg_tz_from_local is mktime: the instant a local time (as seconds, as if it were UTC) is at, of `word` bytes; `dst` and
+ * `off` as in struct tm. False for one there is not.
+ */
+extern glong mg_tz_timezone;
+extern int mg_tz_daylight;
+extern char *mg_tz_names[2];
+void mg_tz_set(void);
+void mg_tz_changed(void);        /* the phone's has another name: looked at before the next time is said, localtime_r's too */
+i32 mg_tz_at(i64 t, bool again, bool *dst, const char **name);
+bool mg_tz_from_local(i64 local, int dst, i64 off, int word, i64 *t);
+/* The days from 1970 to the first of a year, and the year an instant is in, in UTC. */
+i64 mg_days_to_year(i64 y);
+i64 mg_year_of(i64 t);
 /*
  * The phone's language and region (megler_set_locale), a BCP 47 tag: "en-US" until one is set, and in place of one that does
  * not begin with a language (two or three letters). The property persist.sys.locale says it. mg_locale_parts gives its

@@ -1333,8 +1333,23 @@ to GMT as before. Nothing is written to `/etc/timezone` and nothing calls
 (it was fixed at "UTC", and is "UTC" while no zone is named): that is where
 ICU's own code and an app's `__system_property_get` look. The framework's
 `android.os.SystemProperties` is a table of its own and still has nothing
-under that name. Native code's `localtime` is not touched; it has the host's
-offset already.
+under that name. Native code's `localtime` goes by the same name and the same
+file (`bionic/mg_libc_tz.c`), and by `TZ` where the app has set it; without a
+root, or for a name the file does not have, by the host's offset for each
+instant, as it always did before.
+
+**The zones are of now**, not Android 9's. Its tzdata and ICU's data are of
+2018 (2018e), and 51 names have other rules since: Brazil, Mexico, Iran,
+Jordan, Syria, Paraguay and western Canada stopped changing their clocks,
+Kazakhstan has one zone, Egypt has summer time again, Greenland moved by an
+hour. An app there was an hour off the phone it ran on. `core/timezones` has
+the tz database of now (2026f) as Android lays it out, ICU's four resources of
+it and Android's list of a country's zones; `tools/make-timezones.py` makes them
+out of the published sources, and `tools/dvm-android-root.sh` puts them in the
+root, ICU's into `icudt60l.dat` itself. For 1970 to 2024 they say what
+Android's own file of 2025 says, but for what tz has corrected since. Tested by
+the data app's step `time-zones` (java.util, java.time and ICU, eight zones in
+winter and in summer) and by `time_zones` in the core's tests (the C library).
 
 A name tzdata does not have is GMT too, since `TimeZone.getTimeZone` never
 fails, and nothing would say so; so the first time the name is asked for the

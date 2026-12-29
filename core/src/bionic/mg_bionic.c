@@ -2331,6 +2331,7 @@ void mg_timezone_set(const char *id)
 {
     mg_strlcpy(g_timezone, id ? id : "", sizeof(g_timezone));
     mg_sysprop_set("persist.sys.timezone", g_timezone[0] ? g_timezone : "UTC");
+    mg_tz_changed();
 }
 
 const char *mg_timezone_id(void) { return g_timezone; }
