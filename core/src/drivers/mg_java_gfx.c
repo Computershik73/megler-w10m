@@ -7367,6 +7367,8 @@ static struct {
     u64 play_ns, show_ns, wait_ns, since;
     u64 handed_at;                     /* when the frame was handed over (G_frame) */
     u64 begin_ns;                      /* for the log: from a frame's hand-over to the render thread's taking it up, in all */
+    void (MEGLER_CB *between)(void *user);   /* the shell's call to be made on this thread, no frame being drawn (megler_between_frames) */
+    void *between_user;
 } R;
 static void (*g_present_part)(const i32 part[4]);
 
@@ -7496,7 +7498,16 @@ static MG_HOSTCB void rt_main(void *arg)
         i32 part[4];
         u32 cull;
         u64 now, drawn;
-        while (!R.list) mg_cond_wait(&g_rt_wake, &g_rt_lock);
+        while (!R.list && !R.between) mg_cond_wait(&g_rt_wake, &g_rt_lock);
+        if (R.between) {
+            void (MEGLER_CB *const fn)(void *user) = R.between;
+            void *const user = R.between_user;
+            R.between = NULL;
+            mg_lock_release(&g_rt_lock);
+            fn(user);
+            mg_lock_acquire(&g_rt_lock);
+            continue;
+        }
         now = mg_time_monotonic_ns();
         if (now > R.handed_at) R.begin_ns += now - R.handed_at;
         v = R.cv;
@@ -7553,6 +7564,21 @@ static bool rt_on(void)
     }
     mg_lock_release(&g_rt_lock);
     return R.started == 1;
+}
+
+/* megler_between_frames. */
+bool mg_java_gfx_between(void (MEGLER_CB *fn)(void *user), void *user)
+{
+    bool ok;
+    mg_lock_acquire(&g_rt_lock);
+    ok = fn && R.started == 1 && !R.between;
+    if (ok) {
+        R.between = fn;
+        R.between_user = user;
+        mg_cond_signal(&g_rt_wake);
+    }
+    mg_lock_release(&g_rt_lock);
+    return ok;
 }
 
 /* Until the frame handed over last has been shown; `drawn`: only drawn, its showing perhaps still under way. */

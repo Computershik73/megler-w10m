@@ -3091,6 +3091,13 @@ MEGLER_API void megler_set_insets(int left, int top, int right, int bottom);
  * moves, and which so shows nothing new by itself (the shell's flag ui-frame). Nothing for any other app. Any thread.
  */
 MEGLER_API void megler_redraw(void);
+/*
+ * `fn` called once, soon, on the thread that draws a Java app's frames and shows them (the render thread), while it does
+ * neither: for what the shell keeps of its graphics system there, whose context is that thread's alone -- an app out of sight
+ * draws no frame that could be waited for. False, and `fn` is not called: no frame has been drawn yet, the frames are the main
+ * thread's (the flag no-render-thread), or a call asked for before has not been made yet. Any thread.
+ */
+MEGLER_API bool megler_between_frames(void (MEGLER_CB *fn)(void *user), void *user);
 /* The app's surface resized or turned, for any app: see megler_display_host. Any thread. */
 MEGLER_API void megler_set_surface(int width, int height, int density_dpi, int rotation);
 /* The app went to the background or came back; lost or gained input focus. */

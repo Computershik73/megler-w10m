@@ -3351,6 +3351,15 @@ static void main_loop_rests(void)
     CHECK(took[MG_COUNT(took) / 2] < 60000000ull);
 }
 
+static volatile i32 g_between;
+static void MEGLER_CB between_called(void *user)
+{
+    volatile i32 *n = (volatile i32 *)user;
+    CHECK(!strcmp(mg_thread_name(mg_thread_current()), "RenderThread"));
+    if (*n == 0) CHECK(megler_between_frames(between_called, user));
+    mg_atomic_add(n, 1);
+}
+
 static int run_hello(void)
 {
     int at = -1, layout, button[4], swatch[4], mark[4], text[4], root[4], i, black_before, black_after, dp = g_screen_dpi / 160;
@@ -3430,6 +3439,20 @@ static int run_hello(void)
         /* Drawn again when the shell asks (megler_redraw), though nothing on the page moves: for a picture of it (the flag ui-frame). */
         const i32 had = W.pictures;
         int tries;
+        megler_redraw();
+        for (tries = 0; tries < 1000 && W.pictures == had && running(); tries++) mg_sleep_ns(10000000ull);
+        CHECK(W.pictures > had);
+        settle();
+    }
+    {
+        /* A call of the shell's made by the thread that draws, though no frame comes (megler_between_frames), and one asked for in it, which is made after it; frames go on. */
+        const i32 had = W.pictures;
+        int tries;
+        g_between = 0;
+        CHECK(megler_between_frames(between_called, (void *)&g_between));
+        for (tries = 0; tries < 1000 && g_between < 2 && running(); tries++) mg_sleep_ns(10000000ull);
+        CHECK(g_between == 2);
+        CHECK(W.pictures == had);
         megler_redraw();
         for (tries = 0; tries < 1000 && W.pictures == had && running(); tries++) mg_sleep_ns(10000000ull);
         CHECK(W.pictures > had);

@@ -9,6 +9,7 @@
 #include "mg_core.h"
 #include "host/mg_host.h"
 #include "drivers/mg_java.h"
+#include "drivers/mg_java_gfx.h"
 #include "dvm/mg_dvm.h"
 #include "ndk/mg_egl.h"
 #include "run/mg_run.h"
@@ -479,6 +480,7 @@ void megler_keyboard_closed(void) { mg_java_keyboard_closed(); }
 void megler_keyboard_height(int pixels) { mg_java_keyboard_height(pixels); }
 void megler_set_insets(int left, int top, int right, int bottom) { mg_java_set_insets(left, top, right, bottom); }
 void megler_redraw(void) { mg_java_redraw(); }
+bool megler_between_frames(void (MEGLER_CB *fn)(void *user), void *user) { return mg_java_gfx_between(fn, user); }
 void megler_set_surface(int width, int height, int density_dpi, int rotation) { mg_run_set_surface(width, height, density_dpi, rotation); }
 void megler_set_paused(bool paused) { mg_run_set_paused(paused); }
 

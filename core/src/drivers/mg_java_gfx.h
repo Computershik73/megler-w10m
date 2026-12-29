@@ -43,6 +43,8 @@ void mg_java_gfx_set_present_probe(bool (*due)(void), void (*probe)(const void *
 void mg_java_gfx_set_present_part(void (*fn)(const i32 part[4]));
 /* Until the frame last handed to the render thread has been shown (Gfx.frameWait): before the app's end. */
 void mg_java_gfx_frames_wait(void);
+/* A call of the shell's made on the render thread between two frames (megler_between_frames). */
+bool mg_java_gfx_between(void (MEGLER_CB *fn)(void *user), void *user);
 /* Bytes of bitmap memory now allocated and bitmaps alive, for the memory report. */
 void mg_java_gfx_stats(uint64_t *bitmap_bytes, uint32_t *bitmaps);
 
