@@ -43,7 +43,12 @@ public final class Messenger implements Parcelable {
     public Messenger(Handler target) { mTarget = target; mBinder = of(target); }
     public Messenger(IBinder target) { mTarget = target instanceof Impl ? ((Impl) target).target : null; mBinder = target; }
     public void send(Message message) throws RemoteException {
-        if (mTarget != null) { message.sendingUid = Binder.getCallingUid(); mTarget.sendMessage(message); return; }
+        if (mTarget != null) {
+            megler.Processes.messageFor(message, mTarget, mTarget.mCallback);
+            message.sendingUid = Binder.getCallingUid();
+            mTarget.sendMessage(message);
+            return;
+        }
         Parcel data = Parcel.obtain();
         try {
             data.writeInterfaceToken(DESCRIPTOR);

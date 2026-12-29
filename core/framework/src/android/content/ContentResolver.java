@@ -100,12 +100,12 @@ public class ContentResolver {
         @Override public int delete(Uri u, String sel, String[] args) { return 0; }
         @Override public int update(Uri u, ContentValues v, String sel, String[] args) { return 0; }
     };
-    public final Bundle call(Uri u, String method, String arg, Bundle extras) { ContentProvider p = provider(u); return p == null ? null : megler.Processes.answerFor(p.call(method, arg, extras), p); }
+    public final Bundle call(Uri u, String method, String arg, Bundle extras) { ContentProvider p = provider(u); return p == null ? null : megler.Processes.answerFor(p.call(method, arg, megler.Processes.argumentsFor(extras, p)), p); }
     public final Bundle call(String authority, String method, String arg, Bundle extras) {
         ContentProvider p; synchronized (sProviders) { p = sProviders.get(authority); }
         if (p == null) p = megler.Processes.providerElsewhere(authority);
         p = megler.Callers.through(p);
-        return p == null ? null : megler.Processes.answerFor(p.call(method, arg, extras), p);
+        return p == null ? null : megler.Processes.answerFor(p.call(method, arg, megler.Processes.argumentsFor(extras, p)), p);
     }
     public final java.io.InputStream openInputStream(Uri u) throws java.io.FileNotFoundException {
         if (u == null) throw new java.io.FileNotFoundException("null uri");
