@@ -18429,6 +18429,26 @@ static void test_shadow(void)
         say("  %s: %u fetches for a hundred calls", g_shadow_shapes[i], (unsigned)(st.fetches - before));
         CHECK(st.fetches - before <= 100 + (mg_flag("no-shadow-ways") ? 100000 : 60));
     }
+    /* Code written over: what was made of the old, and the way to it, are forgotten with the page. */
+    {
+        u32 *value = (u32 *)SYM(lib, "sh_a_value");
+        const u32 had = value ? *value : 0;
+        u8 *page = (u8 *)MG_ALIGN_DOWN((mg_addr)value, (mg_addr)MG_PAGE);
+        CHECK(value && (had & 0xFFFFF000u) == 0xE3A00000u);                             /* mov r0, #... */
+        for (k = 1; value && k < 6; k++) {
+            CHECK(mg_mem_protect(page, MG_PAGE, MG_PROT_RW));
+            *value = (had & ~0xFFu) | (u32)k;
+            CHECK(mg_mem_protect(page, MG_PAGE, MG_PROT_R));
+            mg_shadow_drop(page, MG_PAGE, false);
+            CHECK_INT(FN(lib, u32 (*)(int), "sh_a_asks")(0), 17 * k);
+            CHECK_INT(FN(lib, u32 (*)(int), "sh_a_asks")(0), 17 * k);
+        }
+        if (value && mg_mem_protect(page, MG_PAGE, MG_PROT_RW)) {
+            *value = had;
+            CHECK(mg_mem_protect(page, MG_PAGE, MG_PROT_R));
+            mg_shadow_drop(page, MG_PAGE, false);
+        }
+    }
     g_shadow_wrong = 0;
     mg_shadow_drop(text, size, false);
     for (k = 0; k < 4; k++) t[k] = mg_thread_start(shadow_thread, NULL, 512 * 1024, "shadow");

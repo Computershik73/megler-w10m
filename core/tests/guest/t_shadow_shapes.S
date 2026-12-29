@@ -613,6 +613,19 @@ L_a_ways:
  pop {r4, lr}
  bx lr
  .balign 32
+ FA sh_a_value                        /* a number that the test writes over, asked for through a register from beside it */
+L_a_value:
+ mov r0, #1
+ bx lr
+ FA sh_a_asks
+ push {r4, lr}
+ adr r3, L_a_value
+ blx r3
+ mov r4, r0
+ adr r3, L_a_value
+ blx r3
+ add r0, r0, r4, lsl #4
+ pop {r4, pc}
  FA sh_a_tp
  mrc p15, 0, r1, c13, c0, 3
  push {r9, lr}
