@@ -625,7 +625,7 @@ static const char *apk_name(int apk)
 /* Where a table cut to the languages is kept (readApkResourceTable, below), to be freed; NULL for one that is not. */
 static char *kept_table(int apk, const mg_zip_entry *e, const table_languages *t)
 {
-    return e->usize >= (1u << 20) && t->n ? mg_sprintf("%s.%08x%s.arsc", J.apk_path[apk], (unsigned)e->crc, t->joined) : NULL;
+    return e->usize >= (mg_flag("cut-tables") ? 0 : 1u << 20) && t->n ? mg_sprintf("%s.%08x%s.arsc", J.apk_path[apk], (unsigned)e->crc, t->joined) : NULL;
 }
 
 /*
@@ -700,7 +700,7 @@ N(Native_readApkResourceTable)
         free(kept);
         return;
     }
-    cut = size >= (1u << 20) && t.n ? mg_arsc_keep_languages(data, size, t.langs, t.n, &cut_size) : NULL;
+    cut = size >= (mg_flag("cut-tables") ? 0 : 1u << 20) && t.n ? mg_arsc_keep_languages(data, size, t.langs, t.n, &cut_size) : NULL;
     if (cut) {
         mg_info("java: %s's resource table: %u KB, %u KB with the languages the app has (%s)", file, (unsigned)(size >> 10), (unsigned)(cut_size >> 10),
                 t.joined + 1);
@@ -1689,6 +1689,20 @@ N(Native_addressSpaceMb)
 {
     u32 all = 0;
     c->ret.i = sizeof(void *) == 4 && mg_host_address_space(NULL, NULL, NULL, &all) ? (i32)all : 0;
+}
+
+/*
+ * cutsTables(): Native.java. 1 GB of addresses or less are few (iOS's 32-bit phones). On QNX mg_file_read_view reads what it is asked for into
+ * the process's own memory, for a page met in a view of a file there costs as much as eight read.
+ */
+N(Native_cutsTables)
+{
+    u32 all = 0;
+    bool cuts = sizeof(void *) == 4 && mg_host_address_space(NULL, NULL, NULL, &all) && all > 0 && all <= 1100;
+#if defined(__QNXNTO__)
+    cuts = true;
+#endif
+    c->ret.z = (cuts || mg_flag("cut-tables")) && !mg_flag("no-cut-tables");
 }
 
 /*
@@ -3119,6 +3133,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "memoryInUse", NULL, Native_memoryInUse },
     { "megler/Native", "memoryFree", NULL, Native_memoryFree },
     { "megler/Native", "addressSpaceMb", NULL, Native_addressSpaceMb },
+    { "megler/Native", "cutsTables", NULL, Native_cutsTables },
     { "megler/Native", "biometricAvailable", NULL, Native_biometricAvailable },
     { "megler/Native", "biometricVerify", NULL, Native_biometricVerify },
     { "megler/Native", "biometricCancel", NULL, Native_biometricCancel },

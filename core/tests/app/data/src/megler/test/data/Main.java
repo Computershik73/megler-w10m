@@ -1480,6 +1480,20 @@ public class Main extends Activity {
             return cookie != 0 && getPackageName().equals(pkg);
         });
         step("attribute-by-number", () -> (detail = Attributes.byNumber(this)).equals("7 8 5 true 00 0; true threw -1 threw 16842960; -1 true; at its end -1 3; broken 1: TextView -1 null"));
+        /*
+         * A resource table cut to the languages the phone has (Resources.tableOf: for a big one on BlackBerry 10 and iOS; for any under the flag cut-tables, which this is run with too), and an app that
+         * chooses a language of its own: a word there is in English, German and Russian, as the phone's language has it, then in German, then as before; and one that is English alone.
+         */
+        step("cut-table-language", () -> {
+            android.content.res.Resources own = getResources();
+            String before = own.getString(R.string.house), language = own.getConfiguration().locale.getLanguage();
+            android.content.res.Configuration c = new android.content.res.Configuration();
+            c.setLocale(java.util.Locale.GERMANY);
+            android.content.res.Resources german = createConfigurationContext(c).getResources();
+            detail = language + " " + before + ", " + german.getString(R.string.house) + " " + german.getString(R.string.app_name) + ", " + own.getString(R.string.house);
+            String its = "de".equals(language) ? "Haus" : "ru".equals(language) ? "\u0434\u043e\u043c" : "house";
+            return detail.equals(language + " " + its + ", Haus Megler Data, " + its);
+        });
         // The file a resource's value names, opened by the cookie the value says, as Bilibili's theme library reads a colour that is
         // a file (issue #164): the platform's text colour of a check box, a theme's attribute, and a colour of the app's own.
         step("value-cookies", () -> {

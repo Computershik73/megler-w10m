@@ -242,11 +242,11 @@ public class Resources {
                 if (t != null) return t;
             }
             String[] languages = tableLanguages();
-            final ResTable whole = cutTable(apk, languages);
+            final ResTable whole = cutTable(apk, languages, 0);
             ResTable t = whole != null ? whole : new ResTable(emptyTable());
             if (splits != null) for (int s : splits) {
                 try {
-                    final ResTable st = cutTable(s, languages);
+                    final ResTable st = cutTable(s, languages, 0);
                     if (st != null) t.merge(st);
                 }
                 catch (RuntimeException e) { android.util.Log.w("Resources", "the resources.arsc of a split of " + meglerDescribeTable(t) + " (APK " + s + "): " + e); }
@@ -258,11 +258,11 @@ public class Resources {
         }
     }
     /* An APK's table with the resources of these languages: where it is kept since an earlier start, read there and not copied; else read, and kept. Null where the APK has none. */
-    private static ResTable cutTable(int apk, String[] languages) {
+    private static ResTable cutTable(int apk, String[] languages, int dynamicId) {
         final java.nio.ByteBuffer v = megler.Native.viewApkResourceTable(apk, languages);
-        if (v != null) return new ResTable(v.asReadOnlyBuffer(), 0);
+        if (v != null) return new ResTable(v.asReadOnlyBuffer(), dynamicId);
         final byte[] data = megler.Native.readApkResourceTable(apk, languages);
-        return data != null ? new ResTable(data) : null;
+        return data != null ? new ResTable(data, dynamicId) : null;
     }
     /** English and the phone's languages, by the codes resource tables use. */
     private static String[] tableLanguages() {
@@ -287,21 +287,22 @@ public class Resources {
         }
         return sSplitsEnd;
     }
+    /** The app's table, with its splits' merged into it: a Play install's split APKs (config.xxhdpi, config.en, feature splits) carry their own for the same package. */
+    private static ResTable readApp() {
+        ResTable t = tableOf(0, 0), app = t != null ? t : new ResTable(emptyTable());
+        for (int k = 2; k < splitsEnd(); k++) {
+            try {
+                ResTable st = tableOf(k, 0);
+                if (st != null) app.merge(st);
+            } catch (RuntimeException e) { android.util.Log.w("Resources", "split " + k + "'s resources.arsc: " + e); }
+        }
+        return app;
+    }
     /** The app's tables and the platform's, read once (ResourcesImpl). */
     static void meglerLoadTables() { loadTables(); }
     private static void loadTables() {
         synchronized (sLock) {
-            if (sApp == null) {
-                ResTable t = tableOf(0, 0);
-                sApp = t != null ? t : new ResTable(emptyTable());
-                // a Play install's split APKs (config.xxhdpi, config.en, feature splits) carry their own tables for the same package
-                for (int k = 2; k < splitsEnd(); k++) {
-                    try {
-                        ResTable st = tableOf(k, 0);
-                        if (st != null) sApp.merge(st);
-                    } catch (RuntimeException e) { android.util.Log.w("Resources", "split " + k + "'s resources.arsc: " + e); }
-                }
-            }
+            if (sApp == null) sApp = readApp();
             if (sFramework == null) {
                 ResTable t = tableOf(1, 0);
                 sFramework = t != null ? t : new ResTable(emptyTable());
@@ -316,29 +317,52 @@ public class Resources {
      */
     private static ResTable tableOf(int apk, int dynamicId) {
         /*
-         * Where the process has 1 GB of addresses or less (iOS: a quarter of them the system's shared cache), a big table is
-         * cut down to English and the phone's languages, as another package's is (packageTable): a view of the whole is that
-         * many addresses for the process's life. Android Settings' resources.arsc is 33 MB, mostly its strings in some
-         * ninety languages; viewed, it was 32 of the iPad 2's 750 MB in Google's sign-in, where they ran out (2026-12-19).
-         * The cut table is kept beside the APK and read from there the next time (megler.Native.readApkResourceTable).
+         * A big table is cut down to English and the phone's languages, as another package's is (packageTable), where a view of
+         * the whole costs more than it is worth (megler.Native.cutsTables): with 1 GB of addresses or less (iOS: a quarter of
+         * them the system's shared cache) it is that many addresses for the process's life -- Android Settings' resources.arsc
+         * is 33 MB, mostly its strings in some ninety languages, and was 32 of the iPad 2's 750 MB in Google's sign-in, where
+         * they ran out (2026-12-19) --, and on BlackBerry 10 a view is read whole, into memory of the process's own: Play
+         * Store's 41 MB took a second of its main thread at each start, and stayed in its memory (a Passport, 2026-12-28).
+         * The cut table is kept beside the APK and read from there the next time (megler.Native.readApkResourceTable). An app
+         * that asks for a language that is not among those has the whole table from then on (meglerLanguage).
          */
-        if (fewAddresses() && megler.Native.apkFileLength(apk, "resources.arsc") >= (4 << 20)) {
-            byte[] cut = megler.Native.readApkResourceTable(apk, tableLanguages());
-            if (cut != null) return new ResTable(cut, dynamicId);
+        if (cutsTables() && megler.Native.apkFileLength(apk, "resources.arsc") >= (megler.Native.flag("cut-tables") ? 1 : 4 << 20)) {
+            String[] languages = tableLanguages();
+            ResTable cut = cutTable(apk, languages, dynamicId);
+            if (cut != null) {
+                if (apk == 0 || apk >= 2 && apk < splitsEnd()) sCut = languages;
+                return cut;
+            }
         }
         java.nio.ByteBuffer v = megler.Native.mapApkFile(apk, "resources.arsc");
         if (v != null) return new ResTable(v.asReadOnlyBuffer(), dynamicId);
         byte[] d = megler.Native.readApkFile(apk, "resources.arsc");
         return d != null ? new ResTable(d, dynamicId) : null;
     }
-    /** Whether the process has 1 GB of addresses or less (megler.Native.addressSpaceMb; 0, unknown or 64-bit, is not). */
-    private static int sFewAddresses = -1;
-    private static boolean fewAddresses() {
-        if (sFewAddresses < 0) {
-            int mb = megler.Native.addressSpaceMb();
-            sFewAddresses = mb > 0 && mb <= 1100 ? 1 : 0;
+    private static int sCutsTables = -1;
+    private static boolean cutsTables() {
+        if (sCutsTables < 0) sCutsTables = megler.Native.cutsTables() ? 1 : 0;
+        return sCutsTables == 1;
+    }
+    /** The languages the app's tables were cut to, null where they are whole. */
+    private static volatile String[] sCut;
+    /**
+     * Resources of the app's are asked for in a language (ResourcesImpl): where its tables were cut and it is not among those they
+     * were cut to -- an app's own choice of its language -- they are read whole now, and are so from then on.
+     */
+    static void meglerLanguage(String language) {
+        String[] cut = sCut;
+        if (cut == null || language == null || language.isEmpty()) return;
+        for (String l : cut) if (l.equals(language)) return;
+        synchronized (sLock) {
+            if (sCut == null) return;
+            sCut = null;
+            sCutsTables = 0;
+            /* (Others look things up meanwhile, in the table there is.) */
+            sApp = readApp();
+            sBuckets = null;
         }
-        return sFewAddresses == 1;
+        android.util.Log.i("Resources", "the app's resources are asked for in " + language + ", which its table was cut without: read whole");
     }
     private static byte[] emptyTable() { return new byte[] { 2, 0, 12, 0, 12, 0, 0, 0, 0, 0, 0, 0 }; }
     /** A table with nothing in it: the app package of the platform's own resources (meglerPlatform). */
