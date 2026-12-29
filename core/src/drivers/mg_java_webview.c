@@ -405,6 +405,7 @@ static struct {
     /* the draw asked for (asked: until the render thread takes it, or the asker withdraws it), and its answer */
     bool asked, done;
     i32 ask_id, ask_l, ask_t, ask_w, ask_h;
+    bool ask_solid;
     i64 answer;
     bool behind;                       /* a request was withdrawn: none is made until the render thread is back at its wait */
     u64 behind_since;
@@ -903,7 +904,8 @@ static bool wv_window(wv_functor *f, const megler_gfx_host *sh, int pw, int ph)
     return W.make_current(W.display, f->win, f->win, W.context) != 0;
 }
 
-static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
+/* (`solid`: the page hides what is behind it. What a window under the views' would show there otherwise is not what lies behind the page among them: such a page is a texture, drawn over it.) */
+static i64 wv_draw(wv_functor *f, int l, int t, int w, int h, bool solid)
 {
     enum { EGL_WIDTH = 0x3057, EGL_HEIGHT = 0x3056, EGL_NONE = 0x3038 };
     /* sRGB, as skcms names it: the transfer function and the primaries to XYZ D50. */
@@ -919,7 +921,7 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
     if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || !f->cb.draw_gl || !wv_egl()) return 0;
     pw = wv_round(w);
     ph = wv_round(h);
-    window = wv_window(f, sh, pw, ph);
+    window = solid && wv_window(f, sh, pw, ph);
     if (!window) {
         /* A new pbuffer where the part has outgrown this one, or shrunk to under half of it either way. */
         if (!f->surface || pw > f->pw || ph > f->ph || pw * 2 < f->pw || ph * 2 < f->ph) {
@@ -1127,11 +1129,12 @@ static MG_HOSTCB void wv_main(void *arg)
         if (W.asked) {
             wv_functor *f = wv_find(W.ask_id);
             i32 l = W.ask_l, t = W.ask_t, w = W.ask_w, h = W.ask_h;
+            const bool solid = W.ask_solid;
             i64 answer = 0;
             W.asked = W.synced = false;
             mg_lock_release(&g_wv_lock);
             /* (Only this thread frees a slot: f stays this functor's while it draws.) */
-            if (f && !f->released) answer = wv_draw(f, l, t, w, h);
+            if (f && !f->released) answer = wv_draw(f, l, t, w, h, solid);
             if (mg_dvm_pending()) {
                 char what[300];
                 mg_dvm_describe_pending(what, sizeof(what));
@@ -1182,7 +1185,7 @@ N(WF_on) { c->ret.z = wv_wanted(); }
  * to be compiled, by D3DCompile on the phone's processor -- a Lumia 650's Cortex-A7 -- and the first frames of a page need
  * ten and more of them, which ANGLE keeps for the next start: EGL_ANDROID_blob_cache. There the log speaks later.)
  */
-static i64 wv_ask(i32 id, i32 l, i32 t, i32 w, i32 h)
+static i64 wv_ask(i32 id, i32 l, i32 t, i32 w, i32 h, bool solid)
 {
     const int wait_ms = W.wait_ms > 0 ? W.wait_ms : WP.version == 2 ? WV_WAIT_ES2_MS : WV_WAIT_MS;
     u64 t0, until;
@@ -1200,6 +1203,7 @@ static i64 wv_ask(i32 id, i32 l, i32 t, i32 w, i32 h)
     W.ask_t = t;
     W.ask_w = w;
     W.ask_h = h;
+    W.ask_solid = solid;
     W.done = false;
     W.asked = true;
     mg_cond_signal(&g_wv_wake);
@@ -1246,12 +1250,12 @@ static i64 wv_ask(i32 id, i32 l, i32 t, i32 w, i32 h)
     return answer;
 }
 
-/* megler.WebFunctors.draw(int functor, int left, int top, int width, int height): wv_ask. */
-N(WF_draw) { c->ret.j = wv_wanted() ? wv_ask(c->args[0].i, c->args[1].i, c->args[2].i, c->args[3].i, c->args[4].i) : 0; }
+/* megler.WebFunctors.draw(int functor, int left, int top, int width, int height, boolean solid): wv_ask. */
+N(WF_draw) { c->ret.j = wv_wanted() ? wv_ask(c->args[0].i, c->args[1].i, c->args[2].i, c->args[3].i, c->args[4].i, c->args[5].i != 0) : 0; }
 
 const void *mg_java_webview_draw_fn_table(void) { return &k_draw_fn_table; }
 
-i64 mg_java_webview_draw_functor(i32 functor, int left, int top, int width, int height) { return wv_ask(functor, left, top, width, height); }
+i64 mg_java_webview_draw_functor(i32 functor, int left, int top, int width, int height, bool solid) { return wv_ask(functor, left, top, width, height, solid); }
 
 void mg_java_webview_wait_ms(int ms)
 {

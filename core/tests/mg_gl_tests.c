@@ -4180,7 +4180,7 @@ static void test_draw_functor(void)
     CHECK(id > 0);
     if (id <= 0) goto end;
     /* The part of the view at (10, 20), 100 x 50: a surface of 128 x 64. */
-    drawn = mg_java_webview_draw_functor(id, 10, 20, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 10, 20, 100, 50, true);
     CHECK_HEX((u32)drawn, 0x40000000 + id);
     CHECK((drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64);
     CHECK(FT.syncs == 1 && FT.draws == 1 && FT.in_order && FT.data == &data);
@@ -4194,7 +4194,7 @@ static void test_draw_functor(void)
     CHECK_HEX(FT.corner, 0xFF0000FF);
     share = FT.share;
     /* A smaller part: the same surface, cleared before Chromium draws again. */
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 90, 40);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 90, 40, true);
     CHECK((u32)drawn == (u32)(0x40000000 + id) && (drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64);
     CHECK(FT.syncs == 2 && FT.draws == 2 && FT.in_order && FT.frames == 2 && FT.share == share);
     CHECK_HEX(FT.before, 0);
@@ -4206,7 +4206,7 @@ static void test_draw_functor(void)
     for (tries = 0; tries < 100 && FT.let_go != 0x40000000 + id; tries++) mg_sleep_ns(5000000ull);
     CHECK(FT.let_go == 0x40000000 + id);
     /* Gone, it draws nothing. */
-    CHECK(mg_java_webview_draw_functor(id, 0, 0, 90, 40) == 0 && FT.draws == 2);
+    CHECK(mg_java_webview_draw_functor(id, 0, 0, 90, 40, true) == 0 && FT.draws == 2);
 end:
     mg_java_webview_forget_egl();
     mg_java_gl_set_shell(was);
@@ -4302,33 +4302,37 @@ static void test_page_window(void)
     CHECK(id > 0);
     if (id <= 0) goto end;
     mg_gl_standin_stats_get(&s0);
-    drawn = mg_java_webview_draw_functor(id, 10, 20, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 10, 20, 100, 50, true);
     mg_gl_standin_stats_get(&s1);
     CHECK((u32)drawn == (u32)(0x40000000 + id) && (drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64);
     CHECK(PW.asked == 1 && PW.id == 0x40000000 + id && PW.w == 128 && PW.h == 64 && PW.shown == 1 && PW.textures == 0 && PW.before_shown);
     CHECK(FT.draws == 1 && FT.in_order && FT.p.width == 128 && FT.p.height == 64 && FT.p.clip_right == 100 && FT.p.transform[12] == -10);
     CHECK(s1.swaps == s0.swaps + 1 && PW.swaps_as_shown == s1.swaps && s1.surfaces == s0.surfaces + 1);
     /* A smaller part of the same size rounded: the same surface, cleared before Chromium draws again. */
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 90, 40);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 90, 40, true);
     mg_gl_standin_stats_get(&s1);
     CHECK((drawn >> 32 & 0xFFFF) == 128 && PW.asked == 2 && PW.shown == 2 && s1.surfaces == s0.surfaces + 1 && s1.swaps == s0.swaps + 2);
     CHECK_HEX(FT.before, 0);
     /* Another size: the surface on the last window is gone as the new one is asked for. */
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 300, 200);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 300, 200, true);
     mg_gl_standin_stats_get(&s1);
     CHECK((drawn >> 32 & 0xFFFF) == 320 && (drawn >> 48 & 0xFFFF) == 256 && PW.w == 320 && PW.h == 256 && PW.alive_as_asked == s0.surfaces_alive);
     CHECK(PW.shown == 3 && PW.textures == 0 && s1.surfaces == s0.surfaces + 2 && s1.surfaces_alive == s0.surfaces_alive + 1);
     /* No window for a frame: a texture of the surface's size, and nothing swapped. */
     PW.none = true;
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
     mg_gl_standin_stats_get(&s0);
     CHECK((u32)drawn == (u32)(0x40000000 + id) && (drawn >> 32 & 0xFFFF) == 128 && PW.shown == 3 && PW.textures == 1 && PW.tex_w == 128 && PW.tex_h == 64 && s0.swaps == s1.swaps);
     /* (A smaller part keeps the texture and its size, and the answer says that size.) */
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 70, 33);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 70, 33, true);
     CHECK((drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64 && PW.textures == 2 && FT.p.width == 128 && FT.p.clip_right == 70);
     PW.none = false;
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
-    CHECK((u32)drawn == (u32)(0x40000000 + id) && PW.shown == 4 && PW.textures == 2 && PW.w == 128);
+    /* One that lets what is behind it be seen: a texture, and the shell is not asked for a window. */
+    tries = PW.asked;
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, false);
+    CHECK((u32)drawn == (u32)(0x40000000 + id) && PW.asked == tries && PW.shown == 3 && PW.textures == 3 && FT.p.width == 128);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
+    CHECK((u32)drawn == (u32)(0x40000000 + id) && PW.shown == 4 && PW.textures == 3 && PW.w == 128);
     ((void (*)(i32))table->release_functor)(id);
     for (tries = 0; tries < 400 && !PW.gone; tries++) mg_sleep_ns(5000000ull);
     CHECK(FT.gone == 1 && FT.context_gone == 1 && FT.gone_in_order && PW.gone == 1);
@@ -4336,7 +4340,7 @@ static void test_page_window(void)
     memset(&FT, 0, sizeof(FT));
     PW.gone = 0;
     id = ((i32 (*)(void *, i32, const t_fn_callbacks *))table->create_functor_v3)(&data, 4, &cb);
-    CHECK(id > 0 && mg_java_webview_draw_functor(id, 0, 0, 100, 50) != 0 && FT.draws == 1);
+    CHECK(id > 0 && mg_java_webview_draw_functor(id, 0, 0, 100, 50, true) != 0 && FT.draws == 1);
     ((void (*)(i32))table->release_functor)(id);
     for (tries = 0; tries < 400 && !PW.gone; tries++) mg_sleep_ns(5000000ull);
     CHECK(FT.gone == 1 && FT.context_gone == 1 && PW.gone == 1);
@@ -4417,20 +4421,20 @@ static void test_draw_functor_handover(void)
     /* A draw that outlasts the wait three times: withdrawn at the wait's end, and the next at once is -1. */
     FH.slow_ms = 3 * WAIT_MS;
     t0 = mg_time_monotonic_ns();
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
     first = mg_time_monotonic_ns() - t0;
     CHECK(drawn == -1);
     CHECK(first >= (u64)WAIT_MS * 1000000ull && first < 2ull * WAIT_MS * 1000000ull);
     /* Not asked again while the render thread is still drawing: -1 at once. */
     t0 = mg_time_monotonic_ns();
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
     second = mg_time_monotonic_ns() - t0;
     CHECK(drawn == -1);
     CHECK(second < (u64)WAIT_MS * 1000000ull / 2);
     /* The draw ends, the render thread answers again, and the next draw is drawn: once. */
     FH.slow_ms = 0;
     for (tries = 0, drawn = -1; tries < 400 && drawn == -1; tries++) {
-        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
         if (drawn == -1) mg_sleep_ns(5000000ull);
     }
     CHECK_HEX((u32)drawn, 0x40000000 + id);
@@ -4441,13 +4445,13 @@ static void test_draw_functor_handover(void)
     for (tries = 0; tries < 1000 && !FH.held; tries++) mg_sleep_ns(2000000ull);
     CHECK(FH.held);
     t0 = mg_time_monotonic_ns();
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
     first = mg_time_monotonic_ns() - t0;
     CHECK(drawn == -1);
     CHECK(first >= (u64)WAIT_MS * 1000000ull);
     /* Not asked again while the render thread has not answered: -1 at once. */
     t0 = mg_time_monotonic_ns();
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
     second = mg_time_monotonic_ns() - t0;
     CHECK(drawn == -1);
     CHECK(second < (u64)WAIT_MS * 1000000ull / 2);
@@ -4460,7 +4464,7 @@ static void test_draw_functor_handover(void)
     CHECK(FT.syncs == 2 && FT.draws == 2 && FT.frames == 2);
     /* It answers again (a moment after its callback returned), and the functor is drawn: once. */
     for (tries = 0, drawn = -1; tries < 400 && drawn == -1; tries++) {
-        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
         if (drawn == -1) mg_sleep_ns(5000000ull);
     }
     CHECK_HEX((u32)drawn, 0x40000000 + id);
@@ -4469,13 +4473,13 @@ static void test_draw_functor_handover(void)
     FH.slow_sync_ms = 2 * WAIT_MS;
     FH.slow_ms = 2 * WAIT_MS;
     t0 = mg_time_monotonic_ns();
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
     first = mg_time_monotonic_ns() - t0;
     CHECK(drawn == -1 && FH.synced);
     CHECK(first >= 2ull * WAIT_MS * 1000000ull && first < 4ull * WAIT_MS * 1000000ull);
     FH.slow_sync_ms = FH.slow_ms = 0;
     for (tries = 0, drawn = -1; tries < 400 && drawn == -1; tries++) {
-        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
         if (drawn == -1) mg_sleep_ns(5000000ull);
     }
     CHECK_HEX((u32)drawn, 0x40000000 + id);
