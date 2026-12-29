@@ -5914,6 +5914,23 @@ static void test_mmap_census_names(void)
     }
     say("  %.*s", at ? (int)(strchr(at, ')') ? strchr(at, ')') - at + 1 : 80) : 0, at ? at : "");
     CHECK(munmap_(p, SIZE) == 0);
+    /* mg_g_mapped_addresses exactness on a small plain anonymous mapping (4 KB committed + 60 KB reserved tail on Windows). */
+    {
+        u64 sp0 = 0, r0 = 0, sp1 = 0, r1 = 0;
+        u8 *q;
+        mg_g_mapped_addresses(&sp0, &r0);
+        q = (u8 *)mmap_(NULL, 4096, RW, PRIVATE | 0x20, -1, 0);
+        CHECK(q && q != (u8 *)(mg_addr)-1);
+        if (q && q != (u8 *)(mg_addr)-1) {
+            mg_g_mapped_addresses(&sp1, &r1);
+            CHECK(sp1 >= sp0 + 4096);
+#if MG_HOST_WINDOWS
+            CHECK_INT((i64)(sp1 - sp0), 65536);
+            CHECK_INT((i64)(r1 - r0), 65536 - 4096);
+#endif
+            CHECK(munmap_(q, 4096) == 0);
+        }
+    }
 }
 
 /*

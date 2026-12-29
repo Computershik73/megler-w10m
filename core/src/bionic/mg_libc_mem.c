@@ -1920,16 +1920,56 @@ void mg_mem_lock_most(char *out, size_t size, int most)
     mg_lock_release(&g_region_lock);
 }
 
+static volatile i32 g_lazy_maps;
+
+/*
+ * Exact reserved-not-committed bytes of `r` without a host VirtualQuery walk, when its state guarantees it:
+ * views have none; on Windows a plain non-pieced, non-oat, opened region with no gone/noaccess/lazy pages has
+ * every live page committed and every unmapped/tail page reserved (MEM_DECOMMIT on partial munmap).
+ */
+static bool region_reserved_exact(const region *r, u64 *out)
+{
+    if (r->view) {
+        *out = 0;
+        return true;
+    }
+    if (MG_HOST_WINDOWS && !r->oat && !r->pieced && r->opened && !r->gone_pages && !r->noaccess && (!g_lazy_maps || r->anon)) {
+        const u64 live_bytes = (u64)r->live_pages * MG_PAGE;
+        *out = r->size > live_bytes ? r->size - live_bytes : 0;
+        return true;
+    }
+    return false;
+}
+
 void mg_g_mapped_addresses(u64 *spanned, u64 *reserved)
 {
+    struct span { const void *base; size_t size; } stack_spans[64], *spans = stack_spans;
+    int count = 0, cap = (int)MG_COUNT(stack_spans), i;
     region *r;
     *spanned = *reserved = 0;
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next) {
+        u64 exact = 0;
         *spanned += r->size;
-        *reserved += mg_host_reserved_in(r->base, r->size);
+        if (region_reserved_exact(r, &exact)) {
+            *reserved += exact;
+            continue;
+        }
+        if (count == cap) {
+            int ncap = cap * 2;
+            struct span *ns = (struct span *)(spans == stack_spans ? malloc(sizeof(*ns) * (size_t)ncap) : realloc(spans, sizeof(*ns) * (size_t)ncap));
+            if (!ns) continue;
+            if (spans == stack_spans) memcpy(ns, stack_spans, sizeof(stack_spans));
+            spans = ns;
+            cap = ncap;
+        }
+        spans[count].base = r->base;
+        spans[count++].size = r->size;
     }
     mg_lock_release(&g_region_lock);
+    /* (Windows asked outside the lock: a region unmapped meanwhile is free memory, which counts nothing.) */
+    for (i = 0; i < count; i++) *reserved += mg_host_reserved_in(spans[i].base, spans[i].size);
+    if (spans != stack_spans) free(spans);
 }
 
 /*
@@ -4038,7 +4078,7 @@ typedef struct lazy_map {
 static lazy_map *g_lazy;
 static mg_lock g_lazy_lock = MG_LOCK_INIT;
 static volatile i32 g_lazy_on = -1;
-static volatile i32 g_lazy_maps, g_lazy_fills;
+static volatile i32 g_lazy_fills;
 
 static bool lazy_bit(const lazy_map *m, size_t i) { return (m->filled[i >> 3] >> (i & 7)) & 1; }
 static void lazy_set(lazy_map *m, size_t i)
@@ -6892,8 +6932,9 @@ void mg_mmap_usage(u64 *anon, u64 *files)
 void mg_mmap_census(char *out, size_t cap)
 {
     enum { KEYS = 96, SAY = 14 };
-    struct { const char *name; const char *maker; u8 kind; u64 bytes, closed, reserved; u32 count; } k[KEYS];
-    int nk = 0, i, j, said;
+    struct census_key { char name[64]; char maker[64]; bool has_name; u8 kind; u64 bytes, closed, reserved; u32 count; } k[KEYS];
+    struct res_span { int key; const void *base; size_t size; u64 gone_bytes; bool count_if_mb; } stack_spans[64], *spans = stack_spans;
+    int nk = 0, nspans = 0, span_cap = (int)MG_COUNT(stack_spans), i, j, said;
     size_t used = 0;
     region *r;
     out[0] = 0;
@@ -6902,23 +6943,30 @@ void mg_mmap_census(char *out, size_t cap)
         const char *name = NULL, *maker = r->maker ? mg_ld_lib_name(r->maker) : "the layer";
         u8 kind;
         size_t page, pages = r->size / MG_PAGE;
-        u64 n = 0, closed = 0, reserved, gone = 0;
-        for (page = 0; page < pages; page++)
-            if (live_has(r, page)) {
-                if (!noaccess_has(r, page)) n++;
-                else closed++;
-                if (gone_has(r, page)) gone++;
-            }
+        u64 n = 0, closed = 0, reserved = 0, gone = 0;
+        bool exact;
+        if (!r->noaccess && !r->gone_pages) {
+            n = r->live_pages;
+        } else {
+            for (page = 0; page < pages; page++)
+                if (live_has(r, page)) {
+                    if (!noaccess_has(r, page)) n++;
+                    else closed++;
+                    if (gone_has(r, page)) gone++;
+                }
+        }
         /*
          * (A view other mappings share, view_again, counted a part each: Android's ICU data is mapped by libjavacore and by
          * ICU4J, one view of 23 MB that the line said as 45, on 0.1.0.950.)
          */
         if (r->view && r->view_users && *r->view_users > 1) n /= (u64)*r->view_users;
-        /* (And of a mapping of the app's own, what of it is reserved and not committed: what it spans that nothing uses -- at
-           least its pages given back or never touched (gone_mark), where the host says nothing of it, as POSIX's does not.) */
-        reserved = r->view ? 0 : mg_host_reserved_in(r->base, r->size);
-        if (gone * MG_PAGE > reserved) reserved = gone * MG_PAGE;
-        if (!n && !closed && reserved < ((u64)1 << 20)) continue;
+        exact = region_reserved_exact(r, &reserved);
+        if (exact) {
+            if (gone * MG_PAGE > reserved) reserved = gone * MG_PAGE;
+            if (!n && !closed && reserved < ((u64)1 << 20)) continue;
+        } else if (!n && !closed && r->size < ((u64)1 << 20)) {
+            continue;
+        }
         if (r->path) {
             name = strrchr(r->path, '/');
             name = name ? name + 1 : r->path;
@@ -6928,40 +6976,80 @@ void mg_mmap_census(char *out, size_t cap)
             /* (A private mapping of shared memory by its name: each of ART's spaces is one, "dalvik-main space" and the rest.) */
             name = r->shm_name;
         }
-        for (i = 0; i < nk; i++)
-            if (k[i].kind == kind && (name ? k[i].name && !strcmp(k[i].name, name) : !k[i].name && !strcmp(k[i].maker, maker))) break;
-        if (i == nk) {
-            if (nk == KEYS) continue;
-            k[nk].name = name;
-            k[nk].maker = maker;
-            k[nk].kind = kind;
-            k[nk].bytes = 0;
-            k[nk].closed = 0;
-            k[nk].reserved = 0;
-            k[nk].count = 0;
-            nk++;
+        {
+            char name_buf[sizeof(k[0].name)], maker_buf[sizeof(k[0].maker)];
+            if (name) mg_strlcpy(name_buf, name, sizeof(name_buf));
+            else name_buf[0] = 0;
+            mg_strlcpy(maker_buf, maker ? maker : "the layer", sizeof(maker_buf));
+            for (i = 0; i < nk; i++)
+                if (k[i].kind == kind && (name ? k[i].has_name && !strcmp(k[i].name, name_buf) : !k[i].has_name && !strcmp(k[i].maker, maker_buf))) break;
+            if (i == nk) {
+                if (nk == KEYS) continue;
+                k[nk].has_name = name != NULL;
+                memcpy(k[nk].name, name_buf, sizeof(k[nk].name));
+                memcpy(k[nk].maker, maker_buf, sizeof(k[nk].maker));
+                k[nk].kind = kind;
+                k[nk].bytes = 0;
+                k[nk].closed = 0;
+                k[nk].reserved = 0;
+                k[nk].count = 0;
+                nk++;
+            }
         }
         k[i].bytes += n * MG_PAGE;
         k[i].closed += closed * MG_PAGE;
-        k[i].reserved += reserved;
-        k[i].count++;
+        if (exact) {
+            k[i].reserved += reserved;
+            k[i].count++;
+        } else {
+            if (n || closed) k[i].count++;
+            if (nspans == span_cap) {
+                int ncap = span_cap * 2;
+                struct res_span *ns = (struct res_span *)(spans == stack_spans ? malloc(sizeof(*ns) * (size_t)ncap) : realloc(spans, sizeof(*ns) * (size_t)ncap));
+                if (ns) {
+                    if (spans == stack_spans) memcpy(ns, stack_spans, sizeof(stack_spans));
+                    spans = ns;
+                    span_cap = ncap;
+                }
+            }
+            if (nspans < span_cap) {
+                spans[nspans].key = i;
+                spans[nspans].base = r->base;
+                spans[nspans].size = r->size;
+                spans[nspans].gone_bytes = gone * MG_PAGE;
+                spans[nspans].count_if_mb = !n && !closed;
+                nspans++;
+            } else {
+                k[i].reserved += gone * MG_PAGE;
+            }
+        }
     }
-    /* (Said while the lock is held: the names are the regions' own.) */
+    mg_lock_release(&g_region_lock);
+    /* (Windows asked outside the lock: a region unmapped meanwhile is free memory, which counts nothing.) */
+    for (i = 0; i < nspans; i++) {
+        u64 res = mg_host_reserved_in(spans[i].base, spans[i].size);
+        if (spans[i].gone_bytes > res) res = spans[i].gone_bytes;
+        if (spans[i].count_if_mb) {
+            if (res < ((u64)1 << 20)) continue;
+            k[spans[i].key].count++;
+        }
+        k[spans[i].key].reserved += res;
+    }
+    if (spans != stack_spans) free(spans);
     for (said = 0; said < SAY && said < nk; said++) {
         static const char *const kinds[] = { "anonymous", "a view", "a copy", "shared memory", "over another mapping" };
         int best = said;
         /* (By what they span with the app's pages, no-access ones too.) */
         for (j = said + 1; j < nk; j++) if (k[j].bytes + k[j].closed > k[best].bytes + k[best].closed) best = j;
         if (best != said) {
-            char t[sizeof(k[0])];
-            memcpy(t, &k[said], sizeof(t));
-            memcpy(&k[said], &k[best], sizeof(t));
-            memcpy(&k[best], t, sizeof(t));
+            struct census_key t = k[said];
+            k[said] = k[best];
+            k[best] = t;
         }
         if (k[said].bytes < ((u64)1 << 20) && k[said].closed < ((u64)1 << 20) && k[said].reserved < ((u64)1 << 20)) break;
         used += mg_put(out + used, cap > used ? cap - used : 0, "%s%s %u MB (%s, %s%s%u", said ? "; " : "",
-                       k[said].name ? k[said].name : k[said].maker, (unsigned)(k[said].bytes >> 20), kinds[k[said].kind],
-                       k[said].name ? k[said].maker : "", k[said].name ? ", " : "", (unsigned)k[said].count);
+                       k[said].has_name ? k[said].name : k[said].maker, (unsigned)(k[said].bytes >> 20), kinds[k[said].kind],
+                       k[said].has_name ? k[said].maker : "", k[said].has_name ? ", " : "", (unsigned)k[said].count);
         /* (And what of them the app made no-access -- the part of a reservation not opened yet -- and what is reserved and not
            committed: no-access and never given access, or given back by madvise and not touched since.) */
         if (used < cap && k[said].closed >= ((u64)1 << 20))
@@ -6971,7 +7059,6 @@ void mg_mmap_census(char *out, size_t cap)
         if (used < cap) used += mg_put(out + used, cap - used, ")");
         if (used >= cap) break;
     }
-    mg_lock_release(&g_region_lock);
 }
 
 /*
