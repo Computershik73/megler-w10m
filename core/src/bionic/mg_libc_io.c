@@ -2280,7 +2280,7 @@ static void ino_path(const char *g, u32 mask, u32 cookie, bool is_dir);
 static void ino_self(const char *g, u32 mask, bool is_dir);
 static void ino_destroy(struct gobj *o);
 
-#define MAX_FDS 1024
+#define MAX_FDS MG_MAX_FDS
 static gobj *g_fds[MAX_FDS];
 /* Each descriptor's fdsan owner tag (android_fdsan_exchange_owner_tag, below g_close), 0 for none. */
 static u64 g_fd_tags[MAX_FDS];
@@ -3891,9 +3891,10 @@ void mg_fd_set_process(int fd, int ld_scope)
     mg_lock_release(&g_io_lock);
 }
 
-int mg_fd_close_process(int ld_scope)
+int mg_fd_close_process(int ld_scope, int *left)
 {
     int fd, n = 0;
+    if (left) *left = 0;
     if (ld_scope <= 0 || ld_scope >= 256) return 0;
     io_init();
     for (fd = 3; fd < MAX_FDS; fd++) {
@@ -3904,6 +3905,7 @@ int mg_fd_close_process(int ld_scope)
         for (other = 0; its && !shared && other < MAX_FDS; other++)
             shared = other != fd && g_fds[other] == g_fds[fd] && g_fd_process[other] != (u8)ld_scope;
         mg_lock_release(&g_io_lock);
+        if (its && left) (*left)++;
         if (!its || shared) continue;
         /*
          * A socket no live process holds a descriptor of is shut, as the last close of it is on Linux: its peer hears the end.

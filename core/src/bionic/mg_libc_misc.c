@@ -1653,7 +1653,7 @@ static int g_getrlimit(int resource, g_rlimit *r)
     }
     /* RLIMIT_STACK 3, RLIMIT_NOFILE 7; everything else unlimited */
     if (resource == 3) r->cur = r->max = 8u * 1024 * 1024;
-    else if (resource == 7) r->cur = r->max = 1024;
+    else if (resource == 7) r->cur = r->max = MG_MAX_FDS;
     else r->cur = r->max = (gulong)-1;
     return 0;
 }
@@ -3392,7 +3392,7 @@ static int forget_process_calls(mg_lib *const *libs, int n)
  */
 static MG_HOSTCB void process_end_main(void *arg)
 {
-    int scope = (int)(mg_addr)arg, n, keys, calls, round, fds;
+    int scope = (int)(mg_addr)arg, n, keys, calls, round, fds, fds_left = 0;
     mg_lib *libs[32];
     process_scan c;
     u64 libs_bytes = 0, mapped, released;
@@ -3412,7 +3412,7 @@ static MG_HOSTCB void process_end_main(void *arg)
         mg_sleep_ns(late ? 2000000000ull : round < 10 ? 5000000ull : 50000000ull);
     }
     /* (Its sockets first, as the kernel closes a dead process's: the other end of each hears it.) */
-    fds = mg_fd_close_process(scope);
+    fds = mg_fd_close_process(scope, &fds_left);
     n = mg_ld_unload_scope(scope, libs, (int)MG_COUNT(libs));
     calls = forget_process_calls(libs, n);
     keys = mg_pthread_forget_keys(scope, libs, n);
@@ -3429,9 +3429,9 @@ static MG_HOSTCB void process_end_main(void *arg)
     mg_futex_wake(&g_ends_done, true);
     mg_info("process of scope %d (pid %d) ended: %d of its threads stopped for good (%d of them ended, their stacks given back); its %d"
             " libraries (%u MB) unloaded, %u MB of its mappings and %u MB of the libraries' own reservations given back, %d exit functions"
-            " and signal handlers and %d thread keys forgotten, %d sockets shut -- as Android's kernel gives back a process that ends", scope,
+            " and signal handlers and %d thread keys forgotten, %d sockets shut -- as Android's kernel gives back a process that ends; %d descriptors of its stay taken", scope,
             mg_bionic_process_pid(scope), c.parked, (int)g_scope_threads_ended[scope], n, (unsigned)(libs_bytes >> 20), (unsigned)(mapped >> 20),
-            (unsigned)(released >> 20), calls, keys, fds);
+            (unsigned)(released >> 20), calls, keys, fds, fds_left);
     /* (Its APK's directory last, which needs the loader's lock: who holds that may be waiting for what has just come back.) */
     mg_ld_close_scope(scope);
 }

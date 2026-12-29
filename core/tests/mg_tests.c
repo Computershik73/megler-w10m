@@ -9523,7 +9523,7 @@ static void test_libc_gaps(const char *scratch)
         }
         if (getdtablesize_ && getresuid_ && getresgid_) {
             u32 r = 0, e = 0, s = 0;
-            CHECK(getdtablesize_() == 1024);
+            CHECK(getdtablesize_() == MG_MAX_FDS);
             CHECK(getresuid_(&r, &e, &s) == 0 && r == 10100 && e == 10100 && s == 10100);
             CHECK(getresgid_(&r, &e, &s) == 0 && r == 10100);
         }
