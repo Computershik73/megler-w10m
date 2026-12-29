@@ -1070,6 +1070,32 @@ that is no program (ENOEXEC), the caller going on, then a child that execs `t_ex
 scratch folder) with an argv and an environment that its `main` checks, a pipe
 kept across the exec and one closed by it, and `posix_spawn` of the same.
 
+## The C library, held against Android's
+
+An app's native code gets its C library from the core (`core/src/bionic`), and
+what it is told at the edges -- a folder that is not there, an argument that is
+none, a half-written number -- has to be what Android's says, or it takes the
+other branch: an open of a missing folder that said "not a directory" ended
+every app that removes one by C++17's `remove_all` (report #256).
+
+`tools/linux-calls.sh` asks Android's own. The NDK has bionic as a static
+library, and a static program of it runs on any Linux: two programs
+(`core/tests/guest/t_calls.c`, 570 lines, the system calls; `t_texts.c`, 3388
+lines: printf and scanf, numbers, times and zones, error texts, wide characters,
+patterns, addresses, random numbers, mathematics) are built for 64-bit and for
+32-bit x86, run in WSL, and must agree; what they are told is written into
+`t_calls.inc` and `t_texts.inc`. The same sources, as libraries of each ABI, are
+asked in the core's tests (`guest_calls`, `guest_texts`), and each line that is
+neither Android's nor listed as meant otherwise fails, with both answers said.
+What is meant otherwise has its reason beside it in the script: there are no
+symbolic links on Windows for an app to make, a file's mode is fixed.
+
+After a change of either program run the script again (from Git Bash; seconds).
+Two things the static programs cannot say, and the files have by hand: letters
+beyond ASCII, which a phone's bionic asks ICU of (here `mg_wide.inc`, by
+`tools/make-wide.py` out of Unicode's database), and zones by their names,
+which the test `time_zones` holds to the rules of today (docs/JAVA.md).
+
 ## Loading a library
 
 `ld/mg_ld.c` follows Android's linker where that decides whether a library works: an

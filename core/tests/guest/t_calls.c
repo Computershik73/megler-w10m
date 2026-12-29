@@ -1,8 +1,8 @@
 /*
  * What the calls an app's native code makes answer at their edges: a missing file, a folder where a file is meant, a closed end, an
- * argument that is none. Each is one line, "name: result" and errno's name where that is -1. The same source is compiled for Android by
- * the NDK (libt_calls.so, run by mg_tests) and for Linux itself (tools/linux-calls.sh), whose lines are what is expected here:
- * core/tests/guest/t_calls.expected, with what is meant to differ said beside it.
+ * argument that is none. Each is one line, "name: result" and errno's name where that is -1. The same source is compiled by the NDK as a
+ * library (libt_calls.so, run by mg_tests) and as a program of Android's own C library that runs on Linux itself (tools/linux-calls.sh),
+ * whose lines are what is expected here: t_calls.inc, with what is meant to differ said beside it.
  *
  * Why. An open of a folder that was not there said "not a directory", and std::filesystem::remove_all, which is in every app that has
  * C++17's, threw at it and ended ArtFlow (report #256): no test had asked. Nothing here is of Megler's own making; it is asked as is.
@@ -850,7 +850,7 @@ static void memory(void)
     PTR("mmap private write of read only", mmap(NULL, page, PROT_READ | PROT_WRITE, MAP_PRIVATE, ro, 0));
     PTR("mmap dir", mmap(NULL, page, PROT_READ, MAP_PRIVATE, dir, 0));
     PTR("mmap fixed odd", mmap((void *)0x12345, page, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0));
-    PTR("mmap too much", mmap(NULL, (size_t)1 << (sizeof(size_t) * 8 - 1), PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    PTR("mmap too much", mmap(NULL, (size_t)15 << (sizeof(size_t) * 8 - 4), PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     m = (char *)mmap(NULL, 4 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     put_line("mmap is zero: %d\n", m[0] == 0 && m[4 * page - 1] == 0);
     R("munmap odd", munmap(m + 1, page));
