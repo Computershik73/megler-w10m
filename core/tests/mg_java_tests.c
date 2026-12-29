@@ -3768,6 +3768,21 @@ static int run_hello(void)
         CHECK(find_line("-> the phone's home: the app goes to the back", 0) >= 0);
         CHECK(find_line("I/HelloTest: onDestroy", 0) < 0);
     }
+    if (mg_artvm_routed()) {
+        /*
+         * A block bigger than any reserve of addresses finds no room, and the app's heap, clamped at 192 MB, holds little: it gives all it can at once, down to 64 (artvm/mg_artvm.c, HEAP_SMALL). In
+         * steps, to 96 first, each left a hole of its own: Arknights' collector asks for 64 MB and a little more three times within a second, and found none for the third with 282 MB free (0.1.0.1046).
+         */
+        u32 count = 0;
+        const u32 held = mg_host_reserve_held(&count);
+        int tries;
+        CHECK(count > 0);
+        mg_artvm_heap_out("a block bigger than any reserve, says the test", ((u64)(count ? held / count : 48) << 20) + 1);
+        for (tries = 0; tries < 12 && find_line("(a block bigger than any reserve, says the test; its footprint", 0) < 0; tries++) mg_artvm_heap_await();
+        /* (From 128 where the addresses were said to be few before, as under qemu.) */
+        CHECK(find_line(" MB to 64 (a block bigger than any reserve, says the test; its footprint", 0) >= 0);
+        if (find_line("says the test; its footprint", 0) >= 0) say("  %s", line_at(find_line("says the test; its footprint", 0)));
+    }
     megler_set_paused(true);
     expect_line("I/HelloTest: onPause", &at, 30);
     expect_line("I/HelloTest: onStop", &at, 30);
