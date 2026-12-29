@@ -1,0 +1,70 @@
+--- a/src/libANGLE/Image.cpp
++++ b/src/libANGLE/Image.cpp
+@@ -80,24 +80,29 @@
+ {
+     ASSERT(outReleaseImage != nullptr);
+ 
++    // Megler: every image is told, and let go of, whatever comes of one (Image::orphanSibling).
++    angle::Result orphaned = angle::Result::Continue;
+     if (mTargetOf.get() != nullptr)
+     {
+         // Can't be a target and have sources.
+         ASSERT(mSourcesOf.empty());
+ 
+-        ANGLE_TRY(mTargetOf->orphanSibling(context, this));
++        orphaned = mTargetOf->orphanSibling(context, this);
+         *outReleaseImage = mTargetOf.set(DisplayFromContext(context), nullptr);
+     }
+     else
+     {
+         for (Image *sourceImage : mSourcesOf)
+         {
+-            ANGLE_TRY(sourceImage->orphanSibling(context, this));
++            if (sourceImage->orphanSibling(context, this) == angle::Result::Stop)
++            {
++                orphaned = angle::Result::Stop;
++            }
+         }
+         mSourcesOf.clear();
+     }
+ 
+-    return angle::Result::Continue;
++    return orphaned;
+ }
+ 
+ void ImageSibling::addImageSource(egl::Image *imageSource)
+@@ -408,7 +413,10 @@
+     ASSERT(sibling != nullptr);
+ 
+     // notify impl
+-    ANGLE_TRY(mImplementation->orphan(context, sibling));
++    // Megler: what comes of it is said at the end. It fails where there is no memory for a copy of the
++    // source, and the source is deleted all the same (Texture::onDestroy): the image was left with a
++    // pointer to it, and ended the process as it was destroyed itself.
++    const angle::Result orphaned = mImplementation->orphan(context, sibling);
+ 
+     if (mState.source == sibling)
+     {
+@@ -430,7 +438,7 @@
+         mState.targets.erase(sibling);
+     }
+ 
+-    return angle::Result::Continue;
++    return orphaned;
+ }
+ 
+ const gl::Format &Image::getFormat() const
+--- a/src/libANGLE/renderer/d3d/EGLImageD3D.cpp
++++ b/src/libANGLE/renderer/d3d/EGLImageD3D.cpp
+@@ -66,9 +66,9 @@
+         return angle::Result::Continue;
+     }
+ 
+-    ASSERT(mRenderTarget);
++    // Megler: there is none where the source went and no copy of it could be made (Image::orphanSibling).
+     *outRT = mRenderTarget;
+-    return angle::Result::Continue;
++    return mRenderTarget != nullptr ? angle::Result::Continue : angle::Result::Stop;
+ }
+ 
+ angle::Result EGLImageD3D::copyToLocalRendertarget(const gl::Context *context)
