@@ -101,7 +101,18 @@ public abstract class Context {
     public File[] getExternalFilesDirs(String type) { return new File[] { getExternalFilesDir(type) }; }
     public File[] getExternalMediaDirs() { return new File[] { getExternalFilesDir(null) }; }
     private File sub(String n) { File f = new File(getDataDir(), n); f.mkdirs(); return f; }
-    public File getDatabasePath(String name) { if (name.startsWith("/")) return new File(name); File d = sub("databases"); return new File(d, name); }
+    public File getDatabasePath(String name) { if (name.startsWith("/")) return meglerDatabaseAt(name); File d = sub("databases"); return new File(d, name); }
+    /*
+     * A database named by its whole path: the folder it is to be in is made where it is not there -- that one alone, not those
+     * above it --, as Android's ContextImpl makes it as it is asked for the path; SQLite makes none. Google Play Store keeps
+     * the pages it has shown so (cache/streamdatastore/streamdatastore.db): on two BlackBerry Passports that database could
+     * not be opened once, 320 times in a session, and each page was asked of the network again (0.1.0.78).
+     */
+    public static File meglerDatabaseAt(String path) {
+        final File f = new File(path), dir = f.getParentFile();
+        if (dir != null && !dir.isDirectory()) dir.mkdir();
+        return f;
+    }
     public String[] databaseList() { String[] l = sub("databases").list(); return l == null ? new String[0] : l; }
     public boolean deleteDatabase(String name) { return android.database.sqlite.SQLiteDatabase.deleteDatabase(getDatabasePath(name)); }
     public android.database.sqlite.SQLiteDatabase openOrCreateDatabase(String name, int mode, android.database.sqlite.SQLiteDatabase.CursorFactory factory) { return openOrCreateDatabase(name, mode, factory, null); }
