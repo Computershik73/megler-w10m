@@ -429,7 +429,7 @@ static struct {
     void (*gen_framebuffers)(i32, u32 *), (*delete_framebuffers)(i32, const u32 *);
     void (*framebuffer_texture_2d)(u32, u32, u32, u32, i32);
     u32 (*check_framebuffer_status)(u32);
-    void (*finish)(void);
+    void (*finish)(void), (*flush)(void);
     /* EGL_KHR_fence_sync: the texture's fence, waited for by the shell (eglClientWaitSyncKHR) instead of glFinish here */
     void *(*create_sync)(void *display, u32 type, const i32 *attribs);
     u32 (*destroy_sync)(void *display, void *sync);
@@ -663,6 +663,7 @@ static bool wv_egl(void)
     W.framebuffer_texture_2d = (void (*)(u32, u32, u32, u32, i32))mg_egl_host("glFramebufferTexture2D");
     W.check_framebuffer_status = (u32 (*)(u32))mg_egl_host("glCheckFramebufferStatus");
     W.finish = (void (*)(void))mg_egl_host("glFinish");
+    W.flush = (void (*)(void))mg_egl_host("glFlush");
     W.create_sync = (void *(*)(void *, u32, const i32 *))mg_egl_host("eglCreateSyncKHR");
     W.destroy_sync = (u32 (*)(void *, void *))mg_egl_host("eglDestroySyncKHR");
     W.textures = W.gen_textures && W.delete_textures && W.bind_texture && W.tex_image_2d && W.tex_parameter && W.gen_framebuffers && W.delete_framebuffers &&
@@ -927,11 +928,17 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
          * the shell waits for (eglClientWaitSyncKHR) before it draws the texture -- not glFinish here, which held the UI
          * thread that asked for the draw until the graphics processor had finished the page's frame. Where the driver has
          * no fence, glFinish as before.
+         *
+         * And the frame's commands are given to the graphics processor here (glFlush), as HWUI's swap at a frame's end gives
+         * them on Android: until then neither this fence opens nor Chromium's own, made as it lets go of the tiles it has
+         * laid on the page. Its GPU thread waits for those before it draws a tile anew, and with nothing given before this
+         * thread's next draw, a page nobody asked to draw again kept it waiting (mg_egl.c, host_fence_wait).
          */
         const megler_gfx_host *sh = mg_java_gl_shell();
         void *fence = W.create_sync && W.destroy_sync ? W.create_sync(W.display, 0x30F9 /* EGL_SYNC_FENCE_KHR */, NULL) : NULL;
         void *old;
         if (!fence && W.finish) W.finish();
+        else if (W.flush) W.flush();
         W.bind_framebuffer(0x8D40, f->fbo[f->cur]);
         wv_trace(f, l, t, w, h);
         /* (The fence before the picture is handed over: the shell that takes the new texture finds its fence.) */

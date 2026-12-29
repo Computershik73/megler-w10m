@@ -3481,7 +3481,8 @@ static void w_link_program(u32 program)
  * each context made current again -- stays a few hundred times a second. And a thread that holds the display's turn
  * through a wait that makes no call of EGL's or OpenGL ES's -- a swap's pacing, the shell taking its frame, which may wait
  * for the screen -- lets go of it meanwhile (mg_egl_turn_pause): a swap held every other thread of the display out for
- * the sixtieth of a second it slept, and for the shell's Present.
+ * the sixtieth of a second it slept, and for the shell's Present. So does a wait for a fence of the host's own, which
+ * another thread's next call may have to open (host_fence_wait).
  */
 #define TURN_SLICE 4000000ull
 #define TURN_YIELD 4000000ull
@@ -7078,10 +7079,31 @@ static EGLBoolean g_eglDestroySyncKHR(EGLDisplay d, void *sync)
     return real ? real(d, sync) : 0;
 }
 
+/*
+ * A fence of the host's own, waited for outside the display's turn. It opens once the context it was made in has given its
+ * commands to the graphics processor, and that context's thread wants the turn for the call that gives them: Chromium's GPU
+ * thread, about to draw a page's tile anew, waited for the fence of the last frame that showed the tile -- here, and for
+ * ever, as BlackBerry 10's EGL has no eglWaitSyncKHR -- with the turn in its hands, while the thread that had drawn that
+ * frame waited for the turn. Google's sign-in page stood still so half a minute after it came: what was typed into it was
+ * in the page and never on the screen (a BlackBerry Leap, 0.1.0.78). Asked in the turn first, without waiting, which gives
+ * the calling thread's own commands where the caller says so.
+ */
+static EGLint host_fence_wait(fn_client_wait_sync real, EGLDisplay d, void *sync, EGLint flags, u64 timeout)
+{
+    enum { TIMEOUT_EXPIRED = 0x30F5, FLUSH_COMMANDS_BIT = 1 };
+    EGLint r = real(d, sync, flags, 0);
+    void *paused;
+    if (r != TIMEOUT_EXPIRED || !timeout) return r;
+    paused = mg_egl_turn_pause();
+    r = real(d, sync, flags & ~FLUSH_COMMANDS_BIT, timeout);
+    mg_egl_turn_resume(paused);
+    return r;
+}
+
 static EGLint g_eglClientWaitSyncKHR(EGLDisplay d, void *sync, EGLint flags, u64 timeout)
 {
     fn_client_wait_sync real = A(fn_client_wait_sync, "eglClientWaitSyncKHR");
-    if (!is_fence(sync)) return real ? real(d, sync, flags, timeout) : 0;
+    if (!is_fence(sync)) return real ? host_fence_wait(real, d, sync, flags, timeout) : 0;
     fence_gl("glFinish");
     return EGL_CONDITION_SATISFIED_KHR;
 }

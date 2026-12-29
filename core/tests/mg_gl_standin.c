@@ -216,6 +216,83 @@ static MG_GLAPI int e_DebugMessageControl(void *callback, const void *attribs)
     (void)attribs;
     return 0x3000;
 }
+/*
+ * BlackBerry's fences (its driver's own, EGL_KHR_fence_sync with no EGL_KHR_wait_sync): each opens once the context it was
+ * made in has given its commands to the graphics processor -- a flush, a finish, another context made current on its thread
+ * -- and a wait for one lasts until then, or its time.
+ */
+typedef struct sb_fence {
+    struct sb_fence *next;
+    const void *ctx;
+    volatile i32 open;
+} sb_fence;
+static sb_fence *g_bb_fences;
+
+static void bb_given(const void *ctx)
+{
+    sb_fence *f;
+    if (!g_blackberry || !ctx) return;
+    mg_lock_acquire(&g_lock);
+    for (f = g_bb_fences; f; f = f->next)
+        if (f->ctx == ctx) mg_atomic_xchg(&f->open, 1);
+    mg_lock_release(&g_lock);
+}
+
+static void *bb_fence(const void *ctx)
+{
+    sb_fence *f = (sb_fence *)mg_alloc(sizeof(*f));
+    f->ctx = ctx;
+    f->open = 0;
+    mg_lock_acquire(&g_lock);
+    f->next = g_bb_fences;
+    g_bb_fences = f;
+    mg_lock_release(&g_lock);
+    return f;
+}
+
+static bool bb_fence_gone(void *sync)
+{
+    sb_fence **at, *f = NULL;
+    mg_lock_acquire(&g_lock);
+    for (at = &g_bb_fences; *at && (void *)*at != sync; at = &(*at)->next) {}
+    if ((f = *at) != NULL) *at = f->next;
+    mg_lock_release(&g_lock);
+    if (!f) return false;
+    free(f);
+    return true;
+}
+
+static i32 bb_wait(const sb_fence *f, u64 timeout)
+{
+    const u64 t0 = mg_time_monotonic_ns();
+    while (!f->open) {
+        if (mg_time_monotonic_ns() - t0 >= timeout) return 0x30F5; /* EGL_TIMEOUT_EXPIRED_KHR */
+        mg_sleep_ns(200000ull);
+    }
+    return 0x30F6;                                                 /* EGL_CONDITION_SATISFIED_KHR */
+}
+
+static MG_GLAPI void *bb_CreateSyncKHR(void *display, u32 type, const i32 *attrs)
+{
+    (void)display;
+    (void)attrs;
+    return type == 0x30F9 && t_ctx ? bb_fence(t_ctx) : NULL;
+}
+
+static MG_GLAPI i32 bb_ClientWaitSyncKHR(void *display, void *sync, i32 flags, u64 timeout)
+{
+    (void)display;
+    if (!sync) return 0;
+    if (flags & 1) bb_given(t_ctx);
+    return bb_wait((const sb_fence *)sync, timeout);
+}
+
+static MG_GLAPI u32 bb_DestroySyncKHR(void *display, void *sync)
+{
+    (void)display;
+    return bb_fence_gone(sync);
+}
+
 static MG_GLAPI const char *e_QueryString(void *d, int name)
 {
     /* (EGL_NO_DISPLAY's: the client extensions, as ANGLE over Direct3D names them) */
@@ -464,6 +541,7 @@ static MG_GLAPI unsigned e_MakeCurrent(void *d, void *draw, void *read, void *ct
         t_egl_error = draw ? 0x3002 : 0x3009;
         return 0;
     }
+    if (t_ctx != (sb_context *)ctx) bb_given(t_ctx);
     if (g_blackberry && t_surf) t_surf->thread = 0;
     if (g_blackberry && ctx) ((sb_surface *)draw)->thread = me;
     t_ctx = (sb_context *)ctx;
@@ -1229,6 +1307,7 @@ static MG_GLAPI void g_BindFramebuffer(u32 target, u32 fb)
 static MG_GLAPI void g_OneEnum(u32 v) { (void)v; }
 static MG_GLAPI void g_TwoEnums(u32 a, u32 b) { (void)a; (void)b; }
 static MG_GLAPI void g_Nothing(void) { }
+static MG_GLAPI void g_Flush(void) { bb_given(t_ctx); }
 static MG_GLAPI void g_LineWidth(float w) { (void)w; }
 static MG_GLAPI void g_DepthMask(u8 on) { (void)on; }
 static MG_GLAPI void g_Viewport(i32 x, i32 y, i32 w, i32 h)
@@ -1816,7 +1895,7 @@ void *mg_gl_standin(const char *name)
         { "glTexParameteri", (void *)g_TexParameteri }, { "glGetTexParameteriv", (void *)g_GetTexParameteriv }, { "glPixelStorei", (void *)g_PixelStorei }, { "glBindFramebuffer", (void *)g_BindFramebuffer },
         { "glEnable", (void *)g_OneEnum }, { "glDisable", (void *)g_OneEnum }, { "glActiveTexture", (void *)g_OneEnum }, { "glCullFace", (void *)g_OneEnum },
         { "glFrontFace", (void *)g_OneEnum }, { "glDepthFunc", (void *)g_OneEnum }, { "glBlendFunc", (void *)g_TwoEnums }, { "glHint", (void *)g_TwoEnums },
-        { "glFlush", (void *)g_Nothing }, { "glFinish", (void *)g_Nothing }, { "glReleaseShaderCompiler", (void *)g_Nothing },
+        { "glFlush", (void *)g_Flush }, { "glFinish", (void *)g_Flush }, { "glReleaseShaderCompiler", (void *)g_Nothing },
         { "glLineWidth", (void *)g_LineWidth }, { "glDepthMask", (void *)g_DepthMask }, { "glViewport", (void *)g_Viewport },
         { "glScissor", (void *)g_Scissor }, { "glColorMask", (void *)g_ColorMask }, { "glClearColor", (void *)g_ClearColor }, { "glClear", (void *)g_Clear },
         { "glVertexAttribPointer", (void *)g_VertexAttribPointer }, { "glEnableVertexAttribArray", (void *)g_EnableVertexAttribArray },
@@ -1836,7 +1915,12 @@ void *mg_gl_standin(const char *name)
         { "glDeleteFramebuffers", (void *)g_DeleteFramebuffers },
         { "glCheckFramebufferStatus", (void *)g_CheckFramebufferStatus }, { "glGetGraphicsResetStatusKHR", (void *)g_GetGraphicsResetStatusKHR },
     };
+    static const struct { const char *name; void *fn; } bb[] = {
+        { "eglCreateSyncKHR", (void *)bb_CreateSyncKHR }, { "eglClientWaitSyncKHR", (void *)bb_ClientWaitSyncKHR }, { "eglDestroySyncKHR", (void *)bb_DestroySyncKHR },
+    };
     size_t i;
+    for (i = 0; g_blackberry && i < MG_COUNT(bb); i++)
+        if (!strcmp(bb[i].name, name)) return bb[i].fn;
     for (i = 0; i < MG_COUNT(k); i++)
         if (!strcmp(k[i].name, name)) return k[i].fn;
     return g_complete ? complete_fn(name) : NULL;

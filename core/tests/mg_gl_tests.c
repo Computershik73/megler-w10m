@@ -1647,6 +1647,122 @@ out:
 }
 
 /*
+ * A fence of BlackBerry's own waited for on one thread while the thread that made it has not given its commands yet, and
+ * needs the display's turn for the next call it makes (mg_egl.c, host_fence_wait): Chromium's GPU thread and the thread a
+ * page is drawn on. The wait ends with the other's flush, long before its time; with the turn held through the wait it
+ * lasted its whole time, which Chromium has none of.
+ */
+static struct {
+    void *d, *page, *tiles;
+    void *volatile fence;
+    volatile i32 waits, done, answer;
+    u64 waited_ns;
+} g_fenced;
+
+static MG_HOSTCB void fenced_page(void *arg)
+{
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef void *(*create_fn)(void *, unsigned, const int *);
+    typedef void (*clear_fn)(u32);
+    typedef void (*flush_fn)(void);
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    create_fn create = (create_fn)mg_gl_standin("eglCreateSyncKHR");
+    clear_fn clear = (clear_fn)mg_egl_resolve("glClear");
+    flush_fn flush = (flush_fn)mg_egl_resolve("glFlush");
+    int i;
+    (void)arg;
+    if (!make(g_fenced.d, NULL, NULL, g_fenced.page)) return;
+    clear(0x4000);
+    g_fenced.fence = create(g_fenced.d, 0x30F9, NULL);
+    /* (The other waits now, and has for a while: this thread's next call is the one that wants the turn.) */
+    for (i = 0; i < 1000 && !g_fenced.waits; i++) mg_sleep_ns(1000000ull);
+    mg_sleep_ns(30000000ull);
+    clear(0x4000);
+    flush();
+    for (i = 0; i < 4000 && !g_fenced.done; i++) mg_sleep_ns(1000000ull);
+    make(g_fenced.d, NULL, NULL, NULL);
+}
+
+static MG_HOSTCB void fenced_tiles(void *arg)
+{
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef int (*wait_fn)(void *, void *, int, u64);
+    typedef void (*clear_fn)(u32);
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    wait_fn wait = (wait_fn)mg_egl_resolve("eglClientWaitSyncKHR");
+    clear_fn clear = (clear_fn)mg_egl_resolve("glClear");
+    u64 t0;
+    int i;
+    (void)arg;
+    if (!make(g_fenced.d, NULL, NULL, g_fenced.tiles)) return;
+    clear(0x4000);
+    for (i = 0; i < 1000 && !g_fenced.fence; i++) mg_sleep_ns(1000000ull);
+    t0 = mg_time_monotonic_ns();
+    mg_atomic_xchg(&g_fenced.waits, 1);
+    g_fenced.answer = g_fenced.fence ? wait(g_fenced.d, g_fenced.fence, 0, 2000000000ull) : 0;
+    g_fenced.waited_ns = mg_time_monotonic_ns() - t0;
+    /* (And its own context is current again after it: the next call is this thread's as before.) */
+    clear(0x4000);
+    make(g_fenced.d, NULL, NULL, NULL);
+    mg_atomic_xchg(&g_fenced.done, 1);
+}
+
+static void test_blackberry_fence(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef unsigned (*choose_fn)(void *, const int *, void **, int, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef int (*wait_fn)(void *, void *, int, u64);
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    display_fn get_display;
+    init_fn initialize;
+    choose_fn choose;
+    create_fn create;
+    destroy_fn destroy, destroy_sync;
+    mg_gl_standin_stats before, after;
+    mg_thread *a, *b;
+    void *config = NULL;
+    int major = 0, minor = 0, n = 0;
+    say("BlackBerry 10's EGL: a fence waited for while the thread that opens it wants the display's turn");
+    mg_gl_standin_set_blackberry(true);
+    mg_egl_set_provider(mg_gl_standin);
+    get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    choose = (choose_fn)mg_egl_resolve("eglChooseConfig");
+    create = (create_fn)mg_egl_resolve("eglCreateContext");
+    destroy = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    destroy_sync = (destroy_fn)mg_egl_resolve("eglDestroySyncKHR");
+    memset(&g_fenced, 0, sizeof(g_fenced));
+    g_fenced.d = get_display(NULL);
+    CHECK(g_fenced.d && initialize(g_fenced.d, &major, &minor) && choose(g_fenced.d, NULL, &config, 1, &n) && n == 1);
+    g_fenced.page = create(g_fenced.d, config, NULL, es2);
+    g_fenced.tiles = create(g_fenced.d, config, NULL, es2);
+    CHECK(g_fenced.page && g_fenced.tiles);
+    mg_gl_standin_stats_get(&before);
+    a = mg_thread_start(fenced_page, NULL, 1u << 20, "page");
+    b = mg_thread_start(fenced_tiles, NULL, 1u << 20, "tiles");
+    CHECK(a && b);
+    if (a) mg_thread_join(a);
+    if (b) mg_thread_join(b);
+    mg_gl_standin_stats_get(&after);
+    CHECK(g_fenced.fence != NULL && g_fenced.done);
+    CHECK_HEX((u32)g_fenced.answer, 0x30F6);
+    CHECK(g_fenced.waited_ns < 1000000000ull);
+    CHECK(after.overlaps == before.overlaps && after.stale == before.stale);
+    say("  the wait took %.1f ms and answered 0x%x", (double)g_fenced.waited_ns / 1e6, (unsigned)g_fenced.answer);
+    if (g_fenced.fence) {
+        /* (Open now: asked without waiting, it says so.) */
+        CHECK_HEX((u32)((wait_fn)mg_egl_resolve("eglClientWaitSyncKHR"))(g_fenced.d, g_fenced.fence, 0, 0), 0x30F6);
+        CHECK(destroy_sync(g_fenced.d, g_fenced.fence));
+    }
+    CHECK(destroy(g_fenced.d, g_fenced.page) && destroy(g_fenced.d, g_fenced.tiles));
+    mg_gl_standin_set_blackberry(false);
+    mg_egl_set_provider(mg_gl_standin);
+}
+
+/*
  * The stand-in's textures of one and two bytes a pixel (GL_ALPHA, GL_LUMINANCE, GL_LUMINANCE_ALPHA), read through a
  * framebuffer object as OpenGL samples them: alpha alone over black, luminance as grey, rows as the unpack alignment lays
  * them out. (It took every format but RGBA for three bytes a pixel and read past the end of what it was given: LocalSend's
@@ -4112,6 +4228,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_compressed_images();
     test_texture_images_kept();
     test_blackberry();
+    test_blackberry_fence();
     test_texture_formats();
     test_astc_textures();
     test_dec_packed();
