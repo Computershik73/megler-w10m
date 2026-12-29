@@ -9830,7 +9830,8 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
 #define RESERVES 4
 static struct {
     void *at;
-    u32 mb;
+    u32 mb;                                        /* (its whole megabytes) */
+    size_t size;
 } g_reserves[RESERVES];
 static u32 g_reserve_count, g_reserve_mb;          /* wanted: how many, of what size */
 static SRWLOCK g_reserve_lock = SRWLOCK_INIT;
@@ -9888,6 +9889,7 @@ static bool reserve_take_locked(u32 mb, bool again, mg_addr *hint_lo, SIZE_T *hi
     }
     g_reserves[i].at = p;
     g_reserves[i].mb = mb;
+    g_reserves[i].size = size;
     mg_info("host: %u MB of addresses kept in reserve%s at %p, at the top of the largest free stretch (%u MB): given to an allocation that "
             "finds no room, and it is tried again there (the flag no-address-reserve keeps none)", (unsigned)mb, again ? " again" : "", p,
             (unsigned)(best_size >> 20));
@@ -9926,37 +9928,166 @@ bool mg_host_reserve_take(u32 mb)
     return ok;
 }
 
+/* Which of the reserves a region is, or -1. */
+static int reserve_of(const MEMORY_BASIC_INFORMATION *info)
+{
+    int i;
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at && info->State != MEM_FREE && info->AllocationBase == g_reserves[i].at) return i;
+    return -1;
+}
+
+/* For the tests: as though the process had the addresses from `lo` to `hi` alone (NULL: all it has), where reserves are looked at together. */
+static mg_addr g_reserve_test_lo, g_reserve_test_hi;
+void mg_host_reserve_test_range(void *lo, void *hi)
+{
+    g_reserve_test_lo = (mg_addr)lo;
+    g_reserve_test_hi = (mg_addr)hi;
+}
+
+/*
+ * The reserves whose places, with what is free before, between and after them, hold `bytes` in one piece where none does by itself: a bit for each of the
+ * fewest megabytes that do. None (0) where they do not either, or where a free stretch holds it as it is: then it is not addresses that it wants. They are
+ * taken one below the other, and so mostly lie side by side: two of 48 MB were kept, 96 in one piece, as the 96 MB of a renderer's libchrome.so found no
+ * room, and it got neither (Edge on the HP Elite x3, 0.1.0.1040: its eighth page stayed black).
+ */
+static unsigned reserves_together(u64 bytes)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    /* The stretch being walked, free but for these: which reserve, from where, to where. */
+    struct { int which; mg_addr lo, hi; } in[RESERVES];
+    mg_addr at, end, lo;
+    int n = 0;
+    unsigned best = 0;
+    u64 best_size = ~(u64)0;
+    GetNativeSystemInfo(&si);
+    at = g_reserve_test_lo ? g_reserve_test_lo : (mg_addr)si.lpMinimumApplicationAddress;
+    end = g_reserve_test_hi ? g_reserve_test_hi : (mg_addr)si.lpMaximumApplicationAddress;
+    lo = at;
+    for (;;) {
+        const bool more = at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize;
+        const int which = more ? reserve_of(&info) : -1;
+        const mg_addr next = !more ? end : (mg_addr)info.BaseAddress + info.RegionSize > end ? end : (mg_addr)info.BaseAddress + info.RegionSize;
+        if (!more || (info.State != MEM_FREE && which < 0)) {
+            /* (The stretch ends at `at`: each run of the reserves in it, from what is free before the first to what is free after the last.) */
+            int i, k;
+            for (i = 0; i < n; i++) {
+                const mg_addr from = MG_ALIGN_UP(i ? in[i - 1].hi : lo, (mg_addr)0x10000);
+                unsigned bits = 0;
+                u64 size = 0;
+                for (k = i; k < n; k++) {
+                    const mg_addr to = MG_ALIGN_DOWN(k + 1 < n ? in[k + 1].lo : at, (mg_addr)0x10000);
+                    size += in[k].hi - in[k].lo;
+                    bits |= 1u << in[k].which;
+                    if (to <= from || (u64)(to - from) < bytes) continue;
+                    if (size < best_size) {
+                        best_size = size;
+                        best = bits;
+                    }
+                    break;
+                }
+            }
+            if (!more) return best;
+            n = 0;
+            lo = next;
+        } else if (which < 0) {
+            const mg_addr from = MG_ALIGN_UP(at, (mg_addr)0x10000), to = MG_ALIGN_DOWN(next, (mg_addr)0x10000);
+            if (to > from && (u64)(to - from) >= bytes) return 0;
+        } else if (n < RESERVES) {
+            in[n].which = which;
+            in[n].lo = at;
+            in[n].hi = next;
+            n++;
+        }
+        at = next;
+    }
+}
+
+/* How big the reserves are to be for an allocation of `bytes` and 8 MB, in steps of 8 MB: two of them together from 64 MB on, as they are given (reserves_together). */
+static u32 reserve_size_for(u64 bytes)
+{
+    const u32 mb = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;
+    return mb > 64 ? (mb / 2 + 7) / 8 * 8 : mb;
+}
+
 bool mg_host_reserve_free_for(u64 bytes, const char *why)
 {
     u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, left = 0, mb = 0;
-    const u32 want = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;   /* its size and 8 MB, in 8 MB steps */
-    int i, pick = -1;
-    void *p = NULL;
+    const u32 want = reserve_size_for(bytes);
+    int i, pick = -1, n = 0;
+    unsigned give = 0;
     AcquireSRWLockExclusive(&g_reserve_lock);
-    for (i = 0; i < RESERVES; i++)
-        if (g_reserves[i].at && ((u64)g_reserves[i].mb << 20) >= bytes && (pick < 0 || g_reserves[i].mb < g_reserves[pick].mb)) pick = i;
+    for (i = 0; i < RESERVES; i++) {
+        n += g_reserves[i].at != NULL;
+        if (g_reserves[i].at && g_reserves[i].size >= bytes && (pick < 0 || g_reserves[i].size < g_reserves[pick].size)) pick = i;
+    }
+    give = pick >= 0 ? 1u << pick : n ? reserves_together(bytes) : 0;
     /* (The reserves taken from now on hold an allocation of that size, whether one was given or not.) */
     if (g_reserve_count && want > g_reserve_mb && want < 1024) g_reserve_mb = want;
-    if (pick >= 0) {
-        p = g_reserves[pick].at;
-        mb = g_reserves[pick].mb;
-        VirtualFree(p, 0, MEM_RELEASE);
-        g_reserves[pick].at = NULL;
-        g_reserves[pick].mb = 0;
-    }
+    n = 0;
+    for (i = 0; i < RESERVES; i++)
+        if (give & 1u << i) {
+            mb += g_reserves[i].mb;
+            n++;
+            VirtualFree(g_reserves[i].at, 0, MEM_RELEASE);
+            memset(&g_reserves[i], 0, sizeof(g_reserves[i]));
+        }
     for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
     ReleaseSRWLockExclusive(&g_reserve_lock);
-    if (!p) return false;
+    if (!give) return false;
     mg_host_address_space(&free_mb, &largest, &reserved, &committed);
-    mg_info("host: %u MB of addresses kept in reserve given back for %s (%llu KB): %u MB free now, the largest stretch %u MB; %u MB still kept",
-            (unsigned)mb, why ? why : "an allocation", (unsigned long long)(bytes >> 10), (unsigned)free_mb, (unsigned)largest, (unsigned)left);
+    mg_info("host: %u MB of addresses kept in reserve%s given back for %s (%llu KB): %u MB free now, the largest stretch %u MB; %u MB still kept",
+            (unsigned)mb, n > 1 ? ", in several that lie side by side," : "", why ? why : "an allocation", (unsigned long long)(bytes >> 10),
+            (unsigned)free_mb, (unsigned)largest, (unsigned)left);
     return true;
+}
+
+void mg_host_reserve_hold(u64 bytes)
+{
+    u32 each, was = 0, taken = 0;
+    mg_addr at = 0;
+    int i;
+    AcquireSRWLockExclusive(&g_reserve_lock);
+    each = g_reserve_count ? (u32)((bytes + ((u64)g_reserve_count << 20) - 1) / ((u64)g_reserve_count << 20)) : 0;
+    if (each > g_reserve_mb && each < 1024 && largest_free(&at) >= ((SIZE_T)each << 20) * g_reserve_count * 3) {
+        was = g_reserve_mb;
+        for (i = 0; i < RESERVES; i++) {
+            if (g_reserves[i].at) VirtualFree(g_reserves[i].at, 0, MEM_RELEASE);
+            memset(&g_reserves[i], 0, sizeof(g_reserves[i]));
+        }
+        g_reserve_mb = each;
+        while (taken < g_reserve_count && reserve_take_locked(each, true, NULL, NULL)) taken++;
+    }
+    ReleaseSRWLockExclusive(&g_reserve_lock);
+    if (was)
+        mg_info("host: %u reserves of addresses of %u MB, not %u: together they hold an allocation of %u MB", (unsigned)taken, (unsigned)each, (unsigned)was,
+                (unsigned)(bytes >> 20));
+}
+
+bool mg_host_reserve_keep(void *at, size_t size)
+{
+    int i, held = 0, slot = -1;
+    void *p = NULL;
+    AcquireSRWLockExclusive(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++) {
+        held += g_reserves[i].at != NULL;
+        if (slot < 0 && !g_reserves[i].at) slot = i;
+    }
+    if (slot >= 0 && held < (int)g_reserve_count && size >= (size_t)1 << 20) p = mg_mem_reserve_at(at, size);
+    if (p) {
+        g_reserves[slot].at = p;
+        g_reserves[slot].mb = (u32)(size >> 20);
+        g_reserves[slot].size = size;
+    }
+    ReleaseSRWLockExclusive(&g_reserve_lock);
+    return p != NULL;
 }
 
 void *mg_host_reserve_carve(u64 bytes, const char *why)
 {
     const u64 size = (bytes + 0xFFFF) & ~(u64)0xFFFF;
-    const u32 want = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;
+    const u32 want = reserve_size_for(bytes);
     u32 mb = 0, rest_mb = 0, left = 0;
     int i, pick = -1;
     u8 *at = NULL, *p = NULL;
@@ -9969,14 +10100,14 @@ void *mg_host_reserve_carve(u64 bytes, const char *why)
         at = (u8 *)g_reserves[pick].at;
         mb = g_reserves[pick].mb;
         VirtualFree(at, 0, MEM_RELEASE);
-        g_reserves[pick].at = NULL;
-        g_reserves[pick].mb = 0;
+        memset(&g_reserves[pick], 0, sizeof(g_reserves[pick]));
         /* The block at its top, the whole megabytes below it a reserve again; another thread may take the place between. */
         p = (u8 *)valloc(at + ((size_t)mb << 20) - (size_t)size, (size_t)size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
         rest_mb = (u32)((((u64)mb << 20) - size) >> 20);
         if (p && rest_mb && valloc(at, (size_t)rest_mb << 20, MEM_RESERVE, PAGE_READWRITE)) {
             g_reserves[pick].at = at;
             g_reserves[pick].mb = rest_mb;
+            g_reserves[pick].size = (size_t)rest_mb << 20;
         } else {
             rest_mb = 0;
         }

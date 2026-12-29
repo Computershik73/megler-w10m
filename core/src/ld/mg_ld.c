@@ -45,6 +45,8 @@ int mg_ld_set_scope(int scope)
 }
 volatile int *mg_ld_scope_ptr(void) { return scope_cell(); }
 #define g_service_scope (mg_ld_scope())
+/* From what size on a library's place in the addresses of a 32-bit process is one to see to that the next process's copy has it (place_kept, mg_host_reserve_hold). */
+#define PLACE_KEPT_FROM ((size_t)32 << 20)
 bool mg_ld_add_service_apk(const char *path, int scope) {
     char why[160];
     if (scope <= 0 || scope >= MG_LD_MAX_SCOPES) return false;
@@ -1680,6 +1682,8 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
             }
             goto bad;
         }
+        /* (A copy for another process of the app: there will be others, and one of them when the addresses have run short, whose room the reserves are to be then.) */
+        if (sizeof(void *) == 4 && g_service_scope && lib->map_size >= PLACE_KEPT_FROM) mg_host_reserve_hold((u64)lib->map_size + 2 * 65536);
         lib->base = lib->map + below - vmin;
         if (below) {
             lib->island[0] = lib->map;
@@ -2743,6 +2747,16 @@ void *mg_ld_reserve_lasting(size_t size)
     return p;
 }
 
+/*
+ * What a big library of an ended process of the app's lay in, kept for the next one's copy where the addresses had run so short that a reserve of them was given
+ * (mg_host.h): what came next went into the place otherwise, a megabyte here and there, and no copy found one again.
+ */
+static void place_kept(u8 *at, size_t size)
+{
+    if (sizeof(void *) == 4 && size >= PLACE_KEPT_FROM && mg_host_reserve_keep(at, size))
+        mg_info("ld: %u MB of addresses where a library of an ended process was are kept in reserve, for the next one's", (unsigned)(size >> 20));
+}
+
 /* Whether `a` is in what library `lib` occupies: its reservation, or what it was placed in, and its island below. */
 bool mg_ld_lib_holds(const mg_lib *lib, mg_addr a)
 {
@@ -2779,10 +2793,14 @@ u64 mg_ld_release_unloaded(mg_lib **libs, int n)
             if (l->parts) mg_ld_text_release(l);
         } else if (l->parts) {
             /* (Its addresses in parts round its text's views: mg_ld_text.c gives them back, and the text with its last copy.) */
+            u8 *const at = l->parts[0].at;
+            const size_t whole = (size_t)(l->parts[l->nparts - 1].at + l->parts[l->nparts - 1].size - at);
             mg_ld_text_release(l);
+            place_kept(at, whole);
             bytes += l->map_size;
         } else if (l->map) {
             mg_mem_release(l->map, l->map_size);
+            place_kept(l->map, l->map_size);
             bytes += l->map_size;
         }
     }

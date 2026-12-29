@@ -10968,6 +10968,61 @@ static MG_HOSTCB void room_other_thread(void *arg)
     asked[2] = mg_g_malloc_no_room(17 << 10);
 }
 
+/*
+ * Several reserves given together, where none holds the allocation: those of the fewest megabytes that do, with what is free before, between and after them. A place of 64 MB of the
+ * test's own, as though the process had no other addresses: the megabytes 0 to 4 taken, a reserve from 6 to 22, one from 22 to 38, one from 40 to 56, 56 to 60 taken. Edge's eighth page
+ * stayed black for want of the 96 MB that two reserves held together (HP Elite x3, 0.1.0.1040).
+ */
+static void test_reserves_together(void)
+{
+#if MG_HOST_WINDOWS
+    enum { MB = 1 << 20 };
+    u8 *const all = (u8 *)mg_mem_reserve((size_t)64 * MB);
+    void *lo, *hi, *p;
+    u32 count = 0;
+    CHECK(all != NULL);
+    if (!all) return;
+    mg_mem_release(all, (size_t)64 * MB);
+    lo = mg_mem_reserve_at(all, 4 * MB);
+    hi = mg_mem_reserve_at(all + 56 * MB, 4 * MB);
+    mg_host_reserve_want(3, 1);
+    CHECK(lo && hi && mg_host_reserve_keep(all + 6 * MB, 16 * MB) && mg_host_reserve_keep(all + 22 * MB, 16 * MB) && mg_host_reserve_keep(all + 40 * MB, 16 * MB));
+    CHECK(!mg_host_reserve_keep(all + 60 * MB, 2 * MB));            /* (none is missing) */
+    CHECK_INT(mg_host_reserve_held(&count), 48);
+    /* Where free addresses hold it all the same, none is given: they are not what it wants. */
+    CHECK(!mg_host_reserve_free_for((u64)17 * MB, "the test, with room elsewhere"));
+    mg_host_reserve_test_range(all, all + 64 * MB);
+    CHECK(!mg_host_reserve_free_for((u64)53 * MB, "the test, more than all of them"));
+    CHECK_INT(mg_host_reserve_held(&count), 48);
+    CHECK(mg_host_reserve_free_for((u64)20 * MB, "the test, two together"));
+    CHECK_INT(mg_host_reserve_held(&count), 16);
+    CHECK_INT(count, 1);
+    p = mg_mem_reserve_at(all + 4 * MB, 36 * MB);                    /* (from the first's 2 MB before it to the 2 after the second) */
+    CHECK(p != NULL);
+    if (p) mg_mem_release(p, 36 * MB);
+    /* The place of what is gone is a reserve again, and with the others it holds what the three did. */
+    CHECK(mg_host_reserve_keep(all + 6 * MB, 32 * MB));
+    CHECK(!mg_host_reserve_keep(all + 41 * MB, 2 * MB));             /* (somebody's: the third's) */
+    CHECK_INT(mg_host_reserve_held(&count), 48);
+    CHECK(mg_host_reserve_free_for((u64)50 * MB, "the test, all of them"));
+    CHECK_INT(mg_host_reserve_held(&count), 0);
+    mg_host_reserve_test_range(NULL, NULL);
+    if (lo) mg_mem_release(lo, 4 * MB);
+    if (hi) mg_mem_release(hi, 4 * MB);
+    /* And made big enough together for what a library's next copy needs, once. */
+    mg_host_reserve_want(0, 0);
+    mg_host_reserve_want(2, 8);
+    CHECK_INT(mg_host_reserve_refill(), 2);
+    mg_host_reserve_hold((u64)16 * MB);
+    CHECK_INT(mg_host_reserve_held(&count), 16);
+    mg_host_reserve_hold((u64)23 * MB + 1);
+    CHECK_INT(mg_host_reserve_held(&count), 24);
+    CHECK_INT(count, 2);
+    while (mg_host_reserve_free_for(0, "the test's end")) { }
+    mg_host_reserve_want(0, 0);
+#endif
+}
+
 static void test_address_reserve(void)
 {
     u32 count = 9;
@@ -24208,6 +24263,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("free_stretches", test_free_stretches());
     GROUP("process_ends", test_process_ends());
     GROUP("address_reserve", test_address_reserve());
+    GROUP("reserves_together", test_reserves_together());
     GROUP("big_blocks", test_big_blocks());
     GROUP("bitmap_region", test_bitmap_region());
     GROUP("stack_region", g_failed += mg_stack_tests_run(g_sink, g_sink_user, &g_checks));

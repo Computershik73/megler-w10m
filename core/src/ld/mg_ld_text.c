@@ -831,6 +831,12 @@ u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below
         u8 *all = (u8 *)mg_ld_reserve_lasting(whole), *map, *span, *rest;
         u8 *base;
         bool made;
+        /* (No room: what is kept in reserve of the addresses, as for a private copy, which would take the app 90 MB of memory for a browser's library besides.) */
+        if (!all) {
+            char why[160];
+            snprintf(why, sizeof(why), "%s, whose image found no room", lib->name);
+            if (mg_make_room(whole, why)) all = (u8 *)mg_mem_reserve_lasting(whole);
+        }
         if (!all) break;
         /* (Given back, and taken again at once in parts: what is before the span, the span, the rest with the island above. The app's other threads
            take none of it meanwhile.) */

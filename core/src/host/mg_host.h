@@ -1923,13 +1923,22 @@ MG_HOSTAPI bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *r
  * only from a free stretch three times its size (at the start, and again when such a stretch is free once more), and says so
  * when it took one again. mg_host_reserve_take: one more of `mb` megabytes, so placed; false where it could not be had.
  * mg_host_reserve_free_for: one of `bytes` or more given back (the smallest such), true where one was; `why` is said in the
- * log. An allocation bigger than every reserve gets none, and the reserves taken after it are that size (and 8 MB) at least.
+ * log. An allocation bigger than every reserve gets those that hold it together, where they lie side by side or with nothing but free addresses between
+ * them (on Windows; on the other hosts none), and the reserves taken after it are that size (and 8 MB) at least, two of them together from 64 MB on.
  * mg_host_reserve_held: the megabytes held in all, and in how many.
+ * mg_host_reserve_hold: together they are to hold an allocation of `bytes` from now on. Those held are given back and taken again as big as that needs,
+ * where a stretch three times what they come to is free; else, and where they are big enough, nothing is done.
+ * mg_host_reserve_keep: the addresses [at, at + size), given back a moment ago, are one of the reserves from now on, where one is missing: the place of a
+ * big allocation that is gone and will be made again. False where none is missing, or somebody else has them already.
  */
 MG_HOSTAPI void mg_host_reserve_want(u32 count, u32 mb);
 MG_HOSTAPI u32 mg_host_reserve_refill(void);
 MG_HOSTAPI bool mg_host_reserve_take(u32 mb);
 MG_HOSTAPI bool mg_host_reserve_free_for(u64 bytes, const char *why);
+MG_HOSTAPI void mg_host_reserve_hold(u64 bytes);
+MG_HOSTAPI bool mg_host_reserve_keep(void *at, size_t size);
+/* For the tests: reserves are looked at together as though the process had the addresses from `lo` to `hi` alone; NULL, NULL: all it has. */
+MG_HOSTAPI void mg_host_reserve_test_range(void *lo, void *hi);
 /*
  * A block of `bytes` (rounded up to 64 KB), committed and zeroed, at the top of the smallest reserve that holds it, the whole
  * megabytes of the reserve below it kept in reserve still: for a big block of the core's (mg_big_alloc), which mg_mem_release

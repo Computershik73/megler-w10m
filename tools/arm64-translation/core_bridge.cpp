@@ -1032,7 +1032,7 @@ void CoreBridge::bindHost(GuestImports& imports) {
     });
     // The guest has one cooperative CPU and private copies of file mappings.
     // No host address-space best-fit allocator, per-core clocks or Windows exception stream.
-    for (auto name : {"mg_mem_alloc_fit", "mg_mem_fit_window", "mg_host_reserve_carve",
+    for (auto name : {"mg_mem_alloc_fit", "mg_mem_fit_window", "mg_host_reserve_carve", "mg_host_reserve_hold", "mg_host_reserve_keep",
                       "mg_view_holds_file", "mg_host_export_near", "mg_host_core_clocks",
                       "mg_machine_cpu_ns", "mg_thread_ran_by_priority", "mg_thread_lock_lifts",
                       "mg_thread_watch_starved", "mg_host_timer_fine", "mg_thread_wait_say",
