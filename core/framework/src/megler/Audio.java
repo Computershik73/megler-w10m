@@ -23,6 +23,8 @@ public final class Audio {
     public static native int trackOpen(int rate, int channels, int mask);
     /** The frames the track holds written ahead at most (AudioTrack's buffer size); how many it holds. */
     public static native int trackBuffer(int id, int frames);
+    /** How many frames the track is to have before it is heard, played from its beginning (AudioTrack's start threshold); at the latest a fifth of a second after the first of them. */
+    public static native void trackFirst(int id, int frames);
     public static native int trackWrite(int id, short[] data, int off, int n, boolean blocking);
     public static native int trackWriteBytes(int id, byte[] data, int off, int n, int encoding, boolean blocking);
     public static native int trackWriteFloat(int id, float[] data, int off, int n, boolean blocking);

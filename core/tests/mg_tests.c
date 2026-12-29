@@ -14682,6 +14682,66 @@ static void test_audio_track_stopped(void)
     }
 }
 
+/* How long until the track's head has moved from `from`, in milliseconds, `most` at the most. */
+static int track_moves(mg_pcm *p, u64 from, int most)
+{
+    const u64 began = mg_time_monotonic_ns();
+    while (mg_pcm_position(p) <= from && mg_time_monotonic_ns() - began < (u64)most * 1000000ull) mg_sleep_ns(1000000ull);
+    return (int)((mg_time_monotonic_ns() - began) / 1000000u);
+}
+
+/*
+ * AudioTrack's start threshold (mg_pcm_first): a track played from its beginning stands until it has so many frames, and is heard then; a fifth of a second after the first of them
+ * at the latest, and at once where it is stopped. Paused and played again it goes on with what it has; flushed it fills again.
+ */
+static void test_audio_track_first(void)
+{
+    const int rate = 48000, all = rate / 2, piece = rate / 50;
+    i16 *pcm = (i16 *)mg_alloc((size_t)all * 2);
+    mg_pcm *p = mg_pcm_open(rate, 1, 1, 500);
+    int i, late, by_time, at_stop, resumed;
+    u64 at;
+    say("a track is heard once it has been filled");
+    CHECK(p != NULL);
+    if (!p) return;
+    CHECK_INT(mg_pcm_buffer(p, all), all);
+    mg_pcm_first(p, all);
+    mg_pcm_play(p, true);
+    mg_sleep_ns(250000000ull);         /* (Nothing written: the time is not that of the first play.) */
+    for (i = 0; i < 5; i++) CHECK_INT(mg_pcm_write(p, pcm, piece, true), piece);
+    mg_sleep_ns(60000000ull);
+    CHECK_INT((int)mg_pcm_position(p), 0);
+    CHECK_INT(mg_pcm_write(p, pcm, all - 5 * piece, true), all - 5 * piece);
+    late = track_moves(p, 0, 1000);
+    /* Paused in its middle, and played again: with what it has. */
+    mg_pcm_play(p, false);
+    mg_sleep_ns(30000000ull);
+    at = mg_pcm_position(p);
+    mg_pcm_play(p, true);
+    resumed = track_moves(p, at, 1000);
+    /* Flushed, and a little of another sound written, which is all there is: after a fifth of a second. */
+    mg_pcm_play(p, false);
+    mg_pcm_flush(p);
+    mg_sleep_ns(30000000ull);
+    at = mg_pcm_position(p);
+    mg_pcm_play(p, true);
+    CHECK_INT(mg_pcm_write(p, pcm, 5 * piece, true), 5 * piece);
+    by_time = track_moves(p, at, 1000);
+    /* And one stopped at once. */
+    mg_pcm_stop(p);
+    for (i = 0; i < 60 && mg_pcm_pending(p); i++) mg_sleep_ns(10000000ull);
+    mg_sleep_ns(30000000ull);
+    at = mg_pcm_position(p);
+    mg_pcm_play(p, true);
+    CHECK_INT(mg_pcm_write(p, pcm, 5 * piece, true), 5 * piece);
+    mg_pcm_stop(p);
+    at_stop = track_moves(p, at, 1000);
+    say("  heard %d ms after it was full, %d after it was played again, %d after a tenth of a second was all it had, %d after its stop", late, resumed, by_time, at_stop);
+    CHECK(late <= 60 && resumed <= 60 && by_time >= 150 && by_time <= 320 && at_stop <= 60);
+    mg_pcm_close(p);
+    free(pcm);
+}
+
 static void test_audio_continuity(void)
 {
     say("a sine through a voice comes out whole, across its buffers' ends and the mixer's chunks (an app's memory queued again)");
@@ -24049,6 +24109,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_track_end", test_audio_track_end());
     GROUP("audio_track_ahead", test_audio_track_ahead());
     GROUP("audio_track_stopped", test_audio_track_stopped());
+    GROUP("audio_track_first", test_audio_track_first());
     GROUP("audio_speed", test_audio_speed());
     GROUP("audio_delay", test_audio_delay());
     GROUP("audio_rest", test_audio_rest());

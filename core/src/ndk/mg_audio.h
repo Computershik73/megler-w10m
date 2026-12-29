@@ -36,6 +36,11 @@ void mg_voice_clear(mg_voice *v);
 void mg_voice_set_playing(mg_voice *v, bool playing);
 /* A voice that plays goes on till what waits has been heard, and then rests, as if set not to play. */
 void mg_voice_play_out(mg_voice *v);
+/*
+ * It begins, set playing, once `frames` of its own rate wait to be played, a fifth of a second after it had the first of them at the latest, and at once where it is played out:
+ * till then it gives nothing and stands where it is. For one start; 0: with the first of them, as any other.
+ */
+void mg_voice_fill_first(mg_voice *v, u32 frames);
 void mg_voice_set_gain(mg_voice *v, float gain);
 /* Left and right, besides the gain: SoundPool's and AudioTrack's two volumes. Both 1 when made. */
 void mg_voice_set_gains(mg_voice *v, float left, float right);
@@ -122,6 +127,8 @@ typedef struct aa_stream mg_pcm;
 mg_pcm *mg_pcm_open(int rate, int channels, int format, int buffer_ms);
 /* At most `frames` frames written ahead (AudioTrack's buffer size), as many of them as it can hold: how many it holds. */
 int mg_pcm_buffer(mg_pcm *p, int frames);
+/* Played from its beginning -- never played yet, stopped or flushed -- it is heard once so many frames have been written (AudioTrack's start threshold: mg_voice_fill_first). */
+void mg_pcm_first(mg_pcm *p, int frames);
 int mg_pcm_write(mg_pcm *p, const void *frames, int count, bool wait);
 void mg_pcm_play(mg_pcm *p, bool play);
 void mg_pcm_flush(mg_pcm *p);

@@ -54,6 +54,8 @@ struct mg_voice {
     bool edge;                         /* it played to the end of the last chunk and had no more then */
     bool last;                         /* it plays what waits, and then rests (mg_voice_play_out) */
     u32 left;                          /* ... which is so many buffers: what is queued after them waits for it to be set playing again */
+    u32 first;                         /* it is to have so many frames before it begins (mg_voice_fill_first; 0: it has begun), */
+    u64 first_by;                      /* ... or it begins with what it has then (0: it has none yet) */
     u64 due, due_at;                   /* mg_voice_heard: where it was at the end of the last chunk it is in, and when that is heard (0: not known) */
     u64 told;                          /* and the most that has said */
     u32 feeder;                        /* the thread that queued last (mg_thread_self_id), and when; and what it had run and waited by then (mg_thread_spent) */
@@ -532,6 +534,20 @@ static u32 mix_voice(mg_voice *v, float *mix, int from, int frames, bool tell_fi
 /* Whether a voice has anything to be heard still: in its queue, or in what changes its speed. */
 static bool has_more(const mg_voice *v) { return more(v) || v->carried || (v->stretch && mg_stretch_held(v->stretch) > 0.5); }
 
+/* Whether a voice set playing waits for more before it begins (mg_voice_fill_first). On the mixer's thread, once a chunk, g_lock held. */
+static bool still_fills(mg_voice *v)
+{
+    const u64 now = mg_time_monotonic_ns();
+    u64 has = 0;
+    u32 i;
+    if (!v->first) return false;
+    if (!v->playing || !v->count) return true;
+    if (!v->first_by) v->first_by = now + 200000000ull;
+    for (i = 0; i < v->count; i++) has += v->queue[(v->head + i) % MAX_QUEUE].frames;
+    if (has >= v->first || v->last || now >= v->first_by) v->first = 0;
+    return v->first != 0;
+}
+
 static bool voices_wait(void)
 {
     const mg_voice *v;
@@ -747,7 +763,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
                     }
                     if (round == 0) {
                         v->mixed_to = 0;
-                        v->resume = true;
+                        v->resume = !still_fills(v);
                         if ((v->dry || v->edge) && (v->count || !v->playing)) gaps_note(v);
                     }
                     if (v->resume && v->playing && has_more(v) && v->mixed_to < MG_AUDIO_CHUNK) {
@@ -1042,6 +1058,14 @@ void mg_voice_play_out(mg_voice *v)
         v->left = v->count;
     }
     if (g_rests) mg_cond_signal(&g_wake);
+    mg_lock_release(&g_lock);
+}
+
+void mg_voice_fill_first(mg_voice *v, u32 frames)
+{
+    mg_lock_acquire(&g_lock);
+    v->first = frames;
+    v->first_by = 0;
     mg_lock_release(&g_lock);
 }
 

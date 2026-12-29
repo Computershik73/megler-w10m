@@ -115,6 +115,8 @@ typedef struct aa_stream {
     i32 busy;                          /* the mixer's thread is in this stream's callback */
     bool closed, released, callback_stopped;
     bool java;                         /* a Java track's (mg_pcm_open): not said as AAudio's */
+    u32 first;                         /* a Java track's: how many frames it has before it is heard, played from its beginning (mg_pcm_first), */
+    bool begun;                        /* ... which it has been since it was made, flushed or stopped */
     /* A Java track's, for the line said as it closes: how often it was started, and its volume, the loudest it was set to. */
     u32 starts;
     float gain_l, gain_r, gain_max;
@@ -645,6 +647,7 @@ static void drop_queued(aa_stream *s)
     s->waiting = 0;
     s->waiting_frames = 0;
     s->fill = 0;
+    s->begun = false;
     s->generation++;
     mg_cond_broadcast(&s->cond);
 }
@@ -677,6 +680,7 @@ static void stop_stream(aa_stream *s)
         const bool never = s->java && s->state == ST_OPEN;
         if (s->state == ST_STARTED) mg_voice_play_out(s->voice);
         else if (s->state != ST_STOPPED && !never) drop_queued(s);
+        s->begun = false;
         if (!never) set_state(s, ST_STOPPED);
     }
     mg_lock_release(&s->lock);
@@ -977,6 +981,11 @@ int mg_pcm_buffer(mg_pcm *p, int frames)
     return (int)held;
 }
 
+void mg_pcm_first(mg_pcm *p, int frames)
+{
+    if (p) p->first = frames > 0 ? (u32)frames : 0;
+}
+
 int mg_pcm_write(mg_pcm *p, const void *frames, int count, bool wait)
 {
     if (!p || !frames || count <= 0 || p->closed || p->released) return 0;
@@ -1006,6 +1015,9 @@ void mg_pcm_play(mg_pcm *p, bool play)
     if (play) {
         p->starts++;
         play_rest(p);
+        /* (Paused and played again it goes on with what it has, as Android's does.) */
+        if (!p->begun && p->first && p->voice && !p->released) mg_voice_fill_first(p->voice, p->first);
+        p->begun = true;
         AAudioStream_requestStart(p);
         play_rest(p);                  /* (what a write of another thread's left just before the state changed) */
     } else AAudioStream_requestPause(p);

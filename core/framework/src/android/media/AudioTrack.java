@@ -83,6 +83,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
             mState = mId >= 0 ? STATE_INITIALIZED : STATE_UNINITIALIZED;
             // As much written ahead as the app asked for, a tenth of a second at least (the track's own until now).
             if (mId >= 0) mHeldFrames = megler.Audio.trackBuffer(mId, Math.max(mRate / 10, bufferSizeInBytes / frameBytes()));
+            begins();
         } else {
             mStatic = new byte[bufferSizeInBytes];
             if (mEncoding == AudioFormat.ENCODING_PCM_8BIT) java.util.Arrays.fill(mStatic, (byte) 0x80);
@@ -198,7 +199,9 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
         if (mMode == MODE_STATIC || mState == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
         if (f < 0) return ERROR_BAD_VALUE;
         if (mCapacity == 0) mCapacity = getBufferSizeInFrames();
-        return mHeldFrames = megler.Audio.trackBuffer(mId, Math.max(mRate / 50, Math.min(f, mCapacity)));
+        mHeldFrames = megler.Audio.trackBuffer(mId, Math.max(mRate / 50, Math.min(f, mCapacity)));
+        begins();
+        return mHeldFrames;
     }
     public int getBufferCapacityInFrames() { return mCapacity > 0 ? mCapacity : getBufferSizeInFrames(); }
     /** How often it had nothing to play while it played. */
@@ -598,8 +601,16 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     public int getOffloadDelay() { return 0; }
     public int getOffloadPadding() { return 0; }
     public java.util.List getRoutedDevices() { return new java.util.ArrayList(); }
-    /* (Android starts a track once so much is written; here it plays from the first of it on, whatever is set.) */
+    /*
+     * Android's streamed track is heard, played from its beginning, once its buffer has been filled, or as much of it as is said here: it begins with all it can have ahead. Until
+     * 2026-12-29 it was heard from the first frame written on. ExoPlayer plays its track as soon as there is one piece of 23 ms in it, and on a busy phone the next ones came too late:
+     * a song began with a gap (issue #175). (A fifth of a second after its first frame it is heard whatever it has, which Android's is not: a short sound of an app that does not stop its
+     * track is silent there.)
+     */
     private int mThreshold;
+    private void begins() {
+        if (mId >= 0 && mMode == MODE_STREAM) megler.Audio.trackFirst(mId, Math.min(mThreshold > 0 ? mThreshold : mBufferBytes / frameBytes(), mHeldFrames));
+    }
     public int getStartThresholdInFrames() {
         if (mState == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
         return mThreshold > 0 ? Math.min(mThreshold, getBufferSizeInFrames()) : getBufferSizeInFrames();
@@ -616,6 +627,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
         if (frames < 1) throw new IllegalArgumentException("startThresholdInFrames=" + frames + " not positive");
         if (mState == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
         mThreshold = frames;
+        begins();
         return getStartThresholdInFrames();
     }
     @Deprecated protected void setState(int state) { mState = state; }
