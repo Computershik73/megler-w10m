@@ -89,6 +89,7 @@ typedef struct aa_stream {
     u64 written;
     u32 xruns;
     i32 busy;                          /* the mixer's thread is in this stream's callback */
+    u32 waiters;                       /* threads waiting on `cond` (under `lock`) */
     bool closed, released, callback_stopped;
     bool java;                         /* a Java track's (mg_pcm_open): not said as AAudio's */
     /* A Java track's, for the line said as it closes: how often it was started, and its volume, the loudest it was set to. */
@@ -233,11 +234,13 @@ static void voice_done(mg_voice *v, void *user)
         s->waiting--;
     }
     if (!s->waiting && s->state == ST_STARTED) s->xruns++;
-    mg_cond_broadcast(&s->cond);
-    s->busy++;
-    if (s->b.data_cb) refill(s);
-    s->busy--;
-    mg_cond_broadcast(&s->cond);
+    if (s->waiters) mg_cond_broadcast(&s->cond);
+    if (s->b.data_cb) {
+        s->busy++;
+        refill(s);
+        s->busy--;
+        if (s->waiters) mg_cond_broadcast(&s->cond);
+    }
     mg_lock_release(&s->lock);
 }
 
@@ -439,7 +442,9 @@ static void let_go(aa_stream *s, i32 state)
     if (!first) return;
     mg_voice_destroy(s->voice);
     mg_lock_acquire(&s->lock);
+    s->waiters++;
     while (s->busy) mg_cond_wait(&s->cond, &s->lock);
+    s->waiters--;
     mg_lock_release(&s->lock);
     free(s->mem);
     s->mem = NULL;
@@ -479,7 +484,9 @@ static i32 AAudioStream_waitForStateChange(aa_stream *s, i32 input, i32 *next, i
             result = AA_ERROR_TIMEOUT;
             break;
         }
+        s->waiters++;
         mg_cond_wait_ns(&s->cond, &s->lock, end - now);
+        s->waiters--;
     }
     if (next) *next = s->state;
     mg_lock_release(&s->lock);
@@ -524,11 +531,15 @@ static i32 stream_write(aa_stream *s, const void *data, i32 frames, i64 timeout_
             u64 now = mg_time_monotonic_ns();
             if (forever) {
                 if (s->state != ST_STARTED) break;
+                s->waiters++;
                 mg_cond_wait_ns(&s->cond, &s->lock, 100000000ull);
+                s->waiters--;
                 continue;
             }
             if (s->state != ST_STARTED || now >= end) break;
+            s->waiters++;
             mg_cond_wait_ns(&s->cond, &s->lock, end - now);
+            s->waiters--;
             continue;
         }
         n = s->burst - s->fill;
