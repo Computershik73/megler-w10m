@@ -2802,10 +2802,14 @@ u64 mg_ld_release_unloaded(mg_lib **libs, int n)
             if (l->parts) mg_ld_text_release(l);
         } else if (l->parts) {
             /* (Its addresses in parts round its text's views: mg_ld_text.c gives them back, and the text with its last copy.) */
-            u8 *const at = l->parts[0].at;
-            const size_t whole = (size_t)(l->parts[l->nparts - 1].at + l->parts[l->nparts - 1].size - at);
+            u8 *lo = l->map, *hi = l->map + l->map_size;
+            int k;
+            for (k = 0; k < l->nparts; k++) {              /* (in no order: a text made after its reservation has its views at the end) */
+                if (l->parts[k].at < lo) lo = l->parts[k].at;
+                if (l->parts[k].at + l->parts[k].size > hi) hi = l->parts[k].at + l->parts[k].size;
+            }
             mg_ld_text_release(l);
-            place_kept(at, whole);
+            place_kept(lo, (size_t)(hi - lo));
             bytes += l->map_size;
         } else if (l->map) {
             mg_mem_release(l->map, l->map_size);
