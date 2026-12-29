@@ -58,6 +58,7 @@ public class ViewOverlay {
         @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {}
         @Override ViewGroup meglerDrawnElsewhere() { return mHostView instanceof ViewGroup ? (ViewGroup) mHostView : null; }
         @Override boolean meglerListable() { return false; }
+        @Override boolean meglerOverlay() { return true; }
         @Override public void invalidate() { super.invalidate(); if (mHostView != null) mHostView.invalidate(); }
         @Override public void requestLayout() { if (mHostView != null) mHostView.invalidate(); }
     }
