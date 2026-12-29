@@ -364,7 +364,7 @@ public final class Gsf {
         @Override public AssetManager getAssets() { return assets; }
         @Override public File getDataDir() { return new File(info.applicationInfo.dataDir); }
         private File dir(String name) { File f = new File(getDataDir(), name); f.mkdirs(); return f; }
-        @Override public File getDatabasePath(String name) { return name.startsWith("/") ? new File(name) : new File(dir("databases"), name); }
+        @Override public File getDatabasePath(String name) { return name.startsWith("/") ? Context.meglerDatabaseAt(name) : new File(dir("databases"), name); }
         @Override public File getFilesDir() { return dir("files"); }
         @Override public File getCacheDir() { return dir("cache"); }
         @Override public File getDir(String name, int mode) { return dir("app_" + name); }

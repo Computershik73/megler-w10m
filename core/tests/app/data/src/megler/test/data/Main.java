@@ -10004,6 +10004,18 @@ public class Main extends Activity {
             detail = Databases.log(this);
             return ("true wal 1; meanwhile 1 true; after 2; file beside: true; closed: false; false false 2; twice 2 3 SQLiteReadOnlyDatabaseException").equals(detail);
         });
+        step("app-op-packages", () -> {
+            // Who asks for a permission of the special kind: never nobody, for Android's Settings counts on one (AppStateAppOpsBridge).
+            final Object pm = Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null);
+            final java.lang.reflect.Method m = pm.getClass().getMethod("getAppOpPermissionPackages", String.class);
+            m.setAccessible(true);
+            detail = java.util.Arrays.toString((String[]) m.invoke(pm, "megler.test.permission.NOBODY_ASKS"));
+            return "[android]".equals(detail);
+        });
+        step("db-folder", () -> {
+            detail = Databases.folder(this);
+            return "true true one; false false SQLiteCantOpenDatabaseException".equals(detail);
+        });
         step("view-wishes", () -> {
             detail = Nested.wishes(this);
             return "true 50 false truetrue; truetruefalsetruefalse; 0.5 0.5 true truefalse; truefalse; 4 words true 7 1.5".equals(detail);

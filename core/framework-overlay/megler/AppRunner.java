@@ -1941,7 +1941,9 @@ public final class AppRunner {
      * Memory running short, as the core measures it (drivers/mg_java.c, memory_look: the addresses free in a 32-bit process,
      * the use against the phone's limit for the app): told as Android's ActivityManager tells a process whose memory runs low
      * -- onTrimMemory(TRIM_MEMORY_RUNNING_MODERATE, _LOW, _CRITICAL) as the level rises (0: no new level) -- and, at the
-     * critical level, onLowMemory, after which ActivityThread (handleLowMemory) collects the heap. Chromium's WebView answers
+     * critical level, onLowMemory, after which ActivityThread (handleLowMemory) collects the heap. An app out of sight is told
+     * what Android tells such a one: TRIM_MEMORY_BACKGROUND, _MODERATE, _COMPLETE (40, 60, 80), at which image caches go whole
+     * that a RUNNING level only makes smaller (Glide's, Fresco's). Chromium's WebView answers
      * them with its memory pressure: V8 collects and gives its pages back, Blink's and Skia's caches go. An exception of an
      * app's there is logged, not the end of the app it would be on Android.
      */
@@ -1959,6 +1961,21 @@ public final class AppRunner {
         }
         Runtime.getRuntime().gc();
     }
+    /*
+     * The heap of an app nobody has seen for five seconds is collected, on the runtime's own thread for that, as Android's
+     * runtime does five seconds after ActivityManager says that a process is no longer perceived (VMRuntime.updateProcessState):
+     * what its UI had is garbage by then, and nothing an app does out of sight makes enough for a collection to come by itself.
+     * Facebook Lite kept 33 MB of it out of sight on a Passport, of 76, until the phone had none left (BlackBerry 10, 0.1.0.78).
+     */
+    private static final Runnable sCollectHidden = () -> {
+        if (!sPausedByHost) return;
+        try {
+            dalvik.system.VMRuntime.getRuntime().requestConcurrentGC();
+        } catch (Throwable e) {
+            // (A runtime without it, Megler's own: its collector has rules of its own.)
+            android.util.Log.i("Megler", "out of sight for five seconds: no collection asked for (" + e + ")");
+        }
+    };
     private static void hostPause(boolean pause) {
         if (pause == sPausedByHost) return;
         hostPaused(pause);
@@ -2005,8 +2022,11 @@ public final class AppRunner {
                 sStoppedByHost.add(0, s);
             }
             trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, "the window is hidden");
+            sHandler.removeCallbacks(sCollectHidden);
+            sHandler.postDelayed(sCollectHidden, 5000);
             return;
         }
+        sHandler.removeCallbacks(sCollectHidden);
         // Those it stopped start again, the lowest first, unless they went meanwhile or another covered them (a stop of the
         // stack's own, which hides their windows); then the top one resumes.
         ArrayList<Activity> stopped = new ArrayList<>(sStoppedByHost);

@@ -428,7 +428,8 @@ public class PackageManager {
     }
     /*
      * Whether two packages are signed alike, by their certificates. (Until 0.1.0.1034 any two the phone has were said to be, so that an app that opens
-     * something of its own to its maker's other apps alone opened it to every app.) One the phone does not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers, where it was said to match too: Google Play
+     * something of its own to its maker's other apps alone opened it to every app. And Facebook Lite, which asks Google Play services for the phone's advertising id only where somebody else than its
+     * maker signed them, found nobody to ask and asked again, 69 times in a session on a BlackBerry.) One the phone does not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers, where it was said to match too: Google Play
      * services 26.41 takes a match of com.google.android.pixelsystemservice with "android" (fyjd.c) for a Pixel's system
      * service on the phone, asks for its ApplicationInfo next, and logged "E/BusinessScope: Unhandled exception in #1 block
      * ... NameNotFoundException: com.google.android.pixelsystemservice" in the apps that host it (Transit, 0.1.0.675). A uid

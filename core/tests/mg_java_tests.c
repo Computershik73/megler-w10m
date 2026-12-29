@@ -3427,6 +3427,15 @@ static void main_loop_rests(void)
     CHECK(took[MG_COUNT(took) / 2] < 60000000ull);
 }
 
+static volatile i32 g_between;
+static void MEGLER_CB between_called(void *user)
+{
+    volatile i32 *n = (volatile i32 *)user;
+    CHECK(!strcmp(mg_thread_name(mg_thread_current()), "RenderThread"));
+    if (*n == 0) CHECK(megler_between_frames(between_called, user));
+    mg_atomic_add(n, 1);
+}
+
 static int run_hello(void)
 {
     int at = -1, layout, button[4], swatch[4], mark[4], text[4], root[4], i, black_before, black_after, dp = g_screen_dpi / 160;
@@ -3506,6 +3515,20 @@ static int run_hello(void)
         /* Drawn again when the shell asks (megler_redraw), though nothing on the page moves: for a picture of it (the flag ui-frame). */
         const i32 had = W.pictures;
         int tries;
+        megler_redraw();
+        for (tries = 0; tries < 1000 && W.pictures == had && running(); tries++) mg_sleep_ns(10000000ull);
+        CHECK(W.pictures > had);
+        settle();
+    }
+    {
+        /* A call of the shell's made by the thread that draws, though no frame comes (megler_between_frames), and one asked for in it, which is made after it; frames go on. */
+        const i32 had = W.pictures;
+        int tries;
+        g_between = 0;
+        CHECK(megler_between_frames(between_called, (void *)&g_between));
+        for (tries = 0; tries < 1000 && g_between < 2 && running(); tries++) mg_sleep_ns(10000000ull);
+        CHECK(g_between == 2);
+        CHECK(W.pictures == had);
         megler_redraw();
         for (tries = 0; tries < 1000 && W.pictures == had && running(); tries++) mg_sleep_ns(10000000ull);
         CHECK(W.pictures > had);
@@ -3607,6 +3630,21 @@ static int run_hello(void)
         expect_line("I/HelloTest: onStop", &at, 30);
         expect_line("I/HelloTest: onTrimMemory 20", &at, 30);
         CHECK(wait_line("hot: the app is not on the screen and nothing of it is heard", before, 40) >= 0);
+        {
+            /*
+             * Its garbage collected five seconds on (AppRunner.sCollectHidden: by Android's runtime, whose call it is), and, memory
+             * short meanwhile, the levels an app out of sight is told: TRIM_MEMORY_BACKGROUND and _MODERATE.
+             */
+            int mat = find_line("I/HelloTest: onTrimMemory 20", before);
+            if (mg_artvm_routed()) CHECK(wait_line("I/HelloTest: collected out of sight", before, 40) >= 0);
+            mg_java_memory_measures_test(300, 300, -1, -1);
+            expect_line("I/HelloTest: onTrimMemory 40", &mat, 30);
+            mg_java_memory_measures_test(200, 200, -1, -1);
+            expect_line("I/HelloTest: onTrimMemory 60", &mat, 30);
+            mg_java_memory_measures_test(900, 900, -1, -1);
+            CHECK(wait_line("memory: room again", before, 30) >= 0);
+            mg_java_memory_measures_test(-1, -1, -1, -1);
+        }
         megler_set_paused(false);
         expect_line("I/HelloTest: onResume", &at, 30);
         CHECK(wait_line("hot: the main thread is sampled again, after ", before, 30) >= 0);
@@ -7009,7 +7047,7 @@ static int run_data(void)
                                             headers, a decoder that fills while its pictures wait, MP3; AAC's profiles, xHE-AAC's found
                                             the AAC decoder; xHE-AAC decoded by libxaac; mono AAC in one channel, by the stand-in and
                                             by libxaac; VP9 and VP8, which the stand-in has no decoder of, by libvpx. */
-                                         "codec-avc", "image-readers", "message-queue", "message-life", "small-classes", "api-access", "descriptors", "descriptors-read", "clocks", "vibration", "foreground-padding", "phone-and-memory", "clipboard", "aac-encoder", "recorder", "film-bytes", "film-surface", "film-recorder", "table-viewed", "managers-there", "db-windows", "db-statements", "db-text", "db-log", "view-wishes", "measured-once", "backgrounds-said", "from-the-right", "platform-names", "finger-speed", "touch-uncopied", "codec-no-surface", "film-upright", "player-film", "player-large", "player-stream", "stream-file", "stream-played", "stream-live", "codec-gl", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
+                                         "codec-avc", "image-readers", "message-queue", "message-life", "small-classes", "api-access", "descriptors", "descriptors-read", "clocks", "vibration", "foreground-padding", "phone-and-memory", "clipboard", "aac-encoder", "recorder", "film-bytes", "film-surface", "film-recorder", "table-viewed", "managers-there", "db-windows", "db-statements", "db-text", "db-log", "app-op-packages", "db-folder", "view-wishes", "measured-once", "backgrounds-said", "from-the-right", "platform-names", "finger-speed", "touch-uncopied", "codec-no-surface", "film-upright", "player-film", "player-large", "player-stream", "stream-file", "stream-played", "stream-live", "codec-gl", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
                                          "codec-aac-mono", "codec-aac-mono-xaac", "codec-avc-full", "codec-size-changed", "codec-configured-again", "codec-texture-time", "codec-at-its-time", "codec-forgotten", "codec-mp3", "codec-aac-profiles", "codec-xhe",
                                          /* And a TextureView whose listener keeps its texture when it is detached: given back, and not
                                             said available again when attached again; not given back, a new one (textureview-kept-done). */
@@ -8054,6 +8092,7 @@ static int run_gc(void)
             }
             for (tries = 0; tries < (int)MG_COUNT(slots); tries++) free(between[tries]);
         }
+        bool stays = false;
         if (!strcmp(steps[i], "lowered")) {
             /*
              * The addresses are few: under ART the heap, clamped at its limit, 192 MB, keeps 128 of them at the main thread's
@@ -8080,10 +8119,13 @@ static int run_gc(void)
                 for (tries = 0; tries < 8 && mg_host_reserve_held(NULL); tries++) CHECK(mg_g_malloc_no_room(17u << 10));
                 CHECK(!mg_host_reserve_held(NULL));
                 (void)mg_g_malloc_no_room(17u << 10);
-                expect_line("(a block of the app's malloc found no room; its footprint", &at, 60);
+                /* (At 96 MB already, for the pictures, and holding little, it has nothing to give, and says so.) */
+                k = wait_line("I/GcTest: lowered ok: ", at, 600);
+                stays = low && k >= 0 && strstr(line_at(k), "lowered ok: it stays 96 MB");
+                if (!stays) expect_line("(a block of the app's malloc found no room; its footprint", &at, 60);
             }
         }
-        snprintf(text, sizeof(text), "I/GcTest: %s ok%s", steps[i], mg_artvm_routed() && !strcmp(steps[i], "lowered") ? ": from " : "");
+        snprintf(text, sizeof(text), "I/GcTest: %s ok%s", steps[i], !mg_artvm_routed() || strcmp(steps[i], "lowered") ? "" : stays ? ": it stays " : ": from ");
         expect_line(text, &at, 600);
     }
     snprintf(text, sizeof(text), "I/GcTest: done ok=%d failed=0", (int)MG_COUNT(steps));

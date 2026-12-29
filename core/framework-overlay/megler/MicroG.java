@@ -1530,7 +1530,7 @@ public final class MicroG {
             return data;
         }
         private File dir(String name) { File f = new File(getDataDir(), name); f.mkdirs(); return f; }
-        @Override public File getDatabasePath(String name) { return name.startsWith("/") ? new File(name) : new File(dir("databases"), name); }
+        @Override public File getDatabasePath(String name) { return name.startsWith("/") ? Context.meglerDatabaseAt(name) : new File(dir("databases"), name); }
         @Override public boolean isDeviceProtectedStorage() { return deviceProtected; }
         @Override public boolean isCredentialProtectedStorage() { return !deviceProtected; }
         @Override public Context createDeviceProtectedStorageContext() { return deviceProtected ? this : new PackageContext(resources, true, isLent); }

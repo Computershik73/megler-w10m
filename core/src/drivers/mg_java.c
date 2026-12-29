@@ -4602,7 +4602,8 @@ static bool hot_rests(void) { return mg_run_paused() && !mg_audio_heard_within(1
 
 /*
  * Memory running short, told as Android tells it. Android's ActivityManager tells a process whose memory runs low
- * onTrimMemory -- TRIM_MEMORY_RUNNING_MODERATE (5), _LOW (10), _CRITICAL (15) as it gets worse, each once as the level
+ * onTrimMemory -- TRIM_MEMORY_RUNNING_MODERATE (5), _LOW (10), _CRITICAL (15) as it gets worse, and to one nobody sees
+ * TRIM_MEMORY_BACKGROUND (40), _MODERATE (60), _COMPLETE (80), each once as the level
  * rises -- and, once its low-memory killer has had to end other processes, onLowMemory, after which ActivityThread collects
  * the heap. Chromium answers the critical ones with its memory pressure: V8 collects all it can and gives its free pages
  * back, Blink and Skia drop their caches, PartitionAlloc gives back what is free. Megler never told an app any of it (but
@@ -4619,6 +4620,9 @@ static bool hot_rests(void) { return mg_run_paused() && !mg_audio_heard_within(1
  * critical level, and again at most once a minute while it stays; the level forgotten once memory is back (512 MB of addresses
  * free, under 70% of the limit, 220 MB of the phone's), as ActivityManager forgets it. An app's mapping refused for want of
  * room (mg_mmap_refused) is the critical level at once.
+ *
+ * On BlackBerry 10 the first of those levels is also where the copies of the Android root's files in the phone's memory go (mg_ram_files_give_back): an app out
+ * of sight was closed by the phone with 35 MB left while Megler kept 200 there for the next app's start (Facebook Lite on two Passports, 0.1.0.78).
  *
  * And what the core itself keeps goes first: at the critical level for want of addresses the bitmaps' region where no bitmap
  * is in it (mg_base.c), and the heap's tail (artvm/mg_artvm.c), 64 MB each. Arknights ended so on the HP Elite x3 (0.1.0.974),
@@ -4637,9 +4641,10 @@ static struct {
     u32 refused;               /* mg_mmap_refused at the last look */
     bool nearly_said;          /* the address map said as they were nearly gone, and not many free since */
     int phone;                 /* the level of the phone's own memory at the last look (mg_java_room_level) */
+    bool behind;               /* the app was out of sight at the last look: it is told other levels then */
     volatile i32 test_free, test_largest, test_used, test_limit;   /* mg_java_memory_measures_test: MB, -1 as measured */
     volatile i32 test_room;    /* mg_java_memory_room_test: MB, -1 as measured */
-} P = { 0, false, { false, 0, 0, 0, 0, 0, 0, 0 }, 0, 0, false, 0, -1, -1, -1, -1, -1 };
+} P = { 0, false, { false, 0, 0, 0, 0, 0, 0, 0 }, 0, 0, false, 0, false, -1, -1, -1, -1, -1 };
 
 void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb)
 {
@@ -4799,6 +4804,8 @@ static void memory_look(u64 now)
     each = addresses && P.test_free < 0 && free_mb + reserved + committed <= 1100 ? 2 : 1;
     level = mg_java_trim_level(addresses, free_mb * each, largest * each, used, limit, &recovered);
     phone = P.phone = mg_java_room_level(room, &phone_back);
+    /* (What Megler itself keeps in the phone's memory for the next starts goes first: 200 MB, of which an app out of sight holds nearly all by itself.) */
+    if (phone) mg_ram_files_give_back(phone >= 10 || mg_run_paused());
     if (phone > level) level = phone;
     if (!phone_back) recovered = false;
     /* (And where they are nearly gone, the address map: what holds them before something finds no room. On iOS that is often
@@ -4843,6 +4850,11 @@ static void memory_look(u64 now)
         P.told = 0;
         return;
     }
+    /* (Gone out of sight, or come back: the level it is at is told anew, by the number an app has it by there.) */
+    if (P.behind != mg_run_paused()) {
+        P.behind = !P.behind;
+        P.told = 0;
+    }
     if (level == 15 && (!P.low_at || now - P.low_at >= 60000000000ull)) {
         low = true;
         P.low_at = now ? now : 1;
@@ -4864,16 +4876,16 @@ static void memory_look(u64 now)
     }
     {
         /* (The level only as it rises; onLowMemory alone where it stays critical a minute on.) */
-        const int tell = level > P.told ? level : 0;
+        const int tell = level > P.told ? level : 0, said = !P.behind ? tell : tell == 5 ? 40 : tell == 10 ? 60 : tell == 15 ? 80 : 0;
         if (tell)
             mg_info("memory: running short (%s): the app is told onTrimMemory(%d)%s, as Android tells a process whose memory runs low",
-                    why[0] ? why : "as measured", tell, low ? " and onLowMemory" : "");
+                    why[0] ? why : "as measured", said, low ? " and onLowMemory" : "");
         else
             mg_info("memory: still short (%s): the app is told onLowMemory again", why[0] ? why : "as measured");
         if (tell) P.told = tell;
         /* (And at the critical level, for want of addresses, the address map: what holds them before something finds no room.) */
         if (tell == 15 && addresses) mg_host_address_map("memory running short", false);
-        push_event(EV_MEMORY, tell, low ? 1 : 0, 0);
+        push_event(EV_MEMORY, said, low ? 1 : 0, 0);
     }
 }
 
