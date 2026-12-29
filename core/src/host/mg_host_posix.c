@@ -8773,13 +8773,22 @@ void *mg_host_reserve_carve(u64 bytes, const char *why)
 bool mg_host_reserve_keep(void *at, size_t size)
 {
     int i, held = 0, slot = -1;
+    u64 all = size, most;
     void *p = NULL;
     pthread_mutex_lock(&g_reserve_lock);
     for (i = 0; i < RESERVES; i++) {
         held += g_reserves[i].at != NULL;
+        all += g_reserves[i].size;
         if (slot < 0 && !g_reserves[i].at) slot = i;
     }
-    if (slot >= 0 && held < (int)g_reserve_count && size >= (size_t)1 << 20) p = mg_mem_reserve_at(at, size);
+    /* (As Windows' has it: no more in all than there are to be, and a place bigger than all that are held instead of them.) */
+    most = (u64)g_reserve_count * ((u64)g_reserve_mb + 8) << 20;
+    if (slot >= 0 && held < (int)g_reserve_count && size >= (size_t)1 << 20 && size <= most && (all <= most || size > all - size)) p = mg_mem_reserve_at(at, size);
+    for (i = 0; i < RESERVES && p && all > most; i++) {
+        if (!g_reserves[i].at) continue;
+        mg_mem_release(g_reserves[i].at, g_reserves[i].size);
+        memset(&g_reserves[i], 0, sizeof(g_reserves[i]));
+    }
     if (p) {
         g_reserves[slot].at = p;
         g_reserves[slot].mb = (u32)(size >> 20);

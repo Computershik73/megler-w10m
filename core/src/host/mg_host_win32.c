@@ -9834,6 +9834,12 @@ static struct {
     size_t size;
 } g_reserves[RESERVES];
 static u32 g_reserve_count, g_reserve_mb;          /* wanted: how many, of what size */
+/* The places of those given to an allocation: a reserve again as soon as they are free, whatever is free elsewhere. What was put there may have been wanted for a moment
+   alone (ART looked into Edge's compiled code so, 93 MB, 0.1.0.1041), and by the rule of a stretch three times as big there was none again for the rest of the run. */
+static struct {
+    void *at;
+    size_t size;
+} g_reserves_given[RESERVES];
 static SRWLOCK g_reserve_lock = SRWLOCK_INIT;
 
 /* The largest free stretch, where it is. */
@@ -9880,7 +9886,12 @@ static bool reserve_take_locked(u32 mb, bool again, mg_addr *hint_lo, SIZE_T *hi
         best_size = largest_free(&best);
         if (best_size < (SIZE_T)size * 3) return false;
         at = (best + best_size - size) & ~(mg_addr)0xFFFF;
-        p = mg_mem_reserve_at((void *)at, size);
+        /* (Right below one that is held, or above it, where there is room: together they hold what neither does, reserves_together.) */
+        for (int k = 0; k < RESERVES && !p; k++) {
+            if (!g_reserves[k].at || (mg_addr)g_reserves[k].at < size) continue;
+            if (!(p = mg_mem_reserve_at((u8 *)g_reserves[k].at - size, size))) p = mg_mem_reserve_at((u8 *)g_reserves[k].at + MG_ALIGN_UP(g_reserves[k].size, (size_t)0x10000), size);
+        }
+        if (!p) p = mg_mem_reserve_at((void *)at, size);
         if (!p) return false;
         if (hint_lo && hint_size) {
             *hint_lo = best;
@@ -9890,15 +9901,33 @@ static bool reserve_take_locked(u32 mb, bool again, mg_addr *hint_lo, SIZE_T *hi
     g_reserves[i].at = p;
     g_reserves[i].mb = mb;
     g_reserves[i].size = size;
-    mg_info("host: %u MB of addresses kept in reserve%s at %p, at the top of the largest free stretch (%u MB): given to an allocation that "
+    mg_info("host: %u MB of addresses kept in reserve%s at %p, the largest free stretch %u MB: given to an allocation that "
             "finds no room, and it is tried again there (the flag no-address-reserve keeps none)", (unsigned)mb, again ? " again" : "", p,
             (unsigned)(best_size >> 20));
     return true;
 }
 
+/* The place of one that was given, of `least` bytes and more, taken again: false where none of them is free. */
+static bool reserve_retake_locked(u64 least)
+{
+    int i, k;
+    for (k = 0; k < RESERVES && g_reserves[k].at; k++) { }
+    for (i = 0; i < RESERVES && k < RESERVES; i++) {
+        if (!g_reserves_given[i].at || g_reserves_given[i].size < least || !mg_mem_reserve_at(g_reserves_given[i].at, g_reserves_given[i].size)) continue;
+        g_reserves[k].at = g_reserves_given[i].at;
+        g_reserves[k].size = g_reserves_given[i].size;
+        g_reserves[k].mb = (u32)(g_reserves[k].size >> 20);
+        memset(&g_reserves_given[i], 0, sizeof(g_reserves_given[i]));
+        mg_info("host: %u MB of addresses kept in reserve again at %p: what was put there is gone", (unsigned)g_reserves[k].mb, g_reserves[k].at);
+        return true;
+    }
+    return false;
+}
+
 void mg_host_reserve_want(u32 count, u32 mb)
 {
     AcquireSRWLockExclusive(&g_reserve_lock);
+    if (!count) memset(g_reserves_given, 0, sizeof(g_reserves_given));
     g_reserve_count = count > RESERVES ? RESERVES : count;
     g_reserve_mb = mb;
     ReleaseSRWLockExclusive(&g_reserve_lock);
@@ -9913,7 +9942,8 @@ u32 mg_host_reserve_refill(void)
     int i;
     AcquireSRWLockExclusive(&g_reserve_lock);
     for (i = 0; i < RESERVES; i++) held += g_reserves[i].at != NULL;
-    while (held + taken < g_reserve_count && reserve_take_locked(g_reserve_mb, given_once, &hint_lo, &hint_size)) taken++;
+    /* (The place of a given one that is smaller than they are to be by now: where there is nothing better.) */
+    while (held + taken < g_reserve_count && (reserve_retake_locked((u64)g_reserve_mb << 20) || reserve_take_locked(g_reserve_mb, given_once, &hint_lo, &hint_size) || reserve_retake_locked(1))) taken++;
     given_once = true;
     ReleaseSRWLockExclusive(&g_reserve_lock);
     return taken;
@@ -10031,6 +10061,8 @@ bool mg_host_reserve_free_for(u64 bytes, const char *why)
             mb += g_reserves[i].mb;
             n++;
             VirtualFree(g_reserves[i].at, 0, MEM_RELEASE);
+            g_reserves_given[i].at = g_reserves[i].at;
+            g_reserves_given[i].size = g_reserves[i].size;
             memset(&g_reserves[i], 0, sizeof(g_reserves[i]));
         }
     for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
@@ -10052,6 +10084,7 @@ void mg_host_reserve_hold(u64 bytes)
     each = g_reserve_count ? (u32)((bytes + ((u64)g_reserve_count << 20) - 1) / ((u64)g_reserve_count << 20)) : 0;
     if (each > g_reserve_mb && each < 1024 && largest_free(&at) >= ((SIZE_T)each << 20) * g_reserve_count * 3) {
         was = g_reserve_mb;
+        memset(g_reserves_given, 0, sizeof(g_reserves_given));
         for (i = 0; i < RESERVES; i++) {
             if (g_reserves[i].at) VirtualFree(g_reserves[i].at, 0, MEM_RELEASE);
             memset(&g_reserves[i], 0, sizeof(g_reserves[i]));
@@ -10068,13 +10101,23 @@ void mg_host_reserve_hold(u64 bytes)
 bool mg_host_reserve_keep(void *at, size_t size)
 {
     int i, held = 0, slot = -1;
+    u64 all = size, most;
     void *p = NULL;
     AcquireSRWLockExclusive(&g_reserve_lock);
     for (i = 0; i < RESERVES; i++) {
         held += g_reserves[i].at != NULL;
+        all += g_reserves[i].size;
         if (slot < 0 && !g_reserves[i].at) slot = i;
     }
-    if (slot >= 0 && held < (int)g_reserve_count && size >= (size_t)1 << 20) p = mg_mem_reserve_at(at, size);
+    /* No more of them in all than there are to be, but for the 8 MB each is bigger by for its next allocation: two ended renderers' places would be 192 MB, of the last there are.
+       A place bigger than all that are held is kept instead of them. */
+    most = (u64)g_reserve_count * ((u64)g_reserve_mb + 8) << 20;
+    if (slot >= 0 && held < (int)g_reserve_count && size >= (size_t)1 << 20 && size <= most && (all <= most || size > all - size)) p = mg_mem_reserve_at(at, size);
+    for (i = 0; i < RESERVES && p && all > most; i++) {
+        if (!g_reserves[i].at) continue;
+        VirtualFree(g_reserves[i].at, 0, MEM_RELEASE);
+        memset(&g_reserves[i], 0, sizeof(g_reserves[i]));
+    }
     if (p) {
         g_reserves[slot].at = p;
         g_reserves[slot].mb = (u32)(size >> 20);

@@ -10985,7 +10985,7 @@ static void test_reserves_together(void)
     mg_mem_release(all, (size_t)64 * MB);
     lo = mg_mem_reserve_at(all, 4 * MB);
     hi = mg_mem_reserve_at(all + 56 * MB, 4 * MB);
-    mg_host_reserve_want(3, 1);
+    mg_host_reserve_want(3, 16);
     CHECK(lo && hi && mg_host_reserve_keep(all + 6 * MB, 16 * MB) && mg_host_reserve_keep(all + 22 * MB, 16 * MB) && mg_host_reserve_keep(all + 40 * MB, 16 * MB));
     CHECK(!mg_host_reserve_keep(all + 60 * MB, 2 * MB));            /* (none is missing) */
     CHECK_INT(mg_host_reserve_held(&count), 48);
@@ -11006,6 +11006,24 @@ static void test_reserves_together(void)
     CHECK_INT(mg_host_reserve_held(&count), 48);
     CHECK(mg_host_reserve_free_for((u64)50 * MB, "the test, all of them"));
     CHECK_INT(mg_host_reserve_held(&count), 0);
+    /* No more are kept in all than there are to be, two of 16 MB, and 8 more for each: of two places the bigger one, whichever comes first. */
+    mg_host_reserve_want(2, 16);
+    CHECK(mg_host_reserve_keep(all + 36 * MB, 20 * MB) && mg_host_reserve_keep(all + 6 * MB, 30 * MB));
+    CHECK_INT(mg_host_reserve_held(&count), 30);
+    CHECK(!mg_host_reserve_keep(all + 36 * MB, 20 * MB) && !mg_host_reserve_keep(all + 36 * MB, 49 * MB));
+    CHECK_INT(mg_host_reserve_held(&count), 30);
+    CHECK(mg_host_reserve_free_for(0, "the test, the last"));
+    /* The place of the one that was given is a reserve again as soon as it is free, wherever else there is room. */
+    mg_host_reserve_want(0, 0);
+    mg_host_reserve_want(1, 16);
+    CHECK(mg_host_reserve_keep(all + 6 * MB, 16 * MB) && mg_host_reserve_free_for((u64)16 * MB, "the test, for a moment"));
+    p = mg_mem_reserve_at(all + 6 * MB, 16 * MB);
+    CHECK(p != NULL);
+    if (p) mg_mem_release(p, 16 * MB);
+    mg_host_reserve_want(1, 16);
+    CHECK_INT(mg_host_reserve_refill(), 1);
+    CHECK(!mg_mem_reserve_at(all + 6 * MB, MB));
+    CHECK(mg_host_reserve_free_for(0, "the test, that one"));
     mg_host_reserve_test_range(NULL, NULL);
     if (lo) mg_mem_release(lo, 4 * MB);
     if (hi) mg_mem_release(hi, 4 * MB);
