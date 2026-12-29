@@ -75,6 +75,11 @@ public final class Native {
     public static native int thrownInService(Throwable t);
     /** The guest's memfd_create: the descriptor, or -errno (libcore's android.system.Os.memfd_create, core/libcore-overlay; core: mg_java.c). */
     public static native int memfdCreate(String name, int flags);
+    /** A question to the network's name servers (android.net.DnsResolver), as bytes or by its parts: a descriptor, or -errno. */
+    public static native int dnsSend(byte[] query, int flags);
+    public static native int dnsQuery(String domain, int nsClass, int nsType, int flags);
+    /** Its answer, waited for: as a name server writes it, rcode[0] what it says of it; or null, and rcode[0] -errno. The descriptor is closed. */
+    public static native byte[] dnsResult(int fd, int[] rcode);
     /** LocalSocket's streams (android.net.LocalSocketImpl): bytes sent with descriptors, null for none; how many went, or -errno. */
     public static native int socketSend(int fd, byte[] b, int offset, int count, int[] descriptors);
     /** What there is to read, 0 at the end, or -errno; came[0] is how many descriptors came with it, their numbers after it. */

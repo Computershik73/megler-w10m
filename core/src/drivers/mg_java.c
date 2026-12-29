@@ -3018,6 +3018,36 @@ N(Native_inotify)
     c->ret.i = r >= 0 ? r : -(*err ? *err : 22);
 }
 /*
+ * dnsSend(byte[] query, int flags), dnsQuery(String domain, int class, int type, int flags) and dnsResult(int fd, int[] rcode): android_res_nsend, _nquery and
+ * _nresult (mg_netdb.c), for android.net.DnsResolver. A descriptor, or -errno; then the answer as a DNS server writes it, waited for, or null with rcode[0]
+ * the -errno.
+ */
+N(Native_dnsSend)
+{
+    typedef int (*send_fn)(u64, const u8 *, size_t, u32);
+    const send_fn send = (send_fn)mg_bionic_find("android_res_nsend");
+    const mg_jobj *q = c->args[0].l;
+    c->ret.i = !send ? -38 /* ENOSYS */ : !q ? -14 : send(0, (const u8 *)q->u.arr.data, q->u.arr.len, (u32)c->args[1].i);
+}
+N(Native_dnsQuery)
+{
+    typedef int (*query_fn)(u64, const char *, int, int, u32);
+    const query_fn query = (query_fn)mg_bionic_find("android_res_nquery");
+    c->ret.i = !query ? -38 : !c->args[0].l ? -14 : query(0, text_of(c->args[0].l), c->args[1].i, c->args[2].i, (u32)c->args[3].i);
+}
+N(Native_dnsResult)
+{
+    typedef int (*result_fn)(int, int *, u8 *, size_t);
+    const result_fn result = (result_fn)mg_bionic_find("android_res_nresult");
+    enum { MOST = 8192 };
+    u8 *b = (u8 *)mg_alloc(MOST);
+    int rcode = 0, n = result ? result(c->args[0].i, &rcode, b, MOST) : -38;
+    mg_jobj *said = c->args[1].l;
+    if (said && said->u.arr.len) ((i32 *)said->u.arr.data)[0] = n < 0 ? n : rcode;
+    c->ret.l = n < 0 ? NULL : bytes_of(b, (size_t)n);
+    free(b);
+}
+/*
  * socketSend(int fd, byte[] b, int offset, int count, int[] descriptors) and socketReceive(int fd, byte[] b, int offset, int count, int[] came): LocalSocket's
  * streams, which send descriptors with their bytes and take them (mg_net.h). How many bytes, or -errno; came[0] is how many descriptors came, whose numbers
  * follow it.
@@ -3191,6 +3221,9 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "thrownInService", NULL, Native_thrownInService },
     { "megler/Native", "memfdCreate", NULL, Native_memfdCreate },
     { "megler/Native", "inotify", NULL, Native_inotify },
+    { "megler/Native", "dnsSend", NULL, Native_dnsSend },
+    { "megler/Native", "dnsQuery", NULL, Native_dnsQuery },
+    { "megler/Native", "dnsResult", NULL, Native_dnsResult },
     { "megler/Native", "socketSend", NULL, Native_socketSend },
     { "megler/Native", "socketReceive", NULL, Native_socketReceive },
     { "megler/Native", "readAsset", NULL, Native_readAsset },

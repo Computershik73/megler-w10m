@@ -4931,6 +4931,7 @@ public class Main extends Activity {
         step("network-classes", () -> (detail = NetClasses.addresses()).isEmpty());
         step("network-errors", () -> (detail = NetClasses.certificates()).isEmpty());
         step("local-sockets", () -> (detail = NetClasses.sockets(getCacheDir())).isEmpty());
+        step("dns-resolver", () -> (detail = NetClasses.names()).isEmpty());
     }
 
     /**

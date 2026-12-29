@@ -198,5 +198,28 @@ final class NetClasses {
         return bad.toString();
     }
 
+    /** Names asked of the network as an app of Android 10 asks: by DnsResolver, whose answer comes on the app's executor. "localhost" is known without a network. */
+    static String names() throws InterruptedException {
+        final StringBuffer bad = new StringBuffer(), said = new StringBuffer();
+        final java.util.concurrent.CountDownLatch all = new java.util.concurrent.CountDownLatch(3);
+        final java.util.concurrent.Executor here = r -> { said.append("x"); r.run(); };
+        android.net.DnsResolver d = android.net.DnsResolver.getInstance();
+        d.query(null, "localhost", android.net.DnsResolver.TYPE_A, 0, here, null, new android.net.DnsResolver.Callback<List<java.net.InetAddress>>() {
+            @Override public void onAnswer(List<java.net.InetAddress> answer, int rcode) { if (rcode != 0 || !answer.toString().contains("/127.0.0.1")) bad.append("localhost: ").append(answer).append(" ").append(rcode).append("; "); all.countDown(); }
+            @Override public void onError(android.net.DnsResolver.DnsException e) { bad.append("localhost: ").append(e).append("; "); all.countDown(); }
+        });
+        d.rawQuery(null, "localhost", android.net.DnsResolver.CLASS_IN, android.net.DnsResolver.TYPE_A, 0, here, null, new android.net.DnsResolver.Callback<byte[]>() {
+            @Override public void onAnswer(byte[] answer, int rcode) { if (rcode != 0 || answer.length < 12 + 15 + 16 || (answer[2] & 0x80) == 0) bad.append("its bytes: ").append(answer.length).append("; "); all.countDown(); }
+            @Override public void onError(android.net.DnsResolver.DnsException e) { bad.append("its bytes: ").append(e).append("; "); all.countDown(); }
+        });
+        d.rawQuery(null, new byte[4000], 0, here, null, new android.net.DnsResolver.Callback<byte[]>() {
+            @Override public void onAnswer(byte[] answer, int rcode) { bad.append("a question too long was answered; "); all.countDown(); }
+            @Override public void onError(android.net.DnsResolver.DnsException e) { if (e.code != android.net.DnsResolver.ERROR_SYSTEM) bad.append("too long: ").append(e.code).append("; "); all.countDown(); }
+        });
+        if (!all.await(20, java.util.concurrent.TimeUnit.SECONDS)) bad.append("not all were answered; ");
+        if (said.length() != 3) bad.append("the executor ran ").append(said.length()).append("; ");
+        return bad.toString();
+    }
+
     private NetClasses() {}
 }
