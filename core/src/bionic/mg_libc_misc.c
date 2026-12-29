@@ -112,7 +112,7 @@ static void run_exit_fns(void)
 
 /* ------------------------------------------------ the app's other processes (mg_bionic.h) */
 
-#define MAX_PROCESS_SCOPES 64
+#define MAX_PROCESS_SCOPES MG_LD_MAX_SCOPES
 static volatile i32 g_process_pid[MAX_PROCESS_SCOPES];
 void (*mg_process_exit_hook)(int ld_scope, int status);
 void (*mg_guarded_exit_hook)(int status, const char *how);

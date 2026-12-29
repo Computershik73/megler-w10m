@@ -44,9 +44,14 @@ struct mg_zip;
 bool mg_ld_add_apk(const char *path);
 /*
  * Service APK libraries and their dependencies are isolated from the client's; so are a module's, whose class loader has a
- * scope of its own (dvm/mg_dvm_art.c, child scopes: 32 on), from its APK.
+ * scope of its own (dvm/mg_dvm_art.c, child scopes: MG_LD_PROCESS_SCOPES on), from its APK.
+ *
+ * A number is given once in a run of the app: what a process leaves -- a thread of Java's that goes on, a descriptor -- is told by it from the next one's. There were 31 for
+ * services and processes up to 0.1.0.1040, and a browser goes through them: Edge had used 18 in the five minutes after its start, most of them to unpack what it fetches, one for each
+ * page that is to be isolated. After the last a renderer ran in the browser's own scope, and its page never came. (All fit a byte: a descriptor's process, bionic/mg_libc_io.c.)
  */
-#define MG_LD_MAX_SCOPES 96
+#define MG_LD_PROCESS_SCOPES 192
+#define MG_LD_MAX_SCOPES 256
 bool mg_ld_add_service_apk(const char *path, int scope);
 /* Whether a scope is another process of the app's own (its APK the app's), not another package's service. */
 bool mg_ld_scope_is_apps_own(int scope);

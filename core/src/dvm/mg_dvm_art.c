@@ -86,7 +86,7 @@ static mg_jvalue get(mg_jobj *o, const char *name)
  * its renderer, a spare one and each utility process, and ends them as it goes -- ten in its first two and a half minutes on
  * 0.1.0.769, where 15 were all there was.
  */
-#define SERVICE_SCOPES 32
+#define SERVICE_SCOPES MG_LD_PROCESS_SCOPES
 #define MAX_SCOPES MG_LD_MAX_SCOPES
 static mg_jobj *g_service_loaders[MAX_SCOPES];
 static char *g_service_apks[SERVICE_SCOPES]; /* the APK each one opened, by the name the app knows it under */
@@ -378,7 +378,7 @@ static u8 *g_legacy_dex;
 static size_t g_legacy_size;
 
 /*
- * A service loader's scope, made over its APK: one of scopes 1 to 15, the APK's DEX files in it and its native libraries the
+ * A service loader's scope, made over its APK: one of scopes 1 to 191, the APK's DEX files in it and its native libraries the
  * linker's for that scope. megler.ServiceClassLoader is a PathClassLoader, as Android's loader of a package's process is,
  * and its path list's DexFile opens the APK in its constructor (DexFile_openDexFileNative, below), which is where the scope
  * is made; openApk, which the loader calls next, makes it where that did not (a path libcore's File does not see). The scope,

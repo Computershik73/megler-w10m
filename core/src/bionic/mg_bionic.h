@@ -298,7 +298,7 @@ typedef struct mg_gthread {
     /* A Java thread the classes of one of the app's isolated processes started: that process's linker scope (0: none). */
     int java_home;
     /* How many calls of native methods of each isolated process's classes are under way on it (mg_bionic_process_code). */
-    volatile i32 process_code[64];
+    volatile i32 process_code[256];            /* (MG_LD_MAX_SCOPES) */
     /*
      * Its stack from the threads' stacks' region (mg_pthread.c, region_main), given by its creator: [region_lo, region_hi),
      * NULL for a stack of the host's own; and while the thread runs on it, the run's record on the host's stack, for the

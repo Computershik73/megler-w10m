@@ -121,10 +121,11 @@ public class Main extends Activity {
     private IBinder lastOne, firstZero;
 
     /*
-     * Twenty more processes, one after another, each bound, asked and let go, as Chrome starts and ends its spare renderers and
-     * utility processes: each a fresh process (its copy counts from 1), more than the 15 class scopes there were for them.
+     * Forty more processes, one after another, each bound, asked and let go, as Chrome starts and ends its spare renderers and
+     * utility processes: each a fresh process (its copy counts from 1), more than the 15 class scopes there were for them, and
+     * than the 31 of later.
      */
-    static final int CHAIN = 20;
+    static final int CHAIN = 40;
     private boolean chainFresh = true;
     private void chain(final int k) {
         if (k == CHAIN) {

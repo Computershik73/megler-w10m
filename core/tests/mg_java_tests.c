@@ -9886,7 +9886,7 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: bound 0 again true", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: instance 0-again bump=1,2 pid-own=true native-pid-same=true isolated=1 thread-own=1", 0, 120) >= 0);
     CHECK(wait_line("I/IsoprocTest: new process for 0: pid-new=true; main bump=4", 0, 60) >= 0);
-    CHECK(wait_line("I/IsoprocTest: chain done 20 all-fresh=true", 0, 300) >= 0);
+    CHECK(wait_line("I/IsoprocTest: chain done 40 all-fresh=true", 0, 300) >= 0);
     /* A thread of the last process throws to its end: the process ends with it, and its client hears so. */
     CHECK(wait_line("'s thread Thrower ended with an uncaught exception; its process ends with it, as on Android", 0, 60) >= 0);
     CHECK(wait_line("ends: its thread Thrower ended with an uncaught exception", 0, 60) >= 0);
@@ -9956,8 +9956,8 @@ static int run_isoproc(void)
      */
     {
         int k, from = 0, given = 0;
-        /* (Thirty-four end: "1" and "0", which held all that, "0" again, the chain's, the two throwers, the five crashers and what comes after them, which held nothing.) */
-        for (k = 0; k < 40 && given < 2; k++) {
+        /* (Fifty-four end: "1" and "0", which held all that, "0" again, the chain's, the two throwers, the five crashers and what comes after them, which held nothing.) */
+        for (k = 0; k < 60 && given < 2; k++) {
             int at2 = wait_line(" ended: ", from, 60), stopped = -1, ended = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1,
                 keys = -1;
             const char *l = strstr(line_at(at2), " ended: ");

@@ -1558,9 +1558,10 @@ static void library_scope_leave(int previous)
  * thread was seen there only while its scope was the process's -- not in what the call made Java do, nor in a library's
  * JNI_OnLoad, which ART calls in Runtime.nativeLoad, a method of the boot class path's -- and the library went from under it.
  */
-#define SCOPED_LOADERS 32
+#define SCOPED_LOADERS MG_LD_PROCESS_SCOPES
 static void *g_scope_loader[SCOPED_LOADERS];  /* by scope: its loader's object, as ART has it */
-static volatile int g_scopes_end;              /* past the last that has one: an app's own native method looks through them at each call */
+static volatile int g_scopes_end;              /* past the last that has one */
+static volatile i32 g_scopes_noted;            /* how many have been noted: what a thread knows of a loader is good for as long as there is no more */
 /*
  * A thread's own, of the native methods it is in. One variable of the thread's, found once a call: each of a thread's variables is looked up where the
  * compiler has none of the system's to give it (QNX: host/mg_emutls_qnx.c), and the sixteen looks of a call's way in and out were a fortieth of the
@@ -1572,6 +1573,10 @@ typedef struct native_scopes {
     bool platform;                             /* the one running is one of the boot class path's, of no loader; kept with the scope on the stack */
     int stack[SCOPES_DEEP];
     u16 counted[SCOPES_DEEP];                  /* the process each is counted in, 0 for none, and what else is to be known of the call: */
+    /* The loader last looked for among the scopes', and which it was: the app's own, mostly, which is none of them, and that took a look at each of them at every call. */
+    const void *loader;
+    int loader_scope;
+    i32 loader_noted;
 } native_scopes;
 static MG_THREAD_LOCAL native_scopes t_scopes;
 #define COUNT_LOADING 0x8000                   /* counted by its library's loading */
@@ -1613,15 +1618,25 @@ void mg_artvm_note_scope_loader(mg_jobj *loader, int scope)
     if (scope <= 0 || scope >= SCOPED_LOADERS || !env || !A.object_address || !loader) return;
     g_scope_loader[scope] = MG_GFN(f_p_er, A.object_address)(env, mg_artvm_ref(loader));
     if (scope >= g_scopes_end) g_scopes_end = scope + 1;
+    mg_atomic_add(&g_scopes_noted, 1);
 }
 static int native_scope_enter(void *loader)
 {
     native_scopes *const t = &t_scopes;
     const int at = t->depth;
     int scope = 0, i, previous, ended = 0;
-    if (loader)
-        for (i = 1; i < g_scopes_end; i++)
-            if (g_scope_loader[i] == loader) { scope = i; break; }
+    if (loader) {
+        const i32 noted = g_scopes_noted;            /* (Who runs a class of a loader has come to it since that was noted.) */
+        if (loader == t->loader && noted == t->loader_noted) {
+            scope = t->loader_scope;
+        } else {
+            for (i = 1; i < g_scopes_end; i++)
+                if (g_scope_loader[i] == loader) { scope = i; break; }
+            t->loader = loader;
+            t->loader_scope = scope;
+            t->loader_noted = noted;
+        }
+    }
     previous = mg_ld_set_scope(scope);
     if (at < SCOPES_DEEP) {
         t->stack[at] = previous | (t->platform ? SCOPE_PLATFORM_NATIVE : 0);
