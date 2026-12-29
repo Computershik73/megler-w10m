@@ -4420,12 +4420,43 @@ public class Main extends Activity {
                     && manager.isCharging() == (sticky.getIntExtra("plugged", -1) != 0 && (sticky.getIntExtra("status", -1) == 2 || sticky.getIntExtra("status", -1) == 5));
         });
         /*
+         * What the phone measures of it: the current, what is in it, what it holds. In the first run it measures nothing, and says so, as Android does to an app made for
+         * Android 9 (it was 0, which AccuBattery took for a current: site report 392). In the second the test has set the numbers, and is asked for the current anew as
+         * the app asks, once a second at the most; it says 3 mA more each time. What the battery held when it was new is where apps look for it, in a class of Android's
+         * own; where the phone does not say, that has the 1000 mAh of Android's own file.
+         */
+        step("battery-measured", () -> {
+            final int none = Integer.MIN_VALUE;
+            android.os.BatteryManager m = (android.os.BatteryManager) getSystemService(Context.BATTERY_SERVICE);
+            android.content.Intent sticky = registerReceiver(null, new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+            int first = m.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW), charge = m.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+            long energy = m.getLongProperty(android.os.BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER);
+            boolean unsaid = m.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE) == none && m.getLongProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE) == Long.MIN_VALUE;
+            Class<?> type = Class.forName("com.android.internal.os.PowerProfile");
+            Object profile = type.getConstructor(Context.class).newInstance(this);
+            double holds = (Double) type.getMethod("getBatteryCapacity").invoke(profile), named = (Double) type.getMethod("getAveragePower", String.class).invoke(profile, "battery.capacity");
+            double wifi = (Double) type.getMethod("getAveragePower", String.class).invoke(profile, "wifi.on"), nothing = (Double) type.getMethod("getAveragePower", String.class).invoke(profile, "no.such");
+            long togo = m.computeChargeTimeRemaining();
+            android.os.SystemClock.sleep(1100);
+            int second = m.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+            detail = first + ", " + second + " charge " + charge + " (told " + sticky.getIntExtra("charge_counter", -1) + ") energy " + energy + " average unsaid " + unsaid + " holds " + holds + ", " + named
+                    + " wifi " + wifi + ", " + nothing + " to go " + togo;
+            if (!unsaid || holds != named || !(wifi > 0) || nothing != 0 || togo != -1) return false;
+            if (!"Li-poly".equals(sticky.getStringExtra("technology"))) return first == none && second == none && charge == none && energy == Long.MIN_VALUE && !sticky.hasExtra("charge_counter") && holds == 1000;
+            return first < -250000 && (first + 250000) % 3000 == 0 && second < first && (second - first) % 3000 == 0 && charge == 1105000 && sticky.getIntExtra("charge_counter", -1) == charge
+                    && energy == 4199L * 1000000 && holds == 3000;
+        });
+        /*
          * And a receiver that stays, for what the test does to the battery once the steps are through (megler_set_battery): every broadcast
          * it hears is a line, numbered for the battery's own, and each says whether it came where a broadcast comes, on the main thread.
          */
         android.content.IntentFilter news = new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED);
         news.addAction(android.content.Intent.ACTION_POWER_CONNECTED);
         news.addAction(android.content.Intent.ACTION_POWER_DISCONNECTED);
+        news.addAction(android.content.Intent.ACTION_BATTERY_LOW);
+        news.addAction(android.content.Intent.ACTION_BATTERY_OKAY);
+        news.addAction("android.os.action.CHARGING");
+        news.addAction("android.os.action.DISCHARGING");
         registerReceiver(new android.content.BroadcastReceiver() {
             private int heard;
 
@@ -22239,7 +22270,8 @@ public class Main extends Activity {
     private static String describe(android.content.Intent battery) {
         return "level=" + battery.getIntExtra("level", -1) + "/" + battery.getIntExtra("scale", -1) + " status=" + battery.getIntExtra("status", -1) + " plugged="
                 + battery.getIntExtra("plugged", -1) + " health=" + battery.getIntExtra("health", -1) + " voltage=" + battery.getIntExtra("voltage", -1) + " temperature="
-                + battery.getIntExtra("temperature", -1) + " present=" + battery.getBooleanExtra("present", false) + " technology=" + battery.getStringExtra("technology");
+                + battery.getIntExtra("temperature", -1) + " present=" + battery.getBooleanExtra("present", false) + " technology=" + battery.getStringExtra("technology")
+                + (battery.hasExtra("charge_counter") ? " charge=" + battery.getIntExtra("charge_counter", -1) : "");
     }
 
     /*

@@ -214,7 +214,7 @@ void mg_battery_set(const mg_battery *now)
     }
     is = g_battery_set ? &g_battery : &k_battery_default;
     /* What an app is told of when it changes (mg_run.h). Being set to what it is already is no change, however often. */
-    if (is->level != was.level || is->scale != was.scale || is->status != was.status || is->plugged != was.plugged) mg_atomic_add(&g_battery_changes, 1);
+    if (is->level != was.level || is->scale != was.scale || is->status != was.status || is->plugged != was.plugged || is->charge_uah != was.charge_uah) mg_atomic_add(&g_battery_changes, 1);
     mg_lock_release(&g_battery_lock);
 }
 

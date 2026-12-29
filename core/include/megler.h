@@ -2116,6 +2116,9 @@ typedef struct megler_display_host {
  *   add_event    A new event for the phone's calendar: the phone's own page for one, with what the app says of it filled in (an app's "Add to
  *                calendar"). True: the page is there, or was; false: the phone has none, and the framework hands the event on as a file. Never
  *                the app's main thread; it may wait some seconds. Left NULL: there is none.
+ *   look_at_battery  An app asks what goes into the battery, or what is in it: the shell reads it and calls megler_set_battery before it
+ *                returns. Any thread of the app's, often its main one, once a second at the most: some milliseconds, no more. Left NULL: an app
+ *                has what the shell said last.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
@@ -2225,6 +2228,7 @@ typedef struct megler_system_host {
     int (MEGLER_CB *set_wallpaper)(void *user, const char *host_path, int which);
     bool (MEGLER_CB *can_open)(void *user, const char *uri);
     bool (MEGLER_CB *add_event)(void *user, const megler_event *event);
+    void (MEGLER_CB *look_at_battery)(void *user);
 } megler_system_host;
 
 /*
@@ -3315,12 +3319,21 @@ MEGLER_API uint32_t megler_palette_tone(uint32_t seed_argb, int palette, int ton
  * ACTION_POWER_CONNECTED or ACTION_POWER_DISCONNECTED is sent when `plugged`
  * goes between 0 and not 0 -- on the app's main thread, and no more often
  * than those three change: calling this with what is already there sends
- * nothing. A change of the voltage or the temperature alone is not sent; the
- * app has it when it next asks.
+ * nothing. What is in the battery (remaining_mwh) is sent when it alone
+ * changes too, ten seconds after the last news at the earliest. A change of the
+ * voltage, the temperature or the rate alone is not sent; the app has it when
+ * it next asks.
  *
  * What is not in here is filled in: the scale is 100, the health good (while
  * there is a battery), the technology "Li-ion". A level outside 0..100 is
  * brought inside, a status outside 1..5 is "unknown".
+ *
+ * What the phone measures of it is in milliwatts and milliwatt-hours, as
+ * Windows has it (Windows.Devices.Power); Android's microamperes are made of
+ * the rate and the voltage, its microampere-hours of a cell's 3.8 V. What the
+ * phone does not measure an app is told it does not (BatteryManager's
+ * Integer.MIN_VALUE), never a zero: AccuBattery took one for a current it
+ * could not be calibrated by.
  */
 typedef struct megler_battery {
     int level;        /* 0..100 */
@@ -3329,6 +3342,11 @@ typedef struct megler_battery {
     int voltage_mv;   /* 0: the phone does not say (Windows does not) -- the app is given a plausible one for the level, 3.4 V empty to 4.2 V full */
     int temperature;  /* tenths of a degree Celsius; INT_MIN: the phone does not say -- then 25.0 */
     bool present;
+    bool rate_known;  /* the phone measures rate_mw */
+    int rate_mw;      /* what goes into the battery now; below zero, what it gives */
+    int remaining_mwh; /* what is in it now; 0: the phone does not say */
+    int full_mwh;     /* what it holds, fully charged, today; 0: the phone does not say */
+    int design_mwh;   /* what it held when it was new; 0: the phone does not say */
 } megler_battery;
 MEGLER_API void megler_set_battery(const megler_battery *now);
 

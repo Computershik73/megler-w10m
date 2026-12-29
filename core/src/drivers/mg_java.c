@@ -165,6 +165,8 @@ static struct {
     /* The battery as the app was last told of it by a broadcast (at the start: as it was then), and the core's count of its changes at that time. */
     mg_battery battery;
     u32 battery_changes;
+    u64 battery_told;                  /* when that was (mg_time_monotonic_ns) */
+    bool battery_low_said;             /* ACTION_BATTERY_LOW was sent, or it was low at the start: ACTION_BATTERY_OKAY is to come */
     /* The network as the app was last told of it (at the start: as it was then), and the core's count of its changes at that time. */
     mg_network network;
     u32 network_changes;
@@ -1277,17 +1279,42 @@ static void Native_checkPartial(mg_jcall *c);
  * ACTION_POWER_CONNECTED or ACTION_POWER_DISCONNECTED when it went between running on its battery and not; the
  * framework's megler.Broadcasts sends them (the overlay's batteryChanged). What is compared is what the app was told last
  * with what is there now, so a battery that changed and changed back between two looks is no news, and nothing is sent
- * more often than the charge, the status or the plug changes.
+ * more often than the charge, the status or the plug changes. The microampere-hours in it, which change by the second where
+ * the phone counts them, are news of their own only when ten seconds are past since the last: they stay to be looked at.
+ *
+ * And what else Android says of it: that it is charging or no more (BatteryManager.ACTION_CHARGING, ACTION_DISCHARGING), that
+ * it is low, at 15 of 100 and on its own, and, once that was said, that it is all right again, at 20 (ACTION_BATTERY_LOW, _OKAY).
  */
+enum { POWER_ON = 1, POWER_OFF = 2, CHARGE_ON = 4, CHARGE_OFF = 8, CHARGE_LOW = 16, CHARGE_OKAY = 32 };
+static bool charges(const mg_battery *b) { return b->plugged && (b->status == 2 || b->status == 5); }
+static bool runs_low(const mg_battery *b) { return !b->plugged && b->present && b->status != 1 && b->level * 100 / b->scale <= 15; }
+
 static void battery_news(void)
 {
     mg_battery now;
     mg_jvalue power;
-    J.battery_changes = mg_battery_changes();
+    const u32 changes = mg_battery_changes();
+    const u64 at = mg_time_monotonic_ns();
     mg_battery_read(&now);
-    if (now.level == J.battery.level && now.scale == J.battery.scale && now.status == J.battery.status && now.plugged == J.battery.plugged) return;
+    if (now.level == J.battery.level && now.scale == J.battery.scale && now.status == J.battery.status && now.plugged == J.battery.plugged) {
+        if (now.charge_uah == J.battery.charge_uah) {
+            J.battery_changes = changes;
+            return;
+        }
+        if (at - J.battery_told < 10000000000ull) return;
+    }
+    J.battery_changes = changes;
+    J.battery_told = at;
     power.j = 0;
-    power.i = (now.plugged != 0) == (J.battery.plugged != 0) ? 0 : now.plugged ? 1 : 2;
+    power.i = (now.plugged != 0) == (J.battery.plugged != 0) ? 0 : now.plugged ? POWER_ON : POWER_OFF;
+    if (charges(&now) != charges(&J.battery)) power.i |= charges(&now) ? CHARGE_ON : CHARGE_OFF;
+    if (runs_low(&now) && !runs_low(&J.battery)) {
+        power.i |= CHARGE_LOW;
+        J.battery_low_said = true;
+    } else if (J.battery_low_said && now.level * 100 / now.scale >= 20) {
+        power.i |= CHARGE_OKAY;
+        J.battery_low_said = false;
+    }
     J.battery = now;
     if (!mg_dvm_call_static("megler/Broadcasts", "batteryChanged", "(I)V", &power, NULL)) {
         mg_note_once("java: the battery changed and the app was not told: %s", mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.Broadcasts.batteryChanged did not run");
@@ -1433,6 +1460,8 @@ static void no_news_yet(void)
 {
     J.battery_changes = mg_battery_changes();
     mg_battery_read(&J.battery);
+    J.battery_told = mg_time_monotonic_ns();
+    J.battery_low_said = runs_low(&J.battery);
     J.network_changes = mg_network_changes();
     mg_network_read(&J.network);
     J.audio_output_changes = mg_audio_output_changes();
@@ -1554,7 +1583,7 @@ N(Native_getClipboard)
 N(Native_battery)
 {
     mg_battery b;
-    mg_jobj *a = mg_dvm_new_array("[I", 8);
+    mg_jobj *a = mg_dvm_new_array("[I", 14);
     mg_battery_read(&b);
     if (a) {
         i32 *v = (i32 *)a->u.arr.data;
@@ -1566,8 +1595,26 @@ N(Native_battery)
         v[5] = b.voltage_mv;
         v[6] = b.temperature;
         v[7] = b.present ? 1 : 0;
+        v[8] = b.has_current ? 1 : 0;
+        v[9] = b.current_ua;
+        v[10] = b.charge_uah;
+        v[11] = b.full_uah;
+        v[12] = b.design_uah;
+        v[13] = b.energy_mwh;
     }
     c->ret.l = a;
+}
+
+/* lookAtBattery(): an app asks what goes into the battery or what is in it. The shell is asked for it as it is now (megler_system_host.look_at_battery), once a second at the most. */
+N(Native_lookAtBattery)
+{
+    static volatile i64 last;
+    const megler_system_host *s = &J.config->system;
+    const i64 now = (i64)(mg_time_monotonic_ns() / 1000000), was = last;
+    (void)c;
+    if (!s->look_at_battery || (was && now - was < 1000)) return;
+    last = now;
+    s->look_at_battery(s->user);
 }
 
 /*
@@ -3161,6 +3208,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "externalDir", NULL, Native_externalDir },
     { "megler/Native", "battery", NULL, Native_battery },
     { "megler/Native", "batteryTechnology", NULL, Native_batteryTechnology },
+    { "megler/Native", "lookAtBattery", NULL, Native_lookAtBattery },
     { "megler/Native", "audioOutput", NULL, Native_audioOutput },
     { "megler/Native", "audioOutputName", NULL, Native_audioOutputName },
     { "megler/Native", "cellular", NULL, Native_cellular },

@@ -1823,6 +1823,16 @@ static MEGLER_CB void system_open_url(void *user, const char *uri)
     (void)user;
     mg_info("test: opened %s", uri);
 }
+/* The battery read anew, as an app asks for what goes into it (megler_system_host.look_at_battery): 3 mA more go out of it each time, where it is measured. */
+static MEGLER_CB void system_look_at_battery(void *user)
+{
+    mg_battery b;
+    (void)user;
+    mg_battery_read(&b);
+    if (!b.has_current) return;
+    b.current_ua -= 3000;
+    mg_battery_set(&b);
+}
 static MEGLER_CB bool system_can_open(void *user, const char *uri)
 {
     static const char *const has[] = { "ms-people:", "ms-clock:", "ms-photos:", "ms-settings", "outlookcal:", "calculator:", "bingmaps:", "mswindowsmusic:", "msnweather:" };
@@ -2768,6 +2778,7 @@ static bool start(const char *apk, const char *android_root)
     g_nnotices = 0;
     cfg.system.open_url = system_open_url;
     cfg.system.can_open = system_can_open;
+    cfg.system.look_at_battery = system_look_at_battery;
     cfg.system.add_event = system_add_event;
     cfg.system.install_apk = system_install;
     /* (The data app's second run has a shell that takes no folder, as Megler's was up to 0.1.0.971 and other shells are.) */
@@ -5977,8 +5988,11 @@ void mg_tests_java_set_script(int count, char **steps)
  * says how each step went. It is run twice by the script, the second time on the data folder the first left: the
  * script names the run it expects ("run:2") and the app says which run its own database makes it.
  */
-/* A battery nobody would take for the default: 37 of 100 and going down, off the charger, 3.712 V, 30.1 degrees. */
-static const mg_battery k_battery_run2 = { 37, 100, 3, 0, 2, 3712, 301, true, "Li-poly" };
+/*
+ * A battery nobody would take for the default: 37 of 100 and going down, off the charger, 3.712 V, 30.1 degrees; and measured: 250 mA go out of it, 1105 mAh are
+ * in it of the 2900 it holds today, it held 3000 new (the step "battery-measured").
+ */
+static const mg_battery k_battery_run2 = { 37, 100, 3, 0, 2, 3712, 301, true, "Li-poly", true, -250000, 1105000, 2900000, 3000000, 4199 };
 
 /*
  * The copies the first run inflated into the data folder's dex (its APK's deflated DEX, dvm/mg_dvm_apk.c) damaged in the
@@ -6022,15 +6036,18 @@ static int damage_dex_copies(void)
 /*
  * The battery changing under the app, as the shell reports it (megler_set_battery). The app has a receiver registered for the
  * battery's broadcasts, which has heard the battery once already, when it was registered. It must hear each change once, on the
- * main thread: not the same battery reported again, not a voltage or a temperature that changed alone; and that the charger was
- * connected or taken away when it was, before the battery's own news, which is Android's order. `on_battery`: the app was
- * started on its battery (the second run), so that the first change here is also a charger connected.
+ * main thread: not the same battery reported again, not a voltage, a temperature or a current that changed alone; and that the
+ * charger was connected or taken away when it was, before the battery's own news, which is Android's order. What is in it, which
+ * the phone counts by the second, is news of its own ten seconds after the last. `on_battery`: the app was started on its battery
+ * (the second run), so that the first change here is also a charger connected.
  */
 static void battery_changes(bool on_battery)
 {
     static const megler_battery charging = { 80, 2, 2, 0, INT_MIN, true }, discharging = { 79, 3, 0, 3900, 312, true }, warmer = { 79, 3, 0, 3890, 320, true },
-                              lower = { 78, 3, 0, 3890, 320, true };
+                              lower = { 78, 3, 0, 3890, 320, true }, counted = { 78, 3, 0, 3890, 320, true, true, -1000, 7600, 0, 0 },
+                              low = { 14, 3, 0, 3500, 320, true, true, -1200, 1368, 0, 0 }, okay = { 21, 3, 0, 3580, 320, true, true, -900, 2052, 0, 0 };
     int heard, power;
+    u64 lower_at;
     CHECK(wait_line("I/DataTest: battery-heard 1 ", 0, 30) >= 0);
     /* The job of the step "job-conditions", which needs a charger: it runs where the app was started on one, and waits where it was not. */
     if (on_battery) CHECK(find_line("I/Megler: job 48 (.Main$Work) waits for a charger", 0) >= 0 && find_line("I/DataTest: job 48 run=", 0) < 0);
@@ -6052,8 +6069,24 @@ static void battery_changes(bool on_battery)
     megler_set_battery(&warmer);
     megler_set_battery(&lower);
     CHECK(wait_line("I/DataTest: battery-heard 4 level=78/100 status=3 plugged=0 health=2 voltage=3890 temperature=320 present=true technology=Li-ion", 0, 30) >= 0);
-    /* Four in all, the first being the one every receiver gets when it registers, and nothing came anywhere but on the main thread. */
-    CHECK(count_lines("I/DataTest: battery-heard ") == 4 && count_lines("I/DataTest: power-heard ") == (on_battery ? 2 : 1) && count_lines("OFF THE MAIN THREAD") == 0);
+    lower_at = mg_time_monotonic_ns();
+    /* What is in it, 7600 mWh, that is 2000 mAh, alone: ten seconds after the last. (The other lines have no such number: Windows did not say it then.) */
+    megler_set_battery(&counted);
+    CHECK(wait_line("I/DataTest: battery-heard 5 level=78/100 status=3 plugged=0 health=2 voltage=3890 temperature=320 present=true technology=Li-ion charge=2000000", 0, 40) >= 0);
+    CHECK(mg_time_monotonic_ns() - lower_at > 8000000000ull);
+    /* Low, and all right again: said of it once each, before the battery's own news. */
+    megler_set_battery(&low);
+    heard = wait_line("I/DataTest: battery-heard 6 level=14/100 status=3 plugged=0 health=2 voltage=3500 temperature=320 present=true technology=Li-ion charge=360000", 0, 30);
+    power = find_line("I/DataTest: power-heard android.intent.action.BATTERY_LOW", 0);
+    CHECK(heard >= 0 && power >= 0 && power < heard);
+    megler_set_battery(&okay);
+    heard = wait_line("I/DataTest: battery-heard 7 level=21/100 status=3 plugged=0 health=2 voltage=3580 temperature=320 present=true technology=Li-ion charge=540000", 0, 30);
+    power = find_line("I/DataTest: power-heard android.intent.action.BATTERY_OKAY", 0);
+    CHECK(heard >= 0 && power >= 0 && power < heard);
+    /* That it charges is said where it began to, and that it no longer does. */
+    CHECK((find_line("I/DataTest: power-heard android.os.action.CHARGING", 0) >= 0) == on_battery && find_line("I/DataTest: power-heard android.os.action.DISCHARGING", 0) >= 0);
+    /* Seven in all, the first being the one every receiver gets when it registers, and nothing came anywhere but on the main thread. */
+    CHECK(count_lines("I/DataTest: battery-heard ") == 7 && count_lines("I/DataTest: power-heard ") == (on_battery ? 6 : 4) && count_lines("OFF THE MAIN THREAD") == 0);
 }
 
 /*
@@ -6671,7 +6704,7 @@ static int run_data(void)
                                             of a TestCase's class run. And the phone's network as ConnectivityManager tells it while
                                             the shell says nothing (the Internet over Wi-Fi, not metered; a request for a cellular
                                             network unavailable at once); what it does when the network changes is network_changes'. */
-                                         "battery", "connectivity", "network-state", "network-request-unsatisfied", "dns-servers", "network-handle", "system-libs", "apache-http-legacy", "apache-http-client", "junit-assert", "junit-messages", "junit-test-case", "preloaded-drawables", "location", "sensors", "timezone", "locale", "phone-number", "tls", "tls-loopback", "tls-https",
+                                         "battery", "battery-measured", "connectivity", "network-state", "network-request-unsatisfied", "dns-servers", "network-handle", "system-libs", "apache-http-legacy", "apache-http-client", "junit-assert", "junit-messages", "junit-test-case", "preloaded-drawables", "location", "sensors", "timezone", "locale", "phone-number", "tls", "tls-loopback", "tls-https",
                                          "network-trust", "network-trust-domains", "network-trust-pins", "network-trust-user", "keystore", "keystore-strongbox-spec", "keystore-certificates", "keystore-oaep", "keystore-key-info", "integrity-profile", "integrity-callbacks", "keybox-attestation", "keystore-foreign-key", "keystore-hosted", "keystore-tink", "keystore-tink-hosted", "path-op", "text-path", "base64-streams", "piped-streams", "trace-bytes", "codecs", "codec-limits",
                                          /* And what Android's WebView asks of the platform before it shows a page, each answered as Android
                                             answers it: the app's id within its user (UserHandle.getAppId), whether cleartext HTTP is

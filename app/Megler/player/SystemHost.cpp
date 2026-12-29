@@ -6,6 +6,7 @@
 #include "library/PhoneAppsList.h"
 #include "player/InputDevices.h"
 #include "player/PermissionHost.h"
+#include "player/PhoneState.h"
 #include "player/PickerHost.h"
 #include "player/Session.h"
 #include "player/StorageHost.h"
@@ -660,6 +661,7 @@ megler_system_host callbacks() {
     host.set_wallpaper = &setWallpaperThunk;
     host.can_open = &canOpenThunk;
     host.add_event = &addEventThunk;
+    host.look_at_battery = [](void*) { phoneState::lookAtBattery(); };
     host.install_apk = &installApkThunk;
     host.install_folder = &installFolderThunk;
     host.launch_app = &launchAppThunk;

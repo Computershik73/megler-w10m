@@ -141,8 +141,9 @@ bool mg_run_storage_thumbnail(const char *host_path, int size, int mode, unsigne
  * holds a level or a voltage. Until mg_battery_set says otherwise the answer is a full, healthy battery on mains power:
  * the shell knows the real one (Windows.Devices.Power) and sets it whenever it changes, from any thread (megler.h's
  * megler_set_battery, which fills in what a phone with Windows does not say). An app sees a new state when it next asks,
- * and is told of one: mg_battery_changes counts the times the charge, the status or what it is plugged into became
- * another, and a driver that watches the count sends Android's broadcasts (the Java driver does, on the app's main thread).
+ * and is told of one: mg_battery_changes counts the times the charge (the level or the microampere-hours), the status or what it
+ * is plugged into became another, and a driver that watches the count sends Android's broadcasts (the Java driver does, on the
+ * app's main thread).
  */
 typedef struct mg_battery {
     int level, scale;    /* the charge, level out of scale; Android's own scale is 100 */
@@ -153,6 +154,12 @@ typedef struct mg_battery {
     int temperature;     /* tenths of a degree Celsius */
     bool present;        /* there is a battery */
     char technology[16]; /* its kind as Android names it: "Li-ion" */
+    /* What the phone measures of it, in BatteryManager's units; what it does not is never told as a number. */
+    bool has_current;
+    int current_ua;      /* microamperes that go into it; below zero, that come out of it */
+    int charge_uah;      /* what is in it now, in microampere-hours, and what it holds, fully charged, today, and held when it was new; 0: not known */
+    int full_uah, design_uah;
+    int energy_mwh;      /* what is in it now, in milliwatt-hours; 0: not known */
 } mg_battery;
 void mg_battery_read(mg_battery *out);
 /* NULL: back to the answer before any call. */
