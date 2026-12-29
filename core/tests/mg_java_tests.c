@@ -9545,6 +9545,24 @@ static int run_procs(void)
     CHECK(wait_line("E/AndroidRuntime: FATAL EXCEPTION: main", second, 60) > second && find_line("Process: megler.test.procs:broken, PID: ", second) > second
           && find_line("Unable to create application megler.test.procs.App: java.lang.IllegalStateException: procs: the Application of :broken fails on purpose", second) > second);
     CHECK(wait_line("E/Megler: starting megler.test.procs.Broken failed: process megler.test.procs:broken ended as its Application was made", second, 60) > second);
+    /*
+     * A provider of each process called with objects of the app's own classes, a Parcelable, a list of them, a Serializable and a map of those, and answering with such; and a message sent through
+     * the Messenger it gave: each reader has them of its own process's classes (UC Browser's ":resident" could not cast what its main process called it with).
+     */
+    {
+        const char *const asked[] = { "megler.test.procs", "megler.test.procs:far" };
+        int k;
+        /* (Started as ":far", the app has the package's own process's provider made in that one.) */
+        for (k = far ? 1 : 0; k < 2; k++) {
+            snprintf(line, sizeof(line), "I/ProcsTest: asked in %s: made by %s, listed by %s, said by %s, mapped by %s", asked[k], own, own, own, own);
+            CHECK(wait_line(line, 0, 120) >= 0);
+            snprintf(line, sizeof(line), "I/ProcsTest: answered in %s: made by %s, listed by %s, said by %s, mapped by %s", own, asked[k], asked[k], asked[k], asked[k]);
+            CHECK(wait_line(line, 0, 60) >= 0);
+            snprintf(line, sizeof(line), "I/ProcsTest: told in %s: made by %s, listed by %s, said by %s, mapped by %s", asked[k], own, own, own, own);
+            CHECK(wait_line(line, 0, 60) >= 0);
+        }
+        CHECK(find_line("; what it asked with is another", 0) < 0 && find_line(": java.lang.ClassCastException", 0) < 0);
+    }
     snprintf(line, sizeof(line), "I/ProcsTest: %s heard Broken: 0 null", far ? "far" : "main");
     CHECK(wait_line(line, second, 60) > second);
     /* Threads made by four threads at the same time, while two look for a security provider (Shown.threadsAtOnce): dvm/mg_dvm_art.c, code_process_art. */

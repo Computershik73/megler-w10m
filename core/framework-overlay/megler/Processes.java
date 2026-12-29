@@ -971,6 +971,28 @@ public final class Processes {
     }
 
     /**
+     * And what call() is given, for the provider's code: the same the other way, in a bundle of its own where it holds something of the caller's scope. UC Browser's main process hands its ":resident"
+     * one its records so, some forty as it starts, and each ended in a ClassCastException, "id0.h cannot be cast to id0.h" (a BlackBerry with a screen of 720 x 720, 2026-12-28).
+     */
+    public static android.os.Bundle argumentsFor(android.os.Bundle extras, android.content.ContentProvider p) {
+        if (extras == null || p == null || sNamed.length == 0) return extras;
+        final ClassLoader theirs = p.getClass().getClassLoader();
+        return theirs == null || scopeOf(dalvik.system.VMStack.getClosestUserClassLoader()) == scopeOf(theirs) ? extras : adapt(extras, theirs);
+    }
+
+    /** A message sent through a Messenger to a Handler of another of the app's processes: what its bundle and its obj hold made again by that one's classes, as through a Parcel. */
+    public static void messageFor(android.os.Message m, android.os.Handler target, android.os.Handler.Callback callback) {
+        if (m == null || sNamed.length == 0) return;
+        final ClassLoader platform = android.app.Activity.class.getClassLoader();
+        ClassLoader theirs = target.getClass().getClassLoader();
+        if ((theirs == null || theirs == platform) && callback != null) theirs = callback.getClass().getClassLoader();
+        if (theirs == null || theirs == platform || scopeOf(dalvik.system.VMStack.getClosestUserClassLoader()) == scopeOf(theirs)) return;
+        final android.os.Bundle data = m.peekData();
+        if (data != null) m.setData(adapt(data, theirs));
+        m.obj = adaptValue(m.obj, theirs);
+    }
+
+    /**
      * The intent for code of class loader `l`: itself when its extras hold nothing of another class scope's, else a copy whose
      * extras' objects of other scopes -- Parcelables, in arrays, lists and bundles too -- are made again by `l`'s classes of
      * their names, through a Parcel (android.os.Parcel.readParcelable adapts an object to a loader), as a Parcel between two
@@ -1035,7 +1057,36 @@ public final class Processes {
             }
             return c != null ? c : v;
         }
-        return v;
+        return v instanceof java.io.Serializable && holdsForeign(v, l) ? adaptSerializable(v, l) : v;
+    }
+
+    /* An object of another scope's class, or one of the platform's that has some: a map's keys and values, a collection's, an array's. */
+    private static boolean holdsForeign(Object v, ClassLoader l) {
+        if (v == null) return false;
+        if (foreign(v, l)) return true;
+        if (v instanceof java.util.Map) {
+            for (java.util.Map.Entry<?, ?> e : ((java.util.Map<?, ?>) v).entrySet()) if (holdsForeign(e.getKey(), l) || holdsForeign(e.getValue(), l)) return true;
+        } else if (v instanceof java.util.Collection) {
+            for (Object o : (java.util.Collection<?>) v) if (holdsForeign(o, l)) return true;
+        } else if (v instanceof Object[]) {
+            for (Object o : (Object[]) v) if (holdsForeign(o, l)) return true;
+        }
+        return false;
+    }
+
+    /* A Serializable by its own form, read with `l`'s classes, as Parcel.readSerializable reads one that came from another process. */
+    private static Object adaptSerializable(Object v, ClassLoader l) {
+        try {
+            final java.io.ByteArrayOutputStream form = new java.io.ByteArrayOutputStream();
+            try (java.io.ObjectOutputStream out = new java.io.ObjectOutputStream(form)) { out.writeObject(v); }
+            try (java.io.ObjectInputStream in = new java.io.ObjectInputStream(new java.io.ByteArrayInputStream(form.toByteArray())) {
+                @Override protected Class<?> resolveClass(java.io.ObjectStreamClass of) throws java.io.IOException, ClassNotFoundException {
+                    try { return Class.forName(of.getName(), false, l); } catch (ClassNotFoundException e) { return super.resolveClass(of); }
+                }
+            }) { return in.readObject(); }
+        } catch (Throwable t) {
+            return v;
+        }
     }
 
     /* Whether an object's class is of another app scope than `l`'s (the platform's classes are every scope's, and what a loader
