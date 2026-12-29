@@ -1926,6 +1926,39 @@ CodecHost::HungMark CodecHost::hungAgain(const HungMark* was, const std::string&
     return m;
 }
 
+void codec::workThrew() noexcept {
+    try {
+        try {
+            throw;
+        } catch (const winrt::hresult_error& e) {
+            shellLog::write(format("codec: a piece of the work ended on an error of Windows' (0x%08X), and is as if it had done nothing", unsigned(e.code())));
+        } catch (const std::bad_alloc&) {
+            shellLog::write("codec: a piece of the work found no memory, and is as if it had done nothing");
+        } catch (const std::exception& e) {
+            shellLog::write(std::string("codec: a piece of the work ended on an exception, and is as if it had done nothing: ") + e.what());
+        } catch (...) {
+            shellLog::write("codec: a piece of the work ended on an exception, and is as if it had done nothing");
+        }
+    } catch (...) {
+        // (No memory for the line either.)
+    }
+}
+
+bool CodecHost::checkThrown() {
+    Worker worker;
+    int runs = 0;
+    const bool error = worker.run([&runs] {
+        runs++;
+        throw winrt::hresult_error(E_OUTOFMEMORY);
+    });
+    const bool none = worker.run([&runs] {
+        runs++;
+        throw std::bad_alloc();
+    });
+    const bool after = worker.run([&runs] { runs++; });
+    return error && none && after && runs == 3 && !worker.stuck();
+}
+
 bool CodecHost::checkCallLimit() {
     // Left as a stuck decoder's worker is: never destroyed.
     auto* worker = new Worker();

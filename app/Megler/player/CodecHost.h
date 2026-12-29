@@ -85,6 +85,8 @@ public:
     /// For the tests: a decoder's call that does not return in time. Work that returns in time answers true; work that
     /// does not answers false after the limit, and so does the next run, at once. Whether all of that held.
     static bool checkCallLimit();
+    /// For the tests: a piece of a decoder's work that throws has run, and the next one runs.
+    static bool checkThrown();
     /// How much of a picture of `width` x `height` (a decoder's texture, where its output type said no size) is shown, the app
     /// having configured `askedWidth` x `askedHeight`: the asked size where the texture is that size padded to the decoder's
     /// blocks (less than 64 pixels more each way), else the whole picture. An app's format is a hint on Android, not a crop:
