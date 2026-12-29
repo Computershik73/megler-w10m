@@ -7441,11 +7441,25 @@ gallery, Instagram's and VK's (0.1.0.690, on two phones).
   collections themselves (which an observer that takes no descendants hears,
   as Android 9's provider told them), on the provider's thread.
 
-Not here: thumbnails of videos outside the phone's folders, and album art
-(`MediaMetadataRetriever` has no frames or pictures yet: an `IOException`, as
-Android's when it finds none),
-tags of sounds (the title is the file's name, the artist `<unknown>`, the album
-its folder, as Android has them for a file without tags), folders as rows of
+- **Sounds** (since the version after 0.1.0.1035; before, a song's title was its
+  file's name, its artist `<unknown>` and its album its folder, and there were no
+  covers, genres or playlists). A song is what its tags say, as Android's scanner
+  takes them (`megler.media.Songs`: ID3, MP4, FLAC, Ogg, WAV, Matroska and Windows
+  Media, the picture passed over). They are read before a query about sounds is
+  answered, for up to 20 s, on the main thread 1.2 s; what is left is read on the
+  provider's thread and the collections are told. `title_key` and its kin are
+  `MediaStore.Audio.keyFor`'s, and the ids of artists, albums and genres are made
+  of them: one artist however he is written, an album one for its artist or, where
+  none is said, for its folder. `Audio.Albums`, `Artists`, an artist's albums,
+  `Genres`, a genre's members and a song's genres are views of the songs' rows as
+  Android 14's are; the URI's `filter` searches by the keys. An album's cover
+  (`audio/albumart/<album>`, `audio/media/<id>/albumart`, `loadThumbnail` of a
+  song or an album) is the picture its songs carry or the best one in their
+  folder (`ThumbnailUtils.createAudioThumbnail`). A playlist is its file, M3U, PLS
+  or WPL (`megler.Playlists`; Windows' own ZPL is read): `Playlists.Members` are
+  read out of it and written into it, `moveItem` too.
+
+Not here: thumbnails of videos outside the phone's folders, folders as rows of
 `file`, a trash that renames the file (`IS_TRASHED` is a flag),
 `createWriteRequest` and `createDeleteRequest`'s dialog, a memory card's own
 volume (a folder of one linked into `/sdcard` is part of it), the system's
@@ -7486,7 +7500,8 @@ no duration, no cover, no picture of a film and no track. All of it is Java, in
 
 - **What is read.** `Container.open` looks at a file's first bytes: MP4 and its kin (QuickTime's,
   3GP, M4A; whole or in fragments), Matroska and WebM, Ogg (Vorbis, Opus), MP3, AAC in ADTS, WAV,
-  FLAC and AMR. MPEG transport streams are not read. `Bytes` is where they come from: a path, a
+  FLAC and AMR; and Windows Media (WMA, WMV) for what it says of itself alone: its sound is Windows'
+  to play. `Bytes` is where they come from: a path, a
   descriptor (a duplicate of it: the app may close its own), an app's `MediaDataSource`, a stream, an
   address asked for by ranges.
 - **As Android gives it out.** H.264's and H.265's units are led by start codes, their parameter sets
