@@ -10016,7 +10016,7 @@ public class Main extends Activity {
         // How often a view is measured, and what asks for a layout (LaidOut.java).
         step("measured-once", () -> {
             detail = LaidOut.once(this);
-            return "truetruetrue; 50 1 1 30 2 50 2 3 4".equals(detail);
+            return "truetruetrue; 50 1 1 30 2 50 2 3 4; 40 1".equals(detail);
         });
         step("backgrounds-said", () -> {
             detail = LaidOut.backgrounds(this);

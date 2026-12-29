@@ -18,7 +18,7 @@ final class LaidOut {
     private LaidOut() {}
 
     /** A view that counts, and wants half of what it may have. */
-    private static final class Counted extends View {
+    private static class Counted extends View {
         int measured;
         Counted(Context c) { super(c); }
         @Override protected void onMeasure(int w, int h) {
@@ -71,7 +71,23 @@ final class LaidOut {
         c.forceLayout();
         c.measure(View.MeasureSpec.makeMeasureSpec(100, AT_MOST), View.MeasureSpec.makeMeasureSpec(20, EXACTLY));
         said.append(' ').append(c.measured);
+        // One that asks for a layout as it is told its direction, between two measures (Opera Mini's start page has such a one): what was measured is forgotten under the measure.
+        final Turned t = new Turned(a);
+        t.measure(View.MeasureSpec.makeMeasureSpec(100, AT_MOST), View.MeasureSpec.makeMeasureSpec(20, EXACTLY));
+        t.measure(View.MeasureSpec.makeMeasureSpec(60, AT_MOST), View.MeasureSpec.makeMeasureSpec(20, EXACTLY));
+        t.layout(0, 0, 30, 20);
+        t.measure(View.MeasureSpec.makeMeasureSpec(100, AT_MOST), View.MeasureSpec.makeMeasureSpec(20, EXACTLY));
+        t.measure(View.MeasureSpec.makeMeasureSpec(60, AT_MOST), View.MeasureSpec.makeMeasureSpec(20, EXACTLY));
+        t.measured = 0;
+        t.setPaddingRelative(0, 0, 0, 0);
+        t.measure(View.MeasureSpec.makeMeasureSpec(80, AT_MOST), View.MeasureSpec.makeMeasureSpec(20, EXACTLY));
+        said.append("; ").append(t.getMeasuredWidth()).append(' ').append(t.measured);
         return said.toString();
+    }
+
+    private static final class Turned extends Counted {
+        Turned(Activity a) { super(a); }
+        @Override public void onRtlPropertiesChanged(int d) { requestLayout(); }
     }
 
     static String backgrounds(Activity a) {

@@ -1920,11 +1920,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (!force && !changed) return;
         final long asked = (long) ws << 32 | hs & 0xffffffffL;
         int at = 0;
-        while (at < mMeasuredForCount && mMeasuredFor[2 * at] != asked) at++;
         if (force || sAlwaysRemeasureExactly || MeasureSpec.getMode(ws) != MeasureSpec.EXACTLY || MeasureSpec.getMode(hs) != MeasureSpec.EXACTLY
             || getMeasuredWidth() != MeasureSpec.getSize(ws) || getMeasuredHeight() != MeasureSpec.getSize(hs)) {
-            // (With it the layout parameters' start and end, as Android does before measuring: ConstraintLayout's need it.)
+            // (With it the layout parameters' start and end, as Android does before measuring: ConstraintLayout's need it. And before what was measured is looked for: a view told of its direction
+            // may ask for a layout, and all is forgotten then. Looked for before it, Opera Mini's start page ended the app: "length=4; index=5".)
             resolveRtlPropertiesIfNeeded();
+            while (at < mMeasuredForCount && mMeasuredFor[2 * at] != asked) at++;
             if (force || at == mMeasuredForCount || sIgnoreMeasureCache) {
                 onMeasure(ws, hs);
                 mPrivateFlags &= ~PFLAG_MEASURE_BEFORE_LAYOUT;
@@ -1938,7 +1939,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         }
         mOldWidthSpec = ws; mOldHeightSpec = hs;
         /* (Looked for again: what it measured may have asked for a layout, and all is forgotten then.) */
-        if (at >= mMeasuredForCount) {
+        at = 0;
+        while (at < mMeasuredForCount && mMeasuredFor[2 * at] != asked) at++;
+        if (at == mMeasuredForCount) {
             if (mMeasuredForCount < MEASURES) {
                 at = mMeasuredForCount++;
                 if (mMeasuredFor == null) mMeasuredFor = new long[4];
