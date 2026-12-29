@@ -17,8 +17,8 @@
 // Application is attached: the field was not there (NoSuchFieldException: mInstrumentation, 0.1.0.699), and its own was
 // never in place.
 // Everything else is the original's, unchanged.
-// And getPackageManager, the package manager's hidden interface as AppGlobals gives it, which an app of the platform's own
-// (Android's Settings) calls.
+// And getPackageManager, the package service's hidden interface, which an app of the platform's own (Android's Settings)
+// calls, kept in sPackageManager as Android keeps it.
 // And in mBoundApplication (AppBindData) and mPackages, which hold the package's LoadedApk (overlaid) from the moment the
 // process is bound, before the Application is made, with peekPackageInfo and getPackageInfoNoCheck answering from them:
 // Mir Pay's protection library reads mBoundApplication.info.mClassLoader through JNI in its JNI_OnLoad, from
@@ -175,8 +175,14 @@ public final class ActivityThread {
 
     public static ActivityThread currentActivityThread() { return sCurrentActivityThread; }
     public static Application currentApplication() { ActivityThread t = sCurrentActivityThread; return t != null ? t.mInitialApplication : null; }
-    /** The package manager's hidden interface, as AppGlobals.getPackageManager gives it (an app of the platform's own has it). */
-    public static android.content.pm.IPackageManager getPackageManager() { return android.app.AppGlobals.getPackageManager(); }
+    /** Android's hidden field of the package service's interface, the one everybody in the process is given (getPackageManager, AppGlobals', ApplicationPackageManager's mPM). */
+    static volatile android.content.pm.IPackageManager sPackageManager;
+    /** The package service's hidden interface, on the binder the service manager gives for it. */
+    public static android.content.pm.IPackageManager getPackageManager() {
+        android.content.pm.IPackageManager pm = sPackageManager;
+        if (pm == null) sPackageManager = pm = android.content.pm.IPackageManager.Stub.asInterface(android.os.ServiceManager.getService("package"));
+        return pm;
+    }
     /* (Android's answers from mBoundApplication, which is there before the Application is: in its attachBaseContext too.) */
     public static String currentPackageName() {
         ActivityThread t = sCurrentActivityThread;

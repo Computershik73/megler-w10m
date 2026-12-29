@@ -116,7 +116,8 @@ public class PackageManager {
     public static final String EXTRA_VERIFICATION_ID = "android.content.pm.extra.VERIFICATION_ID";
     public static class NameNotFoundException extends android.util.AndroidException { public NameNotFoundException() {} public NameNotFoundException(String s) { super(s); } }
     private static PackageManager sSelf;
-    public static synchronized PackageManager self() { if (sSelf == null) sSelf = new PackageManager(); return sSelf; }
+    /** The one every Context gives: of Android's class of that name, android.app.ApplicationPackageManager. */
+    public static synchronized PackageManager self() { if (sSelf == null) sSelf = android.app.ApplicationPackageManager.meglerMake(); return sSelf; }
     private static boolean mine(String pkg) { return pkg != null && pkg.equals(megler.Native.packageName()); }
     /* the process a component names (android:process: ":x" is the app's own "<package>:x"), the app's process when it names none */
     private static String process(megler.Manifest.Component c) { return megler.Manifest.processOf(c); }

@@ -12378,9 +12378,29 @@ public class Main extends Activity {
             String installer = (String) iface.getMethod("getInstallerPackageName", String.class).invoke(ipm, getPackageName());
             Object nobody = iface.getMethod("getVerifierDeviceIdentity").invoke(ipm);
             boolean safe = (Boolean) iface.getMethod("isSafeMode").invoke(ipm);
+            // And down through the binders, as 360's packer goes by JNI (libjiagu.so: IT Home), each class by its name: the context object of
+            // BinderInternal, ServiceManagerNative's proxy of the service manager on it, its getService, and the interface's caller's side, whose class's own
+            // method is the one called -- no java.lang.reflect.Proxy, which such code takes for a hook of somebody's.
+            Object root = Class.forName("com.android.internal.os.BinderInternal").getMethod("getContextObject").invoke(null);
+            Object manager = Class.forName("android.os.ServiceManagerNative").getMethod("asInterface", android.os.IBinder.class).invoke(null, root);
+            java.lang.reflect.Method find = Class.forName("android.os.ServiceManagerProxy").getDeclaredMethod("getService", String.class);
+            find.setAccessible(true);
+            Object below = Class.forName("android.content.pm.IPackageManager$Stub").getMethod("asInterface", android.os.IBinder.class).invoke(null, find.invoke(manager, "package"));
+            Class<?> caller = Class.forName("android.content.pm.IPackageManager$Stub$Proxy");
+            java.lang.reflect.Method ask = caller.getDeclaredMethod("getPackageInfo", String.class, long.class, int.class);
+            ask.setAccessible(true);
+            android.content.pm.PackageInfo found = (android.content.pm.PackageInfo) ask.invoke(below, getPackageName(), (long) signatures, 0);
+            boolean down = caller.isInstance(ipm) && !java.lang.reflect.Proxy.isProxyClass(below.getClass()) && found != null && Arrays.equals(found.signatures, direct.signatures)
+                && getPackageCodePath().equals(found.applicationInfo.sourceDir);
+            // The fields the process keeps it in, by which an app reaches it too: ActivityThread's, and the PackageManager's own, of Android's class of that name.
+            java.lang.reflect.Field kept = Class.forName("android.app.ActivityThread").getDeclaredField("sPackageManager");
+            kept.setAccessible(true);
+            java.lang.reflect.Field held = Class.forName("android.app.ApplicationPackageManager").getDeclaredField("mPM");
+            held.setAccessible(true);
+            boolean fields = kept.get(null) == viaThread && held.get(getPackageManager()) == viaThread;
             detail = "binder=" + b + " ipm=" + ipm + " thread=" + viaThread + " own=" + (own == null ? null : own.signatures == null ? "no signatures" : own.signatures.length)
-                + " slice=" + slice.getClass().getName() + "/" + all.size() + " installer=" + installer + " nobody=" + nobody;
-            return b != null && iface.isInstance(ipm) && iface.isInstance(viaThread) && own != null && own.signatures != null && own.signatures.length > 0
+                + " slice=" + slice.getClass().getName() + "/" + all.size() + " installer=" + installer + " nobody=" + nobody + " down=" + down + " fields=" + fields;
+            return down && fields && b != null && iface.isInstance(ipm) && iface.isInstance(viaThread) && own != null && own.signatures != null && own.signatures.length > 0
                 && Arrays.equals(own.signatures, direct.signatures) && later != null && Arrays.equals(later.signatures, direct.signatures)
                 && "android.content.pm.ParceledListSlice".equals(slice.getClass().getName()) && listed
                 && java.util.Objects.equals(installer, getPackageManager().getInstallerPackageName(getPackageName())) && nobody == null && !safe;
@@ -13514,6 +13534,14 @@ public class Main extends Activity {
             } catch (java.lang.reflect.InvocationTargetException e) {
                 threw = "android.os.ServiceManager$ServiceNotFoundException".equals(e.getCause().getClass().getName());
             }
+            // (What an app has put into the service manager's own record of the services is what it is given from then on: the hidden field sCache, as on Android.)
+            java.lang.reflect.Field cache = sm.getDeclaredField("sCache");
+            cache.setAccessible(true);
+            @SuppressWarnings("unchecked") java.util.Map<String, android.os.IBinder> known = (java.util.Map<String, android.os.IBinder>) cache.get(null);
+            android.os.IBinder mine = new android.os.Binder();
+            known.put("megler.test.own", mine);
+            boolean own = get.invoke(null, "megler.test.own") == mine && android.os.Binder.class.getMethod("allowBlocking", android.os.IBinder.class).invoke(null, mine) == mine;
+            known.remove("megler.test.own");
             boolean answered = true;
             android.os.IBinder bridged = null;
             if (pkg != null) {
@@ -13530,8 +13558,8 @@ public class Main extends Activity {
             detail = "getService " + (pkg == null ? null : pkg.getInterfaceDescriptor()) + " the same twice " + (pkg == again)
                     + ", checkService " + (checked == null ? null : checked.getInterfaceDescriptor()) + ", an unknown name " + none
                     + ", listServices " + names + ", getServiceOrThrow " + (orThrow == pkg) + " and threw for an unknown name " + threw
-                    + ", a transaction of Sui's answered " + answered + " with " + bridged;
-            return pkg != null && pkg == again && pkg == orThrow && pkg.pingBinder() && pkg.isBinderAlive()
+                    + ", a transaction of Sui's answered " + answered + " with " + bridged + ", one of the app's own " + own;
+            return own && pkg != null && pkg == again && pkg == orThrow && pkg.pingBinder() && pkg.isBinderAlive()
                     && "android.content.pm.IPackageManager".equals(pkg.getInterfaceDescriptor())
                     && pkg.queryLocalInterface("android.content.pm.IPackageManager") != null
                     && checked != null && checked.queryLocalInterface("android.app.IActivityManager") == null && "android.app.IActivityManager".equals(checked.getInterfaceDescriptor())

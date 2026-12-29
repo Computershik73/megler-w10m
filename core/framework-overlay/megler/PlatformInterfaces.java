@@ -69,6 +69,9 @@ public final class PlatformInterfaces {
     /** The binder the service manager gives an app of the platform's own for a service of that descriptor (or name). */
     public static Binder binder(String descriptor) { return new Local(descriptor); }
 
+    /** Whether a binder is one of those, whose local interface is made as it is asked for. */
+    public static boolean stands(IBinder b) { return b instanceof Local; }
+
     /**
      * A service's binder whose local interface is made for whatever interface the platform's code asks it for
      * (queryLocalInterface, which the interface's Stub.asInterface calls with its descriptor): the object that answers for it
