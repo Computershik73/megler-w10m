@@ -4213,6 +4213,140 @@ end:
 }
 
 /*
+ * A page in a window of its own (megler_gfx_host.webview_window, BlackBerry 10's child window): asked for before each frame, in the surface's size; drawn into it and swapped, no
+ * texture handed over, and the shell told that it is the page's newest picture; a surface kept while the size is the same, and gone before a window of another size is asked for;
+ * a frame for which the shell has none goes into a texture, by its name; and the next into the window again. Released, the context's last callback comes although there never
+ * was a pbuffer, and the window is let go of after its surface.
+ */
+static struct {
+    char window[2];                    /* (two windows: their addresses) */
+    volatile i32 asked, shown, gone, textures, alive_as_asked;
+    int w, h, id, tex_w, tex_h;
+    bool none, before_shown;
+    i32 swaps_as_shown;
+} PW;
+
+static MEGLER_CB void *pw_window(void *user, int id, int width, int height)
+{
+    mg_gl_standin_stats s;
+    (void)user;
+    mg_gl_standin_stats_get(&s);
+    PW.alive_as_asked = s.surfaces_alive;
+    PW.asked++;
+    PW.id = id;
+    if (PW.none) return NULL;
+    PW.w = width;
+    PW.h = height;
+    mg_gl_standin_window_size(&PW.window[width > 200], width, height);
+    return &PW.window[width > 200];
+}
+static MEGLER_CB void pw_shown(void *user, int id)
+{
+    mg_gl_standin_stats s;
+    (void)user;
+    mg_gl_standin_stats_get(&s);
+    PW.swaps_as_shown = s.swaps;
+    PW.before_shown = FT.draws == PW.shown + PW.textures + 1;
+    if (id == PW.id) PW.shown++;
+}
+static MEGLER_CB void pw_gone(void *user, int id)
+{
+    mg_gl_standin_stats s;
+    (void)user;
+    mg_gl_standin_stats_get(&s);
+    PW.alive_as_asked = s.surfaces_alive;
+    if (id == PW.id) PW.gone++;
+}
+static MEGLER_CB bool pw_texture(void *user, int id, void *share, int width, int height)
+{
+    (void)user;
+    if (!share) return true;
+    if (id == PW.id) PW.textures++;
+    PW.tex_w = width;
+    PW.tex_h = height;
+    return true;
+}
+static MEGLER_CB void *pw_share_context(void *user) { (void)user; return NULL; }
+
+static void test_page_window(void)
+{
+    static t_fn_callbacks cb;
+    static megler_gfx_host host;
+    const t_fn_table *table = (const t_fn_table *)mg_java_webview_draw_fn_table();
+    const megler_gfx_host *was = mg_java_gl_shell();
+    mg_gl_standin_stats s0, s1;
+    static int data;
+    i64 drawn;
+    i32 id;
+    int tries;
+    say("A page in a window of its own: drawn into it and shown, no texture");
+    memset(&FT, 0, sizeof(FT));
+    memset(&PW, 0, sizeof(PW));
+    memset(&host, 0, sizeof(host));
+    host.texture_frame = pw_texture;
+    host.draw_texture = fn_draw_texture;
+    host.gl_share_context = pw_share_context;
+    host.webview_window = pw_window;
+    host.webview_window_shown = pw_shown;
+    host.webview_window_gone = pw_gone;
+    mg_java_gl_set_shell(&host);
+    if (!mg_java_gl_shares_textures() || !table) {
+        CHECK(!"the shell's textures by name");
+        goto end;
+    }
+    cb.on_sync = (void *)fn_on_sync;
+    cb.on_context_destroyed = (void *)fn_context_destroyed;
+    cb.on_destroyed = (void *)fn_destroyed;
+    cb.draw_gl = (void *)fn_draw_gl;
+    id = ((i32 (*)(void *, i32, const t_fn_callbacks *))table->create_functor_v3)(&data, 4, &cb);
+    CHECK(id > 0);
+    if (id <= 0) goto end;
+    mg_gl_standin_stats_get(&s0);
+    drawn = mg_java_webview_draw_functor(id, 10, 20, 100, 50);
+    mg_gl_standin_stats_get(&s1);
+    CHECK((u32)drawn == (u32)(0x40000000 + id) && (drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64);
+    CHECK(PW.asked == 1 && PW.id == 0x40000000 + id && PW.w == 128 && PW.h == 64 && PW.shown == 1 && PW.textures == 0 && PW.before_shown);
+    CHECK(FT.draws == 1 && FT.in_order && FT.p.width == 128 && FT.p.height == 64 && FT.p.clip_right == 100 && FT.p.transform[12] == -10);
+    CHECK(s1.swaps == s0.swaps + 1 && PW.swaps_as_shown == s1.swaps && s1.surfaces == s0.surfaces + 1);
+    /* A smaller part of the same size rounded: the same surface, cleared before Chromium draws again. */
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 90, 40);
+    mg_gl_standin_stats_get(&s1);
+    CHECK((drawn >> 32 & 0xFFFF) == 128 && PW.asked == 2 && PW.shown == 2 && s1.surfaces == s0.surfaces + 1 && s1.swaps == s0.swaps + 2);
+    CHECK_HEX(FT.before, 0);
+    /* Another size: the surface on the last window is gone as the new one is asked for. */
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 300, 200);
+    mg_gl_standin_stats_get(&s1);
+    CHECK((drawn >> 32 & 0xFFFF) == 320 && (drawn >> 48 & 0xFFFF) == 256 && PW.w == 320 && PW.h == 256 && PW.alive_as_asked == s0.surfaces_alive);
+    CHECK(PW.shown == 3 && PW.textures == 0 && s1.surfaces == s0.surfaces + 2 && s1.surfaces_alive == s0.surfaces_alive + 1);
+    /* No window for a frame: a texture of the surface's size, and nothing swapped. */
+    PW.none = true;
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    mg_gl_standin_stats_get(&s0);
+    CHECK((u32)drawn == (u32)(0x40000000 + id) && (drawn >> 32 & 0xFFFF) == 128 && PW.shown == 3 && PW.textures == 1 && PW.tex_w == 128 && PW.tex_h == 64 && s0.swaps == s1.swaps);
+    /* (A smaller part keeps the texture and its size, and the answer says that size.) */
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 70, 33);
+    CHECK((drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64 && PW.textures == 2 && FT.p.width == 128 && FT.p.clip_right == 70);
+    PW.none = false;
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    CHECK((u32)drawn == (u32)(0x40000000 + id) && PW.shown == 4 && PW.textures == 2 && PW.w == 128);
+    ((void (*)(i32))table->release_functor)(id);
+    for (tries = 0; tries < 400 && !PW.gone; tries++) mg_sleep_ns(5000000ull);
+    CHECK(FT.gone == 1 && FT.context_gone == 1 && FT.gone_in_order && PW.gone == 1);
+    /* One that never had a pbuffer is told that its context goes too. */
+    memset(&FT, 0, sizeof(FT));
+    PW.gone = 0;
+    id = ((i32 (*)(void *, i32, const t_fn_callbacks *))table->create_functor_v3)(&data, 4, &cb);
+    CHECK(id > 0 && mg_java_webview_draw_functor(id, 0, 0, 100, 50) != 0 && FT.draws == 1);
+    ((void (*)(i32))table->release_functor)(id);
+    for (tries = 0; tries < 400 && !PW.gone; tries++) mg_sleep_ns(5000000ull);
+    CHECK(FT.gone == 1 && FT.context_gone == 1 && PW.gone == 1);
+end:
+    mg_gl_standin_window_size(NULL, 0, 0);
+    mg_java_webview_forget_egl();
+    mg_java_gl_set_shell(was);
+}
+
+/*
  * The hand-over of a draw between the thread that asks for it and the render thread (mg_java_webview.c, wv_ask), with the
  * wait made 300 ms. A draw the render thread has begun and not answered in the wait -- three times the wait
  * here -- is withdrawn: answered -1, as is the next at once, and the UI thread goes on (Chromium's frame future is signaled
@@ -4398,6 +4532,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_webview_display();
     mg_egl_webview_own_display(false);
     test_draw_functor();
+    test_page_window();
     test_draw_functor_handover();
     test_fence_syncs();
     test_doomed();

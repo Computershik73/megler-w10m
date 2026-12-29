@@ -8890,9 +8890,20 @@ void *mg_egl_host(const char *name)
     if (name[0] == 'e') return turn_thunk(name, resolve(name), true);
     if (!mg_gltex_hosted()) mg_gltex_set_host(angle);
     return turn_thunk(name, mg_gltex_wrap(name, image_target_wrap(name, angle(name))), true);
-#if !MG_MOBILE_GRAPHICS
 }
 
+/*
+ * The host's own EGL function, without the core's overrides for Android's calls: eglCreateWindowSurface of the host takes
+ * the host's own window (a Screen window on BlackBerry 10), not an Android window (mg_nwindow). For the shell's own
+ * surfaces (drivers/mg_java_webview.c, the WebView's direct window).
+ */
+void *mg_egl_host_native(const char *name)
+{
+    if (!mg_egl_is_gl_name(name)) return NULL;
+    return turn_thunk(name, angle(name), true);
+}
+
+#if !MG_MOBILE_GRAPHICS
 bool mg_egl_get_native_fences(void *display, mg_egl_native_fences *fences)
 {
     fn_query_string query = A(fn_query_string, "eglQueryString");
@@ -8903,8 +8914,8 @@ bool mg_egl_get_native_fences(void *display, mg_egl_native_fences *fences)
     fences->wait = (fn_client_wait)turn_thunk("eglClientWaitSyncKHR", angle("eglClientWaitSyncKHR"), true);
     fences->destroy = (fn_destroy_sync)turn_thunk("eglDestroySyncKHR", angle("eglDestroySyncKHR"), true);
     return fences->create && fences->wait && fences->destroy;
-#endif
 }
+#endif
 
 static u32 g_removed_set;   /* tests: a device removed for this reason (mg_egl_set_device_removed) */
 

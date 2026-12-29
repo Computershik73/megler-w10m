@@ -1645,10 +1645,19 @@ static MG_GLAPI unsigned e_GetConfigs(void *d, void **configs, int size, int *nu
 static MG_GLAPI void *e_GetCurrentSurface(int which) { (void)which; return t_surf; }
 static MG_GLAPI void *e_GetCurrentDisplay(void) { return t_ctx ? (void *)(mg_addr)0xD15 : NULL; }
 /* A window surface is a surface of the window's size where the window says one, 1 x 1 otherwise: nothing shows it. */
+static const void *g_sized_window;
+static int g_sized_w, g_sized_h;
+void mg_gl_standin_window_size(const void *window, int w, int h)
+{
+    g_sized_window = window;
+    g_sized_w = w;
+    g_sized_h = h;
+}
 static MG_GLAPI void *e_CreateWindowSurface(void *d, void *c, void *window, const int *attribs)
 {
-    (void)window;
-    return e_CreatePbuffer(d, c, attribs);
+    /* (A window says its size itself: the one a test told of.) */
+    const int size[] = { 0x3057, g_sized_w, 0x3056, g_sized_h, 0x3038 };
+    return e_CreatePbuffer(d, c, window && window == g_sized_window ? size : attribs);
 }
 static MG_GLAPI unsigned e_SurfaceThing(void *d, void *s, int a) { (void)d; (void)s; (void)a; return 1; }
 static MG_GLAPI unsigned e_SurfaceAttrib(void *d, void *s, int a, int v) { (void)d; (void)s; (void)a; (void)v; return 1; }

@@ -1844,6 +1844,19 @@ typedef struct megler_gfx_host {
     void *(MEGLER_CB *gl_share_context)(void *user);
     /* Optional: a font out of bytes that stay (see TEXT above). */
     void *(MEGLER_CB *typeface_from_kept)(void *user, const void *data, size_t size);
+    /*
+     * Optional: a page of a WebView's in a window of its own (mg_java_webview.c, wv_window), for a shell whose system puts windows
+     * together well and whose own window can be seen through (BlackBerry 10's: a child window under it). webview_window is asked
+     * before each frame of the page `id` (draw_texture's): the window it is to be drawn into, of width x height, as EGL takes one
+     * (EGLNativeWindowType) -- asked for with another size than before once the page's surface on the last one is gone --, or NULL
+     * for a texture, which texture_frame is given then. webview_window_shown: that frame is in the window now, and is what the page
+     * looks like: draw_texture of `id` lets the window be seen where it would have drawn the texture, until texture_frame hands
+     * over a newer one. webview_window_gone: the page is done with, its surface gone; its window may go. All of them come from the
+     * WebView's render thread; megler_redraw has every page drawn again, for a shell that needs the texture.
+     */
+    void *(MEGLER_CB *webview_window)(void *user, int id, int width, int height);
+    void (MEGLER_CB *webview_window_shown)(void *user, int id);
+    void (MEGLER_CB *webview_window_gone)(void *user, int id);
 } megler_gfx_host;
 
 /*
