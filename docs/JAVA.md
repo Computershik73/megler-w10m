@@ -4305,6 +4305,18 @@ where the framework's code, written for iOS, leaned on CoreGraphics without sayi
   the pill's arrow its `on_primary_container_emphasis_1`: the pill is as the
   app's tokens make it, and the ovals look like capsules drawn as ellipses,
   under "Rounded rectangles" below.)
+  In a list, a filled shape of one colour blurred by `NORMAL` is no layer but
+  a picture made once and drawn from then on (`blur_kept`): the shape in cells
+  of a pixel or a quarter of a deviation, blurred by three means one after another
+  (`mg_shade_blur_mask`), within ten of 255 of what Direct2D's blur of the
+  layer gives. What does not change along straight sides is left out of it and
+  drawn drawn-out, so that rectangles with the same corners share one small
+  picture whatever their size; the 24 used last are kept. A shape of another
+  kind that is a new one each time goes through its layer after eight in a
+  second. React Native's `boxShadow` is such a shape. A layer blurred in each
+  of fifty frames a second, however small, was some 0.8 s in five of the render
+  thread's time in BBPlayer on an Idol 4S (issue #175; its log does not say
+  whose layer it was). The flag `no-kept-blurs` has the layers back.
 - **Rounded rectangles' radii** are scaled as Android's Skia scales them
   (`SkRRect::setRectXY`, `setRectRadii`): where the radii along a side add up
   to more than its length, all of them are scaled down by the one factor that

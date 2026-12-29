@@ -15175,7 +15175,8 @@ public class Main extends Activity {
             // Red with little of the white mixed in, in the middle; just outside the edge a pink: neither white nor red.
             boolean blurred = (middle >>> 16 & 0xff) >= 0xf0 && (middle >>> 8 & 0xff) <= 0x50 && (edge >>> 16 & 0xff) >= 0xf0
                 && (edge >>> 8 & 0xff) >= 0x60 && (edge >>> 8 & 0xff) <= 0xe8 && (side >>> 8 & 0xff) < 0xf8 && pixelNear(far, 0xFFFFFFFF, 2);
-            boolean recorded = pixelNear(listedMiddle, middle, 3) && pixelNear(listedEdge, edge, 3) && pixelNear(listedFar, 0xFFFFFFFF, 2);
+            // (A list's is a picture made once, by three means for the Gaussian: the core's blur_kept.)
+            boolean recorded = pixelNear(listedMiddle, middle, 6) && pixelNear(listedEdge, edge, 6) && pixelNear(listedFar, 0xFFFFFFFF, 2);
             boolean kept = copied.getMaskFilter() == filter && glow.getMaskFilter() == filter && plain.getMaskFilter() == null;
             detail = String.format("middle %08x, just outside %08x (sharp %08x), beside %08x, far %08x; listed %08x %08x %08x; filter kept %b",
                     middle, edge, sharpEdge, side, far, listedMiddle, listedEdge, listedFar, kept);

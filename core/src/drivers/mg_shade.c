@@ -306,13 +306,15 @@ static void spread_line(float *v, i32 n, i32 step, float half, float *sum)
     }
 }
 
-bool mg_shade_shape_mask(const float *edges, i32 count, bool even_odd, int part, const float *over, float spread, i32 w, i32 h, u32 *px, i32 stride, u32 rgb)
+/* How much of the shape is in each cell, w + 1 of them a row (the last is nothing), and room for a row's or column's sums after them (`*sum`). NULL: no memory. */
+static float *in_cells(const float *edges, i32 count, bool even_odd, const float *over, i32 w, i32 h, float **sum)
 {
     const float sx = (float)w / (over[2] - over[0]), sy = (float)h / (over[3] - over[1]);
     const size_t cells = (size_t)(w + 1) * (size_t)h;
-    float *acc = (float *)calloc(cells + (size_t)(w > h ? w : h) + 2, sizeof(float)), *sum = acc ? acc + cells : NULL;
+    float *acc = (float *)calloc(cells + (size_t)(w > h ? w : h) + 2, sizeof(float));
     i32 i, x, y;
-    if (!acc) return false;
+    if (!acc) return NULL;
+    *sum = acc + cells;
     for (i = 0; i < count; i++) {
         const float *q = edges + 4 * i;
         edge_adds(acc, w, h, (q[0] - over[0]) * sx, (q[1] - over[1]) * sy, (q[2] - over[0]) * sx, (q[3] - over[1]) * sy);
@@ -328,14 +330,47 @@ bool mg_shade_shape_mask(const float *edges, i32 count, bool even_odd, int part,
             }
             line[x] = in > 1 ? 1 : in;
         }
-        spread_line(line, w, 1, spread * sx, sum);
     }
-    for (x = 0; x < w; x++) spread_line(acc + x, h, w + 1, spread * sy, sum);
+    return acc;
+}
+
+/* Each cell made the mean of what lies within `half_x` cells of it on both sides, and within `half_y` above and below. */
+static void spread_cells(float *acc, i32 w, i32 h, float half_x, float half_y, float *sum)
+{
+    i32 x, y;
+    for (y = 0; y < h; y++) spread_line(acc + (size_t)y * (size_t)(w + 1), w, 1, half_x, sum);
+    for (x = 0; x < w; x++) spread_line(acc + x, h, w + 1, half_y, sum);
+}
+
+bool mg_shade_shape_mask(const float *edges, i32 count, bool even_odd, int part, const float *over, float spread, i32 w, i32 h, u32 *px, i32 stride, u32 rgb)
+{
+    float *sum, *acc = in_cells(edges, count, even_odd, over, w, h, &sum);
+    i32 x, y;
+    if (!acc) return false;
+    spread_cells(acc, w, h, spread * (float)w / (over[2] - over[0]), spread * (float)h / (over[3] - over[1]), sum);
     for (y = 0; y < h; y++) {
         const float *line = acc + (size_t)y * (size_t)(w + 1);
         u32 *to = (u32 *)(void *)((u8 *)px + (size_t)y * (size_t)stride);
         /* (A straight edge's mean goes evenly from 0 to 1 over the spread, and is a half at the edge itself.) */
         for (x = 0; x < w; x++) to[x] = pixel(mg_shade_at(part == MG_SHADE_AMBIENT ? 2 * line[x] : line[x]), rgb);
+    }
+    free(acc);
+    return true;
+}
+
+static float narrowed(float cells) { return sqrtf(most(cells * cells - 0.25f, 0.01f)); }
+
+bool mg_shade_blur_mask(const float *edges, i32 count, bool even_odd, const float *over, float sigma, i32 w, i32 h, u32 *px, i32 stride, u32 rgb)
+{
+    float *sum, *acc = in_cells(edges, count, even_odd, over, w, h, &sum);
+    i32 x, y, k;
+    if (!acc) return false;
+    /* (The mean of what lies within a distance has a third of its square for a variance: three of them sigma's own. And each spreads a cell, the same all over, by a twelfth more.) */
+    for (k = 0; k < 3; k++) spread_cells(acc, w, h, narrowed(sigma * (float)w / (over[2] - over[0])), narrowed(sigma * (float)h / (over[3] - over[1])), sum);
+    for (y = 0; y < h; y++) {
+        const float *line = acc + (size_t)y * (size_t)(w + 1);
+        u32 *to = (u32 *)(void *)((u8 *)px + (size_t)y * (size_t)stride);
+        for (x = 0; x < w; x++) to[x] = pixel(line[x], rgb);
     }
     free(acc);
     return true;

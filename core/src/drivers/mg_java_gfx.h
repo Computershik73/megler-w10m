@@ -47,6 +47,8 @@ void mg_java_gfx_frames_wait(void);
 bool mg_java_gfx_between(void (MEGLER_CB *fn)(void *user), void *user);
 /* Bytes of bitmap memory now allocated and bitmaps alive, for the memory report. */
 void mg_java_gfx_stats(uint64_t *bitmap_bytes, uint32_t *bitmaps);
+/* How many pictures have been made of shapes blurred by a BlurMaskFilter (blur_kept). */
+uint32_t mg_java_gfx_blurs_made(void);
 
 /* What a RenderEffect's program may take of a frame, in nanoseconds, before it is run on fewer pixels (25 ms to begin with); 0: as long as it does. For the tests. */
 void mg_java_gfx_effect_budget(float ns);
