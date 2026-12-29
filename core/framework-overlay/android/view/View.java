@@ -2241,7 +2241,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     static void meglerTellParents(View from, View target) {
         if (!ViewGroup.sMeglerAnyToldOfDescendants) return;
         View child = from;
-        for (ViewGroup p = from.mParent; p != null; child = p, p = p.mParent) {
+        for (ViewGroup p = from.meglerDrawnBy(); p != null; child = p, p = p.meglerDrawnBy()) {
             if (!p.mMeglerToldOfDescendants) continue;
             if (Looper.myLooper() == Looper.getMainLooper()) p.onDescendantInvalidated(child, target);
             return;
@@ -2254,9 +2254,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      */
     final void meglerDirty(float l, float t, float r, float b, boolean self) {
         // Megler: the list that draws what changed is to be recorded again -- this view's own, or its parent's for its place
+        ViewGroup by;
         if (self) meglerListInvalid();
-        else if (mParent != null) mParent.meglerListInvalid();
-        else if (mMeglerLeaves != null) mMeglerLeaves.meglerListInvalid();
+        else if ((by = meglerDrawnBy()) != null) by.meglerListInvalid();
         if (!sQuiet && (!self || mVisibility == VISIBLE || mAnimation != null)) meglerTellParents(this, this);
         meglerDamage(l, t, r, b, self);
     }
@@ -2272,7 +2272,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             if (v.mAnimation != null) { root.invalidate(this); return; }
             // (What changes in a view drawn through an effect changes all of what the effect makes, as far as nothing cuts it.)
             if (v.mRenderEffect != null) box.set(-MEGLER_FAR, -MEGLER_FAR, MEGLER_FAR, MEGLER_FAR);
-            ViewGroup p = v.mParent;
+            ViewGroup p = v.meglerDrawnBy();
             if (p != null && p.getClipChildren() && !box.intersect(0, 0, v.getWidth(), v.getHeight())) return;
             if (!v.hasIdentityMatrix()) v.getMatrix().mapRect(box);
             if (v.mMeglerAnimationMatrix != null) v.mMeglerAnimationMatrix.mapRect(box);
@@ -2572,8 +2572,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     /** Whether this is a WebView whose page is drawn on the graphics processor, through its draw functor (megler.WebFunctors). */
     final boolean meglerWebOnGpu() { return this instanceof android.webkit.WebView && megler.WebFunctors.on(); }
 
-    /** The group whose list draws this view's: its parent, or the one it is on its way out of. */
-    private View meglerDrawnBy() { return mParent != null ? mParent : mMeglerLeaves; }
+    /** The group whose list draws this view's: its parent, the one it is on its way out of, or the one whose overlay it is (ViewOverlay). */
+    final ViewGroup meglerDrawnBy() { return mParent != null ? mParent : meglerDrawnElsewhere(); }
+    ViewGroup meglerDrawnElsewhere() { return mMeglerLeaves; }
 
     /** The list of the nearest view at or above this one that keeps one made invalid, and the way down to it noted. */
     final void meglerListInvalid() {
@@ -2747,6 +2748,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
                 }
                 java.util.ArrayList<?> leaving = g.mDisappearingChildren;
                 if (leaving != null) for (int i = 0; i < leaving.size(); i++) left |= ((View) leaving.get(i)).meglerUpdateLists();
+                if (mOverlay != null) left |= mOverlay.mGroup.meglerUpdateLists();
             }
             if (left) mMeglerSubtreeInvalid = true;
         }

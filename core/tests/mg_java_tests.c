@@ -3962,6 +3962,21 @@ static int run_scroll(void)
     /* (The core keeps the shell's devices across runs: the next run of this test starts without the keyboard again.) */
     megler_input_device(MEGLER_DEVICE_ID_KEYBOARD, MEGLER_DEVICE_KEYBOARD, false, NULL, 0, 0);
     CHECK(wait_line("I/ScrollTest: device removed id=2 listed=false", 0, 60) >= 0);
+    /*
+     * Two views over a group, in its overlay (F8, Main.overlay): once they have been drawn there one is moved and the other is given
+     * another colour. Both stood as they were first drawn.
+     */
+    {
+        int o[4] = { 0, 0, 0, 0 };
+        megler_key(138, true);
+        megler_key(138, false);
+        line = wait_line("I/ScrollTest: overlay anew=", 0, 60);
+        CHECK(line >= 0 && strstr(line_at(line), "overlay anew=true ") != NULL && rect_in(line_at(line), "host", o));
+        settle();
+        CHECK(o[2] == 120 && pixel(o[0] + 60, o[1] + 20) == 0xC06020 && pixel(o[0] + 20, o[1] + 20) != 0xC06020);
+        CHECK(o[2] == 120 && pixel(o[0] + 100, o[1] + 20) == 0x20C0A0);
+        say("  a group's overlay: the view moved there and the one drawn anew are seen as they are now");
+    }
     back_and_end("I/ScrollTest: destroyed", &at);
     say_app_lines("/ScrollTest: ");
     return g_failed;

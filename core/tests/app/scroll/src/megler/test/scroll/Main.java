@@ -104,6 +104,41 @@ public class Main extends Activity {
         @Override public int getOpacity() { return PixelFormat.OPAQUE; }
     }
 
+    /** A square over a group, in its overlay: how often it has been drawn. */
+    private static final class Over extends View {
+        int draws;
+        Over(android.content.Context c, int colour, int left) {
+            super(c);
+            setBackgroundColor(colour);
+            layout(left, 0, left + 40, 40);
+        }
+        @Override protected void onDraw(Canvas c) { draws++; }
+    }
+    /*
+     * F8: two views in the overlay of a group that is not at the window's corner; once both have been drawn there one is moved, and the
+     * other given another colour. What is over a group is drawn by the group's list and is no child of it: neither change was ever seen.
+     */
+    private void overlay() {
+        final FrameLayout host = new FrameLayout(this);
+        FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(120, 40);
+        at.setMargins(170, VIEWPORT + 70, 0, 0);
+        addContentView(host, at);
+        final Over moved = new Over(this, 0xFFC06020, 0), anew = new Over(this, 0xFF2060C0, 80);
+        scroll.postDelayed(() -> {
+            host.getOverlay().add(moved);
+            host.getOverlay().add(anew);
+            once(500, () -> moved.draws > 0 && anew.draws > 0, () -> {
+                moved.setTranslationX(40);
+                anew.setBackgroundColor(0xFF20C0A0);
+                once(500, () -> anew.draws > 1, () -> say("overlay anew=" + (anew.draws > 1) + " host=" + place(host)));
+            });
+        }, 50);
+    }
+    /** `then`, as soon as `now` says so, asked at most that often, 20 ms apart. */
+    private void once(int times, java.util.function.BooleanSupplier now, Runnable then) {
+        scroll.postDelayed(() -> { if (times <= 0 || now.getAsBoolean()) then.run(); else once(times - 1, now, then); }, 20);
+    }
+
     /**
      * F10, press by press: a TextureView of one colour over the page, then turned, set back, shrunk, moved along with its parent's
      * layout as it is, and taken away. Its picture is drawn by its parent's list, not one of its own: each time the place it leaves is
@@ -260,6 +295,10 @@ public class Main extends Activity {
             scroll.post(() -> say("scrolled y=" + scroll.getScrollY() + " range=" + range + " a=" + place(cardA) + " b=" + place(cardB)));
             return true;
         }
+        if (keyCode == KeyEvent.KEYCODE_F8) {
+            overlay();
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_F10) {
             texture();
             return true;
@@ -274,7 +313,7 @@ public class Main extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int c = e.getKeyCode();
-        if (c != KeyEvent.KEYCODE_F10 && c != KeyEvent.KEYCODE_F11 && c != KeyEvent.KEYCODE_F12)
+        if (c != KeyEvent.KEYCODE_F8 && c != KeyEvent.KEYCODE_F10 && c != KeyEvent.KEYCODE_F11 && c != KeyEvent.KEYCODE_F12)
             say("key " + KeyEvent.keyCodeToString(c).substring(8) + " down=" + (e.getAction() == KeyEvent.ACTION_DOWN) + " repeat=" + e.getRepeatCount()
                 + " longpress=" + e.isLongPress() + " device=" + e.getDeviceId() + " source=0x" + Integer.toHexString(e.getSource()) + " fallback="
                 + ((e.getFlags() & KeyEvent.FLAG_FALLBACK) != 0) + " ctrl=" + e.hasModifiers(KeyEvent.META_CTRL_ON));
