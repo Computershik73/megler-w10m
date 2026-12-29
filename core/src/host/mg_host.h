@@ -1235,9 +1235,9 @@ MG_HOSTAPI void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, si
  * mg_ram_files_counts: how many files of it this run was given from memory, and their bytes.
  */
 /*
- * mg_file_in_memory: whether an open file is one of them. mg_file_map_over: a view of such a file's [offset, offset + size) put at
+ * mg_file_in_memory: whether an open file is one of them. mg_file_map_over: a view of a file's [offset, offset + size) put at
  * `at`, over whatever the process has mapped there (both on a page's edge): read-only, private -- a page made writable later is a
- * copy of its own --, and not to be run. False, nothing done, for any other file or elsewhere.
+ * copy of its own --, and not to be run. False, nothing done, where the host shows none so (a Windows view begins at 64 KB).
  */
 #if defined(__QNXNTO__)
 void mg_ram_files_root(const char *root, u32 most_mb);
@@ -1269,7 +1269,11 @@ bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
 #define mg_ram_files_root(root, most_mb) ((void)(root), (void)(most_mb))
 #define mg_ram_files_give_back(views) ((void)(views))
 #define mg_file_in_memory(f) ((void)(f), false)
+#if defined(__linux__)
+bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
+#else
 #define mg_file_map_over(f, offset, size, at) ((void)(f), (void)(offset), (void)(size), (void)(at), false)
+#endif
 #define mg_file_bring(path, wait) ((void)(path), (void)(wait))
 #endif
 /* Whether the host runs no memory that two mappings share but a file's (QNX), so that a library's code is no section's: ld/mg_ld_text.c. */

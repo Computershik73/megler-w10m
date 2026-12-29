@@ -4372,13 +4372,23 @@ bool mg_fd_file_map_own(int fd, u64 offset, size_t len, void *at)
     return made;
 }
 
+/*
+ * A file kept in the host's memory; and one of compiled code's DEX files ("....vdex"), of a megabyte and more, wherever it is: ART looks at a part of it -- of the boot image's 10.5 MB at
+ * 3.8 as Play Store starts --, and a copy is all of it, read for each app and its own.
+ */
+static bool shown_over(const gobj *o, size_t len)
+{
+    const size_t n = o->path ? strlen(o->path) : 0;
+    return mg_file_in_memory(o->file) || (len >= (size_t)1 << 20 && n > 5 && !strcmp(o->path + n - 5, ".vdex"));
+}
+
 bool mg_fd_file_map_over(int fd, u64 offset, size_t len, void *at)
 {
     bool made = false;
     mg_stat st;
     size_t n;
     WITH_FD(fd, o, false)
-    if (o->type == OBJ_FILE && (o->flags & G_O_ACCMODE) == 0 && mg_file_in_memory(o->file) && mg_file_stat(o->file, &st) && (n = view_bytes(&st, offset, len)) != 0)
+    if (o->type == OBJ_FILE && (o->flags & G_O_ACCMODE) == 0 && shown_over(o, len) && mg_file_stat(o->file, &st) && (n = view_bytes(&st, offset, len)) != 0)
         made = mg_file_map_over(o->file, offset, n, at);
     fd_put(o);
     return made;
