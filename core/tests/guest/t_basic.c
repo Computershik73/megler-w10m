@@ -3345,7 +3345,7 @@ int t_go_calls(const char *dir)
     if (syscall(NR_madvise, page, 4096, 4 /* MADV_DONTNEED */) != 0 || syscall(NR_mincore, page, 4096, vec) != 0) return 5;
     munmap(page, 4096);
     ep = epoll_create1(0);
-    if (ep < 0 || syscall(NR_epoll_pwait, ep, st, 4, 0, 0, 8) != 0 || syscall(NR_fcntl, ep, 1 /* F_GETFD */, 0) < 0) return 6;
+    if (ep < 0 || syscall(NR_epoll_pwait, ep, st, 4, 0, 0, (size_t)8) != 0 || syscall(NR_fcntl, ep, 1 /* F_GETFD */, 0) < 0) return 6;
     close(ep);
     snprintf(path, sizeof(path), "%s/fallocated.bin", dir);
     fd = open(path, 0102, 0600);                       /* O_RDWR | O_CREAT */
@@ -3354,7 +3354,8 @@ int t_go_calls(const char *dir)
     if (syscall(NR_fallocate, fd, 1 /* FALLOC_FL_KEEP_SIZE */, ARG64(0), ARG64(4096)) != -1 || *__errno() != 95) return 9;
     close(fd);
     unlink(path);
-    if (syscall(NR_pselect6, 0, 0, 0, 0, &nap, 0) != 0) return 10;
+    /* (A seventh argument that is a pointer or a size said to be one: on the 64-bit x86 it goes on the stack, where an int's upper half is what was there -- the mask was read at 0x12b00000000.) */
+    if (syscall(NR_pselect6, 0, 0, 0, 0, &nap, (void *)0) != 0) return 10;
     if (pipe(ends) != 0 || ends[0] >= 1024 || write(ends[1], "x", 1) != 1) return 11;
     memset(watched, 0, sizeof(watched));
     watched[ends[0] / 32] = 1u << (ends[0] % 32);
@@ -3382,7 +3383,7 @@ int t_go_calls(const char *dir)
 #define SYS_RECV(fd, buf, n) syscall(NR_recv, fd, buf, n, 0)
 #else
 #define SYS_SEND(fd, buf, n) syscall(NR_sendto, fd, buf, n, 0, 0, 0)
-#define SYS_RECV(fd, buf, n) syscall(NR_recvfrom, fd, buf, n, 0, 0, 0)
+#define SYS_RECV(fd, buf, n) syscall(NR_recvfrom, fd, buf, n, 0, 0, (void *)0)
 #endif
 #if defined(__aarch64__)
 static const struct t_timespec five_s = { 5, 0 };
@@ -3427,13 +3428,13 @@ int t_go_net_files(const char *dir)
     if (as < 0) return 7;
     if (syscall(NR_sendto, cs, "ping", 4, 0, 0, 0) != 4) return 8;
     pf.fd = as;
-    if (SYS_POLL(&pf, 1) != 1 || syscall(NR_recvfrom, as, buf, sizeof(buf), 0, 0, 0) != 4 || memcmp(buf, "ping", 4)) return 9;
+    if (SYS_POLL(&pf, 1) != 1 || syscall(NR_recvfrom, as, buf, sizeof(buf), 0, 0, (void *)0) != 4 || memcmp(buf, "ping", 4)) return 9;
     if (SYS_SEND(as, "pong", 4) != 4 || SYS_RECV(cs, buf, sizeof(buf)) != 4 || memcmp(buf, "pong", 4)) return 10;
     len = sizeof(peer);
     if (syscall(NR_getpeername, cs, &peer, &len) != 0 || peer.port != sa.port) return 11;
     len = 4;
     if (syscall(NR_getsockopt, cs, 1, 4 /* SO_ERROR */, &err, &len) != 0 || err != 0) return 12;
-    if (syscall(NR_shutdown, cs, 1 /* SHUT_WR */) != 0 || SYS_POLL(&pf, 1) != 1 || syscall(NR_recvfrom, as, buf, sizeof(buf), 0, 0, 0) != 0) return 13;
+    if (syscall(NR_shutdown, cs, 1 /* SHUT_WR */) != 0 || SYS_POLL(&pf, 1) != 1 || syscall(NR_recvfrom, as, buf, sizeof(buf), 0, 0, (void *)0) != 0) return 13;
     close(as);
     close(cs);
     close(ls);
