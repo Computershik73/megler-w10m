@@ -19818,8 +19818,22 @@ public class Main extends Activity {
             set.invoke(null, "window_animation_scale", null);
             look.getMethod("animatorScaleNow").invoke(null);
             float after = (Float) durationScale.invoke(null);
-            detail = "before " + before + "/" + animatorBefore + " refused " + refused + ", set " + animator + "/" + global + " window " + window + ", after " + after;
-            return before == 1f && animatorBefore == 1f && refused && animator == 0.5f && global == 0.5f && window == 0f && after == 1f;
+            /* Set by another app, which writes the file of all apps' settings: met a moment late, and whoever asks does not wait for the file. */
+            Class<?> natives = Class.forName("megler.Native");
+            byte[] was = (byte[]) natives.getMethod("appsFile", String.class).invoke(null, "defaults.ini");
+            java.io.ByteArrayOutputStream file = new java.io.ByteArrayOutputStream();
+            if (was != null) file.write(was);
+            file.write("window_animation_scale=0.25\n".getBytes("UTF-8"));
+            natives.getMethod("writeAppsFile", String.class, byte[].class).invoke(null, "defaults.ini", file.toByteArray());
+            float others = 1f;
+            for (int i = 0; i < 100 && others != 0.25f; i++) {
+                Thread.sleep(50);
+                others = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.WINDOW_ANIMATION_SCALE, -1f);
+            }
+            set.invoke(null, "window_animation_scale", null);
+            float last = android.provider.Settings.Global.getFloat(cr, android.provider.Settings.Global.WINDOW_ANIMATION_SCALE, -1f);
+            detail = "before " + before + "/" + animatorBefore + " refused " + refused + ", set " + animator + "/" + global + " window " + window + ", after " + after + ", by another app " + others + ", taken back " + last;
+            return before == 1f && animatorBefore == 1f && refused && animator == 0.5f && global == 0.5f && window == 0f && after == 1f && others == 0.25f && last == 1f;
         });
     }
 

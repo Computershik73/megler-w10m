@@ -118,9 +118,11 @@ public final class Look {
         return -1;
     }
 
-    /** IWindowManager.getAnimationScale: as set, 1 unless set. */
+    /** IWindowManager.getAnimationScale: as set, 1 unless set; one another app has just set, a moment late (Defaults.lately). */
     public static float animationScale(int which) {
-        String v = which >= 0 && which < SCALES.length ? Defaults.get(SCALES[which]) : null;
+        return scaleOf(which >= 0 && which < SCALES.length ? Defaults.lately(SCALES[which]) : null);
+    }
+    private static float scaleOf(String v) {
         try {
             float f = v != null ? Float.parseFloat(v) : 1f;
             return f >= 0f && f <= 20f ? f : 1f;
@@ -143,7 +145,7 @@ public final class Look {
 
     /** The animator duration scale as set, this process's ValueAnimator's (as Android's window manager tells each process). */
     public static void animatorScaleNow() {
-        float s = animationScale(2);
+        float s = scaleOf(Defaults.get(SCALES[2]));
         if (android.animation.ValueAnimator.getDurationScale() != s) android.animation.ValueAnimator.setDurationScale(s);
     }
 
