@@ -606,6 +606,7 @@ static bool record_wrap(megler_gfx_host *gfx, const char *record_file)
     gfx->image_decode = r_image_decode;
     gfx->canvas_from = NULL;
     gfx->canvas_rest = NULL;
+    gfx->canvas_holds = NULL;
     return true;
 }
 

@@ -2906,8 +2906,13 @@ N(G_cvNew)
         bool reused_host = false;
         gcanvas *v = cv_make_ex(b, &reused_host);
         /* Count newly allocated backing targets toward native GC pressure so discarded `(Bitmap, Canvas)` wrappers do not
-           accumulate GPU targets while waiting for finalization. */
-        if (v && v->host && !reused_host) mg_dvm_gc_native((i64)b->stride * (i64)b->h);
+           accumulate GPU targets while waiting for finalization. (One drawn in memory holds nothing of the kind: an app that makes
+           a canvas a frame over a screen's bitmap would have the collector run every few frames for it.) */
+        if (v && v->host && !reused_host && G.canvas_holds) {
+            size_t held = 0;
+            GFX(held = G.canvas_holds(G.user, v->host));
+            if (held) mg_dvm_gc_native((i64)held);
+        }
         c->ret.j = handle(v);
     }
 }

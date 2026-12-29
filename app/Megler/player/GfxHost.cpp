@@ -4219,6 +4219,11 @@ void canvasRest(void*, void* canvas) {
     guarded("canvas_rest", [&] { cv->sleepGpu(); });
 }
 
+size_t canvasHolds(void*, void* canvas) {
+    const Canvas* cv = canvasOf(canvas, false);
+    return cv && cv->gc && cv->base.gpu ? size_t(cv->memoryW) * size_t(cv->memoryH) * 4 : 0;
+}
+
 void restoreLevel(Canvas& cv);
 
 void releaseCanvas(void* canvas, bool preserveMemory) {
@@ -10761,6 +10766,7 @@ megler_gfx_host GfxHost::callbacks() {
     host.text_missing = &textMissing;
     host.canvas_from = &canvasFrom;
     host.canvas_rest = &canvasRest;
+    host.canvas_holds = &canvasHolds;
     return host;
 }
 

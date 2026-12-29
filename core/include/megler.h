@@ -1851,6 +1851,8 @@ typedef struct megler_gfx_host {
     /* Optional: `canvas`'s picture is in memory (or stale behind memory) and no layer is open, so any private GPU target
        it holds may be returned to the pool until the canvas draws again. */
     void (MEGLER_CB *canvas_rest)(void *user, void *canvas);
+    /* Optional: how many bytes of the graphics processor's memory `canvas` holds for itself now; 0 for one drawn in memory. */
+    size_t (MEGLER_CB *canvas_holds)(void *user, void *canvas);
 } megler_gfx_host;
 
 /*
