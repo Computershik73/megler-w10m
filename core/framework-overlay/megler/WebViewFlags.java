@@ -197,16 +197,18 @@ public final class WebViewFlags {
     static ClassLoader loader() { return sLoader; }
 
     /**
-     * The WebView's command line (org.chromium.base.CommandLine), which its code obfuscates: in the WebView of the Android
-     * root, 136.0.7103.129 for every processor, it is WV.Yd -- the instance in its static field d, a(String, String)
-     * appendSwitchWithValue, b(String) getSwitchValue -- and in 128.0.6613.88 it was WV.id -- c() its instance, b(String,
-     * String) appendSwitchWithValue, d(String) getSwitchValue. Nothing is put on another version's. The switches go on when
+     * The WebView's command line (org.chromium.base.CommandLine), which its code obfuscates: in 128.0.6613.88, the Android
+     * root's, it is WV.id -- c() its instance, b(String, String) appendSwitchWithValue, d(String) getSwitchValue --, in
+     * 136.0.7103.129 WV.Yd and in 140.0.7339.15 WV.su -- the instance in the static field d, a(String, String)
+     * appendSwitchWithValue, b(String) getSwitchValue (Alex Nguyen, on a BlackBerry Classic, who runs 140 with its code
+     * compiled ahead). Nothing is put on another version's. The switches go on when
      * the WebView asks for its developer mode's flags (the provider's query, below): its command line is made by then
      * (CommandLineUtil.initCommandLine, in WebViewChromiumFactoryProvider's constructor) and Chromium is not started yet,
      * which copies it to its native side; the developer mode's flags are put on it at that moment too (FlagOverrideHelper).
      */
     private static final String[][] COMMAND_LINE = {
         /* version, class, instance field (null: a static method), instance method, appendSwitchWithValue, getSwitchValue */
+        { "140.0.7339.15", "WV.su", "d", null, "a", "b" },
         { "136.0.7103.129", "WV.Yd", "d", null, "a", "b" },
         { "128.0.6613.88", "WV.id", null, "c", "b", "d" },
     };
@@ -221,8 +223,10 @@ public final class WebViewFlags {
         String[] spec = null;
         for (String[] row : COMMAND_LINE) if (row[0].equals(version)) spec = row;
         if (spec == null || sLoader == null) {
+            final StringBuilder known = new StringBuilder();
+            for (String[] row : COMMAND_LINE) known.append(known.length() > 0 ? ", " : "").append(row[0]);
             android.util.Log.w("Megler", "the WebView's switches " + s + " are not put on its command line: its class is known in the WebView "
-                    + COMMAND_LINE[0][0] + " and " + COMMAND_LINE[1][0] + " alone, and it is " + version
+                    + known + " alone, and it is " + version
                     + (sLoader == null ? ", its class loader not known" : ""));
             return;
         }
@@ -283,7 +287,7 @@ public final class WebViewFlags {
             LinkedHashMap<String, Boolean> f = new LinkedHashMap<>();
             android.content.pm.PackageInfo p = android.webkit.WebView.getCurrentWebViewPackage();
             String version = p != null && p.versionName != null ? p.versionName : "";
-            if (version.startsWith("136.")) {
+            if (version.startsWith("136.") || version.startsWith("140.")) {
                 if (Native.flag("webview-layer-borders")) f.put("show-composited-layer-borders", true);
                 if (Native.flag("webview-verbose-logging")) f.put("webview-verbose-logging", true);
                 if (!f.isEmpty()) android.util.Log.i("Megler", "the WebView's developer-mode flags: " + f);
@@ -293,7 +297,7 @@ public final class WebViewFlags {
                 if (Native.flag("webview-verbose-logging")) f.put("webview-verbose-logging", true);
                 if (!f.isEmpty()) android.util.Log.i("Megler", "the WebView's developer-mode flags: " + f);
             } else {
-                android.util.Log.w("Megler", "the WebView's developer-mode flags are not set: they were checked against its versions 128 and 136, and it is " + version);
+                android.util.Log.w("Megler", "the WebView's developer-mode flags are not set: they were checked against its versions 128, 136 and 140, and it is " + version);
             }
             sFlags = f;
         }
