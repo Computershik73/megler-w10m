@@ -7942,6 +7942,7 @@ static int run_gc(void)
             }
             for (tries = 0; tries < (int)MG_COUNT(slots); tries++) free(between[tries]);
         }
+        bool stays = false;
         if (!strcmp(steps[i], "lowered")) {
             /*
              * The addresses are few: under ART the heap, clamped at its limit, 192 MB, keeps 128 of them at the main thread's
@@ -7968,10 +7969,13 @@ static int run_gc(void)
                 for (tries = 0; tries < 8 && mg_host_reserve_held(NULL); tries++) CHECK(mg_g_malloc_no_room(17u << 10));
                 CHECK(!mg_host_reserve_held(NULL));
                 (void)mg_g_malloc_no_room(17u << 10);
-                expect_line("(a block of the app's malloc found no room; its footprint", &at, 60);
+                /* (At 96 MB already, for the pictures, and holding little, it has nothing to give, and says so.) */
+                k = wait_line("I/GcTest: lowered ok: ", at, 600);
+                stays = low && k >= 0 && strstr(line_at(k), "lowered ok: it stays 96 MB");
+                if (!stays) expect_line("(a block of the app's malloc found no room; its footprint", &at, 60);
             }
         }
-        snprintf(text, sizeof(text), "I/GcTest: %s ok%s", steps[i], mg_artvm_routed() && !strcmp(steps[i], "lowered") ? ": from " : "");
+        snprintf(text, sizeof(text), "I/GcTest: %s ok%s", steps[i], !mg_artvm_routed() || strcmp(steps[i], "lowered") ? "" : stays ? ": it stays " : ": from ");
         expect_line(text, &at, 600);
     }
     snprintf(text, sizeof(text), "I/GcTest: done ok=%d failed=0", (int)MG_COUNT(steps));
