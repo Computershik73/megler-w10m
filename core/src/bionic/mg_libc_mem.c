@@ -738,9 +738,9 @@ static void *mapped_block(size_t align, size_t n, mg_addr caller)
  *
  * WeChat 6.6.7 asks for 200 MB in each of its processes as it starts (libwechatcommon.so), to have that many addresses in one piece for its web pages later, and touches none of it.
  * That was 200 MB of what Windows lets the app have; and the app's processes are one process here, with one 2 GB of addresses: the next to ask found no such stretch, its operator new
- * ended it, and the app stood still (site report #402, a Lumia 950: 480 MB free, 92 in one piece). Android's processes have 3 or 4 GB each. So where there is no room for one, it is
+ * ended it (site report #402, a Lumia 950: 480 MB free, 92 in one piece). Android's processes have 3 or 4 GB each. So where there is no room for one, it is
  * given a block of the same size that another of the app's processes has and nobody has touched yet: two blocks nobody writes to are not to be told apart. (Should both write into
- * it after all they write over each other's; without it the second would not run at all.)
+ * it after all they write over each other's; without it the second would not run at all.) The flag malloc-large-committed: the host's heap makes them, as before.
  */
 #define TOUCHED 0x20000000u
 static size_t g_touched_from = sizeof(void *) == 4 ? (size_t)64 << 20 : (size_t)-1;
@@ -762,12 +762,16 @@ void mg_g_malloc_touched_scope(int scope) { g_touched_scope = scope; }
 
 static void *touched_block(size_t align, size_t n, mg_addr caller)
 {
+    static int none = -1;
     const u32 off = (u32)(align > sizeof(ghdr) ? align : sizeof(ghdr));
     const size_t span = MG_ALIGN_UP(mapped_span(off, (u32)n), (size_t)65536);
     const mg_lib *lib = mg_ld_lib_of((const void *)MG_CODE_ADDR(caller));
     const int scope = g_touched_scope >= 0 ? g_touched_scope : lib ? mg_ld_lib_scope(lib) : 0;
-    u8 *base = g_touched_scope >= 0 ? NULL : touched_map(span, caller), *p = NULL;
+    u8 *base, *p = NULL;
     int i, of = -1;
+    if (none < 0) none = mg_flag("malloc-large-committed") ? 1 : 0;
+    if (none) return NULL;
+    base = g_touched_scope >= 0 ? NULL : touched_map(span, caller);
     mg_lock_acquire(&g_touched_lock);
     if (base) {
         for (i = 0; i < (int)MG_COUNT(g_touched) && g_touched[i].base; i++) {}
