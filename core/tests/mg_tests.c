@@ -16100,6 +16100,19 @@ static MG_HOSTCB void proxy_caller_thread(void *arg)
     while (!c->p->stop) mg_jni_unref(mg_jni_proxy_call(c->proxy, "java/lang/Runnable", "run", "()V", NULL, 0));
 }
 
+/* Swappy's native half, told of the display's modes by its Java half: the object it was made for, and what came. */
+typedef struct { int calls; i64 period; i32 mode; u32 periods, modes; } swappy_told;
+static void swappy_set_periods(void *env, void *cls, i64 cookie, mg_jobj *periods, mg_jobj *modes)
+{
+    swappy_told *t = (swappy_told *)(mg_addr)cookie;
+    (void)env; (void)cls;
+    t->calls++;
+    t->periods = periods ? periods->u.arr.len : 0;
+    t->modes = modes ? modes->u.arr.len : 0;
+    if (t->periods) t->period = *(const i64 *)periods->u.arr.data;
+    if (t->modes) t->mode = *(const i32 *)modes->u.arr.data;
+}
+
 static void test_proxies(void)
 {
     enum { ROUNDS = 200 };
@@ -16215,6 +16228,25 @@ static void test_proxies(void)
             a[0].l = proxy;
             ((jni_void_a_fn)table[JNI_STATIC_VOID_A])(env, cls, off_id, a);
         }
+    }
+
+    /* Swappy's Java half, made with the address of its native half, which waits for the display's rates before it shows a second picture (Hexcellence, reports 249 and 320). */
+    say("Swappy's SwappyDisplayManager tells its native half the display's rate as it is made");
+    {
+        swappy_told t;
+        mg_jvalue a[2];
+        jni_id_fn id = (jni_id_fn)table[JNI_METHOD_ID];
+        mg_jobj *sdm = ((jni_find_class_fn)table[JNI_FIND_CLASS])(env, "com/google/androidgamesdk/SwappyDisplayManager");
+        memset(&t, 0, sizeof(t));
+        m.name = "nSetSupportedRefreshPeriods";
+        m.sig = "(J[J[I)V";
+        m.fn = (void *)swappy_set_periods;
+        ((register_fn)table[JNI_REGISTER])(env, sdm, &m, 1);
+        memset(a, 0, sizeof(a));
+        a[0].j = (i64)(mg_addr)&t;
+        CHECK(((jni_object_a_fn)table[JNI_NEW_OBJECT_A])(env, sdm, id(env, sdm, "<init>", "(JLandroid/app/Activity;)V"), a) != NULL);
+        CHECK_INT(t.calls, 1);
+        CHECK(t.periods == 1 && t.modes == 1 && t.period == 1000000000ll / 60 && t.mode == 1);
     }
 
     /*
