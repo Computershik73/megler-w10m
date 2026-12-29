@@ -6227,6 +6227,7 @@ static void network_changes(void)
  *   - Bluetooth headphones in its place (the headset out): BECOMING_NOISY first, as Android sends it before anything else,
  *     then HEADSET_PLUG with the jack empty, the headset's two removed and the headphones added, the sound routed to them;
  *   - the loudspeaker again: BECOMING_NOISY, the headphones removed, no HEADSET_PLUG (the jack was empty already).
+ * MediaRouter2's system controller has each as its selected route meanwhile.
  * Each broadcast and callback on the main thread, none twice.
  */
 static void audio_output_changes(void)
@@ -6234,16 +6235,16 @@ static void audio_output_changes(void)
     int noisy, plug, added;
     CHECK(wait_line("I/DataTest: audio-out-ready wired=false sticky=0 outputs=1,2", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: audio-plug state=0 name= microphone=0", 0, 30) >= 0);
-    CHECK(wait_line("I/DataTest: audio-added 1,2,15in wired=false a2dp=false routed=2", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: audio-added 1,2,15in wired=false a2dp=false routed=2 route=Phone/2 1true15true0", 0, 30) >= 0);
 
     megler_set_audio_output(MEGLER_AUDIO_OUT_WIRED_HEADSET, "Headset Jack");
     CHECK(wait_line("I/DataTest: audio-plug state=1 name=Headset Jack microphone=1", 0, 30) >= 0);
-    CHECK(wait_line("I/DataTest: audio-added 3/Headset Jack,3in/Headset Jack wired=true a2dp=false routed=3/Headset Jack", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: audio-added 3/Headset Jack,3in/Headset Jack wired=true a2dp=false routed=3/Headset Jack route=Headset Jack/3 1true15true0", 0, 30) >= 0);
     CHECK(find_line("I/DataTest: audio-noisy ", 0) < 0);
     megler_set_audio_output(MEGLER_AUDIO_OUT_WIRED_HEADSET, "Headset Jack");
 
     megler_set_audio_output(MEGLER_AUDIO_OUT_BLUETOOTH_A2DP, "Buds");
-    added = wait_line("I/DataTest: audio-added 8/Buds wired=false a2dp=true routed=8/Buds", 0, 30);
+    added = wait_line("I/DataTest: audio-added 8/Buds wired=false a2dp=true routed=8/Buds route=Buds/8 1true15true0", 0, 30);
     noisy = find_line("I/DataTest: audio-noisy wired=false a2dp=true", 0);
     plug = find_line("I/DataTest: audio-plug state=0 name= microphone=0", find_line("I/DataTest: audio-plug state=1 ", 0));
     CHECK(added >= 0 && noisy >= 0 && plug > noisy && find_line("I/DataTest: audio-removed 3/Headset Jack,3in/Headset Jack", 0) >= 0);

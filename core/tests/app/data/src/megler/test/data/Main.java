@@ -4542,7 +4542,7 @@ public class Main extends Activity {
         am.registerAudioDeviceCallback(new android.media.AudioDeviceCallback() {
             @Override
             public void onAudioDevicesAdded(android.media.AudioDeviceInfo[] added) {
-                Log.i("DataTest", "audio-added " + devices(added) + " wired=" + am.isWiredHeadsetOn() + " a2dp=" + am.isBluetoothA2dpOn() + " routed=" + routed(am));
+                Log.i("DataTest", "audio-added " + devices(added) + " wired=" + am.isWiredHeadsetOn() + " a2dp=" + am.isBluetoothA2dpOn() + " routed=" + routed(am) + " route=" + route(am));
             }
             @Override
             public void onAudioDevicesRemoved(android.media.AudioDeviceInfo[] removed) { Log.i("DataTest", "audio-removed " + devices(removed)); }
@@ -4558,6 +4558,21 @@ public class Main extends Activity {
             android.media.AudioAttributes media = new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build();
             java.util.List<?> list = (java.util.List<?>) android.media.AudioManager.class.getMethod("getAudioDevicesForAttributes", android.media.AudioAttributes.class).invoke(am, media);
             return devices(list.toArray(new android.media.AudioDeviceInfo[0]));
+        } catch (Exception e) {
+            return String.valueOf(e);
+        }
+    }
+
+    /** The same as MediaRouter2's system controller has it (Android 11's, by reflection), as Poweramp asks it: the selected route's name and type, whether its volume is the media volume, and how many controllers there are. */
+    private String route(android.media.AudioManager am) {
+        try {
+            Class<?> c = Class.forName("android.media.MediaRouter2"), info = Class.forName("android.media.MediaRoute2Info");
+            Object router = c.getMethod("getInstance", Context.class).invoke(null, this), system = c.getMethod("getSystemController").invoke(router);
+            java.util.List<?> routes = (java.util.List<?>) system.getClass().getMethod("getSelectedRoutes").invoke(system);
+            Object r = routes.get(0);
+            return info.getMethod("getName").invoke(r) + "/" + info.getMethod("getType").invoke(r) + " " + routes.size()
+                + info.getMethod("getVolume").invoke(r).equals(am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)) + system.getClass().getMethod("getVolumeMax").invoke(system)
+                + ((java.util.List<?>) c.getMethod("getControllers").invoke(router)).contains(system) + ((java.util.List<?>) c.getMethod("getRoutes").invoke(router)).size();
         } catch (Exception e) {
             return String.valueOf(e);
         }
