@@ -1359,7 +1359,7 @@ static i32 host_recv(gsock *s, u8 *buf, u32 n, int flags, mg_sockaddr *from, int
 {
     u64 deadline = deadline_of(s->rcvtimeo);
     u32 done = 0;
-    bool stream = s->type == G_SOCK_STREAM, all = (flags & G_MSG_WAITALL) && stream && !(flags & G_MSG_PEEK);
+    bool stream = s->type == G_SOCK_STREAM, all = (flags & G_MSG_WAITALL) && stream && !(flags & G_MSG_PEEK), bound = false;
     if (flags & G_MSG_DONTWAIT) nonblock = true;
     settle(s, "a receive");
     for (;;) {
@@ -1368,6 +1368,18 @@ static i32 host_recv(gsock *s, u8 *buf, u32 n, int flags, mg_sockaddr *from, int
         if (!(flags & G_MSG_PEEK)) traffic(0, r);
         /* (A datagram socket's peer refused what it was sent: Linux says ECONNREFUSED, Windows WSAECONNRESET.) */
         if (r < 0 && !stream && err == MG_NE_CONNRESET) err = MG_NE_CONNREFUSED;
+        /*
+         * A socket with no address yet: Windows refuses to receive on one (WSAEINVAL). Linux says a stream is not connected, and waits for a
+         * datagram, which can come to nobody: the socket is given an address of its own here, as its first send would give it one.
+         */
+        if (r < 0 && err == MG_NE_INVAL && stream && s->state != S_CONNECTED) err = MG_NE_NOTCONN;
+        if (r < 0 && err == MG_NE_INVAL && !stream && !bound) {
+            mg_sockaddr any;
+            memset(&any, 0, sizeof(any));
+            any.family = s->family == G_AF_INET6 ? MG_AF_INET6 : MG_AF_INET;
+            bound = true;
+            if (mg_sock_bind(s->host, &any, &err)) continue;
+        }
         if (r >= 0) {
             if (!stream || r == 0) return (i32)(done + (u32)r);
             done += (u32)r;
@@ -1887,7 +1899,7 @@ static int g_listen(int fd, int backlog)
         }
         mg_fd_unlock();
     } else if (!mg_sock_listen(s->host, backlog, &err)) {
-        e = gerr(err);
+        e = err == MG_NE_ISCONN ? GE_INVAL : gerr(err);        /* (Linux's word for a connected one) */
     } else {
         s->state = S_LISTENING;
     }
@@ -1901,6 +1913,7 @@ static int g_accept4(int fd, void *addr, u32 *addrlen, int flags)
     gsock *n = NULL;
     HOLD_OR_FAIL(fd, s, held, nonblock, -1)
     if (flags & ~(G_SOCK_NONBLOCK | G_SOCK_CLOEXEC)) e = GE_INVAL;
+    else if (s->type == G_SOCK_DGRAM || s->type == G_SOCK_RAW) e = GE_OPNOTSUPP;
     else if (s->state != S_LISTENING) e = GE_INVAL;
     else if (!s->host) {
         u64 deadline = deadline_of(s->rcvtimeo);

@@ -1164,6 +1164,7 @@ void CoreBridge::bindHost(GuestImports& imports) {
                 std::memset(bytes, 0, page);
         return 0;
     });
+    imports.bind("mg_mem_there", [this](const auto& a) { return memory.pageAccess(a[0]) ? 1 : 0; });
     imports.bind("mg_mem_page_state", [this](const auto& a) {
         const auto access = memory.pageAccess(a[0]);
         if (!access) return false;

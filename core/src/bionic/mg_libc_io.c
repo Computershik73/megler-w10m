@@ -740,6 +740,37 @@ static char *normalize(const char *path)
     return without_alias(proc_self(out));
 }
 
+/*
+ * What a path is refused for before it is looked up, as Linux refuses it: none (EFAULT), an empty one (ENOENT), one of 4096 bytes or
+ * more, or with a name of more than 255 in it (ENAMETOOLONG). 0: none of these.
+ */
+static int path_refused(const char *path)
+{
+    const char *p, *name;
+    if (!path) return GE_FAULT;
+    if (!*path) return GE_NOENT;
+    for (p = name = path; *p; p++) {
+        if (*p == '/') name = p + 1;
+        else if (p - name >= 255) return GE_NAMETOOLONG;
+    }
+    return p - path >= 4096 ? GE_NAMETOOLONG : 0;
+}
+
+/* Whether a path is a folder's by how it ends ("a/", "a/."): Linux finds no file by such a name (ENOTDIR). normalize takes the end away. */
+static bool names_folder(const char *path)
+{
+    const size_t n = strlen(path);
+    return n && (path[n - 1] == '/' || (n > 1 && path[n - 1] == '.' && path[n - 2] == '/'));
+}
+
+/* A path's last name is `name` ("." or ".."), slashes after it not counted. */
+static bool last_name_is(const char *path, const char *name)
+{
+    size_t n = strlen(path), k = strlen(name);
+    while (n && path[n - 1] == '/') n--;
+    return n >= k && !strncmp(path + n - k, name, k) && (n == k || path[n - k - 1] == '/');
+}
+
 static const mount *mount_longest(const char *g)
 {
     const mount *best = NULL;
@@ -2051,6 +2082,8 @@ typedef struct gobj {
     u32 ino;                       /* OBJ_FILE: its inode number (file_ino), its own for as long as it is open */
     const mg_lib *locker;          /* OBJ_FILE: the library whose code first set a lock on it with fcntl (db_locked) */
     bool sqlite;                   /* OBJ_FILE: SQLite locks it (its lock bytes at 1 GB: db_locked), whatever its name */
+    u8 flock;                      /* OBJ_FILE, OBJ_DIRFD: its lock by flock: 0 none, 1 shared, 2 exclusive (g_flock) */
+    bool nameless;                 /* OBJ_FILE: its name was unlinked, or given to another file, while it was open: fstat says no links */
     u8 *mem;
     size_t mem_size;
     u64 pos;
@@ -2798,12 +2831,19 @@ static int g_open(const char *path, int flags, int mode)
     gobj *o;
     mg_stat st;
     int fd, err = 0, hf = 0, acc = flags & G_O_ACCMODE, mf;
+    bool folder;                       /* only a folder will do: O_DIRECTORY, or the path's end */
     (void)mode;
     MG_VFORK_CALL();
     mg_trace("open(%s, 0x%x)", path ? path : "(null)", (unsigned)flags);
     if (path && *path) open_counted(path);
-    if (!path || !*path) {
-        mg_set_errno(GE_NOENT);
+    if ((err = path_refused(path)) != 0) {
+        mg_set_errno(err);
+        return -1;
+    }
+    folder = (flags & G_O_DIRECTORY) != 0 || names_folder(path);
+    /* (A name that ends as a folder's makes no file: EISDIR, whatever is there.) */
+    if ((flags & G_O_CREAT) && names_folder(path)) {
+        mg_set_errno(GE_ISDIR);
         return -1;
     }
     g = normalize(path);
@@ -2860,7 +2900,7 @@ static int g_open(const char *path, int flags, int mode)
         if (!h) {
             is_dir = leads_to_mount(g);
             if (!is_dir) why = acc ? GE_ACCES : GE_NOENT;
-        } else if (mg_path_is_foreign(h) && !(flags & G_O_DIRECTORY)) {
+        } else if (mg_path_is_foreign(h) && !folder) {
             is_dir = asked = false;
         } else if (mg_path_stat(h, &st, &err)) {
             is_dir = st.is_dir;
@@ -2876,7 +2916,7 @@ static int g_open(const char *path, int flags, int mode)
          * libc++'s std::filesystem::remove_all, which opens what it removes so, took a folder that was not there for a file, whose unlink then
          * failed: an exception where Linux's gives 0, which ended ArtFlow at its first picture (report #256).
          */
-        if (!why && !is_dir && (flags & G_O_DIRECTORY)) why = existed || (flags & G_O_CREAT) ? GE_NOTDIR : mg_errno_of(err ? err : MG_E_NOENT);
+        if (!why && !is_dir && folder) why = existed || (flags & G_O_CREAT) ? GE_NOTDIR : mg_errno_of(err ? err : MG_E_NOENT);
         /* A file made read-only (chmod) is not opened for writing, whoever this process is on the host (root under qemu). */
         if (!why && !is_dir && acc && read_only) why = GE_ACCES;
         /* A named pipe (mkfifo, "Named pipes" below): an end of its pipe, never its file's bytes, which O_TRUNC leaves alone. */
@@ -2903,6 +2943,12 @@ static int g_open(const char *path, int flags, int mode)
             if (flags & G_O_EXCL) hf |= MG_O_EXCL;
             if (flags & G_O_TRUNC) hf |= MG_O_TRUNC;
             if (flags & G_O_APPEND) hf |= MG_O_APPEND;
+            if (!acc && (flags & G_O_TRUNC)) {
+                /* (Read only, and emptied all the same: Linux's O_TRUNC asks for no write access. Windows' does, so by an open of its own first.) */
+                mg_file *cut = mg_file_open(h, (hf & ~MG_O_READ) | MG_O_WRITE, &err);
+                if (cut) mg_file_close(cut);
+                hf = MG_O_READ;
+            }
             o->file = mg_file_open(h, hf, &err);
             if (o->file) {
                 o->type = OBJ_FILE;
@@ -2918,7 +2964,9 @@ static int g_open(const char *path, int flags, int mode)
             }
         }
         if (!why && is_dir) {
-            if (acc) why = GE_ISDIR;
+            /* (O_CREAT makes no folder and O_TRUNC empties none.) */
+            if ((flags & (G_O_CREAT | G_O_EXCL)) == (G_O_CREAT | G_O_EXCL)) why = GE_EXIST;
+            else if (acc || (flags & (G_O_CREAT | G_O_TRUNC))) why = GE_ISDIR;
             else o->type = OBJ_DIRFD;
         }
         /* (A file made where there was none has no execute bit, whatever one that was there once had.) */
@@ -2948,20 +2996,15 @@ static int g_open(const char *path, int flags, int mode)
     return fd;
 }
 
+static char *path_at(int dirfd, const char *path);
+
 static int g_openat(int dirfd, const char *path, int flags, int mode)
 {
-    /* AT_FDCWD is -100. Relative to another directory: join the two paths. */
-    if (dirfd != -100 && path && path[0] != '/') {
-        gobj *d = fd_get(dirfd);
-        char *full;
+    /* AT_FDCWD is -100. Relative to another directory: the two paths joined (path_at). */
+    if (dirfd != -100 && path && *path && path[0] != '/') {
+        char *full = path_at(dirfd, path);
         int r;
-        if (!d || !d->path) {
-            if (d) fd_put(d);
-            mg_set_errno(GE_BADF);
-            return -1;
-        }
-        full = mg_sprintf("%s/%s", d->path, path);
-        fd_put(d);
+        if (!full) return -1;
         r = g_open(full, flags, mode);
         free(full);
         return r;
@@ -3400,6 +3443,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
     i64 r;
     switch (o->type) {
     case OBJ_FILE:
+        if ((o->flags & G_O_ACCMODE) == 1) break;  /* (opened to write alone: EBADF) */
         r = positioned ? mg_file_pread(o->file, buf, n, offset, &err) : mg_file_read(o->file, buf, n, &err);
         if (r < 0 && err == MG_E_IO) read_failed(o, n, mg_host_last_error());
         if (r < 0) mg_set_errno(mg_errno_of(err));
@@ -3545,7 +3589,8 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
     default:
         break;
     }
-    mg_set_errno(o->type == OBJ_DIRFD ? GE_ISDIR : GE_BADF);
+    /* (An epoll set is not read: EINVAL.) */
+    mg_set_errno(o->type == OBJ_DIRFD ? GE_ISDIR : o->type == OBJ_EPOLL ? GE_INVAL : GE_BADF);
     return -1;
 }
 
@@ -3585,6 +3630,12 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
         return (i32)n;
     }
     case OBJ_FILE:
+        if (!(o->flags & G_O_ACCMODE)) break;      /* (opened to read: EBADF) */
+        if (positioned && (o->flags & G_O_APPEND)) {
+            /* (Linux's pwrite on a descriptor opened to append does that, wherever it was told to write.) */
+            mg_stat now;
+            if (mg_file_stat(o->file, &now)) offset = now.size;
+        }
         r = positioned ? mg_file_pwrite(o->file, buf, n, offset, &err) : mg_file_write(o->file, buf, n, &err);
         if ((r < 0 || (u64)r < n) && db_obj(o) && db_line())
             mg_warn("files: a write of %u bytes to %s came to %ld (errno %d)", (unsigned)n, o->path, (long)r, r < 0 ? mg_errno_of(err) : 0);
@@ -3669,7 +3720,20 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
             return -1;
         }
         memcpy(&v, buf, 8);
+        /* (All ones is no count, and one more than the counter holds waits for a read, or is EAGAIN: Linux's.) */
+        if (v == ~0ull) {
+            mg_set_errno(GE_INVAL);
+            return -1;
+        }
         mg_lock_acquire(&g_io_lock);
+        while (v > ~0ull - 1 - (o->ev ? o->ev->counter : o->counter)) {
+            if (o->flags & G_O_NONBLOCK) {
+                mg_lock_release(&g_io_lock);
+                mg_set_errno(GE_AGAIN);
+                return -1;
+            }
+            io_wait_for(o, 20000000ull);
+        }
         if (o->ev) {
             event_lock(o->ev);
             o->ev->counter += v;
@@ -3693,7 +3757,8 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
     default:
         break;
     }
-    mg_set_errno(GE_BADF);
+    /* (Nor is one written, nor a timer.) */
+    mg_set_errno(o->type == OBJ_EPOLL || o->type == OBJ_TIMER ? GE_INVAL : GE_BADF);
     return -1;
 }
 
@@ -3879,29 +3944,89 @@ void mg_fd_moved(void *held)
     if (held && ((gobj *)held)->type == OBJ_EXT) mg_atomic_add(&((gobj *)held)->io_seq, 1);
 }
 
-/* (An off_t is a long: 32 bits in 32-bit Android, where pread's is taken as unsigned, as it always was here.) */
-static gssize g_pread(int fd, void *buf, size_t n, goff offset) { return mg_fd_pread(fd, buf, mg_rw_count(n), (u64)(gulong)offset); }
-static gssize g_pread64(int fd, void *buf, size_t n, i64 offset) { return mg_fd_pread(fd, buf, mg_rw_count(n), (u64)offset); }
+/* (An off_t is a long: 32 bits in 32-bit Android, and with its sign, as bionic hands it on.) */
+/*
+ * What mmap refuses a descriptor for, before anything of it is mapped, as Linux does: one that is not open (EBADF); one not opened to read,
+ * or to be written through a shared mapping and not opened to read and write (EACCES); a folder, a pipe, a socket, an event (ENODEV). 0: none.
+ */
+int mg_fd_map_refused(int fd, bool shared_write)
+{
+    int why = 0;
+    gobj *o = fd_get(fd);
+    if (!o) return GE_BADF;
+    switch (o->type) {
+    case OBJ_FILE:
+        if ((o->flags & G_O_ACCMODE) == 1 || (shared_write && (o->flags & G_O_ACCMODE) != 2)) why = GE_ACCES;
+        break;
+    case OBJ_MEM: break;
+    case OBJ_NULL:
+        if (o->path && !strcmp(o->path, "/dev/null")) why = GE_NODEV;      /* (/dev/zero is mapped as zeros) */
+        break;
+    default: why = GE_NODEV; break;
+    }
+    fd_put(o);
+    return why;
+}
+
+/* How a file was opened (O_RDONLY 0, O_WRONLY 1, O_RDWR 2); what is no file, both ways; -1 and EBADF for no descriptor. */
+int mg_fd_mode(int fd)
+{
+    int mode;
+    WITH_FD(fd, o, -1)
+    mode = o->type == OBJ_FILE ? o->flags & G_O_ACCMODE : 2;
+    fd_put(o);
+    return mode;
+}
+
+/* A place to read or write at: none before the start (EINVAL), nor in what has no places, a pipe or a socket (ESPIPE: a pread of an empty pipe waited). */
+static bool positioned_ok(const gobj *o, i64 offset)
+{
+    const bool none = o->type == OBJ_PIPE_R || o->type == OBJ_PIPE_W || o->type == OBJ_FIFO || o->type == OBJ_EVENT || o->type == OBJ_EXT || o->type == OBJ_TIMER ||
+                      o->type == OBJ_EPOLL || o->type == OBJ_INOTIFY;
+    if (offset >= 0 && !none) return true;
+    mg_set_errno(offset < 0 ? GE_INVAL : GE_SPIPE);
+    return false;
+}
+
+static gssize g_pread64(int fd, void *buf, size_t n, i64 offset)
+{
+    i32 r;
+    WITH_FD(fd, o, -1)
+    r = positioned_ok(o, offset) ? obj_read(o, buf, mg_rw_count(n), true, (u64)offset) : -1;
+    fd_put(o);
+    return r;
+}
+static gssize g_pread(int fd, void *buf, size_t n, goff offset) { return g_pread64(fd, buf, n, (i64)offset); }
 
 static gssize g_pwrite64(int fd, const void *buf, size_t n, i64 offset)
 {
     i32 r;
     WITH_FD(fd, o, -1)
-    r = obj_write(o, buf, mg_rw_count(n), true, (u64)offset);
+    if (!positioned_ok(o, offset)) r = -1;
+    else r = obj_write(o, buf, mg_rw_count(n), true, (u64)offset);
     fd_put(o);
     return r;
 }
-static gssize g_pwrite(int fd, const void *buf, size_t n, goff offset) { return g_pwrite64(fd, buf, n, (i64)(gulong)offset); }
+static gssize g_pwrite(int fd, const void *buf, size_t n, goff offset) { return g_pwrite64(fd, buf, n, (i64)offset); }
 
 typedef struct g_iovec {
     void *base;
     size_t len;
 } g_iovec;
 
+/* As many pieces as Linux takes at once (UIO_MAXIOV), and no fewer than none: EINVAL. */
+static bool pieces_ok(int count)
+{
+    if (count >= 0 && count <= 1024) return true;
+    mg_set_errno(GE_INVAL);
+    return false;
+}
+
 static gssize g_readv(int fd, const g_iovec *iov, int count)
 {
     gssize total = 0;
     int i;
+    if (!pieces_ok(count)) return -1;
     for (i = 0; i < count; i++) {
         gssize r = g_read(fd, iov[i].base, iov[i].len);
         if (r < 0) return total ? total : -1;
@@ -3915,6 +4040,7 @@ static gssize g_writev(int fd, const g_iovec *iov, int count)
 {
     gssize total = 0;
     int i;
+    if (!pieces_ok(count)) return -1;
     for (i = 0; i < count; i++) {
         gssize r = g_write(fd, iov[i].base, iov[i].len);
         if (r < 0) return total ? total : -1;
@@ -3929,8 +4055,9 @@ static gssize g_preadv64(int fd, const g_iovec *iov, int count, i64 offset)
 {
     gssize total = 0;
     int i;
+    if (!pieces_ok(count)) return -1;
     for (i = 0; i < count; i++) {
-        gssize r = mg_fd_pread(fd, iov[i].base, mg_rw_count(iov[i].len), (u64)(offset + total));
+        gssize r = g_pread64(fd, iov[i].base, iov[i].len, offset + total);
         if (r < 0) return total ? total : -1;
         total += r;
         if ((size_t)r < iov[i].len) break;
@@ -3941,6 +4068,7 @@ static gssize g_pwritev64(int fd, const g_iovec *iov, int count, i64 offset)
 {
     gssize total = 0;
     int i;
+    if (!pieces_ok(count)) return -1;
     for (i = 0; i < count; i++) {
         gssize r = g_pwrite64(fd, iov[i].base, iov[i].len, offset + total);
         if (r < 0) return total ? total : -1;
@@ -3949,8 +4077,8 @@ static gssize g_pwritev64(int fd, const g_iovec *iov, int count, i64 offset)
     }
     return total;
 }
-static gssize g_preadv(int fd, const g_iovec *iov, int count, goff offset) { return g_preadv64(fd, iov, count, (i64)(gulong)offset); }
-static gssize g_pwritev(int fd, const g_iovec *iov, int count, goff offset) { return g_pwritev64(fd, iov, count, (i64)(gulong)offset); }
+static gssize g_preadv(int fd, const g_iovec *iov, int count, goff offset) { return g_preadv64(fd, iov, count, (i64)offset); }
+static gssize g_pwritev(int fd, const g_iovec *iov, int count, goff offset) { return g_pwritev64(fd, iov, count, (i64)offset); }
 
 /*
  * vmsplice: the memory given goes into the pipe, or, from a pipe's reading end, what the pipe has comes into it. Linux
@@ -4303,6 +4431,11 @@ static int g_ftruncate64(int fd, i64 size)
 {
     int err = 0, r = -1;
     WITH_FD(fd, o, -1)
+    if (size < 0 || (o->type == OBJ_FILE && !(o->flags & G_O_ACCMODE))) {
+        mg_set_errno(GE_INVAL);
+        fd_put(o);
+        return -1;
+    }
     if (o->type == OBJ_MEM && o->shm) {
         /* Shared memory: a new size, the bytes past the old end zero. */
         if (size < 0 || size > 0x40000000) mg_set_errno(GE_INVAL);
@@ -4346,8 +4479,14 @@ static int g_fsync(int fd)
        only reads, which Windows does not flush.) */
     if (o->type == OBJ_FILE && !mg_file_sync(o->file) && (o->flags & 3) && db_obj(o) && db_line())
         mg_warn("files: %s could not be flushed to the disk (fsync, which answers 0 all the same)", o->path);
-    fd_put(o);
-    return 0;
+    {
+        /* (What has no disk behind it -- a pipe, a socket, an event -- is not to be flushed: EINVAL.) */
+        const bool none = o->type == OBJ_PIPE_R || o->type == OBJ_PIPE_W || o->type == OBJ_FIFO || o->type == OBJ_EVENT || o->type == OBJ_EXT || o->type == OBJ_TIMER ||
+                          o->type == OBJ_EPOLL;
+        fd_put(o);
+        if (none) mg_set_errno(GE_INVAL);
+        return none ? -1 : 0;
+    }
 }
 
 /* ------------------------------------------------------------------- stat */
@@ -4521,6 +4660,14 @@ bool mg_fs_host_file_open(const char *host_path)
  * and the path has a new one. A database's is said: not its write-ahead log's or the index of that, which SQLite unlinks
  * with their descriptors open whenever the last connection closes.
  */
+/* The open files of an inode number have no name any more. Under g_io_lock. */
+static void ino_nameless(u32 ino)
+{
+    int i;
+    for (i = 0; i < MAX_FDS; i++)
+        if (g_fds[i] && g_fds[i]->type == OBJ_FILE && g_fds[i]->ino == ino) g_fds[i]->nameless = true;
+}
+
 static void file_unlinked(const char *h, const char *g)
 {
     u32 key = path_hash(h);
@@ -4528,6 +4675,7 @@ static void file_unlinked(const char *h, const char *g)
     exec_set(h, false);
     mg_lock_acquire(&g_io_lock);
     open = ino_open(ino_of_key(key));
+    if (open) ino_nameless(ino_of_key(key));
     if (open || mg_mmap_has_ino(ino_of_key(key))) inos_set(key, ino_fresh(key));
     mg_lock_release(&g_io_lock);
     if (open && db_file(g) == 1 && db_line()) mg_warn("files: the database %s was unlinked while %d descriptor(s) of it are open", g, open);
@@ -4544,6 +4692,7 @@ static void file_renamed(const char *a, const char *b, const char *ga, const cha
     if (ka == kb) return;
     mg_lock_acquire(&g_io_lock);
     ia = ino_of_key(ka);
+    if (ino_of_key(kb) != ia) ino_nameless(ino_of_key(kb));
     moved = ino_open(ia);
     if (moved || mg_mmap_has_ino(ia)) {
         inos_set(kb, ia);
@@ -4691,8 +4840,8 @@ static int g_stat_path_do(const char *path, g_stat *out)
     size_t n = 0;
     unsigned made;
     char *text;
-    if (!path || !*path) {
-        mg_set_errno(GE_NOENT);
+    if ((err = path_refused(path)) != 0) {
+        mg_set_errno(err);
         return -1;
     }
     stat_counted(path);
@@ -4745,6 +4894,12 @@ static int g_stat_path_do(const char *path, g_stat *out)
             return 0;
         }
         mg_set_errno(h ? mg_errno_of(err) : GE_NOENT);
+        free(h);
+        free(g);
+        return -1;
+    }
+    if (!st.is_dir && names_folder(path)) {
+        mg_set_errno(GE_NOTDIR);
         free(h);
         free(g);
         return -1;
@@ -4846,6 +5001,7 @@ static int g_fstat(int fd, g_stat *out)
             r = -1;
         } else {
             fill_stat(out, &st, o->ino ? o->ino : path_hash(o->path), !st.is_dir && exec_bit_of(o->path), o->path);
+            if (o->nameless) out->st_nlink = 0;
         }
         break;
     case OBJ_MEM:
@@ -4879,8 +5035,17 @@ static int g_fstat(int fd, g_stat *out)
 
 static int g_fstatat(int dirfd, const char *path, g_stat *out, int flags)
 {
-    /* (AT_EMPTY_PATH with an empty path: the descriptor's own file, as fstat, or the current directory's for AT_FDCWD.) */
-    if ((flags & 0x1000) && path && !*path) return dirfd == -100 ? g_stat_path(".", out) : g_fstat(dirfd, out);
+    /* (AT_SYMLINK_NOFOLLOW, AT_NO_AUTOMOUNT and AT_EMPTY_PATH: no other.) */
+    if (flags & ~(0x100 | 0x800 | 0x1000)) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    /* (AT_EMPTY_PATH with an empty path: the descriptor's own file, as fstat, or the current directory's for AT_FDCWD. Without it: none.) */
+    if (path && !*path) {
+        if (flags & 0x1000) return dirfd == -100 ? g_stat_path(".", out) : g_fstat(dirfd, out);
+        mg_set_errno(GE_NOENT);
+        return -1;
+    }
     if (dirfd != -100 && path && path[0] != '/') {
         gobj *d = fd_get(dirfd);
         char *full;
@@ -4932,6 +5097,10 @@ static int access_of(const char *path, int mode, int r, const g_stat *st)
 static int g_access(const char *path, int mode)
 {
     g_stat st;
+    if (mode & ~7) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     return access_of(path, mode, g_stat_path(path, &st), &st);
 }
 
@@ -4977,10 +5146,9 @@ static void volume_blocks(u64 *blocks, u64 *free_blocks)
     }
 }
 
-static int g_statfs_fn(const char *path, g_statfs *out)
+static int statfs_of(g_statfs *out)
 {
     u64 blocks, free_blocks;
-    (void)path;
     volume_blocks(&blocks, &free_blocks);
     memset(out, 0, sizeof(*out));
     out->f_type = 0xEF53;
@@ -4991,7 +5159,18 @@ static int g_statfs_fn(const char *path, g_statfs *out)
     out->f_namelen = 255;
     return 0;
 }
-static int g_fstatfs_fn(int fd, g_statfs *out) { (void)fd; return g_statfs_fn("", out); }
+/* (Of a path that is there, and a descriptor that is open: ENOENT and EBADF else.) */
+static int g_statfs_fn(const char *path, g_statfs *out)
+{
+    g_stat st;
+    return g_stat_path(path, &st) == 0 ? statfs_of(out) : -1;
+}
+static int g_fstatfs_fn(int fd, g_statfs *out)
+{
+    WITH_FD(fd, o, -1)
+    fd_put(o);
+    return statfs_of(out);
+}
 
 /* (Every field a long, and 24 bytes kept free at the end in 64-bit Android.) */
 typedef struct g_statvfs {
@@ -5012,10 +5191,9 @@ static gulong statvfs_count(u64 n)
 #endif
 }
 
-static int g_statvfs_fn(const char *path, g_statvfs *out)
+static int statvfs_of(g_statvfs *out)
 {
     u64 blocks, free_blocks;
-    (void)path;
     volume_blocks(&blocks, &free_blocks);
     memset(out, 0, sizeof(*out));
     out->f_bsize = out->f_frsize = 4096;
@@ -5025,7 +5203,17 @@ static int g_statvfs_fn(const char *path, g_statvfs *out)
     out->f_namemax = 255;
     return 0;
 }
-static int g_fstatvfs_fn(int fd, g_statvfs *out) { (void)fd; return g_statvfs_fn("", out); }
+static int g_statvfs_fn(const char *path, g_statvfs *out)
+{
+    g_stat st;
+    return g_stat_path(path, &st) == 0 ? statvfs_of(out) : -1;
+}
+static int g_fstatvfs_fn(int fd, g_statvfs *out)
+{
+    WITH_FD(fd, o, -1)
+    fd_put(o);
+    return statvfs_of(out);
+}
 
 /* ------------------------------------------------- names: make, remove, move */
 
@@ -5046,8 +5234,8 @@ static int fixed_name(const char *g, int why) { return is_mount_point(g) || lead
         char *g, *h;                                \
         int err = 0, why;                           \
         bool ok;                                    \
-        if (!path || !*path) {                      \
-            mg_set_errno(GE_NOENT);                 \
+        if ((why = path_refused(path)) != 0) {      \
+            mg_set_errno(why);                      \
             return -1;                              \
         }                                           \
         g = normalize(path);                        \
@@ -5083,8 +5271,28 @@ static void ino_removed(const char *g, bool dir)
     ino_self(g, G_IN_DELETE_SELF, dir);
 }
 
-PATH_OP(g_unlink, GE_BUSY, mg_path_remove(h, &err), (file_unlinked(h, g), fifo_unlinked(h)), ino_removed(g, false))
-PATH_OP(g_rmdir, GE_BUSY, mg_path_rmdir(h, &err), (void)0, ino_removed(g, true))
+PATH_OP(unlink_name, GE_BUSY, mg_path_remove(h, &err), (file_unlinked(h, g), fifo_unlinked(h)), ino_removed(g, false))
+PATH_OP(rmdir_name, GE_BUSY, mg_path_rmdir(h, &err), (void)0, ino_removed(g, true))
+
+/* unlink takes no file by a folder's name ("f/": it deleted it), and rmdir neither "." nor "..": as Linux's. */
+static int g_unlink(const char *path)
+{
+    g_stat st;
+    if (path && *path && names_folder(path)) {
+        if (g_stat_path(path, &st) == 0) mg_set_errno(GE_ISDIR);
+        return -1;
+    }
+    return unlink_name(path);
+}
+static int g_rmdir(const char *path)
+{
+    if (path && *path && (last_name_is(path, ".") || last_name_is(path, ".."))) {
+        g_stat st;
+        if (g_stat_path(path, &st) == 0) mg_set_errno(last_name_is(path, "..") ? GE_NOTEMPTY : GE_INVAL);
+        return -1;
+    }
+    return rmdir_name(path);
+}
 PATH_OP(mkdir_host, GE_EXIST, mg_path_mkdir(h, &err), (void)0, ino_path(g, G_IN_CREATE, 0, true))
 
 static char *path_at(int dirfd, const char *path);
@@ -5130,19 +5338,44 @@ static int g_remove(const char *path)
 
 static void ino_renamed(const char *from, const char *to, bool dir, bool replaced);
 
+/*
+ * What Linux's rename refuses by what the names are of: a folder over a file (ENOTDIR), a file over a folder (EISDIR), a folder into itself
+ * (EINVAL), and a file by a folder's name or to one ("a/": ENOTDIR). The hosts' own do not all say so: Windows', asked to replace, put a
+ * folder in a file's place, and the file was gone. A `from` that is not there is the host's to answer for.
+ */
+static int rename_refused(const char *from, const char *to, const char *ga, const char *gb)
+{
+    const int kept = *mg_errno_ptr();
+    const size_t n = strlen(ga);
+    char *a = host_of_normal(ga), *b = NULL;
+    mg_stat sa, sb;
+    int why = 0;
+    if (a && mg_path_stat(a, &sa, NULL)) {
+        if (!sa.is_dir && (names_folder(from) || names_folder(to))) why = GE_NOTDIR;
+        else if (sa.is_dir && !strncmp(ga, gb, n) && gb[n] == '/') why = GE_INVAL;
+        else if (strcmp(ga, gb) && (b = host_of_normal(gb)) != NULL && mg_path_stat(b, &sb, NULL) && sa.is_dir != sb.is_dir)
+            why = sb.is_dir ? GE_ISDIR : GE_NOTDIR;
+    }
+    free(a);
+    free(b);
+    *mg_errno_ptr() = kept;
+    return why;
+}
+
 static int g_rename(const char *from, const char *to)
 {
     char *ga, *gb, *a, *b;
     int err = 0, why;
     bool ok, replaced = false;
     mg_stat st;
-    if (!from || !*from || !to || !*to) {
-        mg_set_errno(GE_NOENT);
+    if ((why = path_refused(from)) != 0 || (why = path_refused(to)) != 0) {
+        mg_set_errno(why);
         return -1;
     }
     ga = normalize(from);
     gb = normalize(to);
-    why = fixed_name(ga, GE_BUSY);
+    why = rename_refused(from, to, ga, gb);
+    if (!why) why = fixed_name(ga, GE_BUSY);
     if (!why) why = fixed_name(gb, GE_BUSY);
     /* Neither out of the system image or the APK (removing the old name) nor into it (making the new one): the app owns
        neither (fs_write_denied). EROFS for /system, EACCES for /data/app, as the write would be. */
@@ -5179,6 +5412,10 @@ static int g_renameat(int d1, const char *from, int d2, const char *to)
 
 static int g_truncate(const char *path, goff size)
 {
+    if (size < 0) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     /* (Opened without waiting: a named pipe is no file to cut, EINVAL as Linux's, whether or not anyone reads it.) */
     int fd = g_open(path, 1 | G_O_NONBLOCK, 0), r;
     if (fd < 0 && *mg_errno_ptr() == GE_NXIO) mg_set_errno(GE_INVAL);
@@ -5206,6 +5443,10 @@ static int g_chdir(const char *path)
 static char *g_getcwd(char *buf, size_t n)
 {
     if (!buf) return mg_g_strdup(g_cwd);
+    if (!n) {
+        mg_set_errno(GE_INVAL);
+        return NULL;
+    }
     if (strlen(g_cwd) + 1 > n) {
         mg_set_errno(GE_RANGE);
         return NULL;
@@ -5342,7 +5583,11 @@ static gssize g_readlink(const char *path, char *buf, size_t n)
     }
     /* A mapping's link in /proc/self/map_files: the file mapped there. */
     if ((mapped = map_files_readlink(path, buf, n)) != -2) return mapped;
-    mg_set_errno(GE_INVAL);
+    /* (Of what is there, which is no link: EINVAL. Of nothing: ENOENT.) */
+    {
+        g_stat st;
+        if (g_stat_path(path, &st) == 0) mg_set_errno(GE_INVAL);
+    }
     return -1;
 }
 
@@ -5496,6 +5741,7 @@ static int g_posix_fallocate64(int fd, i64 offset, i64 len)
     i64 at, end;
     int saved = *mg_errno_ptr(), err;
     if (offset < 0 || len <= 0) return GE_INVAL;
+    if (mg_fd_mode(fd) == 0) return GE_BADF;       /* (not opened to write) */
     at = mg_fd_seek(fd, 0, 1);
     end = at < 0 ? -1 : mg_fd_seek(fd, 0, 2);
     if (end < 0) {
@@ -6219,8 +6465,16 @@ static int g_nftw(const char *path, mg_addr fn, int nfds, int flags) { return ft
 
 static int g_pipe2(int fds[2], int flags)
 {
-    pipe_buf *p = (pipe_buf *)mg_alloc(sizeof(*p));
-    gobj *r = (gobj *)mg_alloc(sizeof(*r)), *w = (gobj *)mg_alloc(sizeof(*w));
+    pipe_buf *p;
+    gobj *r, *w;
+    /* (O_NONBLOCK, O_CLOEXEC and O_DIRECT, which 32-bit ARM's Linux has elsewhere: no other.) */
+    if (flags & ~(G_O_NONBLOCK | G_O_CLOEXEC | (MG_ARCH_ARM32 || MG_ARCH_ARM64 ? 0200000 : 040000))) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    p = (pipe_buf *)mg_alloc(sizeof(*p));
+    r = (gobj *)mg_alloc(sizeof(*r));
+    w = (gobj *)mg_alloc(sizeof(*w));
     p->readers = p->writers = 1;
     r->type = OBJ_PIPE_R;
     w->type = OBJ_PIPE_W;
@@ -6237,6 +6491,7 @@ static int g_pipe2(int fds[2], int flags)
         else free(w);
         return -1;
     }
+    if (flags & G_O_CLOEXEC) g_cloexec[fds[0]] = g_cloexec[fds[1]] = 1;
     return 0;
 }
 
@@ -6393,11 +6648,11 @@ static char *path_at(int dirfd, const char *path)
 {
     gobj *d;
     char *full;
-    if (dirfd == -100 || !path || path[0] == '/') return mg_strdup(path ? path : "");
+    if (dirfd == -100 || !path || !*path || path[0] == '/') return mg_strdup(path ? path : "");   /* (an empty one is refused by who takes it) */
     d = fd_get(dirfd);
-    if (!d || !d->path) {
+    if (!d || !d->path || d->type != OBJ_DIRFD) {
+        mg_set_errno(d ? GE_NOTDIR : GE_BADF);
         if (d) fd_put(d);
-        mg_set_errno(GE_BADF);
         return NULL;
     }
     full = mg_sprintf("%s/%s", d->path, path);
@@ -7233,7 +7488,7 @@ static int g_dup_at(int fd, int at_least, bool cloexec)
 
 static int g_dup(int fd) { return g_dup_at(fd, 0, false); }
 
-static int g_dup3(int fd, int nfd, int flags)
+static int dup_to(int fd, int nfd, int flags)
 {
     gobj *o, *old;
     MG_VFORK_CALL();
@@ -7264,7 +7519,16 @@ static int g_dup3(int fd, int nfd, int flags)
     if (old) fd_put(old);
     return nfd;
 }
-static int g_dup2(int fd, int nfd) { return g_dup3(fd, nfd, 0); }
+static int g_dup2(int fd, int nfd) { return dup_to(fd, nfd, 0); }
+/* (dup3 takes no flag but O_CLOEXEC, and not one descriptor twice.) */
+static int g_dup3(int fd, int nfd, int flags)
+{
+    if (fd == nfd || (flags & ~G_O_CLOEXEC)) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    return dup_to(fd, nfd, flags);
+}
 
 /*
  * A lock set with fcntl on a database's file, by the code that `ret` is an address of. Every lock is granted here: all of
@@ -7315,10 +7579,16 @@ static int g_fcntl(int fd, int cmd, uintptr_t parg)
     case 0: /* F_DUPFD */
     case 1030: /* F_DUPFD_CLOEXEC */
         fd_put(o);
+        if (arg < 0 || arg >= MAX_FDS) {
+            mg_set_errno(GE_INVAL);
+            return -1;
+        }
         return g_dup_at(fd, arg, cmd == 1030);
     case 1: r = g_cloexec[fd]; break;              /* F_GETFD */
     case 2: g_cloexec[fd] = (u8)(arg & 1); break;  /* F_SETFD */
-    case 3: r = o->flags; break;                   /* F_GETFL */
+    case 3: /* F_GETFL: how it was opened, without what was asked of the open alone */
+        r = o->flags & ~(G_O_CREAT | G_O_EXCL | G_O_TRUNC | 0400 | G_O_CLOEXEC);
+        break;
     case 1033: /* F_ADD_SEALS: a memfd's; a seal against writing takes PROT_WRITE away from later mappings */
     case 1034: /* F_GET_SEALS */
         /*
@@ -7366,10 +7636,34 @@ static int g_fcntl(int fd, int cmd, uintptr_t parg)
     case 14: /* F_SETLKW64 */
     case 37: /* F_OFD_SETLK */
     case 38: /* F_OFD_SETLKW */
-        /* Granted, as every lock is (see F_GETLK). One that is not an unlocking (l_type F_UNLCK, 2), of a database: db_locked. */
-        if (parg && mg_rd16((const u8 *)parg) != 2) db_locked(o, FILE_CALLER(), (const void *)parg);
+        /* Granted, as every lock is (see F_GETLK). One that is not an unlocking (l_type F_UNLCK, 2), of a database: db_locked. (A lock of no kind is
+           EINVAL, one to read of a descriptor that does not read or to write of one that does not write EBADF.) */
+        if (parg) {
+            const int kind = mg_rd16((const u8 *)parg), acc = o->flags & G_O_ACCMODE;
+            if (kind > 2) {
+                mg_set_errno(GE_INVAL);
+                r = -1;
+            } else if (o->type == OBJ_FILE && ((kind == 0 && acc == 1) || (kind == 1 && acc == 0))) {
+                mg_set_errno(GE_BADF);
+                r = -1;
+            } else if (kind != 2) db_locked(o, FILE_CALLER(), (const void *)parg);
+        }
         break;
-    default: break;                                /* the rest: granted */
+    case 1031: /* F_SETPIPE_SZ: a pipe's room is what it is */
+    case 1032: /* F_GETPIPE_SZ */
+        if (o->type == OBJ_PIPE_R || o->type == OBJ_PIPE_W || o->type == OBJ_FIFO) r = PIPE_CAP;
+        else {
+            mg_set_errno(GE_BADF);
+            r = -1;
+        }
+        break;
+    default:
+        /* The owner of a descriptor's signals, its leases and hints: granted. No other command there is. */
+        if (cmd < 0 || (cmd > 16 && cmd != 36 && (cmd < 1024 || cmd > 1040))) {
+            mg_set_errno(GE_INVAL);
+            r = -1;
+        }
+        break;
     }
     fd_put(o);
     return r;
@@ -7816,9 +8110,13 @@ typedef struct g_epoll_event {
 
 static int g_epoll_create(int size)
 {
-    gobj *o = (gobj *)mg_alloc(sizeof(*o));
+    gobj *o;
     int fd;
-    (void)size;
+    if (size <= 0) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    o = (gobj *)mg_alloc(sizeof(*o));
     o->type = OBJ_EPOLL;
     o->refs = 1;
     fd = fd_new(o);
@@ -7828,7 +8126,12 @@ static int g_epoll_create(int size)
 
 static int g_epoll_create1(int flags)
 {
-    int fd = g_epoll_create(1);
+    int fd;
+    if (flags & ~G_O_CLOEXEC) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    fd = g_epoll_create(1);
     if (fd >= 0 && (flags & G_O_CLOEXEC)) g_cloexec[fd] = 1;
     return fd;
 }
@@ -7844,11 +8147,16 @@ static int g_epoll_ctl(int epfd, int op, int fd, const g_epoll_event *ev)
     }
     mg_lock_acquire(&g_io_lock);
     for (i = 0; i < o->nitems && o->items[i].fd != fd; i++) { }
+    /* (A file, a folder and /dev/null are always ready, and Linux takes none of them: EPERM, by which Go's runtime and libuv know a file from
+       what they can wait for.) */
     if ((op == 1 || op == 3) && !ev) {
         r = GE_FAULT;
+    } else if (fd < 0 || fd >= MAX_FDS || !g_fds[fd]) {
+        r = GE_BADF;
+    } else if (g_fds[fd]->type == OBJ_FILE || g_fds[fd]->type == OBJ_DIRFD || g_fds[fd]->type == OBJ_NULL || (g_fds[fd]->type == OBJ_MEM && g_fds[fd]->shm)) {
+        r = GE_PERM;
     } else if (op == 1) {                          /* EPOLL_CTL_ADD */
         if (i < o->nitems) r = GE_EXIST;
-        else if (fd < 0 || fd >= MAX_FDS || !g_fds[fd]) r = GE_BADF;
         else {
             o->items = (epoll_item *)mg_realloc(o->items, sizeof(epoll_item) * (size_t)(o->nitems + 1));
             memset(&o->items[o->nitems], 0, sizeof(epoll_item));
@@ -8189,10 +8497,29 @@ static void guest_times(const void *times, bool micro, i64 *a, i64 *m)
     }
 }
 
+/* The parts of a second within one (or UTIME_NOW and UTIME_OMIT): EINVAL else. */
+static bool times_ok(const void *times, bool micro)
+{
+    const size_t word = MG_GUEST_LP64 ? 8 : 4;
+    int i;
+    for (i = 0; times && i < 2; i++) {
+        const i64 frac = guest_long((const u8 *)times + 2 * word * (size_t)i + word);
+        if (frac >= 0 && frac < (micro ? 1000000 : 1000000000)) continue;
+        if (!micro && (frac == G_UTIME_NOW || frac == G_UTIME_OMIT)) continue;
+        mg_set_errno(GE_INVAL);
+        return false;
+    }
+    return true;
+}
+
 static int g_utimensat(int dirfd, const char *path, const void *times, int flags)
 {
     i64 a, m;
-    (void)flags;
+    if (flags & ~(0x100 | 0x1000)) {               /* (AT_SYMLINK_NOFOLLOW, AT_EMPTY_PATH) */
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
+    if (!times_ok(times, false)) return -1;
     guest_times(times, false, &a, &m);
     return set_times(dirfd, path, a, m);
 }
@@ -8200,12 +8527,14 @@ static int g_futimens(int fd, const void *times) { return g_utimensat(fd, NULL, 
 static int g_utimes(const char *path, const void *times)
 {
     i64 a, m;
+    if (!times_ok(times, true)) return -1;
     guest_times(times, true, &a, &m);
     return set_times(-100, path, a, m);
 }
 static int g_futimes(int fd, const void *times)
 {
     i64 a, m;
+    if (!times_ok(times, true)) return -1;
     guest_times(times, true, &a, &m);
     return set_times(fd, NULL, a, m);
 }
@@ -8243,7 +8572,56 @@ static int g_fchmod(int fd, int mode)
     fd_put(o);
     return r;
 }
-static int g_flock(int fd, int op) { (void)fd; (void)op; return 0; }
+/*
+ * flock: a lock of a whole file that belongs to an open of it (a descriptor and its dups), so two opens of one file in one process are kept
+ * apart by it, unlike fcntl's. It was granted to everybody. LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8; a file is known by its inode number, a
+ * folder by its path. Another process's (Google Play services in one of their own, a fork's child) is not seen.
+ */
+static bool flock_stopped(const gobj *o, int kind)
+{
+    int i;
+    for (i = 0; i < MAX_FDS; i++) {
+        const gobj *x = g_fds[i];
+        if (!x || x == o || !x->flock || x->type != o->type) continue;
+        if (x->flock != 2 && kind != 2) continue;
+        if (o->type == OBJ_FILE ? o->ino && x->ino == o->ino : o->path && x->path && !strcmp(x->path, o->path)) return true;
+    }
+    return false;
+}
+static int g_flock(int fd, int op)
+{
+    const int kind = op & ~4;
+    int r = 0;
+    WITH_FD(fd, o, -1)
+    if (kind != 1 && kind != 2 && kind != 8) {
+        mg_set_errno(GE_INVAL);
+        r = -1;
+    } else {
+        mg_lock_acquire(&g_io_lock);
+        if (kind == 8) {
+            o->flock = 0;
+            wake_for(o);
+        } else {
+            /* (One held is given up first where it is to be another kind, as Linux's: another may come between.) */
+            if (o->flock && o->flock != kind) {
+                o->flock = 0;
+                wake_for(o);
+            }
+            while (flock_stopped(o, kind)) {
+                if (op & 4) {
+                    mg_set_errno(GE_AGAIN);
+                    r = -1;
+                    break;
+                }
+                io_wait_for(o, 20000000ull);
+            }
+            if (!r) o->flock = (u8)kind;
+        }
+        mg_lock_release(&g_io_lock);
+    }
+    fd_put(o);
+    return r;
+}
 static void g_sync(void) { }
 
 /* The calls that name a file, as guest code makes them: each said under the flags trace-files-<library> (file_said). */

@@ -4628,9 +4628,22 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
     u64 lazy_size = 0;
     /* (Mapped over other memory: what is not read of the file is made zero after the reading; what is, not before it as well.) */
     bool stale = false;
-    if (!len) {
-        mg_set_errno(GE_INVAL);
-        return G_MAP_FAILED;
+    {
+        /*
+         * What Linux refuses before it maps anything: no length, a place in a file not at a page (nor memory at a fixed one), a mapping neither
+         * shared nor private, more than there are addresses, and what the descriptor is not for (mg_fd_map_refused). It was given memory all the
+         * same: a program that asked with a closed descriptor read zeros and went on.
+         */
+        const int kind = flags & 0x0F;
+        int why = 0;
+        if (!len || (offset & (MG_PAGE - 1)) || (kind != 1 && kind != 2 && kind != 3) || ((flags & G_MAP_FIXED) && ((mg_addr)addr & (MG_PAGE - 1)))) why = GE_INVAL;
+        else if (size < len) why = GE_NOMEM;
+        else if (!(flags & G_MAP_ANONYMOUS)) why = mg_fd_map_refused(fd, kind != 2 && (prot & G_PROT_WRITE));
+        if (why) {
+            mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d): refused (errno %d)", addr, (unsigned)len, prot, (unsigned)flags, fd, why);
+            mg_set_errno(why);
+            return G_MAP_FAILED;
+        }
     }
     /* (An image of classes, the app's own or the framework's, asked for at the place it was made for and held: see mg_mmap_art_app.) */
     if (addr && ((mg_addr)addr & (MG_PAGE - 1)) == 0 && !offset && !(flags & (G_MAP_SHARED | G_MAP_FIXED | G_MAP_ANONYMOUS)) && (prot & 7) == (G_PROT_READ | G_PROT_WRITE)) {
@@ -5388,6 +5401,11 @@ static int g_munmap(void *addr, size_t len)
     size_t size = MG_ALIGN_UP(len, MG_PAGE);
     u8 *keep_lo, *keep_hi, *at, *end;
     mg_trace("munmap(%p, %u)", addr, (unsigned)len);
+    /* (An address inside a page, or no length: refused, as Linux refuses it, and nothing is unmapped. It took the whole page away.) */
+    if (((mg_addr)addr & (MG_PAGE - 1)) || !size) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     ahead_settle(addr, size, true);
     lazy_forget(addr, size);
     /* (System calls of code the app wrote there, made the core's, are no longer: mg_patch_code_written.) */
@@ -6017,6 +6035,7 @@ static int g_mprotect(void *addr, size_t len, int prot)
         mg_set_errno(GE_INVAL);
         return -1;
     }
+    if (!size) return 0;               /* (nothing to protect is protected) */
     ahead_settle(addr, size, false);
     lazy_settle(p, size);
     /* (Over an oat view and what lies next to it -- the rest of ART's reservation, a region of its own: each in turn.) */
@@ -6084,6 +6103,10 @@ static int g_mprotect(void *addr, size_t len, int prot)
          * whoever owns it. The app is told it worked.
          */
         static volatile i32 said;
+        if (mg_mem_there(p) == 0) {    /* (nothing at all: ENOMEM, as Linux says) */
+            mg_set_errno(GE_NOMEM);
+            return -1;
+        }
         if (mg_atomic_add(&said, 1) <= 6)
             mg_warn("mprotect(%p, %u, prot %d): not memory this layer gave the app; left as it is", addr, (unsigned)len, prot);
         return 0;
@@ -6936,7 +6959,8 @@ static int g_madvise(void *addr, size_t len, int advice)
     size_t given = 0, kept = 0, failed = 0;
     u64 total = 0, again = 0, go_kept = 0;
     bool say = false, go, closed = false;
-    if ((mg_addr)p & (MG_PAGE - 1)) {
+    /* (Linux's advices are 0 to 4, 8 to 25 and 100, 101: another is no advice.) */
+    if (((mg_addr)p & (MG_PAGE - 1)) || advice < 0 || (advice > 4 && advice < 8) || (advice > 25 && advice != 100 && advice != 101)) {
         mg_set_errno(GE_INVAL);
         return -1;
     }
@@ -7002,18 +7026,55 @@ static int g_madvise(void *addr, size_t len, int advice)
     return 0;
 }
 static int g_mlock(const void *addr, size_t len) { (void)addr; (void)len; return 0; }
+/*
+ * Whether a page of [addr, addr + size) is nobody's: neither the app's (one it unmapped of a mapping it still has the rest of is not) nor
+ * anything else's. msync and mincore say so (ENOMEM), and some code asks them for that alone: libunwind, before it reads a frame, whether
+ * the address is one -- the answer was always yes, and an unwinder that had gone astray read on where nothing was.
+ */
+static bool range_has_hole(const u8 *addr, size_t size)
+{
+    const u8 *p = addr, *end = addr + size;
+    while (p < end) {
+        const region *r;
+        const u8 *next = p + MG_PAGE;
+        bool there = false;
+        mg_lock_acquire(&g_region_lock);
+        r = region_of((u8 *)(uintptr_t)p);
+        if (r) there = !r->live || live_has(r, (size_t)(p - r->base) / MG_PAGE);
+        mg_lock_release(&g_region_lock);
+        if (!r) {
+            const int what = mg_mem_there(p);
+            there = what != 0 && what != 2;
+        }
+        if (!there) return true;
+        p = next;
+    }
+    return false;
+}
+
 /* msync: what was written into a shared file mapping goes to the file now (the mappings' lock let go while it does). */
 static int g_msync(void *addr, size_t len, int flags)
 {
-    (void)flags;
+    const size_t size = MG_ALIGN_UP(len, MG_PAGE);
+    if (((mg_addr)addr & (MG_PAGE - 1)) || (flags & ~7) || (flags & 5) == 5) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     write_back_range(addr, len);
     mg_view_write_out(addr, len);
+    if (range_has_hole((const u8 *)addr, size)) {
+        mg_set_errno(GE_NOMEM);
+        return -1;
+    }
     return 0;
 }
 static int g_mincore(void *addr, size_t len, u8 *vec)
 {
     size_t i, n = MG_ALIGN_UP(len, MG_PAGE) / MG_PAGE;
-    (void)addr;
+    if (((mg_addr)addr & (MG_PAGE - 1)) || range_has_hole((const u8 *)addr, n * MG_PAGE)) {
+        mg_set_errno(((mg_addr)addr & (MG_PAGE - 1)) ? GE_INVAL : GE_NOMEM);
+        return -1;
+    }
     for (i = 0; i < n; i++) vec[i] = 1;
     return 0;
 }

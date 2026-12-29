@@ -364,17 +364,27 @@ static void *g_fopen(const char *path, const char *mode)
     /* (Through libc.so's open, as bionic's fopen opens: an app's hook on __openat sees it. mg_guest_open.) */
     fd = mg_guest_open(path, flags, 0666);
     if (fd < 0) return NULL;
+    /* (Opened to append it stands at the file's end from the start, as bionic's: ftell says how long the file is, which a download that goes
+       on asks. It said 0.) */
+    if (mode[0] == 'a') mg_fd_seek(fd, 0, 2);
     return file_new(fd, r, w);
 }
 
 static void *g_fdopen(int fd, const char *mode)
 {
-    int flags = 0;
+    int flags = 0, how;
     bool r = false, w = false;
     if (!mode || !parse_mode(mode, &flags, &r, &w)) {
         mg_set_errno(GE_INVAL);
         return NULL;
     }
+    /* (Of no descriptor there is no stream, EBADF, nor one of a file for what it was not opened to, EINVAL: bionic's.) */
+    if ((how = mg_fd_mode(fd)) < 0) return NULL;
+    if (how != 2 && how != (flags & 3)) {
+        mg_set_errno(GE_INVAL);
+        return NULL;
+    }
+    if (mode[0] == 'a') mg_fd_seek(fd, 0, 2);
     return file_new(fd, r, w);
 }
 
@@ -513,12 +523,16 @@ static void *g_fmemopen(void *buf, size_t size, const char *mode)
     return fp;
 }
 
+/* tmpfile: a file of no name, as bionic makes it: one of its own in TMPDIR, unlinked at once, and gone with its stream. (It had a name, and stayed.) */
 static void *g_tmpfile(void)
 {
-    static volatile i32 serial;
-    char path[64];
-    snprintf(path, sizeof(path), "/data/local/tmp/tmp%d.%d", (int)mg_time_monotonic_ns(), (int)mg_atomic_add(&serial, 1));
-    return g_fopen(path, "w+");
+    const char *(*getenv_)(const char *) = (const char *(*)(const char *))mg_bionic_find("getenv");
+    const char *dir = getenv_ ? getenv_("TMPDIR") : NULL;
+    char *path = mg_sprintf("%s/tmp.XXXXXXXXXX", dir && *dir ? dir : "/data/local/tmp");
+    const int fd = ((int (*)(char *))mg_bionic_find("mkstemp"))(path);
+    if (fd >= 0) ((int (*)(const char *))mg_bionic_find("unlink"))(path);
+    free(path);
+    return fd < 0 ? NULL : file_new(fd, true, true);
 }
 
 /*

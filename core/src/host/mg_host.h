@@ -139,6 +139,8 @@ MG_HOSTAPI void mg_mem_set_before_system_write(void (MG_HOSTCB *fn)(void *p, siz
  * costs a walk of the mappings.
  */
 MG_HOSTAPI void mg_mem_set_before_system_read(void (MG_HOSTCB *fn)(const void *p, size_t size));
+/* What there is at the page of `p`: 1 memory, with whatever access; 0 nothing; 2 addresses held with no memory (Windows' reserve); -1 where the host cannot say. */
+MG_HOSTAPI int mg_mem_there(const void *p);
 /* Whether the page at `p` is committed, and its access (MG_PROT_*, -1 for any other): false where the host cannot say (POSIX). */
 MG_HOSTAPI bool mg_mem_page_state(const void *p, bool *committed, int *prot);
 /*

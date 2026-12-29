@@ -433,6 +433,10 @@ MG_HOSTCB void mg_signals_check(void);
 bool mg_mmap_writable(void *p, size_t n);
 /* Whether the app may read [p, p + n), as a system call finds out before it reads its argument there: false for EFAULT. */
 bool mg_mmap_readable(const void *p, size_t n);
+/* What mmap refuses a descriptor for (bionic/mg_libc_io.c), an errno; 0: nothing. `shared_write`: a shared mapping that is written. */
+int mg_fd_map_refused(int fd, bool shared_write);
+/* How a file was opened: 0 to read, 1 to write, 2 both; 2 for what is no file; -1 (EBADF) for no descriptor. */
+int mg_fd_mode(int fd);
 /* A fault's signal for the app's own handler (an inline hook's trap, mg_mmap_app_trap): true if one ran and f says where to go on. */
 bool mg_signal_fault(int sig, mg_fault *f);
 /* An undefined instruction in the app's code sent as SIGILL to the app's plain handler (OpenSSL's probes): true if f now

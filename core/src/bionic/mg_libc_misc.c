@@ -483,6 +483,10 @@ static char *g_getenv(const char *name)
 static int g_unsetenv(const char *name)
 {
     int i;
+    if (!name || !*name || strchr(name, '=')) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     mg_lock_acquire(&g_env_lock);
     i = env_find(name, strlen(name));
     if (i >= 0) {
@@ -970,6 +974,11 @@ static int g_prctl(int option, unsigned long a, unsigned long b, unsigned long c
         mg_thread_told(NULL, mg_gthread_self()->name);
     }
     if (option == 16 && a) mg_gthread_told_name(mg_gthread_self(), (char *)(mg_addr)a, 16);                                 /* PR_GET_NAME */
+    /* (Linux's own run from 1 to some seventy, with a few of large numbers: granted. Another is none.) */
+    if (option < 1 || (option > 80 && option < 0x10000)) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     return 0;
 }
 
@@ -1637,6 +1646,10 @@ static int g_getrlimit(int resource, g_rlimit *r)
         mg_set_errno(GE_FAULT);
         return -1;
     }
+    if (resource < 0 || resource > 15) {           /* (RLIM_NLIMITS: 16) */
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     /* RLIMIT_STACK 3, RLIMIT_NOFILE 7; everything else unlimited */
     if (resource == 3) r->cur = r->max = 8u * 1024 * 1024;
     else if (resource == 7) r->cur = r->max = 1024;
@@ -1707,6 +1720,10 @@ static int g_getrusage(int who, void *usage)
 static int g_getpriority(int which, int who)
 {
     mg_gthread *t = mg_gthread_self();
+    if (which < 0 || which > 2) {                  /* (PRIO_PROCESS, PRIO_PGRP, PRIO_USER) */
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     return which != 0 ? 0 : who == 0 || who == mg_gthread_told_tid(t) ? (int)t->nice : mg_gthread_nice_of_tid(who, 0);
 }
 static int g_setpriority(int which, int who, int prio)
@@ -2145,7 +2162,8 @@ static u32 set_rt(gulong set) { return (u32)((u64)set >> 32); }
 static int g_sigaction_fn(int sig, const g_sigaction *act, g_sigaction *old)
 {
     MG_VFORK_CALL();
-    if (sig < 1 || sig > 64) {
+    /* (SIGKILL and SIGSTOP have no handler of anybody's.) */
+    if (sig < 1 || sig > 64 || (act && (sig == 9 || sig == 19))) {
         mg_set_errno(GE_INVAL);
         return -1;
     }
@@ -2778,7 +2796,10 @@ static int g_raise(int sig)
 {
     MG_VFORK_CALL();
     mg_gthread *t;
-    if (sig < 1 || sig > 64) return -1;
+    if (sig < 1 || sig > 64) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     t = mg_gthread_self();
     if (sig_blocked_by(t, sig) && !(g_sigs[sig].handler == 0 && (sig == 6 || sig == 11 || sig == 4 || sig == 7 || sig == 8))) {
         sig_set(&t->sig_pending, &t->sig_pending_rt, sig);
@@ -3717,8 +3738,22 @@ static int g_kill(int pid, int sig)
     int r;
     MG_VFORK_CALL();
     mg_trace("kill(%d, %d)", pid, sig);
+    if (sig < 0 || sig > 64) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     if (pid > 0 && pid != g_getpid()) {
         r = mg_proc_kill(pid, sig);
+        /* (Nobody's: neither a child's, nor that of one of the app's other processes, which live here and end by Java's way. ESRCH, by which a
+           program knows that who it asks after has gone.) */
+        if (!r) {
+            int scope;
+            for (scope = 0; scope < 256 && mg_bionic_process_pid(scope) != pid; scope++) {}
+            if (scope == 256) {
+                mg_set_errno(GE_SRCH);
+                r = -1;
+            }
+        }
         return r < 0 ? -1 : 0;
     }
     if (pid <= 0) {
@@ -3821,6 +3856,11 @@ static int g_daemon(int nochdir, int noclose)
 /* The waits for a child (mg_proc.c; the ARM64 translator's process model in its processes). wait4's rusage says nothing was used. */
 static int g_wait4(int pid, int *status, int options, void *rusage)
 {
+    /* (WNOHANG, WUNTRACED, WCONTINUED, and Linux's __WNOTHREAD, __WALL and __WCLONE.) */
+    if ((unsigned)options & ~(1u | 2u | 8u | 0xE0000000u)) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     if (g_virtual_process) {
         if (rusage) return g_fail_nosys();
         return process_call(MEGLER_PROCESS_WAIT, (u32)pid, (mg_addr)status, (u32)options);
@@ -4016,9 +4056,16 @@ static int g_sigprocmask(int how, const gulong *set, gulong *old)
 }
 static int g_sigemptyset(gulong *set) { *set = 0; return 0; }
 static int g_sigfillset(gulong *set) { *set = (gulong)-1; return 0; }
-static int g_sigaddset(gulong *set, int sig) { if (sig >= 1 && sig <= SIGSET_BITS) *set |= (gulong)1 << (sig - 1); return 0; }
-static int g_sigdelset(gulong *set, int sig) { if (sig >= 1 && sig <= SIGSET_BITS) *set &= ~((gulong)1 << (sig - 1)); return 0; }
-static int g_sigismember(const gulong *set, int sig) { return sig >= 1 && sig <= SIGSET_BITS ? (int)((*set >> (sig - 1)) & 1) : 0; }
+/* (A number that is no signal's of the set: EINVAL, bionic's.) */
+static bool sig_in_set(int sig)
+{
+    if (sig >= 1 && sig <= SIGSET_BITS) return true;
+    mg_set_errno(GE_INVAL);
+    return false;
+}
+static int g_sigaddset(gulong *set, int sig) { if (!sig_in_set(sig)) return -1; *set |= (gulong)1 << (sig - 1); return 0; }
+static int g_sigdelset(gulong *set, int sig) { if (!sig_in_set(sig)) return -1; *set &= ~((gulong)1 << (sig - 1)); return 0; }
+static int g_sigismember(const gulong *set, int sig) { return sig_in_set(sig) ? (int)((*set >> (sig - 1)) & 1) : -1; }
 u64 mg_signals_held_waiting(void)
 {
     const mg_gthread *t = mg_gthread_self();

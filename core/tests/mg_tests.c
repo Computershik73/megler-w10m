@@ -21998,6 +21998,79 @@ static void test_guest_sqlite_said(mg_lib *lib, const char *libdir, const char *
     if (a) CHECK_INT(SQL_CLOSE(lib, a), 0);
 }
 
+/* A folder of the test's with all that is in it, removed (mg_path_list's callback, then the folder itself). */
+static void calls_remove(const char *dir);
+static MG_HOSTCB void calls_remove_one(const char *name, bool is_dir, void *user)
+{
+    char *path = mg_sprintf("%s/%s", (const char *)user, name);
+    if (is_dir) calls_remove(path);
+    else mg_path_remove(path, NULL);
+    free(path);
+}
+static void calls_remove(const char *dir)
+{
+    mg_path_list(dir, calls_remove_one, (void *)(uintptr_t)dir, NULL);
+    mg_path_rmdir(dir, NULL);
+}
+
+static struct {
+    mg_lib *lib;
+    char *out;
+    int room;
+    volatile int n;
+} g_calls;
+
+static MG_HOSTCB void calls_thread(void *arg)
+{
+    (void)arg;
+    g_calls.n = FN(g_calls.lib, int (*)(const char *, char *, int), "t_calls_run")("/data/calls", g_calls.out, g_calls.room);
+}
+
+/*
+ * What the calls of an app's native code answer at their edges (core/tests/guest/t_calls.c), line by line against what Android's own C library
+ * answers on Linux (t_calls.inc, made by tools/linux-calls.sh), but for the lines that are said there to be meant otherwise here.
+ */
+static void test_guest_calls(const char *libdir, const char *scratch)
+{
+    enum { ROOM = 1 << 18 };
+    char *path = mg_sprintf("%s/libt_calls.so", libdir), *dir = mg_sprintf("%s/calls", scratch), *file = mg_sprintf("%s/calls.txt", scratch);
+    char *out = (char *)mg_alloc(ROOM);
+    mg_stat st;
+    mg_lib *lib = mg_path_stat(path, &st, NULL) ? mg_ld_load_file(path) : NULL;
+    mg_thread *t;
+    int n, i;
+    if (!lib || !mg_ld_init(lib)) say("(no libt_calls.so here: it takes the NDK, and what the calls answer at their edges is not asked)");
+    else {
+        say("what the calls answer at their edges, as Android's C library answers on Linux");
+        calls_remove(dir);
+        mg_path_mkdir(dir, NULL);
+        mg_fs_mount("/data/calls", dir);
+        mg_fs_mount("/data/local/tmp", dir);       /* (TMPDIR, which an app has) */
+        /* (On a thread of its own: a call that never comes back is said by the last line there is.) */
+        g_calls.lib = lib;
+        g_calls.out = out;
+        g_calls.room = ROOM;
+        if (getenv("MG_CALLS_SAY")) *(int *)mg_ld_sym(lib, "t_calls_say") = 1;
+        t = mg_thread_start(calls_thread, NULL, (size_t)1 << 20, "calls");
+        CHECK(t != NULL);
+        for (i = 0; t && !g_calls.n && i < 600; i++) mg_sleep_ns(100000000);
+        n = g_calls.n ? g_calls.n : (int)strlen(out);
+        mg_file_write_all(file, out, (size_t)n);
+        CHECK(g_calls.n > 0);
+        if (!g_calls.n) {
+            for (i = n - 1; i > 0 && out[i - 1] != '\n'; i--) {}
+            while (i > 1 && n - i < 200) for (i--; i > 0 && out[i - 1] != '\n'; i--) {}
+            say("  a call did not come back; the last that did: %s", out + i);
+            return;
+        }
+        mg_thread_join(t);
+    }
+    free(path);
+    free(dir);
+    free(file);
+    free(out);
+}
+
 static void test_guest_sqlite(const char *libdir, const char *scratch)
 {
     mg_lib *lib = sql_library(libdir, 0);
@@ -23803,6 +23876,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
             GROUP("text_from_file", test_text_from_file(libdir, scratch));
             GROUP("text_placed", test_text_placed(libdir, scratch));
             GROUP("guest_sqlite", test_guest_sqlite(libdir, scratch));
+            GROUP("guest_calls", test_guest_calls(libdir, scratch));
             GROUP("app", test_app(libdir));
             GROUP("dvm", test_dvm(libdir, scratch, true));
 #if MG_ARCH_ARM32

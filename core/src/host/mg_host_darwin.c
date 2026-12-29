@@ -654,6 +654,13 @@ void mg_mem_set_before_system_write(void (*fn)(void *p, size_t size)) { g_before
  * them so: a block of the heap's read after it was freed -- the core's test "malloc: blocks read after they were freed",
  * which ended the iPad 2's run where this said nothing; mg_mem_commit puts fresh pages where nothing is.
  */
+/* (msync says ENOMEM of a page nobody mapped, and does nothing here to one that is.) */
+int mg_mem_there(const void *p)
+{
+    int r;
+    do r = msync((void *)((uintptr_t)p & ~(uintptr_t)(sysconf(_SC_PAGESIZE) - 1)), 1, MS_ASYNC); while (r != 0 && errno == EINTR);
+    return r == 0 ? 1 : errno == ENOMEM ? 0 : -1;
+}
 bool mg_mem_page_state(const void *p, bool *committed, int *prot)
 {
     vm_address_t at = (vm_address_t)p & ~(vm_address_t)(MG_PAGE - 1);

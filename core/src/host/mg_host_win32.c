@@ -1076,6 +1076,12 @@ size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *u
 static void (*g_before_system_write)(void *p, size_t size);
 void mg_mem_set_before_system_write(void (*fn)(void *p, size_t size)) { g_before_system_write = fn; }
 
+int mg_mem_there(const void *p)
+{
+    MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery(p, &info, sizeof(info)) != sizeof(info)) return 0;     /* (above what a process has) */
+    return info.State == MEM_COMMIT ? 1 : info.State == MEM_RESERVE ? 2 : 0;
+}
 bool mg_mem_page_state(const void *p, bool *committed, int *prot)
 {
     MEMORY_BASIC_INFORMATION info;
