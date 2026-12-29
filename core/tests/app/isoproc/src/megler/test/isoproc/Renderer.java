@@ -11,7 +11,7 @@ import android.util.Log;
 
 /** The isolated service, a process of its own for each instance it is bound as; its binder answers what Main asks. */
 public class Renderer extends Service {
-    static final int BUMP = 1, PID = 2, NATIVE_PID = 3, ISOLATED = 4, THREAD = 5, EXIT = 6, HOLD = 7, THROW = 8, POST_EXIT = 9, STATM = 10, CRASH = 11, MAIN_THROW = 12, NAMED = 13, BUSY = 15, SLOW = 16, BY_PATH = 14, WORK = 17;
+    static final int BUMP = 1, PID = 2, NATIVE_PID = 3, ISOLATED = 4, THREAD = 5, EXIT = 6, HOLD = 7, THROW = 8, POST_EXIT = 9, STATM = 10, CRASH = 11, MAIN_THROW = 12, NAMED = 13, BUSY = 15, SLOW = 16, BY_PATH = 14, WORK = 17, MAIN_EXIT = 18, HANDED = 19;
 
     /** Four threads of its native code that ask Java of its classes without end, and three of Java's own that wait, sleep and, for three seconds, make things: at it when it ends. */
     private static int busy() {
@@ -50,6 +50,18 @@ public class Renderer extends Service {
         android.os.SystemClock.sleep(50);
     }
 
+    /**
+     * The process's main thread as Chromium's are: a thread of Java's with a stack of some megabytes, whose native code calls Java, whose native code _exits. With
+     * `locked` one of those methods holds a lock as it does, the one Main waits for afterwards.
+     */
+    private static void mainExit(final int status, final boolean locked) {
+        final Runnable last = () -> Lib.exitHere(status);
+        final Runnable in = locked ? () -> { synchronized (Renderer.class) { last.run(); } } : last;
+        new Thread(null, () -> Lib.through(in), locked ? "LockedMain" : "ChildMain", 4 << 20).start();
+    }
+    /* A descriptor handed over that the process does nothing with. */
+    private static android.os.ParcelFileDescriptor sHanded;
+
     @Override
     public IBinder onBind(Intent i) {
         Log.i(Main.T, "renderer bound in " + Application.getProcessName() + " isolated=" + Process.isIsolated());
@@ -75,6 +87,17 @@ public class Renderer extends Service {
                     if (how < 2) Lib.crashSoon(how);
                     else new Thread(() -> System.loadLibrary(how == 2 ? "dieonload" : how == 3 ? "dieinctor" : "neverload"), "Loader").start();
                     reply.writeInt(0);
+                    return true;
+                case MAIN_EXIT: mainExit(8, data.readInt() != 0); reply.writeInt(0); return true;
+                case HANDED:
+                    // The end of a channel in a Bundle, as Chromium's browser hands its renderer one, and a thread that reports what it could not do and throws that.
+                    sHanded = data.readBundle(Renderer.class.getClassLoader()).getParcelable("fd");
+                    new Thread(() -> {
+                        final RuntimeException e = new IllegalStateException("isoproc: not started");
+                        if (Log.getStackTraceString(e).isEmpty()) return;
+                        throw e;
+                    }, "Reporter").start();
+                    reply.writeInt(sHanded != null && sHanded.getFileDescriptor().valid() ? 1 : 0);
                     return true;
                 case THROW:
                     // A thread of this process that throws to its end: the process ends with it, as on Android.

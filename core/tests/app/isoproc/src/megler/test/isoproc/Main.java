@@ -172,6 +172,7 @@ public class Main extends Activity {
                             // (No thread of an ended process is one a collection waits for.)
                             for (int i = 0; i < 3; i++) Runtime.getRuntime().gc();
                             Log.i(T, "collected");
+                            Log.i(T, "threads of ended processes " + threads("ChildMain", "LockedMain", "Reporter"));
                             // (Nor has one stopped with what the loading of a library needs.)
                             Slow.load();
                             Log.i(T, "loaded after it: " + Slow.value());
@@ -204,11 +205,86 @@ public class Main extends Activity {
                     told = true;
                     Log.i(T, "crasher " + how + " disconnected; main bump=" + Lib.bump());
                     unbindService(this);
-                    if (how < 4) crasher(how + 1); else poster();
+                    if (how < 4) crasher(how + 1); else mainExit(0);
                 }
             });
         if (!ok) {
             Log.e(T, "crasher: not bound");
+            finish();
+        }
+    }
+
+    /*
+     * Two whose main threads are as Chromium's -- Java's, with a big stack -- and _exit in the middle of Java's code and their native code's: the thread goes with its process, but
+     * where one of the methods it is in holds a lock (1).
+     */
+    private void mainExit(final int locked) {
+        boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "e" + locked, getMainExecutor(),
+            new ServiceConnection() {
+                private boolean told;
+                @Override public void onServiceConnected(ComponentName cn, IBinder b) { call(b, Renderer.MAIN_EXIT, locked); }
+                @Override public void onServiceDisconnected(ComponentName cn) {
+                    if (told) return;
+                    told = true;
+                    Log.i(T, "main-exit " + locked + " disconnected");
+                    unbindService(this);
+                    if (locked == 0) mainExit(1); else handed();
+                }
+            });
+        if (!ok) {
+            Log.e(T, "main-exit: not bound");
+            finish();
+        }
+    }
+    /** The names of the threads the runtime has that begin so, sorted. */
+    private static String threads(String... names) {
+        java.util.TreeSet<String> found = new java.util.TreeSet<>();
+        for (Thread t : Thread.getAllStackTraces().keySet()) for (String n : names) if (t.getName().equals(n)) found.add(n);
+        return found.toString();
+    }
+
+    /*
+     * One that is handed the end of a channel and ends before it has done anything with it, by an exception it has written down first: as Android's kernel closes what a dead process had,
+     * the other end hears it. Chromium's browser waits for that where a renderer could not start, and its page stayed black (Edge, 0.1.0.1040).
+     */
+    private void handed() {
+        final android.os.ParcelFileDescriptor[] ends;
+        try { ends = android.os.ParcelFileDescriptor.createReliableSocketPair(); }
+        catch (java.io.IOException e) { Log.e(T, "no socket pair", e); finish(); return; }
+        final Thread reader = new Thread(() -> {
+            try (java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(ends[0])) { Log.i(T, "the channel's other end hears " + in.read()); }
+            catch (java.io.IOException e) { Log.i(T, "the channel's other end hears " + e); }
+        }, "Reader");
+        boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "h", getMainExecutor(),
+            new ServiceConnection() {
+                private boolean told;
+                @Override public void onServiceConnected(ComponentName cn, IBinder b) {
+                    Parcel d = Parcel.obtain(), r = Parcel.obtain();
+                    try {
+                        Bundle given = new Bundle();
+                        given.putParcelable("fd", ends[1]);
+                        d.writeBundle(given);
+                        b.transact(Renderer.HANDED, d, r, 0);
+                        Log.i(T, "handed " + r.readInt());
+                        ends[1].close();
+                    } catch (Exception e) {
+                        Log.e(T, "handed", e);
+                    } finally {
+                        d.recycle();
+                        r.recycle();
+                    }
+                    reader.start();
+                }
+                @Override public void onServiceDisconnected(ComponentName cn) {
+                    if (told) return;
+                    told = true;
+                    Log.i(T, "handed disconnected");
+                    unbindService(this);
+                    poster();
+                }
+            });
+        if (!ok) {
+            Log.e(T, "handed: not bound");
             finish();
         }
     }
