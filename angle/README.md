@@ -297,3 +297,14 @@ same, and it is gone.)
   `Image::onDestroy`, `e5e5e5e5`). The image lets go of the texture now
   whatever comes of the copy, and one left with neither is an error to whoever
   draws with it.
+- `0015-a-texture-without-storage.patch`: `Texture::setEGLImageTarget` writes
+  the image's size and format down as the texture's before it asks Direct3D for
+  the image's picture. Where Direct3D has none to give -- no memory left -- the
+  app is told so, and goes on with a texture that counts as complete and, if it
+  is an external one, has no storage. The next draw with it read through a null
+  pointer: Chrome on an HP Elite x3 ended so, half a second after a
+  `GL_OUT_OF_MEMORY`. Such a texture is drawn as nothing now, as an unbound one
+  is. An image unit that has one, and a copy out of one, are a
+  `GL_OUT_OF_MEMORY` again. `core/tests/mg_angle_windows.c`
+  (`gl1_without_storage`) draws with an external texture whose image Direct3D
+  refuses on any machine, that of a block-compressed texture.
