@@ -659,6 +659,81 @@ int mg_gfx_windows_check_canvas(const megler_gfx_host* h, void (*line)(const cha
         h->shader_free(h->user, shader); h->canvas_free(h->user, ca); h->canvas_free(h->user, cb);
         h->bitmap_gone(h->user, image.id);
     }
+    // Changing image across separate frame endings, plus draw_canvas under fractional/center-cropped rounded-rectangle clips.
+    {
+        std::vector<uint32_t> pixels(256 * 256, 0xFF203040u), out(40 * 40, 0), ref(40 * 40, 0), srcBuf(16 * 16, 0);
+        void* co = h->canvas_new(h->user, out.data(), 40, 40, 160);
+        void* cr = h->canvas_new(h->user, ref.data(), 40, 40, 160);
+        void* cs = h->canvas_new(h->user, srcBuf.data(), 16, 16, 64);
+        check(co && cr && cs, "  FAIL per-frame changing / rounded draw_canvas fixture could not be created");
+        if (co && cr && cs) {
+            megler_gfx_image anim = {pixels.data(), 256, 256, 1024, 0x7F000003u, 1};
+            const float wholeAnim[] = {0, 0, 256, 256}, cell[] = {4, 4, 20, 20};
+            paint.color = 0xFFFFFFFFu; paint.blend = MEGLER_GFX_BLEND_SRC_OVER; paint.filter_mode = -1; paint.flags = 0;
+            const auto beforeAnim = gfx.counts();
+            bool animOk = true;
+            for (unsigned f = 0; f < 8; ++f) {
+                const uint32_t expectedPx = 0xFF203040u + f * 0x00110905u;
+                std::fill(pixels.begin(), pixels.end(), expectedPx);
+                anim.version = f + 1;
+                h->draw_color(h->user, co, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+                h->draw_bitmap(h->user, co, &anim, wholeAnim, cell, &paint);
+                h->flush(h->user, co);
+                if (out[10 * 40 + 10] != expectedPx) animOk = false;
+            }
+            check(animOk, "  FAIL per-frame changing image ring did not show every frame's version");
+            check(gfx.counts().keptMade == beforeAnim.keptMade + 1 && gfx.counts().uploads == beforeAnim.uploads + 7,
+                  "  FAIL per-frame changing image ring did not keep upload count exact");
+            h->bitmap_gone(h->user, anim.id);
+
+            // Fractional scrolled rounded-rectangle clip + center-cropped fractional destination with draw_canvas vs draw_bitmap.
+            h->draw_color(h->user, cs, 0xFF3080E0u, MEGLER_GFX_BLEND_SRC);
+            paint.color = 0xFFE04060u;
+            h->draw_rect(h->user, cs, 0, 8, 16, 16, &paint, nullptr);
+            const float l = 4.4f, t = 5.6f, r = 35.4f, b = 34.6f, rad = 8.0f, q = 0.5522847f * rad;
+            const float rrPath[] = {
+                MEGLER_GFX_PATH_MOVE, l + rad, t,
+                MEGLER_GFX_PATH_LINE, r - rad, t,
+                MEGLER_GFX_PATH_CUBIC, r - rad + q, t, r, t + rad - q, r, t + rad,
+                MEGLER_GFX_PATH_LINE, r, b - rad,
+                MEGLER_GFX_PATH_CUBIC, r, b - rad + q, r - rad + q, b, r - rad, b,
+                MEGLER_GFX_PATH_LINE, l + rad, b,
+                MEGLER_GFX_PATH_CUBIC, l + rad - q, b, l, b - rad + q, l, b - rad,
+                MEGLER_GFX_PATH_LINE, l, t + rad,
+                MEGLER_GFX_PATH_CUBIC, l, t + rad - q, l + rad - q, t, l + rad, t,
+                MEGLER_GFX_PATH_CLOSE
+            };
+            const float src16[] = {0, 0, 16, 16}, croppedDst[] = {4.4f, -2.35f, 35.4f, 42.55f};
+            paint.color = 0xFFFFFFFFu; paint.flags = MEGLER_GFX_ANTI_ALIAS | MEGLER_GFX_FILTER_BITMAP;
+            h->draw_color(h->user, co, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->save(h->user, co);
+            h->clip_path(h->user, co, rrPath, int(sizeof(rrPath) / sizeof(rrPath[0])), MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+            const auto rbBefore = gfx.counts().readBacks;
+            check(h->draw_canvas(h->user, co, cs, src16, croppedDst, &paint), "  FAIL rounded draw_canvas rejected");
+            check(gfx.counts().readBacks == rbBefore, "  FAIL rounded draw_canvas read its source back");
+            h->restore(h->user, co);
+
+            h->flush(h->user, cs);
+            megler_gfx_image srcImg = {srcBuf.data(), 16, 16, 64, 0x7F000004u, 1};
+            h->draw_color(h->user, cr, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->save(h->user, cr);
+            h->clip_path(h->user, cr, rrPath, int(sizeof(rrPath) / sizeof(rrPath[0])), MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+            h->draw_bitmap(h->user, cr, &srcImg, src16, croppedDst, &paint);
+            h->restore(h->user, cr);
+            h->flush(h->user, co);
+            h->flush(h->user, cr);
+            int maxDiff = 0;
+            for (size_t i = 0; i < out.size(); ++i)
+                for (int s = 0; s < 32; s += 8)
+                    maxDiff = std::max(maxDiff, std::abs(int((out[i] >> s) & 255) - int((ref[i] >> s) & 255)));
+            check(out[5 * 40 + 5] == 0xFFFFFFFFu && out[12 * 40 + 20] == 0xFF3080E0u && out[28 * 40 + 20] == 0xFFE04060u && maxDiff <= 3,
+                  "  FAIL rounded fractional draw_canvas differed from draw_bitmap or missed corners");
+            h->bitmap_gone(h->user, srcImg.id);
+        }
+        if (cs) h->canvas_free(h->user, cs);
+        if (cr) h->canvas_free(h->user, cr);
+        if (co) h->canvas_free(h->user, co);
+    }
     return failed;
 }
 
@@ -1365,6 +1440,35 @@ int mg_gfx_windows_check_video(const megler_gfx_host* h, void (*line)(const char
                       readWindow(shown) && shown[14 * w + 40] == 0xFF00C000u && shown[14 * w + 24] == 0xFFFF0000u && shown[4 * w + 4] == 0xFFFFFFFFu,
                   "a partial video composed straight into the back buffer did not keep the views around and over it");
             gfx.setWindow(window);
+        }
+        // Drawn among the views under a fractional/center-cropped rounded-rectangle clip (inline video card / circular video note):
+        // corners outside the rounded clip stay white, while the video's top and bottom halves draw in place without readbacks.
+        {
+            const float l = 12.4f, t = 6.6f, r = 52.4f, b = 42.6f, rad = 10.0f, q = 0.5522847f * rad;
+            const float rrPath[] = {
+                MEGLER_GFX_PATH_MOVE, l + rad, t,
+                MEGLER_GFX_PATH_LINE, r - rad, t,
+                MEGLER_GFX_PATH_CUBIC, r - rad + q, t, r, t + rad - q, r, t + rad,
+                MEGLER_GFX_PATH_LINE, r, b - rad,
+                MEGLER_GFX_PATH_CUBIC, r, b - rad + q, r - rad + q, b, r - rad, b,
+                MEGLER_GFX_PATH_LINE, l + rad, b,
+                MEGLER_GFX_PATH_CUBIC, l + rad - q, b, l, b - rad + q, l, b - rad,
+                MEGLER_GFX_PATH_LINE, l, t + rad,
+                MEGLER_GFX_PATH_CUBIC, l, t + rad - q, l + rad - q, t, l + rad, t,
+                MEGLER_GFX_PATH_CLOSE
+            };
+            gfx.showVideoFrame(id, blue, 16, 16);
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->save(h->user, cv);
+            h->clip_path(h->user, cv, rrPath, int(sizeof(rrPath) / sizeof(rrPath[0])), MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+            h->draw_texture(h->user, cv, id, 12.4f, 2.25f, 52.4f, 46.95f, 255);
+            h->restore(h->user, cv);
+            check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown),
+                  "a video drawn under a rounded-rectangle clip was not shown");
+            check(shown.size() == size_t(w) * hgt && shown[7 * w + 13] == 0xFFFFFFFFu && shown[7 * w + 51] == 0xFFFFFFFFu &&
+                      shown[41 * w + 13] == 0xFFFFFFFFu && shown[41 * w + 51] == 0xFFFFFFFFu &&
+                      shown[14 * w + 32] == 0xFF0000C0u && shown[34 * w + 32] == 0xFFC0C000u,
+                  "a video drawn under a fractional rounded-rectangle clip did not keep white corners or upright colours");
         }
         h->texture_frame(h->user, id, nullptr, 0, 0);
         h->canvas_free(h->user, cv);
