@@ -8109,8 +8109,9 @@ static int run_gc(void)
             bool room, low = false;
             int k;
             expect_line("I/GcTest: lowered ready", &at, 120);
-            /* (The step pressure's pictures may have taken all the addresses there are before they were collected, as qemu lays the process out: the heap gave to 96 MB for them.) */
-            for (k = 0; k < g_nlines; k++) low = low || strstr(g_lines[k], "art: the heap's growth limit lowered from 192 MB to 96 (a picture found no room") != NULL;
+            /* (The step pressure's pictures may have taken all the addresses there are before they were collected, as qemu lays the process out: the heap gave for them, to 96 MB or twice
+               what it held then.) */
+            for (k = 0; k < g_nlines; k++) low = low || (strstr(g_lines[k], "art: the heap's growth limit lowered from 192 MB to ") && strstr(g_lines[k], "(a picture found no room"));
             if (mg_artvm_routed() && !low) {
                 mg_artvm_heap_low("few addresses, says the test");
                 /* (To 128 MB, or twice what it holds where that is more: four busy threads had it hold 58 to 80 MB.) */
@@ -8126,9 +8127,9 @@ static int run_gc(void)
                 for (tries = 0; tries < 8 && mg_host_reserve_held(NULL); tries++) CHECK(mg_g_malloc_no_room(17u << 10));
                 CHECK(!mg_host_reserve_held(NULL));
                 (void)mg_g_malloc_no_room(17u << 10);
-                /* (At 96 MB already, for the pictures, and holding little, it has nothing to give, and says so.) */
+                /* (Lowered already, for the pictures, and holding little, it has nothing to give, and says so.) */
                 k = wait_line("I/GcTest: lowered ok: ", at, 600);
-                stays = low && k >= 0 && strstr(line_at(k), "lowered ok: it stays 96 MB");
+                stays = low && k >= 0 && strstr(line_at(k), "lowered ok: it stays ");
                 if (!stays) expect_line("(a block of the app's malloc found no room; its footprint", &at, 60);
             }
         }
