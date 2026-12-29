@@ -47,6 +47,7 @@
 #include "../src/bionic/mg_bionic.h"
 #include "../src/bionic/mg_fd.h"
 #include "../src/drivers/mg_agsl.h"
+#include "../src/drivers/mg_agsl_lanes.h"
 #include "../src/drivers/mg_java.h"
 #include "../src/dvm/mg_dvm.h"
 #include "../src/mg_core.h"
@@ -1637,6 +1638,70 @@ static const char *const AGSL_MISC =
     "    if (p.x < 4) return tint.rgb1;\n"
     "    float2x2 q = inverse(float2x2(1, 2, 3, 4));\n    return half4(q[0], q[1]);\n}\n";
 
+/* A rim of light on a rounded button, of the kind YouTube draws (its uniforms' names were in a log): distances, slopes, normals, a light's diffuse and mirrored part and its fall. */
+static const char *const AGSL_RIM =
+    "uniform float2 uHalf;\n uniform float2 uLight;\n uniform float uLightZ;\n uniform float uRadius;\n uniform float uLower;\n uniform float uUpper;\n uniform float uSteep;\n"
+    "uniform float uShine;\n uniform float uDiffuse;\n uniform float uSpecular;\n uniform float uAmbient;\n uniform float uFallStart;\n uniform float uFallEnd;\n uniform float3 uColor;\n"
+    "float sdf(float2 p) {\n    float2 q = abs(p) - uHalf + uRadius;\n    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uRadius;\n}\n"
+    "half4 main(float2 at) {\n"
+    "    float2 p = at - uHalf;\n    float d = -sdf(p);\n    if (d < 0.0) return half4(0.0);\n"
+    "    float2 e = float2(1.0, 0.0);\n    float2 g = float2(sdf(p + e.xy) - sdf(p - e.xy), sdf(p + e.yx) - sdf(p - e.yx));\n"
+    "    float2 dir = g / max(length(g), 0.0001);\n    float flatness = smoothstep(uLower, uUpper, d);\n"
+    "    float3 n = normalize(float3(dir * pow(1.0 - flatness, uSteep), 0.05 + flatness));\n"
+    "    float3 l = normalize(float3(uLight - p, uLightZ));\n    float3 h = normalize(l + float3(0.0, 0.0, 1.0));\n"
+    "    float diffuse = max(dot(n, l), 0.0) * uDiffuse;\n    float shine = pow(max(dot(n, h), 0.0), uShine) * uSpecular;\n"
+    "    float fall = 1.0 - smoothstep(uFallStart, uFallEnd, distance(uLight, p));\n"
+    "    float a = clamp((uAmbient + diffuse + shine) * mix(0.25, 1.0, fall), 0.0, 1.0);\n    return half4(half3(uColor * a), a);\n}\n";
+
+static double rim_sdf(double x, double y, double hw, double hh, double r)
+{
+    const double qx = fabs(x) - hw + r, qy = fabs(y) - hh + r, mx = qx > 0 ? qx : 0, my = qy > 0 ? qy : 0, in = qx > qy ? qx : qy;
+    return sqrt(mx * mx + my * my) + (in < 0 ? in : 0) - r;
+}
+
+static double rim_step(double lo, double hi, double v)
+{
+    double t = (v - lo) / (hi - lo);
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return t * t * (3 - 2 * t);
+}
+
+/* The same in C, and in double precision: its alpha at a point. */
+static double rim_alpha(double atx, double aty, double hw, double hh)
+{
+    const double r = 40, lx = -120, ly = -60, lz = 90, x = atx - hw, y = aty - hh, d = -rim_sdf(x, y, hw, hh, r);
+    double gx, gy, gl, flat, nx, ny, nz, nl, vx, vy, vz, vl, hx, hy, hz, hl, diffuse, shine, fall, a, k;
+    if (d < 0) return 0;
+    gx = rim_sdf(x + 1, y, hw, hh, r) - rim_sdf(x - 1, y, hw, hh, r);
+    gy = rim_sdf(x, y + 1, hw, hh, r) - rim_sdf(x, y - 1, hw, hh, r);
+    gl = sqrt(gx * gx + gy * gy);
+    if (gl < 0.0001) gl = 0.0001;
+    flat = rim_step(1, 9, d);
+    k = pow(1 - flat, 1.5);
+    nx = gx / gl * k;
+    ny = gy / gl * k;
+    nz = 0.05 + flat;
+    nl = sqrt(nx * nx + ny * ny + nz * nz);
+    vx = lx - x;
+    vy = ly - y;
+    vz = lz;
+    vl = sqrt(vx * vx + vy * vy + vz * vz);
+    vx /= vl;
+    vy /= vl;
+    vz /= vl;
+    hx = vx;
+    hy = vy;
+    hz = vz + 1;
+    hl = sqrt(hx * hx + hy * hy + hz * hz);
+    diffuse = (nx * vx + ny * vy + nz * vz) / nl;
+    shine = (nx * hx + ny * hy + nz * hz) / (nl * hl);
+    diffuse = (diffuse > 0 ? diffuse : 0) * 0.35;
+    shine = pow(shine > 0 ? shine : 0, 24) * 0.5;
+    fall = 1 - rim_step(60, 340, sqrt((lx - x) * (lx - x) + (ly - y) * (ly - y)));
+    a = (0.06 + diffuse + shine) * (0.25 + 0.75 * fall);
+    return a < 0 ? 0 : a > 1 ? 1 : a;
+}
+
 static bool agsl_px_near(u32 got, u32 want, int eps)
 {
     int i;
@@ -1646,6 +1711,182 @@ static bool agsl_px_near(u32 got, u32 want, int eps)
     }
     return true;
 }
+
+/*
+ * What AGSL's programs are run with (mg_agsl_lanes.h), L pixels at once, against C's own functions of double precision: how far off they are at most, in units of the last place of a float where the
+ * result has them, or as a difference where it goes through 0. And whole quotients, roots and floors, which a program counts on.
+ */
+static double lanes_off(float got, double want)
+{
+    const float w = (float)want;
+    if (isnan(got) || isnan(w)) return isnan(got) && isnan(w) ? 0 : 1e9;
+    if (isinf(got) || isinf(w)) return got == w ? 0 : 1e9;
+    if (fabsf(w) < FLT_MIN) return fabsf(got) < 2 * FLT_MIN ? 0 : 1e9;
+    return fabs((double)got - want) / ((double)(nextafterf(fabsf(w), FLT_MAX) - fabsf(w)));
+}
+
+static double lanes_worst(void (*f)(float *, const float *), double (*want)(double), double lo, double hi, bool apart, const char *name)
+{
+    double worst = 0;
+    float a[L], o[L];
+    int i, l;
+    for (i = 0; i < 4000; i++) {
+        for (l = 0; l < L; l++) a[l] = (float)(lo + (hi - lo) * ((i * L + l) * 0.6180339887498949 - floor((i * L + l) * 0.6180339887498949)));
+        f(o, a);
+        for (l = 0; l < L; l++) {
+            const double off = apart ? fabs((double)o[l] - want((double)a[l])) : lanes_off(o[l], want((double)a[l]));
+            if (off > worst) worst = off;
+        }
+    }
+    printf("  %s from %g to %g: at most %.3g %s off\n", name, lo, hi, worst, apart ? "" : "units of the last place");
+    return worst;
+}
+
+static double d_invsqrt(double x) { return 1 / sqrt(x); }
+static double d_exp2(double x) { return pow(2, x); }
+static double d_log2(double x) { return log(x) / 0.69314718055994530942; }
+static void f_sin(float *o, const float *a) { lanes_wave(o, a, false); }
+static void f_cos(float *o, const float *a) { lanes_wave(o, a, true); }
+
+static void test_agsl_lanes(void)
+{
+    static const float odd[L] = { 0, -0.0f, 1, -1, 2, 0.5f, -2.5f, 3.99999f, -3.99999f, 1e-20f, 1e20f, 8388607.5f, 8388608, -8388609, 16777217, 1e30f,
+                                  INFINITY, -INFINITY, NAN, 255, 256, -0.99999f, 0.99999f, 1e-7f, -1e-7f, 65535.5f, 100, 10, 7, 3, -7, 0.1f };
+    float a[L], b[L], c[L], o[L], v[4 * L];
+    u32 px[L];
+    int i, j, l, bad;
+    double worst = 0;
+
+    CHECK(lanes_worst(lanes_sqrt, sqrt, 0, 100, false, "sqrt") <= 1.01);
+    CHECK(lanes_worst(lanes_sqrt, sqrt, 0, 1e12, false, "sqrt") <= 1.01);
+    CHECK(lanes_worst(lanes_invsqrt, d_invsqrt, 1e-6, 1e6, false, "1 / sqrt") <= 4);
+    CHECK(lanes_worst(lanes_exp, exp, -86, 88, false, "exp") <= 3);
+    CHECK(lanes_worst(lanes_exp2, d_exp2, -125, 127.9, false, "exp2") <= 3);
+    CHECK(lanes_worst(lanes_log, log, 1e-6, 0.9, false, "log") <= 3);
+    CHECK(lanes_worst(lanes_log, log, 0.9, 1.1, true, "log") <= 2e-7);
+    CHECK(lanes_worst(lanes_log, log, 1.1, 1e9, false, "log") <= 3);
+    CHECK(lanes_worst(lanes_log2, d_log2, 1e-6, 0.9, false, "log2") <= 3);
+    CHECK(lanes_worst(lanes_log2, d_log2, 0.9, 1.1, true, "log2") <= 2e-7);
+    CHECK(lanes_worst(lanes_log2, d_log2, 1.1, 1e9, false, "log2") <= 3);
+    CHECK(lanes_worst(f_sin, sin, -10, 10, true, "sin") <= 3e-7);
+    CHECK(lanes_worst(f_cos, cos, -10, 10, true, "cos") <= 3e-7);
+    CHECK(lanes_worst(f_sin, sin, -8000, 8000, true, "sin") <= 4e-4);
+    CHECK(lanes_worst(f_cos, cos, -8000, 8000, true, "cos") <= 4e-4);
+    CHECK(lanes_worst(f_sin, sin, 1e5, 1e6, true, "sin") <= 1e-6);
+
+    /* A power, as light falls off: a base of 0 to 1 and an exponent of up to 256; as a colour has it. */
+    for (i = 0; i < 3000; i++) {
+        for (l = 0; l < L; l++) {
+            const double t = (i * L + l) * 0.7548776662466927, u = (i * L + l) * 0.5698402909980532;
+            a[l] = (float)(t - floor(t));
+            b[l] = (float)((u - floor(u)) * (i & 1 ? 256 : 4));
+        }
+        lanes_pow(o, a, b);
+        for (l = 0; l < L; l++) {
+            const double off = fabs((double)o[l] - pow((double)a[l], (double)b[l]));
+            if (off > worst) worst = off;
+        }
+    }
+    printf("  pow of 0 to 1 by up to 256: at most %.3g off\n", worst);
+    CHECK(worst < 2e-5);
+    for (l = 0; l < L; l++) a[l] = (float)(l % 4 == 0 ? 0 : l % 4 == 1 ? 1 : l % 4 == 2 ? -2 : 3), b[l] = (float)(l / 4 - 3);
+    lanes_pow(o, a, b);
+    for (l = 0; l < L; l++) CHECK(lanes_off(o[l], (double)powf(a[l], b[l])) <= 8);
+
+    /* Whole quotients and roots are whole; and what is left of a division. */
+    for (bad = 0, i = 1; i <= 2048; i++)
+        for (j = i & 31; j < 2048; j += L) {
+            for (l = 0; l < L; l++) b[l] = (float)i, c[l] = (float)(j + l), a[l] = b[l] * c[l];
+            lanes_div(o, a, b);
+            for (l = 0; l < L; l++) bad += o[l] != c[l];
+        }
+    CHECK(bad == 0);
+    if (bad) printf("  %d whole quotients are none\n", bad);
+    for (bad = 0, i = 0; i < 4096; i += L) {
+        for (l = 0; l < L; l++) c[l] = (float)(i + l), a[l] = c[l] * c[l];
+        lanes_sqrt(o, a);
+        for (l = 0; l < L; l++) bad += o[l] != c[l];
+        lanes_dot(o, a, a, 1);
+        for (l = 0; l < L; l++) b[l] = 2.5f;
+        lanes_mod(o, c, b);
+        for (l = 0; l < L; l++) bad += fabsf(o[l] - fmodf(c[l], 2.5f)) > 1e-3f;
+    }
+    CHECK(bad == 0);
+    for (worst = 0, i = 0; i < 3000; i++) {
+        for (l = 0; l < L; l++) {
+            const double t = (i * L + l) * 0.7548776662466927, u = (i * L + l) * 0.5698402909980532;
+            a[l] = (float)((t - floor(t)) * 2000 - 1000);
+            b[l] = (float)((u - floor(u)) * 20 - 10);
+        }
+        lanes_div(o, a, b);
+        for (l = 0; l < L; l++) {
+            const double off = lanes_off(o[l], (double)a[l] / (double)b[l]);
+            if (off > worst) worst = off;
+        }
+    }
+    printf("  quotients: at most %.3g units of the last place off\n", worst);
+    CHECK(worst <= 2.5);                                         /* (GLSL ES asks for no more) */
+
+    /* The rest as C has it, of odd numbers too. */
+#define SAME1(f, expr) do { f(o, odd); for (bad = 0, l = 0; l < L; l++) { const float x = odd[l], w = (expr); bad += !(o[l] == w || (isnan(o[l]) && isnan(w))); } CHECK(bad == 0); } while (0)
+    SAME1(lanes_floor, floorf(x));
+    SAME1(lanes_ceil, ceilf(x));
+    SAME1(lanes_abs, fabsf(x));
+    SAME1(lanes_neg, -x);
+    SAME1(lanes_sign, x > 0 ? 1.0f : x < 0 ? -1.0f : 0.0f);
+    SAME1(lanes_saturate, x < 0 ? 0.0f : x > 1 ? 1.0f : x);
+    SAME1(lanes_fract, isinf(x) ? NAN : x - floorf(x));
+    for (l = 0; l < L; l++) b[l] = odd[(l * 7 + 3) % L], c[l] = b[l] + 1;
+#define SAME2(f, expr) do { f(o, odd, b); for (bad = 0, l = 0; l < L; l++) { const float x = odd[l], y = b[l], w = (expr); bad += !(o[l] == w || (isnan(o[l]) && isnan(w)) || isnan(x) || isnan(y)); } CHECK(bad == 0); } while (0)
+    SAME2(lanes_add, x + y);
+    SAME2(lanes_sub, x - y);
+    SAME2(lanes_mul, x * y);
+    SAME2(lanes_lt, x < y ? 1.0f : 0.0f);
+    SAME2(lanes_le, x <= y ? 1.0f : 0.0f);
+    SAME2(lanes_min, x < y ? x : y);
+    SAME2(lanes_max, x > y ? x : y);
+    SAME2(lanes_step, y < x ? 0.0f : 1.0f);
+#undef SAME1
+#undef SAME2
+    lanes_clamp(o, odd, b, c);
+    for (bad = 0, l = 0; l < L; l++) bad += !isnan(odd[l]) && !isnan(b[l]) && o[l] != (odd[l] < b[l] ? b[l] : odd[l] > c[l] ? c[l] : odd[l]);
+    CHECK(bad == 0);
+    for (l = 0; l < L; l++) a[l] = 0, b[l] = 1, c[l] = (float)l / 16 - 0.5f;
+    lanes_smoothstep(o, a, b, c);
+    for (bad = 0, l = 0; l < L; l++) {
+        const float t = c[l] < 0 ? 0 : c[l] > 1 ? 1 : c[l];
+        bad += fabsf(o[l] - t * t * (3 - 2 * t)) > 1e-6f;
+    }
+    CHECK(bad == 0 && o[8] == 0 && o[24] == 1);
+    lanes_mix(o, b, a, c);
+    for (bad = 0, l = 0; l < L; l++) bad += fabsf(o[l] - (1 - c[l])) > 1e-6f;
+    CHECK(bad == 0);
+    CHECK(lanes_true(odd) == ~3u);                               /* (0 and -0 are not, no number is) */
+    for (i = 0; i < 32; i++) {
+        const u32 m = 0x9E3779B9u * (u32)(i + 1);
+        lanes_choose(o, b, c, m);
+        for (bad = 0, l = 0; l < L; l++) bad += o[l] != ((m >> l) & 1 ? b[l] : c[l]);
+        CHECK(bad == 0);
+    }
+    /* Colours: no number and less than 0 are 0, no colour is more than its alpha, and any number of pixels is written, and no more. */
+    for (l = 0; l < L; l++) {
+        v[l] = odd[l];
+        v[L + l] = (float)l / 31;
+        v[2 * L + l] = 0.5f;
+        v[3 * L + l] = l == 5 ? NAN : l == 6 ? -1.0f : l == 7 ? 3.0f : (float)l / 31;
+    }
+    for (i = 0; i <= L; i++) {
+        memset(px, 0x5A, sizeof(px));
+        lanes_pixels(px, v, i);
+        for (bad = 0, l = 0; l < L; l++) {
+            const u32 A = lanes_channel(v[3 * L + l], 1);
+            const float hi = (float)A / 255;
+            bad += px[l] != (l < i ? A << 24 | lanes_channel(v[l], hi) << 16 | lanes_channel(v[L + l], hi) << 8 | lanes_channel(v[2 * L + l], hi) : 0x5A5A5A5Au);
+        }
+        CHECK(bad == 0);
+    }
+}
+#undef L
 
 static void test_agsl(void)
 {
@@ -1679,6 +1920,37 @@ static void test_agsl(void)
         for (i = 12; i < 16; i++) CHECK((px[i] & 0xFF) == ((px[i] >> 16) & 0xFF) && (px[i] & 0xFF) <= 0x25);   /* never the grain's grey */
         fill[3] = 0.5f;
         CHECK(mg_agsl_set_floats(s, "fillColor", fill, 4) && mg_agsl_serial(s) != serial);
+        mg_agsl_free(s);
+    }
+
+    /* A rim of light over 587 x 107 pixels, as large as YouTube's largest: every pixel against the same in C; and how long one takes. */
+    s = mg_agsl_new(AGSL_RIM, err, sizeof(err));
+    CHECK(s != NULL);
+    if (s) {
+        const int w = 587, h = 107;
+        float half[2] = { 293.5f, 53.5f }, light[2] = { -120, -60 }, color[3] = { 1, 0.8f, 0.4f };
+        static const struct { const char *name; float v; } one[] = { { "uLightZ", 90 }, { "uRadius", 40 }, { "uLower", 1 }, { "uUpper", 9 }, { "uSteep", 1.5f }, { "uShine", 24 },
+                                                                     { "uDiffuse", 0.35f }, { "uSpecular", 0.5f }, { "uAmbient", 0.06f }, { "uFallStart", 60 }, { "uFallEnd", 340 } };
+        u32 *all = (u32 *)malloc((size_t)w * h * 4);
+        int x, y, bad = 0, lit = 0, k;
+        u64 t0, best = ~(u64)0;
+        CHECK(mg_agsl_set_floats(s, "uHalf", half, 2) && mg_agsl_set_floats(s, "uLight", light, 2) && mg_agsl_set_floats(s, "uColor", color, 3));
+        for (k = 0; k < (int)MG_COUNT(one); k++) CHECK(mg_agsl_set_floats(s, one[k].name, &one[k].v, 1));
+        for (k = 0; all && k < 3; k++) {
+            t0 = mg_time_monotonic_ns();
+            CHECK(mg_agsl_render(s, all, w, h, w * 4, ident));
+            if (mg_time_monotonic_ns() - t0 < best) best = mg_time_monotonic_ns() - t0;
+        }
+        for (y = 0; all && y < h; y++)
+            for (x = 0; x < w; x++) {
+                const double a = rim_alpha(x + 0.5, y + 0.5, 293.5, 53.5);
+                const u32 A = (u32)(a * 255 + 0.5);
+                lit += A > 128;
+                bad += !agsl_px_near(all[y * w + x], A << 24 | A << 16 | (u32)(a * 0.8 * 255 + 0.5) << 8 | (u32)(a * 0.4 * 255 + 0.5), 1);
+            }
+        printf("  a rim of light, %d x %d: %.1f ms, %.0f ns a pixel; %d pixels of it bright, %d not as in C\n", w, h, (double)best / 1e6, (double)best / (w * h), lit, bad);
+        CHECK(bad == 0 && lit > 100);
+        free(all);
         mg_agsl_free(s);
     }
 
@@ -23256,7 +23528,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("unlink_open", test_unlink_open(scratch));
     GROUP("mesa_cache_bound", test_mesa_cache_bound(scratch));
     GROUP("gpu_names", test_gpu_names());
-    GROUP("agsl", test_agsl());
+    GROUP("agsl", (test_agsl_lanes(), test_agsl()));
     GROUP("fd_links", test_fd_links(scratch));
     GROUP("fs_ownership", test_fs_ownership(scratch));
 #if defined(MG_DL_TESTS)
