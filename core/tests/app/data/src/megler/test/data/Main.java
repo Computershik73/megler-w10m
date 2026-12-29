@@ -3987,6 +3987,19 @@ public class Main extends Activity {
                 android.graphics.Canvas c = h.lockCanvas();
                 c.drawColor(0xFF00FF00);
                 h.unlockCanvasAndPost(c);
+                android.graphics.Paint p = new android.graphics.Paint();
+                c = h.lockCanvas();
+                p.setColor(0xFFFFFF00);
+                c.drawRect(30, 30, 34, 34, p);
+                h.unlockCanvasAndPost(c);
+                c = h.lockCanvas(new android.graphics.Rect(34, 30, 38, 34));
+                c.drawColor(0xFF00FFFF);
+                h.unlockCanvasAndPost(c);
+                c = h.lockCanvas(new android.graphics.Rect(30, 34, 34, 38));
+                c.drawColor(0x80000000, android.graphics.PorterDuff.Mode.SRC);
+                h.unlockCanvasAndPost(c);
+                c = h.lockCanvas(new android.graphics.Rect(34, 34, 38, 38));
+                h.unlockCanvasAndPost(c);
             }
             @Override public void surfaceDestroyed(android.view.SurfaceHolder h) {}
         });
@@ -3999,12 +4012,15 @@ public class Main extends Activity {
             android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(60, 60, android.graphics.Bitmap.Config.ARGB_8888);
             root.draw(new android.graphics.Canvas(b));
             int own = b.getPixel(5, 5), frame = b.getPixel(25, 25), past = b.getPixel(50, 50);
+            int step2 = b.getPixel(32, 32), step3 = b.getPixel(36, 32), half = b.getPixel(32, 36);
             surface.setZOrderOnTop(true);
             root.draw(new android.graphics.Canvas(b));
             int over = b.getPixel(5, 5);
-            boolean ok = own == 0xFF0000FF && frame == 0xFF00FF00 && past == 0xFFFF0000 && over == 0xFF00FF00;
+            boolean ok = own == 0xFF0000FF && frame == 0xFF00FF00 && past == 0xFFFF0000 && over == 0xFF00FF00
+                    && step2 == 0xFFFFFF00 && step3 == 0xFF00FFFF && (half & 0x0000FF00) == 0 && ((half >> 16) & 0xFF) > 0x60;
             Log.i("DataTest", "surface-own-draw " + (ok ? "ok" : "FAILED") + " own=" + Integer.toHexString(own) + " frame=" + Integer.toHexString(frame)
-                    + " past=" + Integer.toHexString(past) + " over=" + Integer.toHexString(over));
+                    + " past=" + Integer.toHexString(past) + " over=" + Integer.toHexString(over)
+                    + " step2=" + Integer.toHexString(step2) + " step3=" + Integer.toHexString(step3) + " half=" + Integer.toHexString(half));
             getWindowManager().removeView(root);
             pointer();
         }, 500);

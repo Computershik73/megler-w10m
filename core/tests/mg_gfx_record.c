@@ -604,6 +604,9 @@ static bool record_wrap(megler_gfx_host *gfx, const char *record_file)
     gfx->shader_matrix = r_shader_matrix;
     gfx->shader_free = r_shader_free;
     gfx->image_decode = r_image_decode;
+    gfx->canvas_from = NULL;
+    gfx->canvas_rest = NULL;
+    gfx->canvas_holds = NULL;
     return true;
 }
 
