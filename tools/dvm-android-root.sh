@@ -175,7 +175,10 @@ for f in tzdata tzlookup.xml; do
   cmp -s "$ROOT/core/timezones/$f" "$OUT/usr/share/zoneinfo/$f" || cp --remove-destination "$ROOT/core/timezones/$f" "$OUT/usr/share/zoneinfo/$f"
 done
 ICU="$A9/system/usr/icu/icudt60l.dat"
-if [ -f "$ICU" ]; then "${MEGLER_PYTHON:-python}" "$ROOT/tools/make-timezones.py" icu "$ICU" "$ROOT/core/timezones" "$OUT/usr/icu/icudt60l.dat"
+# (Windows' Python is told the paths as Windows has them. MSYS makes them so by itself, but not where it is to leave the arguments alone, MSYS2_ARG_CONV_EXCL, as the
+# tests' build has it for the compiler's.)
+host_path() { if command -v cygpath > /dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+if [ -f "$ICU" ]; then "${MEGLER_PYTHON:-python}" "$(host_path "$ROOT/tools/make-timezones.py")" icu "$(host_path "$ICU")" "$(host_path "$ROOT/core/timezones")" "$(host_path "$OUT/usr/icu/icudt60l.dat")"
 else echo "  (not there: ${ICU#$ROOT/})"; fi
 # (Each kind of file copied by one cp: a process a file was most of this script's time on Windows.)
 LIBS=0
