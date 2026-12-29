@@ -271,8 +271,12 @@ final class Pictures {
             }
         });
         final java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        final long[] looked = new long[2];                               /* when the last look was, and the longest there was between two */
         final Runnable look = new Runnable() {
             @Override public void run() {
+                final long now = SystemClock.uptimeMillis();
+                if (looked[0] != 0) looked[1] = Math.max(looked[1], now - looked[0]);
+                looked[0] = now;
                 final Bitmap to = Bitmap.createBitmap(14, 9, Bitmap.Config.ARGB_8888);
                 final Rect was = d.copyBounds();
                 d.setBounds(0, 0, 14, 9);
@@ -286,7 +290,9 @@ final class Pictures {
                     final StringBuilder all = new StringBuilder();
                     for (String s : seen) all.append(s).append(' ');
                     dialog.dismiss();
-                    then.accept(b + "; " + all.toString().trim().equals(GIF_FRAMES) + (all.toString().trim().equals(GIF_FRAMES) ? "" : " " + all));
+                    /* (A frame stands for 60 ms: where a look came later than that, one was missed and seen the next time round, or not at all.) */
+                    final boolean right = looked[1] < 55 ? all.toString().trim().equals(GIF_FRAMES) : seen.size() >= 3 && java.util.Arrays.asList(GIF_FRAMES.split(" ")).containsAll(seen);
+                    then.accept(b + "; " + right + (right ? "" : " " + all + "looks " + looked[1] + " ms apart at the most"));
                 }
             }
         };
