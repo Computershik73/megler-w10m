@@ -877,6 +877,35 @@ static void test_big_library(const char *java_dir, const char *scratch)
         mg_path_remove(apk, NULL);
         free(apk);
     }
+    /* The same app without its DEX files: native libraries, and nothing that would load them. */
+    {
+        char *apk = mg_sprintf("%s/no-dex.apk", dir);
+        zip_out z;
+        int ferr = 0;
+        memset(&z, 0, sizeof(z));
+        z.f = mg_file_open(apk, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &ferr);
+        CHECK(z.f != NULL);
+        if (z.f) {
+            for (i = 0; i < names.n; i++) {
+                const mg_zip_entry *e = mg_zip_find(&src, names.names[i]);
+                size_t n = 0;
+                u8 *data;
+                if (!strncmp(names.names[i], "classes", 7)) continue;
+                data = e ? mg_zip_read(&src, e, 64u << 20, &n) : NULL;
+                if (data) zip_add(&z, names.names[i], data, (u32)n);
+                free(data);
+            }
+            zip_end(&z);
+            memset(&info, 0, sizeof(info));
+            if (mg_apk_read_info(apk, &info)) {
+                say("  without its DEX files: %s, %s", info.engine, info.runnable ? "runnable" : info.reason);
+                CHECK(!strcmp(info.engine, "unknown") && !info.runnable && strstr(info.reason, "native libraries but no Java code"));
+                mg_apk_info_free(&info);
+            } else CHECK(false);
+        }
+        mg_path_remove(apk, NULL);
+        free(apk);
+    }
     mg_zip_close(&src);
     mg_path_rmdir(dir, NULL);
 done:
