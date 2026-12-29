@@ -2989,6 +2989,7 @@ static int g_open(const char *path, int flags, int mode)
             return -1;
         }
         if ((flags & G_O_TRUNC) && existed && o->type == OBJ_FILE && mg_mem_file_copies()) mg_mem_file_cut(o);
+        if ((flags & G_O_TRUNC) && existed && o->type == OBJ_FILE && mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, 0, MG_CUT_OFF);
         /* What its watches and its directory's are told (inotify, below): a file made, one emptied by O_TRUNC, the open. */
         if (g_ino_watches) {
             if (o->type == OBJ_FILE && (flags & G_O_CREAT) && !existed) ino_path(g, G_IN_CREATE, 0, false);
@@ -3657,7 +3658,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
             i64 end = positioned ? (i64)offset + r : mg_file_seek(o->file, 0, 1, &err);
             if (end >= r) {
                 mg_mem_file_written(o, (u64)(end - r), buf, (size_t)r);
-                if (mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, o->path, (u64)(end - r), (size_t)r);
+                if (mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, (u64)(end - r), (u64)r);
             }
         }
         if (r > 0 && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
@@ -3902,7 +3903,6 @@ i32 mg_fd_held_pwrite(void *held, const void *buf, u32 n, u64 offset)
     if (o->type != OBJ_FILE) return obj_write(o, buf, n, true, offset);
     r = mg_file_pwrite(o->file, buf, n, offset, &err);
     if (r < 0) mg_set_errno(mg_errno_of(err));
-    else if (r > 0 && mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, o->path, offset, (size_t)r);
     return (i32)r;
 }
 i32 mg_fd_held_pread(void *held, void *buf, u32 n, u64 offset)
@@ -4468,6 +4468,7 @@ static int g_ftruncate64(int fd, i64 size)
     } else {
         r = 0;
         if (mg_mem_file_copies()) mg_mem_file_cut(o);
+        if (mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, (u64)size, MG_CUT_OFF);
     }
     if (!r && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
     fd_put(o);

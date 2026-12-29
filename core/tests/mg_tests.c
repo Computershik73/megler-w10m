@@ -6640,13 +6640,14 @@ static void test_mmap_view_written(const char *scratch)
     write_fn write_ = (write_fn)mg_bionic_find("write");
     lseek_fn lseek_ = (lseek_fn)mg_bionic_find("lseek");
     close_fn close_ = (close_fn)mg_bionic_find("close");
+    int (*ftruncate_)(int, goff) = (int (*)(int, goff))mg_bionic_find("ftruncate");
     static const char *const k_name[2] = { "/view-written/one.bin", "/view-written/two.bin" };
     u8 *data = (u8 *)mg_alloc(PAGES * PAGE), *all = NULL, *part = NULL, *again = NULL, *own = NULL, *q;
     int rd[2] = { -1, -1 }, wr[2] = { -1, -1 }, i;
     u32 n;
     say("mmap: what is written to a file is seen in the views of it");
-    CHECK(mmap_ && munmap_ && open_ && pwrite_ && write_ && lseek_ && close_);
-    if (!mmap_ || !munmap_ || !open_ || !pwrite_ || !write_ || !lseek_ || !close_) goto out;
+    CHECK(mmap_ && munmap_ && open_ && pwrite_ && write_ && lseek_ && close_ && ftruncate_);
+    if (!mmap_ || !munmap_ || !open_ || !pwrite_ || !write_ || !lseek_ || !close_ || !ftruncate_) goto out;
     mg_mmap_set_views_stale(1);
     mg_fs_mount("/view-written", scratch);
     for (i = 0; i < 2; i++) {
@@ -6686,10 +6687,30 @@ static void test_mmap_view_written(const char *scratch)
     n = mg_mmap_views_read_again();
     CHECK(pwrite_(wr[0], "l", 1, 9 * PAGE) == 1 && again[9 * PAGE] == 'l' && mg_mmap_views_read_again() == n + 1);
     CHECK(pwrite_(wr[1], "m", 1, 9 * PAGE) == 1 && q[9 * PAGE] == 'm' && mg_mmap_views_read_again() == n + 2);
+    /* By the file's other name, as an app's data has two. */
+    mg_fs_mount("/view-written-too", scratch);
+    i = open_("/view-written-too/two.bin", 02, 0);
+    n = mg_mmap_views_read_again();
+    CHECK(i >= 0 && pwrite_(i, "p", 1, 11 * PAGE) == 1 && q[11 * PAGE] == 'p' && mg_mmap_views_read_again() == n + 1);
+    if (i >= 0) close_(i);
+    /* Cut short, and grown again: what was there is gone. */
+    n = mg_mmap_views_read_again();
+    CHECK(ftruncate_(wr[1], 9 * PAGE) == 0 && ftruncate_(wr[1], PAGES * PAGE) == 0 && q[9 * PAGE] == 0 && q[11 * PAGE] == 0 && q[3 * PAGE] == 'k' && mg_mmap_views_read_again() == n + 1);
     /* Given back: nothing to read again. */
     CHECK(munmap_(again, PAGES * PAGE) == 0 && munmap_(part, 4 * PAGE) == 0 && munmap_(q, PAGES * PAGE) == 0 && munmap_(own, PAGES * PAGE) == 0);
     n = mg_mmap_views_read_again();
     CHECK(pwrite_(wr[0], "n", 1, 17 * PAGE) == 1 && pwrite_(wr[1], "o", 1, 0) == 1 && mg_mmap_views_read_again() == n);
+    /* But the next view is read anew, whole: the host may have kept the pages of the last. One of a file that was never written so is not. */
+    q = (u8 *)mmap_(NULL, PAGES * PAGE, READ, SHARED, rd[1], 0);
+    CHECK(q && q != (u8 *)(mg_addr)-1 && q[0] == 'o' && mg_mmap_views_read_again() == n + 1);
+    if (q && q != (u8 *)(mg_addr)-1) CHECK(munmap_(q, PAGES * PAGE) == 0);
+    i = open_("/view-written/three.bin", 02 | 0100 | 01000, 0600);
+    CHECK(i >= 0 && write_(i, data, PAGE) == PAGE);
+    n = mg_mmap_views_read_again();
+    q = (u8 *)mmap_(NULL, PAGE, READ, SHARED, i, 0);
+    CHECK(q && q != (u8 *)(mg_addr)-1 && q[0] == 0 && mg_mmap_views_read_again() == n);
+    if (q && q != (u8 *)(mg_addr)-1) CHECK(munmap_(q, PAGE) == 0);
+    if (i >= 0) close_(i);
 out:
     for (i = 0; i < 2; i++) {
         if (rd[i] >= 0) close_(rd[i]);

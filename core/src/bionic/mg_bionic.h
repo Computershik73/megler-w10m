@@ -760,7 +760,8 @@ void mg_mem_file_written(void *file, u64 at, const void *buf, size_t n);
 /* ... and, on QNX, into the views of it, whose pages do not show it by themselves there: whether a file of that number may have one, and `n` bytes written to it at `at`. (The tests: any host as QNX is, or
    as it is itself (-1), and how often pages were read again.) */
 bool mg_mem_file_viewed(u32 ino);
-void mg_mem_views_written(u32 ino, const char *path, u64 at, size_t n);
+void mg_mem_views_written(u32 ino, u64 at, u64 n);
+#define MG_CUT_OFF ((u64)1 << 40)              /* (what a file has no more from its new end on) */
 void mg_mmap_set_views_stale(int on);
 u32 mg_mmap_views_read_again(void);
 /* The file cut, or grown (ftruncate, an open with O_TRUNC): a mapping of it nobody wrote into since is to be written back all the same. */

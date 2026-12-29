@@ -2433,12 +2433,18 @@ static region *region_still(const region *r, u32 serial)
 /*
  * The views of files opened to be read (mg_fd_file_map), by their files' numbers, where a page of a view that was read once does not show what is written to the file later through another descriptor. On
  * Linux and Windows it does, the view's pages being the file's own, and none is noted here; on QNX it does not, until msync with MS_INVALIDATE has it read again (Alex Nguyen saw it on a BlackBerry
- * Classic; probe/mapview.c of megler-bb10). Under the mappings' lock. By number and path, not by a descriptor held for each: an app has some hundred views, of its APKs, libraries and fonts.
+ * Classic; probe/mapview.c of megler-bb10). Under the mappings' lock. By number alone, not by a descriptor held for each: an app has some hundred views, of its APKs, libraries and fonts. (Nor by the name
+ * a file was opened by: an app's data has two, /data/data/<package> and /data/user/0/<package>. Two files of one number, a hash of 32 bits, would have some pages read again that need not be.)
+ *
+ * The pages stay as they are after the view that brought them, too, as long as anything of the file is mapped (view_keep, host/mg_host_posix.c): so a file that is written once it has been mapped here is
+ * noted, and all of the next view of it read again.
  */
 static region **g_viewed;
 static u32 *g_viewed_ino;
 static volatile i32 g_nviewed, g_views_stale = -1, g_views_read_again;
 static int g_viewed_room;
+static u32 g_view_written[128];                /* the files written so, by their numbers; the first g_nview_written, or the last 128 of more */
+static u32 g_nview_written;
 
 static bool views_stale(void)
 {
@@ -2448,6 +2454,14 @@ static bool views_stale(void)
 
 void mg_mmap_set_views_stale(int on) { g_views_stale = on; }
 u32 mg_mmap_views_read_again(void) { return (u32)g_views_read_again; }
+
+static bool view_written(u32 ino)
+{
+    u32 i;
+    for (i = 0; i < g_nview_written && i < MG_COUNT(g_view_written); i++)
+        if (g_view_written[i] == ino) return true;
+    return false;
+}
 
 static void viewed_add(region *r)
 {
@@ -2459,6 +2473,10 @@ static void viewed_add(region *r)
     }
     g_viewed[g_nviewed] = r;
     g_viewed_ino[g_nviewed++] = r->path_ino;
+    if (view_written(r->path_ino)) {
+        mg_mem_view_again(r->base, r->size);
+        mg_atomic_add(&g_views_read_again, 1);
+    }
 }
 
 static void viewed_drop(const region *r)
@@ -2474,21 +2492,19 @@ static void viewed_drop(const region *r)
         }
 }
 
-/* Whether a file of that number may have such a view: asked at each write. */
-bool mg_mem_file_viewed(u32 ino) { return g_nviewed > 0 && g_mapped_inos[ino & 4095]; }
+/* Whether a file of that number may have such a view, or have had one: asked at each write. */
+bool mg_mem_file_viewed(u32 ino) { return g_mapped_inos[ino & 4095] && views_stale(); }
 
-/* `n` bytes written to the file of `path` at `at`, through a descriptor: the pages of its views that have some of them are read again. */
-void mg_mem_views_written(u32 ino, const char *path, u64 at, size_t n)
+/* `n` bytes of the file `ino` are others from `at` on: noted, and the pages of its views that have some of them read again. Under the lock. */
+static void views_again(u32 ino, u64 at, u64 n)
 {
     i32 i;
-    if (!n || !path) return;
-    /* (Small writes may be held back before they go into the file: mg_host_posix.c.) */
-    mg_files_settle();
-    mg_lock_acquire(&g_region_lock);
+    if (!view_written(ino)) g_view_written[g_nview_written++ % MG_COUNT(g_view_written)] = ino;
     for (i = 0; i < g_nviewed; i++) {
         const region *r;
         u64 lo, hi;
-        if (g_viewed_ino[i] != ino || strcmp((r = g_viewed[i])->path, path) != 0) continue;
+        if (g_viewed_ino[i] != ino) continue;
+        r = g_viewed[i];
         lo = at > r->path_offset ? at - r->path_offset : 0;
         hi = at + n > r->path_offset ? at + n - r->path_offset : 0;
         if (hi > r->size) hi = r->size;
@@ -2498,6 +2514,23 @@ void mg_mem_views_written(u32 ino, const char *path, u64 at, size_t n)
         mg_mem_view_again(r->base + (size_t)lo, (size_t)(hi - lo));
         mg_atomic_add(&g_views_read_again, 1);
     }
+}
+
+/* `n` bytes written to the file `ino` at `at` through a descriptor, or cut off there (n: as many as there may have been). */
+void mg_mem_views_written(u32 ino, u64 at, u64 n)
+{
+    bool any = false;
+    i32 i;
+    if (!n) return;
+    /* (Small writes may be held back before they go into the file, mg_host_posix.c: they go first, where there is a view to read them.) */
+    mg_lock_acquire(&g_region_lock);
+    for (i = 0; i < g_nviewed && !any; i++) any = g_viewed_ino[i] == ino;
+    if (!any) views_again(ino, at, n);
+    mg_lock_release(&g_region_lock);
+    if (!any) return;
+    mg_files_settle();
+    mg_lock_acquire(&g_region_lock);
+    views_again(ino, at, n);
     mg_lock_release(&g_region_lock);
 }
 
@@ -2545,7 +2578,7 @@ static bool write_back_out(region *r, u32 serial, size_t from, size_t size, u64 
     void *file = NULL;
     u64 file_offset = 0;
     size_t end = 0, at;
-    bool done = true;
+    bool done = true, views;
 #define WRITE_BACK_REGIONS_LOCK() (!deadline ? (mg_lock_acquire(&g_region_lock), true) : write_back_regions_by(deadline))
     if (!WRITE_BACK_REGIONS_LOCK()) return false;
     if (region_still(r, serial) && r->file && r->write_back && from < r->file_bytes) {
@@ -2600,13 +2633,17 @@ static bool write_back_out(region *r, u32 serial, size_t from, size_t size, u64 
                 written = false;
                 continue;
             }
-            if (g_file_copies <= 1) continue;
+            /* (Its views, too; not at the app's end, where nobody reads them any more and a held write may not be waited for.) */
+            views = !deadline && mg_mem_file_viewed((u32)mg_fd_held_key(file));
+            if (g_file_copies <= 1 && !views) continue;
+            if (views) mg_files_settle();
             /* The file's other mappings are given the bytes as a write through a descriptor gives them: memory alone, under the lock. */
             if (!WRITE_BACK_REGIONS_LOCK()) {
                 done = false;
                 continue;
             }
-            copies_written(region_still(r, serial), file, file_offset + a, g_page_copy + (a - at), b - a);
+            if (g_file_copies > 1) copies_written(region_still(r, serial), file, file_offset + a, g_page_copy + (a - at), b - a);
+            if (views) views_again((u32)mg_fd_held_key(file), file_offset + a, b - a);
             mg_lock_release(&g_region_lock);
         }
         /* (Of the copy, which the file has now: what the app writes meanwhile is another sum the next time.) */
