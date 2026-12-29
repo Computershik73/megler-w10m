@@ -146,9 +146,23 @@ final class Posted {
             }
         }, 700);
     }
+    private static int sTries;
+    private static boolean frameAwaited() {
+        try {
+            java.lang.reflect.Method m = Class.forName("megler.ViewRoot").getDeclaredMethod("awaitsFrame");
+            m.setAccessible(true);
+            return (Boolean) m.invoke(null);
+        } catch (ReflectiveOperationException e) { return false; }
+    }
     /** While a layout is asked for: what is posted after it was asked sees it done; what had been posted before, does not. */
     private static void changed(StringBuilder bad, Dialog d, LinearLayout page, TextView text, List<String> heard) {
         final Handler main = new Handler(Looper.getMainLooper());
+        /* (Where a frame is on its way already, for something that still moves, the first message is behind its barrier and comes after the layout, as on Android: not now, then.) */
+        if (frameAwaited() && ++sTries < 100) {
+            main.postDelayed(() -> changed(bad, d, page, text, heard), 10);
+            return;
+        }
+        if (sTries > 0) Log.i("DataTest", NAME + ": a frame was on its way " + sTries + " times");
         final int one = text.getHeight();
         final TextView added = new TextView(page.getContext());
         added.setText("more");
