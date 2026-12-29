@@ -2282,6 +2282,7 @@ static void ino_destroy(struct gobj *o);
 
 #define MAX_FDS MG_MAX_FDS
 static gobj *g_fds[MAX_FDS];
+static int g_fds_end = 3;                          /* past the highest descriptor there has been: who looks at all of them stops there */
 /* Each descriptor's fdsan owner tag (android_fdsan_exchange_owner_tag, below g_close), 0 for none. */
 static u64 g_fd_tags[MAX_FDS];
 static u8 g_cloexec[MAX_FDS];
@@ -2301,7 +2302,7 @@ static u32 file_ino(const char *host_path);
 
 void mg_fd_fork_child(void)
 {
-    for (int fd = 0; fd < MAX_FDS; ++fd) {
+    for (int fd = 0; fd < g_fds_end; ++fd) {
         const gobj *o = g_fds[fd];
         if (!o || o->type == OBJ_FILE || o->type == OBJ_LOG || o->type == OBJ_NULL || o->type == OBJ_RANDOM) continue;
         /* Keep the descriptor number reserved. The child may close it or overwrite it. */
@@ -2583,6 +2584,7 @@ static int fd_alloc_locked(gobj *o, int at_least)
         if (!g_fds[fd] && !g_fork_fd_unavailable[fd]) {
             int scope = mg_ld_scope();
             g_fds[fd] = o;
+            if (fd >= g_fds_end) g_fds_end = fd + 1;
             g_cloexec[fd] = 0;
             g_fd_process[fd] = scope > 0 && scope < 256 && mg_bionic_process_pid(scope) ? (u8)scope : 0;
             fd_made(fd);
@@ -3142,7 +3144,7 @@ static bool fd_live_locked(const gobj *o, int *dead)
     int fd;
     *dead = -1;
     if (o->type != OBJ_EXT) return true;
-    for (fd = 0; fd < MAX_FDS; fd++) {
+    for (fd = 0; fd < g_fds_end; fd++) {
         if (g_fds[fd] != o) continue;
         if (!mg_bionic_scope_ended(g_fd_process[fd])) return true;
         *dead = fd;
@@ -3390,7 +3392,7 @@ void mg_fd_fork_inherit(bool on)
     int fd;
     io_init();
     mg_lock_acquire(&g_io_lock);
-    for (fd = 0; fd < MAX_FDS; fd++) {
+    for (fd = 0; fd < g_fds_end; fd++) {
         gobj *o = g_fds[fd];
         if (!o) continue;
         if (o->file) mg_file_set_inherit(o->file, on);
@@ -3404,7 +3406,7 @@ void mg_fd_close_cloexec(void)
 {
     int fd;
     io_init();
-    for (fd = 0; fd < MAX_FDS; fd++)
+    for (fd = 0; fd < g_fds_end; fd++)
         if (g_fds[fd] && g_cloexec[fd]) g_close(fd);
 }
 
@@ -3412,7 +3414,7 @@ void mg_fd_close_cloexec(void)
 static int pipe_descriptions(gobj **out, int max)
 {
     int fd, i, n = 0;
-    for (fd = 0; fd < MAX_FDS && n < max; fd++) {
+    for (fd = 0; fd < g_fds_end && n < max; fd++) {
         gobj *o = g_fds[fd];
         if (!o || !o->pipe || (o->type != OBJ_PIPE_R && o->type != OBJ_PIPE_W)) continue;
         for (i = 0; i < n && out[i] != o; i++) { }
@@ -3467,7 +3469,7 @@ void mg_fd_fork_pipes(int child)
         pipe_unlock(p);
     }
     /* And each eventfd: its counter moved into memory the copies share (a parent and its child signal each other so). */
-    for (k = 0; k < MAX_FDS; k++) {
+    for (k = 0; k < g_fds_end; k++) {
         gobj *o = g_fds[k];
         if (!o || o->type != OBJ_EVENT) continue;
         if (!o->ev) {
@@ -3504,7 +3506,7 @@ void mg_fd_pipes_forget(int slot)
         pipe_unlock(p);
         wake_for(seen[i]);
     }
-    for (i = 0; i < MAX_FDS; i++)
+    for (i = 0; i < g_fds_end; i++)
         if (g_fds[i] && g_fds[i]->type == OBJ_EVENT && g_fds[i]->ev) g_fds[i]->ev->open[slot] = 0;
     mg_lock_release(&g_io_lock);
 }
@@ -3927,7 +3929,7 @@ int mg_fd_close_process(int ld_scope, int *left)
     if (ld_scope <= 0 || ld_scope >= 256) return 0;
     io_init();
     mg_atomic_xchg(&g_fd_processes_ended, 1);        /* (before the look: a live process's close after it looks too, g_close) */
-    for (fd = 3; fd < MAX_FDS; fd++) {
+    for (fd = 3; fd < g_fds_end; fd++) {
         bool its, shared;
         int dead;
         mg_lock_acquire(&g_io_lock);
@@ -4718,7 +4720,7 @@ static u32 ino_of_key(u32 key)
 static int ino_open(u32 ino)
 {
     int i, n = 0;
-    for (i = 0; i < MAX_FDS; i++) {
+    for (i = 0; i < g_fds_end; i++) {
         if (g_fds[i] && g_fds[i]->type == OBJ_FILE && g_fds[i]->ino == ino) n++;
     }
     return n;
@@ -4785,7 +4787,7 @@ bool mg_fs_host_file_open(const char *host_path)
 static void ino_nameless(u32 ino)
 {
     int i;
-    for (i = 0; i < MAX_FDS; i++)
+    for (i = 0; i < g_fds_end; i++)
         if (g_fds[i] && g_fds[i]->type == OBJ_FILE && g_fds[i]->ino == ino) g_fds[i]->nameless = true;
 }
 
@@ -6129,7 +6131,7 @@ static g_dir *g_opendir_listed(const char *path)
             d->fd = -1;
             dir_add(".", true, d);
             dir_add("..", true, d);
-            for (k = 0; k < MAX_FDS; k++) {
+            for (k = 0; k < g_fds_end; k++) {
                 bool open_now;
                 mg_lock_acquire(&g_io_lock);
                 open_now = g_fds[k] != NULL;
@@ -7679,6 +7681,7 @@ static int dup_to(int fd, int nfd, int flags)
     mg_lock_acquire(&g_io_lock);
     old = g_fds[nfd];
     g_fds[nfd] = o;
+    if (nfd >= g_fds_end) g_fds_end = nfd + 1;
     g_fork_fd_unavailable[nfd] = 0;
     g_cloexec[nfd] = (flags & G_O_CLOEXEC) != 0;
     {
@@ -7723,7 +7726,7 @@ static void db_locked(gobj *o, const void *ret, const void *flock)
     if (!lib) return;
     mg_lock_acquire(&g_io_lock);
     o->locker = lib;
-    for (i = 0; i < MAX_FDS && !other; i++) {
+    for (i = 0; i < (u32)g_fds_end && !other; i++) {
         const gobj *x = g_fds[i];
         if (x && x != o && x->type == OBJ_FILE && x->ino == o->ino && x->locker && x->locker != lib) other = x->locker;
     }
@@ -8751,7 +8754,7 @@ static int g_fchmod(int fd, int mode)
 static bool flock_stopped(const gobj *o, int kind)
 {
     int i;
-    for (i = 0; i < MAX_FDS; i++) {
+    for (i = 0; i < g_fds_end; i++) {
         const gobj *x = g_fds[i];
         if (!x || x == o || !x->flock || x->type != o->type) continue;
         if (x->flock != 2 && kind != 2) continue;
