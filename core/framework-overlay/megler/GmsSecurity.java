@@ -27,7 +27,6 @@ package megler;
 import android.content.Context;
 import java.security.Provider;
 import java.security.Security;
-import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
@@ -116,21 +115,21 @@ final class GmsSecurity {
         @Override public Service getService(String type, String algorithm) {
             final Service s = phones != null ? phones.getService(type, algorithm) : null;
             if (s != null) return s;
-            /* (The process's, and the app's: of the next in the list.) */
-            if ("SSLContext".equals(type) && "Default".equals(algorithm)) return null;
+            /* (The process's, and the app's: of the next in the list. And beside the phone's own theirs has TLS 1.3 alone: each app that had asked for it loaded all of theirs for the first
+               TrustManagerFactory, which the phone's Conscrypt leaves to the provider behind it.) */
+            if ("SSLContext".equals(type) ? "Default".equals(algorithm) : phones != null) return null;
             final Provider p = theirs();
             return p != null ? p.getService(type, algorithm) : meanwhile != null && meanwhile != phones ? meanwhile.getService(type, algorithm) : null;
         }
         @Override public Set<Service> getServices() {
-            final Set<Service> all = new LinkedHashSet<>();
-            if (phones != null) all.addAll(phones.getServices());
+            /* (Each new SecureRandom looks through them.) */
+            if (phones != null) return phones.getServices();
             final Provider p = theirs();
-            if (p != null) for (Service s : p.getServices()) if (phones == null || phones.getService(s.getType(), s.getAlgorithm()) == null) all.add(s);
-            return all;
+            return p != null ? p.getServices() : meanwhile != null ? meanwhile.getServices() : super.getServices();
         }
         @Override public String getProperty(String key) {
             final String v = super.getProperty(key);
-            final Provider p = v != null || key.startsWith("Provider.") ? null : theirs();
+            final Provider p = v != null || phones != null || key.startsWith("Provider.") ? null : theirs();
             return p != null ? p.getProperty(key) : v;
         }
     }
