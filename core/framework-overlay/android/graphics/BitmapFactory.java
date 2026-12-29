@@ -11,6 +11,7 @@
 // And in what a picture says beside its pixels: a compiled nine-patch's parts, padding and insets go with the bitmap (NinePatch.Parts), scaled as
 // the picture is; the padding asked for is given; a bitmap has the density its options say; decodeResourceStream scales by the value's density.
 // And in the picture's alpha, which is its header's: a photograph has none, and an app that keeps it again makes a JPEG of it, not a PNG.
+// And in a gray picture asked for as ALPHA_8, which is the mask its light parts are (gray, masked).
 package android.graphics;
 
 import java.io.InputStream;
@@ -42,6 +43,43 @@ public class BitmapFactory {
        alpha when the app asks for that, as Android's decoder gives it (its bytes then count two a pixel). */
     static Bitmap.Config configOf(Options o, boolean alpha) {
         return o != null && o.inPreferredConfig == Bitmap.Config.RGB_565 && !alpha ? Bitmap.Config.RGB_565 : Bitmap.Config.ARGB_8888;
+    }
+    /*
+     * Whether a picture is gray alone, by its header: a PNG of nothing but gray with no colour named transparent, a JPEG of one component.
+     * Where an app asks for ALPHA_8 Android decodes such a one into just that, its brightness the bitmap's alpha (BitmapFactory.cpp takes kGray_8 for
+     * kAlpha_8), and any other picture as if nothing had been asked. WhatsApp keeps the icons of its bars and buttons so (ic_home_tab_chats_filled_alpha8
+     * and 41 more, PNGs of 4 and 8 bits of gray) and colours them with a SRC_IN filter: given as the opaque gray pictures they are, each was a square
+     * of that colour (a BlackBerry Passport, 0.1.0.78).
+     */
+    static boolean gray(byte[] d, int o, int length) {
+        final int end = Math.min(d.length, o + length);
+        if (end - o > 33 && (d[o] & 255) == 0x89 && d[o + 1] == 'P') {
+            if (d[o + 25] != 0) return false;
+            for (int p = o + 8; p + 8 <= end; ) {
+                final int n = (d[p] & 255) << 24 | (d[p + 1] & 255) << 16 | (d[p + 2] & 255) << 8 | d[p + 3] & 255;
+                if (d[p + 4] == 't' && d[p + 5] == 'R') return false;
+                if (d[p + 4] == 'I' && d[p + 5] == 'D' || n < 0 || n > end - p - 12) break;
+                p += 12 + n;
+            }
+            return true;
+        }
+        if (end - o > 4 && (d[o] & 255) == 0xFF && (d[o + 1] & 255) == 0xD8)
+            for (int p = o + 2; p + 10 <= end && (d[p] & 255) == 0xFF; ) {
+                final int m = d[p + 1] & 255;
+                if (m == 0xFF) { p++; continue; }
+                if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) return d[p + 9] == 1;
+                p += 2 + ((d[p + 2] & 255) << 8 | d[p + 3] & 255);
+            }
+        return false;
+    }
+    /* A decoded gray picture made that mask: its brightness its alpha, and no colour. */
+    private static void masked(long n, int w, int h) {
+        final int[] row = new int[w];
+        for (int y = 0; y < h; y++) {
+            megler.Gfx.bmPixels(n, row, 0, w, 0, y, w, 1, false);
+            for (int x = 0; x < w; x++) row[x] <<= 24;
+            megler.Gfx.bmPixels(n, row, 0, w, 0, y, w, 1, true);
+        }
     }
     /* The bitmap a decode goes into (Options.inBitmap), as Android takes it: a recycled one refused, an immutable one passed
        over (said once) for a new bitmap. */
@@ -96,9 +134,10 @@ public class BitmapFactory {
         int sample = o != null && o.inSampleSize > 1 ? Integer.highestOneBit(o.inSampleSize) : 1;
         String mime = mime(data, offset);
         Bitmap reuse = reusable(o);
+        final boolean mask = o != null && o.inPreferredConfig == Bitmap.Config.ALPHA_8 && gray(data, offset, length);
         if (o != null && o.inJustDecodeBounds) {
             read(data, offset, length, sample, wh, true);
-            o.outWidth = wh[0]; o.outHeight = wh[1]; o.outMimeType = mime; o.outConfig = configOf(o, wh[2] != 0);
+            o.outWidth = wh[0]; o.outHeight = wh[1]; o.outMimeType = mime; o.outConfig = mask ? Bitmap.Config.ALPHA_8 : configOf(o, wh[2] != 0);
             return null;
         }
         long n = read(data, offset, length, sample, wh, false);
@@ -108,7 +147,8 @@ public class BitmapFactory {
             if (o != null && o.inBitmap != null) throw new IllegalArgumentException("Problem decoding into existing bitmap");
             return null;
         }
-        Bitmap.Config config = configOf(o, wh[2] != 0);
+        if (mask) { masked(n, wh[0], wh[1]); wh[2] = 1; }
+        Bitmap.Config config = mask ? Bitmap.Config.ALPHA_8 : configOf(o, wh[2] != 0);
         Bitmap b = new Bitmap(n, wh[0], wh[1], config, reuse != null || (o != null && o.inMutable));
         b.setHasAlpha(wh[2] != 0);
         NinePatch.Parts nine = NinePatch.Parts.of(data, offset, length);
