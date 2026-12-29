@@ -3261,6 +3261,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (meglerIsHover(e) && dispatchHoverEvent(e)) return true;
         return meglerGenericInternal(e);
     }
+    /* An event none of this view's children has a use for, given to the view itself (WebView's, for what a page leaves of the wheel). */
+    public boolean meglerGenericSelf(MotionEvent e) { return meglerGenericInternal(e); }
     private boolean meglerGenericInternal(MotionEvent e) {
         if (mOnGeneric != null && mEnabled && mOnGeneric.onGenericMotion(this, e)) return true;
         if (onGenericMotionEvent(e)) return true;

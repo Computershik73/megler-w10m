@@ -10793,7 +10793,7 @@ static int run_webview(void)
     megler_key(139, true);     /* KEYCODE_F9 */
     megler_key(139, false);
     line = wait_line("I/WebViewTest: mouse-wheel-list ", 0, 60);
-    CHECK(line >= 0);
+    CHECK(line >= 0 && strstr(line_at(line), "mouse-wheel-list ok "));      /* (what the page leaves of the wheel moves the list) */
     if (line >= 0) say("  the wheel over the WebView in the list: %s", strstr(line_at(line), "mouse-wheel-list "));
     line = wait_line("I/WebViewTest: mouse-scroll-at ", 0, 120);
     x = y = 0;

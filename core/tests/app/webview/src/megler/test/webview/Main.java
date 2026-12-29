@@ -947,8 +947,15 @@ public class Main extends Activity {
     }
 
     /** Called by the test's key F9 (after the wheel): what the list did, and a WebView whose page is taller than it. */
-    private void mouseScroll() {
-        Log.i(T, "mouse-wheel-list y=" + mouseList.getScrollY() + " web-y=" + mouseWeb.getScrollY());
+    private void mouseScroll() { mouseScroll(0); }
+    /** The three turns of the wheel over the page as tall as its WebView: the page has no use for them, and the list it is in moves by them (issue #97). */
+    private void mouseScroll(final int tries) {
+        final int want = 3 * Math.round(android.view.ViewConfiguration.get(this).getScaledVerticalScrollFactor()), y = mouseList.getScrollY();
+        if (y != want && tries < 100) {
+            main.postDelayed(() -> mouseScroll(tries + 1), 100);
+            return;
+        }
+        Log.i(T, "mouse-wheel-list " + (y == want ? "ok" : "FAILED") + " y=" + y + " of " + want + " web-y=" + mouseWeb.getScrollY());
         final android.view.ViewGroup root = (android.view.ViewGroup) mouseList.getParent();
         root.removeView(mouseList);
         mouseWeb.destroy();
