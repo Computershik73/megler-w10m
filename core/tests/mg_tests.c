@@ -14812,6 +14812,13 @@ static void test_audio_track_first(void)
     CHECK_INT(mg_pcm_write(p, pcm, 5 * piece, true), 5 * piece);
     mg_pcm_stop(p);
     at_stop = track_moves(p, at, 1000);
+    /* Written in pieces so small that their number fills it (sixty-three of them): heard then, not a fifth of a second later. */
+    for (i = 0; i < 60 && mg_pcm_pending(p); i++) mg_sleep_ns(10000000ull);
+    mg_sleep_ns(30000000ull);
+    at = mg_pcm_position(p);
+    mg_pcm_play(p, true);
+    for (i = 0; i < 64; i++) mg_pcm_write(p, pcm, 32, false);
+    CHECK(track_moves(p, at, 1000) <= 60);
     say("  heard %d ms after it was full, %d after it was played again, %d after a tenth of a second was all it had, %d after its stop", late, resumed, by_time, at_stop);
     CHECK(late <= 60 && resumed <= 60 && by_time >= 150 && by_time <= 320 && at_stop <= 60);
     mg_pcm_close(p);

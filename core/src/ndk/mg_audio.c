@@ -544,7 +544,8 @@ static bool still_fills(mg_voice *v)
     if (!v->playing || !v->count) return true;
     if (!v->first_by) v->first_by = now + 200000000ull;
     for (i = 0; i < v->count; i++) has += v->queue[(v->head + i) % MAX_QUEUE].frames;
-    if (has >= v->first || v->last || now >= v->first_by) v->first = 0;
+    /* (Or as many buffers as it can: pieces so small that they fill it before they are so many frames.) */
+    if (has >= v->first || v->count >= MAX_QUEUE - 1 || v->last || now >= v->first_by) v->first = 0;
     return v->first != 0;
 }
 
