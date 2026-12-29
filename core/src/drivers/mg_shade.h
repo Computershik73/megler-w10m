@@ -75,4 +75,10 @@ bool mg_shade_shape_box(const float *edges, i32 count, mg_shade_box *out);
  */
 bool mg_shade_shape_mask(const float *edges, i32 count, bool even_odd, int part, const float *over, float spread, i32 w, i32 h, u32 *px, i32 stride, u32 rgb);
 
+/*
+ * The picture of a closed shape blurred, w x h cells over the rectangle `over`: a Gaussian's of the standard deviation `sigma` (in the edges' coordinates) but for a few hundredths,
+ * by three means one after another of what lies within `sigma` of each cell. False where there is no memory for it.
+ */
+bool mg_shade_blur_mask(const float *edges, i32 count, bool even_odd, const float *over, float sigma, i32 w, i32 h, u32 *px, i32 stride, u32 rgb);
+
 #endif

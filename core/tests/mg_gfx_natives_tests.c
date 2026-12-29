@@ -2570,6 +2570,96 @@ static int paint_cases_differ(void)
     return d;
 }
 
+/*
+ * A shape under a BlurMaskFilter in a list is drawn from a picture kept (blur_kept), on a canvas of a bitmap through a layer blurred: the two within `most_of` of 255 of each other
+ * everywhere, and within one on the whole. (The stand-in takes the cell a pixel's middle is in, and draws nothing between two; the shell's own drawing does.) Rectangles with the same
+ * corners are one picture, whatever their size and place; a shape without straight sides is its own; and a large one that is another each time goes through its layer after eight in a
+ * second.
+ */
+enum { KB_W = 300, KB_H = 220 };
+
+static void kb_draw(i64 cv, int kind, float x, float y, float w, float h, u32 color, float radius)
+{
+    mg_jobj *p = paint(color);
+    ints_of(p)[P_BLUR] = (i32)mg_fb(radius);
+    if (kind == 0) {
+        call("cvDrawRect", 7, J(cv), F(x), F(y), F(x + w), F(y + h), L(p), J(0));
+    } else if (kind == 1) {
+        call("cvDrawRRect", 9, J(cv), F(x), F(y), F(x + w), F(y + h), F(18), F(18), L(p), J(0));
+    } else if (kind == 2) {
+        call("cvDrawOval", 7, J(cv), F(x), F(y), F(x + w), F(y + h), L(p), J(0));
+    } else if (kind == 3) {
+        /* (Four radii of their own, and it begins in the middle of its top side.) */
+        const float tomb[] = { 14, x, y, x + w, y + h, 40, 40, 10, 10, 0, 0, 24, 16, 0 };
+        call("cvDrawPath", 6, J(cv), L(floats(tomb, 14)), I(14), I(0), L(p), J(0));
+    } else {
+        const float wedge[] = { 0, x, y + h, 1, x + w / 3, y, 1, x + w, y + h * 0.8f, 4 };
+        call("cvDrawPath", 6, J(cv), L(floats(wedge, 10)), I(10), I(0), L(p), J(0));
+    }
+}
+
+/* The shape drawn both ways: the most a pixel's alpha differs, and the sum of all differences in `*all`. */
+static int kb_differ(int kind, float x, float y, float w, float h, u32 color, float radius, i64 *all)
+{
+    i64 a = call("bmNew", 2, I(KB_W), I(KB_H)).j, b = call("bmNew", 2, I(KB_W), I(KB_H)).j, ca = call("cvNew", 1, J(a)).j, cb = call("cvNew", 1, J(b)).j, rc, list;
+    int i, j, most = 0;
+    kb_draw(ca, kind, x, y, w, h, color, radius);
+    rc = call("cvRecord", 2, I(KB_W), I(KB_H)).j;
+    kb_draw(rc, kind, x, y, w, h, color, radius);
+    list = call("cvEndRecord", 1, J(rc)).j;
+    call("cvFree", 1, J(rc));
+    call("cvDrawList", 2, J(cb), J(list));
+    *all = 0;
+    for (j = 0; j < KB_H; j++)
+        for (i = 0; i < KB_W; i++) {
+            const int d = abs((int)(word(a, i, j) >> 24) - (int)(word(b, i, j) >> 24));
+            *all += d;
+            if (d > most) most = d;
+        }
+    call("dlFree", 1, J(list));
+    call("cvFree", 1, J(ca));
+    call("cvFree", 1, J(cb));
+    call("bmFree", 1, J(a));
+    call("bmFree", 1, J(b));
+    return most;
+}
+
+static void test_kept_blurs(int most_of)
+{
+    static const struct { int kind; float x, y, w, h; u32 color; float radius; int made; } of[] = {
+        { 0, 40, 40, 200, 120, 0xFF000000u, 8, 1 },    { 0, 60, 30, 160, 140, 0xFF000000u, 8, 0 },    { 0, 60, 30, 160, 140, 0x80000000u, 8, 0 },
+        { 1, 40, 40, 220, 140, 0xFF203040u, 6, 1 },    { 1, 30, 50, 240, 110, 0xFF203040u, 6, 0 },    { 1, 40, 40, 220, 140, 0xFF203040u, 1, 1 },
+        { 1, 70, 60, 100, 36, 0xFF000000u, 12, 1 },    { 2, 50, 50, 180, 90, 0xFF000000u, 6, 1 },     { 3, 40, 40, 220, 140, 0xFF000000u, 5, 1 },
+        { 3, 45, 38, 200, 150, 0xFF000000u, 5, 0 },    { 4, 50, 40, 190, 130, 0xFF000000u, 7, 1 },    { 0, 80, 80, 12, 9, 0xFF000000u, 9, 1 },
+    };
+    i64 all, sum = 0;
+    int i, n;
+    say("  shapes blurred by a BlurMaskFilter, from pictures kept");
+    mg_sleep_ns(1100000000ull);        /* (Not in the same second as the wedges of the shell before.) */
+    for (i = 0; i < (int)MG_COUNT(of); i++) {
+        const u32 before = mg_java_gfx_blurs_made();
+        const int most = kb_differ(of[i].kind, of[i].x, of[i].y, of[i].w, of[i].h, of[i].color, of[i].radius, &all), made = (int)(mg_java_gfx_blurs_made() - before);
+        say("  shape %d, %.0f x %.0f, radius %.0f: %d of 255 apart at the most, %.2f on average over %d pixels; %d pictures made", of[i].kind, (double)of[i].w, (double)of[i].h,
+            (double)of[i].radius, most, (double)all / (KB_W * KB_H), KB_W * KB_H, made);
+        /* (Of one pixel's deviation the layer's blur is itself some way from the Gaussian.) */
+        CHECK(most <= (of[i].radius < 2 ? 26 : most_of) && all <= KB_W * KB_H && made == of[i].made);
+        sum += all;
+    }
+    CHECK(sum > 0);
+    /* A wedge that grows by a pixel each time: at most eight pictures of it in the second they take. */
+    n = (int)mg_java_gfx_blurs_made();
+    for (i = 0; i < 20; i++) {
+        i64 rc = call("cvRecord", 2, I(KB_W), I(KB_H)).j, list;
+        kb_draw(rc, 4, 20, 20, (float)(200 + i), 160, 0xFF000000u, 3);
+        list = call("cvEndRecord", 1, J(rc)).j;
+        call("cvFree", 1, J(rc));
+        call("dlFree", 1, J(list));
+    }
+    n = (int)mg_java_gfx_blurs_made() - n;
+    say("  a wedge that is another one each time, twenty of them: %d pictures made", n);
+    CHECK(n >= 1 && n <= 16);
+}
+
 /* A node's properties as RenderNode hands them over: its place, a matrix (none: the identity), alpha, flags, a layer's alpha, a clip rectangle, an outline. */
 static void node_set(i64 node, float l, float t, float r, float b, const float *matrix, float alpha, i32 flags, i32 layer_alpha, const float *clip,
                      i32 outline_kind, const float *outline, float radius)
@@ -3411,6 +3501,7 @@ static void test_lists(void)
 
     /* Every part of a Paint is what the list keeps: a grid of bitmaps, shapes, text and layers by every filter and mode, the same both ways. */
     CHECK_INT(paint_cases_differ(), 0);
+    test_kept_blurs(20);
     /* Spotify's player button, a glyph in a face from bytes under several moves between save and restoreToCount: the same three ways. */
     {
         static const u8 font[16] = { 0, 1, 0, 0 };
@@ -3883,6 +3974,7 @@ static void test_lists_on_shell(void)
     say("  display lists on the shell's own drawing (Direct2D): a grid of paints, and Spotify's player button");
     mg_java_gfx_set_host(shell);
     CHECK_INT(paint_cases_differ(), 0);
+    test_kept_blurs(10);
     for (i = 0; !face && i < MG_COUNT(fonts); i++) {
         size_t size = 0;
         u8 *data = mg_file_read_all(fonts[i], &size);

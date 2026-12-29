@@ -41,6 +41,9 @@ static u64 until(const g_timespec *abs, bool monotonic)
     return at > now ? at - now : 0;
 }
 
+/* A time's nanoseconds are within a second: EINVAL for another, as Linux's futex has it. */
+static bool ns_ok(const g_timespec *t) { return !t || (t->tv_nsec >= 0 && t->tv_nsec < 1000000000); }
+
 /* ------------------------------------------------------------------ mutex */
 
 #define M_STATE 0x0003
@@ -236,6 +239,7 @@ static int g_cond_wait(volatile i32 *c, volatile i32 *m) { return cond_wait(c, m
 static int g_cond_timedwait(volatile i32 *c, volatile i32 *m, const g_timespec *abs)
 {
     if (!abs) return cond_wait(c, m, 0, false);
+    if (!ns_ok(abs)) return G_EINVAL;
     return cond_wait(c, m, until(abs, (*c & C_MONOTONIC) != 0), true);
 }
 static int g_cond_timedwait_monotonic(volatile i32 *c, volatile i32 *m, const g_timespec *abs)
@@ -920,9 +924,9 @@ static size_t default_stack(void)
 {
     static volatile size_t chosen;
     if (!chosen) {
-        u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+        u32 all = 0;
         size_t size = 1024 * 1024;
-        if (sizeof(void *) == 4 && mg_host_address_space(&free_mb, &largest, &reserved, &committed) && free_mb + reserved + committed <= 1100)
+        if (sizeof(void *) == 4 && mg_host_address_space(NULL, NULL, NULL, &all) && all <= 1100)
             size = 512 * 1024;
         chosen = size;
     }
@@ -1079,7 +1083,7 @@ static int g_attr_init(g_attr *a)
     return 0;
 }
 static int g_attr_destroy(g_attr *a) { (void)a; return 0; }
-static int g_attr_setdetachstate(g_attr *a, int state) { a->flags = state ? (a->flags | 1) : (a->flags & ~1u); return 0; }
+static int g_attr_setdetachstate(g_attr *a, int state) { if (state != 0 && state != 1) return G_EINVAL; a->flags = state ? (a->flags | 1) : (a->flags & ~1u); return 0; }
 static int g_attr_getdetachstate(const g_attr *a, int *state) { *state = a->flags & 1; return 0; }
 static int g_attr_setstacksize(g_attr *a, size_t size)
 {

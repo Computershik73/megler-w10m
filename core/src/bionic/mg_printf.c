@@ -36,7 +36,7 @@ static void fill(text *t, char c, long n)
 }
 
 enum { LEFT = 1, PLUS = 2, SPACE = 4, ALT = 8, ZERO = 16 };
-enum { A_NONE, A_INT, A_LONG, A_LLONG, A_SIZE, A_DIFF, A_DOUBLE, A_POINTER };
+enum { A_NONE, A_INT, A_LONG, A_LLONG, A_SIZE, A_DIFF, A_DOUBLE, A_LDOUBLE, A_POINTER };
 enum { ARGS = 64 };
 
 typedef union arg {
@@ -48,7 +48,7 @@ typedef union arg {
 /* One conversion as the format has it: which arguments are its width, its precision (-1: none) and its value. */
 typedef struct spec {
     int flags, width, prec, width_arg, prec_arg, value_arg, type;
-    char len, conv;             /* 'H' hh, 'h', 'l', 'q' ll, 'j', 'z', 't', 0 */
+    char len, conv;             /* 'H' hh, 'h', 'l', 'q' ll and L, 'j', 'z', 't', 0 */
 } spec;
 
 static int number(const char **p)
@@ -133,7 +133,7 @@ static bool parse(const char **at, spec *s, int *next)
     case 'c': s->type = A_INT; break;
     case 'S': s->len = 'l'; s->conv = 's'; s->type = A_POINTER; break;
     case 's': case 'p': case 'n': s->type = A_POINTER; break;
-    case 'a': case 'A': case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': s->type = A_DOUBLE; break;
+    case 'a': case 'A': case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': s->type = s->len == 'q' ? A_LDOUBLE : A_DOUBLE; break;
     default: break;             /* ('%', 'm', and what is none, printed as it is) */
     }
     if (s->type != A_NONE) s->value_arg = named >= 0 ? named : (*next)++;
@@ -142,15 +142,18 @@ static bool parse(const char **at, spec *s, int *next)
 
 /* ------------------------------------------------------------------ the pieces: before, sign, zeros, body, after */
 
-static void framed(text *t, const spec *s, const char *prefix, size_t nprefix, long zeros, const char *body, size_t n)
+static void framed(text *t, const spec *s, char before, const char *prefix, size_t nprefix, long zeros, const char *body, size_t n)
 {
     const long room = (long)s->width - (long)(nprefix + n) - zeros;
-    if (!(s->flags & LEFT)) fill(t, ' ', room);
+    if (!(s->flags & LEFT)) fill(t, before, room);
     put(t, prefix, nprefix);
     fill(t, '0', zeros);
     put(t, body, n);
     if (s->flags & LEFT) fill(t, ' ', room);
 }
+
+/* (The flag 0 before a text or a character: "%02s" of a digit is two, zero first, as BSD's and Android's; glibc has a space.) */
+#define BEFORE_TEXT(s) ((s)->flags & ZERO ? '0' : ' ')
 
 static void integer(text *t, const spec *s, unsigned long long v, bool negative)
 {
@@ -176,7 +179,7 @@ static void integer(text *t, const spec *s, unsigned long long v, bool negative)
     if (base == 8 && (s->flags & ALT) && zeros <= 0 && (!n || b[at] != '0')) zeros = 1;
     if (zeros < 0) zeros = 0;
     if (s->prec < 0 && (s->flags & (ZERO | LEFT)) == ZERO && s->width > (long)(nprefix + n) + zeros) zeros = s->width - (long)(nprefix + n);
-    framed(t, s, prefix, nprefix, zeros, b + at, n);
+    framed(t, s, ' ', prefix, nprefix, zeros, b + at, n);
 }
 
 static size_t utf8(u32 c, char *b)
@@ -197,7 +200,7 @@ static void string(text *t, const spec *s, const char *v)
     if (!v) v = "(null)";
     if (s->prec >= 0) while (n < (size_t)s->prec && v[n]) n++;
     else n = strlen(v);
-    framed(t, s, "", 0, 0, v, n);
+    framed(t, s, BEFORE_TEXT(s), "", 0, 0, v, n);
 }
 
 /* (Android's wide characters are 32 bits, whatever the host's are.) */
@@ -215,7 +218,7 @@ static void wide(text *t, const spec *s, const u32 *v)
         if (s->prec >= 0 && n + k > (size_t)s->prec) break;
     }
     room = (long)s->width - (long)n;
-    if (!(s->flags & LEFT)) fill(t, ' ', room);
+    if (!(s->flags & LEFT)) fill(t, BEFORE_TEXT(s), room);
     for (k = 0; k < i; k++) put(t, b, utf8(v[k], b));
     if (s->flags & LEFT) fill(t, ' ', room);
 }
@@ -333,7 +336,7 @@ static void real(text *t, const spec *s, double v)
     else if (s->flags & PLUS) prefix[nprefix++] = '+';
     else if (s->flags & SPACE) prefix[nprefix++] = ' ';
     if (e == 0x7FF) {
-        framed(t, s, prefix, nprefix, 0, m ? (caps ? "NAN" : "nan") : caps ? "INF" : "inf", 3);
+        framed(t, s, ' ', prefix, nprefix, 0, m ? (caps ? "NAN" : "nan") : caps ? "INF" : "inf", 3);
         return;
     }
     if (e) m |= (u64)1 << 52;
@@ -431,6 +434,7 @@ int mg_vsnprintf(char *out, size_t cap, const char *fmt, va_list ap)
         case A_SIZE: v[i].i = (long long)va_arg(ap, size_t); break;
         case A_DIFF: v[i].i = va_arg(ap, ptrdiff_t); break;
         case A_DOUBLE: v[i].d = va_arg(ap, double); break;
+        case A_LDOUBLE: v[i].d = mg_gld(va_arg(ap, gldouble)); break;     /* (of 16 bytes on the 64-bit ABIs) */
         case A_POINTER: v[i].p = va_arg(ap, void *); break;
         default: v[i].i = va_arg(ap, int); break;
         }
@@ -459,7 +463,8 @@ int mg_vsnprintf(char *out, size_t cap, const char *fmt, va_list ap)
         if (s.value_arg >= 0 && s.value_arg < ARGS) a = v[s.value_arg];
         switch (s.conv) {
         case 'd': case 'i': {
-            const long long x = s.len == 'H' ? (signed char)a.i : s.len == 'h' ? (short)a.i : a.i;
+            /* (%zd: a size_t taken as what it is with a sign, -1 on 32 bits too.) */
+            const long long x = s.len == 'H' ? (signed char)a.i : s.len == 'h' ? (short)a.i : s.type == A_SIZE ? (ptrdiff_t)a.i : a.i;
             integer(&t, &s, x < 0 ? 0ull - (unsigned long long)x : (unsigned long long)x, x < 0);
             break;
         }
@@ -476,7 +481,7 @@ int mg_vsnprintf(char *out, size_t cap, const char *fmt, va_list ap)
             size_t n = 1;
             if (s.len == 'l') n = utf8((u32)a.i, b);
             else b[0] = (char)a.i;
-            framed(&t, &s, "", 0, 0, b, n);
+            framed(&t, &s, BEFORE_TEXT(&s), "", 0, 0, b, n);
             break;
         }
         case 's':
@@ -497,7 +502,7 @@ int mg_vsnprintf(char *out, size_t cap, const char *fmt, va_list ap)
             else *(int *)a.p = (int)t.n;
             break;
         default:
-            framed(&t, &s, "", 0, 0, &s.conv, 1);
+            framed(&t, &s, BEFORE_TEXT(&s), "", 0, 0, &s.conv, 1);
             break;
         }
     }

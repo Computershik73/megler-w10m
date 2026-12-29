@@ -287,3 +287,13 @@ same, and it is gone.)
   each column; the win suite runs `--angle-windows` with the ring asked for,
   of 4 MB and of 1 KB (a new ring every draw or two), and without the ring
   too.
+- `0014-image-let-go-of-a-source-that-goes.patch`: an EGL image keeps a pointer
+  to the texture it was made of, and asks for a copy of it when the texture is
+  deleted first (`EGLImageD3D::orphan`). Where the copy fails -- Direct3D has
+  no memory left, or the texture is block-compressed, which cannot be drawn
+  into -- ANGLE returned there, the texture was deleted all the same, and the
+  image, destroyed later, went on to a freed texture: the end of the process.
+  Edge on a phone ended so when its addresses ran out (site report #400,
+  `Image::onDestroy`, `e5e5e5e5`). The image lets go of the texture now
+  whatever comes of the copy, and one left with neither is an error to whoever
+  draws with it.

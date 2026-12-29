@@ -15,6 +15,18 @@ final class Tracks {
 
     private static final int RATE = 16000;
 
+    /** The least buffer in milliseconds, as a game is told it, and as ExoPlayer, which makes its track of four times that: half a second. */
+    static String least() throws InterruptedException {
+        final int[] of = new int[2];
+        for (int i = 0; i < 2; i++) {
+            final int at = i;
+            final Thread t = new Thread(() -> of[at] = AudioTrack.getMinBufferSize(48000, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT) / 4 / 48, i == 0 ? "A game's sound" : "ExoPlayer:Playback");
+            t.start();
+            t.join();
+        }
+        return of[0] + " " + of[1];
+    }
+
     private static String refused(Runnable r) { try { r.run(); return "nothing"; } catch (RuntimeException e) { return e.getClass().getSimpleName(); } }
 
     /** The test's microphone hears a ramp; muted by AudioManager it hears nothing, as the other side of a call then does, and goes on where it is once it is let hear again. */

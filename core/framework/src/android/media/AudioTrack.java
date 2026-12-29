@@ -83,6 +83,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
             mState = mId >= 0 ? STATE_INITIALIZED : STATE_UNINITIALIZED;
             // As much written ahead as the app asked for, a tenth of a second at least (the track's own until now).
             if (mId >= 0) mHeldFrames = megler.Audio.trackBuffer(mId, Math.max(mRate / 10, bufferSizeInBytes / frameBytes()));
+            begins();
         } else {
             mStatic = new byte[bufferSizeInBytes];
             if (mEncoding == AudioFormat.ENCODING_PCM_8BIT) java.util.Arrays.fill(mStatic, (byte) 0x80);
@@ -138,8 +139,15 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
         final int encoding = audioFormat == AudioFormat.ENCODING_DEFAULT ? AudioFormat.ENCODING_PCM_16BIT : audioFormat, channels = channelConfig == AudioFormat.CHANNEL_OUT_DEFAULT ? -1 : channels(channelConfig, encoding);
         if (channels < 0 || !AudioFormat.isPublicEncoding(encoding) || sampleRate < AudioFormat.SAMPLE_RATE_HZ_MIN || sampleRate > AudioFormat.SAMPLE_RATE_HZ_MAX) return ERROR_BAD_VALUE;
         if (!AudioFormat.isEncodingLinearPcm(encoding)) return Math.max(1024, sampleRate / 20) * 2;
-        return Math.max(1024, sampleRate / 20) * channels * AudioFormat.getBytesPerSample(encoding);
+        return Math.max(1024, forPlayer() ? sampleRate / 8 : sampleRate / 20) * channels * AudioFormat.getBytesPerSample(encoding);
     }
+    /*
+     * ExoPlayer and Media3 give their track four times the least, a quarter of a second at the least and three quarters at the most. Told 50 ms they took a quarter, and a thread
+     * of theirs that came later than that on a busy phone was heard (issue #175: up to 155 ms late in runs that were well otherwise); told an eighth of a second they take half a
+     * one. Android's own answer grows with its output's delay, which is 80 ms and more here (Audio.outputDelay). A game asks the same question and takes the least for its own:
+     * it is told 50 ms as before.
+     */
+    private static boolean forPlayer() { return Thread.currentThread().getName().startsWith("ExoPlayer"); }
     public static float getMinVolume() { return 0f; }
     public static float getMaxVolume() { return 1f; }
     public static int getNativeOutputSampleRate(int streamType) { return 44100; }
@@ -191,7 +199,9 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
         if (mMode == MODE_STATIC || mState == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
         if (f < 0) return ERROR_BAD_VALUE;
         if (mCapacity == 0) mCapacity = getBufferSizeInFrames();
-        return mHeldFrames = megler.Audio.trackBuffer(mId, Math.max(mRate / 50, Math.min(f, mCapacity)));
+        mHeldFrames = megler.Audio.trackBuffer(mId, Math.max(mRate / 50, Math.min(f, mCapacity)));
+        begins();
+        return mHeldFrames;
     }
     public int getBufferCapacityInFrames() { return mCapacity > 0 ? mCapacity : getBufferSizeInFrames(); }
     /** How often it had nothing to play while it played. */
@@ -591,8 +601,16 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     public int getOffloadDelay() { return 0; }
     public int getOffloadPadding() { return 0; }
     public java.util.List getRoutedDevices() { return new java.util.ArrayList(); }
-    /* (Android starts a track once so much is written; here it plays from the first of it on, whatever is set.) */
+    /*
+     * Android's streamed track is heard, played from its beginning, once its buffer has been filled, or as much of it as is said here: it begins with all it can have ahead. Until
+     * 2026-12-29 it was heard from the first frame written on. ExoPlayer plays its track as soon as there is one piece of 23 ms in it, and on a busy phone the next ones came too late:
+     * a song began with a gap (issue #175). (A fifth of a second after its first frame it is heard whatever it has, which Android's is not: a short sound of an app that does not stop its
+     * track is silent there.)
+     */
     private int mThreshold;
+    private void begins() {
+        if (mId >= 0 && mMode == MODE_STREAM) megler.Audio.trackFirst(mId, Math.min(mThreshold > 0 ? mThreshold : mBufferBytes / frameBytes(), mHeldFrames));
+    }
     public int getStartThresholdInFrames() {
         if (mState == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
         return mThreshold > 0 ? Math.min(mThreshold, getBufferSizeInFrames()) : getBufferSizeInFrames();
@@ -609,6 +627,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
         if (frames < 1) throw new IllegalArgumentException("startThresholdInFrames=" + frames + " not positive");
         if (mState == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
         mThreshold = frames;
+        begins();
         return getStartThresholdInFrames();
     }
     @Deprecated protected void setState(int state) { mState = state; }

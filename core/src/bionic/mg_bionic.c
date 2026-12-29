@@ -294,6 +294,35 @@ void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user)
     thread_unlock();
 }
 
+void mg_gthreads_doing_beside(u32 id)
+{
+    struct { u32 id; char name[32]; } of[24];
+    char part[32] = "", doing[300];
+    const char *end;
+    size_t len;
+    int i, n = 0;
+    thread_lock("mg_gthreads_doing_beside");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && !part[0]; i++) {
+        const mg_gthread *g = g_tid_thread[i];
+        if (g && g->sig_thread && mg_thread_number(g->sig_thread) == id) mg_strlcpy(part, g->name, sizeof(part));
+    }
+    end = strchr(part, ':');
+    len = end ? (size_t)(end - part) + 1 : strlen(part);
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && len && n < (int)MG_COUNT(of); i++) {
+        const mg_gthread *g = g_tid_thread[i];
+        if (!g || !g->sig_thread || strncmp(g->name, part, len)) continue;
+        of[n].id = mg_thread_number(g->sig_thread);
+        mg_strlcpy(of[n++].name, g->name, sizeof(of[0].name));
+    }
+    thread_unlock();
+    for (i = 0; i < n; i++) {
+        u64 ran = 0, waited = 0;
+        if (!mg_thread_doing(of[i].id, doing, sizeof(doing))) continue;
+        mg_thread_spent(of[i].id, &ran, &waited);
+        mg_info("  %s (%u): %s; it has run %u ms and waited %u so far", of[i].name, (unsigned)of[i].id, doing, (unsigned)(ran / 1000000u), (unsigned)(waited / 1000000u));
+    }
+}
+
 /*
  * (Sent under the threads' lock, so that the thread cannot end and its record go meanwhile; mg_signal_send takes no lock of
  * the threads'. The caller's own thread is never sent to here: its handler would run under the lock.)
@@ -2331,6 +2360,7 @@ void mg_timezone_set(const char *id)
 {
     mg_strlcpy(g_timezone, id ? id : "", sizeof(g_timezone));
     mg_sysprop_set("persist.sys.timezone", g_timezone[0] ? g_timezone : "UTC");
+    mg_tz_changed();
 }
 
 const char *mg_timezone_id(void) { return g_timezone; }

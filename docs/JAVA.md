@@ -1333,8 +1333,23 @@ to GMT as before. Nothing is written to `/etc/timezone` and nothing calls
 (it was fixed at "UTC", and is "UTC" while no zone is named): that is where
 ICU's own code and an app's `__system_property_get` look. The framework's
 `android.os.SystemProperties` is a table of its own and still has nothing
-under that name. Native code's `localtime` is not touched; it has the host's
-offset already.
+under that name. Native code's `localtime` goes by the same name and the same
+file (`bionic/mg_libc_tz.c`), and by `TZ` where the app has set it; without a
+root, or for a name the file does not have, by the host's offset for each
+instant, as it always did before.
+
+**The zones are of now**, not Android 9's. Its tzdata and ICU's data are of
+2018 (2018e), and 51 names have other rules since: Brazil, Mexico, Iran,
+Jordan, Syria, Paraguay and western Canada stopped changing their clocks,
+Kazakhstan has one zone, Egypt has summer time again, Greenland moved by an
+hour. An app there was an hour off the phone it ran on. `core/timezones` has
+the tz database of now (2026f) as Android lays it out, ICU's four resources of
+it and Android's list of a country's zones; `tools/make-timezones.py` makes them
+out of the published sources, and `tools/dvm-android-root.sh` puts them in the
+root, ICU's into `icudt60l.dat` itself. For 1970 to 2024 they say what
+Android's own file of 2025 says, but for what tz has corrected since. Tested by
+the data app's step `time-zones` (java.util, java.time and ICU, eight zones in
+winter and in summer) and by `time_zones` in the core's tests (the C library).
 
 A name tzdata does not have is GMT too, since `TimeZone.getTimeZone` never
 fails, and nothing would say so; so the first time the name is asked for the
@@ -4290,6 +4305,18 @@ where the framework's code, written for iOS, leaned on CoreGraphics without sayi
   the pill's arrow its `on_primary_container_emphasis_1`: the pill is as the
   app's tokens make it, and the ovals look like capsules drawn as ellipses,
   under "Rounded rectangles" below.)
+  In a list, a filled shape of one colour blurred by `NORMAL` is no layer but
+  a picture made once and drawn from then on (`blur_kept`): the shape in cells
+  of a pixel or a quarter of a deviation, blurred by three means one after another
+  (`mg_shade_blur_mask`), within ten of 255 of what Direct2D's blur of the
+  layer gives. What does not change along straight sides is left out of it and
+  drawn drawn-out, so that rectangles with the same corners share one small
+  picture whatever their size; the 24 used last are kept. A shape of another
+  kind that is a new one each time goes through its layer after eight in a
+  second. React Native's `boxShadow` is such a shape. A layer blurred in each
+  of fifty frames a second, however small, was some 0.8 s in five of the render
+  thread's time in BBPlayer on an Idol 4S (issue #175; its log does not say
+  whose layer it was). The flag `no-kept-blurs` has the layers back.
 - **Rounded rectangles' radii** are scaled as Android's Skia scales them
   (`SkRRect::setRectXY`, `setRectRadii`): where the radii along a side add up
   to more than its length, all of them are scaled down by the one factor that
@@ -6710,6 +6737,27 @@ ending the app. Fennec's Gecko child processes (`GeckoServiceChildProcess`)
 call `System.exit(0)` in their service's `onDestroy`, and the whole app ended
 with them (issue #32). The test app `procs` has such a service (`Exiting`, in
 `:exiting`). The threads the process started go on, as above.
+
+One of those threads may be the one that ends the process, by its exit or by
+a fault of its native code, while the main thread is in the process's code
+and waits there for an answer: on Android that process dies with all its
+threads, here the main thread, every process's, waited for ever, and the app
+stood still. WeChat 6.6.7's ":tools" ended so on a Lumia 950 as its
+Application started tasks and waited for them (site report #402). So the main
+thread says whose code it is in (`Processes.inside`: a process's Application
+and providers as it starts, `make`; its services' callbacks, `InScope`), and
+where that process has ended meanwhile it is taken out: the wait it is in
+ends with `Processes.Exited`, asked again every 20 ms until it has left, as
+code that catches everything may wait once more. That is
+`Native.mayLeave`/`leaveWait`: in the core's own runtime what an interrupt
+does, with that exception instead of InterruptedException
+(`mg_dvm_leave_wait`); in ART what its tools interface does to stop a thread
+(`SetAsyncException`), but only for the one thread that says it may be, and
+only out of a wait of Java's (`Object.wait`, `Thread.sleep`, and with them
+park, locks and latches), never out of the runtime's wait for another thread
+to have a class ready, which would leave that class failed for everybody.
+A wait in native code is not left. Tests: `data`,
+"process-ends-as-it-starts" and "process-ends-in-its-service".
 
 An app that restarts its own process does it Android's way: it starts an
 activity and ends the process, and Android starts a process anew for the
@@ -12984,7 +13032,17 @@ network security configuration for it).
 
 - a track (an `AudioTrack`; the music a `MediaPlayer` decodes and writes) is
   one of AAudio's written streams (`mg_pcm_*`, `ndk/mg_aaudio.c`): 16-bit PCM
-  at the track's rate and channels, 100 ms of it waiting at most. A blocking
+  at the track's rate and channels, as much of it waiting as the app asked for
+  and a tenth of a second at the least (`mg_pcm_buffer`). Played from its
+  beginning it is heard once it has been filled, as Android's is (its start
+  threshold: `mg_pcm_first`, `mg_voice_fill_first`), at the latest a fifth of a
+  second after its first frame, and at once when it is stopped; paused and
+  played again it goes on with what it has. `AudioTrack.getMinBufferSize` says
+  50 ms, and an eighth of a second on ExoPlayer's threads, which make their
+  track four times that. Where a track runs dry as it plays the log says for how
+  long, and what the thread that feeds it did meanwhile ("audio: a gap of ...",
+  issue #175); with the flag `trace-audio-chain`, what the player's other
+  threads did too. A blocking
   write waits for room only while the track plays, as Android's does
   (`AudioTrack::obtainBuffer` is non-blocking unless the track is active, and
   `pause()` and `stop()` interrupt a write that waits): one into a track that

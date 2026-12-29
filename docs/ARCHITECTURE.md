@@ -1070,6 +1070,32 @@ that is no program (ENOEXEC), the caller going on, then a child that execs `t_ex
 scratch folder) with an argv and an environment that its `main` checks, a pipe
 kept across the exec and one closed by it, and `posix_spawn` of the same.
 
+## The C library, held against Android's
+
+An app's native code gets its C library from the core (`core/src/bionic`), and
+what it is told at the edges -- a folder that is not there, an argument that is
+none, a half-written number -- has to be what Android's says, or it takes the
+other branch: an open of a missing folder that said "not a directory" ended
+every app that removes one by C++17's `remove_all` (report #256).
+
+`tools/linux-calls.sh` asks Android's own. The NDK has bionic as a static
+library, and a static program of it runs on any Linux: two programs
+(`core/tests/guest/t_calls.c`, 570 lines, the system calls; `t_texts.c`, 3388
+lines: printf and scanf, numbers, times and zones, error texts, wide characters,
+patterns, addresses, random numbers, mathematics) are built for 64-bit and for
+32-bit x86, run in WSL, and must agree; what they are told is written into
+`t_calls.inc` and `t_texts.inc`. The same sources, as libraries of each ABI, are
+asked in the core's tests (`guest_calls`, `guest_texts`), and each line that is
+neither Android's nor listed as meant otherwise fails, with both answers said.
+What is meant otherwise has its reason beside it in the script: there are no
+symbolic links on Windows for an app to make, a file's mode is fixed.
+
+After a change of either program run the script again (from Git Bash; seconds).
+Two things the static programs cannot say, and the files have by hand: letters
+beyond ASCII, which a phone's bionic asks ICU of (here `mg_wide.inc`, by
+`tools/make-wide.py` out of Unicode's database), and zones by their names,
+which the test `time_zones` holds to the rules of today (docs/JAVA.md).
+
 ## Loading a library
 
 `ld/mg_ld.c` follows Android's linker where that decides whether a library works: an
@@ -2418,8 +2444,13 @@ frames per callback the app asked for), of which four wait to be played at a tim
 four buffers of silence, and each buffer the mixer finishes is refilled by the app's
 callback on the mixer's thread. A stream without one is written to: `AAudioStream_write`
 copies the app's frames into the ring and waits, up to its timeout, while every buffer
-waits to be played. There is no input stream (no microphone), and 24-bit packed samples
-are refused as an invalid format.
+waits to be played. 24-bit packed samples are refused as an invalid format.
+
+An input stream hears the microphone (`ndk/mg_mic.h`, the one AudioRecord and OpenSL ES's
+recorder hear): each burst goes to the data callback on a thread of the stream's own, or
+`AAudioStream_read` takes what was heard, up to its timeout. Oboe asks AAudio alone from
+Android 8.1 on, so an app that records through it had no microphone before. One recording at a
+time: the one taken over from hears silence from then on.
 
 *Proven:* a guest that opens `libaaudio.so` by name and looks its functions up, as
 Spotify's native core does (`core/tests/guest/t_aaudio.c`):
@@ -2427,8 +2458,12 @@ Spotify's native core does (`core/tests/guest/t_aaudio.c`):
   back about thirty times in 300 ms, and not after it is stopped;
 - a written stream takes a second of sound in about a second, and while paused a
   write that does not wait takes nothing;
-- an input stream is unavailable, 24-bit packed an invalid format;
-- a callback that returns STOP is not called again and its stream is stopped.
+- 24-bit packed is an invalid format, and an input stream unavailable where the shell has
+  no microphone;
+- a callback that returns STOP is not called again and its stream is stopped;
+- with a microphone that hears a ramp, a callback stream and a read one hear every frame
+  of it in order, in float, 16 and 32 bits, a stream started again hears on, and one taken
+  over from reads silence.
 
 ### Films
 

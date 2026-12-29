@@ -2,6 +2,7 @@
 
 #include "player/LocationHost.h"
 
+#include "player/PermissionHost.h"
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
@@ -210,6 +211,7 @@ void followConsent() {
                     changed = gAccess != access;
                     gAccess = access;
                 }
+                permissionHost::forgetAhead();      // (what was asked ahead of any app's question is no longer so)
                 if (changed) shellLog::write(format("location: Windows' consent for this app changed: %s", consentName(s)));
             });
             gConsent = info;
@@ -264,6 +266,7 @@ int askWindows() {
         shellLog::write("location: neither the UI thread nor Windows answered within 170 seconds");
         return MEGLER_LOCATION_UNKNOWN;
     }
+    permissionHost::forgetAhead();      // (asked before the user answered: the app would be told that nobody has)
     return state->access;
 }
 

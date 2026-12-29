@@ -887,6 +887,45 @@ static void test_big_library(const char *java_dir, const char *scratch)
         mg_path_remove(apk, NULL);
         free(apk);
     }
+    /* An app with native libraries and no activity a launcher starts (crash.apk, a service's app, and this one's library): it is told that, not that Java is not run here. */
+    {
+        char *apk = mg_sprintf("%s/no-activity.apk", dir), *bare = mg_sprintf("%s/crash.apk", java_dir);
+        const mg_zip_entry *lib = mg_zip_find(&src, "lib/armeabi-v7a/libnatives.so");
+        mg_zip from_bare;
+        zip_out z;
+        int ferr = 0;
+        memset(&z, 0, sizeof(z));
+        if (lib && mg_zip_open(&from_bare, bare, err, sizeof(err))) {
+            z.f = mg_file_open(apk, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &ferr);
+            CHECK(z.f != NULL);
+            if (z.f) {
+                size_t n = 0;
+                u8 *data;
+                memset(&names, 0, sizeof(names));
+                mg_zip_each(&from_bare, "", name_seen, &names);
+                for (i = 0; i < names.n; i++) {
+                    const mg_zip_entry *e = mg_zip_find(&from_bare, names.names[i]);
+                    data = e ? mg_zip_read(&from_bare, e, 64u << 20, &n) : NULL;
+                    if (data) zip_add(&z, names.names[i], data, (u32)n);
+                    free(data);
+                }
+                data = mg_zip_read(&src, lib, 64u << 20, &n);
+                if (data) zip_add(&z, "lib/armeabi-v7a/libnatives.so", data, (u32)n);
+                free(data);
+                zip_end(&z);
+                memset(&info, 0, sizeof(info));
+                if (mg_apk_read_info(apk, &info)) {
+                    say("  with a library and no activity to start: %s, %s", info.engine, info.runnable ? "runnable" : info.reason);
+                    CHECK(!strcmp(info.engine, "unknown") && !info.runnable && strstr(info.reason, "has no activity to start"));
+                    mg_apk_info_free(&info);
+                } else CHECK(false);
+            }
+            mg_zip_close(&from_bare);
+        } else CHECK(false);
+        mg_path_remove(apk, NULL);
+        free(apk);
+        free(bare);
+    }
     mg_zip_close(&src);
     mg_path_rmdir(dir, NULL);
 done:

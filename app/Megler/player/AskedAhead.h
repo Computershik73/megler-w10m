@@ -31,15 +31,22 @@ public:
         }
     }
 
-    /// The answer, once, to the first who asks for it; none to anyone after, nor ten seconds after it was asked for (it may be
-    /// another by then), nor where Windows would not say: those ask Windows.
+    /// Forgets any answer asked ahead: wherever it may have become another (the window out of sight or not in front, a question of Windows' answered).
+    void clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        answer_ = {};
+    }
+
+    /// The answer, once, to the first who asks for it; none to anyone after, nor sixty seconds after it was asked for (a heavy
+    /// app on a weak phone may not reach Application.onCreate for 15 to 25 seconds, and leaving the foreground clears it), nor
+    /// where Windows would not say: those ask Windows.
     std::optional<T> take() {
         std::future<T> answer;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             answer = std::move(answer_);
             answer_ = {};
-            if (!answer.valid() || std::chrono::steady_clock::now() - at_ > std::chrono::seconds(10)) return std::nullopt;
+            if (!answer.valid() || std::chrono::steady_clock::now() - at_ > std::chrono::seconds(60)) return std::nullopt;
         }
         try {
             return answer.get();

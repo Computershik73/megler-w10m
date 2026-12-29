@@ -65,6 +65,30 @@ bool describe(const std::wstring& dir, const Item& item) {
     return true;
 }
 
+/// The list, its icons and its activities, into the shared folder.
+void write(const std::wstring& dir, const std::vector<Item>& items) {
+    files::makeDirectories(dir);
+    std::string text;
+    unsigned described = 0;
+    for (const Item& item : items) {
+        text += item.line;
+        const std::wstring icon = dir + L"\\" + widen(item.package) + L".png";
+        if (!item.icon.empty() && (files::size(icon) != files::size(item.icon) || files::lastWrite(icon) < files::lastWrite(item.icon))) files::copy(item.icon, icon);
+        if (describe(dir, item)) described++;
+    }
+    const std::wstring temp = dir + L"\\apps.txt.new";
+    if (files::write(temp, text) && files::move(temp, dir + L"\\apps.txt"))
+        shellLog::write(format("phone apps: %u listed for launchers in the shared folder, the activities of %u", unsigned(items.size()), described));
+    else
+        shellLog::write("phone apps: the list could not be written");
+}
+
+/// The newest list that is not written yet, and whether a thread writes: one does, one list after another. With a thread for each (one for every APK looked at as Megler starts) an older
+/// list could be the last one written, and two threads had one app's description in hand at once, each taking the other's away (site report #405's log).
+std::mutex nextLock;
+std::vector<Item> next;
+bool waits = false, writes = false;
+
 } // namespace
 
 std::wstring folder() {
@@ -106,20 +130,27 @@ void publish() {
         item.versionCode = r.versionCode;
         items.push_back(std::move(item));
     }
-    std::thread([dir, items] {
-        files::makeDirectories(dir);
-        std::string text;
-        unsigned described = 0;
-        for (const Item& item : items) {
-            text += item.line;
-            if (!item.icon.empty()) files::copy(item.icon, dir + L"\\" + widen(item.package) + L".png");
-            if (describe(dir, item)) described++;
+    {
+        std::lock_guard<std::mutex> held(nextLock);
+        next = std::move(items);
+        waits = true;
+        if (writes) return;
+        writes = true;
+    }
+    std::thread([dir] {
+        for (;;) {
+            std::vector<Item> list;
+            {
+                std::lock_guard<std::mutex> held(nextLock);
+                if (!waits) {
+                    writes = false;
+                    return;
+                }
+                waits = false;
+                list = std::move(next);
+            }
+            write(dir, list);
         }
-        const std::wstring temp = dir + L"\\apps.txt.new";
-        if (files::write(temp, text) && files::move(temp, dir + L"\\apps.txt"))
-            shellLog::write(format("phone apps: %u listed for launchers in the shared folder, the activities of %u", unsigned(items.size()), described));
-        else
-            shellLog::write("phone apps: the list could not be written");
     }).detach();
 }
 

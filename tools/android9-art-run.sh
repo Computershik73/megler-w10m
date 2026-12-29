@@ -102,8 +102,8 @@ EOF
 done
 # Boot classes changed in their bytecode, ahead of the files they come from (tools/android9-art-boot.sh).
 [ "$RA/framework/megler-art-boot.jar" -nt tools/android9-art/boot-classes.py ] || MEGLER_PYTHON="$PY" bash tools/android9-art-boot.sh
-cp -u "$A9/system/usr/icu/icudt60l.dat" "$RA/usr/icu/"
-cp -u "$A9/system/usr/share/zoneinfo/"* "$RA/usr/share/zoneinfo/"
+"$PY" tools/make-timezones.py icu "$A9/system/usr/icu/icudt60l.dat" core/timezones "$RA/usr/icu/icudt60l.dat"
+cp -u core/timezones/tzdata core/timezones/tzlookup.xml "$RA/usr/share/zoneinfo/"
 
 # ------------------------------------------------------------------ the run
 w() { echo "/mnt/$(echo "${1:1:1}" | tr A-Z a-z)${1:2}"; }

@@ -1290,6 +1290,13 @@ size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *u
 static void (*g_before_system_write)(void *p, size_t size);
 void mg_mem_set_before_system_write(void (*fn)(void *p, size_t size)) { g_before_system_write = fn; }
 
+/* (msync says ENOMEM of a page nobody mapped, and does nothing here to one that is.) */
+int mg_mem_there(const void *p)
+{
+    int r;
+    do r = msync((void *)((uintptr_t)p & ~(uintptr_t)(sysconf(_SC_PAGESIZE) - 1)), 1, MS_ASYNC); while (r != 0 && errno == EINTR);
+    return r == 0 ? 1 : errno == ENOMEM ? 0 : -1;
+}
 bool mg_mem_page_state(const void *p, bool *committed, int *prot)
 {
     (void)p;

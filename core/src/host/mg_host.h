@@ -139,6 +139,8 @@ MG_HOSTAPI void mg_mem_set_before_system_write(void (MG_HOSTCB *fn)(void *p, siz
  * costs a walk of the mappings.
  */
 MG_HOSTAPI void mg_mem_set_before_system_read(void (MG_HOSTCB *fn)(const void *p, size_t size));
+/* What there is at the page of `p`: 1 memory, with whatever access; 0 nothing; 2 addresses held with no memory (Windows' reserve); -1 where the host cannot say. */
+MG_HOSTAPI int mg_mem_there(const void *p);
 /* Whether the page at `p` is committed, and its access (MG_PROT_*, -1 for any other): false where the host cannot say (POSIX). */
 MG_HOSTAPI bool mg_mem_page_state(const void *p, bool *committed, int *prot);
 /*
@@ -401,16 +403,25 @@ MG_HOSTAPI void mg_thread_before_all(bool begins);
 #endif
 /*
  * What the thread of an id (mg_thread_self_id on it) does now, in words: waiting and for what, ready and not given a processor, running, and at what priority. For a line that
- * says why something came late. False, and nothing, where the host cannot tell of a running thread's (all but QNX).
+ * says why something came late. False, and nothing, where the host cannot tell of a running thread's (all but QNX and Windows; Windows does not say of one in none of the layer's
+ * waits whether it has a processor: mg_thread_spent does, of a time).
  */
-#if defined(__QNXNTO__)
+#if MG_HOST_WINDOWS
 MG_HOSTAPI bool mg_thread_doing(u32 id, char *out, size_t size);
 MG_HOSTAPI u32 mg_thread_number(const mg_thread *t);        /* its mg_thread_self_id */
+/* The processor's time a thread has had since it began, and its time in the layer's waits, to now: of two readings what is left is a processor waited for, or a wait of the host's own. */
+MG_HOSTAPI bool mg_thread_spent(u32 id, u64 *ran_ns, u64 *waited_ns);
+#define mg_threads_doing_beside(id) ((void)(id))
+#elif defined(__QNXNTO__)
+MG_HOSTAPI bool mg_thread_doing(u32 id, char *out, size_t size);
+MG_HOSTAPI u32 mg_thread_number(const mg_thread *t);        /* its mg_thread_self_id */
+#define mg_thread_spent(id, ran_ns, waited_ns) ((void)(id), *(ran_ns) = *(waited_ns) = 0, false)
 /* The same of every thread whose name has what thread `id`'s has from its last '-' on ("AOutle2-V0": all the "-V0" there are), a line of the log each: the others of a player's. */
 MG_HOSTAPI void mg_threads_doing_beside(u32 id);
 #else
 #define mg_thread_doing(id, out, size) ((void)(id), (out)[0] = 0, false)
 #define mg_thread_number(t) ((void)(t), 0u)
+#define mg_thread_spent(id, ran_ns, waited_ns) ((void)(id), *(ran_ns) = *(waited_ns) = 0, false)
 #define mg_threads_doing_beside(id) ((void)(id))
 #endif
 /* The name the system's own tools show a thread by (QNX: pidin, the kernel's trace); NULL for the caller. Nothing elsewhere. */
@@ -1944,6 +1955,9 @@ MG_HOSTAPI u32 mg_host_reserve_held(u32 *count);
 #define MG_ADDRESS_OWNERS 3
 typedef struct mg_host_address_kinds {
     u32 images_mb, views_mb, private_mb, private_reserved_mb;
+    /* Total address-space counts from the same walk (when has_space is true), matching mg_host_address_space. */
+    bool has_space;
+    u32 free_mb, largest_free_mb, reserved_mb, committed_mb;
     /*
      * The private allocations of exactly 1 MB no owner has, and the megabytes of them reserved and not committed: where the
      * process's heap is the segment heap (the phone's), its segments -- the host's malloc's and so the app's -- which it

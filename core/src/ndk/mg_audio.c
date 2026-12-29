@@ -3,6 +3,7 @@
 #include "mg_audio_stretch.h"
 
 #include "../mg_core.h"
+#include "../bionic/mg_bionic.h"
 #include "../host/mg_host.h"
 #include "../run/mg_run.h"
 
@@ -53,10 +54,12 @@ struct mg_voice {
     bool edge;                         /* it played to the end of the last chunk and had no more then */
     bool last;                         /* it plays what waits, and then rests (mg_voice_play_out) */
     u32 left;                          /* ... which is so many buffers: what is queued after them waits for it to be set playing again */
+    u32 first;                         /* it is to have so many frames before it begins (mg_voice_fill_first; 0: it has begun), */
+    u64 first_by;                      /* ... or it begins with what it has then (0: it has none yet) */
     u64 due, due_at;                   /* mg_voice_heard: where it was at the end of the last chunk it is in, and when that is heard (0: not known) */
     u64 told;                          /* and the most that has said */
-    u32 feeder;                        /* the thread that queued last (mg_thread_self_id), and when */
-    u64 fed_at;
+    u32 feeder;                        /* the thread that queued last (mg_thread_self_id), and when; and what it had run and waited by then (mg_thread_spent) */
+    u64 fed_at, fed_ran, fed_waited;
     char was[400];                     /* what that did as its sound broke off (mg_thread_doing) */
     struct mg_voice *next;
 };
@@ -129,11 +132,16 @@ static u32 g_chain_of;
 /* A voice has just run dry: when it was last fed, and what its thread does. Under g_lock; a few hundredths of a millisecond, once a gap. */
 static void feeder_was(mg_voice *v)
 {
-    char doing[340];
+    char doing[300];
+    u64 ran, waited;
+    size_t at;
     v->was[0] = 0;
     if (!v->feeder || !mg_thread_doing(v->feeder, doing, sizeof(doing))) return;
     if (mg_flag("trace-audio-chain")) g_chain_of = v->feeder;
     snprintf(v->was, sizeof(v->was), "last fed %u ms before it began, its thread %s", (unsigned)((mg_time_monotonic_ns() - v->fed_at) / 1000000u), doing);
+    at = strlen(v->was);
+    if (v->fed_ran && mg_thread_spent(v->feeder, &ran, &waited) && at + 1 < sizeof(v->was))
+        snprintf(v->was + at, sizeof(v->was) - at, "; since then it ran %u ms and waited %u", (unsigned)((ran - v->fed_ran) / 1000000u), (unsigned)((waited - v->fed_waited) / 1000000u));
 }
 
 static mg_lock g_lock = MG_LOCK_INIT;
@@ -526,6 +534,21 @@ static u32 mix_voice(mg_voice *v, float *mix, int from, int frames, bool tell_fi
 /* Whether a voice has anything to be heard still: in its queue, or in what changes its speed. */
 static bool has_more(const mg_voice *v) { return more(v) || v->carried || (v->stretch && mg_stretch_held(v->stretch) > 0.5); }
 
+/* Whether a voice set playing waits for more before it begins (mg_voice_fill_first). On the mixer's thread, once a chunk, g_lock held. */
+static bool still_fills(mg_voice *v)
+{
+    const u64 now = mg_time_monotonic_ns();
+    u64 has = 0;
+    u32 i;
+    if (!v->first) return false;
+    if (!v->playing || !v->count) return true;
+    if (!v->first_by) v->first_by = now + 200000000ull;
+    for (i = 0; i < v->count; i++) has += v->queue[(v->head + i) % MAX_QUEUE].frames;
+    /* (Or as many buffers as it can: pieces so small that they fill it before they are so many frames.) */
+    if (has >= v->first || v->count >= MAX_QUEUE - 1 || v->last || now >= v->first_by) v->first = 0;
+    return v->first != 0;
+}
+
 static bool voices_wait(void)
 {
     const mg_voice *v;
@@ -741,7 +764,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
                     }
                     if (round == 0) {
                         v->mixed_to = 0;
-                        v->resume = true;
+                        v->resume = !still_fills(v);
                         if ((v->dry || v->edge) && (v->count || !v->playing)) gaps_note(v);
                     }
                     if (v->resume && v->playing && has_more(v) && v->mixed_to < MG_AUDIO_CHUNK) {
@@ -810,7 +833,8 @@ static MG_HOSTCB void mixer_thread(void *arg)
             mg_lock_release(&g_lock);
             if (g_chain_of) {
                 mg_info("audio: its sound breaks off; of its player's threads");
-                mg_threads_doing_beside(g_chain_of);
+                if (MG_HOST_WINDOWS) mg_gthreads_doing_beside(g_chain_of);
+                else mg_threads_doing_beside(g_chain_of);
                 g_chain_of = 0;
             }
             gaps_said();
@@ -988,6 +1012,7 @@ bool mg_voice_enqueue(mg_voice *v, const void *data, u32 bytes)
         v->count++;
         v->feeder = mg_thread_self_id();
         v->fed_at = mg_time_monotonic_ns();
+        if (!mg_thread_spent(v->feeder, &v->fed_ran, &v->fed_waited)) v->fed_ran = 0;
         if (g_rests && v->playing) mg_cond_signal(&g_wake);
         ok = true;
     }
@@ -1034,6 +1059,14 @@ void mg_voice_play_out(mg_voice *v)
         v->left = v->count;
     }
     if (g_rests) mg_cond_signal(&g_wake);
+    mg_lock_release(&g_lock);
+}
+
+void mg_voice_fill_first(mg_voice *v, u32 frames)
+{
+    mg_lock_acquire(&g_lock);
+    v->first = frames;
+    v->first_by = 0;
     mg_lock_release(&g_lock);
 }
 

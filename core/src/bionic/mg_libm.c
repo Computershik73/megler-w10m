@@ -23,15 +23,22 @@
 #define L1(n) MG_SF_L_L(g_##n##l, n)
 #define L2(n) MG_SF_L_LL(g_##n##l, n)
 
+/* (Of 0 and -0 the greater is 0 and the less -0, whichever comes first, as bionic has it; the hosts take the first or the second.) */
+static double greater(double a, double b) { return a == 0 && b == 0 ? (signbit(a) ? b : a) : fmax(a, b); }
+static double less(double a, double b) { return a == 0 && b == 0 ? (signbit(a) ? a : b) : fmin(a, b); }
+static float greaterf(float a, float b) { return (float)greater(a, b); }
+static float lessf(float a, float b) { return (float)less(a, b); }
+MG_SF_D_DD(g_fmax, greater) MG_SF_D_DD(g_fmin, less) MG_SF_F_FF(g_fmaxf, greaterf) MG_SF_F_FF(g_fminf, lessf) MG_SF_L_LL(g_fmaxl, greater) MG_SF_L_LL(g_fminl, less)
+
 D1(sin) D1(cos) D1(tan) D1(asin) D1(acos) D1(atan) D1(sinh) D1(cosh) D1(tanh) D1(asinh) D1(acosh) D1(atanh)
 D1(exp) D1(exp2) D1(expm1) D1(log) D1(log2) D1(log10) D1(log1p) D1(sqrt) D1(cbrt) D1(fabs)
 D1(erf) D1(erfc) D1(tgamma) D1(lgamma) D1(logb)
-D2(atan2) D2(pow) D2(hypot) D2(fmod) D2(remainder) D2(fmin) D2(fmax) D2(fdim) D2(copysign) D2(nextafter)
+D2(atan2) D2(pow) D2(hypot) D2(fmod) D2(remainder) D2(fdim) D2(copysign) D2(nextafter)
 
 F1(sinf) F1(cosf) F1(tanf) F1(asinf) F1(acosf) F1(atanf) F1(sinhf) F1(coshf) F1(tanhf) F1(asinhf) F1(acoshf) F1(atanhf)
 F1(expf) F1(exp2f) F1(expm1f) F1(logf) F1(log2f) F1(log10f) F1(log1pf) F1(sqrtf) F1(cbrtf) F1(fabsf)
 F1(erff) F1(erfcf) F1(tgammaf) F1(lgammaf) F1(logbf)
-F2(atan2f) F2(powf) F2(hypotf) F2(fmodf) F2(remainderf) F2(fminf) F2(fmaxf) F2(fdimf) F2(copysignf) F2(nextafterf)
+F2(atan2f) F2(powf) F2(hypotf) F2(fmodf) F2(remainderf) F2(fdimf) F2(copysignf) F2(nextafterf)
 
 /*
  * Rounding to a whole number: floor, ceil, trunc, round, rint and nearbyint, and lround, lrint, llround and llrint, of floats
@@ -236,7 +243,7 @@ L1(sin) L1(cos) L1(tan) L1(asin) L1(acos) L1(atan) L1(exp) L1(log) L1(log10) L1(
 L1(floor) L1(ceil) L1(round) L1(trunc) L1(rint) L1(nearbyint) L1(expm1) L1(log1p)
 /* (imo Lite's call engine, libimostream.so, imports erfcl.) */
 L1(erf) L1(erfc) L1(tgamma) L1(lgamma)
-L2(atan2) L2(pow) L2(fmod) L2(hypot) L2(fmin) L2(fmax) L2(copysign) L2(nextafter) L2(remainder)
+L2(atan2) L2(pow) L2(fmod) L2(hypot) L2(copysign) L2(nextafter) L2(remainder)
 
 static gdouble g_exp10(gdouble x) { return mg_gdb(pow(10.0, mg_gd(x))); }
 static gfloat g_exp10f(gfloat x) { return mg_gfb(powf(10.0f, mg_gf(x))); }
@@ -268,8 +275,10 @@ static glong g_lroundl(gldouble x) { return lround(mg_gld(x)); }
 static i64 g_llroundl(gldouble x) { return llround(mg_gld(x)); }
 static glong g_lrintl(gldouble x) { return lrint(mg_gld(x)); }
 static i64 g_llrintl(gldouble x) { return llrint(mg_gld(x)); }
-static int g_ilogb(gdouble x) { return ilogb(mg_gd(x)); }
-static int g_ilogbf(gfloat x) { return ilogbf(mg_gf(x)); }
+/* (bionic's words for 0 and for no number: -INT_MAX and INT_MAX; the hosts have others.) */
+static int ilogb_of(double x) { return x == 0 ? -2147483647 : isnan(x) || isinf(x) ? 2147483647 : ilogb(x); }
+static int g_ilogb(gdouble x) { return ilogb_of(mg_gd(x)); }
+static int g_ilogbf(gfloat x) { return ilogb_of(mg_gf(x)); }
 /* nexttoward: a double toward a long double. */
 static gdouble g_nexttoward(gdouble x, gldouble y) { return mg_gdb(nextafter(mg_gd(x), mg_gld(y))); }
 /* nexttowardf: the float next to x toward a long double, one that may lie between two floats (so not nextafterf toward y made
@@ -510,7 +519,7 @@ static gldouble g_scalblnl(gldouble x, glong n) { return mg_gldb(scalbln(mg_gld(
 static gldouble g_significandl(gldouble x) { int e; return mg_gldb(frexp(mg_gld(x), &e) * 2.0); }
 static gfloat g_significandf(gfloat x) { int e; return mg_gfb(frexpf(mg_gf(x), &e) * 2.0f); }
 static void g_sincosl(gldouble x, gldouble *s, gldouble *c) { *s = mg_gldb(sin(mg_gld(x))); *c = mg_gldb(cos(mg_gld(x))); }
-static int g_ilogbl(gldouble x) { return ilogb(mg_gld(x)); }
+static int g_ilogbl(gldouble x) { return ilogb_of(mg_gld(x)); }
 static double scalb_by(double x, double n)
 {
     if (isnan(x) || isnan(n)) return x * n;

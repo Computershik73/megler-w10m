@@ -66,6 +66,7 @@ public class Main extends Activity {
         }
         Log.i("DataTest", "only-steps over");
     }
+    private void moves() { Moves.start(this, said -> Log.i("DataTest", "transitions " + (said.equals(Moves.WANTED) ? "ok" : "FAILED: " + said))); }
     private void actionBars() { ActionBars.start(this, said -> Log.i("DataTest", "action-bars " + (said.equals(ActionBars.wanted(this)) ? "ok" : "FAILED: " + said))); }
     /** The steps to run, a name a line in the file "only" among the app's files: for a phone, where all of them take minutes. Without it, all. */
     private java.util.List<String> only;
@@ -1165,6 +1166,30 @@ public class Main extends Activity {
             detail = "set=" + (set == null ? null : set.activityInfo.packageName + "/" + set.activityInfo.name)
                      + " security=" + (security == null ? null : security.activityInfo.name);
             return settings;
+        });
+        // A process that ends as it starts, by a thread of its own that the main thread waits for there: its provider is nobody's, and the app goes on.
+        step("process-ends-as-it-starts", () -> {
+            final long from = android.os.SystemClock.uptimeMillis();
+            final android.content.ContentProviderClient c = getContentResolver().acquireContentProviderClient("megler.test.data.ends");
+            final long took = android.os.SystemClock.uptimeMillis() - from;
+            Object interrupted = Thread.interrupted();
+            // (And no wait of the app's own is cut short later.)
+            final Object lock = new Object();
+            synchronized (lock) { lock.wait(50); }
+            detail = "client=" + c + " after " + took + " ms, interrupted=" + interrupted;
+            return c == null && took >= 150 && took < 5000 && Boolean.FALSE.equals(interrupted);
+        });
+        // And one that ends as the main thread is in its service's onCreate: that thread comes back to the app's messages (said then).
+        step("process-ends-in-its-service", () -> {
+            final long[] from = new long[1];
+            final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+            h.post(() -> from[0] = android.os.SystemClock.uptimeMillis());
+            startService(new android.content.Intent(this, EndsService.class));
+            h.post(() -> {
+                final long took = android.os.SystemClock.uptimeMillis() - from[0];
+                Log.i("DataTest", "service-ended-its-process " + (took >= 150 && took < 5000 ? "ok" : "FAILED") + ": the main thread came back after " + took + " ms");
+            });
+            return true;
         });
         // A provider of another process (":faraway"): not made in this one as the app started (its class's static here stays
         // unset), made in its own as the first call starts that process, which it names, and its answer's Note one of this
@@ -2867,6 +2892,27 @@ public class Main extends Activity {
             return byCall && "haptic_feedback_enabled=1".equals(one) && whole > 5 && there && refused == 4
                 && "vnd.android.cursor.dir/system vnd.android.cursor.item/secure null".equals(types) && "a".equals(put) && "true".equals(none) && heard && Integer.valueOf(1).equals(forUser);
         });
+        // The world's time zones are of now (core/timezones), to java.util, java.time and ICU alike. They were of 2018: in Brazil's summer an
+        // app was an hour ahead of the phone, which has had no summer time since 2019, and in Almaty one all year.
+        step("time-zones", () -> {
+            String[] zoneIds = { "America/Sao_Paulo", "Asia/Almaty", "America/Mexico_City", "Europe/Berlin", "Asia/Tehran", "Africa/Cairo", "Europe/Kyiv", "America/Vancouver" };
+            int[][] zoneMinutes = { { -180, -180 }, { 300, 300 }, { -360, -360 }, { 60, 120 }, { 210, 210 }, { 120, 180 }, { 120, 180 }, { -420, -420 } };
+            long[] zoneTimes = { 1798545600000L, 1782907200000L };         // noon in UTC of 29 December and of 1 July 2026
+            StringBuilder zoneSaid = new StringBuilder();
+            boolean zoneRight = true;
+            for (int i = 0; i < zoneIds.length; i++)
+                for (int k = 0; k < 2; k++) {
+                    int util = java.util.TimeZone.getTimeZone(zoneIds[i]).getOffset(zoneTimes[k]) / 60000, icu = android.icu.util.TimeZone.getTimeZone(zoneIds[i]).getOffset(zoneTimes[k]) / 60000;
+                    int time = java.time.ZoneId.of(zoneIds[i]).getRules().getOffset(java.time.Instant.ofEpochMilli(zoneTimes[k])).getTotalSeconds() / 60;
+                    if (util == zoneMinutes[i][k] && icu == zoneMinutes[i][k] && time == zoneMinutes[i][k]) continue;
+                    zoneRight = false;
+                    zoneSaid.append(' ').append(zoneIds[i]).append(k == 0 ? " in winter " : " in summer ").append(util).append(',').append(icu).append(',').append(time);
+                }
+            java.util.List<String> kazakhstan = android.util.TimeUtils.getTimeZoneIdsForCountryCode("kz");
+            String zoneVersion = android.icu.util.TimeZone.getTZDataVersion();
+            detail = "ICU's " + zoneVersion + " kz=" + kazakhstan + zoneSaid;
+            return zoneRight && zoneVersion.compareTo("2026") > 0 && kazakhstan != null && kazakhstan.contains("Asia/Almaty");
+        });
         // The phone's users: one, 0, with serial number 0, its handle found by that number (Play Store counts them before it
         // installs, and ended on the null array it was given; getSerialNumbersOfUsers is a system API, so by reflection).
         step("users", () -> {
@@ -3098,7 +3144,8 @@ public class Main extends Activity {
             on.post(new Runnable() {
                 @Override public void run() {
                     long waited = android.os.SystemClock.elapsedRealtime() - since;
-                    if (timed.isHeld() && waited < 240000) {
+                    // (The main thread lets go of it, as on Android, and it is at these steps until the last: four minutes and more on a busy PC.)
+                    if (timed.isHeld() && waited < 1200000) {
                         on.postDelayed(this, 100);
                         return;
                     }
@@ -3966,6 +4013,12 @@ public class Main extends Activity {
     /** The mouse pointer's shape over views of every kind (Pointing.java). */
     private void pointer() { Pointing.start(this, this::layoutTransition); }
 
+    /** `then` as soon as `now` says so, asked every 10 ms; after ten seconds without it. */
+    static void whenever(android.os.Handler h, java.util.function.BooleanSupplier now, Runnable then) { whenever(h, now, then, android.os.SystemClock.uptimeMillis() + 10000); }
+    private static void whenever(android.os.Handler h, java.util.function.BooleanSupplier now, Runnable then, long until) {
+        h.postDelayed(() -> { if (now.getAsBoolean() || android.os.SystemClock.uptimeMillis() > until) then.run(); else whenever(h, now, then, until); }, 10);
+    }
+
     /**
      * A group whose children are animated as they come, go and are hidden (LayoutTransition), as animateLayoutChanges="true" has it: what each child's listener hears and
      * in what order; the children beside it stand where they were in the first picture and move from there; one taken out or hidden is drawn until its animation is over,
@@ -3984,7 +4037,7 @@ public class Main extends Activity {
             if (i > 0) group.addView(v[i], new android.widget.LinearLayout.LayoutParams(60, 20));
         }
         final android.animation.LayoutTransition t = new android.animation.LayoutTransition();
-        t.setDuration(300);
+        t.setDuration(1000);
         for (int k = 0; k < 4; k++) t.setStartDelay(k, 0);
         final StringBuilder heard = new StringBuilder();
         t.addTransitionListener(new android.animation.LayoutTransition.TransitionListener() {
@@ -4016,13 +4069,9 @@ public class Main extends Activity {
             // (The first picture after it: the others where they were.)
             root.getViewTreeObserver().addOnDrawListener(first[0] = () -> { if (tops[0] < 0) tops[0] = v[1].getTop(); });
         }, 300);
-        h.postDelayed(() -> look.accept("added"), 450);
-        h.postDelayed(() -> { look.accept("there"); v[0].setVisibility(android.view.View.GONE); }, 1000);
-        h.postDelayed(() -> look.accept("hiding"), 1150);
-        h.postDelayed(() -> { look.accept("hidden"); v[0].setVisibility(android.view.View.VISIBLE); }, 1700);
-        h.postDelayed(() -> { look.accept("shown"); group.removeView(v[0]); }, 2400);
-        h.postDelayed(() -> look.accept("leaving"), 2550);
-        h.postDelayed(() -> {
+        // (Looked at in the middle of the movement and once all of it is over, not at times of a clock: on a busy machine 700 ms were not enough for 300 of them.)
+        final java.util.function.BooleanSupplier midway = () -> v[1].getTop() > 4 && v[1].getTop() < 16, over = () -> !t.isRunning() && heard.indexOf("-") > 0;
+        final Runnable gone = () -> {
             look.accept("gone");
             final String want = "added: between seen in child runs 2a+ 0b+ 0c+; there: at 20 seen in child still 2a- 0b- 0c-; hiding: between seen in child runs 3a+ 1b+ 1c+; "
                     + "hidden: at 0 unseen in child still 3a- 1b- 1c-; shown: at 20 seen in child still 2a+ 0b+ 0c+ 2a- 0b- 0c-; leaving: between seen in none runs 3a+ 1b+ 1c+; "
@@ -4031,7 +4080,15 @@ public class Main extends Activity {
             Log.i("DataTest", "layout-transition-runs " + (ok ? "ok" : "FAILED") + " first=" + tops[0] + " " + said);
             getWindowManager().removeView(root);
             quietPopup();
-        }, 3100);
+        };
+        h.postDelayed(() ->
+            whenever(h, midway, () -> { look.accept("added");
+            whenever(h, over, () -> { look.accept("there"); v[0].setVisibility(android.view.View.GONE);
+            whenever(h, midway, () -> { look.accept("hiding");
+            whenever(h, over, () -> { look.accept("hidden"); v[0].setVisibility(android.view.View.VISIBLE);
+            whenever(h, over, () -> { look.accept("shown"); group.removeView(v[0]);
+            whenever(h, midway, () -> { look.accept("leaving");
+            whenever(h, over, gone); }); }); }); }); }); }), 310);
     }
 
     private boolean touchSeen;
@@ -8585,6 +8642,35 @@ public class Main extends Activity {
     static volatile int syncSeen;
     static volatile boolean syncSaid;
 
+    /**
+     * The provider of process ":ends" (the step process-ends-as-it-starts): as it is made it waits for a thread of its own, by which its process ends, as by a fault of it or its exit.
+     * On Android that process dies with all its threads; here the main thread makes it, and would wait for ever.
+     */
+    public static final class Ends extends android.content.ContentProvider {
+        static void end() {
+            final Object never = new Object();
+            new Thread(() -> { android.os.SystemClock.sleep(200); android.os.Process.killProcess(android.os.Process.myPid()); }, "Ends").start();
+            synchronized (never) {
+                for (;;) {
+                    try { never.wait(); }
+                    catch (InterruptedException e) { /* (as many an app's loop has it) */ }
+                }
+            }
+        }
+        @Override public boolean onCreate() { end(); return true; }
+        @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
+        @Override public String getType(android.net.Uri u) { return null; }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }
+        @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
+    }
+
+    /** The service of process ":endsserve" (the step process-ends-in-its-service). */
+    public static final class EndsService extends android.app.Service {
+        @Override public void onCreate() { Ends.end(); }
+        @Override public android.os.IBinder onBind(android.content.Intent i) { return null; }
+    }
+
     /** The provider Main's sync adapter syncs: it holds nothing. */
     /*
      * A provider of process ":faraway" (the step provider-process): made in that process alone, which its first use starts, as
@@ -9327,6 +9413,7 @@ public class Main extends Activity {
         step("sound-pool-streams", () -> { detail = Tracks.pool(this); return "truetruefalsetrue 0".equals(detail); });
         step("sound-ahead", () -> { detail = Tracks.ahead(); return "2 2 0 room again 6 all in two tenths true".equals(detail); });
         step("sound-kept", () -> { detail = Tracks.kept(); return "2IllegalStateException 64006400 1 0-2-2-2 -3-3 four times 3 all of it once 0 0 0 0".equals(detail); });
+        step("sound-least", () -> { detail = Tracks.least(); return "50 125".equals(detail); });
         step("sound-shaped", () -> { detail = Tracks.shaped(); return "1.0 1.0 heard going down 0.0 silent 1.0 heard".equals(detail); });
         step("sound-now", () -> { detail = Tracks.now(this); return "2 14 0 1 14 true 0 0 1 6 true 16000 0".equals(detail); });
     }
@@ -15206,7 +15293,8 @@ public class Main extends Activity {
             // Red with little of the white mixed in, in the middle; just outside the edge a pink: neither white nor red.
             boolean blurred = (middle >>> 16 & 0xff) >= 0xf0 && (middle >>> 8 & 0xff) <= 0x50 && (edge >>> 16 & 0xff) >= 0xf0
                 && (edge >>> 8 & 0xff) >= 0x60 && (edge >>> 8 & 0xff) <= 0xe8 && (side >>> 8 & 0xff) < 0xf8 && pixelNear(far, 0xFFFFFFFF, 2);
-            boolean recorded = pixelNear(listedMiddle, middle, 3) && pixelNear(listedEdge, edge, 3) && pixelNear(listedFar, 0xFFFFFFFF, 2);
+            // (A list's is a picture made once, by three means for the Gaussian: the core's blur_kept.)
+            boolean recorded = pixelNear(listedMiddle, middle, 6) && pixelNear(listedEdge, edge, 6) && pixelNear(listedFar, 0xFFFFFFFF, 2);
             boolean kept = copied.getMaskFilter() == filter && glow.getMaskFilter() == filter && plain.getMaskFilter() == null;
             detail = String.format("middle %08x, just outside %08x (sharp %08x), beside %08x, far %08x; listed %08x %08x %08x; filter kept %b",
                     middle, edge, sharpEdge, side, far, listedMiddle, listedEdge, listedFar, kept);

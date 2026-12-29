@@ -482,6 +482,20 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         std::call_once(coreMade_, [this] { makeCore(); });
     }
 
+    static void askAhead() {
+        try {
+            std::thread([] {
+                try {
+                    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                } catch (...) {
+                }
+                notificationHost::prepare();
+                permissionHost::prepare();
+            }).detach();
+        } catch (const std::system_error&) {
+        }
+    }
+
     void makeCore() {
         // The folder of the flag files (core: mg_flag; ui/UiShots.h): the Device Portal puts files into a folder, but makes none.
         files::makeDirectories(platform::localStateDirectory() + L"\\flags");
@@ -503,17 +517,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         if (appPackage::isSingleApp()) {
             phoneState::prepare();
             // And its app asks in a moment what Windows is slow to say (player/AskedAhead.h).
-            try {
-                std::thread([] {
-                    try {
-                        winrt::init_apartment(winrt::apartment_type::multi_threaded);
-                    } catch (...) {
-                    }
-                    notificationHost::prepare();
-                    permissionHost::prepare();
-                }).detach();
-            } catch (const std::system_error&) {
-            }
+            askAhead();
         }
         startStep("reading the library", [] { Library::instance().load(); });
     }
@@ -559,14 +563,32 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
 
         // What a running app hears of the window (player/Session.h).
         window.VisibilityChanged([](auto&&, winrt::Windows::UI::Core::VisibilityChangedEventArgs const& e) {
+            static bool wasHidden = false;
             shellLog::write(e.Visible() ? "app: visible" : "app: no longer visible");
+            // While hidden, the user may change Windows' notification or location settings: drop the answer asked ahead and
+            // ask again in the background once the app is in front again (before Permissions.forget() triggers a main-thread call).
+            if (!e.Visible()) {
+                wasHidden = true;
+                notificationHost::forgetAhead();
+                permissionHost::forgetAhead();
+            } else if (wasHidden) {
+                wasHidden = false;
+                askAhead();
+            }
             // (Shown again: an extended execution session Windows took back is asked for again, for whoever still wants one.)
             extendedExecution::setVisible(e.Visible());
             session::setVisible(e.Visible());
         });
         window.Activated([](auto&&, winrt::Windows::UI::Core::WindowActivatedEventArgs const& e) {
+            const bool focused = e.WindowActivationState() != winrt::Windows::UI::Core::CoreWindowActivationState::Deactivated;
             shellLog::write(format("app: window activation state %d", int(e.WindowActivationState())));
-            session::setFocused(e.WindowActivationState() != winrt::Windows::UI::Core::CoreWindowActivationState::Deactivated);
+            // (Another window is in front of it, still in sight: Windows' own question, a phone's action center with its switch of the location,
+            // Windows' Settings beside it on a PC. What was asked ahead may be otherwise after it.)
+            if (!focused) {
+                notificationHost::forgetAhead();
+                permissionHost::forgetAhead();
+            }
+            session::setFocused(focused);
         });
         window.SizeChanged([](auto&&, winrt::Windows::UI::Core::WindowSizeChangedEventArgs const& e) {
             shellLog::write(format("app: window size %.0fx%.0f", double(e.Size().Width), double(e.Size().Height)));

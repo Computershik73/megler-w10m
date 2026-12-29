@@ -168,6 +168,11 @@ bool mg_artvm_add_app_library(const char *host_path);
 const char *mg_artvm_app_libraries(void);
 /* A scope loader (megler.ServiceClassLoader under ART) and its scope: native methods of its classes run in that scope. */
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope);
+/* The class loaders this thread makes until it is off again have the DEX files another loader has open, without the code compiled from them and without a mapping of their own. */
+void mg_artvm_share_code(bool on);
+/* A wait of the calling thread's may be left from outside from now on, or no more; and has the one that says so leave the wait it is in with `e` (dvm/mg_dvm_internal.h, mg_dvm_leave_wait). */
+void mg_artvm_may_leave(bool on);
+bool mg_artvm_leave_wait(mg_jobj *e);
 /* Whether the calling thread runs a native method of the platform's, of a class of the boot class path: Java may be called. */
 bool mg_artvm_in_platform_native(void);
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t);

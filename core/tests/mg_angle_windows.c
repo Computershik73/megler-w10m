@@ -1618,6 +1618,41 @@ static void gl1_compressed_image(gl1_run *r, void *d, void *scenes_ctx, void *sc
     gl1_check(r, image && kept == 1 && e == GL_NO_ERROR_, "an image of an RGBA8 texture was not kept by the core, or deleting its texture gave an error");
     if (image) destroy_image(d, image);
     gl1_check(r, mg_egl_sources_count(&later) == 0 && later == 0, "the RGBA8 texture was not deleted once its image was destroyed");
+    /*
+     * And by ANGLE's own functions, which keep nothing (angle/0014): the block-compressed source deleted first. ANGLE cannot copy it, and the image is to have let go of it
+     * all the same; it went to the freed texture as it was destroyed. Memory of about a texture's size (792 bytes of 64-bit code) is asked for between, enough of it that what
+     * was freed holds something else: without the patch this ends in Image::onDestroy.
+     */
+    {
+        typedef void *(*fn_proc)(const char *);
+        HMODULE egl = GetModuleHandleW(L"libEGL.dll");
+        fn_proc proc = egl ? (fn_proc)(void *)GetProcAddress(egl, "eglGetProcAddress") : NULL;
+        fn_create_image own_create = proc ? (fn_create_image)proc("eglCreateImageKHR") : NULL;
+        fn_destroy own_destroy = proc ? (fn_destroy)proc("eglDestroyImageKHR") : NULL;
+        void (*own_gen)(i32, u32 *) = proc ? (void (*)(i32, u32 *))proc("glGenTextures") : NULL;
+        void (*own_bind)(u32, u32) = proc ? (void (*)(u32, u32))proc("glBindTexture") : NULL;
+        void (*own_delete)(i32, const u32 *) = proc ? (void (*)(i32, const u32 *))proc("glDeleteTextures") : NULL;
+        fn_compressed own_compressed = proc ? (fn_compressed)proc("glCompressedTexImage2D") : NULL;
+        gl1_check(r, own_create && own_destroy && own_gen && own_bind && own_delete && own_compressed, "ANGLE's own functions are not there");
+        for (i = 0; i < 8 && own_create && own_destroy && own_gen && own_bind && own_delete && own_compressed; i++) {
+            enum { SIZES = 40, OF_EACH = 200 };
+            static void *junk[SIZES * OF_EACH];
+            int k;
+            own_gen(1, &tex);
+            own_bind(GL_TEXTURE_2D_, tex);
+            own_compressed(GL_TEXTURE_2D_, 0, GL_COMPRESSED_RGB_S3TC_DXT1_, S, S, 0, (i32)sizeof(blocks), blocks);
+            image = own_create(d, ctx, EGL_GL_TEXTURE_2D_KHR_, (void *)(uintptr_t)tex, preserved);
+            own_delete(1, &tex);
+            for (k = 0; k < SIZES * OF_EACH; k++) {
+                const size_t size = 512 + (size_t)(k / OF_EACH) * 16;
+                if ((junk[k] = malloc(size)) != NULL) memset(junk[k], 0xE5, size);
+            }
+            if (!i) gl1_say(r, "  ANGLE's own: an image of a block-compressed texture deleted first: glGetError 0x%x", (unsigned)f->GetError());
+            gl1_check(r, image && own_destroy(d, image) != 0, "ANGLE's own image was not made, or not destroyed");
+            for (k = 0; k < SIZES * OF_EACH; k++) free(junk[k]);
+            while (f->GetError()) {}
+        }
+    }
 done:
     while (f->GetError()) {}
     make_current(d, NULL, NULL, NULL);

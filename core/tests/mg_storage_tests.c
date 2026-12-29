@@ -1481,7 +1481,7 @@ static void test_layout(const char *data)
     CHECK(C.unlink("/sdcard/Music") == -1 && last_errno() == GE_BUSY);
     CHECK(C.rename("/sdcard/Music", "/sdcard/Music2") == -1 && last_errno() == GE_BUSY);
     CHECK(C.rename("/sdcard/Documents", "/sdcard/Pictures") == -1 && last_errno() == GE_BUSY);
-    CHECK(C.rename("/sdcard/Pictures/z.txt", "/sdcard/Music") == -1 && last_errno() == GE_BUSY);
+    CHECK(C.rename("/sdcard/Pictures/z.txt", "/sdcard/Music") == -1 && last_errno() == GE_ISDIR);
     CHECK(is_dir("/sdcard/Music") && is_dir("/sdcard/Documents") && C.access("/sdcard/Music", 2) == 0);
     CHECK_INT(open_errno("/sdcard/Music", T_WRONLY), GE_ISDIR);
     CHECK(C.unlink("/sdcard/Pictures/z.txt") == 0 && C.unlink("/sdcard/Documents/d.txt") == 0);
@@ -1577,7 +1577,10 @@ static void test_layout(const char *data)
         memset(&a, 0, sizeof(a));
         memset(&b, 0, sizeof(b));
         memset(&v, 0, sizeof(v));
+        CHECK(C.statfs("/sdcard/Music/y.txt", &a) == -1 && last_errno() == GE_NOENT && C.statvfs("/sdcard/Music/y.txt", &v) == -1 && last_errno() == GE_NOENT);
+        CHECK(put("/sdcard/Music/y.txt", "y"));
         CHECK(C.statfs("/sdcard/Music/y.txt", &a) == 0 && C.statfs("/data/data/" PKG, &b) == 0 && C.statvfs("/sdcard/Books", &v) == 0);
+        CHECK(C.unlink("/sdcard/Music/y.txt") == 0);
         CHECK(a.f_bsize == 4096 && a.f_blocks > 0 && a.f_bfree > 0 && a.f_bfree <= a.f_blocks && a.f_bavail == a.f_bfree && a.f_namelen == 255);
         CHECK(a.f_blocks == b.f_blocks && v.f_bsize == 4096 && v.f_frsize == 4096 && v.f_blocks > 0 && v.f_bavail <= v.f_blocks && v.f_namemax == 255);
         CHECK(mg_path_space(shared, &total, &available) && total / 4096 == a.f_blocks && available <= total);

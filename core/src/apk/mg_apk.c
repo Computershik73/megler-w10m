@@ -686,6 +686,23 @@ static void note(mg_apk_info *info, const char *fmt, ...)
     va_end(ap);
 }
 
+/*
+ * Nothing the Java driver can start, nor an engine's: no activity a launcher starts (a widget, a keyboard, a service, a plug-in of another app), or no DEX file in this APK. (This said
+ * "written in Java only, which this layer does not run yet" from before there was a Java driver: Sticky Note's widget and a framework-res.apk got it; and one with native libraries,
+ * com.google.android.verifier, that its native code was driven by Java "which this layer does not run yet", until 2026-12-29.)
+ */
+static void nothing_to_start(mg_apk_info *info, mg_zip *const *zips)
+{
+    info->runnable = false;
+    if (!mg_zip_find(zips[0], "classes.dex"))
+        mg_strlcpy(info->reason, info->nabis ? "This APK has native libraries but no Java code (classes.dex) to load them, and no activity of Android's that starts native code by itself. It may be a part of a bundle."
+            : "This APK has no code to run: no Java code (classes.dex) and no native code. It may hold resources for other apps, or be a part of a bundle.", sizeof(info->reason));
+    else if (!info->activity[0])
+        mg_strlcpy(info->reason, "This app has no activity to start: it is a widget, a keyboard, a service or a part of another app, which is not run on its own.", sizeof(info->reason));
+    else
+        mg_strlcpy(info->reason, "This app has no activity it can be started with.", sizeof(info->reason));
+}
+
 typedef struct lib_walk {
     const mg_zip *zip;
     mg_apk_info *info;
@@ -1227,20 +1244,7 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
          */
         info->runnable = true;
     } else if (!info->nabis) {
-        /*
-         * Nothing the Java driver can start, and no native code: no activity a launcher starts (a widget, a keyboard, a
-         * service, a plug-in of another app), or no DEX file in this APK. (This said "written in Java only, which this layer
-         * does not run yet" from before there was a Java driver: Sticky Note's widget and a framework-res.apk got it.)
-         */
-        info->runnable = false;
-        if (!info->activity[0] && mg_zip_find(zips[0], "classes.dex"))
-            mg_strlcpy(info->reason, "This app has no activity to start: it is a widget, a keyboard, a service or a part of another app, which is not run on its own.",
-                       sizeof(info->reason));
-        else if (!mg_zip_find(zips[0], "classes.dex"))
-            mg_strlcpy(info->reason, "This APK has no code to run: no Java code (classes.dex) and no native code. It may hold resources for other apps, or be a part of a bundle.",
-                       sizeof(info->reason));
-        else
-            mg_strlcpy(info->reason, "This app has no activity it can be started with.", sizeof(info->reason));
+        nothing_to_start(info, zips);
     } else if (!info->abi[0]) {
         info->runnable = false;
 #if !MG_APK_ABI_ARM
@@ -1264,7 +1268,7 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
     } else if (!info->supported) {
         info->runnable = false;
         if (!strcmp(info->engine, "unknown"))
-            mg_strlcpy(info->reason, "This app's native code is started and driven by its own Java code, which this layer does not run yet. Apps built on NativeActivity are the ones that start today.", sizeof(info->reason));
+            nothing_to_start(info, zips);
         else
             snprintf(info->reason, sizeof(info->reason), "This app is built on %s, and there is no driver for that engine yet.", info->engine);
     } else {

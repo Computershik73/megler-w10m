@@ -165,6 +165,8 @@ static struct {
     volatile i32 nroots;
     jref app_loader, m_load_class;           /* the app's PathClassLoader (AppRunner's), ClassLoader.loadClass */
     mg_addr set_app_loader;                  /* libart's MeglerSetAppLoader (tools/android9-art/patch-art.py), or 0 */
+    mg_addr share_code;                      /* its MeglerShareCode, or 0 */
+    mg_addr may_leave, leave_wait;           /* its MeglerMayLeave and MeglerLeaveWait, or 0 */
     mg_addr gc_totals;                       /* and its MeglerGcTotals, or 0 */
     mg_addr object_address;                  /* and its MeglerObjectAddress, or 0 */
     mg_addr throwable_loader;                /* and its MeglerThrowableLoader, or 0 */
@@ -2246,6 +2248,20 @@ void mg_artvm_set_app_loader(mg_jobj *loader)
     if (old) MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, old);
     /* Class.forName from the framework finds the app's classes too, as in Megler's runtime (patch-art.py, "forname"). */
     if (A.set_app_loader) MG_GFN(f_v_er, A.set_app_loader)(env, A.app_loader);
+}
+
+void mg_artvm_share_code(bool on) { if (A.share_code) MG_GFN(void (*)(int), A.share_code)(on ? 1 : 0); }
+
+void mg_artvm_may_leave(bool on)
+{
+    void *const env = live_env();
+    if (env && A.may_leave) MG_GFN(void (*)(void *, int), A.may_leave)(env, on ? 1 : 0);
+}
+
+bool mg_artvm_leave_wait(mg_jobj *e)
+{
+    void *const env = live_env();
+    return env && e && A.leave_wait && MG_GFN(int (*)(void *, jref), A.leave_wait)(env, mg_artvm_ref(e)) != 0;
 }
 
 /* An object of the class, no constructor run (JNI's AllocObject): what Megler's jni layer's mg_jni_new_object makes. */
@@ -5680,6 +5696,9 @@ static bool create_vm(void)
         P.art_hi = P.art_lo + (mg_addr)mg_ld_lib_span(art);
     }
     if (art) A.set_app_loader = (mg_addr)mg_ld_sym(art, "MeglerSetAppLoader");
+    if (art) A.share_code = (mg_addr)mg_ld_sym(art, "MeglerShareCode");
+    if (art) A.may_leave = (mg_addr)mg_ld_sym(art, "MeglerMayLeave");
+    if (art) A.leave_wait = (mg_addr)mg_ld_sym(art, "MeglerLeaveWait");
     /*
      * A Java thread's stack: STACK_EXTRA_KB more than it asks for, not ART's 1 MB (tools/android9-art/patch-art.py,
      * stackextradef): the 1 MB each held 213 MB of Facebook's 2 GB of addresses on 0.1.0.938. The flag art-stack-1m: 1 MB,
@@ -6069,6 +6088,9 @@ void mg_artvm_throw_object(mg_jobj *e) { (void)e; }
 bool mg_artvm_add_app_library(const char *host_path) { (void)host_path; return false; }
 const char *mg_artvm_app_libraries(void) { return NULL; }
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope) { (void)loader; (void)scope; }
+void mg_artvm_share_code(bool on) { (void)on; }
+void mg_artvm_may_leave(bool on) { (void)on; }
+bool mg_artvm_leave_wait(mg_jobj *e) { (void)e; return false; }
 bool mg_artvm_in_platform_native(void) { return false; }
 bool mg_artvm_hot_start(void) { return false; }
 bool mg_artvm_hot_say(void) { return false; }

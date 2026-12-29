@@ -3876,6 +3876,8 @@ static bool shape_box(const gshape *s, const gpaint *p, float *out)
  * first screen on an HP Elite x3 (0.1.0.739) had solid purple ovals beside its first suggestions and a solid pill after its
  * headline.
  */
+static bool blur_kept(gcanvas *v, const gshape *s, const gpaint *p, float sigma);
+
 static void shape_call(gcanvas *v, const gshape *s, const gpaint *p, gshader *sh)
 {
     gpaint sharp, cut;
@@ -3888,6 +3890,7 @@ static void shape_call(gcanvas *v, const gshape *s, const gpaint *p, gshader *sh
     }
     radius = p->blur < 1000 ? p->blur : 1000;
     sigma = 0.57735f * radius + 0.5f;
+    if (!sh && blur_kept(v, s, p, sigma)) return;
     grow = 3 * sigma + 1;
     boxed = shape_box(s, p, box);
     if (boxed) {
@@ -4897,22 +4900,25 @@ typedef struct gmask {
     u32 key[6], used;
 } gmask;
 
-static struct {
+typedef struct gmasks {
     gmask kept[24];
     u32 clock, made;
-} M;
+} gmasks;
+static gmasks M;
+/* And those that shapes blurred by a BlurMaskFilter are drawn from (blur_kept). */
+static gmasks B;
 static mg_lock g_mask_lock = MG_LOCK_NAMED("the shadows' pictures");
 
 /* The picture with that key, held for the caller (bm_unref), or NULL: none is kept. */
-static gbitmap *mask_kept(const u32 key[6])
+static gbitmap *mask_kept(gmasks *m, const u32 key[6])
 {
     gbitmap *b = NULL;
     int i;
     mg_lock_acquire(&g_mask_lock);
-    for (i = 0; i < (int)MG_COUNT(M.kept) && !b; i++)
-        if (M.kept[i].b && !memcmp(M.kept[i].key, key, sizeof(M.kept[i].key))) {
-            M.kept[i].used = ++M.clock;
-            b = M.kept[i].b;
+    for (i = 0; i < (int)MG_COUNT(m->kept) && !b; i++)
+        if (m->kept[i].b && !memcmp(m->kept[i].key, key, sizeof(m->kept[i].key))) {
+            m->kept[i].used = ++m->clock;
+            b = m->kept[i].b;
             bm_ref(b);
         }
     mg_lock_release(&g_mask_lock);
@@ -4920,19 +4926,19 @@ static gbitmap *mask_kept(const u32 key[6])
 }
 
 /* A new one kept under its key, in the place of the one not used for the longest. */
-static void mask_keep(const u32 key[6], gbitmap *b)
+static void mask_keep(gmasks *m, const u32 key[6], gbitmap *b)
 {
     gbitmap *old;
-    gmask *at = &M.kept[0];
+    gmask *at = &m->kept[0];
     int i;
     mg_lock_acquire(&g_mask_lock);
-    for (i = 0; i < (int)MG_COUNT(M.kept) && at->b; i++)
-        if (!M.kept[i].b || M.kept[i].used < at->used) at = &M.kept[i];
+    for (i = 0; i < (int)MG_COUNT(m->kept) && at->b; i++)
+        if (!m->kept[i].b || m->kept[i].used < at->used) at = &m->kept[i];
     old = at->b;
     at->b = b;
     memcpy(at->key, key, sizeof(at->key));
-    at->used = ++M.clock;
-    M.made++;
+    at->used = ++m->clock;
+    m->made++;
     mg_lock_release(&g_mask_lock);
     if (old) bm_free(old);
 }
@@ -4941,11 +4947,12 @@ static void mask_keep(const u32 key[6], gbitmap *b)
 static void masks_drop(void)
 {
     int i;
-    for (i = 0; i < (int)MG_COUNT(M.kept); i++) {
+    for (i = 0; i < 2 * (int)MG_COUNT(M.kept); i++) {
+        gmask *const at = i < (int)MG_COUNT(M.kept) ? &M.kept[i] : &B.kept[i - (int)MG_COUNT(M.kept)];
         gbitmap *b;
         mg_lock_acquire(&g_mask_lock);
-        b = M.kept[i].b;
-        M.kept[i].b = NULL;
+        b = at->b;
+        at->b = NULL;
         mg_lock_release(&g_mask_lock);
         if (b) bm_free(b);
     }
@@ -4963,13 +4970,13 @@ static gbitmap *corner_mask(i32 cells, float round, float reach, u32 rgb)
     key[1] = (u32)(round * 64 + 0.5f);
     key[2] = (u32)step_of(reach);
     key[3] = rgb;
-    if ((b = mask_kept(key)) != NULL) return b;
+    if ((b = mask_kept(&M, key)) != NULL) return b;
     b = bm_new(MG_SHADE_SIDE(cells), MG_SHADE_SIDE(cells));
     if (!b) return NULL;
     mg_shade_mask((u32 *)(void *)b->px, b->stride, cells, (float)key[1] / 64, step_back((i32)key[2]), rgb);
     bm_changed(b);
     bm_ref(b);
-    mask_keep(key, b);
+    mask_keep(&M, key, b);
     return b;
 }
 
@@ -5073,7 +5080,7 @@ static MG_NOINLINE void shade_shape(gcanvas *v, const gshade *s, int k, const gn
     key[2] = (u32)step_of(spread / longer);
     key[3] = s->rgb[k];
     key[4] = (u32)step_of(w / h);
-    if (!(b = mask_kept(key))) {
+    if (!(b = mask_kept(&M, key))) {
         gedges e;
         gpath path;
         memset(&e, 0, sizeof(e));
@@ -5098,7 +5105,7 @@ static MG_NOINLINE void shade_shape(gcanvas *v, const gshade *s, int k, const gn
         if (!b) return;
         bm_changed(b);
         bm_ref(b);
-        mask_keep(key, b);
+        mask_keep(&M, key, b);
     }
     shade_paint(&p, s->alpha[k]);
     src[0] = src[1] = 0;
@@ -5107,6 +5114,179 @@ static MG_NOINLINE void shade_shape(gcanvas *v, const gshade *s, int k, const gn
     memcpy(dst, side, sizeof(dst));
     draw_bitmap(v, b, src, dst, &p, s->m);
     bm_unref(b);
+}
+
+/*
+ * A filled shape under a BlurMaskFilter recorded as a picture made once and kept, not as a layer blurred again each time its list is drawn. (True: it is recorded.)
+ *
+ * React Native draws its boxShadow so (OutsetBoxShadowDrawable). What such a layer costs: BBPlayer's player on an Idol 4S (issue #175; its log does not say whose layer it was) drew
+ * fifty frames a second with one of some thirty pixels a side in each, the song's progress alone changing, and spent 1.04 s in five of its render thread on ending their drawings,
+ * where a frame without one takes a quarter of that.
+ *
+ * What does not change along a side is left out of the picture and drawn drawn-out: a rectangle with round corners is one small picture whatever its size, in nine pieces, and so is
+ * any shape with straight sides about its middle. A cell is a pixel, or a quarter of the standard deviation where that is more (half of it where the picture would be too large), and
+ * begins at a whole number; the edges in cells are the picture's key, to a sixteenth of one. A large shape of another kind that is new in each frame would be worked out each time:
+ * after eight of them in a second it is drawn by its layer again.
+ */
+enum { BLUR_CELLS = 60000, BLUR_LARGE = 16384, BLUR_NEW_MOST = 8 };
+
+/* Where along x (at 0) or y (at 1) the shape has nothing but lines that go that way: about its middle, from `gap[0]` to `gap[1]`. */
+static void straight_part(const gedges *e, int at, float lo, float hi, float *gap)
+{
+    const float mid = (lo + hi) / 2;
+    i32 i;
+    gap[0] = lo;
+    gap[1] = hi;
+    for (i = 0; i < e->n && gap[0] < gap[1]; i++) {
+        const float *q = e->v + 4 * i, a = q[at] < q[at + 2] ? q[at] : q[at + 2], b = q[at] < q[at + 2] ? q[at + 2] : q[at];
+        if (fabsf(q[1 - at] - q[3 - at]) < 1e-3f * (hi - lo) && b - a > 0) continue;
+        if (b <= mid && b > gap[0]) gap[0] = b;
+        else if (a >= mid && a < gap[1]) gap[1] = a;
+        else if (a < mid && b > mid) gap[0] = gap[1] = mid;
+    }
+}
+
+static MG_NOINLINE bool blur_kept(gcanvas *v, const gshape *s, const gpaint *p, float sigma)
+{
+    static int off = -1;
+    static u64 since;
+    static u32 made;
+    const float reach = 3 * sigma;
+    float cell = sigma / 4 > 1 ? sigma / 4 : 1, box[4], gap[4], over[4], cut[2], place[2][4], within[2][4], src[4], dst[4];
+    u32 key[6] = { 0 }, sum[2] = { 2166136261u, 5381 };
+    gedges e;
+    gpath path;
+    gpaint quick;
+    gbitmap *b;
+    i32 cells[2], n[2], i, k, x, y;
+    bool done = false;
+    if (off < 0) off = mg_flag("no-kept-blurs");
+    if (off || !v->rec || p->p.style != MEGLER_GFX_FILL || p->blur_style != BLUR_NORMAL || p->p.filter_mode >= 0 || p->p.filter_matrix || p->p.shadow_radius > 0 ||
+        p->p.blend != MEGLER_GFX_BLEND_SRC_OVER || p->undrawable || !(p->p.color >> 24)) return false;
+    if (s->kind != DL_RECT && s->kind != DL_RRECT && s->kind != DL_OVAL && (s->kind != DL_PATH || (s->fill & FILL_INVERSE))) return false;
+    memset(&e, 0, sizeof(e));
+    if (s->kind == DL_PATH) {
+        path_view(&path, s->f, s->n);
+        path_edges(&path, true, edge_keep, &e);
+    } else {
+        path_init(&path);
+        if (s->kind == DL_OVAL) {
+            path_oval(&path, s->r[0], s->r[1], s->r[2], s->r[3]);
+        } else if (s->kind == DL_RRECT) {
+            const float round[8] = { s->r[4], s->r[5], s->r[4], s->r[5], s->r[4], s->r[5], s->r[4], s->r[5] };
+            path_round_rect(&path, s->r[0], s->r[1], s->r[2], s->r[3], round);
+        } else {
+            path_rect(&path, s->r[0], s->r[1], s->r[2], s->r[3]);
+        }
+        path_edges(&path, true, edge_keep, &e);
+        path_free(&path);
+    }
+    if (!e.n) goto end;
+    box[0] = box[2] = e.v[0];
+    box[1] = box[3] = e.v[1];
+    for (i = 0; i < 2 * e.n; i++) {
+        const float *q = e.v + 2 * i;
+        if (!isfinite(q[0]) || !isfinite(q[1])) goto end;
+        if (q[0] < box[0]) box[0] = q[0];
+        if (q[0] > box[2]) box[2] = q[0];
+        if (q[1] < box[1]) box[1] = q[1];
+        if (q[1] > box[3]) box[3] = q[1];
+    }
+    if (!(box[2] > box[0]) || !(box[3] > box[1])) goto end;
+    straight_part(&e, 0, box[0], box[2], gap);
+    straight_part(&e, 1, box[1], box[3], gap + 2);
+lay:
+    for (k = 0; k < 2; k++) {
+        /* The part along which nothing changes, three standard deviations off what does: all of it but three cells and three pixels at the most is cut out of the picture. */
+        const float from = gap[2 * k] + reach, to = gap[2 * k + 1] - reach, keep = 3 * cell + 2;
+        float *at = place[k], *in = within[k], whole_of;
+        at[0] = floorf(box[k] - reach);
+        whole_of = box[k + 2] + reach - at[0];
+        cut[k] = to - from > 2 * keep ? floorf(to - from - keep) : 0;
+        cells[k] = whole(ceil((whole_of - cut[k]) / cell));
+        in[0] = 0;
+        n[k] = 1;
+        if (cut[k] > 0) {
+            /* (Between whole numbers, which are whole pixels as a rule: see shade_corners. The middle one of the cells that are alike is drawn out.) */
+            at[1] = floorf(from + cell + 0.5f);
+            at[2] = floorf(to - cell + 0.5f);
+            in[1] = (at[1] - at[0]) / cell;
+            in[2] = (at[2] - cut[k] - at[0]) / cell;
+            n[k] = 3;
+        }
+        in[n[k]] = (float)cells[k];
+        at[n[k]] = at[0] + cut[k] + in[n[k]] * cell;
+    }
+    if (cells[0] < 2 || cells[1] < 2 || cells[0] > 4000 || cells[1] > 4000 || cells[0] * cells[1] > BLUR_CELLS) {
+        if (cells[0] < 2 || cells[1] < 2 || cell > sigma * 0.3f) goto end;
+        cell = sigma / 2;
+        goto lay;
+    }
+    for (i = 0; i < 2 * e.n; i++) {
+        float *q = e.v + 2 * i;
+        for (k = 0; k < 2; k++) {
+            const float mid = (gap[2 * k] + gap[2 * k + 1]) / 2;
+            i32 step;
+            if (cut[k] > 0 && q[k] > mid) q[k] -= cut[k];
+            q[k] = (q[k] - place[k][0]) / cell;
+            step = whole(floor(q[k] * 16 + 0.5));
+            sum[0] = (sum[0] ^ (u32)step) * 16777619u;
+            sum[1] = sum[1] * 33 + (u32)step;
+        }
+    }
+    key[0] = (u32)cells[0] << 16 | (u32)cells[1];
+    key[1] = sum[0];
+    key[2] = sum[1];
+    key[3] = p->p.color & 0x00FFFFFFu;
+    key[4] = (u32)e.n;
+    key[5] = (u32)(sigma / cell * 1024 + 0.5f) << 1 | (u32)(s->kind == DL_PATH && (s->fill & MEGLER_GFX_EVEN_ODD) != 0);
+    if (!(b = mask_kept(&B, key))) {
+        if (cells[0] * cells[1] > BLUR_LARGE) {
+            const u64 now = mg_time_monotonic_ns();
+            if (now - since > 1000000000ull) {
+                since = now;
+                made = 0;
+            }
+            if (++made > BLUR_NEW_MOST) goto end;
+        }
+        over[0] = over[1] = 0;
+        over[2] = (float)cells[0];
+        over[3] = (float)cells[1];
+        b = bm_new(cells[0], cells[1]);
+        if (b && !mg_shade_blur_mask(e.v, e.n, (key[5] & 1) != 0, over, sigma / cell, cells[0], cells[1], (u32 *)(void *)b->px, b->stride, key[3])) {
+            bm_free(b);
+            b = NULL;
+        }
+        if (!b) goto end;
+        bm_changed(b);
+        bm_ref(b);
+        mask_keep(&B, key, b);
+        if (B.made <= 8)
+            mg_info("gfx: a shape of %.0fx%.0f blurred by %.1f pixels is drawn from a picture of %dx%d from now on (the flag no-kept-blurs: through a layer blurred each time)",
+                    (double)(box[2] - box[0]), (double)(box[3] - box[1]), (double)sigma, (int)cells[0], (int)cells[1]);
+    }
+    shade_paint(&quick, p->p.color >> 24);
+    for (y = 0; y < n[1]; y++)
+        for (x = 0; x < n[0]; x++) {
+            dl_bitmap *o;
+            dst[0] = place[0][x];
+            dst[1] = place[1][y];
+            dst[2] = place[0][x + 1];
+            dst[3] = place[1][y + 1];
+            src[0] = within[0][x];
+            src[1] = within[1][y];
+            src[2] = within[0][x + 1];
+            src[3] = within[1][y + 1];
+            if (!(dst[2] > dst[0]) || !(dst[3] > dst[1])) continue;
+            o = rec_bitmap(v->rec, DL_BITMAP, b, &quick);
+            memcpy(o->src, src, sizeof(src));
+            memcpy(o->dst, dst, sizeof(dst));
+        }
+    bm_unref(b);
+    done = true;
+end:
+    free(e.v);
+    return done;
 }
 
 /* A node's shadows drawn on a canvas that has them (cvShadows). */
@@ -7901,6 +8081,8 @@ void mg_java_gfx_set_present_probe(bool (*due)(void), void (*probe)(const void *
     g_present.probe_due = due;
     g_present.probe = probe;
 }
+
+uint32_t mg_java_gfx_blurs_made(void) { return B.made; }
 
 void mg_java_gfx_stats(uint64_t *bitmap_bytes, uint32_t *bitmaps)
 {

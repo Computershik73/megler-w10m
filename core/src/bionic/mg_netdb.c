@@ -131,16 +131,16 @@ static int hexval(char c)
     return -1;
 }
 
-/* inet_pton's IPv4: exactly four decimal parts, none with a leading zero (as bionic's). */
+/* inet_pton's IPv4: exactly four decimal parts, zeros before them or not (as bionic's: "010" is ten). */
 static bool parse_v4(const char *s, u8 out[4])
 {
     int part = 0, digits = 0;
     u32 v = 0;
     for (;; s++) {
         if (*s >= '0' && *s <= '9') {
-            if (digits && !v) return false;
             v = v * 10 + (u32)(*s - '0');
-            if (v > 255 || ++digits > 3) return false;
+            digits = 1;
+            if (v > 255) return false;
         } else if (*s == '.' || !*s) {
             if (!digits || part > 3) return false;
             out[part++] = (u8)v;
@@ -327,7 +327,7 @@ static int g_inet_aton(const char *s, u32 *out)
             s++;
             continue;
         }
-        if (*s && *s != ' ' && *s != '\t' && *s != '\n') return 0;
+        if (*s) return 0;       /* (a space after it too, in bionic) */
         break;
     }
     switch (n) {
@@ -1369,8 +1369,8 @@ static const char *eai_text(int code)
     static const char *const text[] = {
         "Success", "Address family for hostname not supported", "Temporary failure in name resolution", "Invalid value for ai_flags",
         "Non-recoverable failure in name resolution", "ai_family not supported", "Memory allocation failure", "No address associated with hostname",
-        "Name or service not known", "Servname not supported for ai_socktype", "ai_socktype not supported", "System error",
-        "Invalid value for hints", "Resolved protocol is unknown", "Argument buffer overflow",
+        "hostname nor servname provided, or not known", "servname not supported for ai_socktype", "ai_socktype not supported",
+        "System error returned in errno", "Invalid value for hints", "Resolved protocol is unknown", "Argument buffer overflow",
     };
     return code >= 0 && code < (int)MG_COUNT(text) ? text[code] : "Unknown error";
 }
@@ -1803,7 +1803,8 @@ static int g_gethostbyaddr_r(const void *addr, u32 len, int af, g_hostent *ent, 
 static const char *g_hstrerror(int code)
 {
     switch (code) {
-    case 0: return "No error";
+    case -1: return "Resolver internal error";
+    case 0: return "Resolver Error 0 (no error)";
     case G_HOST_NOT_FOUND: return "Unknown host";
     case G_TRY_AGAIN: return "Host name lookup failure";
     case G_NO_RECOVERY: return "Unknown server error";

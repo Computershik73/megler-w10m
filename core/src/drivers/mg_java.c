@@ -913,6 +913,29 @@ N(Native_processScope)
         mg_mmap_census_line(when);
     }
 }
+/*
+ * shareCode(how): whether the class loader made next, one of the app's other processes', is to go without the app's compiled code, which each loader maps for itself: 90 MB
+ * of addresses for Edge, once for every renderer, of the 2 GB they all have together here (site reports #399, #400). 1: it is (a sandboxed process, which runs little
+ * Java); 2: where addresses are few by now; 0: over. A 64-bit process has addresses enough. ART alone maps any (artvm/mg_artvm.c).
+ */
+N(Native_shareCode)
+{
+    bool on = c->args[0].i == 1;
+    if (sizeof(void *) == 8) return;
+    if (c->args[0].i == 2) {
+        u32 free_mb = 0, largest, reserved, committed;
+        on = mg_host_address_space(&free_mb, &largest, &reserved, &committed) && free_mb < 500;
+        if (on) mg_info("java: %u MB of addresses are free: the process made now goes without a mapping of the app's compiled code of its own", (unsigned)free_mb);
+    }
+    mg_artvm_share_code(on);
+}
+/* mayLeave(on), leaveWait(throwable): the wait of a thread that says it may be is left from outside, with that exception (dvm/mg_dvm_internal.h, mg_dvm_leave_wait; ART's: tools/android9-art/patch-art.py, "leavewait"). */
+N(Native_mayLeave)
+{
+    if (mg_artvm_routed()) mg_artvm_may_leave(c->args[0].z);
+    else mg_dvm_may_leave(c->args[0].z);
+}
+N(Native_leaveWait) { c->ret.z = c->args[0].l && (mg_artvm_routed() ? mg_artvm_leave_wait(c->args[0].l) : mg_dvm_leave_wait(c->args[0].l)); }
 /* processEnded(scope): that process has ended (megler.Processes.end); what it held goes back (mg_bionic_end_process). */
 N(Native_processEnded) { mg_bionic_end_process(mg_dvm_library_scope(c->args[0].i)); }
 /* fdProcess(fd, scope): the descriptor is that process's own from now on (mg_fd_set_process); scope 0, the app's. */
@@ -3314,6 +3337,9 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "packageName", NULL, Native_packageName },
     { "megler/Native", "setProcessName", NULL, Native_setProcessName },
     { "megler/Native", "processScope", NULL, Native_processScope },
+    { "megler/Native", "shareCode", NULL, Native_shareCode },
+    { "megler/Native", "mayLeave", NULL, Native_mayLeave },
+    { "megler/Native", "leaveWait", NULL, Native_leaveWait },
     { "megler/Native", "processEnded", NULL, Native_processEnded },
     { "megler/Native", "fdProcess", NULL, Native_fdProcess },
     { "megler/Native", "platformApp", NULL, Native_platformApp },
@@ -3824,13 +3850,32 @@ typedef struct addr_reading {
     u64 held;                  /* what the app held then: its use, and its views (memory_held) */
 } addr_reading;
 
-static void meter_census(const addr_reading *addr_cached)
+static void meter_census(addr_reading *addr_cached)
 {
     u64 process = mg_mem_usage();
     mg_dvm_stats s;
+    mg_host_address_kinds census_k;
+    bool have_census = false;
     char mem[1700];
+    memset(&census_k, 0, sizeof(census_k));
     mg_dvm_get_stats(&s);
     mem[0] = 0;
+    if (process) {
+        const u64 census_began = mg_time_monotonic_ns();
+        have_census = mg_host_address_census(&census_k, address_whose);
+        if (have_census && census_k.has_space && addr_cached) {
+            const u64 now = mg_time_monotonic_ns();
+            addr_cached->valid = true;
+            addr_cached->at = now;
+            /* (How long the plain walk takes decides how often it is done, mg_java_walk_due: the census, which asks whose each allocation is, takes longer.) */
+            if (!addr_cached->took) addr_cached->took = now - census_began;
+            addr_cached->free_mb = census_k.free_mb;
+            addr_cached->largest = census_k.largest_free_mb;
+            addr_cached->reserved = census_k.reserved_mb;
+            addr_cached->committed = census_k.committed_mb;
+            addr_cached->held = process + ((u64)mg_views_kb() << 10);
+        }
+    }
     if (process) {
         /* And the parts of it the core can name: the Java heap's memory, the DEX files, what madvise has given back. */
         mg_dvm_heap_info hi;
@@ -3916,7 +3961,13 @@ static void meter_census(const addr_reading *addr_cached)
             u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
             size_t used = strlen(mem);
             bool have_addr = false;
-            if (addr_cached && addr_cached->valid && mg_time_monotonic_ns() - addr_cached->at < 3000000000ull) {
+            if (have_census && census_k.has_space) {
+                free_mb = census_k.free_mb;
+                largest = census_k.largest_free_mb;
+                reserved = census_k.reserved_mb;
+                committed = census_k.committed_mb;
+                have_addr = true;
+            } else if (addr_cached && addr_cached->valid && mg_time_monotonic_ns() - addr_cached->at < 3000000000ull) {
                 free_mb = addr_cached->free_mb;
                 largest = addr_cached->largest;
                 reserved = addr_cached->reserved;
@@ -4030,13 +4081,13 @@ static void meter_census(const addr_reading *addr_cached)
      * stack is committed whole for Android code (mg_thread_whole_stack), so it is memory, not only addresses. Where the
      * memory line's parts do not add up, this says where the rest is.
      */
-    if (process) {
-        mg_host_address_kinds k;
+    if (process && have_census) {
+        const mg_host_address_kinds k = census_k;
         u32 gpu_used = 0, gpu_budget = 0, threads = 0, attached = 0;
         u64 frames = 0, c_reserved = 0, c_peak = 0;
         char sizes[700], chunks[100], system[160];
         int i, o;
-        if (mg_host_address_census(&k, address_whose)) {
+        {
             sizes[0] = system[0] = 0;
             /* (And the threads that are not the core's, on stacks of the size the program's header gives: mg_host.h.) */
             if (k.program_stacks)

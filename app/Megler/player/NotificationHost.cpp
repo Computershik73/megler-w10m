@@ -336,6 +336,10 @@ void prepare() {
     allowedAhead().ask([] { return allowedNow(); });
 }
 
+void forgetAhead() {
+    allowedAhead().clear();
+}
+
 megler_notification_host callbacks() {
     megler_notification_host host = {};
     host.allowed = &allowedThunk;
