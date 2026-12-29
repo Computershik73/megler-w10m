@@ -12,7 +12,8 @@
 //
 // So their code has a list of its own (own: java.security.Security's of their class scope, as each of an app's other processes has,
 // core/libcore-overlay/sun/security/jca/Providers.java.members), with their Conscrypt first in it from the start. Their installer
-// looks for a provider of the name before anything else, finds it, and leaves the defaults alone. The app has what it had.
+// looks for a provider of the name before anything else, finds it, and leaves the defaults alone. The app has what it had: the default
+// SSLContext too, and with it HttpsURLConnection's, which are the process's and made once, by whoever asks first. Theirs is not asked for that.
 //
 // An app may ask for the same itself (ProviderInstaller of their client library: an update of the phone's TLS). The library loads
 // their installer by its name from their package; the app gets ours for it (Installer), which changes the app's list and no other.
@@ -34,7 +35,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 final class GmsSecurity {
     private GmsSecurity() {}
 
-    private static final String NAME = "GmsCore_OpenSSL";
+    private static final String NAME = "GmsCore_OpenSSL", PHONES = "AndroidOpenSSL";
     /* Their class loader once it has a list of its own. */
     private static volatile ClassLoader sTheirs;
 
@@ -49,7 +50,7 @@ final class GmsSecurity {
             final java.lang.reflect.Field f = providers.getDeclaredField("meglerLists");
             f.setAccessible(true);
             final AtomicReferenceArray<Object> lists = (AtomicReferenceArray<Object>) f.get(null);
-            lists.set(scope, list.getMethod("insertAt", list, Provider.class, int.class).invoke(null, lists.get(scope), new Theirs(theirs, null), 0));
+            lists.set(scope, list.getMethod("insertAt", list, Provider.class, int.class).invoke(null, lists.get(scope), new Theirs(theirs, null, Security.getProvider(PHONES)), 0));
             sTheirs = theirs;
         } catch (ReflectiveOperationException | RuntimeException e) {
             android.util.Log.w("MicroG", "Google Play services have no list of security providers of their own: they change the app's (" + e + ")");
@@ -68,9 +69,9 @@ final class GmsSecurity {
         private Installer() {}
         public static synchronized void insertProvider(Context theirs) {
             // (The app's own list: no code of theirs is on the stack.)
-            final Provider phones = Security.getProvider("AndroidOpenSSL");
+            final Provider phones = Security.getProvider(PHONES);
             if (Security.getProvider(NAME) != null || phones == null) return;
-            Security.insertProviderAt(new Theirs(sTheirs, phones), 1);
+            Security.insertProviderAt(new Theirs(sTheirs, phones, phones), 1);
             android.util.Log.i("MicroG", "the app asks for Google Play services' security provider: the phone's own under its name, and theirs for what the phone's has not");
         }
         public static void reportRequestStats(Context theirs, long from, long to) {}
@@ -78,24 +79,25 @@ final class GmsSecurity {
 
     /**
      * Their Conscrypt under its name, made when the first thing of it is wanted: loading it takes some 50 ms on a phone. With `phones`, the phone's own first, and theirs for what
-     * that has not.
+     * that has not. `meanwhile`, the phone's own as well, answers until theirs is made, and where it cannot be: their code asks it by its name, and is told of no other provider's then.
      */
     private static final class Theirs extends Provider {
         private final transient ClassLoader loader;
-        private final transient Provider phones;
+        private final transient Provider phones, meanwhile;
         private transient volatile Provider made;
         /* 0: not made yet; 1: being made, or it could not be. */
         private final transient AtomicInteger making = new AtomicInteger();
 
-        Theirs(ClassLoader loader, Provider phones) {
+        Theirs(ClassLoader loader, Provider phones, Provider meanwhile) {
             super(NAME, 1.0, "Google Play services' Conscrypt");
             this.loader = loader;
             this.phones = phones;
+            this.meanwhile = meanwhile;
             // (Its entries as well as its services, as theirs has them.)
             if (phones != null) synchronized (phones) { putAll(phones); }
         }
 
-        /* Null while another thread makes it, or this one: its classes ask for digests as they start, and have the next provider's then. */
+        /* Null while another thread makes it, or this one: its classes ask for digests as they start, and have the phone's then. */
         private Provider theirs() {
             final Provider p = made;
             if (p != null || !making.compareAndSet(0, 1)) return p;
@@ -114,8 +116,10 @@ final class GmsSecurity {
         @Override public Service getService(String type, String algorithm) {
             final Service s = phones != null ? phones.getService(type, algorithm) : null;
             if (s != null) return s;
+            /* (The process's, and the app's: of the next in the list.) */
+            if ("SSLContext".equals(type) && "Default".equals(algorithm)) return null;
             final Provider p = theirs();
-            return p != null ? p.getService(type, algorithm) : null;
+            return p != null ? p.getService(type, algorithm) : meanwhile != null && meanwhile != phones ? meanwhile.getService(type, algorithm) : null;
         }
         @Override public Set<Service> getServices() {
             final Set<Service> all = new LinkedHashSet<>();
