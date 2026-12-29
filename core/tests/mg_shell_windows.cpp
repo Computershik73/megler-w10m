@@ -151,6 +151,16 @@
 #include <cstdio>
 #include <thread>
 
+// operator new as this program has it: a thread that says so (testLog) has no piece of memory of that many bytes or more.
+static thread_local size_t tNoneFrom = SIZE_MAX;
+void* operator new(size_t size) {
+    if (size < tNoneFrom)
+        if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
+
 namespace megler::app {
 
 namespace {
@@ -792,6 +802,31 @@ void testLog() {
     const std::string written = writtenLog();
     const size_t fault = written.find("fault: a fault's report of the shell's tests"), meanwhile = written.find("a line said while a write of the file stands");
     check(fault != std::string::npos && meanwhile != std::string::npos && fault < meanwhile, "the line said meanwhile is in the file after it");
+
+    // A thread there is no memory for (operator new, above). With no piece of 2 KB or more to be had: every line is in the file, each
+    // write's room used again, however many are said between two writes. With none at all: nothing is thrown at the core, whose C has
+    // nobody to catch it -- the process ended there, with no word (site report 318) --, and the next line says what is missing.
+    shellLog::flush();
+    tNoneFrom = 2048;
+    for (int i = 0; i < 2000; i++) shellLog::core(1, "a line of the shell's tests with no large piece of memory to be had, one of two thousand", nullptr);
+    tNoneFrom = 0;
+    bool threw = false;
+    try {
+        for (int i = 0; i < 3; i++) shellLog::core(1, "a line of the shell's tests with no memory at all", nullptr);
+        shellLog::flush();
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    tNoneFrom = SIZE_MAX;
+    shellLog::core(1, "the first line of the shell's tests with memory again", nullptr);
+    shellLog::flush();
+    const std::string after = writtenLog();
+    check(!threw, "no memory for a line: nothing is thrown out of the log");
+    check(count(after, "with no large piece of memory to be had, one of two thousand\r\n") == 2000,
+          format("two thousand lines with no large piece of memory to be had: %d in the file", (int)count(after, "with no large piece of memory to be had, one of two thousand\r\n")));
+    check(count(after, "a line of the shell's tests with no memory at all") == 0 &&
+              after.find("the first line of the shell's tests with memory again [3 lines before this one are lost: there was no memory for them]\r\n") != std::string::npos,
+          "the lines there was no memory for are counted in the next one");
 }
 
 void testStartup() {

@@ -8,7 +8,10 @@
 #include <winrt/Windows.Networking.Connectivity.h>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
+#include <system_error>
+#include <thread>
 
 namespace megler::app::networkState {
 namespace {
@@ -58,6 +61,22 @@ std::string connected() {
     } catch (const winrt::hresult_error&) {
     }
     return out.empty() ? "none" : out;
+}
+
+/// The line of them, ten seconds later and on a thread of its own: Windows took 0.4 s to answer for three of them on the HP Elite x3, and the app whose start this was
+/// waited for that (what the phone is, player/PhoneState.cpp; 0.1.0.1040).
+void sayConnected() {
+    try {
+        std::thread([] {
+            std::this_thread::sleep_for(std::chrono::seconds(10));
+            try {
+                winrt::init_apartment();
+            } catch (const winrt::hresult_error&) {
+            }
+            shellLog::write("network: the profiles Windows has connected: " + connected());
+        }).detach();
+    } catch (const std::system_error&) {
+    }
 }
 
 /// tell() one at a time: two of Windows' events at once would tell the core in either order.
@@ -136,7 +155,7 @@ void tell() {
     gSaid = said;
     megler_set_network(&n);
     shellLog::write("network: " + said);
-    if (n.access != MEGLER_NETWORK_NONE && n.transport != MEGLER_NETWORK_WIFI) shellLog::write("network: the profiles Windows has connected: " + connected());
+    if (n.access != MEGLER_NETWORK_NONE && n.transport != MEGLER_NETWORK_WIFI) sayConnected();
 }
 
 void watch() {

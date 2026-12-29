@@ -168,6 +168,7 @@ static struct {
     mg_addr share_code;                      /* its MeglerShareCode, or 0 */
     mg_addr first_frame;                     /* its MeglerFirstFrame, or 0 */
     mg_addr may_leave, leave_wait;           /* its MeglerMayLeave and MeglerLeaveWait, or 0 */
+    mg_addr forget_frames;                   /* its MeglerForgetFrames, or 0 */
     mg_addr gc_totals;                       /* and its MeglerGcTotals, or 0 */
     mg_addr object_address;                  /* and its MeglerObjectAddress, or 0 */
     mg_addr throwable_loader;                /* and its MeglerThrowableLoader, or 0 */
@@ -1558,9 +1559,10 @@ static void library_scope_leave(int previous)
  * thread was seen there only while its scope was the process's -- not in what the call made Java do, nor in a library's
  * JNI_OnLoad, which ART calls in Runtime.nativeLoad, a method of the boot class path's -- and the library went from under it.
  */
-#define SCOPED_LOADERS 32
+#define SCOPED_LOADERS MG_LD_PROCESS_SCOPES
 static void *g_scope_loader[SCOPED_LOADERS];  /* by scope: its loader's object, as ART has it */
-static volatile int g_scopes_end;              /* past the last that has one: an app's own native method looks through them at each call */
+static volatile int g_scopes_end;              /* past the last that has one */
+static volatile i32 g_scopes_noted;            /* how many have been noted: what a thread knows of a loader is good for as long as there is no more */
 /*
  * A thread's own, of the native methods it is in. One variable of the thread's, found once a call: each of a thread's variables is looked up where the
  * compiler has none of the system's to give it (QNX: host/mg_emutls_qnx.c), and the sixteen looks of a call's way in and out were a fortieth of the
@@ -1572,6 +1574,10 @@ typedef struct native_scopes {
     bool platform;                             /* the one running is one of the boot class path's, of no loader; kept with the scope on the stack */
     int stack[SCOPES_DEEP];
     u16 counted[SCOPES_DEEP];                  /* the process each is counted in, 0 for none, and what else is to be known of the call: */
+    /* The loader last looked for among the scopes', and which it was: the app's own, mostly, which is none of them, and that took a look at each of them at every call. */
+    const void *loader;
+    int loader_scope;
+    i32 loader_noted;
 } native_scopes;
 static MG_THREAD_LOCAL native_scopes t_scopes;
 #define COUNT_LOADING 0x8000                   /* counted by its library's loading */
@@ -1613,15 +1619,25 @@ void mg_artvm_note_scope_loader(mg_jobj *loader, int scope)
     if (scope <= 0 || scope >= SCOPED_LOADERS || !env || !A.object_address || !loader) return;
     g_scope_loader[scope] = MG_GFN(f_p_er, A.object_address)(env, mg_artvm_ref(loader));
     if (scope >= g_scopes_end) g_scopes_end = scope + 1;
+    mg_atomic_add(&g_scopes_noted, 1);
 }
 static int native_scope_enter(void *loader)
 {
     native_scopes *const t = &t_scopes;
     const int at = t->depth;
     int scope = 0, i, previous, ended = 0;
-    if (loader)
-        for (i = 1; i < g_scopes_end; i++)
-            if (g_scope_loader[i] == loader) { scope = i; break; }
+    if (loader) {
+        const i32 noted = g_scopes_noted;            /* (Who runs a class of a loader has come to it since that was noted.) */
+        if (loader == t->loader && noted == t->loader_noted) {
+            scope = t->loader_scope;
+        } else {
+            for (i = 1; i < g_scopes_end; i++)
+                if (g_scope_loader[i] == loader) { scope = i; break; }
+            t->loader = loader;
+            t->loader_scope = scope;
+            t->loader_noted = noted;
+        }
+    }
     previous = mg_ld_set_scope(scope);
     if (at < SCOPES_DEEP) {
         t->stack[at] = previous | (t->platform ? SCOPE_PLATFORM_NATIVE : 0);
@@ -1686,18 +1702,26 @@ bool mg_artvm_monitor_exit(mg_jobj *o)
 
 /*
  * The calling thread is about to stop for good, its process ended (bionic/mg_libc_misc.c, process_thread_end): true where ART knows nothing of
- * it any more and it may end -- it never did, or it is detached now, in native code with none of Java's below it (kNative, no call of a native
- * method under way). A thread with Java's frames stays, and waits: a collection reads them.
+ * it any more and it may end -- it never did, or it is detached now, in native code (kNative). Java's frames below that, of the native methods it is in and
+ * of what called them, are forgotten first (patch-art.py, MeglerForgetFrames), or a collection would read them where the stack was. A thread one
+ * of whose methods holds a lock stays, and waits, and so does one that waits in a native method of libcore's, whose stack others' reads go through.
  */
 bool mg_artvm_leave(const mg_gthread *t)
 {
     const int state = mg_artvm_thread_state(t);
     void *env;
     if (!state) return true;
-    if (state != MG_ART_NATIVE || t_scopes.depth > 0 || !A.vm || !(env = live_env())) return false;
+    if (state != MG_ART_NATIVE || !A.vm || !(env = live_env())) return false;
     /* (An exception it left goes with it: ART would hand it to the handler of uncaught ones, the app's.) */
     MG_GFN(f_w_e, FN(env, J_ExceptionClear))(env);
     unpin_all(env);
+    if (t_scopes.depth > 0) {
+        if (!A.forget_frames || !MG_GFN(i32 (*)(void *), A.forget_frames)(env)) return false;
+        mg_info("art: the thread %d (%s) of an ended process goes, and what it was in the middle of in Java, %d native methods deep, with it", (int)t->tid, t->name,
+                t_scopes.depth);
+        t_scopes.depth = 0;
+        t_scopes.platform = false;
+    }
     MG_GFN(i32 (*)(void *), VMFN(A.vm, V_DetachCurrentThread))(A.vm);
     t_env = NULL;
     return mg_artvm_thread_state(t) == 0;
@@ -5937,6 +5961,7 @@ static bool create_vm(void)
     if (art) A.first_frame = (mg_addr)mg_ld_sym(art, "MeglerFirstFrame");
     if (art) A.may_leave = (mg_addr)mg_ld_sym(art, "MeglerMayLeave");
     if (art) A.leave_wait = (mg_addr)mg_ld_sym(art, "MeglerLeaveWait");
+    if (art) A.forget_frames = (mg_addr)mg_ld_sym(art, "MeglerForgetFrames");
     /*
      * A Java thread's stack: STACK_EXTRA_KB more than it asks for, not ART's 1 MB (tools/android9-art/patch-art.py,
      * stackextradef): the 1 MB each held 213 MB of Facebook's 2 GB of addresses on 0.1.0.938. The flag art-stack-1m: 1 MB,

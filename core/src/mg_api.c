@@ -453,6 +453,9 @@ bool megler_file_by_handle(const char *path, megler_handle_opener open, void *us
 const char *megler_version(void) { return "0.1"; }
 void megler_free(void *p) { free(p); }
 
+/* (The app's own malloc comes to the reserve the same way: mg_libc_mem.c, no_room.) */
+bool megler_spare_addresses(void) { return mg_host_reserve_free_for(1u << 20, "an allocation of the shell's own that found no room"); }
+
 bool megler_run(const megler_run_config *config) { return mg_run_start(config); }
 bool megler_running(void) { return mg_run_active(); }
 const char *megler_last_error(void) { return mg_run_last_error(); }

@@ -2633,7 +2633,8 @@ static void test_kept_blurs(int most_of)
         { 3, 45, 38, 200, 150, 0xFF000000u, 5, 0 },    { 4, 50, 40, 190, 130, 0xFF000000u, 7, 1 },    { 0, 80, 80, 12, 9, 0xFF000000u, 9, 1 },
     };
     i64 all, sum = 0;
-    int i, n;
+    int i, n, seconds;
+    u64 began;
     say("  shapes blurred by a BlurMaskFilter, from pictures kept");
     mg_sleep_ns(1100000000ull);        /* (Not in the same second as the wedges of the shell before.) */
     for (i = 0; i < (int)MG_COUNT(of); i++) {
@@ -2646,8 +2647,9 @@ static void test_kept_blurs(int most_of)
         sum += all;
     }
     CHECK(sum > 0);
-    /* A wedge that grows by a pixel each time: at most eight pictures of it in the second they take. */
+    /* A wedge that grows by a pixel each time: at most eight pictures of it in a second. (They take less than one, two of the clock's, where nothing else runs.) */
     n = (int)mg_java_gfx_blurs_made();
+    began = mg_time_monotonic_ns();
     for (i = 0; i < 20; i++) {
         i64 rc = call("cvRecord", 2, I(KB_W), I(KB_H)).j, list;
         kb_draw(rc, 4, 20, 20, (float)(200 + i), 160, 0xFF000000u, 3);
@@ -2656,8 +2658,9 @@ static void test_kept_blurs(int most_of)
         call("dlFree", 1, J(list));
     }
     n = (int)mg_java_gfx_blurs_made() - n;
-    say("  a wedge that is another one each time, twenty of them: %d pictures made", n);
-    CHECK(n >= 1 && n <= 16);
+    seconds = 2 + (int)((mg_time_monotonic_ns() - began) / 1000000000ull);
+    say("  a wedge that is another one each time, twenty of them: %d pictures made in %d seconds of the clock's at the most", n, seconds);
+    CHECK(n >= 1 && n <= 8 * seconds);
 }
 
 /* A node's properties as RenderNode hands them over: its place, a matrix (none: the identity), alpha, flags, a layer's alpha, a clip rectangle, an outline. */

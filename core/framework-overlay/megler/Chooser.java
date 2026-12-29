@@ -23,6 +23,36 @@ final class Chooser {
 
     interface Chosen { void chose(Resolver.Target t, boolean always); }
 
+    /** The picture of the line that stands for the phone's own apps: an arrow that leaves a box. */
+    private static final class Out extends android.graphics.drawable.Drawable {
+        private final android.graphics.Paint mPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path mPath = new android.graphics.Path();
+        Out() {
+            mPath.moveTo(16, 11); mPath.lineTo(11, 11); mPath.lineTo(11, 25); mPath.lineTo(25, 25); mPath.lineTo(25, 20);
+            mPath.moveTo(20, 11); mPath.lineTo(25, 11); mPath.lineTo(25, 16);
+            mPath.moveTo(17, 19); mPath.lineTo(25, 11);
+        }
+        @Override public void draw(android.graphics.Canvas c) {
+            final android.graphics.Rect b = getBounds();
+            final int at = c.save();
+            c.translate(b.left, b.top);
+            c.scale(b.width() / 36f, b.height() / 36f);
+            mPaint.setStyle(android.graphics.Paint.Style.FILL);
+            mPaint.setColor(0xff3367b0);
+            c.drawRoundRect(0, 0, 36, 36, 8, 8, mPaint);
+            mPaint.setStyle(android.graphics.Paint.Style.STROKE);
+            mPaint.setStrokeWidth(2.2f);
+            mPaint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            mPaint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+            mPaint.setColor(Color.WHITE);
+            c.drawPath(mPath, mPaint);
+            c.restoreToCount(at);
+        }
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(android.graphics.ColorFilter f) {}
+        @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    }
+
     /** The one shown now, if any (the log's, and the tests' "link-chooser"). */
     static AlertDialog sShown;
 
@@ -53,7 +83,7 @@ final class Chooser {
             ImageView icon = new ImageView(over);
             android.graphics.drawable.Drawable d = t.icon();
             if (d != null) icon.setImageDrawable(d);
-            else icon.setImageDrawable(new ColorDrawable(night ? 0xff5f6368 : 0xffdadce0));
+            else icon.setImageDrawable(t.windows() ? new Out() : new ColorDrawable(night ? 0xff5f6368 : 0xffdadce0));
             LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(Math.round(36 * dp), Math.round(36 * dp));
             ip.rightMargin = Math.round(20 * dp);
             row.addView(icon, ip);

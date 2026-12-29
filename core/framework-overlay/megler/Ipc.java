@@ -7,7 +7,7 @@
 // started out of sight for the request "megler.Ipc:<the file's name>", or finding the file itself: the flag ipc-host-scan).
 //
 // Over a channel a transaction goes as Binder's driver carries it: the Parcel's bytes, and its table of objects written
-// out (megler.Flat), a Binder in it as a number of the channel's -- the other side makes a proxy of it (RemoteBinder), or
+// out (megler.Flat), a Binder in it as a number of the channel's -- the other side makes a proxy of it (BinderProxy), or
 // finds its own object again when the number is one of its own. A call waits on the slot it was made on; a call the other
 // side makes back while it serves one (to a binder this side passed it) comes on that same slot, and runs on the thread
 // that waits there, as Binder runs it on the waiting thread. A one-way call is acknowledged as it arrives, and run in
@@ -30,6 +30,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.Binder;
+import android.os.BinderProxy;
 import android.os.Bundle;
 import android.os.DeadObjectException;
 import android.os.Handler;
@@ -95,7 +96,7 @@ public final class Ipc {
     // ------------------------------------------------------------------------------------------------ a channel's side
 
     /** One side of a channel: its exported binders, its proxies of the other side's, the threads that serve its slots. */
-    public static final class Connection {
+    public static final class Connection implements BinderProxy.Far {
         final long ch;
         final boolean server;
         final String peerPackage;
@@ -151,9 +152,9 @@ public final class Ipc {
             w.start();
         }
 
-        public boolean dead() { return dead; }
+        @Override public boolean dead() { return dead; }
         public int peerUid() { return peerUid; }
-        public String peerPackage() { return peerPackage; }
+        @Override public String peerPackage() { return peerPackage; }
 
         /** Run when the other side ends (at once where it has already). */
         public void onDeath(Runnable r) {
@@ -182,14 +183,14 @@ public final class Ipc {
 
         private void died() {
             ArrayList<Runnable> told;
-            ArrayList<RemoteBinder> gone = new ArrayList<>();
+            ArrayList<BinderProxy> gone = new ArrayList<>();
             ArrayList<IpcFd.End> ends;
             synchronized (lock) {
                 if (dead) return;
                 dead = true;
                 told = new ArrayList<>(onDeath);
                 onDeath.clear();
-                for (ProxyRef r : proxies.values()) { RemoteBinder p = r.get(); if (p != null) gone.add(p); }
+                for (ProxyRef r : proxies.values()) { BinderProxy p = r.get(); if (p != null) gone.add(p); }
                 proxies.clear();
                 exports.clear();
                 exported.clear();
@@ -198,7 +199,7 @@ public final class Ipc {
             }
             Log.i(TAG, "the channel to " + peerPackage + " (pid " + peerPid + ") is closed: " + gone.size() + " proxies dead");
             for (IpcFd.End e : ends) e.lost();
-            for (RemoteBinder p : gone) p.died();
+            for (BinderProxy p : gone) p.meglerDied();
             for (Runnable r : told) {
                 try { r.run(); } catch (RuntimeException e) { Log.w(TAG, "after the end of " + peerPackage, e); }
             }
@@ -237,11 +238,11 @@ public final class Ipc {
 
         private void writeBinder(DataOutputStream out, IBinder b, boolean own) throws IOException {
             if (b == null) { out.writeByte(0); return; }
-            if (b instanceof RemoteBinder) {
-                RemoteBinder r = (RemoteBinder) b;
-                if (r.conn != this) throw new IOException("a binder of a third process's (" + r.conn.peerPackage + ") goes to " + peerPackage + " no further");
+            if (b instanceof BinderProxy) {
+                BinderProxy r = (BinderProxy) b;
+                if (r.meglerFar != this) throw new IOException("a binder of a third process's (" + r.meglerFar.peerPackage() + ") goes to " + peerPackage + " no further");
                 out.writeByte(2);   // the other side's own
-                out.writeInt(r.id);
+                out.writeInt(r.meglerId);
                 return;
             }
             Export e;
@@ -350,16 +351,16 @@ public final class Ipc {
         /* The PendingIntents made for the other side's, by their sender's proxy: one PendingIntent for one of theirs. */
         private final java.util.WeakHashMap<IBinder, java.lang.ref.WeakReference<android.app.PendingIntent>> pendings = new java.util.WeakHashMap<>();
 
-        private RemoteBinder proxy(int id, boolean counted, boolean own) {
+        private BinderProxy proxy(int id, boolean counted, boolean own) {
             synchronized (lock) {
                 ProxyRef r = proxies.get(id);
-                RemoteBinder p = r == null ? null : r.get();
+                BinderProxy p = r == null ? null : r.get();
                 if (p == null) {
                     reap();
-                    p = new RemoteBinder(this, id, own);
+                    p = new BinderProxy(this, id, own);
                     r = new ProxyRef(p, this, id);
                     proxies.put(id, r);
-                    if (dead) p.died();
+                    if (dead) p.meglerDied();
                 }
                 if (counted) r.received++;
                 return p;
@@ -391,7 +392,7 @@ public final class Ipc {
 
         // ---- a call of this side's
 
-        boolean call(int id, boolean own, int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        @Override public boolean call(int id, boolean own, int code, Parcel data, Parcel reply, int flags) throws RemoteException {
             if (dead) throw new DeadObjectException("the process of " + peerPackage + " has ended");
             boolean oneWay = (flags & IBinder.FLAG_ONEWAY) != 0;
             byte[] msg;
@@ -728,69 +729,15 @@ public final class Ipc {
         static void pop() { STACK.get().pop(); }
     }
 
-    // ------------------------------------------------------------------------------------------------ proxies
-
-    /** A binder of the other side's process: its calls go over the channel. */
-    public static final class RemoteBinder implements IBinder {
-        final Connection conn;
-        final int id;
-        final boolean own;      /* its calls are Google Play services' own (Speaker) */
-        private final ArrayList<DeathRecipient> recipients = new ArrayList<>();
-        private boolean gone;
-        RemoteBinder(Connection conn, int id, boolean own) { this.conn = conn; this.id = id; this.own = own; }
-
-        @Override public boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-            if (data != null) data.setDataPosition(0);
-            boolean r = conn.call(id, own, code, data, reply, flags);
-            if (reply != null) reply.setDataPosition(0);
-            return r;
-        }
-        @Override public String getInterfaceDescriptor() throws RemoteException {
-            Parcel data = Parcel.obtain(), reply = Parcel.obtain();
-            try {
-                transact(INTERFACE_TRANSACTION, data, reply, 0);
-                return reply.readString();
-            } finally {
-                data.recycle();
-                reply.recycle();
-            }
-        }
-        @Override public boolean pingBinder() { return !conn.dead(); }
-        @Override public boolean isBinderAlive() { return !conn.dead(); }
-        @Override public IInterface queryLocalInterface(String descriptor) { return null; }
-        @Override public void dump(java.io.FileDescriptor fd, String[] args) {}
-        @Override public void dumpAsync(java.io.FileDescriptor fd, String[] args) {}
-        @Override public void linkToDeath(DeathRecipient r, int flags) throws RemoteException {
-            synchronized (recipients) {
-                if (gone) throw new DeadObjectException("the process of " + conn.peerPackage + " has ended");
-                recipients.add(r);
-            }
-        }
-        @Override public boolean unlinkToDeath(DeathRecipient r, int flags) {
-            synchronized (recipients) { return recipients.remove(r); }
-        }
-        void died() {
-            ArrayList<DeathRecipient> told;
-            synchronized (recipients) {
-                if (gone) return;
-                gone = true;
-                told = new ArrayList<>(recipients);
-                recipients.clear();
-            }
-            for (DeathRecipient r : told) {
-                try { r.binderDied(this); } catch (RuntimeException e) { Log.w(TAG, "a death recipient threw", e); }
-            }
-        }
-        @Override public String toString() { return "RemoteBinder{" + conn.peerPackage + " #" + id + (own ? ", as itself" : "") + "}"; }
-    }
+    // ------------------------------------------------------------------------------------------------ proxies (android.os.BinderProxy)
 
     /* The proxies the collector takes, told to the side that made their binders (Connection.collected). */
-    private static final ReferenceQueue<RemoteBinder> sGone = new ReferenceQueue<>();
-    private static final class ProxyRef extends WeakReference<RemoteBinder> {
+    private static final ReferenceQueue<BinderProxy> sGone = new ReferenceQueue<>();
+    private static final class ProxyRef extends WeakReference<BinderProxy> {
         final Connection conn;
         final int id;
         int received;
-        ProxyRef(RemoteBinder p, Connection conn, int id) { super(p, sGone); this.conn = conn; this.id = id; }
+        ProxyRef(BinderProxy p, Connection conn, int id) { super(p, sGone); this.conn = conn; this.id = id; }
     }
     /* (Its thread is started with the first proxy: every app's broadcasts ask this class whether one is for a client of its
        process, deliverToClient, and an app that has no channel has no thread of it.) */

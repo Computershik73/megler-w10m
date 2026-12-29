@@ -107,6 +107,12 @@ MEGLER_API const char *megler_version(void);
  */
 MEGLER_API void megler_set_gl_provider(void *(*resolve)(const char *name));
 MEGLER_API void megler_free(void *p);
+/*
+ * An allocation of the shell's own has found no room (C++: from std::set_new_handler): a stretch of the addresses that are kept
+ * in reserve in a 32-bit process, for the app's allocations and the core's own, is given back, and it is to be tried again.
+ * False where none is left. From any thread, whatever it holds of the shell's.
+ */
+MEGLER_API bool megler_spare_addresses(void);
 
 /* ------------------------------------------------------------------- APKs */
 

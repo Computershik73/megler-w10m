@@ -4212,7 +4212,8 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
 #define RESERVES 4
 static struct {
     void *at;
-    u32 mb;
+    u32 mb;                     /* (its whole megabytes) */
+    size_t size;
 } g_reserves[RESERVES];
 static u32 g_reserve_count, g_reserve_mb;
 static pthread_mutex_t g_reserve_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -4228,6 +4229,7 @@ static bool reserve_take_locked(u32 mb, bool again)
     if (p == MAP_FAILED) return false;
     g_reserves[i].at = p;
     g_reserves[i].mb = mb;
+    g_reserves[i].size = (size_t)mb << 20;
     mg_info("host: %u MB of addresses kept in reserve%s at %p: given to an allocation that finds no room, and it is tried again there",
             (unsigned)mb, again ? " again" : "", p);
     return true;
@@ -4271,14 +4273,13 @@ bool mg_host_reserve_free_for(u64 bytes, const char *why)
     void *p = NULL;
     pthread_mutex_lock(&g_reserve_lock);
     for (i = 0; i < RESERVES; i++)
-        if (g_reserves[i].at && ((u64)g_reserves[i].mb << 20) >= bytes && (pick < 0 || g_reserves[i].mb < g_reserves[pick].mb)) pick = i;
+        if (g_reserves[i].at && g_reserves[i].size >= bytes && (pick < 0 || g_reserves[i].size < g_reserves[pick].size)) pick = i;
     if (g_reserve_count && want > g_reserve_mb && want < 1024) g_reserve_mb = want;
     if (pick >= 0) {
         p = g_reserves[pick].at;
         mb = g_reserves[pick].mb;
-        munmap(p, (size_t)mb << 20);
-        g_reserves[pick].at = NULL;
-        g_reserves[pick].mb = 0;
+        munmap(p, g_reserves[pick].size);
+        memset(&g_reserves[pick], 0, sizeof(g_reserves[pick]));
     }
     for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
     pthread_mutex_unlock(&g_reserve_lock);
@@ -4304,6 +4305,7 @@ void *mg_host_reserve_carve(u64 bytes, const char *why)
     if (pick >= 0) {
         at = (u8 *)g_reserves[pick].at;
         mb = g_reserves[pick].mb;
+        if (g_reserves[pick].size > (size_t)mb << 20) munmap(at + ((size_t)mb << 20), g_reserves[pick].size - ((size_t)mb << 20));
         p = at + ((size_t)mb << 20) - (size_t)size;
         rest_mb = (u32)((((u64)mb << 20) - size) >> 20);
         if (mprotect(p, (size_t)size, PROT_READ | PROT_WRITE) != 0) {
@@ -4315,6 +4317,7 @@ void *mg_host_reserve_carve(u64 bytes, const char *why)
         }
         g_reserves[pick].at = rest_mb ? at : NULL;
         g_reserves[pick].mb = rest_mb;
+        g_reserves[pick].size = (size_t)rest_mb << 20;
     }
     for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
     pthread_mutex_unlock(&g_reserve_lock);
@@ -4323,6 +4326,38 @@ void *mg_host_reserve_carve(u64 bytes, const char *why)
             (unsigned)mb, why ? why : "an allocation", (unsigned long long)(bytes >> 10), (unsigned)rest_mb, (unsigned)left);
     return p;
 }
+
+bool mg_host_reserve_keep(void *at, size_t size)
+{
+    int i, held = 0, slot = -1;
+    u64 all = size, most;
+    void *p = NULL;
+    pthread_mutex_lock(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++) {
+        held += g_reserves[i].at != NULL;
+        all += g_reserves[i].size;
+        if (slot < 0 && !g_reserves[i].at) slot = i;
+    }
+    /* (As Windows' has it: no more in all than there are to be, and a place bigger than all that are held instead of them.) */
+    most = (u64)g_reserve_count * ((u64)g_reserve_mb + 8) << 20;
+    if (slot >= 0 && held < (int)g_reserve_count && size >= (size_t)1 << 20 && size <= most && (all <= most || size > all - size)) p = mg_mem_reserve_at(at, size);
+    for (i = 0; i < RESERVES && p && all > most; i++) {
+        if (!g_reserves[i].at) continue;
+        mg_mem_release(g_reserves[i].at, g_reserves[i].size);
+        memset(&g_reserves[i], 0, sizeof(g_reserves[i]));
+    }
+    if (p) {
+        g_reserves[slot].at = p;
+        g_reserves[slot].mb = (u32)(size >> 20);
+        g_reserves[slot].size = size;
+    }
+    pthread_mutex_unlock(&g_reserve_lock);
+    return p != NULL;
+}
+
+/* (The free stretches are not known here: those held stay as they are.) */
+void mg_host_reserve_hold(u64 bytes) { (void)bytes; }
+void mg_host_reserve_test_range(void *lo, void *hi) { (void)lo; (void)hi; }
 
 u32 mg_host_reserve_held(u32 *count)
 {

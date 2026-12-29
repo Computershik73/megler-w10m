@@ -8,7 +8,9 @@
 //    the way asks for the whole window, since its transformation is known only while it is drawn. But of a view that draws
 //    through a list of its own what changed is left to the frame walk (meglerDefer, megler.Gfx.damage), as Android's
 //    renderer finds it node by node: invalidated whole -- invalidate(), a rectangle round all of it, invalidateDrawable -- it
-//    asks for no rectangle, and for a smaller one it asks as well (meglerInvalidate).
+//    asks for no rectangle, and for a smaller one it asks as well (meglerInvalidate); a view hidden, transparent, out of its
+//    parent or clipped off the window marks its list and has its frame a quarter of a second later (ViewRoot.scheduleFrameLater),
+//    and meglerUpdateLists records nothing under a hidden or transparent view until it can be drawn again.
 //  - drawFromParent skips a child whose box lies outside the canvas's clip while the window draws only part of itself.
 //  - drawFromParent has the screen's canvas (megler.ViewRoot.ScreenCanvas) say the child's size while the child draws: on
 //    Android a view draws into a display list of its own size (its RenderNode's RecordingCanvas, hardware acceleration
@@ -809,6 +811,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mVisibility == v) return;
         int old = mVisibility;
         mVisibility = v;
+        if (v == VISIBLE) meglerSubtreeShown();
         // (Something has come into sight, which may have what can take the focus in it, if nothing has it.)
         if (v == VISIBLE && hasSize()) meglerFocusAvailable();
         if (v == GONE || old == GONE) requestLayout();
@@ -823,7 +826,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mRoot != null && (mParent != null ? mParent.isShown() : mRoot.getView() == this)) dispatchVisibilityAggregated(v == VISIBLE);
     }
     /** Shown or not and nothing else of it: a view that is on its way out is drawn to the end of its transition, though it is gone already. */
-    public void setTransitionVisibility(int v) { if (v != mVisibility) { mVisibility = v; invalidateParent(); } }
+    public void setTransitionVisibility(int v) { if (v != mVisibility) { mVisibility = v; if (v == VISIBLE) meglerSubtreeShown(); invalidateParent(); } }
     /* Android's: visible up to the window's root. A view without a parent is shown only as the root of its window: one taken
        out of its parent for a while (detachViewFromParent) is not, though it is still attached. */
     public boolean isShown() {
@@ -1774,12 +1777,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         /* (One that says it draws itself at that strength is drawn as it draws itself.) */
         if (onSetAlpha((int) (a * 255))) { mPrivateFlags |= PFLAG_ALPHA_SET; invalidate(true); }
         else mPrivateFlags &= ~PFLAG_ALPHA_SET;
+        if (meglerStrength() > MEGLER_FAINT) meglerSubtreeShown();
         invalidateParent();
     }
-    /* What the view is drawn at by whoever draws it. */
+    /* What the view is drawn at by whoever draws it, and what is too little to be drawn at all. */
     private float meglerStrength() { return (mPrivateFlags & PFLAG_ALPHA_SET) != 0 ? mTransitionAlpha : mAlpha * mTransitionAlpha; }
+    private static final float MEGLER_FAINT = 0.002f;
     /** What a transition makes of its alpha, beside its own: androidx's Fade sets it, and leaves the view's own as it is. */
-    public void setTransitionAlpha(float a) { if (a != mTransitionAlpha) { mTransitionAlpha = a; invalidateParent(); } }
+    public void setTransitionAlpha(float a) { if (a != mTransitionAlpha) { mTransitionAlpha = a; if (meglerStrength() > MEGLER_FAINT) meglerSubtreeShown(); invalidateParent(); } }
     public float getTransitionAlpha() { return mTransitionAlpha; }
     private float mTransitionAlpha = 1;
     public float getTranslationX() { return mTranslationX; }
@@ -1855,11 +1860,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     public ViewPropertyAnimator animate() { if (mAnimator == null) mAnimator = new ViewPropertyAnimator(this); return mAnimator; }
     public void startAnimation(Animation a) { a.setStartTime(Animation.START_ON_FIRST_FRAME); setAnimation(a); invalidateParent(); }
-    public void setAnimation(Animation a) { mAnimation = a; if (a != null) { a.reset(); } }
+    public void setAnimation(Animation a) { mAnimation = a; if (a != null) { a.reset(); meglerSubtreeShown(); } }
     public Animation getAnimation() { return mAnimation; }
     public void clearAnimation() { if (mAnimation != null) { mAnimation.detach(); mAnimation = null; invalidateParent(); } }
     /** Megler: one it had, back as it is after a detach (ViewGroup.meglerLetGo). */
-    final void meglerKeepAnimation(Animation a) { mAnimation = a; }
+    final void meglerKeepAnimation(Animation a) { mAnimation = a; if (a != null) meglerSubtreeShown(); }
     protected void onAnimationStart() { mAnimationStarted = true; }
     protected void onAnimationEnd() { mAnimationStarted = false; }
     /**
@@ -2193,12 +2198,81 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             mRoot.meglerOwnAsked();
             return true;
         }
-        if (n == null || mRoot == null || !n.hasDisplayList() || (mVisibility != VISIBLE && mAnimation == null) || !megler.ViewRoot.meglerNodeDamage())
+        int w = getWidth(), h = getHeight();
+        if (n == null || mRoot == null || w <= 0 || h <= 0 || !n.hasDisplayList() || !meglerDrawnSelf() || !megler.ViewRoot.meglerNodeDamage())
             return false;
         meglerListInvalid();
         n.meglerDefer();
-        megler.ViewRoot.scheduleFrame();
+        if (meglerSeen()) megler.ViewRoot.scheduleFrame();
+        else if (!mRoot.hidden()) megler.ViewRoot.scheduleFrameLater();
         return true;
+    }
+    /** Whether this view itself is drawn by its parent (or as its window's root), apart from where it lies. */
+    private boolean meglerDrawnSelf() {
+        if (mAnimation != null) return true;
+        if (mMeglerLeaves == null && mVisibility != VISIBLE) return false;
+        return meglerDrawnBy() == null || meglerStrength() > MEGLER_FAINT;
+    }
+    private static final RectF sMeglerSeenBox = new RectF();
+    /**
+     * Whether anything this view draws can reach its window: visible and not transparent up to the window's root, and not
+     * clipped away on the way up. A view's own node does not clip to its bounds unless a layer or its parent does.
+     */
+    private boolean meglerSeen() {
+        megler.ViewRoot root = mRoot;
+        if (root == null || root.hidden() || root.width() <= 0 || root.height() <= 0) return false;
+        RectF box = Looper.myLooper() == Looper.getMainLooper() ? sMeglerSeenBox : null;
+        boolean hasBox = false;
+        View v = this;
+        for (;;) {
+            if (!v.meglerDrawnSelf()) return false;
+            ViewGroup p = v.meglerDrawnBy();
+            final boolean over = v.meglerOverlay();
+            // (Where an animation, a group's own transformation or an effect puts what is drawn is not worked out: taken as seen.)
+            if (v.mAnimation != null || v.mRenderEffect != null || (p != null && (p.mGroupFlags & ViewGroup.FLAG_SUPPORT_STATIC_TRANSFORMATIONS) != 0)) {
+                hasBox = false;
+            } else {
+                int vw = v.getWidth(), vh = v.getHeight();
+                if (p != null && !over && (p.getClipChildren() || v.mLayerType != LAYER_TYPE_NONE || v.meglerStrength() < 0.998f)) {
+                    if (vw <= 0 || vh <= 0) return false;
+                    if (!hasBox) {
+                        if (box == null) box = new RectF();
+                        box.set(0, 0, vw, vh);
+                        hasBox = true;
+                    } else if (!box.intersect(0, 0, vw, vh)) return false;
+                }
+                if (v.mClipBounds != null) {
+                    Rect cb = v.mClipBounds;
+                    if (cb.isEmpty()) return false;
+                    if (!hasBox) {
+                        if (box == null) box = new RectF();
+                        box.set(cb);
+                        hasBox = true;
+                    } else if (!box.intersect(cb.left, cb.top, cb.right, cb.bottom)) return false;
+                }
+                if (hasBox) {
+                    if (!v.hasIdentityMatrix()) v.getMatrix().mapRect(box);
+                    if (v.mMeglerAnimationMatrix != null) v.mMeglerAnimationMatrix.mapRect(box);
+                    box.offset(v.mLeft, v.mTop);
+                }
+            }
+            if (p == null) {
+                if (v != root.getView()) return false;
+                if (!hasBox) return true;
+                int out = Math.max(0, (int) Math.ceil(v.getZ() * 2));
+                Rect ins = root.layoutParams().surfaceInsets;
+                out = Math.max(out, Math.max(Math.max(ins.left, ins.top), Math.max(ins.right, ins.bottom)));
+                return box.intersects(-out, -out, root.width() + out, root.height() + out);
+            }
+            if (hasBox) {
+                box.offset(-p.mScrollX, -p.mScrollY);
+                if (!over && (p.mGroupFlags & ViewGroup.CLIP_TO_PADDING_MASK) == ViewGroup.CLIP_TO_PADDING_MASK) {
+                    int pl = p.mPaddingLeft, pt = p.mPaddingTop, pr = p.getWidth() - p.mPaddingRight, pb = p.getHeight() - p.mPaddingBottom;
+                    if (pl >= pr || pt >= pb || !box.intersect(pl, pt, pr, pb)) return false;
+                }
+            }
+            v = p;
+        }
     }
     /** This view's box as its parent draws it: what changes when it moves, is transformed, shows or hides. */
     void invalidateParent() { meglerDirty(0, 0, getWidth(), getHeight(), false); }
@@ -2244,7 +2318,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     static void meglerTellParents(View from, View target) {
         if (!ViewGroup.sMeglerAnyToldOfDescendants) return;
         View child = from;
-        for (ViewGroup p = from.mParent; p != null; child = p, p = p.mParent) {
+        for (ViewGroup p = from.meglerDrawnBy(); p != null; child = p, p = p.meglerDrawnBy()) {
             if (!p.mMeglerToldOfDescendants) continue;
             if (Looper.myLooper() == Looper.getMainLooper()) p.onDescendantInvalidated(child, target);
             return;
@@ -2257,35 +2331,46 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      */
     final void meglerDirty(float l, float t, float r, float b, boolean self) {
         // Megler: the list that draws what changed is to be recorded again -- this view's own, or its parent's for its place
+        ViewGroup by;
         if (self) meglerListInvalid();
-        else if (mParent != null) mParent.meglerListInvalid();
-        else if (mMeglerLeaves != null) mMeglerLeaves.meglerListInvalid();
+        else if ((by = meglerDrawnBy()) != null) by.meglerListInvalid();
         if (!sQuiet && (!self || mVisibility == VISIBLE || mAnimation != null)) meglerTellParents(this, this);
         meglerDamage(l, t, r, b, self);
     }
     private static final float MEGLER_FAR = 1 << 20;
-    /** Megler: that rectangle of the view's box drawn again on the screen, every list as it is (meglerDirty without the lists). */
+    /**
+     * Megler: that rectangle of the view's box drawn again on the screen, every list as it is (meglerDirty without the lists). Where
+     * nothing of it is seen there, a view that asked for itself has a frame all the same, later (ViewRoot.scheduleFrameLater): one
+     * that draws through no list of its own -- a video's TextureView, a page -- as one that does (meglerDefer).
+     */
     final void meglerDamage(float l, float t, float r, float b, boolean self) {
         megler.ViewRoot root = mRoot;
-        if (root == null) return;
-        if (self && mVisibility != VISIBLE && mAnimation == null) return;
+        if (root == null || self && !meglerDrawnSelf()) return;
+        if (!meglerDamaged(root, l, t, r, b) && self && !root.hidden()) megler.ViewRoot.scheduleFrameLater();
+    }
+    /* ... whether anything of it may be seen. */
+    private boolean meglerDamaged(megler.ViewRoot root, float l, float t, float r, float b) {
         RectF box = new RectF(l, t, r, b);
         View v = this;
         for (;;) {
-            if (v.mAnimation != null) { root.invalidate(this); return; }
+            if (v.mAnimation != null) { root.invalidate(this); return true; }
             // (What changes in a view drawn through an effect changes all of what the effect makes, as far as nothing cuts it.)
             if (v.mRenderEffect != null) box.set(-MEGLER_FAR, -MEGLER_FAR, MEGLER_FAR, MEGLER_FAR);
-            ViewGroup p = v.mParent;
-            if (p != null && p.getClipChildren() && !box.intersect(0, 0, v.getWidth(), v.getHeight())) return;
+            ViewGroup p = v.meglerDrawnBy();
+            final boolean over = v.meglerOverlay();
+            if (p != null && !over && p.getClipChildren() && !box.intersect(0, 0, v.getWidth(), v.getHeight())) return false;
+            if (v.mClipBounds != null && !box.intersect(v.mClipBounds.left, v.mClipBounds.top, v.mClipBounds.right, v.mClipBounds.bottom)) return false;
             if (!v.hasIdentityMatrix()) v.getMatrix().mapRect(box);
             if (v.mMeglerAnimationMatrix != null) v.mMeglerAnimationMatrix.mapRect(box);
             box.offset(v.mLeft, v.mTop);
             if (p == null) break;
             v = p;
-            if (v.mVisibility != VISIBLE && v.mAnimation == null) return;
+            if (!v.meglerDrawnSelf()) return false;
             box.offset(-v.mScrollX, -v.mScrollY);
+            if (!over && (p.mGroupFlags & ViewGroup.CLIP_TO_PADDING_MASK) == ViewGroup.CLIP_TO_PADDING_MASK
+                && !box.intersect(p.mPaddingLeft, p.mPaddingTop, p.getWidth() - p.mPaddingRight, p.getHeight() - p.mPaddingBottom)) return false;
         }
-        if (v.mRoot == root) root.meglerDirty(box, this);
+        return v == root.getView() && root.meglerDirty(box, this);
     }
     /*
      * Megler: the view's own invalidation, or a rectangle's of it, from any thread: done on the main thread, as Android's
@@ -2349,7 +2434,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         drawBackground(c);
         final int fading = mHorizontalFades || mVerticalFades ? edges().begin(c, mHorizontalFades, mVerticalFades) : -1;
         // Megler: a page's element in full screen, a view of Chromium's own, where pages are drawn in software (megler.FullPage)
-        if (megler.FullPage.is(this) && !c.isHardwareAccelerated()) megler.FullPage.draw(this, c, this::onDraw);
+        if (megler.FullPage.is(this) && !c.isHardwareAccelerated()) { megler.ViewRoot.meglerDrewAlso(this); megler.FullPage.draw(this, c, this::onDraw); }
         else onDraw(c);
         dispatchDraw(c);
         if (fading >= 0) mEdges.end(c, fading);
@@ -2452,7 +2537,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mParent == null) return;
         final int was = mVisibility;
         mVisibility = VISIBLE;
-        try { meglerDrawIn(c, mParent, null); } finally { mVisibility = was; }
+        /* (The way down from the window stops at it, which is hidden there: what changed in it is recorded here.) */
+        try { meglerUpdateLists(); meglerDrawIn(c, mParent, null); } finally { mVisibility = was; }
     }
     /* (drawFromParent's drawing, with what the view's animation makes of it in this frame, if it has one.) */
     private void meglerDrawIn(Canvas c, ViewGroup parent, Transformation animated) {
@@ -2462,7 +2548,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (!hasIdentityMatrix()) c.concat(getMatrix());
         float alpha = meglerStrength();
         if (animated != null) { if (!animated.getMatrix().isIdentity()) c.concat(animated.getMatrix()); alpha *= animated.getAlpha(); }
-        if (alpha <= 0.002f) {
+        if (alpha <= MEGLER_FAINT) {
             if (sMeglerTraceDraw) meglerTraceDraw(c, parent, alpha, "not drawn: its alpha is " + alpha);
             c.restoreToCount(save);
             return;
@@ -2575,8 +2661,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     /** Whether this is a WebView whose page is drawn on the graphics processor, through its draw functor (megler.WebFunctors). */
     final boolean meglerWebOnGpu() { return this instanceof android.webkit.WebView && megler.WebFunctors.on(); }
 
-    /** The group whose list draws this view's: its parent, or the one it is on its way out of. */
-    private View meglerDrawnBy() { return mParent != null ? mParent : mMeglerLeaves; }
+    /** The group whose list draws this view's: its parent, the one it is on its way out of, or the one whose overlay it is (ViewOverlay). */
+    final ViewGroup meglerDrawnBy() { return mParent != null ? mParent : meglerDrawnElsewhere(); }
+    ViewGroup meglerDrawnElsewhere() { return mMeglerLeaves; }
+    /** Whether this is the group of a view's overlay: drawn over all of that view, its padding too, and cut to nothing of it (ViewOverlay). */
+    boolean meglerOverlay() { return false; }
 
     /** The list of the nearest view at or above this one that keeps one made invalid, and the way down to it noted. */
     final void meglerListInvalid() {
@@ -2591,13 +2680,19 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     private void meglerSubtreeInvalid() {
         for (View p = this; p != null && !p.mMeglerSubtreeInvalid; p = p.meglerDrawnBy()) p.mMeglerSubtreeInvalid = true;
     }
+    /** Shown or opaque again: any invalid list in or under this view is put back on the walk's way. */
+    final void meglerSubtreeShown() {
+        if (!mMeglerSubtreeInvalid && (mMeglerNode == null || mMeglerListValid || !mMeglerNode.hasDisplayList())) return;
+        View by = meglerDrawnBy();
+        if (by != null) by.meglerSubtreeInvalid();
+    }
     /**
      * `child` is this view's from now on, whose list draws it. The way down to what was made invalid in it while it was no
      * one's ends at the child, and every later one would stop there too, as noted already: it goes on from here.
      */
     final void meglerJoined(View child) {
         meglerListInvalid();
-        if (child.mMeglerSubtreeInvalid) meglerSubtreeInvalid();
+        child.meglerSubtreeShown();
     }
 
     /** The view's node: its list, its outline, and what its shadow is made of. */
@@ -2734,8 +2829,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      * way down to it noted.
      */
     public boolean meglerUpdateLists() {
+        if (!meglerDrawnSelf()) return false;
         android.graphics.RenderNode n = mMeglerNode;
-        if (n != null && n.hasDisplayList() && mVisibility == VISIBLE && meglerRecordNow()) {
+        if (n != null && n.hasDisplayList() && meglerRecordNow()) {
             int w = getWidth(), h = getHeight();
             if (w > 0 && h > 0) meglerRecord(n, w, h);
         }
@@ -2750,11 +2846,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
                 }
                 java.util.ArrayList<?> leaving = g.mDisappearingChildren;
                 if (leaving != null) for (int i = 0; i < leaving.size(); i++) left |= ((View) leaving.get(i)).meglerUpdateLists();
+                if (mOverlay != null) left |= mOverlay.mGroup.meglerUpdateLists();
             }
             if (left) mMeglerSubtreeInvalid = true;
         }
         // (Left for the next frame; one that is of no size now, or hidden, is recorded when its parent draws it again.)
-        return mMeglerSubtreeInvalid || (n != null && !mMeglerListValid && !meglerRecordNow() && n.hasDisplayList() && mVisibility == VISIBLE);
+        return mMeglerSubtreeInvalid || (n != null && !mMeglerListValid && !meglerRecordNow() && n.hasDisplayList());
     }
 
     // ---- scrolling
@@ -3264,6 +3361,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (meglerIsHover(e) && dispatchHoverEvent(e)) return true;
         return meglerGenericInternal(e);
     }
+    /* An event none of this view's children has a use for, given to the view itself (WebView's, for what a page leaves of the wheel). */
+    public boolean meglerGenericSelf(MotionEvent e) { return meglerGenericInternal(e); }
     private boolean meglerGenericInternal(MotionEvent e) {
         if (mOnGeneric != null && mEnabled && mOnGeneric.onGenericMotion(this, e)) return true;
         if (onGenericMotionEvent(e)) return true;

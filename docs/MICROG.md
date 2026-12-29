@@ -67,7 +67,7 @@ What there is now:
   head holds what each side can read (`megler.Ipc.LEVEL`): the two packages are updated each by itself. The mg_tests group
   `ipc`;
 - Binder over it (`megler.Ipc`): a Parcel's bytes and its objects written out (`megler.Flat`), a Binder as a number of the
-  channel's, a proxy on the other side (`Ipc.RemoteBinder`) and the same object again on the way back, calls back on the
+  channel's, a proxy on the other side (`android.os.BinderProxy`) and the same object again on the way back, calls back on the
   waiting thread, one-way calls in order, the caller's uid, death recipients and `onServiceDisconnected`; a client binds a
   service of the other process through its root. Turned on per package by the flag `ipc-bind-<package>`; the test apps
   `ipchost` and `ipcclient` (`tools/ipc-apps.sh`) run as two processes under qemu, on Megler's VM and on ART. A one-way

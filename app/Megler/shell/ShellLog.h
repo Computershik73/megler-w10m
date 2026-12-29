@@ -16,6 +16,9 @@
 
 namespace megler::app::shellLog {
 
+// None of these throws for a line's sake: one there is no memory for is lost,
+// and the next that is kept says how many were.
+
 /// How many lines the ring keeps for the Log screen.
 constexpr size_t ringCapacity = 2000;
 

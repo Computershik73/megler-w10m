@@ -230,6 +230,21 @@ JNIEXPORT void JNICALL Java_megler_test_isoproc_Lib_exitSoon(JNIEnv *env, jclass
     if (pthread_create(&t, NULL, exiter, (void *)(intptr_t)status) == 0) pthread_detach(t);
 }
 
+/* Java's code called by a native method's, and an _exit there: how the main threads of Chromium's processes end. */
+JNIEXPORT void JNICALL Java_megler_test_isoproc_Lib_through(JNIEnv *env, jclass cls, jobject r)
+{
+    jclass c = (*env)->GetObjectClass(env, r);
+    (void)cls;
+    (*env)->CallVoidMethod(env, r, (*env)->GetMethodID(env, c, "run", "()V"));
+}
+JNIEXPORT void JNICALL Java_megler_test_isoproc_Lib_exitHere(JNIEnv *env, jclass cls, jint status)
+{
+    (void)env;
+    (void)cls;
+    usleep(50000);
+    _exit(status);
+}
+
 static void *crasher(void *arg)
 {
     usleep(50000);

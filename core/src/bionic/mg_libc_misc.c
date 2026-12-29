@@ -113,7 +113,7 @@ static void run_exit_fns(void)
 
 /* ------------------------------------------------ the app's other processes (mg_bionic.h) */
 
-#define MAX_PROCESS_SCOPES 64
+#define MAX_PROCESS_SCOPES MG_LD_MAX_SCOPES
 static volatile i32 g_process_pid[MAX_PROCESS_SCOPES];
 void (*mg_process_exit_hook)(int ld_scope, int status);
 void (*mg_guarded_exit_hook)(int status, const char *how);
@@ -1457,6 +1457,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 148: return ((fd_fn)mg_bionic_find("fdatasync"))((int)a);                                                       /* fdatasync */
     case 194: return ((ftruncate64_fn)mg_bionic_find("ftruncate64"))((int)a, (i64)(((u64)(u32)d << 32) | (u32)c));      /* ftruncate64 */
     case 217: return ((getdents_fn)mg_bionic_find("getdents64"))((int)a, (void *)(mg_addr)b, (size_t)c);                 /* getdents64 */
+    case 141: return (glong)mg_getdents((int)a, (void *)(mg_addr)b, (size_t)c);                                          /* getdents */
     case 332: return ((readlinkat_fn)mg_bionic_find("readlinkat"))((int)a, (const char *)(mg_addr)b, (char *)(mg_addr)c, (size_t)d);  /* readlinkat */
     case 94: return ((fd2_fn)mg_bionic_find("fchmod"))((int)a, (int)b);                                                  /* fchmod */
     case 95: case 207: return ((fcntl_fn)mg_bionic_find("fcntl"))((int)a, 1 /* F_GETFD */, 0) < 0 ? -1 : 0;              /* fchown, fchown32 */
@@ -1657,7 +1658,7 @@ static int g_getrlimit(int resource, g_rlimit *r)
     }
     /* RLIMIT_STACK 3, RLIMIT_NOFILE 7; everything else unlimited */
     if (resource == 3) r->cur = r->max = 8u * 1024 * 1024;
-    else if (resource == 7) r->cur = r->max = 1024;
+    else if (resource == 7) r->cur = r->max = MG_MAX_FDS;
     else r->cur = r->max = (gulong)-1;
     return 0;
 }
@@ -3396,7 +3397,7 @@ static int forget_process_calls(mg_lib *const *libs, int n)
  */
 static MG_HOSTCB void process_end_main(void *arg)
 {
-    int scope = (int)(mg_addr)arg, n, keys, calls, round, fds;
+    int scope = (int)(mg_addr)arg, n, keys, calls, round, fds, fds_left = 0;
     mg_lib *libs[32];
     process_scan c;
     u64 libs_bytes = 0, mapped, released;
@@ -3416,7 +3417,7 @@ static MG_HOSTCB void process_end_main(void *arg)
         mg_sleep_ns(late ? 2000000000ull : round < 10 ? 5000000ull : 50000000ull);
     }
     /* (Its sockets first, as the kernel closes a dead process's: the other end of each hears it.) */
-    fds = mg_fd_close_process(scope);
+    fds = mg_fd_close_process(scope, &fds_left);
     n = mg_ld_unload_scope(scope, libs, (int)MG_COUNT(libs));
     calls = forget_process_calls(libs, n);
     keys = mg_pthread_forget_keys(scope, libs, n);
@@ -3433,9 +3434,9 @@ static MG_HOSTCB void process_end_main(void *arg)
     mg_futex_wake(&g_ends_done, true);
     mg_info("process of scope %d (pid %d) ended: %d of its threads stopped for good (%d of them ended, their stacks given back); its %d"
             " libraries (%u MB) unloaded, %u MB of its mappings and %u MB of the libraries' own reservations given back, %d exit functions"
-            " and signal handlers and %d thread keys forgotten, %d sockets shut -- as Android's kernel gives back a process that ends", scope,
+            " and signal handlers and %d thread keys forgotten, %d sockets shut -- as Android's kernel gives back a process that ends; %d descriptors of its stay taken", scope,
             mg_bionic_process_pid(scope), c.parked, (int)g_scope_threads_ended[scope], n, (unsigned)(libs_bytes >> 20), (unsigned)(mapped >> 20),
-            (unsigned)(released >> 20), calls, keys, fds);
+            (unsigned)(released >> 20), calls, keys, fds, fds_left);
     /* (Its APK's directory last, which needs the loader's lock: who holds that may be waiting for what has just come back.) */
     mg_ld_close_scope(scope);
 }
@@ -4643,19 +4644,42 @@ static int g_capset(u32 *header, const u32 *data)
     return -1;
 }
 
-/* The table of mounted file systems: there is no /proc/mounts to open, so no entries to read. */
-static void *g_setmntent(const char *path, const char *mode)
+/* A table of mounted file systems, such as /proc/mounts (mg_libc_io.c, mounts_text), read an entry at a time, as bionic's do it: a line of four words and two numbers. */
+typedef struct g_mntent {
+    char *fsname, *dir, *type, *opts;
+    int freq, passno;
+} g_mntent;
+static void *g_setmntent(const char *path, const char *mode) { return ((void *(*)(const char *, const char *))mg_bionic_find("fopen"))(path, mode); }
+static void *g_getmntent_r(void *file, g_mntent *e, char *buf, int n)
 {
-    (void)path; (void)mode;
-    mg_set_errno(GE_NOENT);
+    char *(*line)(char *, int, void *) = (char *(*)(char *, int, void *))mg_bionic_find("fgets");
+    memset(e, 0, sizeof(*e));
+    while (line(buf, n, file)) {
+        char *word[6], *p = buf;
+        int k = 0;
+        while (k < 6) {
+            p += strspn(p, " \t\n");
+            if (!*p) break;
+            word[k++] = p;
+            p += strcspn(p, " \t\n");
+            if (*p) *p++ = 0;
+        }
+        if (k < 6 || *word[4] < '0' || *word[4] > '9' || *word[5] < '0' || *word[5] > '9') continue;
+        e->fsname = word[0];
+        e->dir = word[1];
+        e->type = word[2];
+        e->opts = word[3];
+        e->freq = atoi(word[4]);
+        e->passno = atoi(word[5]);
+        return e;
+    }
     return NULL;
 }
-static void *g_getmntent_r(void *file, void *entry, char *buf, int n)
+static int g_endmntent(void *file)
 {
-    (void)file; (void)entry; (void)buf; (void)n;
-    return NULL;
+    if (file) ((int (*)(void *))mg_bionic_find("fclose"))(file);
+    return 1;
 }
-static int g_endmntent(void *file) { (void)file; return 1; }
 static char *g_getlogin(void) { return (char *)"u0_a100"; }
 
 /*

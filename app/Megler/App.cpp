@@ -634,6 +634,12 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
 
 int __stdcall wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     megler::app::shellLog::bootMark("wWinMain reached");
+    // What the shell makes and finds no room for is tried again in the addresses the core keeps in reserve, as what the app and
+    // the core make is; with none left it throws, as ever. Thrown on a thread of the app's, through the core's C, it is the
+    // process's end.
+    std::set_new_handler([] {
+        if (!megler_spare_addresses()) throw std::bad_alloc();
+    });
     // The entry thread must be MTA; Application::Start makes the ASTA UI
     // thread itself (an STA entry thread makes CoreApplication throw
     // RPC_E_WRONG_THREAD).

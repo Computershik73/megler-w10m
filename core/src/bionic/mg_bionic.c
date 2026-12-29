@@ -923,6 +923,18 @@ static MG_READS_STACKS void stacks_round(native_stack *stacks, int most, int *li
         }
         mg_info("%s", text);
         ++*lines;
+        /* (What is further up of the app's own libraries: a wait of Megler's takes most of those fourteen, and who waits was not among them -- Unity's Swappy, for its next frame.) */
+        at = (size_t)snprintf(text, sizeof(text), "stacks: native thread %d further up, the app's libraries:", (int)s->tid);
+        for (found = 0; k < s->nwords && found < 24 && at + 64 < sizeof(text); k++) {
+            const mg_addr w = MG_CODE_ADDR(s->words[k]);
+            if (w < 0x10000 || w == last || !mg_ld_is_guest_code(w) || !code_at(w, where, sizeof(where))) continue;
+            at += mg_put(text + at, sizeof(text) - at, "%s %s", found ? "," : "", where);
+            last = w;
+            found++;
+        }
+        if (!found) continue;
+        mg_info("%s", text);
+        ++*lines;
     }
 }
 

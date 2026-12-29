@@ -3133,8 +3133,12 @@ N(Native_thrownInService)
     const i64 *v;
     i32 n, i;
     if (mg_artvm_routed()) {
-        /* Under ART: the outermost frame of an app's or a service's code in ART's backtrace (MeglerThrowableLoader). */
-        c->ret.i = e ? mg_dvm_art_scope_of_loader(mg_artvm_throwable_loader(e)) : 0;
+        /* Under ART: the outermost frame of an app's or a service's code in ART's backtrace (MeglerThrowableLoader); with none, whose code started the thread, where that is one of the app's own
+           processes. (Their number is the class scope's above 30000: megler.Processes. Chromium's child process tells its browser what its start failed of, in words, and then
+           throws it: it was taken for the browser's own, 0.1.0.1040.) */
+        mg_jobj *const loader = e ? mg_artvm_throwable_loader(e) : NULL;
+        const int pid = loader ? 0 : mg_bionic_process_pid(mg_gthread_self()->java_home);
+        c->ret.i = loader ? mg_dvm_art_scope_of_loader(loader) : pid > 30000 ? pid - 30000 : 0;
         return;
     }
     c->ret.i = mg_dvm_self()->owner_scope;

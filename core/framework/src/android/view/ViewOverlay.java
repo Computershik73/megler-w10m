@@ -45,11 +45,20 @@ public class ViewOverlay {
     void meglerAttached(megler.ViewRoot root) { if (root != null) mGroup.dispatchAttachedToWindow(root, View.VISIBLE); }
     void meglerDetached() { mGroup.dispatchDetachedFromWindow(); }
 
-    /** The overlay's views: laid out where they were put, drawn by the host, invalidating it. */
+    /**
+     * The overlay's views: laid out where they were put, drawn by the host. The group is no child of the host's and has no list of
+     * its own: the views' places, transforms and alphas are in the host's list, which is recorded again as one of them changes, and
+     * what a view draws anew is found on the way down from the window through the host (View.meglerDrawnBy). Without that a view
+     * stood still in an overlay, as it was first drawn there: the one a Fade or a Slide takes out of its parent (android.transition's
+     * overlay), and all that an app moves over its own.
+     */
     static class OverlayViewGroup extends ViewGroup {
         final View mHostView;
         OverlayViewGroup(android.content.Context context, View host) { super(context); mHostView = host; }
         @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {}
+        @Override ViewGroup meglerDrawnElsewhere() { return mHostView instanceof ViewGroup ? (ViewGroup) mHostView : null; }
+        @Override boolean meglerListable() { return false; }
+        @Override boolean meglerOverlay() { return true; }
         @Override public void invalidate() { super.invalidate(); if (mHostView != null) mHostView.invalidate(); }
         @Override public void requestLayout() { if (mHostView != null) mHostView.invalidate(); }
     }

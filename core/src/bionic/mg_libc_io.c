@@ -685,6 +685,11 @@ static char *proc_self(char *g)
     size_t i;
     char *out;
     if (strncmp(g, "/proc/", 6)) return g;
+    if (!strcmp(rest, "mounts")) {                 /* (a link to self/mounts) */
+        free(g);
+        t_proc_scope = 0;
+        return mg_strdup("/proc/self/mounts");
+    }
     if (!strncmp(rest, "self", 4) || !strncmp(rest, "thread-self", 11)) {
         rest += *rest == 's' ? 4 : 11;
         /* (Only the files that differ between the app's processes are worth a look at Java's stack: maps, fd and the rest are
@@ -1487,6 +1492,69 @@ static int task_of(const task_list *l, const char *g, const char **rest)
     return -1;
 }
 
+/*
+ * The file systems an app of Android 9 sees, as its /proc/self/mounts has them, for the places there are here: the system, to be read alone, the apps' data and the shared
+ * storage. (No label of SELinux's: there is none here.) Shumei's libsmsdk.so (DeepSeek, TapTap) reads the table as it starts, without asking whether it could be opened, and ended
+ * the app at a null pointer where it was not there (site report #406); file managers and players look for a memory card in it.
+ */
+static const struct { const char *from, *dir, *type, *options; } k_mounted[] = {
+    { "rootfs", "/", "rootfs", "ro" },
+    { "tmpfs", "/dev", "tmpfs", "rw,nosuid,relatime,mode=755" },
+    { "devpts", "/dev/pts", "devpts", "rw,relatime,mode=600" },
+    { "proc", "/proc", "proc", "rw,relatime,gid=3009,hidepid=2" },
+    { "sysfs", "/sys", "sysfs", "rw,relatime" },
+    { "/dev/block/by-name/system", "/system", "ext4", "ro,relatime" },
+    { "/dev/block/by-name/userdata", "/data", "ext4", "rw,nosuid,nodev,noatime" },
+    { "tmpfs", "/storage", "tmpfs", "rw,nosuid,nodev,noexec,relatime,mode=755,gid=1000" },
+    { "/data/media", "/storage/emulated", "sdcardfs", "rw,nosuid,nodev,noexec,noatime" },
+};
+
+/* The table as mounts ('s'), mountinfo ('i') and mountstats ('t') say it (proc(5)). */
+static void mounts_text(textbuf *t, char how)
+{
+    int i, k;
+    for (i = 0; i < (int)MG_COUNT(k_mounted); i++) {
+        const char *from = k_mounted[i].from, *dir = k_mounted[i].dir, *type = k_mounted[i].type, *options = k_mounted[i].options;
+        if (how == 's') tb_add(t, "%s %s %s %s 0 0\n", from, dir, type, options);
+        else if (how == 't') tb_add(t, "device %s mounted on %s with fstype %s\n", from, dir, type);
+        else {
+            /* (What it is mounted on: the last one before it whose folder it is below. The root is on itself.) */
+            const bool block = !strncmp(from, "/dev/", 5);
+            const int flags = (int)strcspn(options, ",");
+            int parent = 0;
+            for (k = 1; k < i; k++) {
+                const size_t n = strlen(k_mounted[k].dir);
+                if (!strncmp(dir, k_mounted[k].dir, n) && dir[n] == '/') parent = k;
+            }
+            tb_add(t, "%d %d %d:%d / %s %s - %s %s %.*s\n", i + 1, parent + 1, block ? 259 : 0, i + 1, dir, options, type, from, flags, options);
+        }
+    }
+}
+
+/* /proc/self/limits, the kernel's sixteen lines, by getrlimit's answers. */
+static void limits_text(textbuf *t)
+{
+    static const struct { const char *name, *unit; } k[16] = {
+        { "Max cpu time", "seconds" }, { "Max file size", "bytes" }, { "Max data size", "bytes" }, { "Max stack size", "bytes" }, { "Max core file size", "bytes" },
+        { "Max resident set", "bytes" }, { "Max processes", "processes" }, { "Max open files", "files" }, { "Max locked memory", "bytes" }, { "Max address space", "bytes" },
+        { "Max file locks", "locks" }, { "Max pending signals", "signals" }, { "Max msgqueue size", "bytes" }, { "Max nice priority", "" }, { "Max realtime priority", "" },
+        { "Max realtime timeout", "us" },
+    };
+    int (*ask)(int, gulong *) = (int (*)(int, gulong *))mg_bionic_find("getrlimit");
+    int i, j;
+    tb_add(t, "%-25s %-20s %-20s %-10s\n", "Limit", "Soft Limit", "Hard Limit", "Units");
+    for (i = 0; i < 16; i++) {
+        gulong r[2] = { (gulong)-1, (gulong)-1 };
+        if (ask) ask(i, r);
+        tb_add(t, "%-25s ", k[i].name);
+        for (j = 0; j < 2; j++) {
+            if (r[j] == (gulong)-1) tb_add(t, "%-20s ", "unlimited");
+            else tb_add(t, "%-20llu ", (unsigned long long)r[j]);
+        }
+        tb_add(t, "%-10s\n", k[i].unit);
+    }
+}
+
 /* Whether a path is one of the files synthetic() makes up. */
 static bool is_synthetic(const char *g)
 {
@@ -1815,6 +1883,10 @@ static char *synthetic(const char *g, size_t *size)
                (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)args_lo,
                (unsigned long long)args_hi, (unsigned long long)args_hi, (unsigned long long)args_hi);
         free(comm);
+    } else if (!strcmp(g, "/proc/self/mounts") || !strcmp(g, "/proc/self/mountinfo") || !strcmp(g, "/proc/self/mountstats")) {
+        mounts_text(&t, !g[17] ? 's' : g[16] == 'i' ? 'i' : 't');
+    } else if (!strcmp(g, "/proc/self/limits")) {
+        limits_text(&t);
     } else if (!strcmp(g, "/proc/self/comm")) {
         /* The thread's name, the process's main thread's for the process (comm_name), as prctl and pthread_setname_np set it. */
         char *comm = task_name[0] ? mg_strdup(task_name) : comm_name();
@@ -1944,7 +2016,7 @@ char *mg_proc_self_file(const char *leaf, size_t *size)
  */
 static const struct { const char *dir, *names; unsigned mode; } k_made_dirs[] = {
     { "/proc", NULL, 0555 },
-    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ maps smaps stat statm status", 0555 },
+    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ limits maps mountinfo mounts mountstats smaps stat statm status", 0555 },
     { "/proc/self/task", NULL, 0555 }, { "/proc/self/fd", NULL, 0500 }, { MAP_FILES, NULL, 0500 },
     { "/proc/sys", "kernel/", 0555 }, { "/proc/sys/kernel", "random/", 0555 }, { "/proc/sys/kernel/random", "boot_id uuid", 0555 },
     { "/sys", "devices/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
@@ -2208,8 +2280,9 @@ static void ino_path(const char *g, u32 mask, u32 cookie, bool is_dir);
 static void ino_self(const char *g, u32 mask, bool is_dir);
 static void ino_destroy(struct gobj *o);
 
-#define MAX_FDS 1024
+#define MAX_FDS MG_MAX_FDS
 static gobj *g_fds[MAX_FDS];
+static int g_fds_end = 3;                          /* past the highest descriptor there has been: who looks at all of them stops there */
 /* Each descriptor's fdsan owner tag (android_fdsan_exchange_owner_tag, below g_close), 0 for none. */
 static u64 g_fd_tags[MAX_FDS];
 static u8 g_cloexec[MAX_FDS];
@@ -2229,7 +2302,7 @@ static u32 file_ino(const char *host_path);
 
 void mg_fd_fork_child(void)
 {
-    for (int fd = 0; fd < MAX_FDS; ++fd) {
+    for (int fd = 0; fd < g_fds_end; ++fd) {
         const gobj *o = g_fds[fd];
         if (!o || o->type == OBJ_FILE || o->type == OBJ_LOG || o->type == OBJ_NULL || o->type == OBJ_RANDOM) continue;
         /* Keep the descriptor number reserved. The child may close it or overwrite it. */
@@ -2411,6 +2484,14 @@ typedef struct io_waiter {
 } io_waiter;
 static io_waiter *g_waiters;           /* those waiting now */
 static io_waiter *g_looking;           /* the one whose look (wait_ready's check) is under way: ready_locked notes for it */
+static u32 g_wakes;                    /* how often one of them has been woken, with the lock held: for the tests */
+u32 mg_fd_wakes(void) { return g_wakes; }
+
+static void wake_one(io_waiter *w)
+{
+    g_wakes++;
+    mg_cond_signal(w->cond);
+}
 
 /* What every signalfd's waiters wait on: a signal that comes for one may be for any of them (mg_fd_signals_changed). */
 static const u8 g_signalfd_key = 0;
@@ -2446,7 +2527,7 @@ static void wake_for(const gobj *o)
     for (w = g_waiters; w; w = w->next) {
         bool hit = !o || w->all;
         for (i = 0; !hit && i < w->nwatch; i++) hit = w->watch[i] == k;
-        if (hit) mg_cond_signal(w->cond);
+        if (hit) wake_one(w);
     }
 }
 
@@ -2455,7 +2536,7 @@ static void wake_announced(void)
 {
     io_waiter *w;
     for (w = g_waiters; w; w = w->next)
-        if (w->all || w->announced) mg_cond_signal(w->cond);
+        if (w->all || w->announced) wake_one(w);
 }
 
 /* Wakes, with the lock held, only waiters watching `k` (or untargeted announcing waits); NULL falls back to wake_announced. */
@@ -2470,7 +2551,7 @@ static void wake_for_key(const void *k)
     for (w = g_waiters; w; w = w->next) {
         bool hit = w->all || w->announced_any;
         for (i = 0; !hit && i < w->nwatch; i++) hit = w->watch[i] == k;
-        if (hit) mg_cond_signal(w->cond);
+        if (hit) wake_one(w);
     }
 }
 
@@ -2503,6 +2584,7 @@ static int fd_alloc_locked(gobj *o, int at_least)
         if (!g_fds[fd] && !g_fork_fd_unavailable[fd]) {
             int scope = mg_ld_scope();
             g_fds[fd] = o;
+            if (fd >= g_fds_end) g_fds_end = fd + 1;
             g_cloexec[fd] = 0;
             g_fd_process[fd] = scope > 0 && scope < 256 && mg_bionic_process_pid(scope) ? (u8)scope : 0;
             fd_made(fd);
@@ -3053,10 +3135,37 @@ static void fd_made(int fd)
     }
 }
 
+/*
+ * A socket's descriptors that a process left open as it ended stay in the table (mg_fd_close_process). Whether a live process has one of it, and else one of those left, or
+ * -1 where there is none; with the lock held.
+ */
+static volatile i32 g_fd_processes_ended;
+static bool fd_live_locked(const gobj *o, int *dead)
+{
+    int fd;
+    *dead = -1;
+    if (o->type != OBJ_EXT) return true;
+    for (fd = 0; fd < g_fds_end; fd++) {
+        if (g_fds[fd] != o) continue;
+        if (!mg_bionic_scope_ended(g_fd_process[fd])) return true;
+        *dead = fd;
+    }
+    return false;
+}
+/* It is shut, as the last close of it is on Linux: its peer hears the end. */
+static bool shut_dead(int fd)
+{
+    const int e = *mg_errno_ptr();
+    const bool shut = mg_net_shutdown_fd(fd) == 0;
+    mg_set_errno(e);
+    return shut;
+}
+
 static int g_close(int fd)
 {
     gobj *o;
     bool unavailable;
+    int dead = -1;
     MG_VFORK_CALL();
     io_init();
     if (fd < 0 || fd >= MAX_FDS) {
@@ -3068,8 +3177,10 @@ static int g_close(int fd)
     g_fds[fd] = NULL;
     unavailable = g_fork_fd_unavailable[fd] != 0;
     g_fork_fd_unavailable[fd] = 0;
+    if (o && g_fd_processes_ended && fd_live_locked(o, &dead)) dead = -1;
     mg_lock_release(&g_io_lock);
     if (unavailable) return 0;
+    if (dead >= 0) shut_dead(dead);
     if (!o) {
         if (mg_guest_tp_get() && mg_atomic_add(&g_fd_ebadf_said, 1) < 20) {
             int scope = mg_ld_scope();
@@ -3282,7 +3393,7 @@ void mg_fd_fork_inherit(bool on)
     int fd;
     io_init();
     mg_lock_acquire(&g_io_lock);
-    for (fd = 0; fd < MAX_FDS; fd++) {
+    for (fd = 0; fd < g_fds_end; fd++) {
         gobj *o = g_fds[fd];
         if (!o) continue;
         if (o->file) mg_file_set_inherit(o->file, on);
@@ -3296,7 +3407,7 @@ void mg_fd_close_cloexec(void)
 {
     int fd;
     io_init();
-    for (fd = 0; fd < MAX_FDS; fd++)
+    for (fd = 0; fd < g_fds_end; fd++)
         if (g_fds[fd] && g_cloexec[fd]) g_close(fd);
 }
 
@@ -3304,7 +3415,7 @@ void mg_fd_close_cloexec(void)
 static int pipe_descriptions(gobj **out, int max)
 {
     int fd, i, n = 0;
-    for (fd = 0; fd < MAX_FDS && n < max; fd++) {
+    for (fd = 0; fd < g_fds_end && n < max; fd++) {
         gobj *o = g_fds[fd];
         if (!o || !o->pipe || (o->type != OBJ_PIPE_R && o->type != OBJ_PIPE_W)) continue;
         for (i = 0; i < n && out[i] != o; i++) { }
@@ -3359,7 +3470,7 @@ void mg_fd_fork_pipes(int child)
         pipe_unlock(p);
     }
     /* And each eventfd: its counter moved into memory the copies share (a parent and its child signal each other so). */
-    for (k = 0; k < MAX_FDS; k++) {
+    for (k = 0; k < g_fds_end; k++) {
         gobj *o = g_fds[k];
         if (!o || o->type != OBJ_EVENT) continue;
         if (!o->ev) {
@@ -3396,7 +3507,7 @@ void mg_fd_pipes_forget(int slot)
         pipe_unlock(p);
         wake_for(seen[i]);
     }
-    for (i = 0; i < MAX_FDS; i++)
+    for (i = 0; i < g_fds_end; i++)
         if (g_fds[i] && g_fds[i]->type == OBJ_EVENT && g_fds[i]->ev) g_fds[i]->ev->open[slot] = 0;
     mg_lock_release(&g_io_lock);
 }
@@ -3815,30 +3926,30 @@ void mg_fd_set_process(int fd, int ld_scope)
     mg_lock_release(&g_io_lock);
 }
 
-int mg_fd_close_process(int ld_scope)
+int mg_fd_close_process(int ld_scope, int *left)
 {
     int fd, n = 0;
+    if (left) *left = 0;
     if (ld_scope <= 0 || ld_scope >= 256) return 0;
     io_init();
-    for (fd = 3; fd < MAX_FDS; fd++) {
-        bool its, shared = false;
-        int other, e;
+    mg_atomic_xchg(&g_fd_processes_ended, 1);        /* (before the look: a live process's close after it looks too, g_close) */
+    for (fd = 3; fd < g_fds_end; fd++) {
+        bool its, shared;
+        int dead;
         mg_lock_acquire(&g_io_lock);
         its = g_fds[fd] && g_fd_process[fd] == (u8)ld_scope;
-        for (other = 0; its && !shared && other < MAX_FDS; other++)
-            shared = other != fd && g_fds[other] == g_fds[fd] && g_fd_process[other] != (u8)ld_scope;
+        shared = its && fd_live_locked(g_fds[fd], &dead);
         mg_lock_release(&g_io_lock);
+        if (its && left) (*left)++;
         if (!its || shared) continue;
         /*
-         * A socket no live process holds a descriptor of is shut, as the last close of it is on Linux: its peer hears the end.
+         * A socket no live process holds a descriptor of is shut, now or with the last close a live one makes of it (g_close).
          * The number itself stays taken: whose a descriptor is goes by the thread that made it, and the browser's own code
          * runs on the renderer's threads here (the binder's calls back are made on the caller's thread), so a descriptor of
          * the browser's may be counted the renderer's; closed, the browser's own close of it later failed (EBADF), and
          * Chromium's ScopedFD ends the app on that. Left open, it costs a slot of the table.
          */
-        e = *mg_errno_ptr();
-        if (mg_net_shutdown_fd(fd) == 0) n++;
-        mg_set_errno(e);
+        n += shut_dead(fd);
     }
     return n;
 }
@@ -4624,7 +4735,7 @@ static u32 ino_of_key(u32 key)
 static int ino_open(u32 ino)
 {
     int i, n = 0;
-    for (i = 0; i < MAX_FDS; i++) {
+    for (i = 0; i < g_fds_end; i++) {
         if (g_fds[i] && g_fds[i]->type == OBJ_FILE && g_fds[i]->ino == ino) n++;
     }
     return n;
@@ -4691,7 +4802,7 @@ bool mg_fs_host_file_open(const char *host_path)
 static void ino_nameless(u32 ino)
 {
     int i;
-    for (i = 0; i < MAX_FDS; i++)
+    for (i = 0; i < g_fds_end; i++)
         if (g_fds[i] && g_fds[i]->type == OBJ_FILE && g_fds[i]->ino == ino) g_fds[i]->nameless = true;
 }
 
@@ -4990,7 +5101,7 @@ static int g_lstat_path(const char *path, g_stat *out)
         return 0;
     }
     /* /proc/self and /proc/thread-self themselves: links to the process's folder by its number, and the thread's in it. */
-    if (path && (!strcmp(path, "/proc/self") || !strcmp(path, "/proc/thread-self"))) {
+    if (path && (!strcmp(path, "/proc/self") || !strcmp(path, "/proc/thread-self") || !strcmp(path, "/proc/mounts"))) {
         fill_special(out, G_S_IFLNK | 0777, 0, path);
         return 0;
     }
@@ -5613,6 +5724,11 @@ static gssize g_readlink(const char *path, char *buf, size_t n)
         memcpy(buf, to, len);
         return (gssize)len;
     }
+    if (path && !strcmp(path, "/proc/mounts")) {
+        const size_t len = n < 11 ? n : 11;
+        memcpy(buf, "self/mounts", len);
+        return (gssize)len;
+    }
     /* A mapping's link in /proc/self/map_files: the file mapped there. */
     if ((mapped = map_files_readlink(path, buf, n)) != -2) return mapped;
     /* (Of what is there, which is no link: EINVAL. Of nothing: ENOENT.) */
@@ -6030,7 +6146,7 @@ static g_dir *g_opendir_listed(const char *path)
             d->fd = -1;
             dir_add(".", true, d);
             dir_add("..", true, d);
-            for (k = 0; k < MAX_FDS; k++) {
+            for (k = 0; k < g_fds_end; k++) {
                 bool open_now;
                 mg_lock_acquire(&g_io_lock);
                 open_now = g_fds[k] != NULL;
@@ -6082,6 +6198,8 @@ static g_dir *g_opendir_listed(const char *path)
         dir_add("self", false, d);
         d->types[d->count - 1] = 10;            /* DT_LNK, as Linux lists its links */
         dir_add("thread-self", false, d);
+        d->types[d->count - 1] = 10;
+        dir_add("mounts", false, d);
         d->types[d->count - 1] = 10;
         dir_add("sys", true, d);
         for (k = 0; k < (int)MG_COUNT(files); k++) dir_add(files[k], false, d);
@@ -6266,8 +6384,11 @@ static int g_closedir(g_dir *d)
  * d_reclen, d_type, then the name and its NUL, each record 8-byte aligned), from where the last call left off, as many as
  * fit; 0 at the end. Go's os package reads a directory so, by number (os.ReadDir: Psiphon's, in WhatsApp's libgojni.so).
  * The listing is made again for each call, as opendir makes it.
+ *
+ * And getdents (`old`), its forebear, by number alone: struct linux_dirent, whose d_ino and d_off are longs, the name behind d_reclen and the type in the record's last byte, each
+ * record aligned to a long. TapTap's libthemis-v7.so reads /proc/self's folders so.
  */
-static gssize g_getdents64(int fd, void *buf, size_t size)
+static gssize dents(int fd, void *buf, size_t size, bool old)
 {
     gobj *o = fd_get(fd);
     g_dir *d;
@@ -6291,18 +6412,27 @@ static gssize g_getdents64(int fd, void *buf, size_t size)
     while (d->at < d->count) {
         const char *name = d->names[d->at];
         size_t len = strlen(name);
-        u32 reclen = (u32)MG_ALIGN_UP(19 + len + 1, 8);
+        const u32 word = (u32)sizeof(gulong), before = old ? 2 * word + 2 : 19;          /* (what is before the name) */
+        u32 reclen = old ? (u32)MG_ALIGN_UP(before + len + 2, word) : (u32)MG_ALIGN_UP(before + len + 1, 8);
         u8 *rec = (u8 *)buf + used;
         u64 ino = path_hash(name);
         i64 off = (i64)d->at + 1;
         u16 rl = (u16)reclen;
         if (used + reclen > count) break;
         memset(rec, 0, reclen);
-        memcpy(rec, &ino, 8);
-        memcpy(rec + 8, &off, 8);
-        memcpy(rec + 16, &rl, 2);
-        rec[18] = d->types[d->at];
-        memcpy(rec + 19, name, len + 1);
+        if (old) {
+            const gulong i = (gulong)ino, o2 = (gulong)off;
+            memcpy(rec, &i, word);
+            memcpy(rec + word, &o2, word);
+            memcpy(rec + 2 * word, &rl, 2);
+            rec[reclen - 1] = d->types[d->at];
+        } else {
+            memcpy(rec, &ino, 8);
+            memcpy(rec + 8, &off, 8);
+            memcpy(rec + 16, &rl, 2);
+            rec[18] = d->types[d->at];
+        }
+        memcpy(rec + before, name, len + 1);
         used += reclen;
         d->at++;
     }
@@ -6316,6 +6446,9 @@ static gssize g_getdents64(int fd, void *buf, size_t size)
     }
     return (gssize)used;
 }
+
+static gssize g_getdents64(int fd, void *buf, size_t size) { return dents(fd, buf, size, false); }
+gssize mg_getdents(int fd, void *buf, size_t size) { return dents(fd, buf, size, true); }
 
 static void g_rewinddir(g_dir *d) { if (d) d->at = 0; }
 static long g_telldir(g_dir *d) { return d ? (long)d->at : -1; }
@@ -7055,7 +7188,7 @@ void mg_fd_signals_changed(void)
         for (w = g_waiters; w; w = w->next) {
             bool hit = w->all;
             for (i = 0; !hit && i < w->nwatch; i++) hit = w->watch[i] == (const void *)&g_signalfd_key;
-            if (hit) mg_cond_signal(w->cond);
+            if (hit) wake_one(w);
         }
     }
     mg_lock_release(&g_io_lock);
@@ -7563,6 +7696,7 @@ static int dup_to(int fd, int nfd, int flags)
     mg_lock_acquire(&g_io_lock);
     old = g_fds[nfd];
     g_fds[nfd] = o;
+    if (nfd >= g_fds_end) g_fds_end = nfd + 1;
     g_fork_fd_unavailable[nfd] = 0;
     g_cloexec[nfd] = (flags & G_O_CLOEXEC) != 0;
     {
@@ -7607,7 +7741,7 @@ static void db_locked(gobj *o, const void *ret, const void *flock)
     if (!lib) return;
     mg_lock_acquire(&g_io_lock);
     o->locker = lib;
-    for (i = 0; i < MAX_FDS && !other; i++) {
+    for (i = 0; i < (u32)g_fds_end && !other; i++) {
         const gobj *x = g_fds[i];
         if (x && x != o && x->type == OBJ_FILE && x->ino == o->ino && x->locker && x->locker != lib) other = x->locker;
     }
@@ -8635,7 +8769,7 @@ static int g_fchmod(int fd, int mode)
 static bool flock_stopped(const gobj *o, int kind)
 {
     int i;
-    for (i = 0; i < MAX_FDS; i++) {
+    for (i = 0; i < g_fds_end; i++) {
         const gobj *x = g_fds[i];
         if (!x || x == o || !x->flock || x->type != o->type) continue;
         if (x->flock != 2 && kind != 2) continue;

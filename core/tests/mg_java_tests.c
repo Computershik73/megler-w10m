@@ -2678,8 +2678,8 @@ static void gms_settled(const char *apk, bool told)
 }
 
 /*
- * An app begun before its shell's window is laid out (megler_app_waits): on a screen taken to lie down, and told once the framework is up and
- * has read that one -- 0.3 s after the runtime is at the app's class loader -- the one it is to have. Not a line of the app's own comes before that.
+ * An app begun before its shell's window is laid out (megler_app_waits): on a screen taken to lie down, and told once the framework is up, has
+ * read that one and waits, the one it is to have. Not a line of the app's own comes before that.
  */
 static bool g_begin_early;
 static mg_thread *g_early;
@@ -2688,8 +2688,10 @@ static MG_HOSTCB void let_go(void *arg)
 {
     int tries;
     (void)arg;
-    for (tries = 0; tries < 12000 && find_line("java: starting ", 0) < 0; tries++) mg_sleep_ns(10000000ull);
-    mg_sleep_ns(1500000000ull);
+    /* (By what it does, not by a clock: under a loaded emulator the framework took two seconds to come so far, and nothing was waited for.) */
+    for (tries = 0; tries < 12000 && !mg_run_waits_for_shell(); tries++) mg_sleep_ns(10000000ull);
+    CHECK(tries < 12000);
+    mg_sleep_ns(300000000ull);
     CHECK(find_line("I/HelloTest:", 0) < 0);
     megler_set_surface(g_screen_w, g_screen_h, g_screen_dpi, 0);
     mg_lock_acquire(&g_log_lock);
@@ -3962,6 +3964,53 @@ static int run_scroll(void)
     /* (The core keeps the shell's devices across runs: the next run of this test starts without the keyboard again.) */
     megler_input_device(MEGLER_DEVICE_ID_KEYBOARD, MEGLER_DEVICE_KEYBOARD, false, NULL, 0, 0);
     CHECK(wait_line("I/ScrollTest: device removed id=2 listed=false", 0, 60) >= 0);
+    /*
+     * Two views over a group, in its overlay (F8, Main.overlay): once they have been drawn there one is moved and the other is given
+     * another colour. Both stood as they were first drawn.
+     */
+    {
+        int o[4] = { 0, 0, 0, 0 };
+        megler_key(138, true);
+        megler_key(138, false);
+        line = wait_line("I/ScrollTest: overlay anew=", 0, 60);
+        CHECK(line >= 0 && strstr(line_at(line), "overlay anew=true ") != NULL && rect_in(line_at(line), "host", o));
+        settle();
+        CHECK(o[2] == 120 && pixel(o[0] + 60, o[1] + 20) == 0xC06020 && pixel(o[0] + 20, o[1] + 20) != 0xC06020);
+        CHECK(o[2] == 120 && pixel(o[0] + 100, o[1] + 20) == 0x20C0A0);
+        say("  a group's overlay: the view moved there and the one drawn anew are seen as they are now");
+    }
+    /*
+     * Views with display lists of their own invalidated while hidden under a GONE or transparent parent, or clipped outside
+     * their parent (F9, Main.unseen): no frame scheduled and no hidden list recorded while unseen, and both drawn once shown.
+     */
+    {
+        int h[4] = { 0, 0, 0, 0 }, cb[4] = { 0, 0, 0, 0 };
+        megler_key(139, true);
+        megler_key(139, false);
+        line = wait_line("I/ScrollTest: unseen quiet=", 0, 60);
+        CHECK(line >= 0 && strstr(line_at(line), "unseen quiet=true ") != NULL);
+        CHECK(line >= 0 && rect_in(line_at(line), "holder", h) && rect_in(line_at(line), "clip", cb));
+        settle();
+        CHECK(h[2] == 60 && h[3] == 40 && pixel(h[0] + 30, h[1] + 20) == 0x30D0A0);
+        CHECK(cb[2] == 60 && cb[3] == 40 && pixel(cb[0] + 30, cb[1] + 20) == 0x40C0E0);
+        say("  unseen views (GONE, alpha 0, clipped off): no frames scheduled while unseen, both drawn once shown");
+    }
+    /*
+     * What is drawn though nobody sees it there (F7, Main.elsewhere): a list out of sight goes on scrolling itself, and a view drawn
+     * through its ghost shows what changes in it.
+     */
+    {
+        int g[4] = { 0, 0, 0, 0 };
+        megler_key(137, true);
+        megler_key(137, false);
+        line = wait_line("I/ScrollTest: elsewhere scrolled=", 0, 60);
+        CHECK(line >= 0 && strstr(line_at(line), "elsewhere scrolled=90 ") != NULL);
+        CHECK(line >= 0 && strstr(line_at(line), " anew=true ") != NULL);
+        CHECK(line >= 0 && rect_in(line_at(line), "shared", g));
+        settle();
+        CHECK(g[2] == 60 && g[3] == 40 && pixel(g[0] + 30, g[1] + 20) == 0xC0A030);
+        say("  a list scrolling out of sight gets where it goes; a view drawn through its ghost shows what changes in it");
+    }
     back_and_end("I/ScrollTest: destroyed", &at);
     say_app_lines("/ScrollTest: ");
     return g_failed;
@@ -9844,7 +9893,7 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: bound 0 again true", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: instance 0-again bump=1,2 pid-own=true native-pid-same=true isolated=1 thread-own=1", 0, 120) >= 0);
     CHECK(wait_line("I/IsoprocTest: new process for 0: pid-new=true; main bump=4", 0, 60) >= 0);
-    CHECK(wait_line("I/IsoprocTest: chain done 20 all-fresh=true", 0, 300) >= 0);
+    CHECK(wait_line("I/IsoprocTest: chain done 40 all-fresh=true", 0, 300) >= 0);
     /* A thread of the last process throws to its end: the process ends with it, and its client hears so. */
     CHECK(wait_line("'s thread Thrower ended with an uncaught exception; its process ends with it, as on Android", 0, 60) >= 0);
     CHECK(wait_line("ends: its thread Thrower ended with an uncaught exception", 0, 60) >= 0);
@@ -9876,6 +9925,25 @@ static int run_isoproc(void)
     CHECK(wait_line("guest: _exit(6) by the process of scope ", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: crasher 4 disconnected; main bump=9", 0, 60) >= 0);
     CHECK(running());
+    /*
+     * The main threads of the next three are Java's, and their processes end in the middle of its methods, as Chromium's do. ART forgets the first, frames and all, so that it can go with its stack; the
+     * second is in a method that holds a lock, and stays, and so does the third, in a read of libcore's: its AsynchronousCloseMonitor is on that stack, in a list the next read goes through (the one of
+     * the channel's other end below). What is collected after that is collected.
+     */
+    CHECK(wait_line("guest: _exit(8) by the process of scope ", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: main-exit 0 disconnected", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: main-exit 1 disconnected", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: main-exit 2 disconnected", 0, 60) >= 0);
+    if (mg_artvm_routed()) {
+        CHECK(wait_line(" (ChildMain) of an ended process goes, and what it was in the middle of in Java, 2 native methods deep, with it", 0, 60) >= 0);
+        CHECK(wait_line("I/IsoprocTest: threads of ended processes [LockedMain, ReadingMain]", 0, 120) >= 0);
+        CHECK(find_line(" (LockedMain) of an ended process goes", 0) < 0 && find_line(" (ReadingMain) of an ended process goes", 0) < 0);
+    }
+    /* And one with an end of a channel it was handed ends by an exception it had put in words before: it is that process's all the same, and the channel's other end hears it. */
+    CHECK(wait_line("I/IsoprocTest: handed 1", 0, 60) >= 0);
+    CHECK(wait_line("ends: its thread Reporter ended with an uncaught exception", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: the channel's other end hears -1", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: handed disconnected", 0, 60) >= 0);
     /* One more posts a message of its code to the main thread and _exits before it is due: the message is not run, the app goes on. */
     CHECK(wait_line("I/IsoprocTest: poster disconnected", 0, 60) >= 0);
     CHECK(wait_line(":p (pid ", 0, 60) >= 0);
@@ -9897,8 +9965,8 @@ static int run_isoproc(void)
      */
     {
         int k, from = 0, given = 0;
-        /* (Thirty end: "1" and "0", which held all that, "0" again, the chain's, the two throwers and the five crashers, which held nothing.) */
-        for (k = 0; k < 36 && given < 2; k++) {
+        /* (Fifty-five end: "1" and "0", which held all that, "0" again, the chain's, the two throwers, the five crashers and what comes after them, which held nothing.) */
+        for (k = 0; k < 60 && given < 2; k++) {
             int at2 = wait_line(" ended: ", from, 60), stopped = -1, ended = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1,
                 keys = -1;
             const char *l = strstr(line_at(at2), " ended: ");
@@ -10840,7 +10908,7 @@ static int run_webview(void)
     megler_key(139, true);     /* KEYCODE_F9 */
     megler_key(139, false);
     line = wait_line("I/WebViewTest: mouse-wheel-list ", 0, 60);
-    CHECK(line >= 0);
+    CHECK(line >= 0 && strstr(line_at(line), "mouse-wheel-list ok "));      /* (what the page leaves of the wheel moves the list) */
     if (line >= 0) say("  the wheel over the WebView in the list: %s", strstr(line_at(line), "mouse-wheel-list "));
     line = wait_line("I/WebViewTest: mouse-scroll-at ", 0, 120);
     x = y = 0;
@@ -10855,6 +10923,16 @@ static int run_webview(void)
     line = wait_line("I/WebViewTest: mouse-scroll ", find_line("I/WebViewTest: mouse-scroll-at ", 0) + 1, 120);
     CHECK(line >= 0 && strstr(line_at(line), "mouse-scroll ok"));
     if (line >= 0) say("  the wheel over a page taller than its WebView: %s", strstr(line_at(line), "mouse-scroll "));
+    /* A page that changed as the view beside it moved, and said nothing of it (Main.beside): on the screen as it is now. */
+    line = wait_line("I/WebViewTest: beside-at ", 0, 180);
+    x = y = 0;
+    CHECK(line >= 0 && sscanf(strstr(line_at(line), "beside-at ") + 10, "%d,%d", &x, &y) == 2);
+    settle();
+    CHECK(x > 0 && pixel(x, y) == 0x20A040);
+    if (x > 0) say("  a page that changed as the view beside it moved: %06x at %d,%d", (unsigned)pixel(x, y), x, y);
+    if (x > 0 && pixel(x, y) != 0x20A040) write_picture("webview-beside");
+    megler_key(140, true);     /* KEYCODE_F10 */
+    megler_key(140, false);
     /*
      * The renderer in a process of its own is ended (WebViewRenderProcess.terminate): its process ends (its last binding goes),
      * the WebView the app watches is told onRenderProcessGone -- not a crash -- and the app goes on; a new WebView's page is

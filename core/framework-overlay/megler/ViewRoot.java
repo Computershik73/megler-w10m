@@ -663,17 +663,18 @@ public final class ViewRoot implements ViewParent {
     public void meglerOwnAsked() { mOwnAsked = true; if (!mOwnerStopped) scheduleFrame(); }
     private boolean mOwnAsked;
     public void invalidateFromAnyThread() { if (Looper.myLooper() == Looper.getMainLooper()) invalidate(); else mainHandler().post(this::invalidate); }
-    /** A rectangle of the window, in its own coordinates (View.meglerDirty), is to be drawn again; nothing when none of it is in the window. */
-    public void meglerDirty(RectF box, View cause) {
-        if (mOwnerStopped) return;
+    /** A rectangle of the window, in its own coordinates (View.meglerDirty), is to be drawn again; nothing, and false, when none of it is in the window. */
+    public boolean meglerDirty(RectF box, View cause) {
+        if (mOwnerStopped) return false;
         if (!mDirtyAll) {
             int l = Math.max(0, (int) Math.floor(box.left)), t = Math.max(0, (int) Math.floor(box.top));
             int r = Math.min(mW, (int) Math.ceil(box.right)), b = Math.min(mH, (int) Math.ceil(box.bottom));
-            if (l >= r || t >= b) return;
+            if (l >= r || t >= b) return false;
             mDirty.union(l, t, r, b);
             noteDirtier(cause, (float) (r - l) * (b - t));
         }
         scheduleFrame();
+        return true;
     }
     /*
      * Which views have most of the screen drawn again: in each frame that draws half the screen or more, the view (by its
@@ -1008,11 +1009,26 @@ public final class ViewRoot implements ViewParent {
     public static int frameRequests() { return sFrameRequests; }
     public static void scheduleFrame() {
         sFrameRequests++;
+        sLater = false;
         if (sScheduled) return;
         sScheduled = true;
         sScheduledAt = System.nanoTime();
         watchFrames();
         Choreographer.getMainThreadInstance().postCallback(Choreographer.CALLBACK_TRAVERSAL, ViewRoot::doFrame, null);
+    }
+    /*
+     * A frame for what changed where nobody sees it (View.meglerSeen), a quarter of a second on unless there is one before.
+     * Android draws a view that its parents let nothing be seen of as any other, sixty times a second if it asks for it, and an
+     * app may wait for what comes with that: a list out of sight scrolls itself on in computeScroll, an OnPreDrawListener is
+     * called. Four frames a second bring all of it to its end, and cost a slow phone next to nothing.
+     */
+    private static boolean sLater;
+    private static final Runnable sLaterFrame = () -> { if (sLater) scheduleFrame(); };
+    public static void scheduleFrameLater() {
+        if (sScheduled || sLater) return;
+        sLater = true;
+        mainHandler().removeCallbacks(sLaterFrame);
+        mainHandler().postDelayed(sLaterFrame, 250);
     }
     /*
      * The frame watch: a frame asked for and not drawn 3 s later (the window not hidden) is said in the log, with what the main
@@ -1616,6 +1632,7 @@ public final class ViewRoot implements ViewParent {
             r.mDirty.setEmpty();
             r.mDirtyAll = r.mOwnAsked = false;
         }
+        sAlso.setEmpty();
         // The views' display lists that went invalid under valid ones, recorded again before anything is drawn (View, overlaid).
         // A view whose drawing throws is left as far as it got, as when the window is drawn (drawWindows): Telegram's chat
         // list cell throws in its onDraw on every frame here, and the app ended on it once its lists were recorded before
@@ -1647,8 +1664,10 @@ public final class ViewRoot implements ViewParent {
                 drawWindows(sFrame, roots, sw, sh);
                 handOver();
                 if (Gfx.damage(sFrame.meglerNative(), sw, sh, sDamage, true, own)) part.union(sDamage[0], sDamage[1], sDamage[2], sDamage[3]);
+                part.union(sAlso);
             } else {
                 // (As before the walk: drawn through the part, so that View.drawFromParent skips what lies outside it.)
+                part.union(sAlso);
                 int save = sFrame.save();
                 sFrame.clipRect(part);
                 sDrawingPart = true;
@@ -1684,6 +1703,20 @@ public final class ViewRoot implements ViewParent {
         Gfx.frame(sCanvas.meglerNative(), sScreen.meglerNative(), sFrame.meglerNative(), 0, 0, any ? 0 : -1, 0);
         if (!any && sPresentedAny) Gfx.present(0);
         sPresentedAny = any;
+    }
+    /*
+     * What a view has drawn anew in the frame being recorded without having asked for it: in the part of the screen the frame draws, beside what was asked for and
+     * what the walk finds. A WebView draws by calls in its parent's list, and whatever has that list recorded again, the bar of the page's progress growing beside
+     * it, has Chromium give the page's newest picture, which it takes for shown from then on. The bar alone was drawn on the screen: a page that had come in just
+     * that moment stayed the white one before, until something else moved it.
+     */
+    private static final Rect sAlso = new Rect(), sAlsoBox = new Rect();
+    public static void meglerDrewAlso(View v) {
+        if (sFrameNow == 0 || Looper.myLooper() != Looper.getMainLooper()) return;
+        final ViewRoot r = of(v.getRootView());
+        if (r == null || !v.getGlobalVisibleRect(sAlsoBox)) return;
+        sAlsoBox.offset(r.mX, r.mY);
+        sAlso.union(sAlsoBox);
     }
     /*
      * The light that raised views throw their shadows by (Gfx.light), as Android has it for a window (ThreadedRenderer.setLightCenter,

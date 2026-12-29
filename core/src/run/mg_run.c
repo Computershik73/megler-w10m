@@ -1515,7 +1515,7 @@ static bool app_read(const megler_run_config *config, mg_apk_info *info)
 static struct {
     mg_lock lock;
     mg_cond over;
-    bool made, waits;
+    bool made, waits, held;            /* held: the app's main thread is waiting now */
 } g_shell_wait = { MG_LOCK_NAMED("the app's wait for its shell") };
 
 void megler_app_waits(bool waits)
@@ -1541,14 +1541,31 @@ u32 mg_run_wait_for_shell(void)
     const u64 began = mg_time_monotonic_ns();
     u64 waited = 0;
     mg_lock_acquire(&g_shell_wait.lock);
+    g_shell_wait.held = g_shell_wait.waits;
     while (g_shell_wait.waits && waited < SHELL_WAIT_NS) {
         mg_cond_wait_ns(&g_shell_wait.over, &g_shell_wait.lock, SHELL_WAIT_NS - waited);
         waited = mg_time_monotonic_ns() - began;
     }
     if (g_shell_wait.waits) mg_warn("run: the shell has not said that the app may go on for a minute: it does");
-    g_shell_wait.waits = false;
+    g_shell_wait.waits = g_shell_wait.held = false;
     mg_lock_release(&g_shell_wait.lock);
     return (u32)(waited / 1000000u);
+}
+
+bool mg_run_waits_for_shell(void)
+{
+    bool held;
+    mg_lock_acquire(&g_shell_wait.lock);
+    held = g_shell_wait.held;
+    mg_lock_release(&g_shell_wait.lock);
+    return held;
+}
+
+/* (On a thread of its own: it waits there for the process's end.) */
+static MG_HOSTCB void nothing_to_compile(void *unused)
+{
+    (void)unused;
+    mg_compile_only_done(MEGLER_COMPILE_NONE, "the app's code is all in its libraries, or its engine's: nothing to compile ahead of time");
 }
 
 bool mg_run_start(const megler_run_config *config)
@@ -1803,6 +1820,16 @@ bool mg_run_start(const megler_run_config *config)
             mg_host_reserve_want((u32)count, (u32)mb);
             mg_host_reserve_refill();
         }
+    }
+    /*
+     * Started for the app's code to be compiled and nothing of it to be run (megler_compile_ahead_only): only the Java driver's apps have such code. The other drivers
+     * ran the app all the same, a game with no window and out of sight, and every app after it waited for its turn (Hexcellence, HP Elite x3, 0.1.0.1042).
+     */
+    if (mg_compile_only() && g_driver != &mg_driver_java) {
+        mg_thread *const t = mg_thread_start(nothing_to_compile, NULL, 512u * 1024u, "nothing to compile");
+        if (t) mg_thread_detach(t);
+        mg_apk_info_free(&info);
+        return t != NULL;
     }
     if (!g_driver->start(&g_config, &info)) {
         mg_atomic_xchg(&g_active, 0);

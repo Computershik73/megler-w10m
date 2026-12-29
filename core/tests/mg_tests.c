@@ -1033,7 +1033,7 @@ static void test_thread_doing(void)
 #if MG_HOST_WINDOWS
     se_probe p;
     char asleep[300] = "", busy[300] = "";
-    u64 ran[3] = { 0 }, waited[3] = { 0 };
+    u64 ran[3] = { 0 }, waited[3] = { 0 }, from, took;
     u32 id;
     mg_thread *t;
     say("what a thread does now, and what it has run and waited");
@@ -1046,12 +1046,18 @@ static void test_thread_doing(void)
     CHECK(mg_thread_doing(id, asleep, sizeof(asleep)) && mg_thread_spent(id, &ran[0], &waited[0]));
     while (!p.there) mg_sleep_ns(1000000ull);
     CHECK(mg_thread_spent(id, &ran[1], &waited[1]));
-    mg_sleep_ns(100000000ull);
+    /* (Till it has had 40 ms of a processor: under a loaded one a tenth of a second is not enough for that.) */
+    from = mg_time_monotonic_ns();
+    do {
+        mg_sleep_ns(20000000ull);
+        CHECK(mg_thread_spent(id, &ran[2], &waited[2]));
+        took = mg_time_monotonic_ns() - from;
+    } while (ran[2] - ran[1] < 40000000ull && took < 10000000000ull);
     CHECK(mg_thread_doing(id, busy, sizeof(busy)) && mg_thread_spent(id, &ran[2], &waited[2]));
     mg_atomic_xchg(&p.go, 1);
     mg_thread_join(t);
     say("  asleep: %s; it had waited %.0f ms, and ran %.0f", asleep, (double)waited[0] / 1e6, (double)ran[0] / 1e6);
-    say("  busy: %s; in %.0f ms and more it ran %.0f, and waited %.0f", busy, 100.0, (double)(ran[2] - ran[1]) / 1e6, (double)(waited[2] - waited[1]) / 1e6);
+    say("  busy: %s; in %.0f ms and more it ran %.0f, and waited %.0f", busy, (double)took / 1e6, (double)(ran[2] - ran[1]) / 1e6, (double)(waited[2] - waited[1]) / 1e6);
     CHECK(strstr(asleep, "in a sleep") != NULL && strstr(busy, "in no wait of the layer's") != NULL && strstr(busy, "priority 0") != NULL);
     CHECK(waited[0] >= 20000000ull && waited[1] >= 110000000ull && waited[2] == waited[1]);
     CHECK(ran[2] - ran[1] >= 40000000ull);
@@ -9916,7 +9922,7 @@ static void test_libc_gaps(const char *scratch)
         }
         if (getdtablesize_ && getresuid_ && getresgid_) {
             u32 r = 0, e = 0, s = 0;
-            CHECK(getdtablesize_() == 1024);
+            CHECK(getdtablesize_() == MG_MAX_FDS);
             CHECK(getresuid_(&r, &e, &s) == 0 && r == 10100 && e == 10100 && s == 10100);
             CHECK(getresgid_(&r, &e, &s) == 0 && r == 10100);
         }
@@ -11275,6 +11281,41 @@ static void test_process_ends(void)
         mg_sleep_ns(20000000ull);
     }
     CHECK_INT(left, 0);
+    /*
+     * A socket an ended process has a descriptor of, and a live one too: it is shut with the live one's close, the last there would be on Linux. (A browser that closed its own end of
+     * a renderer's channel after the renderer had ended was never told, and showed a black page.) Another ended process's descriptor keeps it no more than its own.
+     */
+    say("a socket of an ended process is shut with the last close of a live one");
+    {
+        typedef int (*socketpair_fn)(int, int, int, int *);
+        typedef int (*dup_fn)(int);
+        socketpair_fn socketpair_ = (socketpair_fn)mg_bionic_find("socketpair");
+        dup_fn dup_ = (dup_fn)mg_bionic_find("dup");
+        int a[2] = { -1, -1 }, one, two;
+        mg_pollfd p;
+        u8 byte;
+        CHECK(socketpair_ && dup_ && socketpair_(1, 1, 0, a) == 0);
+        one = dup_(a[1]);
+        two = dup_(a[1]);
+        CHECK(one >= 0 && two >= 0);
+        mg_bionic_set_process(44, 30044);
+        mg_bionic_set_process(45, 30045);
+        mg_fd_set_process(one, 44);
+        mg_fd_set_process(two, 45);
+        for (i = 44; i <= 45; i++) {
+            e = mg_ends_seen();
+            mg_bionic_end_process(i);
+            mg_ends_again(&e);
+        }
+        p.fd = a[0];
+        p.events = MG_POLLIN;
+        CHECK_INT(mg_fd_poll(&p, 1, 0), 0);
+        CHECK_INT(mg_fd_close(a[1]), 0);
+        i = mg_fd_poll(&p, 1, 2000);
+        CHECK_INT(i, 1);
+        CHECK(i != 1 || mg_fd_read(a[0], &byte, 1) == 0);
+        mg_fd_close(a[0]);
+    }
 }
 
 static void test_free_stretches(void)
@@ -11383,6 +11424,79 @@ static MG_HOSTCB void room_other_thread(void *arg)
     asked[2] = mg_g_malloc_no_room(17 << 10);
 }
 
+/*
+ * Several reserves given together, where none holds the allocation: those of the fewest megabytes that do, with what is free before, between and after them. A place of 64 MB of the
+ * test's own, as though the process had no other addresses: the megabytes 0 to 4 taken, a reserve from 6 to 22, one from 22 to 38, one from 40 to 56, 56 to 60 taken. Edge's eighth page
+ * stayed black for want of the 96 MB that two reserves held together (HP Elite x3, 0.1.0.1040).
+ */
+static void test_reserves_together(void)
+{
+#if MG_HOST_WINDOWS
+    enum { MB = 1 << 20 };
+    u8 *const all = (u8 *)mg_mem_reserve((size_t)64 * MB);
+    void *lo, *hi, *p;
+    u32 count = 0;
+    CHECK(all != NULL);
+    if (!all) return;
+    mg_mem_release(all, (size_t)64 * MB);
+    lo = mg_mem_reserve_at(all, 4 * MB);
+    hi = mg_mem_reserve_at(all + 56 * MB, 4 * MB);
+    mg_host_reserve_want(3, 16);
+    CHECK(lo && hi && mg_host_reserve_keep(all + 6 * MB, 16 * MB) && mg_host_reserve_keep(all + 22 * MB, 16 * MB) && mg_host_reserve_keep(all + 40 * MB, 16 * MB));
+    CHECK(!mg_host_reserve_keep(all + 60 * MB, 2 * MB));            /* (none is missing) */
+    CHECK_INT(mg_host_reserve_held(&count), 48);
+    /* Where free addresses hold it all the same, none is given: they are not what it wants. */
+    CHECK(!mg_host_reserve_free_for((u64)17 * MB, "the test, with room elsewhere"));
+    mg_host_reserve_test_range(all, all + 64 * MB);
+    CHECK(!mg_host_reserve_free_for((u64)53 * MB, "the test, more than all of them"));
+    CHECK_INT(mg_host_reserve_held(&count), 48);
+    CHECK(mg_host_reserve_free_for((u64)20 * MB, "the test, two together"));
+    CHECK_INT(mg_host_reserve_held(&count), 16);
+    CHECK_INT(count, 1);
+    p = mg_mem_reserve_at(all + 4 * MB, 36 * MB);                    /* (from the first's 2 MB before it to the 2 after the second) */
+    CHECK(p != NULL);
+    if (p) mg_mem_release(p, 36 * MB);
+    /* The place of what is gone is a reserve again, and with the others it holds what the three did. */
+    CHECK(mg_host_reserve_keep(all + 6 * MB, 32 * MB));
+    CHECK(!mg_host_reserve_keep(all + 41 * MB, 2 * MB));             /* (somebody's: the third's) */
+    CHECK_INT(mg_host_reserve_held(&count), 48);
+    CHECK(mg_host_reserve_free_for((u64)50 * MB, "the test, all of them"));
+    CHECK_INT(mg_host_reserve_held(&count), 0);
+    /* No more are kept in all than there are to be, two of 16 MB, and 8 more for each: of two places the bigger one, whichever comes first. */
+    mg_host_reserve_want(2, 16);
+    CHECK(mg_host_reserve_keep(all + 36 * MB, 20 * MB) && mg_host_reserve_keep(all + 6 * MB, 30 * MB));
+    CHECK_INT(mg_host_reserve_held(&count), 30);
+    CHECK(!mg_host_reserve_keep(all + 36 * MB, 20 * MB) && !mg_host_reserve_keep(all + 36 * MB, 49 * MB));
+    CHECK_INT(mg_host_reserve_held(&count), 30);
+    CHECK(mg_host_reserve_free_for(0, "the test, the last"));
+    /* The place of the one that was given is a reserve again as soon as it is free, wherever else there is room. */
+    mg_host_reserve_want(0, 0);
+    mg_host_reserve_want(1, 16);
+    CHECK(mg_host_reserve_keep(all + 6 * MB, 16 * MB) && mg_host_reserve_free_for((u64)16 * MB, "the test, for a moment"));
+    p = mg_mem_reserve_at(all + 6 * MB, 16 * MB);
+    CHECK(p != NULL);
+    if (p) mg_mem_release(p, 16 * MB);
+    mg_host_reserve_want(1, 16);
+    CHECK_INT(mg_host_reserve_refill(), 1);
+    CHECK(!mg_mem_reserve_at(all + 6 * MB, MB));
+    CHECK(mg_host_reserve_free_for(0, "the test, that one"));
+    mg_host_reserve_test_range(NULL, NULL);
+    if (lo) mg_mem_release(lo, 4 * MB);
+    if (hi) mg_mem_release(hi, 4 * MB);
+    /* And made big enough together for what a library's next copy needs, once. */
+    mg_host_reserve_want(0, 0);
+    mg_host_reserve_want(2, 8);
+    CHECK_INT(mg_host_reserve_refill(), 2);
+    mg_host_reserve_hold((u64)16 * MB);
+    CHECK_INT(mg_host_reserve_held(&count), 16);
+    mg_host_reserve_hold((u64)23 * MB + 1);
+    CHECK_INT(mg_host_reserve_held(&count), 24);
+    CHECK_INT(count, 2);
+    while (mg_host_reserve_free_for(0, "the test's end")) { }
+    mg_host_reserve_want(0, 0);
+#endif
+}
+
 static void test_address_reserve(void)
 {
     u32 count = 9;
@@ -11409,6 +11523,16 @@ static void test_address_reserve(void)
     CHECK_INT(mg_host_reserve_held(&count), 8);
     mg_host_reserve_take(8);
     CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)4 << 20), 1);
+    /* What the shell's operator new calls where it found no room (App.cpp, std::set_new_handler): one more given each time. */
+    {
+        const u32 held = mg_host_reserve_held(&count), were = count;
+        CHECK(were > 0 && megler_spare_addresses());
+        CHECK(mg_host_reserve_held(&count) < held && count == were - 1);
+        while (megler_spare_addresses()) { }
+        CHECK_INT(mg_host_reserve_held(&count), 0);
+        CHECK(!megler_spare_addresses());
+        for (count = 0; count < were; count++) mg_host_reserve_take(8);
+    }
     CHECK_INT(mg_host_reserve_held(&count), 8);
     /* A block of the app's malloc the host's heap found no room for (mg_libc_mem.c, no_room): none for one bigger than the
        reserve, the reserve for one it holds, and none once there is none. */
@@ -12284,7 +12408,7 @@ static void test_libc_odds(void)
         typedef int (*rlimit64_fn)(int, u64 *);
         rlimit64_fn get64 = (rlimit64_fn)mg_bionic_find("getrlimit64");
         u64 lim[2] = { 7, 7 };
-        CHECK(get64 && get64(7, lim) == 0 && lim[0] == 1024 && lim[1] == 1024);
+        CHECK(get64 && get64(7, lim) == 0 && lim[0] == MG_MAX_FDS && lim[1] == MG_MAX_FDS);
         CHECK(get64 && get64(9, lim) == 0 && lim[0] == ~(u64)0 && lim[1] == ~(u64)0);
     }
     /*
@@ -12313,7 +12437,7 @@ static void test_libc_odds(void)
             *errno_() = 0;
             CHECK(get64(6, page + 64) == -1 && *errno_() == 14);
             CHECK(page[0] == 0x5A && page[64] == 0x5A && page[4095] == 0x5A);
-            CHECK(mprotect_(page, 4096, 3) == 0 && get(7, page) == 0 && ((u32 *)page)[0] == 1024);
+            CHECK(mprotect_(page, 4096, 3) == 0 && get(7, page) == 0 && ((u32 *)page)[0] == MG_MAX_FDS);
             munmap_(page, 4096);
         }
     }
@@ -16432,6 +16556,19 @@ static MG_HOSTCB void proxy_caller_thread(void *arg)
     while (!c->p->stop) mg_jni_unref(mg_jni_proxy_call(c->proxy, "java/lang/Runnable", "run", "()V", NULL, 0));
 }
 
+/* Swappy's native half, told of the display's modes by its Java half: the object it was made for, and what came. */
+typedef struct { int calls; i64 period; i32 mode; u32 periods, modes; } swappy_told;
+static void swappy_set_periods(void *env, void *cls, i64 cookie, mg_jobj *periods, mg_jobj *modes)
+{
+    swappy_told *t = (swappy_told *)(mg_addr)cookie;
+    (void)env; (void)cls;
+    t->calls++;
+    t->periods = periods ? periods->u.arr.len : 0;
+    t->modes = modes ? modes->u.arr.len : 0;
+    if (t->periods) t->period = *(const i64 *)periods->u.arr.data;
+    if (t->modes) t->mode = *(const i32 *)modes->u.arr.data;
+}
+
 static void test_proxies(void)
 {
     enum { ROUNDS = 200 };
@@ -16547,6 +16684,25 @@ static void test_proxies(void)
             a[0].l = proxy;
             ((jni_void_a_fn)table[JNI_STATIC_VOID_A])(env, cls, off_id, a);
         }
+    }
+
+    /* Swappy's Java half, made with the address of its native half, which waits for the display's rates before it shows a second picture (Hexcellence, reports 249 and 320). */
+    say("Swappy's SwappyDisplayManager tells its native half the display's rate as it is made");
+    {
+        swappy_told t;
+        mg_jvalue a[2];
+        jni_id_fn id = (jni_id_fn)table[JNI_METHOD_ID];
+        mg_jobj *sdm = ((jni_find_class_fn)table[JNI_FIND_CLASS])(env, "com/google/androidgamesdk/SwappyDisplayManager");
+        memset(&t, 0, sizeof(t));
+        m.name = "nSetSupportedRefreshPeriods";
+        m.sig = "(J[J[I)V";
+        m.fn = (void *)swappy_set_periods;
+        ((register_fn)table[JNI_REGISTER])(env, sdm, &m, 1);
+        memset(a, 0, sizeof(a));
+        a[0].j = (i64)(mg_addr)&t;
+        CHECK(((jni_object_a_fn)table[JNI_NEW_OBJECT_A])(env, sdm, id(env, sdm, "<init>", "(JLandroid/app/Activity;)V"), a) != NULL);
+        CHECK_INT(t.calls, 1);
+        CHECK(t.periods == 1 && t.modes == 1 && t.period == 1000000000ll / 60 && t.mode == 1);
     }
 
     /*
@@ -17011,18 +17167,16 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     /* A wait is woken by what it waits on: a byte passed back and forth over two pipes, with 32 other threads waiting
        in epoll_wait each on an eventfd of its own (an app's Loopers), and with none. */
     {
-        long long alone = 0, herd = 0;
-        int tries;
-        /* (Each change woke every waiter: 87 ms and 1.76 s. On a PC busy with other work its scheduling alone makes a factor of
-           three and more -- 1056 and 3190 us once, 3252 and 21766 another time --, so 20 ms passes too, and of three tries the
-           quickest counts.) */
-        for (tries = 0; tries < 3 && (!tries || (herd >= alone * 3 && herd >= 20000)); tries++) {
-            const long long a = FN(lib, long long (*)(int, int), "t_wait_herd")(0, 2000), h = FN(lib, long long (*)(int, int), "t_wait_herd")(32, 2000);
-            if (!tries || a < alone) alone = a;
-            if (!tries || h < herd) herd = h;
-        }
-        say("  2000 round trips over two pipes: %lld us with no other waiter, %lld us with 32 waiting elsewhere", alone, herd);
-        CHECK(alone > 0 && herd > 0 && (herd < alone * 3 || herd < 20000));
+        /* (Each change woke every waiter: 87 ms and 1.76 s. How long it takes is the PC's other work's as well -- 79 ms and 274 beside a big build --, so the wakes are
+           counted: 4000 changes, each for the one that waits for it, and the ends of the 32.) */
+        const u32 before = mg_fd_wakes();
+        const long long alone = FN(lib, long long (*)(int, int), "t_wait_herd")(0, 2000);
+        const u32 between = mg_fd_wakes();
+        const long long herd = FN(lib, long long (*)(int, int), "t_wait_herd")(32, 2000);
+        const u32 woke_alone = between - before, woke_herd = mg_fd_wakes() - between;
+        say("  2000 round trips over two pipes: %lld us and %u wakes with no other waiter, %lld us and %u with 32 waiting elsewhere", alone, (unsigned)woke_alone, herd,
+            (unsigned)woke_herd);
+        CHECK(alone > 0 && herd > 0 && woke_alone <= 5000 && woke_herd <= 5000);
     }
     /* Four thousand megabytes mapped and unmapped in two pieces each: the addresses come back. */
     CHECK_INT(FN(lib, int (*)(int), "t_map_pieces")(4096), 0);
@@ -17179,6 +17333,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_cpu_folders")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_proc_status")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_proc_statm")(), 1);
+    CHECK_INT(FN(lib, int (*)(void), "t_proc_mounts")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_proc_pid")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_proc_dir")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_proc_folders")(), 1);
@@ -24649,6 +24804,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("free_stretches", test_free_stretches());
     GROUP("process_ends", test_process_ends());
     GROUP("address_reserve", test_address_reserve());
+    GROUP("reserves_together", test_reserves_together());
     GROUP("big_blocks", test_big_blocks());
     GROUP("bitmap_region", test_bitmap_region());
     GROUP("stack_region", g_failed += mg_stack_tests_run(g_sink, g_sink_user, &g_checks));

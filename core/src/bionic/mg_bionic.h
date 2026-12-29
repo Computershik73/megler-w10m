@@ -298,7 +298,7 @@ typedef struct mg_gthread {
     /* A Java thread the classes of one of the app's isolated processes started: that process's linker scope (0: none). */
     int java_home;
     /* How many calls of native methods of each isolated process's classes are under way on it (mg_bionic_process_code). */
-    volatile i32 process_code[64];
+    volatile i32 process_code[256];            /* (MG_LD_MAX_SCOPES) */
     /*
      * Its stack from the threads' stacks' region (mg_pthread.c, region_main), given by its creator: [region_lo, region_hi),
      * NULL for a stack of the host's own; and while the thread runs on it, the run's record on the host's stack, for the
@@ -1063,6 +1063,8 @@ bool mg_proc_raise_traced(int sig);
 char *mg_proc_file(int pid, const char *leaf, size_t *size);
 /* /proc/self/<leaf> of this process, malloc'd (mg_libc_io.c): what another process is told of this one. */
 char *mg_proc_self_file(const char *leaf, size_t *size);
+/* getdents, asked for by its number alone (mg_libc_io.c, dents). */
+gssize mg_getdents(int fd, void *buf, size_t size);
 /* The live guest thread of id `tid`, else the first live one with a host thread; NULL when none. */
 mg_gthread *mg_gthread_of_tid_or_first(i32 tid);
 /* In a fork's child (mg_proc.c): the parent's other threads gone, the caller's id the child's pid, the signals' pump anew. */

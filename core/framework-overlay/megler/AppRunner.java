@@ -197,6 +197,7 @@ public final class AppRunner {
      */
     public static android.content.pm.ResolveInfo systemResolveInfo(Intent i) {
         final String pkg = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage(), action = i.getAction();
+        if (isHome(i)) return homeResolveInfo(i);
         if (pkg != null && !SYSTEM.contains(pkg)) return null;
         if (DocumentPicker.shown(i) != null) return WindowsApps.activity("com.android.documentsui", "com.android.documentsui.files.FilesActivity", Words.of("Files"));
         if (action != null && (SystemScreens.screenFor(i) != null || ANSWERED.contains(action))) return WindowsApps.activity(SETTINGS, "com.android.settings.Settings", Words.of("Settings"));

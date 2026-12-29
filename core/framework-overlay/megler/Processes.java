@@ -728,9 +728,10 @@ public final class Processes {
     }
 
     /**
-     * A descriptor detached by code of one of the app's isolated processes (ParcelFileDescriptor.detachFd) is that process's
+     * A descriptor that code of one of the app's isolated processes takes out of a parcel, or detaches (ParcelFileDescriptor.detachFd), is that process's
      * own from now on, as the one a process was handed is on Android: its end closes it (Native.fdProcess). Nothing for the
-     * app's own process's code.
+     * app's own process's code. (Out of a parcel too since 0.1.0.1041: a renderer of Chromium's that ends before it has detached its end of the channel, as its
+     * library found no room, was never heard to have ended, and the page it was for stayed black.)
      */
     public static void claimDescriptor(int fd) {
         if (!sAnyOther) return;
