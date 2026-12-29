@@ -1883,6 +1883,95 @@ static void test_sdcard_zip(const char *scratch)
     free(dir);
 }
 
+/*
+ * Which activity an app starts with, of its base and its splits: the first the launcher shows, wherever it is; then, in Chrome alone, the WebView's developer page, which its base shows to the launcher too
+ * (Chrome 101); then the first that is MAIN and not shown; then one shown to the launcher but disabled. APKs of a binary manifest alone. (The base's own came first before, whatever it was: a base with a MAIN
+ * activity the launcher does not show hid the browser in a split. Pull request 182, by Pedro1234-code.)
+ */
+typedef struct launch_act { const char *name; bool launcher, disabled; } launch_act;
+#define LAUNCH_ACTS 3
+
+static bool launch_apk(const char *path, const char *package, const char *split, const launch_act *acts)
+{
+    enum { ENABLED, PACKAGE, SPLIT, NAME, MANIFEST, APPLICATION, ACTIVITY, FILTER, ACTION, CATEGORY, MAIN, LAUNCHER, THE_PACKAGE, THE_SPLIT, FIRST, STRINGS = FIRST + LAUNCH_ACTS };
+    const char *strings[STRINGS] = { "enabled", "package", "split", "name", "manifest", "application", "activity", "intent-filter", "action", "category", "android.intent.action.MAIN",
+                                     "android.intent.category.LAUNCHER", package, split ? split : "" };
+    static u8 b[8192];
+    u32 n = 0, pool_at, i, off = 0;
+    zip_out z;
+    int ferr = 0;
+    for (i = 0; i < LAUNCH_ACTS; i++) strings[FIRST + i] = acts[i].name ? acts[i].name : "";
+    axml_u16(b, &n, 0x0003), axml_u16(b, &n, 8), axml_u32(b, &n, 0);
+    pool_at = n;
+    axml_u16(b, &n, 0x0001), axml_u16(b, &n, 28), axml_u32(b, &n, 0), axml_u32(b, &n, STRINGS), axml_u32(b, &n, 0), axml_u32(b, &n, 0x100), axml_u32(b, &n, 28 + STRINGS * 4), axml_u32(b, &n, 0);
+    for (i = 0; i < STRINGS; i++) axml_u32(b, &n, off), off += (u32)strlen(strings[i]) + 3;
+    for (i = 0; i < STRINGS; i++) {
+        const u32 len = (u32)strlen(strings[i]);
+        b[n++] = (u8)len, b[n++] = (u8)len;
+        axml_put(b, &n, strings[i], len + 1);
+    }
+    while (n & 3) b[n++] = 0;
+    put32(b + pool_at + 4, n - pool_at);
+    axml_u16(b, &n, 0x0180), axml_u16(b, &n, 8), axml_u32(b, &n, 12), axml_u32(b, &n, 0x0101000e);          /* the first string's attribute: android:enabled */
+    axml_u16(b, &n, 0x0102), axml_u16(b, &n, 16), axml_u32(b, &n, 36 + 20 * (split ? 2 : 1)), axml_u32(b, &n, 1), axml_u32(b, &n, 0xFFFFFFFFu);
+    axml_u32(b, &n, 0xFFFFFFFFu), axml_u32(b, &n, MANIFEST), axml_u16(b, &n, 20), axml_u16(b, &n, 20), axml_u16(b, &n, split ? 2 : 1), axml_u16(b, &n, 0), axml_u16(b, &n, 0), axml_u16(b, &n, 0);
+    for (i = 0; i < (split ? 2u : 1u); i++) axml_u32(b, &n, 0xFFFFFFFFu), axml_u32(b, &n, PACKAGE + i), axml_u32(b, &n, THE_PACKAGE + i), axml_u16(b, &n, 8), b[n++] = 0, b[n++] = 0x03, axml_u32(b, &n, THE_PACKAGE + i);
+    axml_start(b, &n, APPLICATION, 0, 0, 0);
+    for (i = 0; i < LAUNCH_ACTS && acts[i].name; i++) {
+        const u32 attrs = acts[i].disabled ? 2 : 1;
+        axml_u16(b, &n, 0x0102), axml_u16(b, &n, 16), axml_u32(b, &n, 36 + 20 * attrs), axml_u32(b, &n, 1), axml_u32(b, &n, 0xFFFFFFFFu);
+        axml_u32(b, &n, 0xFFFFFFFFu), axml_u32(b, &n, ACTIVITY), axml_u16(b, &n, 20), axml_u16(b, &n, 20), axml_u16(b, &n, attrs), axml_u16(b, &n, 0), axml_u16(b, &n, 0), axml_u16(b, &n, 0);
+        axml_u32(b, &n, 0xFFFFFFFFu), axml_u32(b, &n, NAME), axml_u32(b, &n, FIRST + i), axml_u16(b, &n, 8), b[n++] = 0, b[n++] = 0x03, axml_u32(b, &n, FIRST + i);
+        if (acts[i].disabled) axml_u32(b, &n, 0xFFFFFFFFu), axml_u32(b, &n, ENABLED), axml_u32(b, &n, 0xFFFFFFFFu), axml_u16(b, &n, 8), b[n++] = 0, b[n++] = 0x12, axml_u32(b, &n, 0);
+        axml_start(b, &n, FILTER, 0, 0, 0);
+        axml_start(b, &n, ACTION, 1, NAME, MAIN), axml_end(b, &n, ACTION);
+        if (acts[i].launcher) axml_start(b, &n, CATEGORY, 1, NAME, LAUNCHER), axml_end(b, &n, CATEGORY);
+        axml_end(b, &n, FILTER), axml_end(b, &n, ACTIVITY);
+    }
+    axml_end(b, &n, APPLICATION), axml_end(b, &n, MANIFEST);
+    put32(b + 4, n);
+    memset(&z, 0, sizeof(z));
+    z.f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &ferr);
+    if (!z.f) return false;
+    zip_add(&z, "AndroidManifest.xml", b, n);
+    zip_end(&z);
+    return true;
+}
+
+static void test_launch_choice(const char *scratch)
+{
+    static const char devtools[] = "org.chromium.android_webview.devui.MainActivity";
+    static const struct { const char *what, *package; launch_act base[LAUNCH_ACTS], split[LAUNCH_ACTS]; const char *starts; } k[] = {
+        { "the first of two the launcher shows", "t.app", { { "t.One", true }, { "t.Two", true } }, { { "t.Split", true } }, "t.One" },
+        { "one it does not show, and one in a split it does", "t.app", { { "t.Hidden", false } }, { { "t.Split", true } }, "t.Split" },
+        { "none in the base", "t.app", { { NULL } }, { { "t.Split", true } }, "t.Split" },
+        { "one not shown in each", "t.app", { { "t.Hidden", false } }, { { "t.Split", false } }, "t.Hidden" },
+        { "one shown after one that is not", "t.app", { { "t.Hidden", false }, { "t.Two", true } }, { { NULL } }, "t.Two" },
+        { "a disabled one, and one in a split", "t.app", { { "t.Off", true, true } }, { { "t.Split", false } }, "t.Split" },
+        { "a disabled one alone", "t.app", { { "t.Off", true, true } }, { { NULL } }, "t.Off" },
+        { "Chrome's WebView page, and the browser in a split", "com.android.chrome", { { devtools, true } }, { { "t.Browser", true } }, "t.Browser" },
+        { "Chrome's WebView page, and one not shown", "com.android.chrome", { { "t.Hidden", false }, { devtools, true } }, { { NULL } }, devtools },
+        { "that page in another app", "t.app", { { devtools, true } }, { { "t.Split", true } }, devtools },
+    };
+    char *base = mg_sprintf("%s/launch-base.apk", scratch), *split = mg_sprintf("%s/launch-split.apk", scratch);
+    const char *splits[1];
+    mg_apk_info *info = (mg_apk_info *)mg_alloc(sizeof(*info));
+    int i;
+    say("the activity an app of several APKs starts with");
+    splits[0] = split;
+    for (i = 0; i < (int)MG_COUNT(k); i++) {
+        CHECK(launch_apk(base, k[i].package, NULL, k[i].base) && launch_apk(split, k[i].package, "part", k[i].split));
+        CHECK(mg_apk_read_app(base, splits, 1, NULL, info));
+        if (strcmp(info->activity, k[i].starts)) say("  %s: %s, not %s", k[i].what, info->activity[0] ? info->activity : "(none)", k[i].starts);
+        CHECK(!strcmp(info->activity, k[i].starts));
+    }
+    mg_path_remove(base, NULL);
+    mg_path_remove(split, NULL);
+    free(info);
+    free(base);
+    free(split);
+}
+
 int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *real_dir)
 {
     static const char *const bip_kept[] = { "config.armeabi_v7a", "config.xxhdpi", "config.xxxhdpi" };
@@ -1912,6 +2001,7 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
     test_odd_bundles(java_dir, scratch);
     test_folders(java_dir, scratch);
     test_many_splits(java_dir, scratch);
+    test_launch_choice(scratch);
     {
         static const char *const flutter[] = { "libflutter.so", "libapp.so" }, *const gdx[] = { "libgdx.so", "libgdx-freetype.so", "libdexprotector.so" };
         static const char *const cocos[] = { "libcocos2dcpp.so" }, *const sdl[] = { "libSDL2.so", "libmain.so" };
