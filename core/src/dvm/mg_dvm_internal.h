@@ -551,6 +551,7 @@ struct mg_dvm_thread {
     volatile u64 monitor_wait_ns;
     /* The object whose wait() it is in (mg_dvm_monitor_wait), for a report of the main thread standing in one (mg_dvm_stuck_say). */
     mg_jobj *volatile waiting_on;
+    volatile bool waiting_timed;       /* (with an end to it: Thread.State's TIMED_WAITING) */
     volatile i32 wait_sync;            /* exchanged between setting and reading `waiting_on` and `interrupted`: see mg_dvm_monitor_wait */
     /*
      * 1 while a thread of native code's own waits in a wait of the app's (mg_gwait_as: its pthread conditions, mutexes,
