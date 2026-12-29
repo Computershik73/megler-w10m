@@ -8504,7 +8504,7 @@ static bool gl_swapped_since(u64 before)
  */
 static int run_gl(void)
 {
-    int at = -1, said = -1, line, gl[4], label[4], egl[4], tex[4], tries;
+    int at = -1, said = -1, changed, line, gl[4], label[4], egl[4], tex[4], tries;
     long ms = -1;
     char text[200];
     mg_java_gl_stats st0, st1;
@@ -8670,6 +8670,7 @@ static int run_gl(void)
     expect_resumed("I/GlTest: onResume", at, &said);
     expect_line("I/GlTest: created 2 thread=GLThread ", &at, 60);
     expect_line("I/GlTest: changed ", &at, 30);
+    changed = at;                      /* (The GL thread may be before the main thread's onResume.) */
     resumed_end(&at, said);
     for (tries = 0; tries < 1000 && st1.swaps == st0.swaps && running(); tries++) {
         mg_sleep_ns(10000000ull);
@@ -8687,7 +8688,7 @@ static int run_gl(void)
     {
         int sw = 0, sh = 0;
         u64 before;
-        const char *size = strstr(line_at(at), "changed ");
+        const char *size = strstr(line_at(changed), "changed ");
         mg_gl_standin_stats sb;
         /* (The surface the thread makes is told from the other view's by its size.) */
         CHECK(size && sscanf(size + 8, "%dx%d", &sw, &sh) == 2 && sw > 0 && sh > 0 && (sw != egl[2] || sh != egl[3]));
