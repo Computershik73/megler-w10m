@@ -16468,11 +16468,12 @@ typedef struct proxied {
 typedef mg_jobj *(*jni_find_class_fn)(void *, const char *);
 typedef void *(*jni_id_fn)(void *, mg_jobj *, const char *, const char *);
 typedef mg_jobj *(*jni_object_a_fn)(void *, mg_jobj *, void *, const mg_jvalue *);
+typedef i64 (*jni_long_a_fn)(void *, mg_jobj *, void *, const mg_jvalue *);
 typedef void (*jni_void_a_fn)(void *, mg_jobj *, void *, const mg_jvalue *);
 typedef u8 (*jni_boolean_a_fn)(void *, mg_jobj *, void *, const mg_jvalue *);
 typedef mg_jobj *(*jni_string_fn)(void *, const char *);
 typedef mg_jobj *(*jni_element_fn)(void *, mg_jobj *, i32);
-enum { JNI_FIND_CLASS = 6, JNI_NEW_OBJECT_A = 30, JNI_METHOD_ID = 33, JNI_OBJECT_A = 36, JNI_BOOLEAN_A = 39, JNI_VOID_A = 63, JNI_STATIC_ID = 113,
+enum { JNI_FIND_CLASS = 6, JNI_NEW_OBJECT_A = 30, JNI_METHOD_ID = 33, JNI_OBJECT_A = 36, JNI_BOOLEAN_A = 39, JNI_LONG_A = 54, JNI_VOID_A = 63, JNI_STATIC_ID = 113,
        JNI_STATIC_OBJECT_A = 116, JNI_STATIC_VOID_A = 143, JNI_NEW_STRING_UTF = 167, JNI_ARRAY_ELEMENT = 173, JNI_REGISTER = 215 };
 
 static void *proxied_invoke(void *env, void *cls, i64 handle, void *iface, void *method, void *args)
@@ -16703,6 +16704,20 @@ static void test_proxies(void)
         CHECK(((jni_object_a_fn)table[JNI_NEW_OBJECT_A])(env, sdm, id(env, sdm, "<init>", "(JLandroid/app/Activity;)V"), a) != NULL);
         CHECK_INT(t.calls, 1);
         CHECK(t.periods == 1 && t.modes == 1 && t.period == 1000000000ll / 60 && t.mode == 1);
+    }
+
+    /* What Swappy keeps its own clock of the display by: the compositor's delay after the app's, as it works it out from the display (SwappyCommonSettings::getFromApp). Longer than half a frame
+       and that clock runs slower and slower (its ChoreographerFilter's Timer): 17.7 ms it was. */
+    say("the display's offsets, by which Swappy keeps its clock, are a phone's: the compositor's delay is a part of a frame");
+    {
+        jni_id_fn id = (jni_id_fn)table[JNI_METHOD_ID];
+        jni_long_a_fn long_a = (jni_long_a_fn)table[JNI_LONG_A];
+        mg_jobj *cls = ((jni_find_class_fn)table[JNI_FIND_CLASS])(env, "android/view/Display"), *display = mg_jni_new_object("android/view/Display");
+        const i64 period = 1000000000ll / 60, app = long_a(env, display, id(env, cls, "getAppVsyncOffsetNanos", "()J"), NULL),
+                  deadline = long_a(env, display, id(env, cls, "getPresentationDeadlineNanos", "()J"), NULL), compositor = period - (deadline - 1000000);
+        say("  the app %lld ns after the vsync, a picture due after %lld ns: the compositor %lld ns after the app", (long long)app, (long long)deadline, (long long)(compositor - app));
+        CHECK(app >= 0 && deadline > 0 && deadline <= period);
+        CHECK(compositor - app > 0 && compositor - app < period / 2);
     }
 
     /*

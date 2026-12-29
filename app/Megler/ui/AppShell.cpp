@@ -1595,6 +1595,8 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
             return;
         }
         if (!playStoreCanStart(found->report.package)) return;
+        // (The activity the asking app wants, a picture's receiver say, is the first one of the run, in place of its launcher's.)
+        if (const std::string activity = value(L"activity"); !activity.empty()) megler_start_activity(activity.c_str());
         if (selectedTab_ != 0) selectTab(0);
         push(makePlayerScreen(*this, found->id));
     } else if (what == L"library") {

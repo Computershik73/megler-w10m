@@ -172,6 +172,25 @@ fire_and_forget openIn(std::wstring family, std::wstring uri, std::function<void
     if (then) then(ok);
 }
 
+/// The same for a package that may not be installed, asked about first. Opened all the same, Windows had put a question of its own
+/// up, or nothing at all, and had not answered two minutes later: an app that is in Megler's library alone, picked out of the list
+/// of a picture's receivers, never came (Material Files on the HP Elite x3, 0.1.0.1043).
+fire_and_forget openInInstalled(std::wstring family, std::wstring uri, std::function<void(bool)> then) {
+    using namespace winrt::Windows::System;
+    bool installed = true;
+    try {
+        installed = co_await Launcher::QueryUriSupportAsync(Uri(uri), LaunchQuerySupportType::Uri, family) != LaunchQuerySupportStatus::AppNotInstalled;
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: Windows does not say whether %s is installed (0x%08X)", narrow(family).c_str(), unsigned(e.code().value)));
+    }
+    if (installed) {
+        openIn(family, uri, then);
+        co_return;
+    }
+    shellLog::write("system: " + narrow(family) + " is not installed");
+    if (then) then(false);
+}
+
 std::wstring escaped(const std::string& s) { return std::wstring(Uri::EscapeComponent(hs(s))); }
 
 /// Megler's page of what can go to make room (ui/FreeSpaceScreen.cpp), in Megler's own package; Windows' storage settings
@@ -830,7 +849,7 @@ void launch(const std::string& package, const std::string& activity) {
     const std::wstring own = appFamilyName(package);
     shellLog::write("system: starting " + package + (activity.empty() ? "" : "/" + activity));
     // Its own package first; without one, Megler, which plays it from its library.
-    openIn(own, uri, [package, uri](bool ok) {
+    openInInstalled(own, uri, [package, uri](bool ok) {
         if (ok) return;
         if (appPackage::isSingleApp()) {
             openIn(meglerFamilyName(), uri, [package](bool started) {

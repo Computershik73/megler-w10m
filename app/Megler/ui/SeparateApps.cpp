@@ -495,6 +495,15 @@ std::wstring aotWanted(const std::string& package) {
     return folder + L"\\" + widen(package) + L".wanted";
 }
 
+/// Whether `package` is a game whose engine's driver runs none of its Java code, by the library's report (core:
+/// drivers/mg_driver.c): it has nothing to compile. A package of it made by Megler 0.1.0.1042 or before, asked to compile, runs
+/// the game itself, out of sight and without an end: at each start of Megler the apps after it waited ten minutes for it.
+bool runsWithoutJava(const std::string& package) {
+    for (const ApkEntry& entry : Library::instance().entries())
+        if (entry.report.valid && entry.report.package == package) return entry.report.engine == "unity" || entry.report.engine == "native-activity";
+    return false;
+}
+
 /// `package`'s code compiled ahead of time in its own package's process, out of sight (playService::compileAhead), as Android
 /// compiles an app when it installs it: the app's next start then runs compiled code, not the JIT's warm-up. Its .wanted file
 /// goes, but where it was cut off: a compile that failed is not tried again until the app starts with none. The compiles' thread.
@@ -575,7 +584,7 @@ void compileQueued() {
 /// `package`'s code to be compiled ahead of time, once the worker has no job. Its .wanted file says so to the next Megler, should
 /// this one end before its turn comes (compileWanted). Any thread but the UI's.
 void compileSoon(const std::string& package) {
-    if (!artHere() || package.empty()) return;
+    if (!artHere() || package.empty() || runsWithoutJava(package)) return;
     const std::wstring wanted = aotWanted(package);
     if (!files::exists(wanted)) files::write(wanted, "installed, and its turn to be compiled has not come\r\n");
     std::lock_guard<std::mutex> lock(gMutex);
@@ -616,7 +625,7 @@ void compileWanted() {
             std::lock_guard<std::mutex> lock(gMutex);
             installed = installedLocked(package);
         }
-        if (!installed) {
+        if (!installed || runsWithoutJava(package)) {
             files::remove(folder + L"\\" + name);
             continue;
         }
