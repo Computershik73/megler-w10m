@@ -4920,6 +4920,9 @@ public class Main extends Activity {
             return (handle & 0xffffffffL) == 0xcafed00dL && (handle >>> 32) > 0 && net.toString().equals(Long.toString(handle >>> 32))
                     && net.equals(android.net.Network.fromNetworkHandle(handle)) && refused;
         });
+        step("network-classes", () -> (detail = NetClasses.addresses()).isEmpty());
+        step("network-errors", () -> (detail = NetClasses.certificates()).isEmpty());
+        step("local-sockets", () -> (detail = NetClasses.sockets(getCacheDir())).isEmpty());
     }
 
     /**
