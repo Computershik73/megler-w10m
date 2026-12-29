@@ -230,7 +230,37 @@ public final class Processes {
         }
         end(s, "its code called exit(" + status + ")");
         runtimeGoesOn();
+        // (The main process has ended before it: nothing of the app is left. Ahead of what is posted, the activities it started among it.)
+        if (sMainEndedBy != null) new android.os.Handler(android.os.Looper.getMainLooper()).postAtFrontOfQueue(Processes::leave);
         throw new Exited(s.name, status);
+    }
+
+    /* The other process of the app's that ended the main one (mainKilled); and how long it goes on at most, one that does not end itself. */
+    private static volatile String sMainEndedBy;
+    private static final long GOES_ON_MS = 3000;
+
+    /**
+     * android.os.Process.killProcess of the app's main process: whether another of the app's processes asks, by the pid the main one gave it. That process goes on, as on Android, and what it starts
+     * makes a new main process. The two are one native process here, which ends as the other does, or a moment later, and is started again for the activities still to come (megler.Restarts).
+     *
+     * ProcessPhoenix 3 restarts an app so: its activity, of ":phoenix", ends the main process -- which only started it, and no longer exits itself as with ProcessPhoenix 1 and 2 --, starts the
+     * intents it was given and exits. The call ended ":phoenix" instead, before the intents, and the app stayed as it was: "Finish" on Aurora Store's first pages did nothing.
+     */
+    public static boolean mainKilled() {
+        Scope s = scopeOf(dalvik.system.VMStack.getClosestUserClassLoader());
+        if (s == null || s.pid == 0) return false;
+        if (sMainEndedBy != null) return true;
+        sMainEndedBy = s.name;
+        android.util.Log.i("Megler", "Process.killProcess: the process " + s.name + " ends the app's main process and goes on: what it starts, the app is started again for");
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(Processes::leave, GOES_ON_MS);
+        return true;
+    }
+    static String mainEndedBy() { return sMainEndedBy; }
+    /* (On the main thread, from no code of the app's: the end is the app's own process's, Restarts.atExit.) */
+    private static void leave() {
+        Installs.settle();
+        Native.killing();
+        Runtime.getRuntime().halt(0);
     }
 
     /**

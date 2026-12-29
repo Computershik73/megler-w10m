@@ -599,6 +599,12 @@ if [ "$MODE" = arm ]; then
           note "the Java test app phoenix (build/guest/java/phoenix.apk), through megler_run: run $run, the app restarting its process as ProcessPhoenix does"
           java_run phoenix phoenix - 0 480x800@160 "$run"
         done
+        # (And as ProcessPhoenix 3 does, whose activity ends the main process itself: on a folder of their own.)
+        step "rm -rf $WB/java-data-phoenix"
+        for run in kills killed; do
+          note "the Java test app phoenix (build/guest/java/phoenix.apk), through megler_run: run $run, the app's main process ended by its activity of :phoenix"
+          java_run phoenix phoenix - 0 480x800@160 "$run"
+        done
       fi
       # Isolated processes (`isoproc`), as Chrome's renderers: an isolated service bound as two instances, each a process with
       # its own copy of the app's native library (mg_java_tests.c: run_isoproc).
