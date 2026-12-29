@@ -7600,6 +7600,60 @@ out:
     free(path);
 }
 
+/*
+ * A file that parts of one app speak to each other through (Realm's "....realm.lock"; bionic/mg_libc_mem.c, spoken_through): mapped twice for writing, by a descriptor each, what one part writes is there for
+ * the other at once, and still after one of them made its mapping longer (mremap), the file grown.
+ */
+static void test_mmap_spoken_through(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    enum { READ = 1, WRITE = 2, SHARED = 1, PAGE = 4096 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    int (*munmap_)(void *, size_t) = (int (*)(void *, size_t))mg_bionic_find("munmap");
+    void *(*mremap_)(void *, size_t, size_t, int) = (void *(*)(void *, size_t, size_t, int))mg_bionic_find("mremap");
+    int (*open_)(const char *, int, int) = (int (*)(const char *, int, int))mg_bionic_find("open");
+    int (*close_)(int) = (int (*)(int))mg_bionic_find("close");
+    int (*ftruncate_)(int, goff) = (int (*)(int, goff))mg_bionic_find("ftruncate");
+    static const char k_name[] = "/spoken/store.realm.lock";
+    char *path = mg_sprintf("%s/store.realm.lock", scratch);
+    const u32 views = mg_mmap_shared_views();
+    volatile u8 *p, *q;
+    int a, b;
+    say("mmap: a file an app's parts speak through is one memory for all their mappings");
+    CHECK(mmap_ && munmap_ && mremap_ && open_ && close_ && ftruncate_);
+    if (!mmap_ || !munmap_ || !mremap_ || !open_ || !close_ || !ftruncate_) return;
+    mg_fs_mount("/spoken", scratch);
+    a = open_(k_name, 02 | 0100 | 01000, 0600);                                      /* O_RDWR | O_CREAT | O_TRUNC */
+    CHECK(a >= 0 && ftruncate_(a, PAGE) == 0);
+    b = open_(k_name, 02, 0);
+    p = (volatile u8 *)mmap_(NULL, PAGE, READ | WRITE, SHARED, a, 0);
+    q = (volatile u8 *)mmap_(NULL, PAGE, READ | WRITE, SHARED, b, 0);
+    CHECK(b >= 0 && p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1 && mg_mmap_shared_views() == views + 2);
+    if (p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1) {
+        p[100] = 'v';
+        CHECK(q[100] == 'v');
+        q[101] = 'i';
+        CHECK(p[101] == 'i');
+        CHECK(ftruncate_(a, 3 * PAGE) == 0);
+        q = (volatile u8 *)mremap_((void *)q, PAGE, 3 * PAGE, 1);                    /* MREMAP_MAYMOVE */
+        CHECK(q && q != (u8 *)(mg_addr)-1 && mg_mmap_shared_views() == views + 3);
+        if (q && q != (u8 *)(mg_addr)-1) {
+            CHECK(q[100] == 'v' && q[101] == 'i' && q[2 * PAGE + 5] == 0);
+            p[102] = 'e';
+            CHECK(q[102] == 'e');
+            q[103] = 'w';
+            CHECK(p[103] == 'w');
+            q[2 * PAGE + 5] = '!';
+            CHECK(munmap_((void *)q, 3 * PAGE) == 0);
+        }
+        CHECK(munmap_((void *)p, PAGE) == 0);
+    }
+    if (a >= 0) close_(a);
+    if (b >= 0) close_(b);
+    CHECK(file_has(path, 100, "view") && file_has(path, 2 * PAGE + 5, "!"));
+    free(path);
+}
+
 static void test_time_monotonic_and_clocks(void)
 {
     typedef int (*clock_gettime_fn)(int, void *);
@@ -24812,6 +24866,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_read_only", test_mmap_read_only());
     GROUP("export_near", test_export_near());
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
+    GROUP("mmap_spoken_through", test_mmap_spoken_through(scratch));
     GROUP("time_clocks", test_time_monotonic_and_clocks());
     GROUP("mmap_none_shm", test_mmap_none_shm());
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));

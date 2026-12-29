@@ -1469,7 +1469,8 @@ static void g_delete_sized(void *p, size_t n) { (void)n; mg_g_free(p); }
  * own that nobody here writes (mg_fd_host_file_map: Windows's fonts, which Skia and FreeType map so, 13 to 21 MB each for
  * Chinese, Japanese and Korean, for as long as a typeface is used); making such a mapping writable later is refused
  * (EACCES), which nothing that maps a font does. So is a shared mapping that may be written, of a file opened for reading
- * and writing, where the Java runtime's own code makes it (mg_fd_file_map_shared: dex2oat's vdex and swap file, see mmap).
+ * and writing, where the Java runtime's own code makes it (mg_fd_file_map_shared: dex2oat's vdex and swap file, see mmap),
+ * and of a file whose mappings the app's parts speak to each other through (spoken_through: Realm's lock files).
  * So are the segments of ART's compiled code, mapped privately over the reservation ART makes for an oat file (one view of
  * the file at its first segment: "oat views", below). Any other mapping of a file is a copy of what it holds.
  *
@@ -1517,16 +1518,33 @@ static volatile i32 g_shared_views, g_shared_views_any, g_shared_copies_flag = -
 void mg_mmap_set_shared_views_any(int on) { g_shared_views_any = on ? 1 : 0; }
 u32 mg_mmap_shared_views(void) { return (u32)g_shared_views; }
 
-static bool shared_view_wanted(mg_addr caller)
+/*
+ * A file that parts of one app speak to each other through, each by a mapping of its own: Realm's "<name>.realm.lock", in which a database's readers, its writer and its notifier keep the ring of its versions,
+ * each having opened it by itself. As copies that are written back now and then, one could be told of a version before the version's slot was to be seen in its own (pull request 182, by Pedro1234-code).
+ */
+static bool spoken_through(int fd)
+{
+    static const char end[] = ".realm.lock";
+    char *path = mg_fd_file_path(fd, NULL);
+    const size_t n = path ? strlen(path) : 0, m = sizeof(end) - 1;
+    const bool is = n > m && !strcmp(path + n - m, end);
+    free(path);
+    return is;
+}
+
+/* This thread's mapping is one of those made longer (file_remap): it stays one, whoever asks and whatever its descriptor's name. */
+static MG_THREAD_LOCAL bool t_view_again;
+
+static bool shared_view_wanted(mg_addr caller, int fd)
 {
     mg_addr site;
     const mg_lib *maker;
-    if (g_shared_views_any) return true;
+    if (g_shared_views_any || t_view_again) return true;
     if (g_shared_copies_flag < 0) g_shared_copies_flag = mg_flag("mmap-shared-copies") ? 1 : 0;
     if (g_shared_copies_flag) return false;
     site = mg_bionic_syscall_site();
     maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
-    return maker && mg_ld_lib_is_runtime(maker);
+    return (maker && mg_ld_lib_is_runtime(maker)) || spoken_through(fd);
 }
 
 typedef struct region {
@@ -5073,7 +5091,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 return p;
             }
         }
-        if ((prot & G_PROT_WRITE) && !(prot & G_PROT_EXEC) && shared_view_wanted(caller)) {
+        if ((prot & G_PROT_WRITE) && !(prot & G_PROT_EXEC) && shared_view_wanted(caller, fd)) {
             /*
              * Writable, by the Java runtime's own code (a runtime library, ld/mg_ld.h): a view of the file itself
              * (mg_fd_file_map_shared), not a copy -- the file's pages, which Windows writes out and charges to no one's
@@ -5081,7 +5099,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
              * PROT_READ | PROT_WRITE, MAP_SHARED), and its swap file's chunks (SwapSpace, the compiled code): as copies, read
              * in whole and committed, Spotify's 88 MB of DEX were the compile process's own for its 57 s on the HP Elite x3
              * (0.1.0.952), in a process Windows gives 70 MB out of sight, and written back whole as they were unmapped. An
-             * app's own shared mappings of files stay copies kept in step with the file (region.file), as before.
+             * app's own shared mappings of files stay copies kept in step with the file (region.file), as before, but for a
+             * file its parts speak through (spoken_through).
              */
             const int was = *mg_errno_ptr();
             p = (u8 *)mg_fd_file_map_shared(fd, offset, len, &base, &mapped);
@@ -5978,6 +5997,7 @@ static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
     u64 offset = 0, was[2] = { 0, 0 }, id[2];
     u32 ino = 0;
     int prot = G_PROT_READ, fd = -1;
+    bool written = false;       /* a view of the file itself that may be written: another one, not a copy (shared_view_wanted) */
     region *r;
     mg_lock_acquire(&g_region_lock);
     r = region_of(old);
@@ -5992,6 +6012,7 @@ static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
         was[1] = r->file_id[1];
         offset = r->path_offset + (u64)(old - r->base);
         prot = r->path_prot;
+        written = (prot & G_PROT_WRITE) != 0;
     }
     mg_lock_release(&g_region_lock);
     if (held) {
@@ -6014,7 +6035,9 @@ static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
         mg_set_errno(GE_NOMEM);
         return G_MAP_FAILED;
     }
+    t_view_again = written;
     p = g_mmap_common(NULL, new_size, prot, G_MAP_SHARED, fd, offset, caller);
+    t_view_again = false;
     mg_fd_close(fd);
     if (p != G_MAP_FAILED) {
         g_munmap(old, size);
