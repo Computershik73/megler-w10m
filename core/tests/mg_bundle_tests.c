@@ -877,9 +877,9 @@ static void test_big_library(const char *java_dir, const char *scratch)
         mg_path_remove(apk, NULL);
         free(apk);
     }
-    /* An app with native libraries and no activity a launcher starts (crash.apk, a service's app, and this one's library): it is told that, not that Java is not run here. */
+    /* An app with native libraries and no activity at all (gsfstand.apk, which has providers alone, and this one's library): it is told that, not that Java is not run here. */
     {
-        char *apk = mg_sprintf("%s/no-activity.apk", dir), *bare = mg_sprintf("%s/crash.apk", java_dir);
+        char *apk = mg_sprintf("%s/no-activity.apk", dir), *bare = mg_sprintf("%s/gsfstand.apk", java_dir);
         const mg_zip_entry *lib = mg_zip_find(&src, "lib/armeabi-v7a/libnatives.so");
         mg_zip from_bare;
         zip_out z;
