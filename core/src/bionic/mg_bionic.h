@@ -170,6 +170,9 @@ int *mg_errno_ptr(void);
 int mg_vsnprintf(char *out, size_t cap, const char *fmt, va_list ap);
 #define mg_guest_vsnprintf mg_vsnprintf
 int mg_guest_snprintf(char *out, size_t cap, const char *fmt, ...);
+/* scanf as bionic answers it (mg_scanf.c): of a text, and of a stream by its getc and ungetc. */
+int mg_vsscanf(const char *text, const char *fmt, va_list ap);
+int mg_vfscanf(void *stream, int (*get)(void *), int (*unget)(int, void *), const char *fmt, va_list ap);
 /* argv as the kernel lays it out for a process, envp (empty) and the auxiliary vector after it: what a library's init
    functions are given (mg_libc_misc.c). */
 char **mg_bionic_initial_argv(void);

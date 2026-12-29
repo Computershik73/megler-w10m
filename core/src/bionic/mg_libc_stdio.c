@@ -624,7 +624,9 @@ static int g_ungetc(int c, void *fp)
 {
     fstate *f = fs_of(fp);
     if (c < 0 || f->unget >= 0) return -1;
-    f->unget = (u8)c;
+    /* (The character just read is read again; so any number of them, one after another, as in OpenBSD's.) */
+    if (f->rpos && f->rbuf[f->rpos - 1] == (u8)c) f->rpos--;
+    else f->unget = (u8)c;
     f->eof = false;
     sync_head(fp, f);
     return c;
@@ -1176,88 +1178,19 @@ static void g_perror(const char *s)
 
 /* ------------------------------------------------------------------ scanf */
 
-static int g_vsscanf(const char *s, const char *fmt, va_list ap) { return vsscanf(s, fmt, ap); }
+static int g_vsscanf(const char *s, const char *fmt, va_list ap) { return mg_vsscanf(s, fmt, ap); }
 
 static int g_sscanf(const char *s, const char *fmt, ...)
 {
     va_list ap;
     int r;
     va_start(ap, fmt);
-    r = vsscanf(s, fmt, ap);
+    r = mg_vsscanf(s, fmt, ap);
     va_end(ap);
     return r;
 }
 
-/* How many arguments a scanf format stores through. */
-static int scanf_arg_count(const char *fmt)
-{
-    int n = 0;
-    for (; *fmt; fmt++) {
-        if (*fmt != '%') continue;
-        fmt++;
-        if (*fmt == '%') continue;
-        if (*fmt == '*') {
-            /* suppressed: skip to its conversion letter */
-            while (*fmt && !strchr("diouxXeEfFgGaAcspn[", *fmt)) fmt++;
-        } else {
-            while (*fmt && !strchr("diouxXeEfFgGaAcspn[", *fmt)) fmt++;
-            n++;
-        }
-        if (*fmt == '[') {
-            fmt++;
-            if (*fmt == '^') fmt++;
-            if (*fmt == ']') fmt++;
-            while (*fmt && *fmt != ']') fmt++;
-        }
-        if (!*fmt) break;
-    }
-    return n;
-}
-
-/*
- * scanf from a stream: the host can only scan a string, so a stretch of the
- * stream is read ahead, scanned with "%n" added to learn how much was used,
- * and the stream is put back to just after that.
- */
-static int g_vfscanf(void *fp, const char *fmt, va_list ap)
-{
-    void *args[34];
-    char *text, *fmt2;
-    int nargs = scanf_arg_count(fmt), used = 0, r, i;
-    i64 start = file_tell(fp);
-    size_t got;
-    if (nargs > 32) {
-        mg_note_once("fscanf: more than 32 conversions in \"%s\"", fmt);
-        return -1;
-    }
-    for (i = 0; i < nargs; i++) args[i] = va_arg(ap, void *);
-    args[nargs] = &used;
-    for (i = nargs + 1; i < 34; i++) args[i] = NULL;
-    text = (char *)mg_alloc(BUF_SIZE + 1);
-    got = file_read(fp, text, BUF_SIZE);
-    text[got] = 0;
-    fmt2 = mg_sprintf("%s%%n", fmt);
-    r = sscanf(text, fmt2, args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11],
-               args[12], args[13], args[14], args[15], args[16], args[17], args[18], args[19], args[20], args[21], args[22], args[23],
-               args[24], args[25], args[26], args[27], args[28], args[29], args[30], args[31], args[32], args[33]);
-    free(fmt2);
-    /* "%n" is only reached when everything before it matched; otherwise how far it got is not known, and a line is taken. */
-    if (!used) {
-        const char *nl = strchr(text, '\n');
-        used = nl ? (int)(nl - text) + 1 : (int)got;
-    }
-    if (start >= 0) {
-        fstate *f = fs_of(fp);
-        file_seek(fp, start + used, 0);
-        if (!got) {
-            f->eof = true;
-            sync_head(fp, f);
-        }
-    }
-    free(text);
-    if (!got && r <= 0) return -1;
-    return r;
-}
+static int g_vfscanf(void *fp, const char *fmt, va_list ap) { return mg_vfscanf(fp, file_getc, g_ungetc, fmt, ap); }
 
 static int g_fscanf(void *fp, const char *fmt, ...)
 {
