@@ -2208,6 +2208,8 @@ static void file_symbols(const mg_lib *lib, const char *file, const char *const 
     free(f);
 }
 
+#define SYSTEM_LINKER (MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker")
+
 /* A library of Megler's own beside libc.so in its folder, mounted at `guest` and loaded as the runtime's; its file in *file. */
 static mg_lib *beside_libc(const char *libc_path, const char *name, const char *guest, char **file)
 {
@@ -2257,6 +2259,13 @@ static mg_lib *system_libc(void)
     if (path) {
         u32 funcs = 0, missing = 0, k;
         char *guest = mg_fs_lib_path("libc.so", true);
+        /*
+         * The linker above libc.so, as Android has them, where the kernel maps it before anything it loads itself: first here where places are handed out from the
+         * top down (Windows). TapTap's crash reporter (libthemis-v7.so) read libc.so's names at the linker's beginning, which lay right before libc.so, and ended the app
+         * by that ten seconds after it began (HP Elite x3, 0.1.0.1040). The flag linker-below: the other way about.
+         */
+        const bool linker_first = MG_HOST_WINDOWS != mg_flag("linker-below");
+        if (linker_first) g_linker = beside_libc(path, "linker", SYSTEM_LINKER, NULL);
         mg_fs_mount_host_file(guest, path);
         g_libc = load_lib_as("libc.so", true, NULL);
         for (k = 1; g_libc && k < g_libc->nsyms; k++) {
@@ -2279,7 +2288,7 @@ static mg_lib *system_libc(void)
          * maps for want of the line, and went on with no file.
          */
         if (g_libc) {
-            g_linker = beside_libc(path, "linker", MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker", NULL);
+            if (!linker_first) g_linker = beside_libc(path, "linker", SYSTEM_LINKER, NULL);
             /*
              * And libart.so (tools/build-libc.sh, `libart.so`): the runtime's library, mapped where maps says, its JNI functions'
              * stubs and tables, ART's entry points (art::DexFileLoader::OpenCommon...) and Runtime::instance_. AppGuard looks up
@@ -2983,7 +2992,7 @@ const char *mg_ld_lib_path(mg_lib *lib)
     if (!lib->android_path) {
         /* (The linker's is its own: /system/bin/linker, linker64 on the 64-bit ABIs.) */
         char *path = !lib->runtime ? mg_fs_lib_path(lib->name, false)
-                     : mg_ld_is_system_linker(lib) ? mg_strdup(MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker")
+                     : mg_ld_is_system_linker(lib) ? mg_strdup(SYSTEM_LINKER)
                                                    : mg_fs_lib_path(lib->name, true);
         if (mg_atomic_cas_ptr((void *volatile *)&lib->android_path, NULL, path) != NULL) free(path);
     }

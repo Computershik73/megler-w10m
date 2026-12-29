@@ -461,7 +461,11 @@ static int g_dladdr(const void *addr, g_dl_info *info)
        file it was loaded from -- Facebook's libdexload.so finds lib-compressed by the folder of its own.) */
     if (lib && mg_ld_lib_of(addr)) lib = mg_ld_lib_path(mg_ld_lib_of(addr));
     /* (A system function: libc.so's, as Android's dladdr names it -- ld/mg_ld_debug.c.) */
-    if (!lib && !mg_ld_system_symbol_at(addr, &lib, &sym, &sym_addr, &base)) return 0;
+    if (!lib && !mg_ld_system_symbol_at(addr, &lib, &sym, &sym_addr, &base)) {
+        mg_trace("dladdr(%p): none's", addr);
+        return 0;
+    }
+    mg_trace("dladdr(%p): %s at %p, %s", addr, lib, base, sym ? sym : "no symbol");
     info->dli_fname = lib;
     info->dli_fbase = base;
     info->dli_sname = sym;
