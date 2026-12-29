@@ -854,11 +854,17 @@ mg_mmap_file *mg_mmap_files(u32 *count);
 void mg_mmap_files_free(mg_mmap_file *files, u32 count);
 
 /* Android system properties, for __system_property_get. */
+const char *mg_sysprop(const char *name);
+/*
+ * Android's record of a property (its C library's prop_info, laid out as there: mg_bionic.c), there for good; NULL for none. mg_sysprop_foreach visits each one's,
+ * mg_sysprop_find_nth gives them by number. mg_sysprop_info_name: whose it is.
+ */
+const void *mg_sysprop_info(const char *name);
+const char *mg_sysprop_info_name(const void *info);
 int mg_sysprop_foreach(void (*visit)(const void *, void *), void *cookie);
 const void *mg_sysprop_find_nth(unsigned index);
-const char *mg_sysprop(const char *name);
-/* The name of the property as it is kept, for good: the app's prop_info; NULL for none. */
-const char *mg_sysprop_info(const char *name);
+/* __system_property_get's: the value into `value` and its length, "" for a property there is none of; for a long one Android's words, that it is read another way. */
+int mg_sysprop_read(const char *name, char value[92]);
 /* A number that is another each time the property (NULL: any) is set; and a wait until that of any is not `any`, or the time (0: none) is over. */
 u32 mg_sysprop_serial(const char *name);
 void mg_sysprop_wait(u32 any, u64 timeout_ns);

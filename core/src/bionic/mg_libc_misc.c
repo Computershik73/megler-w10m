@@ -596,41 +596,31 @@ static int g_gethostname(char *buf, size_t n)
     return 0;
 }
 
-static int g_property_get(const char *name, char *value)
-{
-    const char *v = mg_sysprop(name);
-    if (!v) {
-        value[0] = 0;
-        return 0;
-    }
-    mg_strlcpy(value, v, 92);                      /* PROP_VALUE_MAX */
-    return (int)strlen(value);
-}
-
-/* A "prop_info" is the property's name here, as it is kept: one for each, for good. */
+static int g_property_get(const char *name, char *value) { return mg_sysprop_read(name, value); }
 static const void *g_property_find(const char *name) { return mg_sysprop_info(name); }
 static int g_property_read(const void *pi, char *name, char *value)
 {
-    if (name) mg_strlcpy(name, (const char *)pi, 32);
-    return g_property_get((const char *)pi, value);
+    if (name) mg_strlcpy(name, mg_sysprop_info_name(pi), 32);
+    return mg_sysprop_read(mg_sysprop_info_name(pi), value);
 }
 static void g_property_read_callback(const void *pi, mg_addr cb, void *cookie)
 {
-    const u32 serial = mg_sysprop_serial((const char *)pi);
-    const char *v = mg_sysprop((const char *)pi);
-    MG_GFN(void (*)(void *, const char *, const char *, u32), cb)(cookie, (const char *)pi, v ? v : "", serial);
+    const char *name = mg_sysprop_info_name(pi);
+    const u32 serial = mg_sysprop_serial(name);
+    const char *v = mg_sysprop(name);
+    MG_GFN(void (*)(void *, const char *, const char *, u32), cb)(cookie, name, v ? v : "", serial);
 }
 /*
  * How often a property, or any (NULL), has been set, as a number that is another after each time, and waiting for that: until it is not `old`, or `rel` is over
  * (false). (These were stubs: a wait that said at once that nothing had changed, in a loop on it.)
  */
-static u32 g_property_serial(const void *pi) { return mg_sysprop_serial((const char *)pi); }
+static u32 g_property_serial(const void *pi) { return mg_sysprop_serial(mg_sysprop_info_name(pi)); }
 static u32 g_property_area_serial(void) { return mg_sysprop_serial(NULL); }
 static u32 g_property_wait(const void *pi, u32 old, u32 *now, const g_timespec *rel)
 {
     const u64 end = rel ? mg_time_monotonic_ns() + (u64)rel->tv_sec * 1000000000ull + (u64)rel->tv_nsec : 0;
     for (;;) {
-        const u32 any = mg_sysprop_serial(NULL), s = pi ? mg_sysprop_serial((const char *)pi) : any;
+        const u32 any = mg_sysprop_serial(NULL), s = pi ? g_property_serial(pi) : any;
         const u64 at = rel ? mg_time_monotonic_ns() : 0;
         if (s != old) {
             if (now) *now = s;
@@ -652,6 +642,10 @@ static int g_property_foreach(mg_addr callback, void *cookie)
 }
 static int g_property_set(const char *name, const char *value)
 {
+    if (!name) return -1;
+    if (!value) value = "";
+    /* (As on Android: only a property nobody changes again has a value this long.) */
+    if (strlen(value) >= 92 && strncmp(name, "ro.", 3)) return -1;
     mg_sysprop_set(name, value);
     return 0;
 }

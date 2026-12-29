@@ -898,6 +898,67 @@ static void test_properties(void)
     CHECK(__system_property_get_("debug.more.waited", v) == 3 && !strcmp(v, "two"));
 }
 
+typedef struct { const char *name; char value[256]; u32 serial; int calls; } told_property;
+static void property_told(void *cookie, const char *name, const char *value, u32 serial)
+{
+    told_property *t = (told_property *)cookie;
+    t->name = name;
+    mg_strlcpy(t->value, value, sizeof(t->value));
+    t->serial = serial;
+    t->calls++;
+}
+/*
+ * The record of a property as Android's C library keeps it, read where it lies: the value from 4 bytes into it, the name from 96, its number before them with the
+ * value's length on top. DexProtector's library reads the device's fingerprint so.
+ */
+static void test_property_record(void)
+{
+    FN(const void *, __system_property_find, (const char *));
+    FN(int, __system_property_get, (const char *, char *));
+    FN(int, __system_property_read, (const void *, char *, char *));
+    FN(void, __system_property_read_callback, (const void *, void (*)(void *, const char *, const char *, u32), void *));
+    FN(int, __system_property_set, (const char *, const char *));
+    FN(u32, __system_property_serial, (const void *));
+    const u8 *r;
+    char name[32], v[92], text[201];
+    told_property told;
+    u32 first, serial, at;
+    if (!__system_property_find_ || !__system_property_get_ || !__system_property_read_ || !__system_property_read_callback_ || !__system_property_set_ || !__system_property_serial_) return;
+    r = (const u8 *)__system_property_find_("ro.build.fingerprint");
+    CHECK(r && __system_property_get_("ro.build.fingerprint", v) > 0 && !strcmp((const char *)r + 4, v) && !strcmp((const char *)r + 96, "ro.build.fingerprint"));
+    /* One that is set again: the same record, another number, two more than before; its length on top. */
+    CHECK(__system_property_set_("debug.more.record", "one") == 0);
+    r = (const u8 *)__system_property_find_("debug.more.record");
+    CHECK(r != NULL);
+    if (!r) return;
+    memcpy(&first, r, 4);
+    CHECK(first >> 24 == 3 && !strcmp((const char *)r + 4, "one") && !strcmp((const char *)r + 96, "debug.more.record") && __system_property_serial_(r) == first);
+    CHECK(__system_property_set_("debug.more.record", "three") == 0 && r == (const u8 *)__system_property_find_("debug.more.record"));
+    memcpy(&serial, r, 4);
+    CHECK(serial >> 24 == 5 && (serial & 0xFFFFFF) == (first & 0xFFFFFF) + 2 && !strcmp((const char *)r + 4, "three"));
+    CHECK(__system_property_read_(r, name, v) == 5 && !strcmp(name, "debug.more.record") && !strcmp(v, "three"));
+    memset(&told, 0, sizeof(told));
+    __system_property_read_callback_(r, property_told, &told);
+    CHECK(told.calls == 1 && told.serial == serial && !strcmp(told.name, "debug.more.record") && !strcmp(told.value, "three"));
+    CHECK(__system_property_set_("debug.more.record", NULL) == 0 && __system_property_get_("debug.more.record", v) == 0 && !v[0] && !r[4] && __system_property_set_(NULL, "x") == -1);
+    /* A value past 91 characters: of a name that begins with "ro." alone, and beside the record, which has Android's words about it and how far it is. */
+    memset(text, 'l', 200);
+    text[200] = 0;
+    CHECK(__system_property_set_("debug.more.record", text) == -1 && __system_property_set_("ro.more.long", text) == 0);
+    r = (const u8 *)__system_property_find_("ro.more.long");
+    CHECK(r != NULL);
+    if (!r) return;
+    memcpy(&serial, r, 4);
+    memcpy(&at, r + 60, 4);
+    CHECK((serial & 0x10000) && serial >> 24 == strlen((const char *)r + 4) && !strncmp((const char *)r + 4, "Must use ", 9));
+    CHECK(!strcmp((const char *)r + 96, "ro.more.long") && at >= 96 + sizeof("ro.more.long") && at < 200 && !strcmp((const char *)r + at, text));
+    CHECK(__system_property_get_("ro.more.long", v) == (int)(serial >> 24) && !strcmp(v, (const char *)r + 4));
+    memset(&told, 0, sizeof(told));
+    __system_property_read_callback_(r, property_told, &told);
+    CHECK(told.calls == 1 && !strcmp(told.name, "ro.more.long") && !strcmp(told.value, text));
+    CHECK(mg_sysprop("ro.more.long") && !strcmp(mg_sysprop("ro.more.long"), text));
+}
+
 static void test_told(void)
 {
     FN(int, cfsetospeed, (u32 *, u32));
@@ -1045,6 +1106,7 @@ int mg_libc_more_tests_run(const char *scratch, mg_test_sink sink, void *user, i
     test_threads();
     test_signals();
     test_properties();
+    test_property_record();
     test_told();
     test_math();
     if (checks) *checks += t_checks;
