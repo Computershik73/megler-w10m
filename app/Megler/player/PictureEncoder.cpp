@@ -22,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace megler::app {
@@ -337,12 +338,23 @@ struct Encoder {
         else outputs();
     }
 
+    /**
+     * Shut down, and only then let go of. One that works beside the program is let go of a second later: a callback of its own work queue may be under way, which nothing of ours can
+     * wait for, and NVIDIA's holds nothing of the encoder meanwhile. It was gone under the callback, which entered a lock that was deleted, and the program ended
+     * (nvEncMFTH264x.dll and nvEncMFThevcx.dll, one of some dozen encoders closed after a few pictures). Once shut down, such a callback finds so and leaves.
+     */
     void close() {
         if (transform) transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
         api = nullptr;
         events = nullptr;
-        transform = nullptr;
         if (activate) activate->ShutdownObject();
+        if (async && transform) {
+            std::thread([held = std::move(transform)]() mutable {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                held = nullptr;
+            }).detach();
+        }
+        transform = nullptr;
         activate = nullptr;
     }
 };

@@ -1210,6 +1210,44 @@ static void test_encoded(const megler_codec_host *host, int kind, int w, int h)
     free(film);
 }
 
+/*
+ * Encoders made, given a few pictures and closed, one after the other, some of them in the middle of their work: a chip's encoder works on threads of its own, and NVIDIA's ended the
+ * whole program as they were closed (PictureEncoder.cpp, close). MG_ENCODERS=<n> in the environment: so many, to look for it.
+ */
+static void test_encoders_closed(const struct megler_codec_host *host, int kind)
+{
+    const char *asked = getenv("MG_ENCODERS");
+    const int turns = asked ? atoi(asked) : 12, w = 320, h = 240;
+    u8 *film = (u8 *)malloc((size_t)w * h * 3 / 2);
+    int turn, made = 0, units = 0;
+    u64 t = mg_time_monotonic_ns();
+    for (turn = 0; film && turn < turns; turn++) {
+        megler_codec_want want;
+        megler_codec_picture p;
+        megler_codec_unit unit;
+        int i;
+        void *e;
+        memset(&want, 0, sizeof(want));
+        want.width = w, want.height = h, want.rate = 30, want.bits = w * h * 4, want.key_every = 15, want.matrix = MEGLER_CODEC_BT601;
+        e = host->encode_open(host->user, kind, &want);
+        CHECK(e != NULL);
+        if (!e) break;
+        made++;
+        for (i = 0; i < 1 + turn % 5; i++) {
+            enc_picture(film, w, h, i);
+            memset(&p, 0, sizeof(p));
+            p.format = MEGLER_CODEC_NV12, p.width = w, p.height = h, p.data = film, p.stride = w, p.chroma = film + (size_t)w * h, p.chroma_stride = w, p.matrix = want.matrix;
+            p.time_us = (i64)i * 1000000 / 30;
+            CHECK(host->encode(host->user, e, &p, false));
+        }
+        if (turn % 3) host->encode_end(host->user, e);
+        while (host->encode_pull(host->user, e, &unit)) units++;
+        host->encode_close(host->user, e);
+    }
+    say("  %d encoders of %s made and closed, %d units of them, %.0f ms each", made, kind == MEGLER_CODEC_H264 ? "H.264" : "H.265", units, made ? (double)(mg_time_monotonic_ns() - t) / 1e6 / made : 0.0);
+    free(film);
+}
+
 int mg_codec_encode_run(const struct megler_codec_host *host, bool there, mg_test_sink sink, void *user, int *checks)
 {
     static const int sizes[][2] = { { 320, 240 }, { 480, 854 }, { 1280, 720 } };
@@ -1229,6 +1267,7 @@ int mg_codec_encode_run(const struct megler_codec_host *host, bool there, mg_tes
         }
         CHECK(l.max_width >= 1280 && l.max_height >= 720 && l.max_rate >= 30);
         for (i = 0; i < MG_COUNT(sizes); i++) test_encoded(host, kind, sizes[i][0], sizes[i][1]);
+        test_encoders_closed(host, kind);
     }
     *checks += g_checks;
     return g_failed;
