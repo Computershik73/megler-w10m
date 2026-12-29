@@ -2418,8 +2418,13 @@ frames per callback the app asked for), of which four wait to be played at a tim
 four buffers of silence, and each buffer the mixer finishes is refilled by the app's
 callback on the mixer's thread. A stream without one is written to: `AAudioStream_write`
 copies the app's frames into the ring and waits, up to its timeout, while every buffer
-waits to be played. There is no input stream (no microphone), and 24-bit packed samples
-are refused as an invalid format.
+waits to be played. 24-bit packed samples are refused as an invalid format.
+
+An input stream hears the microphone (`ndk/mg_mic.h`, the one AudioRecord and OpenSL ES's
+recorder hear): each burst goes to the data callback on a thread of the stream's own, or
+`AAudioStream_read` takes what was heard, up to its timeout. Oboe asks AAudio alone from
+Android 8.1 on, so an app that records through it had no microphone before. One recording at a
+time: the one taken over from hears silence from then on.
 
 *Proven:* a guest that opens `libaaudio.so` by name and looks its functions up, as
 Spotify's native core does (`core/tests/guest/t_aaudio.c`):
@@ -2427,8 +2432,12 @@ Spotify's native core does (`core/tests/guest/t_aaudio.c`):
   back about thirty times in 300 ms, and not after it is stopped;
 - a written stream takes a second of sound in about a second, and while paused a
   write that does not wait takes nothing;
-- an input stream is unavailable, 24-bit packed an invalid format;
-- a callback that returns STOP is not called again and its stream is stopped.
+- 24-bit packed is an invalid format, and an input stream unavailable where the shell has
+  no microphone;
+- a callback that returns STOP is not called again and its stream is stopped;
+- with a microphone that hears a ramp, a callback stream and a read one hear every frame
+  of it in order, in float, 16 and 32 bits, a stream started again hears on, and one taken
+  over from reads silence.
 
 ### Films
 

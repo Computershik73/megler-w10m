@@ -1,5 +1,5 @@
 /*
- * libaaudio.so: AAudio's output streams over the mixer (mg_audio.c).
+ * libaaudio.so: AAudio's output streams over the mixer (mg_audio.c), and its input streams over the microphone (mg_mic.c).
  *
  * AAudio (Android 8.0) is the NDK's own way to play PCM, which apps that
  * decode their sound themselves use where it is there: Spotify's native core
@@ -23,11 +23,20 @@
  * obtainBuffer: "Non-blocking if track is stopped or paused"; pause() and
  * stop() interrupt a write that waits).
  *
- * Output only: there is no microphone here, and an input stream is refused
- * as unavailable. Formats are those the mixer takes (16-bit, 32-bit, float);
- * 24-bit packed is refused as an invalid format, which apps take as a reason
- * to ask for another. A stream's state changes when it is asked to, never
- * later: there is no STARTING between OPEN and STARTED.
+ * An input stream hears the microphone, in one of AAudio's two ways: a data
+ * callback is given each burst of it on a thread of the stream's own, or
+ * AAudioStream_read takes what was heard, waiting for it up to its timeout.
+ * Oboe, which many apps record through (tuners, karaoke, voice notes, games'
+ * voice chat), has no other way from Android 8.1 on: it asks AAudio alone, and
+ * where that has no input stream the app has no microphone. One recording at a
+ * time, as AudioRecord and OpenSL ES's recorder have it (mg_mic.h); where the
+ * microphone is refused the app hears silence at its pace, as on Android with
+ * the microphone switched off.
+ *
+ * Formats are those the mixer takes (16-bit, 32-bit, float); 24-bit packed is
+ * refused as an invalid format, which apps take as a reason to ask for
+ * another. A stream's state changes when it is asked to, never later: there
+ * is no STARTING between OPEN and STARTED.
  *
  * A closed stream's record is kept, not freed: the mixer may be about to
  * call back into it from a chunk it mixed before the stream was closed, and
@@ -37,9 +46,11 @@
 #include "../host/mg_host.h"
 #include "../run/mg_run.h"
 #include "mg_audio.h"
+#include "mg_mic.h"
 
 #define AA_OK 0
 #define AA_ERROR_ILLEGAL_ARGUMENT (-898)
+#define AA_ERROR_INTERNAL (-896)
 #define AA_ERROR_INVALID_STATE (-895)
 #define AA_ERROR_INVALID_HANDLE (-892)
 #define AA_ERROR_UNIMPLEMENTED (-890)
@@ -72,9 +83,21 @@ typedef struct aa_builder {
     void *data_user, *error_user;
 } aa_builder;
 
+/* What an input stream has besides, under its stream's lock. */
+typedef struct aa_input {
+    u32 starts;                        /* times it was started: the callback's thread hears the microphone for one of them */
+    u32 mic;                           /* the recording's token while it hears (mg_mic_start); 0: silence */
+    bool silent;                       /* the user has taken the microphone from the app, which is not told so (mg_mic_asks) */
+    bool has_thread, in_callback;
+    u32 thread;                        /* the callback's thread, as mg_thread_self_id says it there */
+    u64 read;                          /* frames the app was given: AAudioStream_read's and the callback's */
+    u64 since, silence;                /* of a read stream that hears nothing: when that began, and the frames of it read */
+} aa_input;
+
 typedef struct aa_stream {
     aa_builder b;                      /* as asked, with what was unspecified filled in */
     mg_voice *voice;
+    aa_input *in;                      /* an input stream's; NULL: an output's, whose voice there is */
     mg_lock lock;
     mg_cond cond;                      /* a buffer played, or the state changed */
     volatile i32 state;
@@ -145,7 +168,7 @@ static i32 AAudio_createStreamBuilder(aa_builder **out)
     b->performance = 10;               /* AAUDIO_PERFORMANCE_MODE_NONE */
     b->usage = 1;                      /* AAUDIO_USAGE_MEDIA */
     b->content = 2;                    /* AAUDIO_CONTENT_TYPE_MUSIC */
-    b->preset = 1;                     /* AAUDIO_INPUT_PRESET_GENERIC */
+    b->preset = 6;                     /* AAUDIO_INPUT_PRESET_VOICE_RECOGNITION, Android's for one that says none */
     b->session = -1;                   /* AAUDIO_SESSION_ID_NONE */
     b->policy = 1;                     /* AAUDIO_ALLOW_CAPTURE_BY_ALL */
     b->spatialization = 1;             /* AAUDIO_SPATIALIZATION_BEHAVIOR_AUTO */
@@ -279,6 +302,243 @@ static void refill(aa_stream *s)
     }
 }
 
+/* ------------------------------------------------------- input: the microphone */
+
+/* Whether the stream goes on with the start it was started by. With the lock held. */
+static bool in_goes_on(const aa_stream *s, u32 starts)
+{
+    return !s->closed && !s->released && s->state == ST_STARTED && s->in->starts == starts;
+}
+
+/* The microphone asked for, for this stream: its token, or 0 for silence. Not with the lock held: Windows may ask the user. */
+static u32 in_listen(const aa_stream *s)
+{
+    const megler_microphone_host *h = &mg_run_config()->microphone;
+    const u32 mic = s->in->silent ? 0 : mg_mic_start(h, s->b.rate, s->b.channels);
+    mg_info("audio: the app records through AAudio at %d Hz in %d channel%s: %s", (int)s->b.rate, (int)s->b.channels, s->b.channels == 2 ? "s" : "",
+            mic ? "the microphone hears" : "the microphone was refused; the app records silence");
+    return mic;
+}
+
+/* 16-bit samples in the stream's format. */
+static void in_convert(const aa_stream *s, void *to, const i16 *from, u32 samples)
+{
+    u32 i;
+    if (s->b.format == FMT_FLOAT) for (i = 0; i < samples; i++) ((float *)to)[i] = (float)from[i] / 32768.0f;
+    else if (s->b.format == FMT_I32) for (i = 0; i < samples; i++) ((i32 *)to)[i] = (i32)((u32)(i32)from[i] << 16);
+    else memcpy(to, from, samples * sizeof(i16));
+}
+
+/* A callback stream's own thread: each burst that was heard goes to the app's data callback, until that says stop, or the app does. */
+static MG_HOSTCB void input_thread(void *arg)
+{
+    aa_stream *s = (aa_stream *)arg;
+    aa_input *in = s->in;
+    const u32 burst = s->burst, samples = burst * (u32)s->b.channels;
+    const u64 burst_ns = (u64)burst * 1000000000ull / (u32)s->b.rate;
+    i16 *heard = (i16 *)mg_alloc(sizeof(i16) * samples);
+    void *given = s->b.format == FMT_I16 ? (void *)heard : mg_alloc(sizeof(i32) * samples);
+    mg_thread_set_priority(NULL, 2);                       /* (as Android's threads for sound: ndk/mg_audio.c) */
+    mg_lock_acquire(&s->lock);
+    in->thread = mg_thread_self_id();
+    for (;;) {
+        u32 starts, mic;
+        u64 next, now;
+        while (!s->released && s->state != ST_STARTED) mg_cond_wait(&s->cond, &s->lock);
+        if (s->released) break;
+        starts = in->starts;
+        mg_lock_release(&s->lock);
+        mic = in_listen(s);
+        next = mg_time_monotonic_ns();
+        mg_lock_acquire(&s->lock);
+        in->mic = mic;
+        while (in_goes_on(s, starts)) {
+            i32 result;
+            u32 got;
+            mg_lock_release(&s->lock);
+            got = (u32)mg_mic_read(mic, heard, (int)samples, true);
+            mg_lock_acquire(&s->lock);
+            if (got < samples) {
+                /* Nothing to hear (refused, or taken over by another recording): silence, at its pace. */
+                memset(heard + got, 0, sizeof(i16) * (samples - got));
+                next += burst_ns;
+                while (in_goes_on(s, starts) && (now = mg_time_monotonic_ns()) < next) mg_cond_wait_ns(&s->cond, &s->lock, next - now);
+                now = mg_time_monotonic_ns();
+                if (now > next && now - next > 200000000ull) next = now;
+            } else next = mg_time_monotonic_ns();
+            if (!in_goes_on(s, starts)) break;
+            s->written += burst;
+            in->in_callback = true;
+            mg_lock_release(&s->lock);
+            if (given != (void *)heard) in_convert(s, given, heard, samples);
+            result = MG_GFN(i32 (*)(aa_stream *, void *, void *, i32), s->b.data_cb)(s, s->b.data_user, given, (i32)burst);
+            mg_lock_acquire(&s->lock);
+            in->in_callback = false;
+            in->read += burst;
+            mg_cond_broadcast(&s->cond);
+            if (result == CALLBACK_STOP && in_goes_on(s, starts)) set_state(s, ST_STOPPED);
+        }
+        in->mic = 0;
+        mg_lock_release(&s->lock);
+        mg_mic_stop(mic);              /* (nothing, when the app's stop or close already let it go) */
+        mg_lock_acquire(&s->lock);
+    }
+    mg_lock_release(&s->lock);
+    if (given != (void *)heard) free(given);
+    free(heard);
+}
+
+static i32 in_start(aa_stream *s)
+{
+    aa_input *in = s->in;
+    i32 result = AA_OK;
+    u32 starts = 0, mic;
+    AA_SAY("requestStart of an input stream (from %s)", state_name(s->state));
+    mg_lock_acquire(&s->lock);
+    if (s->closed || s->released) result = AA_ERROR_INVALID_STATE;
+    else if (s->state != ST_STARTED) {
+        if (s->b.data_cb && !in->has_thread) {
+            /* The app's callback runs on it: a megabyte of stack, as the mixer's thread has for the outputs' callbacks. */
+            mg_thread *t = mg_thread_start(input_thread, s, ((size_t)1 << 20) + MG_STACK_FAULT_ROOM, "AAudio input");
+            if (t) {
+                mg_thread_detach(t);
+                in->has_thread = true;
+            } else result = AA_ERROR_INTERNAL;
+        }
+        if (result == AA_OK) {
+            starts = ++in->starts;
+            set_state(s, ST_STARTED);
+        }
+    }
+    mg_lock_release(&s->lock);
+    if (!starts || s->b.data_cb) return result;
+    /* One that is read: the microphone hears from here on, and what it hears waits for the app (two seconds of it: mg_mic.h). */
+    mic = in_listen(s);
+    mg_lock_acquire(&s->lock);
+    if (in_goes_on(s, starts)) {
+        in->mic = mic;
+        in->since = mg_time_monotonic_ns();
+        in->silence = 0;
+        mic = 0;
+    }
+    mg_lock_release(&s->lock);
+    mg_mic_stop(mic);                  /* (stopped while Windows asked) */
+    return AA_OK;
+}
+
+/* Stopped, closed or let go: the microphone with it, here and now, which also ends the thread's wait for its sound. */
+static void in_stop(aa_stream *s, i32 state, bool gone)
+{
+    aa_input *in = s->in;
+    u32 mic;
+    mg_lock_acquire(&s->lock);
+    if (gone) s->released = true;
+    else if (s->closed || s->released) {
+        mg_lock_release(&s->lock);
+        return;
+    }
+    set_state(s, state);
+    mic = in->mic;
+    if (!s->b.data_cb) in->mic = 0;
+    mg_lock_release(&s->lock);
+    mg_mic_stop(mic);
+    /* The app frees what its callback uses right after a close: it returns when that is not running, unless this is it. */
+    mg_lock_acquire(&s->lock);
+    while (gone && in->in_callback && in->thread != mg_thread_self_id()) mg_cond_wait(&s->cond, &s->lock);
+    mg_lock_release(&s->lock);
+}
+
+/* Frames of what was heard: all that were asked for, or what there was within the timeout. */
+static i32 in_read(aa_stream *s, void *data, i32 frames, i64 timeout_ns)
+{
+    aa_input *in = s->in;
+    const u32 channels = (u32)s->b.channels;
+    const u64 end = mg_time_monotonic_ns() + (timeout_ns > 0 ? (u64)timeout_ns : 0);
+    i16 heard[1920];
+    i32 done = 0;
+    u32 starts;
+    mg_lock_acquire(&s->lock);
+    starts = in->starts;
+    while (done < frames && in_goes_on(s, starts)) {
+        const u32 mic = in->mic;
+        u32 n = (u32)(frames - done), got;
+        u64 now = mg_time_monotonic_ns();
+        if (n > (u32)MG_COUNT(heard) / channels) n = (u32)MG_COUNT(heard) / channels;
+        if (mic) {
+            mg_lock_release(&s->lock);
+            got = (u32)mg_mic_read_for(mic, heard, (int)(n * channels), end > now ? end - now : 0) / channels;
+            mg_lock_acquire(&s->lock);
+            if (!got && mg_mic_waiting(mic) < 0 && in->mic == mic) {
+                /* (Another recording of the app's has the microphone now, as on Android: this one hears nothing from here on.) */
+                in->mic = 0;
+                in->since = mg_time_monotonic_ns();
+                in->silence = 0;
+                continue;
+            }
+        } else {
+            const u64 passed = (now - in->since) * (u32)s->b.rate / 1000000000ull;
+            got = passed > in->silence ? (u32)(passed - in->silence) : 0;
+            if (got > n) got = n;
+            memset(heard, 0, sizeof(i16) * got * channels);
+            in->silence += got;
+            if (got < n && now < end) {
+                const u64 wait = (u64)(n - got) * 1000000000ull / (u32)s->b.rate + 1;
+                mg_cond_wait_ns(&s->cond, &s->lock, wait < end - now ? wait : end - now);
+            }
+        }
+        in_convert(s, (u8 *)data + (size_t)done * s->frame_bytes, heard, got * channels);
+        done += (i32)got;
+        in->read += got;
+        if (got < n && mg_time_monotonic_ns() >= end) break;
+    }
+    mg_lock_release(&s->lock);
+    return done;
+}
+
+/* Frames heard since it was opened: those the app was given, and those that wait for it. */
+static u64 in_heard(aa_stream *s)
+{
+    int waiting;
+    if (s->b.data_cb) return s->written;
+    waiting = mg_mic_waiting(s->in->mic);
+    return s->in->read + (waiting > 0 ? (u32)waiting / (u32)s->b.channels : 0);
+}
+
+static i32 open_input(const aa_builder *b, i32 rate, i32 channels, i32 format, aa_stream **out)
+{
+    aa_stream *s;
+    const int use = mg_mic_asks ? mg_mic_asks() : 0;
+    if (!mg_run_config()->microphone.start) {
+        mg_note_once("aaudio: an input stream was asked for; there is no microphone here, and the app is told it is unavailable");
+        return AA_ERROR_UNAVAILABLE;
+    }
+    if (use < 0) {
+        mg_info("aaudio: the app has no permission to record (RECORD_AUDIO): its input stream is refused");
+        return AA_ERROR_INTERNAL;
+    }
+    if (channels > 2) return AA_ERROR_OUT_OF_RANGE;
+    s = (aa_stream *)mg_alloc(sizeof(*s));
+    s->in = (aa_input *)mg_alloc(sizeof(*s->in));
+    s->in->silent = use > 0;
+    s->b = *b;
+    s->b.channels = channels;
+    s->b.format = format;
+    s->b.rate = rate;
+    s->frame_bytes = (u32)channels * (format == FMT_I16 ? 2u : 4u);
+    s->ring = AA_BUFFERS;
+    s->burst = b->frames_per_callback > 0 ? (u32)b->frames_per_callback : (u32)rate / 100;
+    if (s->burst < 16) s->burst = 16;
+    if (s->burst > (u32)rate) s->burst = (u32)rate;
+    s->in_use = AA_DEFAULT_IN_USE;
+    mg_lock_init(&s->lock);
+    mg_cond_init(&s->cond);
+    s->state = ST_OPEN;
+    mg_info("aaudio: input stream %d Hz, %d channels, %s, %s, %u frames a burst", (int)rate, (int)channels, format_name(format),
+            b->data_cb ? "given to its callback" : "read", (unsigned)s->burst);
+    *out = s;
+    return AA_OK;
+}
+
 static i32 open_stream(aa_builder *b, aa_stream **out, bool java)
 {
     aa_stream *s;
@@ -297,17 +557,14 @@ static i32 open_stream(aa_builder *b, aa_stream **out, bool java)
         AA_SAY("openStream: %s, %d Hz, %d channels, %s, %s, %d frames per callback, capacity %d frames, performance mode %d",
                b->direction == DIR_INPUT ? "input" : "output", (int)rate, (int)channels, format_name(format), b->data_cb ? "a data callback" : "written",
                (int)b->frames_per_callback, (int)b->capacity, (int)b->performance);
-    if (b->direction == DIR_INPUT) {
-        mg_note_once("aaudio: an input stream was asked for; there is no microphone here, and the app is told it is unavailable");
-        return AA_ERROR_UNAVAILABLE;
-    }
-    if (b->direction != DIR_OUTPUT) return AA_ERROR_ILLEGAL_ARGUMENT;
+    if (b->direction != DIR_OUTPUT && b->direction != DIR_INPUT) return AA_ERROR_ILLEGAL_ARGUMENT;
     if (format != FMT_I16 && format != FMT_FLOAT && format != FMT_I32) {
         mg_note_once("aaudio: a stream in %s samples was asked for; only 16-bit, 32-bit and float are mixed", format_name(format));
         return AA_ERROR_INVALID_FORMAT;
     }
     if (rate < (java ? 4000 : 8000) || rate > 192000) return AA_ERROR_INVALID_RATE;     /* (AudioTrack goes down to 4000 Hz) */
     if (channels > 8) return AA_ERROR_OUT_OF_RANGE;
+    if (b->direction == DIR_INPUT) return open_input(b, rate, channels, format, out);
     s = (aa_stream *)mg_alloc(sizeof(*s));
     s->b = *b;
     s->b.channels = channels;
@@ -349,6 +606,7 @@ static i32 AAudioStreamBuilder_openStream(aa_builder *b, aa_stream **out) { retu
 static i32 AAudioStream_requestStart(aa_stream *s)
 {
     if (!s) return AA_ERROR_NULL;
+    if (s->in) return in_start(s);
     mg_lock_acquire(&s->lock);
     if (s->closed || s->released) {
         mg_lock_release(&s->lock);
@@ -368,9 +626,11 @@ static i32 AAudioStream_requestStart(aa_stream *s)
     return AA_OK;
 }
 
+/* (Pause and flush are an output's: Android answers an input stream so too.) */
 static i32 AAudioStream_requestPause(aa_stream *s)
 {
     if (!s) return AA_ERROR_NULL;
+    if (s->in) return AA_ERROR_UNIMPLEMENTED;
     mg_voice_set_playing(s->voice, false);
     mg_lock_acquire(&s->lock);
     if (!s->closed && !s->released) set_state(s, ST_PAUSED);
@@ -392,6 +652,7 @@ static void drop_queued(aa_stream *s)
 static i32 AAudioStream_requestFlush(aa_stream *s)
 {
     if (!s) return AA_ERROR_NULL;
+    if (s->in) return AA_ERROR_UNIMPLEMENTED;
     mg_lock_acquire(&s->lock);
     if (s->state == ST_STARTED || s->closed || s->released) {
         mg_lock_release(&s->lock);
@@ -424,7 +685,8 @@ static void stop_stream(aa_stream *s)
 static i32 AAudioStream_requestStop(aa_stream *s)
 {
     if (!s) return AA_ERROR_NULL;
-    stop_stream(s);
+    if (s->in) in_stop(s, ST_STOPPED, false);
+    else stop_stream(s);
     return AA_OK;
 }
 
@@ -432,6 +694,10 @@ static i32 AAudioStream_requestStop(aa_stream *s)
 static void let_go(aa_stream *s, i32 state)
 {
     bool first;
+    if (s->in) {
+        in_stop(s, state, true);
+        return;
+    }
     mg_lock_acquire(&s->lock);
     first = !s->released;
     s->released = true;
@@ -550,14 +816,17 @@ static i32 AAudioStream_write(aa_stream *s, const void *data, i32 frames, i64 ti
 {
     if (!s || !data) return AA_ERROR_NULL;
     if (frames < 0) return AA_ERROR_ILLEGAL_ARGUMENT;
+    if (s->in) return AA_ERROR_ILLEGAL_ARGUMENT;
     if (s->b.data_cb || s->closed || s->released) return AA_ERROR_INVALID_STATE;     /* a callback stream is not written to */
     return stream_write(s, data, frames, timeout_ns, false);
 }
 
 static i32 AAudioStream_read(aa_stream *s, void *data, i32 frames, i64 timeout_ns)
 {
-    (void)data; (void)frames; (void)timeout_ns;
-    return s ? AA_ERROR_UNAVAILABLE : AA_ERROR_NULL;
+    if (!s || !data) return AA_ERROR_NULL;
+    if (frames < 0 || !s->in) return AA_ERROR_ILLEGAL_ARGUMENT;
+    if (s->b.data_cb || s->state != ST_STARTED) return AA_ERROR_INVALID_STATE;       /* ... nor is it read */
+    return in_read(s, data, frames, timeout_ns);
 }
 
 static i32 AAudioStream_setBufferSizeInFrames(aa_stream *s, i32 frames)
@@ -595,7 +864,7 @@ static i32 AAudioStream_getDeviceId(aa_stream *s)
 static i32 AAudioStream_getFormat(aa_stream *s) { return s ? s->b.format : AA_ERROR_NULL; }
 static i32 AAudioStream_getSharingMode(aa_stream *s) { return s ? 1 : AA_ERROR_NULL; }
 static i32 AAudioStream_getPerformanceMode(aa_stream *s) { return s ? s->b.performance : AA_ERROR_NULL; }
-static i32 AAudioStream_getDirection(aa_stream *s) { return s ? DIR_OUTPUT : AA_ERROR_NULL; }
+static i32 AAudioStream_getDirection(aa_stream *s) { return s ? s->b.direction : AA_ERROR_NULL; }
 static i32 AAudioStream_getSessionId(aa_stream *s) { return s ? s->b.session : AA_ERROR_NULL; }
 static i32 AAudioStream_getUsage(aa_stream *s) { return s ? s->b.usage : AA_ERROR_NULL; }
 static i32 AAudioStream_getContentType(aa_stream *s) { return s ? s->b.content : AA_ERROR_NULL; }
@@ -611,8 +880,9 @@ static i32 AAudioStream_getHardwareChannelCount(aa_stream *s) { return s ? 2 : A
 static i32 AAudioStream_getHardwareSampleRate(aa_stream *s) { return s ? MG_AUDIO_RATE : AA_ERROR_NULL; }
 static i32 AAudioStream_getHardwareFormat(aa_stream *s) { return s ? FMT_I16 : AA_ERROR_NULL; }
 
-static i64 AAudioStream_getFramesWritten(aa_stream *s) { return s ? (i64)(s->written + s->fill) : AA_ERROR_NULL; }
-static i64 AAudioStream_getFramesRead(aa_stream *s) { return s && s->voice && !s->released ? (i64)mg_voice_position(s->voice) : 0; }
+/* (Of an input stream the microphone writes, and the app reads.) */
+static i64 AAudioStream_getFramesWritten(aa_stream *s) { return !s ? AA_ERROR_NULL : s->in ? (i64)in_heard(s) : (i64)(s->written + s->fill); }
+static i64 AAudioStream_getFramesRead(aa_stream *s) { return s && s->in ? (i64)s->in->read : s && s->voice && !s->released ? (i64)mg_voice_position(s->voice) : 0; }
 
 /* Where playing has got to and when: the frames the mixer has taken, now. Only while started, as on Android. */
 static i32 AAudioStream_getTimestamp(aa_stream *s, i32 clock, i64 *frame, i64 *time_ns)
@@ -620,8 +890,8 @@ static i32 AAudioStream_getTimestamp(aa_stream *s, i32 clock, i64 *frame, i64 *t
     (void)clock;
     if (!s || !frame || !time_ns) return AA_ERROR_NULL;
     if (s->state != ST_STARTED || s->released) return AA_ERROR_INVALID_STATE;
-    /* (The frame that is heard now, as Android's says: what is mixed is heard some time after.) */
-    *frame = (i64)mg_voice_heard(s->voice);
+    /* (The frame that is heard now, as Android's says: what is mixed is heard some time after. An input's: the last one the microphone heard.) */
+    *frame = s->in ? (i64)in_heard(s) : (i64)mg_voice_heard(s->voice);
     *time_ns = (i64)mg_time_monotonic_ns();
     return AA_OK;
 }

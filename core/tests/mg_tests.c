@@ -20081,6 +20081,98 @@ static void test_gpu_name_guest(const char *libdir)
 }
 
 /*
+ * AAudio's input streams (t_aaudio.c, t_aaudio_input), over a microphone that hears a ramp -- 0, 1, 2 ... in each channel, a
+ * hundredth of a second at a time and by the clock, for as long as it is started. What was asked of it: each start and stop.
+ */
+static volatile i32 g_ramp_on;
+static mg_thread *g_ramp_thread;
+static int g_ramp_rate, g_ramp_channels, g_ramp_starts, g_ramp_stops;
+
+static MG_HOSTCB void ramp_feed(void *arg)
+{
+    int16_t s[2 * 480];
+    int16_t next = 0;
+    const int frames = g_ramp_rate / 100;
+    u64 due = mg_time_monotonic_ns();
+    int i;
+    (void)arg;
+    while (g_ramp_on) {
+        const u64 now = mg_time_monotonic_ns();
+        if (now < due) {
+            mg_sleep_ns(due - now);
+            continue;
+        }
+        for (i = 0; i < frames * g_ramp_channels; i++) s[i] = (int16_t)(next + i / g_ramp_channels);
+        next = (int16_t)(next + frames);
+        megler_microphone_push(s, frames);
+        due += 10000000ull;
+    }
+}
+
+static MEGLER_CB bool ramp_start(void *user, int rate, int channels)
+{
+    (void)user;
+    if (g_ramp_thread) {
+        g_ramp_on = 0;
+        mg_thread_join(g_ramp_thread);
+    }
+    g_ramp_starts++;
+    g_ramp_rate = rate;
+    g_ramp_channels = channels;
+    g_ramp_on = 1;
+    g_ramp_thread = mg_thread_start(ramp_feed, NULL, 0, "test microphone");
+    return true;
+}
+
+static MEGLER_CB void ramp_stop(void *user)
+{
+    (void)user;
+    g_ramp_stops++;
+    g_ramp_on = 0;
+    if (g_ramp_thread) mg_thread_join(g_ramp_thread);
+    g_ramp_thread = NULL;
+}
+
+static void test_aaudio_input(mg_lib *aa)
+{
+    megler_run_config *run = (megler_run_config *)(uintptr_t)mg_run_config();
+    const megler_microphone_host was = run->microphone;
+    int r[22];
+    run->microphone.start = ramp_start;
+    run->microphone.stop = ramp_stop;
+    CHECK_INT(FN(aa, int (*)(int *), "t_aaudio_input")(r), 1);
+    say("  recording: %d callbacks in 300 ms, %d after the stop, %d in 200 ms of a second start; 3200 frames read in %d ms, %d there just after; "
+        "the microphone started %d times and stopped %d", r[3], r[6], r[7], r[12], r[13], g_ramp_starts, g_ramp_stops);
+    CHECK_INT(r[0], 1);
+    CHECK_INT(r[1], 0);
+    CHECK_INT(r[2], 16);
+    CHECK(r[3] >= 10);
+    CHECK_INT(r[4], 0);
+    CHECK_INT(r[5], 1);
+    CHECK(r[6] <= 1);
+    CHECK(r[7] >= 5);
+    CHECK_INT(r[8], 10);
+    CHECK_INT(r[9], 3);
+    CHECK_INT(r[10], 3200);
+    CHECK_INT(r[11], 0);
+    CHECK(r[12] >= 150 && r[12] < 1000);
+    CHECK(r[13] >= 0 && r[13] < 3200);
+    CHECK_INT(r[14], -890);
+    CHECK_INT(r[15], -898);
+    CHECK_INT(r[16], -895);
+    CHECK_INT(r[17], 0);
+    CHECK_INT(r[18], 800);
+    CHECK_INT(r[19], 0);
+    CHECK_INT(r[20], -882);
+    CHECK_INT(r[21], 800);
+    /* (The one taken over from stops nothing.) */
+    CHECK_INT(g_ramp_starts, 6);
+    CHECK_INT(g_ramp_stops, 5);
+    CHECK(!g_ramp_on);
+    run->microphone = was;
+}
+
+/*
  * OpenSL ES as Oboe 1.9 drives it from API 28 on (core/tests/guest/t_opensl_oboe_run says what each result is): the stream's
  * open, which needs the performance mode told back after Realize -- Spotify under ART, told API 28, gave its stream up there
  * and played nothing (0.1.0.934) -- and then a float player fed one buffer at a time from its callback, which the mix must
@@ -20541,6 +20633,7 @@ static void test_guest(const char *libdir, const char *scratch)
             CHECK_INT(r[17], 3);
             CHECK_INT(r[18], 0);
             CHECK_INT(r[19], 1);
+            test_aaudio_input(aa);
             test_opensl_oboe(aa);
             test_opensl_soloud(aa);
         }

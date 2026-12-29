@@ -133,3 +133,35 @@ int mg_mic_read(u32 token, i16 *out, int want, bool blocking)
     mg_lock_release(&MIC.lock);
     return got;
 }
+
+int mg_mic_read_for(u32 token, i16 *out, int want, u64 wait_ns)
+{
+    const u64 end = mg_time_monotonic_ns() + wait_ns;
+    int got = 0;
+    if (!token || !out || want <= 0) return 0;
+    mic_init();
+    mg_lock_acquire(&MIC.lock);
+    while (MIC.owner == token) {
+        u64 now;
+        while (MIC.count > 0 && got < want) {
+            out[got++] = MIC.ring[MIC.head];
+            MIC.head = (MIC.head + 1) % MIC.cap;
+            MIC.count--;
+        }
+        if (got >= want || !MIC.on || (now = mg_time_monotonic_ns()) >= end) break;
+        mg_cond_wait_ns(&MIC.more, &MIC.lock, end - now);
+    }
+    mg_lock_release(&MIC.lock);
+    return got;
+}
+
+int mg_mic_waiting(u32 token)
+{
+    int n = -1;
+    if (!token) return -1;
+    mic_init();
+    mg_lock_acquire(&MIC.lock);
+    if (MIC.on && MIC.owner == token) n = (int)MIC.count;
+    mg_lock_release(&MIC.lock);
+    return n;
+}
