@@ -1885,9 +1885,9 @@ void mg_gltex_recent(char *out, size_t size)
     for (i = n - 1; i >= first && used + 80 < size; i--) {
         const recent_alloc *r = &g_recent[(u32)i % MG_COUNT(g_recent)];
         if (!r->what) continue;
-        if (r->h) used += (size_t)snprintf(out + used, size - used, "%s%s %ux%u of 0x%x", used ? ", " : "", r->what, (unsigned)r->w, (unsigned)r->h, (unsigned)r->format);
-        else used += (size_t)snprintf(out + used, size - used, "%s%s %u KB", used ? ", " : "", r->what, (unsigned)(r->w >> 10));
-        if (r->samples && used + 20 < size) used += (size_t)snprintf(out + used, size - used, " x%u samples", (unsigned)r->samples);
+        if (r->h) used += mg_put(out + used, size - used, "%s%s %ux%u of 0x%x", used ? ", " : "", r->what, (unsigned)r->w, (unsigned)r->h, (unsigned)r->format);
+        else used += mg_put(out + used, size - used, "%s%s %u KB", used ? ", " : "", r->what, (unsigned)(r->w >> 10));
+        if (r->samples && used + 20 < size) used += mg_put(out + used, size - used, " x%u samples", (unsigned)r->samples);
     }
 }
 

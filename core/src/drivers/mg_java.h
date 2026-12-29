@@ -72,6 +72,8 @@ void mg_java_set_theme(uint32_t accent_argb, bool night);
  * by, in MB (-1: as measured; the limit's -1 leaves the use measured too).
  */
 int mg_java_trim_level(bool addresses, u32 free_mb, u32 largest_mb, u64 used, u64 limit, bool *recovered);
+int mg_java_room_level(u64 room, bool *recovered);
+void mg_java_memory_room_test(int mb);
 /* Whether the address space is to be walked again for it: `since` ns after a walk that took `took` ns and found `free_mb` MB free, the app holding `grown` bytes more. */
 bool mg_java_walk_due(u64 since, u64 took, u32 free_mb, u64 grown);
 void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb);
@@ -213,7 +215,7 @@ const mg_jhle *mg_java_wifi_natives(void);
 void mg_java_wifi_set_host(const megler_wifi_host *host);
 int mg_jwifi_state(bool ask);
 int mg_jwifi_scan(megler_wifi_network *out, int max, long long *time_ns);
-bool mg_jwifi_connection(megler_wifi_network *out);
+bool mg_jwifi_connection(megler_wifi_network *out, bool located);
 void mg_java_camera_close_all(void);
 /*
  * The same without Java, as the natives use them, for the tests. A camera is opened by its number and started at one of its

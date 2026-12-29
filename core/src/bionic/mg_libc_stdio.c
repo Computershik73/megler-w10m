@@ -820,6 +820,11 @@ static int file_seek(void *fp, i64 offset, int whence)
 {
     fstate *f = fs_of(fp);
     i64 r;
+    /* (As bionic has it: nothing of the file's changed. See mg_fd_seek.) */
+    if (whence < 0 || whence > 2) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     if (f->wlen) flush_write(fp, f);
     if (whence == 1) {
         /* Relative to where the reader is, which is behind the descriptor by what is buffered. */

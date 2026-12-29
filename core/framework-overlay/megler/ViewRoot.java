@@ -1073,7 +1073,7 @@ public final class ViewRoot implements ViewParent {
         for (ViewRoot r : roots) {
             if (r.mRemoved || r.mOwnerStopped) continue;
             final boolean waits = r.mObserver.dispatchOnPreDraw();
-            if (waits) scheduleFrame(); else r.mHeldSince = 0;
+            if (waits) scheduleFrame(); else { r.mHeldSince = 0; r.startTransitions(); }
             if (!waits || !r.heldBack(now)) { any = true; continue; }
             if (r.mCame) continue;
             if (shown == roots) shown = new ArrayList<>(roots);
@@ -1086,6 +1086,21 @@ public final class ViewRoot implements ViewParent {
         Native.frameMark(3, sRedrawn);
     }
 
+    /*
+     * The layout transitions whose views were moved by the layout that is to be drawn (LayoutTransition, by way of ViewGroup.requestTransitionStart): they
+     * begin after it and before the picture, which has the views where they were.
+     */
+    private ArrayList<android.animation.LayoutTransition> mTransitions;
+    public void requestTransitionStart(android.animation.LayoutTransition t) {
+        if (mTransitions == null) mTransitions = new ArrayList<>();
+        if (!mTransitions.contains(t)) mTransitions.add(t);
+    }
+    private void startTransitions() {
+        if (mTransitions == null || mTransitions.isEmpty()) return;
+        ArrayList<android.animation.LayoutTransition> begun = mTransitions;
+        mTransitions = null;
+        for (android.animation.LayoutTransition t : begun) t.startChangingAnimations();
+    }
     /*
      * An OnPreDrawListener that says false holds its window's frame back, as on Android: what was seen last stays -- as an app starts, its splash, which
      * androidx's SplashScreen.setKeepOnScreenCondition keeps so until the app has something to show; it was seen half made. All windows are one picture
@@ -2128,28 +2143,69 @@ public final class ViewRoot implements ViewParent {
         return took != null;
     }
     /*
+     * The mouse pointer's shape over the app's window: what the view under it says, from its window's root down (View.onResolvePointerIcon), as Android's ViewRootImpl
+     * asks at each of the mouse's moves; told to the shell as it changes (megler_system_host.pointer). And asked again where the mouse is as a view is given another
+     * shape: Chromium's WebView has the shape of what the page shows there -- a hand over a link, a beam over text -- set on itself some time after the move.
+     */
+    private static int sPointer = android.view.PointerIcon.TYPE_DEFAULT;
+    private static boolean sPointing;
+    private static native void nativePointer(int shape);
+    static void pointerMoved(MotionEvent e) {
+        if (sPointing) return;
+        sPointing = true;
+        try {
+            int shape = android.view.PointerIcon.TYPE_DEFAULT;
+            final float x = e.getRawX(), y = e.getRawY();
+            final ViewRoot r = pointed(x, y);
+            if (r != null && r.holds(x, y)) {
+                final MotionEvent l = MotionEvent.obtain(e);
+                l.offsetLocation(-r.mX, -r.mY);
+                final android.view.PointerIcon p = r.mView.onResolvePointerIcon(l, 0);
+                l.recycle();
+                if (p != null) shape = p.getType();
+            }
+            /* (A picture of the app's own: Windows is given none, and has an arrow.) */
+            if (shape != android.view.PointerIcon.TYPE_NULL && shape < android.view.PointerIcon.TYPE_ARROW) shape = android.view.PointerIcon.TYPE_ARROW;
+            if (shape == sPointer) return;
+            sPointer = shape;
+            nativePointer(shape);
+        } finally { sPointing = false; }
+    }
+    /** A view has been given another shape: asked again once what gives it is done, as Android's window manager has the window's next event ask. */
+    public static void pointerAgain() {
+        if (sPointerAsked) return;
+        sPointerAsked = true;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> { sPointerAsked = false; AppRunner.pointerAgain(); });
+    }
+    private static boolean sPointerAsked;
+    /* The window a pointer at (x, y) of the screen is for: the top one there that takes touches, or one that takes all there are (modal). */
+    private static ViewRoot pointed(float x, float y) {
+        for (int i = sRoots.size() - 1; i >= 0; i--) {
+            final ViewRoot r = sRoots.get(i);
+            if (r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE || (r.mLp.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) continue;
+            if (r.holds(x, y) || (r.mLp.flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0) return r;
+        }
+        return null;
+    }
+    private boolean holds(float x, float y) { return x >= mX && y >= mY && x < mX + mW && y < mY + mH; }
+    /*
      * An event that is not a touch: a pointer's (a mouse hovering, its wheel, its buttons) to the window under it that takes
      * touches -- a toast's does not, and one on top took the mouse's every event before -- as Android's InputDispatcher finds
      * a touched window; any other (a joystick's, a game controller's sticks) to the window keys go to, its focused view's.
      */
     public static boolean dispatchGeneric(MotionEvent e) {
-        boolean pointer = e.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER);
-        float x = e.getRawX(), y = e.getRawY();
-        for (int i = sRoots.size() - 1; i >= 0; i--) {
-            ViewRoot r = sRoots.get(i);
-            if (r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE) continue;
-            if (pointer) {
-                if ((r.mLp.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) continue;
-                boolean inside = x >= r.mX && y >= r.mY && x < r.mX + r.mW && y < r.mY + r.mH;
-                boolean modal = (r.mLp.flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0;
-                if (!inside && !modal) continue;
-            } else if (!r.focusable()) continue;
-            if (pointer && e.getActionMasked() == MotionEvent.ACTION_SCROLL) r.ensureTouchMode(true);
-            MotionEvent l = MotionEvent.obtain(e);
-            l.offsetLocation(-r.mX, -r.mY);
-            return r.queueInput(l) || r.mView.dispatchGenericMotionEvent(l);
+        ViewRoot r = null;
+        if (e.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER)) {
+            r = pointed(e.getRawX(), e.getRawY());
+            if (r != null && e.getActionMasked() == MotionEvent.ACTION_SCROLL) r.ensureTouchMode(true);
+        } else for (int i = sRoots.size() - 1; r == null && i >= 0; i--) {
+            final ViewRoot w = sRoots.get(i);
+            if (!w.mOwnerStopped && w.mView.getVisibility() == View.VISIBLE && w.focusable()) r = w;
         }
-        return false;
+        if (r == null) return false;
+        MotionEvent l = MotionEvent.obtain(e);
+        l.offsetLocation(-r.mX, -r.mY);
+        return r.queueInput(l) || r.mView.dispatchGenericMotionEvent(l);
     }
     private static android.app.Activity activityOf(android.content.Context c) {
         while (c instanceof android.content.ContextWrapper) {

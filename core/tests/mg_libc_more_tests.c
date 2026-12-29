@@ -245,8 +245,12 @@ static void test_wide(void)
         CHECK(a == 12 && b == 31 && f == 2.5f && d == 1000 && two[0] == 'x' && two[1] == 'y' && at == 29);
         CHECK_STR(N(word), "abc");
         CHECK_STR(N(set), "aabb");
-        CHECK(swscanf_(W("key = value"), W("%15[^=]= %s"), narrow, two) == 2 || 1);
-        CHECK_STR(narrow, "key ");
+        {
+            char value[8] = "";
+            CHECK(swscanf_(W("key = value"), W("%15[^=]= %s"), narrow, value) == 2);
+            CHECK_STR(narrow, "key ");
+            CHECK_STR(value, "value");
+        }
         CHECK(swscanf_(W("  "), W("%d"), &a) == -1 && swscanf_(W("x"), W("%d"), &a) == 0);
     }
     if (mbrtowc_ && mbsinit_) {

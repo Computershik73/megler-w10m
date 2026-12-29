@@ -73,6 +73,21 @@ public final class Manifest {
     /** The first of the app's split APKs among Native's APKs (mg_java.c FIRST_SPLIT_APK): the base is 0, framework-res 1. */
     private static final int FIRST_SPLIT_APK = 2;
 
+    /**
+     * The base manifest's android:isolatedSplits alone, of its first element: for the app's class loader, which a thread of its own makes while read() is at the rest
+     * (megler.AppRunner). It waits for no lock of read()'s.
+     */
+    static boolean isolatedAtOnce() {
+        if (sDone) return isolatedSplits;
+        try {
+            XmlBlock.Parser p = new XmlBlock(Native.readApkFile(0, "AndroidManifest.xml"), "AndroidManifest.xml").newParser();
+            int t;
+            while ((t = p.next()) != XmlPullParser.END_DOCUMENT) if (t == XmlPullParser.START_TAG) return p.getAttributeBooleanValue(NS, "isolatedSplits", false);
+        } catch (Exception e) { /* (one that cannot be read: read() says so) */ }
+        return false;
+    }
+    private static volatile boolean sDone;
+
     public static synchronized void read() {
         if (sRead) return;
         sRead = true;
@@ -91,6 +106,7 @@ public final class Manifest {
             if (m != null) parse(m, true);
         }
         sSplit = null;
+        sDone = true;
     }
 
     private static void parse(byte[] d, boolean split) {

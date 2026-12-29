@@ -3434,6 +3434,17 @@ void testExtendedExecution() {
     f = ee::Facts();
     f.held = ee::Kind::unconstrained;
     check(ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::none, "no one wants it any more: let go of");
+    // Windows suspends Megler all the same, and the suspension is held off with a session for saving data (holdOffSuspension).
+    f = ee::Facts();
+    f.work = true;
+    f.held = ee::Kind::saving;
+    f.visible = false;
+    check(!ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::none, "a suspension held off for Megler's own work, out of sight: kept as it is");
+    f.visible = true;
+    check(ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::unconstrained, "... shown again: changed for the unconstrained one, the suspension let go on");
+    f.visible = false;
+    f.work = false;
+    check(ee::plan(f).letGo && ee::plan(f).ask == ee::Kind::none, "... the work over: let go of, and Megler is suspended");
     f = ee::Facts();
     f.work = true;
     f.refused = true;

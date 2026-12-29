@@ -251,11 +251,18 @@ public final class Debug {
     public static long getKernelCmaUsageKb() { return 0L; }
     public static int getLoadedClassCount() { return 0; }
     public static void getMemInfo(long[] p0) {}
-    public static boolean getMemoryInfo(int p0, android.os.Debug.MemoryInfo p1) { return false; }
+    /* (Of this process; of another nothing is known.) */
+    public static boolean getMemoryInfo(int pid, android.os.Debug.MemoryInfo m) { if (pid != Process.myPid()) return false; getMemoryInfo(m); return true; }
     public static int getMethodTracingMode() { return 0; }
-    public static long getPss() { return 0L; }
-    public static long getPss(int p0, long[] p1, long[] p2) { return 0L; }
-    public static long getRss() { return 0L; }
+    /* (What the process has in memory, in KB, which it shares with nobody. An app that weighs itself was told it takes nothing.) */
+    public static long getPss() { MemoryInfo m = new MemoryInfo(); getMemoryInfo(m); return m.getTotalPss(); }
+    public static long getPss(int pid, long[] ussSwapPssRss, long[] memtrack) {
+        if (pid != Process.myPid()) return 0;
+        long pss = getPss();
+        if (ussSwapPssRss != null) { if (ussSwapPssRss.length > 0) ussSwapPssRss[0] = pss; if (ussSwapPssRss.length > 2) ussSwapPssRss[2] = pss; }
+        return pss;
+    }
+    public static long getRss() { return getPss(); }
     public static long getRss(int p0, long[] p1) { return 0L; }
     /** The collector's figures by their names ("art.gc.gc-count" and the like), each a number in text, or null for another name: performance libraries parse it. */
     public static String getRuntimeStat(String statName) { return dalvik.system.VMDebug.getRuntimeStat(statName); }

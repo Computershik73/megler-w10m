@@ -296,6 +296,7 @@ static void file_prime(sl_object *o)
 static MG_HOSTCB void file_thread(void *arg)
 {
     sl_object *o = (sl_object *)arg;
+    mg_thread_set_priority(NULL, 2);
     mg_lock_acquire(&o->file_lock);
     while (!o->file_dead && o->dec) {
         if (o->voice && o->play_state != 1 && o->file_primed && !o->file_ended && mg_voice_queued(o->voice) < FILE_BUFS) {
@@ -990,6 +991,7 @@ static MG_HOSTCB void recorder_thread(void *arg)
     const int samples = chunk * r->channels;
     i16 *heard = (i16 *)mg_alloc(sizeof(i16) * (size_t)samples);
     float *as_float = r->is_float ? (float *)mg_alloc(sizeof(float) * (size_t)samples) : NULL;
+    mg_thread_set_priority(NULL, 2);                       /* (as Android's threads for sound: ndk/mg_audio.c) */
     mg_lock_acquire(&r->lock);
     r->thread = mg_thread_self_id();
     for (;;) {

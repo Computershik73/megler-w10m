@@ -88,7 +88,8 @@ SRCS_CORE=$(find core/src -maxdepth 3 -name '*.c' ! -path 'core/src/host/darwin/
 # The tests megler_selftest runs; mg_tests_main.c is the command-line program's main.
 SRCS_TESTS=$(find core/tests -maxdepth 1 -name '*.c' ! -name 'mg_tests_main.c' | sort)
 SRCS_Z=$(find core/third_party/zlib -maxdepth 1 -name '*.c' ! -name 'gz*.c' | sort)
-SRCS_SYS=$(find core/src/host/darwin -name '*.c' | sort)
+# (malloc's packing is a library of its own, loaded before iOS's: below.)
+SRCS_SYS=$(find core/src/host/darwin -name '*.c' ! -name 'mg_darwin_malloc.c' | sort)
 SRCS_ASM=$(find core/src/host/darwin app/ios -name '*.S' | sort)
 SRCS_SHELL=$(find app/ios -name '*.m' | sort)
 FAIL=0
@@ -107,7 +108,16 @@ APP="$OUT/stage/Applications/Megler.app"
 rm -rf "$OUT/stage"
 mkdir -p "$APP/selftest/runtime" "$OUT/stage/DEBIAN"
 rm -f "$APP/Megler"
-"$CC" $LD_FLAGS -o "$APP/Megler" "${OBJS[@]}" \
+# iOS's malloc packed (core/src/host/darwin/mg_darwin_malloc.c) as a library, the first the program loads: its constructor
+# runs once libSystem is there and before UIKit's and the rest, whose first blocks would have iOS's malloc take its regions.
+# By its full name: an app of its own is a link to this program in another folder (MGSeparateApps.h).
+MALLOC_LIB=libmgmalloc.dylib
+if [ ! -f "$OUT/$MALLOC_LIB" ] || [ core/src/host/darwin/mg_darwin_malloc.c -nt "$OUT/$MALLOC_LIB" ] || [ tools/build-ios.sh -nt "$OUT/$MALLOC_LIB" ]; then
+  "$CC" $SYS_CFLAGS -O2 -g -DMG_MALLOC_LIBRARY=1 -dynamiclib -Wl,-dead_strip -install_name "/Applications/Megler.app/$MALLOC_LIB" \
+    -o "$OUT/$MALLOC_LIB" core/src/host/darwin/mg_darwin_malloc.c 2> "$OUT/$MALLOC_LIB.log" || { cat "$OUT/$MALLOC_LIB.log"; exit 1; }
+fi
+cp "$OUT/$MALLOC_LIB" "$APP/"
+"$CC" $LD_FLAGS -o "$APP/Megler" "$OUT/$MALLOC_LIB" "${OBJS[@]}" \
   -framework UIKit -framework Foundation -framework QuartzCore -framework CoreGraphics -framework OpenGLES \
   -framework AudioToolbox -framework AVFoundation -framework CoreText -framework ImageIO -framework MobileCoreServices -framework CoreLocation -framework MediaPlayer \
   -framework CoreMedia -framework CoreVideo -framework CoreMotion \
@@ -115,6 +125,8 @@ rm -f "$APP/Megler"
   | grep -v -e 'built for newer iOS version' -e 'built for iOS Simulator' -e 'building for iOS 6.0.0 is deprecated' -e '^ld: warning: *$' -e '^\s*$' || true
 [ -f "$APP/Megler" ] || { echo "link failed"; exit 1; }
 python3 tools/ios-check-imports.py "$APP/Megler" "$TC/nm"
+python3 tools/ios-check-imports.py "$APP/$MALLOC_LIB" "$TC/nm"
+"$LDID" -S "$APP/$MALLOC_LIB"
 "$LDID" -S"$ROOT/tools/ios.entitlements" "$APP/Megler"
 # The setuid helper that puts the apps Megler makes of APKs in /Applications (app/ios-helper/megler-helper.c).
 "$CC" $LD_FLAGS $ARMV7 -O1 -Wall -o "$APP/megler-helper" app/ios-helper/megler-helper.c 2>&1 | sed 's/ld: warning/\nld: warning/g' \

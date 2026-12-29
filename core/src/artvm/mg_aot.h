@@ -54,6 +54,13 @@ void mg_aot_plan_here(mg_aot_plan *out, char *said, size_t cap);
  * started"). An unfinished compile of another APK's counts as well.
  */
 bool mg_aot_stamp_cut(const char *text, size_t n);
+/* Whether it says that the app's base was compiled and its splits not all of them: "...; splits started", or as a start after it said so before ("...; the splits' compile ended unfinished"). */
+bool mg_aot_splits_left(const char *text, size_t n);
+/*
+ * A split's compile begins: how many times it began before and its process ended in it, noted in the file `path` with one more (which goes as the compile ends). One that
+ * ends every process it is compiled in is left out after two, and the splits after it are compiled.
+ */
+u32 mg_aot_split_begins(const char *path, u64 dex, const char *name);
 
 /* How heavy the app's compile is: as the app's DEX and profile say (full), quickened only (light), or none any more. */
 typedef enum { MG_AOT_FULL, MG_AOT_LIGHT, MG_AOT_NONE } mg_aot_level;

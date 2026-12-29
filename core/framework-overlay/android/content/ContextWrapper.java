@@ -10,6 +10,8 @@
 // suggestions' service and opens its screens as the current user.
 // And bindIsolatedService is passed on to the context it wraps (megler.ContextImpl: Chrome's renderers), where the original's
 // said false.
+// And one with no base context yet throws what Android's throws there, a NullPointerException, where the original's threw an
+// IllegalStateException.
 package android.content;
 
 import android.content.pm.ApplicationInfo;
@@ -29,7 +31,9 @@ public class ContextWrapper extends Context {
         mBase = base;
     }
     public Context getBaseContext() { return mBase; }
-    private Context b() { if (mBase == null) throw new IllegalStateException("ContextWrapper with no base context: " + getClass().getName()); return mBase; }
+    /** Whether it has its base context: one without answers nothing (megler.ContextImpl.getApplicationContext). */
+    public final boolean meglerAttached() { return mBase != null; }
+    private Context b() { if (mBase == null) throw new NullPointerException("ContextWrapper with no base context: " + getClass().getName()); return mBase; }
     @Override public AssetManager getAssets() { return b().getAssets(); }
     @Override public Resources getResources() { return b().getResources(); }
     @Override public PackageManager getPackageManager() { return b().getPackageManager(); }

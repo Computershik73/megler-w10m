@@ -36,6 +36,8 @@ i32 mg_fd_held_pwrite(void *held, const void *buf, u32 n, u64 offset);
 i32 mg_fd_held_pread(void *held, void *buf, u32 n, u64 offset);
 /* Whether two held files are one: the same open file, or files of the same guest path (another descriptor of it). */
 bool mg_fd_held_same(const void *a, const void *b);
+/* A number the two have in common where they are: to look at few of many. */
+u64 mg_fd_held_key(const void *held);
 void mg_fd_let_go(void *held);
 /*
  * A descriptor passed over a socket (SCM_RIGHTS, mg_net.c): mg_fd_ref holds its open file, whatever it is, apart from the

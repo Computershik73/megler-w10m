@@ -1,7 +1,7 @@
 """Talk to Apple Mobile Device Service (usbmuxd) on Windows.
 
     python ios-usbmux.py list            devices on USB
-    python ios-usbmux.py stdio PORT      pipe stdin/stdout to PORT on the device
+    python ios-usbmux.py stdio PORT [SERIAL]  pipe stdin/stdout to PORT on the device (the one of that serial number)
                                      (an ssh ProxyCommand)
 
 Windows' usbmuxd listens on 127.0.0.1:27015. WSL cannot reach the Windows
@@ -83,12 +83,12 @@ def connect(port, serial=None):
     return sock
 
 
-def stdio(port):
+def stdio(port, serial=None):
     import msvcrt
     import os
     msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
     msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
-    sock = connect(port)
+    sock = connect(port, serial)
 
     def up():
         try:
@@ -117,7 +117,7 @@ if __name__ == "__main__":
         for d in devices():
             print(d.get("DeviceID"), d.get("SerialNumber"), d.get("ProductID"))
     elif len(sys.argv) >= 3 and sys.argv[1] == "stdio":
-        stdio(int(sys.argv[2]))
+        stdio(int(sys.argv[2]), sys.argv[3] if len(sys.argv) > 3 else None)
     else:
         print(__doc__)
         sys.exit(2)

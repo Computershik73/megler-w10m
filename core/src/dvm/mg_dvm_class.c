@@ -447,10 +447,10 @@ static const char *pretty_type(const char *d, char *out, size_t n, size_t *k)
         if (*d) d++;
     } else if (*d) {
         for (i = 0; i < (int)MG_COUNT(prims); i++)
-            if (prims[i][0] == *d) *k += (size_t)snprintf(out + *k, *k < n ? n - *k : 0, "%s", prims[i] + 1);
+            if (prims[i][0] == *d) *k += mg_put(out + *k, *k < n ? n - *k : 0, "%s", prims[i] + 1);
         d++;
     }
-    for (; dims; dims--) *k += (size_t)snprintf(out + *k, *k < n ? n - *k : 0, "[]");
+    for (; dims; dims--) *k += mg_put(out + *k, *k < n ? n - *k : 0, "[]");
     if (*k >= n) *k = n - 1;
     out[*k] = 0;
     return d;
@@ -464,12 +464,12 @@ static void pretty_method(const mg_dvm_method *m, char *out, size_t n)
     bool first = true;
     out[0] = 0;
     if (ret) pretty_type(ret + 1, out, n, &k);
-    k += (size_t)snprintf(out + k, k < n ? n - k : 0, " ");
+    k += mg_put(out + k, k < n ? n - k : 0, " ");
     for (p = m->cls->name; *p && k + 1 < n; p++) out[k++] = *p == '/' ? '.' : *p;
-    k += (size_t)snprintf(out + k, k < n ? n - k : 0, ".%s(", m->name);
+    k += mg_put(out + k, k < n ? n - k : 0, ".%s(", m->name);
     if (k >= n) k = n - 1;
     for (p = m->sig + (m->sig[0] == '(' ? 1 : 0); *p && *p != ')';) {
-        if (!first) k += (size_t)snprintf(out + k, k < n ? n - k : 0, ", ");
+        if (!first) k += mg_put(out + k, k < n ? n - k : 0, ", ");
         if (k >= n) k = n - 1;
         first = false;
         p = pretty_type(p, out, n, &k);

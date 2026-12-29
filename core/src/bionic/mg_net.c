@@ -403,7 +403,7 @@ static void addr_text(const mg_sockaddr *a, char *out, size_t size)
     if (a->family == MG_AF_INET6) {
         size_t k = (size_t)snprintf(out, size, "[");
         int i;
-        for (i = 0; i < 16 && k + 6 < size; i += 2) k += (size_t)snprintf(out + k, size - k, "%s%x", i ? ":" : "", (unsigned)(a->addr[i] << 8 | a->addr[i + 1]));
+        for (i = 0; i < 16 && k + 6 < size; i += 2) k += mg_put(out + k, size - k, "%s%x", i ? ":" : "", (unsigned)(a->addr[i] << 8 | a->addr[i + 1]));
         snprintf(out + k, size - k, "]:%u", (unsigned)a->port);
     } else {
         snprintf(out, size, "%u.%u.%u.%u:%u", a->addr[0], a->addr[1], a->addr[2], a->addr[3], (unsigned)a->port);
@@ -562,7 +562,7 @@ static void hex_of(const u8 *p, u32 n, char *out, size_t size)
     u32 i;
     size_t k = 0;
     out[0] = 0;
-    for (i = 0; i < n && k + 3 < size; i++) k += (size_t)snprintf(out + k, size - k, "%02x", p[i]);
+    for (i = 0; i < n && k + 3 < size; i++) k += mg_put(out + k, size - k, "%02x", p[i]);
     if (!n) snprintf(out, size, "none");
 }
 

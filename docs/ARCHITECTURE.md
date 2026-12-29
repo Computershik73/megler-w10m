@@ -2846,10 +2846,11 @@ thread of its own in the multithreaded apartment while the core's call waits):
 
 | Android | Windows |
 |---|---|
-| whether the phone can scan | `WiFiAdapter.RequestAccessAsync` (the package's `wiFiControl`; nothing is shown to the user), the first adapter `FindAllAdaptersAsync` finds, and the Wi-Fi radio's state (Windows.Devices.Radios): on, off, refused, none |
+| whether the phone can scan | `WiFiAdapter.RequestAccessAsync` (the package's `wiFiControl`; nothing is shown to the user, but Windows 11 from 24H2 on asks them for the location, once for each app), the first adapter `FindAllAdaptersAsync` finds, and the Wi-Fi radio's state (Windows.Devices.Radios): on, off, refused, none |
 | a scan (`startScan`) | `ScanAsync`, waited for ten seconds at most, then the adapter's `NetworkReport`: its `Timestamp`, and each network's `Bssid`, `Ssid` (text, handed over as UTF-8), `NetworkRssiInDecibelMilliwatts`, `ChannelCenterFrequencyInKilohertz`, `SecuritySettings` (authentication and cipher), `PhyKind`, `NetworkKind` |
 | `ScanResult.timestamp` | the report's `Timestamp`, moved onto `elapsedRealtime`'s clock by the framework |
-| `getConnectionInfo`'s network | the adapter's connected profile (`GetConnectedProfileAsync`) where it is a Wi-Fi one: its SSID; the access point it is associated with as Windows' WLAN service says it (`WlanQueryInterface`'s current connection, wlanapi.dll found by name: BSSID, PHY, receive and transmit rates, channel), its signal, channel and security as the last scan heard that BSSID; where Windows does not say the association, the access point of that SSID the last scan heard with the connection's signal bars (the strongest such) and the adapter's speeds (`InboundMaxBitsPerSecond`, `OutboundMaxBitsPerSecond`); kept ten seconds |
+| `getConnectionInfo`'s network | the adapter's connected profile (`GetConnectedProfileAsync`) where it is a Wi-Fi one: its SSID; the access point it is associated with as Windows' WLAN service says it (`WlanQueryInterface`'s current connection, wlanapi.dll found by name: BSSID, PHY, receive and transmit rates, channel) or, where that refuses an app its handle (every phone's does, error 5), as the adapter's locality has it (`NetworkInformation.GetLanIdentifiers`: the BSSID); its signal, channel and security as Windows' report of its last scan has that BSSID (`NetworkReport`, no scan made for it), and where it does not, as a scan made behind the asker finds it, one for each connection; where Windows says no BSSID, the access point of that SSID with the connection's signal bars (the strongest such) and the adapter's speeds (`InboundMaxBitsPerSecond`, `OutboundMaxBitsPerSecond`); kept ten seconds. Looked for from the app's first word with its `WifiManager` (`isWifiEnabled`), to be there when it asks |
+| `getConnectionInfo`'s network, for an app without the location | the same without its name, BSSID and id (the framework leaves them out, as Android does). On Windows 11 from 24H2 on, which would ask the user for the location, and for a package without `wiFiControl`: the connection profile's signal bars, the adapter's speeds, and the channel where the WLAN service says it without the access point (`wlan_intf_opcode_realtime_connection_quality`) |
 
 The core asks for no scan sooner than three seconds after the last began; the
 framework answers the requests meanwhile with the scan under way or the next.
@@ -2862,7 +2863,9 @@ Windows took), then once a minute.
 `wiFiControl`, and so does an app's own package where the app holds the
 location (docs/PER-APP-PACKAGES.md): Android gives a scan's results only to an
 app that may have the location, and Google Play services in the app scans for
-it with the app's own capabilities.
+it with the app's own capabilities. And where it holds `ACCESS_WIFI_STATE`,
+which Android asks for the connection: Windows says its channel to no other
+package (issue #161).
 
 *Proven:* under qemu and on this PC, on a stand-in for the shell's Wi-Fi
 (`core/tests/mg_wifi_standin.c`: four networks, a UTF-8 name, a hidden one, an

@@ -1050,6 +1050,9 @@ i64 mg_mem_committed(const void *p, size_t size)
     i64 n = 0;
     return mem_runs(p, size, count_run, &n) ? n : -1;
 }
+/* (Windows charges what is committed, touched or not: pages given back are decommitted, and their next touch is a fault.) */
+bool mg_mem_touch_fills(void) { return false; }
+
 size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *user), void *user)
 {
     u8 *at = (u8 *)p, *end = at + size;
@@ -1113,6 +1116,14 @@ void *mg_mem_alloc(size_t size)
     places_await();
     return valloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 }
+
+void *mg_mem_alloc_paged(size_t size, const char *dir)
+{
+    (void)size;
+    (void)dir;
+    return NULL;
+}
+void mg_mem_paged_stats(u64 *bytes, u64 *in_memory) { *bytes = *in_memory = 0; }
 void *mg_mem_alloc_watched(size_t size)
 {
     places_await();
@@ -1336,6 +1347,11 @@ u64 mg_mem_available(void)
     return (u64)g_available_kb << 10;
 }
 
+/* (Windows ends an app by its own limit, or by a measure it does not say.) */
+static u64 (MG_HOSTCB *g_room_probe)(void);
+void mg_mem_set_room_probe(u64 (MG_HOSTCB *room)(void)) { g_room_probe = room; }
+u64 mg_mem_room(void) { return g_room_probe ? g_room_probe() : ~(u64)0; }
+
 u64 mg_mem_physical(void)
 {
     static volatile LONG asked;
@@ -1440,13 +1456,15 @@ struct mg_thread {
     DWORD id;
     /* Other threads using `self` right now (self_take): the thread, ending, closes it only once there are none. */
     volatile LONG users;
+    /* The handle it was stopped by last (mg_thread_suspend), one of those uses for as long as it is stopped: what mg_thread_resume lets it go by. */
+    HANDLE volatile stopped_by;
     /* An interruption under way (mg_thread_interrupt): what the thread was doing, to go back to. */
     volatile LONG interrupted;
     bool landed;                       /* it runs what it was sent to, `was` what it left: written and read by the thread alone */
     CONTEXT was;
 #if !defined(_M_ARM)
-    /* The alternate stack it was landed on, 0 where it was landed below where it was; and the TEB's words of its stack while
-       they say that one (interrupt_landing). */
+    /* The alternate stack it was landed on, 0 where it was landed below where it was (or the stack it is on there, where the TEB does not
+       name it); and the TEB's words of its stack while they say that one (interrupt_landing). */
     mg_addr landed_lo, landed_hi;
     mg_stack_told landed_was;
 #endif
@@ -1993,9 +2011,9 @@ static void fast_cores_ask(void)
                 if (cls > best) best = cls;
                 if (cls < worst) worst = cls;
                 if (used + 40 < sizeof(said))
-                    used += (size_t)snprintf(said + used, sizeof(said) - used, "%s%u class %u%s%s", used ? ", " : "",
-                                             (unsigned)buf[at + 14], (unsigned)cls, flags & 1 ? " parked" : "",
-                                             flags & 2 ? " allocated" : "");
+                    used += mg_put(said + used, sizeof(said) - used, "%s%u class %u%s%s", used ? ", " : "",
+                                   (unsigned)buf[at + 14], (unsigned)cls, flags & 1 ? " parked" : "",
+                                   flags & 2 ? " allocated" : "");
             }
             at += len;
         }
@@ -2166,15 +2184,15 @@ bool mg_host_core_clocks(char *out, size_t size)
             }
         }
         if (mhz)
-            at += (size_t)snprintf(out + at, size - at, "%score %lu %lu MHz (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
-                                   (unsigned long)cores[i].number, (unsigned long)mhz, (unsigned long)cores[i].current_mhz,
-                                   (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
-                                   (unsigned long)cores[i].current_idle_state);
+            at += mg_put(out + at, size - at, "%score %lu %lu MHz (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
+                         (unsigned long)cores[i].number, (unsigned long)mhz, (unsigned long)cores[i].current_mhz,
+                         (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
+                         (unsigned long)cores[i].current_idle_state);
         else
-            at += (size_t)snprintf(out + at, size - at, "%score %lu not measured (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
-                                   (unsigned long)cores[i].number, (unsigned long)cores[i].current_mhz,
-                                   (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
-                                   (unsigned long)cores[i].current_idle_state);
+            at += mg_put(out + at, size - at, "%score %lu not measured (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
+                         (unsigned long)cores[i].number, (unsigned long)cores[i].current_mhz,
+                         (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
+                         (unsigned long)cores[i].current_idle_state);
     }
     return true;
 }
@@ -2208,8 +2226,8 @@ static void fast_mask_ask(void)
     for (i = 0; i < n; i++)
         if (cores[i].max_mhz == best && cores[i].number < n) {
             g_fast_mask |= (DWORD_PTR)1 << cores[i].number;
-            used += (size_t)snprintf(said + used, used < sizeof(said) ? sizeof(said) - used : 0, "%s%lu", used ? ", " : "",
-                                     (unsigned long)cores[i].number);
+            used += mg_put(said + used, used < sizeof(said) ? sizeof(said) - used : 0, "%s%lu", used ? ", " : "",
+                           (unsigned long)cores[i].number);
         }
     g_any_mask = n >= sizeof(DWORD_PTR) * 8 ? ~(DWORD_PTR)0 : (((DWORD_PTR)1 << n) - 1);
     if (!g_fast_logical) g_fast_logical = g_fast_mask;
@@ -2398,9 +2416,9 @@ static void mask_text(DWORD_PTR mask, char *out, size_t size)
             continue;
         }
         for (j = i; j + 1 < sizeof(DWORD_PTR) * 8 && (mask >> (j + 1) & 1); j++) { }
-        if (j >= i + 2) at += (size_t)snprintf(out + at, size - at, "%s%lu-%lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
-        else if (j == i + 1) at += (size_t)snprintf(out + at, size - at, "%s%lu, %lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
-        else at += (size_t)snprintf(out + at, size - at, "%s%lu", at ? ", " : "", (unsigned long)i);
+        if (j >= i + 2) at += mg_put(out + at, size - at, "%s%lu-%lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
+        else if (j == i + 1) at += mg_put(out + at, size - at, "%s%lu, %lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
+        else at += mg_put(out + at, size - at, "%s%lu", at ? ", " : "", (unsigned long)i);
         i = j + 1;
     }
 }
@@ -2511,18 +2529,18 @@ bool mg_host_power_state(char *out, size_t size)
     memset(&ps, 0, sizeof(ps));
     if (status && status(&ps)) {
         /* (BatteryFlag: 8 charging, 128 no battery, 255 not known.) */
-        if (ps.flag != 255 && (ps.flag & 128)) at += (size_t)snprintf(out + at, size - at, "no battery");
-        else if (ps.percent <= 100) at += (size_t)snprintf(out + at, size - at, "battery %u %%", (unsigned)ps.percent);
-        else at += (size_t)snprintf(out + at, size - at, "battery not known");
-        if (ps.flag != 255 && (ps.flag & 8)) at += (size_t)snprintf(out + at, size - at, ", charging");
-        if (ps.ac == 1) at += (size_t)snprintf(out + at, size - at, ", on the charger");
-        else if (ps.ac == 0) at += (size_t)snprintf(out + at, size - at, ", not on the charger");
-        at += (size_t)snprintf(out + at, size - at, ", battery saver %s", ps.saver & 1 ? "on" : "off");
+        if (ps.flag != 255 && (ps.flag & 128)) at += mg_put(out + at, size - at, "no battery");
+        else if (ps.percent <= 100) at += mg_put(out + at, size - at, "battery %u %%", (unsigned)ps.percent);
+        else at += mg_put(out + at, size - at, "battery not known");
+        if (ps.flag != 255 && (ps.flag & 8)) at += mg_put(out + at, size - at, ", charging");
+        if (ps.ac == 1) at += mg_put(out + at, size - at, ", on the charger");
+        else if (ps.ac == 0) at += mg_put(out + at, size - at, ", not on the charger");
+        at += mg_put(out + at, size - at, ", battery saver %s", ps.saver & 1 ? "on" : "off");
     }
     if (at < size && parked_now(&parked)) {
         char which[96];
         mask_text(parked, which, sizeof(which));
-        at += (size_t)snprintf(out + at, size - at, "%sparked now: %s", at ? "; " : "", parked ? which : "none");
+        at += mg_put(out + at, size - at, "%sparked now: %s", at ? "; " : "", parked ? which : "none");
     }
     return at > 0;
 }
@@ -2562,7 +2580,7 @@ bool mg_host_core_busy(char *out, size_t size)
             const LONGLONG idle = now[i].idle.QuadPart - before[i].idle.QuadPart;
             const LONGLONG all = (now[i].kernel.QuadPart - before[i].kernel.QuadPart) + (now[i].user.QuadPart - before[i].user.QuadPart);
             const double busy = all > 0 ? 100.0 * (double)(all - idle) / (double)all : 0.0;
-            at += (size_t)snprintf(out + at, size - at, "%score %lu %.0f %%", i ? ", " : "", (unsigned long)i, busy < 0 ? 0.0 : busy);
+            at += mg_put(out + at, size - at, "%score %lu %.0f %%", i ? ", " : "", (unsigned long)i, busy < 0 ? 0.0 : busy);
         }
     }
     memcpy(before, now, sizeof(now[0]) * n);
@@ -3188,9 +3206,34 @@ bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags)
     return true;
 }
 
+#if !defined(_M_ARM)
+/* The stretch of accessible memory around an address of the calling thread's stack, no more than STACK_AROUND of it below. */
+#define STACK_AROUND ((mg_addr)1 << 20)
+static void stack_around(mg_addr at, mg_addr *lo, mg_addr *hi)
+{
+    MEMORY_BASIC_INFORMATION m;
+    mg_addr p, from = 0;
+    *lo = *hi = 0;
+    if (!VirtualQuery((void *)at, &m, sizeof(m)) || m.State != MEM_COMMIT) return;
+    *hi = (mg_addr)m.BaseAddress + m.RegionSize;
+    p = (mg_addr)m.AllocationBase;
+    if (at - p > STACK_AROUND) p = (at - STACK_AROUND) & ~(mg_addr)4095;
+    while (p <= at && VirtualQuery((void *)p, &m, sizeof(m)) && m.RegionSize) {
+        const bool ours = m.State == MEM_COMMIT && !(m.Protect & (PAGE_GUARD | PAGE_NOACCESS));
+        if (!ours) from = 0;
+        else if (!from) from = p;
+        p = (mg_addr)m.BaseAddress + m.RegionSize;
+    }
+    *lo = from ? from : at & ~(mg_addr)4095;
+}
+#endif
+
 static void interrupt_landing(mg_thread *t)
 {
     ULONG_PTR arg = (ULONG_PTR)t;
+#if !defined(_M_ARM)
+    const NT_TIB *const tib = (const NT_TIB *)NtCurrentTeb();
+#endif
     /* The patcher's word for a register (mg_guest_scratch_where): the thread may have been stopped in the middle of a piece
        of island that keeps one there, and what it runs here may use the word too. */
     void *scratch = scratch_word();
@@ -3209,6 +3252,14 @@ static void interrupt_landing(mg_thread *t)
      * the handler of the exception tells it the thread's own again. (Not on a phone, whose RtlRaiseException has its room
      * in its frame.)
      */
+    /*
+     * And where it was landed below where it was, on a stack the TEB does not name: in a signal's handler run inside a system call
+     * that a library makes by itself (Go's, on a goroutine's stack), the TEB says the stack the core makes such calls on
+     * (x86/mg_patch_x86.c), and the handler is on the thread's alternate one. The probe went down from the first's end, into its
+     * guard page: WhatsApp on a PC, in one start of some.
+     */
+    if (!t->landed_hi && ((mg_addr)&arg < (mg_addr)tib->StackLimit || (mg_addr)&arg >= (mg_addr)tib->StackBase))
+        stack_around((mg_addr)&arg, &t->landed_lo, &t->landed_hi);
     if (t->landed_hi) mg_thread_stack_tell((void *)t->landed_lo, (void *)t->landed_lo, (void *)t->landed_hi, &t->landed_was);
 #endif
     RaiseException(EXCEPTION_MEGLER_RESUME, 0, 1, &arg);
@@ -3806,7 +3857,10 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     LONGLONG from;
     memset(out, 0, sizeof(*out));
     if (!t || t->id == GetCurrentThreadId()) return false;
-    /* Given back once it has stopped (or not): stopped, it cannot end, and its handle stays until mg_thread_resume. */
+    /*
+     * Given back by mg_thread_resume, or here where it could not be stopped. (It was here in either case until 2026-12-29, for a thread that is stopped does not end, and
+     * mg_thread_resume took it again: of one stopped on its way out, `self` already gone and close_own_handle waiting for this very use, it got none, and the thread stood for good.)
+     */
     h = self_take(t);
     if (!h) return false;
     /* (Held up from here, its stop asked, to mg_thread_resume: mg_thread_held_up.) */
@@ -3863,7 +3917,8 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
         InterlockedExchangeAdd(&g_stop_retries, tries);
         while (tries > most && InterlockedCompareExchange(&g_stop_most, tries, most) != most) most = g_stop_most;
     }
-    self_give(t);
+    /* (The same for each that has it stopped at once: `self` is one handle as long as the thread runs, and is not closed while there is a use of it.) */
+    t->stopped_by = h;
     /* (Where Windows was asked where it stopped the thread, and said: stopped_context on x64 and ARM64.) */
     out->kernel = -1;
 #if (defined(_M_X64) || defined(_M_ARM64)) && ASK_WHERE_STOPPED
@@ -3887,6 +3942,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     out->flags = ctx.EFlags;
 #else
     ResumeThread(h);
+    self_give(t);
     return false;
 #endif
     out->n = context_regs(&ctx, out->r);
@@ -3916,7 +3972,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 
 void mg_thread_resume(mg_thread *t)
 {
-    HANDLE h = t ? self_take(t) : NULL;
+    HANDLE h = t ? t->stopped_by : NULL;
     if (h) {
         const LONGLONG from = t->stop_from;
         ResumeThread(h);
@@ -4133,6 +4189,14 @@ bool mg_lock_try(mg_lock *l)
     if (!TryAcquireSRWLockExclusive((PSRWLOCK)&l->srw)) return false;
     l->owner = me;
     if (me) me->locks_held++;
+    return true;
+}
+bool mg_lock_acquire_by(mg_lock *l, u64 deadline)
+{
+    while (!mg_lock_try(l)) {
+        if (mg_time_monotonic_ns() >= deadline) return false;
+        mg_sleep_ns(50000ull);
+    }
     return true;
 }
 
@@ -4902,7 +4966,9 @@ static void note_exception(const EXCEPTION_POINTERS *ep, const char *what)
 
 /*
  * Who was on the way to here, by what the stack holds that looks like a way
- * back into a module: not an unwinding, but it names the callers. One line.
+ * back into a module: not an unwinding, but it names the callers. The app's
+ * own code, which Windows knows no module for, as addresses, by which the
+ * lines "ld: <library> at <address>" name it. One line.
  */
 static void note_callers(mg_addr sp, const char *what)
 {
@@ -4912,20 +4978,26 @@ static void note_callers(mg_addr sp, const char *what)
     size_t n;
     int found = 0;
     mg_thread_stack_bounds(&lo, &hi);
-    sp &= ~(mg_addr)3;
+    sp &= ~(mg_addr)(sizeof(mg_addr) - 1);
     if (sp < (mg_addr)lo || sp >= (mg_addr)hi) return;
     snprintf(line, sizeof(line), "host: %s, on the stack:", what);
     n = strlen(line);
-    for (at = sp; at + 4 <= (mg_addr)hi && at < sp + 16384 && found < 24 && n + 60 < sizeof(line); at += 4) {
-        mg_addr word = *(const u32 *)at;
+    for (at = sp; at + sizeof(mg_addr) <= (mg_addr)hi && at < sp + 16384 && found < 24 && n + 60 < sizeof(line); at += sizeof(mg_addr)) {
+        mg_addr word = *(const mg_addr *)at;
 #if defined(_M_ARM)
         /* A way back into Thumb code is odd. */
         if (!(word & 1)) continue;
         word &= ~(mg_addr)1;
 #endif
         if (word < 0x10000 || word == last) continue;
-        if (!mg_host_module_at(word, module, sizeof(module), &base) || word == base) continue;
-        snprintf(line + n, sizeof(line) - n, " %s+0x%x", module, (unsigned)(word - base));
+        if (mg_host_module_at(word, module, sizeof(module), &base)) {
+            if (word == base) continue;
+            snprintf(line + n, sizeof(line) - n, " %s+0x%x", module, (unsigned)(word - base));
+        } else if (g_interrupt_in_guest && g_interrupt_in_guest(word)) {
+            snprintf(line + n, sizeof(line) - n, " %p", (void *)word);
+        } else {
+            continue;
+        }
         n = strlen(line);
         last = word;
         found++;
@@ -5108,11 +5180,23 @@ void mg_host_exception_counts(u32 out[MG_EXC_KINDS])
 /* Set in a copy the fork probe makes (mg_host_fork_win32.c): no guest code runs there, and its exceptions are its own. */
 extern volatile LONG mg_host_probe_copy;
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+/* The core's tests under AddressSanitizer: what it notes of each eight bytes lies in 16 TB from here, given room by its own handler, after this one, as it is touched. */
+extern uintptr_t __asan_shadow_memory_dynamic_address;
+#define ASAN_OWN(er) ((er)->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && (er)->NumberParameters >= 2 && \
+                      (er)->ExceptionInformation[1] - __asan_shadow_memory_dynamic_address < ((ULONG_PTR)1 << 44))
+#endif
+#endif
+#if !defined(ASAN_OWN)
+#define ASAN_OWN(er) 0
+#endif
+
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
 {
     mg_fault f;
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    if (mg_host_probe_copy) return EXCEPTION_CONTINUE_SEARCH;
+    if (mg_host_probe_copy || ASAN_OWN(er)) return EXCEPTION_CONTINUE_SEARCH;
     {
         const DWORD c = er->ExceptionCode;
         InterlockedIncrement(&g_exceptions[c == EXCEPTION_ACCESS_VIOLATION || c == EXCEPTION_IN_PAGE_ERROR ? MG_EXC_ACCESS
@@ -5293,6 +5377,16 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
         if (!g_interrupt_in_guest || !g_interrupt_in_guest(MG_ARCH_ARM32 ? (mg_addr)(DWORD_PTR)er->ExceptionAddress & ~(mg_addr)1
                                                                              : (mg_addr)(DWORD_PTR)er->ExceptionAddress)) {
             note_exception(ep, "passed on");
+            /* (The heap found corrupt, STATUS_HEAP_CORRUPTION: Windows ends the process next, and whose code gave it the block is
+               all that is left to say. Issue #160 took a test app of its own to find it.) */
+            if (er->ExceptionCode == 0xC0000374u)
+#if defined(_M_ARM) || defined(_M_ARM64)
+                note_callers((mg_addr)ep->ContextRecord->Sp, "the heap was found corrupt");
+#elif defined(_M_X64)
+                note_callers((mg_addr)ep->ContextRecord->Rsp, "the heap was found corrupt");
+#else
+                note_callers((mg_addr)ep->ContextRecord->Esp, "the heap was found corrupt");
+#endif
             return EXCEPTION_CONTINUE_SEARCH;
         }
         break;
@@ -8923,7 +9017,7 @@ static void dl_missing_imports(const wchar_t *name, char *out, size_t cap)
         if (!m) {
             DWORD e = GetLastError();
             if (listed++ < 8 && o < cap)
-                o += (size_t)snprintf(out + o, cap - o, "%s%s (error %lu)", o ? ", " : "; this process cannot have ", dll, (unsigned long)e);
+                o += mg_put(out + o, cap - o, "%s%s (error %lu)", o ? ", " : "; this process cannot have ", dll, (unsigned long)e);
             continue;
         }
         /* Its functions asked for by name (OriginalFirstThunk's list, else FirstThunk's), each looked for in what loaded. */
@@ -8939,7 +9033,7 @@ static void dl_missing_imports(const wchar_t *name, char *out, size_t cap)
             if (im->pe64 ? (hi & 0x80000000u) : (lo & 0x80000000u)) continue;          /* asked for by ordinal */
             dl_read_string(f, dl_file_at(im, lo + 2), fn, sizeof(fn));
             if (fn[0] && !GetProcAddress(m, fn) && listed++ < 8 && o < cap)
-                o += (size_t)snprintf(out + o, cap - o, "%s%s!%s", o ? ", " : "; this process cannot have ", dll, fn);
+                o += mg_put(out + o, cap - o, "%s%s!%s", o ? ", " : "; this process cannot have ", dll, fn);
         }
         FreeLibrary(m);
     }
@@ -9490,7 +9584,7 @@ bool mg_host_probe_breakpoints(char *out, size_t size)
                 one[1] = 0;
                 RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 3, one);
             } else if (used + 4 < sizeof(list)) {
-                used += (size_t)snprintf(list + used, sizeof(list) - used, "%s%d", used ? " " : "", k);
+                used += mg_put(list + used, sizeof(list) - used, "%s%d", used ? " " : "", k);
             }
         }
         snprintf(out + n, size - n, "The slots that stop a thread: %s (of %d in the context; the loader uses %d).", used ? list : "none",
@@ -9544,7 +9638,7 @@ static LONG bp_check(void)
         }
         if (!code) code = g_bp_code;
         if (!gap) lead++;
-        if (used + 4 < sizeof(list)) used += (size_t)snprintf(list + used, sizeof(list) - used, "%s%ld", used ? " " : "", (long)k);
+        if (used + 4 < sizeof(list)) used += mg_put(list + used, sizeof(list) - used, "%s%ld", used ? " " : "", (long)k);
     }
     RemoveVectoredExceptionHandler(handler);
     if (lead) {

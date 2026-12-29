@@ -198,8 +198,11 @@ static const struct {
      * location from them for it (its network location) -- an app needs no Wi-Fi permission of its own for that: Transit, which
      * asks Google Play services for the location, names neither ACCESS_WIFI_STATE nor CHANGE_WIFI_STATE. The background
      * location alone gives no scans, as on Android. NEARBY_WIFI_DEVICES is Android 13's way to the same results without the
-     * location.
+     * location. ACCESS_WIFI_STATE is what Android asks for the connection (WifiManager.getConnectionInfo): its channel, its signal
+     * and its rates, without its name; Windows says the channel only to a package with wiFiControl (XStreaming, issue #161). It
+     * gives no scans: megler.Wifi refuses them without the location, whatever the package may.
      */
+    { "android.permission.ACCESS_WIFI_STATE", MG_APPX_CAP_WIFI },
     { "android.permission.ACCESS_FINE_LOCATION", MG_APPX_CAP_LOCATION | MG_APPX_CAP_WIFI },
     { "android.permission.ACCESS_COARSE_LOCATION", MG_APPX_CAP_LOCATION | MG_APPX_CAP_WIFI },
     { "android.permission.ACCESS_BACKGROUND_LOCATION", MG_APPX_CAP_LOCATION },

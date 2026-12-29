@@ -1784,13 +1784,13 @@ void mg_dvm_jit_explain(mg_dvm_method *m, char *out, size_t size)
     }
     /* What it hands back, the opcodes most often in its code first. */
     if (exits && at < size) {
-        at += (size_t)snprintf(out + at, size - at, "; %u instructions handed back:", (unsigned)exits);
+        at += mg_put(out + at, size - at, "; %u instructions handed back:", (unsigned)exits);
         for (k = 0; k < 5 && at + 40 < size; k++) {
             u32 best = 0, op;
             for (op = 1; op < 256; op++)
                 if (by_op[op] > by_op[best]) best = op;
             if (!by_op[best]) break;
-            at += (size_t)snprintf(out + at, size - at, "%s %s x%u", k ? "," : "", mg_dvm_insn_name((u16)best), (unsigned)by_op[best]);
+            at += mg_put(out + at, size - at, "%s %s x%u", k ? "," : "", mg_dvm_insn_name((u16)best), (unsigned)by_op[best]);
             by_op[best] = 0;
         }
     }

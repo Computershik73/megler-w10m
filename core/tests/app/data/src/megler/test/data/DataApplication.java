@@ -10,7 +10,8 @@ package megler.test.data;
  * "activity-thread-bound-application"); and its mInitialApplication,
  * currentApplication() and mAllApplications, which have no Application yet there on Android (Mir Pay's protection checks
  * the field is null before it puts its own Application in it), and getSystemContext(), which is there all along
- * (Main's step "activity-thread-application").
+ * (Main's step "activity-thread-application"). And before that, before it has its base context: what the base context says is the
+ * application's context, as Google's library of feature modules asks for Yandex Browser there (the same step).
  */
 public class DataApplication extends android.app.Application {
     /** What the thread found while onCreate ran. */
@@ -22,9 +23,25 @@ public class DataApplication extends android.app.Application {
     static volatile Object packageInfoInAttach;
     /** What ActivityThread said of the process's Application in attachBaseContext. */
     static volatile String applicationInAttach = "not run";
+    /** What getApplicationContext gave, and what this Application did when asked something, before it had its base context. */
+    static volatile String contextBeforeAttach = "not run";
 
     @Override
     protected void attachBaseContext(android.content.Context base) {
+        // (Nothing on Android, whose callers then keep to the context they have; never an Application that has no context itself.)
+        try {
+            android.content.Context c = base.getApplicationContext();
+            contextBeforeAttach = c == null || c.getPackageManager() != null ? "usable" : "no package manager";
+        } catch (Throwable e) {
+            contextBeforeAttach = String.valueOf(e);
+        }
+        try {
+            contextBeforeAttach += ", " + getPackageName();
+        } catch (NullPointerException e) {
+            contextBeforeAttach += ", NullPointerException";
+        } catch (Throwable e) {
+            contextBeforeAttach += ", " + e;
+        }
         super.attachBaseContext(base);
         try {
             Class<?> at = Class.forName("android.app.ActivityThread");

@@ -37,6 +37,18 @@ static void budgets_flag(const char *rest, void *user)
         mg_thread_budgets(normal, below, above, period);
 }
 
+#if defined(__QNXNTO__)
+/* clock-ahead-<hours> (mg_time_ahead): the app sees a clock that many hours ahead, and does what it does once a day; the phone's own is left alone. For a diagnosis. */
+static void clock_flag(const char *rest, void *user)
+{
+    const long hours = strtol(rest, NULL, 10);
+    (void)user;
+    if (hours <= 0 || hours > 24 * 60) return;
+    mg_time_ahead((i64)hours * 3600 * 1000000000);
+    mg_info("run: the app's clock is %ld hours ahead of the phone's (the flag clock-ahead-%ld)", hours, hours);
+}
+#endif
+
 static megler_run_config g_config;
 static char *g_apk_path;
 /* The app's splits as one list, what megler_run_config gave in a folder and as paths (g_config.split_apks points here). */
@@ -154,11 +166,13 @@ void mg_run_ended(int status, const char *reason)
     mg_info("run: the app has ended (status %d%s%s)", status, reason ? ", " : "", reason ? reason : "");
     /* (A fault of a thread that runs on as the process ends after a clean exit is then no crash of the app's: mg_core.h.) */
     if (status == 0 && !reason) mg_core_app_ended_cleanly();
+    if (status && reason) mg_apart_faulted();
     /* An app that ended for want of addresses is started again at once, its next run another than this one was: mg_apart.h. */
     if (status && reason && !mg_run_restart_wanted() && mg_apart_starts_again()) mg_run_restart_asked("Google Play services to be in a process of their own");
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
     /* (Last: a thread that faulted holding a lock this needs stops here, its end told.) */
-    if (status) mg_ld_records_doubted();
+    /* (Nor a copy of the process: one TikTok Lite made ended so on the BlackBerry Leap, out of the first's sight, and the next start looked through the WebView's library anew, 12 s.) */
+    if (status && mg_proc_slot() <= 0) mg_ld_records_doubted();
 }
 
 /* ------------------------------------------------------ the battery (mg_run.h) */
@@ -807,16 +821,21 @@ static bool said_in(const char *path, const char *text)
     return is;
 }
 
+/* One of Google's own apps, where a Google account is signed in to: the Play Store, Gmail. */
+static bool googles_own(const char *package) { return package && (!strncmp(package, "com.google.", 11) || !strcmp(package, "com.android.vending")); }
+
 /*
  * Whether Google's own Play services have registered this device already (their check-in's answer, the Android ID, is in their
  * Checkin preferences) and a Google account is signed in: then nothing at an app's start waits for their boot work (mg_java.c,
- * gms_boot_hold). A first sign-in waits for the check-in.
+ * gms_boot_hold). A first sign-in waits for the check-in. It is made in one of Google's own apps, as a rule: any other needs the
+ * registration alone. (Without an account every app had all of that work beside its own first seconds, at each of its starts: TikTok Lite's first
+ * film came 3 s later on a BlackBerry Leap.)
  */
-bool mg_run_services_settled(const char *storage_dir)
+bool mg_run_services_settled(const char *storage_dir, const char *package)
 {
     char *checkin = mg_sprintf("%s/services/data/com.google.android.gms/shared_prefs/Checkin.xml", storage_dir);
     char *accounts = mg_sprintf("%s/services/data/accounts/accounts.json", storage_dir);
-    const bool is = !g_services_microg && said_in(checkin, "android_id") && said_in(accounts, "\"com.google\"");
+    const bool is = !g_services_microg && said_in(checkin, "android_id") && (!googles_own(package) || said_in(accounts, "\"com.google\""));
     free(checkin);
     free(accounts);
     return is;
@@ -857,7 +876,7 @@ bool mg_run_services_boot_due(const char *storage_dir, const char *gms_apk, cons
     last = strtoll(text, &end, 10);
     /* (A clock set back since: due, as one that was never told.) */
     if (last > 0 && end && *end == ' ' && now >= last && note && !strcmp(end + 1, note))
-        due = now - last >= (!strncmp(package, "com.google.", 11) || !strcmp(package, "com.android.vending") ? BOOT_EVERY_S : BOOT_ANY_S);
+        due = now - last >= (googles_own(package) ? BOOT_EVERY_S : BOOT_ANY_S);
     free(said);
     free(note);
     free(path);
@@ -1444,6 +1463,7 @@ bool mg_run_start(const megler_run_config *config)
     g_config.apk_path = g_apk_path;
     g_config.gms_apk_path = config->gms_apk_path ? mg_strdup(config->gms_apk_path) : NULL;
     g_config.code_dir = config->code_dir && config->code_dir[0] ? mg_strdup(config->code_dir) : NULL;
+    g_config.package_version = config->package_version && config->package_version[0] ? mg_strdup(config->package_version) : NULL;
     g_config.gms_splits_dir = config->gms_apk_path && config->gms_splits_dir && config->gms_splits_dir[0] ? mg_strdup(config->gms_splits_dir) : NULL;
     g_config.gms_package = config->gms_package && config->gms_package[0] ? mg_strdup(config->gms_package) : NULL;
     /*
@@ -1520,7 +1540,7 @@ bool mg_run_start(const megler_run_config *config)
         char names[3000];      /* (an app may have scores of splits: TikTok Lite 48 has some forty) */
         size_t at = 0;
         names[0] = 0;
-        for (i = 0; i < info.nsplits && at + 4 < sizeof(names); i++) at += (size_t)snprintf(names + at, sizeof(names) - at, "%s%s", i ? ", " : "", info.splits[i]);
+        for (i = 0; i < info.nsplits && at + 4 < sizeof(names); i++) at += mg_put(names + at, sizeof(names) - at, "%s%s", i ? ", " : "", info.splits[i]);
         mg_info("run: the app is in %d APKs, its base and the split%s %s", g_config.split_count + 1, g_config.split_count == 1 ? "" : "s", names);
     }
 
@@ -1569,6 +1589,9 @@ bool mg_run_start(const megler_run_config *config)
     if (mg_compile_only()) mg_thread_base_here();
     else if (mg_flag("no-thread-budgets")) mg_thread_budgets(0, 0, 0, 0);
     else mg_flags_each("thread-budgets-", budgets_flag, NULL);
+#if defined(__QNXNTO__)
+    mg_flags_each("clock-ahead-", clock_flag, NULL);
+#endif
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
     /*
      * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB

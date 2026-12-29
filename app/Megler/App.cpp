@@ -33,6 +33,7 @@
 #include "shell/LogMirror.h"
 #include "shell/PicturesDiag.h"
 #include "shell/Platform.h"
+#include "shell/WindowShape.h"
 #include "shell/Report.h"
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
@@ -157,43 +158,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         } catch (const hresult_error&) {
         }
 
-        Suspending([this](auto&&, SuspendingEventArgs const& e) {
-            shellLog::write("app: suspending");
-            suspended_ = true;
-            // (From now until it resumes Megler's waits do not count the time: shell/ExtendedExecution.h, Stopwatch.)
-            extendedExecution::setSuspended(true);
-            soundSaid("as the app is suspended");
-            session::setSuspended(true);
-            if (shell_) shell_->suspending();
-            // Windows freezes the app as it is: a database lock it held would keep the other apps' Play services waiting
-            // until it came back (YouTube, suspended 16 s after its start with one, had every other app told "database is
-            // locked" for three hours: a user's Lumia 950, 696). From here until the app resumes none of its threads begins
-            // to read or write a database, and those in the middle of it are waited for. Windows says when this handler is
-            // to be done (some five seconds from now on a phone), and may end an app that is not: the databases get what is
-            // left of that once three seconds are kept for the rest of the handler (the files' second and the logs), no
-            // less than the second they had before and no more than two, and half of it where Windows gives under two.
-            long long leftMs = 5000;
-            try {
-                leftMs = std::chrono::duration_cast<std::chrono::milliseconds>(e.SuspendingOperation().Deadline() - winrt::clock::now()).count();
-            } catch (const hresult_error&) {
-            }
-            long long databasesMs = leftMs - 3000;
-            if (databasesMs > 2000) databasesMs = 2000;
-            if (databasesMs < 1000) databasesMs = leftMs >= 2000 ? 1000 : leftMs / 2;
-            if (databasesMs < 0) databasesMs = 0;
-            shellLog::write(format("app: Windows gives %lld ms to suspend in, %d of them for the databases' locks", leftMs, int(databasesMs)));
-            if (!megler_settle_databases(int(databasesMs))) shellLog::write("app: suspended with a database still locked");
-            // And what the app wrote into its files' shared mappings, to the files: Windows may end it while it is suspended.
-            if (platform::isXbox()) shellLog::write("app: settling shared files for suspension");
-            megler_settle_files();
-            if (platform::isXbox()) shellLog::write("app: trimming graphics for suspension");
-            session::trimGraphicsForSuspend();
-            shellLog::flush();
-            // (And the log's copy in the shared folder, for Save All Logs: Windows may end the app while it is suspended.)
-            logMirror::now();
-            // (And the log where a diagnosis over USB asked for it: shell/PicturesDiag.h.)
-            picturesDiag::exportNow();
-        });
+        Suspending([this](auto&&, SuspendingEventArgs const& e) { suspending(e.SuspendingOperation()); });
         Resuming([this](auto&&, auto&&) {
             shellLog::write("app: resuming");
             goesOn();
@@ -250,6 +215,67 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         } catch (const hresult_error& e) {
             shellLog::write("app: the background's events are not there: " + narrow(e.message()));
         }
+    }
+
+    /// Windows suspends the app: at once, or, where Megler is to be kept running and Windows gives it more time yet
+    /// (shell/ExtendedExecution.h, holdOffSuspension), once that is over. The UI thread.
+    winrt::fire_and_forget suspending(SuspendingOperation operation) {
+        shellLog::write("app: suspending");
+        using extendedExecution::Kind;
+        if (extendedExecution::held() == Kind::none || extendedExecution::visible() ||
+            files::exists(platform::localStateDirectory() + L"\\flags\\no-suspend-extension")) {
+            suspendNow(operation, false);
+            co_return;
+        }
+        const auto deferral = operation.GetDeferral();
+        winrt::apartment_context ui;
+        const auto goesOn = std::make_shared<winrt::handle>(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        extendedExecution::holdOffSuspension([goesOn] { SetEvent(goesOn->get()); });
+        co_await winrt::resume_on_signal(goesOn->get());
+        co_await ui;
+        // (Shown again meanwhile, it is not suspended at all.)
+        if (extendedExecution::visible()) shellLog::write("app: shown again before it was suspended");
+        else suspendNow(operation, true);
+        deferral.Complete();
+    }
+
+    void suspendNow(SuspendingOperation const& operation, bool heldOff) {
+        suspended_ = true;
+        // (From now until it resumes Megler's waits do not count the time: shell/ExtendedExecution.h, Stopwatch.)
+        extendedExecution::setSuspended(true);
+        soundSaid("as the app is suspended");
+        session::setSuspended(true);
+        if (shell_) shell_->suspending();
+        // Windows freezes the app as it is: a database lock it held would keep the other apps' Play services waiting
+        // until it came back (YouTube, suspended 16 s after its start with one, had every other app told "database is
+        // locked" for three hours: a user's Lumia 950, 696). From here until the app resumes none of its threads begins
+        // to read or write a database, and those in the middle of it are waited for. Windows says when this handler is
+        // to be done (some five seconds from now on a phone), and may end an app that is not: the databases get what is
+        // left of that once three seconds are kept for the rest of the handler (the files' second and the logs), no
+        // less than the second they had before and no more than two, and half of it where Windows gives under two.
+        long long leftMs = 5000;
+        try {
+            leftMs = std::chrono::duration_cast<std::chrono::milliseconds>(operation.Deadline() - winrt::clock::now()).count();
+        } catch (const hresult_error&) {
+        }
+        // (Held off, the time it named is over: a session taken back leaves an app some seconds too.)
+        if (heldOff && leftMs < 4000) leftMs = 4000;
+        long long databasesMs = leftMs - 3000;
+        if (databasesMs > 2000) databasesMs = 2000;
+        if (databasesMs < 1000) databasesMs = leftMs >= 2000 ? 1000 : leftMs / 2;
+        if (databasesMs < 0) databasesMs = 0;
+        shellLog::write(format("app: Windows gives %lld ms to suspend in, %d of them for the databases' locks", leftMs, int(databasesMs)));
+        if (!megler_settle_databases(int(databasesMs))) shellLog::write("app: suspended with a database still locked");
+        // And what the app wrote into its files' shared mappings, to the files: Windows may end it while it is suspended.
+        if (platform::isXbox()) shellLog::write("app: settling shared files for suspension");
+        megler_settle_files();
+        if (platform::isXbox()) shellLog::write("app: trimming graphics for suspension");
+        session::trimGraphicsForSuspend();
+        shellLog::flush();
+        // (And the log's copy in the shared folder, for Save All Logs: Windows may end the app while it is suspended.)
+        logMirror::now();
+        // (And the log where a diagnosis over USB asked for it: shell/PicturesDiag.h.)
+        picturesDiag::exportNow();
     }
 
     /// Windows lets the process it had suspended run again: what Suspending above held back goes on. Any thread.
@@ -360,6 +386,23 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         }
     }
 
+    /// Once, and again after the setting changes. Windows does not resize a window before it is shown.
+    static void sizeNewWindow() {
+        if (platform::isMobile() || platform::isXbox()) return;
+        const bool wide = settings::get(settings::windowShape, "") != "portrait";
+        const winrt::hstring shape = wide ? L"landscape" : L"portrait";
+        // Not settings.ini: an app's package reads Megler's there too.
+        auto kept = winrt::Windows::Storage::ApplicationData::Current().LocalSettings().Values();
+        const auto last = kept.TryLookup(L"windowSized");
+        // (No text: a Megler before the setting, which made windows portrait.)
+        if (last && winrt::unbox_value_or<winrt::hstring>(last, L"portrait") == shape) return;
+        const auto size = wide ? windowShape::landscape() : windowShape::portrait();
+        const bool sized = winrt::Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().TryResizeView(size);
+        shellLog::write(format("app: the window is given its shape, %.0fx%.0f DIPs: %s", double(size.Width), double(size.Height),
+                               sized ? "done" : "Windows would not"));
+        if (sized) kept.Insert(L"windowSized", winrt::box_value(shape));
+    }
+
     /// The window shown: Windows takes the splash screen away at the first frame after this. Then what the start leaves
     /// for after it: the copies of the package's Google APKs, on a thread of their own (Library::afterStart).
     void activate() {
@@ -369,6 +412,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             return;
         }
         startStep("showing the window", [] { Window::Current().Activate(); });
+        startStep("sizing a new window", [] { sizeNewWindow(); });
         startup::shown();
         try {
             Library::instance().afterStart();
@@ -408,16 +452,27 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         }
     }
 
-    // The flag copy-system-dlls: the phone's ntdll.dll and KERNELBASE.dll
-    // copied into LocalState, to be read on the PC with a disassembler --
-    // what an address of theirs in a crash report is, which no public
-    // symbols say for the phone's build.
+    // The flag copy-system-dlls: system files of the phone's copied into
+    // LocalState, to be read on the PC with a disassembler -- what an
+    // address of theirs in a crash report is, which no public symbols say
+    // for the phone's build, or why Windows does what it does. Which ones
+    // the flag file's text says, by their names in System32; with none,
+    // ntdll.dll and KERNELBASE.dll.
     static void copySystemDlls() {
         const std::wstring local = platform::localStateDirectory();
-        if (!files::exists(local + L"\\flags\\copy-system-dlls")) return;
-        for (const wchar_t* name : {L"ntdll.dll", L"KERNELBASE.dll"}) {
-            const bool ok = files::copy(std::wstring(L"C:\\Windows\\System32\\") + name, local + L"\\" + name);
-            shellLog::write(std::string("flags: copy-system-dlls: ") + narrow(name) + (ok ? " copied" : " could not be copied"));
+        std::string named;
+        if (!files::read(local + L"\\flags\\copy-system-dlls", named)) return;
+        std::vector<std::string> names(1);
+        for (const char c : named) {
+            // (A name alone, no path.)
+            if (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '-') names.back() += c;
+            else if (!names.back().empty()) names.emplace_back();
+        }
+        if (names.back().empty()) names.pop_back();
+        if (names.empty()) names = {"ntdll.dll", "KERNELBASE.dll"};
+        for (const std::string& name : names) {
+            const bool ok = files::copy(L"C:\\Windows\\System32\\" + widen(name), local + L"\\" + widen(name));
+            shellLog::write("flags: copy-system-dlls: " + name + (ok ? " copied" : " could not be copied"));
         }
     }
 
@@ -476,14 +531,17 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             // (the player takes the whole display back: ui/AppShell.cpp).
             view.SetDesiredBoundsMode(ApplicationViewBoundsMode::UseVisible);
             if (!platform::isMobile() && (!platform::isXbox() || platform::asXbox())) {
-                // On a desktop (the x64 build) open phone-shaped. (An Xbox shows an app on the whole television, at 960 by 540
-                // of its pixels, whatever it asks; a PC's Megler under the flag as-xbox opens its window so.)
+                // (An Xbox shows an app on the whole television, at 960 by 540 of its pixels, whatever it asks; a PC's Megler
+                // under the flag as-xbox opens its window so.)
                 using winrt::Windows::UI::ViewManagement::ApplicationViewWindowingMode;
-                const winrt::Windows::Foundation::Size size = platform::asXbox() ? winrt::Windows::Foundation::Size(960, 540)
-                                                                                 : winrt::Windows::Foundation::Size(400, 760);
-                view.PreferredLaunchViewSize(size);
-                view.PreferredLaunchWindowingMode(ApplicationViewWindowingMode::PreferredLaunchViewSize);
-                view.TryResizeView(size);
+                if (platform::asXbox()) {
+                    const winrt::Windows::Foundation::Size size(960, 540);
+                    view.PreferredLaunchViewSize(size);
+                    view.PreferredLaunchWindowingMode(ApplicationViewWindowingMode::PreferredLaunchViewSize);
+                    view.TryResizeView(size);
+                } else {
+                    view.PreferredLaunchWindowingMode(ApplicationViewWindowingMode::Auto);
+                }
             }
         });
 

@@ -1119,7 +1119,12 @@ static u8 *meta_chunk_new(void)
         g_meta_chunks = grown;
         g_meta_chunks_cap = cap;
     }
-    c = (u8 *)mg_mem_alloc_fit(META_CHUNK, false);
+    /*
+     * (Behind a file first, where the host can and has no swap, mg_mem_alloc_paged: the records of methods, fields and names
+     * are made once and most are never looked at again. The flag tables-in-memory: not so.)
+     */
+    c = megler_data_dir()[0] && !mg_flag("tables-in-memory") ? (u8 *)mg_mem_alloc_paged(META_CHUNK, megler_data_dir()) : NULL;
+    if (!c) c = (u8 *)mg_mem_alloc_fit(META_CHUNK, false);
     if (!c) {
         fitted = false;
         c = (u8 *)mg_mem_alloc(META_CHUNK);

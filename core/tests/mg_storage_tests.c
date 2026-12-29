@@ -932,11 +932,13 @@ static void test_clear_services_data(const char *data)
     CHECK(mg_path_mkdirs(p) && mg_path_mkdirs(dir));
     free(p);
     p = mg_sprintf("%s/accounts.json", dir);
-    CHECK(!mg_run_services_settled(data));
-    CHECK(mg_file_write_all(mark, "s android_id 123\n", 17) && !mg_run_services_settled(data));
-    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.example\"}]}", 39) && !mg_run_services_settled(data));
-    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.google\"}]}", 38) && mg_run_services_settled(data));
-    CHECK(mg_file_write_all(mark, "s digest x\n", 11) && !mg_run_services_settled(data));
+    CHECK(!mg_run_services_settled(data, "com.android.vending") && !mg_run_services_settled(data, "com.example.app"));
+    /* (Registered, and no account yet: Google's own apps wait for them, where one signs in; the others do not.) */
+    CHECK(mg_file_write_all(mark, "s android_id 123\n", 17) && !mg_run_services_settled(data, "com.android.vending") && !mg_run_services_settled(data, "com.google.android.gm"));
+    CHECK(mg_run_services_settled(data, "com.example.app"));
+    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.example\"}]}", 39) && !mg_run_services_settled(data, "com.android.vending") && mg_run_services_settled(data, "com.example.app"));
+    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.google\"}]}", 38) && mg_run_services_settled(data, "com.android.vending") && mg_run_services_settled(data, "com.example.app"));
+    CHECK(mg_file_write_all(mark, "s digest x\n", 11) && !mg_run_services_settled(data, "com.android.vending") && !mg_run_services_settled(data, "com.example.app"));
     CHECK(mg_path_remove(p, NULL) && mg_path_remove(mark, NULL));
     free(p);
     free(dir);

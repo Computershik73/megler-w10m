@@ -550,9 +550,10 @@ public final class MicroG {
      * four or five megabytes each, whatever they hold: 116 MB of addresses and memory in Chrome's process for an index of 56
      * KB (HP Elite x3, 0.1.0.802), half of what Chrome lacked in Speedometer. Only the Google app's search reads it, and there
      * it is started; in every other app's process its services are not there (a binding fails, a start is not made), unless
-     * the app has the flag gms-icing (the owner's choice, 2026-11-25).
+     * the app has the flag gms-icing (the owner's choice, 2026-11-25). Nor in their own app's where that was started for a
+     * sign-in, in a process of few addresses (megler.Services, find; AppRunner.signingIn).
      */
-    private static boolean icingRefused(Intent intent, String service) {
+    static boolean icingRefused(Intent intent, String service) {
         final String prefix = "com.google.android.gms.icing.";
         String action = intent.getAction(), app;
         if (!(action != null && action.startsWith(prefix)) && !(service != null && service.startsWith(prefix))) return false;

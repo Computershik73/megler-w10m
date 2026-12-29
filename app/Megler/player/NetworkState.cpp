@@ -38,6 +38,28 @@ Profile profileOf(const ConnectionProfile& p) {
     return out;
 }
 
+/// The profiles Windows has connected, for the log: each one's interface by its number at IANA (71 Wi-Fi, 243 and 244 cellular, 6 Ethernet, 23 and 131 a VPN's), what
+/// Windows takes it for, how far it reaches and what it costs; the Internet's first. No names.
+std::string connected() {
+    std::string out;
+    const auto one = [&out](const ConnectionProfile& p, const char* which) {
+        const Profile q = profileOf(p);
+        if (!q.present || q.level <= 0) return;
+        unsigned type = 0;
+        try {
+            if (const auto a = p.NetworkAdapter()) type = unsigned(a.IanaInterfaceType());
+        } catch (const winrt::hresult_error&) {
+        }
+        out += format("%s%s type %u%s%s, level %d, cost %d", out.empty() ? "" : "; ", which, type, q.wlan ? " wlan" : "", q.wwan ? " wwan" : "", q.level, q.cost);
+    };
+    try {
+        one(NetworkInformation::GetInternetConnectionProfile(), "the Internet's");
+        for (const ConnectionProfile& p : NetworkInformation::GetConnectionProfiles()) one(p, "one of");
+    } catch (const winrt::hresult_error&) {
+    }
+    return out.empty() ? "none" : out;
+}
+
 /// tell() one at a time: two of Windows' events at once would tell the core in either order.
 std::mutex gTellMutex;
 std::string gSaid;
@@ -114,6 +136,7 @@ void tell() {
     gSaid = said;
     megler_set_network(&n);
     shellLog::write("network: " + said);
+    if (n.access != MEGLER_NETWORK_NONE && n.transport != MEGLER_NETWORK_WIFI) shellLog::write("network: the profiles Windows has connected: " + connected());
 }
 
 void watch() {

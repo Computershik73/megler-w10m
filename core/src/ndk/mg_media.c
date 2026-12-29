@@ -389,11 +389,11 @@ static const char *g_AMediaFormat_toString(g_format *f)
     if (!f) return "null";
     line[0] = 0;
     for (e = f->first; e && n + 80 < sizeof(line); e = e->next) {
-        if (e->type == 'i') n += (size_t)snprintf(line + n, sizeof(line) - n, "%s%s: int32(%d)", n ? ", " : "", e->key, (int)e->i);
-        else if (e->type == 'l') n += (size_t)snprintf(line + n, sizeof(line) - n, "%s%s: int64(%lld)", n ? ", " : "", e->key, (long long)e->l);
-        else if (e->type == 'f') n += (size_t)snprintf(line + n, sizeof(line) - n, "%s%s: float(%g)", n ? ", " : "", e->key, (double)e->f);
-        else if (e->type == 's') n += (size_t)snprintf(line + n, sizeof(line) - n, "%s%s: string(%.60s)", n ? ", " : "", e->key, e->s);
-        else n += (size_t)snprintf(line + n, sizeof(line) - n, "%s%s: data", n ? ", " : "", e->key);
+        if (e->type == 'i') n += mg_put(line + n, sizeof(line) - n, "%s%s: int32(%d)", n ? ", " : "", e->key, (int)e->i);
+        else if (e->type == 'l') n += mg_put(line + n, sizeof(line) - n, "%s%s: int64(%lld)", n ? ", " : "", e->key, (long long)e->l);
+        else if (e->type == 'f') n += mg_put(line + n, sizeof(line) - n, "%s%s: float(%g)", n ? ", " : "", e->key, (double)e->f);
+        else if (e->type == 's') n += mg_put(line + n, sizeof(line) - n, "%s%s: string(%.60s)", n ? ", " : "", e->key, e->s);
+        else n += mg_put(line + n, sizeof(line) - n, "%s%s: data", n ? ", " : "", e->key);
     }
     free(f->text);
     f->text = mg_strdup(line);

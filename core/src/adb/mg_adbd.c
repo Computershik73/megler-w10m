@@ -999,7 +999,7 @@ char *adb_path_join(const char *cwd, const char *path)
             out[n] = 0;
             continue;
         }
-        n += (size_t)snprintf(out + n, cap - n, "/%s", part);
+        n += mg_put(out + n, cap - n, "/%s", part);
     }
     if (!n) snprintf(out, cap, "/");
     free(whole);

@@ -396,7 +396,41 @@ public class AudioManager {
     public void unregisterAudioDeviceCallback(AudioDeviceCallback cb) { megler.AudioOutput.unregister(cb); }
     public void registerAudioPlaybackCallback(AudioPlaybackCallback cb, android.os.Handler h) {}
     public void unregisterAudioPlaybackCallback(AudioPlaybackCallback cb) {}
-    public void dispatchMediaKeyEvent(android.view.KeyEvent e) {}
+    public void dispatchMediaKeyEvent(android.view.KeyEvent e) { players().sendMediaButtonEvent(e, false); }
+    /*
+     * What a player of before Android 5 has for a headset's buttons and the lock screen, a receiver and a RemoteControlClient: Android makes a media
+     * session of them (MediaSessionLegacyHelper), whose state, song and picture the phone's own controls show, and whose keys go to the receiver.
+     * All of it did nothing, and RemoteControlClient.editMetadata gave null: Google's sample for it, which many players took as it is
+     * (RemoteControlClientCompat), throws at that, and Pandora 5.0 ended with its first song (a user's log of 0.1.0.1029).
+     */
+    private static android.media.session.MediaSessionLegacyHelper players() { return android.media.session.MediaSessionLegacyHelper.getHelper(android.app.ActivityThread.currentApplication()); }
+    /** The broadcast a receiver named by its class gets its keys with. (Without FLAG_IMMUTABLE, which Android 12 and later put here: an immutable one takes no extras, so no key.) */
+    private static android.app.PendingIntent buttonsOf(android.content.ComponentName receiver) {
+        if (receiver == null) return null;
+        final android.content.Context c = android.app.ActivityThread.currentApplication();
+        if (!receiver.getPackageName().equals(c.getPackageName())) {
+            android.util.Log.e("AudioManager", "registerMediaButtonEventReceiver() error: receiver and context package names don't match");
+            return null;
+        }
+        return android.app.PendingIntent.getBroadcast(c, 0, new android.content.Intent(android.content.Intent.ACTION_MEDIA_BUTTON).setComponent(receiver), 0);
+    }
+    @Deprecated public void registerMediaButtonEventReceiver(android.content.ComponentName receiver) {
+        final android.app.PendingIntent pi = buttonsOf(receiver);
+        if (pi != null) registerMediaButtonIntent(pi, receiver);
+    }
+    @Deprecated public void registerMediaButtonEventReceiver(android.app.PendingIntent receiver) { if (receiver != null) registerMediaButtonIntent(receiver, null); }
+    public void registerMediaButtonIntent(android.app.PendingIntent pi, android.content.ComponentName receiver) {
+        if (pi == null) android.util.Log.e("AudioManager", "Cannot call registerMediaButtonIntent() with a null parameter");
+        else players().addMediaButtonListener(pi, receiver, android.app.ActivityThread.currentApplication());
+    }
+    @Deprecated public void unregisterMediaButtonEventReceiver(android.content.ComponentName receiver) {
+        final android.app.PendingIntent pi = buttonsOf(receiver);
+        if (pi != null) unregisterMediaButtonIntent(pi);
+    }
+    @Deprecated public void unregisterMediaButtonEventReceiver(android.app.PendingIntent receiver) { if (receiver != null) unregisterMediaButtonIntent(receiver); }
+    public void unregisterMediaButtonIntent(android.app.PendingIntent pi) { players().removeMediaButtonListener(pi); }
+    @Deprecated public void registerRemoteControlClient(RemoteControlClient client) { if (client != null && client.getRcMediaIntent() != null) client.registerWithSession(players()); }
+    @Deprecated public void unregisterRemoteControlClient(RemoteControlClient client) { if (client != null && client.getRcMediaIntent() != null) client.unregisterWithSession(players()); }
     public String getParameters(String keys) { return ""; }
     public void setParameters(String kv) {}
     public String getProperty(String k) { return PROPERTY_OUTPUT_SAMPLE_RATE.equals(k) ? "44100" : PROPERTY_OUTPUT_FRAMES_PER_BUFFER.equals(k) ? "512" : null; }
@@ -770,11 +804,7 @@ public class AudioManager {
     public int registerAudioPolicy(android.media.audiopolicy.AudioPolicy p0) { return 0; }
     public void registerAudioPortUpdateListener(android.media.AudioManager.OnAudioPortUpdateListener p0) {}
     public void registerAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0, android.os.Handler p1) {}
-    public void registerMediaButtonEventReceiver(android.app.PendingIntent p0) {}
-    public void registerMediaButtonEventReceiver(android.content.ComponentName p0) {}
-    public void registerMediaButtonIntent(android.app.PendingIntent p0, android.content.ComponentName p1) {}
     public void registerMuteAwaitConnectionCallback(java.util.concurrent.Executor p0, android.media.AudioManager.MuteAwaitConnectionCallback p1) {}
-    public void registerRemoteControlClient(android.media.RemoteControlClient p0) {}
     public boolean registerRemoteController(android.media.RemoteController p0) { return false; }
     public void registerVolumeGroupCallback(java.util.concurrent.Executor p0, android.media.AudioManager.VolumeGroupCallback p1) {}
     public void reloadAudioSettings() {}
@@ -856,11 +886,7 @@ public class AudioManager {
     public void unregisterAudioPolicyAsync(android.media.audiopolicy.AudioPolicy p0) {}
     public void unregisterAudioPortUpdateListener(android.media.AudioManager.OnAudioPortUpdateListener p0) {}
     public void unregisterAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0) {}
-    public void unregisterMediaButtonEventReceiver(android.app.PendingIntent p0) {}
-    public void unregisterMediaButtonEventReceiver(android.content.ComponentName p0) {}
-    public void unregisterMediaButtonIntent(android.app.PendingIntent p0) {}
     public void unregisterMuteAwaitConnectionCallback(android.media.AudioManager.MuteAwaitConnectionCallback p0) {}
-    public void unregisterRemoteControlClient(android.media.RemoteControlClient p0) {}
     public void unregisterRemoteController(android.media.RemoteController p0) {}
     public void unregisterVolumeGroupCallback(android.media.AudioManager.VolumeGroupCallback p0) {}
     public void waitForAudioHandlerBarrier() {}

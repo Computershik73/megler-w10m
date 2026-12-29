@@ -113,9 +113,15 @@ MG_HOSTAPI i64 mg_mem_touched_from(const void *lo, const void *hi);
  * What an allocator done with memory gives back (madvise's MADV_DONTNEED): the committed pages of [p, p + size) that are
  * readable and writable are decommitted, each run told to `fn` first; pages of any other access are left. The bytes given
  * back. Windows says each page's access; POSIX does not, and takes all of it for readable and writable, as an allocator's
- * memory is when it gives it back.
+ * memory is when it gives it back. Without `fn` (where mg_mem_touch_fills): given back with the pages' access as it was,
+ * zero at their next touch, nobody told of it; 0 where the host would not.
  */
 MG_HOSTAPI size_t mg_mem_discard(void *p, size_t size, void (MG_HOSTCB *fn)(u8 *at, size_t n, void *user), void *user);
+/*
+ * Whether the host's memory comes page by page as it is touched, costs nothing before, and goes back with its addresses
+ * open (mg_mem_discard without `fn`): then nothing of it need be closed until its first touch, with a fault to open it.
+ */
+MG_HOSTAPI bool mg_mem_touch_fills(void);
 /*
  * Called with memory the system itself is about to write into (a file's or a socket's bytes read into a buffer the app
  * gave): the layer above commits pages of it that it gave back (bionic/mg_libc_mem.c, madvise), which the system would
@@ -159,6 +165,17 @@ MG_HOSTAPI void *mg_mem_alloc_watched(size_t size);
  * not walked): the caller makes it as before. Released with mg_mem_release.
  */
 MG_HOSTAPI void *mg_mem_alloc_fit(size_t size, bool watched);
+/*
+ * mg_mem_alloc's memory, zero to begin with, behind a file of the process's own in the folder `dir`, whose name is gone as
+ * soon as it is made (so its room on the disk is given back however the process ends): the system writes such pages out
+ * where memory runs short, and reads them back when they are next used. For what is made once, lasts, and is seldom looked
+ * at: iOS has no swap, so anonymous memory stays in memory for good there (host/mg_host_darwin.c). NULL on a host whose
+ * system does that for any memory, or that was not tried on (Windows, POSIX), and where the file could not be made or grown:
+ * the caller makes it as before. Released with mg_mem_release (its part of the file stays).
+ */
+MG_HOSTAPI void *mg_mem_alloc_paged(size_t size, const char *dir);
+/* How much of it there is, in bytes, and how much of that is in memory now. */
+MG_HOSTAPI void mg_mem_paged_stats(u64 *bytes, u64 *in_memory);
 /* For the tests: the free stretches looked at only within [lo, hi), on any host (NULL, NULL: the whole space, a 32-bit host's alone), and those known forgotten. */
 MG_HOSTAPI void mg_mem_fit_window(void *lo, void *hi);
 /* Why the host's last call on this thread failed, as the host numbers it (GetLastError, errno): for the log. */
@@ -283,6 +300,14 @@ MG_HOSTAPI u64 mg_mem_available(void);
  */
 MG_HOSTAPI u64 mg_mem_physical(void);
 MG_HOSTAPI void mg_mem_set_available_probe(u64 (MG_HOSTCB *available)(void));
+/*
+ * How much more memory may be taken before the system ends an app for want of it, where all programs share the machine's and the
+ * system does that by a mark of its own: BlackBerry 10's home screen, with less than 150 MB of the phone's available, whoever took
+ * them. ~0 where no such thing is known, and the app's own limit is all there is (mg_mem_limit). One question to the system, some
+ * tens of microseconds. A test may set what it says.
+ */
+MG_HOSTAPI u64 mg_mem_room(void);
+MG_HOSTAPI void mg_mem_set_room_probe(u64 (MG_HOSTCB *room)(void));
 /* The page faults the process has taken so far, the soft and the hard together; 0 where the host does not say. */
 MG_HOSTAPI u64 mg_mem_page_faults(void);
 /*
@@ -346,6 +371,47 @@ MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
 MG_HOSTAPI bool mg_thread_set_priority_of_app(mg_thread *t, int level);
 #else
 #define mg_thread_set_priority_of_app(t, level) mg_thread_set_priority(t, level)
+#endif
+/*
+ * The caller begins to wait for something `owner` holds, and its wait is over: where the host's priorities are strict (QNX), what holds it has the waiter's priority
+ * meanwhile, if that is above normal, and so has what the holder waits for itself. One wait of a thread's at a time. Nothing elsewhere.
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_thread_waits_for(mg_thread *owner);
+/* And for `t` beside it, one of several of which any may do what the caller waits for (the threads of a pool); till mg_thread_waits_over, which is for all of them. */
+MG_HOSTAPI void mg_thread_waits_for_too(mg_thread *t);
+MG_HOSTAPI void mg_thread_waits_over(void);
+MG_HOSTAPI bool mg_thread_can_lend(void);          /* whether the caller's priority is above normal */
+/*
+ * The caller stops all other threads of the runtime's, a collector's pause, and lets them go on: above every one of the app's in between, for all of them wait for it. And one it
+ * waits for, that runs yet: above them too, till all go on.
+ */
+MG_HOSTAPI void mg_thread_stops_others(bool begins);
+MG_HOSTAPI void mg_thread_hurry(mg_thread *t);
+/* This thread before every other of the app's from `begins` to its end, for what they all wait for: the process copied with the layer's locks in its hands (bionic/mg_proc.c). */
+MG_HOSTAPI void mg_thread_before_all(bool begins);
+#else
+#define mg_thread_waits_for(owner) ((void)(owner))
+#define mg_thread_waits_for_too(t) ((void)(t))
+#define mg_thread_waits_over() ((void)0)
+#define mg_thread_can_lend() false
+#define mg_thread_stops_others(begins) ((void)(begins))
+#define mg_thread_before_all(begins) ((void)(begins))
+#define mg_thread_hurry(t) ((void)(t))
+#endif
+/*
+ * What the thread of an id (mg_thread_self_id on it) does now, in words: waiting and for what, ready and not given a processor, running, and at what priority. For a line that
+ * says why something came late. False, and nothing, where the host cannot tell of a running thread's (all but QNX).
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI bool mg_thread_doing(u32 id, char *out, size_t size);
+MG_HOSTAPI u32 mg_thread_number(const mg_thread *t);        /* its mg_thread_self_id */
+/* The same of every thread whose name has what thread `id`'s has from its last '-' on ("AOutle2-V0": all the "-V0" there are), a line of the log each: the others of a player's. */
+MG_HOSTAPI void mg_threads_doing_beside(u32 id);
+#else
+#define mg_thread_doing(id, out, size) ((void)(id), (out)[0] = 0, false)
+#define mg_thread_number(t) ((void)(t), 0u)
+#define mg_threads_doing_beside(id) ((void)(id))
 #endif
 /* The name the system's own tools show a thread by (QNX: pidin, the kernel's trace); NULL for the caller. Nothing elsewhere. */
 MG_HOSTAPI void mg_thread_told(mg_thread *t, const char *name);
@@ -527,6 +593,7 @@ MG_HOSTAPI bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out);
  * without a word, and its record stays.
  */
 MG_HOSTAPI bool mg_thread_there(mg_thread *t);
+/* One of these for each mg_thread_suspend that said true, and none else: the thread's record is kept from ending, and from being freed, from the one to the other. */
 MG_HOSTAPI void mg_thread_resume(mg_thread *t);
 /*
  * Where another thread that runs, or is ready to, is: its pc and sp, for the processor's profile, without stopping it. 2 one that runs, on
@@ -678,14 +745,28 @@ typedef struct mg_cond { void *cv; } mg_cond;         /* CONDITION_VARIABLE */
 #else
 typedef struct mg_lock { pthread_mutex_t m; const mg_thread *volatile owner; const char *name; } mg_lock;
 typedef struct mg_cond { pthread_cond_t c; bool monotonic; } mg_cond;
-#define MG_LOCK_INIT { PTHREAD_MUTEX_INITIALIZER, 0, 0 }
-#define MG_LOCK_NAMED(n) { PTHREAD_MUTEX_INITIALIZER, 0, n }
+/*
+ * iOS's own mutex is a fair one: let go of, it is handed to the thread that has waited longest, and a thread that comes for it
+ * meanwhile waits behind them though nobody runs with it -- each taking of a lock several threads want is a switch of threads.
+ * Twelve threads at one took it 53,000 times a second on the iPad 2 with 51,000 switches, a first-fit one -- whoever is there
+ * first has it, as elsewhere -- 332,000 times with 800; and the Java heap's lock in Play Store was so, 25,000 switches a
+ * second. This is Apple's PTHREAD_FIRSTFIT_MUTEX_INITIALIZER, there since iOS 5, which its public headers leave out.
+ */
+#if defined(__APPLE__)
+#define MG_MUTEX_INIT { 0x32AAABA3, { 0 } }
+#else
+#define MG_MUTEX_INIT PTHREAD_MUTEX_INITIALIZER
+#endif
+#define MG_LOCK_INIT { MG_MUTEX_INIT, 0, 0 }
+#define MG_LOCK_NAMED(n) { MG_MUTEX_INIT, 0, n }
 #define MG_COND_INIT { PTHREAD_COND_INITIALIZER, false }
 #endif
 
 MG_HOSTAPI void mg_lock_init(mg_lock *l);
 MG_HOSTAPI void mg_lock_acquire(mg_lock *l);
 MG_HOSTAPI bool mg_lock_try(mg_lock *l);
+/* Waited for until `deadline` (mg_time_monotonic_ns): false when it was not to be had by then. On QNX in the lock's own queue, by the thread's priority. */
+MG_HOSTAPI bool mg_lock_acquire_by(mg_lock *l, u64 deadline);
 MG_HOSTAPI void mg_lock_release(mg_lock *l);
 MG_HOSTAPI void mg_cond_init(mg_cond *c);
 MG_HOSTAPI void mg_cond_wait(mg_cond *c, mg_lock *l);
@@ -799,6 +880,16 @@ MG_HOSTAPI void mg_tls_set_ending(u32 key, void *value);
 /* What the C runtime's malloc takes its blocks from, in words for the log: on Windows its heap's kind ("the segment heap",
    "the NT heap"), read from the heap's own header. */
 MG_HOSTAPI const char *mg_heap_kind(void);
+/*
+ * Called every ten seconds: what that heap keeps of the system's memory and has not needed since goes back, by halves; `all`,
+ * whatever it does not need now (the app is out of sight). How it stands in words, "" where the host's heap sees to that
+ * itself (everywhere but on QNX).
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_heap_look_after(bool all, char *out, size_t size);
+#else
+#define mg_heap_look_after(all, out, size) ((void)(all), (void)((out)[0] = 0))
+#endif
 
 /* ------------------------------------------------- the guest thread pointer
  *
@@ -984,6 +1075,10 @@ MG_HOSTAPI u64 mg_time_monotonic_ns(void);
 MG_HOSTAPI u64 mg_time_ticks(void);
 MG_HOSTAPI u64 mg_ticks_ns(u64 ticks);
 MG_HOSTAPI u64 mg_time_realtime_ns(void);         /* since the Unix epoch */
+/* The wall clock that far ahead of the phone's for this process from now on: what an app does once a day is seen when it is wanted (the flag clock-ahead-<hours>; QNX). */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_time_ahead(i64 ns);
+#endif
 /* Offset of local time from UTC in seconds at `unix_seconds`, and whether DST is on. */
 MG_HOSTAPI i32 mg_time_utc_offset(i64 unix_seconds, bool *dst);
 
@@ -1169,6 +1264,12 @@ MG_HOSTAPI void *mg_file_map_code(const char *path, size_t *size);
  */
 MG_HOSTAPI bool mg_view_holds_file(const void *base);
 
+/* What the layer holds back of small writes, for a moment, into their files (QNX alone holds any): before the process ends. */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_files_settle(void);
+#else
+#define mg_files_settle() ((void)0)
+#endif
 MG_HOSTAPI bool mg_path_stat(const char *path, mg_stat *st, int *err);
 MG_HOSTAPI bool mg_path_mkdir(const char *path, int *err);
 MG_HOSTAPI bool mg_path_mkdirs(const char *path);
@@ -1209,6 +1310,8 @@ typedef struct mg_call_cost {
     u64 ns;
 } mg_call_cost;
 MG_HOSTAPI void mg_host_call_costs(mg_call_cost out[MG_CALLS]);
+/* The files opened most since it was last asked, by folder and ending, `most` of them in words. */
+MG_HOSTAPI void mg_host_opened_most(char *out, size_t size, int most);
 /* And what the memory's calls cost, those of the host's own (Windows; zeros elsewhere): count and time alone. */
 enum {
     MG_MEMORY_ASKED,       /* what is at an address (VirtualQuery) */
