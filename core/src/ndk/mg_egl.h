@@ -177,6 +177,8 @@ void mg_egl_webview_own_display(bool on);
 void mg_egl_mesa_said(const char *line);
 /* What Mesa's core calls for a reserve of addresses when an allocation of its found no room (mg_egl.c; fd_kmt.c). */
 int mg_egl_mesa_reserve_for(unsigned long long bytes);
+/* And what ANGLE calls where Direct3D had no memory for something: 1 where there is room now, and it is asked for again. */
+int MG_HOSTCB mg_egl_angle_no_room(unsigned long long bytes);
 u32 mg_egl_lost(void);
 #if !MG_MOBILE_GRAPHICS
 /* EGL attribute for requesting reset notification from the selected Mesa D3D12 implementation, or 0. */

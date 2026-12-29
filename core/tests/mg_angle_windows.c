@@ -2223,6 +2223,94 @@ back:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
 
+/* What gl1_room_asked_for gives ANGLE to ask instead of the core: room said to be made `g_room_says` times. */
+static int g_room_asked, g_room_says;
+static unsigned long long g_room_bytes;
+static int WINAPIV room_asked(unsigned long long bytes)
+{
+    g_room_asked++;
+    g_room_bytes = bytes;
+    return g_room_asked <= g_room_says;
+}
+
+/*
+ * Where Direct3D has no memory for something, ANGLE asks for room before it gives up (angle/0016-room-asked-for.patch), and Direct3D
+ * again each time some was made, four times at most: a texture of 16384x16384 of RGBA32F, 4 GB, which no Direct3D 11 makes. Asked
+ * once where there is no room, with its size; four times where there is said to be some each time; and the app told GL_OUT_OF_MEMORY
+ * in the end, the context drawing as before.
+ */
+static void gl1_room_asked_for(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, GL_RGBA32F_ = 0x8814, GL_OUT_OF_MEMORY_ = 0x0505, S = 16384 };
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_storage)(u32, i32, u32, i32, i32);
+    typedef void (WINAPIV *fn_set)(int (WINAPIV *)(unsigned long long));
+    HMODULE gles = GetModuleHandleW(L"libGLESv2.dll");
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_storage storage = (fn_storage)mg_egl_host("glTexStorage2D");
+    fn_set set = gles ? (fn_set)(void *)GetProcAddress(gles, "angle_megler_set_no_room") : NULL;
+    const int version[] = { EGL_CONTEXT_CLIENT_VERSION_, 3, EGL_NONE_ };
+    const gl1 *f = r->f;
+    oom_gl g;
+    oom_ctx c;
+    void *ctx;
+    int says;
+    if (level_9_3) return;                                             /* (no texture of that size there) */
+    snprintf(r->scene, sizeof(r->scene), "room asked for");
+    if (!oom_functions(&g) || !create || !make_current || !destroy_context || !storage || !set) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES's, or ANGLE's of whom to ask for room, is missing");
+        return;
+    }
+    memset(&c, 0, sizeof(c));
+    ctx = create(d, NULL, NULL, version);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of its own");
+    if (!ctx) goto back;
+    gl1_check(r, oom_program(f, &g, &c) && oom_target(f, &g, &c), "no program or no target");
+    while (f->GetError()) {}
+    set(room_asked);
+    for (says = 0; says <= 100; says += 100) {
+        u32 big = 0, fbo = 0, e, px;
+        char what[200];
+        g_room_says = says;
+        g_room_asked = 0;
+        g_room_bytes = 0;
+        f->GenTextures(1, &big);
+        f->BindTexture(GL_TEXTURE_2D_, big);
+        storage(GL_TEXTURE_2D_, 1, GL_RGBA32F_, S, S);
+        g.GenFramebuffers(1, &fbo);
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, GL_TEXTURE_2D_, big, 0);
+        f->ClearColor(1, 0, 0, 1);
+        f->Clear(GL_COLOR_BUFFER_BIT_);
+        e = f->GetError();
+        while (f->GetError()) {}
+        gl1_say(r, "  a texture of 4 GB, room %s: asked for %d times, %llu MB; glGetError 0x%x", says ? "said to be made each time" : "never made", g_room_asked, g_room_bytes >> 20,
+                (unsigned)e);
+        snprintf(what, sizeof(what), "ANGLE asked for room %d times, for %llu bytes", g_room_asked, g_room_bytes);
+        gl1_check(r, (says ? g_room_asked >= 4 && g_room_asked % 4 == 0 : g_room_asked >= 1) && g_room_bytes == (unsigned long long)S * S * 16, what);
+        gl1_check(r, e == GL_OUT_OF_MEMORY_, "the app was not told GL_OUT_OF_MEMORY");
+        g.DeleteFramebuffers(1, &fbo);
+        f->DeleteTextures(1, &big);
+        while (f->GetError()) {}
+        px = oom_draw(f, &g, &c, 0, 1, 0);
+        gl1_check(r, gl1_near(px, GREEN, 3), "the context does not draw as before after it");
+    }
+    g.DeleteFramebuffers(1, &c.fbo);
+    f->DeleteTextures(1, &c.texture);
+    f->DeleteBuffers(1, &c.square);
+    g.DeleteProgram(c.program);
+    while (f->GetError()) {}
+    set((int (WINAPIV *)(unsigned long long))(void *)mg_egl_angle_no_room);
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
 /* ------------------------------------------- a shadow map's depth array */
 
 /* What gl3_shadow_array calls: OpenGL ES 3's, as an app's native code is given them (mg_egl_resolve: the core's layer over ANGLE). */
@@ -5346,6 +5434,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_images_kept(&r, d, ctx, pb, level_9_3);
     gl1_out_of_memory(&r, d, ctx, pb, level_9_3);
     gl1_without_storage(&r, d, ctx, pb, level_9_3);
+    gl1_room_asked_for(&r, d, ctx, pb, level_9_3);
     gl3_shadow_array(&r, d, ctx, pb, level_9_3);
     gl3_es32_names(&r, d, ctx, pb, level_9_3);
     gl3_trace_draws(&r, d, ctx, pb, level_9_3);

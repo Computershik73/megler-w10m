@@ -11108,6 +11108,17 @@ static void test_address_reserve(void)
     CHECK_INT(mg_host_reserve_held(&count), 8);
     mg_host_reserve_take(8);
     CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)4 << 20), 1);
+    /* And ANGLE (angle/0016-room-asked-for.patch): the same. */
+    {
+        const u32 held = mg_host_reserve_held(&count), were = count;
+        CHECK_INT(mg_egl_angle_no_room((unsigned long long)32 << 20), 0);
+        CHECK_INT(mg_host_reserve_held(&count), held);
+        mg_host_reserve_take(8);
+        CHECK_INT(mg_host_reserve_held(&count), held + 8);
+        CHECK_INT(mg_egl_angle_no_room((unsigned long long)4 << 20), 1);
+        CHECK_INT(mg_host_reserve_held(&count), held);
+        CHECK_INT(count, were);
+    }
     /* What the shell's operator new calls where it found no room (App.cpp, std::set_new_handler): one more given each time. */
     {
         const u32 held = mg_host_reserve_held(&count), were = count;

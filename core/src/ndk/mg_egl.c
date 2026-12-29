@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 
+#include "../artvm/mg_artvm.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../mg_core.h"
@@ -312,6 +313,26 @@ void mg_egl_mesa_cache_bound(const char *dir, u64 limit)
 int mg_egl_mesa_reserve_for(unsigned long long bytes)
 {
     return mg_make_room((u64)bytes, "a buffer of Mesa's core that found no room") ? 1 : 0;
+}
+
+/*
+ * And what ANGLE calls, on the thread that draws, where Direct3D had no memory for a texture, a buffer or a view of so many bytes (angle/0016-room-asked-for.patch): room made for it as for a mapping
+ * of the app's, and 1 where there is some, upon which ANGLE asks Direct3D once more. Chrome was told GL_OUT_OF_MEMORY on the HP Elite x3, and ended of it, with both of the reserves of addresses still
+ * kept, 96 MB, and the largest free stretch 14 (0.1.0.1044, github.com's front page).
+ */
+int MG_HOSTCB mg_egl_angle_no_room(unsigned long long bytes)
+{
+    static const char why[] = "what OpenGL asked Direct3D for, which had no memory for it";
+    mg_artvm_heap_out(why, (u64)bytes);
+    return mg_make_room((u64)bytes, why) || mg_artvm_heap_await() ? 1 : 0;
+}
+
+static void angle_told_whom_to_ask(void *gles)
+{
+    typedef int (MG_HOSTCB *fn_no_room)(unsigned long long);
+    typedef void (MG_HOSTAPI *fn_set)(fn_no_room);
+    const fn_set set = gles ? (fn_set)mg_dl_sym(gles, "angle_megler_set_no_room") : NULL;
+    if (set) set(mg_egl_angle_no_room);
 }
 
 static bool mesa_load(char *why, size_t size)
@@ -633,6 +654,7 @@ static void *angle(const char *name)
                     mg_info("egl: the flag angle-uniform-ring: ANGLE writes the programs' uniforms into one ring of constants on any driver that can");
                 g_lib_gles = mg_dl_open("libGLESv2.dll");
                 g_lib_egl = mg_dl_open("libEGL.dll");
+                angle_told_whom_to_ask(g_lib_gles);
                 if (!g_lib_egl || !g_lib_gles)
                     mg_err("egl: ANGLE did not load (libEGL.dll %s, libGLESv2.dll %s): the host's lines before say why",
                            g_lib_egl ? "loaded" : "not loaded", g_lib_gles ? "loaded" : "not loaded");

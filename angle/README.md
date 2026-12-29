@@ -308,3 +308,14 @@ same, and it is gone.)
   `GL_OUT_OF_MEMORY` again. `core/tests/mg_angle_windows.c`
   (`gl1_without_storage`) draws with an external texture whose image Direct3D
   refuses on any machine, that of a block-compressed texture.
+- `0016-room-asked-for.patch`: where Direct3D has no memory for a texture, a
+  buffer or a view (`E_OUTOFMEMORY`), `ResourceManager11::allocate` asks whoever
+  uses ANGLE for room (`angle_megler_set_no_room`, a function given to it) and
+  Direct3D once more, as long as some was made, four times at most. In a 32-bit
+  process what runs out is addresses, and Megler keeps some in reserve for just
+  that (`mg_host_reserve_*`), which the app's own mappings had and Direct3D never:
+  Chrome was told `GL_OUT_OF_MEMORY` on an HP Elite x3 with 96 MB of them still
+  kept. The core gives one, or what the Java heap can spare
+  (`core/src/ndk/mg_egl.c`, `mg_egl_angle_no_room`).
+  `core/tests/mg_angle_windows.c` (`gl1_room_asked_for`) asks for a texture of
+  4 GB, which no Direct3D 11 makes, and counts.
