@@ -1510,7 +1510,7 @@ static bool app_read(const megler_run_config *config, mg_apk_info *info)
 static struct {
     mg_lock lock;
     mg_cond over;
-    bool made, waits;
+    bool made, waits, held;            /* held: the app's main thread is waiting now */
 } g_shell_wait = { MG_LOCK_NAMED("the app's wait for its shell") };
 
 void megler_app_waits(bool waits)
@@ -1536,14 +1536,24 @@ u32 mg_run_wait_for_shell(void)
     const u64 began = mg_time_monotonic_ns();
     u64 waited = 0;
     mg_lock_acquire(&g_shell_wait.lock);
+    g_shell_wait.held = g_shell_wait.waits;
     while (g_shell_wait.waits && waited < SHELL_WAIT_NS) {
         mg_cond_wait_ns(&g_shell_wait.over, &g_shell_wait.lock, SHELL_WAIT_NS - waited);
         waited = mg_time_monotonic_ns() - began;
     }
     if (g_shell_wait.waits) mg_warn("run: the shell has not said that the app may go on for a minute: it does");
-    g_shell_wait.waits = false;
+    g_shell_wait.waits = g_shell_wait.held = false;
     mg_lock_release(&g_shell_wait.lock);
     return (u32)(waited / 1000000u);
+}
+
+bool mg_run_waits_for_shell(void)
+{
+    bool held;
+    mg_lock_acquire(&g_shell_wait.lock);
+    held = g_shell_wait.held;
+    mg_lock_release(&g_shell_wait.lock);
+    return held;
 }
 
 /* (On a thread of its own: it waits there for the process's end.) */

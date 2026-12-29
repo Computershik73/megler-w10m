@@ -2678,8 +2678,8 @@ static void gms_settled(const char *apk, bool told)
 }
 
 /*
- * An app begun before its shell's window is laid out (megler_app_waits): on a screen taken to lie down, and told once the framework is up and
- * has read that one -- 0.3 s after the runtime is at the app's class loader -- the one it is to have. Not a line of the app's own comes before that.
+ * An app begun before its shell's window is laid out (megler_app_waits): on a screen taken to lie down, and told once the framework is up, has
+ * read that one and waits, the one it is to have. Not a line of the app's own comes before that.
  */
 static bool g_begin_early;
 static mg_thread *g_early;
@@ -2688,8 +2688,10 @@ static MG_HOSTCB void let_go(void *arg)
 {
     int tries;
     (void)arg;
-    for (tries = 0; tries < 12000 && find_line("java: starting ", 0) < 0; tries++) mg_sleep_ns(10000000ull);
-    mg_sleep_ns(1500000000ull);
+    /* (By what it does, not by a clock: under a loaded emulator the framework took two seconds to come so far, and nothing was waited for.) */
+    for (tries = 0; tries < 12000 && !mg_run_waits_for_shell(); tries++) mg_sleep_ns(10000000ull);
+    CHECK(tries < 12000);
+    mg_sleep_ns(300000000ull);
     CHECK(find_line("I/HelloTest:", 0) < 0);
     megler_set_surface(g_screen_w, g_screen_h, g_screen_dpi, 0);
     mg_lock_acquire(&g_log_lock);
