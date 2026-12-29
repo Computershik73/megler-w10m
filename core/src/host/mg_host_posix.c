@@ -5613,6 +5613,8 @@ static void held_out(mg_file *f)
         at += (u32)r;
     }
     if (f->cut && f->cut_from > at) ftruncate(f->fd, (off_t)at);
+    /* (Once more: a piece that a reader brought in while these bytes were here has the count of their write, and not them.) */
+    mg_known_written(f->id);
     f->cut = false;
     f->held_n = 0;
     mg_atomic_add(&g_smalls, -1);

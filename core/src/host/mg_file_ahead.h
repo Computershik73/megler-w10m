@@ -170,6 +170,7 @@ static bool next_take(file_ahead *a, u32 writes)
         a->at = a->next_at;
         a->ns = a->next_ns;
         a->n = a->next_n;
+        a->cap = AHEAD_LONG;                   /* (the one before may have been of 64 KB, read again after a read elsewhere: its size here and the file seemed to end behind this one) */
         a->writes = a->next_writes;
     }
     return ok;
@@ -225,7 +226,8 @@ static i64 ahead_from(file_ahead *a, int fd, void *buf, u32 n, u64 offset, u32 w
         }
         if (on && cap < AHEAD_MOST) cap = cap < 32768 ? 32768 : AHEAD_MOST;
         if (n > AHEAD_SMALL && cap < AHEAD_MOST) cap = AHEAD_MOST;
-        a->row = soon && a->cap >= AHEAD_MOST ? a->row + 1 : 0;
+        /* (Read to its end, not begun anew from within: where the file is written between its reads each of them would bring in 256 KB and 256 more.) */
+        a->row = soon && offset + n > end && a->cap >= AHEAD_MOST ? a->row + 1 : 0;
         if (cap > AHEAD_MOST) cap = AHEAD_MOST;
         if (a->row >= AHEAD_ROW && !g_next_off && (a->next || mg_atomic_add(&g_next_files, 0) < AHEAD_FILES)) cap = AHEAD_LONG;
         if (cap > a->room) {

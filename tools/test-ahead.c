@@ -289,6 +289,82 @@ static void known(void)
     free(whole);
 }
 
+/* Read on from pieces of 64 KB again after a read elsewhere, one of which ends where the next piece begins, that is there still: no end of the file behind that. So a table of a
+   database is read, page after page and now and then one somewhere else. */
+static void back(void)
+{
+    enum { SIZE = 3000000, BEGINS = 499712 };
+    u8 *b = malloc(8192);
+    int pieces, wait;
+    for (pieces = 1; pieces <= 4; pieces++)
+        for (wait = 0; wait < 2; wait++) {
+            u64 at = 0;
+            file *f;
+            file_make(in("back"), SIZE);
+            f = file_open(in("back"), NULL);
+            for (; at < 8192 * 31; at += 8192) CHECK(file_read(f, b, 8192, at) == 8192 && same(b, 8192, at), "before");
+            CHECK(f->ahead.next_at == BEGINS, "the next piece is at %llu", (unsigned long long)f->ahead.next_at);
+            if (wait) usleep(2000);
+            CHECK(file_read(f, b, 4096, 2500000) == 4096 && same(b, 4096, 2500000), "elsewhere");
+            for (at = BEGINS - 65536 * (u64)pieces; at < SIZE; at += 4096) {
+                const i64 want = SIZE - at < 4096 ? (i64)(SIZE - at) : 4096, r = file_read(f, b, 4096, at);
+                CHECK(r == want && same(b, r, at), "%d pieces back: %lld at %llu", pieces, (long long)r, (unsigned long long)at);
+            }
+            file_close(f);
+        }
+    free(b);
+}
+
+/* A file that is written between its reads: each has to bring its piece in again, one of 64 KB at the most, and no next one. */
+static void between(void)
+{
+    enum { SIZE = 4 << 20 };
+    u8 *b = malloc(8192);
+    volatile u32 writes = 0;
+    i64 before;
+    u64 at;
+    file *f;
+    file_make(in("between"), SIZE);
+    f = file_open(in("between"), &writes);
+    for (at = 0; at < SIZE / 2; at += 8192) CHECK(file_read(f, b, 8192, at) == 8192 && same(b, 8192, at), "before");
+    usleep(5000);
+    before = __atomic_load_n(&g_read_bytes, __ATOMIC_SEQ_CST);
+    for (; at < SIZE; at += 8192) {
+        __atomic_add_fetch(&writes, 1, __ATOMIC_SEQ_CST);
+        CHECK(file_read(f, b, 8192, at) == 8192 && same(b, 8192, at), "written between");
+    }
+    usleep(5000);
+    before = __atomic_load_n(&g_read_bytes, __ATOMIC_SEQ_CST) - before;
+    CHECK(before <= 9ll * (SIZE / 2), "%lld bytes read of the disk for %d", (long long)before, SIZE / 2);
+    file_close(f);
+    free(b);
+}
+
+/* A database's reads: a table from page to page, and every so often a page somewhere else, by pages of 1 to 16 KB. */
+static void table(void)
+{
+    enum { SIZE = 5 << 20 };
+    u32 seed = 11, turn;
+    u8 *b = malloc(16384);
+    file_make(in("table"), SIZE);
+    for (turn = 0; turn < 60; turn++) {
+        const u32 page = 1024u << rnd(&seed) % 5, every = 20 + rnd(&seed) % 200;
+        file *f = file_open(in("table"), NULL);
+        u64 at = (u64)(rnd(&seed) % 64) * page;
+        u32 k = 0;
+        for (; at < SIZE; at += page) {
+            CHECK(file_read(f, b, page, at) == page && same(b, page, at), "a page of %u at %llu", page, (unsigned long long)at);
+            if (++k % every) continue;
+            {
+                const u64 other = (u64)(((u64)rnd(&seed) << 8 | rnd(&seed) % 256) % (SIZE / page)) * page;
+                CHECK(file_read(f, b, page, other) == page && same(b, page, other), "a page of %u elsewhere, at %llu", page, (unsigned long long)other);
+            }
+        }
+        file_close(f);
+    }
+    free(b);
+}
+
 /* Written by somebody who is not known here: what was read ahead is good for half a second, the next piece's too. */
 static void by_others(void)
 {
@@ -504,6 +580,9 @@ int main(int argc, char **argv)
     asked();
     written();
     known();
+    back();
+    between();
+    table();
     by_others();
     many();
     without();
