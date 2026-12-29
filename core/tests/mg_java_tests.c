@@ -3554,6 +3554,21 @@ static int run_hello(void)
         expect_line("I/HelloTest: onStop", &at, 30);
         expect_line("I/HelloTest: onTrimMemory 20", &at, 30);
         CHECK(wait_line("hot: the app is not on the screen and nothing of it is heard", before, 40) >= 0);
+        {
+            /*
+             * Its garbage collected five seconds on (AppRunner.sCollectHidden: by Android's runtime, whose call it is), and, memory
+             * short meanwhile, the levels an app out of sight is told: TRIM_MEMORY_BACKGROUND and _MODERATE.
+             */
+            int mat = find_line("I/HelloTest: onTrimMemory 20", before);
+            if (mg_artvm_routed()) CHECK(wait_line("I/HelloTest: collected out of sight", before, 40) >= 0);
+            mg_java_memory_measures_test(300, 300, -1, -1);
+            expect_line("I/HelloTest: onTrimMemory 40", &mat, 30);
+            mg_java_memory_measures_test(200, 200, -1, -1);
+            expect_line("I/HelloTest: onTrimMemory 60", &mat, 30);
+            mg_java_memory_measures_test(900, 900, -1, -1);
+            CHECK(wait_line("memory: room again", before, 30) >= 0);
+            mg_java_memory_measures_test(-1, -1, -1, -1);
+        }
         megler_set_paused(false);
         expect_line("I/HelloTest: onResume", &at, 30);
         CHECK(wait_line("hot: the main thread is sampled again, after ", before, 30) >= 0);
