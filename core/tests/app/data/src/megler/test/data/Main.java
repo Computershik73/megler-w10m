@@ -1479,6 +1479,7 @@ public class Main extends Activity {
             detail = "cookie=" + cookie + " package=" + pkg;
             return cookie != 0 && getPackageName().equals(pkg);
         });
+        step("attribute-by-number", () -> (detail = Attributes.byNumber(this)).equals("7 8 5 true 00 0; true threw -1 threw 16842960; -1 true; at its end -1 3; broken 1: TextView -1 null"));
         // The file a resource's value names, opened by the cookie the value says, as Bilibili's theme library reads a colour that is
         // a file (issue #164): the platform's text colour of a check box, a theme's attribute, and a colour of the app's own.
         step("value-cookies", () -> {
