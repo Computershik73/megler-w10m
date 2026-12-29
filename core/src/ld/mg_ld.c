@@ -2261,10 +2261,10 @@ static mg_lib *system_libc(void)
         char *guest = mg_fs_lib_path("libc.so", true);
         /*
          * The linker above libc.so, as Android has them, where the kernel maps it before anything it loads itself: first here where places are handed out from the
-         * top down (Windows). TapTap's crash reporter (libthemis-v7.so) read libc.so's names at the linker's beginning, which lay right before libc.so, and ended the app
+         * top down (a 32-bit Windows: mg_mem_reserve_lasting). TapTap's crash reporter (libthemis-v7.so) read libc.so's names at the linker's beginning, which lay right before libc.so, and ended the app
          * by that ten seconds after it began (HP Elite x3, 0.1.0.1040). The flag linker-below: the other way about.
          */
-        const bool linker_first = MG_HOST_WINDOWS != mg_flag("linker-below");
+        const bool linker_first = (MG_HOST_WINDOWS && sizeof(void *) == 4) != mg_flag("linker-below");
         if (linker_first) g_linker = beside_libc(path, "linker", SYSTEM_LINKER, NULL);
         mg_fs_mount_host_file(guest, path);
         g_libc = load_lib_as("libc.so", true, NULL);
