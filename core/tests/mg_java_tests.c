@@ -7915,6 +7915,7 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: field-actions ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: service-ended-its-process ok", 0, 60) >= 0);
     CHECK(wait_line("I/DataTest: process-for-a-busy-app-made ok", 0, 60) >= 0);
+    CHECK(wait_line("I/DataTest: instrumentation-answered ok", 0, 60) >= 0);
     /* What the keyboard types to and when it comes and goes with a window (Keyboards.java); a view that takes no text hears what is typed here as keys. */
     if (wait_line("I/DataTest: keyboard-states typing", 0, 90) >= 0) {
         megler_text_commit("aB");

@@ -104,6 +104,18 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     private Intent mResultData;
     private Activity mParent, mCaller;
     private int mRequestCode = -1;
+    /*
+     * Android's hidden fields of an activity, which apps read and change by reflection (set as it is attached): the Instrumentation it starts others through -- its own, if the
+     * app puts one there -- its manifest's entry (Android 8's fault with translucent activities that ask for an orientation is got round by it), its process's ActivityThread,
+     * the number it goes by (Kuaishou asks for mIdent), and whether it is stopped.
+     */
+    private Instrumentation mInstrumentation;
+    android.content.pm.ActivityInfo mActivityInfo;
+    ActivityThread mMainThread;
+    private int mIdent;
+    String mEmbeddedID;
+    boolean mStopped;
+    int mConfigChangeFlags;
     /* The package that started it, as ActivityThread hands Activity.attach the referrer of its record (getReferrer): the app's
        own, for an activity it started; the system's, for the one the shell started for the user's tap on the app's tile
        (AppRunner.SHELL_REFERRER); one made again in its place keeps it (AppRunner.relaunch). */
@@ -153,6 +165,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         /* the component it was started as, as Android's ActivityRecord has it: the manifest's activity, which an app's
            component factory may have made of another class (Facebook's makes its splash screen's class for its main activity) */
         mComponent = new ComponentName(getPackageName(), info != null && info.name != null ? info.name : getClass().getName());
+        mInstrumentation = instrumentation();
+        mMainThread = ActivityThread.currentActivityThread();
+        mIdent = System.identityHashCode(mToken);
+        if (info != null) mActivityInfo = android.content.pm.PackageManager.meglerActivityInfo(info);
         int theme = info != null && info.theme != 0 ? info.theme : megler.ContextImpl.defaultTheme();
         setTheme(theme);
         if ("com.google.android.gms".equals(megler.Native.packageName())) {
@@ -223,7 +239,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mFragments.noteStateNotSaved();
         mCalled = false;
         mFragments.execPendingActions();
-        instrumentation().callActivityOnStart(this); mStarted = true;
+        mStopped = false; instrumentation().callActivityOnStart(this); mStarted = true;
         mFragments.dispatchStart();
         mFragments.reportLoaderStart();
         each(c -> c.onActivityPostStarted(this));
@@ -287,7 +303,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             mFragments.doLoaderStop(mChangingConfigurations);
             each(c -> c.onActivityPreStopped(this));
             mFragments.dispatchStop();
-            mStarted = false; instrumentation().callActivityOnStop(this);
+            mStarted = false; instrumentation().callActivityOnStop(this); mStopped = true;
             each(c -> c.onActivityPostStopped(this));
         }
         if (keepWindows) return;
@@ -784,7 +800,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         android.net.Uri referrer = onProvideReferrer();
         if (referrer != null && i != null) i.putExtra(Intent.EXTRA_REFERRER, referrer);
         if (request >= 0 && !windowShown() && megler.Manifest.resolve(i) != null) mStartedActivity = true;
-        megler.AppRunner.startActivity(this, i, request, o);
+        final Instrumentation.ActivityResult at_once = (mInstrumentation != null ? mInstrumentation : instrumentation()).execStartActivity(this, null, mToken, this, i, request, o);
+        if (at_once != null && request >= 0)
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> meglerActivityResult(request, at_once.getResultCode(), at_once.getResultData()));
     }
     public void startActivityFromChild(Activity child, Intent i, int request) { startActivityForResult(i, request); }
     public void startActivityFromFragment(Fragment f, Intent i, int request) { meglerFragmentRequest(request, f); startActivityForResult(i, request); }

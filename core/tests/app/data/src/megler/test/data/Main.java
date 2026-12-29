@@ -8693,6 +8693,27 @@ public class Main extends Activity {
         @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
     }
 
+    /** An app's own Instrumentation (the step start-through-instrumentation), as frameworks of plug-ins write theirs: a start of its own kind it answers, any other is the platform's, by reflection. */
+    static final class RoutedStarts extends android.app.Instrumentation {
+        final java.util.ArrayList<String> said = new java.util.ArrayList<>();
+        private final android.app.Instrumentation mBase;
+        RoutedStarts(android.app.Instrumentation base) { mBase = base; }
+        public ActivityResult execStartActivity(android.content.Context who, android.os.IBinder contextThread, android.os.IBinder token, Activity target, android.content.Intent intent, int requestCode, android.os.Bundle options) {
+            said.add((target != null ? target.getClass().getSimpleName() : who == who.getApplicationContext() || target == null ? "Application" : "?") + " " + requestCode + (token != null ? " token" : ""));
+            if ("megler.test.data.ROUTE".equals(intent.getAction())) return requestCode < 0 ? null : new ActivityResult(RESULT_FIRST_USER + 1, new android.content.Intent().putExtra("answer", intent.getIntExtra("answer", 0) + 1));
+            try {
+                final java.lang.reflect.Method m = android.app.Instrumentation.class.getDeclaredMethod("execStartActivity", android.content.Context.class, android.os.IBinder.class, android.os.IBinder.class,
+                    Activity.class, android.content.Intent.class, int.class, android.os.Bundle.class);
+                m.setAccessible(true);
+                return (ActivityResult) m.invoke(mBase, who, contextThread, token, target, intent, requestCode, options);
+            } catch (java.lang.reflect.InvocationTargetException e) {
+                throw new RuntimeException("the platform's", e.getCause());
+            } catch (ReflectiveOperationException e) {
+                throw new RuntimeException("no such method", e);
+            }
+        }
+    }
+
     /** A provider of process ":late" (the step process-for-a-busy-app): it says which thread its process was made on. */
     public static final class Late extends android.content.ContentProvider {
         private static String sThread;
@@ -11256,6 +11277,11 @@ public class Main extends Activity {
     @Override
     protected void onActivityResult(int request, int result, android.content.Intent data) {
         sActivityHeard = request;
+        // (what the app's own Instrumentation answered in the place of an activity: the step "start-through-instrumentation")
+        if (request == 4711) {
+            Log.i("DataTest", "instrumentation-answered " + (result == RESULT_FIRST_USER + 1 && data != null && data.getIntExtra("answer", 0) == 6 ? "ok" : "FAILED") + " result=" + result);
+            return;
+        }
         // (the text-to-speech engine's check for voices, which the step "text-to-speech" started: the test's two, and Japanese
         // among those Windows could add)
         if (request == 93) {
@@ -13547,6 +13573,69 @@ public class Main extends Activity {
             return apk != null && loaded.isInstance(apk) && made instanceof android.content.Context
                     && getPackageName().equals(((android.content.Context) made).getPackageName())
                     && getPackageName().equals(loaded.getMethod("getPackageName").invoke(apk));
+        });
+        // Android's hidden members of the process and of an activity that apps read and change by reflection or JNI: ActivityThread's handler mH (360's packer posts to it from its
+        // JNI_OnLoad, by the type of its class; APKPure puts a callback into it) and its word about hidden methods; an activity's Instrumentation, manifest entry, process and number.
+        step("hidden-members", () -> {
+            final Class<?> thread = Class.forName("android.app.ActivityThread"), handler = Class.forName("android.app.ActivityThread$H");
+            final Object now = thread.getMethod("currentActivityThread").invoke(null);
+            final java.lang.reflect.Field h = thread.getDeclaredField("mH"), told = thread.getDeclaredField("mHiddenApiWarningShown");
+            h.setAccessible(true);
+            told.setAccessible(true);
+            told.setBoolean(now, true);
+            final android.os.Handler mH = (android.os.Handler) h.get(now);
+            boolean process = h.getType() == handler && handler.isInstance(mH) && mH.getLooper() == android.os.Looper.getMainLooper() && told.getBoolean(now)
+                && (Integer) handler.getDeclaredField("EXECUTE_TRANSACTION").get(null) == 159 && mH.sendEmptyMessage(120);
+            String of = "";
+            for (String n : new String[] { "mInstrumentation", "mActivityInfo", "mMainThread", "mIdent", "mStopped" }) {
+                final java.lang.reflect.Field f = android.app.Activity.class.getDeclaredField(n);
+                f.setAccessible(true);
+                final Object v = f.get(this);
+                of += (n.equals("mInstrumentation") ? v == thread.getMethod("getInstrumentation").invoke(now) : n.equals("mActivityInfo") ? getComponentName().getClassName().equals(((android.content.pm.ActivityInfo) v).name)
+                    : n.equals("mMainThread") ? v == now : n.equals("mIdent") ? (Integer) v != 0 : Boolean.FALSE.equals(v)) ? "" : n + "=" + v + " ";
+            }
+            final Object contrast = android.view.accessibility.AccessibilityManager.class.getMethod("isHighTextContrastEnabled").invoke(getSystemService(ACCESSIBILITY_SERVICE));
+            detail = "process=" + process + " activity's wrong: \"" + of + "\" contrast=" + contrast;
+            return process && of.isEmpty() && Boolean.FALSE.equals(contrast);
+        });
+        // A thread's state as others see it: the main one's, which Java did not start, runs; one that waits says so, with a time or without; one not started yet, and one that is over.
+        step("thread-states", () -> {
+            final Object lock = new Object();
+            final Thread waits = new Thread(() -> { synchronized (lock) { try { lock.wait(); } catch (InterruptedException e) { } } }), sleeps = new Thread(() -> { try { Thread.sleep(20000); } catch (InterruptedException e) { } });
+            final Thread.State fresh = waits.getState(), main = android.os.Looper.getMainLooper().getThread().getState();
+            waits.start();
+            sleeps.start();
+            for (final long until = android.os.SystemClock.uptimeMillis() + 3000; (waits.getState() == Thread.State.RUNNABLE || sleeps.getState() == Thread.State.RUNNABLE) && android.os.SystemClock.uptimeMillis() < until;) Thread.sleep(5);
+            final Thread.State waiting = waits.getState(), sleeping = sleeps.getState();
+            waits.interrupt();
+            sleeps.interrupt();
+            waits.join();
+            sleeps.join();
+            detail = "new " + fresh + " main " + main + " waits " + waiting + " sleeps " + sleeping + " over " + waits.getState();
+            return fresh == Thread.State.NEW && main == Thread.State.RUNNABLE && waiting == Thread.State.WAITING && sleeping == Thread.State.TIMED_WAITING && waits.getState() == Thread.State.TERMINATED;
+        });
+        // Every activity is started through the Instrumentation: an app's own one, put into the activity's field and the process's, is asked for each start (frameworks of plug-ins), may
+        // answer it itself, and passes on to the platform's by reflection what it does not know.
+        step("start-through-instrumentation", () -> {
+            final java.lang.reflect.Field own = android.app.Activity.class.getDeclaredField("mInstrumentation"), all = Class.forName("android.app.ActivityThread").getDeclaredField("mInstrumentation");
+            own.setAccessible(true);
+            all.setAccessible(true);
+            final Object thread = Class.forName("android.app.ActivityThread").getMethod("currentActivityThread").invoke(null);
+            final android.app.Instrumentation was = (android.app.Instrumentation) own.get(this), wasAll = (android.app.Instrumentation) all.get(thread);
+            final RoutedStarts asked = new RoutedStarts(was);
+            String refused = "";
+            try {
+                own.set(this, asked);
+                all.set(thread, asked);
+                startActivityForResult(new android.content.Intent("megler.test.data.ROUTE").putExtra("answer", 5), 4711);
+                getApplicationContext().startActivity(new android.content.Intent("megler.test.data.ROUTE").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK), new android.os.Bundle());
+                try { startActivity(new android.content.Intent().setClassName(this, "megler.test.data.Nobody")); } catch (RuntimeException e) { refused = String.valueOf(e.getCause()); }
+            } finally {
+                own.set(this, was);
+                all.set(thread, wasAll);
+            }
+            detail = "asked " + asked.said + " refused " + refused;
+            return asked.said.toString().equals("[Main 4711 token, Application -1, Main -1 token]") && refused.contains("ActivityNotFoundException");
         });
         // The hidden ServiceManager, which Shizuku's SystemServiceHelper reaches by reflection for the system's binders (Sui asks it
         // for "package"): there (Morphe Manager ended at its start without the class), the platform's own services each a binder
