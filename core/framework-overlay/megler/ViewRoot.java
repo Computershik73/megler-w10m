@@ -663,17 +663,18 @@ public final class ViewRoot implements ViewParent {
     public void meglerOwnAsked() { mOwnAsked = true; if (!mOwnerStopped) scheduleFrame(); }
     private boolean mOwnAsked;
     public void invalidateFromAnyThread() { if (Looper.myLooper() == Looper.getMainLooper()) invalidate(); else mainHandler().post(this::invalidate); }
-    /** A rectangle of the window, in its own coordinates (View.meglerDirty), is to be drawn again; nothing when none of it is in the window. */
-    public void meglerDirty(RectF box, View cause) {
-        if (mOwnerStopped) return;
+    /** A rectangle of the window, in its own coordinates (View.meglerDirty), is to be drawn again; nothing, and false, when none of it is in the window. */
+    public boolean meglerDirty(RectF box, View cause) {
+        if (mOwnerStopped) return false;
         if (!mDirtyAll) {
             int l = Math.max(0, (int) Math.floor(box.left)), t = Math.max(0, (int) Math.floor(box.top));
             int r = Math.min(mW, (int) Math.ceil(box.right)), b = Math.min(mH, (int) Math.ceil(box.bottom));
-            if (l >= r || t >= b) return;
+            if (l >= r || t >= b) return false;
             mDirty.union(l, t, r, b);
             noteDirtier(cause, (float) (r - l) * (b - t));
         }
         scheduleFrame();
+        return true;
     }
     /*
      * Which views have most of the screen drawn again: in each frame that draws half the screen or more, the view (by its

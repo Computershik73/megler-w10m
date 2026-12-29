@@ -264,7 +264,17 @@ public class Main extends Activity {
                         final int drawn = in.draws;
                         in.colour = 0xFFC0A030;
                         in.invalidate();
-                        once(150, () -> in.draws > drawn, () -> say("elsewhere scrolled=" + y + " anew=" + (in.draws > drawn) + " shared=" + place(shared)));
+                        once(150, () -> in.draws > drawn, () -> {
+                            say("elsewhere scrolled=" + y + " anew=" + (in.draws > drawn) + " shared=" + place(shared));
+                            // (A ghost asks for frame after frame while it is there, and the test looks once the app is at rest.)
+                            scroll.postDelayed(() -> {
+                                try {
+                                    Class.forName("android.view.GhostView").getMethod("removeGhost", View.class).invoke(null, shared);
+                                } catch (Exception e) {
+                                    say("the ghost stays: " + e);
+                                }
+                            }, 200);
+                        });
                     }, 200);
                 });
             });

@@ -2335,32 +2335,39 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         meglerDamage(l, t, r, b, self);
     }
     private static final float MEGLER_FAR = 1 << 20;
-    /** Megler: that rectangle of the view's box drawn again on the screen, every list as it is (meglerDirty without the lists). */
+    /**
+     * Megler: that rectangle of the view's box drawn again on the screen, every list as it is (meglerDirty without the lists). Where
+     * nothing of it is seen there, a view that asked for itself has a frame all the same, later (ViewRoot.scheduleFrameLater): one
+     * that draws through no list of its own -- a video's TextureView, a page -- as one that does (meglerDefer).
+     */
     final void meglerDamage(float l, float t, float r, float b, boolean self) {
         megler.ViewRoot root = mRoot;
-        if (root == null) return;
-        if (self && !meglerDrawnSelf()) return;
+        if (root == null || self && !meglerDrawnSelf()) return;
+        if (!meglerDamaged(root, l, t, r, b) && self && !root.hidden()) megler.ViewRoot.scheduleFrameLater();
+    }
+    /* ... whether anything of it may be seen. */
+    private boolean meglerDamaged(megler.ViewRoot root, float l, float t, float r, float b) {
         RectF box = new RectF(l, t, r, b);
         View v = this;
         for (;;) {
-            if (v.mAnimation != null) { root.invalidate(this); return; }
+            if (v.mAnimation != null) { root.invalidate(this); return true; }
             // (What changes in a view drawn through an effect changes all of what the effect makes, as far as nothing cuts it.)
             if (v.mRenderEffect != null) box.set(-MEGLER_FAR, -MEGLER_FAR, MEGLER_FAR, MEGLER_FAR);
             ViewGroup p = v.meglerDrawnBy();
             final boolean over = v.meglerOverlay();
-            if (p != null && !over && p.getClipChildren() && !box.intersect(0, 0, v.getWidth(), v.getHeight())) return;
-            if (v.mClipBounds != null && !box.intersect(v.mClipBounds.left, v.mClipBounds.top, v.mClipBounds.right, v.mClipBounds.bottom)) return;
+            if (p != null && !over && p.getClipChildren() && !box.intersect(0, 0, v.getWidth(), v.getHeight())) return false;
+            if (v.mClipBounds != null && !box.intersect(v.mClipBounds.left, v.mClipBounds.top, v.mClipBounds.right, v.mClipBounds.bottom)) return false;
             if (!v.hasIdentityMatrix()) v.getMatrix().mapRect(box);
             if (v.mMeglerAnimationMatrix != null) v.mMeglerAnimationMatrix.mapRect(box);
             box.offset(v.mLeft, v.mTop);
             if (p == null) break;
             v = p;
-            if (!v.meglerDrawnSelf()) return;
+            if (!v.meglerDrawnSelf()) return false;
             box.offset(-v.mScrollX, -v.mScrollY);
             if (!over && (p.mGroupFlags & ViewGroup.CLIP_TO_PADDING_MASK) == ViewGroup.CLIP_TO_PADDING_MASK
-                && !box.intersect(p.mPaddingLeft, p.mPaddingTop, p.getWidth() - p.mPaddingRight, p.getHeight() - p.mPaddingBottom)) return;
+                && !box.intersect(p.mPaddingLeft, p.mPaddingTop, p.getWidth() - p.mPaddingRight, p.getHeight() - p.mPaddingBottom)) return false;
         }
-        if (v == root.getView()) root.meglerDirty(box, this);
+        return v == root.getView() && root.meglerDirty(box, this);
     }
     /*
      * Megler: the view's own invalidation, or a rectangle's of it, from any thread: done on the main thread, as Android's
