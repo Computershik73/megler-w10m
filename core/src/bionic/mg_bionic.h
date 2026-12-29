@@ -577,6 +577,9 @@ u32 mg_g_malloc_gaps(u32 *blocks);
 void mg_g_malloc_host_out(bool out);
 /* For the tests: blocks of `bytes` or more are mappings of their own from now on (the flag malloc-map-from-<KB>); 0: none, -1: as the flag says. */
 void mg_g_malloc_map_from(i32 bytes);
+/* The largest blocks, committed as they are touched (mg_libc_mem.c, touched_block), for the tests: from how many bytes on, 0 for the default; and whose, with no room for one of its own. */
+void mg_g_malloc_touched_from(size_t bytes);
+void mg_g_malloc_touched_scope(int scope);
 /* The addresses the app's mappings (mmap) span, and the bytes of them reserved and not committed. */
 void mg_g_mapped_addresses(u64 *spanned, u64 *reserved);
 /* Of what they span, the addresses the app unmapped or never had, kept reserved until the rest of their mapping goes. */

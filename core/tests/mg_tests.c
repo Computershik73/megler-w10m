@@ -12686,6 +12686,65 @@ static void test_malloc_map_from(void)
 }
 
 /*
+ * A block of malloc's of WeChat's kind, 200 MB that it does not touch (mg_libc_mem.c, touched_block; of 24 here): its pages are committed as they are touched, zero. Where there is no
+ * room for another, one for a library of another process of the app's is the same block, for as long as nobody has touched it; and it goes with the last who has it.
+ */
+static void test_malloc_touched(void)
+{
+    void *(*m)(size_t) = (void *(*)(size_t))mg_bionic_find("malloc");
+    void *(*c)(size_t, size_t) = (void *(*)(size_t, size_t))mg_bionic_find("calloc");
+    void *(*r)(void *, size_t) = (void *(*)(void *, size_t))mg_bionic_find("realloc");
+    void (*f)(void *) = (void (*)(void *))mg_bionic_find("free");
+    const size_t n = (size_t)24 << 20;
+    const bool lazy = !mg_mem_touch_fills();
+    bool committed = true;
+    int prot = 0;
+    u8 *a, *b, *x, *in;
+    say("a very large block of malloc's is committed as it is touched");
+    if (!m || !c || !r || !f) return;
+    mg_g_malloc_touched_from((size_t)16 << 20);
+    a = (u8 *)m(n);
+    CHECK(a && ((mg_addr)a & 63) == 0);
+    if (!a) return;
+    in = (u8 *)MG_ALIGN_UP((mg_addr)a, (mg_addr)MG_PAGE);
+    if (lazy) CHECK(mg_mem_committed(in, n - MG_PAGE) <= 65536);
+    if (lazy) {
+        mg_g_malloc_touched_scope(3);
+        b = (u8 *)m(n);
+        CHECK(b == a);
+        x = (u8 *)m(n + (1u << 20));
+        CHECK(x && x != a);
+        f(x);
+        f(b);
+        mg_g_malloc_touched_scope(0);
+        x = (u8 *)m(n);
+        CHECK(x && x != a);
+        f(x);
+    }
+    a[n / 2] = 7;
+    CHECK(a[n / 2] == 7 && a[0] == 0 && a[n - 1] == 0 && a[n / 2 + 1] == 0);
+    if (lazy) {
+        CHECK(mg_mem_committed(in, n - MG_PAGE) <= 4 * 65536);
+        mg_g_malloc_touched_scope(3);
+        x = (u8 *)m(n);
+        CHECK(x && x != a);
+        f(x);
+    }
+    mg_g_malloc_touched_scope(-1);
+    a[0] = 5;
+    b = (u8 *)r(a, 1000);
+    CHECK(b && b[0] == 5 && b[999] == 0);
+    if (mg_mem_page_state(in + n / 2, &committed, &prot)) CHECK(!committed);
+    f(b);
+    a = (u8 *)c(3, n / 3);
+    CHECK(a && a[0] == 0 && a[n - 1] == 0);
+    in = (u8 *)MG_ALIGN_UP((mg_addr)a, (mg_addr)MG_PAGE);
+    if (a && lazy) CHECK(mg_mem_committed(in, n - MG_PAGE) <= 3 * 65536);
+    f(a);
+    mg_g_malloc_touched_from(0);
+}
+
+/*
  * Blocks out of the gaps (mg_libc_mem.c, gap_block), the host's heap having room for none (mg_g_malloc_host_out): of every
  * size and alignment as malloc's own are, calloc's zero where a block lay before, grown and shrunk with what they held, from
  * the host's heap into the gaps and back; blocks of one size share a piece; one freed twice is left undone; four threads
@@ -24022,6 +24081,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("malloc_made", test_malloc_made());
     GROUP("malloc_twice", test_malloc_twice());
     GROUP("malloc_map_from", test_malloc_map_from());
+    GROUP("malloc_touched", test_malloc_touched());
     GROUP("malloc_gaps", test_malloc_gaps());
     GROUP("threads_by_name", test_threads_by_name());
     GROUP("thread_record", test_thread_record());

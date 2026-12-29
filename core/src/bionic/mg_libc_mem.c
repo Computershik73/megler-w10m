@@ -734,6 +734,90 @@ static void *mapped_block(size_t align, size_t n, mg_addr caller)
 }
 
 /*
+ * A block of 64 MB or more in a 32-bit process is a mapping of its own whose pages are committed as they are touched, as Linux gives every block's: the host's heap commits it whole.
+ *
+ * WeChat 6.6.7 asks for 200 MB in each of its processes as it starts (libwechatcommon.so), to have that many addresses in one piece for its web pages later, and touches none of it.
+ * That was 200 MB of what Windows lets the app have; and the app's processes are one process here, with one 2 GB of addresses: the next to ask found no such stretch, its operator new
+ * ended it, and the app stood still (site report #402, a Lumia 950: 480 MB free, 92 in one piece). Android's processes have 3 or 4 GB each. So where there is no room for one, it is
+ * given a block of the same size that another of the app's processes has and nobody has touched yet: two blocks nobody writes to are not to be told apart. (Should both write into
+ * it after all they write over each other's; without it the second would not run at all.)
+ */
+#define TOUCHED 0x20000000u
+static size_t g_touched_from = sizeof(void *) == 4 ? (size_t)64 << 20 : (size_t)-1;
+static struct touched_block {
+    u8 *base;                          /* NULL: none */
+    size_t span;
+    int scope;                         /* whose it was first */
+    int owners;
+} g_touched[16];
+static mg_lock g_touched_lock = MG_LOCK_NAMED("malloc's largest blocks");
+static u8 *touched_map(size_t span, mg_addr caller);
+static bool touched_by_nobody(const u8 *base);
+static void touched_unmap(u8 *base, size_t span);
+
+/* For the tests: from how many bytes on (0: as it is by default); and the next ones asked for by a library of that class scope, with no room for one (-1: as it is). */
+static int g_touched_scope = -1;
+void mg_g_malloc_touched_from(size_t bytes) { g_touched_from = bytes ? bytes : sizeof(void *) == 4 ? (size_t)64 << 20 : (size_t)-1; }
+void mg_g_malloc_touched_scope(int scope) { g_touched_scope = scope; }
+
+static void *touched_block(size_t align, size_t n, mg_addr caller)
+{
+    const u32 off = (u32)(align > sizeof(ghdr) ? align : sizeof(ghdr));
+    const size_t span = MG_ALIGN_UP(mapped_span(off, (u32)n), (size_t)65536);
+    const mg_lib *lib = mg_ld_lib_of((const void *)MG_CODE_ADDR(caller));
+    const int scope = g_touched_scope >= 0 ? g_touched_scope : lib ? mg_ld_lib_scope(lib) : 0;
+    u8 *base = g_touched_scope >= 0 ? NULL : touched_map(span, caller), *p = NULL;
+    int i, of = -1;
+    mg_lock_acquire(&g_touched_lock);
+    if (base) {
+        for (i = 0; i < (int)MG_COUNT(g_touched) && g_touched[i].base; i++) {}
+        if (i < (int)MG_COUNT(g_touched)) {
+            g_touched[i].base = base;
+            g_touched[i].span = span;
+            g_touched[i].scope = scope;
+            g_touched[i].owners = 1;
+        }
+    } else {
+        for (i = 0; i < (int)MG_COUNT(g_touched) && !base; i++)
+            if (g_touched[i].base && g_touched[i].span == span && g_touched[i].scope != scope && HDR(g_touched[i].base + off)->offset == (off | TOUCHED) &&
+                HDR(g_touched[i].base + off)->size == (u32)n && touched_by_nobody(g_touched[i].base)) {
+                base = g_touched[i].base;
+                of = g_touched[i].scope;
+                g_touched[i].owners++;
+            }
+    }
+    mg_lock_release(&g_touched_lock);
+    if (!base) return NULL;
+    p = base + off;
+    counted((i32)n);
+    if (of < 0) {
+        HDR(p)->offset = off | TOUCHED;
+        HDR(p)->size = (u32)n;
+    } else {
+        mg_warn("malloc: a block of %u KB for %s of the process of scope %d found no room: it is the one of that size the process of scope %d has, which nobody has touched",
+                (unsigned)(n >> 10), lib ? mg_ld_lib_name(lib) : "the platform's code", scope, of);
+    }
+    return p;
+}
+
+static void touched_free(u8 *p)
+{
+    const u32 off = HDR(p)->offset & ~TOUCHED;
+    const size_t span = MG_ALIGN_UP(mapped_span(off, HDR(p)->size), (size_t)65536);
+    u8 *const base = p - off;
+    int i, left = 0;
+    mg_lock_acquire(&g_touched_lock);
+    for (i = 0; i < (int)MG_COUNT(g_touched); i++)
+        if (g_touched[i].base == base) {
+            left = --g_touched[i].owners;
+            if (!left) g_touched[i].base = NULL;
+            break;
+        }
+    mg_lock_release(&g_touched_lock);
+    if (!left) touched_unmap(base, span);
+}
+
+/*
  * Blocks out of the gaps. The host's heap takes its addresses a megabyte at a time (the segment heap's segments, each at a
  * multiple of a megabyte), and has no room for 17 KB where 88 MB are free in smaller stretches: Arknights ended so
  * (0.1.0.977, HP Elite x3). What it refuses, with nothing left to give it (no_room), is made here, of pieces of 64 KB, the
@@ -893,6 +977,7 @@ static void host_free(void *p)
 {
     const u32 off = HDR(p)->offset;
     if (off & MAPPED) mg_mem_release((u8 *)p - (off & ~MAPPED), mapped_span(off & ~MAPPED, HDR(p)->size));
+    else if (off & TOUCHED) touched_free((u8 *)p);
     else if (off & GAP) gap_free(p);
     else {
         freed_at(p);
@@ -932,6 +1017,7 @@ static void *aligned_block(size_t align, size_t n, bool zero, mg_addr caller)
     }
     /* (A mapping's pages are zero: calloc's block is made as malloc's.) */
     if (!extra && n >= map_from() && align <= MG_PAGE) return mapped_block(align, n, caller);
+    if (!extra && n >= g_touched_from && align <= MG_PAGE && (p = (u8 *)touched_block(align, n, caller)) != NULL) return p;
     bytes = host_usable(USABLE(n)) + align + sizeof(ghdr) + extra;
     raw = host_block(bytes, zero, caller);
     if (!raw) {
@@ -4594,6 +4680,9 @@ void mg_mmap_zero_lazy(u64 *mapped, u64 *touched)
     mg_lock_release(&g_region_lock);
 }
 
+/* The thread is making a block of malloc's that is committed as it is touched (touched_map): the same of anonymous memory. */
+static MG_THREAD_LOCAL bool t_as_touched;
+
 #define FRESH_FROM ((size_t)256 << 10)
 /* The largest mapping the Java heap's addresses may make room for: its growth limit less what it keeps at the least, and a little more (artvm/mg_artvm.c). */
 #define HEAP_GIVES_MOST ((size_t)160 << 20)
@@ -4976,7 +5065,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         const mg_addr site = mg_bionic_syscall_site();
         const bool go = site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)));
         /* (Shared memory never written, mapped privately, readable and writable: committed as touched, see zero_lazy_wanted.) */
-        const bool zero_lazy = private_shm && !lazy_path && host_prot(prot) == MG_PROT_RW && zero_lazy_wanted(fd, size);
+        const bool zero_lazy = t_as_touched || (private_shm && !lazy_path && host_prot(prot) == MG_PROT_RW && zero_lazy_wanted(fd, size));
         /* (Before the range an app's linker reserves for its library some room is left, and so that the range begins as far past 64 KB as the
            library's bytes do in the APK, whose pages are then shown there: mg_ld_placed_before. The pages before it are the app's no more
            than if it had unmapped them.) */
@@ -5394,6 +5483,32 @@ u64 mg_mmap_pieces_given(void)
     mg_lock_release(&g_region_lock);
     return n;
 }
+
+static u8 *touched_map(size_t span, mg_addr caller)
+{
+    void *p;
+    t_as_touched = !mg_mem_touch_fills();
+    p = g_mmap_common(NULL, span, G_PROT_READ | G_PROT_WRITE, 2 | G_MAP_ANONYMOUS, -1, 0, caller);
+    t_as_touched = false;
+    if (p == G_MAP_FAILED) return NULL;
+    before_system_write(p, MG_PAGE);   /* (its header's page) */
+    return (u8 *)p;
+}
+
+/* Of the block's pages none is there but the first, which its header is in, and at the most the others of those 64 KB: nobody has written into it. */
+static bool touched_by_nobody(const u8 *base)
+{
+    region *r;
+    bool nobody;
+    mg_lock_acquire(&g_region_lock);
+    r = region_of(base);
+    nobody = r && r->base == base && r->gone_pages + 65536 / MG_PAGE >= r->size / MG_PAGE;
+    mg_lock_release(&g_region_lock);
+    return nobody;
+}
+
+static int g_munmap(void *addr, size_t len);
+static void touched_unmap(u8 *base, size_t span) { g_munmap(base, span); }
 
 static int g_munmap(void *addr, size_t len)
 {
