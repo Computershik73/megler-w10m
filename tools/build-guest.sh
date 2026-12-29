@@ -258,7 +258,7 @@ fi
 # What several hundred calls of an app's native code answer at their edges (t_calls.c), asked through bionic's own headers. Android 9's: some of the calls are not in 5's.
 if [ ! -f "$NDKCC" ]; then
   echo "(libt_calls.so is not built: it takes the NDK at $NDK (MEGLER_NDK))"
-elif [ ! -f "$OUT/libt_calls.so" ] || [ "$SRC/t_calls.c" -nt "$OUT/libt_calls.so" ] || [ "$SRC/t_calls.inc" -nt "$OUT/libt_calls.so" ]; then
+elif [ ! -f "$OUT/libt_calls.so" ] || [ "$SRC/t_calls.c" -nt "$OUT/libt_calls.so" ]; then
   "$NDKCC" "${NDKT[@]/%21/28}" -O2 -fPIC -shared -Wl,-soname,libt_calls.so -o "$(w "$OUT/libt_calls.so")" "$(w "$SRC/t_calls.c")"
 fi
 

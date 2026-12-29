@@ -22020,6 +22020,44 @@ static struct {
     volatile int n;
 } g_calls;
 
+/* Each line of the program: what Android's C library answers, and what else is right here (NULL: nothing; "(none)": the line is not there). */
+static const struct { const char *name, *android, *ours; } k_calls[] = {
+#include "guest/t_calls.inc"
+};
+
+static bool calls_same(const char *value, size_t n, const char *want) { return want && strlen(want) == n && !strncmp(value, want, n); }
+
+/* How many lines are neither, each said. */
+static int calls_compare(const char *p)
+{
+    size_t i;
+    int bad = 0;
+    for (i = 0; i < MG_COUNT(k_calls); i++) {
+        const char *name = k_calls[i].name, *value;
+        size_t k = strlen(name), n = strcspn(p, "\n"), vn;
+        if (strncmp(p, name, k) || p[k] != ':') {
+            if (k_calls[i].ours && !strcmp(k_calls[i].ours, "(none)")) continue;
+            say("  \"%s\" is not said; here comes \"%.*s\"", name, (int)n, p);
+            return bad + 1;
+        }
+        value = p + k + 1;
+        vn = n - k - 1;
+        while (vn && *value == ' ') { value++; vn--; }
+        while (vn && value[vn - 1] == ' ') vn--;
+        if (!calls_same(value, vn, k_calls[i].android) && !calls_same(value, vn, k_calls[i].ours)) {
+            say("  %s: %.*s; on Android %s", name, (int)vn, value, k_calls[i].android);
+            bad++;
+        }
+        p += n;
+        if (*p) p++;
+    }
+    if (*p) {
+        say("  more is said than expected: \"%.*s\"", (int)strcspn(p, "\n"), p);
+        bad++;
+    }
+    return bad;
+}
+
 static MG_HOSTCB void calls_thread(void *arg)
 {
     (void)arg;
@@ -22064,6 +22102,7 @@ static void test_guest_calls(const char *libdir, const char *scratch)
             return;
         }
         mg_thread_join(t);
+        CHECK_INT(calls_compare(out), 0);
     }
     free(path);
     free(dir);
