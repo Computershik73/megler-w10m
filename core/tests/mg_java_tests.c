@@ -10867,7 +10867,8 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         free(flag);
     }
     /* The data app's second run is on another battery than the one the core has when nobody has said: what the app then reads is what was set here. */
-    if (!strcmp(which, "data") && g_script_count && !strcmp(g_script[0], "run:2")) mg_battery_set(&k_battery_run2);
+    if ((!strcmp(which, "data") && g_script_count && !strcmp(g_script[0], "run:2")) || getenv("MG_JAVA_BATTERY"))      /* (or for a look at an app that shows it) */
+        mg_battery_set(&k_battery_run2);
     /* And with its cache to be cleared as it starts, as Megler's app page asks for it (megler_ask_clear_cache): its step cache-cleared
        finds what the first run left in its cache folders gone, and its other files there. */
     if (!strcmp(which, "data") && g_script_count && !strcmp(g_script[0], "run:2")) {
