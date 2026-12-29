@@ -93,7 +93,7 @@ final class OpenFile {
                     read = copy != null;
                     taken = read && Native.openFile(copy.getPath());
                 }
-                Log.i(TAG, "a file of " + u.getScheme() + "://" + (u.getAuthority() == null ? "" : u.getAuthority()) + ", " + type + ": " + (taken ? own != null ? "the file itself to Windows" : "a copy to Windows"
+                Log.i(TAG, "a file of " + u.getScheme() + "://" + (u.getAuthority() == null ? "" : u.getAuthority()) + ", " + (type != null ? type : "of no type" + ending(u)) + ": " + (taken ? own != null ? "the file itself to Windows" : "a copy to Windows"
                     : read ? "Windows does not take it" : "it could not be read"));
             } catch (RuntimeException e) {
                 Log.w(TAG, "the app's file went nowhere", e);
@@ -102,6 +102,13 @@ final class OpenFile {
             if (wrong != null) new Handler(Looper.getMainLooper()).post(() -> android.widget.Toast.makeText(ContextImpl.app(), wrong, android.widget.Toast.LENGTH_LONG).show());
             Share.canceled(over, request);
         }, "megler-open").start();
+    }
+
+    /** What its name ends in, for the log -- of a file whose app said no type, all there is to tell what it was; and nothing more of the name, which is the user's own. */
+    private static String ending(Uri u) {
+        final String name = u.getLastPathSegment();
+        final int dot = name == null ? -1 : name.lastIndexOf('.');
+        return dot > 0 && name.length() - dot <= 6 && name.indexOf('/', dot) < 0 ? ", " + name.substring(dot) : "";
     }
 
     /** The file of a URI that is in the shared storage, which every app of the phone may read: a file's own path, or a document of Android's external storage. Else null. */

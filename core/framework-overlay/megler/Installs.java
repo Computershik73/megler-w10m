@@ -3,7 +3,7 @@
 // it to its package installer.
 //
 // Two ways in, as on Android. An intent: ACTION_INSTALL_PACKAGE, or ACTION_VIEW of an APK (its type
-// application/vnd.android.package-archive, or a name ending .apk, .apks or .xapk) with no activity of its own named --
+// application/vnd.android.package-archive, or a name ending .apk, .apks, .xapk or .apkm) with no activity of its own named --
 // what a file manager, a browser's download or an app store opens; a file:// URI is the file itself, a content:// one (an
 // androidx FileProvider's) is copied out of its provider first, into a folder beside the sessions'. And a PackageInstaller
 // session (android.content.pm.PackageInstaller): the files written into it, committed; one file is that APK, several are one
@@ -73,8 +73,13 @@ public final class Installs {
         if (!Intent.ACTION_VIEW.equals(i.getAction())) return false;
         String type = i.getType();
         if (APK_TYPE.equals(type)) return true;
-        String path = u.getPath() == null ? "" : u.getPath().toLowerCase(java.util.Locale.ROOT);
-        return path.endsWith(".apk") || path.endsWith(".apks") || path.endsWith(".xapk");
+        return named(u.getPath());
+    }
+
+    /** Whether a file is an APK by its name, or a bundle of them: SAI's and bundletool's .apks, APKPure's .xapk, APKMirror's .apkm (which Android's types of files know nothing of). */
+    static boolean named(String path) {
+        String p = path == null ? "" : path.toLowerCase(java.util.Locale.ROOT);
+        return p.endsWith(".apk") || p.endsWith(".apks") || p.endsWith(".xapk") || p.endsWith(".apkm");
     }
 
     /*
@@ -152,8 +157,7 @@ public final class Installs {
         String last = u.getLastPathSegment();
         if (last == null || last.isEmpty()) last = "app";
         last = last.replace('/', '_').replace('\\', '_');
-        String lower = last.toLowerCase(java.util.Locale.ROOT);
-        return lower.endsWith(".apk") || lower.endsWith(".apks") || lower.endsWith(".xapk") ? last : last + ".apk";
+        return named(last) ? last : last + ".apk";
     }
 
     // ---- PackageInstaller's sessions

@@ -16745,7 +16745,13 @@ public class Main extends Activity {
             try (java.io.FileOutputStream o = new java.io.FileOutputStream(apk)) { o.write(new byte[] { 'P', 'K', 3, 4 }); }
             startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW)
                     .setDataAndType(android.net.Uri.fromFile(apk), "application/vnd.android.package-archive"));
-            return getPackageManager().canRequestPackageInstalls();
+            /* And by its name alone, a bundle of APKs, as Telegram opens one it was sent: Android has no type for these. */
+            java.lang.reflect.Method takes = Class.forName("megler.Installs").getMethod("isInstall", android.content.Intent.class);
+            StringBuilder s = new StringBuilder();
+            for (String name : new String[] { "a.apk", "b.apks", "c.xapk", "D.APKM", "e.zip", "apkm" })
+                s.append(name).append(' ').append(takes.invoke(null, new android.content.Intent(android.content.Intent.ACTION_VIEW).setData(android.net.Uri.parse("content://org.example.provider/files/" + name)))).append(' ');
+            detail = s.toString();
+            return getPackageManager().canRequestPackageInstalls() && detail.equals("a.apk true b.apks true c.xapk true D.APKM true e.zip false apkm false ");
         });
         step("install-session", () -> {
             android.content.pm.PackageInstaller pi = getPackageManager().getPackageInstaller();
