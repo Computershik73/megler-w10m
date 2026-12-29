@@ -7206,6 +7206,9 @@ static int run_data(void)
     CHECK(count_lines("-> Megler's page of what can be freed (megler:storage)") >= 2);
     /* Play Store's row of the apps not used for long names Google's permission controller (the step permission-screens): said not to be here. */
     CHECK(find_line("com.android.permissioncontroller.permission.ui.ManagePermissionsActivity }: a screen of the system's that is not here", 0) >= 0);
+    /* And which app may have what, by the shell's own pages where it opens them (BlackBerry 10's; the flag shell-pages): its list of the apps, and one app's settings. */
+    CHECK((find_line("java: the app opens megler:permissions/megler.test.data", 0) >= 0) == mg_flag("shell-pages"));
+    CHECK(count_lines("java: the app opens megler:permissions") == (mg_flag("shell-pages") ? 2 : 0));
     CHECK(find_line("java: the app opens megler:storage", 0) >= 0);
     /* android.test.base was put on its class path before its code, as for an app made for Android 10 or before (mg_java.c). */
     CHECK(count_lines("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code") == 1);

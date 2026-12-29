@@ -124,7 +124,8 @@ public final class AppRunner {
      * hold them, an app's permissions, those of an app that wants to review them. Android's own Settings (AOSP 9) opens
      * them from Apps & notifications' "App permissions", an app's App info and Location's "App-level permissions", and ended
      * on the ActivityNotFoundException: Megler has none of them (the app's permissions are the shell's, in its App
-     * Permissions), and they are the system's as the screens of android.settings.* are.
+     * Permissions), and they are the system's as the screens of android.settings.* are. Where the shell opens its own pages of
+     * them (Native.shellPage), the lists of permissions and of apps are those.
      */
     private static final java.util.Set<String> PERMISSION_SCREENS = new java.util.HashSet<>(java.util.Arrays.asList(
         "android.intent.action.MANAGE_PERMISSIONS", "android.intent.action.MANAGE_APP_PERMISSIONS", "android.intent.action.MANAGE_PERMISSION_APPS",
@@ -1260,6 +1261,17 @@ public final class AppRunner {
         if ("com.android.intent.action.SHOW_BRIGHTNESS_DIALOG".equals(action)) {
             final Activity over = from instanceof Activity ? (Activity) from : top();
             sHandler.post(() -> Brightness.showDialog(over));
+            return;
+        }
+        // Which app may have what: the shell's pages, its list of the apps or one app's settings (megler:permissions, megler:permissions/<package>), where it opens such a page.
+        // Settings' "App permissions" was tapped seven times on a BlackBerry Passport, and said each time that it is not here.
+        if (action != null && action.startsWith("android.intent.action.MANAGE_") && PERMISSION_SCREENS.contains(action) && !Intent.ACTION_MANAGE_UNUSED_APPS.equals(action)
+                && Native.shellPage("permissions")) {
+            final String of = i.getStringExtra("android.intent.extra.PACKAGE_NAME");
+            final String page = "megler:permissions" + (of != null && of.matches("[A-Za-z0-9_.]+") ? "/" + of : "");
+            android.util.Log.d("Megler", "startActivity " + i + " -> Megler's page of what the apps may have (" + page + ")");
+            Native.openUrl(page);
+            awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }
         boolean system = "android".equals(pkg) || "com.android.settings".equals(pkg) || "com.android.permissioncontroller".equals(pkg)

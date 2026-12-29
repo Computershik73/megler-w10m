@@ -1705,6 +1705,18 @@ N(Native_cutsTables)
     c->ret.z = (cuts || mg_flag("cut-tables")) && !mg_flag("no-cut-tables");
 }
 
+/* shellPage(name): Native.java. BlackBerry 10's shell opens its library of the apps and their settings so; another's does once it says so here. The flag shell-pages: as if. */
+N(Native_shellPage)
+{
+    const char *name = text_of(c->args[0].l);
+#if defined(__QNXNTO__)
+    const bool here = true;
+#else
+    const bool here = mg_flag("shell-pages");
+#endif
+    c->ret.z = name && here && !strcmp(name, "permissions");
+}
+
 /*
  * The phone's check of its user (megler_biometric_host), for megler.Biometrics: whether it can, and its dialog, which
  * blocks the thread megler.Biometrics asks on until the user is done; cancel closes it from another.
@@ -3134,6 +3146,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "memoryFree", NULL, Native_memoryFree },
     { "megler/Native", "addressSpaceMb", NULL, Native_addressSpaceMb },
     { "megler/Native", "cutsTables", NULL, Native_cutsTables },
+    { "megler/Native", "shellPage", NULL, Native_shellPage },
     { "megler/Native", "biometricAvailable", NULL, Native_biometricAvailable },
     { "megler/Native", "biometricVerify", NULL, Native_biometricVerify },
     { "megler/Native", "biometricCancel", NULL, Native_biometricCancel },

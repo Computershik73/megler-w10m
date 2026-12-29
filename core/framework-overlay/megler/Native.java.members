@@ -53,6 +53,8 @@
      * process has few addresses, or a view of a file is read into memory of the process's own here. The flags no-cut-tables, cut-tables.
      */
     public static native boolean cutsTables();
+    /** Whether the shell opens a page of Megler's own by this name, asked for by openUrl("megler:" + name): "permissions", its apps and what each may have. ("storage" every shell has.) */
+    public static native boolean shellPage(String name);
     /** The app's own code is about to begin: waits for a shell that began the app before it was ready for it (megler_app_waits). Whether the screen is another than before. */
     public static native boolean waitForShell();
     public static native int biometricAvailable();
