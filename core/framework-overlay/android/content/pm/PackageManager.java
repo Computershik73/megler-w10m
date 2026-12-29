@@ -429,17 +429,34 @@ public class PackageManager {
         return g;
     }
     /*
-     * Whether two packages are signed alike. Any two the phone has are said to be (their certificates are not compared here);
-     * one it does not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers, where it was said to match too: Google Play
+     * Whether two packages are signed alike, by the certificates getPackageInfo gives of each, as Android answers. Any two the
+     * phone has were said to be until BlackBerry 10's 0.1.0.80: Facebook Lite, which asks Google Play services for the phone's
+     * advertising id only where they are signed by somebody else than itself, found nobody to ask and asked again, 69 times in
+     * a session ("No matching different-signature components"). Where one's are not known here the two are still said to match.
+     * One the phone does not have is SIGNATURE_UNKNOWN_PACKAGE, where it was said to match too: Google Play
      * services 26.41 takes a match of com.google.android.pixelsystemservice with "android" (fyjd.c) for a Pixel's system
      * service on the phone, asks for its ApplicationInfo next, and logged "E/BusinessScope: Unhandled exception in #1 block
      * ... NameNotFoundException: com.google.android.pixelsystemservice" in the apps that host it (Transit, 0.1.0.675). A uid
      * with no package is unknown likewise. (has: as getPackageInfo answers, below.)
      */
-    public int checkSignatures(String a, String b) { return has(a) && has(b) ? SIGNATURE_MATCH : SIGNATURE_UNKNOWN_PACKAGE; }
+    public int checkSignatures(String a, String b) {
+        if (!has(a) || !has(b)) return SIGNATURE_UNKNOWN_PACKAGE;
+        if (a.equals(b)) return SIGNATURE_MATCH;
+        final Signature[] x = meglerSigners(a), y = meglerSigners(b);
+        if (x == null || y == null) return SIGNATURE_MATCH;
+        return new java.util.HashSet<>(java.util.Arrays.asList(x)).equals(new java.util.HashSet<>(java.util.Arrays.asList(y))) ? SIGNATURE_MATCH : SIGNATURE_NO_MATCH;
+    }
     public int checkSignatures(int a, int b) {
         String[] pa = getPackagesForUid(a), pb = getPackagesForUid(b);
-        return pa != null && pa.length > 0 && pb != null && pb.length > 0 ? SIGNATURE_MATCH : SIGNATURE_UNKNOWN_PACKAGE;
+        return pa != null && pa.length > 0 && pb != null && pb.length > 0 ? checkSignatures(pa[0], pb[0]) : SIGNATURE_UNKNOWN_PACKAGE;
+    }
+    /** A package's certificates, or null where they are not known. */
+    private Signature[] meglerSigners(String pkg) {
+        try {
+            final SigningInfo s = getPackageInfo(pkg, GET_SIGNING_CERTIFICATES).signingInfo;
+            final Signature[] l = s != null ? s.getApkContentsSigners() : null;
+            return l != null && l.length > 0 ? l : null;
+        } catch (NameNotFoundException e) { return null; }
     }
     /*
      * Whether a package is signed with that certificate (its DER, CERT_INPUT_RAW_X509, or its SHA-256, CERT_INPUT_SHA256), or

@@ -272,6 +272,10 @@ public final class PlatformInterfaces {
         public String[] getAppOpPermissionPackages(String permission) {
             ArrayList<String> out = new ArrayList<>();
             for (PackageInfo p : getPackagesHoldingPermissions(new String[] { permission }, 0, 0)) out.add(p.packageName);
+            // (On a phone some package of the system's always asks for each of these. With none, Android's Settings looks into a list it has
+            // not got -- AppStateAppOpsBridge, "Attempt to invoke virtual method SparseArray.get(int)" -- and its pages of special access
+            // go on loading for good. The system itself is one it leaves out of those pages.)
+            if (out.isEmpty()) out.add("android");
             return out.toArray(new String[0]);
         }
         public boolean isPackageAvailable(String pkg, int user) { return getPackageInfo(pkg, 0, user) != null; }

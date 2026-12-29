@@ -9979,6 +9979,14 @@ public class Main extends Activity {
             detail = Databases.log(this);
             return ("true wal 1; meanwhile 1 true; after 2; file beside: true; closed: false; false false 2; twice 2 3 SQLiteReadOnlyDatabaseException").equals(detail);
         });
+        step("app-op-packages", () -> {
+            // Who asks for a permission of the special kind: never nobody, for Android's Settings counts on one (AppStateAppOpsBridge).
+            final Object pm = Class.forName("android.app.ActivityThread").getMethod("getPackageManager").invoke(null);
+            final java.lang.reflect.Method m = pm.getClass().getMethod("getAppOpPermissionPackages", String.class);
+            m.setAccessible(true);
+            detail = java.util.Arrays.toString((String[]) m.invoke(pm, "megler.test.permission.NOBODY_ASKS"));
+            return "[android]".equals(detail);
+        });
         step("db-folder", () -> {
             detail = Databases.folder(this);
             return "true true one; false false SQLiteCantOpenDatabaseException".equals(detail);
@@ -11164,16 +11172,16 @@ public class Main extends Activity {
                     && uid != android.os.Process.myUid() && "com.example.other".equals(pm.getNameForUid(uid));
         });
         apkSigners();
-        // Packages compared by their signers: those the phone has match (the app's own, the platform's, another app's); one it does
-        // not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers -- Google Play services took a match of a Pixel's system
-        // service with "android" for that service being there, and then did not find it.
+        // Packages compared by their signers: the app's own matches itself, by its name and by its uid; the platform's and another
+        // app's were signed by others; one the phone does not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers -- Google Play
+        // services took a match of a Pixel's system service with "android" for that service being there, and then did not find it.
         step("check-signatures", () -> {
             android.content.pm.PackageManager pm = getPackageManager();
-            int own = pm.checkSignatures(getPackageName(), "android"), other = pm.checkSignatures(getPackageName(), "com.example.other");
+            int own = pm.checkSignatures(getPackageName(), getPackageName()), system = pm.checkSignatures(getPackageName(), "android"), other = pm.checkSignatures("com.example.other", getPackageName());
             int pixel = pm.checkSignatures("com.google.android.pixelsystemservice", "android"), none = pm.checkSignatures(getPackageName(), "megler.test.none");
             int uids = pm.checkSignatures(android.os.Process.myUid(), android.os.Process.myUid());
-            detail = "own=" + own + " other=" + other + " pixel=" + pixel + " none=" + none + " uids=" + uids;
-            return own == android.content.pm.PackageManager.SIGNATURE_MATCH && other == android.content.pm.PackageManager.SIGNATURE_MATCH
+            detail = "own=" + own + " system=" + system + " other=" + other + " pixel=" + pixel + " none=" + none + " uids=" + uids;
+            return own == android.content.pm.PackageManager.SIGNATURE_MATCH && system == android.content.pm.PackageManager.SIGNATURE_NO_MATCH && other == android.content.pm.PackageManager.SIGNATURE_NO_MATCH
                     && pixel == android.content.pm.PackageManager.SIGNATURE_UNKNOWN_PACKAGE && none == android.content.pm.PackageManager.SIGNATURE_UNKNOWN_PACKAGE
                     && uids == android.content.pm.PackageManager.SIGNATURE_MATCH;
         });
