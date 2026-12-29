@@ -7837,8 +7837,60 @@ extern "C" __attribute__((visibility("default"))) int MeglerLeaveWait(JNIEnv* en
 }
 
 '''
+# A thread of a process that has ended goes, with what it has of Java's on its stack (megler: artvm/mg_artvm.c, mg_artvm_leave). Each of the app's processes is threads of the one here, and
+# the main thread of each of Chromium's -- "ChildProcessMain", a Java thread -- ends its process by _exit, called of its native code, called of Java's run(): ART had it in its list with
+# frames its collections read, and so it stood there for good with its stack of 5 MB. Edge unpacks each component it fetches in a process of its own: eleven of them in the three minutes
+# after it was opened, 55 MB, and the next page that needed a renderer of its own had no 96 MB left for its libchrome.so and stayed black (HP Elite x3, 0.1.0.1040). On Android the whole Java
+# machine goes with the process. Not so a thread one of whose methods holds a lock: that would be held for good, by a thread ART knows nothing of any more.
+FORGET_FRAMES = r'''// MEGLER: forgetframes
+extern "C" __attribute__((visibility("default"))) int MeglerForgetFrames(JNIEnv* env) {
+  struct HeldLocks : public StackVisitor {
+    explicit HeldLocks(Thread* t) REQUIRES_SHARED(Locks::mutator_lock_)
+        : StackVisitor(t, nullptr, StackVisitor::StackWalkKind::kIncludeInlinedFrames), any(false) {}
+    bool VisitFrame() OVERRIDE REQUIRES_SHARED(Locks::mutator_lock_) {
+      ArtMethod* const m = GetMethod();
+      if (m == nullptr || m->IsRuntimeMethod() || m->IsProxyMethod()) {
+        return true;
+      }
+      if (m->IsNative()) {
+        any = m->IsSynchronized();
+        return !any;
+      }
+      // (As VisitLocks has it: no "tries", no lock taken.)
+      CodeItemDataAccessor accessor(m->DexInstructionData());
+      if (!accessor.HasCodeItem() || accessor.TriesSize() == 0) {
+        return true;
+      }
+      const uint32_t dex_pc = GetDexPc(/* abort_on_failure */ false);
+      if (dex_pc == dex::kDexNoIndex) {
+        any = true;  // (where it is cannot be said)
+        return false;
+      }
+      std::vector<verifier::MethodVerifier::DexLockInfo> taken;
+      verifier::MethodVerifier::FindLocksAtDexPc(m, dex_pc, &taken);
+      any = !taken.empty();
+      return !any;
+    }
+    bool any;
+  };
+  ScopedObjectAccess soa(env);
+  Thread* const self = soa.Self();
+  HeldLocks held(self);
+  held.WalkStack();
+  if (held.any) {
+    return 0;
+  }
+  // (Runnable here: no collection reads them as they go.)
+  const ManagedStack none;
+  self->PopManagedStackFragment(none);
+  *reinterpret_cast<BaseHandleScope**>(reinterpret_cast<uint8_t*>(self) + Thread::TopHandleScopeOffset<kRuntimePointerSize>().Int32Value()) = nullptr;
+  return 1;
+}
+
+'''
 patch('runtime/monitor.cc', [
     ('leavewait', 'void Monitor::Wait(Thread* self, mirror::Object *obj, int64_t ms, int32_t ns,\n                   bool interruptShouldThrow, ThreadState why) {\n', LEAVE_WAIT, 'before'),
+    ('forgetframes', 'bool Monitor::IsValidLockWord(LockWord lock_word) {\n', FORGET_FRAMES, 'before'),
     ('leavewaitinclude', '#include "well_known_classes.h"\n', '#include "mirror/throwable.h"  // MEGLER: leavewaitinclude\n#include "thread_pool.h"  // (Closure)\n', 'before'),
     ('leavewaitthrows', '''  Monitor* mon = lock_word.FatLockMonitor();
   mon->Wait(self, ms, ns, interruptShouldThrow, why);

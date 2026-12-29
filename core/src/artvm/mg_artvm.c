@@ -167,6 +167,7 @@ static struct {
     mg_addr set_app_loader;                  /* libart's MeglerSetAppLoader (tools/android9-art/patch-art.py), or 0 */
     mg_addr share_code;                      /* its MeglerShareCode, or 0 */
     mg_addr may_leave, leave_wait;           /* its MeglerMayLeave and MeglerLeaveWait, or 0 */
+    mg_addr forget_frames;                   /* its MeglerForgetFrames, or 0 */
     mg_addr gc_totals;                       /* and its MeglerGcTotals, or 0 */
     mg_addr object_address;                  /* and its MeglerObjectAddress, or 0 */
     mg_addr throwable_loader;                /* and its MeglerThrowableLoader, or 0 */
@@ -1685,18 +1686,26 @@ bool mg_artvm_monitor_exit(mg_jobj *o)
 
 /*
  * The calling thread is about to stop for good, its process ended (bionic/mg_libc_misc.c, process_thread_end): true where ART knows nothing of
- * it any more and it may end -- it never did, or it is detached now, in native code with none of Java's below it (kNative, no call of a native
- * method under way). A thread with Java's frames stays, and waits: a collection reads them.
+ * it any more and it may end -- it never did, or it is detached now, in native code (kNative). Java's frames below that, of the native methods it is in and
+ * of what called them, are forgotten first (patch-art.py, MeglerForgetFrames), or a collection would read them where the stack was. A thread one
+ * of whose methods holds a lock stays, and waits.
  */
 bool mg_artvm_leave(const mg_gthread *t)
 {
     const int state = mg_artvm_thread_state(t);
     void *env;
     if (!state) return true;
-    if (state != MG_ART_NATIVE || t_scopes.depth > 0 || !A.vm || !(env = live_env())) return false;
+    if (state != MG_ART_NATIVE || !A.vm || !(env = live_env())) return false;
     /* (An exception it left goes with it: ART would hand it to the handler of uncaught ones, the app's.) */
     MG_GFN(f_w_e, FN(env, J_ExceptionClear))(env);
     unpin_all(env);
+    if (t_scopes.depth > 0) {
+        if (!A.forget_frames || !MG_GFN(i32 (*)(void *), A.forget_frames)(env)) return false;
+        mg_info("art: the thread %d (%s) of an ended process goes, and what it was in the middle of in Java, %d native methods deep, with it", (int)t->tid, t->name,
+                t_scopes.depth);
+        t_scopes.depth = 0;
+        t_scopes.platform = false;
+    }
     MG_GFN(i32 (*)(void *), VMFN(A.vm, V_DetachCurrentThread))(A.vm);
     t_env = NULL;
     return mg_artvm_thread_state(t) == 0;
@@ -5699,6 +5708,7 @@ static bool create_vm(void)
     if (art) A.share_code = (mg_addr)mg_ld_sym(art, "MeglerShareCode");
     if (art) A.may_leave = (mg_addr)mg_ld_sym(art, "MeglerMayLeave");
     if (art) A.leave_wait = (mg_addr)mg_ld_sym(art, "MeglerLeaveWait");
+    if (art) A.forget_frames = (mg_addr)mg_ld_sym(art, "MeglerForgetFrames");
     /*
      * A Java thread's stack: STACK_EXTRA_KB more than it asks for, not ART's 1 MB (tools/android9-art/patch-art.py,
      * stackextradef): the 1 MB each held 213 MB of Facebook's 2 GB of addresses on 0.1.0.938. The flag art-stack-1m: 1 MB,
