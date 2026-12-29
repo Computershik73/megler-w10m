@@ -87,10 +87,19 @@ static bool MeglerIsPlatform(ObjPtr<mirror::ClassLoader> l) REQUIRES_SHARED(Lock
   return system != nullptr && l.Ptr() == Thread::Current()->DecodeJObject(system).Ptr();
 }
 
+// (While dex2oat writes an app's image: a class of members found for a name in a DEX file would be made anew in tables that were just pruned, and with it the DEX cache of the framework's, which the image must not have.)
+static bool g_megler_no_members = false;
+void MeglerNoMembers(bool none) {
+  g_megler_no_members = none;
+}
+
 static ObjPtr<mirror::Class> MeglerMembersOf(ClassLinker* linker,
                                              ObjPtr<mirror::Class> k,
                                              ObjPtr<mirror::ClassLoader> class_loader)
     REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (g_megler_no_members) {
+    return nullptr;
+  }
   std::string storage;
   std::string members = std::string("Lmegler/members/") + (k->GetDescriptor(&storage) + 1);
   Thread* self = Thread::Current();
@@ -2010,6 +2019,7 @@ extern "C" __attribute__((visibility("default"))) int MeglerDex2oat(int argc, ch
 # fixed). MeglerDex2oatVdexInOat(1), core/src/artvm/mg_artvm.c's flag art-vdex-in-oat, brings the room back.
 patch('dex2oat/dex2oat.cc', [
     ('vdexinoatflag', 'class Dex2Oat FINAL {', '''static bool g_megler_vdex_in_oat = false;  // MEGLER: vdexinoatflag
+void MeglerNoMembers(bool none);  // (runtime/class_linker.cc)
 
 class Dex2Oat FINAL {''', 'replace'),
     ('novdexroom', '''                                          oat_writer->GetVdexSize());
@@ -5264,7 +5274,7 @@ patch('runtime/mirror/dex_cache.h', [
     ('dexcachewhole', '''  // Size of type dex cache. Needs to be a power of 2 for entrypoint assumptions to hold.
 ''', '''  // MEGLER: dexcachewhole -- whether the tables of DEX files opened from now on have an entry for every type, field and
   // method the file has: for dex2oat, in whose process no code of theirs runs (the entrypoints know the usual size).
-  static void MeglerKeepWhole();
+  static void MeglerKeepWhole(bool whole = true);
   static bool MeglerWhole() { return megler_whole_; }
   static bool megler_whole_;
 
@@ -5274,8 +5284,8 @@ patch('runtime/mirror/dex_cache.cc', [
     ('dexcachewholeset', '''void DexCache::InitializeDexCache(Thread* self,
 ''', '''bool DexCache::megler_whole_ = false;  // MEGLER: dexcachewholeset
 
-void DexCache::MeglerKeepWhole() {
-  megler_whole_ = true;
+void DexCache::MeglerKeepWhole(bool whole) {
+  megler_whole_ = whole;
 }
 
 ''', 'before'),
@@ -5334,7 +5344,25 @@ patch('dex2oat/dex2oat.cc', [
       // When compiling an app, create the runtime early to retrieve
 ''', '''    if (!IsBootImage()) {
       mirror::DexCache::MeglerKeepWhole();  // MEGLER: keepdexcacheswhole
+      MeglerNoMembers(false);
     }
+
+''', 'before'),
+    # An app image has them as a running app looks into them. Whole, they were 7.4 of the 11.4 MB of Play Store's and 14.6 of the 26 of Google Play services', read at each start and held by each app, and
+    # art_quick_imt_conflict_trampoline, which knows the usual size alone, never found a method of a higher number: each call of an interface's by it went the long way round (artLookupResolvedMethod).
+    ('dexcachesusual', '''      image_writer_.reset(new linker::ImageWriter(*driver_,
+''', '''      if (IsAppImage()) {
+        mirror::DexCache::MeglerKeepWhole(false);  // MEGLER: dexcachesusual
+        MeglerNoMembers(true);
+        ScopedObjectAccess soa(Thread::Current());
+        ClassLinker* const class_linker = Runtime::Current()->GetClassLinker();
+        for (const DexFile* dex_file : dex_files_) {
+          ObjPtr<mirror::DexCache> dex_cache = class_linker->FindDexCache(soa.Self(), *dex_file);
+          WriterMutexLock mu(soa.Self(), *Locks::dex_lock_);
+          mirror::DexCache::InitializeDexCache(soa.Self(), dex_cache, dex_cache->GetLocation(), dex_file, Runtime::Current()->GetLinearAlloc(),
+                                               class_linker->GetImagePointerSize());
+        }
+      }
 
 ''', 'before'),
 ])
@@ -8069,6 +8097,20 @@ void MeglerRefGone(const void* ref, void* from);
 ''', 'after'),
 ])
 
+
+
+patch('dex2oat/dex2oat.cc', [
+    ('runover', '''  // Allocate `dex2oat` on the heap instead of on the stack, as Clang
+''', '''  // MEGLER: runover: what one run says of DEX caches and of members Megler adds is not for the app's own runtime, which may begin in this process after it. (Its destructor is the last.)
+  struct MeglerRunOver {
+    ~MeglerRunOver() {
+      mirror::DexCache::MeglerKeepWhole(false);
+      MeglerNoMembers(false);
+    }
+  } megler_run_over;
+
+''', 'before'),
+])
 
 
 write_patched()
