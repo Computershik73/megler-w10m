@@ -685,6 +685,11 @@ static char *proc_self(char *g)
     size_t i;
     char *out;
     if (strncmp(g, "/proc/", 6)) return g;
+    if (!strcmp(rest, "mounts")) {                 /* (a link to self/mounts) */
+        free(g);
+        t_proc_scope = 0;
+        return mg_strdup("/proc/self/mounts");
+    }
     if (!strncmp(rest, "self", 4) || !strncmp(rest, "thread-self", 11)) {
         rest += *rest == 's' ? 4 : 11;
         /* (Only the files that differ between the app's processes are worth a look at Java's stack: maps, fd and the rest are
@@ -1487,6 +1492,69 @@ static int task_of(const task_list *l, const char *g, const char **rest)
     return -1;
 }
 
+/*
+ * The file systems an app of Android 9 sees, as its /proc/self/mounts has them, for the places there are here: the system, to be read alone, the apps' data and the shared
+ * storage. (No label of SELinux's: there is none here.) Shumei's libsmsdk.so (DeepSeek, TapTap) reads the table as it starts, without asking whether it could be opened, and ended
+ * the app at a null pointer where it was not there (site report #406); file managers and players look for a memory card in it.
+ */
+static const struct { const char *from, *dir, *type, *options; } k_mounted[] = {
+    { "rootfs", "/", "rootfs", "ro" },
+    { "tmpfs", "/dev", "tmpfs", "rw,nosuid,relatime,mode=755" },
+    { "devpts", "/dev/pts", "devpts", "rw,relatime,mode=600" },
+    { "proc", "/proc", "proc", "rw,relatime,gid=3009,hidepid=2" },
+    { "sysfs", "/sys", "sysfs", "rw,relatime" },
+    { "/dev/block/by-name/system", "/system", "ext4", "ro,relatime" },
+    { "/dev/block/by-name/userdata", "/data", "ext4", "rw,nosuid,nodev,noatime" },
+    { "tmpfs", "/storage", "tmpfs", "rw,nosuid,nodev,noexec,relatime,mode=755,gid=1000" },
+    { "/data/media", "/storage/emulated", "sdcardfs", "rw,nosuid,nodev,noexec,noatime" },
+};
+
+/* The table as mounts ('s'), mountinfo ('i') and mountstats ('t') say it (proc(5)). */
+static void mounts_text(textbuf *t, char how)
+{
+    int i, k;
+    for (i = 0; i < (int)MG_COUNT(k_mounted); i++) {
+        const char *from = k_mounted[i].from, *dir = k_mounted[i].dir, *type = k_mounted[i].type, *options = k_mounted[i].options;
+        if (how == 's') tb_add(t, "%s %s %s %s 0 0\n", from, dir, type, options);
+        else if (how == 't') tb_add(t, "device %s mounted on %s with fstype %s\n", from, dir, type);
+        else {
+            /* (What it is mounted on: the last one before it whose folder it is below. The root is on itself.) */
+            const bool block = !strncmp(from, "/dev/", 5);
+            const int flags = (int)strcspn(options, ",");
+            int parent = 0;
+            for (k = 1; k < i; k++) {
+                const size_t n = strlen(k_mounted[k].dir);
+                if (!strncmp(dir, k_mounted[k].dir, n) && dir[n] == '/') parent = k;
+            }
+            tb_add(t, "%d %d %d:%d / %s %s - %s %s %.*s\n", i + 1, parent + 1, block ? 259 : 0, i + 1, dir, options, type, from, flags, options);
+        }
+    }
+}
+
+/* /proc/self/limits, the kernel's sixteen lines, by getrlimit's answers. */
+static void limits_text(textbuf *t)
+{
+    static const struct { const char *name, *unit; } k[16] = {
+        { "Max cpu time", "seconds" }, { "Max file size", "bytes" }, { "Max data size", "bytes" }, { "Max stack size", "bytes" }, { "Max core file size", "bytes" },
+        { "Max resident set", "bytes" }, { "Max processes", "processes" }, { "Max open files", "files" }, { "Max locked memory", "bytes" }, { "Max address space", "bytes" },
+        { "Max file locks", "locks" }, { "Max pending signals", "signals" }, { "Max msgqueue size", "bytes" }, { "Max nice priority", "" }, { "Max realtime priority", "" },
+        { "Max realtime timeout", "us" },
+    };
+    int (*ask)(int, gulong *) = (int (*)(int, gulong *))mg_bionic_find("getrlimit");
+    int i, j;
+    tb_add(t, "%-25s %-20s %-20s %-10s\n", "Limit", "Soft Limit", "Hard Limit", "Units");
+    for (i = 0; i < 16; i++) {
+        gulong r[2] = { (gulong)-1, (gulong)-1 };
+        if (ask) ask(i, r);
+        tb_add(t, "%-25s ", k[i].name);
+        for (j = 0; j < 2; j++) {
+            if (r[j] == (gulong)-1) tb_add(t, "%-20s ", "unlimited");
+            else tb_add(t, "%-20llu ", (unsigned long long)r[j]);
+        }
+        tb_add(t, "%-10s\n", k[i].unit);
+    }
+}
+
 /* Whether a path is one of the files synthetic() makes up. */
 static bool is_synthetic(const char *g)
 {
@@ -1815,6 +1883,10 @@ static char *synthetic(const char *g, size_t *size)
                (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)args_lo,
                (unsigned long long)args_hi, (unsigned long long)args_hi, (unsigned long long)args_hi);
         free(comm);
+    } else if (!strcmp(g, "/proc/self/mounts") || !strcmp(g, "/proc/self/mountinfo") || !strcmp(g, "/proc/self/mountstats")) {
+        mounts_text(&t, !g[17] ? 's' : g[16] == 'i' ? 'i' : 't');
+    } else if (!strcmp(g, "/proc/self/limits")) {
+        limits_text(&t);
     } else if (!strcmp(g, "/proc/self/comm")) {
         /* The thread's name, the process's main thread's for the process (comm_name), as prctl and pthread_setname_np set it. */
         char *comm = task_name[0] ? mg_strdup(task_name) : comm_name();
@@ -1944,7 +2016,7 @@ char *mg_proc_self_file(const char *leaf, size_t *size)
  */
 static const struct { const char *dir, *names; unsigned mode; } k_made_dirs[] = {
     { "/proc", NULL, 0555 },
-    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ maps smaps stat statm status", 0555 },
+    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ limits maps mountinfo mounts mountstats smaps stat statm status", 0555 },
     { "/proc/self/task", NULL, 0555 }, { "/proc/self/fd", NULL, 0500 }, { MAP_FILES, NULL, 0500 },
     { "/proc/sys", "kernel/", 0555 }, { "/proc/sys/kernel", "random/", 0555 }, { "/proc/sys/kernel/random", "boot_id uuid", 0555 },
     { "/sys", "devices/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
@@ -4975,7 +5047,7 @@ static int g_lstat_path(const char *path, g_stat *out)
         return 0;
     }
     /* /proc/self and /proc/thread-self themselves: links to the process's folder by its number, and the thread's in it. */
-    if (path && (!strcmp(path, "/proc/self") || !strcmp(path, "/proc/thread-self"))) {
+    if (path && (!strcmp(path, "/proc/self") || !strcmp(path, "/proc/thread-self") || !strcmp(path, "/proc/mounts"))) {
         fill_special(out, G_S_IFLNK | 0777, 0, path);
         return 0;
     }
@@ -5598,6 +5670,11 @@ static gssize g_readlink(const char *path, char *buf, size_t n)
         memcpy(buf, to, len);
         return (gssize)len;
     }
+    if (path && !strcmp(path, "/proc/mounts")) {
+        const size_t len = n < 11 ? n : 11;
+        memcpy(buf, "self/mounts", len);
+        return (gssize)len;
+    }
     /* A mapping's link in /proc/self/map_files: the file mapped there. */
     if ((mapped = map_files_readlink(path, buf, n)) != -2) return mapped;
     /* (Of what is there, which is no link: EINVAL. Of nothing: ENOENT.) */
@@ -6067,6 +6144,8 @@ static g_dir *g_opendir_listed(const char *path)
         dir_add("self", false, d);
         d->types[d->count - 1] = 10;            /* DT_LNK, as Linux lists its links */
         dir_add("thread-self", false, d);
+        d->types[d->count - 1] = 10;
+        dir_add("mounts", false, d);
         d->types[d->count - 1] = 10;
         dir_add("sys", true, d);
         for (k = 0; k < (int)MG_COUNT(files); k++) dir_add(files[k], false, d);

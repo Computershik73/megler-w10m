@@ -3093,6 +3093,14 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   `KernelPageSize: 4 kB`. Instagram reads the page size there at its start;
   without the file it ended with "Could not get page size". Resident sizes
   are not known here and are 0;
+- `/proc/mounts` (a link to `self/mounts`), `/proc/self/mountinfo` and
+  `/proc/self/mountstats`: the file systems an app of Android 9 sees, for the
+  places there are here -- the system, read only, the apps' data, the shared
+  storage --, without SELinux's labels, there being none (`mounts_text`).
+  Shumei's `libsmsdk.so` opens the table as it starts and reads on through a
+  null where it cannot: DeepSeek ended so a few seconds after its start (site
+  report #406). `getmntent` reads it, and the shell's `mount` says it
+  (`t_proc_mounts`). And `/proc/self/limits`, by `getrlimit`'s answers;
 - the CPU folders of `/sys/devices/system/cpu`.
 
 The guest test `t_smaps` reads the page size as Instagram does, and

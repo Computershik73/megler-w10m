@@ -4638,19 +4638,42 @@ static int g_capset(u32 *header, const u32 *data)
     return -1;
 }
 
-/* The table of mounted file systems: there is no /proc/mounts to open, so no entries to read. */
-static void *g_setmntent(const char *path, const char *mode)
+/* A table of mounted file systems, such as /proc/mounts (mg_libc_io.c, mounts_text), read an entry at a time, as bionic's do it: a line of four words and two numbers. */
+typedef struct g_mntent {
+    char *fsname, *dir, *type, *opts;
+    int freq, passno;
+} g_mntent;
+static void *g_setmntent(const char *path, const char *mode) { return ((void *(*)(const char *, const char *))mg_bionic_find("fopen"))(path, mode); }
+static void *g_getmntent_r(void *file, g_mntent *e, char *buf, int n)
 {
-    (void)path; (void)mode;
-    mg_set_errno(GE_NOENT);
+    char *(*line)(char *, int, void *) = (char *(*)(char *, int, void *))mg_bionic_find("fgets");
+    memset(e, 0, sizeof(*e));
+    while (line(buf, n, file)) {
+        char *word[6], *p = buf;
+        int k = 0;
+        while (k < 6) {
+            p += strspn(p, " \t\n");
+            if (!*p) break;
+            word[k++] = p;
+            p += strcspn(p, " \t\n");
+            if (*p) *p++ = 0;
+        }
+        if (k < 6 || *word[4] < '0' || *word[4] > '9' || *word[5] < '0' || *word[5] > '9') continue;
+        e->fsname = word[0];
+        e->dir = word[1];
+        e->type = word[2];
+        e->opts = word[3];
+        e->freq = atoi(word[4]);
+        e->passno = atoi(word[5]);
+        return e;
+    }
     return NULL;
 }
-static void *g_getmntent_r(void *file, void *entry, char *buf, int n)
+static int g_endmntent(void *file)
 {
-    (void)file; (void)entry; (void)buf; (void)n;
-    return NULL;
+    if (file) ((int (*)(void *))mg_bionic_find("fclose"))(file);
+    return 1;
 }
-static int g_endmntent(void *file) { (void)file; return 1; }
 static char *g_getlogin(void) { return (char *)"u0_a100"; }
 
 /*
