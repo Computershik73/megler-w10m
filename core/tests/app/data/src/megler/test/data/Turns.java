@@ -113,7 +113,8 @@ final class Turns {
         g.setLayoutAnimation(new LayoutAnimationController(fade(200)));
         final long[] at = new long[2];
         g.setLayoutAnimationListener(new Animation.AnimationListener() {
-            @Override public void onAnimationStart(Animation x) { heard.append("start "); at[0] = SystemClock.uptimeMillis(); }
+            // (By the frame's own time, which the animations begin at: on a busy computer the drawing comes some 20 ms after it, and the turns seemed too short.)
+            @Override public void onAnimationStart(Animation x) { heard.append("start "); at[0] = android.view.animation.AnimationUtils.currentAnimationTimeMillis(); }
             @Override public void onAnimationEnd(Animation x) { heard.append("end "); at[1] = SystemClock.uptimeMillis(); }
             @Override public void onAnimationRepeat(Animation x) {}
         });
@@ -152,7 +153,7 @@ final class Turns {
                     new Handler(Looper.getMainLooper()).postDelayed(() -> {
                         is(bad, "no further than another stays in sight", "12", String.valueOf(list.getChildAt(152 - list.getFirstVisiblePosition()).getTop()));
                         is(bad, "the children's turns heard", "start end ", heard);
-                        is(bad, "to the end of the last", "true", String.valueOf(at[1] - at[0] >= 390));
+                        is(bad, "to the end of the last, after " + (at[1] - at[0]) + " ms", "true", String.valueOf(at[1] - at[0] >= 390));
                         d.dismiss();
                         Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
                         Bars.start(a);
