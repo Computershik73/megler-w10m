@@ -9959,6 +9959,9 @@ static int run_gms_host(void)
     CHECK(wait_line("I/GmsOwnTest: the main thread goes on after an Error of theirs", 0, 60) >= 0);
     CHECK(find_line("E/Megler: Google Play services' code on the main thread ended with an uncaught exception; on Android its process would, and the app goes on", 0) >= 0);
     CHECK(find_line("java: the main thread ended with", 0) < 0);
+    /* And their process ended by themselves, by killProcess and then exit, as they do to have new experiment settings read. */
+    CHECK(wait_line("I/GmsOwnTest: the app goes on after their process ended itself; the thread that did ended there", 0, 60) >= 0);
+    CHECK(find_line("W/Megler: System.exit(0): Google Play services' own code ends their process to start them again; here that process is the app's, which goes on", 0) >= 0);
     /*
      * And an activity of theirs whose onCreate throws, having asked to be finished after (their help screen, whose layout's
      * logo was missing, 0.1.0.686): the app goes on, the activity is taken off the stack and never destroyed -- their
