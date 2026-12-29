@@ -13011,7 +13011,17 @@ network security configuration for it).
 
 - a track (an `AudioTrack`; the music a `MediaPlayer` decodes and writes) is
   one of AAudio's written streams (`mg_pcm_*`, `ndk/mg_aaudio.c`): 16-bit PCM
-  at the track's rate and channels, 100 ms of it waiting at most. A blocking
+  at the track's rate and channels, as much of it waiting as the app asked for
+  and a tenth of a second at the least (`mg_pcm_buffer`). Played from its
+  beginning it is heard once it has been filled, as Android's is (its start
+  threshold: `mg_pcm_first`, `mg_voice_fill_first`), at the latest a fifth of a
+  second after its first frame, and at once when it is stopped; paused and
+  played again it goes on with what it has. `AudioTrack.getMinBufferSize` says
+  50 ms, and an eighth of a second on ExoPlayer's threads, which make their
+  track four times that. Where a track runs dry as it plays the log says for how
+  long, and what the thread that feeds it did meanwhile ("audio: a gap of ...",
+  issue #175); with the flag `trace-audio-chain`, what the player's other
+  threads did too. A blocking
   write waits for room only while the track plays, as Android's does
   (`AudioTrack::obtainBuffer` is non-blocking unless the track is active, and
   `pause()` and `stop()` interrupt a write that waits): one into a track that
