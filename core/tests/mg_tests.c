@@ -8251,6 +8251,25 @@ static void test_aot_cutoffs(const char *scratch)
     CHECK(mg_aot_level_for(9, true, false, &why) == MG_AOT_FULL && !strcmp(why, "the flag art-aot-full"));
     CHECK(mg_aot_level_for(0, false, true, &why) == MG_AOT_LIGHT && !strcmp(why, "the flag art-aot-light"));
     CHECK(mg_aot_level_for(3, true, true, &why) == MG_AOT_FULL);
+    /* Light code made before the whole: of the same things as the stamp says, whole, and quickened. */
+    {
+        static const char stamp[] = "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter speed-profile profile 6 classes";
+        static const struct { const char *was; bool is; } l[] = {
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter quicken: compiled in 9.8 s, 1476 KB, light (quickened only); verifier 7 8 9\n", true },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter quicken: compiled in 9.8 s, 1476 KB; splits started", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter quicken: compiled in 9.8 s; the splits' compile ended unfinished\n", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter quicken: started out of sight", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter quicken: dex2oat failed in 2.0 s, run interpreted and by the JIT\n", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 6 filter quicken: compiled in 9.8 s\n", false },
+            { "apk 5 dex 2 splits 2 3 ctx2 libraries 4 image 5 filter quicken: compiled in 9.8 s\n", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter speed: compiled in 9.8 s\n", false },
+            { "apk 5 dex 1 splits 2 3 ctx2 libraries 4 image 5 filter ", false },
+            { "", false },
+        };
+        for (i = 0; i < MG_COUNT(l); i++) CHECK((mg_aot_stamp_light(l[i].was, strlen(l[i].was), stamp) != 0) == l[i].is);
+        CHECK(!strncmp(l[0].was + mg_aot_stamp_light(l[0].was, strlen(l[0].was), stamp), ": compiled in", 13));
+        CHECK(!mg_aot_stamp_light(NULL, 0, stamp) && !mg_aot_stamp_light(l[0].was, strlen(l[0].was), "apk 5"));
+    }
     /* The count, in its file beside the app's code: none, one, two of an APK, none again (the file gone). */
     mg_path_remove(path, NULL);
     CHECK(mg_aot_cutoffs_read(path) == 0 && !mg_aot_cutoffs_of_apk(path, 153798178));

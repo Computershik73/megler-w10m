@@ -4404,6 +4404,27 @@ stamped:
             splits_kept = splits_still(host_oat, pkg);
         }
     }
+    /*
+     * Its first code, quickened alone (MG_AOT_LIGHT), which the shell had made before the whole: the app starts with it. Its DEX files are in its vdex -- without, ART inflates them from the APK into memory at every
+     * start, 3 s and 80 MB of WhatsApp's on a BlackBerry Passport --, its classes are verified, and the whole is wanted. (A compile goes on to the whole from here: what the verifier found is taken.)
+     */
+    if (!base_kept && !here && level == MG_AOT_FULL && !mg_flag("art-aot-anew")) {
+        const size_t at = mg_aot_stamp_light((const char *)before, before_size, stamp);
+        mg_stat oat_st;
+        if (at && mg_path_stat(host_oat, &oat_st, NULL) && oat_st.size) {
+            size_t n = before_size;
+            while (n > at && (before[n - 1] == '\n' || before[n - 1] == '\r')) n--;
+            aot_wanted(pkg);
+            mg_info("art: the app's code: %.*s", (int)n, (const char *)before);
+            mg_info("art: that is its first, quickened only: the app starts with it, and Megler compiles the whole at its next look");
+            mg_mmap_art_app(host_oat, oat);
+            app_code_bring(host_oat, false);
+            if (dex_id && images && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, false);
+            snprintf(said, said_size, "%.*s", (int)(n > at + 2 ? n - at - 2 : 0), (const char *)before + at + 2);
+            result = MEGLER_COMPILED_ALREADY;
+            goto out;
+        }
+    }
     /* An app Megler's package brings, with its code (ready_code): nothing to compile. */
     if (!base_kept && !mg_flag("art-aot-anew")) {
         const u64 bytes = ready_code(pkg, stamp, host_oat, stamp_path);
