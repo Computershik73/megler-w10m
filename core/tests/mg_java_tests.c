@@ -3482,7 +3482,7 @@ static int run_hello(void)
        a mobile, its photo as a file and as a stream, and deletes: the app's marks the raw contact deleted and takes its contact away, the adapter's takes the raw contact. (Viber's and
        WhatsApp's sync adapters ended at once with a database error: no provider.) */
     CHECK(wait_line("I/HelloTest: contacts client=true batch=4 name=John Smith alt=Smith, John phone=1 lookup=true phonelookup=1 dirty=1 synced=0 entity=3 "
-                    "syncstate=true label=Mobile deleted=1 contacts=0 left=0 photo=4,4", 0, 120) >= 0);
+                    "syncstate=true label=Mobile deleted=1 contacts=0 left=0 photo=4,4 numbers=2,1", 0, 120) >= 0);
 #endif
     /* A row of no fixed width shares what its weighted, widthless children asked for equally among them, as Android does for an app written for Android 7 or later. */
     CHECK(find_line("I/HelloTest: row unlimited=140:70+70 exact=200:100+100", 0) >= 0);
