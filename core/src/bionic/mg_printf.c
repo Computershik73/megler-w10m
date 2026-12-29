@@ -463,7 +463,8 @@ int mg_vsnprintf(char *out, size_t cap, const char *fmt, va_list ap)
         if (s.value_arg >= 0 && s.value_arg < ARGS) a = v[s.value_arg];
         switch (s.conv) {
         case 'd': case 'i': {
-            const long long x = s.len == 'H' ? (signed char)a.i : s.len == 'h' ? (short)a.i : a.i;
+            /* (%zd: a size_t taken as what it is with a sign, -1 on 32 bits too.) */
+            const long long x = s.len == 'H' ? (signed char)a.i : s.len == 'h' ? (short)a.i : s.type == A_SIZE ? (ptrdiff_t)a.i : a.i;
             integer(&t, &s, x < 0 ? 0ull - (unsigned long long)x : (unsigned long long)x, x < 0);
             break;
         }

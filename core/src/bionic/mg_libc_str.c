@@ -547,7 +547,8 @@ static bool hex_exact(const char *s, const char *end, int least)
 
 /*
  * The host's own for these: digits rounded right on each. It sets the host's errno, ERANGE for what is too great or too
- * small; bionic has it too for a number too small for all its digits (a denormal one, 1e-310).
+ * small; bionic has it too for a number too small for all its digits (a denormal one, 1e-310), and glibc, the tests' host,
+ * for the least that is none as well.
  */
 static double parse_double(const char *s, char **end)
 {
@@ -557,7 +558,7 @@ static double parse_double(const char *s, char **end)
     v = strtod(s, &past);
     if (end) *end = past;
     a = v < 0 ? -v : v;
-    if (errno || (a > 0 && a < 2.2250738585072014e-308 && !hex_exact(s, past, -1074))) mg_set_errno(GE_RANGE);
+    if ((errno && (a == 0 || a > 1.7976931348623157e308)) || (a > 0 && a < 2.2250738585072014e-308 && !hex_exact(s, past, -1074))) mg_set_errno(GE_RANGE);
     return v;
 }
 static float parse_float(const char *s, char **end)
@@ -568,7 +569,7 @@ static float parse_float(const char *s, char **end)
     v = strtof(s, &past);
     if (end) *end = past;
     a = v < 0 ? -v : v;
-    if (errno || (a > 0 && a < 1.17549435e-38f && !hex_exact(s, past, -149))) mg_set_errno(GE_RANGE);
+    if ((errno && (a == 0 || a > 3.40282347e38f)) || (a > 0 && a < 1.17549435e-38f && !hex_exact(s, past, -149))) mg_set_errno(GE_RANGE);
     return v;
 }
 static gdouble g_strtod(const char *s, char **end) { return mg_gdb(parse_double(s, end)); }

@@ -480,6 +480,8 @@ static void patterns(void)
         opterr = 0;
         while ((c = getopt_long(14, argv, "ab:n:l::", o, NULL)) != -1) { head("the next"); snprintf(g_b, 100, "%d %s at %d", c, optarg ? optarg : "none", optind); put_text(g_b, strlen(g_b)); end(); }
         head("the end"); snprintf(g_b, 200, "%d %s %s %s", optind, argv[optind - 1], argv[optind], argv[13]); put_text(g_b, strlen(g_b)); end();
+        /* (As it was found, for whoever asks next.) */
+        optind = opterr = 1;
     }
     kind("inet");
     {
@@ -562,6 +564,8 @@ int t_texts_run(const char *dir, char *out, int cap)
     wides();
     patterns();
     maths();
+    unsetenv("TZ");
+    tzset();
     return g_len;
 }
 
