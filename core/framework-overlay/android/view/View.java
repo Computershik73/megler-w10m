@@ -9,8 +9,8 @@
 //    through a list of its own what changed is left to the frame walk (meglerDefer, megler.Gfx.damage), as Android's
 //    renderer finds it node by node: invalidated whole -- invalidate(), a rectangle round all of it, invalidateDrawable -- it
 //    asks for no rectangle, and for a smaller one it asks as well (meglerInvalidate); a view hidden, transparent, out of its
-//    parent or clipped off the window marks its list and schedules no frame, nor does meglerUpdateLists record under a hidden
-//    or transparent view until it can be drawn again.
+//    parent or clipped off the window marks its list and has its frame a quarter of a second later (ViewRoot.scheduleFrameLater),
+//    and meglerUpdateLists records nothing under a hidden or transparent view until it can be drawn again.
 //  - drawFromParent skips a child whose box lies outside the canvas's clip while the window draws only part of itself.
 //  - drawFromParent has the screen's canvas (megler.ViewRoot.ScreenCanvas) say the child's size while the child draws: on
 //    Android a view draws into a display list of its own size (its RenderNode's RecordingCanvas, hardware acceleration
@@ -2201,6 +2201,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         meglerListInvalid();
         n.meglerDefer();
         if (meglerSeen()) megler.ViewRoot.scheduleFrame();
+        else if (!mRoot.hidden()) megler.ViewRoot.scheduleFrameLater();
         return true;
     }
     /** Whether this view itself is drawn by its parent (or as its window's root), apart from where it lies. */
@@ -2526,7 +2527,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mParent == null) return;
         final int was = mVisibility;
         mVisibility = VISIBLE;
-        try { meglerDrawIn(c, mParent, null); } finally { mVisibility = was; }
+        /* (The way down from the window stops at it, which is hidden there: what changed in it is recorded here.) */
+        try { meglerUpdateLists(); meglerDrawIn(c, mParent, null); } finally { mVisibility = was; }
     }
     /* (drawFromParent's drawing, with what the view's animation makes of it in this frame, if it has one.) */
     private void meglerDrawIn(Canvas c, ViewGroup parent, Transformation animated) {

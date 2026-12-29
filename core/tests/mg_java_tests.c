@@ -3993,6 +3993,22 @@ static int run_scroll(void)
         CHECK(cb[2] == 60 && cb[3] == 40 && pixel(cb[0] + 30, cb[1] + 20) == 0x40C0E0);
         say("  unseen views (GONE, alpha 0, clipped off): no frames scheduled while unseen, both drawn once shown");
     }
+    /*
+     * What is drawn though nobody sees it there (F7, Main.elsewhere): a list out of sight goes on scrolling itself, and a view drawn
+     * through its ghost shows what changes in it.
+     */
+    {
+        int g[4] = { 0, 0, 0, 0 };
+        megler_key(137, true);
+        megler_key(137, false);
+        line = wait_line("I/ScrollTest: elsewhere scrolled=", 0, 60);
+        CHECK(line >= 0 && strstr(line_at(line), "elsewhere scrolled=90 ") != NULL);
+        CHECK(line >= 0 && strstr(line_at(line), " anew=true ") != NULL);
+        CHECK(line >= 0 && rect_in(line_at(line), "shared", g));
+        settle();
+        CHECK(g[2] == 60 && g[3] == 40 && pixel(g[0] + 30, g[1] + 20) == 0xC0A030);
+        say("  a list scrolling out of sight gets where it goes; a view drawn through its ghost shows what changes in it");
+    }
     back_and_end("I/ScrollTest: destroyed", &at);
     say_app_lines("/ScrollTest: ");
     return g_failed;

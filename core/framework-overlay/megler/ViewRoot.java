@@ -1008,11 +1008,26 @@ public final class ViewRoot implements ViewParent {
     public static int frameRequests() { return sFrameRequests; }
     public static void scheduleFrame() {
         sFrameRequests++;
+        sLater = false;
         if (sScheduled) return;
         sScheduled = true;
         sScheduledAt = System.nanoTime();
         watchFrames();
         Choreographer.getMainThreadInstance().postCallback(Choreographer.CALLBACK_TRAVERSAL, ViewRoot::doFrame, null);
+    }
+    /*
+     * A frame for what changed where nobody sees it (View.meglerSeen), a quarter of a second on unless there is one before.
+     * Android draws a view that its parents let nothing be seen of as any other, sixty times a second if it asks for it, and an
+     * app may wait for what comes with that: a list out of sight scrolls itself on in computeScroll, an OnPreDrawListener is
+     * called. Four frames a second bring all of it to its end, and cost a slow phone next to nothing.
+     */
+    private static boolean sLater;
+    private static final Runnable sLaterFrame = () -> { if (sLater) scheduleFrame(); };
+    public static void scheduleFrameLater() {
+        if (sScheduled || sLater) return;
+        sLater = true;
+        mainHandler().removeCallbacks(sLaterFrame);
+        mainHandler().postDelayed(sLaterFrame, 250);
     }
     /*
      * The frame watch: a frame asked for and not drawn 3 s later (the window not hidden) is said in the log, with what the main

@@ -228,6 +228,49 @@ public class Main extends Activity {
         scroll.postDelayed(() -> { if (times <= 0 || frameRequests() == asked) then.run(); else atRest(times - 1, then); }, 300);
     }
 
+    /*
+     * F7: what is drawn though nobody sees it there. A list out of its parent's sight that scrolls itself somewhere, which it does in
+     * computeScroll, called as it is drawn, gets there all the same; and a view shown elsewhere through its ghost, as an element two
+     * screens share is while it goes from one to the other, shows what changes in it.
+     */
+    private void elsewhere() {
+        final FrameLayout box = new FrameLayout(this), shared = new FrameLayout(this);
+        final ScrollView away = new ScrollView(this);
+        final View tall = new View(this);
+        tall.setMinimumHeight(400);
+        away.addView(tall);
+        box.addView(away, new FrameLayout.LayoutParams(60, 40));
+        FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(60, 40);
+        at.setMargins(230, VIEWPORT + 120, 0, 0);
+        addContentView(box, at);
+        final Beacon in = new Beacon(this, 0xFF8040C0);
+        shared.addView(in, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        at = new FrameLayout.LayoutParams(60, 40);
+        at.setMargins(380, VIEWPORT + 70, 0, 0);
+        addContentView(shared, at);
+        once(500, () -> in.draws > 0 && tall.getHeight() == 400, () -> {
+            away.offsetTopAndBottom(50);
+            atRest(30, () -> {
+                away.smoothScrollTo(0, 90);
+                once(150, () -> away.getScrollY() == 90, () -> {
+                    final int y = away.getScrollY();
+                    try {
+                        Class.forName("android.view.GhostView").getMethod("addGhost", View.class, ViewGroup.class, android.graphics.Matrix.class)
+                            .invoke(null, shared, (ViewGroup) shared.getParent(), null);
+                    } catch (Exception e) {
+                        say("no ghost: " + e);
+                    }
+                    scroll.postDelayed(() -> {
+                        final int drawn = in.draws;
+                        in.colour = 0xFFC0A030;
+                        in.invalidate();
+                        once(150, () -> in.draws > drawn, () -> say("elsewhere scrolled=" + y + " anew=" + (in.draws > drawn) + " shared=" + place(shared)));
+                    }, 200);
+                });
+            });
+        });
+    }
+
     /**
      * F10, press by press: a TextureView of one colour over the page, then turned, set back, shrunk, moved along with its parent's
      * layout as it is, and taken away. Its picture is drawn by its parent's list, not one of its own: each time the place it leaves is
@@ -384,6 +427,10 @@ public class Main extends Activity {
             scroll.post(() -> say("scrolled y=" + scroll.getScrollY() + " range=" + range + " a=" + place(cardA) + " b=" + place(cardB)));
             return true;
         }
+        if (keyCode == KeyEvent.KEYCODE_F7) {
+            elsewhere();
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_F8) {
             overlay();
             return true;
@@ -406,7 +453,7 @@ public class Main extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int c = e.getKeyCode();
-        if (c < KeyEvent.KEYCODE_F8 || c > KeyEvent.KEYCODE_F12)
+        if (c < KeyEvent.KEYCODE_F7 || c > KeyEvent.KEYCODE_F12)
             say("key " + KeyEvent.keyCodeToString(c).substring(8) + " down=" + (e.getAction() == KeyEvent.ACTION_DOWN) + " repeat=" + e.getRepeatCount()
                 + " longpress=" + e.isLongPress() + " device=" + e.getDeviceId() + " source=0x" + Integer.toHexString(e.getSource()) + " fallback="
                 + ((e.getFlags() & KeyEvent.FLAG_FALLBACK) != 0) + " ctrl=" + e.hasModifiers(KeyEvent.META_CTRL_ON));
