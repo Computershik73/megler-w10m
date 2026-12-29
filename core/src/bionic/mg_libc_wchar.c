@@ -861,36 +861,56 @@ static size_t g_wcsftime(gwc *out, size_t cap, const gwc *fmt, const void *tm)
 
 /* ---------------------------------------------------------- classification
  *
- * ASCII, and Latin-1/Cyrillic/Greek case mapping -- what text in a game's
- * interface needs; everything above ASCII counts as a printable letter.
+ * What Unicode says of a character, as Android's asks ICU (tools/make-wide.py): every character above ASCII was a letter
+ * before, an emoji and a full stop of Chinese among them, and only Latin-1, Greek and Russian had their capitals.
  */
-static int g_iswalpha(gwc c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= 0xC0 && c != 0xD7 && c != 0xF7); }
-static int g_iswdigit(gwc c) { return c >= '0' && c <= '9'; }
-static int g_iswalnum(gwc c) { return g_iswalpha(c) || g_iswdigit(c); }
-static int g_iswxdigit(gwc c) { return g_iswdigit(c) || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'); }
-static int g_iswspace(gwc c) { return c == ' ' || (c >= 9 && c <= 13) || c == 0x85 || c == 0xA0 || c == 0x2028 || c == 0x2029 || c == 0x3000; }
-static int g_iswblank(gwc c) { return c == ' ' || c == '\t'; }
-static int g_iswcntrl(gwc c) { return c < 32 || (c >= 127 && c < 160); }
-static int g_iswprint(gwc c) { return !g_iswcntrl(c); }
-static int g_iswgraph(gwc c) { return !g_iswcntrl(c) && !g_iswspace(c); }
-static int g_iswpunct(gwc c) { return c < 128 ? (c > 32 && c < 127 && !g_iswalnum(c)) : 0; }
+#include "mg_wide.inc"
 
-static gwc g_towlower(gwc c)
+static u32 wide_class(gwc c)
 {
-    if (c >= 'A' && c <= 'Z') return c + 32;
-    if ((c >= 0xC0 && c <= 0xDE && c != 0xD7) || (c >= 0x410 && c <= 0x42F) || (c >= 0x391 && c <= 0x3A9 && c != 0x3A2)) return c + 32;
-    if (c >= 0x400 && c <= 0x40F) return c + 80;
-    return c;
+    int lo = 0, hi = (int)MG_COUNT(k_wide);
+    if (c < 0x80 || c > 0x10FFFF) return 0;
+    while (hi - lo > 1) {
+        const int mid = (lo + hi) / 2;
+        if (k_wide[mid] >> 10 <= c) lo = mid;
+        else hi = mid;
+    }
+    return k_wide[lo];
 }
-static gwc g_towupper(gwc c)
+#define WIDE(c, bits) ((wide_class(c) & (bits)) != 0)
+
+static int g_iswalpha(gwc c) { return c < 0x80 ? (c | 0x20) >= 'a' && (c | 0x20) <= 'z' : WIDE(c, W_ALPHA); }
+static int g_iswdigit(gwc c) { return c < 0x80 ? c >= '0' && c <= '9' : WIDE(c, W_DIGIT); }
+static int g_iswalnum(gwc c) { return c < 0x80 ? g_iswalpha(c) || g_iswdigit(c) : WIDE(c, W_ALPHA | W_DIGIT); }
+static int g_iswxdigit(gwc c)
 {
-    if (c >= 'a' && c <= 'z') return c - 32;
-    if ((c >= 0xE0 && c <= 0xFE && c != 0xF7) || (c >= 0x430 && c <= 0x44F) || (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2)) return c - 32;
-    if (c >= 0x450 && c <= 0x45F) return c - 80;
-    return c;
+    if (c >= 0xFF21 && c <= 0xFF46) return c <= 0xFF26 || c >= 0xFF41;
+    return g_iswdigit(c) || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
 }
-static int g_iswupper(gwc c) { return g_towlower(c) != c; }
-static int g_iswlower(gwc c) { return g_towupper(c) != c; }
+static int g_iswspace(gwc c) { return c < 0x80 ? c == ' ' || (c >= 9 && c <= 13) : WIDE(c, W_SPACE); }
+static int g_iswblank(gwc c) { return c < 0x80 ? c == ' ' || c == '\t' : WIDE(c, W_BLANK); }
+static int g_iswcntrl(gwc c) { return c < 32 || (c >= 127 && c < 160); }
+static int g_iswprint(gwc c) { return c < 0x80 ? !g_iswcntrl(c) : WIDE(c, W_GRAPH | W_BLANK); }
+static int g_iswgraph(gwc c) { return c < 0x80 ? c > 32 && c < 127 : WIDE(c, W_GRAPH); }
+static int g_iswpunct(gwc c) { return c < 0x80 ? c > 32 && c < 127 && !g_iswalnum(c) : WIDE(c, W_PUNCT); }
+static int g_iswupper(gwc c) { return c < 0x80 ? c >= 'A' && c <= 'Z' : WIDE(c, W_UPPER); }
+static int g_iswlower(gwc c) { return c < 0x80 ? c >= 'a' && c <= 'z' : WIDE(c, W_LOWER); }
+
+#define TURNED(name, table, from, to, by_)                                                                            \
+    static gwc name(gwc c)                                                                                            \
+    {                                                                                                                 \
+        int lo = 0, hi = (int)MG_COUNT(table);                                                                        \
+        if (c < 0x80) return c >= from && c <= to ? (gwc)((i32)c + by_) : c;                                          \
+        while (hi - lo > 1) {                                                                                         \
+            const int mid = (lo + hi) / 2;                                                                            \
+            if (table[mid].first <= c) lo = mid;                                                                      \
+            else hi = mid;                                                                                            \
+        }                                                                                                             \
+        return c >= table[lo].first && c <= table[lo].last && (c - table[lo].first) % (u32)table[lo].step == 0        \
+                   ? (gwc)((i32)c + table[lo].by) : c;                                                                \
+    }
+TURNED(g_towlower, k_lower, 'A', 'Z', 32)
+TURNED(g_towupper, k_upper, 'a', 'z', -32)
 
 static int g_wcscasecmp(const gwc *a, const gwc *b)
 {
@@ -941,7 +961,15 @@ static int g_iswctype(gwc c, glong type)
     }
 }
 
-static int g_wcwidth(gwc c) { return c == 0 ? 0 : g_iswcntrl(c) ? -1 : (c >= 0x1100 && (c <= 0x115F || (c >= 0x2E80 && c <= 0xA4CF) || (c >= 0xAC00 && c <= 0xD7A3) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFF60))) ? 2 : 1; }
+/* The columns of a terminal a character takes: none for a mark over another, two for Chinese, Japanese and Korean ones and for emoji. */
+static int g_wcwidth(gwc c)
+{
+    u32 k;
+    if (c < 0x80) return !c ? 0 : c < 32 || c == 127 ? -1 : 1;
+    if (c < 0xA0) return -1;
+    k = wide_class(c);
+    return k & W_ZERO ? 0 : k & W_WIDE ? 2 : 1;
+}
 
 #define WL1(name) static int name##_l(gwc c, void *loc) { (void)loc; return name(c); }
 WL1(g_iswalpha) WL1(g_iswdigit) WL1(g_iswalnum) WL1(g_iswxdigit) WL1(g_iswspace) WL1(g_iswblank) WL1(g_iswcntrl) WL1(g_iswprint)

@@ -1966,49 +1966,111 @@ static void g_remque(void *elem)
 
 /* ---------------------------------------------------------- random numbers */
 
-static u32 g_rand_state = 1;
-static int g_rand_r(u32 *state)
-{
-    *state = *state * 1103515245u + 12345u;
-    return (int)((*state >> 1) & 0x7FFFFFFF);
-}
-static int g_rand(void) { return g_rand_r(&g_rand_state); }
-static void g_srand(unsigned seed) { g_rand_state = seed; }
-static long g_random(void) { return g_rand(); }
+/* rand_r: OpenBSD's, which bionic has. */
+static int g_rand_r(u32 *state) { return (int)(*state = (*state * 1103515245u + 12345u) & 0x7FFFFFFFu); }
 
 /*
- * initstate and setstate: random()'s state in the caller's array, as BSD's (bionic's) random keeps it. Here the state is
- * the one word above, kept in the array's first word while another array is in use: initstate seeds it and makes the
- * array the one in use, setstate takes up an array given before, each answering the array in use until then (NULL with
- * EINVAL for an array under 8 bytes, as BSD's). XMEye's libFunSDK.so imports both, which were not here ("2 imports are
- * not provided: initstate, setstate", 0.1.0.884): its calls had the loader's stub, which answers NULL.
+ * random, BSD's: a number is the sum of two numbers before it, out of an array of 31 (or 7, 15, 63 by how large the array
+ * the caller gave is; one alone under 32 bytes), so that a seed gives the numbers it gives on a phone, and so a game the
+ * world of that seed. rand is random on Android. What an array's state is stands in its first word, as there: initstate
+ * seeds an array and takes it up, setstate takes up one given before, and each answers the array in use until then (NULL
+ * with EINVAL for one under 8 bytes, or that is none).
  */
-static u32 g_rand_own[2];
-static u32 *g_rand_array = g_rand_own;
+static const struct { u32 bytes, degree, apart; } k_random[5] = { { 8, 0, 0 }, { 32, 7, 3 }, { 64, 15, 1 }, { 128, 31, 3 }, { 256, 63, 1 } };
+static mg_lock g_random_lock = MG_LOCK_INIT;
+static u32 g_random_own[32], *g_random_at = g_random_own + 1;
+static u32 g_random_kind = 3, g_random_front, g_random_rear;
+static bool g_random_seeded;
+
+static u32 good_rand(u32 x)
+{
+    /* Park and Miller's: x * 7^5 modulo 2^31 - 1. */
+    if (!x) x = 123459876;
+    {
+        const i32 v = (i32)x, r = 16807 * (v % 127773) - 2836 * (v / 127773);
+        return (u32)(r < 0 ? r + 0x7FFFFFFF : r);
+    }
+}
+static u32 random_next(void)
+{
+    const u32 n = k_random[g_random_kind].degree;
+    u32 v;
+    if (!n) return g_random_at[0] = good_rand(g_random_at[0]) & 0x7FFFFFFF;
+    v = g_random_at[g_random_front] += g_random_at[g_random_rear];
+    if (++g_random_front == n) g_random_front = 0;
+    if (++g_random_rear == n) g_random_rear = 0;
+    return v >> 1;
+}
+static void random_seed(u32 seed)
+{
+    const u32 n = k_random[g_random_kind].degree;
+    u32 i;
+    g_random_seeded = true;
+    g_random_at[0] = seed;
+    for (i = 1; i < n; i++) g_random_at[i] = good_rand(g_random_at[i - 1]);
+    g_random_front = k_random[g_random_kind].apart;
+    g_random_rear = 0;
+    for (i = 0; i < (n ? 10 * n : 50); i++) random_next();
+}
+static void random_ready(void) { if (!g_random_seeded) random_seed(1); }
+static void random_put_down(void) { g_random_at[-1] = g_random_kind ? 5 * g_random_rear + g_random_kind : 0; }
+
+static long g_random(void)
+{
+    u32 v;
+    mg_lock_acquire(&g_random_lock);
+    random_ready();
+    v = random_next();
+    mg_lock_release(&g_random_lock);
+    return (long)v;
+}
+static int g_rand(void) { return (int)g_random(); }
+static void g_srand(unsigned seed)
+{
+    mg_lock_acquire(&g_random_lock);
+    random_seed(seed);
+    mg_lock_release(&g_random_lock);
+}
 static char *g_initstate(unsigned seed, char *state, size_t n)
 {
-    u32 *was = g_rand_array;
+    char *was;
+    u32 kind = 0;
     if (!state || n < 8) {
         mg_set_errno(GE_INVAL);
         return NULL;
     }
-    was[0] = g_rand_state;
-    g_rand_array = (u32 *)state;
-    g_srand(seed);
-    g_rand_array[0] = g_rand_state;
-    return (char *)was;
+    mg_lock_acquire(&g_random_lock);
+    random_ready();
+    random_put_down();
+    was = (char *)(g_random_at - 1);
+    while (kind < 4 && n >= k_random[kind + 1].bytes) kind++;
+    g_random_kind = kind;
+    g_random_at = (u32 *)(void *)state + 1;
+    random_seed(seed);
+    random_put_down();
+    mg_lock_release(&g_random_lock);
+    return was;
 }
 static char *g_setstate(char *state)
 {
-    u32 *was = g_rand_array;
-    if (!state) {
+    char *was;
+    const u32 said = state ? *(const u32 *)(const void *)state : ~0u, kind = said % 5, rear = said / 5;
+    if (!state || (kind ? rear >= k_random[kind].degree : rear != 0)) {
         mg_set_errno(GE_INVAL);
         return NULL;
     }
-    was[0] = g_rand_state;
-    g_rand_array = (u32 *)state;
-    g_rand_state = g_rand_array[0];
-    return (char *)was;
+    mg_lock_acquire(&g_random_lock);
+    random_ready();
+    random_put_down();
+    was = (char *)(g_random_at - 1);
+    g_random_kind = kind;
+    g_random_at = (u32 *)(void *)state + 1;
+    if (kind) {
+        g_random_rear = rear;
+        g_random_front = (rear + k_random[kind].apart) % k_random[kind].degree;
+    }
+    mg_lock_release(&g_random_lock);
+    return was;
 }
 
 /*
@@ -4251,6 +4313,7 @@ static char *g_dirname(const char *path)
     while (n > 1 && buf[n - 1] == '/') buf[--n] = 0;
     s = strrchr(buf, '/');
     if (!s) return strcpy(buf, ".");
+    while (s > buf && s[-1] == '/') s--;
     if (s == buf) s[1] = 0;
     else *s = 0;
     return buf;
