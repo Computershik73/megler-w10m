@@ -104,6 +104,90 @@ public class Main extends Activity {
         @Override public int getOpacity() { return PixelFormat.OPAQUE; }
     }
 
+    /** A view that counts its drawings and, while `spin` is set, asks for another frame from each, as a spinner does. */
+    static final class Beacon extends View {
+        private final Paint paint = new Paint();
+        int colour, draws;
+        boolean spin;
+
+        Beacon(android.content.Context c, int colour) {
+            super(c);
+            this.colour = colour;
+        }
+        @Override protected void onDraw(Canvas c) {
+            draws++;
+            paint.setColor(colour);
+            c.drawRect(0, 0, getWidth(), getHeight(), paint);
+            if (spin) postInvalidateOnAnimation();
+        }
+    }
+
+    private static int frameRequests() {
+        try {
+            return (Integer) Class.forName("megler.ViewRoot").getMethod("frameRequests").invoke(null);
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    /*
+     * F9: two views that already have display lists of their own -- one spinning inside a container that goes GONE and then
+     * transparent (alpha 0), one moved outside its clipped parent -- ask for no frames and record no lists while unseen, and
+     * draw what changed in them once they can be seen again.
+     */
+    private void unseen() {
+        final FrameLayout holder = new FrameLayout(this);
+        final Beacon hidden = new Beacon(this, 0xFF00C060);
+        hidden.spin = true;
+        holder.addView(hidden, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(60, 40);
+        at.setMargins(300, VIEWPORT + 70, 0, 0);
+        addContentView(holder, at);
+
+        final FrameLayout clipBox = new FrameLayout(this);
+        clipBox.setClipChildren(true);
+        final Beacon clipped = new Beacon(this, 0xFF00C060);
+        clipBox.addView(clipped, new FrameLayout.LayoutParams(60, 40));
+        at = new FrameLayout.LayoutParams(60, 40);
+        at.setMargins(300, VIEWPORT + 120, 0, 0);
+        addContentView(clipBox, at);
+
+        scroll.postDelayed(() -> {
+            final boolean spun = hidden.draws >= 2 && clipped.draws >= 1;
+            holder.setVisibility(View.GONE);
+            clipped.offsetTopAndBottom(50);
+            scroll.postDelayed(() -> {
+                final int req0 = frameRequests(), hd0 = hidden.draws, cd0 = clipped.draws;
+                hidden.colour = 0xFFE04080;
+                hidden.invalidate();
+                clipped.colour = 0xFF40C0E0;
+                clipped.invalidate();
+                scroll.postDelayed(() -> {
+                    final boolean goneQuiet = spun && frameRequests() == req0 && hidden.draws == hd0 && clipped.draws == cd0;
+                    plain.invalidate();
+                    scroll.postDelayed(() -> {
+                        final boolean skippedHidden = hidden.draws == hd0;
+                        holder.setAlpha(0f);
+                        holder.setVisibility(View.VISIBLE);
+                        scroll.postDelayed(() -> {
+                            final int req1 = frameRequests(), hd1 = hidden.draws;
+                            hidden.colour = 0xFF30D0A0;
+                            hidden.invalidate();
+                            scroll.postDelayed(() -> {
+                                final boolean alphaQuiet = hd1 == hd0 && frameRequests() == req1 && hidden.draws == hd1;
+                                hidden.spin = false;
+                                holder.setAlpha(1f);
+                                clipped.offsetTopAndBottom(-50);
+                                scroll.postDelayed(() -> say("unseen quiet=" + (goneQuiet && skippedHidden && alphaQuiet)
+                                    + " holder=" + place(holder) + " clip=" + place(clipBox)), 150);
+                            }, 100);
+                        }, 100);
+                    }, 100);
+                }, 100);
+            }, 100);
+        }, 150);
+    }
+
     /**
      * F10, press by press: a TextureView of one colour over the page, then turned, set back, shrunk, moved along with its parent's
      * layout as it is, and taken away. Its picture is drawn by its parent's list, not one of its own: each time the place it leaves is
@@ -260,6 +344,10 @@ public class Main extends Activity {
             scroll.post(() -> say("scrolled y=" + scroll.getScrollY() + " range=" + range + " a=" + place(cardA) + " b=" + place(cardB)));
             return true;
         }
+        if (keyCode == KeyEvent.KEYCODE_F9) {
+            unseen();
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_F10) {
             texture();
             return true;
@@ -274,7 +362,7 @@ public class Main extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int c = e.getKeyCode();
-        if (c != KeyEvent.KEYCODE_F10 && c != KeyEvent.KEYCODE_F11 && c != KeyEvent.KEYCODE_F12)
+        if (c != KeyEvent.KEYCODE_F9 && c != KeyEvent.KEYCODE_F10 && c != KeyEvent.KEYCODE_F11 && c != KeyEvent.KEYCODE_F12)
             say("key " + KeyEvent.keyCodeToString(c).substring(8) + " down=" + (e.getAction() == KeyEvent.ACTION_DOWN) + " repeat=" + e.getRepeatCount()
                 + " longpress=" + e.isLongPress() + " device=" + e.getDeviceId() + " source=0x" + Integer.toHexString(e.getSource()) + " fallback="
                 + ((e.getFlags() & KeyEvent.FLAG_FALLBACK) != 0) + " ctrl=" + e.hasModifiers(KeyEvent.META_CTRL_ON));

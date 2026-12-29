@@ -3610,6 +3610,21 @@ static int run_scroll(void)
     /* (The core keeps the shell's devices across runs: the next run of this test starts without the keyboard again.) */
     megler_input_device(MEGLER_DEVICE_ID_KEYBOARD, MEGLER_DEVICE_KEYBOARD, false, NULL, 0, 0);
     CHECK(wait_line("I/ScrollTest: device removed id=2 listed=false", 0, 60) >= 0);
+    /*
+     * Views with display lists of their own invalidated while hidden under a GONE or transparent parent, or clipped outside
+     * their parent (F9, Main.unseen): no frame scheduled and no hidden list recorded while unseen, and both drawn once shown.
+     */
+    {
+        int h[4] = { 0, 0, 0, 0 }, cb[4] = { 0, 0, 0, 0 };
+        megler_key(139, true);
+        megler_key(139, false);
+        line = wait_line("I/ScrollTest: unseen quiet=", 0, 60);
+        CHECK(line >= 0 && strstr(line_at(line), "unseen quiet=true ") != NULL && rect_in(line_at(line), "holder", h) && rect_in(line_at(line), "clip", cb));
+        settle();
+        CHECK(h[2] == 60 && h[3] == 40 && pixel(h[0] + 30, h[1] + 20) == 0x30D0A0);
+        CHECK(cb[2] == 60 && cb[3] == 40 && pixel(cb[0] + 30, cb[1] + 20) == 0x40C0E0);
+        say("  unseen views (GONE, alpha 0, clipped off): no frames scheduled while unseen, both drawn once shown");
+    }
     back_and_end("I/ScrollTest: destroyed", &at);
     say_app_lines("/ScrollTest: ");
     return g_failed;

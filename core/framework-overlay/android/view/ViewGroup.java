@@ -798,6 +798,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (mDisappearingChildren == null) mDisappearingChildren = new java.util.ArrayList();
         if (!mDisappearingChildren.contains(v)) mDisappearingChildren.add(v);
         v.mMeglerLeaves = this;
+        v.meglerSubtreeShown();
     }
     /** ... and out now, if it was still drawn. */
     private boolean meglerGone(View v) {
