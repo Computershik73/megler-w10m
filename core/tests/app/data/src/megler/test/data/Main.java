@@ -2850,6 +2850,27 @@ public class Main extends Activity {
             return byCall && "haptic_feedback_enabled=1".equals(one) && whole > 5 && there && refused == 4
                 && "vnd.android.cursor.dir/system vnd.android.cursor.item/secure null".equals(types) && "a".equals(put) && "true".equals(none) && heard && Integer.valueOf(1).equals(forUser);
         });
+        // The world's time zones are of now (core/timezones), to java.util, java.time and ICU alike. They were of 2018: in Brazil's summer an
+        // app was an hour ahead of the phone, which has had no summer time since 2019, and in Almaty one all year.
+        step("time-zones", () -> {
+            String[] zoneIds = { "America/Sao_Paulo", "Asia/Almaty", "America/Mexico_City", "Europe/Berlin", "Asia/Tehran", "Africa/Cairo", "Europe/Kyiv", "America/Vancouver" };
+            int[][] zoneMinutes = { { -180, -180 }, { 300, 300 }, { -360, -360 }, { 60, 120 }, { 210, 210 }, { 120, 180 }, { 120, 180 }, { -420, -420 } };
+            long[] zoneTimes = { 1798545600000L, 1782907200000L };         // noon in UTC of 29 December and of 1 July 2026
+            StringBuilder zoneSaid = new StringBuilder();
+            boolean zoneRight = true;
+            for (int i = 0; i < zoneIds.length; i++)
+                for (int k = 0; k < 2; k++) {
+                    int util = java.util.TimeZone.getTimeZone(zoneIds[i]).getOffset(zoneTimes[k]) / 60000, icu = android.icu.util.TimeZone.getTimeZone(zoneIds[i]).getOffset(zoneTimes[k]) / 60000;
+                    int time = java.time.ZoneId.of(zoneIds[i]).getRules().getOffset(java.time.Instant.ofEpochMilli(zoneTimes[k])).getTotalSeconds() / 60;
+                    if (util == zoneMinutes[i][k] && icu == zoneMinutes[i][k] && time == zoneMinutes[i][k]) continue;
+                    zoneRight = false;
+                    zoneSaid.append(' ').append(zoneIds[i]).append(k == 0 ? " in winter " : " in summer ").append(util).append(',').append(icu).append(',').append(time);
+                }
+            java.util.List<String> kazakhstan = android.util.TimeUtils.getTimeZoneIdsForCountryCode("kz");
+            String zoneVersion = android.icu.util.TimeZone.getTZDataVersion();
+            detail = "ICU's " + zoneVersion + " kz=" + kazakhstan + zoneSaid;
+            return zoneRight && zoneVersion.compareTo("2026") > 0 && kazakhstan != null && kazakhstan.contains("Asia/Almaty");
+        });
         // The phone's users: one, 0, with serial number 0, its handle found by that number (Play Store counts them before it
         // installs, and ended on the null array it was given; getSerialNumbersOfUsers is a system API, so by reflection).
         step("users", () -> {
