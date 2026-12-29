@@ -374,13 +374,20 @@ typedef struct attr {
     char text[200];        /* a string value */
 } attr;
 
+/* Compare launch candidates across the base APK and all feature splits.
+ * Keep the first candidate on ties. */
+typedef enum {
+    ENTRY_NONE, ENTRY_DISABLED, ENTRY_MAIN, ENTRY_DEVTOOLS, ENTRY_LAUNCHER
+} launch_rank;
+
 typedef struct manifest_ctx {
     mg_apk_info *info;
     const arsc *res;
     /* where the parser is */
     bool in_application, in_activity, in_filter;
     char cur_activity[200], cur_lib[96], cur_func[96];
-    bool cur_main, cur_launcher, found_launcher;
+    bool cur_main, cur_launcher;
+    launch_rank rank;
     bool cur_disabled;                 /* android:enabled="false": the launcher does not show it, so it is not how the app starts */
     char disabled_activity[200];       /* ...unless every launcher entry is: then the first of them is taken after all */
     int disabled_orientation;
@@ -579,20 +586,26 @@ static void end_element(manifest_ctx *c, const char *tag)
         if (!info->activity[0] && c->disabled_activity[0]) {
             mg_strlcpy(info->activity, c->disabled_activity, sizeof(info->activity));
             info->orientation = c->disabled_orientation;
+            c->rank = ENTRY_DISABLED;
         }
     } else if (!strcmp(tag, "activity") || !strcmp(tag, "activity-alias")) {
         if (c->cur_main && c->cur_launcher && c->cur_disabled && !c->disabled_activity[0]) {
             mg_strlcpy(c->disabled_activity, c->cur_activity, sizeof(c->disabled_activity));
             c->disabled_orientation = c->cur_orientation;
         }
-        /* The first activity that is both MAIN and LAUNCHER is the app; failing that, the first MAIN one. */
-        if (c->cur_main && !c->cur_disabled && (!c->found_launcher) && (c->cur_launcher || !info->activity[0])) {
+        launch_rank rank = c->cur_launcher ? ENTRY_LAUNCHER : ENTRY_MAIN;
+        /* Chrome 101 also exposes WebView DevTools in its base APK. Keep it
+         * as a fallback when Chrome supplies no browser entry point. */
+        if (c->cur_launcher && !strcmp(info->package, "com.android.chrome") &&
+            !strcmp(c->cur_activity, "org.chromium.android_webview.devui.MainActivity"))
+            rank = ENTRY_DEVTOOLS;
+        if (c->cur_main && !c->cur_disabled && c->cur_activity[0] && rank > c->rank) {
             mg_strlcpy(info->activity, c->cur_activity, sizeof(info->activity));
             info->orientation = c->cur_orientation;
             mg_strlcpy(info->native_library, c->cur_lib, sizeof(info->native_library));
             mg_strlcpy(info->func_name, c->cur_func, sizeof(info->func_name));
             for (i = 0; i < c->act_nmeta; i++) add_meta(info->meta, &info->nmeta, (int)MG_COUNT(info->meta), c->act_meta[i].name, c->act_meta[i].value);
-            if (c->cur_launcher) c->found_launcher = true;
+            c->rank = rank;
         }
         c->in_activity = false;
     }
@@ -657,7 +670,7 @@ static bool xml_walk(const u8 *xml, u32 size, const xml_walker *w)
 static void manifest_start(void *user, const char *tag, const attr *attrs, int nattrs) { start_element((manifest_ctx *)user, tag, attrs, nattrs); }
 static void manifest_end(void *user, const char *tag) { end_element((manifest_ctx *)user, tag); }
 
-static bool parse_manifest(mg_apk_info *info, const arsc *res, const u8 *xml, u32 size)
+static bool parse_manifest(mg_apk_info *info, const arsc *res, const u8 *xml, u32 size, launch_rank *rank)
 {
     manifest_ctx c;
     xml_walker w;
@@ -669,6 +682,7 @@ static bool parse_manifest(mg_apk_info *info, const arsc *res, const u8 *xml, u3
     w.end = manifest_end;
     w.user = &c;
     if (!xml_walk(xml, size, &w)) return false;
+    *rank = c.rank;
     if (!info->label[0] && c.label_ref) arsc_string(res, c.label_ref, false, info->label, sizeof(info->label), NULL);
     info->icon_id = c.icon_ref;
     info->label_id = c.label_ref;
@@ -1317,7 +1331,7 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
  * An APK's manifest, with its resources for the label: the archive is left open in `z` for the caller, and closed when
  * the APK cannot be read (info->error then says why).
  */
-static bool read_manifest(const char *apk_path, mg_zip *z, mg_apk_info *info)
+static bool read_manifest(const char *apk_path, mg_zip *z, mg_apk_info *info, launch_rank *rank)
 {
     const mg_zip_entry *me;
     u8 *manifest;
@@ -1335,7 +1349,7 @@ static bool read_manifest(const char *apk_path, mg_zip *z, mg_apk_info *info)
     manifest = mg_zip_read(z, me, 16u << 20, &msize);
     arsc_bytes_get(&resources, z);
     arsc_open(&res, resources.data, (u32)resources.size);
-    if (!manifest || !parse_manifest(info, &res, manifest, (u32)msize)) {
+    if (!manifest || !parse_manifest(info, &res, manifest, (u32)msize, rank)) {
         mg_strlcpy(info->error, "the APK's manifest cannot be read", sizeof(info->error));
         free(manifest);
         arsc_bytes_free(&resources);
@@ -1364,7 +1378,8 @@ bool mg_apk_read_app(const char *apk_path, const char *const *splits, int nsplit
     u32 icon_score = 0, label_score = 0;
     int nz, k;
     zips[0] = (mg_zip *)mg_alloc(sizeof(mg_zip));
-    if (!read_manifest(apk_path, zips[0], info)) {
+    launch_rank best_rank, part_rank;
+    if (!read_manifest(apk_path, zips[0], info, &best_rank)) {
         free(zips[0]);
         return false;
     }
@@ -1378,7 +1393,7 @@ bool mg_apk_read_app(const char *apk_path, const char *const *splits, int nsplit
         }
         if (!part) part = (mg_apk_info *)mg_alloc(sizeof(*part));
         zips[nz] = (mg_zip *)mg_alloc(sizeof(mg_zip));
-        if (!read_manifest(splits[k], zips[nz], part)) {
+        if (!read_manifest(splits[k], zips[nz], part, &part_rank)) {
             note(info, "The split APK %s cannot be read (%s) and is left out.", name, part->error);
             free(zips[nz]);
             continue;
@@ -1401,7 +1416,8 @@ bool mg_apk_read_app(const char *apk_path, const char *const *splits, int nsplit
          * com.google.android.apps.chrome.Main, in its split "chrome". The base naming no activity to start, the split's is the
          * app's (Chrome was refused as an app whose native code no Java starts).
          */
-        if (!info->activity[0] && part->activity[0]) {
+        if (part_rank > best_rank) {
+            best_rank = part_rank;
             mg_strlcpy(info->activity, part->activity, sizeof(info->activity));
             info->orientation = part->orientation;
             if (!info->native_library[0]) mg_strlcpy(info->native_library, part->native_library, sizeof(info->native_library));

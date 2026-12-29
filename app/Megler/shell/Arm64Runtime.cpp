@@ -15,6 +15,9 @@
 
 #if defined(_M_X64)
 #include "megler_arm64_runtime.h"
+#if defined(MG_ELF_HOST)
+extern "C" void* mg_core_host_symbol(const char* name);
+#endif
 #include "megler_arm64_egl.h"
 
 #include <string_view>
@@ -267,7 +270,16 @@ Result run(const ApkEntry& entry, int width, int height, int densityDpi, int rot
 
     int32_t status = 0;
     char error[1024]{};
-    if (!execute(&launch, &status, error, sizeof(error)))
+    int ok;
+#if defined(MG_ELF_HOST)
+    const auto withHost = reinterpret_cast<megler_arm64_host_execute_fn>(
+        GetProcAddress(runtime.value, MEGLER_ARM64_HOST_EXECUTE_NAME));
+    if (withHost)
+        ok = withHost(&launch, &status, error, sizeof(error), mg_core_host_symbol);
+    else
+#endif
+        ok = execute(&launch, &status, error, sizeof(error));
+    if (!ok)
         return {0, *error ? error : "The ARM64 runtime could not run this app."};
     return {status, {}};
 #else

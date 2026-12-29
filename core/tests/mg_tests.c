@@ -16245,7 +16245,11 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_x86_int80")(), 0);
 #endif
     CHECK_INT(FN(lib, int (*)(void), "t_ifunc")(), 205);
+#if defined(MG_APPX_XBOX)
+    CHECK_INT(FN(lib, int (*)(void), "t_chrome_cmdline")(), 4);
+#else
     CHECK_INT(FN(lib, int (*)(void), "t_chrome_cmdline")(), 3);
+#endif
     CHECK_INT(FN(lib, int (*)(const char *), "t_flock")(buf), 3);
     /* Named pipes as Realm makes and uses them (mkfifo by mknod, O_RDWR, poll, edge-triggered epoll), and as Linux has them. */
     CHECK_INT(FN(lib, int (*)(const char *), "t_fifo")(buf), 31);

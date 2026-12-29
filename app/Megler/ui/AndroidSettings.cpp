@@ -49,7 +49,18 @@ void listInLibrary() {
 void tick(AppShell& shell) {
     // (An app's own package runs its app alone; and a Megler without it in its package has nothing to install.)
     if (appPackage::isSingleApp() || !files::exists(bundleFile())) return;
-    if (settings::megler(settings::androidSettings).value_or("") == "installed") return;
+    // The install preference survives a package replacement or a library reset.
+    // Restore a missing library entry once per launch without requesting another install.
+    static bool checkedLibrary = false;
+    if (settings::megler(settings::androidSettings).value_or("") == "installed") {
+        if (!checkedLibrary) {
+            checkedLibrary = true;
+            for (const auto& e : Library::instance().entries())
+                if (e.id == libraryId || e.report.package == package) return;
+            listInLibrary();
+        }
+        return;
+    }
     if (separateApps::status(package).installed == separateApps::Installed::yes) {
         settings::setMegler(settings::androidSettings, "installed");
         if (!gLoggedDone) shellLog::write("android settings: installed as an app of its own");

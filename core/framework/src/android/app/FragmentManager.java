@@ -39,7 +39,14 @@ public class FragmentManager {
     final ArrayList<Fragment> mAdded = new ArrayList<>();
     final ArrayList<Tx> mBackStack = new ArrayList<>();
     private final ArrayList<OnBackStackChangedListener> mListeners = new ArrayList<>();
-    FragmentManager(Activity a) { mActivity = a; mHostState = a.meglerFragmentHost(); }
+    final Fragment mParent;
+    FragmentManager(Activity a) { this(a, null); }
+    FragmentManager(Activity a, Fragment parent) {
+        mActivity = a;
+        mParent = parent;
+        mHostState = parent == null ? a.meglerFragmentHost() : parent.mResumed ? HOST_RESUMED :
+                parent.mStarted ? HOST_STARTED : parent.mMeglerActivityCreated ? HOST_ACTIVITY_CREATED : HOST_CREATED;
+    }
     /** The activity moved: its fragments follow, up to where it is now (or down, as it pauses, stops, goes). */
     void meglerHostState(int state) {
         int old = mHostState;
@@ -50,6 +57,8 @@ public class FragmentManager {
             if (state == HOST_RESUMED && mNeedMenuInvalidate) { mNeedMenuInvalidate = false; invalidateOptionsMenu(); }
         } else if (state < old) {
             for (Fragment f : new ArrayList<>(mAdded)) {
+                if (f.mChildren != null) f.mChildren.meglerHostState(state);
+                if (state == HOST_NONE) f.mChildren = null;
                 if (state < HOST_RESUMED && f.mResumed) { f.onPause(); f.mResumed = false; }
                 if (state < HOST_STARTED && f.mStarted) { f.onStop(); f.mStarted = false; f.meglerLoadersStop(); }
             }
@@ -73,8 +82,19 @@ public class FragmentManager {
             }
             f.onViewStateRestored(saved);
         }
-        if (mHostState >= HOST_STARTED && !f.mStarted) { f.onStart(); f.mStarted = true; f.meglerLoadersStart(); }
-        if (mHostState >= HOST_RESUMED && !f.mResumed) { f.onResume(); f.mResumed = true; }
+        // A parent can use child views in onStart, including transactions queued in onViewCreated.
+        if (f.mChildren != null && mHostState >= HOST_ACTIVITY_CREATED && f.mChildren.mHostState < HOST_ACTIVITY_CREATED)
+            f.mChildren.meglerHostState(HOST_ACTIVITY_CREATED);
+        if (mHostState >= HOST_STARTED && !f.mStarted) {
+            if (f.mChildren != null) f.mChildren.executePendingTransactions();
+            f.onStart(); f.mStarted = true; f.meglerLoadersStart();
+            if (f.mChildren != null) f.mChildren.meglerHostState(HOST_STARTED);
+        }
+        if (mHostState >= HOST_RESUMED && !f.mResumed) {
+            if (f.mChildren != null) f.mChildren.executePendingTransactions();
+            f.onResume(); f.mResumed = true;
+            if (f.mChildren != null) f.mChildren.meglerHostState(HOST_RESUMED);
+        }
     }
     public FragmentTransaction beginTransaction() { return new Tx(); }
     public boolean executePendingTransactions() {
@@ -192,7 +212,8 @@ public class FragmentManager {
         f.mAdded = true; f.mRemoving = false;
         mAdded.add(f);
         f.onAttach((Context) mActivity); f.onAttach(mActivity);
-        mActivity.onAttachFragment(f);
+        if (mParent == null) mActivity.onAttachFragment(f);
+        else mParent.onAttachFragment(f);
         /*
          * Created from its saved state (setInitialSavedState), or from none: null, as on Android, for a new fragment. Its
          * arguments were passed here, and a fragment that reads its saved state when it has one read nothing: Gmail's
@@ -215,7 +236,8 @@ public class FragmentManager {
     /** The fragment's view, made and put in its container (onCreateView, onViewCreated). */
     private void createView(Fragment f, Bundle saved) {
         int containerId = f.mContainerId;
-        ViewGroup container = containerId != 0 ? (ViewGroup) mActivity.findViewById(containerId) : null;
+        ViewGroup container = containerId == 0 ? null : mParent == null ? (ViewGroup) mActivity.findViewById(containerId)
+                : mParent.mView == null ? null : (ViewGroup) mParent.mView.findViewById(containerId);
         f.mContainer = container;
         View v = f.onCreateView(f.performGetLayoutInflater(saved), container, saved);
         f.mView = v;
@@ -228,6 +250,7 @@ public class FragmentManager {
     void removeFragment(Fragment f) {
         if (!mAdded.remove(f)) return;
         f.mRemoving = true;
+        if (f.mChildren != null) { f.mChildren.meglerHostState(HOST_NONE); f.mChildren = null; }
         menuChanged(f);
         if (f.mResumed) { f.onPause(); f.mResumed = false; }
         if (f.mStarted) { f.onStop(); f.mStarted = false; f.meglerLoadersStop(); }

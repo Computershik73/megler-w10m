@@ -103,6 +103,13 @@ public:
             snapshot.flags = pstate;
             snapshot.n = static_cast<int>(general.size());
             std::copy(general.begin(), general.end(), snapshot.r);
+            // The collector must also see the guest roots held outside the
+            // CPU and guest stack while a translated syscall or fault runs.
+            if (syscall_frame) {
+                snapshot.was_sp = syscall_frame->sp;
+                snapshot.n_was = static_cast<int>(syscall_frame->general.size());
+                std::copy(syscall_frame->general.begin(), syscall_frame->general.end(), snapshot.was);
+            }
             snapshot.kernel = -1;
             return snapshot;
         }
@@ -253,15 +260,7 @@ public:
     VAddr pc() const { return cpu.GetPC(); }
 
     mg_thread_regs registers() const {
-        mg_thread_regs snapshot{};
-        snapshot.sp = cpu.GetSP();
-        snapshot.pc = cpu.GetPC();
-        snapshot.flags = cpu.GetPstate();
-        const auto registers = cpu.GetRegisters();
-        snapshot.n = static_cast<int>(registers.size());
-        std::copy(registers.begin(), registers.end(), snapshot.r);
-        snapshot.kernel = -1;
-        return snapshot;
+        return saveContext().registers();
     }
 
     std::optional<std::uint32_t> MemoryReadCode(VAddr address) override {

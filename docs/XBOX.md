@@ -1,5 +1,11 @@
 # Megler on an Xbox
 
+Xbox builds pass `--single-process --in-process-gpu` through
+`/data/local/chrome-command-line` for Chromium browsers, including Chrome,
+Edge and Brave. This applies to the x64 core and the translated ARM64 core.
+Browsers that honor these switches lose renderer crash isolation. Other
+targets keep their existing renderer policy.
+
 An Xbox One or Xbox Series X|S in Developer Mode runs UWP packages that it is
 given, and its processor is x64: Megler for desktop Windows on x64
 ([DESKTOP.md](DESKTOP.md)) runs Android's `x86_64` code there as it does on a
@@ -82,13 +88,12 @@ and to Microsoft Edge. PR #124 (Pedro1234-code) found that a package named
 `Microsoft.MicrosoftEdge.*` of Microsoft's publisher gets it too, and gave
 Megler's Xbox package and the apps' own packages made on the console that
 identity. That is Microsoft's identity and publisher in the package and in the
-certificate that signs it, so Megler's releases never carry it: their Xbox
-package is Megler's own (`Megler`, `CN=Computershik`, signed with Megler's
-certificate), and the apps' packages are `MeglerApp.*` of the same publisher.
-The build option `MEGLER_XBOX_EDGE_IDENTITY=1` brings the PR's identity back
-for one's own console.
+certificate that signs it. Xbox builds use the Edge identity by default. Set
+`MEGLER_XBOX_EDGE_IDENTITY=0` to build with Megler's identity instead. The
+Edge identity requires a signing certificate for Microsoft's publisher, as
+described below.
 
-**What the release's Xbox package lacks without it:** a USB mouse's pointer,
+**What an Xbox package using Megler's identity lacks:** a USB mouse's pointer,
 buttons and wheel, in Megler and in the apps' packages. The rest is the same:
 the console's own pointer driven by the controller (Xbox's "mouse mode": the
 left stick moves it, A taps, B is Back), the controller as a gamepad
@@ -109,15 +114,15 @@ So no way was found to have a mouse on an Xbox without that identity.
 
 **What the option changes** (and nothing else):
 
-| | `tools/build-appx.sh x64 --xbox` (the release's) | with `MEGLER_XBOX_EDGE_IDENTITY=1` |
+| | `tools/build-appx.sh x64 --xbox` (default) | with `MEGLER_XBOX_EDGE_IDENTITY=0` |
 |---|---|---|
-| Megler's identity | `Megler`, publisher `CN=Computershik` | `Microsoft.MicrosoftEdge.Megler`, publisher `CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US` |
-| signed with | Megler's certificate (`app/Megler/Megler.pfx`, thumbprint 81174689...) | the certificate `MEGLER_PFX` names, of that publisher (below) |
-| the apps' own packages (`core/src/appx/mg_appx_manifest.c`, signed on the console by Megler's signer, `core/src/appx/mg_appx.c`) | `MeglerApp.<package>`, Megler's publisher | `Microsoft.MicrosoftEdge.<package>` (cut to 41 and a hash: always 50 characters), the same publisher as Megler's |
-| the apps Megler lists from the portal (`shell/AppPackage.cpp`) and the logs it keeps (`shell/LogMirror.cpp`) | `MeglerApp.*` | `Microsoft.MicrosoftEdge.*` and `MeglerApp.*` |
-| objects | `build/appx-xbox-x64/obj` | `build/appx-xbox-x64/obj-edge` |
-| the package | `Megler_<version>_Xbox_x64.appx`, `Megler.cer` | `Megler_<version>_Xbox-Edge_x64.appx`, `Megler-Xbox-Edge.cer` |
-| the OTA takes | `Megler_<version>_Xbox_x64.appx` | `Megler_<version>_Xbox-Edge_x64.appx` alone |
+| Megler's identity | `Microsoft.MicrosoftEdge.Megler`, publisher `CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US` | `Megler`, publisher `CN=Computershik` |
+| signed with | the certificate `MEGLER_PFX` names, of that publisher (below) | Megler's certificate (`app/Megler/Megler.pfx`, thumbprint 81174689...) |
+| the apps' own packages (`core/src/appx/mg_appx_manifest.c`, signed on the console by Megler's signer, `core/src/appx/mg_appx.c`) | `Microsoft.MicrosoftEdge.<package>` (cut to 41 and a hash: always 50 characters), the same publisher as Megler's | `MeglerApp.<package>`, Megler's publisher |
+| the apps Megler lists from the portal (`shell/AppPackage.cpp`) and the logs it keeps (`shell/LogMirror.cpp`) | `Microsoft.MicrosoftEdge.*` and `MeglerApp.*` | `MeglerApp.*` |
+| objects | `build/appx-xbox-x64/obj-edge` | `build/appx-xbox-x64/obj` |
+| the package | `Megler_<version>_Xbox-Edge_x64.appx`, `Megler-Xbox-Edge.cer` | `Megler_<version>_Xbox_x64.appx`, `Megler.cer` |
+| the OTA takes | `Megler_<version>_Xbox-Edge_x64.appx` alone | `Megler_<version>_Xbox_x64.appx` |
 
 The two are different packages to Windows (another identity, another
 publisher): one does not update the other, and both can be installed side by
@@ -132,8 +137,7 @@ publisher.
 
 ### Building the package with Microsoft Edge's identity
 
-For one's own console; the release's packages are built without the option.
-In the checkout the release was built from, at the release's commit:
+For an Xbox package using the default Edge identity:
 
 1. The version: `tools/build-appx.sh` adds one to
    `app/Megler/build-number.txt`, so for the release's `0.1.0.<N>` write
@@ -147,10 +151,9 @@ In the checkout the release was built from, at the release's commit:
    L=Redmond, S=Washington, C=US`, in the current user's certificate store,
    and exports it there; the next builds use it again. A certificate of
    another subject is refused before signing.
-3. The build, with what the release's Xbox package is built with:
+3. Build the Xbox package:
 
        echo $((N - 1)) > app/Megler/build-number.txt
-       MEGLER_XBOX_EDGE_IDENTITY=1 \
        MEGLER_PFX='C:\Users\<you>\Documents\Megler-Xbox-Edge.pfx' MEGLER_PFX_PASSWORD='<password>' \
        MEGLER_JOBS=2 MEGLER_GECKO=<gecko-w10m checkout> \
          bash tools/build-appx.sh x64 --xbox --java --bitgapps <BiTGApps zip> \
@@ -158,11 +161,10 @@ In the checkout the release was built from, at the release's commit:
        git checkout -- app/Megler/build-number.txt
 
    It makes `app/Megler/AppPackages/Megler_0.1.0.<N>_Xbox-Edge_x64.appx` and,
-   beside it, `Megler-Xbox-Edge.cer` (the release's `Megler.cer` is left as
-   it is).
-4. On a release, as an asset of its own, named as it was made:
-   `Megler_0.1.0.<N>_Xbox-Edge_x64.appx`. Only a Megler built with the option
-   asks for that name (`packageSuffix`); the release's Xbox package and every
+   beside it, `Megler-Xbox-Edge.cer`.
+4. If publishing it as a release asset, use its generated name:
+   `Megler_0.1.0.<N>_Xbox-Edge_x64.appx`. Only a Megler built with the Edge identity
+   asks for that name (`packageSuffix`); a package built with Megler's identity and every
    other Megler never take it, nor it theirs. Its first install is by hand,
    from the console's Device Portal, as Megler's (above, "On the console"),
    and needs the loopback exemption for its own family name,
@@ -245,7 +247,10 @@ cookies' names (never their values), each refusal, each install.
 
 - **Input.** The library and touch apps use mouse mode: the console's pointer,
   driven by the controller. The left stick moves the pointer, A taps, and B goes
-  Back. A USB mouse works only in a build with Microsoft Edge's identity (above,
+  Back. Only the Play Store (`com.android.vending`) defaults to `mouse-as-touch`
+  on Xbox. Primary clicks and drags from the mouse or controller pointer
+  become touch gestures. The wheel still sends Android scroll events.
+  A USB mouse works only in a build with Microsoft Edge's identity (above,
   "Mouse support"), never the release's. If an APK declares `android.hardware.gamepad`,
   the player starts in gamepad mode and gives the Android app the first connected
   controller's buttons, D-pad, both sticks and triggers. Press **View + Menu** to

@@ -1,5 +1,11 @@
 #include "guest_elf.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <memoryapi.h>
+
 #include <algorithm>
 #include <iterator>
 #include <array>
@@ -52,8 +58,12 @@ void requireRange(const GuestMemory& memory, Address address, std::uint64_t size
 
 } // namespace
 
+void GuestMemory::ReleaseReservation::operator()(std::byte* base) const noexcept {
+    VirtualFree(base, 0, MEM_RELEASE);
+}
+
 void GuestMemory::removeUnmapped() {
-    std::erase_if(segments, [](const Segment& segment) { return segment.bytes.empty(); });
+    std::erase_if(segments, [](const Segment& segment) { return !segment.size(); });
     unmapped_segments = 0;
 }
 
@@ -64,7 +74,7 @@ std::vector<GuestMemory::Segment>::iterator GuestMemory::insertionPoint(Address 
     };
     const auto at = find();
     // A new range may cover a released address, so remove its empty entry before checking overlap.
-    if (at != segments.end() && at->start < end && at->bytes.empty()) {
+    if (at != segments.end() && at->start < end && !at->size()) {
         removeUnmapped();
         return find();
     }
@@ -79,7 +89,7 @@ void GuestMemory::map(Address start, std::uint64_t size, unsigned permissions, s
     const auto end = add(start, size);
     const auto at = insertionPoint(start, end);
     if ((at != segments.end() && at->start < end) ||
-        (at != segments.begin() && overlaps((at - 1)->start, (at - 1)->bytes.size(), start, size)))
+        (at != segments.begin() && overlaps((at - 1)->start, (at - 1)->size(), start, size)))
         throw std::runtime_error("Overlapping guest segments");
 
     Segment segment{start, permissions, std::vector<std::byte>(static_cast<std::size_t>(size)), {}, {}};
@@ -95,11 +105,30 @@ std::unique_ptr<GuestMemory> GuestMemory::snapshotPrivate(std::uint64_t remainin
     try {
         auto child = std::make_unique<GuestMemory>();
         child->segments.reserve(segments.size() - unmapped_segments);
-        std::copy_if(segments.begin(), segments.end(), std::back_inserter(child->segments),
-                     [](const Segment& segment) { return !segment.bytes.empty(); });
+        for (const auto& source : segments) {
+            if (!source.size()) continue;
+            if (!source.reservation) {
+                child->segments.push_back({source.start, source.permissions, source.bytes, source.pages, source.dirty});
+                child->segments.back().shared = source.shared;
+                child->mapped += source.size();
+                continue;
+            }
+            if (!child->reserve(source.start, source.size())) return nullptr;
+            auto& copy = child->segments.back();
+            for (std::size_t i = 0; i < source.pages.size();) {
+                const auto access = source.pages[i];
+                const auto first = i++;
+                while (i < source.pages.size() && source.pages[i] == access) ++i;
+                if (access < 0) continue;
+                const auto offset = first * page_size;
+                const auto bytes = (i - first) * page_size;
+                if (!child->commit(source.start + offset, bytes, access)) return nullptr;
+                std::memcpy(copy.reservation.get() + offset, source.data() + offset, bytes);
+            }
+            copy.dirty = source.dirty;
+        }
         child->read_only = read_only;
         child->read_only_end = read_only_end;
-        child->mapped = mapped;
         // An inherited guest address must never expose a live pointer to the parent's GL driver.
         child->external_next = external_next;
         return child;
@@ -108,16 +137,42 @@ std::unique_ptr<GuestMemory> GuestMemory::snapshotPrivate(std::uint64_t remainin
     }
 }
 
+bool GuestMemory::mapShared(Address start, std::uint64_t size, unsigned permissions, std::shared_ptr<std::byte> storage) {
+    if (!storage || !size || start % page_size || size % page_size || size > max_mapped_bytes - mapped ||
+        size > std::numeric_limits<Address>::max() - start || permissions > 7 ||
+        (permissions & (PF_W | PF_X)) == (PF_W | PF_X)) return false;
+    const auto at = insertionPoint(start, start + size);
+    if ((at != segments.end() && at->start < start + size) ||
+        (at != segments.begin() && overlaps((at - 1)->start, (at - 1)->size(), start, size))) return false;
+    Segment segment{start, 0, {}, std::vector<std::int8_t>(size / page_size, static_cast<std::int8_t>(permissions)), {}};
+    segment.shared = std::move(storage);
+    segments.insert(at, std::move(segment));
+    mapped += size;
+    return true;
+}
+
 bool GuestMemory::reserve(Address start, std::uint64_t size) {
-    if (!size || start % page_size || size % page_size || size > max_mapped_bytes - mapped ||
+    if (!size || start % page_size || size % page_size || size > max_reserved_bytes - reserved ||
         size > std::numeric_limits<Address>::max() - start)
         return false;
     const auto at = insertionPoint(start, start + size);
     if ((at != segments.end() && at->start < start + size) ||
-        (at != segments.begin() && overlaps((at - 1)->start, (at - 1)->bytes.size(), start, size)))
+        (at != segments.begin() && overlaps((at - 1)->start, (at - 1)->size(), start, size)))
         return false;
-    segments.insert(at, Segment{start, 0, std::vector<std::byte>(size), std::vector<std::int8_t>(size / page_size, -1), {}});
-    mapped += size;
+    // Unity reserves large arenas in 256 MiB units, then commits small regions.
+    // Keep small mappings packed instead of consuming a Windows allocation unit each.
+    Segment segment{start, 0, {}, std::vector<std::int8_t>(size / page_size, -1), {}};
+    if (size >= (16ull << 20)) {
+        segment.reservation.reset(static_cast<std::byte*>(VirtualAllocFromApp(nullptr, size, MEM_RESERVE, PAGE_READWRITE)));
+        if (!segment.reservation) return false;
+        segments.insert(at, std::move(segment));
+        reserved += size;
+    } else {
+        if (size > max_mapped_bytes - mapped) return false;
+        segment.bytes.resize(size);
+        segments.insert(at, std::move(segment));
+        mapped += size;
+    }
     return true;
 }
 
@@ -129,7 +184,7 @@ GuestMemory::Segment* GuestMemory::pageSegment(Address start, std::uint64_t size
     if (upper == segments.begin())
         return nullptr;
     auto& segment = *(upper - 1);
-    return !segment.pages.empty() && contains(segment.start, segment.bytes.size(), start, size) ? &segment : nullptr;
+    return !segment.pages.empty() && contains(segment.start, segment.size(), start, size) ? &segment : nullptr;
 }
 
 bool GuestMemory::commit(Address start, std::uint64_t size, unsigned permissions) {
@@ -139,6 +194,15 @@ bool GuestMemory::commit(Address start, std::uint64_t size, unsigned permissions
     if (!segment)
         return false;
     const auto first = (start - segment->start) / page_size;
+    if (segment->reservation) {
+        const auto begin = segment->pages.begin() + first;
+        const auto extra = std::count(begin, begin + size / page_size, -1) * page_size;
+        if (extra > max_mapped_bytes - mapped) return false;
+        if (extra && !VirtualAllocFromApp(segment->reservation.get() + first * page_size, size, MEM_COMMIT, PAGE_READWRITE))
+            return false;
+        segment->committed += extra;
+        mapped += extra;
+    }
     for (auto i = first; i < first + size / page_size; ++i)
         if (segment->pages[i] < 0)
             segment->pages[i] = static_cast<std::int8_t>(permissions);
@@ -150,7 +214,16 @@ bool GuestMemory::decommit(Address start, std::uint64_t size) {
     if (!segment)
         return false;
     const auto offset = start - segment->start;
-    std::fill_n(segment->bytes.begin() + offset, size, std::byte{});
+    if (segment->reservation) {
+        if (!VirtualFree(segment->reservation.get() + offset, size, MEM_DECOMMIT)) return false;
+        const auto begin = segment->pages.begin() + offset / page_size;
+        const auto freed = size - std::count(begin, begin + size / page_size, -1) * page_size;
+        segment->committed -= freed;
+        mapped -= freed;
+    } else {
+        if (segment->shared) return false;
+        std::fill_n(segment->bytes.begin() + offset, size, std::byte{});
+    }
     std::fill_n(segment->pages.begin() + offset / page_size, size / page_size, -1);
     return true;
 }
@@ -172,7 +245,7 @@ const GuestMemory::Segment* GuestMemory::findSegment(Address address, std::uint6
     const auto page = address / page_size;
     auto& recent = recent_segments[(page ^ (page / recent_segments.size())) % recent_segments.size()];
     const auto fits = [&](const Segment& segment) {
-        return contains(segment.start, segment.bytes.size(), address, size);
+        return contains(segment.start, segment.size(), address, size);
     };
     if (!recent || recent > segments.size() || !fits(segments[recent - 1])) {
         const auto upper = std::upper_bound(segments.begin(), segments.end(), address,
@@ -210,7 +283,7 @@ std::span<const std::byte> GuestMemory::readablePrefix(Address address, std::siz
             return {};
         limit = std::min(limit, static_cast<std::size_t>(page_size - offset % page_size));
     }
-    return {segment->bytes.data() + offset, std::min(limit, segment->bytes.size() - offset)};
+    return {segment->data() + offset, std::min(limit, segment->size() - offset)};
 }
 
 const std::byte* GuestMemory::view(Address address, std::uint64_t size, unsigned permissions) const {
@@ -249,7 +322,7 @@ const std::byte* GuestMemory::view(Address address, std::uint64_t size, unsigned
         const auto last = (offset + size - 1) / page_size;
         std::fill_n(segment.dirty.begin() + first, last - first + 1, 1);
     }
-    return segment.bytes.data() + offset;
+    return segment.data() + offset;
 }
 
 std::optional<int> GuestMemory::pageAccess(Address address) const {
@@ -272,7 +345,7 @@ void GuestMemory::openWriteWatch(Address start, std::uint64_t size) {
 
 bool GuestMemory::watchWrites(Address start, std::uint64_t size) {
     auto* segment = pageSegment(start, size);
-    if (!segment || start != segment->start || size != segment->bytes.size() || !segment->dirty.empty())
+    if (!segment || start != segment->start || size != segment->size() || !segment->dirty.empty())
         return false;
     try {
         segment->dirty.assign(size / page_size, 0);
@@ -310,7 +383,7 @@ std::byte* GuestMemory::writable(Address address, std::uint64_t size) {
     return const_cast<std::byte*>(view(address, size, PF_W));
 }
 
-bool GuestMemory::protect(Address start, std::uint64_t size, unsigned permissions) {
+bool GuestMemory::protect(Address start, std::uint64_t size, unsigned permissions, bool committedOnly) {
     if (!size || permissions > 7 || (permissions & (PF_W | PF_X)) == (PF_W | PF_X))
         return false;
 
@@ -318,6 +391,11 @@ bool GuestMemory::protect(Address start, std::uint64_t size, unsigned permission
         const auto offset = (start - segment->start) / page_size;
         const auto first = segment->pages.begin() + offset;
         const auto end = first + size / page_size;
+        if (committedOnly) {
+            for (auto it = first; it != end; ++it)
+                if (*it >= 0) *it = static_cast<std::int8_t>(permissions);
+            return true;
+        }
         if (std::any_of(first, end, [](auto permission) { return permission < 0; }))
             return false;
         std::fill(first, end, static_cast<std::int8_t>(permissions));
@@ -325,7 +403,7 @@ bool GuestMemory::protect(Address start, std::uint64_t size, unsigned permission
     }
 
     for (auto& segment : segments) {
-        if (segment.start == start && segment.bytes.size() == size) {
+        if (segment.start == start && segment.size() == size) {
             segment.permissions = permissions;
             return true;
         }
@@ -336,9 +414,14 @@ bool GuestMemory::protect(Address start, std::uint64_t size, unsigned permission
 bool GuestMemory::unmap(Address start, std::uint64_t size) {
     const auto at = std::lower_bound(segments.begin(), segments.end(), start,
                                      [](const Segment& segment, Address address) { return segment.start < address; });
-    if (!size || at == segments.end() || at->start != start || at->bytes.size() != size)
+    if (!size || at == segments.end() || at->start != start || at->size() != size)
         return false;
-    mapped -= size;
+    if (at->reservation) {
+        reserved -= size;
+        mapped -= at->committed;
+    } else {
+        mapped -= size;
+    }
     // Release storage now. Compact the address table in batches to avoid moving its tail on each free.
     *at = Segment{start, 0, {}, {}, {}};
     ++unmapped_segments;
@@ -355,7 +438,7 @@ void GuestMemory::sealReadOnly(Address address, std::uint64_t size) {
     // PT_GNU_RELRO can include padding beyond the PT_LOAD range. Seal only mapped bytes.
     for (const auto& segment : segments) {
         const auto first = std::max(address, segment.start);
-        const auto last = std::min(end, segment.start + segment.bytes.size());
+        const auto last = std::min(end, segment.start + segment.size());
         if (first < last) {
             read_only.push_back({first, last - first});
             read_only_end = std::max(read_only_end, last);

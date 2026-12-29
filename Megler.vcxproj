@@ -30,6 +30,7 @@
     <WindowsTargetPlatformVersion>10.0.22621.0</WindowsTargetPlatformVersion>
     <WindowsTargetPlatformMinVersion>10.0.19041.0</WindowsTargetPlatformMinVersion>
     <WindowsAppContainer>true</WindowsAppContainer>
+    <DefaultLanguage Condition="'$(DefaultLanguage)' == ''">en-US</DefaultLanguage>
   </PropertyGroup>
   <PropertyGroup>
     <WindowsTargetPlatformMinVersion Condition="'$(Configuration)' == 'Windows 10 Mobile'">10.0.15063.0</WindowsTargetPlatformMinVersion>
@@ -50,9 +51,9 @@
     <MeglerBuildOption Condition="'$(Configuration)' == 'Xbox'">--xbox</MeglerBuildOption>
     <MeglerBuildOption Condition="'$(Configuration)' == 'Windows RT'">--rt</MeglerBuildOption>
     <MeglerBuildEnvironment>MEGLER_BUILD_DIR=$(MeglerOutput)</MeglerBuildEnvironment>
-    <!-- Local development layouts take the separately built ARM64 translator and the prebuilt Mesa-UWP DLLs where they
-         are; tools/build-appx.sh itself (and so a release's package) takes them only when told. -->
-    <MeglerArm64RuntimeDll Condition="'$(MeglerArm64RuntimeDll)' == '' and Exists('$(MSBuildProjectDirectory)\build\arm64-probe\Release\megler-arm64-runtime.dll')">$(MSBuildProjectDirectory)\build\arm64-probe\Release\megler-arm64-runtime.dll</MeglerArm64RuntimeDll>
+    <!-- Desktop x64 requires the translator by default. Xbox keeps its local DLL discovery. -->
+    <MeglerArm64RuntimeDll Condition="'$(Configuration)|$(Platform)' == 'Desktop|x64' and '$(MeglerArm64RuntimeDll)' == ''">$(MEGLER_ARM64_RUNTIME_DLL)</MeglerArm64RuntimeDll>
+    <MeglerArm64RuntimeDll Condition="'$(MeglerArm64RuntimeDll)' == '' and ('$(Configuration)|$(Platform)' == 'Desktop|x64' or Exists('$(MSBuildProjectDirectory)\build\arm64-probe\Release\megler-arm64-runtime.dll'))">$(MSBuildProjectDirectory)\build\arm64-probe\Release\megler-arm64-runtime.dll</MeglerArm64RuntimeDll>
     <MeglerMesaXbox Condition="'$(MeglerMesaXbox)' == '' and '$(MEGLER_MESA_XBOX)' == '' and Exists('$(MSBuildProjectDirectory)\build\mesa-xbox\dist')">$(MSBuildProjectDirectory)\build\mesa-xbox\dist</MeglerMesaXbox>
     <MeglerBuildEnvironment Condition="'$(MeglerMesaXbox)' != '' and '$(Configuration)' == 'Xbox'">$(MeglerBuildEnvironment);MEGLER_MESA_XBOX=$(MeglerMesaXbox)</MeglerBuildEnvironment>
     <MeglerBuildEnvironment Condition="'$(MeglerArm64RuntimeDll)' != '' and '$(Platform)' == 'x64'">$(MeglerBuildEnvironment);MEGLER_ARM64_RUNTIME_DLL=$(MeglerArm64RuntimeDll)</MeglerBuildEnvironment>
@@ -77,8 +78,17 @@
     <RemoteDeploymentType Condition="'$(Configuration)' != 'Desktop'">CopyToDevice</RemoteDeploymentType>
     <!-- Let MSBuild check Java, native sources and staged files on every Deploy/F5. -->
     <MeglerCheck>python tools/vs-build-state.py</MeglerCheck>
-    <MeglerCheckArgs>&quot;$(MeglerOutput)&quot; &quot;$(MeglerStage)&quot; $(MeglerArchitecture) &quot;$(Configuration)&quot; $(WindowsTargetPlatformVersion)</MeglerCheckArgs>
+    <MeglerCheckArgs>"$(MeglerOutput)" "$(MeglerStage)" $(MeglerArchitecture) "$(Configuration)" $(WindowsTargetPlatformVersion)</MeglerCheckArgs>
     <DisableFastUpToDateCheck>true</DisableFastUpToDateCheck>
+    <GenerateAppInstallerFile>False</GenerateAppInstallerFile>
+    <AppxAutoIncrementPackageRevision>True</AppxAutoIncrementPackageRevision>
+    <AppxAutoIncrementPackageRevision Condition="'$(Configuration)' == 'Xbox'">False</AppxAutoIncrementPackageRevision>
+    <GenerateTestArtifacts>True</GenerateTestArtifacts>
+    <AppxBundle>Always</AppxBundle>
+    <AppxBundle Condition="'$(Configuration)' == 'Xbox'">Never</AppxBundle>
+    <MakePriExeFullPath Condition="'$(MakePriExeFullPath)' == '' and Exists('$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\$(MeglerToolArchitecture)\makepri.exe')">$(WindowsSdkDir)bin\$(WindowsTargetPlatformVersion)\$(MeglerToolArchitecture)\makepri.exe</MakePriExeFullPath>
+    <AppxBundlePlatforms>x64</AppxBundlePlatforms>
+    <HoursBetweenUpdateChecks>0</HoursBetweenUpdateChecks>
   </PropertyGroup>
   <ItemGroup>
     <AppxManifest Include="app\Megler\Package.appxmanifest">

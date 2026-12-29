@@ -95,11 +95,11 @@ private:
     };
     void recordClientAttribute(unsigned index, Address pointer, bool integer);
     std::vector<ClientAttribute> clientAttributes();
-    Address lastVertex(int count, unsigned type, const std::byte* data) const;
+    Address lastVertex(int count, unsigned type, const std::byte* data, int base) const;
     void drawFromArrays(Address last, int instances, const std::vector<ClientAttribute>& attributes,
                         const std::function<void()>& draw);
     void drawElements(int count, unsigned type, Address address, int instances,
-                      const std::function<void(const void*)>& draw);
+                      const std::function<void(const void*)>& draw, int base = 0);
     void bindVertexArrays();
     struct BufferMapping {
         Address context, share_group, guest;

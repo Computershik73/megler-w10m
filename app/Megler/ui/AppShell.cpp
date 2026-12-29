@@ -1326,6 +1326,9 @@ winrt::fire_and_forget installFrom(std::weak_ptr<AppShell> weakShell, std::share
     if (!error.empty()) {
         shellLog::write("import: failed: " + error);
         if (!folder.empty()) files::removeTree(shared + L"\\" + folder);
+        // A broker exception can skip the normal return from the worker.
+        // Both the progress state and the completion dialog belong to the UI.
+        co_await ui;
     }
     *progress = ImportProgress();
     done(std::move(id), std::move(error));

@@ -72,18 +72,20 @@ static void fail(char *err, size_t errlen, const char *fmt, const char *a, const
     if (err && errlen) snprintf(err, errlen, fmt, a ? a : "", b ? b : "");
 }
 
+void *mg_core_host_symbol(const char *name)
+{
+    const mg_core_import *i;
+    for (i = mg_core_host_imports; i->name; ++i)
+        if (!strcmp(i->name, name)) return i->addr;
+    return NULL;
+}
+
 static void *find_import(const char *name)
 {
-    const mg_core_import *tables[2];
-    int t;
-    tables[0] = mg_crt_bridge_imports;
-    tables[1] = mg_core_host_imports;
-    for (t = 0; t < 2; t++) {
-        const mg_core_import *i;
-        for (i = tables[t]; i->name; i++)
-            if (!strcmp(i->name, name)) return i->addr;
-    }
-    return NULL;
+    const mg_core_import *i;
+    for (i = mg_crt_bridge_imports; i->name; ++i)
+        if (!strcmp(i->name, name)) return i->addr;
+    return mg_core_host_symbol(name);
 }
 
 void *mg_core_sym(const char *name)

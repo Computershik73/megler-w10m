@@ -21,11 +21,17 @@ struct HostResult {
 // Each resolved function has its own immutable ARM64 thunk. The guest never sees host addresses.
 class GuestImports {
 public:
+    static constexpr Address stream_slots = 0x30000, out_token = 0x30100, err_token = 0x30200;
     Address fault_entry = 0;
     Address syscall_entry = 0; // Optional guest core export, never a host address.
     static constexpr std::uint32_t trap = 0x124;
 
     Address resolve(std::string_view name) {
+        // ELF relocations for FILE ** need guest data, not executable thunks.
+        if (name == "stdout" || name == "stderr") {
+            uses_stdio = true;
+            return stream_slots + (name == "stderr" ? sizeof(Address) : 0);
+        }
         const auto existing = indices.find(std::string(name));
         if (existing != indices.end())
             return address(existing->second);
@@ -39,10 +45,13 @@ public:
         return address(index);
     }
 
-    void bind(std::string_view name, HostFunction function) {
+    bool requested(std::string_view name) const { return indices.contains(std::string(name)); }
+
+    bool bind(std::string_view name, HostFunction function) {
         const auto selected = indices.find(std::string(name));
-        if (selected != indices.end())
-            entries[selected->second].function = std::move(function);
+        if (selected == indices.end()) return false;
+        entries[selected->second].function = std::move(function);
+        return true;
     }
 
     void bindRegisters(std::string_view name, HostRegisterFunction function, bool returns_vector = false) {
@@ -61,6 +70,10 @@ public:
     }
 
     void mapThunks(GuestMemory& memory) const {
+        if (uses_stdio) {
+            const std::array<Address, 2> streams{out_token, err_token};
+            memory.map(stream_slots, GuestMemory::page_size, PF_R | PF_W, std::as_bytes(std::span(streams)));
+        }
         if (entries.empty())
             return;
 
@@ -97,6 +110,7 @@ public:
     std::size_t size() const { return entries.size(); }
 
 private:
+    bool uses_stdio = false;
     struct Entry {
         std::string name;
         HostFunction function;

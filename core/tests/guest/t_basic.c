@@ -2247,7 +2247,7 @@ int t_fonts(void)
 /*
  * The command line a Chromium-based app reads at its start: /data/local/chrome-command-line exists (stat gives its size,
  * as File.exists and File.length ask), and it says the renderer in a process of its own, one at most, and the GPU in the
- * browser's (mg_libc_io.c, chromium_processes). 3, or the negated step.
+ * browser's (mg_libc_io.c, chromium_processes). 3 for a separate renderer, 4 for single process, or the negated step.
  */
 int t_chrome_cmdline(void)
 {
@@ -2255,13 +2255,16 @@ int t_chrome_cmdline(void)
     unsigned st[ST_WORDS];
     char text[128];
     int fd, n;
-    if (stat("/data/local/chrome-command-line", st) != 0 || st[ST_SIZE] != sizeof(want) - 1) return -1;
+    static const char single[] = "chrome --single-process --in-process-gpu\n";
+    if (stat("/data/local/chrome-command-line", st) != 0) return -1;
+    if (st[ST_SIZE] != sizeof(want) - 1 && st[ST_SIZE] != sizeof(single) - 1) return -1;
     fd = open("/data/local/chrome-command-line", 0);
     if (fd < 0) return -2;
     n = read(fd, text, sizeof(text) - 1);
     close(fd);
-    if (n != (int)sizeof(want) - 1) return -3;
+    if (n != (int)st[ST_SIZE]) return -3;
     text[n] = 0;
+    if (strcmp(text, single) == 0) return 4;
     return strcmp(text, want) == 0 ? 3 : -3;
 }
 

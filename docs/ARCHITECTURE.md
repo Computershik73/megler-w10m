@@ -3656,3 +3656,9 @@ On the PC, in an app container with Megler's capabilities (`host/mg_tpm_probe.c`
 answered and RSA and P-256 keys were made, used and deleted in the TPM, but the endorsement certificates were refused
 (0x80090010), the AIK and every claim blocked by TBS (`TPM_E_COMMAND_BLOCKED`, 0x80280400) and Windows' AIK not
 permitted. A phone's lines are still to be read.
+
+## Why ARM32 has no separate core file
+
+The ARM32 build links the core object files with the Windows shell in [build-appx.sh](../tools/build-appx.sh). Android armeabi-v7a and Windows ARM32 share enough of AAPCS and the ILP32 data model for direct calls with [specific adapters](#two-abis-in-one-process), including softfp to hard-float conversions. The other targets use [an ELF core compiled for the Android ABI](DESKTOP.md#the-core-as-an-elf) to reduce the number of interfaces that need adaptation.
+
+That ABI compatibility permits static linking without requiring it. Sharing the ARM32 core would require a separate build artifact, for example a Windows ARM DLL, and a defined interface between the shell and that library. Verify its imports, callbacks, versioning and loading on the target phone before changing packaging.
