@@ -77,6 +77,11 @@ final class Fields {
         is(bad, "no password", "1 line 1 no enter", kind(f));
         f.setInputType(InputType.TYPE_CLASS_NUMBER);
         is(bad, "a number", "2 line 1 no enter", kind(f));
+        // Its filters an array of one class, as those of WhatsApp's page of a phone number are: the digits' own filter goes with them (site report #403).
+        f.setFilters(new android.text.InputFilter.LengthFilter[] { new android.text.InputFilter.LengthFilter(4) });
+        f.setText("");
+        f.getText().append("1a2b3456").append("789");
+        is(bad, "a number's filters", "1278 1", f.getText() + " " + f.getFilters().length);
         // What the keyboard is told of it: Enter is a new line in a text of several, whatever else.
         EditorInfo told = new EditorInfo();
         f.setInputType(LINES);
