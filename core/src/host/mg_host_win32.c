@@ -2712,6 +2712,63 @@ bool mg_thread_cpu_parts(mg_thread *t, u64 *user_ns, u64 *kernel_ns)
     return ok != 0;
 }
 
+u32 mg_thread_number(const mg_thread *t) { return t ? (u32)t->id : 0; }
+
+/* A thread of the layer's by its number, kept from ending until self_give: NULL for none. */
+static mg_thread *thread_of(u32 id, HANDLE *h)
+{
+    mg_thread *t;
+    if (t_current && t_current->id == id) return (*h = self_take(t_current)) != NULL ? t_current : NULL;
+    AcquireSRWLockShared(&g_list_lock);
+    for (t = g_list; t && t->id != id; t = t->list_next) {}
+    if (t && !(*h = self_take(t))) t = NULL;
+    ReleaseSRWLockShared(&g_list_lock);
+    return t;
+}
+
+bool mg_thread_doing(u32 id, char *out, size_t size)
+{
+    static const char *const kinds[] = { "a wait", "a lock", "a condition", "a futex", "a sleep", "a thread's end" };
+    HANDLE h = NULL;
+    mg_thread *t = thread_of(id, &h);
+    out[0] = 0;
+    if (!t) return false;
+    if (t->waits > 0) {
+        const LONG kind = read_long(&t->wait_kind);
+        const char *what = t->wait_what;
+        const mg_thread *holder = t->wait_holder;
+        char who[24] = "";
+        if (holder) mg_thread_name_if_live(holder, who, sizeof(who));
+        snprintf(out, size, "in %s%s%s%s%s", kinds[kind > 0 && kind < (LONG)MG_COUNT(kinds) ? kind : 0], what ? ": " : "", what ? what : "", who[0] ? ", held by " : "", who);
+    } else {
+        snprintf(out, size, "in no wait of the layer's (it runs, waits for a processor, or is in a call of Windows')");
+    }
+    {
+        const size_t at = strlen(out);
+        if (at < size) snprintf(out + at, size - at, ", priority %d%s", prio_effective(t), read_long(&t->prio_lifted) ? " (lifted: it was kept from the processors)" : "");
+    }
+    self_give(t);
+    return true;
+}
+
+bool mg_thread_spent(u32 id, u64 *ran_ns, u64 *waited_ns)
+{
+    FILETIME created, ended, kernel, user;
+    HANDLE h = NULL;
+    mg_thread *t = thread_of(id, &h);
+    bool ok;
+    *ran_ns = *waited_ns = 0;
+    if (!t) return false;
+    ok = GetThreadTimes(h, &created, &ended, &kernel, &user) != 0;
+    if (ok) {
+        const LONGLONG since = t->waits > 0 ? qpc_now() - t->wait_from : 0;
+        *ran_ns = (filetime_100ns(&kernel) + filetime_100ns(&user)) * 100ull;
+        *waited_ns = qpc_ns(t->waited + (since > 0 ? since : 0));
+    }
+    self_give(t);
+    return ok;
+}
+
 /* (Found by name, as QueryThreadCycleTime.) */
 typedef BOOL(WINAPI *system_times_fn)(FILETIME *, FILETIME *, FILETIME *);
 static system_times_fn g_system_times;

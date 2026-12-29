@@ -348,6 +348,11 @@ void mg_gthread_set_runtime_end(void (*fn)(void));
 /* tkill's and tgkill's: `sig` sent to the live thread of id `tid` as pthread_kill sends it (mg_signal_send); 0 or an errno
    (ESRCH where no thread has that id). */
 int mg_gthread_signal_tid(i32 tid, int sig);
+/*
+ * What every thread of a player does now, a line of the log each: those whose name begins as that of host thread `id` does, to its ':' ("ExoPlayer:Playback" feeds the track,
+ * "ExoPlayer:SimpleDecoder" decodes for it). Where the host can say (mg_thread_doing).
+ */
+void mg_gthreads_doing_beside(u32 id);
 /* The host thread of the live guest thread whose gettid() is `tid`, or NULL (its processor time, mg_libc_time.c). */
 mg_thread *mg_gthread_host_of_tid(i32 tid);
 /* The name and id of the live guest thread on host thread `h` (compared, never read); false for none. */

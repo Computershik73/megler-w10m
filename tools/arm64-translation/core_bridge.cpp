@@ -1292,6 +1292,10 @@ void CoreBridge::bindHost(GuestImports& imports) {
     // Only the current worker has a directly accessible Windows thread handle.
     imports.bind("mg_thread_cpu_ns", [cpuTime](const auto& a) { return a[0] ? Address{0} : cpuTime(false); });
     imports.bind("mg_thread_self_id", [](const auto&) { return GetCurrentThreadId(); });
+    // (What a thread that brought its sound late did: only for a line of the log, which is left out here.)
+    imports.bind("mg_thread_doing", [this](const auto& a) { memory.write(a[1], std::uint8_t(0)); return false; });
+    imports.bind("mg_thread_number", [](const auto&) { return 0; });
+    imports.bind("mg_thread_spent", [](const auto&) { return false; });
     imports.bind("mg_atomic_xchg", [this](const auto& a) {
         const auto old = memory.read<std::uint32_t>(a[0]);
         if (!old || !memory.write(a[0], static_cast<std::uint32_t>(a[1])))

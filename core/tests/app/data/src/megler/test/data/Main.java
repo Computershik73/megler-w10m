@@ -9316,6 +9316,7 @@ public class Main extends Activity {
         step("sound-pool-streams", () -> { detail = Tracks.pool(this); return "truetruefalsetrue 0".equals(detail); });
         step("sound-ahead", () -> { detail = Tracks.ahead(); return "2 2 0 room again 6 all in two tenths true".equals(detail); });
         step("sound-kept", () -> { detail = Tracks.kept(); return "2IllegalStateException 64006400 1 0-2-2-2 -3-3 four times 3 all of it once 0 0 0 0".equals(detail); });
+        step("sound-least", () -> { detail = Tracks.least(); return "50 125".equals(detail); });
         step("sound-shaped", () -> { detail = Tracks.shaped(); return "1.0 1.0 heard going down 0.0 silent 1.0 heard".equals(detail); });
         step("sound-now", () -> { detail = Tracks.now(this); return "2 14 0 1 14 true 0 0 1 6 true 16000 0".equals(detail); });
     }

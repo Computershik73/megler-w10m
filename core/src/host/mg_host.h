@@ -403,16 +403,25 @@ MG_HOSTAPI void mg_thread_before_all(bool begins);
 #endif
 /*
  * What the thread of an id (mg_thread_self_id on it) does now, in words: waiting and for what, ready and not given a processor, running, and at what priority. For a line that
- * says why something came late. False, and nothing, where the host cannot tell of a running thread's (all but QNX).
+ * says why something came late. False, and nothing, where the host cannot tell of a running thread's (all but QNX and Windows; Windows does not say of one in none of the layer's
+ * waits whether it has a processor: mg_thread_spent does, of a time).
  */
-#if defined(__QNXNTO__)
+#if MG_HOST_WINDOWS
 MG_HOSTAPI bool mg_thread_doing(u32 id, char *out, size_t size);
 MG_HOSTAPI u32 mg_thread_number(const mg_thread *t);        /* its mg_thread_self_id */
+/* The processor's time a thread has had since it began, and its time in the layer's waits, to now: of two readings what is left is a processor waited for, or a wait of the host's own. */
+MG_HOSTAPI bool mg_thread_spent(u32 id, u64 *ran_ns, u64 *waited_ns);
+#define mg_threads_doing_beside(id) ((void)(id))
+#elif defined(__QNXNTO__)
+MG_HOSTAPI bool mg_thread_doing(u32 id, char *out, size_t size);
+MG_HOSTAPI u32 mg_thread_number(const mg_thread *t);        /* its mg_thread_self_id */
+#define mg_thread_spent(id, ran_ns, waited_ns) ((void)(id), *(ran_ns) = *(waited_ns) = 0, false)
 /* The same of every thread whose name has what thread `id`'s has from its last '-' on ("AOutle2-V0": all the "-V0" there are), a line of the log each: the others of a player's. */
 MG_HOSTAPI void mg_threads_doing_beside(u32 id);
 #else
 #define mg_thread_doing(id, out, size) ((void)(id), (out)[0] = 0, false)
 #define mg_thread_number(t) ((void)(t), 0u)
+#define mg_thread_spent(id, ran_ns, waited_ns) ((void)(id), *(ran_ns) = *(waited_ns) = 0, false)
 #define mg_threads_doing_beside(id) ((void)(id))
 #endif
 /* The name the system's own tools show a thread by (QNX: pidin, the kernel's trace); NULL for the caller. Nothing elsewhere. */

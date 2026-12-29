@@ -1016,6 +1016,48 @@ typedef struct se_probe {
     u32 more;
 } se_probe;
 
+#if MG_HOST_WINDOWS
+static MG_HOSTCB void td_main(void *arg)
+{
+    se_probe *p = (se_probe *)arg;
+    mg_sleep_ns(120000000ull);
+    mg_atomic_xchg(&p->there, 1);
+    while (!p->go) {}
+}
+#endif
+
+/* What a thread does now, in words, and what it has run and waited: what the log says of the thread whose sound came late (mg_thread_doing, mg_thread_spent; ndk/mg_audio.c). */
+static void test_thread_doing(void)
+{
+#if MG_HOST_WINDOWS
+    se_probe p;
+    char asleep[300] = "", busy[300] = "";
+    u64 ran[3] = { 0 }, waited[3] = { 0 };
+    u32 id;
+    mg_thread *t;
+    say("what a thread does now, and what it has run and waited");
+    memset(&p, 0, sizeof(p));
+    t = mg_thread_start(td_main, &p, 64u * 1024u, "doing");
+    CHECK(t != NULL);
+    if (!t) return;
+    mg_sleep_ns(40000000ull);
+    id = mg_thread_number(t);
+    CHECK(mg_thread_doing(id, asleep, sizeof(asleep)) && mg_thread_spent(id, &ran[0], &waited[0]));
+    while (!p.there) mg_sleep_ns(1000000ull);
+    CHECK(mg_thread_spent(id, &ran[1], &waited[1]));
+    mg_sleep_ns(100000000ull);
+    CHECK(mg_thread_doing(id, busy, sizeof(busy)) && mg_thread_spent(id, &ran[2], &waited[2]));
+    mg_atomic_xchg(&p.go, 1);
+    mg_thread_join(t);
+    say("  asleep: %s; it had waited %.0f ms, and ran %.0f", asleep, (double)waited[0] / 1e6, (double)ran[0] / 1e6);
+    say("  busy: %s; in %.0f ms and more it ran %.0f, and waited %.0f", busy, 100.0, (double)(ran[2] - ran[1]) / 1e6, (double)(waited[2] - waited[1]) / 1e6);
+    CHECK(strstr(asleep, "in a sleep") != NULL && strstr(busy, "in no wait of the layer's") != NULL && strstr(busy, "priority 0") != NULL);
+    CHECK(waited[0] >= 20000000ull && waited[1] >= 110000000ull && waited[2] == waited[1]);
+    CHECK(ran[2] - ran[1] >= 40000000ull);
+    CHECK(!mg_thread_doing(id, busy, sizeof(busy)) && !busy[0]);
+#endif
+}
+
 static MG_HOSTCB void se_main(void *arg)
 {
     se_probe *p = (se_probe *)arg;
@@ -12916,7 +12958,7 @@ static void test_thread_record(void)
     for (i = 1; watch && i <= QUICK_MOST && looked < QUICK_WANTED; i++) {
         q.id = NULL;
         q.inside = i;
-        made += create((void **)&q.id, attr, mg_bionic_find("sem_post"), sem) == 0;
+        made += create((void **)&q.id, attr, (mg_addr)mg_bionic_find("sem_post"), sem) == 0;
         q.inside = 0;
         if (q.seen != i || !quick_record(q.id, now)) continue;
         looked++;
@@ -23879,6 +23921,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("lock_many", test_lock_many());
     GROUP("thread_held_up", test_thread_held_up());
     GROUP("stopped_as_it_ends", test_stopped_as_it_ends());
+    GROUP("thread_doing", test_thread_doing());
     GROUP("starved_watch", test_starved_watch());
     GROUP("lock_holder_lifted", test_lock_holder_lifted());
     GROUP("text_in_pieces", test_text_in_pieces());

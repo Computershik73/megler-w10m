@@ -138,8 +138,15 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
         final int encoding = audioFormat == AudioFormat.ENCODING_DEFAULT ? AudioFormat.ENCODING_PCM_16BIT : audioFormat, channels = channelConfig == AudioFormat.CHANNEL_OUT_DEFAULT ? -1 : channels(channelConfig, encoding);
         if (channels < 0 || !AudioFormat.isPublicEncoding(encoding) || sampleRate < AudioFormat.SAMPLE_RATE_HZ_MIN || sampleRate > AudioFormat.SAMPLE_RATE_HZ_MAX) return ERROR_BAD_VALUE;
         if (!AudioFormat.isEncodingLinearPcm(encoding)) return Math.max(1024, sampleRate / 20) * 2;
-        return Math.max(1024, sampleRate / 20) * channels * AudioFormat.getBytesPerSample(encoding);
+        return Math.max(1024, forPlayer() ? sampleRate / 8 : sampleRate / 20) * channels * AudioFormat.getBytesPerSample(encoding);
     }
+    /*
+     * ExoPlayer and Media3 give their track four times the least, a quarter of a second at the least and three quarters at the most. Told 50 ms they took a quarter, and a thread
+     * of theirs that came later than that on a busy phone was heard (issue #175: up to 155 ms late in runs that were well otherwise); told an eighth of a second they take half a
+     * one. Android's own answer grows with its output's delay, which is 80 ms and more here (Audio.outputDelay). A game asks the same question and takes the least for its own:
+     * it is told 50 ms as before.
+     */
+    private static boolean forPlayer() { return Thread.currentThread().getName().startsWith("ExoPlayer"); }
     public static float getMinVolume() { return 0f; }
     public static float getMaxVolume() { return 1f; }
     public static int getNativeOutputSampleRate(int streamType) { return 44100; }
