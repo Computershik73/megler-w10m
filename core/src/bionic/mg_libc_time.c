@@ -658,7 +658,7 @@ static const char *sp_parse(const char *s, const char *fmt, g_tm *tm, sp_seen *s
             if ((k == 3 && (!strncmp(s, "GMT", 3) || !strncmp(s, "UTC", 3))) || (k == 2 && !strncmp(s, "UT", 2)) || (k == 1 && *s == 'Z')) {
                 tm->tm_isdst = 0;
                 tm->tm_gmtoff = 0;
-                tm->tm_zone = g_utc_name;
+                tm->tm_zone = "UTC";
             }
             s += k;
             break;
@@ -671,7 +671,7 @@ static const char *sp_parse(const char *s, const char *fmt, g_tm *tm, sp_seen *s
                 s++;
                 tm->tm_isdst = 0;
                 tm->tm_gmtoff = 0;
-                tm->tm_zone = g_utc_name;
+                tm->tm_zone = "UTC";
                 break;
             }
             if (*s != '+' && *s != '-') return NULL;
