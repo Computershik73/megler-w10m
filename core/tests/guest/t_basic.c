@@ -4265,6 +4265,36 @@ int t_anon_code_svc_shape(int shape, int prot)
 #endif
 }
 
+/*
+ * The same of code a library unpacks into its own .bss and makes executable there, as 360's packer does (libjiagu.so, arm/mg_patch.c: mg_patch_data_run), which writes it twice:
+ * the page is made writable again and executable again between. 1, 0 and the negated step as above; -100 where there is no such.
+ */
+static unsigned char t_bss_code[2 * 4096] __attribute__((aligned(4096)));
+int t_bss_code_svc_shape(int shape)
+{
+#if defined(__arm__)
+    unsigned char *p = t_bss_code + 4096 - 16;           /* (across two pages) */
+    long (*call)(long) = (long (*)(long))((size_t)p | (shape < 5));
+    int i, turn, answered = 0;
+    if (shape < 0 || shape > 8) return -1;
+    for (turn = 0; turn < 2; turn++) {
+        if (mprotect(t_bss_code, sizeof(t_bss_code), 3)) return -2;
+        for (i = 0; i < 100; i++) p[i] = 0;
+        if (shape < 5) for (i = 0; i < 6; i++) ((volatile unsigned short *)p)[i] = t_svc_thumb[shape][i];
+        else for (i = 0; i < 20; i++) ((volatile unsigned *)p)[i] = t_svc_arm[shape - 5][i];
+        if (mprotect(t_bss_code, sizeof(t_bss_code), 5)) return -3;
+        answered += call(20) == getpid();
+    }
+    if (mprotect(t_bss_code, sizeof(t_bss_code), 3)) return -4;
+    for (i = 0; i < 100; i++) p[i] = 0;
+    return answered == 1 ? -5 : answered / 2;
+#else
+    (void)shape;
+    (void)t_bss_code;
+    return -100;
+#endif
+}
+
 #if defined(__x86_64__)
 /*
  * System calls of the library's own: `syscall` with Linux's x86_64 numbers and registers, which the loader leads out of

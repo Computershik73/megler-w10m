@@ -17711,6 +17711,11 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
                 r = FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(shape, prot);
                 if (r != plain[shape]) say("  a system call written into memory of the app's, shape %d, prot %d: %d", shape, prot, r);
                 CHECK_INT(r, plain[shape]);
+                if (prot == 7) continue;
+                /* (And written into the library's own .bss, twice.) */
+                r = FN(lib, int (*)(int), "t_bss_code_svc_shape")(shape);
+                if (r != plain[shape]) say("  a system call written into the library's own data, shape %d: %d", shape, r);
+                CHECK_INT(r, plain[shape]);
             }
     }
     CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);

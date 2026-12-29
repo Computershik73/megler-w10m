@@ -354,7 +354,8 @@ bool mg_patch_tp_use_fault(mg_addr pc, bool thumb, mg_addr address, mg_addr *reg
 /*
  * x86_64, x86: pages of [p, p + size) of a library's own code that the app wrote and is making executable again (bionic's
  * mprotect, while they are writable still): what of them was packed when it was loaded -- code the library unpacks as it
- * runs, x86/mg_patch_x86.c -- walked now, as the rest was at load. Nothing elsewhere.
+ * runs, x86/mg_patch_x86.c -- walked now, as the rest was at load. 32-bit ARM the same (arm/mg_patch.c), and what it unpacked
+ * into its data, its .bss. Nothing elsewhere.
  */
 void mg_ld_code_unpacked(void *p, size_t size);
 /*

@@ -6134,6 +6134,8 @@ void mg_mmap_code_gone(const void *at, size_t size)
 {
     const u8 *lo = (const u8 *)at, *hi = lo + size;
     u32 i;
+    /* (And the system calls of code it had unpacked there, which are kept by address.) */
+    mg_patch_code_forget(lo, size);
     mg_lock_acquire(&g_region_lock);
     for (i = 0; i < g_wx_code_count; i++) {
         if (!g_wx_code[i].lo || g_wx_code[i].lo >= hi || g_wx_code[i].hi <= lo) continue;

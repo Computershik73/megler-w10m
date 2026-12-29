@@ -1884,6 +1884,27 @@ void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size)
                 (unsigned)lib->stats.unpacked_pages, (unsigned)lib->stats.packed_pages);
 }
 
+/*
+ * And one that unpacks code into its own data: what of [p, p + size), which it makes executable, lies in a segment of it that is written and not run -- its .bss, most often
+ * -- is code it wrote there, and that is walked as code written into memory of the app's own is (mg_patch_code_written). 360's packer (libjiagu.so, in a great many apps of
+ * China) keeps a second library in its .bss, 916 KB of code with a part of bionic linked into it whose open is an `svc`: a call of nobody's to Windows, so that it found no
+ * APK where the package manager had said it is, and the app ended with "JNI_ERR returned from JNI_OnLoad" (IT Home 8.99.10).
+ */
+void mg_patch_data_run(mg_lib *lib, u8 *p, size_t size)
+{
+    int i;
+    for (i = 0; i < lib->phnum; i++) {
+        const ElfW(Phdr) *h = &lib->phdr[i];
+        u8 *lo, *hi;
+        if (h->p_type != PT_LOAD || (h->p_flags & PF_X) || !(h->p_flags & PF_W)) continue;
+        lo = lib->base + MG_ALIGN_DOWN(h->p_vaddr, MG_PAGE);
+        hi = lib->base + MG_ALIGN_UP(h->p_vaddr + h->p_memsz, MG_PAGE);
+        if (lo < p) lo = p;
+        if (hi > p + size) hi = p + size;
+        if (lo < hi) mg_patch_code_written(lo, (size_t)(hi - lo));
+    }
+}
+
 void mg_patch_segment(mg_lib *lib, u8 *seg, size_t size)
 {
     if (mg_patch_lib_watched(lib)) {

@@ -381,6 +381,8 @@ void mg_x18_free(mg_x18_pass *c);
  * executable, walked now.
  */
 void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size);
+/* 32-bit ARM: the same of what a library wrote into its data and makes executable (arm/mg_patch.c). */
+void mg_patch_data_run(mg_lib *lib, u8 *p, size_t size);
 #endif
 #if MG_ARCH_ARM32
 /*
