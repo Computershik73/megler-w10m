@@ -256,7 +256,7 @@ static void written(void)
     free(b);
 }
 
-/* Written by somebody who is known here, after the next piece was read; and read again from the beginning up to where that one begins. */
+/* Written by somebody who is known here, after the next piece was read; and read on, or again from the beginning, or from a piece of 64 KB that ends where that one begins. */
 static void known(void)
 {
     enum { SIZE = 2000000 };
@@ -276,7 +276,9 @@ static void known(void)
         CHECK(write(fd, whole, SIZE) == SIZE, "write");
         close(fd);
         writes++;
-        for (at = turn & 1 ? 0 : at; at < SIZE; at += 8192) {
+        CHECK(turn < 4 || f->ahead.next_at == 499712, "the next piece is at %llu", (unsigned long long)f->ahead.next_at);
+        if (turn % 3 == 2) CHECK(file_read(f, b, 8192, 1900000) == 8192, "elsewhere");         /* (pieces of 64 KB again) */
+        for (at = turn % 3 == 0 ? at : turn % 3 == 1 ? 0 : 499712 - 65536; at < SIZE; at += 8192) {
             const i64 r = file_read(f, b, 8192, at);
             for (i = 0; i < r && b[i] == turn + 1; i++) { }
             CHECK(r > 0 && i == r, "turn %d: %lld at %llu, of before from byte %d", turn, (long long)r, (unsigned long long)at, i);
