@@ -442,6 +442,8 @@ void mg_signal_action_rt(int sig, const u32 *set, u32 *old);
 MG_HOSTCB void mg_signals_check(void);
 /* Whether the app may write [p, p + n), as a system call finds out before it writes its answer there: false for EFAULT. */
 bool mg_mmap_writable(void *p, size_t n);
+/* /proc/self/mem's reads and writes: this process's memory from `at` (mg_libc_misc.c). */
+i32 mg_own_memory(mg_addr at, void *buf, u32 n, bool write);
 /* Whether the app may read [p, p + n), as a system call finds out before it reads its argument there: false for EFAULT. */
 bool mg_mmap_readable(const void *p, size_t n);
 /* What mmap refuses a descriptor for (bionic/mg_libc_io.c), an errno; 0: nothing. `shared_write`: a shared mapping that is written. */

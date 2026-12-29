@@ -5117,6 +5117,22 @@ static gssize vm_copy(int pid, const g_vm_iovec *local, gulong nlocal, const g_v
     }
     return done;
 }
+/* /proc/self/mem (mg_libc_io.c): this process's memory from `at`, into `buf` or out of it, as far as it can be read (or written); -1 where it begins with what cannot. */
+i32 mg_own_memory(mg_addr at, void *buf, u32 n, bool write)
+{
+    u32 done = 0;
+    while (done < n) {
+        u8 *p = (u8 *)(at + done);
+        u32 piece = (u32)(MG_PAGE - ((mg_addr)p & (MG_PAGE - 1)));
+        if (piece > n - done) piece = n - done;
+        /* (No process has its first pages, whether the host says what a page allows or not.) */
+        if ((mg_addr)p < 0x10000 || !vm_piece_ok(p, piece, write)) break;
+        if (write) memcpy(p, (const u8 *)buf + done, piece);
+        else memcpy((u8 *)buf + done, p, piece);
+        done += piece;
+    }
+    return done || !n ? (i32)done : -1;
+}
 static gssize g_process_vm_readv(int pid, const g_vm_iovec *local, gulong nl, const g_vm_iovec *remote, gulong nr, gulong flags)
 {
     if (flags) {

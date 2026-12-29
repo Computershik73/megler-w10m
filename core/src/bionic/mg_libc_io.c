@@ -1435,7 +1435,8 @@ static void kernel_uuid(textbuf *t, bool boot)
 }
 
 /* A made-up file's mode: the executable's as Android's (-rwxr-xr-x), the others' read-only. */
-static unsigned synthetic_mode(const char *g) { return !strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe") ? 0755u : 0444u; }
+#define OWN_MEMORY "/proc/self/mem"
+static unsigned synthetic_mode(const char *g) { return !strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe") ? 0755u : !strcmp(g, OWN_MEMORY) ? 0600u : 0444u; }
 
 /*
  * The process's threads as /proc/self/task lists them: each guest thread of the process asked about (t_proc_scope; the app's
@@ -1728,6 +1729,11 @@ static char *synthetic(const char *g, size_t *size)
     char task_name[16], leaf[40];
     task_name[0] = 0;
     memset(&t, 0, sizeof(t));
+    /* (The process's memory: opened it is read as it is, OBJ_OWN_MEMORY; asked about it is a file of no length.) */
+    if (!strcmp(g, OWN_MEMORY)) {
+        *size = 0;
+        return mg_strdup("");
+    }
     /* (The list only for the files that say the threads: walking them is not for every read of maps.) */
     if (!strncmp(g, "/proc/self/task/", 16) || !strcmp(g, "/proc/self/status") || !strcmp(g, "/proc/self/stat")) {
         task_list *l = process_tasks();
@@ -2016,7 +2022,7 @@ char *mg_proc_self_file(const char *leaf, size_t *size)
  */
 static const struct { const char *dir, *names; unsigned mode; } k_made_dirs[] = {
     { "/proc", NULL, 0555 },
-    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ limits maps mountinfo mounts mountstats smaps stat statm status", 0555 },
+    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ limits maps mem mountinfo mounts mountstats smaps stat statm status", 0555 },
     { "/proc/self/task", NULL, 0555 }, { "/proc/self/fd", NULL, 0500 }, { MAP_FILES, NULL, 0500 },
     { "/proc/sys", "kernel/", 0555 }, { "/proc/sys/kernel", "random/", 0555 }, { "/proc/sys/kernel/random", "boot_id uuid", 0555 },
     { "/sys", "devices/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
@@ -2065,7 +2071,7 @@ static unsigned synthetic_dir(const char *g, const char **names)
 /* ----------------------------------------------------- open descriptions */
 
 enum { OBJ_FILE = 1, OBJ_MEM, OBJ_NULL, OBJ_RANDOM, OBJ_PIPE_R, OBJ_PIPE_W, OBJ_EVENT, OBJ_LOG, OBJ_EPOLL, OBJ_DIRFD, OBJ_EXT, OBJ_TIMER, OBJ_INOTIFY,
-       OBJ_SIGNAL, OBJ_FIFO };
+       OBJ_SIGNAL, OBJ_FIFO, OBJ_OWN_MEMORY };
 
 #define PIPE_CAP 65536u
 
@@ -2967,6 +2973,8 @@ static int g_open(const char *path, int flags, int mode)
             return -1;
         }
         o->type = OBJ_DIRFD;
+    } else if (!strcmp(g, OWN_MEMORY)) {
+        o->type = OBJ_OWN_MEMORY;
     } else if (is_synthetic(g)) {
         size_t n = 0;
         o->mem = (u8 *)synthetic(g, &n);
@@ -3587,6 +3595,13 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
         if (!positioned) o->pos += n;
         return (i32)n;
     }
+    case OBJ_OWN_MEMORY:
+        /* (The place in it is the address: what is there up to where nothing is.) */
+        if ((o->flags & G_O_ACCMODE) == 1) break;
+        r = mg_own_memory((mg_addr)(positioned ? offset : o->pos), buf, n, false);
+        if (r < 0) mg_set_errno(GE_IO);
+        else if (!positioned) o->pos += (u64)r;
+        return (i32)r;
     case OBJ_NULL:
         if (o->path && !strcmp(o->path, "/dev/zero")) {
             memset(buf, 0, n);
@@ -3727,6 +3742,13 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
     int err = 0;
     i64 r;
     switch (o->type) {
+    case OBJ_OWN_MEMORY:
+        /* (Where the process may write. Linux writes over what it may only read too, its code among it: that is mprotect's here.) */
+        if (!(o->flags & G_O_ACCMODE)) break;
+        r = mg_own_memory((mg_addr)(positioned ? offset : o->pos), (void *)buf, n, true);
+        if (r < 0) mg_set_errno(GE_IO);
+        else if (!positioned) o->pos += (u64)r;
+        return (i32)r;
     case OBJ_MEM: {
         /* Shared memory only: a memfd, a file, is as long as what is written to it, as its seals let it be; a region stays its size. */
         u64 at = positioned ? offset : o->pos;
@@ -4271,6 +4293,10 @@ i64 mg_fd_seek(int fd, i64 offset, int whence)
             o->pos = (u64)at;
             r = at;
         }
+    } else if (o->type == OBJ_OWN_MEMORY) {
+        /* (An address, from the beginning or from where it is: a memory has no end to count from.) */
+        if (whence > 1) mg_set_errno(GE_INVAL);
+        else r = (i64)(o->pos = (mg_addr)((whence ? o->pos : 0) + (u64)offset));
     } else if (o->type == OBJ_NULL || o->type == OBJ_RANDOM) {
         r = 0;
     } else if (o->type == OBJ_DIRFD) {
@@ -5158,6 +5184,7 @@ static int g_fstat(int fd, g_stat *out)
         if (o->shm) fill_ashmem(out, o->mem_size, o->path);
         else fill_special(out, G_S_IFREG | (o->path ? synthetic_mode(o->path) : 0444), o->mem_size, o->path);
         break;
+    case OBJ_OWN_MEMORY: fill_special(out, G_S_IFREG | synthetic_mode(OWN_MEMORY), 0, o->path); break;
     case OBJ_DIRFD:
         made = synthetic_dir(o->path, NULL);
         fill_special(out, G_S_IFDIR | (made ? made : 0771), made ? 0 : 4096, o->path);
@@ -5655,7 +5682,7 @@ static gssize fd_link(int fd, char *buf, size_t n)
         return -1;
     }
     switch (o->type) {
-    case OBJ_FILE: case OBJ_DIRFD: case OBJ_MEM: case OBJ_FIFO: text = o->path; break;
+    case OBJ_FILE: case OBJ_DIRFD: case OBJ_MEM: case OBJ_FIFO: case OBJ_OWN_MEMORY: text = o->path; break;
     case OBJ_RANDOM: text = "/dev/urandom"; break;
     case OBJ_PIPE_R: case OBJ_PIPE_W:
         snprintf(made, sizeof(made), "pipe:[%u]", (unsigned)(((mg_addr)o->pipe >> 4) & 0x7fffffff));

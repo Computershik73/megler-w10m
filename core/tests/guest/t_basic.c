@@ -8129,3 +8129,32 @@ int t_own_streams(const char *dir)
     if (!f || on_disk(path) != 0 || fflush(0) != 0 || on_disk(path) != 5 || fclose(f) != 0) return 17;
     return 0;
 }
+
+/*
+ * The process's own memory by file, /proc/self/mem: the place in it is the address. Netflix's libead8.so opens it (it was not there), and hooking libraries read and change
+ * what they hook by it. 0, or the number of the step that went wrong.
+ */
+long long lseek64(int, long long, int);
+ssize_t pread64(int, void *, size_t, long long);
+ssize_t pwrite64(int, const void *, size_t, long long);
+int t_own_memory(void)
+{
+    static const char kept[] = "read where it lies";
+    static char changed[16] = "before";
+    char b[32];
+    int fd = open("/proc/self/mem", 0), n;
+    if (fd < 0) return 1;
+    if (lseek64(fd, (long long)(unsigned long)kept, 0) != (long long)(unsigned long)kept || read(fd, b, 4) != 4 || memcmp(b, "read", 4) || read(fd, b, 6) != 6 || memcmp(b, " where", 6)) return 2;
+    if (lseek64(fd, 0, 1) != (long long)(unsigned long)kept + 10 || lseek64(fd, 1, 1) != (long long)(unsigned long)kept + 11) return 3;
+    /* Its code, as it is in memory; and what is there up to where nothing is. */
+    if (pread64(fd, b, 32, (long long)((unsigned long)&t_add & ~1ul)) != 32 || memcmp(b, (const void *)((unsigned long)&t_add & ~1ul), 32)) return 4;
+    if (read(fd, b, 5) != 5 || memcmp(b, "it li", 5)) return 5;          /* (pread moved nothing) */
+    if (pread64(fd, b, 4, 0) != -1 || *__errno() != 5) return 6;         /* EIO */
+    if (lseek64(fd, 0, 2) != -1 || *__errno() != 22 || write(fd, "x", 1) != -1 || *__errno() != 9) return 7;
+    close(fd);
+    fd = open("/proc/self/mem", 2);
+    if (fd < 0 || pwrite64(fd, "after", 6, (long long)(unsigned long)changed) != 6 || strcmp(changed, "after")) return 8;
+    n = (int)pread64(fd, b, 6, (long long)(unsigned long)changed);
+    close(fd);
+    return n == 6 && !memcmp(b, "after", 6) ? 0 : 9;
+}
