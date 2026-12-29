@@ -13,7 +13,7 @@
 // attached, to make another class for an activity's name (newActivity) until its feature module is there. The field was
 // not there (NoSuchFieldException: mInstrumentation), and had it been, nothing would have asked what was put in it.
 //
-// What Megler has no like of stays as generated: monitors, the test runner's own calls (start, finish, sendKeySync...),
+// What Megler has no like of stays as generated: monitors, the test runner's own calls (start, finish...),
 // and execStartActivity, which Megler's Activity and contexts do not start an activity through.
 package android.app;
 
@@ -69,8 +69,8 @@ public class Instrumentation {
     public void callActivityOnCreate(Activity activity, Bundle icicle) { activity.meglerPerformCreate(icicle); }
     public void callActivityOnCreate(Activity activity, Bundle icicle, android.os.PersistableBundle persistentState) { activity.meglerPerformCreate(icicle); }
     public void callActivityOnDestroy(Activity activity) { activity.meglerPerformDestroy(); }
-    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState) { activity.onRestoreInstanceState(savedInstanceState); }
-    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState, android.os.PersistableBundle persistentState) { activity.onRestoreInstanceState(savedInstanceState); }
+    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState) { activity.meglerPerformRestore(savedInstanceState); }
+    public void callActivityOnRestoreInstanceState(Activity activity, Bundle savedInstanceState, android.os.PersistableBundle persistentState) { activity.meglerPerformRestore(savedInstanceState); }
     public void callActivityOnPostCreate(Activity activity, Bundle savedInstanceState) { activity.onPostCreate(savedInstanceState); }
     public void callActivityOnPostCreate(Activity activity, Bundle savedInstanceState, android.os.PersistableBundle persistentState) { activity.onPostCreate(savedInstanceState); }
     public void callActivityOnNewIntent(Activity activity, Intent intent) { activity.onNewIntent(intent); }
@@ -85,6 +85,64 @@ public class Instrumentation {
     public void callActivityOnUserLeaving(Activity activity) { activity.onUserInteraction(); activity.onUserLeaveHint(); }
     /** As Android's: false, the exception is not handled here (an app's own may say otherwise of its components'). */
     public boolean onException(Object obj, Throwable e) { return false; }
+
+    // ---- what an app does with one of its own making
+    /*
+     * Keys and touches of an app's to its own windows, as the system's own come: `new Instrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)` on a thread is how many an app
+     * presses Back for the user. Each has been dealt with when the call returns; the main thread, which deals with them, is refused, as on Android. (They did nothing until
+     * 2026-12-29.)
+     */
+    private static void notTheMain() {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) throw new RuntimeException("This method can not be called from the main application thread");
+    }
+    private static void onTheMain(Runnable r, long seconds) {
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> { try { r.run(); } finally { done.countDown(); } });
+        boolean interrupted = false;
+        for (;;) try { done.await(seconds, java.util.concurrent.TimeUnit.SECONDS); break; } catch (InterruptedException e) { interrupted = true; }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+    public void runOnMainSync(Runnable runner) { notTheMain(); onTheMain(runner, Long.MAX_VALUE); }
+    public void sendKeySync(android.view.KeyEvent event) {
+        notTheMain();
+        final long at = event.getEventTime() != 0 ? event.getEventTime() : android.os.SystemClock.uptimeMillis(), down = event.getDownTime() != 0 ? event.getDownTime() : at;
+        final int source = event.getSource() != android.view.InputDevice.SOURCE_UNKNOWN ? event.getSource() : android.view.InputDevice.SOURCE_KEYBOARD;
+        final android.view.KeyEvent e = new android.view.KeyEvent(down, at, event.getAction(), event.getKeyCode(), event.getRepeatCount(), event.getMetaState(), event.getDeviceId(),
+                event.getScanCode(), event.getFlags() | android.view.KeyEvent.FLAG_FROM_SYSTEM, source);
+        onTheMain(() -> megler.AppRunner.sent(e), 30);
+    }
+    public void sendKeyDownUpSync(int keyCode) {
+        sendKeySync(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, keyCode));
+        sendKeySync(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, keyCode));
+    }
+    public void sendCharacterSync(int keyCode) { sendKeyDownUpSync(keyCode); }
+    public void sendStringSync(String text) {
+        if (text == null) return;
+        final android.view.KeyEvent[] all = android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray());
+        if (all != null) for (android.view.KeyEvent e : all) sendKeySync(android.view.KeyEvent.changeTimeRepeat(e, android.os.SystemClock.uptimeMillis(), 0));
+    }
+    public void sendPointerSync(android.view.MotionEvent event) {
+        notTheMain();
+        if ((event.getSource() & android.view.InputDevice.SOURCE_CLASS_POINTER) == 0) event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        onTheMain(() -> megler.AppRunner.sent(event), 30);
+    }
+    public void sendTrackballEventSync(android.view.MotionEvent event) {
+        notTheMain();
+        if ((event.getSource() & android.view.InputDevice.SOURCE_CLASS_TRACKBALL) == 0) event.setSource(android.view.InputDevice.SOURCE_TRACKBALL);
+        onTheMain(() -> megler.AppRunner.sent(event), 30);
+    }
+    /** Run once the main thread has nothing to do. */
+    public void waitForIdle(Runnable recipient) {
+        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        h.post(() -> android.os.Looper.myQueue().addIdleHandler(() -> { if (recipient != null) recipient.run(); return false; }));
+    }
+    public void waitForIdleSync() {
+        notTheMain();
+        final java.util.concurrent.CountDownLatch idle = new java.util.concurrent.CountDownLatch(1);
+        waitForIdle(idle::countDown);
+        try { idle.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+    public void resetInTouchMode() { setInTouchMode(true); }
 
     /** What an activity started for a result gave: the code and the data it was made with, as Android's keeps them. */
     public static final class ActivityResult {
@@ -130,15 +188,7 @@ public class Instrumentation {
     public void onDestroy() {}
     public void onStart() {}
     public void removeMonitor(android.app.Instrumentation.ActivityMonitor p0) {}
-    public void resetInTouchMode() {}
-    public void runOnMainSync(java.lang.Runnable p0) {}
-    public void sendCharacterSync(int p0) {}
-    public void sendKeyDownUpSync(int p0) {}
-    public void sendKeySync(android.view.KeyEvent p0) {}
-    public void sendPointerSync(android.view.MotionEvent p0) {}
     public void sendStatus(int p0, android.os.Bundle p1) {}
-    public void sendStringSync(java.lang.String p0) {}
-    public void sendTrackballEventSync(android.view.MotionEvent p0) {}
     public void setAutomaticPerformanceSnapshots() {}
     public void setInTouchMode(boolean in) {
         final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
@@ -155,8 +205,6 @@ public class Instrumentation {
     public void startProfiling() {}
     public void stopAllocCounting() {}
     public void stopProfiling() {}
-    public void waitForIdle(java.lang.Runnable p0) {}
-    public void waitForIdleSync() {}
     public android.app.Activity waitForMonitor(android.app.Instrumentation.ActivityMonitor p0) { return null; }
     public android.app.Activity waitForMonitorWithTimeout(android.app.Instrumentation.ActivityMonitor p0, long p1) { return null; }
     public static class ActivityMonitor {

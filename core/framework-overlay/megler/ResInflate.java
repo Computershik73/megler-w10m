@@ -627,22 +627,70 @@ public final class ResInflate {
     }
 
     // =============================================================== fonts
+    /* A family that is no file of the app's but another app's to give (android:fontProviderAuthority and the rest: Google's fonts, by Google Play services),
+       asked for as FontResourcesParser and Typeface.createFromResources do: one of the system's by its name where the family names one, else the provider's,
+       waited for half a second and there the next time, the usual font until then. Null for a family that names no provider. */
+    private static Typeface ofProvider(Resources r, AttributeSet set) {
+        final TypedArray a = r.obtainAttributes(set, android.R.styleable.FontFamily);
+        final String authority = a.getString(android.R.styleable.FontFamily_fontProviderAuthority), owner = a.getString(android.R.styleable.FontFamily_fontProviderPackage),
+            query = a.getString(android.R.styleable.FontFamily_fontProviderQuery), system = a.getString(android.R.styleable.FontFamily_fontProviderSystemFontFamily);
+        final int certificates = a.getResourceId(android.R.styleable.FontFamily_fontProviderCerts, 0);
+        a.recycle();
+        if (authority == null || owner == null || query == null) return null;
+        if (system != null) {
+            final Typeface t = Typeface.create(system, Typeface.NORMAL);
+            if (t != null && t != Typeface.DEFAULT) return t;
+        }
+        final java.util.List<java.util.List<byte[]>> trusted = new java.util.ArrayList<>();
+        if (certificates != 0) {
+            final TypedArray of = r.obtainTypedArray(certificates);
+            final boolean sets = of.length() > 0 && of.getResourceId(0, 0) != 0;   // (an array of arrays, or one set alone)
+            for (int i = 0; i < (sets ? of.length() : 1); i++) {
+                final java.util.List<byte[]> one = new java.util.ArrayList<>();
+                for (String c : r.getStringArray(sets ? of.getResourceId(i, 0) : certificates)) one.add(android.util.Base64.decode(c, android.util.Base64.DEFAULT));
+                trusted.add(one);
+            }
+            of.recycle();
+        }
+        final android.content.Context app = AppRunner.application();
+        if (app == null) return Typeface.DEFAULT;
+        android.provider.FontsContract.setApplicationContextForResources(app);
+        final Typeface t = android.provider.FontsContract.getFontSync(new android.provider.FontRequest(authority, owner, query, trusted));
+        return t == null ? Typeface.DEFAULT : t;
+    }
     public static Typeface fontFamily(Resources r, XmlPullParser p) {
         try {
             toStart(p);
-            Typeface best = null; int bestScore = Integer.MAX_VALUE;
+            final Typeface asked = ofProvider(r, as(p));
+            if (asked != null) return asked;
+            /* Every file of the family with its style; it is the one nearest to a regular one until a bold or an italic is asked for (Typeface.Part). */
+            final java.util.ArrayList<Typeface.Part> all = new java.util.ArrayList<>();
             int depth = p.getDepth() + 1, tt;
             while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
                 if (tt != XmlPullParser.START_TAG || !"font".equals(p.getName())) continue;
                 AttributeSet set = as(p);
                 TypedArray a = r.obtainAttributes(set, S.FontFamilyFont);
-                int id = a.getResourceId(S.FontFamilyFont_font, 0), w = a.getInt(S.FontFamilyFont_fontWeight, 400), st = a.getInt(S.FontFamilyFont_fontStyle, 0);
+                int id = a.getResourceId(S.FontFamilyFont_font, 0), w = a.getInt(S.FontFamilyFont_fontWeight, -1), st = a.getInt(S.FontFamilyFont_fontStyle, -1);
+                int ttc = a.getInt(S.FontFamilyFont_ttcIndex, 0);
+                String axes = a.getString(S.FontFamilyFont_fontVariationSettings);
                 a.recycle();
-                if (id == 0) { String v = set.getAttributeValue("http://schemas.android.com/apk/res-auto", "font"); if (v != null && v.startsWith("@")) id = Integer.parseInt(v.substring(1)); }
-                int score = Math.abs(w - 400) + st * 1000;
-                if (id != 0 && score < bestScore) { try { best = r.getFont(id); bestScore = score; } catch (Exception e) {} }
+                if (id == 0) {
+                    /* (A family written for AndroidX alone, its attributes the app's own.) */
+                    final String app = "http://schemas.android.com/apk/res-auto", v = set.getAttributeValue(app, "font");
+                    if (v != null && v.startsWith("@")) id = Integer.parseInt(v.substring(1));
+                    w = set.getAttributeIntValue(app, "fontWeight", w);
+                    st = set.getAttributeIntValue(app, "fontStyle", st);
+                    ttc = set.getAttributeIntValue(app, "ttcIndex", ttc);
+                    if (axes == null) axes = set.getAttributeValue(app, "fontVariationSettings");
+                }
+                if (id == 0) continue;
+                final TypedValue v = new TypedValue();
+                try { r.getValue(id, v, true); } catch (Resources.NotFoundException e) { continue; }
+                if (v.string == null || v.string.toString().endsWith(".xml")) continue;
+                final FontFace f = r.meglerFont(v.string.toString(), id);
+                all.add(Typeface.Part.of(f, ttc, axes == null ? null : android.graphics.fonts.FontVariationAxis.fromFontVariationSettings(axes), w, st));
             }
-            return best != null ? best : Typeface.DEFAULT;
+            return Typeface.meglerOfFamily(all.toArray(new Typeface.Part[0]));
         } catch (Exception e) { return Typeface.DEFAULT; }
     }
 }

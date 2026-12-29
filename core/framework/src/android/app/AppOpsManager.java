@@ -41,7 +41,8 @@ public class AppOpsManager {
     public static final java.lang.String KEY_TOP_STATE_SETTLE_TIME = "top_state_settle_time";
     public static final int MAX_PRIORITY_UID_STATE = 100;
     public static final int MIN_PRIORITY_UID_STATE = 700;
-    public static java.lang.String[] MODE_NAMES;
+    public static final java.lang.String[] MODE_NAMES = new String[] { "allow", "ignore", "deny", "default", "foreground", };
+    public static final int[] UID_STATES = { AppOpsManager.UID_STATE_PERSISTENT, AppOpsManager.UID_STATE_TOP, AppOpsManager.UID_STATE_FOREGROUND_SERVICE_LOCATION, AppOpsManager.UID_STATE_FOREGROUND_SERVICE, AppOpsManager.UID_STATE_FOREGROUND, AppOpsManager.UID_STATE_BACKGROUND, AppOpsManager.UID_STATE_CACHED };
     public static final boolean NOTE_OP_COLLECTION_ENABLED = false;
     public static final java.lang.String OPSTR_ACCEPT_HANDOVER = "android:accept_handover";
     public static final java.lang.String OPSTR_ACCESS_ACCESSIBILITY = "android:access_accessibility";
@@ -390,7 +391,6 @@ public class AppOpsManager {
     public static final int SAMPLING_STRATEGY_UNIFORM = 1;
     public static final int SAMPLING_STRATEGY_UNIFORM_OPS = 4;
     public static final long SECURITY_EXCEPTION_ON_INVALID_ATTRIBUTION_TAG_CHANGE = 151105954L;
-    public static int[] UID_STATES;
     public static final int UID_STATE_BACKGROUND = 600;
     public static final int UID_STATE_CACHED = 700;
     public static final int UID_STATE_FOREGROUND = 500;
@@ -847,7 +847,7 @@ public class AppOpsManager {
     }
     public static class RestrictionBypass {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.app.AppOpsManager.RestrictionBypass UNRESTRICTED;
+        public static final android.app.AppOpsManager.RestrictionBypass UNRESTRICTED = new RestrictionBypass(false, true, true);
         public boolean isPrivileged;
         public boolean isRecordAudioRestrictionExcept;
         public boolean isSystemUid;

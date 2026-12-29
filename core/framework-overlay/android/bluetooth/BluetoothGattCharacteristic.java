@@ -171,7 +171,7 @@ public class BluetoothGattCharacteristic implements android.os.Parcelable {
         out.writeInt(mKeySize);
         out.writeInt(mWriteType);
     }
-    public static android.os.Parcelable.Creator CREATOR;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(BluetoothGattCharacteristic.class);
     public static final int FORMAT_FLOAT = 52;
     public static final int FORMAT_SFLOAT = 50;
     public static final int FORMAT_SINT16 = 34;

@@ -123,6 +123,7 @@
 #define G_MSG_DONTWAIT 0x40
 #define G_MSG_WAITALL 0x100
 #define G_MSG_ERRQUEUE 0x2000
+#define G_MSG_NOSIGNAL 0x4000
 
 #define G_POLLIN 1
 #define G_POLLOUT 4
@@ -196,7 +197,7 @@ typedef struct gsock {
     bool shut_rd, shut_wr;
     u64 rcvtimeo, sndtimeo;            /* SO_RCVTIMEO, SO_SNDTIMEO in ns; 0: none */
     int keepidle, keepintvl, keepcnt;  /* what was set where the host has no such option, to be said back */
-    int rcvbuf, sndbuf;                /* AF_UNIX: what was asked, said back */
+    int rcvbuf, sndbuf;                /* AF_UNIX: the sizes set, as Linux keeps them (local_buffer); 0: none was */
     bool first, first_own;             /* the app's first connection, its outcome not yet said (first_connection_ended) */
     bool traced;                       /* a connection the flag trace-net is to say the outcome of */
     char trace_to[56];
@@ -728,7 +729,22 @@ static void give_local_name(const char *name, u32 namelen, void *out, u32 *len)
 
 static gsock *g_bound;                 /* sockets bound to a name */
 
-static u32 local_room(const gsock *p) { return p->rcount >= LOCAL_ROOM ? 0 : LOCAL_ROOM - p->rcount; }
+/*
+ * How much `s` may still send to `p`: what of it has not been read counts, as Linux charges a message in flight to its sender's SO_SNDBUF. No more than
+ * LOCAL_ROOM whatever was set.
+ */
+static u32 local_room(const gsock *s, const gsock *p)
+{
+    u32 most = s->sndbuf && (u32)s->sndbuf < LOCAL_ROOM ? (u32)s->sndbuf : LOCAL_ROOM;
+    return p->rcount >= most ? 0 : most - p->rcount;
+}
+
+/* A buffer's size as Linux keeps the one asked for: net.core.[rw]mem_max at most, doubled for its own accounts, and not less than `least` (sock_setsockopt). */
+static int local_buffer(int asked, int least)
+{
+    int n = 2 * (int)((u32)asked < LOCAL_ROOM ? (u32)asked : LOCAL_ROOM);
+    return n > least ? n : least;
+}
 
 static void ring_put(gsock *s, const u8 *p, u32 n)
 {
@@ -826,7 +842,7 @@ static int local_poll(const gsock *s)
     if ((s->type == G_SOCK_STREAM ? s->rcount : s->mcount) || s->peer_done || s->shut_rd) r |= G_POLLIN | G_POLLRDNORM;
     if (s->peer_done || s->shut_rd) r |= G_POLLRDHUP;
     /* (Writable also where writing fails at once: unconnected, shut down, the other end gone.) */
-    if (!s->peer || s->shut_wr || local_room(s->peer) > 0) r |= G_POLLOUT | G_POLLWRNORM;
+    if (!s->peer || s->shut_wr || local_room(s, s->peer) > 0) r |= G_POLLOUT | G_POLLWRNORM;
     if (s->peer_closed || (s->shut_rd && s->shut_wr) || (connected_kind && s->state == S_FRESH)) r |= G_POLLHUP;
     return r;
 }
@@ -887,7 +903,7 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
                 e = GE_MSGSIZE;
                 break;
             }
-            if (local_room(p) >= n || !p->rcount) {
+            if (local_room(s, p) >= n || !p->rcount) {
                 pass_attach(p, pass);
                 msg_put(p, buf, n);
                 done = n;
@@ -895,7 +911,7 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
                 break;
             }
         } else {
-            u32 room = local_room(p), take = n - done < room ? n - done : room;
+            u32 room = local_room(s, p), take = n - done < room ? n - done : room;
             if (take) {
                 if (!done) pass_attach(p, pass);
                 ring_put(p, buf + done, take);
@@ -1672,6 +1688,68 @@ static gssize g_recvmsg(int fd, g_msghdr *m, int flags)
     return r;
 }
 
+/* -errno for a call that failed. */
+static i32 or_errno(i32 r) { return r >= 0 ? r : -(*mg_errno_ptr() ? *mg_errno_ptr() : GE_INVAL); }
+
+i32 mg_net_send_fds(int fd, const void *buf, u32 n, const int *fds, int count)
+{
+    g_iovec v;
+    g_msghdr m;
+    u8 *control = NULL;
+    i32 r;
+    memset(&m, 0, sizeof(m));
+    v.base = (void *)buf;
+    v.len = n;
+    m.iov = &v;
+    m.iovlen = 1;
+    if (count > 0) {
+        size_t len = G_CMSG_HDR + (size_t)count * sizeof(int);
+        g_cmsghdr *c;
+        if (count > G_SCM_MAX_FD) return -GE_INVAL;
+        control = (u8 *)mg_alloc(G_CMSG_ALIGN(len));
+        c = (g_cmsghdr *)control;
+        c->len = len;
+        c->level = G_SOL_SOCKET;
+        c->type = G_SCM_RIGHTS;
+        memcpy(control + G_CMSG_HDR, fds, (size_t)count * sizeof(int));
+        m.control = control;
+        m.controllen = G_CMSG_ALIGN(len);
+    }
+    do r = (i32)g_sendmsg(fd, &m, G_MSG_NOSIGNAL);
+    while (r < 0 && *mg_errno_ptr() == GE_INTR);
+    r = or_errno(r);
+    free(control);
+    return r;
+}
+
+i32 mg_net_recv_fds(int fd, void *buf, u32 n, int *fds, int most, int *count)
+{
+    const size_t room = G_CMSG_ALIGN(G_CMSG_HDR + (size_t)most * sizeof(int));
+    u8 *control = (u8 *)mg_alloc(room);
+    g_iovec v;
+    g_msghdr m;
+    i32 r;
+    *count = 0;
+    v.base = buf;
+    v.len = n;
+    do {
+        memset(&m, 0, sizeof(m));
+        m.iov = &v;
+        m.iovlen = 1;
+        m.control = control;
+        m.controllen = room;
+        r = (i32)g_recvmsg(fd, &m, G_MSG_NOSIGNAL | G_MSG_CMSG_CLOEXEC);
+    } while (r < 0 && *mg_errno_ptr() == GE_INTR);
+    r = or_errno(r);
+    if (r >= 0 && m.controllen >= G_CMSG_HDR) {
+        const g_cmsghdr *c = (const g_cmsghdr *)control;
+        *count = (int)((c->len - G_CMSG_HDR) / sizeof(int));
+        memcpy(fds, control + G_CMSG_HDR, (size_t)*count * sizeof(int));
+    }
+    free(control);
+    return r;
+}
+
 /* Several messages: one after another until one is not taken. */
 static int g_sendmmsg(int fd, g_mmsghdr *v, unsigned count, int flags)
 {
@@ -2142,13 +2220,13 @@ static int setsockopt_held(gsock *s, int level, int name, const void *val, u32 l
         case G_SO_DONTROUTE: return local ? 0 : set_host(s, MG_SO_DONTROUTE, v != 0, "SO_DONTROUTE");
         case G_SO_RCVBUF: case G_SO_RCVBUFFORCE:
             if (local) {
-                s->rcvbuf = v;
+                s->rcvbuf = local_buffer(v, 2304);
                 return 0;
             }
             return set_host(s, MG_SO_RCVBUF, v, "SO_RCVBUF");
         case G_SO_SNDBUF: case G_SO_SNDBUFFORCE:
             if (local) {
-                s->sndbuf = v;
+                s->sndbuf = local_buffer(v, 4608);
                 return 0;
             }
             return set_host(s, MG_SO_SNDBUF, v, "SO_SNDBUF");

@@ -22,18 +22,18 @@ public final class AudioMetadata {
     }
     public static class Format {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.media.AudioMetadata.Key KEY_ATMOS_PRESENT;
-        public static android.media.AudioMetadata.Key KEY_AUDIO_ENCODING;
-        public static android.media.AudioMetadata.Key KEY_BIT_RATE;
-        public static android.media.AudioMetadata.Key KEY_BIT_WIDTH;
-        public static android.media.AudioMetadata.Key KEY_CHANNEL_MASK;
-        public static android.media.AudioMetadata.Key KEY_HAS_ATMOS;
-        public static android.media.AudioMetadata.Key KEY_MIME;
-        public static android.media.AudioMetadata.Key KEY_PRESENTATION_CONTENT_CLASSIFIER;
-        public static android.media.AudioMetadata.Key KEY_PRESENTATION_ID;
-        public static android.media.AudioMetadata.Key KEY_PRESENTATION_LANGUAGE;
-        public static android.media.AudioMetadata.Key KEY_PROGRAM_ID;
-        public static android.media.AudioMetadata.Key KEY_SAMPLE_RATE;
+        public static final android.media.AudioMetadata.Key KEY_BIT_RATE = createKey("bitrate", Integer.class);
+        public static final android.media.AudioMetadata.Key KEY_CHANNEL_MASK = createKey("channel-mask", Integer.class);
+        public static final android.media.AudioMetadata.Key KEY_MIME = createKey("mime", String.class);
+        public static final android.media.AudioMetadata.Key KEY_SAMPLE_RATE = createKey("sample-rate", Integer.class);
+        public static final android.media.AudioMetadata.Key KEY_BIT_WIDTH = createKey("bit-width", Integer.class);
+        public static final android.media.AudioMetadata.Key KEY_ATMOS_PRESENT = createKey("atmos-present", Boolean.class);
+        public static final android.media.AudioMetadata.Key KEY_HAS_ATMOS = createKey("has-atmos", Integer.class);
+        public static final android.media.AudioMetadata.Key KEY_AUDIO_ENCODING = createKey("audio-encoding", Integer.class);
+        public static final android.media.AudioMetadata.Key KEY_PRESENTATION_ID = createKey("presentation-id", Integer.class);
+        public static final android.media.AudioMetadata.Key KEY_PROGRAM_ID = createKey("program-id", Integer.class);
+        public static final android.media.AudioMetadata.Key KEY_PRESENTATION_CONTENT_CLASSIFIER = createKey("presentation-content-classifier", Integer.class);
+        public static final android.media.AudioMetadata.Key KEY_PRESENTATION_LANGUAGE = createKey("presentation-language", String.class);
         protected Format() {}
     }
     public interface Key {

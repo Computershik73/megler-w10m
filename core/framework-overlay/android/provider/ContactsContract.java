@@ -358,7 +358,7 @@ public final class ContactsContract {
         public static android.net.Uri CONTENT_VCARD_URI = android.net.Uri.parse("content://com.android.contacts/contacts/as_vcard");
         public static android.net.Uri CORP_CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/contacts/corp");
         public static long ENTERPRISE_CONTACT_ID_BASE;
-        public static java.lang.String ENTERPRISE_CONTACT_LOOKUP_PREFIX;
+        public static final java.lang.String ENTERPRISE_CONTACT_LOOKUP_PREFIX = "c-";
         public static android.net.Uri ENTERPRISE_CONTENT_FILTER_URI = android.net.Uri.parse("content://com.android.contacts/contacts/filter_enterprise");
         public static android.net.Uri ENTERPRISE_CONTENT_URI = android.net.Uri.parse("content://com.android.contacts/contacts/enterprise");
         public static final java.lang.String QUERY_PARAMETER_VCARD_NO_PHOTO = "no_photo";

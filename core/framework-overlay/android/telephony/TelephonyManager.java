@@ -280,8 +280,8 @@ public class TelephonyManager {
     public static final int HAL_SERVICE_RADIO = 0;
     public static final int HAL_SERVICE_SIM = 5;
     public static final int HAL_SERVICE_VOICE = 6;
-    public static android.util.Pair HAL_VERSION_UNKNOWN;
-    public static android.util.Pair HAL_VERSION_UNSUPPORTED;
+    public static final android.util.Pair HAL_VERSION_UNKNOWN = new android.util.Pair(-1, -1);
+    public static final android.util.Pair HAL_VERSION_UNSUPPORTED = new android.util.Pair(-2, -2);
     public static final int INCLUDE_LOCATION_DATA_COARSE = 1;
     public static final int INCLUDE_LOCATION_DATA_FINE = 2;
     public static final int INCLUDE_LOCATION_DATA_NONE = 0;

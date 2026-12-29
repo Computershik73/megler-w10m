@@ -165,6 +165,8 @@ static struct {
     /* The battery as the app was last told of it by a broadcast (at the start: as it was then), and the core's count of its changes at that time. */
     mg_battery battery;
     u32 battery_changes;
+    u64 battery_told;                  /* when that was (mg_time_monotonic_ns) */
+    bool battery_low_said;             /* ACTION_BATTERY_LOW was sent, or it was low at the start: ACTION_BATTERY_OKAY is to come */
     /* The network as the app was last told of it (at the start: as it was then), and the core's count of its changes at that time. */
     mg_network network;
     u32 network_changes;
@@ -1277,17 +1279,42 @@ static void Native_checkPartial(mg_jcall *c);
  * ACTION_POWER_CONNECTED or ACTION_POWER_DISCONNECTED when it went between running on its battery and not; the
  * framework's megler.Broadcasts sends them (the overlay's batteryChanged). What is compared is what the app was told last
  * with what is there now, so a battery that changed and changed back between two looks is no news, and nothing is sent
- * more often than the charge, the status or the plug changes.
+ * more often than the charge, the status or the plug changes. The microampere-hours in it, which change by the second where
+ * the phone counts them, are news of their own only when ten seconds are past since the last: they stay to be looked at.
+ *
+ * And what else Android says of it: that it is charging or no more (BatteryManager.ACTION_CHARGING, ACTION_DISCHARGING), that
+ * it is low, at 15 of 100 and on its own, and, once that was said, that it is all right again, at 20 (ACTION_BATTERY_LOW, _OKAY).
  */
+enum { POWER_ON = 1, POWER_OFF = 2, CHARGE_ON = 4, CHARGE_OFF = 8, CHARGE_LOW = 16, CHARGE_OKAY = 32 };
+static bool charges(const mg_battery *b) { return b->plugged && (b->status == 2 || b->status == 5); }
+static bool runs_low(const mg_battery *b) { return !b->plugged && b->present && b->status != 1 && b->level * 100 / b->scale <= 15; }
+
 static void battery_news(void)
 {
     mg_battery now;
     mg_jvalue power;
-    J.battery_changes = mg_battery_changes();
+    const u32 changes = mg_battery_changes();
+    const u64 at = mg_time_monotonic_ns();
     mg_battery_read(&now);
-    if (now.level == J.battery.level && now.scale == J.battery.scale && now.status == J.battery.status && now.plugged == J.battery.plugged) return;
+    if (now.level == J.battery.level && now.scale == J.battery.scale && now.status == J.battery.status && now.plugged == J.battery.plugged) {
+        if (now.charge_uah == J.battery.charge_uah) {
+            J.battery_changes = changes;
+            return;
+        }
+        if (at - J.battery_told < 10000000000ull) return;
+    }
+    J.battery_changes = changes;
+    J.battery_told = at;
     power.j = 0;
-    power.i = (now.plugged != 0) == (J.battery.plugged != 0) ? 0 : now.plugged ? 1 : 2;
+    power.i = (now.plugged != 0) == (J.battery.plugged != 0) ? 0 : now.plugged ? POWER_ON : POWER_OFF;
+    if (charges(&now) != charges(&J.battery)) power.i |= charges(&now) ? CHARGE_ON : CHARGE_OFF;
+    if (runs_low(&now) && !runs_low(&J.battery)) {
+        power.i |= CHARGE_LOW;
+        J.battery_low_said = true;
+    } else if (J.battery_low_said && now.level * 100 / now.scale >= 20) {
+        power.i |= CHARGE_OKAY;
+        J.battery_low_said = false;
+    }
     J.battery = now;
     if (!mg_dvm_call_static("megler/Broadcasts", "batteryChanged", "(I)V", &power, NULL)) {
         mg_note_once("java: the battery changed and the app was not told: %s", mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.Broadcasts.batteryChanged did not run");
@@ -1433,6 +1460,8 @@ static void no_news_yet(void)
 {
     J.battery_changes = mg_battery_changes();
     mg_battery_read(&J.battery);
+    J.battery_told = mg_time_monotonic_ns();
+    J.battery_low_said = runs_low(&J.battery);
     J.network_changes = mg_network_changes();
     mg_network_read(&J.network);
     J.audio_output_changes = mg_audio_output_changes();
@@ -1554,7 +1583,7 @@ N(Native_getClipboard)
 N(Native_battery)
 {
     mg_battery b;
-    mg_jobj *a = mg_dvm_new_array("[I", 8);
+    mg_jobj *a = mg_dvm_new_array("[I", 14);
     mg_battery_read(&b);
     if (a) {
         i32 *v = (i32 *)a->u.arr.data;
@@ -1566,8 +1595,26 @@ N(Native_battery)
         v[5] = b.voltage_mv;
         v[6] = b.temperature;
         v[7] = b.present ? 1 : 0;
+        v[8] = b.has_current ? 1 : 0;
+        v[9] = b.current_ua;
+        v[10] = b.charge_uah;
+        v[11] = b.full_uah;
+        v[12] = b.design_uah;
+        v[13] = b.energy_mwh;
     }
     c->ret.l = a;
+}
+
+/* lookAtBattery(): an app asks what goes into the battery or what is in it. The shell is asked for it as it is now (megler_system_host.look_at_battery), once a second at the most. */
+N(Native_lookAtBattery)
+{
+    static volatile i64 last;
+    const megler_system_host *s = &J.config->system;
+    const i64 now = (i64)(mg_time_monotonic_ns() / 1000000), was = last;
+    (void)c;
+    if (!s->look_at_battery || (was && now - was < 1000)) return;
+    last = now;
+    s->look_at_battery(s->user);
 }
 
 /*
@@ -1614,6 +1661,14 @@ N(Native_micStop)
 {
     (void)c;
     mg_mic_stop(g_mic);
+}
+
+/* micMute(muted): the microphone hears nothing for the app, or hears again (mg_mic_mute). */
+N(Native_micMute)
+{
+    const bool muted = c->args[0].z != 0;
+    if (muted != mg_mic_muted()) mg_info("java: the app %s the microphone", muted ? "mutes" : "unmutes");
+    mg_mic_mute(muted);
 }
 
 /* audioRoute(route): where the app's sound is to go, as its AudioManager has it (megler_audio_host.route). */
@@ -2246,11 +2301,56 @@ N(Native_shareFiles)
     for (i = 0; i < 3; i++) free(kept[i]);
     free(files);
 }
+/* What the log may say of an address: a web page's site, a page of the settings whole, and of any other its scheme alone -- what follows may be a code to sign in by, a
+   letter, a number. */
+static const char *address_said(const char *uri, char *out, size_t size)
+{
+    const char *colon = strchr(uri, ':');
+    size_t n = colon ? (size_t)(colon - uri) + 1 : 0;
+    if (!strncmp(uri, "ms-settings", 11) || !strncmp(uri, "megler:", 7)) n = strlen(uri);
+    else if (!strncmp(uri, "http://", 7) || !strncmp(uri, "https://", 8)) n += 2 + strcspn(uri + n + 2, "/?#");
+    if (n >= size) n = size - 1;
+    memcpy(out, uri, n);
+    out[n] = 0;
+    return out;
+}
 N(Native_openUrl)
 {
     const megler_system_host *s = &J.config->system;
-    mg_info("java: the app opens %s%s", text_of(c->args[0].l), s->open_url ? "" : " (nothing here to open it)");
+    char said[200];
+    mg_info("java: the app opens %s%s", address_said(text_of(c->args[0].l), said, sizeof(said)), s->open_url ? "" : " (nothing here to open it)");
     if (s->open_url) s->open_url(s->user, text_of(c->args[0].l));
+}
+
+/* canOpen(uri): whether the phone has an app for a link of that scheme (megler_system_host.can_open, megler.WindowsApps). */
+N(Native_canOpen)
+{
+    const megler_system_host *s = &J.config->system;
+    char said[200];
+    c->ret.z = !s->can_open || s->can_open(s->user, text_of(c->args[0].l));
+    if (!c->ret.z) mg_info("java: the phone has no app for %s", address_said(text_of(c->args[0].l), said, sizeof(said)));
+}
+
+/* addEvent(title, place, notes, rule, begin, end, day): the phone's own page for a new event of its calendar (megler_system_host.add_event, megler.WindowsApps). */
+N(Native_addEvent)
+{
+    const megler_system_host *s = &J.config->system;
+    megler_event e = { 0 };
+    char *kept[4];
+    int i;
+    c->ret.z = s->add_event != NULL;
+    if (!s->add_event) return;
+    for (i = 0; i < 4; i++) kept[i] = c->args[i].l ? mg_strdup(text_of(c->args[i].l)) : NULL;
+    e.title = kept[0];
+    e.place = kept[1];
+    e.notes = kept[2];
+    e.rule = kept[3];
+    e.begin = c->args[4].j;
+    e.end = c->args[5].j;
+    e.all_day = c->args[6].z;
+    c->ret.z = s->add_event(s->user, &e);
+    mg_info("java: an event for the phone's calendar%s", c->ret.z ? "" : ": it has no page for one");
+    for (i = 0; i < 4; i++) free(kept[i]);
 }
 
 /* openFile(path): a file of the app's for the phone's own app of its kind (megler_system_host.open_file, megler.OpenFile); true where the shell has it. Of null:
@@ -2943,6 +3043,54 @@ N(Native_inotify)
     r = what == 0 ? ((make_fn)f)(0) : what == 1 ? ((add_fn)f)(c->args[1].i, text_of(c->args[2].l), (u32)c->args[3].i) : ((rm_fn)f)(c->args[1].i, c->args[3].i);
     c->ret.i = r >= 0 ? r : -(*err ? *err : 22);
 }
+/*
+ * dnsSend(byte[] query, int flags), dnsQuery(String domain, int class, int type, int flags) and dnsResult(int fd, int[] rcode): android_res_nsend, _nquery and
+ * _nresult (mg_netdb.c), for android.net.DnsResolver. A descriptor, or -errno; then the answer as a DNS server writes it, waited for, or null with rcode[0]
+ * the -errno.
+ */
+N(Native_dnsSend)
+{
+    typedef int (*send_fn)(u64, const u8 *, size_t, u32);
+    const send_fn send = (send_fn)mg_bionic_find("android_res_nsend");
+    const mg_jobj *q = c->args[0].l;
+    c->ret.i = !send ? -38 /* ENOSYS */ : !q ? -14 : send(0, (const u8 *)q->u.arr.data, q->u.arr.len, (u32)c->args[1].i);
+}
+N(Native_dnsQuery)
+{
+    typedef int (*query_fn)(u64, const char *, int, int, u32);
+    const query_fn query = (query_fn)mg_bionic_find("android_res_nquery");
+    c->ret.i = !query ? -38 : !c->args[0].l ? -14 : query(0, text_of(c->args[0].l), c->args[1].i, c->args[2].i, (u32)c->args[3].i);
+}
+N(Native_dnsResult)
+{
+    typedef int (*result_fn)(int, int *, u8 *, size_t);
+    const result_fn result = (result_fn)mg_bionic_find("android_res_nresult");
+    enum { MOST = 8192 };
+    u8 *b = (u8 *)mg_alloc(MOST);
+    int rcode = 0, n = result ? result(c->args[0].i, &rcode, b, MOST) : -38;
+    mg_jobj *said = c->args[1].l;
+    if (said && said->u.arr.len) ((i32 *)said->u.arr.data)[0] = n < 0 ? n : rcode;
+    c->ret.l = n < 0 ? NULL : bytes_of(b, (size_t)n);
+    free(b);
+}
+/*
+ * socketSend(int fd, byte[] b, int offset, int count, int[] descriptors) and socketReceive(int fd, byte[] b, int offset, int count, int[] came): LocalSocket's
+ * streams, which send descriptors with their bytes and take them (mg_net.h). How many bytes, or -errno; came[0] is how many descriptors came, whose numbers
+ * follow it.
+ */
+static u8 *bytes_at(const mg_jobj *b, i32 off, i32 n) { return b && off >= 0 && n >= 0 && (u32)off + (u32)n <= b->u.arr.len ? (u8 *)b->u.arr.data + off : NULL; }
+N(Native_socketSend)
+{
+    const mg_jobj *fds = c->args[4].l;
+    const u8 *at = bytes_at(c->args[1].l, c->args[2].i, c->args[3].i);
+    c->ret.i = !at ? -14 /* EFAULT */ : mg_net_send_fds(c->args[0].i, at, (u32)c->args[3].i, fds ? (const int *)fds->u.arr.data : NULL, fds ? (int)fds->u.arr.len : 0);
+}
+N(Native_socketReceive)
+{
+    mg_jobj *came = c->args[4].l;
+    u8 *at = bytes_at(c->args[1].l, c->args[2].i, c->args[3].i);
+    c->ret.i = !at || !came || came->u.arr.len < 2 ? -14 : mg_net_recv_fds(c->args[0].i, at, (u32)c->args[3].i, (int *)came->u.arr.data + 1, (int)came->u.arr.len - 1, (int *)came->u.arr.data);
+}
 
 /*
  * exit(): the framework calls it when the last activity is gone. The main
@@ -3099,6 +3247,11 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "thrownInService", NULL, Native_thrownInService },
     { "megler/Native", "memfdCreate", NULL, Native_memfdCreate },
     { "megler/Native", "inotify", NULL, Native_inotify },
+    { "megler/Native", "dnsSend", NULL, Native_dnsSend },
+    { "megler/Native", "dnsQuery", NULL, Native_dnsQuery },
+    { "megler/Native", "dnsResult", NULL, Native_dnsResult },
+    { "megler/Native", "socketSend", NULL, Native_socketSend },
+    { "megler/Native", "socketReceive", NULL, Native_socketReceive },
     { "megler/Native", "readAsset", NULL, Native_readAsset },
     { "megler/Native", "listAssets", NULL, Native_listAssets },
     { "megler/Native", "assetFd", NULL, Native_assetFd },
@@ -3134,6 +3287,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "externalDir", NULL, Native_externalDir },
     { "megler/Native", "battery", NULL, Native_battery },
     { "megler/Native", "batteryTechnology", NULL, Native_batteryTechnology },
+    { "megler/Native", "lookAtBattery", NULL, Native_lookAtBattery },
     { "megler/Native", "audioOutput", NULL, Native_audioOutput },
     { "megler/Native", "audioOutputName", NULL, Native_audioOutputName },
     { "megler/Native", "cellular", NULL, Native_cellular },
@@ -3141,6 +3295,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "micStart", NULL, Native_micStart },
     { "megler/Native", "micStop", NULL, Native_micStop },
     { "megler/Native", "micRead", NULL, Native_micRead },
+    { "megler/Native", "micMute", NULL, Native_micMute },
     { "megler/Native", "memoryLimit", NULL, Native_memoryLimit },
     { "megler/Native", "memoryInUse", NULL, Native_memoryInUse },
     { "megler/Native", "memoryFree", NULL, Native_memoryFree },
@@ -3248,6 +3403,8 @@ static const mg_jhle k_native[] = {
     { "megler/Vibration", "nativeStrengths", "()Z", Vibration_nativeStrengths },
     { "megler/ViewRoot", "nativePointer", "(I)V", ViewRoot_nativePointer },
     { "megler/Native", "openUrl", NULL, Native_openUrl },
+    { "megler/Native", "canOpen", NULL, Native_canOpen },
+    { "megler/Native", "addEvent", NULL, Native_addEvent },
     { "megler/Native", "openFile", NULL, Native_openFile },
     { "megler/Native", "wallpaper", NULL, Native_wallpaper },
     { "megler/Native", "webTabs", NULL, Native_webTabs },

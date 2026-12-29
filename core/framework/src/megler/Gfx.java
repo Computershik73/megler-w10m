@@ -16,6 +16,8 @@ public final class Gfx {
     public static native void bmOpaque(long bm);
     public static native long bmAddress(long bm);
     public static native long bmDecode(byte[] data, int offset, int length, int sample, int[] outWH, boolean boundsOnly);
+    /** Whether a picture has alpha, by the first n bytes of its file. */
+    public static native boolean bmAlpha(byte[] data, int n);
     /** A part of a picture: left, top, right, bottom in it; the size it is made; where in the bitmap it goes; the bitmap's size. */
     public static native long bmDecodePart(byte[] data, int offset, int length, int[] part);
     public static native byte[] bmCompress(long bm, int format, int quality);
@@ -61,9 +63,13 @@ public final class Gfx {
     public static native long tfCreate(String family, int style);
     public static native long tfDefault();
     public static native long tfDerive(long tf, int style, int weight);
+    /** The index'th font of the file at that place of its axes, as an ordinary font file; null where the file is to be drawn as it is (megler.FontFace.at). */
+    public static native byte[] tfAt(byte[] font, int index, int[] tags, float[] values);
     public static native long tfFromData(byte[] data);
     /** A face from a font file of an APK, one for the file, whose bytes are kept inflated for every later start; 0 for a small one, or none. */
     public static native long tfFromApk(int apk, String path);
+    /** That file's bytes, read where they lie for as long as the process runs; null for a small one, or none. */
+    public static native java.nio.ByteBuffer fontOfApk(int apk, String path);
     /** A face from a font file by its path, through a view of it; 0 where it cannot be read or is no font (mg_java_gfx.c). */
     public static native long tfFromFile(String path);
     public static native int tfWeight(long tf);

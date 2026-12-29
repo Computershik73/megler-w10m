@@ -280,6 +280,8 @@ public class Resources {
     static final int PLATFORM_RESOURCES_SDK = 28;
     /** After the core's number of the app's last split: its splits are APKs 2 on, as many as it is run with (Native.splitPaths). */
     private static int sSplitsEnd = -1;
+    /** The number after the last split's of the app (megler.FontFace). */
+    public static int meglerSplitsEnd() { return splitsEnd(); }
     private static int splitsEnd() {
         if (sSplitsEnd < 0) {
             String[] splits = megler.Native.splitPaths();
@@ -1085,6 +1087,8 @@ public class Resources {
         java.io.FileDescriptor fd = megler.Fd.made((int) (fdoff >>> 40));
         return new AssetFileDescriptor(path, fd, fdoff & 0xFFFFFFFFFFL, megler.Native.apkFileLength(apk, path));
     }
+    /** A font file of the APK that holds resource id: one however often it is asked for, read when it is needed (megler.FontFace). */
+    public megler.FontFace meglerFont(String file, int id) { return megler.FontFace.ofApk(fileApk(file, id), file, () -> meglerFile(file, id)); }
     public Typeface getFont(int id) {
         HashMap<Integer, Typeface> cache = mResourcesImpl.mFontCache;
         Typeface t = cache.get(id);
@@ -1094,19 +1098,13 @@ public class Resources {
         String file = v.string == null ? "" : v.string.toString();
         if (file.endsWith(".xml")) t = megler.ResInflate.fontFamily(this, meglerXml(file, id));
         else {
-            long face = meglerFontFace(file, id);
-            t = face != 0 ? Typeface.meglerFromFace(face) : Typeface.meglerFromData(meglerFile(file, id));
+            final megler.FontFace f = meglerFont(file, id);
+            /* (A family's name in a string: no font of the app's, each time it is asked for.) */
+            if (!f.isFont()) throw new NotFoundException("Font resource ID #0x" + Integer.toHexString(id) + " could not be retrieved.");
+            t = Typeface.meglerFrom(f);
         }
         cache.put(id, t);
         return t;
-    }
-    /** Megler: the core's face of a font file of resource id's APK (megler.Gfx.tfFromApk); 0 where it is to be read (meglerFile), a small one or none. */
-    public long meglerFontFace(String path, int id) {
-        final int apk = fileApk(path, id);
-        long h = megler.Gfx.tfFromApk(apk, path);
-        // (a split of the app's may hold it)
-        if (h == 0 && apk == 0 && megler.Native.apkFileLength(0, path) < 0) for (int k = 2; k < splitsEnd() && h == 0; k++) h = megler.Gfx.tfFromApk(k, path);
-        return h;
     }
 
     // ---- animations (megler.ResInflate)

@@ -240,13 +240,24 @@ public class Paint {
     public void setTextSkewX(float s) { pf(P_SKEWX, s); }
     public float getLetterSpacing() { return f(mP[P_LSPACE]); }
     public void setLetterSpacing(float s) { pf(P_LSPACE, s); }
-    /** What is added to the width of each space: a justified line's. (The features and the variation below are kept only: nothing here draws by them.) */
+    /** What is added to the width of each space: a justified line's. (The features below are kept only: nothing here draws by them.) */
     public float getWordSpacing() { return mWordSpacing; }
     public void setWordSpacing(float s) { mWordSpacing = s; }
     public String getFontFeatureSettings() { return mFontFeatures; }
     public void setFontFeatureSettings(String s) { mFontFeatures = s == null || s.isEmpty() ? null : s; }
     public String getFontVariationSettings() { return mFontVariation; }
-    public boolean setFontVariationSettings(String s) { mFontVariation = s == null || s.isEmpty() ? null : s; return true; }
+    /** The typeface moved along its files' axes, those it has of them (Typeface.meglerVaried); false where it has none, the paint as it was. */
+    public boolean setFontVariationSettings(String s) {
+        if (s != null && s.isEmpty()) s = null;
+        if (java.util.Objects.equals(s, mFontVariation)) return true;
+        if (s != null) {
+            final Typeface t = (mTypeface == null ? Typeface.DEFAULT : mTypeface).meglerVaried(android.graphics.fonts.FontVariationAxis.fromFontVariationSettings(s));
+            if (t == null) return false;
+            setTypeface(t);
+        }
+        mFontVariation = s;
+        return true;
+    }
     public int getStartHyphenEdit() { return mStartHyphen; }
     public int getEndHyphenEdit() { return mEndHyphen; }
     public void setStartHyphenEdit(int e) { mStartHyphen = e; }

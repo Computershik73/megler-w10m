@@ -87,7 +87,7 @@ public abstract class BroadcastReceiver {
     /** Megler: onReceive has returned. The broadcast goes on now, unless goAsync() took the PendingResult: then at its finish(). */
     public final void meglerEnd(PendingResult p) {
         if (mPending != p) return;
-        mPending = null;
+        /* (It keeps what it was given and left, as Android's does: the one an ordered broadcast ends at is asked for the result after its onReceive, too.) */
         p.finish();
     }
     public final boolean isOrderedBroadcast() { return mOrdered; }

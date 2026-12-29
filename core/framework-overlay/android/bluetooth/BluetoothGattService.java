@@ -71,7 +71,7 @@ public class BluetoothGattService implements android.os.Parcelable {
         out.writeInt(mInstanceId);
         out.writeInt(mServiceType);
     }
-    public static android.os.Parcelable.Creator CREATOR;
+    public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(BluetoothGattService.class);
     public static final int SERVICE_TYPE_PRIMARY = 0;
     public static final int SERVICE_TYPE_SECONDARY = 1;
 }

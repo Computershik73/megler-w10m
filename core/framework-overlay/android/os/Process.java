@@ -73,6 +73,20 @@ public class Process {
         megler.Native.killing();
         Runtime.getRuntime().halt(0);
     }
+    /**
+     * A signal for a process of the app's: SIGNAL_KILL ends it, as killProcess does, and any other goes the way of kill(2), to whatever handler the app's own code has for it. None
+     * was sent until 2026-12-29: an app that ends itself so went on running.
+     */
+    public static void sendSignal(int pid, int signal) {
+        if (pid <= 0) return;
+        android.util.Log.i("Process", "Sending signal. PID: " + pid + " SIG: " + signal);
+        sendSignalQuiet(pid, signal);
+    }
+    public static void sendSignalQuiet(int pid, int signal) {
+        if (pid <= 0) return;
+        if (signal == SIGNAL_KILL) { killProcess(pid); return; }
+        try { android.system.Os.kill(pid, signal); } catch (android.system.ErrnoException e) { /* (Android's says nothing of it either) */ }
+    }
     /* when the process started: the first use of this class, early in the app's start */
     private static final long START_NANOS = System.nanoTime(), START_ELAPSED = SystemClock.elapsedRealtime(), START_UPTIME = SystemClock.uptimeMillis();
     /* (On desktop Windows the process is of the processor's own width: x86_64's and ARM64's are 64-bit; megler/Abis.java.) */
@@ -229,8 +243,6 @@ public class Process {
     public static boolean readProcFile(java.lang.String p0, int[] p1, java.lang.String[] p2, long[] p3, float[] p4) { return false; }
     public static void readProcLines(java.lang.String p0, java.lang.String[] p1, long[] p2) {}
     public static void removeAllProcessGroups() {}
-    public static void sendSignal(int p0, int p1) {}
-    public static void sendSignalQuiet(int p0, int p1) {}
     public static boolean sendSignalToProcessGroup(int p0, int p1, int p2) { return false; }
     public static void setArgV0(java.lang.String p0) {}
     public static void setCanSelfBackground(boolean p0) {}

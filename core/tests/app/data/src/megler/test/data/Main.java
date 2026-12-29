@@ -52,7 +52,7 @@ public class Main extends Activity {
     private static final boolean sStandIn = flagged("stand-in-phone");
     private static final java.util.Set<String> THE_PHONES = new java.util.HashSet<>(java.util.Arrays.asList("google-signed-out", "account-removed", "account-chooser", "sync",
         "wifi-join", "clipboard", "microphone", "recorder", "recording-refused", "stream-volumes", "look-shared", "locales-shared", "animation-scales", "screen-brightness",
-        "phone-settings-store", "lock-settings", "location-switch", "date-format-letters", "render-node-memory", "lock-screens", "manage-storage", "permission-screens",
+        "phone-settings-store", "lock-settings", "location-switch", "date-format-letters", "render-node-memory", "lock-screens", "manage-storage", "permission-screens", "asks-phone",
         "install-intent", "install-provider", "phone-apps-activities", "google-play-services"));
     private static boolean thePhones(String name) {
         return THE_PHONES.contains(name) || name.startsWith("link-") || name.startsWith("media-") || name.startsWith("install-") || name.startsWith("keystore-hosted");
@@ -66,7 +66,7 @@ public class Main extends Activity {
         }
         Log.i("DataTest", "only-steps over");
     }
-    private void actionBars() { ActionBars.start(this, said -> Log.i("DataTest", "action-bars " + (said.equals(ActionBars.WANTED) ? "ok" : "FAILED: " + said))); }
+    private void actionBars() { ActionBars.start(this, said -> Log.i("DataTest", "action-bars " + (said.equals(ActionBars.wanted(this)) ? "ok" : "FAILED: " + said))); }
     /** The steps to run, a name a line in the file "only" among the app's files: for a phone, where all of them take minutes. Without it, all. */
     private java.util.List<String> only;
 
@@ -1076,6 +1076,9 @@ public class Main extends Activity {
             detail = "got=" + got + " first=" + (got > 0 ? s[0] : -1) + " last=" + (got > 0 ? s[got - 1] : -1);
             return ramp && s[got - 1] != 0;
         });
+        // Muted by AudioManager, as some apps mute a call, the microphone hears nothing.
+        step("microphone-muted", () -> { detail = Tracks.muted(this); return "false-sound true-silence-silence false-sound".equals(detail); });
+        step("microphone-numbered", () -> { detail = Tracks.numbered(); return "2 5 heard silent in time".equals(detail); });
         // The microphone and the camera without the user's leave, asked for all the same: as Android's services have it, a record that is not
         // initialized, a recorder that takes no source, a camera that does not open (megler.Permissions.use). The harness reads the user's
         // answers from the file each time (mg_java_tests.c, permission_kept).
@@ -2055,7 +2058,6 @@ public class Main extends Activity {
         // on Android (Android's Settings finds its switch bar after adding its fragment, which reads it in onViewCreated): the
         // lists are looked at then (the line list-fragment-views).
         step("list-fragment", () -> {
-            final int[] clicked = { -1 };
             final android.widget.BaseAdapter rows = new android.widget.BaseAdapter() {
                 @Override public int getCount() { return 2; }
                 @Override public Object getItem(int position) { return "row " + position; }
@@ -2066,18 +2068,8 @@ public class Main extends Activity {
                     return t;
                 }
             };
-            android.app.ListFragment own = new android.app.ListFragment() {
-                @Override public void onListItemClick(android.widget.ListView l, android.view.View v, int position, long id) { clicked[0] = position; }
-            };
-            android.app.ListFragment made = new android.app.ListFragment() {
-                @Override public android.view.View onCreateView(android.view.LayoutInflater inflater, android.view.ViewGroup container, Bundle saved) {
-                    android.widget.LinearLayout layout = new android.widget.LinearLayout(inflater.getContext());
-                    android.widget.ListView list = new android.widget.ListView(inflater.getContext());
-                    list.setId(android.R.id.list);
-                    layout.addView(list);
-                    return layout;
-                }
-            };
+            final OwnList own = new OwnList();
+            final MadeList made = new MadeList();
             android.app.FragmentManager fm = getFragmentManager();
             fm.beginTransaction().add(own, "own-list").add(made, "made-list").commit();
             fm.executePendingTransactions();
@@ -2097,8 +2089,8 @@ public class Main extends Activity {
                 boolean found = b != null && b.getId() == android.R.id.list && b.getParent() instanceof android.widget.LinearLayout;
                 fm.beginTransaction().remove(own).remove(made).commit();
                 fm.executePendingTransactions();
-                Log.i("DataTest", "list-fragment-views " + (a != null && adapter && clicked[0] == 1 && found ? "ok" : "FAILED") + " own=" + (a != null) + " adapter="
-                        + adapter + " clicked=" + clicked[0] + " made=" + found + (failure == null ? "" : " " + failure));
+                Log.i("DataTest", "list-fragment-views " + (a != null && adapter && own.clicked == 1 && found ? "ok" : "FAILED") + " own=" + (a != null) + " adapter="
+                        + adapter + " clicked=" + own.clicked + " made=" + found + (failure == null ? "" : " " + failure));
             });
             detail = "added=" + own.isAdded() + "," + made.isAdded() + " views=" + own.getView() + "," + made.getView();
             return waiting;
@@ -2109,14 +2101,9 @@ public class Main extends Activity {
         // fragment-saved-state-view). Gmail's conversation view was given its arguments as its saved state and found no view
         // state there.
         step("fragment-saved-state", () -> {
-            final Bundle[] seen = new Bundle[3];
-            final boolean[] firstCreated = new boolean[1];
             Bundle args = new Bundle();
             args.putString("given", "an argument");
-            android.app.Fragment first = new android.app.Fragment() {
-                @Override public void onCreate(Bundle saved) { super.onCreate(saved); seen[0] = saved; firstCreated[0] = true; }
-                @Override public void onSaveInstanceState(Bundle out) { out.putString("kept", "by the first"); }
-            };
+            final SavesFragment first = new SavesFragment();
             first.setArguments(args);
             android.app.FragmentManager fm = getFragmentManager();
             fm.beginTransaction().add(first, "saved-first").commit();
@@ -2132,31 +2119,25 @@ public class Main extends Activity {
                 back = android.app.Fragment.SavedState.CREATOR.createFromParcel(p, getClassLoader());
                 p.recycle();
             }
-            android.app.Fragment second = new android.app.Fragment() {
-                @Override public void onCreate(Bundle saved) { super.onCreate(saved); seen[1] = saved; }
-                @Override public android.view.View onCreateView(android.view.LayoutInflater i, android.view.ViewGroup c, Bundle saved) { seen[2] = saved; return null; }
-            };
+            final SavesFragment second = new SavesFragment();
             second.setInitialSavedState(back);
             fm.beginTransaction().add(second, "saved-second").commit();
             fm.executePendingTransactions();
-            boolean fresh = firstCreated[0] && seen[0] == null && first.getArguments() == args;
-            boolean restored = back != null && seen[1] != null && "by the first".equals(seen[1].getString("kept")) && seen[2] == null;
+            boolean fresh = first.created && first.atCreate == null && first.getArguments() == args;
+            boolean restored = back != null && second.atCreate != null && "by the first".equals(second.atCreate.getString("kept")) && second.atView == null;
             new android.os.Handler().post(() -> {
-                boolean view = seen[2] != null && seen[2] == seen[1];
+                boolean view = second.atView != null && second.atView == second.atCreate;
                 fm.beginTransaction().remove(second).commit();
                 fm.executePendingTransactions();
-                Log.i("DataTest", "fragment-saved-state-view " + (view ? "ok" : "FAILED") + " view=" + (seen[2] == null ? "null" : seen[2].getString("kept")));
+                Log.i("DataTest", "fragment-saved-state-view " + (view ? "ok" : "FAILED") + " view=" + (second.atView == null ? "null" : second.atView.getString("kept")));
             });
-            detail = "fresh=" + fresh + " first=" + seen[0] + " kept=" + (kept != null) + " parcelled=" + (back != null) + " second="
-                     + (seen[1] == null ? "null" : seen[1].getString("kept")) + " view yet=" + (seen[2] != null);
+            detail = "fresh=" + fresh + " first=" + first.atCreate + " kept=" + (kept != null) + " parcelled=" + (back != null) + " second="
+                     + (second.atCreate == null ? "null" : second.atCreate.getString("kept")) + " view yet=" + (second.atView != null);
             return fresh && restored;
         });
         // A framework method that is its signature alone, called on purpose: the runtime says its first call, with this caller
-        // (mg_dvm_stub_called; the test looks for the line). Fragment.getEnterTransition is one of the generated members.
-        step("stub-said", () -> {
-            android.app.Fragment f = new android.app.Fragment();
-            return f.getEnterTransition() == null;
-        });
+        // (mg_dvm_stub_called; the test looks for the line). Activity.getContentScene is one of the generated members.
+        step("stub-said", () -> getContentScene() == null);
         // A HandlerThread's looper, as Android gives it: null at once for a thread not started and for one that ended (Facebook's
         // stories loader asked one of those, and waited for good); the thread's own once it runs, with its id.
         step("handler-thread", () -> {
@@ -2622,19 +2603,12 @@ public class Main extends Activity {
         // A DialogFragment whose onCreateView reads getDialog(), as Apple Music's onboarding fragment does: the fragment is
         // asked for its layout inflater first, which makes the dialog (Android's performGetLayoutInflater).
         step("dialog-fragment-view", () -> {
-            final boolean[] seen = new boolean[2];
-            android.app.DialogFragment f = new android.app.DialogFragment() {
-                @Override public android.view.View onCreateView(android.view.LayoutInflater i, android.view.ViewGroup c, android.os.Bundle s) {
-                    seen[0] = true;
-                    seen[1] = getDialog() != null && getDialog().getWindow() != null;
-                    return new android.view.View(i.getContext());
-                }
-            };
+            final AsksDialog f = new AsksDialog();
             f.show(getFragmentManager(), "dialog-fragment-view");
             getFragmentManager().executePendingTransactions();
             // (Its view is made as the activity is created, after this onCreate: the line comes then.)
             text.post(() -> {
-                Log.i("DataTest", "dialog-fragment-view created=" + seen[0] + " dialog=" + seen[1]);
+                Log.i("DataTest", "dialog-fragment-view created=" + f.asked + " dialog=" + f.there);
                 f.dismissAllowingStateLoss();
             });
             return true;
@@ -2846,6 +2820,52 @@ public class Main extends Activity {
             int secure = android.provider.Settings.Secure.getInt(cr, "adb_enabled", -1);
             detail = "adb_enabled=" + adb + " development_settings_enabled=" + dev + " refused=" + refused + " after=" + after + " secure=" + secure;
             return adb == 0 && dev == 0 && refused && after == 0 && secure == 0;
+        });
+        // The settings by their addresses, as Android's settings provider answers them (megler.SettingsProvider): one by its name, a
+        // table whole, another table or selection refused, and call(), which some libraries ask ANDROID_ID by; a value of null is
+        // none, a setting's observer is told, and the hidden members with a user are the ones without.
+        step("settings-by-address", () -> {
+            android.content.ContentResolver cr = getContentResolver();
+            android.net.Uri system = android.provider.Settings.System.CONTENT_URI, secure = android.provider.Settings.Secure.CONTENT_URI;
+            String name = "megler_test_setting", id = android.provider.Settings.Secure.getString(cr, android.provider.Settings.Secure.ANDROID_ID);
+            android.os.Bundle called = cr.call(secure, "GET_secure", "android_id", null);
+            boolean byCall = id != null && called != null && id.equals(called.getString("value"));
+            String one = null;
+            try (android.database.Cursor c = cr.query(system, new String[] { "_id", "name", "value" }, "name=\"haptic_feedback_enabled\"", null, null)) {
+                if (c != null && c.getCount() == 1 && c.moveToFirst()) one = c.getString(1) + "=" + c.getString(2);
+            }
+            int whole = 0;
+            boolean there = false;
+            try (android.database.Cursor c = cr.query(android.provider.Settings.Global.CONTENT_URI, null, null, null, null)) {
+                while (c != null && c.moveToNext()) { whole++; there |= "device_provisioned".equals(c.getString(c.getColumnIndex("name"))); }
+            }
+            int refused = 0;
+            for (Runnable bad : new Runnable[] { () -> cr.query(android.net.Uri.parse("content://settings/SYSTEM"), null, "name=?", new String[] { "a" }, null),
+                    () -> cr.query(system, null, "value=?", new String[] { "1" }, null), () -> cr.query(system, new String[] { "package" }, null, null, null),
+                    () -> cr.delete(system, null, null) }) {
+                try { bad.run(); } catch (IllegalArgumentException e) { refused++; }
+            }
+            String types = cr.getType(system) + " " + cr.getType(android.net.Uri.withAppendedPath(secure, "android_id")) + " " + cr.getType(android.net.Uri.parse("content://settings/SYSTEM"));
+            final java.util.concurrent.CountDownLatch told = new java.util.concurrent.CountDownLatch(2);
+            android.os.HandlerThread t = new android.os.HandlerThread("settings-told");
+            t.start();
+            android.database.ContentObserver o = new android.database.ContentObserver(new android.os.Handler(t.getLooper())) {
+                @Override public void onChange(boolean self) { told.countDown(); }
+            };
+            cr.registerContentObserver(android.provider.Settings.System.getUriFor(name), false, o);
+            android.provider.Settings.System.putString(cr, name, "a");
+            String put = android.provider.Settings.System.getString(cr, name);
+            android.provider.Settings.System.putString(cr, name, null);
+            String none = String.valueOf(android.provider.Settings.System.getString(cr, name) == null);
+            boolean heard = told.await(3, java.util.concurrent.TimeUnit.SECONDS);
+            cr.unregisterContentObserver(o);
+            t.quit();
+            Object forUser = android.provider.Settings.System.class.getMethod("getIntForUser", android.content.ContentResolver.class, String.class, int.class, int.class)
+                .invoke(null, cr, "haptic_feedback_enabled", 5, 0);
+            detail = "byCall=" + byCall + " one=" + one + " whole=" + (whole > 5) + "," + there + " refused=" + refused + " types=" + types + " put=" + put + " none=" + none
+                + " heard=" + heard + " forUser=" + forUser;
+            return byCall && "haptic_feedback_enabled=1".equals(one) && whole > 5 && there && refused == 4
+                && "vnd.android.cursor.dir/system vnd.android.cursor.item/secure null".equals(types) && "a".equals(put) && "true".equals(none) && heard && Integer.valueOf(1).equals(forUser);
         });
         // The phone's users: one, 0, with serial number 0, its handle found by that number (Play Store counts them before it
         // installs, and ended on the null array it was given; getSerialNumbersOfUsers is a system API, so by reflection).
@@ -3451,6 +3471,24 @@ public class Main extends Activity {
         step("fit-system-windows", () -> (detail = Heed.fits(this)).equals("false [1,2][3,4] [1,2][3,4] 0; 0 [1,2][3,4] ; 1234; listener 9 true"));
         step("own-strength", () -> (detail = Heed.strength(this)).equals("127 0.5 true; 127 0.5 true;"));
         step("animated-pictures", () -> (detail = Pictures.decoded()).equals(Pictures.DECODED));
+        step("shaders-and-points", () -> (detail = Pictures.shaders()).equals(Pictures.SHADERS));
+        step("photo-turned", () -> (detail = Pictures.turned()).equals(Pictures.TURNED));
+        step("picture-by-descriptor", () -> (detail = Pictures.byDescriptor(this)).equals(Pictures.BY_DESCRIPTOR));
+        step("provider-by-bundle", () -> (detail = Contents.provider(this)).equals(Contents.PROVIDER));
+        step("asks-phone", () -> (detail = AsksPhone.all(this)).equals(AsksPhone.TAKEN));
+        step("intents-and-filters", () -> (detail = Contents.intents(this)).equals(Contents.INTENTS));
+        step("constants-given", () -> (detail = Contents.given()).equals(Contents.GIVEN_IS));
+        step("own-fonts-family", () -> (detail = OwnFonts.family(this)).equals(OwnFonts.FAMILY));
+        step("own-fonts-axes", () -> (detail = OwnFonts.axes(this)).equals(OwnFonts.AXES));
+        step("own-fonts-views", () -> (detail = OwnFonts.views(this)).equals(OwnFonts.VIEWS));
+        step("own-fonts-mapped", () -> (detail = OwnFonts.mapped(this)).equals(OwnFonts.MAPPED));
+        // (A font another app is to give, which is not here: at once, and the usual one.)
+        step("fonts-of-a-provider", () -> {
+            final long began = android.os.SystemClock.uptimeMillis();
+            android.graphics.Typeface given = getResources().getFont(R.font.given_nobody);
+            detail = given + " in " + (android.os.SystemClock.uptimeMillis() - began) + " ms";
+            return given == android.graphics.Typeface.DEFAULT && android.os.SystemClock.uptimeMillis() - began < 400;
+        });
         step("movie", () -> (detail = Pictures.movie()).equals(Pictures.movieWanted()));
         step("pdf-pages", () -> (detail = Pictures.pages(this)).equals(Pictures.PAGES));
         step("pdfium", () -> (detail = Pictures.pdfium(this)).equals(Pictures.PDFIUM) || detail.equals("not here"));
@@ -4280,8 +4318,8 @@ public class Main extends Activity {
                     && pm.checkPermission(read, getPackageName()) == (first ? denied : granted) && pm.checkPermission(calendar, getPackageName()) == denied
                     && asked.contains(read) && !asked.contains(write) && (vibrateFlags & android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
                     && ((readFlags & android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0) == !first
-                    && cameraInfo.protectionLevel == android.content.pm.PermissionInfo.PROTECTION_DANGEROUS && "android.permission-group.CAMERA".equals(cameraInfo.group)
-                    && vibrateInfo.protectionLevel == android.content.pm.PermissionInfo.PROTECTION_NORMAL;
+                    && cameraInfo.protectionLevel % 16 == android.content.pm.PermissionInfo.PROTECTION_DANGEROUS && "android.permission-group.CAMERA".equals(cameraInfo.group)
+                    && vibrateInfo.protectionLevel % 16 == android.content.pm.PermissionInfo.PROTECTION_NORMAL;
             /* The request (answered later, onRequestPermissionsResult); and a second while it is answered, told at once it was cancelled. */
             requestPermissions(PERMISSIONS, 77);
             cancelled = false;
@@ -4407,6 +4445,7 @@ public class Main extends Activity {
         step("media-observer", () -> mediaSaid(m, m.observer()));
         step("media-scanner", () -> mediaSaid(m, m.scanner()));
         step("media-delete", () -> mediaSaid(m, m.delete()));
+        step("media-songs", () -> (detail = Songs.all(this)).isEmpty());
     }
 
     private boolean mediaSaid(MediaSteps m, boolean held) {
@@ -4450,12 +4489,43 @@ public class Main extends Activity {
                     && manager.isCharging() == (sticky.getIntExtra("plugged", -1) != 0 && (sticky.getIntExtra("status", -1) == 2 || sticky.getIntExtra("status", -1) == 5));
         });
         /*
+         * What the phone measures of it: the current, what is in it, what it holds. In the first run it measures nothing, and says so, as Android does to an app made for
+         * Android 9 (it was 0, which AccuBattery took for a current: site report 392). In the second the test has set the numbers, and is asked for the current anew as
+         * the app asks, once a second at the most; it says 3 mA more each time. What the battery held when it was new is where apps look for it, in a class of Android's
+         * own; where the phone does not say, that has the 1000 mAh of Android's own file.
+         */
+        step("battery-measured", () -> {
+            final int none = Integer.MIN_VALUE;
+            android.os.BatteryManager m = (android.os.BatteryManager) getSystemService(Context.BATTERY_SERVICE);
+            android.content.Intent sticky = registerReceiver(null, new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+            int first = m.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW), charge = m.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+            long energy = m.getLongProperty(android.os.BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER);
+            boolean unsaid = m.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE) == none && m.getLongProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE) == Long.MIN_VALUE;
+            Class<?> type = Class.forName("com.android.internal.os.PowerProfile");
+            Object profile = type.getConstructor(Context.class).newInstance(this);
+            double holds = (Double) type.getMethod("getBatteryCapacity").invoke(profile), named = (Double) type.getMethod("getAveragePower", String.class).invoke(profile, "battery.capacity");
+            double wifi = (Double) type.getMethod("getAveragePower", String.class).invoke(profile, "wifi.on"), nothing = (Double) type.getMethod("getAveragePower", String.class).invoke(profile, "no.such");
+            long togo = m.computeChargeTimeRemaining();
+            android.os.SystemClock.sleep(1100);
+            int second = m.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+            detail = first + ", " + second + " charge " + charge + " (told " + sticky.getIntExtra("charge_counter", -1) + ") energy " + energy + " average unsaid " + unsaid + " holds " + holds + ", " + named
+                    + " wifi " + wifi + ", " + nothing + " to go " + togo;
+            if (!unsaid || holds != named || !(wifi > 0) || nothing != 0 || togo != -1) return false;
+            if (!"Li-poly".equals(sticky.getStringExtra("technology"))) return first == none && second == none && charge == none && energy == Long.MIN_VALUE && !sticky.hasExtra("charge_counter") && holds == 1000;
+            return first < -250000 && (first + 250000) % 3000 == 0 && second < first && (second - first) % 3000 == 0 && charge == 1105000 && sticky.getIntExtra("charge_counter", -1) == charge
+                    && energy == 4199L * 1000000 && holds == 3000;
+        });
+        /*
          * And a receiver that stays, for what the test does to the battery once the steps are through (megler_set_battery): every broadcast
          * it hears is a line, numbered for the battery's own, and each says whether it came where a broadcast comes, on the main thread.
          */
         android.content.IntentFilter news = new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED);
         news.addAction(android.content.Intent.ACTION_POWER_CONNECTED);
         news.addAction(android.content.Intent.ACTION_POWER_DISCONNECTED);
+        news.addAction(android.content.Intent.ACTION_BATTERY_LOW);
+        news.addAction(android.content.Intent.ACTION_BATTERY_OKAY);
+        news.addAction("android.os.action.CHARGING");
+        news.addAction("android.os.action.DISCHARGING");
         registerReceiver(new android.content.BroadcastReceiver() {
             private int heard;
 
@@ -4936,6 +5006,10 @@ public class Main extends Activity {
             return (handle & 0xffffffffL) == 0xcafed00dL && (handle >>> 32) > 0 && net.toString().equals(Long.toString(handle >>> 32))
                     && net.equals(android.net.Network.fromNetworkHandle(handle)) && refused;
         });
+        step("network-classes", () -> (detail = NetClasses.addresses()).isEmpty());
+        step("network-errors", () -> (detail = NetClasses.certificates()).isEmpty());
+        step("local-sockets", () -> (detail = NetClasses.sockets(getCacheDir())).isEmpty());
+        step("dns-resolver", () -> (detail = NetClasses.names()).isEmpty());
     }
 
     /**
@@ -9157,7 +9231,10 @@ public class Main extends Activity {
             t[1].setPlaybackParams(new android.media.PlaybackParams().allowDefaults().setSpeed(2f));
             int rated = t[2].setPlaybackRate(rate / 2);
             int refused = 0;
-            for (float bad : new float[] { 0f, 30f }) try { t[1].setPlaybackParams(new android.media.PlaybackParams().setSpeed(bad)); } catch (IllegalArgumentException e) { refused++; }
+            // (What the mixer cannot do is refused where the app asks for that, and a speed of none always.)
+            for (float bad : new float[] { 0f, 30f }) try {
+                t[1].setPlaybackParams(new android.media.PlaybackParams().setSpeed(bad).setAudioFallbackMode(android.media.PlaybackParams.AUDIO_FALLBACK_MODE_FAIL));
+            } catch (IllegalArgumentException e) { refused++; }
             for (android.media.AudioTrack x : t) x.play();
             int[] head = new int[3];
             // (Read while all three go: before it is played a track takes some 13800 frames.)
@@ -9247,6 +9324,11 @@ public class Main extends Activity {
             detail = "load gave " + id;
             return id > 0;
         });
+        step("sound-pool-streams", () -> { detail = Tracks.pool(this); return "truetruefalsetrue 0".equals(detail); });
+        step("sound-ahead", () -> { detail = Tracks.ahead(); return "2 2 0 room again 6 all in two tenths true".equals(detail); });
+        step("sound-kept", () -> { detail = Tracks.kept(); return "2IllegalStateException 64006400 1 0-2-2-2 -3-3 four times 3 all of it once 0 0 0 0".equals(detail); });
+        step("sound-shaped", () -> { detail = Tracks.shaped(); return "1.0 1.0 heard going down 0.0 silent 1.0 heard".equals(detail); });
+        step("sound-now", () -> { detail = Tracks.now(this); return "2 14 0 1 14 true 0 0 1 6 true 16000 0".equals(detail); });
     }
 
     /**
@@ -11226,16 +11308,18 @@ public class Main extends Activity {
                     && uid != android.os.Process.myUid() && "com.example.other".equals(pm.getNameForUid(uid));
         });
         apkSigners();
-        // Packages compared by their signers: the app's own matches itself, by its name and by its uid; the platform's and another
-        // app's were signed by others; one the phone does not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers -- Google Play
-        // services took a match of a Pixel's system service with "android" for that service being there, and then did not find it.
+        // Packages compared by their signers: the app's own is neither the platform's nor another app's (each matched every other until 0.1.0.1034); one the
+        // phone does not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers -- Google Play services took a match of a Pixel's system
+        // service with "android" for that service being there, and then did not find it.
         step("check-signatures", () -> {
             android.content.pm.PackageManager pm = getPackageManager();
-            int own = pm.checkSignatures(getPackageName(), getPackageName()), system = pm.checkSignatures(getPackageName(), "android"), other = pm.checkSignatures("com.example.other", getPackageName());
+            int own = pm.checkSignatures(getPackageName(), "android"), other = pm.checkSignatures(getPackageName(), "com.example.other");
             int pixel = pm.checkSignatures("com.google.android.pixelsystemservice", "android"), none = pm.checkSignatures(getPackageName(), "megler.test.none");
             int uids = pm.checkSignatures(android.os.Process.myUid(), android.os.Process.myUid());
-            detail = "own=" + own + " system=" + system + " other=" + other + " pixel=" + pixel + " none=" + none + " uids=" + uids;
-            return own == android.content.pm.PackageManager.SIGNATURE_MATCH && system == android.content.pm.PackageManager.SIGNATURE_NO_MATCH && other == android.content.pm.PackageManager.SIGNATURE_NO_MATCH
+            int strangers = pm.checkSignatures("com.example.other", "android"), self = pm.checkSignatures(getPackageName(), getPackageName()), apart = pm.checkSignatures(android.os.Process.myUid(), android.os.Process.SYSTEM_UID);
+            detail = "own=" + own + " other=" + other + " pixel=" + pixel + " none=" + none + " uids=" + uids + " self=" + self + " apart=" + apart + " strangers=" + strangers;
+            /* (This APK is signed by nobody, as the tests make it.) */
+            return own == android.content.pm.PackageManager.SIGNATURE_FIRST_NOT_SIGNED && other == own && self == 0 && apart == own && strangers == android.content.pm.PackageManager.SIGNATURE_NO_MATCH
                     && pixel == android.content.pm.PackageManager.SIGNATURE_UNKNOWN_PACKAGE && none == android.content.pm.PackageManager.SIGNATURE_UNKNOWN_PACKAGE
                     && uids == android.content.pm.PackageManager.SIGNATURE_MATCH;
         });
@@ -16160,9 +16244,7 @@ public class Main extends Activity {
             android.content.SharedPreferences stored = android.preference.PreferenceManager.getDefaultSharedPreferences(this);
             stored.edit().remove("seekbar_quality").remove("seekbar_plain").remove("seekbar_beside").commit();
             android.app.FragmentManager fm = getFragmentManager();
-            android.preference.PreferenceFragment first = new android.preference.PreferenceFragment() {
-                @Override public void onCreate(Bundle saved) { super.onCreate(saved); addPreferencesFromResource(R.xml.seekbar_prefs); }
-            };
+            android.preference.PreferenceFragment first = new SeekBarSettings();
             fm.beginTransaction().add(first, "seekbar-first").commit();
             fm.executePendingTransactions();
             android.preference.Preference q = first.findPreference("seekbar_quality"), p = first.findPreference("seekbar_plain");
@@ -16171,7 +16253,7 @@ public class Main extends Activity {
                 return false;
             }
             android.preference.SeekBarPreference quality = (android.preference.SeekBarPreference) q, plain = (android.preference.SeekBarPreference) p;
-            boolean made = quality.getProgress() == 60 && stored.getInt("seekbar_quality", -1) == 60 && quality.getSummary() == null
+            boolean made = quality.getProgress() == 60 && stored.getInt("seekbar_quality", -1) == 60 && "Said below".contentEquals(quality.getSummary())
                            && plain.getProgress() == 0 && !stored.contains("seekbar_plain") && stored.getBoolean("seekbar_beside", false);
             // The row, as the screen's list makes it, laid out 600 pixels wide for the finger.
             android.widget.ListView list = new android.widget.ListView(this);
@@ -16185,7 +16267,9 @@ public class Main extends Activity {
             row.measure(android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY),
                         android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED));
             row.layout(0, 0, row.getMeasuredWidth(), row.getMeasuredHeight());
-            boolean bound = bar.getMax() == 100 && bar.getProgress() == 60 && bar.isEnabled() && bar.getWidth() > 100 && bar.getHeight() > 0;
+            final android.widget.TextView below = row.findViewById(android.R.id.summary);
+            boolean bound = bar.getMax() == 100 && bar.getProgress() == 60 && bar.isEnabled() && bar.getWidth() > 100 && bar.getHeight() > 0
+                            && below != null && below.getVisibility() == android.view.View.VISIBLE && "Said below".contentEquals(below.getText());
             java.util.ArrayList<Object> told = new java.util.ArrayList<>();
             final boolean[] take = { true };
             quality.setOnPreferenceChangeListener((preference, value) -> { told.add(value); return take[0]; });
@@ -16230,9 +16314,7 @@ public class Main extends Activity {
             fm.executePendingTransactions();
             // Another screen of the same file reads what is stored.
             stored.edit().putInt("seekbar_quality", 33).commit();
-            android.preference.PreferenceFragment second = new android.preference.PreferenceFragment() {
-                @Override public void onCreate(Bundle saved) { super.onCreate(saved); addPreferencesFromResource(R.xml.seekbar_prefs); }
-            };
+            android.preference.PreferenceFragment second = new SeekBarSettings();
             fm.beginTransaction().add(second, "seekbar-second").commit();
             fm.executePendingTransactions();
             android.preference.Preference q2 = second.findPreference("seekbar_quality");
@@ -19936,42 +20018,51 @@ public class Main extends Activity {
 
     /*
      * A framework fragment's state saved with its activity's and given to the activity made in its place (a configuration
-     * change), as Android's saveAllState and restoreAllState carry it: the activity's onSaveInstanceState has the fragment
+     * change), as Android's saveAllState and restoreAllState carry it: the activity's onSaveInstanceState has its fragments
      * under "android:fragments", and the fragment made again from it has its class, arguments and tag, and its onCreate sees
-     * what its onSaveInstanceState saved. Restored here into this activity's own manager (the fragment saved alone), then
-     * both removed.
+     * what its onSaveInstanceState saved; so has the one within it. Given here, by way of a parcel, to other hands of this
+     * activity's (FragmentController), as the activity made in its place gives it to its own.
      */
     private void fragmentStateKept() {
         step("fragment-state-kept", () -> {
-            android.app.FragmentManager fm = getFragmentManager();
-            StateFragment f = new StateFragment();
-            Bundle args = new Bundle();
+            final android.app.FragmentManager fm = getFragmentManager();
+            StateFragment f = new StateFragment(), within = new StateFragment();
+            Bundle args = new Bundle(), other = new Bundle();
             args.putString("arg", "seven");
+            other.putString("arg", "eight");
             f.setArguments(args);
+            within.setArguments(other);
             fm.beginTransaction().add(f, "state-test").commitNow();
+            f.getChildFragmentManager().beginTransaction().add(within, "state-within").commitNow();
             Bundle out = new Bundle();
             onSaveInstanceState(out);
-            Bundle saved = out.getBundle("android:fragments");
-            java.util.ArrayList<Bundle> added = saved != null ? saved.getParcelableArrayList("added") : null;
-            java.util.ArrayList<Bundle> mine = new java.util.ArrayList<>();
-            if (added != null) for (Bundle b : added) if ("state-test".equals(b.getString("tag"))) mine.add(b);
-            Bundle only = new Bundle();
-            only.putParcelableArrayList("added", mine);
-            java.lang.reflect.Method restore = android.app.FragmentManager.class.getDeclaredMethod("meglerRestoreAllState", Bundle.class);
-            restore.setAccessible(true);
-            restore.invoke(fm, only);
-            android.app.Fragment again = fm.findFragmentByTag("state-test");
-            String restored = again instanceof StateFragment ? ((StateFragment) again).restored : null;
-            String arg = again != null && again.getArguments() != null ? again.getArguments().getString("arg") : null;
-            boolean other = again != f;
-            android.app.FragmentTransaction t = fm.beginTransaction().remove(f);
-            if (again != null && again != f) t.remove(again);
-            t.commitNow();
-            detail = "saved " + (saved != null) + " entries " + mine.size() + ", again " + (again == null ? "none" : again.getClass().getSimpleName()) + " other " + other
-                    + " arg " + arg + " restored " + restored + ", left " + (fm.findFragmentByTag("state-test") != null);
-            return saved != null && mine.size() == 1 && again instanceof StateFragment && other && "seven".equals(arg) && "kept seven".equals(restored)
-                    && fm.findFragmentByTag("state-test") == null;
+            /* (Once it is saved nothing may be changed that would be lost, until the activity goes on: as it does now.) */
+            boolean refused = false;
+            try { fm.beginTransaction().remove(f).commit(); } catch (IllegalStateException e) { refused = true; }
+            fm.getClass().getMethod("noteStateNotSaved").invoke(fm);
+            android.os.Parcel p = android.os.Parcel.obtain();
+            p.writeBundle(out);
+            p.setDataPosition(0);
+            final android.os.Parcelable saved = p.readBundle(getClassLoader()).getParcelable("android:fragments");
+            p.recycle();
+            final android.app.FragmentController made = android.app.FragmentController.createController(new android.app.FragmentHostCallback<Main>(this, new android.os.Handler(), 0) {
+                @Override public Main onGetHost() { return Main.this; }
+            });
+            made.attachHost(null);
+            made.restoreAllState(saved, (android.app.FragmentManagerNonConfig) null);
+            made.dispatchCreate();
+            final android.app.Fragment again = made.getFragmentManager().findFragmentByTag("state-test");
+            final android.app.Fragment there = again == null ? null : again.getChildFragmentManager().findFragmentByTag("state-within");
+            final String says = says(again, f) + ", within it " + says(there, within) + (there != null && there.getParentFragment() == again ? " its child" : "");
+            made.dispatchDestroy();
+            fm.beginTransaction().remove(f).commitNow();
+            detail = "refused after it " + refused + ", again " + says + ", left " + (fm.findFragmentByTag("state-test") != null);
+            return refused && "another of seven, kept seven, within it another of eight, kept eight its child".equals(says) && fm.findFragmentByTag("state-test") == null;
         });
+    }
+    private static String says(android.app.Fragment again, android.app.Fragment was) {
+        if (!(again instanceof StateFragment)) return "none";
+        return (again == was ? "the same of " : "another of ") + again.getArguments().getString("arg") + ", " + ((StateFragment) again).restored;
     }
 
     /*
@@ -20045,6 +20136,39 @@ public class Main extends Activity {
         }
         @Override public void onLoadFinished(android.content.Loader<String> loader, String data) { came.append(data).append(isAdded() ? " there;" : " gone;"); }
         @Override public void onLoaderReset(android.content.Loader<String> loader) { came.append("reset;"); }
+    }
+
+    /* (Android takes a fragment only of a public class that is not one of another's objects': it has to make it again by its name.) */
+    public static class OwnList extends android.app.ListFragment {
+        int clicked = -1;
+        @Override public void onListItemClick(android.widget.ListView l, android.view.View v, int position, long id) { clicked = position; }
+    }
+    public static class MadeList extends android.app.ListFragment {
+        @Override public android.view.View onCreateView(android.view.LayoutInflater inflater, android.view.ViewGroup container, Bundle saved) {
+            android.widget.LinearLayout layout = new android.widget.LinearLayout(inflater.getContext());
+            android.widget.ListView list = new android.widget.ListView(inflater.getContext());
+            list.setId(android.R.id.list);
+            layout.addView(list);
+            return layout;
+        }
+    }
+    public static class SavesFragment extends android.app.Fragment {
+        Bundle atCreate, atView;
+        boolean created;
+        @Override public void onCreate(Bundle saved) { super.onCreate(saved); atCreate = saved; created = true; }
+        @Override public android.view.View onCreateView(android.view.LayoutInflater i, android.view.ViewGroup c, Bundle saved) { atView = saved; return null; }
+        @Override public void onSaveInstanceState(Bundle out) { out.putString("kept", "by the first"); }
+    }
+    public static class AsksDialog extends android.app.DialogFragment {
+        boolean asked, there;
+        @Override public android.view.View onCreateView(android.view.LayoutInflater i, android.view.ViewGroup c, Bundle s) {
+            asked = true;
+            there = getDialog() != null && getDialog().getWindow() != null;
+            return new android.view.View(i.getContext());
+        }
+    }
+    public static class SeekBarSettings extends android.preference.PreferenceFragment {
+        @Override public void onCreate(Bundle saved) { super.onCreate(saved); addPreferencesFromResource(R.xml.seekbar_prefs); }
     }
 
     public static class StateFragment extends android.app.Fragment {
@@ -21036,7 +21160,7 @@ public class Main extends Activity {
             filled += "; copied " + (copy.getSelector() == null ? null : copy.getSelector().getAction()) + " " + (copy.getSourceBounds() == null ? null : copy.getSourceBounds().flattenToString());
             detail = "mime " + mime + ", uri " + uri + ", rects " + Arrays.toString(rects) + ", filled " + filled + ", keys " + keys;
             return "text/html".equals(mime) && uri != null && uri.equals(i.toUri(0)) && rects != null && rects.length == 1 && new android.graphics.Rect(1, 2, 3, 4).equals(rects[0])
-                    && keys && ("megler.test.OWN megler:x text/plain [megler.test.CATEGORY] megler.test.other null 10000000 1/2/4 " + (2 | 4 | 16) + "; megler.test.OTHER megler.test.other/Main " + (1 | 8) + "; copied megler.test.SELECTED 5 6 7 8").equals(filled);
+                    && keys && ("megler.test.OWN megler:x text/plain {megler.test.CATEGORY} megler.test.other null 10000000 1/2/4 " + (2 | 4 | 16) + "; megler.test.OTHER megler.test.other/Main " + (1 | 8) + "; copied megler.test.SELECTED 5 6 7 8").equals(filled);
         });
     }
 
@@ -21073,12 +21197,13 @@ public class Main extends Activity {
             mail.setSelector(what);
             uri(bad, "selector", mail.toUri(INTENT), "intent:#Intent;action=android.intent.action.MAIN;SEL;action=android.intent.action.MAIN;category=megler.test.MAIL;end");
             back = android.content.Intent.parseUri(mail.toUri(INTENT), INTENT);
-            uri(bad, "selector read", back.getCategories() + " " + (back.getSelector() == null ? null : back.getSelector().getCategories()), "null [megler.test.MAIL]");
+            uri(bad, "selector read", back.getCategories() + " " + (back.getSelector() == null ? null : back.getSelector().getCategories()), "null {megler.test.MAIL}");
             for (String[] t : new String[][] {
                     { "intent://scan/#Intent;scheme=zxing;package=megler.test.uri;S.browser_fallback_url=https%3A%2F%2Fa.example%2F;end", "android.intent.action.VIEW zxing://scan/ megler.test.uri" },
                     { "android-app://megler.test.uri", "android.intent.action.MAIN null megler.test.uri" },
                     { "android-app://megler.test.uri/https/megler.example/a/b?c=d", "android.intent.action.VIEW https://megler.example/a/b?c=d megler.test.uri" },
-                    { "android-app://megler.test.uri/https/megler.example#Intent;action=megler.test.A;end", "megler.test.A https://megler.example megler.test.uri" },
+                    { "android-app://megler.test.uri/https/megler.example/#Intent;action=megler.test.A;end", "megler.test.A https://megler.example/ megler.test.uri" },
+                    { "android-app://megler.test.uri/https/megler.example#Intent;action=megler.test.A;end", "megler.test.A https: megler.test.uri" },  /* (no slash after the site: its scheme alone, in Android 14 too) */
                     { "android-app://megler.test.uri/megler", "android.intent.action.VIEW megler: megler.test.uri" },
                     { "https://megler.example/#part", "android.intent.action.VIEW https://megler.example/#part null" },
                     { "market://details?id=a#Intent;package=megler.test.uri;end", "android.intent.action.VIEW market://details?id=a#Intent;package=megler.test.uri;end null" } }) {
@@ -21937,8 +22062,19 @@ public class Main extends Activity {
             try { pm.getPermissionGroupInfo("com.example.nowhere.permission-group.X", 0); } catch (android.content.pm.PackageManager.NameNotFoundException e) { noGroup = true; }
             detail = "camera " + camera.packageName + "/" + camera.group + " own " + own.packageName + " group " + (group == null ? null : group.name + "/" + group.packageName)
                     + " unknown " + unknown + " noGroup " + noGroup;
+            /* And what each is: its name and what it is for, in words, out of the platform's own manifest; how far it reaches; those of a group, and every group. */
+            boolean nameless = false, there = false, groups = false;
+            try { pm.getPermissionInfo("android.permission.NONE_OF_THAT_NAME", 0); } catch (android.content.pm.PackageManager.NameNotFoundException e) { nameless = true; }
+            for (android.content.pm.PermissionInfo x : pm.queryPermissionsByGroup(camera.group, 0)) there |= x.name.equals(camera.name);
+            for (android.content.pm.PermissionGroupInfo x : pm.getAllPermissionGroups(0)) groups |= x.name.equals(camera.group);
+            android.content.pm.PermissionInfo[] defined = pm.getPackageInfo(getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS).permissions;
+            CharSequence label = camera.loadLabel(pm), why = camera.loadDescription(pm), grouped = group == null ? null : group.loadLabel(pm);
+            int levels = camera.protectionLevel % 16 * 100 + own.protectionLevel * 10 + pm.getPermissionInfo(android.Manifest.permission.VIBRATE, 0).protectionLevel % 16;
+            detail += ", " + label + " (" + why + ") in " + grouped + " " + levels + " " + own.loadLabel(pm) + " " + (defined == null ? null : defined.length) + " " + nameless + there + groups;
             return "android".equals(camera.packageName) && getPackageName().equals(own.packageName) && group != null && camera.group.equals(group.name)
-                    && "android".equals(group.packageName) && unknown && noGroup;
+                    && "android".equals(group.packageName) && unknown && noGroup && nameless && there && groups && levels == 120 && defined != null && defined.length == 1
+                    && label.length() > 0 && !label.toString().equals(camera.name) && why != null && why.length() > label.length() && grouped != null && !grouped.toString().equals(group.name)
+                    && own.loadLabel(pm).toString().equals(getString(R.string.app_name));
         });
     }
 
@@ -22275,7 +22411,8 @@ public class Main extends Activity {
     private static String describe(android.content.Intent battery) {
         return "level=" + battery.getIntExtra("level", -1) + "/" + battery.getIntExtra("scale", -1) + " status=" + battery.getIntExtra("status", -1) + " plugged="
                 + battery.getIntExtra("plugged", -1) + " health=" + battery.getIntExtra("health", -1) + " voltage=" + battery.getIntExtra("voltage", -1) + " temperature="
-                + battery.getIntExtra("temperature", -1) + " present=" + battery.getBooleanExtra("present", false) + " technology=" + battery.getStringExtra("technology");
+                + battery.getIntExtra("temperature", -1) + " present=" + battery.getBooleanExtra("present", false) + " technology=" + battery.getStringExtra("technology")
+                + (battery.hasExtra("charge_counter") ? " charge=" + battery.getIntExtra("charge_counter", -1) : "");
     }
 
     /*

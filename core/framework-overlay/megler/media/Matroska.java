@@ -103,7 +103,7 @@ final class Matroska extends Container {
             final String[] type = { "" };
             final long[] data = { 0, 0 };
             elements(a, e, (y, b, f) -> { if (y == 0x4660) type[0] = words(b, f); else if (y == 0x465C) { data[0] = b; data[1] = f; } });
-            if (type[0].startsWith("image/") && data[1] - data[0] < 16 << 20) tags.picture(in.take(data[0], data[1] - data[0]), 3);
+            if (!in.words && type[0].startsWith("image/") && data[1] - data[0] < 16 << 20) tags.picture(in.take(data[0], data[1] - data[0]), 3);
         });
     }
     private void cue(int id, long at, long end) throws IOException {

@@ -1008,6 +1008,64 @@ static void test_thread_held_up(void)
 }
 
 /*
+ * A thread stopped just as it ends goes on once it is let go, and ends. (On Windows it had given up its own handle by then, and whoever had stopped it found none to let it go by: it
+ * stood for good, its stack with it, and so did whoever waited to join it, until 2026-12-29. The processor's profile stops the threads that run some forty times a second: two of the
+ * threads of one run of the data app stood so, the microphone's among them, and the recorder waited for that one for ever.)
+ */
+typedef struct se_probe {
+    volatile i32 there, go;
+    u32 more;
+} se_probe;
+
+static MG_HOSTCB void se_main(void *arg)
+{
+    se_probe *p = (se_probe *)arg;
+    volatile u32 n;
+    mg_atomic_xchg(&p->there, 1);
+    while (!p->go) {}
+    for (n = 0; n < p->more; n++) {}
+}
+
+static void test_stopped_as_it_ends(void)
+{
+    enum { ROUNDS = 300 };
+    int i, k, stops = 0, stood = 0;
+    say("a thread stopped just as it ends, and let go");
+    for (i = 0; i < ROUNDS && !stood; i++) {
+        se_probe p;
+        mg_thread_regs regs;
+        mg_thread *t, *j;
+        u64 from;
+        p.there = p.go = 0;
+        p.more = (u32)(i * 37 % 500);
+        t = mg_thread_start(se_main, &p, 64u * 1024u, "ends");
+        CHECK(t != NULL);
+        if (!t) return;
+        while (!p.there) mg_thread_yield();
+        CHECK(mg_thread_hold(t));      /* (its record stays until the stops are over) */
+        from = mg_time_monotonic_ns();
+        mg_atomic_xchg(&p.go, 1);
+        while (mg_time_monotonic_ns() - from < 1000000ull && mg_thread_suspend(t, &regs)) {
+            mg_thread_resume(t);
+            stops++;
+        }
+        g_hu_joined = 0;
+        j = mg_thread_start(hu_joiner, t, 64u * 1024u, "ends-joiner");
+        mg_thread_let_go(t);
+        CHECK(j != NULL);
+        if (!j) return;
+        for (k = 0; k < 3000 && !mg_atomic_cas(&g_hu_joined, 1, 1); k++) {
+            if (k < 100) mg_thread_yield();
+            else mg_sleep_ns(1000000ull);
+        }
+        if (g_hu_joined) mg_thread_join(j);
+        else stood++;
+    }
+    say("  %d threads, %d stops of them on their way out; %d stood for good", i, stops, stood);
+    CHECK(!stood && stops > 0);
+}
+
+/*
  * The watch of starved threads (mg_thread_watch_starved, Windows): an app's thread that lowers its own priority below normal
  * while busy threads above normal take every core gets one again within a few tenths of a second, lifted until it has run
  * -- Windows alone lets it wait until its balance-set manager lifts it, about four seconds (four busy threads above normal
@@ -6778,6 +6836,127 @@ out:
 }
 
 /*
+ * Another file under the name of one that is mapped, with no descriptor of the old one left: AndroidX's TypefaceCompatUtil writes
+ * each font into the same temporary file, maps it and deletes it. A mapping of the new file has the new file's bytes, not the view
+ * of the old one there was (mg_libc_mem.c, view_again and cow_again, went by the path and the number, and the number was the path's
+ * again once no descriptor had it), and its number is another. However the file was changed for the other: deleted, renamed over,
+ * cut to nothing or shortened under its view. A writable shared mapping of the old file is not written with the new one's bytes.
+ */
+static void test_mmap_other_file(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*close_fn)(int);
+    typedef int (*open_fn)(const char *, int, ...);
+    typedef int (*unlink_fn)(const char *);
+    typedef int (*rename_fn)(const char *, const char *);
+    typedef int (*ftruncate_fn)(int, goff);
+    typedef gssize (*write_fn)(int, const void *, size_t);
+    enum { READ = 1, WRITE = 2, SHARED = 0x01, PRIVATE = 0x02, PAGE = 4096, LEN = 3 * 4096 - 100, FILES = 4 };
+    static const char *const how[] = { "deleted and written again", "another renamed over it", "cut to nothing and written again", "shortened and written again" };
+    static const char *const kinds[] = { "shared", "the runtime's private one" };
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    unlink_fn unlink_ = (unlink_fn)mg_bionic_find("unlink");
+    rename_fn rename_ = (rename_fn)mg_bionic_find("rename");
+    ftruncate_fn ftruncate_ = (ftruncate_fn)mg_bionic_find("ftruncate");
+    write_fn write_ = (write_fn)mg_bionic_find("write");
+    const char *const name = "/data/data/megler.otherfile.test/temp", *const other = "/data/data/megler.otherfile.test/temp-other";
+    char *dir = mg_sprintf("%s/other-file", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN);
+    int way, kind, i, k, fd;
+    say("mmap: another file under the name of one that is mapped has its own bytes");
+#define MAPPED(x) ((x) && (x) != (u8 *)(mg_addr)-1)
+#define OF_FILE(p, n) ((p)[0] == (u8)(n) && (p)[PAGE + 7] == (u8)((n) + PAGE + 7) && (p)[LEN - 1] == (u8)((n) + LEN - 1))
+    CHECK(mg_path_mkdirs(dir));
+    mg_fs_mount("/data/data/megler.otherfile.test", dir);
+    CHECK(open_ && mmap_ && munmap_ && close_ && unlink_ && rename_ && ftruncate_ && write_);
+    if (!open_ || !mmap_ || !munmap_ || !close_ || !unlink_ || !rename_ || !ftruncate_ || !write_) goto out;
+    mg_mmap_set_cow_any(1);
+    mg_mmap_set_cow_own(0);
+    for (kind = 0; kind < 2; kind++)
+        for (way = 0; way < (int)MG_COUNT(how); way++) {
+            u8 *at[FILES] = { NULL, NULL, NULL, NULL }, *again;
+            u32 ino[FILES] = { 0, 0, 0, 0 };
+            int right = 0, kept = 0, numbers = 0;
+            for (k = 0; k < FILES; k++) {
+                char *path = NULL;
+                for (i = 0; i < LEN; i++) data[i] = (u8)(k + 1 + i);
+                fd = open_(way == 1 && k ? other : name, 0102 | (way == 3 ? 0 : 01000), 0600);             /* O_RDWR | O_CREAT, and O_TRUNC */
+                CHECK(fd >= 0);
+                if (fd < 0) break;
+                if (way == 3 && k) CHECK(ftruncate_(fd, 5) == 0);
+                CHECK(write_(fd, data, LEN) == LEN);
+                close_(fd);
+                if (way == 1 && k) CHECK(rename_(other, name) == 0);
+                fd = open_(name, 0);
+                CHECK(fd >= 0);
+                if (fd < 0) break;
+                at[k] = (u8 *)mmap_(NULL, LEN, READ, kind ? PRIVATE : SHARED, fd, 0);
+                path = mg_fd_file_path(fd, &ino[k]);
+                free(path);
+                close_(fd);
+                CHECK(MAPPED(at[k]));
+                if (MAPPED(at[k]) && OF_FILE(at[k], k + 1)) right++;
+                if (way == 0) CHECK(unlink_(name) == 0);
+            }
+            /* What each has afterwards: its own file's bytes still, where that file is another one than the next (one cut under a view is the same file to Linux: it may have either). */
+            for (k = 0; k < FILES; k++) if (MAPPED(at[k]) && OF_FILE(at[k], k + 1)) kept++;
+            for (k = 1; k < FILES; k++) if (ino[k] && ino[k] != ino[k - 1]) numbers++;
+            CHECK(right == FILES);
+            if (way < 2) CHECK(kept == FILES && numbers == FILES - 1);
+            /* The same file mapped again is still the one view. */
+            again = NULL;
+            if (way) {
+                fd = open_(name, 0);
+                CHECK(fd >= 0);
+                again = fd >= 0 ? (u8 *)mmap_(NULL, LEN, READ, kind ? PRIVATE : SHARED, fd, 0) : NULL;
+                if (fd >= 0) close_(fd);
+                CHECK(MAPPED(again) && OF_FILE(again, FILES));
+                CHECK(again == at[FILES - 1]);
+            }
+            say("  %s, %s: %d of %d have the file's own bytes, %d still have them after the others, %d of %d numbers are new%s", kinds[kind], how[way], right, FILES, kept, numbers,
+                FILES - 1, !way ? "" : again == at[FILES - 1] ? "; mapped again it is the one view" : "; mapped again it is ANOTHER view");
+            if (MAPPED(again)) CHECK(munmap_(again, LEN) == 0);
+            for (k = 0; k < FILES; k++) if (MAPPED(at[k])) CHECK(munmap_(at[k], LEN) == 0);
+            unlink_(name);
+        }
+    mg_mmap_set_cow_any(0);
+    mg_mmap_set_cow_own(-1);
+    /* A writable shared mapping, its descriptor closed and its file deleted: what is written to the next file of the name is not its. */
+    {
+        u8 *old = NULL, *next = NULL;
+        for (i = 0; i < LEN; i++) data[i] = (u8)(1 + i);
+        fd = open_(name, 0102 | 01000, 0600);
+        CHECK(fd >= 0 && write_(fd, data, LEN) == LEN);
+        old = fd >= 0 ? (u8 *)mmap_(NULL, LEN, READ | WRITE, SHARED, fd, 0) : NULL;
+        if (fd >= 0) close_(fd);
+        CHECK(MAPPED(old) && OF_FILE(old, 1) && unlink_(name) == 0);
+        fd = open_(name, 0102 | 01000, 0600);
+        for (i = 0; i < LEN; i++) data[i] = (u8)(2 + i);
+        CHECK(fd >= 0 && ftruncate_(fd, LEN) == 0);
+        next = fd >= 0 ? (u8 *)mmap_(NULL, LEN, READ | WRITE, SHARED, fd, 0) : NULL;
+        CHECK(MAPPED(next));
+        CHECK(fd >= 0 && write_(fd, data, LEN) == LEN);
+        if (fd >= 0) close_(fd);
+        CHECK(MAPPED(old) && OF_FILE(old, 1));
+        CHECK(MAPPED(next) && OF_FILE(next, 2));
+        say("  a writable shared mapping of a deleted file: %s; one of the next file of its name: %s", MAPPED(old) && OF_FILE(old, 1) ? "its own bytes" : "NOT its own bytes",
+            MAPPED(next) && OF_FILE(next, 2) ? "what was written to that" : "NOT what was written to that");
+        if (MAPPED(old)) CHECK(munmap_(old, LEN) == 0);
+        if (MAPPED(next)) CHECK(munmap_(next, LEN) == 0);
+        unlink_(name);
+    }
+#undef OF_FILE
+#undef MAPPED
+out:
+    free(data);
+    free(dir);
+}
+
+/*
  * An oat file loaded as ART's ElfFile loads one -- a reservation of no access (an ashmem region mapped privately), then its
  * segments over it with MAP_PRIVATE | MAP_FIXED at their offsets, .rodata read-only and .text read and run, the .bss
  * anonymous and the dynamic sections past them -- is a view of the file as far as its segments lie in it as in memory
@@ -9645,7 +9824,10 @@ static void test_libc_gaps(const char *scratch)
             CHECK(nftw_("/syscall-files/walk/none", walk_told, 8, 0) == -1 && *errno_() == GE_NOENT && g_walk.count == 0);
             CHECK(ftw_("/syscall-files/walk/none", walk_told3, 8) == -1 && *errno_() == GE_NOENT && g_walk.count == 0);
             /* FTW_CHDIR (8): each file told from inside its directory, the directory the walk began in the one it ends in. */
-            CHECK(getcwd_(home, sizeof(home)) && chdir_("/syscall-files") == 0 && getcwd_(before, sizeof(before)) != NULL);
+            /* A process begins in "/", as every app's on Android: a path without a slash before it is from there ("storage/emulated/0/..." as Marmalade's games write it). */
+            CHECK(getcwd_(home, sizeof(home)) && !strcmp(home, "/"));
+            CHECK((fd = open_("syscall-files/walk/a.txt", 0, 0)) >= 0 && close_(fd) == 0);
+            CHECK(chdir_("/syscall-files") == 0 && getcwd_(before, sizeof(before)) != NULL);
             walk_begin(-1, true, NULL);
             CHECK(nftw_("/syscall-files/walk", walk_told, 8, 8) == 0 && g_walk.count == 7 && !g_walk.bad);
             CHECK(getcwd_(after, sizeof(after)) && !strcmp(before, after) && !strcmp(after, "/syscall-files"));
@@ -14626,6 +14808,99 @@ static void test_audio_continuity_case(int rate, bool same)
     CHECK(worst < 0.0005);
 }
 
+/*
+ * A track nothing more is written to, playing still: its head comes to the end of what was, whatever its rate is, for an app that waits for that before it stops the track; and it
+ * is a voice with nothing more to play (the mixer's rest: voices_wait). Then more of it, from where that ended.
+ */
+static void test_audio_track_end(void)
+{
+    static const int rates[] = { MG_AUDIO_RATE, 48000, 16000, 8000, 22050, 11025, 96000 };
+    int k, waited, round;
+    say("a track played to the end of what was written stands at its last frame, at any rate");
+    for (k = 0; k < (int)MG_COUNT(rates); k++) {
+        const int rate = rates[k], all = rate / 20 + 7;
+        i16 *pcm = (i16 *)mg_alloc((size_t)all * 4);
+        mg_pcm *p = mg_pcm_open(rate, 2, 1, 200);
+        CHECK(p != NULL);
+        if (!p) return;
+        mg_pcm_play(p, true);
+        for (round = 1; round <= 2; round++) {
+            CHECK_INT(mg_pcm_write(p, pcm, all, true), all);
+            for (waited = 0; waited < 60 && mg_pcm_position(p) < (u64)all * (u64)round; waited++) mg_sleep_ns(10000000ull);
+            CHECK_INT((int)mg_pcm_position(p), all * round);
+            mg_sleep_ns(30000000ull);
+            CHECK_INT((int)mg_pcm_position(p), all * round);
+            CHECK_INT(mg_pcm_pending(p), 0);
+        }
+        mg_pcm_close(p);
+        free(pcm);
+    }
+}
+
+/*
+ * A track holds as many frames as it was asked to, however small the pieces it is written in are, before it plays: an app that writes its sound whole and then plays it. As it
+ * plays there is room again, and it is heard to its end; and one asked for less than its ring would hold holds no more than that.
+ */
+static void test_audio_track_ahead(void)
+{
+    static const struct { int rate, frames, piece; } how[] = { { 8000, 9000, 50 }, { 48000, 48000, 480 }, { MG_AUDIO_RATE, 40000, 40000 }, { 16000, 1600, 7 } };
+    int k, waited;
+    say("a track holds what it was asked to hold, written in pieces before it plays");
+    for (k = 0; k < (int)MG_COUNT(how); k++) {
+        i16 *pcm = (i16 *)mg_alloc((size_t)how[k].piece * 2);
+        mg_pcm *p = mg_pcm_open(how[k].rate, 1, 1, 100);
+        int in = 0, took;
+        CHECK(p != NULL);
+        if (!p) return;
+        CHECK_INT(mg_pcm_buffer(p, how[k].frames), how[k].frames);
+        do in += took = mg_pcm_write(p, pcm, how[k].piece, true);
+        while (took == how[k].piece);
+        CHECK_INT(in, how[k].frames);
+        CHECK_INT(mg_pcm_pending(p), how[k].frames);
+        CHECK_INT(mg_pcm_write(p, pcm, how[k].piece, false), 0);
+        mg_pcm_play(p, true);
+        for (waited = 0; waited < 100 && (took = mg_pcm_write(p, pcm, how[k].piece, false)) == 0; waited++) mg_sleep_ns(10000000ull);
+        CHECK(took > 0);
+        in += took;
+        for (waited = 0; waited < 300 && mg_pcm_position(p) < (u64)in; waited++) mg_sleep_ns(10000000ull);
+        CHECK_INT((int)mg_pcm_position(p), in);
+        mg_pcm_close(p);
+        free(pcm);
+    }
+}
+
+/*
+ * What is written to a track after it was stopped is for its next play: the stop plays out what there was, and no more. (An app that stops its track and fills it for the next
+ * sound had that heard at once, until 2026-12-29.) At the mixer's rate, at another, and faster than it was made.
+ */
+static void test_audio_track_stopped(void)
+{
+    static const struct { int rate; float speed; } how[] = { { MG_AUDIO_RATE, 1 }, { 16000, 1 }, { 48000, 1.5f } };
+    int k, waited;
+    say("what is written after a track's stop waits for its next play");
+    for (k = 0; k < (int)MG_COUNT(how); k++) {
+        const int all = how[k].rate / 10 + 3;
+        i16 *pcm = (i16 *)mg_alloc((size_t)all * 2);
+        mg_pcm *p = mg_pcm_open(how[k].rate, 1, 1, 100);
+        CHECK(p != NULL);
+        if (!p) return;
+        if (how[k].speed != 1) CHECK(mg_pcm_speed(p, how[k].rate, how[k].speed, 1));
+        CHECK_INT(mg_pcm_buffer(p, 3 * all), 3 * all);
+        CHECK_INT(mg_pcm_write(p, pcm, all, true), all);
+        mg_pcm_play(p, true);
+        CHECK_INT((int)mg_pcm_stop(p), all);
+        CHECK_INT(mg_pcm_write(p, pcm, all, false), all);
+        for (waited = 0; waited < 60 && mg_pcm_position(p) < (u64)all; waited++) mg_sleep_ns(10000000ull);
+        mg_sleep_ns(100000000ull);
+        CHECK_INT((int)mg_pcm_position(p), all);
+        mg_pcm_play(p, true);
+        for (waited = 0; waited < 60 && mg_pcm_position(p) < (u64)all * 2; waited++) mg_sleep_ns(10000000ull);
+        CHECK_INT((int)mg_pcm_position(p), all * 2);
+        mg_pcm_close(p);
+        free(pcm);
+    }
+}
+
 static void test_audio_continuity(void)
 {
     say("a sine through a voice comes out whole, across its buffers' ends and the mixer's chunks (an app's memory queued again)");
@@ -14789,9 +15064,9 @@ static void test_audio_speed(void)
 
 /*
  * Google Play services out of the process of an app whose addresses ran out with them in it (run/mg_apart.h): nothing is noted of a
- * run without them; of one with them the first want of addresses is, and the next start has them elsewhere. A start that does not last
- * is counted; three in a row, and they run in the app again, until another version of Megler's. One that lasts, or whose own
- * addresses run short, is not counted.
+ * run without them; of one with them the first want of addresses is, and the next start has them elsewhere. A start that ends with a
+ * fault is counted; three in a row, and they run in the app again, until another version of Megler's; so with twelve that were only
+ * short, as whoever plays puts a game away. One that lasts, or whose own addresses run short, is not counted.
  */
 static void test_apart(const char *scratch)
 {
@@ -14812,12 +15087,13 @@ static void test_apart(const char *scratch)
     CHECK(text && n > 40 && !memcmp(text, "apart wanted starts 0 megler 0.1.0.1\na mapping of the app's of 65540 KB was refused, with ", 90));
     free(text);
     CHECK(mg_apart_wanted());
-    /* Three starts that end at once. */
+    /* Three starts that end at once with a fault. */
     for (i = 0; i < 3; i++) {
         mg_apart_test(file, "0.1.0.1", 1);
         CHECK(mg_apart_wanted());
         mg_apart_begins();
         mg_apart_tick();
+        mg_apart_faulted();
     }
     mg_apart_test(file, "0.1.0.1", 1);
     CHECK(!mg_apart_wanted());
@@ -14827,21 +15103,34 @@ static void test_apart(const char *scratch)
     CHECK(!mg_apart_wanted());
     mg_apart_test(file, "0.1.0.2", 1);
     CHECK(mg_apart_wanted());
-    /* Two that end at once, one that lasts, and two more: still so. */
+    /* Two that end at once so, one that lasts (its fault after that is no matter), and two more: still so. */
     for (i = 0; i < 5; i++) {
         mg_apart_test(file, "0.1.0.2", 1);
         CHECK(mg_apart_wanted());
         mg_apart_begins();
         if (i == 2) mg_sleep_ns(1100000000ull);
         mg_apart_tick();
+        mg_apart_faulted();
     }
-    /* And one more that ends for want of addresses all the same. */
+    /* One that lasts; then eleven put away at once: still so; the twelfth is one too many. */
+    for (i = 0; i < 13; i++) {
+        mg_apart_test(file, "0.1.0.2", 1);
+        CHECK(mg_apart_wanted());
+        mg_apart_begins();
+        if (i == 0) mg_sleep_ns(1100000000ull);
+        mg_apart_tick();
+    }
     mg_apart_test(file, "0.1.0.2", 1);
+    CHECK(!mg_apart_wanted());
+    mg_apart_test(file, "0.1.0.3", 1);
+    CHECK(mg_apart_wanted());
+    /* And one more that ends for want of addresses all the same. */
+    mg_apart_test(file, "0.1.0.3", 1);
     CHECK(mg_apart_wanted());
     mg_apart_begins();
     mg_apart_short("a mapping of the app's", 1024);
     CHECK(!mg_apart_starts_again());
-    mg_apart_test(file, "0.1.0.2", 1);
+    mg_apart_test(file, "0.1.0.3", 1);
     CHECK(mg_apart_wanted());
     mg_apart_test(NULL, NULL, 0);
     mg_path_remove(file, NULL);
@@ -23543,6 +23832,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("getcpu_yield", test_getcpu_yield());
     GROUP("lock_many", test_lock_many());
     GROUP("thread_held_up", test_thread_held_up());
+    GROUP("stopped_as_it_ends", test_stopped_as_it_ends());
     GROUP("starved_watch", test_starved_watch());
     GROUP("lock_holder_lifted", test_lock_holder_lifted());
     GROUP("text_in_pieces", test_text_in_pieces());
@@ -23608,6 +23898,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_cow", test_mmap_cow(scratch));
     GROUP("mmap_cow_runs", test_mmap_cow_runs(scratch));
     GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
+    GROUP("mmap_other_file", test_mmap_other_file(scratch));
     GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
     GROUP("mmap_read_only", test_mmap_read_only());
     GROUP("export_near", test_export_near());
@@ -23669,6 +23960,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_effects", test_audio_effects());
     GROUP("audio_heard", test_audio_heard());
     GROUP("audio_continuity", test_audio_continuity());
+    GROUP("audio_track_end", test_audio_track_end());
+    GROUP("audio_track_ahead", test_audio_track_ahead());
+    GROUP("audio_track_stopped", test_audio_track_stopped());
     GROUP("audio_speed", test_audio_speed());
     GROUP("audio_delay", test_audio_delay());
     GROUP("audio_rest", test_audio_rest());

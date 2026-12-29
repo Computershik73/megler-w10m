@@ -11,6 +11,8 @@
 // And in what a picture says beside its pixels: a compiled nine-patch's parts, padding and insets go with the bitmap (NinePatch.Parts), scaled as
 // the picture is; the padding asked for is given; a bitmap has the density its options say; decodeResourceStream scales by the value's density.
 // And in the picture's alpha, which is its header's: a photograph has none, and an app that keeps it again makes a JPEG of it, not a PNG.
+// And in where a file is read: a descriptor's place in it stays as it was -- an app asks for the size first and for the picture next, by the same one, and was given
+// nothing the second time --, and the size alone (inJustDecodeBounds) takes the file's beginning, not all of it. What is no picture has the size -1 and no type.
 // And in a gray picture asked for as ALPHA_8, which is the mask its light parts are (gray, masked).
 package android.graphics;
 
@@ -32,12 +34,50 @@ public class BitmapFactory {
         public boolean mCancel;
         public void requestCancelDecode() { mCancel = true; }
     }
+    /* What a file is by its beginning; null where it is none of the pictures there are. */
     static String mime(byte[] d, int o) {
-        if (d.length - o > 4 && (d[o] & 255) == 0x89 && d[o + 1] == 'P') return "image/png";
-        if (d.length - o > 3 && (d[o] & 255) == 0xFF && (d[o + 1] & 255) == 0xD8) return "image/jpeg";
-        if (d.length - o > 12 && d[o] == 'R' && d[o + 8] == 'W') return "image/webp";
-        if (d.length - o > 3 && d[o] == 'G' && d[o + 1] == 'I') return "image/gif";
-        return "image/png";
+        final int n = d.length - o;
+        if (n > 4 && (d[o] & 255) == 0x89 && d[o + 1] == 'P') return "image/png";
+        if (n > 3 && (d[o] & 255) == 0xFF && (d[o + 1] & 255) == 0xD8) return "image/jpeg";
+        if (n > 12 && d[o] == 'R' && d[o + 8] == 'W') return "image/webp";
+        if (n > 3 && d[o] == 'G' && d[o + 1] == 'I') return "image/gif";
+        if (n > 14 && d[o] == 'B' && d[o + 1] == 'M') return "image/bmp";
+        if (n > 12 && d[o + 4] == 'f' && d[o + 5] == 't' && d[o + 6] == 'y' && d[o + 7] == 'p') return d[o + 8] == 'a' && d[o + 9] == 'v' && d[o + 10] == 'i' ? "image/avif" : "image/heif";
+        if (n > 4 && d[o] == 0 && d[o + 1] == 0 && d[o + 2] == 1 && d[o + 3] == 0) return "image/x-ico";
+        if (n > 4 && (d[o] == 'I' && d[o + 1] == 'I' && d[o + 2] == 42 || d[o] == 'M' && d[o + 1] == 'M' && d[o + 3] == 42)) return "image/tiff";
+        return null;
+    }
+    private static int u16(byte[] d, int at) { return (d[at] & 255) << 8 | d[at + 1] & 255; }
+    private static int le(byte[] d, int at, int bytes) { int v = 0; while (bytes-- > 0) v = v << 8 | d[at + bytes] & 255; return v; }
+    /* A picture's size by the first n bytes of its file: width, height; null where that takes more of it, or another reader. */
+    private static int[] size(byte[] d, int n) {
+        final String mime = n < 32 ? null : mime(d, 0);
+        if (mime == null) return null;
+        int w = 0, h = 0;
+        switch (mime) {
+        case "image/png": w = u16(d, 16) << 16 | u16(d, 18); h = u16(d, 20) << 16 | u16(d, 22); break;
+        case "image/gif": w = le(d, 6, 2); h = le(d, 8, 2); break;
+        case "image/webp":
+            if (d[12] != 'V' || d[13] != 'P' || d[14] != '8') return null;
+            if (d[15] == 'X') { w = le(d, 24, 3) + 1; h = le(d, 27, 3) + 1; }
+            else if (d[15] == 'L') { final int v = le(d, 21, 4); w = (v & 0x3fff) + 1; h = (v >> 14 & 0x3fff) + 1; }
+            else if (d[15] == ' ') { w = le(d, 26, 2) & 0x3fff; h = le(d, 28, 2) & 0x3fff; }
+            break;
+        case "image/jpeg":
+            /* (Its frame's header is past the camera's notes, their small picture and the colours' profile.) */
+            for (int at = 2; at + 9 < n; ) {
+                if ((d[at] & 255) != 0xff) return null;
+                final int m = d[at + 1] & 255;
+                if (m == 0xff) { at++; continue; }
+                if (m == 1 || m >= 0xd0 && m <= 0xd8) { at += 2; continue; }
+                if (m == 0xd9 || m == 0xda) return null;
+                if (m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc) { h = u16(d, at + 5); w = u16(d, at + 7); break; }
+                at += 2 + u16(d, at + 2);
+            }
+            break;
+        default: return null;
+        }
+        return w > 0 && h > 0 ? new int[] { w, h } : null;
     }
     /* The config a decoded picture has: ARGB_8888 (the pixels are kept so whatever the config), but RGB_565 for one without
        alpha when the app asks for that, as Android's decoder gives it (its bytes then count two a pixel). */
@@ -128,7 +168,18 @@ public class BitmapFactory {
         return n;
     }
     /* outPadding: a nine-patch's padding, four times -1 for any other picture; left as it is where there is no bitmap (Android's). */
+    private static void none(Options o) {
+        if (o == null) return;
+        o.outWidth = o.outHeight = -1;
+        o.outMimeType = null;
+        o.outConfig = null;
+        o.outColorSpace = null;
+    }
+    private static void bounds(Options o, int w, int h, String mime, boolean alpha, boolean mask) {
+        o.outWidth = w; o.outHeight = h; o.outMimeType = mime; o.outConfig = mask ? Bitmap.Config.ALPHA_8 : configOf(o, alpha); o.outColorSpace = ColorSpace.get(ColorSpace.Named.SRGB);
+    }
     private static Bitmap decode(byte[] data, int offset, int length, Rect outPadding, Options o) {
+        none(o);
         if (data == null) return null;
         int[] wh = { 0, 0, 1 };   // width, height, whether it has alpha
         int sample = o != null && o.inSampleSize > 1 ? Integer.highestOneBit(o.inSampleSize) : 1;
@@ -137,12 +188,11 @@ public class BitmapFactory {
         final boolean mask = o != null && o.inPreferredConfig == Bitmap.Config.ALPHA_8 && gray(data, offset, length);
         if (o != null && o.inJustDecodeBounds) {
             read(data, offset, length, sample, wh, true);
-            o.outWidth = wh[0]; o.outHeight = wh[1]; o.outMimeType = mime; o.outConfig = mask ? Bitmap.Config.ALPHA_8 : configOf(o, wh[2] != 0);
+            if (wh[0] > 0) bounds(o, wh[0], wh[1], mime, wh[2] != 0, mask);
             return null;
         }
         long n = read(data, offset, length, sample, wh, false);
         if (n == 0) {
-            if (o != null) { o.outWidth = -1; o.outHeight = -1; }
             // (Android's decode methods say so when there was a bitmap to decode into: Fresco catches it and decodes plainly.)
             if (o != null && o.inBitmap != null) throw new IllegalArgumentException("Problem decoding into existing bitmap");
             return null;
@@ -154,7 +204,7 @@ public class BitmapFactory {
         NinePatch.Parts nine = NinePatch.Parts.of(data, offset, length);
         float scale = 1;
         if (o != null) {
-            o.outWidth = wh[0]; o.outHeight = wh[1]; o.outMimeType = mime; o.outConfig = config;
+            bounds(o, wh[0], wh[1], mime, wh[2] != 0, mask);
             // density scaling, as resources ask for it (a picture made for the screen's own density stays as it is)
             if (o.inScaled && o.inDensity > 0 && o.inTargetDensity > 0 && o.inDensity != o.inTargetDensity && o.inDensity != o.inScreenDensity) {
                 scale = o.inTargetDensity / (float) o.inDensity;
@@ -189,9 +239,21 @@ public class BitmapFactory {
         if (in == null) return null;
         try {
             int n = 0, left = in.available();
-            byte[] d = new byte[left > 0 && left < Integer.MAX_VALUE - 1 ? left + 1 : 16384];
+            /* (For its size alone no more than the file's beginning, till that says it: a photograph is megabytes, a gallery has hundreds, and an app that marked the stream goes back to there.) */
+            boolean sizing = o != null && o.inJustDecodeBounds;
+            byte[] d = new byte[sizing ? 16384 : left > 0 && left < Integer.MAX_VALUE - 1 ? left + 1 : 16384];
             for (int r; ; n += r) {
-                if (n == d.length) d = java.util.Arrays.copyOf(d, d.length > (Integer.MAX_VALUE >> 1) ? Integer.MAX_VALUE - 8 : d.length * 2);
+                if (n == d.length) {
+                    final int[] wh = sizing ? size(d, n) : null;
+                    if (wh != null) {
+                        final int sample = o.inSampleSize > 1 ? Integer.highestOneBit(o.inSampleSize) : 1;
+                        reusable(o);
+                        none(o);
+                        bounds(o, Math.max(1, wh[0] / sample), Math.max(1, wh[1] / sample), mime(d, 0), megler.Gfx.bmAlpha(d, n), o.inPreferredConfig == Bitmap.Config.ALPHA_8 && gray(d, 0, n));
+                        return null;
+                    }
+                    d = java.util.Arrays.copyOf(d, d.length > (Integer.MAX_VALUE >> 1) ? Integer.MAX_VALUE - 8 : d.length * 2);
+                }
                 if ((r = in.read(d, n, d.length - n)) <= 0) break;
             }
             return decode(d, 0, n, pad, o);
@@ -205,7 +267,13 @@ public class BitmapFactory {
     }
     public static Bitmap decodeFile(String path) { return decodeFile(path, null); }
     public static Bitmap decodeFileDescriptor(java.io.FileDescriptor fd, Rect pad, Options o) {
-        try { return decodeStream(new java.io.FileInputStream(fd), pad, o); } catch (Exception e) { return null; }
+        reusable(o);
+        long at = -1;
+        try { at = android.system.Os.lseek(fd, 0, android.system.OsConstants.SEEK_CUR); } catch (android.system.ErrnoException e) { /* (a pipe) */ }
+        try { return decodeStream(new java.io.FileInputStream(fd), pad, o); }
+        finally {
+            if (at >= 0) try { android.system.Os.lseek(fd, at, android.system.OsConstants.SEEK_SET); } catch (android.system.ErrnoException e) { /* (it was there) */ }
+        }
     }
     public static Bitmap decodeFileDescriptor(java.io.FileDescriptor fd) { return decodeFileDescriptor(fd, null, null); }
     public static Bitmap decodeResource(android.content.res.Resources res, int id, Options o) {

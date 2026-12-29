@@ -607,6 +607,8 @@ void mg_mmap_set_app_high(int on);
 void mg_mmap_set_follow_hints(int on);
 /* How many read-only mappings of a file were given the view of the same bytes there was (mg_libc_mem.c, view_again). */
 u32 mg_mmap_views_again(void);
+/* Whether a mapping there is is of a file with that number (st_ino): a file nothing has but its mapping. Takes the mappings' lock, which goes after every other. */
+bool mg_mmap_has_ino(u32 ino);
 /* The addresses mmap was given without MAP_FIXED on a host's 64 KB: followed, taken for how to line the mapping up, neither. */
 void mg_mmap_hints(u32 *followed, u32 *lined_up, u32 *passed);
 void *mg_g_calloc(size_t n, size_t m);

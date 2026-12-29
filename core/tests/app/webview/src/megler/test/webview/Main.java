@@ -865,7 +865,9 @@ public class Main extends Activity {
 
     /**
      * Run a moment after the page's first picture. Chromium takes no touch of a page before that (DropInputEventsBeforeFirstPaint), and on a busy
-     * machine it comes well after onPageFinished: the test's tap on the file input was lost there, one run in some.
+     * machine it comes well after onPageFinished: the test's tap on the file input was lost there, one run in some. (The renderer lets touches in once it is
+     * told that the picture was shown, later than the visual state's word that it is ready to be, and nothing says when: the page's own first-contentful-paint
+     * has its time only with a later picture, a minute on for a page that stands still. So the test taps again where nothing came of a tap: tap_until.)
      */
     private void painted(WebView view, Runnable then) {
         view.postVisualStateCallback(1, new WebView.VisualStateCallback() { @Override public void onComplete(long id) { main.postDelayed(then, 800); } });

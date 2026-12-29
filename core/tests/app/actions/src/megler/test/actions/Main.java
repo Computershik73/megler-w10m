@@ -262,6 +262,8 @@ public class Main extends Activity {
         texts();
         drags();
         menus();
+        searches();
+        kept();
         taps();
         main.postDelayed(this::run, 500);
     }
@@ -525,7 +527,88 @@ public class Main extends Activity {
             Rect r = on(box);
             Log.i(TAG, "wants tap " + r.centerX() + "," + r.centerY());
         }, () -> first(slowPress ? "the tap" : null, same("the order", " up message", order), same("heard", " click", heard)));
+        // To see the screen, as an app that records or shares it asks: no, as from a user who declines.
+        final android.media.projection.MediaProjectionManager screens = getSystemService(android.media.projection.MediaProjectionManager.class);
+        step("screen-asked-for", () -> { answered = null; startActivityForResult(screens.createScreenCaptureIntent(), 77); },
+            () -> first(same("answered", "77 0 null", answered), same("a projection", null, screens.getMediaProjection(0, null))));
     }
+    private String answered;
+    @Override protected void onActivityResult(int request, int result, android.content.Intent data) { answered = request + " " + result + " " + data; }
+
+    /**
+     * The app's own search (SearchManager, SearchView, the search dialog): its description found for this activity by the app's default, a query sent from a SearchView and one
+     * from the dialog there where it says, what was searched for before suggested as one types and sent when it is chosen.
+     */
+    private void searches() {
+        final android.app.SearchManager manager = getSystemService(android.app.SearchManager.class);
+        final android.widget.SearchView[] view = new android.widget.SearchView[1];
+        step("search-described", () -> {}, () -> {
+            final android.app.SearchableInfo s = manager.getSearchableInfo(getComponentName());
+            if (s == null) return "a description";
+            return first(same("where", "megler.test.actions/.Found", s.getSearchActivity().flattenToShortString()), same("hint", R("string", "search_hint"), s.getHintId()),
+                same("suggestions", "megler.test.actions.recent  ? 0", s.getSuggestAuthority() + " " + s.getSuggestSelection() + " " + s.getSuggestThreshold()),
+                same("by voice", false, s.getVoiceSearchEnabled()), same("for the whole phone", 0, manager.getSearchablesInGlobalSearch().size()));
+        });
+        step("search-remembered", () -> {
+            final android.provider.SearchRecentSuggestions recent = new android.provider.SearchRecentSuggestions(this, Recent.AUTHORITY, Recent.DATABASE_MODE_QUERIES);
+            recent.clearHistory();
+            recent.saveRecentQuery("seven seas", null);
+            SystemClock.sleep(20);
+            recent.saveRecentQuery("eight", null);
+            SystemClock.sleep(20);
+            recent.saveRecentQuery("Seventh son", null);
+        }, () -> {
+            final StringBuilder b = new StringBuilder();
+            try (android.database.Cursor c = getContentResolver().query(android.net.Uri.parse("content://" + Recent.AUTHORITY + "/search_suggest_query"), null, " ?", new String[] { "sev" }, null)) {
+                while (c.moveToNext()) b.append(c.getString(c.getColumnIndexOrThrow(android.app.SearchManager.SUGGEST_COLUMN_TEXT_1))).append(',');
+            }
+            return same("what begins so", "Seventh son,seven seas,", b);
+        });
+        step("search-view", () -> {
+            Found.heard.setLength(0);
+            view[0] = new android.widget.SearchView(this);
+            view[0].setIconifiedByDefault(false);
+            view[0].setSearchableInfo(manager.getSearchableInfo(getComponentName()));
+            toolbar.addView(view[0], new Toolbar.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            final Bundle data = new Bundle();
+            data.putString("from", "the bar");
+            view[0].getClass().getMethod("setAppSearchData", Bundle.class).invoke(view[0], data);
+            view[0].setQuery("two words", true);
+        }, () -> first(same("hint", "Find an action", view[0].getQueryHint()), same("sent", "android.intent.action.SEARCH two words of two words with the bar;", Found.heard)));
+        final android.widget.AutoCompleteTextView[] field = new android.widget.AutoCompleteTextView[1];
+        step("search-suggests", () -> {
+            Found.heard.setLength(0);
+            field[0] = view[0].findViewById(getResources().getIdentifier("search_src_text", "id", "android"));
+            field[0].requestFocus();
+            view[0].setQuery("sev", false);
+        }, () -> first(same("suggested", 2, view[0].getSuggestionsAdapter() == null ? -1 : view[0].getSuggestionsAdapter().getCount()), field[0].isPopupShowing() ? null : "their list"));
+        picture("suggestions");
+        step("search-chosen", () -> field[0].getOnItemClickListener().onItemClick(null, null, 0, 0), () -> first(field[0].isPopupShowing() ? "the list gone" : null,
+            same("sent", "android.intent.action.SEARCH Seventh son of sev with the bar;", Found.heard)));
+        final java.lang.reflect.Method shown = java.util.Arrays.stream(android.app.SearchManager.class.getMethods()).filter(m -> m.getName().equals("isVisible")).findFirst().orElse(null);
+        final int[] gone = new int[1];
+        step("search-dialog", () -> {
+            Found.heard.setLength(0);
+            toolbar.removeView(view[0]);
+            manager.setOnDismissListener(() -> gone[0]++);
+            same("opened", true, onSearchRequested());
+        }, () -> (Boolean) shown.invoke(manager) ? null : "the dialog");
+        picture("search");
+        step("search-dialog-sent", () -> { final Bundle data = new Bundle(); data.putString("from", "the dialog"); manager.stopSearch(); triggerSearch("one more", data); },
+            () -> first(same("sent", "android.intent.action.SEARCH one more of one more with the dialog;", Found.heard), (Boolean) shown.invoke(manager) ? "the dialog gone" : null, same("told of", 2, gone[0])));
+    }
+    /** An activity made again with its dialog and its fragments, the keys and the touches an app sends itself, and what a touch does to a screen that looks like a dialog (Kept). */
+    private void kept() {
+        step("dialog-shown", () -> { Kept.heard.setLength(0); Kept.made = 0; startActivity(new android.content.Intent(this, Kept.class)); },
+            () -> Kept.now == null || !Kept.now.dialogShown() ? "the dialog" : same("heard", " made Ann ready Ann", Kept.heard));
+        step("dialog-kept", () -> { Kept.now.field().setText("half"); Kept.now.field().setSelection(4); Kept.now.recreate(); },
+            () -> first(same("made", 2, Kept.made), Kept.now.dialogShown() ? null : "the dialog", same("written", "half", Kept.now.field().getText()), same("heard", " made Ann ready Ann again made Ann ready Ann", Kept.heard)));
+        step("fragments-kept", () -> {}, () -> same("the fragments", "the same, made 1, here true; within saved in true", Kept.now.fragments()));
+        step("keys-sent", () -> { Kept.heard.setLength(0); Kept.now.field().requestFocus(); Kept.now.keys(); },
+            () -> first(same("sent", "refused, written half Hi5, then the dialog gone, then finishing true", Kept.sent), same("heard", " cancelled over", Kept.heard)));
+        step("dialog-screen-touched", () -> { Kept.Small.said = null; startActivity(new android.content.Intent(this, Kept.Small.class)); }, () -> same("touched", "within it there/there, beside it there/gone", Kept.Small.said));
+    }
+    private int R(String kind, String name) { return getResources().getIdentifier(name, kind, getPackageName()); }
 
     private void menus() {
         final View[] button = new View[1];

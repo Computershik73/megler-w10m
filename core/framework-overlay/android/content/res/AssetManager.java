@@ -86,6 +86,23 @@ public final class AssetManager implements AutoCloseable {
         return new ByteArrayInputStream(b);
     }
     private static String norm(String p) { while (p.startsWith("/")) p = p.substring(1); while (p.startsWith("./")) p = p.substring(2); return p; }
+    /** Megler: a font file of these assets -- the app's, or the package's whose they are --, one however often it is asked for (megler.FontFace); its bytes are null where it is not there. */
+    public megler.FontFace meglerFont(String name) { return fontIn("assets/" + norm(name)); }
+    /** Likewise one from the APK's root ("res/font/x.ttf"), of the package with that cookie. */
+    public megler.FontFace meglerFont(int cookie, String name) {
+        final Library lib = mPackage != null ? mPackage : library(cookie);
+        final String n = norm(name);
+        if (cookie != PLATFORM && (lib == null || lib == mPackage)) return fontIn(n);
+        final int apk = lib == null ? PLATFORM_APK : lib.apk;
+        return megler.FontFace.ofApk(apk, n, () -> megler.Native.readApkFile(apk, n));
+    }
+    private megler.FontFace fontIn(String inApk) {
+        return megler.FontFace.ofApk(meglerPackageApk(), inApk, () -> {
+            if (mPackage != null) return mPackage.read(inApk);
+            final byte[] b = megler.Native.readAsset(inApk.startsWith("assets/") ? inApk.substring(7) : "/" + inApk);
+            return b != null ? b : libraryFile(inApk);
+        });
+    }
     public InputStream open(String name) throws IOException { return open(name, ACCESS_STREAMING); }
     public InputStream open(String name, int mode) throws IOException {
         String n = norm(name);

@@ -12,6 +12,8 @@
 //                                                   (megler.SettingsProvider: openDefault), which MediaPlayer and SoundPool open like any other address
 //
 // A sound an app has made the default itself (RingtoneManager.setActualDefaultRingtoneUri) is the default in that app.
+//
+// The four sounds a camera makes (MediaActionSound: its shutter, the focus found, a film begun and ended) are made here too, and are in no list.
 package megler;
 
 import android.media.RingtoneManager;
@@ -27,9 +29,9 @@ public final class Sounds {
 
     public static final int RINGTONE = 1, NOTIFICATION = 2, ALARM = 3;
     private static final String[] TITLES = { "Megler Marimba", "Megler Bells", "Megler Alarm" };
-    private static final String[] FILES = { "ringtone", "notification", "alarm" };
+    private static final String[] FILES = { "ringtone", "notification", "alarm", "camera_click", "camera_focus", "VideoRecord", "VideoStop" };
     /* What each lasts, in milliseconds. */
-    private static final int[] LENGTHS = { 4800, 1100, 2400 };
+    private static final int[] LENGTHS = { 4800, 1100, 2400, 200, 260, 300, 460 };
     private static final int RATE = 22050;
 
     /** The sound of a RingtoneManager type; 0 for none of them, the ringtone for more than one. */
@@ -53,6 +55,9 @@ public final class Sounds {
         if ("settings".equals(actual.getAuthority())) return open(ofType(type));   /* (one that names itself) */
         return ContextImpl.app().getContentResolver().openFileDescriptor(actual, "r");
     }
+
+    /** The file of one of MediaActionSound's sounds (SHUTTER_CLICK, 0, to STOP_VIDEO_RECORDING, 3). */
+    public static String action(int name) { return quietly(TITLES.length + 1 + name).getPath(); }
 
     /** The sound MediaStore's internal volume has by this id. */
     static ParcelFileDescriptor open(long id) throws FileNotFoundException {
@@ -152,6 +157,17 @@ public final class Sounds {
         }
     }
 
+    /* The clap of a shutter: noise that dies away, the duller the lower `bright` is. */
+    private static void clap(float[] v, double at, double rings, double loud, double bright) {
+        double fall = Math.exp(-1 / (rings * RATE)), now = loud, low = 0;
+        int seed = 20261229;
+        for (int i = (int) (at * RATE); i < v.length && now > 1e-4; i++, now *= fall) {
+            seed = seed * 1103515245 + 12345;
+            low += bright * ((seed >> 16 & 0x7FFF) / 16383.5 - 1 - low);
+            v[i] += (float) (now * low);
+        }
+    }
+
     private static byte[] wave(int id) {
         float[] v = new float[samples(id)];
         if (id == RINGTONE) {
@@ -164,6 +180,17 @@ public final class Sounds {
         } else if (id == NOTIFICATION) {
             strike(v, 0, 1046.5, 1, BELL);
             strike(v, .13, 1568, .9, BELL);
+        } else if (id == 4) {
+            clap(v, 0, .006, 1, .8);
+            clap(v, .055, .016, .8, .45);
+        } else if (id == 5) {
+            tone(v, 0, .05, 2093, .8);
+            tone(v, .1, .05, 2093, .8);
+        } else if (id == 6) {
+            tone(v, 0, .12, 1318.5, 1);
+        } else if (id == 7) {
+            tone(v, 0, .1, 1318.5, 1);
+            tone(v, .16, .1, 1318.5, 1);
         } else {
             for (int again = 0; again < 3; again++)
                 for (int k = 0; k < 4; k++) tone(v, again * .8 + k * .11, .07, 1760, 1);

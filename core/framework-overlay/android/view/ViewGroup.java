@@ -1614,11 +1614,18 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         // Children with a higher Z are drawn later, those of one height in their order; and those above 0 have shadows, as Android's
         // renderer draws them (HWUI, between enableZ and disableZ): the shadow of a child just before it, and with it those of
         // the children after it that stand less than 0.1 higher than the one before, so that no card's shadow lies on its neighbour.
+        // There each child is drawn in the group's own order and the raised ones wait for the section's end (Canvas.meglerRaise),
+        // which is the end of them all -- or sooner, where the app ends it: React Native's groups do after each raised child, and
+        // what comes after it lies on it (a bar whose background has an elevation covered its own texts, issue #172). Those
+        // below 0 come first. On a canvas without a section, a bitmap's, they are drawn by their height at once.
+        final boolean sections = c.meglerShadows();
         int[] idx = new int[n];
         float[] z = null;
+        boolean raised = false;
         for (int i = 0; i < n; i++) {
             int at = order ? getChildDrawingOrder(n, i) : i;
             float up = kids[at] != null ? kids[at].getZ() : 0;
+            if (sections && up > 0) { raised |= up > 0.001f; up = 0; }
             if (up != 0 && z == null) z = new float[n];
             int k = i;
             if (z != null) {
@@ -1627,19 +1634,9 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             }
             idx[k] = at;
         }
-        mMeglerCasts = z != null && z[n - 1] > 0.001f && c.meglerShadows();
-        int cast = 0;
-        if (mMeglerCasts) while (z[cast] <= 0.001f) cast++;
-        float last = 0;
+        final Object[] section = raised || c.meglerInZ() ? c.meglerBeginZ(raised) : null;
         for (int i = 0; i < n; i++) {
             View child = kids[idx[i]];
-            if (mMeglerCasts && z[i] > 0.001f)
-                for (; cast < n && (cast == i || z[cast] - last < 0.1f); cast++) {
-                    View high = kids[idx[cast]];
-                    last = z[cast];
-                    // (One that an animation moves draws its own, with this frame's step of it: View.drawFromParent.)
-                    if (high != null && high.getVisibility() == VISIBLE && high.getAnimation() == null) high.meglerDrawShadow(c, null, 1);
-                }
             if (child == null) continue;
             if (child.getVisibility() == VISIBLE || child.getAnimation() != null) drawChild(c, child, getDrawingTime());
         }
@@ -1657,13 +1654,11 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
                 drawChild(c, v, getDrawingTime());
             }
         }
-        mMeglerCasts = false;
+        if (section != null) c.meglerEndZ(section);
         c.restoreToCount(save);
         // Developer options' Show layout bounds (megler.PhoneSettings), as Android's ViewGroup.onDebugDraw draws them
         if (megler.PhoneSettings.debugLayout()) meglerDebugDraw(c, kids, n);
     }
-    /** The group draws its children now, and their shadows: one that is animated draws its own (View.drawFromParent). */
-    boolean mMeglerCasts;
     private static android.graphics.Paint sDebugBounds, sDebugCorners;
     /* Each child shown: its bounds in red, and its corners marked in blue, 8 dp long (Android's DEBUG_CORNERS_COLOR). */
     private void meglerDebugDraw(Canvas c, View[] kids, int n) {

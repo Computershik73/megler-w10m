@@ -18,14 +18,24 @@ public class ContentResolver {
     private static final ArrayList<Object[]> sObservers = new ArrayList<>();
     private static ContentResolver sSelf;
     private final Context mContext;
+    /* The one provider this resolver is of, whatever an address says (wrap); null: each address' own. */
+    private ContentProvider mWrapped;
     public ContentResolver(Context c) { mContext = c; }
+    public static ContentResolver wrap(ContentProvider p) {
+        java.util.Objects.requireNonNull(p);
+        final ContentResolver r = new ContentResolver(p.getContext());
+        r.mWrapped = p;
+        return r;
+    }
+    public static ContentResolver wrap(ContentProviderClient c) { return wrap(c.meglerProvider()); }
     public static synchronized ContentResolver self() { if (sSelf == null) sSelf = new ContentResolver(null); return sSelf; }
     public static void register(String authorities, ContentProvider p) {
         if (authorities == null) return;
         synchronized (sProviders) { for (String a : authorities.split(";")) sProviders.put(a.trim(), p); }
     }
-    private ContentProvider provider(Uri u) { if (u == null || !SCHEME_CONTENT.equals(u.getScheme())) return null; return byAuthority(u.getAuthority()); }
+    private ContentProvider provider(Uri u) { if (mWrapped != null) return mWrapped; if (u == null || !SCHEME_CONTENT.equals(u.getScheme())) return null; return byAuthority(u.getAuthority()); }
     private ContentProvider byAuthority(String a) {
+        if (mWrapped != null) return mWrapped;
         ContentProvider p; synchronized (sProviders) { p = sProviders.get(a); }
         /* (One of another of the app's processes, that process started for it now: megler.Processes.providerElsewhere.) */
         if (p == null) p = megler.Processes.providerElsewhere(a);
@@ -51,7 +61,7 @@ public class ContentResolver {
     public final ContentProviderClient acquireContentProviderClient(String a) { ContentProvider p = byAuthority(a); return p == null ? null : new ContentProviderClient(p); }
     public final ContentProviderClient acquireUnstableContentProviderClient(Uri u) { return acquireContentProviderClient(u); }
     public final ContentProviderClient acquireUnstableContentProviderClient(String a) { return acquireContentProviderClient(a); }
-    public final Cursor query(Uri u, String[] proj, String sel, String[] args, String sort) { ContentProvider p = provider(u); return p == null ? systemEmpty(u, proj) : p.query(u, proj, sel, args, sort); }
+    public final Cursor query(Uri u, String[] proj, String sel, String[] args, String sort) { return query(u, proj, sel, args, sort, null); }
     /** The phone's own providers (media, contacts, calendar...): there is no such data here, so an empty answer, as a phone
      *  with none would give; an authority nobody has gives null, as on Android. */
     private static Cursor systemEmpty(Uri u, String[] proj) {
@@ -65,20 +75,48 @@ public class ContentResolver {
         default: return null;
         }
     }
-    public final Cursor query(Uri u, String[] proj, String sel, String[] args, String sort, android.os.CancellationSignal c) { return query(u, proj, sel, args, sort); }
-    public final Cursor query(Uri u, String[] proj, Bundle args, android.os.CancellationSignal c) { ContentProvider p = provider(u); return p == null ? systemEmpty(u, proj) : p.query(u, proj, args, c); }
+    public final Cursor query(Uri u, String[] proj, String sel, String[] args, String sort, android.os.CancellationSignal c) { return query(u, proj, createSqlQueryBundle(sel, args, sort), c); }
+    /* (As Android's since 8.0: every query comes to the provider's one with a Bundle, whose own is the older two; and it can be cancelled, before it and while it runs.) */
+    public final Cursor query(Uri u, String[] proj, Bundle args, android.os.CancellationSignal c) {
+        java.util.Objects.requireNonNull(u, "uri");
+        final ContentProvider p = provider(u);
+        if (p == null) return systemEmpty(u, proj);
+        if (c != null) c.throwIfCanceled();
+        final Cursor found = p.query(u, proj, args, c);
+        if (found != null) found.getCount();                    /* (run now, on this thread, as Android's does) */
+        return found;
+    }
     public final String getType(Uri u) {
         ContentProvider p = provider(u);
-        if (p != null) return p.getType(u);
+        if (p != null && mWrapped != null) return p.getType(u);
+        // (As Android's: of a provider that throws there is no type, and a line in the log.)
+        if (p != null) {
+            try {
+                return p.getType(u);
+            } catch (RuntimeException e) {
+                android.util.Log.w("ContentResolver", "Failed to get type for: " + u + " (" + e.getMessage() + ")");
+                return null;
+            }
+        }
         String path = u.getPath();
         return path == null ? null : java.net.URLConnection.guessContentTypeFromName(path);
     }
     public String[] getStreamTypes(Uri u, String filter) { ContentProvider p = provider(u); return p == null ? null : p.getStreamTypes(u, filter); }
-    public final Uri insert(Uri u, ContentValues v) { ContentProvider p = provider(u); return p == null ? null : p.insert(u, v); }
-    public final Uri insert(Uri u, ContentValues v, Bundle extras) { return insert(u, v); }
-    public final int update(Uri u, ContentValues v, String sel, String[] args) { ContentProvider p = provider(u); return p == null ? 0 : p.update(u, v, sel, args); }
-    public final int delete(Uri u, String sel, String[] args) { ContentProvider p = provider(u); return p == null ? 0 : p.delete(u, sel, args); }
-    public final int bulkInsert(Uri u, ContentValues[] v) { int n = 0; for (ContentValues c : v) if (insert(u, c) != null) n++; return n; }
+    /* (Each to the provider's method with extras, as Android's since 11, whose own is the older one; many at once to its bulkInsert, which providers make one transaction, not to insert for each.) */
+    public final Uri insert(Uri u, ContentValues v) { return insert(u, v, null); }
+    public final Uri insert(Uri u, ContentValues v, Bundle extras) { java.util.Objects.requireNonNull(u, "url"); ContentProvider p = provider(u); return p == null ? null : p.insert(u, v, extras); }
+    public final int update(Uri u, ContentValues v, String sel, String[] args) { return update(u, v, createSqlQueryBundle(sel, args)); }
+    public final int update(Uri u, ContentValues v, Bundle extras) { java.util.Objects.requireNonNull(u, "uri"); ContentProvider p = provider(u); return p == null ? 0 : p.update(u, v, extras); }
+    public final int delete(Uri u, String sel, String[] args) { return delete(u, createSqlQueryBundle(sel, args)); }
+    public final int delete(Uri u, Bundle extras) { java.util.Objects.requireNonNull(u, "url"); ContentProvider p = provider(u); return p == null ? 0 : p.delete(u, extras); }
+    public final int bulkInsert(Uri u, ContentValues[] v) { java.util.Objects.requireNonNull(u, "url"); java.util.Objects.requireNonNull(v, "values"); ContentProvider p = provider(u); return p == null ? 0 : p.bulkInsert(u, v); }
+    public final boolean refresh(Uri u, Bundle extras, android.os.CancellationSignal c) {
+        java.util.Objects.requireNonNull(u, "url");
+        final ContentProvider p = provider(u);
+        if (p == null) return false;
+        if (c != null) c.throwIfCanceled();
+        return p.refresh(u, extras, c);
+    }
     /*
      * A batch of operations, to the provider of the authority, as Android's: it was null whatever the batch, and Viber's
      * reset of its data built it of operations that were null too. An authority no provider here has -- the phone's
@@ -155,7 +193,7 @@ public class ContentResolver {
     public final java.io.OutputStream openOutputStream(Uri u) throws java.io.FileNotFoundException { return openOutputStream(u, "w"); }
     public final java.io.OutputStream openOutputStream(Uri u, String mode) throws java.io.FileNotFoundException {
         String s = u.getScheme();
-        if (SCHEME_FILE.equals(s) || s == null) return new java.io.FileOutputStream(u.getPath(), mode.contains("a"));
+        if (SCHEME_FILE.equals(s) || s == null && u.getPath() != null && u.getPath().startsWith("/")) return new java.io.FileOutputStream(u.getPath(), mode.contains("a"));
         ContentProvider p = provider(u);
         if (p != null) {
             // (Closing the stream closes the descriptor, as Android's AssetFileDescriptor.createOutputStream does: a provider
@@ -217,7 +255,7 @@ public class ContentResolver {
     /* (Android's for another user, which is the one user here: the stubs registered nothing.) */
     public void registerContentObserver(Uri u, boolean descendants, ContentObserver o, int user) { registerContentObserver(u, descendants, o); }
     public void registerContentObserverAsUser(Uri u, boolean descendants, ContentObserver o, android.os.UserHandle user) { registerContentObserver(u, descendants, o); }
-    public final void unregisterContentObserver(ContentObserver o) { synchronized (sObservers) { for (int i = sObservers.size() - 1; i >= 0; i--) if (sObservers.get(i)[2] == o) sObservers.remove(i); } }
+    public final void unregisterContentObserver(ContentObserver o) { java.util.Objects.requireNonNull(o, "observer"); synchronized (sObservers) { for (int i = sObservers.size() - 1; i >= 0; i--) if (sObservers.get(i)[2] == o) sObservers.remove(i); } }
     /*
      * A change told, as Android's ContentService tells it. Its tree of observers has a level for the authority and one for each
      * segment of the path (the scheme is not in it): an observer registered at a changed URI or anywhere below it is told,
@@ -278,9 +316,16 @@ public class ContentResolver {
     public void releasePersistableUriPermission(Uri u, int flags) { megler.UriGrants.release(u, flags); }
     public java.util.List<android.content.UriPermission> getPersistedUriPermissions() { return megler.UriGrants.list(); }
     // Syncs: the app's own sync adapters, run by megler.Syncs (the stubs said sync was off and could not be turned on: Gmail).
-    public static void requestSync(android.accounts.Account a, String authority, Bundle extras) { megler.Syncs.request(a, authority, extras); }
+    public static void requestSync(android.accounts.Account a, String authority, Bundle extras) {
+        if (extras == null) throw new IllegalArgumentException("Must specify extras.");
+        validateSyncExtrasBundle(extras);
+        megler.Syncs.request(a, authority, extras);
+    }
     public static void requestSyncAsUser(android.accounts.Account a, String authority, int user, Bundle extras) { megler.Syncs.request(a, authority, extras); }
-    public static void requestSync(android.content.SyncRequest r) {}
+    public static void requestSync(android.content.SyncRequest r) {
+        if (r.isPeriodic()) megler.Syncs.addPeriodic(r.getAccount(), r.getProvider(), r.getBundle(), r.getSyncRunTime());
+        else megler.Syncs.request(r.getAccount(), r.getProvider(), r.getBundle());
+    }
     public static void setSyncAutomatically(android.accounts.Account a, String authority, boolean sync) { megler.Syncs.setAutomatic(a, authority, sync); }
     public static void setSyncAutomaticallyAsUser(android.accounts.Account a, String authority, boolean sync, int user) { megler.Syncs.setAutomatic(a, authority, sync); }
     public static boolean getSyncAutomatically(android.accounts.Account a, String authority) { return megler.Syncs.automatic(a, authority); }
@@ -298,15 +343,19 @@ public class ContentResolver {
     public static boolean isSyncPendingAsUser(android.accounts.Account a, String authority, int user) { return megler.Syncs.pending(a, authority); }
     public static void cancelSync(android.accounts.Account a, String authority) { megler.Syncs.cancel(a, authority); }
     public static void cancelSyncAsUser(android.accounts.Account a, String authority, int user) { megler.Syncs.cancel(a, authority); }
-    public static void addPeriodicSync(android.accounts.Account a, String authority, Bundle extras, long seconds) { megler.Syncs.addPeriodic(a, authority, extras, seconds); }
+    public static void addPeriodicSync(android.accounts.Account a, String authority, Bundle extras, long seconds) {
+        validateSyncExtrasBundle(extras);
+        if (invalidPeriodicExtras(extras)) throw new IllegalArgumentException("illegal extras were set");
+        megler.Syncs.addPeriodic(a, authority, extras, seconds); }
     public static void removePeriodicSync(android.accounts.Account a, String authority, Bundle extras) { megler.Syncs.removePeriodic(a, authority); }
     public static Object addStatusChangeListener(int mask, android.content.SyncStatusObserver callback) { return megler.Syncs.addListener(mask, callback); }
     public static void removeStatusChangeListener(Object handle) { megler.Syncs.removeListener(handle); }
     public static android.content.SyncAdapterType[] getSyncAdapterTypes() { return megler.Syncs.types(); }
     public static android.content.SyncAdapterType[] getSyncAdapterTypesAsUser(int user) { return megler.Syncs.types(); }
     public void startSync(Uri u, Bundle extras) { requestSync(null, u != null ? u.getAuthority() : null, extras); }
-    public final Uri canonicalize(Uri u) { return u; }
-    public final Uri uncanonicalize(Uri u) { return u; }
+    public final Uri canonicalize(Uri u) { java.util.Objects.requireNonNull(u, "url"); ContentProvider p = provider(u); return p == null ? null : p.canonicalize(u); }
+    public final Uri uncanonicalize(Uri u) { java.util.Objects.requireNonNull(u, "url"); ContentProvider p = provider(u); return p == null ? null : p.uncanonicalize(u); }
+    public final Uri canonicalizeOrElse(Uri u) { final Uri c = canonicalize(u); return c != null ? c : u; }
     /*
      * As Android's: the provider asked for a picture of about that size (openTypedAssetFile with EXTRA_SIZE, a Point: the media
      * provider's thumbnail; any other provider's whole file), decoded subsampled to about that size (the larger of the two
@@ -341,8 +390,132 @@ public class ContentResolver {
     /* Its context's attribution source and tag, as Android's resolver has them from the context that made it. */
     public android.content.AttributionSource getAttributionSource() { return (mContext != null ? mContext : megler.ContextImpl.app()).getAttributionSource(); }
     public java.lang.String getAttributionTag() { return mContext != null ? mContext.getAttributionTag() : null; }
+    public static void cancelSync(android.content.SyncRequest r) {
+        if (r == null) throw new IllegalArgumentException("request cannot be null");
+        if (r.isPeriodic()) megler.Syncs.removePeriodic(r.getAccount(), r.getProvider());
+        megler.Syncs.cancel(r.getAccount(), r.getProvider());
+    }
+    // ---- Android 14's own words: a query's and a sync's arguments, deprecated paths
+    private static final String[] SYNC_ERROR_NAMES = { "already-in-progress", "authentication-error", "io-error", "parse-error", "conflict", "too-many-deletions", "too-many-retries", "internal-error" };
+    public static Bundle createSqlQueryBundle(String selection, String[] selectionArgs) { return createSqlQueryBundle(selection, selectionArgs, null); }
+    public static Bundle createSqlQueryBundle(String selection, String[] selectionArgs, String sortOrder) {
+        if (selection == null && selectionArgs == null && sortOrder == null) return null;
+        final Bundle queryArgs = new Bundle();
+        if (selection != null) queryArgs.putString(QUERY_ARG_SQL_SELECTION, selection);
+        if (selectionArgs != null) queryArgs.putStringArray(QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs);
+        if (sortOrder != null) queryArgs.putString(QUERY_ARG_SQL_SORT_ORDER, sortOrder);
+        return queryArgs;
+    }
+    public static String createSqlSortClause(Bundle queryArgs) {
+        String[] columns = queryArgs.getStringArray(QUERY_ARG_SORT_COLUMNS);
+        if (columns == null || columns.length == 0) {
+            throw new IllegalArgumentException("Can't create sort clause without columns.");
+        }
+
+        String query = android.text.TextUtils.join(", ", columns);
+
+        // Interpret PRIMARY and SECONDARY collation strength as no-case collation based
+        // on their javadoc descriptions.
+        int collation = queryArgs.getInt(
+                ContentResolver.QUERY_ARG_SORT_COLLATION, java.text.Collator.IDENTICAL);
+        if (collation == java.text.Collator.PRIMARY || collation == java.text.Collator.SECONDARY) {
+            query += " COLLATE NOCASE";
+        }
+
+        int sortDir = queryArgs.getInt(QUERY_ARG_SORT_DIRECTION, Integer.MIN_VALUE);
+        if (sortDir != Integer.MIN_VALUE) {
+            switch (sortDir) {
+                case QUERY_SORT_DIRECTION_ASCENDING:
+                    query += " ASC";
+                    break;
+                case QUERY_SORT_DIRECTION_DESCENDING:
+                    query += " DESC";
+                    break;
+                default:
+                    throw new IllegalArgumentException("Unsupported sort direction value."
+                            + " See ContentResolver documentation for details.");
+            }
+        }
+        return query;
+    }
+    public static Bundle includeSqlSelectionArgs(Bundle queryArgs,
+            String selection, String[] selectionArgs) {
+        if (selection != null) {
+            queryArgs.putString(QUERY_ARG_SQL_SELECTION, selection);
+        }
+        if (selectionArgs != null) {
+            queryArgs.putStringArray(QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs);
+        }
+        return queryArgs;
+    }
+    public static java.io.File encodeToFile(Uri uri) {
+        return new java.io.File(translateDeprecatedDataPath(uri));
+    }
+    public static Uri decodeFromFile(java.io.File file) {
+        return translateDeprecatedDataPath(file.getAbsolutePath());
+    }
+    public static Uri translateDeprecatedDataPath(String path) {
+        final String ssp = "//" + path.substring(DEPRECATE_DATA_PREFIX.length());
+        return Uri.parse(new Uri.Builder().scheme(SCHEME_CONTENT)
+                .encodedOpaquePart(ssp).build().toString());
+    }
+    public static String translateDeprecatedDataPath(Uri uri) {
+        return DEPRECATE_DATA_PREFIX + uri.getEncodedSchemeSpecificPart().substring(2);
+    }
+    public static void validateSyncExtrasBundle(Bundle extras) {
+        try {
+            for (String key : extras.keySet()) {
+                Object value = extras.get(key);
+                if (value == null) continue;
+                if (value instanceof Long) continue;
+                if (value instanceof Integer) continue;
+                if (value instanceof Boolean) continue;
+                if (value instanceof Float) continue;
+                if (value instanceof Double) continue;
+                if (value instanceof String) continue;
+                if (value instanceof android.accounts.Account) continue;
+                throw new IllegalArgumentException("unexpected value type: "
+                        + value.getClass().getName());
+            }
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (RuntimeException exc) {
+            throw new IllegalArgumentException("error unparceling Bundle", exc);
+        }
+    }
+    public static boolean invalidPeriodicExtras(Bundle extras) {
+        return extras.getBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, false)
+                || extras.getBoolean(ContentResolver.SYNC_EXTRAS_DO_NOT_RETRY, false)
+                || extras.getBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_BACKOFF, false)
+                || extras.getBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_SETTINGS, false)
+                || extras.getBoolean(ContentResolver.SYNC_EXTRAS_INITIALIZE, false)
+                || extras.getBoolean(ContentResolver.SYNC_EXTRAS_FORCE, false)
+                || extras.getBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, false)
+                || extras.getBoolean(ContentResolver.SYNC_EXTRAS_SCHEDULE_AS_EXPEDITED_JOB, false);
+    }
+    public static String syncErrorToString(int error) {
+        if (error < 1 || error > SYNC_ERROR_NAMES.length) {
+            return String.valueOf(error);
+        }
+        return SYNC_ERROR_NAMES[error - 1];
+    }
+    public static int syncErrorStringToInt(String error) {
+        for (int i = 0, n = SYNC_ERROR_NAMES.length; i < n; i++) {
+            if (SYNC_ERROR_NAMES[i].equals(error)) {
+                return i + 1;
+            }
+        }
+        if (error != null) {
+            try {
+                return Integer.parseInt(error);
+            } catch (NumberFormatException e) {
+                android.util.Log.d("ContentResolver", "error parsing sync error: " + error);
+            }
+        }
+        return 0;
+    }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
-    public static android.content.Intent ACTION_SYNC_CONN_STATUS_CHANGED;
+    public static final android.content.Intent ACTION_SYNC_CONN_STATUS_CHANGED = new Intent("com.android.sync.SYNC_CONN_STATUS_CHANGED");
     public static final int CONTENT_PROVIDER_PUBLISH_TIMEOUT_MILLIS = 0;
     public static final int CONTENT_PROVIDER_READY_TIMEOUT_MILLIS = 0;
     public static final java.lang.String CONTENT_SERVICE_NAME = "content";
@@ -403,12 +576,6 @@ public class ContentResolver {
     public static final int SYNC_OBSERVER_TYPE_PENDING = 2;
     public static final int SYNC_OBSERVER_TYPE_STATUS = 8;
     public static final java.lang.String SYNC_VIRTUAL_EXTRAS_EXEMPTION_FLAG = "v_exemption";
-    public static void cancelSync(android.content.SyncRequest p0) {}
-    public static android.os.Bundle createSqlQueryBundle(java.lang.String p0, java.lang.String[] p1) { return null; }
-    public static android.os.Bundle createSqlQueryBundle(java.lang.String p0, java.lang.String[] p1, java.lang.String p2) { return null; }
-    public static java.lang.String createSqlSortClause(android.os.Bundle p0) { return null; }
-    public static android.net.Uri decodeFromFile(java.io.File p0) { return null; }
-    public static java.io.File encodeToFile(android.net.Uri p0) { return null; }
     public static android.content.SyncInfo getCurrentSync() { return null; }
     public static java.util.List getCurrentSyncs() { return new java.util.ArrayList(); }
     public static java.util.List getCurrentSyncsAsUser(int p0) { return new java.util.ArrayList(); }
@@ -416,33 +583,20 @@ public class ContentResolver {
     public static java.lang.String getSyncAdapterPackageAsUser(java.lang.String p0, java.lang.String p1, int p2) { return null; }
     public static java.lang.String[] getSyncAdapterPackagesForAuthorityAsUser(java.lang.String p0, int p1) { return null; }
     public static boolean hasInvalidScheduleAsEjExtras(android.os.Bundle p0) { return false; }
-    public static android.os.Bundle includeSqlSelectionArgs(android.os.Bundle p0, java.lang.String p1, java.lang.String[] p2) { return null; }
-    public static boolean invalidPeriodicExtras(android.os.Bundle p0) { return false; }
     public static void onDbCorruption(java.lang.String p0, java.lang.String p1, java.lang.Throwable p2) {}
-    public static int syncErrorStringToInt(java.lang.String p0) { return 0; }
-    public static java.lang.String syncErrorToString(int p0) { return null; }
-    public static android.net.Uri translateDeprecatedDataPath(java.lang.String p0) { return null; }
-    public static java.lang.String translateDeprecatedDataPath(android.net.Uri p0) { return null; }
-    public static void validateSyncExtrasBundle(android.os.Bundle p0) {}
-    public static android.content.ContentResolver wrap(android.content.ContentProvider p0) { return null; }
-    public static android.content.ContentResolver wrap(android.content.ContentProviderClient p0) { return null; }
     public void cancelSync(android.net.Uri p0) {}
-    public android.net.Uri canonicalizeOrElse(android.net.Uri p0) { return null; }
     public int checkUriPermission(android.net.Uri p0, int p1, int p2) { return 0; }
-    public int delete(android.net.Uri p0, android.os.Bundle p1) { return 0; }
     public android.os.Bundle getCache(android.net.Uri p0) { return null; }
     public java.util.List getOutgoingPersistedUriPermissions() { return new java.util.ArrayList(); }
     public java.util.List getOutgoingUriPermissions() { return new java.util.ArrayList(); }
-    public java.lang.String getPackageName() { return null; }
-    public int getTargetSdkVersion() { return 0; }
+    public java.lang.String getPackageName() { return (mContext != null ? mContext : megler.ContextImpl.app()).getOpPackageName(); }
+    public int getTargetSdkVersion() { return (mContext != null ? mContext : megler.ContextImpl.app()).getApplicationInfo().targetSdkVersion; }
     public android.graphics.drawable.Drawable getTypeDrawable(java.lang.String p0) { return null; }
     public android.content.ContentResolver.MimeTypeInfo getTypeInfo(java.lang.String p0) { return null; }
     public int getUserId() { return 0; }
     public void putCache(android.net.Uri p0, android.os.Bundle p1) {}
-    public boolean refresh(android.net.Uri p0, android.os.Bundle p1, android.os.CancellationSignal p2) { return false; }
     public int resolveUserId(android.net.Uri p0) { return 0; }
     public void takePersistableUriPermission(java.lang.String p0, android.net.Uri p1, int p2) {}
-    public int update(android.net.Uri p0, android.content.ContentValues p1, android.os.Bundle p2) { return 0; }
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public static final class MimeTypeInfo {

@@ -1046,6 +1046,22 @@ static void tap(int x, int y)
 }
 
 /*
+ * A tap, and another every twenty seconds, four at most, while the line that comes of it is not said: Chromium drops the touches of a page until its renderer is told that the page
+ * was shown (DropInputEventsBeforeFirstPaint), and a user taps again, too. False: nothing came of any.
+ */
+static bool tap_until(int x, int y, const char *line)
+{
+    int n;
+    for (n = 1; n <= 4; n++) {
+        tap(x, y);
+        if (wait_line(line, 0, 20) < 0) continue;
+        if (n > 1) say("  tapped %d times before something came of it", n);
+        return true;
+    }
+    return false;
+}
+
+/*
  * The shell's keyboard, played by the test: what the app asked of it is counted and kept, and the test types by calling
  * what a shell calls (megler_text_commit, megler_text_key, megler_keyboard_closed, megler_keyboard_height). Both of the host's
  * functions are called on the app's main thread.
@@ -1569,7 +1585,7 @@ static MEGLER_CB bool system_uninstall(void *user, const char *package)
 }
 
 /*
- * A microphone that hears a steady ramp, 0, 1, 2 ... in each channel, for as long as it is started: what the data app's
+ * A microphone that hears a steady ramp, 0, 1, 2 ... in each channel, for as long as it is started, a hundredth of a second at a time and by the clock: what the data app's
  * step microphone reads back through AudioRecord. It says what it was asked for (g_mic_heard).
  */
 /* What the command line says after the screen's size: for `app` the steps of its script, for `data` the run it is to be. */
@@ -1583,15 +1599,22 @@ static int g_mic_rate, g_mic_channels;
 
 static MG_HOSTCB void mic_feed(void *arg)
 {
-    int16_t s[320];
+    int16_t s[2 * 1920];
     int16_t next = 0;
-    int i, frames = 160;
+    const int frames = g_mic_rate / 100 < 1 ? 1 : g_mic_rate / 100 > 1920 ? 1920 : g_mic_rate / 100;
+    u64 due = mg_time_monotonic_ns();
+    int i;
     (void)arg;
     while (g_mic_on) {
+        const u64 now = mg_time_monotonic_ns();
+        if (now < due) {
+            mg_sleep_ns(due - now);
+            continue;
+        }
         for (i = 0; i < frames * g_mic_channels; i++) s[i] = (int16_t)(next + i / g_mic_channels);
         next = (int16_t)(next + frames);
         megler_microphone_push(s, frames);
-        mg_sleep_ns(10000000ull);
+        due += 10000000ull;
     }
 }
 
@@ -1773,10 +1796,59 @@ static MEGLER_CB bool system_open_file(void *user, const char *host_path)
     size_t len = 0;
     u8 *data = (u8 *)mg_file_read_all(host_path, &len);
     (void)user;
+    if (data && (strstr(host_path, ".ics") || strstr(host_path, ".vcf"))) {
+        /* (An event or a contact handed on as a file: its lines, but for those that are of this moment.) */
+        char *text = mg_sprintf("%.*s", (int)len, (const char *)data), *line, *end;
+        for (line = text; *line; line = end) {
+            end = strstr(line, "\r\n");
+            if (end) *end = 0, end += 2;
+            else end = line + strlen(line);
+            if (strncmp(line, "UID:", 4) && strncmp(line, "DTSTAMP:", 8)) mg_info("test: a file's line: %s", line);
+        }
+        free(text);
+        free(data);
+        return true;
+    }
     snprintf(g_open_heard + n, sizeof(g_open_heard) - n, "%s %s%s;", name ? name + 1 : host_path,
              data && len == 5 && !memcmp(data, "noted", 5) ? "noted" : data && len > 8 && !memcmp(data + 1, "PNG", 3) ? "a picture" : "something else",
              strstr(host_path, "megler-picked") ? "" : ", itself");
     free(data);
+    return true;
+}
+
+/* What the phone's own apps are asked to open (megler_system_host.open_url), whole: the core's log has a web page's site and the scheme of any other address. The
+   phone has the apps that Windows brings and no other -- and none for its contacts where the pickers app runs, whose contact goes on as a file. */
+static MEGLER_CB void system_open_url(void *user, const char *uri)
+{
+    (void)user;
+    mg_info("test: opened %s", uri);
+}
+/* The battery read anew, as an app asks for what goes into it (megler_system_host.look_at_battery): 3 mA more go out of it each time, where it is measured. */
+static MEGLER_CB void system_look_at_battery(void *user)
+{
+    mg_battery b;
+    (void)user;
+    mg_battery_read(&b);
+    if (!b.has_current) return;
+    b.current_ua -= 3000;
+    mg_battery_set(&b);
+}
+static MEGLER_CB bool system_can_open(void *user, const char *uri)
+{
+    static const char *const has[] = { "ms-people:", "ms-clock:", "ms-photos:", "ms-settings", "outlookcal:", "calculator:", "bingmaps:", "mswindowsmusic:", "msnweather:" };
+    int i;
+    (void)user;
+    for (i = g_pickers_app ? 1 : 0; i < (int)MG_COUNT(has); i++)
+        if (!strncmp(uri, has[i], strlen(has[i]))) return true;
+    return false;
+}
+/* And its calendar's page for a new event (megler_system_host.add_event); there is none for the pickers app. */
+static MEGLER_CB bool system_add_event(void *user, const megler_event *e)
+{
+    (void)user;
+    if (g_pickers_app) return false;
+    mg_info("test: an event: %s, at %s, %s, %lld to %lld%s, %s", e->title ? e->title : "-", e->place ? e->place : "-", e->notes ? e->notes : "-", (long long)e->begin,
+            (long long)e->end, e->all_day ? ", whole days" : "", e->rule ? e->rule : "once");
     return true;
 }
 
@@ -2704,6 +2776,10 @@ static bool start(const char *apk, const char *android_root)
     cfg.notifications.show = notices_show;
     cfg.notifications.hide = notices_hide;
     g_nnotices = 0;
+    cfg.system.open_url = system_open_url;
+    cfg.system.can_open = system_can_open;
+    cfg.system.look_at_battery = system_look_at_battery;
+    cfg.system.add_event = system_add_event;
     cfg.system.install_apk = system_install;
     /* (The data app's second run has a shell that takes no folder, as Megler's was up to 0.1.0.971 and other shells are.) */
     cfg.system.install_folder = g_data_app && !(g_script_count && !strcmp(g_script[0], "run:2")) ? system_install_folder : NULL;
@@ -2812,8 +2888,8 @@ static bool start(const char *apk, const char *android_root)
         if (g_data_app) {
             CHECK(report && strstr(report, "\"permissions\":[\"android.permission.RECEIVE_SMS\",\"android.permission.READ_SMS\",\"android.permission.READ_PHONE_STATE\","
                                            "\"android.permission.READ_CALL_LOG\",\"android.permission.READ_EXTERNAL_STORAGE\",\"android.permission.WRITE_EXTERNAL_STORAGE\","
-                                           "\"android.permission.CAMERA\",\"android.permission.RECORD_AUDIO\",\"android.permission.READ_CONTACTS\",\"android.permission.VIBRATE\"],"
-                                           "\"permissionMaxSdk\":[0,0,0,0,0,28,0,0,0,0],\"smsRetriever\":true"));
+                                           "\"android.permission.CAMERA\",\"android.permission.RECORD_AUDIO\",\"android.permission.MODIFY_AUDIO_SETTINGS\",\"android.permission.READ_CONTACTS\",\"android.permission.VIBRATE\"],"
+                                           "\"permissionMaxSdk\":[0,0,0,0,0,28,0,0,0,0,0],\"smsRetriever\":true"));
             CHECK(report && !strstr(report, "smsRetrieverInCode"));
             if (report) {
                 /* (The names as the shell reads them, for megler_appx_capabilities: the messages, the call history, the camera and the libraries.) */
@@ -3406,7 +3482,7 @@ static int run_hello(void)
        a mobile, its photo as a file and as a stream, and deletes: the app's marks the raw contact deleted and takes its contact away, the adapter's takes the raw contact. (Viber's and
        WhatsApp's sync adapters ended at once with a database error: no provider.) */
     CHECK(wait_line("I/HelloTest: contacts client=true batch=4 name=John Smith alt=Smith, John phone=1 lookup=true phonelookup=1 dirty=1 synced=0 entity=3 "
-                    "syncstate=true label=Mobile deleted=1 contacts=0 left=0 photo=4,4", 0, 120) >= 0);
+                    "syncstate=true label=Mobile deleted=1 contacts=0 left=0 photo=4,4 numbers=2,1", 0, 120) >= 0);
 #endif
     /* A row of no fixed width shares what its weighted, widthless children asked for equally among them, as Android does for an app written for Android 7 or later. */
     CHECK(find_line("I/HelloTest: row unlimited=140:70+70 exact=200:100+100", 0) >= 0);
@@ -5950,8 +6026,11 @@ void mg_tests_java_set_script(int count, char **steps)
  * says how each step went. It is run twice by the script, the second time on the data folder the first left: the
  * script names the run it expects ("run:2") and the app says which run its own database makes it.
  */
-/* A battery nobody would take for the default: 37 of 100 and going down, off the charger, 3.712 V, 30.1 degrees. */
-static const mg_battery k_battery_run2 = { 37, 100, 3, 0, 2, 3712, 301, true, "Li-poly" };
+/*
+ * A battery nobody would take for the default: 37 of 100 and going down, off the charger, 3.712 V, 30.1 degrees; and measured: 250 mA go out of it, 1105 mAh are
+ * in it of the 2900 it holds today, it held 3000 new (the step "battery-measured").
+ */
+static const mg_battery k_battery_run2 = { 37, 100, 3, 0, 2, 3712, 301, true, "Li-poly", true, -250000, 1105000, 2900000, 3000000, 4199 };
 
 /*
  * The copies the first run inflated into the data folder's dex (its APK's deflated DEX, dvm/mg_dvm_apk.c) damaged in the
@@ -5995,15 +6074,18 @@ static int damage_dex_copies(void)
 /*
  * The battery changing under the app, as the shell reports it (megler_set_battery). The app has a receiver registered for the
  * battery's broadcasts, which has heard the battery once already, when it was registered. It must hear each change once, on the
- * main thread: not the same battery reported again, not a voltage or a temperature that changed alone; and that the charger was
- * connected or taken away when it was, before the battery's own news, which is Android's order. `on_battery`: the app was
- * started on its battery (the second run), so that the first change here is also a charger connected.
+ * main thread: not the same battery reported again, not a voltage, a temperature or a current that changed alone; and that the
+ * charger was connected or taken away when it was, before the battery's own news, which is Android's order. What is in it, which
+ * the phone counts by the second, is news of its own ten seconds after the last. `on_battery`: the app was started on its battery
+ * (the second run), so that the first change here is also a charger connected.
  */
 static void battery_changes(bool on_battery)
 {
     static const megler_battery charging = { 80, 2, 2, 0, INT_MIN, true }, discharging = { 79, 3, 0, 3900, 312, true }, warmer = { 79, 3, 0, 3890, 320, true },
-                              lower = { 78, 3, 0, 3890, 320, true };
+                              lower = { 78, 3, 0, 3890, 320, true }, counted = { 78, 3, 0, 3890, 320, true, true, -1000, 7600, 0, 0 },
+                              low = { 14, 3, 0, 3500, 320, true, true, -1200, 1368, 0, 0 }, okay = { 21, 3, 0, 3580, 320, true, true, -900, 2052, 0, 0 };
     int heard, power;
+    u64 lower_at;
     CHECK(wait_line("I/DataTest: battery-heard 1 ", 0, 30) >= 0);
     /* The job of the step "job-conditions", which needs a charger: it runs where the app was started on one, and waits where it was not. */
     if (on_battery) CHECK(find_line("I/Megler: job 48 (.Main$Work) waits for a charger", 0) >= 0 && find_line("I/DataTest: job 48 run=", 0) < 0);
@@ -6025,8 +6107,24 @@ static void battery_changes(bool on_battery)
     megler_set_battery(&warmer);
     megler_set_battery(&lower);
     CHECK(wait_line("I/DataTest: battery-heard 4 level=78/100 status=3 plugged=0 health=2 voltage=3890 temperature=320 present=true technology=Li-ion", 0, 30) >= 0);
-    /* Four in all, the first being the one every receiver gets when it registers, and nothing came anywhere but on the main thread. */
-    CHECK(count_lines("I/DataTest: battery-heard ") == 4 && count_lines("I/DataTest: power-heard ") == (on_battery ? 2 : 1) && count_lines("OFF THE MAIN THREAD") == 0);
+    lower_at = mg_time_monotonic_ns();
+    /* What is in it, 7600 mWh, that is 2000 mAh, alone: ten seconds after the last. (The other lines have no such number: Windows did not say it then.) */
+    megler_set_battery(&counted);
+    CHECK(wait_line("I/DataTest: battery-heard 5 level=78/100 status=3 plugged=0 health=2 voltage=3890 temperature=320 present=true technology=Li-ion charge=2000000", 0, 40) >= 0);
+    CHECK(mg_time_monotonic_ns() - lower_at > 8000000000ull);
+    /* Low, and all right again: said of it once each, before the battery's own news. */
+    megler_set_battery(&low);
+    heard = wait_line("I/DataTest: battery-heard 6 level=14/100 status=3 plugged=0 health=2 voltage=3500 temperature=320 present=true technology=Li-ion charge=360000", 0, 30);
+    power = find_line("I/DataTest: power-heard android.intent.action.BATTERY_LOW", 0);
+    CHECK(heard >= 0 && power >= 0 && power < heard);
+    megler_set_battery(&okay);
+    heard = wait_line("I/DataTest: battery-heard 7 level=21/100 status=3 plugged=0 health=2 voltage=3580 temperature=320 present=true technology=Li-ion charge=540000", 0, 30);
+    power = find_line("I/DataTest: power-heard android.intent.action.BATTERY_OKAY", 0);
+    CHECK(heard >= 0 && power >= 0 && power < heard);
+    /* That it charges is said where it began to, and that it no longer does. */
+    CHECK((find_line("I/DataTest: power-heard android.os.action.CHARGING", 0) >= 0) == on_battery && find_line("I/DataTest: power-heard android.os.action.DISCHARGING", 0) >= 0);
+    /* Seven in all, the first being the one every receiver gets when it registers, and nothing came anywhere but on the main thread. */
+    CHECK(count_lines("I/DataTest: battery-heard ") == 7 && count_lines("I/DataTest: power-heard ") == (on_battery ? 6 : 4) && count_lines("OFF THE MAIN THREAD") == 0);
 }
 
 /*
@@ -6395,6 +6493,55 @@ static void media_session_keys(void)
 }
 
 /*
+ * What the data app asked of the phone's own apps (its step asks-phone, megler.WindowsApps): each address whole, in this order, as the shell is to open it -- a
+ * letter with whom it is to, what about and its text out of the intent's extras, what its link says itself before those; a call; a message with its text; a
+ * contact, by its extras and by its rows; a search, in the browser; a page of the settings; the clock; the mail app and the calculator by their categories -- and
+ * the two events for the calendar. The core's log has none of it but the schemes.
+ */
+static void asks_phone(void)
+{
+    static const char *const opened[] = {
+        "mailto:help@megler.example,b%20c@megler.example?cc=one@megler.example&subject=%C3%9Cber%20%26%20under&body=line%0D%0A%D1%82%D0%B5%D0%BA%D1%81%D1%82%3F",
+        "mailto:a@megler.example?subject=Own&body=x%20y",
+        "mailto:a@megler.example?bcc=b@megler.example",
+        "tel:+123456",
+        "tel:+12(34)5%23",
+        "tel:",
+        "sms:+123,+456?body=hi%20%26%20by",
+        "sms:+789?body=old",
+        "ms-people:savetocontact?PhoneNumber=%2B123&ContactName=Ann%20B",
+        "ms-people:savetocontact?PhoneNumber=%2B77&Email=c%40megler.example&ContactName=C",
+        "https://www.google.com/search?q=a%20b",
+        "https://megler.example/x",
+        "ms-settings:network-wifi",
+        "ms-settings:network-status",
+        "ms-clock:",
+        "mailto:",
+        "calculator:" };
+    char text[400];
+    int at = find_line("I/DataTest: intents-and-filters", 0), i, from = 0;
+    /* (The step's own part of the log: what other steps open is not looked at.) */
+    from = find_line("startActivity android.intent.action.SENDTO -> Windows, mailto:", 0);
+    if (from < 0 || at < 0) {
+        CHECK(from >= 0 && at >= 0);
+        return;
+    }
+    for (i = 0; i < (int)MG_COUNT(opened); i++) {
+        snprintf(text, sizeof(text), "test: opened %s", opened[i]);
+        from = find_line("test: opened ", i ? from + 1 : from);
+        if (from < 0 || !strstr(line_at(from), text) || strlen(strstr(line_at(from), text)) != strlen(text)) say("  opened %d: %s", i, from < 0 ? "nothing" : line_at(from));
+        CHECK(from >= 0 && strstr(line_at(from), text) && strlen(strstr(line_at(from), text)) == strlen(text));
+        if (from < 0) return;
+    }
+    CHECK(from < at);
+    CHECK(wait_line("test: an event: Tea, at Home, -, 1800000000000 to 1800003600000, FREQ=WEEKLY;COUNT=3", 0, 30) >= 0);
+    CHECK(wait_line("test: an event: Trip, at -, -, 1799971200000 to 1800057600000, whole days, once", 0, 30) >= 0);
+    CHECK(find_line("java: the phone has no app for nobodys:", 0) >= 0);
+    CHECK(find_line("startActivity Intent { act=android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS }: a screen of the system's that is not here", 0) >= 0);
+    CHECK(find_line("java: the app opens mailto:a", 0) < 0 && find_line("java: the app opens sms:+", 0) < 0);
+}
+
+/*
  * Where the data app's links went (its steps "link-...", megler.Resolver): its own sign-in page on a site its filter is not
  * verified for, to Windows' browser and not to itself, the log saying the link's scheme and host and not its code; a web link
  * to the browser the user chose; geo: to the app chosen "Always"; "Open with" shown with this app and the maps app, and
@@ -6407,11 +6554,12 @@ static void links_requests(void)
     int tries;
     CHECK(wait_line("I/Megler: links: https://github.example -> Windows' browser: the browser: ", 0, 30) >= 0);
     CHECK(find_line("is not approved for github.example (not verified, not allowed in its settings)", 0) >= 0);
-    CHECK(wait_line("java: the app opens https://github.example/login/device?user_code=AB-CD", 0, 30) >= 0);
+    CHECK(wait_line("test: opened https://github.example/login/device?user_code=AB-CD", 0, 30) >= 0);
+    CHECK(find_line("java: the app opens https://github.example", 0) >= 0 && find_line("java: the app opens https://github.example/", 0) < 0);
     CHECK(find_line("links: https://github.example/login", 0) < 0 && find_line("I/DataTest: linked ", 0) < 0);
     CHECK(wait_line("I/Megler: links: https://example.net -> com.example.browser/Main: the browser", 0, 30) >= 0);
     CHECK(wait_line("I/Megler: links: geo: -> com.example.maps/Main: the user's \"Always\" for android.intent.action.VIEW|geo|", 0, 30) >= 0);
-    CHECK(wait_line("I/Megler: links: geo: -> Open with: this app's megler.test.data/Main$Linked, com.example.maps/Main (2 activities take it)", 0, 30) >= 0);
+    CHECK(wait_line("I/Megler: links: geo: -> Open with: this app's megler.test.data/Main$Linked, com.example.maps/Main, Windows' own apps (2 activities take it, and Windows)", 0, 30) >= 0);
     CHECK(wait_line("I/Megler: links: geo: -> Open with was closed, nothing opened", 0, 30) >= 0);
     CHECK(wait_line("I/Megler: links: https://maps.example.org -> Windows' browser: the browser: Example Maps is not approved for maps.example.org", 0, 60) >= 0);
     for (tries = 0; tries < 150; tries++) {
@@ -6574,7 +6722,7 @@ static int run_data(void)
                                             seen as the storage permission lets it -- the first run only what it saved itself --,
                                             queried with the app's SQL, read, thumbnailed, watched, scanned and deleted. */
                                          "media-save", "media-gated", "media-query", "media-bundle", "media-read", "media-thumbnails",
-                                         "media-observer", "media-scanner", "media-delete",
+                                         "media-observer", "media-scanner", "media-delete", "media-songs",
                                          "permissions", "download",
                                          /* And a folder moved out of a folder of the phone's own, as Files by Google moves one out of DCIM: the
                                             rename refused, each file copied and checked by its AssetFileDescriptor's length. */
@@ -6596,7 +6744,7 @@ static int run_data(void)
                                             of a TestCase's class run. And the phone's network as ConnectivityManager tells it while
                                             the shell says nothing (the Internet over Wi-Fi, not metered; a request for a cellular
                                             network unavailable at once); what it does when the network changes is network_changes'. */
-                                         "battery", "connectivity", "network-state", "network-request-unsatisfied", "dns-servers", "network-handle", "system-libs", "apache-http-legacy", "apache-http-client", "junit-assert", "junit-messages", "junit-test-case", "preloaded-drawables", "location", "sensors", "timezone", "locale", "phone-number", "tls", "tls-loopback", "tls-https",
+                                         "battery", "battery-measured", "connectivity", "network-state", "network-request-unsatisfied", "dns-servers", "network-handle", "network-classes", "network-errors", "local-sockets", "dns-resolver", "system-libs", "apache-http-legacy", "apache-http-client", "junit-assert", "junit-messages", "junit-test-case", "preloaded-drawables", "location", "sensors", "timezone", "locale", "phone-number", "tls", "tls-loopback", "tls-https",
                                          "network-trust", "network-trust-domains", "network-trust-pins", "network-trust-user", "keystore", "keystore-strongbox-spec", "keystore-certificates", "keystore-oaep", "keystore-key-info", "integrity-profile", "integrity-callbacks", "keybox-attestation", "keystore-foreign-key", "keystore-hosted", "keystore-tink", "keystore-tink-hosted", "path-op", "text-path", "base64-streams", "piped-streams", "trace-bytes", "codecs", "codec-limits",
                                          /* And what Android's WebView asks of the platform before it shows a page, each answered as Android
                                             answers it: the app's id within its user (UserHandle.getAppId), whether cleartext HTTP is
@@ -6630,7 +6778,7 @@ static int run_data(void)
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "typed-object", "parcel-descriptors", "asset-streams", "provider-streams", "cursor-window-parcel", "bitmap-heap-buffer", "notification-parcel", "pfd-pipe",
                                          /* (receiver-made-late: a manifest's receiver made as its broadcast is given to it, on the main thread: Facebook Lite's second start.) */
-                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "receiver-made-late", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "recording-refused", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "attribute-by-number", "cut-table-language", "value-cookies", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-families", "locale-kept", "font-of-apk", "typeface-path", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "runtime-library-file", "shared-memory", "bundle-stream", "never-null", "own-renderer", "view-told", "view-told-plain", "view-told-bubble", "transition-groups", "fit-system-windows", "own-strength", "animated-pictures", "movie", "pdf-pages", "pdfium", "sound-effects", "apk-optimization",
+                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "receiver-made-late", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "microphone-muted", "microphone-numbered", "recording-refused", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "attribute-by-number", "cut-table-language", "value-cookies", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-families", "locale-kept", "font-of-apk", "typeface-path", "device-provisioned", "global-switches", "settings-by-address", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "runtime-library-file", "shared-memory", "bundle-stream", "never-null", "own-renderer", "view-told", "view-told-plain", "view-told-bubble", "transition-groups", "fit-system-windows", "own-strength", "animated-pictures", "shaders-and-points", "photo-turned", "picture-by-descriptor", "provider-by-bundle", "asks-phone", "intents-and-filters", "constants-given", "own-fonts-family", "own-fonts-axes", "own-fonts-views", "own-fonts-mapped", "fonts-of-a-provider", "movie", "pdf-pages", "pdfium", "sound-effects", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -6890,7 +7038,7 @@ static int run_data(void)
                                             the controller, a remote session's volume through its VolumeProvider, a Rating. */
                                          "session-token", "session-controller", "session-controller-callback", "session-controller-command",
                                          "session-remote-volume", "rating",
-                                         "audio-track", "audio-track-notifications", "audio-track-heard", "audio-track-paused", "audio-track-stop", "playback-params", "media-player", "media-player-ogg", "media-player-closed-fd", "sound-pool",
+                                         "audio-track", "audio-track-notifications", "audio-track-heard", "audio-track-paused", "audio-track-stop", "playback-params", "media-player", "media-player-ogg", "media-player-closed-fd", "sound-pool", "sound-pool-streams", "sound-ahead", "sound-kept", "sound-shaped", "sound-now",
                                          /* And TextToSpeech with Megler's engine on the stand-in's voices (mg_speech_standin.c): its
                                             package and service listed, its voices' check; the rest says "tts-done" (below). */
                                          "text-to-speech",
@@ -7204,13 +7352,15 @@ static int run_data(void)
     /* Android's "free up space" (the step manage-storage: StorageManager.ACTION_MANAGE_STORAGE) opened Megler's page of what
        can go, where Android's Settings' Storage ended on an ActivityNotFoundException (report #278); and so did the older name of it,
        MANAGE_PACKAGE_STORAGE, which Play Store has. */
-    CHECK(count_lines("-> Megler's page of what can be freed (megler:storage)") >= 2);
+    CHECK(count_lines("startActivity android.os.storage.action.MANAGE_STORAGE -> Windows, megler:storage") == 1);
+    CHECK(count_lines("startActivity android.intent.action.MANAGE_PACKAGE_STORAGE -> Windows, megler:storage") == 1);
     /* Play Store's row of the apps not used for long names Google's permission controller (the step permission-screens): said not to be here. */
     CHECK(find_line("com.android.permissioncontroller.permission.ui.ManagePermissionsActivity }: a screen of the system's that is not here", 0) >= 0);
     /* And which app may have what, by the shell's own pages where it opens them (BlackBerry 10's; the flag shell-pages): its list of the apps, and one app's settings. */
     CHECK((find_line("java: the app opens megler:permissions/megler.test.data", 0) >= 0) == mg_flag("shell-pages"));
     CHECK(count_lines("java: the app opens megler:permissions") == (mg_flag("shell-pages") ? 2 : 0));
     CHECK(find_line("java: the app opens megler:storage", 0) >= 0);
+    asks_phone();
     /* android.test.base was put on its class path before its code, as for an app made for Android 10 or before (mg_java.c). */
     CHECK(count_lines("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code") == 1);
     /*
@@ -7576,9 +7726,9 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: account-removed-broadcast ok removed=removed by run ", 0, 30) >= 0);
     /* The stub the step "stub-said" called: its first call said, with the app's method that called it (megler-stubs.txt). */
     if (!mg_artvm_routed())
-        CHECK(find_line("api: android/app/Fragment.getEnterTransition()Landroid/transition/Transition; is a stub here (its signature alone), first called from megler/test/data/Main", 0) >= 0);
+        CHECK(find_line("api: android/app/Activity.getContentScene()Landroid/transition/Scene; is a stub here (its signature alone), first called from megler/test/data/Main", 0) >= 0);
     else   /* (ART's are said with the ten seconds' lines, several on one: tools/android9-art/patch-art.py, stubsaid.) */
-        CHECK(wait_line("android.app.Fragment.getEnterTransition() <- megler.test.data.Main", 0, 30) >= 0 && find_line("of the framework's signatures called so far, each said once with who called it first", 0) >= 0);
+        CHECK(wait_line("android.app.Activity.getContentScene() <- megler.test.data.Main", 0, 30) >= 0 && find_line("of the framework's signatures called so far, each said once with who called it first", 0) >= 0);
     /* The sync the step "sync" asked for: on the adapter's own thread, with the provider's client, the account syncable. */
     CHECK(wait_line("I/DataTest: sync-performed ok thread=SyncAdapterThread-", 0, 30) >= 0);
     /* The sound the step "audio-track" and those after it started: each MediaPlayer played to its end, the SoundPool's sound played once loaded. */
@@ -7739,6 +7889,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: covered-screen ok", 0, 90) >= 0);
     /* What an activity is told of its stages, one made again on the way with its state saved (Heed.Stages). */
     CHECK(wait_line("I/DataTest: activity-stages ok", 0, 90) >= 0);
+    /* And what it asks for in its onCreate, which nobody need be asked about, is answered once it has been laid out, as from Android's dialog. */
+    CHECK(wait_line("I/DataTest: permission-answered ok", 0, 10) >= 0);
     /* The flags of the system UI: those of all the window's views that are seen, given before the window is there too, and who is told of them (Heed.systemUi). */
     CHECK(wait_line("I/DataTest: system-ui-flags ok", 0, 90) >= 0);
     /* The sound's focus among an app's own players; and what Android tells one at once as it begins to listen: the heat, the bars, a key, the phone (Heed.focus, first). */
@@ -7758,7 +7910,7 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: old-player ok", 0, 90) >= 0);
     notifications_shown(run);
     /* And the battery an app reads is the core's (mg_battery_read): a full one on mains when nothing was set, in the second run the one set before it. */
-    CHECK(find_line(run == 2 && want == 2 ? "I/DataTest: battery is level=37/100 status=3 plugged=0 health=2 voltage=3712 temperature=301 present=true technology=Li-poly capacity=37 charging=false"
+    CHECK(find_line(run == 2 && want == 2 ? "I/DataTest: battery is level=37/100 status=3 plugged=0 health=2 voltage=3712 temperature=301 present=true technology=Li-poly charge=1105000 capacity=37 charging=false"
                                            : "I/DataTest: battery is level=100/100 status=5 plugged=1 health=2 voltage=4200 temperature=250 present=true technology=Li-ion capacity=100 charging=true",
                     0) >= 0);
     battery_changes(run == 2 && want == 2);
@@ -8882,7 +9034,9 @@ static int run_actions(void)
         "text-long-press", "text-release", "wants picture text", "text-copy", "text-insert", "text-insert-release", "text-paste", "text-all-press",
         "text-all-release", "text-all", "text-tap-ends", "text-custom", "text-custom-release", "text-custom-click", "wants back", "text-back",
         "text-refused", "text-refused-release", "drag-stage", "drag-begins", "drag-over", "drag-out", "wants picture drag", "drag-drop", "drag-again", "drag-back",
-        "drag-to-text", "drag-text-drop", "drag-word", "drag-word-released", "drag-word-up", "drag-word-down", "menu-added", "menu-click", "menu-own-listener", "menu-retitled", "menu-hidden", "visible-part", "visible-none", "quick-taps", "wants tap", "slow-press",
+        "drag-to-text", "drag-text-drop", "drag-word", "drag-word-released", "drag-word-up", "drag-word-down", "menu-added", "menu-click", "menu-own-listener", "menu-retitled", "menu-hidden", "visible-part", "visible-none",
+        "search-described", "search-remembered", "search-view", "search-suggests", "wants picture suggestions", "search-chosen", "search-dialog", "wants picture search",
+        "search-dialog-sent", "dialog-shown", "dialog-kept", "fragments-kept", "keys-sent", "dialog-screen-touched", "quick-taps", "wants tap", "slow-press", "screen-asked-for",
     };
     char text[160];
     int at = -1, i, own = 0;
@@ -8927,7 +9081,8 @@ static int run_pickers(void)
     static const char *const steps[] = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
                                          "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
                                          "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
-                                         "open-alone", "open-chosen", "open-shared", "open-gone", "print", "wallpaper", "set-as" };
+                                         "open-alone", "open-chosen", "open-shared", "open-gone", "print", "wallpaper", "set-as",
+                                         "event-file", "contact-file", "downloads" };
     static const char heard[] = "0 image/* o0 s1 d0 q-1;0 image/*,application/pdf m0 s0 d0 q-1;0 image/* m5 s1 d0 q-1;0 image/* o0 s1 d0 q-1;"
                                 "0 */* o0 s0 d0 q-1;0 application/pdf o0 s0 d0 q-1;1 image/jpeg o0 s1 d0 q-1;1 image/jpeg o0 s1 d0 q-1;"
                                 "2 video/mp4 o0 s2 d15 q0;0 image/* m0 s1 d0 q-1;0 image/jpeg o0 s1 d0 q-1;3  o0 s0 d0 q-1 iDocuments;"
@@ -8952,7 +9107,9 @@ static int run_pickers(void)
     /* A file of the app's shown by Windows' app of its kind: where no Android app shows it, at once; where one does, asked about. A copy under the file's own name, but
        for one of the shared storage; and one that is not there is said so, no more. */
     say("  and to open: %s", g_open_heard);
-    CHECK(!strcmp(g_open_heard, "photo-out.jpg a picture;photo.png a picture;kept.txt noted, itself;"));
+    CHECK(!strcmp(g_open_heard, "photo-out.jpg a picture;photo.png a picture;kept.txt noted, itself;kept.txt noted, itself;"));
+    /* (The second time out of the list of the phone's downloads, where it is the last that came.) */
+    CHECK(find_line("I/PickersTest: downloads: Downloads: kept.txt|", 0) >= 0 && find_line("|a-before.txt|", 0) >= 0);
     CHECK(find_line("I/PickersTest: asked with: Taker|Windows apps|Photos, documents and others|", 0) >= 0);
     CHECK(find_line("links: file:// (text/plain) -> Windows' own apps: no Android app takes it", 0) >= 0);
     CHECK(find_line("I/MeglerOpenFile: a file of content://megler.test.pickers.files, image/jpeg: it could not be read", 0) >= 0);
@@ -8961,6 +9118,24 @@ static int run_pickers(void)
     say("  and for the background: %s", g_paper_heard);
     CHECK(!strcmp(g_paper_heard, "3 png;2 png;1 png;2 png;"));
     CHECK(find_line("I/PickersTest: which screen: Home screen|Lock screen|Home and lock screens|", 0) >= 0);
+    /* An event for the calendar and a contact, where the phone has no page of its own for either: a calendar's file and a card, each line of it (folded where it is long, a
+       letter never cut; a comma and a semicolon of the text written out). */
+    {
+        static const char *const lines[] = { "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Megler//Android app//EN", "BEGIN:VEVENT", "DTSTART:20270115T080000Z", "DTEND:20270115T090000Z",
+                                             "SUMMARY:Tea\\, and more\\; \xD1\x87\xD0\xB0\xD0\xB9",
+                                             "DESCRIPTION:one\\ntwo \xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6",
+                                             " \xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6\xD0\xB6", "RRULE:FREQ=MONTHLY;BYDAY=2TU", "END:VEVENT",
+                                             "END:VCALENDAR", "BEGIN:VCARD", "VERSION:3.0", "FN:Ann\\, B", "N:Ann\\, B", "TEL:+123", "EMAIL:a@megler.example", "END:VCARD" };
+        int from = -1;
+        for (i = 0; i < (int)MG_COUNT(lines); i++) {
+            const char *got = NULL;
+            from = find_line("test: a file's line: ", from + 1);
+            if (from >= 0) got = strstr(line_at(from), "line: ") + 6;
+            if (!got || strcmp(got, lines[i])) say("  line %d of the files: \"%s\", not \"%s\"", i, got ? got : "none", lines[i]);
+            CHECK(got && !strcmp(got, lines[i]));
+            if (!got) break;
+        }
+    }
     /* The first: asked, the window hidden by its picker (onStop) and the screen turned meanwhile, answered; once the window is
        back the activity that asked is made again for the turn, and the result is the new one's, after its onStart and before
        its onResume, as Android hands a relaunched activity its pending result. */
@@ -9374,6 +9549,7 @@ static int run_procs(void)
     snprintf(line, sizeof(line), "I/ProcsTest: %s bound .Exiting", far ? "far" : "main");
     CHECK(wait_line(line, third, 60) > third);
     CHECK(wait_line("I/ProcsTest: exiting-service started in megler.test.procs:exiting exit=true", third, 60) > third);
+    CHECK(wait_line("I/ProcsTest: exiting-service there still", third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected .Exiting", far ? "far" : "main");
     CHECK(wait_line(line, third, 60) > third);
     CHECK(wait_line("I/ProcsTest: handler of megler.test.procs:exiting told of Coroutine in megler.test.procs:exiting: procs: handed over on purpose", third, 60) > third);
@@ -10368,8 +10544,8 @@ static int run_webview(void)
      */
     if (sizeof(void *) == 4)
         CHECK(find_line("I/Megler: the WebView's command line has --force-gpu-mem-available-mb=64 --force-gpu-mem-discardable-limit-mb=32", 0) >= 0);
-    else if (!mg_flag("egl-level-9_3"))
-        CHECK(find_line("I/Megler: the WebView's command line has", 0) < 0);
+    else
+        CHECK(find_line("--force-gpu-mem-available-mb=", 0) < 0);
     /* (And at Direct3D's level 9_3 no page is offered textures of depth, which nothing reads there.) */
     if (mg_flag("egl-level-9_3")) CHECK(find_line(" --disable-gl-extensions=GL_ANGLE_depth_texture,GL_OES_depth_texture", 0) >= 0);
     /*
@@ -10561,7 +10737,7 @@ static int run_webview(void)
     line = wait_line("I/WebViewTest: file-at ", 0, 300);
     CHECK(line >= 0 && sscanf(strstr(line_at(line), "file-at ") + 8, "%d,%d", &x, &y) == 2);
     CHECK(line >= 0 && strstr(line_at(line), "chrome-client=null"));
-    if (line >= 0) tap(x, y);
+    if (line >= 0) CHECK(tap_until(x, y, " (a WebView's file input of image/*) asked of the shell"));
     CHECK(wait_line("I/WebViewTest: file-input ok photo.png image/png ", 0, 300) >= 0);
     /* (Whatever the request's number is: a data folder kept from an earlier start goes on counting.) */
     CHECK(find_line(" (a WebView's file input of image/*): the page's file input has 1 file (.png)", 0) >= 0);
@@ -10783,7 +10959,8 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         free(flag);
     }
     /* The data app's second run is on another battery than the one the core has when nobody has said: what the app then reads is what was set here. */
-    if (!strcmp(which, "data") && g_script_count && !strcmp(g_script[0], "run:2")) mg_battery_set(&k_battery_run2);
+    if ((!strcmp(which, "data") && g_script_count && !strcmp(g_script[0], "run:2")) || getenv("MG_JAVA_BATTERY"))      /* (or for a look at an app that shows it) */
+        mg_battery_set(&k_battery_run2);
     /* And with its cache to be cleared as it starts, as Megler's app page asks for it (megler_ask_clear_cache): its step cache-cleared
        finds what the first run left in its cache folders gone, and its other files there. */
     if (!strcmp(which, "data") && g_script_count && !strcmp(g_script[0], "run:2")) {
@@ -10960,10 +11137,10 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     }
     /* An app that shows pictures and composes no OpenGL frames has them shown from its canvas (megler_gfx_host.present). */
     if (W.pictures > 0 && count_lines("java: the app draws with EGL on a view") == 0) CHECK(W.from_canvas > 0);
-    /* (In the webview app's run "tab" the bar over the page is drawn alone while Chromium has a newer page than the window shows; the check draws that one, and its own frame comes next.) */
+    /* (In the webview app's run "tab" the bar over the page, or a part of it, is drawn alone while Chromium has a newer page than the window shows; the check draws that one, and its own frame comes next.) */
     if (!g_any_app)
         CHECK(count_lines("a frame drawn in part missed") ==
-              (g_webview_app && g_script_count && !strcmp(g_script[0], "tab") ? count_lines(" pixels, in 0,55-480,800 (the part drawn was [0,5") : 0));
+              (g_webview_app && g_script_count && !strcmp(g_script[0], "tab") ? count_lines("][480,55])") : 0));
     /* Every object the core keeps in C is known to the collector (mg_dvm_add_root's table has room for all). */
     CHECK(count_lines(" roots registered in C") == 0);
     /* And nothing was written past the end of a block of the heap (Windows is asked; a glibc sees it itself as the block is freed, and ends the program). */

@@ -101,7 +101,7 @@ public abstract class Context {
     public File[] getExternalFilesDirs(String type) { return new File[] { getExternalFilesDir(type) }; }
     public File[] getExternalMediaDirs() { return new File[] { getExternalFilesDir(null) }; }
     private File sub(String n) { File f = new File(getDataDir(), n); f.mkdirs(); return f; }
-    public File getDatabasePath(String name) { if (name.startsWith("/")) return meglerDatabaseAt(name); File d = sub("databases"); return new File(d, name); }
+    public File getDatabasePath(String name) { return name.startsWith("/") ? meglerDatabaseAt(name) : named(sub("databases"), name); }
     /*
      * A database named by its whole path: the folder it is to be in is made where it is not there -- that one alone, not those
      * above it --, as Android's ContextImpl makes it as it is asked for the path; SQLite makes none. Google Play Store keeps
@@ -122,9 +122,16 @@ public abstract class Context {
         int flags = android.database.sqlite.SQLiteDatabase.CREATE_IF_NECESSARY | ((mode & MODE_ENABLE_WRITE_AHEAD_LOGGING) != 0 ? android.database.sqlite.SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING : 0);
         return android.database.sqlite.SQLiteDatabase.openDatabase(f.getPath(), factory, flags, errorHandler);
     }
-    public File getFileStreamPath(String name) { return new File(getFilesDir(), name); }
+    /* (A name, not a path, as Android has it: "../x" would be outside of the app's files.) */
+    private static File named(File in, String name) {
+        if (name.indexOf(File.separatorChar) >= 0) throw new IllegalArgumentException("File " + name + " contains a path separator");
+        return new File(in, name);
+    }
+    public File getFileStreamPath(String name) { return named(getFilesDir(), name); }
     public java.io.FileInputStream openFileInput(String name) throws java.io.FileNotFoundException { return new java.io.FileInputStream(getFileStreamPath(name)); }
-    public java.io.FileOutputStream openFileOutput(String name, int mode) throws java.io.FileNotFoundException { return new java.io.FileOutputStream(getFileStreamPath(name), (mode & MODE_APPEND) != 0); }
+    public java.io.FileOutputStream openFileOutput(String name, int mode) throws java.io.FileNotFoundException {
+        if ((mode & 3) != 0 && getApplicationInfo().targetSdkVersion >= 24) throw new SecurityException((mode & 1) != 0 ? "MODE_WORLD_READABLE no longer supported" : "MODE_WORLD_WRITEABLE no longer supported");
+        return new java.io.FileOutputStream(getFileStreamPath(name), (mode & MODE_APPEND) != 0); }
     public boolean deleteFile(String name) { return getFileStreamPath(name).delete(); }
     public String[] fileList() { String[] l = getFilesDir().list(); return l == null ? new String[0] : l; }
     /** What a context knows of its preferences of that name is forgotten (its deleteSharedPreferences, a move of them): the next who asks has them from their file. */
@@ -137,7 +144,7 @@ public abstract class Context {
     public void startActivities(Intent[] intents, Bundle options) { startActivities(intents); }
     public void sendBroadcast(Intent i, String perm) { sendBroadcast(i); }
     public void sendOrderedBroadcast(Intent i, String perm) { sendBroadcast(i); }
-    public void sendStickyBroadcast(Intent i) { sendBroadcast(i); }
+    public void sendStickyBroadcast(Intent i) { megler.Broadcasts.keep(i); sendBroadcast(i); }
     public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, int flags) { return registerReceiver(r, f); }
     /* With a Handler, the receiver hears on its thread (megler.Broadcasts). */
     public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, String perm, Handler h) { return megler.Broadcasts.register(this, r, f, h); }
@@ -431,8 +438,8 @@ public abstract class Context {
     public boolean bindIsolatedService(android.content.Intent p0, android.content.Context.BindServiceFlags p1, java.lang.String p2, java.util.concurrent.Executor p3, android.content.ServiceConnection p4) {
         return bindIsolatedService(p0, (int) p1.getValue(), p2, p3, p4);
     }
-    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.Handler p3, android.os.UserHandle p4) { return false; }
-    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.UserHandle p3) { return false; }
+    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.Handler p3, android.os.UserHandle p4) { return p3 == null ? bindService(p0, p1, p2) : bindService(p0, p2, p3::post, p1); }
+    public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.UserHandle p3) { return bindService(p0, p1, p2); }
     /** Whether its resources may be what runs code of their own, as a font does: always, for an app's own. */
     public boolean canLoadUnsafeResources() { return true; }
     public boolean canStartActivityForResult() { return false; }
@@ -444,7 +451,7 @@ public abstract class Context {
     public int checkUriPermission(android.net.Uri p0, int p1, int p2, int p3, android.os.IBinder p4) { return 0; }
     public int checkUriPermission(android.net.Uri p0, java.lang.String p1, java.lang.String p2, int p3, int p4, int p5) { return 0; }
     public int[] checkUriPermissions(java.util.List p0, int p1, int p2, int p3) { return null; }
-    public void clearWallpaper() {}
+    public void clearWallpaper() throws java.io.IOException { android.app.WallpaperManager.getInstance(this).clear(); }
     public void closeSystemDialogs() {}
     public android.content.Context createApplicationContext(android.content.pm.ApplicationInfo p0, int p1) { return this; }
     public android.content.Context createContextAsUser(android.os.UserHandle p0, int p1) { return this; }
@@ -452,7 +459,7 @@ public abstract class Context {
     public android.content.Context createCredentialProtectedStorageContext() { return this; }
     public android.content.Context createDeviceContext(int p0) { return this; }
     public android.content.Context createFeatureContext(java.lang.String p0) { return this; }
-    public android.content.Context createPackageContextAsUser(java.lang.String p0, int p1, android.os.UserHandle p2) { return this; }
+    public android.content.Context createPackageContextAsUser(java.lang.String p0, int p1, android.os.UserHandle p2) { try { return createPackageContext(p0, p1); } catch (PackageManager.NameNotFoundException e) { throw new IllegalArgumentException("Package not found: " + p0, e); } }
     public android.content.Context createTokenContext(android.os.IBinder p0, android.view.Display p1) { return this; }
     public void destroy() {}
     public void enforceCallingOrSelfUriPermission(android.net.Uri p0, int p1, java.lang.String p2) {}
@@ -471,7 +478,7 @@ public abstract class Context {
     public java.lang.String getFeatureId() { return null; }
     public android.os.Handler getMainThreadHandler() { return new Handler(getMainLooper()); }
     public int getNextAutofillId() { return 0; }
-    public android.content.ContextParams getParams() { return null; }
+    public android.content.ContextParams getParams() { return ContextParams.EMPTY; }
     public int getPermissionRequestState(java.lang.String p0) { return 0; }
     public java.io.File getPreloadsFileCache() { return null; }
     public android.os.IBinder getProcessToken() { return null; }
@@ -482,38 +489,38 @@ public abstract class Context {
     public java.io.File getSharedPrefsFile(java.lang.String p0) { return null; }
     public android.content.Context.BindServiceFlags getUpdateableFlags() { return null; }
     public android.os.UserHandle getUser() { return android.os.Process.myUserHandle(); }
-    public android.graphics.drawable.Drawable getWallpaper() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "Wallpaper"); }
-    public int getWallpaperDesiredMinimumHeight() { return 0; }
-    public int getWallpaperDesiredMinimumWidth() { return 0; }
+    public android.graphics.drawable.Drawable getWallpaper() { return android.app.WallpaperManager.getInstance(this).getDrawable(); }
+    public int getWallpaperDesiredMinimumHeight() { return android.app.WallpaperManager.getInstance(this).getDesiredMinimumHeight(); }
+    public int getWallpaperDesiredMinimumWidth() { return android.app.WallpaperManager.getInstance(this).getDesiredMinimumWidth(); }
     public android.os.IBinder getWindowContextToken() { return null; }
     public boolean isAutofillCompatibilityEnabled() { return false; }
     public boolean isConfigurationContext() { return false; }
     public boolean isCredentialProtectedStorage() { return false; }
-    public android.graphics.drawable.Drawable peekWallpaper() { return null; }
+    public android.graphics.drawable.Drawable peekWallpaper() { return android.app.WallpaperManager.getInstance(this).peekDrawable(); }
     public void rebindService(android.content.ServiceConnection p0, android.content.Context.BindServiceFlags p1) {}
     public void registerDeviceIdChangeListener(java.util.concurrent.Executor p0, java.util.function.IntConsumer p1) {}
-    public android.content.Intent registerReceiverAsUser(android.content.BroadcastReceiver p0, android.os.UserHandle p1, android.content.IntentFilter p2, java.lang.String p3, android.os.Handler p4) { return null; }
-    public android.content.Intent registerReceiverAsUser(android.content.BroadcastReceiver p0, android.os.UserHandle p1, android.content.IntentFilter p2, java.lang.String p3, android.os.Handler p4, int p5) { return null; }
-    public android.content.Intent registerReceiverForAllUsers(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, java.lang.String p2, android.os.Handler p3) { return null; }
-    public android.content.Intent registerReceiverForAllUsers(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, java.lang.String p2, android.os.Handler p3, int p4) { return null; }
+    public android.content.Intent registerReceiverAsUser(android.content.BroadcastReceiver p0, android.os.UserHandle p1, android.content.IntentFilter p2, java.lang.String p3, android.os.Handler p4) { return registerReceiver(p0, p2, p3, p4); }
+    public android.content.Intent registerReceiverAsUser(android.content.BroadcastReceiver p0, android.os.UserHandle p1, android.content.IntentFilter p2, java.lang.String p3, android.os.Handler p4, int p5) { return registerReceiver(p0, p2, p3, p4, p5); }
+    public android.content.Intent registerReceiverForAllUsers(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, java.lang.String p2, android.os.Handler p3) { return registerReceiver(p0, p1, p2, p3); }
+    public android.content.Intent registerReceiverForAllUsers(android.content.BroadcastReceiver p0, android.content.IntentFilter p1, java.lang.String p2, android.os.Handler p3, int p4) { return registerReceiver(p0, p1, p2, p3, p4); }
     public void reloadSharedPreferences() {}
-    public void removeStickyBroadcast(android.content.Intent p0) {}
-    public void removeStickyBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) {}
+    public void removeStickyBroadcast(android.content.Intent p0) { megler.Broadcasts.forget(p0); }
+    public void removeStickyBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) { megler.Broadcasts.forget(p0); }
     public void revokeSelfPermissionsOnKill(java.util.Collection p0) {}
     public void revokeUriPermission(java.lang.String p0, android.net.Uri p1, int p2) {}
     public void sendBroadcast(android.content.Intent p0, java.lang.String p1, int p2) {}
     public void sendBroadcast(android.content.Intent p0, java.lang.String p1, android.os.Bundle p2) {}
-    public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) {}
-    public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2) {}
-    public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2, int p3) {}
-    public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2, android.os.Bundle p3) {}
-    public void sendBroadcastAsUserMultiplePermissions(android.content.Intent p0, android.os.UserHandle p1, java.lang.String[] p2) {}
-    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1) {}
-    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, android.app.BroadcastOptions p2) {}
-    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, android.os.Bundle p2) {}
-    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, java.lang.String[] p2) {}
-    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, java.lang.String[] p2, java.lang.String[] p3) {}
-    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, java.lang.String[] p2, java.lang.String[] p3, android.app.BroadcastOptions p4) {}
+    public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) { sendBroadcast(p0); }
+    public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2) { sendBroadcast(p0, p2); }
+    public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2, int p3) { sendBroadcast(p0, p2, p3); }
+    public void sendBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2, android.os.Bundle p3) { sendBroadcast(p0, p2, p3); }
+    public void sendBroadcastAsUserMultiplePermissions(android.content.Intent p0, android.os.UserHandle p1, java.lang.String[] p2) { sendBroadcast(p0, p2 == null || p2.length == 0 ? null : p2[0]); }
+    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1) { sendBroadcast(p0, p1 == null || p1.length == 0 ? null : p1[0]); }
+    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, android.app.BroadcastOptions p2) { sendBroadcast(p0, p1 == null || p1.length == 0 ? null : p1[0]); }
+    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, android.os.Bundle p2) { sendBroadcast(p0, p1 == null || p1.length == 0 ? null : p1[0], p2); }
+    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, java.lang.String[] p2) { sendBroadcast(p0, p1 == null || p1.length == 0 ? null : p1[0]); }
+    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, java.lang.String[] p2, java.lang.String[] p3) { sendBroadcast(p0, p1 == null || p1.length == 0 ? null : p1[0]); }
+    public void sendBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, java.lang.String[] p2, java.lang.String[] p3, android.app.BroadcastOptions p4) { sendBroadcast(p0, p1 == null || p1.length == 0 ? null : p1[0]); }
     public void sendBroadcastWithMultiplePermissions(android.content.Intent p0, java.lang.String[] p1) {}
     public void sendOrderedBroadcast(android.content.Intent p0, int p1, java.lang.String p2, java.lang.String p3, android.content.BroadcastReceiver p4, android.os.Handler p5, java.lang.String p6, android.os.Bundle p7, android.os.Bundle p8) {}
     public void sendOrderedBroadcast(android.content.Intent p0, java.lang.String p1, int p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, java.lang.String p6, android.os.Bundle p7) {}
@@ -521,26 +528,26 @@ public abstract class Context {
     public void sendOrderedBroadcast(android.content.Intent p0, java.lang.String p1, android.os.Bundle p2) {}
     public void sendOrderedBroadcast(android.content.Intent p0, java.lang.String p1, android.os.Bundle p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, java.lang.String p6, android.os.Bundle p7) {}
     public void sendOrderedBroadcast(android.content.Intent p0, java.lang.String p1, java.lang.String p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, java.lang.String p6, android.os.Bundle p7) {}
-    public void sendOrderedBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2, int p3, android.content.BroadcastReceiver p4, android.os.Handler p5, int p6, java.lang.String p7, android.os.Bundle p8) {}
-    public void sendOrderedBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2, int p3, android.os.Bundle p4, android.content.BroadcastReceiver p5, android.os.Handler p6, int p7, java.lang.String p8, android.os.Bundle p9) {}
-    public void sendOrderedBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, java.lang.String p6, android.os.Bundle p7) {}
+    public void sendOrderedBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2, int p3, android.content.BroadcastReceiver p4, android.os.Handler p5, int p6, java.lang.String p7, android.os.Bundle p8) { sendOrderedBroadcast(p0, p2, p4, p5, p6, p7, p8); }
+    public void sendOrderedBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2, int p3, android.os.Bundle p4, android.content.BroadcastReceiver p5, android.os.Handler p6, int p7, java.lang.String p8, android.os.Bundle p9) { sendOrderedBroadcast(p0, p2, p4, p5, p6, p7, p8, p9); }
+    public void sendOrderedBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, java.lang.String p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, java.lang.String p6, android.os.Bundle p7) { sendOrderedBroadcast(p0, p2, p3, p4, p5, p6, p7); }
     public void sendOrderedBroadcastAsUserMultiplePermissions(android.content.Intent p0, android.os.UserHandle p1, java.lang.String[] p2, int p3, android.os.Bundle p4, android.content.BroadcastReceiver p5, android.os.Handler p6, int p7, java.lang.String p8, android.os.Bundle p9) {}
     public void sendOrderedBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, java.lang.String p2, android.content.BroadcastReceiver p3, android.os.Handler p4, int p5, java.lang.String p6, android.os.Bundle p7, android.os.Bundle p8) {}
     public void sendOrderedBroadcastMultiplePermissions(android.content.Intent p0, java.lang.String[] p1, java.lang.String[] p2, java.lang.String p3, android.content.BroadcastReceiver p4, android.os.Handler p5, int p6, java.lang.String p7, android.os.Bundle p8, android.os.Bundle p9) {}
-    public void sendStickyBroadcast(android.content.Intent p0, android.os.Bundle p1) {}
-    public void sendStickyBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) {}
-    public void sendStickyBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, android.os.Bundle p2) {}
-    public void sendStickyOrderedBroadcast(android.content.Intent p0, android.content.BroadcastReceiver p1, android.os.Handler p2, int p3, java.lang.String p4, android.os.Bundle p5) {}
-    public void sendStickyOrderedBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, android.content.BroadcastReceiver p2, android.os.Handler p3, int p4, java.lang.String p5, android.os.Bundle p6) {}
+    public void sendStickyBroadcast(android.content.Intent p0, android.os.Bundle p1) { sendStickyBroadcast(p0); }
+    public void sendStickyBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1) { sendStickyBroadcast(p0); }
+    public void sendStickyBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, android.os.Bundle p2) { sendStickyBroadcast(p0); }
+    public void sendStickyOrderedBroadcast(android.content.Intent p0, android.content.BroadcastReceiver p1, android.os.Handler p2, int p3, java.lang.String p4, android.os.Bundle p5) { megler.Broadcasts.keep(p0); sendOrderedBroadcast(p0, null, p1, p2, p3, p4, p5); }
+    public void sendStickyOrderedBroadcastAsUser(android.content.Intent p0, android.os.UserHandle p1, android.content.BroadcastReceiver p2, android.os.Handler p3, int p4, java.lang.String p5, android.os.Bundle p6) { megler.Broadcasts.keep(p0); sendOrderedBroadcast(p0, null, p2, p3, p4, p5, p6); }
     public void setAutofillClient(android.view.autofill.AutofillManager.AutofillClient p0) { meglerFill = megler.Fill.put(meglerFill, "AutofillClient", p0); }
     public void setContentCaptureOptions(android.content.ContentCaptureOptions p0) { meglerFill = megler.Fill.put(meglerFill, "ContentCaptureOptions", p0); }
-    public void setWallpaper(android.graphics.Bitmap p0) { meglerFill = megler.Fill.put(meglerFill, "Wallpaper", p0); }
-    public void setWallpaper(java.io.InputStream p0) { meglerFill = megler.Fill.put(meglerFill, "Wallpaper", p0); }
-    public int startActivitiesAsUser(android.content.Intent[] p0, android.os.Bundle p1, android.os.UserHandle p2) { return 0; }
-    public void startActivityAsUser(android.content.Intent p0, android.os.Bundle p1, android.os.UserHandle p2) {}
-    public void startActivityAsUser(android.content.Intent p0, android.os.UserHandle p1) {}
+    public void setWallpaper(android.graphics.Bitmap p0) throws java.io.IOException { android.app.WallpaperManager.getInstance(this).setBitmap(p0); }
+    public void setWallpaper(java.io.InputStream p0) throws java.io.IOException { android.app.WallpaperManager.getInstance(this).setStream(p0); }
+    public int startActivitiesAsUser(android.content.Intent[] p0, android.os.Bundle p1, android.os.UserHandle p2) { startActivities(p0, p1); return 0; }
+    public void startActivityAsUser(android.content.Intent p0, android.os.Bundle p1, android.os.UserHandle p2) { startActivity(p0, p1); }
+    public void startActivityAsUser(android.content.Intent p0, android.os.UserHandle p1) { startActivity(p0); }
     public void startActivityForResult(java.lang.String p0, android.content.Intent p1, int p2, android.os.Bundle p3) {}
-    public android.content.ComponentName startForegroundServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) { return null; }
+    public android.content.ComponentName startForegroundServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) { return startForegroundService(p0); }
     public boolean startInstrumentation(android.content.ComponentName p0, java.lang.String p1, android.os.Bundle p2) { return false; }
     public void startIntentSender(android.content.IntentSender s, android.content.Intent fill, int mask, int values, int more) throws IntentSender.SendIntentException {
         startIntentSender(s, fill, mask, values, more, null);
@@ -549,8 +556,8 @@ public abstract class Context {
     public void startIntentSender(android.content.IntentSender s, android.content.Intent fill, int mask, int values, int more, android.os.Bundle options) throws IntentSender.SendIntentException {
         s.sendIntent(this, 0, fill, null, null, null, options);
     }
-    public android.content.ComponentName startServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) { return null; }
-    public boolean stopServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) { return false; }
+    public android.content.ComponentName startServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) { return startService(p0); }
+    public boolean stopServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) { return stopService(p0); }
     public void unregisterDeviceIdChangeListener(java.util.function.IntConsumer p0) {}
     public void updateDeviceId(int p0) {}
     public void updateServiceBindings(java.util.List p0) {}

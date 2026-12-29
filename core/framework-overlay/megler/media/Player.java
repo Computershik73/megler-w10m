@@ -103,6 +103,7 @@ public final class Player {
     /** The file opened, its tracks found and a decoder for each looked for; nothing runs before start or seek. */
     public Player(Bytes in, Told told) throws IOException {
         mFile = Container.open(in);
+        if (!mFile.playable()) throw new IOException("a file of a kind that is not played here: " + mFile.mime);
         mTold = told;
         mFar = in.far();
         mEndless = mFile instanceof Hls ? ((Hls) mFile).live : mFar && in.size() < 0;

@@ -59,6 +59,8 @@ public final class Manifest {
     public static Bundle appMetaData = new Bundle();
     public static final ArrayList<Component> activities = new ArrayList<>(), services = new ArrayList<>(), receivers = new ArrayList<>(), providers = new ArrayList<>();
     public static final ArrayList<String> permissions = new ArrayList<>(), libraries = new ArrayList<>();
+    /** The permissions the app defines itself (megler.PermissionList; PackageInfo.permissions). */
+    public static final ArrayList<android.content.pm.PermissionInfo> defined = new ArrayList<>();
     /**
      * The base's android:isolatedSplits: each feature split has a class loader of its own (megler.Splits). The feature splits
      * (android:isFeatureSplit), by name, and the split each uses (<uses-split>; null for the base).
@@ -182,6 +184,7 @@ public final class Manifest {
                     if (name != null && (max <= 0 || max >= android.os.Build.VERSION.SDK_INT) && !permissions.contains(name)) permissions.add(name);
                     break;
                 }
+                case "permission": if (!inApp && !split) { android.content.pm.PermissionInfo own = PermissionList.permission(p, packageName); if (own.name != null) defined.add(own); } break;
                 case "uses-library": libraries.add(p.getAttributeValue(NS, "name")); break;
                 case "application":
                     inApp = true;

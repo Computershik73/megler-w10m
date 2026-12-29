@@ -4,9 +4,9 @@ package android.graphics.fonts;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class SystemFonts {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public static java.lang.String LEGACY_FONTS_XML;
+    public static final java.lang.String LEGACY_FONTS_XML = "/system/etc/fonts.xml";
+    public static final java.lang.String SYSTEM_FONT_DIR = "/system/fonts/";
     public static final java.lang.String OEM_FONT_DIR = "/product/fonts/";
-    public static java.lang.String SYSTEM_FONT_DIR;
     public static java.util.Map buildSystemFallback(android.text.FontConfig p0) { return new java.util.HashMap(); }
     public static java.util.Map buildSystemFallback(android.text.FontConfig p0, android.util.ArrayMap p1) { return new java.util.HashMap(); }
     public static java.util.Map buildSystemTypefaces(android.text.FontConfig p0, java.util.Map p1) { return new java.util.HashMap(); }

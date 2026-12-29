@@ -1016,9 +1016,9 @@ public class ToneGenerator
                         part++;
                     }
                 }
-                // What has been written is played out before the track goes.
-                mTrack.stop();
+                // What has been written is played out before the track goes. (Asked while it plays: of one that is stopped the position is 0.)
                 for (int i = 0; i < 50 && (mTrack.getPlaybackHeadPosition() & 0xFFFFFFFFL) < mMade; i++) sleep(10);
+                mTrack.stop();
             } catch (Exception e) {
                 android.util.Log.w("ToneGenerator", "a tone is not played", e);
             } finally {

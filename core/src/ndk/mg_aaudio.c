@@ -85,6 +85,7 @@ typedef struct aa_stream {
     u32 waiting;                       /* buffers handed to the mixer and not yet played */
     u32 frames_in[AA_JAVA_BUFFERS];    /* how many frames each buffer handed over holds */
     u32 waiting_frames;                /* and those of the buffers waiting, together */
+    u32 limit;                         /* a Java track's: how many frames it holds, the app's buffer size (mg_pcm_buffer) */
     u32 generation;                    /* one more at each flush or stop: a waiting write gives up */
     u64 written;
     u32 xruns;
@@ -305,7 +306,7 @@ static i32 open_stream(aa_builder *b, aa_stream **out, bool java)
         mg_note_once("aaudio: a stream in %s samples was asked for; only 16-bit, 32-bit and float are mixed", format_name(format));
         return AA_ERROR_INVALID_FORMAT;
     }
-    if (rate < 8000 || rate > 192000) return AA_ERROR_INVALID_RATE;
+    if (rate < (java ? 4000 : 8000) || rate > 192000) return AA_ERROR_INVALID_RATE;     /* (AudioTrack goes down to 4000 Hz) */
     if (channels > 8) return AA_ERROR_OUT_OF_RANGE;
     s = (aa_stream *)mg_alloc(sizeof(*s));
     s->b = *b;
@@ -493,8 +494,8 @@ static i32 AAudioStream_waitForStateChange(aa_stream *s, i32 input, i32 *next, i
  */
 static bool stream_full(const aa_stream *s)
 {
+    if (s->java) return s->waiting_frames + s->fill >= s->limit || (!s->fill && s->waiting >= s->ring - 1);
     if (s->fill) return false;
-    if (s->java) return s->waiting >= s->ring - 1 || s->waiting_frames >= s->in_use * s->burst;
     return s->waiting >= s->in_use;
 }
 
@@ -508,7 +509,8 @@ static bool stream_full(const aa_stream *s)
  * that wrote into its paused track, or wrote as another paused it, stood there until the track played again --
  * TikTok Lite's paused players kept for a swipe back, whose stuck writer held the feed's next clip up for good
  * (0.1.0.919). (A static track's own thread waits for its play itself: AudioTrack.startStatic.) How many frames were
- * taken.
+ * taken. Of a Java track that does not play, a buffer not full yet waits for the next write or for the play: an app that
+ * writes its sound a little at a time before it plays it has all of it in, as many frames as the track holds.
  */
 static i32 stream_write(aa_stream *s, const void *data, i32 frames, i64 timeout_ns, bool forever)
 {
@@ -533,12 +535,13 @@ static i32 stream_write(aa_stream *s, const void *data, i32 frames, i64 timeout_
         }
         n = s->burst - s->fill;
         if (n > (u32)(frames - done)) n = (u32)(frames - done);
+        if (s->java && n > s->limit - s->waiting_frames - s->fill) n = s->limit - s->waiting_frames - s->fill;
         memcpy(buffer_at(s, s->next) + (size_t)s->fill * s->frame_bytes, from + (size_t)done * s->frame_bytes, (size_t)n * s->frame_bytes);
         s->fill += n;
         done += (i32)n;
         if (s->fill == s->burst) hand_over(s);
     }
-    if (s->fill && !s->closed && !s->released) hand_over(s);
+    if (s->fill && !s->closed && !s->released && (!s->java || s->state == ST_STARTED)) hand_over(s);
     mg_lock_release(&s->lock);
     return done;
 }
@@ -669,15 +672,37 @@ mg_pcm *mg_pcm_open(int rate, int channels, int format, int buffer_ms)
     b->format = format == 2 ? FMT_FLOAT : FMT_I16;
     open_stream(b, &s, true);
     AAudioStreamBuilder_delete(b);
-    if (s) AAudioStream_setBufferSizeInFrames(s, rate * buffer_ms / 1000);
+    if (s) {
+        AAudioStream_setBufferSizeInFrames(s, rate * buffer_ms / 1000);
+        s->limit = s->in_use * s->burst;
+    }
     return s;
 }
 
 int mg_pcm_buffer(mg_pcm *p, int frames)
 {
-    i32 held;
+    u32 most, held;
     if (!p || frames <= 0) return 0;
-    held = AAudioStream_setBufferSizeInFrames(p, frames);
+    mg_lock_acquire(&p->lock);
+    /*
+     * As many as the app asks for, up to the four megabytes Android's audio service has for an app's tracks. One nothing has been written to yet gets a ring of larger buffers
+     * where its own hold less: they held 63 hundredths of a second at the most whatever was asked for, and a sound written whole before it was played was cut off there (until
+     * 2026-12-29).
+     */
+    most = (4u << 20) / p->frame_bytes;
+    if ((u32)frames > most) frames = (int)most;
+    if ((u32)frames > (p->ring - 1) * p->burst && !p->written && !p->waiting && !p->fill && !p->closed && !p->released) {
+        const u32 burst = ((u32)frames + p->ring - 2) / (p->ring - 1);
+        u8 *mem = (u8 *)mg_try_alloc((size_t)p->ring * burst * p->frame_bytes);
+        if (mem) {
+            free(p->mem);
+            p->mem = mem;
+            p->burst = burst;
+        }
+    }
+    most = (p->ring - 1) * p->burst;
+    p->limit = held = (u32)frames < most ? (u32)frames : most;
+    mg_lock_release(&p->lock);
     mg_info("audio: the Java track holds %d frames (%d ms), %d asked for", (int)held, (int)((i64)held * 1000 / p->b.rate), frames);
     return (int)held;
 }
@@ -697,12 +722,22 @@ int mg_pcm_write(mg_pcm *p, const void *frames, int count, bool wait)
     return stream_write(p, frames, count, 0, wait);
 }
 
+/* What was written to a track that did not play and does not fill a buffer (stream_write) goes to the mixer now. */
+static void play_rest(mg_pcm *p)
+{
+    mg_lock_acquire(&p->lock);
+    if (p->fill && !p->closed && !p->released) hand_over(p);
+    mg_lock_release(&p->lock);
+}
+
 void mg_pcm_play(mg_pcm *p, bool play)
 {
     if (!p) return;
     if (play) {
         p->starts++;
+        play_rest(p);
         AAudioStream_requestStart(p);
+        play_rest(p);                  /* (what a write of another thread's left just before the state changed) */
     } else AAudioStream_requestPause(p);
 }
 
@@ -757,6 +792,7 @@ void mg_pcm_session(mg_pcm *p, int session)
 
 u64 mg_pcm_position(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_position(p->voice) : 0; }
 u64 mg_pcm_heard(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_heard(p->voice) : 0; }
+u32 mg_pcm_dry(mg_pcm *p) { return p ? p->xruns : 0; }
 int mg_pcm_pending(mg_pcm *p) { return p && !p->released ? (int)(p->waiting_frames + p->fill + mg_voice_held(p->voice)) : 0; }
 
 void mg_pcm_close(mg_pcm *p)

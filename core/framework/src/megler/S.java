@@ -666,10 +666,12 @@ public final class S {
     public static final int PathInterpolator_controlX2 = 2;
     public static final int PathInterpolator_controlY2 = 3;
     public static final int PathInterpolator_pathData = 4;
-    public static final int[] FontFamilyFont = { 0x01010532, 0x01010533, 0x0101053f };
+    public static final int[] FontFamilyFont = { 0x01010532, 0x01010533, 0x0101053f, 0x0101056f, 0x01010570 };
     public static final int FontFamilyFont_font = 0;
     public static final int FontFamilyFont_fontWeight = 1;
     public static final int FontFamilyFont_fontStyle = 2;
+    public static final int FontFamilyFont_ttcIndex = 3;
+    public static final int FontFamilyFont_fontVariationSettings = 4;
     public static final int[] FontFamily = { 0x01010550, 0x01010551 };
     public static final int FontFamily_fontProviderAuthority = 0;
     public static final int FontFamily_fontProviderQuery = 1;

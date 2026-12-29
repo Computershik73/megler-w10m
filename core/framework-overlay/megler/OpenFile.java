@@ -42,7 +42,7 @@ final class OpenFile {
         final String scheme = i.getData().getScheme();
         if (!ContentResolver.SCHEME_CONTENT.equals(scheme) && !ContentResolver.SCHEME_FILE.equals(scheme)) return false;
         if (i.getComponent() != null ? !named(i) : i.getPackage() != null && !"android".equals(i.getPackage())) return false;
-        if (Installs.isInstall(i)) return false;
+        if (Installs.isInstall(i) || DocumentPicker.shown(i) != null) return false;
         final String type = IntentMatch.typeOf(i);
         if (type == null) return known(i.getData().getLastPathSegment());
         return type.indexOf('/') > 0 && !type.startsWith("vnd.android.cursor.") && !type.startsWith("vnd.android.document/") && !type.startsWith("resource/") && !type.startsWith("inode/")

@@ -52,6 +52,7 @@ struct mg_voice {
     u32 dry;                           /* frames of silence since it ran dry while playing (0: it has not) */
     bool edge;                         /* it played to the end of the last chunk and had no more then */
     bool last;                         /* it plays what waits, and then rests (mg_voice_play_out) */
+    u32 left;                          /* ... which is so many buffers: what is queued after them waits for it to be set playing again */
     u64 due, due_at;                   /* mg_voice_heard: where it was at the end of the last chunk it is in, and when that is heard (0: not known) */
     u64 told;                          /* and the most that has said */
     u32 feeder;                        /* the thread that queued last (mg_thread_self_id), and when */
@@ -88,6 +89,22 @@ static void gaps_note(mg_voice *v)
     v->edge = false;
 }
 
+/*
+ * What held the mixer's own thread, the longest of each in microseconds: waiting for its lock; mixing, with the app's callbacks; and its output, taking a block -- which
+ * waits for room there and so is the mixer's pace -- and saying when one is heard. Said every ten seconds in which the lock, the mixing or that word took longer than what
+ * the output holds ahead (50 ms): the sound breaks off then though every thread that feeds it is in time. (A phone's first twenty seconds of music, 0.1.0.1029: the mixer
+ * gave half of what it should have, and nothing said where the other half of its time was.)
+ */
+static struct { u32 lock, mix, take, word; } g_held;
+static u32 g_held_lines;
+
+static u64 held_until(u64 from, u32 *most)
+{
+    const u64 now = mg_time_monotonic_ns(), us = (now - from) / 1000u;
+    if (us > *most) *most = us > 0xFFFFFFFFu ? 0xFFFFFFFFu : (u32)us;
+    return now;
+}
+
 static void gaps_said(void)
 {
     u64 now = mg_time_monotonic_ns();
@@ -99,6 +116,11 @@ static void gaps_said(void)
         mg_info("audio: 10 s: %u gaps in the app's sound, %.0f ms in all, the longest %.0f ms: a track ran dry, the thread that feeds it late",
                 g_gaps, g_gap_frames * 1000.0 / MG_AUDIO_RATE, g_gap_longest * 1000.0 / MG_AUDIO_RATE);
     g_gaps = g_gap_frames = g_gap_longest = 0;
+    if ((g_held.lock > 50000u || g_held.mix > 50000u || g_held.word > 50000u) && g_held_lines++ < 200)
+        mg_info("audio: 10 s: the mixer's thread was held, at the longest %u ms for its lock, %u ms mixing (the app's callbacks in it), %u ms for the output to say when a block is heard; "
+                "the output took a block in %u ms at the longest",
+                (unsigned)(g_held.lock / 1000u), (unsigned)(g_held.mix / 1000u), (unsigned)(g_held.word / 1000u), (unsigned)(g_held.take / 1000u));
+    memset(&g_held, 0, sizeof(g_held));
     g_gaps_said = now;
 }
 
@@ -273,9 +295,13 @@ void mg_audio_limit(const float *mix, i16 *out, int frames, float *gain)
     *gain = to;
 }
 
+/* Whether a buffer waits that it is to play: of one that rests after what it had (mg_voice_play_out), none that came later. */
+static bool more(const mg_voice *v) { return v->count && !(v->last && !v->left); }
+
 /* The first buffer leaves the queue, played (or, its last frame kept, as good as played). Called with the lock held. */
 static void dequeue(mg_voice *v)
 {
+    if (v->left) v->left--;
     v->pos -= v->queue[v->head].frames;
     v->head = (v->head + 1) % MAX_QUEUE;
     v->count--;
@@ -310,7 +336,7 @@ static u32 mix_frames(mg_voice *v, float *mix, int from, int frames, bool tell_f
                 dequeue(v);
                 ended++;
             }
-            if ((ended && tell_first) || !v->count) break;
+            if ((ended && tell_first) || !more(v)) break;
             avail = v->queue[v->head].frames - v->pos;
             run = (u32)(frames - i) < avail ? (u32)(frames - i) : avail;
             if (v->channels == 2) {
@@ -364,7 +390,7 @@ static u32 mix_frames(mg_voice *v, float *mix, int from, int frames, bool tell_f
                 dequeue(v);
                 ended++;
             }
-            if ((ended && tell_first) || !v->count) break;
+            if ((ended && tell_first) || !more(v)) break;
             /* Fast inner run for resampled 16-bit stereo PCM while pos + 1 stays inside the current buffer. */
             if (v->bits == 16 && v->channels == 2 && v->pos + 1 < v->queue[v->head].frames) {
                 const i16 *s = (const i16 *)(const void *)v->queue[v->head].data;
@@ -413,7 +439,7 @@ static u32 mix_frames(mg_voice *v, float *mix, int from, int frames, bool tell_f
             const u8 *next;
             float nl, nr;
             if (v->carried) {
-                if (!v->count) break;              /* (the next buffer has not come yet) */
+                if (!more(v)) break;               /* (the next buffer has not come yet) */
                 next = v->queue[v->head].data;
             } else if (v->pos + 1 < v->queue[v->head].frames) {
                 next = v->queue[v->head].data + (size_t)(v->pos + 1) * v->frame_bytes;
@@ -424,7 +450,7 @@ static u32 mix_frames(mg_voice *v, float *mix, int from, int frames, bool tell_f
                 v->pos = v->queue[v->head].frames; /* (dequeue leaves 0) */
                 dequeue(v);
                 ended++;
-                if (tell_first || !v->count) break;
+                if (tell_first || !more(v)) break;
                 next = v->queue[v->head].data;
             }
             nl = sample_at(v, next, 0);
@@ -467,7 +493,7 @@ static u32 mix_stretched(mg_voice *v, float *mix, int from, int frames, bool tel
     float in[MG_AUDIO_CHUNK * 2];
     u32 ended = 0;
     int want, given;
-    while ((want = mg_stretch_wants(v->stretch)) > 0 && (v->count || v->carried)) {
+    while ((want = mg_stretch_wants(v->stretch)) > 0 && (more(v) || v->carried)) {
         const u64 before = v->position;
         const int n = want < MG_AUDIO_CHUNK ? want : MG_AUDIO_CHUNK;
         memset(in, 0, (size_t)n * 2 * sizeof(float));
@@ -481,7 +507,7 @@ static u32 mix_stretched(mg_voice *v, float *mix, int from, int frames, bool tel
         if (!v->mixed_to) break;       /* (between two of its frames, the second not there yet) */
     }
     v->unfed = want > 0 ? v->unfed + 1 : 0;
-    given = mg_stretch_mix(v->stretch, mix + (size_t)from * 2, frames - from, gl, gr, want > 0 && !v->count && (v->last || v->unfed > 4));
+    given = mg_stretch_mix(v->stretch, mix + (size_t)from * 2, frames - from, gl, gr, want > 0 && !more(v) && (v->last || v->unfed > 4));
     {
         const double held = mg_stretch_held(v->stretch);
         const u64 heard = held >= (double)v->position ? 0 : (u64)((double)v->position - held + 0.5);
@@ -498,7 +524,7 @@ static u32 mix_voice(mg_voice *v, float *mix, int from, int frames, bool tell_fi
 }
 
 /* Whether a voice has anything to be heard still: in its queue, or in what changes its speed. */
-static bool has_more(const mg_voice *v) { return v->count || v->carried || (v->stretch && mg_stretch_held(v->stretch) > 0.5); }
+static bool has_more(const mg_voice *v) { return more(v) || v->carried || (v->stretch && mg_stretch_held(v->stretch) > 0.5); }
 
 static bool voices_wait(void)
 {
@@ -665,6 +691,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
         struct { mg_voice *v; u32 ended; mg_voice_done_fn fn; void *user; } done[32];
         int ndone = 0, i;
         bool mixed = false, heard = false;
+        u64 at;
         mg_voice *v, **link;
         if (g_rests) {
             const u64 from = mg_time_monotonic_ns();
@@ -682,6 +709,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
             if (g_silent_chunks < NEVER_HEARD - 1 - 1000) g_silent_chunks += (u32)(waited / 10000000ull);
         }
         memset(mix, 0, sizeof(mix));
+        at = mg_time_monotonic_ns();
         /*
          * A voice whose queue runs dry within the chunk has its callbacks called, and what they queued is mixed into the rest of
          * the same chunk. An app that keeps one buffer queued and gives the next from its callback (cocos2d-x's mixer: 512
@@ -698,6 +726,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
                 bool again = false;
                 ndone = 0;
                 mg_lock_acquire(&g_lock);
+                if (!round) at = held_until(at, &g_held.lock);
                 for (i = 0; round == 0 && i < SESSIONS; i++)
                     if (g_sessions[i] && g_sessions[i]->used) {
                         g_sessions[i]->mixed = false;
@@ -713,7 +742,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
                     if (round == 0) {
                         v->mixed_to = 0;
                         v->resume = true;
-                        if ((v->dry || v->edge) && (v->count || v->carried || !v->playing)) gaps_note(v);
+                        if ((v->dry || v->edge) && (v->count || !v->playing)) gaps_note(v);
                     }
                     if (v->resume && v->playing && has_more(v) && v->mixed_to < MG_AUDIO_CHUNK) {
                         const u32 from = v->mixed_to;
@@ -747,7 +776,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
             }
             mg_lock_acquire(&g_lock);
             for (v = g_voices; v; v = v->next)
-                if (!v->dead && v->playing && v->last && !v->count && !(v->stretch && mg_stretch_held(v->stretch) > 0.5)) {
+                if (!v->dead && v->playing && v->last && !more(v) && !(v->stretch && mg_stretch_held(v->stretch) > 0.5)) {
                     /* (Heard to its end, but for the frame it would have gone from into the next buffer's.) */
                     if (v->carried) v->position++;
                     if (v->stretch) {
@@ -756,9 +785,21 @@ static MG_HOSTCB void mixer_thread(void *arg)
                     }
                     v->playing = v->last = v->edge = v->carried = false;
                     v->pos = v->frac = v->dry = 0;
-                } else if (!v->dead && v->playing && !v->count && !v->carried) {
+                } else if (!v->dead && v->playing && !v->count) {
                     /* (Ran dry in this chunk after some of it, or silent all of it since.) */
                     const u32 before = v->dry;
+                    /*
+                     * The last frame of a voice of another rate is kept, for the line from it to the first of the next buffer (mix_frames). Where none has come for a whole chunk
+                     * it has been played, and counts. Until 2026-12-29 such a track stood one frame short of what was written for as long as nothing more was: an app that waits
+                     * for its head to come to the end of its sound, as the best known example of a tone does, waited for good; of its gaps nothing was said; and the mixer did not
+                     * go to rest while it was there.
+                     */
+                    if (v->carried && !v->mixed_to && !(v->stretch && mg_stretch_held(v->stretch) > 0.5)) {
+                        v->position++;
+                        if (v->stretch) v->heard = v->position;
+                        v->carried = false;
+                        v->pos = v->frac = 0;
+                    }
                     if (v->dry) v->dry += MG_AUDIO_CHUNK;
                     else if (v->mixed_to > 0 && v->mixed_to < MG_AUDIO_CHUNK) v->dry = MG_AUDIO_CHUNK - v->mixed_to;
                     else if (v->mixed_to == MG_AUDIO_CHUNK) v->edge = true;
@@ -831,9 +872,12 @@ static MG_HOSTCB void mixer_thread(void *arg)
             static float limit_gain = 1.0f;
             mg_audio_limit(mix, out, MG_AUDIO_CHUNK, &limit_gain);
             record(out, MG_AUDIO_CHUNK);
+            at = held_until(at, &g_held.mix);
             /* Silence is written too: the output paces the mixer, and write returns when there is room for more. */
             run->audio.write(run->audio.user, out, MG_AUDIO_CHUNK);
+            at = held_until(at, &g_held.take);
             delay_learned(run);
+            held_until(at, &g_held.word);
             if (unplayed >= g_rest_after && run->audio.rest) {
                 mg_lock_acquire(&g_lock);
                 g_rests = true;
@@ -851,6 +895,17 @@ static MG_HOSTCB void mixer_thread(void *arg)
 }
 
 void mg_audio_rest_after(int ms) { g_rest_after = ms / 10; }
+
+bool mg_audio_stream_sounds(int stream)
+{
+    const mg_voice *v;
+    bool sounds = false;
+    mg_lock_acquire(&g_lock);
+    for (v = g_voices; v && !sounds; v = v->next)
+        sounds = !v->dead && v->playing && v->stream == stream && (has_more(v) || (v->dry && v->dry < MG_AUDIO_RATE / 10));
+    mg_lock_release(&g_lock);
+    return sounds;
+}
 
 bool mg_audio_heard_within(u32 ms)
 {
@@ -950,7 +1005,7 @@ void mg_voice_set_queue_max(mg_voice *v, u32 max)
 void mg_voice_clear(mg_voice *v)
 {
     mg_lock_acquire(&g_lock);
-    v->head = v->count = v->pos = v->frac = 0;
+    v->head = v->count = v->left = v->pos = v->frac = 0;
     v->carried = false;
     v->played = 0;
     if (v->stretch) {
@@ -966,6 +1021,7 @@ void mg_voice_set_playing(mg_voice *v, bool playing)
     mg_lock_acquire(&g_lock);
     v->playing = playing;
     v->last = false;
+    v->left = 0;
     if (g_rests && playing) mg_cond_signal(&g_wake);
     mg_lock_release(&g_lock);
 }
@@ -973,7 +1029,10 @@ void mg_voice_set_playing(mg_voice *v, bool playing)
 void mg_voice_play_out(mg_voice *v)
 {
     mg_lock_acquire(&g_lock);
-    if (v->playing) v->last = true;
+    if (v->playing) {
+        v->last = true;
+        v->left = v->count;
+    }
     if (g_rests) mg_cond_signal(&g_wake);
     mg_lock_release(&g_lock);
 }

@@ -38,7 +38,7 @@ public class TelecomManager {
     public static final int DURATION_MEDIUM = 2;
     public static final int DURATION_SHORT = 1;
     public static final int DURATION_VERY_SHORT = 0;
-    public static android.content.ComponentName EMERGENCY_DIALER_COMPONENT;
+    public static final android.content.ComponentName EMERGENCY_DIALER_COMPONENT = android.content.ComponentName.createRelative("com.android.phone", ".EmergencyDialer");
     public static final long ENABLE_GET_CALL_STATE_PERMISSION_PROTECTION = 157233955L;
     public static final long ENABLE_GET_PHONE_ACCOUNT_PERMISSION_PROTECTION = 183407956L;
     public static final java.lang.String EXTRA_CALL_ANSWERED_TIME_MILLIS = "android.telecom.extra.CALL_ANSWERED_TIME_MILLIS";

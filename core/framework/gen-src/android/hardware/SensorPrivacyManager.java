@@ -4,10 +4,10 @@ package android.hardware;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class SensorPrivacyManager {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public static java.lang.String EXTRA_ALL_SENSORS;
-    public static java.lang.String EXTRA_NOTIFICATION_ID;
-    public static java.lang.String EXTRA_SENSOR;
-    public static java.lang.String EXTRA_TOGGLE_TYPE;
+    public static final java.lang.String EXTRA_SENSOR = SensorPrivacyManager.class.getName() + ".extra.sensor";
+    public static final java.lang.String EXTRA_NOTIFICATION_ID = SensorPrivacyManager.class.getName() + ".extra.notification_id";
+    public static final java.lang.String EXTRA_ALL_SENSORS = SensorPrivacyManager.class.getName() + ".extra.all_sensors";
+    public static final java.lang.String EXTRA_TOGGLE_TYPE = SensorPrivacyManager.class.getName() + ".extra.toggle_type";
     public static final int TOGGLE_TYPE_HARDWARE = 2;
     public static final int TOGGLE_TYPE_SOFTWARE = 1;
     public static android.hardware.SensorPrivacyManager getInstance(android.content.Context p0) { return new SensorPrivacyManager(); }

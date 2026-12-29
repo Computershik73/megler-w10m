@@ -120,11 +120,15 @@ public final class ImageDecoder implements AutoCloseable {
     private OnPartialImageListener mPartial;
     private ColorSpace mColorSpace;
 
+    /* (Its listener is told once: what it asks for later is of no use, and Android says so.) */
+    private boolean mUsed;
+    private void open() { if (mUsed) throw new IllegalStateException("Cannot use closed ImageDecoder!"); }
+
     private ImageDecoder(Source s, ImageInfo info) { mSource = s; mInfo = info; mTargetW = info.mW; mTargetH = info.mH; }
 
     public void setTargetSize(int w, int h) { if (w <= 0 || h <= 0) throw new IllegalArgumentException("Dimensions must be positive! provided (" + w + ", " + h + ")"); mTargetW = w; mTargetH = h; }
-    public void setTargetSampleSize(int s) { if (s <= 0) throw new IllegalArgumentException("sampleSize must be positive! provided " + s); mSample = s; mTargetW = Math.max(1, mInfo.mW / s); mTargetH = Math.max(1, mInfo.mH / s); }
-    public void setAllocator(int a) { mAllocator = a; }
+    public void setTargetSampleSize(int s) { if (s <= 0) throw new IllegalArgumentException("sampleSize must be positive! provided " + s); open(); mSample = s; mTargetW = Math.max(1, mInfo.mW / s); mTargetH = Math.max(1, mInfo.mH / s); }
+    public void setAllocator(int a) { if (a < ALLOCATOR_DEFAULT || a > ALLOCATOR_HARDWARE) throw new IllegalArgumentException("invalid allocator " + a); mAllocator = a; }
     public int getAllocator() { return mAllocator; }
     public void setCrop(Rect r) { mCrop = r; }
     public Rect getCrop() { return mCrop; }
@@ -140,7 +144,10 @@ public final class ImageDecoder implements AutoCloseable {
     public PostProcessor getPostProcessor() { return mPost; }
     public void setOnPartialImageListener(OnPartialImageListener l) { mPartial = l; }
     public OnPartialImageListener getOnPartialImageListener() { return mPartial; }
-    public void setTargetColorSpace(ColorSpace c) { mColorSpace = c; }
+    public void setTargetColorSpace(ColorSpace c) {
+        if (c != null && (c.getModel() != ColorSpace.Model.RGB || ((ColorSpace.Rgb) c).getTransferParameters() == null)) throw new IllegalArgumentException("The target color space must use an ICC parametric transfer function! provided: " + c);
+        mColorSpace = c;
+    }
     public void setOutPaddingRect(Rect r) { mOutPadding = r; }
     @Override public void close() {}
 
@@ -152,32 +159,106 @@ public final class ImageDecoder implements AutoCloseable {
     /* What is said of an animated picture: its canvas is its size, which its first frame need not fill. */
     private static ImageInfo info(megler.AnimatedPicture a) { return new ImageInfo(a.width, a.height, a.mimeType(), true); }
 
+    /*
+     * How the camera was held, by what a JPEG or a WebP says of itself (Exif's orientation, 1 to 8; 1: as it is). BitmapFactory leaves that to the app; ImageDecoder turns the
+     * picture, and its size is that of the picture turned.
+     */
+    private static int turned(byte[] b) {
+        if (b.length < 32) return 1;
+        if ((b[0] & 0xff) == 0xff && (b[1] & 0xff) == 0xd8) {
+            for (int at = 2; at + 10 < b.length && (b[at] & 0xff) == 0xff; ) {
+                final int marker = b[at + 1] & 0xff, size = (b[at + 2] & 0xff) << 8 | b[at + 3] & 0xff;
+                if (marker == 0xda || marker == 0xd9 || size < 2) break;
+                if (marker == 0xe1 && size > 16 && b[at + 4] == 'E' && b[at + 5] == 'x' && b[at + 6] == 'i' && b[at + 7] == 'f') return orientation(b, at + 10, Math.min(b.length, at + 2 + size));
+                at += 2 + size;
+            }
+        } else if (b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P') {
+            for (int at = 12; at + 8 < b.length; ) {
+                final int size = b[at + 4] & 0xff | (b[at + 5] & 0xff) << 8 | (b[at + 6] & 0xff) << 16 | (b[at + 7] & 0xff) << 24;
+                if (size < 0 || size > b.length - at - 8) break;
+                if (b[at] == 'E' && b[at + 1] == 'X' && b[at + 2] == 'I' && b[at + 3] == 'F') return orientation(b, at + 8 + (size > 6 && b[at + 8] == 'E' && b[at + 9] == 'x' ? 6 : 0), at + 8 + size);
+                at += 8 + size + (size & 1);
+            }
+        }
+        return 1;
+    }
+    private static int orientation(byte[] b, int from, int to) {
+        if (to - from < 14) return 1;
+        final java.nio.ByteBuffer t = java.nio.ByteBuffer.wrap(b, from, to - from).slice().order(b[from] == 'I' ? java.nio.ByteOrder.LITTLE_ENDIAN : java.nio.ByteOrder.BIG_ENDIAN);
+        try {
+            if (t.getShort(2) != 42) return 1;
+            final int dir = t.getInt(4), n = t.getShort(dir) & 0xffff;
+            for (int i = 0; i < n; i++) if (t.getShort(dir + 2 + 12 * i) == 0x112) { final int o = t.getShort(dir + 2 + 12 * i + 8) & 0xffff; return o >= 1 && o <= 8 ? o : 1; }
+        } catch (IndexOutOfBoundsException broken) { /* it says nothing */ }
+        return 1;
+    }
+    /* From the picture as it lies in the file, w x h, to the same turned, of the size that has then. */
+    private static Matrix turning(int o, int w, int h) {
+        final Matrix m = new Matrix();
+        switch (o) {
+            case 2: m.setScale(-1, 1); m.postTranslate(w, 0); break;
+            case 3: m.setRotate(180); m.postTranslate(w, h); break;
+            case 4: m.setScale(1, -1); m.postTranslate(0, h); break;
+            case 5: m.setRotate(90); m.postScale(-1, 1); break;
+            case 6: m.setRotate(90); m.postTranslate(h, 0); break;
+            case 7: m.setRotate(-90); m.postScale(-1, 1); m.postTranslate(h, w); break;
+            case 8: m.setRotate(-90); m.postTranslate(0, w); break;
+            default: break;
+        }
+        return m;
+    }
+    private static ImageInfo info(BitmapFactory.Options o, int turned, boolean animated) {
+        return turned >= 5 ? new ImageInfo(o.outHeight, o.outWidth, o.outMimeType, animated) : new ImageInfo(o.outWidth, o.outHeight, o.outMimeType, animated);
+    }
+    private static BitmapFactory.Options bounds(Source s, byte[] b) throws IOException {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(b, 0, b.length, o);
+        if (o.outWidth <= 0 || o.outHeight <= 0) throw new DecodeException(DecodeException.SOURCE_MALFORMED_DATA, "Failed to create image decoder with message 'unimplemented'Input contained an error.", null, s);
+        return o;
+    }
+
     public static ImageInfo decodeHeader(Source s) throws IOException {
         byte[] b = read(s);
         final megler.AnimatedPicture moving = megler.AnimatedPicture.of(b, false);
         if (moving != null) return info(moving);
-        BitmapFactory.Options o = new BitmapFactory.Options();
-        o.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(b, 0, b.length, o);
-        if (o.outWidth <= 0 || o.outHeight <= 0) throw new DecodeException(DecodeException.SOURCE_MALFORMED_DATA, "Failed to create image decoder with message 'unimplemented'Input contained an error.", null, s);
-        return new ImageInfo(o.outWidth, o.outHeight, o.outMimeType, false);
+        return info(bounds(s, b), turned(b), false);
+    }
+
+    /* What an app may not ask for together, as Android says it (checkState). */
+    private void check(boolean animated) {
+        if (mCrop != null && (mCrop.left < 0 || mCrop.top < 0 || mCrop.right > mTargetW || mCrop.bottom > mTargetH || mCrop.isEmpty()))
+            throw new IllegalStateException("Subset " + mCrop + " not contained by scaled image bounds: (" + mTargetW + " x " + mTargetH + ")");
+        if (!animated && mAllocator == ALLOCATOR_HARDWARE) {
+            if (mMutable) throw new IllegalStateException("Cannot make mutable HARDWARE Bitmap!");
+            if (mAlphaMask) throw new IllegalStateException("Cannot make HARDWARE Alpha mask Bitmap!");
+        }
+        if (mPost != null && mUnpremul) throw new IllegalStateException("Cannot draw to unpremultiplied pixels!");
     }
 
     public static Bitmap decodeBitmap(Source s) throws IOException { return decodeBitmap(s, null); }
-    public static Bitmap decodeBitmap(Source s, OnHeaderDecodedListener l) throws IOException {
+    public static Bitmap decodeBitmap(Source s, OnHeaderDecodedListener l) throws IOException { return decode(s, l, false); }
+    private static Bitmap decode(Source s, OnHeaderDecodedListener l, boolean drawable) throws IOException {
         byte[] b = read(s);
-        BitmapFactory.Options o = new BitmapFactory.Options();
-        o.inJustDecodeBounds = true;
-        BitmapFactory.decodeByteArray(b, 0, b.length, o);
-        if (o.outWidth <= 0 || o.outHeight <= 0) throw new DecodeException(DecodeException.SOURCE_MALFORMED_DATA, "Failed to create image decoder with message 'unimplemented'Input contained an error.", null, s);
-        ImageDecoder d = new ImageDecoder(s, new ImageInfo(o.outWidth, o.outHeight, o.outMimeType, megler.AnimatedPicture.of(b, false) != null));
-        if (l != null) l.onHeaderDecoded(d, d.mInfo, s);
+        final BitmapFactory.Options o = bounds(s, b);
+        final int turned = turned(b);
+        ImageDecoder d = new ImageDecoder(s, info(o, turned, megler.AnimatedPicture.of(b, false) != null));
+        try {
+            if (l != null) l.onHeaderDecoded(d, d.mInfo, s);
+        } finally {
+            d.mUsed = true;
+        }
+        if (drawable && d.mUnpremul) throw new IllegalStateException("Cannot decode a Drawable with unpremultiplied pixels!");
+        if (drawable && d.mMutable) throw new IllegalStateException("Cannot decode a mutable Drawable!");
         int density = d.density(s, b);
+        d.check(false);
         // the largest power-of-two sample that stays at or above the target, then an exact scale
+        final int wideTo = turned >= 5 ? d.mTargetH : d.mTargetW, highTo = turned >= 5 ? d.mTargetW : d.mTargetH;
         int sample = 1;
-        while (o.outWidth / (sample * 2) >= d.mTargetW && o.outHeight / (sample * 2) >= d.mTargetH) sample *= 2;
+        while (o.outWidth / (sample * 2) >= wideTo && o.outHeight / (sample * 2) >= highTo) sample *= 2;
         BitmapFactory.Options decode = new BitmapFactory.Options();
         decode.inSampleSize = sample;
+        decode.inPremultiplied = !d.mUnpremul;
         if (d.mAlphaMask) decode.inPreferredConfig = Bitmap.Config.ALPHA_8;     // (a gray picture's brightness as a mask; any other is as it is: BitmapFactory.gray)
         Bitmap bm = BitmapFactory.decodeByteArray(b, 0, b.length, decode);
         if (bm == null) throw new DecodeException(DecodeException.SOURCE_MALFORMED_DATA, "Failed to decode the image", null, s);
@@ -185,21 +266,34 @@ public final class ImageDecoder implements AutoCloseable {
             java.nio.ByteBuffer c = java.nio.ByteBuffer.wrap(bm.getNinePatchChunk()).order(java.nio.ByteOrder.nativeOrder());
             d.mOutPadding.set(c.getInt(12), c.getInt(20), c.getInt(16), c.getInt(24));
         }
-        if (bm.getWidth() != d.mTargetW || bm.getHeight() != d.mTargetH) {
-            Bitmap scaled = Bitmap.createScaledBitmap(bm, d.mTargetW, d.mTargetH, true);
-            if (scaled != bm) bm.recycle();
-            bm = scaled;
-        }
-        if (d.mCrop != null) {
-            Rect c = new Rect(d.mCrop);
-            if (!c.intersect(0, 0, bm.getWidth(), bm.getHeight()) || c.isEmpty()) throw new IllegalStateException("Subset " + d.mCrop + " not contained by scaled image bounds: (" + bm.getWidth() + " x " + bm.getHeight() + ")");
-            Bitmap cropped = Bitmap.createBitmap(bm, c.left, c.top, c.width(), c.height());
+        final Rect part = d.mCrop != null ? d.mCrop : new Rect(0, 0, d.mTargetW, d.mTargetH);
+        if (turned != 1 || bm.getWidth() != wideTo || bm.getHeight() != highTo) {
+            if (d.mUnpremul && bm.hasAlpha()) throw new IllegalStateException("Cannot scale unpremultiplied pixels!");
+            /* (Turned, made the size asked for and cut in one go: a phone's photo is there twice for no longer than that.) */
+            final Matrix m = turning(turned, bm.getWidth(), bm.getHeight());
+            m.postScale(d.mTargetW / (float) (turned >= 5 ? bm.getHeight() : bm.getWidth()), d.mTargetH / (float) (turned >= 5 ? bm.getWidth() : bm.getHeight()));
+            m.postTranslate(-part.left, -part.top);
+            final Bitmap to = Bitmap.createBitmap(part.width(), part.height(), Bitmap.Config.ARGB_8888);
+            to.setHasAlpha(bm.hasAlpha());
+            bm.setDensity(0);
+            to.setDensity(0);
+            new Canvas(to).drawBitmap(bm, m, new Paint(Paint.FILTER_BITMAP_FLAG));
+            bm.recycle();
+            bm = to;
+        } else if (d.mCrop != null) {
+            Bitmap cropped = Bitmap.createBitmap(bm, part.left, part.top, part.width(), part.height());
             if (cropped != bm) bm.recycle();
             bm = cropped;
         }
         if (d.mPost != null || d.mMutable) {
             if (!bm.isMutable()) { Bitmap m = bm.copy(bm.getConfig() == Bitmap.Config.ALPHA_8 ? Bitmap.Config.ALPHA_8 : Bitmap.Config.ARGB_8888, true); bm.recycle(); bm = m; }
-            if (d.mPost != null) { d.mPost.onPostProcess(new Canvas(bm)); bm.meglerNinePatch(null, null); }
+            if (d.mPost != null) {
+                final int now = d.mPost.onPostProcess(new Canvas(bm));
+                if (now == PixelFormat.TRANSLUCENT) bm.setHasAlpha(true);
+                else if (now == PixelFormat.OPAQUE) bm.setHasAlpha(false);
+                else if (now != PixelFormat.UNKNOWN) throw new IllegalArgumentException("Invalid return from PostProcessor: " + now);
+                bm.meglerNinePatch(null, null);
+            }
         }
         bm.setDensity(density);
         return d.mMutable ? bm : bm.meglerFixed();
@@ -227,21 +321,24 @@ public final class ImageDecoder implements AutoCloseable {
         final megler.AnimatedPicture moving = megler.AnimatedPicture.of(read(s), false);
         if (moving != null) {
             final ImageDecoder d = new ImageDecoder(s, info(moving));
-            if (l != null) l.onHeaderDecoded(d, d.mInfo, s);
+            try {
+                if (l != null) l.onHeaderDecoded(d, d.mInfo, s);
+            } finally {
+                d.mUsed = true;
+            }
             if (d.mUnpremul) throw new IllegalStateException("Cannot decode a Drawable with unpremultiplied pixels!");
             if (d.mMutable) throw new IllegalStateException("Cannot decode a mutable Drawable!");
-            if (d.mCrop != null && (d.mCrop.isEmpty() || !new Rect(0, 0, d.mTargetW, d.mTargetH).contains(d.mCrop)))
-                throw new IllegalStateException("Subset " + d.mCrop + " not contained by scaled image bounds: (" + d.mTargetW + " x " + d.mTargetH + ")");
             final int density = d.density(s, null);
+            d.check(true);
             final android.content.res.Resources r = s.resources();
             return new android.graphics.drawable.AnimatedImageDrawable(moving, d.mTargetW, d.mTargetH, density,
                 r != null ? r.getDisplayMetrics().densityDpi : android.util.DisplayMetrics.DENSITY_DEVICE_STABLE, d.mCrop, d.mPost);
         }
         Rect[] pad = { new Rect() };
-        Bitmap bm = decodeBitmap(s, (d, info, source) -> {
+        Bitmap bm = decode(s, (d, info, source) -> {
             if (l != null) l.onHeaderDecoded(d, info, source);
             if (d.mOutPadding != null) pad[0] = d.mOutPadding; else d.mOutPadding = pad[0];
-        });
+        }, true);
         return Drawable.meglerOf(s.resources(), bm, pad[0], null);
     }
 

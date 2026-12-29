@@ -364,11 +364,12 @@ final class Bitmaps {
         is(bad, "a gray picture with a clear colour", "8x4 ARGB_8888 160 alpha fixed", say(BitmapFactory.decodeByteArray(clear, 0, clear.length, o)));
         is(bad, "a coloured one", "8x4 ARGB_8888 160 opaque fixed", say(BitmapFactory.decodeByteArray(colour, 0, colour.length, o)));
         b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
-        /* (A shell that decodes no JPEG, as the tests' own: its header says what it would be.) */
-        if (b != null) is(bad, "a gray JPEG", "16x8 ALPHA_8 160 alpha fixed true true", say(b) + " " + (b.getPixel(1, 4) >>> 24 > 200) + " " + (b.getPixel(14, 4) >>> 24 < 50));
+        /* (A shell that decodes no JPEG, as the tests' own, has neither the picture nor its bounds.) */
+        final boolean jpegs = b != null;
+        if (jpegs) is(bad, "a gray JPEG", "16x8 ALPHA_8 160 alpha fixed true true", say(b) + " " + (b.getPixel(1, 4) >>> 24 > 200) + " " + (b.getPixel(14, 4) >>> 24 < 50));
         o.inJustDecodeBounds = true;
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length, o);
-        is(bad, "a gray JPEG's bounds", "ALPHA_8", "" + o.outConfig);
+        is(bad, "a gray JPEG's bounds", jpegs ? "ALPHA_8" : "null", "" + o.outConfig);
         BitmapFactory.decodeByteArray(gray, 0, gray.length, o);
         is(bad, "a mask's bounds", "8x4 ALPHA_8", o.outWidth + "x" + o.outHeight + " " + o.outConfig);
         o = new BitmapFactory.Options();

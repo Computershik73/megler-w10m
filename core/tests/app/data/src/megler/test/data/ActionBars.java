@@ -212,7 +212,15 @@ final class ActionBars {
             content.post(next);
         }
     }
-    static final String WANTED = "Archive,/sdcard,Find,New,More options truetrue 100x30 expands truetrue Collapse,field,More options collapses false Navigate up,Other,Find,New,More options "
+    /** What is wanted, the platform's own words in the language the phone is set to (the suites' second run of the app is in Russian). */
+    static String wanted(android.content.Context c) {
+        final android.content.res.Resources r = c.getResources();
+        String s = WANTED;
+        for (String[] w : new String[][] { { "More options", "action_menu_overflow_description" }, { "Collapse", "toolbar_collapse_description" }, { "Navigate up", "action_bar_up_description" } })
+            s = s.replace(w[0], r.getString(r.getIdentifier(w[1], "string", "android")));
+        return s;
+    }
+    private static final String WANTED = "Archive,/sdcard,Find,New,More options truetrue 100x30 expands truetrue Collapse,field,More options collapses false Navigate up,Other,Find,New,More options "
         + "opened closed chose 1 1 of 2 Navigate up,Other,two,Find,New,More options +A -A +C 2 of 3 48 Navigate up,Other,Find,New,More options -C picked Other "
         + "| true made prepared opened 0 closed prepared opened 0 closed | 0 true 56 0 true 0 content";
 }

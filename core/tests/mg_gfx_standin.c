@@ -1659,7 +1659,21 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
 
 /* ------------------------------------------------------------------- text */
 
-static float advance_of(const megler_gfx_paint *p) { return (0.6f + p->letter_spacing) * p->text_size * p->text_scale_x; }
+/*
+ * A face: `own`, how wide a letter of its font file is, in sizes of the text (0: a face of no file, whose letters are 0.6). So a
+ * text's width says which of an app's files it is drawn with; one made bolder than its file is a twentieth wider.
+ */
+typedef struct sface {
+    int weight;
+    bool italic;
+    float own;
+} sface;
+
+static float advance_of(const megler_gfx_paint *p, const void *typeface)
+{
+    const sface *f = (const sface *)typeface;
+    return ((f && f->own > 0 ? f->own : 0.6f) + p->letter_spacing) * p->text_size * p->text_scale_x;
+}
 static float box_width(const megler_gfx_paint *p) { return 0.5f * p->text_size * p->text_scale_x; }
 /* (A soft hyphen within a word is nothing, as in every font, and so is a space without width that does not end a line: Android fills the place of what an ellipsis stands for with those.) */
 static bool nothing(u16 unit) { return unit == 0xAD || unit == 0xFEFF; }
@@ -1676,7 +1690,7 @@ static MEGLER_CB float s_text_measure(void *user, const uint16_t *text, int coun
 {
     (void)user;
     (void)typeface;
-    return count > 0 ? (float)taking(text, count) * advance_of(paint) : 0;
+    return count > 0 ? (float)taking(text, count) * advance_of(paint, typeface) : 0;
 }
 
 /* (No font here has the last characters of the first private area.) */
@@ -1715,16 +1729,16 @@ static MEGLER_CB void s_text_bounds(void *user, const uint16_t *text, int count,
         }
     out[0] = out[1] = out[2] = out[3] = 0;
     if (first < 0) return;
-    out[0] = (float)taking(text, first) * advance_of(paint);
+    out[0] = (float)taking(text, first) * advance_of(paint, typeface);
     out[1] = -0.7f * paint->text_size;
-    out[2] = (float)taking(text, last) * advance_of(paint) + box_width(paint);
+    out[2] = (float)taking(text, last) * advance_of(paint, typeface) + box_width(paint);
 }
 
 static bool spacing(u16 unit) { return unit == ' ' || unit == '\t' || unit == '\n'; }
 
 static MEGLER_CB int s_text_break(void *user, const uint16_t *text, int count, float max_width, const megler_gfx_paint *paint, void *typeface, bool words)
 {
-    float advance = advance_of(paint);
+    float advance = advance_of(paint, typeface);
     int line = count, fit = 0, i, kept, best = -1;
     (void)user;
     (void)typeface;
@@ -1751,7 +1765,7 @@ static MEGLER_CB void s_text_widths(void *user, const uint16_t *text, int count,
     int i;
     (void)user;
     (void)typeface;
-    for (i = 0; i < count; i++) out[i] = text && nothing(text[i]) ? 0 : advance_of(paint);
+    for (i = 0; i < count; i++) out[i] = text && nothing(text[i]) ? 0 : advance_of(paint, typeface);
 }
 
 static MEGLER_CB void s_draw_text(void *user, void *canvas, const uint16_t *text, int count, float x, float y, const megler_gfx_paint *paint, void *typeface,
@@ -1759,7 +1773,7 @@ static MEGLER_CB void s_draw_text(void *user, void *canvas, const uint16_t *text
 {
     if (canvas) pend_out((scanvas *)canvas);
     scanvas *v = (scanvas *)canvas;
-    float advance = advance_of(paint), width = (float)taking(text, count) * advance;
+    float advance = advance_of(paint, typeface), width = (float)taking(text, count) * advance;
     spoints p;
     int i, k = 0;
     (void)user;
@@ -1781,7 +1795,7 @@ static MEGLER_CB void s_draw_text(void *user, void *canvas, const uint16_t *text
 static MEGLER_CB bool s_text_path(void *user, const uint16_t *text, int count, float x, float y, const megler_gfx_paint *paint, void *typeface,
                                   megler_gfx_write write, void *sink)
 {
-    float advance = advance_of(paint), width = (float)taking(text, count) * advance;
+    float advance = advance_of(paint, typeface), width = (float)taking(text, count) * advance;
     int i, k = 0;
     (void)user;
     (void)typeface;
@@ -1798,12 +1812,7 @@ static MEGLER_CB bool s_text_path(void *user, const uint16_t *text, int count, f
 
 /* ---------------------------------------------------- typefaces, shaders */
 
-typedef struct sface {
-    int weight;
-    bool italic;
-} sface;
-
-static void *face_new(int weight, bool italic)
+static sface *face_new(int weight, bool italic)
 {
     sface *f = (sface *)mg_alloc(sizeof(*f));
     f->weight = weight;
@@ -1821,9 +1830,36 @@ static MEGLER_CB void *s_typeface_create(void *user, const char *family, int gen
 
 static MEGLER_CB void *s_typeface_derive(void *user, void *typeface, int weight, bool italic)
 {
+    const sface *from = (const sface *)typeface;
+    sface *f = face_new(weight, italic);
     (void)user;
-    (void)typeface;
-    return face_new(weight, italic);
+    if (from && from->own > 0) f->own = from->own + (weight >= 600 && from->weight < 600 ? 0.05f : 0);
+    return f;
+}
+
+/* The face of a font file: its weight and slant (OS/2) and its second glyph's width, a letter in the tests' own fonts (tools/make-test-fonts.py). */
+static void *face_of_file(const u8 *d, size_t n)
+{
+#define AT16(at) ((size_t)(at) + 2 <= n ? (u32)d[at] << 8 | d[(size_t)(at) + 1] : 0u)
+#define AT32(at) (AT16(at) << 16 | AT16((size_t)(at) + 2))
+    const size_t dir = memcmp(d, "ttcf", 4) ? 0 : AT32(12);
+    u32 i, em = 0, widths = 0;
+    size_t hmtx = 0;
+    sface *f = face_new(400, false);
+    for (i = 0; i < AT16(dir + 4); i++) {
+        const size_t rec = dir + 12 + 16 * (size_t)i, at = AT32(rec + 8);
+        switch (AT32(rec)) {
+        case 0x68656164: em = AT16(at + 18); break;                                                 /* head */
+        case 0x68686561: widths = AT16(at + 34); break;                                             /* hhea */
+        case 0x686d7478: hmtx = at; break;                                                           /* hmtx */
+        case 0x4f532f32: f->weight = (int)AT16(at + 4), f->italic = (AT16(at + 62) & 1) != 0; break; /* OS/2 */
+        default: break;
+        }
+    }
+    if (em && hmtx) f->own = (float)AT16(hmtx + (widths > 1 ? 4 : 0)) / (float)em;
+    return f;
+#undef AT32
+#undef AT16
 }
 
 /* A font file is known by how it begins: TrueType, OpenType with CFF, a collection. */
@@ -1834,7 +1870,7 @@ static MEGLER_CB void *s_typeface_from_data(void *user, const void *data, size_t
     (void)user;
     if (!data || size < 12) return NULL;
     for (i = 0; i < MG_COUNT(magic); i++)
-        if (memcmp(data, magic[i], 4) == 0) return face_new(400, false);
+        if (memcmp(data, magic[i], 4) == 0) return face_of_file((const u8 *)data, size);
     return NULL;
 }
 

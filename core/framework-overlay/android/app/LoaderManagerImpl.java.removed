@@ -1,3 +1,0 @@
-// Megler: the original's LoaderManagerImpl is not compiled (tools/build-framework.sh, "A third kind").
-// It is a class of LoaderManager.java, as Android has it: AOSP's, that file, with android.content's Loader, AsyncTaskLoader and CursorLoader. Of Android's own
-// what it told its host is left out: no transaction of fragments while a loader delivers, and the fragments put off until none runs.

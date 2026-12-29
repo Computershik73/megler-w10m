@@ -62,6 +62,10 @@ public final class Native {
     /** Whether the screen is to stay on while the app runs (megler.h, megler_display_host.keep_awake; megler.PhoneSettings). */
     public static native void keepScreenAwake(boolean awake);
     public static native void openUrl(String url);
+    /** Whether the phone has an app for a link of that scheme (megler.WindowsApps); true where the shell cannot tell. */
+    public static native boolean canOpen(String url);
+    /** The phone's own page for a new event of its calendar, filled in (megler.WindowsApps); false where there is none. Times in milliseconds since 1970, a whole day's by its date in UTC. */
+    public static native boolean addEvent(String title, String place, String notes, String rule, long begin, long end, boolean day);
     /** A file of the app's to Windows' app of its kind (megler.OpenFile): whether the shell has it; of null, whether there is such a way here. */
     public static native boolean openFile(String path);
     /** A picture of the app's files to the start screen (1), the lock screen (2) or both (megler.Wallpaper): which were set; of null, which may be. */
@@ -71,5 +75,14 @@ public final class Native {
     public static native int thrownInService(Throwable t);
     /** The guest's memfd_create: the descriptor, or -errno (libcore's android.system.Os.memfd_create, core/libcore-overlay; core: mg_java.c). */
     public static native int memfdCreate(String name, int flags);
+    /** A question to the network's name servers (android.net.DnsResolver), as bytes or by its parts: a descriptor, or -errno. */
+    public static native int dnsSend(byte[] query, int flags);
+    public static native int dnsQuery(String domain, int nsClass, int nsType, int flags);
+    /** Its answer, waited for: as a name server writes it, rcode[0] what it says of it; or null, and rcode[0] -errno. The descriptor is closed. */
+    public static native byte[] dnsResult(int fd, int[] rcode);
+    /** LocalSocket's streams (android.net.LocalSocketImpl): bytes sent with descriptors, null for none; how many went, or -errno. */
+    public static native int socketSend(int fd, byte[] b, int offset, int count, int[] descriptors);
+    /** What there is to read, 0 at the end, or -errno; came[0] is how many descriptors came with it, their numbers after it. */
+    public static native int socketReceive(int fd, byte[] b, int offset, int count, int[] came);
     public static native long uptimeNanos();
 }

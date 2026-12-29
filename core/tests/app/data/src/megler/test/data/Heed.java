@@ -24,6 +24,7 @@ final class Heed {
         stages(a, got -> {
             said("activity-stages", got, "create start unsaved resume first there | not-first pause stop before-save save after-save destroy create start unsaved resume first there | "
                 + "not-first pause stop destroy");
+            said("permission-answered", String.valueOf(Stages.answered), "granted, resumed, laid out");
             systemUi(a, flags -> {
                 said("system-ui-flags", flags, "500: window 500 | 504: window 504 bars 4 | 104: window 104 | 100: window 100 bars 0 |");
                 focus(a, focus -> {
@@ -39,7 +40,7 @@ final class Heed {
                                         said("tones", heard, "true true seen half false released 0");
                                         Sounds.panel(a, panel -> {
                                             said("equalizer-panel", panel, Sounds.PANEL);
-                                            ActionBars.start(a, bars -> { said("action-bars", bars, ActionBars.WANTED); then.run(); });
+                                            ActionBars.start(a, bars -> { said("action-bars", bars, ActionBars.wanted(a)); then.run(); });
                                         });
                                     });
                                 });
@@ -237,11 +238,17 @@ final class Heed {
         static StringBuilder told;
         static java.util.function.Consumer<String> then;
         private static boolean again;
+        /** What became of the permission it asks for in its onCreate, granted with the install: a phone answers that too once the activity has started, resumed and been laid out. */
+        static String answered;
+        private boolean resumed;
+        @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+            answered = (results.length == 1 && results[0] == 0 ? "granted" : "refused") + (resumed ? ", resumed" : ", not resumed") + (getWindow().getDecorView().isLaidOut() ? ", laid out" : ", not laid out");
+        }
         private void say(String s) { told.append(s).append(' '); }
-        @Override protected void onCreate(android.os.Bundle b) { super.onCreate(b); setContentView(new View(this)); if (b == null) { again = false; getApplication().registerActivityLifecycleCallbacks(this); } say("create"); }
+        @Override protected void onCreate(android.os.Bundle b) { super.onCreate(b); setContentView(new View(this)); if (b == null) { again = false; getApplication().registerActivityLifecycleCallbacks(this); requestPermissions(new String[] { android.Manifest.permission.VIBRATE }, 1); } say("create"); }
         @Override protected void onStart() { super.onStart(); say("start"); }
         @Override public void onStateNotSaved() { super.onStateNotSaved(); say("unsaved"); }
-        @Override protected void onResume() { super.onResume(); say("resume"); }
+        @Override protected void onResume() { super.onResume(); resumed = true; say("resume"); }
         @Override public void onTopResumedActivityChanged(boolean top) { super.onTopResumedActivityChanged(top); say(top ? "first" : "not-first"); }
         @Override public void onEnterAnimationComplete() {
             super.onEnterAnimationComplete();

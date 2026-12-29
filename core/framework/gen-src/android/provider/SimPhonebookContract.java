@@ -5,7 +5,7 @@ package android.provider;
 public final class SimPhonebookContract {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final java.lang.String AUTHORITY = "com.android.simphonebook";
-    public static android.net.Uri AUTHORITY_URI;
+    public static final android.net.Uri AUTHORITY_URI = android.net.Uri.parse("content://com.android.simphonebook");
     public static final java.lang.String SUBSCRIPTION_ID_PATH_SEGMENT = "subid";
     public static java.lang.String getEfUriPath(int p0) { return null; }
     protected SimPhonebookContract() {}
@@ -13,7 +13,7 @@ public final class SimPhonebookContract {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/sim-elementary-file";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/sim-elementary-file";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.simphonebook/elementary_files");
         public static final int EF_ADN = 1;
         public static final int EF_FDN = 2;
         public static final int EF_SDN = 3;

@@ -311,6 +311,9 @@ public:
     /// A picture wiped whole after something was drawn on it is wiped by one Clear, as before 995, instead of in two halves
     /// (GfxHost.cpp, Surface::wipe): to compare.
     void setWipeWhole(bool whole);
+    /// Every transfer mode that takes colour away is worked out over a copy of the picture, as before the version after 0.1.0.1034, instead of being put onto
+    /// it as it is where Direct2D has a mode for it (GfxHost.cpp, gpuPut): to compare. For the tests, at any time.
+    void setModesByCopy(bool copy);
     /// How many pictures have been wiped in two halves so far (for the tests: a PC's driver shows no difference).
     uint64_t wipedInHalves() const;
     /// Whether every OpenGL ES frame is copied out of its texture and the copy waited for (the flag gl-copy-frames), where a
@@ -373,6 +376,8 @@ public:
         uint64_t windowReadBacks = 0; // ... of them, from a canvas whose pictures are shown without the memory
         uint64_t shown = 0;        // pictures shown from a canvas without the memory (present)
         uint64_t byEffects = 0;    // drawing calls put on by Direct2D's effects
+        uint64_t effectsStraight = 0; // ... of them, onto the picture as it is: no copy of it was made
+        uint64_t drawingsEnded = 0; // Direct2D's drawings ended (EndDraw) on the graphics processor
         uint64_t throughMemory = 0; // ... and by this file's arithmetic, read back and uploaded again
         uint64_t keptMade = 0;     // bitmaps of the core's uploaded to be kept
         uint64_t keptReused = 0;   // ... and drawn again from there

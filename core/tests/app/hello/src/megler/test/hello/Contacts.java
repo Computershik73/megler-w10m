@@ -83,6 +83,17 @@ final class Contacts {
             while (q.moveToNext()) if ("John Smith".equals(q.getString(0))) phoneLookup++;
         }
 
+        // The same number of theirs a second time, as another account's would be: both rows, and one where the app asks for no doubles.
+        ContentValues again = new ContentValues();
+        again.put(ContactsContract.Data.RAW_CONTACT_ID, raw);
+        again.put(ContactsContract.Data.MIMETYPE, CommonDataKinds.Phone.CONTENT_ITEM_TYPE);
+        again.put(CommonDataKinds.Phone.NUMBER, "+1 555 123-4567");
+        again.put(CommonDataKinds.Phone.TYPE, CommonDataKinds.Phone.TYPE_WORK);
+        Uri second = r.insert(ContactsContract.Data.CONTENT_URI, again);
+        String numbers = numbersOf(r, CommonDataKinds.Phone.CONTENT_URI) + ","
+            + numbersOf(r, CommonDataKinds.Phone.CONTENT_URI.buildUpon().appendQueryParameter(ContactsContract.REMOVE_DUPLICATE_ENTRIES, "true").build());
+        r.delete(second, null, null);
+
         // Dirty: the app's batch changed it; the sync adapter's update clears the mark.
         int dirty = dirtyOf(r, rawUri, raw);
         Uri asAdapter = rawUri.buildUpon().appendQueryParameter(ContactsContract.CALLER_IS_SYNCADAPTER, "true").build();
@@ -129,7 +140,11 @@ final class Contacts {
         client.release();
         return "client=true batch=" + inserted + " name=" + name + " alt=" + alt + " phone=" + phone + " lookup=" + lookedUp + " phonelookup=" + phoneLookup
             + " dirty=" + dirty + " synced=" + synced + " entity=" + sub + " syncstate=" + kept + " label=" + label + " deleted=" + deleted
-            + " contacts=" + contacts + " left=" + left + " photo=" + asFile + "," + asStream;
+            + " contacts=" + contacts + " left=" + left + " photo=" + asFile + "," + asStream + " numbers=" + numbers;
+    }
+
+    private static int numbersOf(ContentResolver r, Uri uri) {
+        try (Cursor q = r.query(uri, new String[] { CommonDataKinds.Phone.NUMBER }, null, null, null)) { return q.getCount(); }
     }
 
     private static int dirtyOf(ContentResolver r, Uri rawUri, long raw) {

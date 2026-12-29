@@ -26,8 +26,9 @@ public class SoundPool {
     private static final ExecutorService sLoader = Executors.newSingleThreadExecutor(r -> { Thread t = new Thread(r, "SoundPool loader"); t.setDaemon(true); return t; });
     private final Object mLock = new Object();
     private final HashMap<Integer, Integer> mSamples = new HashMap<>();     /* the app's sample id -> the mixer's */
-    private final HashMap<Integer, Integer> mStreams = new HashMap<>();     /* the app's stream id -> the mixer's voice */
-    private final java.util.ArrayList<Integer> mStreamOrder = new java.util.ArrayList<>();
+    /** One sound that plays: the app's number for it, the mixer's voice, how much it matters, and whether the app paused it or autoPause did. */
+    private static final class Stream { int id, voice, priority; boolean paused, autoPaused; }
+    private final java.util.ArrayList<Stream> mStreams = new java.util.ArrayList<>();   /* the oldest first */
     private final int mMaxStreams;
     private int mNext = 1, mNextStream = 1;
     private OnLoadCompleteListener mListener;
@@ -83,30 +84,44 @@ public class SoundPool {
         megler.Audio.voiceStream(v, mStreamType);
         AudioManager.meglerSounding();
         synchronized (mLock) {
-            int id = mNextStream++;
-            mStreams.put(id, v); mStreamOrder.add(id);
-            while (mStreamOrder.size() > mMaxStreams) { Integer old = mStreamOrder.remove(0); Integer ov = mStreams.remove(old); if (ov != null) megler.Audio.voiceStop(ov); }
-            return id;
+            mStreams.removeIf(x -> !megler.Audio.voicePlaying(x.voice));
+            if (mStreams.size() >= mMaxStreams) {
+                /* As many as may play do: the one that matters least goes, the oldest of those; where all matter more than this one, this one is not played. */
+                Stream least = mStreams.get(0);
+                for (Stream x : mStreams) if (x.priority < least.priority) least = x;
+                if (least.priority > priority) { megler.Audio.voiceStop(v); return 0; }
+                mStreams.remove(least);
+                megler.Audio.voiceStop(least.voice);
+            }
+            final Stream n = new Stream();
+            n.id = mNextStream++;
+            n.voice = v;
+            n.priority = priority;
+            mStreams.add(n);
+            return n.id;
         }
     }
     private static float clamp(float v) { return Math.max(0, Math.min(1, v)); }
-    private Integer voice(int stream) { synchronized (mLock) { return mStreams.get(stream); } }
-    public void pause(int stream) { Integer v = voice(stream); if (v != null) megler.Audio.voicePause(v, true); }
-    public void resume(int stream) { Integer v = voice(stream); if (v != null) megler.Audio.voicePause(v, false); }
-    public void autoPause() { synchronized (mLock) { for (Integer v : mStreams.values()) megler.Audio.voicePause(v, true); } }
-    public void autoResume() { synchronized (mLock) { for (Integer v : mStreams.values()) megler.Audio.voicePause(v, false); } }
-    public void stop(int stream) { Integer v; synchronized (mLock) { v = mStreams.remove(stream); mStreamOrder.remove((Integer) stream); } if (v != null) megler.Audio.voiceStop(v); }
+    /* With mLock held. */
+    private Stream stream(int id) { for (Stream x : mStreams) if (x.id == id) return x; return null; }
+    private Integer voice(int stream) { synchronized (mLock) { final Stream x = stream(stream); return x == null ? null : (Integer) x.voice; } }
+    public void pause(int stream) { synchronized (mLock) { final Stream x = stream(stream); if (x != null) { x.paused = true; x.autoPaused = false; megler.Audio.voicePause(x.voice, true); } } }
+    public void resume(int stream) { synchronized (mLock) { final Stream x = stream(stream); if (x != null && x.paused) { x.paused = x.autoPaused = false; megler.Audio.voicePause(x.voice, false); } } }
+    /* (What the app paused itself autoResume leaves paused, as Android's.) */
+    public void autoPause() { synchronized (mLock) { for (Stream x : mStreams) if (!x.paused) { x.paused = x.autoPaused = true; megler.Audio.voicePause(x.voice, true); } } }
+    public void autoResume() { synchronized (mLock) { for (Stream x : mStreams) if (x.autoPaused) { x.paused = x.autoPaused = false; megler.Audio.voicePause(x.voice, false); } } }
+    public void stop(int stream) { synchronized (mLock) { final Stream x = stream(stream); if (x != null) { mStreams.remove(x); megler.Audio.voiceStop(x.voice); } } }
     public void setVolume(int stream, float l, float r) { Integer v = voice(stream); if (v != null) megler.Audio.voiceVolume(v, clamp(l), clamp(r)); }
     public void setVolume(int stream, float volume) { setVolume(stream, volume, volume); }
-    public void setPriority(int stream, int priority) {}
+    public void setPriority(int stream, int priority) { synchronized (mLock) { final Stream x = stream(stream); if (x != null) x.priority = priority; } }
     public void setLoop(int stream, int loop) { Integer v = voice(stream); if (v != null) megler.Audio.voiceLoop(v, loop); }
     public void setRate(int stream, float rate) { Integer v = voice(stream); if (v != null) megler.Audio.voiceRate(v, Math.max(0.5f, Math.min(2f, rate))); }
     public void release() {
         synchronized (mLock) {
             mReleased = true;
-            for (Integer v : mStreams.values()) megler.Audio.voiceStop(v);
+            for (Stream x : mStreams) megler.Audio.voiceStop(x.voice);
             for (Integer s : mSamples.values()) megler.Audio.soundUnload(s);
-            mStreams.clear(); mSamples.clear(); mStreamOrder.clear();
+            mStreams.clear(); mSamples.clear();
         }
     }
     @Override protected void finalize() throws Throwable { try { release(); } finally { super.finalize(); } }

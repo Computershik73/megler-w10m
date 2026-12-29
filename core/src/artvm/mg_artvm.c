@@ -6007,6 +6007,7 @@ bool mg_artvm_on(void) { return false; }
 bool mg_artvm_routed(void) { return false; }
 bool mg_artvm_flagged(void) { return false; }
 int mg_artvm_thread_state(const mg_gthread *t) { (void)t; return 0; }
+void mg_artvm_stuck_say(int seconds) { (void)seconds; }
 bool mg_artvm_is_code(mg_addr a) { (void)a; return false; }
 bool mg_artvm_monitor_exit(mg_jobj *o) { (void)o; return false; }
 bool mg_artvm_leave(const mg_gthread *t) { (void)t; return true; }

@@ -64,6 +64,8 @@ int mg_guest_open(const char *path, int flags, int mode);
 int mg_guest_close(int fd);
 /* The guest path a regular file open as `fd` was opened by (malloc'd), and its inode; NULL for any other descriptor. */
 char *mg_fd_file_path(int fd, u32 *ino);
+/* Which file of the host's a descriptor is of (mg_file_id); false where it is of none, or the host does not say. */
+bool mg_fd_file_id(int fd, u64 id[2]);
 /*
  * mmap(MAP_SHARED) of shared memory (ashmem, memfd, ASharedMemory): a view of the same pages as every other mapping of it,
  * at an address of its own. *writable says whether the view may be written; *base and *mapped are what

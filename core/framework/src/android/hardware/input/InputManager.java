@@ -107,8 +107,18 @@ public final class InputManager {
     public java.util.Map getModifierKeyRemapping() { return new java.util.HashMap(); }
     public int getMousePointerSpeed() { return 0; }
     public java.lang.String getVelocityTrackerStrategy() { return null; }
-    public boolean injectInputEvent(android.view.InputEvent p0, int p1) { return false; }
-    public boolean injectInputEvent(android.view.InputEvent p0, int p1, int p2) { return false; }
+    /** To this app's own windows, as an app without the system's leave may: waited for (1: whether it was taken, 2: till it has been dealt with) or not (0). */
+    public boolean injectInputEvent(android.view.InputEvent e, int mode) {
+        if (e == null) throw new IllegalArgumentException("event must not be null");
+        if (mode < 0 || mode > 2) throw new IllegalArgumentException("mode is invalid");
+        final android.view.InputEvent mine = e.copy();
+        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        if (mode == 0 || h.getLooper() == android.os.Looper.myLooper()) return h.post(() -> megler.AppRunner.sent(mine));
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        h.post(() -> { try { megler.AppRunner.sent(mine); } finally { done.countDown(); } });
+        try { return done.await(30, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException x) { Thread.currentThread().interrupt(); return false; }
+    }
+    public boolean injectInputEvent(android.view.InputEvent e, int mode, int targetUid) { return injectInputEvent(e, mode); }
     public int isInTabletMode() { return 0; }
     public int isMicMuted() { return 0; }
     public boolean isStylusPointerIconEnabled() { return false; }

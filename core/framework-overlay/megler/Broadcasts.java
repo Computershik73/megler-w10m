@@ -81,6 +81,16 @@ public final class Broadcasts {
     private static final String[] STICKY = { Intent.ACTION_BATTERY_CHANGED, ConnectivityManager.CONNECTIVITY_ACTION, android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION,
                                              android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION, android.media.AudioManager.ACTION_HEADSET_PLUG };
     private Broadcasts() {}
+    private static final ArrayList<Intent> sKept = new ArrayList<>();
+    private static ArrayList<Intent> kept() { synchronized (sKept) { return new ArrayList<>(sKept); } }
+    /** A sticky broadcast of the app's, the last of each (Intent.filterEquals), for who registers for it later. */
+    public static void keep(Intent i) {
+        final Intent own = new Intent(i);
+        synchronized (sKept) { forget(i); sKept.add(own); }
+    }
+    public static void forget(Intent i) {
+        synchronized (sKept) { for (int k = sKept.size() - 1; k >= 0; k--) if (sKept.get(k).filterEquals(i)) sKept.remove(k); }
+    }
     public static Intent register(Context context, BroadcastReceiver r, IntentFilter f) { return register(context, r, f, null); }
     /** A receiver that hears on the thread of `handler` (the main thread when it is null). */
     public static Intent register(Context context, BroadcastReceiver r, IntentFilter f, Handler handler) {
@@ -97,6 +107,13 @@ public final class Broadcasts {
                            : action.equals(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION) ? wifiState(context)
                            : action.equals(android.media.AudioManager.ACTION_HEADSET_PLUG) ? AudioOutput.headsetPlug() : wifiNetwork();
             /* A sticky broadcast reaches the receiver it was registered with as any broadcast does: later, on its thread, if it is still registered then. Each the filter takes; the first is the value. */
+            if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
+            if (first == null) first = b;
+        }
+        /* And what the app itself sent to stay (sendStickyBroadcast). */
+        if (f != null) for (Intent kept : kept()) {
+            if (f.match(null, kept, false, "Broadcasts") < 0) continue;
+            final Intent b = new Intent(kept);
             if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
             if (first == null) first = b;
         }
@@ -122,15 +139,21 @@ public final class Broadcasts {
     /**
      * The battery has become another: its charge, its status or what it is plugged into. The driver calls this on the main thread when the
      * core's has (mg_java.c, battery_news), and here are Android's broadcasts for it, in Android's order: ACTION_POWER_CONNECTED or
-     * ACTION_POWER_DISCONNECTED when the phone went on a charger or off it (power 1 or 2; 0 for neither), then ACTION_BATTERY_CHANGED --
-     * that one, as on Android, only to receivers registered while the app runs, never to one named in the manifest.
+     * ACTION_POWER_DISCONNECTED when the phone went on a charger or off it (power's bits 1 and 2), ACTION_BATTERY_LOW or _OKAY (16, 32), then
+     * ACTION_BATTERY_CHANGED -- that one, as on Android, only to receivers registered while the app runs, never to one named in the
+     * manifest --, and last ACTION_CHARGING or ACTION_DISCHARGING (4, 8), which another service of Android's sends.
      */
     public static void batteryChanged(int power) {
-        if (power != 0) send(AppRunner.application(), new Intent(power == 1 ? Intent.ACTION_POWER_CONNECTED : Intent.ACTION_POWER_DISCONNECTED));
+        if ((power & 1) != 0) send(AppRunner.application(), new Intent(Intent.ACTION_POWER_CONNECTED));
+        if ((power & 2) != 0) send(AppRunner.application(), new Intent(Intent.ACTION_POWER_DISCONNECTED));
+        if ((power & 16) != 0) send(AppRunner.application(), new Intent(Intent.ACTION_BATTERY_LOW));
+        if ((power & 32) != 0) send(AppRunner.application(), new Intent(Intent.ACTION_BATTERY_OKAY));
         final Intent b = battery();
         final ArrayList<Object[]> targets = new ArrayList<>();
         synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && ((IntentFilter) e[1]).hasAction(Intent.ACTION_BATTERY_CHANGED)) targets.add(e); }
         for (Object[] target : targets) ((Handler) target[3]).post(() -> { BroadcastReceiver r = (BroadcastReceiver) target[0]; if (registered(r)) r.onReceive((Context) target[2], b); });
+        if ((power & 4) != 0) send(AppRunner.application(), new Intent(android.os.BatteryManager.ACTION_CHARGING));
+        if ((power & 8) != 0) send(AppRunner.application(), new Intent(android.os.BatteryManager.ACTION_DISCHARGING));
         // (and the jobs that wait for a charger, or run on one)
         android.app.job.JobScheduler.Impl.conditionsChanged();
     }
@@ -141,6 +164,8 @@ public final class Broadcasts {
         b.putExtra("level", s[0]); b.putExtra("scale", s[1]); b.putExtra("status", s[2]); b.putExtra("plugged", s[3]); b.putExtra("health", s[4]);
         b.putExtra("voltage", s[5]); b.putExtra("temperature", s[6]); b.putExtra("present", s[7] != 0); b.putExtra("technology", Native.batteryTechnology());
         b.putExtra("battery_low", s[1] > 0 && s[0] * 100 / s[1] <= 15 && s[3] == 0); b.putExtra("invalid_charger", 0); b.putExtra("seq", 0);
+        if (s[10] > 0) b.putExtra("charge_counter", s[10]);
+        b.putExtra("max_charging_current", 0); b.putExtra("max_charging_voltage", 0);
         return b;
     }
     /** The network as Android's sticky CONNECTIVITY_ACTION says it: the one ConnectivityManager reports (with none, the one that went), with the same extras. */

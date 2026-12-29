@@ -434,6 +434,7 @@ static struct {
     void *(*create_sync)(void *display, u32 type, const i32 *attribs);
     u32 (*destroy_sync)(void *display, void *sync);
     bool textures;                     /* the functions above are there */
+    bool synced;                       /* the functor's on_sync is over in the draw under way */
 } W;
 
 /*
@@ -886,6 +887,10 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
     memset(&sync, 0, sizeof(sync));
     sync.version = AW_DRAW_FN_VERSION;
     if (f->cb.on_sync) MG_GFN(void (*)(i32, void *, aw_sync_params *), f->cb.on_sync)(f->id, f->data, &sync);
+    mg_lock_acquire(&g_wv_lock);
+    W.synced = true;
+    mg_cond_broadcast(&g_wv_answered);
+    mg_lock_release(&g_wv_lock);
     memset(&p, 0, sizeof(p));
     p.version = AW_DRAW_FN_VERSION;
     p.clip_left = 0;
@@ -1038,7 +1043,7 @@ static MG_HOSTCB void wv_main(void *arg)
             wv_functor *f = wv_find(W.ask_id);
             i32 l = W.ask_l, t = W.ask_t, w = W.ask_w, h = W.ask_h;
             i64 answer = 0;
-            W.asked = false;
+            W.asked = W.synced = false;
             mg_lock_release(&g_wv_lock);
             /* (Only this thread frees a slot: f stays this functor's while it draws.) */
             if (f && !f->released) answer = wv_draw(f, l, t, w, h);
@@ -1085,7 +1090,8 @@ N(WF_on) { c->ret.z = wv_wanted(); }
  * draw not answered in time is withdrawn, whether the render thread had taken it or not, and none is made until the render
  * thread is back at its wait (W.behind), the WebView showing its last picture meanwhile and asking to be drawn again a tenth
  * of a second later (android.webkit.WebView.meglerDrawFunctor, WebFunctors.BUSY). The pages stay on the graphics processor
- * throughout: a draw that outlasted the wait is still drawn on the render thread, and its picture is the next frame's.
+ * throughout: a draw that outlasted the wait is still drawn on the render thread, and its picture is the next frame's. (Not
+ * before the functor's on_sync is over: until then Android's UI thread stands, too.)
  *
  * (At Direct3D feature level 9_3 -- OpenGL ES 2 at most -- a draw that needs a program of Skia's not made yet waits for it
  * to be compiled, by D3DCompile on the phone's processor -- a Lumia 650's Cortex-A7 -- and the first frames of a page need
@@ -1119,6 +1125,9 @@ static i64 wv_ask(i32 id, i32 l, i32 t, i32 w, i32 h)
         if (now >= until) break;
         mg_cond_wait_ns(&g_wv_answered, &g_wv_lock, until - now);
     }
+    /* (Taken, and Chromium still in on_sync: there it takes over what the UI thread has made of the page, which Android's UI thread waits for the end of in every frame. What it
+       waits for of the UI thread's comes after that, in draw_gl.) */
+    while (!W.done && !W.asked && !W.synced) mg_cond_wait(&g_wv_answered, &g_wv_lock);
     if (!W.done) {
         /*
          * Not answered in time: withdrawn, whether the render thread had taken it or not, and none is asked for until it is

@@ -3,8 +3,10 @@ package megler.test.data;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ColorSpace;
 import android.graphics.ImageDecoder;
 import android.graphics.Matrix;
 import android.graphics.Movie;
@@ -98,6 +100,131 @@ final class Pictures {
     static final String DECODED = "image/gif 14x9 truetruetrue 28x18 14x9 1 false; image/webp 14x9 truetruetrue 28x18 14x9 1 false; 3 ffc8003c 0 7 ffc8003c ff0000ff 0";
     private static android.graphics.Paint paint(int color) { final android.graphics.Paint p = new android.graphics.Paint(); p.setColor(color); return p; }
 
+    /** Two shaders in one, as a colour chooser's square and a picture that fades have them; and a point no wider than a hair, which is a pixel. */
+    static String shaders() throws Exception {
+        final StringBuilder b = new StringBuilder();
+        final Bitmap to = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888);
+        final Canvas c = new Canvas(to);
+        final android.graphics.Paint p = new android.graphics.Paint();
+        // (Of one colour each: the tests' own drawing knows no more of a shader. Android's own tests of ComposeShader, drawn by the shell, look at the rest.)
+        final int[][] pairs = { { 0xffff0000, 0xff00ffff }, { 0xff80c0ff, 0xffff8000 }, { 0xff0000ff, 0x80ffffff }, { 0xff0000ff, 0x00000000 } };
+        final android.graphics.PorterDuff.Mode[] modes = { android.graphics.PorterDuff.Mode.ADD, android.graphics.PorterDuff.Mode.MULTIPLY, android.graphics.PorterDuff.Mode.DST_IN, android.graphics.PorterDuff.Mode.DST_IN };
+        for (int k = 0; k < pairs.length; k++) {
+            final android.graphics.Shader[] two = new android.graphics.Shader[2];
+            for (int i = 0; i < 2; i++) {
+                final Bitmap one = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888);
+                one.eraseColor(pairs[k][i]);
+                two[i] = new android.graphics.BitmapShader(one, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT);
+            }
+            p.setShader(new android.graphics.ComposeShader(two[0], two[1], modes[k]));
+            to.eraseColor(0);
+            c.drawRect(10, 10, 90, 90, p);
+            b.append(Integer.toHexString(to.getPixel(50, 50))).append(to.getPixel(5, 5) == 0 ? " " : "? ");
+        }
+        p.setShader(null);
+        p.setColor(Color.GREEN);
+        to.eraseColor(0);
+        c.drawPoint(7, 8, p);
+        c.scale(3, 3);
+        c.drawPoint(5, 5, p);
+        b.append(Integer.toHexString(to.getPixel(7, 8))).append(to.getPixel(6, 7) == 0 && to.getPixel(8, 8) == 0).append(' ').append(Integer.toHexString(to.getPixel(15, 15))).append(to.getPixel(14, 14) == 0 && to.getPixel(16, 15) == 0);
+        return b.toString();
+    }
+    static final String SHADERS = "ffffffff ff806000 800000ff 0 ff00ff00true ff00ff00true";
+
+    private static BitmapFactory.Options sizing() {
+        final BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        return o;
+    }
+    private static String said(BitmapFactory.Options o) {
+        return o.outWidth + "x" + o.outHeight + " " + o.outMimeType + (o.outColorSpace == null ? "" : o.outColorSpace == ColorSpace.get(ColorSpace.Named.SRGB) ? " sRGB" : " ?");
+    }
+    /**
+     * A picture by a descriptor of its file: its size first and itself next by the same one, which stays where it stands; a stream marked, asked for the size and gone back to; what is no picture;
+     * and the sizes of a photograph past its notes, of a WebP and a GIF by their beginnings alone.
+     */
+    static String byDescriptor(Activity a) throws Exception {
+        final StringBuilder b = new StringBuilder();
+        final java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+        final Bitmap of = Bitmap.createBitmap(60, 40, Bitmap.Config.ARGB_8888);
+        of.eraseColor(0xff3366cc);
+        of.compress(Bitmap.CompressFormat.PNG, 100, png);
+        final File f = new File(a.getCacheDir(), "by-descriptor");
+        try (FileOutputStream o = new FileOutputStream(f)) {
+            o.write(new byte[17]);
+            o.write(png.toByteArray());
+            o.write(new byte[1 << 20]);
+        }
+        try (java.io.RandomAccessFile r = new java.io.RandomAccessFile(f, "r")) {
+            for (int from : new int[] { 17, 0 }) {
+                r.seek(from);
+                final BitmapFactory.Options o = sizing();
+                b.append(BitmapFactory.decodeFileDescriptor(r.getFD(), null, o) == null ? "" : "?").append(said(o)).append(" at ").append(r.getFilePointer());
+                o.inJustDecodeBounds = false;
+                final Bitmap p = BitmapFactory.decodeFileDescriptor(r.getFD(), null, o);
+                b.append(p == null ? " none" : " " + p.getWidth() + " " + Integer.toHexString(p.getPixel(5, 5))).append(" at ").append(r.getFilePointer()).append("; ");
+            }
+        }
+        final int[] taken = { 0 };
+        final java.io.InputStream file = new java.io.FileInputStream(f) {
+            @Override public int read(byte[] d, int at, int n) throws IOException { final int got = super.read(d, at, n); taken[0] += Math.max(0, got); return got; }
+        };
+        try (java.io.InputStream in = new java.io.BufferedInputStream(file, 1024)) {
+            in.skip(17);
+            in.mark(1 << 16);
+            final BitmapFactory.Options o = sizing();
+            BitmapFactory.decodeStream(in, null, o);
+            b.append(o.outWidth).append(taken[0] <= 1 << 16 ? " of a little; " : " of much; ");
+            in.reset();
+            final Bitmap p = BitmapFactory.decodeStream(in);
+            b.append(p == null ? "none" : p.getWidth() + "").append("; ");
+        }
+        final byte[] jpeg = new byte[200000], webp = new byte[20000], gif = new byte[20000];
+        final ByteBuffer j = ByteBuffer.wrap(jpeg);
+        j.putShort((short) 0xffd8).putShort((short) 0xffe1).putShort((short) 60000).position(4 + 60000);
+        j.putShort((short) 0xffe2).putShort((short) 65535).position(4 + 60000 + 2 + 65535);
+        j.putShort((short) 0xffc4).putShort((short) 4).putShort((short) 0).putShort((short) 0xffc2).putShort((short) 17).put((byte) 8).putShort((short) 3000).putShort((short) 4000);
+        ByteBuffer.wrap(webp).put("RIFF....WEBPVP8X....".getBytes("US-ASCII")).putInt(0x10000000).put(new byte[] { 0x57, 2, 0, (byte) 0x8f, 1, 0 });
+        ByteBuffer.wrap(gif).put("GIF89a".getBytes("US-ASCII")).put(new byte[] { 0x40, 1, (byte) 0xf0, 0 });
+        for (byte[] d : new byte[][] { jpeg, webp, gif }) {
+            final BitmapFactory.Options o = sizing();
+            BitmapFactory.decodeStream(new java.io.ByteArrayInputStream(d), null, o);
+            b.append(said(o)).append("; ");
+        }
+        return b.toString();
+    }
+    static final String BY_DESCRIPTOR = "60x40 image/png sRGB at 17 60 ff3366cc at 17; -1x-1 null at 0 none at 0; 60 of a little; 60; "
+        + "4000x3000 image/jpeg sRGB; 600x400 image/webp sRGB; 320x240 image/gif sRGB; ";
+
+    /**
+     * How a camera was held, by what its photo says of itself, for ImageDecoder, which turns it: read out of a JPEG's and a WebP's Exif, either way round; and where the picture's corners go then.
+     * (The tests' own drawing reads no JPEG; Android's own testRespectOrientation, drawn by the shell, looks at the photos.)
+     */
+    static String turned() throws Exception {
+        final java.lang.reflect.Method read = ImageDecoder.class.getDeclaredMethod("turned", byte[].class), turning = ImageDecoder.class.getDeclaredMethod("turning", int.class, int.class, int.class);
+        read.setAccessible(true);
+        turning.setAccessible(true);
+        final StringBuilder b = new StringBuilder();
+        for (int o = 1; o <= 8; o++) {
+            final java.nio.ByteOrder order = (o & 1) == 0 ? java.nio.ByteOrder.LITTLE_ENDIAN : java.nio.ByteOrder.BIG_ENDIAN;
+            final ByteBuffer exif = ByteBuffer.allocate(38).order(order);
+            exif.put((byte) (order == java.nio.ByteOrder.LITTLE_ENDIAN ? 'I' : 'M')).put((byte) (order == java.nio.ByteOrder.LITTLE_ENDIAN ? 'I' : 'M')).putShort((short) 42).putInt(8).putShort((short) 2);
+            exif.putShort((short) 0x100).putShort((short) 3).putInt(1).putShort((short) 77).putShort((short) 0).putShort((short) 0x112).putShort((short) 3).putInt(1).putShort((short) o).putShort((short) 0);
+            final ByteBuffer jpeg = ByteBuffer.allocate(100), webp = ByteBuffer.allocate(80).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            jpeg.putShort((short) 0xffd8).putShort((short) 0xffe0).putShort((short) 6).putInt(0).putShort((short) 0xffe1).putShort((short) 46).put("Exif\0\0".getBytes("US-ASCII")).put(exif.array()).putShort((short) 0xffda);
+            webp.put("RIFF".getBytes("US-ASCII")).putInt(72).put("WEBPVP8 ".getBytes("US-ASCII")).putInt(3).putInt(0).put("EXIF".getBytes("US-ASCII")).putInt(38).put(exif.array());
+            final Matrix m = (Matrix) turning.invoke(null, o, 40, 30);
+            final float[] corners = { 0, 0, 40, 0, 0, 30 };
+            m.mapPoints(corners);
+            b.append(read.invoke(null, (Object) jpeg.array())).append(read.invoke(null, (Object) webp.array()));
+            for (float f : corners) b.append(b.charAt(b.length() - 1) == ' ' ? "" : ",").append(Math.round(f));
+            b.append("; ");
+        }
+        return b.append(read.invoke(null, (Object) new byte[40])).toString();
+    }
+    static final String TURNED = "11,0,0,40,0,0,30; 22,40,0,0,0,40,30; 33,40,30,0,30,40,0; 44,0,30,40,30,0,0; 55,0,0,0,40,30,0; 66,30,0,30,40,0,0; 77,30,40,30,0,0,40; 88,0,40,0,0,30,40; 1";
+
     /** Android's first way: put to a time, and drawn. */
     static String movie() {
         final Movie m = Movie.decodeByteArray(GIF, 0, GIF.length);
@@ -144,8 +271,12 @@ final class Pictures {
             }
         });
         final java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
+        final long[] looked = new long[2];                               /* when the last look was, and the longest there was between two */
         final Runnable look = new Runnable() {
             @Override public void run() {
+                final long now = SystemClock.uptimeMillis();
+                if (looked[0] != 0) looked[1] = Math.max(looked[1], now - looked[0]);
+                looked[0] = now;
                 final Bitmap to = Bitmap.createBitmap(14, 9, Bitmap.Config.ARGB_8888);
                 final Rect was = d.copyBounds();
                 d.setBounds(0, 0, 14, 9);
@@ -159,7 +290,9 @@ final class Pictures {
                     final StringBuilder all = new StringBuilder();
                     for (String s : seen) all.append(s).append(' ');
                     dialog.dismiss();
-                    then.accept(b + "; " + all.toString().trim().equals(GIF_FRAMES) + (all.toString().trim().equals(GIF_FRAMES) ? "" : " " + all));
+                    /* (A frame stands for 60 ms: where a look came later than that, one was missed and seen the next time round, or not at all.) */
+                    final boolean right = looked[1] < 55 ? all.toString().trim().equals(GIF_FRAMES) : seen.size() >= 3 && java.util.Arrays.asList(GIF_FRAMES.split(" ")).containsAll(seen);
+                    then.accept(b + "; " + right + (right ? "" : " " + all + "looks " + looked[1] + " ms apart at the most"));
                 }
             }
         };

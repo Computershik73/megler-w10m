@@ -15,10 +15,13 @@ import android.net.Uri;
 public class ContentProviderClient implements AutoCloseable {
     private final ContentProvider p;
     ContentProviderClient(ContentProvider p) { this.p = p; }
-    public Cursor query(Uri u, String[] proj, String sel, String[] args, String sort) { return p.query(u, proj, sel, args, sort); }
-    public Uri insert(Uri u, ContentValues v) { return p.insert(u, v); }
-    public int update(Uri u, ContentValues v, String sel, String[] args) { return p.update(u, v, sel, args); }
-    public int delete(Uri u, String sel, String[] args) { return p.delete(u, sel, args); }
+    /* Megler: whose client it is, for ContentResolver.wrap. */
+    ContentProvider meglerProvider() { return p; }
+    /* (Each by the provider's method with a Bundle, as the resolver's own.) */
+    public Cursor query(Uri u, String[] proj, String sel, String[] args, String sort) { return query(u, proj, sel, args, sort, null); }
+    public Uri insert(Uri u, ContentValues v) { return insert(u, v, null); }
+    public int update(Uri u, ContentValues v, String sel, String[] args) { return update(u, v, ContentResolver.createSqlQueryBundle(sel, args)); }
+    public int delete(Uri u, String sel, String[] args) { return delete(u, ContentResolver.createSqlQueryBundle(sel, args)); }
     public String getType(Uri u) { return p.getType(u); }
     public android.os.Bundle call(String method, String arg, android.os.Bundle extras) { return megler.Processes.answerFor(p.call(method, arg, megler.Processes.argumentsFor(extras, p)), p); }
     public ContentProvider getLocalContentProvider() { return p; }
@@ -43,8 +46,12 @@ public class ContentProviderClient implements AutoCloseable {
     public android.content.res.AssetFileDescriptor openTypedAssetFile(android.net.Uri p0, java.lang.String p1, android.os.Bundle p2, android.os.CancellationSignal p3) throws java.io.FileNotFoundException { return p.openTypedAssetFile(p0, p1, p2); }
     public android.content.res.AssetFileDescriptor openTypedAssetFileDescriptor(android.net.Uri p0, java.lang.String p1, android.os.Bundle p2) throws java.io.FileNotFoundException { return p.openTypedAssetFile(p0, p1, p2); }
     public android.content.res.AssetFileDescriptor openTypedAssetFileDescriptor(android.net.Uri p0, java.lang.String p1, android.os.Bundle p2, android.os.CancellationSignal p3) throws java.io.FileNotFoundException { return p.openTypedAssetFile(p0, p1, p2); }
-    public android.database.Cursor query(android.net.Uri p0, java.lang.String[] p1, android.os.Bundle p2, android.os.CancellationSignal p3) { return p.query(p0, p1, p2, p3); }
-    public android.database.Cursor query(android.net.Uri p0, java.lang.String[] p1, java.lang.String p2, java.lang.String[] p3, java.lang.String p4, android.os.CancellationSignal p5) { return p.query(p0, p1, p2, p3, p4, p5); }
+    public android.database.Cursor query(android.net.Uri p0, java.lang.String[] p1, android.os.Bundle p2, android.os.CancellationSignal p3) {
+        java.util.Objects.requireNonNull(p0, "url");
+        if (p3 != null) p3.throwIfCanceled();
+        return p.query(p0, p1, p2, p3);
+    }
+    public android.database.Cursor query(android.net.Uri p0, java.lang.String[] p1, java.lang.String p2, java.lang.String[] p3, java.lang.String p4, android.os.CancellationSignal p5) { return query(p0, p1, ContentResolver.createSqlQueryBundle(p2, p3, p4), p5); }
     public boolean refresh(android.net.Uri p0, android.os.Bundle p1, android.os.CancellationSignal p2) { return p.refresh(p0, p1, p2); }
     public void setDetectNotResponding(long p0) {}
     public android.net.Uri uncanonicalize(android.net.Uri p0) { return p.uncanonicalize(p0); }

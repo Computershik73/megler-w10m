@@ -22,7 +22,7 @@ extern "C" {
  * (megler_wifi_host.connection's `located`) and the output's rest while nothing plays (megler_audio_host.rest),
  * 26 photos taken in an app (megler_camera_host.photo_sizes, photo, megler_camera_caps.flash), PDF files
  * (megler_gfx_host.pdf_open to pdf_close), and files saved, shared and opened with the phone's own apps, a vibration's
- * strength, the browser's tabs, the way to the back and the wallpaper (megler_system_host.open_saved to set_wallpaper). */
+ * strength, the browser's tabs, the way to the back and the wallpaper (megler_system_host.open_saved to add_event). */
 #define MEGLER_ARM64_LAUNCH_ABI 26
 
 /* Export the launch entry point under its ABI so stale runtime DLLs are rejected before launch. */

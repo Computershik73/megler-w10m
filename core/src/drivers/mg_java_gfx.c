@@ -118,6 +118,7 @@
 #include "../webp/mg_webp.h"
 #include "../apk/mg_icon.h"
 #include "mg_agsl.h"
+#include "mg_font_vary.h"
 #include "../zip/mg_zip.h"
 #include "mg_java.h"
 #include "mg_java_gfx.h"
@@ -2587,6 +2588,14 @@ N(G_bmDecode)
     c->ret.j = handle(b);
 }
 
+/* (byte[] data, int n) -> boolean: whether a picture has alpha, by the first n bytes of its file */
+N(G_bmAlpha)
+{
+    const u8 *data = (const u8 *)elements(c->args[0].l, 'B', 1);
+    const u32 all = length_of(c->args[0].l), n = c->args[1].i < 0 ? 0 : (u32)c->args[1].i < all ? (u32)c->args[1].i : all;
+    c->ret.z = data && n && mg_java_picture_alpha(data, n);
+}
+
 /*
  * PDF files (megler.Pdf, for android.graphics.pdf.PdfRenderer): the shell's pages. (Where it has none, megler.Pdfium's, whose natives are its own library's.)
  *
@@ -3360,8 +3369,9 @@ N(G_cvDrawPath)
 /*
  * drawLines: every four floats a line, stroked whatever the paint's style.
  * drawPoints: every two floats a point as wide as the stroke -- a square, or
- * a circle when the cap is round --, filled. A hairline point is a pixel, by
- * the matrix the canvas has when it is drawn.
+ * a circle when the cap is round --, filled. A hairline point is the pixel it
+ * lies in, by the matrix the canvas has when it is drawn: centred on a corner
+ * of the pixels, as whole numbers are, it was a quarter of each of four.
  */
 static void draw_lines(gcanvas *v, const float *f, i32 n, bool points, const gpaint *paint, void *shader)
 {
@@ -3374,9 +3384,13 @@ static void draw_lines(gcanvas *v, const float *f, i32 n, bool points, const gpa
     if (points) {
         const float *m = cv_state(v)->m;
         double det = fabs((double)m[0] * m[4] - (double)m[1] * m[3]);
+        const bool pixel = !(p.p.stroke_width > 0) && m[1] == 0 && m[3] == 0 && m[0] > 0 && m[4] > 0;
         half = p.p.stroke_width > 0 ? p.p.stroke_width / 2 : det > 0 ? (float)(0.5 / sqrt(det)) : 0.5f;
         for (i = 0; i + 1 < n; i += 2) {
-            if (p.p.cap == MEGLER_GFX_CAP_ROUND) path_oval(&path, f[i] - half, f[i + 1] - half, f[i] + half, f[i + 1] + half);
+            if (pixel) {
+                const float x = (floorf(f[i] * m[0] + m[2]) - m[2]) / m[0], y = (floorf(f[i + 1] * m[4] + m[5]) - m[5]) / m[4];
+                path_rect(&path, x, y, x + 1 / m[0], y + 1 / m[4]);
+            } else if (p.p.cap == MEGLER_GFX_CAP_ROUND) path_oval(&path, f[i] - half, f[i + 1] - half, f[i] + half, f[i + 1] + half);
             else path_rect(&path, f[i] - half, f[i + 1] - half, f[i] + half, f[i + 1] + half);
         }
         p.p.style = MEGLER_GFX_FILL;
@@ -6569,6 +6583,26 @@ N(G_tfDerive)
     c->ret.j = handle(made);
 }
 
+/*
+ * (byte[] font, int index, int[] tags, float[] values) -> byte[]: that font of the file at that place of its axes, as an
+ * ordinary font file (mg_font_vary.h); null where the file is to be drawn as it is.
+ */
+N(G_tfAt)
+{
+    const u8 *font = (const u8 *)elements(c->args[0].l, 'B', 1);
+    const u32 *tags = (const u32 *)elements(c->args[2].l, 'I', 0);
+    const float *values = (const float *)elements(c->args[3].l, 'F', 0);
+    const u32 ntags = length_of(c->args[2].l), nvalues = length_of(c->args[3].l), n = !tags || !values ? 0 : ntags < nvalues ? ntags : nvalues;
+    size_t size = 0;
+    u8 *made = font ? mg_font_at(font, length_of(c->args[0].l), c->args[1].i, tags, values, (int)n, &size) : NULL;
+    mg_jobj *array;
+    if (!made) return;
+    array = mg_dvm_new_array("[B", (i32)size);
+    if (array && array->u.arr.data) memcpy(array->u.arr.data, made, size);
+    c->ret.l = array;
+    free(made);
+}
+
 /* (byte[] data) -> long, 0 when it is not a font: fonts out of the app's assets and resources */
 N(G_tfFromData)
 {
@@ -6719,7 +6753,9 @@ done:
 #define FONT_VIEWS 64
 static struct {
     const mg_zip_entry *e;
+    const u8 *data;
     gface *face;
+    bool asked;                        /* the shell has been asked for the face */
 } g_font_views[FONT_VIEWS];
 static u32 g_nfont_views;
 
@@ -6802,31 +6838,54 @@ static const u8 *font_of_apk(int apk, const mg_zip *z, const mg_zip_entry *e, co
     return b;
 }
 
-N(G_tfFromApk)
+/* The place of such a file of an APK's among those held, its bytes there; -1 for none. Under g_font_making. */
+static int font_view(int apk, const char *path)
 {
-    const int apk = c->args[0].i;
-    const char *path = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL, *how = "";
     const mg_zip *z = path && path[0] ? mg_java_apk(apk) : NULL;
     const mg_zip_entry *e = z ? mg_zip_find(z, path) : NULL;
-    gface *face = NULL;
-    void *host = NULL;
+    const char *how = "";
     const u8 *data;
     u32 i;
-    if (!e || e->usize < FONT_KEPT || e->usize > (64u << 20) || !HAS(typeface_from_data)) return;
+    if (!e || e->usize < FONT_KEPT || e->usize > (64u << 20)) return -1;
+    for (i = 0; i < g_nfont_views; i++) if (g_font_views[i].e == e) return (int)i;
+    if (g_nfont_views >= FONT_VIEWS || (data = font_of_apk(apk, z, e, &how)) == NULL) return -1;
+    mg_info("gfx: the font %s of APK %d, %u KB: %s", path, apk, (unsigned)(e->usize >> 10), how);
+    g_font_views[g_nfont_views].e = e;
+    g_font_views[g_nfont_views].data = data;
+    return (int)g_nfont_views++;
+}
+
+N(G_tfFromApk)
+{
+    const char *path = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    gface *face = NULL;
+    int at;
+    if (!HAS(typeface_from_data)) return;
     mg_lock_acquire(&g_font_making);
-    for (i = 0; i < g_nfont_views && !face; i++) if (g_font_views[i].e == e) face = g_font_views[i].face;
-    if (!face && g_nfont_views < FONT_VIEWS && (data = font_of_apk(apk, z, e, &how)) != NULL) {
-        if (HAS(typeface_from_kept)) GFX(host = G.typeface_from_kept(G.user, data, (size_t)e->usize));
-        else GFX(host = G.typeface_from_data(G.user, data, (size_t)e->usize));
-        if (host) {
-            face = tf_new(host, 400, false);
-            g_font_views[g_nfont_views].e = e;
-            g_font_views[g_nfont_views++].face = face;
+    if ((at = font_view(c->args[0].i, path)) >= 0) {
+        const size_t size = (size_t)g_font_views[at].e->usize;
+        if (!g_font_views[at].asked) {
+            void *host = NULL;
+            g_font_views[at].asked = true;
+            if (HAS(typeface_from_kept)) GFX(host = G.typeface_from_kept(G.user, g_font_views[at].data, size));
+            else GFX(host = G.typeface_from_data(G.user, g_font_views[at].data, size));
+            if (host) g_font_views[at].face = tf_new(host, 400, false);
         }
-        mg_info("gfx: the font %s of APK %d, %u KB, is %s (%s)", path, apk, (unsigned)(e->usize >> 10), host ? "a face now" : "none that is known", how);
+        face = g_font_views[at].face;
     }
     mg_lock_release(&g_font_making);
     if (face) c->ret.j = handle(face);
+}
+
+/* (int apk, String path) -> ByteBuffer: that file's bytes, there for as long as the process runs and read where they lie; null where tfFromApk is 0 for want of the file or of its size. */
+N(G_fontOfApk)
+{
+    const char *path = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    int at;
+    mg_lock_acquire(&g_font_making);
+    at = font_view(c->args[0].i, path);
+    mg_lock_release(&g_font_making);
+    if (at >= 0) c->ret.l = mg_jni_new_direct_buffer((void *)(mg_addr)g_font_views[at].data, (i64)g_font_views[at].e->usize);
 }
 
 N(G_tfWeight)
@@ -7703,6 +7762,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "bmOpaque", "(J)V", G_bmOpaque },
     { "megler/Gfx", "bmAddress", "(J)J", G_bmAddress },
     { "megler/Gfx", "bmDecode", "([BIII[IZ)J", G_bmDecode },
+    { "megler/Gfx", "bmAlpha", "([BI)Z", G_bmAlpha },
     { "megler/Gfx", "bmDecodePart", "([BII[I)J", G_bmDecodePart },
     { "megler/Pdf", "open", "([B[B[I)J", Pdf_open },
     { "megler/Pdf", "size", "(JI[F)Z", Pdf_page },
@@ -7747,8 +7807,10 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "tfCreate", "(Ljava/lang/String;I)J", G_tfCreate },
     { "megler/Gfx", "tfDefault", "()J", G_tfDefault },
     { "megler/Gfx", "tfDerive", "(JII)J", G_tfDerive },
+    { "megler/Gfx", "tfAt", "([BI[I[F)[B", G_tfAt },
     { "megler/Gfx", "tfFromData", "([B)J", G_tfFromData },
     { "megler/Gfx", "tfFromApk", NULL, G_tfFromApk },
+    { "megler/Gfx", "fontOfApk", NULL, G_fontOfApk },
     { "megler/Gfx", "tfFromFile", "(Ljava/lang/String;)J", G_tfFromFile },
     { "megler/Gfx", "tfWeight", "(J)I", G_tfWeight },
     { "megler/Gfx", "shLinear", "(FFFF[I[FI)J", G_shLinear },

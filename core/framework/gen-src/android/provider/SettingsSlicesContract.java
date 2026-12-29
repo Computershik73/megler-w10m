@@ -5,7 +5,7 @@ package android.provider;
 public class SettingsSlicesContract {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final java.lang.String AUTHORITY = "android.settings.slices";
-    public static android.net.Uri BASE_URI;
+    public static final android.net.Uri BASE_URI = new android.net.Uri.Builder() .scheme(android.content.ContentResolver.SCHEME_CONTENT) .authority(AUTHORITY) .build();
     public static final java.lang.String KEY_AIRPLANE_MODE = "airplane_mode";
     public static final java.lang.String KEY_BATTERY_SAVER = "battery_saver";
     public static final java.lang.String KEY_BLUETOOTH = "bluetooth";

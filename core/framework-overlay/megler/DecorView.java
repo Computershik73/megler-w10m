@@ -74,7 +74,6 @@ public final class DecorView extends FrameLayout {
     private FrameLayout mTitleFrame;
     private TextView mPlainTitle;
     private View mActionBar;
-    private boolean mCloseOnTouchOutside;
     private int mInsetTop, mInsetBottom, mInsetLeft, mInsetRight;
     private final Paint mBarPaint = new Paint();
     private static WindowInsetsController sFallback;
@@ -89,7 +88,7 @@ public final class DecorView extends FrameLayout {
         setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
         setIsRootNamespace(true);
         TypedArray a = c.obtainStyledAttributes(S.Window);
-        mCloseOnTouchOutside = a.getBoolean(S.Window_windowCloseOnTouchOutside, false);
+        if (a.getBoolean(S.Window_windowCloseOnTouchOutside, false)) w.setCloseOnTouchOutsideIfNotSet(true);
         mMinWidthMajor = copy(a.peekValue(S.Window_windowMinWidthMajor));
         mMinWidthMinor = copy(a.peekValue(S.Window_windowMinWidthMinor));
         a.recycle();
@@ -141,8 +140,6 @@ public final class DecorView extends FrameLayout {
         mAppearance = appearance;
         requestApplyInsets();
     }
-    public void setCloseOnTouchOutside(boolean c) { mCloseOnTouchOutside = c; }
-    public boolean closeOnTouchOutside() { return mCloseOnTouchOutside; }
     /** The window background; its padding (a Material dialog's InsetDrawable: the card inset from the window's edges) keeps the
      *  content inside it, as View.setBackground does on Android. */
     public void setWindowBackground(Drawable d) {
@@ -352,7 +349,7 @@ public final class DecorView extends FrameLayout {
     @Override public boolean showContextMenuForChild(View from, float x, float y) { return contextMenu(from, x, y); }
     private boolean contextMenu(View from, float x, float y) {
         closeContextMenu();
-        final MenuImpl menu = new MenuImpl(getContext());
+        final MenuImpl.OfView menu = new MenuImpl.OfView(getContext());
         from.createContextMenu(menu);
         final Runnable[] mine = new Runnable[1];
         mine[0] = android.widget.PopupMenu.showContextMenu(getContext(), from, menu, x, y,
@@ -568,7 +565,7 @@ public final class DecorView extends FrameLayout {
     // ---- events
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         Window.Callback cb = mWindow.getCallback();
-        if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE || (mCloseOnTouchOutside && e.getActionMasked() == MotionEvent.ACTION_DOWN && outside(e))) {
+        if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE || (mWindow.shouldCloseOnTouchOutside() && e.getActionMasked() == MotionEvent.ACTION_DOWN && outside(e))) {
             if (cb != null && !mWindow.isDestroyed()) cb.dispatchTouchEvent(e);
             return true;
         }
@@ -602,6 +599,7 @@ public final class DecorView extends FrameLayout {
         ViewRoot r = ViewRoot.of(this);
         return r != null && r.dispatchUnhandledKeyEvent(e);
     }
+    public boolean superDispatchTrackballEvent(MotionEvent e) { return super.dispatchTrackballEvent(e); }
     public boolean superDispatchGenericMotionEvent(MotionEvent e) { return super.dispatchGenericMotionEvent(e); }
     @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); Window.Callback cb = mWindow.getCallback(); if (cb != null && !mWindow.isDestroyed()) cb.onWindowFocusChanged(f); if (mModes != null) mModes.windowFocus(f); }
     @Override protected void onAttachedToWindow() {

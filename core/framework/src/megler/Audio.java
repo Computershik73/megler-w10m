@@ -6,7 +6,21 @@ package megler;
  */
 public final class Audio {
     private Audio() {}
-    public static native int trackOpen(int rate, int channels);
+    public static int trackOpen(int rate, int channels) { return trackOpen(rate, channels, mask(channels)); }
+    /** What so many channels are where nothing says it: AudioFormat.CHANNEL_OUT_* of stereo with a centre, quad, 5.0, 5.1, 6.1 and 7.1. */
+    private static int mask(int channels) {
+        switch (channels) {
+            case 3: return 0x1C;
+            case 4: return 0xCC;
+            case 5: return 0xDC;
+            case 6: return 0xFC;
+            case 7: return 0x4FC;
+            case 8: return 0x18FC;
+            default: return 0;
+        }
+    }
+    /** With what its channels are (AudioFormat.CHANNEL_OUT_*), where it has more than two: they are heard in two. */
+    public static native int trackOpen(int rate, int channels, int mask);
     /** The frames the track holds written ahead at most (AudioTrack's buffer size); how many it holds. */
     public static native int trackBuffer(int id, int frames);
     public static native int trackWrite(int id, short[] data, int off, int n, boolean blocking);
@@ -37,6 +51,10 @@ public final class Audio {
     public static native long trackPosition(int id);
     /** How many of them have been heard by now: the mixer's go through the shell's output and the device first. */
     public static native long trackHeard(int id);
+    /** How often it had nothing to give while it played. */
+    public static native int trackDry(int id);
+    /** Whether something of the app's plays in that stream (AudioManager.STREAM_*) now, its native players' sound too. */
+    public static native boolean streamSounds(int stream);
     /** How long after it is mixed the app's sound is heard, in ms; 0 while that is not known. */
     public static native int outputDelay();
     public static native int trackPending(int id);
@@ -47,6 +65,8 @@ public final class Audio {
     public static native int soundDuration(int id);
     public static native int soundPlay(int id, float l, float r, int loops, float rate);
     public static native void voiceStop(int v);
+    /** Whether it has something to be heard still, paused or not. */
+    public static native boolean voicePlaying(int v);
     public static native void voicePause(int v, boolean pause);
     public static native void voiceVolume(int v, float l, float r);
     public static native void voiceRate(int v, float rate);

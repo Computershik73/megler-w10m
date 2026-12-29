@@ -26,6 +26,9 @@ public abstract class Bytes implements Closeable {
     private final int[] mHas = new int[BLOCKS];
     private long mClock;
 
+    /** The words a file says of itself are all that is wanted of it: the pictures it carries, which are most of what it carries, are not read. */
+    boolean words;
+
     protected Bytes() { Arrays.fill(mAt, -1); }
     /** How many there are; -1 where nobody knows. */
     public abstract long size();

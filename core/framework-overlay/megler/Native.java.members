@@ -8,8 +8,14 @@
     // The battery, asked of the core (mg_battery_read, core/src/run/mg_run.h), which is the one place that knows it: the
     // original's framework had a full battery written into the two classes that answer an app (megler.Broadcasts and
     // android.os.BatteryManager, both overlaid here to ask this instead).
-    /** level, scale, status, plugged, health, millivolts, tenths of a degree Celsius, present (1 or 0): the numbers of Android's ACTION_BATTERY_CHANGED. */
+    /**
+     * level, scale, status, plugged, health, millivolts, tenths of a degree Celsius, present (1 or 0): the numbers of Android's ACTION_BATTERY_CHANGED. Then what the
+     * phone measures: whether it does the current (1 or 0), the current into it in microamperes (below zero: out of it), and in microampere-hours what is in it, what it
+     * holds fully charged today and what it held when it was new, and what is in it in milliwatt-hours; 0: the phone does not say.
+     */
     public static native int[] battery();
+    /** The phone is asked anew what goes into the battery and what is in it, once a second at the most: before an app is told one of those. */
+    public static native void lookAtBattery();
     // Where the phone's sound goes, as the shell said it to the core (megler_set_audio_output, mg_audio_output_read): Android's
     // AudioDeviceInfo type of the output and its id; its name, "" for the phone's own (megler.AudioOutput).
     public static native int[] audioOutput();
@@ -32,6 +38,8 @@
     public static native int[] network();
     /** The microphone (megler_microphone_host): asked for at `rate` Hz in 1 or 2 channels, true when it hears; stopped;
      *  and what it heard, 16-bit samples, into `b` (blocking: until `n` are there) -- how many (core/src/drivers/mg_java.c). */
+    /** The microphone hears nothing for this app, whichever way it records, or hears again. */
+    public static native void micMute(boolean muted);
     public static native boolean micStart(int rate, int channels);
     public static native void micStop();
     public static native int micRead(short[] b, int off, int n, boolean blocking);

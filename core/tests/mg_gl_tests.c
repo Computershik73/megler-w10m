@@ -401,7 +401,7 @@ static void test_version(void)
     const char *(*query)(void *, int) = (const char *(*)(void *, int))mg_egl_resolve("eglQueryString");
     void *d;
     int major = 0, minor = 0;
-    const char *version;
+    const char *version, *ext;
     say("EGL: the version an app is told, of an EGL 1.5 without fence syncs");
     CHECK(get_display && init && query);
     if (!get_display || !init || !query) return;
@@ -411,6 +411,10 @@ static void test_version(void)
     say("  EGL %d.%d, \"%s\"", major, minor, version ? version : "(none)");
     CHECK(major == 1 && minor == 4);
     CHECK(version && !strncmp(version, "1.4", 3));
+    /* And the display's extensions: without the windows upside down of ANGLE's on Direct3D, which the stand-in names too and Chromium would draw a page the other way round for. */
+    ext = query(d, 0x3055);
+    say("  \"%s\"", ext ? ext : "(none)");
+    CHECK(ext && strstr(ext, "EGL_KHR_image_base") && !strstr(ext, "EGL_ANGLE_surface_orientation") && !strstr(ext, "  ") && ext[0] != ' ');
 }
 
 /*
@@ -551,6 +555,38 @@ static void test_error_last_call(void)
     CHECK(answered && visual == 1);
     CHECK_HEX(after_answer, 0x3000);
     CHECK_HEX(after_choose, 0x3000);
+}
+
+/*
+ * And a call that did what it was asked leaves no error, though one of the driver's own calls for it was refused something of no matter: Media3 asks eglGetError after
+ * eglCreateWindowSurface, was told EGL_BAD_ATTRIBUTE by Mesa's driver beside a surface that was there, and gave up the film (Animeko, issue #170). One that is refused has
+ * its error still.
+ */
+static void test_error_of_a_done_call(void)
+{
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    void *(*pbuffer)(void *, void *, const int *) = (void *(*)(void *, void *, const int *))mg_egl_resolve("eglCreatePbufferSurface");
+    unsigned (*destroy)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroySurface");
+    int (*get_error)(void) = (int (*)(void))mg_egl_resolve("eglGetError");
+    static const int size[] = { 0x3057, 24, 0x3056, 16, 0x3038 };
+    void *d, *s;
+    int after_done, after_refused;
+    say("EGL: a call that is done leaves none of the driver's errors, a refused one its own");
+    CHECK(get_display && pbuffer && destroy && get_error);
+    if (!get_display || !pbuffer || !destroy || !get_error) return;
+    d = get_display(NULL);
+    mg_gl_standin_leave_egl_error(0x3004);
+    s = pbuffer(d, NULL, size);
+    after_done = get_error();
+    CHECK(s != NULL);
+    CHECK_HEX(after_done, 0x3000);
+    if (s) destroy(d, s);
+    mg_gl_standin_refuse_surfaces(1, 24, 16);
+    s = pbuffer(d, NULL, size);
+    after_refused = get_error();
+    CHECK(s == NULL);
+    CHECK_HEX(after_refused, 0x3003);
+    say("  after a surface made 0x%x, after one refused 0x%x", (unsigned)after_done, (unsigned)after_refused);
 }
 
 /* The core's log while test_reset_said listens: its lines of contexts said to be reset, the first one kept, and of how many. */
@@ -1662,7 +1698,7 @@ static struct {
 static MG_HOSTCB void fenced_page(void *arg)
 {
     typedef unsigned (*make_fn)(void *, void *, void *, void *);
-    typedef void *(*create_fn)(void *, unsigned, const int *);
+    typedef void *(MG_GLAPI *create_fn)(void *, unsigned, const int *);      /* (the stand-in's own, called as the host's) */
     typedef void (*clear_fn)(u32);
     typedef void (*flush_fn)(void);
     make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
@@ -1750,7 +1786,10 @@ static void test_blackberry_fence(void)
     CHECK(g_fenced.fence != NULL && g_fenced.done);
     CHECK_HEX((u32)g_fenced.answer, 0x30F6);
     CHECK(g_fenced.waited_ns < 1000000000ull);
+#if MG_GUEST_CODE
+    /* (No thunks, no turns in a build whose convention is not Android's: test_turns.) */
     CHECK(after.overlaps == before.overlaps && after.stale == before.stale);
+#endif
     say("  the wait took %.1f ms and answered 0x%x", (double)g_fenced.waited_ns / 1e6, (unsigned)g_fenced.answer);
     if (g_fenced.fence) {
         /* (Open now: asked without waiting, it says so.) */
@@ -3620,6 +3659,102 @@ static MG_HOSTCB void turn_probing(void *p)
     mg_atomic_xchg(&s->done, 1);
 }
 
+/*
+ * A thread that makes and ends images of a hardware buffer, each in the display's turn, while another, which has no turn, has a buffer's picture read back again and
+ * again: both are jobs of the layer's one thread for buffers. The first waited for the second's job with the turn held, and the job for the turn: neither ended, nor any
+ * call of OpenGL ES's after them (Animeko, issue #171: a player's thread and its decoder's, a film left).
+ */
+typedef struct jobs_side {
+    void *d, *ctx, *buffer;
+    volatile i32 ready, done, rounds;
+} jobs_side;
+static volatile i32 g_jobs_go;
+static MG_HOSTCB void jobs_imaging(void *p)
+{
+    jobs_side *s = (jobs_side *)p;
+    unsigned (*make)(void *, void *, void *, void *) = (unsigned (*)(void *, void *, void *, void *))mg_egl_resolve("eglMakeCurrent");
+    void *(*client_of)(const void *) = (void *(*)(const void *))mg_egl_resolve("eglGetNativeClientBufferANDROID");
+    void *(*create_image)(void *, void *, unsigned, void *, const int *) = (void *(*)(void *, void *, unsigned, void *, const int *))mg_egl_resolve("eglCreateImageKHR");
+    unsigned (*destroy_image)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyImageKHR");
+    int i;
+    mg_atomic_xchg(&s->ready, make(s->d, NULL, NULL, s->ctx) ? 1 : -1);
+    while (!g_jobs_go) mg_sleep_ns(100000ull);
+    for (i = 0; i < 2000; i++) {
+        void *image = create_image(s->d, NULL, 0x3140, client_of(s->buffer), NULL);
+        if (image && destroy_image(s->d, image)) s->rounds++;
+    }
+    make(s->d, NULL, NULL, NULL);
+    mg_atomic_xchg(&s->done, 1);
+}
+static MG_HOSTCB void jobs_reading(void *p)
+{
+    jobs_side *s = (jobs_side *)p;
+    int (*lock)(void *, u64, i32, const void *, void **) = (int (*)(void *, u64, i32, const void *, void **))mg_bionic_find("AHardwareBuffer_lock");
+    int (*unlock)(void *, i32 *) = (int (*)(void *, i32 *))mg_bionic_find("AHardwareBuffer_unlock");
+    void *px;
+    mg_atomic_xchg(&s->ready, 1);
+    while (!g_jobs_go) mg_sleep_ns(100000ull);
+    while (!s->done) {
+        if (!lock(s->buffer, 0x3, -1, NULL, &px) && !unlock(s->buffer, NULL)) s->rounds++;
+    }
+    mg_atomic_xchg(&s->done, 2);
+}
+
+static void test_turns_jobs(void)
+{
+#if MG_GUEST_CODE
+    typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc_t;
+    int (*allocate)(const desc_t *, void **) = (int (*)(const desc_t *, void **))mg_bionic_find("AHardwareBuffer_allocate");
+    void (*release)(void *) = (void (*)(void *))mg_bionic_find("AHardwareBuffer_release");
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    void *(*create)(void *, void *, void *, const int *) = (void *(*)(void *, void *, void *, const int *))mg_egl_resolve("eglCreateContext");
+    unsigned (*destroy)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyContext");
+    unsigned (*make)(void *, void *, void *, void *) = (unsigned (*)(void *, void *, void *, void *))mg_egl_resolve("eglMakeCurrent");
+    void *(*client_of)(const void *) = (void *(*)(const void *))mg_egl_resolve("eglGetNativeClientBufferANDROID");
+    void *(*create_image)(void *, void *, unsigned, void *, const int *) = (void *(*)(void *, void *, unsigned, void *, const int *))mg_egl_resolve("eglCreateImageKHR");
+    unsigned (*destroy_image)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyImageKHR");
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    desc_t want = { 64, 32, 1, 1, 0x333, 0, 0, 0 };
+    jobs_side a, b;
+    mg_thread *ta, *tb;
+    void *d, *other, *image;
+    int tries;
+    say("Turns: a thread makes images of a hardware buffer while another reads one back");
+    CHECK(allocate && release && get_display && create && destroy && make && client_of && create_image && destroy_image);
+    if (!allocate || !release || !get_display || !create || !destroy || !make || !client_of || !create_image || !destroy_image) return;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    d = a.d = b.d = get_display(NULL);
+    a.ctx = create(d, NULL, NULL, es2);
+    other = create(d, NULL, NULL, es2);
+    CHECK(a.ctx && other && allocate(&want, &a.buffer) == 0 && allocate(&want, &b.buffer) == 0);
+    image = create_image(d, NULL, 0x3140, client_of(b.buffer), NULL);     /* (with a texture, which each lock to read reads back) */
+    CHECK(image != NULL);
+    g_jobs_go = 0;
+    ta = mg_thread_start(jobs_imaging, &a, 1u << 20, "jobs-images");
+    for (tries = 0; tries < 500 && !a.ready; tries++) mg_sleep_ns(2000000ull);
+    CHECK(make(d, NULL, NULL, other));                                     /* a second thread with a context of the display current: its calls take turns from now on */
+    tb = mg_thread_start(jobs_reading, &b, 1u << 20, "jobs-reads");
+    for (tries = 0; tries < 500 && !b.ready; tries++) mg_sleep_ns(2000000ull);
+    CHECK(ta && tb && a.ready == 1 && b.ready == 1);
+    mg_atomic_xchg(&g_jobs_go, 1);
+    for (tries = 0; tries < 10000 && !a.done; tries++) mg_sleep_ns(2000000ull);
+    mg_atomic_xchg(&b.done, 1);
+    for (tries = 0; tries < 1000 && b.done != 2 && a.done; tries++) mg_sleep_ns(2000000ull);
+    say("  %d images made and ended while the other buffer was read back %d times", a.rounds, b.rounds);
+    CHECK(a.done == 1 && a.rounds == 2000 && b.done == 2 && b.rounds > 20);
+    if (!a.done) return;                                                    /* (Both stand: nothing of theirs can be let go of.) */
+    if (ta) mg_thread_join(ta);
+    if (tb) mg_thread_join(tb);
+    make(d, NULL, NULL, NULL);
+    if (image) destroy_image(d, image);
+    release(a.buffer);
+    release(b.buffer);
+    destroy(d, a.ctx);
+    destroy(d, other);
+#endif
+}
+
 static void test_turns_destroy(void)
 {
 #if MG_GUEST_CODE
@@ -4087,8 +4222,17 @@ end:
  */
 static struct {
     volatile i32 slow_ms;              /* how long draw_gl takes */
+    volatile i32 slow_sync_ms, synced; /* and on_sync; it is over */
     volatile i32 hold, held, gone;     /* on_destroyed stays until `hold` is taken back; it is there; it has returned */
 } FH;
+
+static void fh_on_sync(i32 id, void *data, const i32 *params)
+{
+    FH.synced = 0;
+    if (FH.slow_sync_ms) mg_sleep_ns((u64)FH.slow_sync_ms * 1000000ull);
+    FH.synced = 1;
+    fn_on_sync(id, data, params);
+}
 
 static void fh_draw_gl(i32 id, void *data, const t_fn_params *p)
 {
@@ -4125,7 +4269,7 @@ static void test_draw_functor_handover(void)
     host.texture_frame = fn_texture_frame;
     host.draw_texture = fn_draw_texture;
     mg_java_gl_set_shell(&host);
-    cb.on_sync = (void *)fn_on_sync;
+    cb.on_sync = (void *)fh_on_sync;
     cb.on_context_destroyed = (void *)fn_context_destroyed;
     cb.on_destroyed = (void *)fn_destroyed;
     cb.draw_gl = (void *)fh_draw_gl;
@@ -4187,6 +4331,21 @@ static void test_draw_functor_handover(void)
     }
     CHECK_HEX((u32)drawn, 0x40000000 + id);
     CHECK(FT.syncs == 3 && FT.draws == 3 && FT.frames == 3 && FT.in_order);
+    /* Chromium in on_sync for twice the wait: the asker is not back before that is over, and withdraws the draw then. */
+    FH.slow_sync_ms = 2 * WAIT_MS;
+    FH.slow_ms = 2 * WAIT_MS;
+    t0 = mg_time_monotonic_ns();
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    first = mg_time_monotonic_ns() - t0;
+    CHECK(drawn == -1 && FH.synced);
+    CHECK(first >= 2ull * WAIT_MS * 1000000ull && first < 4ull * WAIT_MS * 1000000ull);
+    FH.slow_sync_ms = FH.slow_ms = 0;
+    for (tries = 0, drawn = -1; tries < 400 && drawn == -1; tries++) {
+        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+        if (drawn == -1) mg_sleep_ns(5000000ull);
+    }
+    CHECK_HEX((u32)drawn, 0x40000000 + id);
+    CHECK(FT.syncs == 5 && FT.draws == 5);
     ((void (*)(i32))table->release_functor)(id);
     for (tries = 0; tries < 400 && !FT.gone; tries++) mg_sleep_ns(5000000ull);
     CHECK(FT.gone == 1);
@@ -4217,6 +4376,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_client_extensions();
     test_context_versions();
     test_error_last_call();
+    test_error_of_a_done_call();
     test_reset_said();
     test_out_of_memory_said();
     test_device_lost();
@@ -4243,6 +4403,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_doomed();
     test_turns();
     test_turns_destroy();
+    test_turns_jobs();
     test_turns_keyed_back();
     test_turns_fair();
     test_calls();

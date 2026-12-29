@@ -12,5 +12,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Its search, as Android's guide has it: the activity a query goes to, the app's searches theirs, and what was searched for before. -->
+        <meta-data android:name="android.app.default_searchable" android:value=".Found" />
+        <activity android:name=".Found">
+            <intent-filter>
+                <action android:name="android.intent.action.SEARCH" />
+            </intent-filter>
+            <meta-data android:name="android.app.searchable" android:resource="@xml/searchable" />
+        </activity>
+        <activity android:name=".Kept" />
+        <activity android:name=".Kept$Small" android:theme="@android:style/Theme.Material.Light.Dialog" />
+        <provider android:name=".Recent" android:authorities="megler.test.actions.recent" android:exported="false" />
     </application>
 </manifest>

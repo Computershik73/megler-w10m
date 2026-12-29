@@ -16,12 +16,23 @@ final class Flac extends Container {
             at += 4;
             if ((head & 127) == 0) f.stream(in.take(at, size));
             else if ((head & 127) == 4) tags.comments(in, at, at + size);
-            else if ((head & 127) == 6) picture(in, at, tags);
+            else if ((head & 127) == 6 && !in.words) picture(in, at, tags);
             at += size;
         }
         if (f.mRate == 0) throw new IOException("no stream's head");
         f.mNext = at;
         tracks.add(f);
+    }
+    /** What it says of itself alone, its sound's form left. */
+    static void words(Bytes in, long at, Tags to) throws IOException {
+        at += 4;
+        for (boolean last = false; !last;) {
+            final int head = in.u8(at), size = in.u24(at + 1);
+            last = (head & 0x80) != 0;
+            at += 4;
+            if ((head & 127) == 4) to.comments(in, at, at + size);
+            at += size;
+        }
     }
     /** A picture's block: its kind, its type and what it is of, its measures, its bytes. */
     static void picture(Bytes in, long at, Tags to) throws IOException {

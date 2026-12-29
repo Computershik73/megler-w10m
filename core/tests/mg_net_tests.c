@@ -1126,6 +1126,35 @@ static void test_waiting(void)
 
 /* ----------------------------------------------------- the app's own: AF_UNIX */
 
+/* A sender's SO_SNDBUF: Linux keeps twice what was asked and 4608 at the least, and so much sent and not yet read holds the sender up, the other way free. */
+static void test_unix_room(void)
+{
+    static u8 much[3 * 8000];
+    mg_pollfd p;
+    int sv[2], v, k;
+    u32 len;
+    say("network: a sender's buffer holds it up");
+    CHECK(N.socketpair(AF_UNIX_, SOCK_STREAM_, 0, sv) == 0);
+    for (k = 0; k < 4; k++) {
+        static const int SET[4][3] = { { SO_RCVBUF_, 1999, 3998 }, { SO_RCVBUF_, 1, 2304 }, { SO_SNDBUF_, 100, 4608 }, { SO_SNDBUF_, 3998, 7996 } };
+        v = SET[k][1];
+        CHECK(N.setsockopt(sv[0], SOL_SOCKET_, SET[k][0], &v, 4) == 0);
+        v = 0;
+        len = 4;
+        CHECK(N.getsockopt(sv[0], SOL_SOCKET_, SET[k][0], &v, &len) == 0 && v == SET[k][2]);
+    }
+    p.fd = sv[0];
+    p.events = POLLOUT_;
+    CHECK(N.poll(&p, 1, 0) == 1 && p.revents == POLLOUT_);
+    CHECK(N.send(sv[0], much, sizeof(much), MSG_DONTWAIT_) == 7996);
+    CHECK(N.send(sv[0], much, 1, MSG_DONTWAIT_) == -1 && err() == GE_AGAIN && N.poll(&p, 1, 0) == 0);
+    CHECK(N.send(sv[1], much, sizeof(much), MSG_DONTWAIT_) == (int)sizeof(much));
+    CHECK(N.recv(sv[1], much, 1000, 0) == 1000 && N.poll(&p, 1, 0) == 1);
+    CHECK(N.send(sv[0], much, sizeof(much), MSG_DONTWAIT_) == 1000);
+    N.close(sv[0]);
+    N.close(sv[1]);
+}
+
 static void test_unix(void)
 {
     mg_pollfd p;
@@ -1495,6 +1524,17 @@ static bool dns_ready(int fd)
     return N.poll(&p, 1, 20000) == 1 && (p.revents & POLLIN_);
 }
 
+/* What this machine's resolver says of a name that cannot be there, as the rcode Android's DnsResolver has for it. */
+#define NO_SUCH_NAME "megler-no-such-name.invalid"
+static int no_such_name(void)
+{
+    mg_sockaddr *addrs = NULL;
+    int count = 0;
+    const int said = mg_net_resolve(NO_SUCH_NAME, 0, 0, &addrs, &count, NULL);
+    free(addrs);
+    return said == MG_EAI_NONAME ? 3 : said == MG_EAI_NODATA || said == MG_EAI_OK ? 0 : 2;
+}
+
 static const u8 k_localhost_wire[] = { 9, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't', 0 };
 
 static void test_dns_resolver(void)
@@ -1586,15 +1626,20 @@ static void test_dns_resolver(void)
         R.cancel(fd);
         CHECK(N.fcntl(fd, F_GETFD_, 0) == -1 && err() == EBADF_);
     }
-    /* A name no resolver knows (.invalid, RFC 6761): NXDOMAIN, where this machine's resolver says so (without a network,
-       Linux's says it cannot tell: SERVFAIL, said and not counted). */
-    fd = R.nquery(0, "megler-no-such-name.invalid", NS_IN_, NS_A_, 0);
-    CHECK(fd >= 0);
-    if (fd >= 0) {
-        rcode = -1;
-        n = R.nresult(fd, &rcode, ans, sizeof(ans));
-        if (n > 12 && rcode == 2) say("network: (this machine's resolver could not tell whether megler-no-such-name.invalid exists: SERVFAIL, not counted)");
-        else CHECK(n > 12 && rcode == 3 && be16(ans + 6) == 0 && (be16(ans + 2) & 0xF) == 3);
+    /* A name no resolver knows (.invalid, RFC 6761): what this machine's own says of it, asked before and after, for that may change meanwhile. NXDOMAIN as a rule; without a network
+       Linux's cannot tell (SERVFAIL), and there are networks whose resolver has the name there without an address (NOERROR, no records). */
+    {
+        const int before = no_such_name();
+        fd = R.nquery(0, NO_SUCH_NAME, NS_IN_, NS_A_, 0);
+        CHECK(fd >= 0);
+        if (fd >= 0) {
+            int after;
+            rcode = -1;
+            n = R.nresult(fd, &rcode, ans, sizeof(ans));
+            after = no_such_name();
+            if (rcode != 3) say("network: (this machine's resolver has no NXDOMAIN for %s: rcode %d before, %d after, %d through Android's)", NO_SUCH_NAME, before, after, rcode);
+            CHECK(n > 12 && (rcode == before || rcode == after) && be16(ans + 6) == 0 && (be16(ans + 2) & 0xF) == rcode);
+        }
     }
     /* The answers to outcomes a resolver gives only now and then, made as the descriptor's are. */
     {
@@ -2545,6 +2590,7 @@ int mg_net_tests_run(mg_test_sink sink, void *user, int *checks)
     test_waiting();
     test_targeted_wake();
     test_unix();
+    test_unix_room();
     test_unix_rights();
     test_names();
     test_dns_resolver();

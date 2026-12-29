@@ -1572,6 +1572,17 @@ void CoreBridge::bindFiles(GuestImports& imports) {
     imports.bind("mg_file_sync", [handle](const auto& a) {
         return FlushFileBuffers(handle(a[0])) != 0;
     });
+    imports.bind("mg_file_id", [this, handle](const auto& a) {
+        FILE_ID_INFO identity{};
+        std::array<std::uint64_t, 2> id{};
+        std::uint64_t high = 0;
+        if (!GetFileInformationByHandleEx(handle(a[0]), FileIdInfo, &identity, sizeof(identity)))
+            return false;
+        std::memcpy(&id[1], identity.FileId.Identifier, sizeof(id[1]));
+        std::memcpy(&high, identity.FileId.Identifier + sizeof(id[1]), sizeof(high));
+        id[0] = identity.VolumeSerialNumber ^ high * 0x9E3779B97F4A7C15ull;
+        return (id[1] | high) != 0 && memory.write(a[1], id);
+    });
     imports.bind("mg_file_stat", [this, handle](const auto& a) {
         FILE_BASIC_INFO basic{};
         FILE_STANDARD_INFO standard{};

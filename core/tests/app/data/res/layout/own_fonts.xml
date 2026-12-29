@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Texts in a font of the app's own, its family and its style named together, one in the appearance and one on the view, and both ways round (OwnFonts.java). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="vertical">
+    <TextView style="@style/OwnFontWord" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+    <TextView android:fontFamily="@font/word_family" android:textStyle="bold" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+    <TextView android:textAppearance="@style/OwnFontWord" android:textStyle="bold" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+    <TextView android:textAppearance="@style/OwnFontBold" android:fontFamily="@font/word_family" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+    <TextView android:fontFamily="@font/word_family" android:textFontWeight="700" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+    <TextView android:fontFamily="@font/word_family" android:textStyle="italic" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+    <TextView android:textAppearance="@style/OwnFontWord" android:fontFamily="monospace" android:textStyle="bold" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+    <TextView android:fontFamily="@font/moves" android:fontVariationSettings="'FILL' 1" android:layout_width="wrap_content" android:layout_height="wrap_content" />
+</LinearLayout>
