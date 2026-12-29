@@ -1265,6 +1265,8 @@ i64 mg_mem_touched_from(const void *lo, const void *hi)
  */
 #if defined(__QNXNTO__)
 bool mg_mem_touch_fills(void) { return true; }
+bool mg_mem_view_stale(void) { return true; }
+void mg_mem_view_again(void *p, size_t n) { msync(p, n, MS_INVALIDATE); }
 #else
 bool mg_mem_touch_fills(void) { return false; }     /* (Linux could: closed as on Windows, which is what the layer above is tried by.) */
 #endif

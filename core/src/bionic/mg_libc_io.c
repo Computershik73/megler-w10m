@@ -3652,10 +3652,13 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
             mg_warn("files: a write of %u bytes to %s came to %ld (errno %d)", (unsigned)n, o->path, (long)r, r < 0 ? mg_errno_of(err) : 0);
         if (r < 0) {
             mg_set_errno(mg_errno_of(err));
-        } else if (r > 0 && mg_mem_file_copies()) {
-            /* What was written, into the copies of the file that are mapped shared (mg_mem_file_written): where it went. */
+        } else if (r > 0 && (mg_mem_file_copies() || mg_mem_file_viewed(o->ino))) {
+            /* What was written, into the copies of the file that are mapped shared (mg_mem_file_written), and its views: where it went. */
             i64 end = positioned ? (i64)offset + r : mg_file_seek(o->file, 0, 1, &err);
-            if (end >= r) mg_mem_file_written(o, (u64)(end - r), buf, (size_t)r);
+            if (end >= r) {
+                mg_mem_file_written(o, (u64)(end - r), buf, (size_t)r);
+                if (mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, o->path, (u64)(end - r), (size_t)r);
+            }
         }
         if (r > 0 && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
         return (i32)r;
@@ -3899,6 +3902,7 @@ i32 mg_fd_held_pwrite(void *held, const void *buf, u32 n, u64 offset)
     if (o->type != OBJ_FILE) return obj_write(o, buf, n, true, offset);
     r = mg_file_pwrite(o->file, buf, n, offset, &err);
     if (r < 0) mg_set_errno(mg_errno_of(err));
+    else if (r > 0 && mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, o->path, offset, (size_t)r);
     return (i32)r;
 }
 i32 mg_fd_held_pread(void *held, void *buf, u32 n, u64 offset)

@@ -123,6 +123,17 @@ MG_HOSTAPI size_t mg_mem_discard(void *p, size_t size, void (MG_HOSTCB *fn)(u8 *
  */
 MG_HOSTAPI bool mg_mem_touch_fills(void);
 /*
+ * Whether a page of a file's view (mg_file_map) that was read once does not show what is written to the file later through a descriptor -- on QNX, where msync with MS_INVALIDATE has it read again --, and
+ * the pages of [p, p + n) made to show it.
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI bool mg_mem_view_stale(void);
+MG_HOSTAPI void mg_mem_view_again(void *p, size_t n);
+#else
+#define mg_mem_view_stale() false
+#define mg_mem_view_again(p, n) ((void)(p), (void)(n))
+#endif
+/*
  * Called with memory the system itself is about to write into (a file's or a socket's bytes read into a buffer the app
  * gave): the layer above commits pages of it that it gave back (bionic/mg_libc_mem.c, madvise), which the system would
  * refuse to write into -- the call failing -- where the app's own code faults and has them committed again.

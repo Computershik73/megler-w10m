@@ -6619,6 +6619,87 @@ static void test_mmap_file(const char *scratch)
 }
 
 /*
+ * What is written to a file through a descriptor is seen in a view of it that another one opened read-only was mapped by. The pages are the file's own on Linux and Windows. On QNX one that was
+ * read stays as it was until it is read again (mg_mem_view_again): the views of the very file are found by its number and path at each write, the pages the write touches alone, a view given back or
+ * a copy-on-write one not. (Any host as QNX is, by mg_mmap_set_views_stale: how often pages were read again is counted.)
+ */
+static void test_mmap_view_written(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*open_fn)(const char *, int, int);
+    typedef gssize (*pwrite_fn)(int, const void *, size_t, goff);
+    typedef gssize (*write_fn)(int, const void *, size_t);
+    typedef goff (*lseek_fn)(int, goff, int);
+    typedef int (*close_fn)(int);
+    enum { READ = 1, WRITE = 2, SHARED = 1, PRIVATE = 2, PAGE = 4096, PAGES = 40 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    pwrite_fn pwrite_ = (pwrite_fn)mg_bionic_find("pwrite");
+    write_fn write_ = (write_fn)mg_bionic_find("write");
+    lseek_fn lseek_ = (lseek_fn)mg_bionic_find("lseek");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    static const char *const k_name[2] = { "/view-written/one.bin", "/view-written/two.bin" };
+    u8 *data = (u8 *)mg_alloc(PAGES * PAGE), *all = NULL, *part = NULL, *again = NULL, *own = NULL, *q;
+    int rd[2] = { -1, -1 }, wr[2] = { -1, -1 }, i;
+    u32 n;
+    say("mmap: what is written to a file is seen in the views of it");
+    CHECK(mmap_ && munmap_ && open_ && pwrite_ && write_ && lseek_ && close_);
+    if (!mmap_ || !munmap_ || !open_ || !pwrite_ || !write_ || !lseek_ || !close_) goto out;
+    mg_mmap_set_views_stale(1);
+    mg_fs_mount("/view-written", scratch);
+    for (i = 0; i < 2; i++) {
+        wr[i] = open_(k_name[i], 02 | 0100 | 01000, 0600);                           /* O_RDWR | O_CREAT | O_TRUNC */
+        CHECK(wr[i] >= 0 && write_(wr[i], data, PAGES * PAGE) == PAGES * PAGE);
+        rd[i] = open_(k_name[i], 0, 0);
+        CHECK(rd[i] >= 0);
+    }
+    all = (u8 *)mmap_(NULL, PAGES * PAGE, READ, SHARED, rd[0], 0);
+    part = (u8 *)mmap_(NULL, 4 * PAGE, READ, SHARED, rd[0], 16 * PAGE);
+    q = (u8 *)mmap_(NULL, PAGES * PAGE, READ, SHARED, rd[1], 0);
+    CHECK(all && all != (u8 *)(mg_addr)-1 && part && part != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1);
+    if (!all || all == (u8 *)(mg_addr)-1 || !part || part == (u8 *)(mg_addr)-1 || !q || q == (u8 *)(mg_addr)-1) goto out;
+    for (i = 0; i < PAGES; i++) CHECK(all[i * PAGE] == 0 && q[i * PAGE] == 0);         /* (read once) */
+    /* In the one view alone. */
+    n = mg_mmap_views_read_again();
+    CHECK(pwrite_(wr[0], "abc", 3, 5 * PAGE + 7) == 3 && all[5 * PAGE + 7] == 'a' && all[5 * PAGE + 9] == 'c' && mg_mmap_views_read_again() == n + 1);
+    /* In both, across a page's end, by a write from where the descriptor is. */
+    n = mg_mmap_views_read_again();
+    CHECK(lseek_(wr[0], 18 * PAGE - 2, 0) == 18 * PAGE - 2 && write_(wr[0], "defg", 4) == 4 && !memcmp(all + 18 * PAGE - 2, "defg", 4) && !memcmp(part + 2 * PAGE - 2, "defg", 4));
+    CHECK(mg_mmap_views_read_again() == n + 2);
+    /* Right before the second one, and right behind it: in the first alone. */
+    n = mg_mmap_views_read_again();
+    CHECK(pwrite_(wr[0], "h", 1, 16 * PAGE - 1) == 1 && all[16 * PAGE - 1] == 'h' && mg_mmap_views_read_again() == n + 1);
+    CHECK(pwrite_(wr[0], "i", 1, 20 * PAGE) == 1 && all[20 * PAGE] == 'i' && mg_mmap_views_read_again() == n + 2);
+    /* Past the end of what is mapped, and in another file: in none, and in that one's. */
+    n = mg_mmap_views_read_again();
+    CHECK(pwrite_(wr[0], "j", 1, PAGES * PAGE + 5) == 1 && mg_mmap_views_read_again() == n);
+    CHECK(pwrite_(wr[1], "k", 1, 3 * PAGE) == 1 && q[3 * PAGE] == 'k' && all[3 * PAGE] == 0 && mg_mmap_views_read_again() == n + 1);
+    /* A second mapping of the same bytes has the same view; a copy-on-write one is its own. */
+    again = (u8 *)mmap_(NULL, PAGES * PAGE, READ, SHARED, rd[0], 0);
+    mg_mmap_set_cow_any(1);
+    own = (u8 *)mmap_(NULL, PAGES * PAGE, READ | WRITE, PRIVATE, rd[1], 0);
+    mg_mmap_set_cow_any(0);
+    CHECK(again && again != (u8 *)(mg_addr)-1 && own && own != (u8 *)(mg_addr)-1);
+    CHECK(munmap_(all, PAGES * PAGE) == 0);
+    n = mg_mmap_views_read_again();
+    CHECK(pwrite_(wr[0], "l", 1, 9 * PAGE) == 1 && again[9 * PAGE] == 'l' && mg_mmap_views_read_again() == n + 1);
+    CHECK(pwrite_(wr[1], "m", 1, 9 * PAGE) == 1 && q[9 * PAGE] == 'm' && mg_mmap_views_read_again() == n + 2);
+    /* Given back: nothing to read again. */
+    CHECK(munmap_(again, PAGES * PAGE) == 0 && munmap_(part, 4 * PAGE) == 0 && munmap_(q, PAGES * PAGE) == 0 && munmap_(own, PAGES * PAGE) == 0);
+    n = mg_mmap_views_read_again();
+    CHECK(pwrite_(wr[0], "n", 1, 17 * PAGE) == 1 && pwrite_(wr[1], "o", 1, 0) == 1 && mg_mmap_views_read_again() == n);
+out:
+    for (i = 0; i < 2; i++) {
+        if (rd[i] >= 0) close_(rd[i]);
+        if (wr[i] >= 0) close_(wr[i]);
+    }
+    mg_mmap_set_views_stale(-1);
+    free(data);
+}
+
+/*
  * A copy-on-write view written page after page, as dex2oat writes an app's DEX files: its first faults give a page each,
  * those after them the 64 KB and then the 256 KB around the page (cow_run), so that 600 pages take 16 + 32 + a few faults;
  * every byte is as written or as in the file, a page the app closed (PROT_NONE) stays closed and one it unmapped is left
@@ -24445,6 +24526,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("trim_level", test_trim_level());
     GROUP("stack_said", test_stack_said());
     GROUP("mmap_file", test_mmap_file(scratch));
+    GROUP("mmap_view_written", test_mmap_view_written(scratch));
     GROUP("mmap_cow", test_mmap_cow(scratch));
     GROUP("mmap_cow_runs", test_mmap_cow_runs(scratch));
     GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));

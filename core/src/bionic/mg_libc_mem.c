@@ -2430,12 +2430,84 @@ static region *region_still(const region *r, u32 serial)
     return NULL;
 }
 
+/*
+ * The views of files opened to be read (mg_fd_file_map), by their files' numbers, where a page of a view that was read once does not show what is written to the file later through another descriptor. On
+ * Linux and Windows it does, the view's pages being the file's own, and none is noted here; on QNX it does not, until msync with MS_INVALIDATE has it read again (Alex Nguyen saw it on a BlackBerry
+ * Classic; probe/mapview.c of megler-bb10). Under the mappings' lock. By number and path, not by a descriptor held for each: an app has some hundred views, of its APKs, libraries and fonts.
+ */
+static region **g_viewed;
+static u32 *g_viewed_ino;
+static volatile i32 g_nviewed, g_views_stale = -1, g_views_read_again;
+static int g_viewed_room;
+
+static bool views_stale(void)
+{
+    if (g_views_stale < 0) g_views_stale = mg_mem_view_stale() ? 1 : 0;
+    return g_views_stale > 0;
+}
+
+void mg_mmap_set_views_stale(int on) { g_views_stale = on; }
+u32 mg_mmap_views_read_again(void) { return (u32)g_views_read_again; }
+
+static void viewed_add(region *r)
+{
+    if (!r->view || r->cow || r->oat || !r->path || (r->path_prot & (G_PROT_WRITE | G_PROT_EXEC)) || !views_stale()) return;
+    if (g_nviewed == g_viewed_room) {
+        g_viewed_room = g_viewed_room ? 2 * g_viewed_room : 64;
+        g_viewed = (region **)mg_realloc(g_viewed, sizeof(*g_viewed) * (size_t)g_viewed_room);
+        g_viewed_ino = (u32 *)mg_realloc(g_viewed_ino, sizeof(*g_viewed_ino) * (size_t)g_viewed_room);
+    }
+    g_viewed[g_nviewed] = r;
+    g_viewed_ino[g_nviewed++] = r->path_ino;
+}
+
+static void viewed_drop(const region *r)
+{
+    i32 i;
+    if (!r->view) return;
+    for (i = 0; i < g_nviewed; i++)
+        if (g_viewed[i] == r) {
+            g_viewed[i] = g_viewed[g_nviewed - 1];
+            g_viewed_ino[i] = g_viewed_ino[g_nviewed - 1];
+            g_nviewed--;
+            return;
+        }
+}
+
+/* Whether a file of that number may have such a view: asked at each write. */
+bool mg_mem_file_viewed(u32 ino) { return g_nviewed > 0 && g_mapped_inos[ino & 4095]; }
+
+/* `n` bytes written to the file of `path` at `at`, through a descriptor: the pages of its views that have some of them are read again. */
+void mg_mem_views_written(u32 ino, const char *path, u64 at, size_t n)
+{
+    i32 i;
+    if (!n || !path) return;
+    /* (Small writes may be held back before they go into the file: mg_host_posix.c.) */
+    mg_files_settle();
+    mg_lock_acquire(&g_region_lock);
+    for (i = 0; i < g_nviewed; i++) {
+        const region *r;
+        u64 lo, hi;
+        if (g_viewed_ino[i] != ino || strcmp((r = g_viewed[i])->path, path) != 0) continue;
+        lo = at > r->path_offset ? at - r->path_offset : 0;
+        hi = at + n > r->path_offset ? at + n - r->path_offset : 0;
+        if (hi > r->size) hi = r->size;
+        if (lo >= hi) continue;
+        lo = MG_ALIGN_DOWN(lo, (u64)MG_PAGE);
+        hi = MG_ALIGN_UP(hi, (u64)MG_PAGE);
+        mg_mem_view_again(r->base + (size_t)lo, (size_t)(hi - lo));
+        mg_atomic_add(&g_views_read_again, 1);
+    }
+    mg_lock_release(&g_region_lock);
+}
+
 /* `r` into the list, with a number of its own. Under the lock. */
 static void region_link(region *r)
 {
     r->serial = ++g_region_serial;
     r->next = g_regions;
     g_regions = r;
+    viewed_add(r);
 }
 
 /* A writable shared file mapping as it was when the list was made: one write-back's worth of mg_mem_write_back_all. */
@@ -4418,6 +4490,7 @@ static void region_drop(region *r)
     for (link = &g_regions; *link && *link != r; link = &(*link)->next) {}
     if (*link) *link = r->next;
     if (r->file) with_file_drop(r);
+    viewed_drop(r);
     region_free(r);
 }
 
@@ -5461,6 +5534,7 @@ bool mg_mmap_lend(void *at, size_t size, const void *need_lo, const void *need_h
     } else {
         *link = r->next;
         if (r->file) with_file_drop(r);
+        viewed_drop(r);
         mg_mem_hold_places(true);
         region_release(r);
         region_free(r);
@@ -5620,6 +5694,7 @@ static int g_munmap(void *addr, size_t len)
             }
             *link = r->next;
             if (r->file) with_file_drop(r);
+            viewed_drop(r);
             if (r->file && r->write_back) mg_atomic_add(&g_write_backs, -1);
             if (r->oat) {
                 mg_atomic_add(&g_oat_count, -1);
@@ -5811,6 +5886,8 @@ static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
         if (r && !r->path) {
             r->path = path;
             r->path_ino = ino;
+            ino_mapped(ino);
+            viewed_add(r);
             path = NULL;
         }
         mg_lock_release(&g_region_lock);
