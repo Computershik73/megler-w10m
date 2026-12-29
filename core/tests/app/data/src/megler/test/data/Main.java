@@ -10178,6 +10178,27 @@ public class Main extends Activity {
             detail = LaidOut.right(this);
             return "100 160 120; 20,0,10,0 10 20; 10 11 4; 80 60; 0 10 45 0 20".equals(detail);
         });
+        // A folder chosen by the user, named with a slash at its end by the app, as Poweramp does.
+        step("tree-slash", () -> {
+            final String authority = "com.android.externalstorage.documents";
+            final java.io.File folder = new java.io.File(android.os.Environment.getExternalStorageDirectory(), "TreeSlash");
+            folder.mkdirs();
+            new java.io.FileOutputStream(new java.io.File(folder, "one.mp3")).close();
+            final android.net.Uri tree = android.provider.DocumentsContract.buildTreeDocumentUri(authority, "primary:TreeSlash");
+            final StringBuilder said = new StringBuilder();
+            for (String id : new String[] { "primary:TreeSlash/", "primary:TreeSlash", "primary:TreeSlashes/", "primary:" }) {
+                try (android.database.Cursor c = getContentResolver().query(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, id), new String[] { "_display_name", "mime_type" }, null, null, null)) {
+                    said.append(c.moveToFirst() ? c.getString(0) + " " + c.getString(1).equals(android.provider.DocumentsContract.Document.MIME_TYPE_DIR) : "none").append("; ");
+                } catch (SecurityException e) {
+                    said.append("refused; ");
+                }
+            }
+            try (android.database.Cursor c = getContentResolver().query(android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, "primary:TreeSlash/"), new String[] { "document_id" }, null, null, null)) {
+                while (c.moveToNext()) said.append(c.getString(0));
+            }
+            detail = said.toString();
+            return "TreeSlash true; TreeSlash true; refused; refused; primary:TreeSlash/one.mp3".equals(detail);
+        });
         step("platform-names", () -> {
             detail = LaidOut.names(this);
             return "9e a7 9c 9d a1 a7 9c 9e a1 ; truetrue; truetrue".equals(detail);
