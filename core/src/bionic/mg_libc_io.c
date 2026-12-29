@@ -2028,6 +2028,10 @@ static fifo_node *g_fifos;
 /* What a node's file holds, all of it ("Named pipes" below). */
 #define FIFO_MARK "megler: a named pipe (mkfifo), whose bytes are its process's own, never this file's\n"
 #define FIFO_MARK_LEN (sizeof(FIFO_MARK) - 1)
+/* And that of a socket's, which bind makes at a path (mg_net.c): reached by this name while a socket is bound to it, and there after it as Linux's is. */
+#define SOCK_MARK "megler: a socket of the app's own (bind of an AF_UNIX path), whose bytes are never this file's\n"
+#define SOCK_MARK_LEN (sizeof(SOCK_MARK) - 1)
+typedef char node_marks_differ[FIFO_MARK_LEN != SOCK_MARK_LEN ? 1 : -1];
 static void fifo_unlinked(const char *h);
 static void fifo_renamed(const char *a, const char *b);
 
@@ -2823,6 +2827,7 @@ static void open_counted(const char *path) { path_counted(0, path); }
 static void stat_counted(const char *path) { path_counted(1, path); }
 
 static bool fifo_marked(const char *h, u64 size);
+static bool sock_marked(const char *h, u64 size);
 static int fifo_open(gobj *o, const char *h);
 
 static int g_open(const char *path, int flags, int mode)
@@ -2919,6 +2924,8 @@ static int g_open(const char *path, int flags, int mode)
         if (!why && !is_dir && folder) why = existed || (flags & G_O_CREAT) ? GE_NOTDIR : mg_errno_of(err ? err : MG_E_NOENT);
         /* A file made read-only (chmod) is not opened for writing, whoever this process is on the host (root under qemu). */
         if (!why && !is_dir && acc && read_only) why = GE_ACCES;
+        /* A socket's node is reached by connect, not opened (ENXIO). */
+        if (!why && !is_dir && existed && asked && sock_marked(h, st.size)) why = GE_NXIO;
         /* A named pipe (mkfifo, "Named pipes" below): an end of its pipe, never its file's bytes, which O_TRUNC leaves alone. */
         if (!why && fifo) {
             if ((flags & (G_O_CREAT | G_O_EXCL)) == (G_O_CREAT | G_O_EXCL)) why = GE_EXIST;
@@ -4546,6 +4553,7 @@ typedef struct g_stat {
 #define G_S_IFDIR 0040000u
 #define G_S_IFCHR 0020000u
 #define G_S_IFIFO 0010000u
+#define G_S_IFSOCK 0140000u
 
 static u32 path_hash(const char *s)
 {
@@ -4908,6 +4916,11 @@ static int g_stat_path_do(const char *path, g_stat *out)
     fill_stat(out, &st, st.is_dir ? path_hash(g) : file_ino(h), !st.is_dir && exec_bit(h), g);
     /* A named pipe's node ("Named pipes" below): no size, whatever its file holds. */
     if (!st.is_dir && fifo_marked(h, st.size)) fill_fifo(out, st.read_only);
+    /* (And a socket's: S_IFSOCK, 0700 as bind makes one under an app's umask.) */
+    else if (!st.is_dir && sock_marked(h, st.size)) {
+        fill_fifo(out, false);
+        out->st_mode = G_S_IFSOCK | 0700;
+    }
     free(h);
     free(g);
     return 0;
@@ -5933,15 +5946,17 @@ typedef struct dir_listing {
     const char *g;
 } dir_listing;
 static bool fifo_marked(const char *h, u64 size);
+static bool sock_marked(const char *h, u64 size);
 
 static MG_HOSTCB void dir_add_stat(const char *name, const mg_stat *st, void *user)
 {
     dir_listing *l = (dir_listing *)user;
     if (!strcmp(name, ".")) return;
     dir_add(name, st->is_dir, l->d);
-    if (!st->is_dir && st->size == FIFO_MARK_LEN) {
+    if (!st->is_dir && (st->size == FIFO_MARK_LEN || st->size == SOCK_MARK_LEN)) {
         char *g = mg_sprintf("%s/%s", strcmp(l->g, "/") ? l->g : "", name), *h = host_of_normal(g);
         if (fifo_marked(h, st->size)) l->d->types[l->d->count - 1] = 1;     /* DT_FIFO */
+        else if (sock_marked(h, st->size)) l->d->types[l->d->count - 1] = 12;       /* DT_SOCK */
         free(h);
         free(g);
     }
@@ -6522,17 +6537,20 @@ static int g_pipe(int fds[2]) { return g_pipe2(fds, 0); }
  * the phone's own: Realm then puts them in its fallback folder, as it does there.
  */
 /* Whether the host's file `h`, of `size` bytes, is a named pipe's node: read only when the size is the mark's. */
-static bool fifo_marked(const char *h, u64 size)
+static bool node_marked(const char *h, u64 size, const char *mark, size_t len)
 {
     size_t n = 0;
     u8 *bytes;
     bool yes;
-    if (size != FIFO_MARK_LEN || !h || mg_path_is_foreign(h)) return false;
+    if (size != len || !h || mg_path_is_foreign(h)) return false;
     bytes = mg_file_read_all(h, &n);
-    yes = bytes && n == FIFO_MARK_LEN && !memcmp(bytes, FIFO_MARK, n);
+    yes = bytes && n == len && !memcmp(bytes, mark, n);
     free(bytes);
     return yes;
 }
+static bool fifo_marked(const char *h, u64 size) { return node_marked(h, size, FIFO_MARK, FIFO_MARK_LEN); }
+/* Or a socket's. */
+static bool sock_marked(const char *h, u64 size) { return node_marked(h, size, SOCK_MARK, SOCK_MARK_LEN); }
 
 /* With the lock held: until the count `opens` changes (another end opened), or a handler that did not ask for SA_RESTART runs (EINTR). */
 static int fifo_wait(gobj *o, const volatile u32 *opens)
@@ -6675,19 +6693,19 @@ static int make_node(const char *path, unsigned mode)
         mg_set_errno(GE_NOENT);
         return -1;
     }
-    if (type && type != G_S_IFREG && type != G_S_IFIFO) {
+    if (type && type != G_S_IFREG && type != G_S_IFIFO && type != G_S_IFSOCK) {
         mg_set_errno(GE_PERM);
         return -1;
     }
     g = normalize(path);
     why = fixed_name(g, GE_EXIST);
-    if (!why && type == G_S_IFIFO && !strncmp(g, "/storage/", 9)) why = GE_PERM;
+    if (!why && (type == G_S_IFIFO || type == G_S_IFSOCK) && !strncmp(g, "/storage/", 9)) why = GE_PERM;
     if (!why) {
         h = host_of_normal(g);
         if (!h) {
             g_stat st;
             why = g_stat_path(g, &st) == 0 ? GE_EXIST : GE_ACCES;
-        } else if (type == G_S_IFIFO && mg_path_is_foreign(h)) {
+        } else if ((type == G_S_IFIFO || type == G_S_IFSOCK) && mg_path_is_foreign(h)) {
             why = GE_PERM;
         }
     }
@@ -6699,6 +6717,9 @@ static int make_node(const char *path, unsigned mode)
             if (type == G_S_IFIFO) {
                 i64 put = mg_file_write(f, FIFO_MARK, FIFO_MARK_LEN, &err);
                 if (put != (i64)FIFO_MARK_LEN) why = put < 0 ? mg_errno_of(err) : GE_NOSPC;
+            } else if (type == G_S_IFSOCK) {
+                i64 put = mg_file_write(f, SOCK_MARK, SOCK_MARK_LEN, &err);
+                if (put != (i64)SOCK_MARK_LEN) why = put < 0 ? mg_errno_of(err) : GE_NOSPC;
             }
             mg_file_close(f);
             if (why) mg_path_remove(h, NULL);
@@ -6713,6 +6734,21 @@ static int make_node(const char *path, unsigned mode)
         return -1;
     }
     return 0;
+}
+
+/* For the app's own sockets bound to a path (mg_net.c): the path as one name, malloc'd; its node made, 0 or the errno, EADDRINUSE where anything
+   is there; whether a socket's node is there: 1, 0 where something else is, -1 (errno) where nothing. */
+char *mg_fs_one_name(const char *path) { return normalize(path); }
+int mg_fs_socket_make(const char *path)
+{
+    if (make_node(path, G_S_IFSOCK) == 0) return 0;
+    return *mg_errno_ptr() == GE_EXIST ? GE_ADDRINUSE : *mg_errno_ptr();
+}
+int mg_fs_socket_at(const char *path)
+{
+    g_stat st;
+    if (g_stat_path(path, &st) != 0) return -1;
+    return (st.st_mode & 0170000u) == G_S_IFSOCK;
 }
 
 /* (mode_t is 16 bits in 32-bit ARM's bionic, 32 elsewhere; dev_t means nothing for what may be made.) */

@@ -437,6 +437,10 @@ bool mg_mmap_readable(const void *p, size_t n);
 int mg_fd_map_refused(int fd, bool shared_write);
 /* How a file was opened: 0 to read, 1 to write, 2 both; 2 for what is no file; -1 (EBADF) for no descriptor. */
 int mg_fd_mode(int fd);
+/* A path-named AF_UNIX socket's: the path as one name (malloc'd), its node made (0 or an errno), and whether a node is there (1, 0, -1). */
+char *mg_fs_one_name(const char *path);
+int mg_fs_socket_make(const char *path);
+int mg_fs_socket_at(const char *path);
 /* A fault's signal for the app's own handler (an inline hook's trap, mg_mmap_app_trap): true if one ran and f says where to go on. */
 bool mg_signal_fault(int sig, mg_fault *f);
 /* An undefined instruction in the app's code sent as SIGILL to the app's plain handler (OpenSSL's probes): true if f now
