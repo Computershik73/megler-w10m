@@ -10122,6 +10122,18 @@ static int run_gms_host(void)
                     "identity cleared megler.test.gmshost 10100 megler.test.gmshost restored megler.test.gmshost 10100 megler.test.gmshost, "
                     "their provider asked from inside: caller megler.test.gmshost uid 10100, then megler.test.gmshost 10100 megler.test.gmshost", 0, 60) >= 0);
     /*
+     * The recoverable key store as their daily sync of keys finds it, every method there and failing as Android's is declared
+     * to; and an Error in a background task of theirs, which they hand to the main thread for their process to end of it: the
+     * app goes on. initRecoveryService was not there, and every app of a phone signed in to Google ended of that Error half a
+     * minute after its start (Facebook Lite, WhatsApp, Play Store; a BlackBerry Passport, 0.1.0.78).
+     */
+    CHECK(wait_line("I/GmsOwnTest: key store: SecurityException [getRecoverySecretTypes], answers [createRecoverySession, getRootCertificates], "
+                    "InternalRecoveryServiceException [generateKey, getAliases, getKey, getKeyChainSnapshot, getRecoveryStatus, importKey, initRecoveryService, "
+                    "removeKey, setRecoverySecretTypes, setRecoveryStatus, setServerParams, setSnapshotCreatedPendingIntent], anything else {}; 18 methods", 0, 120) >= 0);
+    CHECK(wait_line("I/GmsOwnTest: the main thread goes on after an Error of theirs", 0, 60) >= 0);
+    CHECK(find_line("E/Megler: Google Play services' code on the main thread ended with an uncaught exception; on Android its process would, and the app goes on", 0) >= 0);
+    CHECK(find_line("java: the main thread ended with", 0) < 0);
+    /*
      * And an activity of theirs whose onCreate throws, having asked to be finished after (their help screen, whose layout's
      * logo was missing, 0.1.0.686): the app goes on, the activity is taken off the stack and never destroyed -- their
      * lifecycle threw at its destruction -- and the app's activity is resumed after it.
@@ -10144,7 +10156,7 @@ static int run_gms_host(void)
 
 /*
  * The script: "tap:X,Y", "drag:X,Y,X2,Y2", "press:X,Y", "move:X,Y" and "lift" (a finger that stays, for what shows meanwhile),
- * "wait:MILLISECONDS", "back", "key:CODE", "start:REQUEST" (another app asks for an
+ * "wait:MILLISECONDS", "back", "key:CODE", "keymeta:CODE,META" (megler_key_meta: 67,12288 is Ctrl and Backspace), "start:REQUEST" (another app asks for an
  * activity of the app's, MG_JAVA_START_ACTIVITY's way but while the app runs), in the order given. After each the app is waited for
  * until it is still (a minute at most) and its picture written as app-N. And the keyboard's part, as a phone's shell plays it:
  * "type:TEXT" (megler_text_commit), "textkey:N" (megler_text_key, MEGLER_TEXT_*), "kbd:PIXELS" (megler_keyboard_height).
@@ -10201,6 +10213,10 @@ static int run_app(void)
         } else if (!strcmp(s, "back")) {
             megler_key(4, true);
             megler_key(4, false);
+            mg_sleep_ns(300000000ull);
+        } else if (sscanf(s, "keymeta:%d,%d", &code, &x) == 2) {
+            megler_key_meta(code, true, x);
+            megler_key_meta(code, false, x);
             mg_sleep_ns(300000000ull);
         } else if (sscanf(s, "key:%d", &code) == 1) {
             megler_key(code, true);

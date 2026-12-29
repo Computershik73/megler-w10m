@@ -327,6 +327,31 @@ public final class Processes {
     }
 
     /**
+     * An exception nothing caught on the main thread out of a message that is a hosted package's own (Google Play services':
+     * ServiceClassLoader): its Runnable, or its Handler where it has none (`of`), is of their code, and the outermost code of the
+     * throw is (Native.thrownInService). On Android such a message runs on the main thread of their process, which ends of it and
+     * is started again when it is next asked for, and the app that uses them goes on: so does it here, the main thread with the
+     * next message. What an app's or the framework's own message ran of theirs is not one: an activity of theirs being
+     * started, say (megler.AppRunner).
+     *
+     * GmsCore makes such exceptions on purpose: an Error in a task of its background threads is posted to its main thread to be
+     * thrown there ("rethrowing error from lowpool[12]"). One such Error, a method of Android's that was not here, ended every
+     * app of a phone signed in to Google, again and again (android.security.keystore.recovery.RecoveryController).
+     */
+    public static boolean serviceThrew(Throwable t, Object of) {
+        int scope = 0;
+        try {
+            for (ClassLoader l = of == null ? null : of.getClass().getClassLoader(); l != null && scope == 0; l = l.getParent())
+                if (l instanceof ServiceClassLoader) scope = Native.thrownInService(t);
+        } catch (Throwable e) {
+            return false;
+        }
+        if (scope == 0 || ownPid(scope)) return false;
+        android.util.Log.e("Megler", threadsOf(scope) + " code on the main thread ended with an uncaught exception; on Android its process would, and the app goes on", t);
+        return true;
+    }
+
+    /**
      * While it is open, the thread's context class loader is that of the process whose code (of class loader `code`) runs on
      * it, when that is another of the app's processes: on Android each process's main thread has its own loader there, and the
      * threads its code starts take it from the thread that starts them. The main thread here is the app's own scope's, so a
