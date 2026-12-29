@@ -756,7 +756,10 @@ public final class MicroG {
     }
     private synchronized ClassLoader loader() {
         if (loader == null) try {
-            loader = new ServiceClassLoader(APK);
+            final ServiceClassLoader theirs = new ServiceClassLoader(APK);
+            // (Google's own install their Conscrypt in the process they start in, which is the app's here.)
+            if (!microg()) GmsSecurity.own(theirs);
+            loader = theirs;
         } catch (Exception e) { throw new IllegalStateException("Loading GmsCore", e); }
         return loader;
     }
