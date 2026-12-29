@@ -2580,6 +2580,7 @@ void mg_bionic_init(void)
     if (g_inited) return;
     g_inited = true;
     default_props();
+    mg_stdio_init();
     mg_bionic_register(mg_tab_mem);
     mg_bionic_register(mg_tab_str);
     mg_bionic_register(mg_tab_wchar);

@@ -24,6 +24,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdio_ext.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
@@ -45,6 +46,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <wchar.h>
 
 static char *g_out;
 static int g_cap, g_len;
@@ -670,6 +672,220 @@ static void streams(void)
     if (f) fclose(f);
 }
 
+/* What a file is now, its line ends said as '/'. */
+static void say_file(const char *what, const char *name)
+{
+    char b[200];
+    const int fd = open(P(name), O_RDONLY);
+    int n = fd < 0 ? -1 : (int)read(fd, b, sizeof(b) - 1), i;
+    if (fd >= 0) close(fd);
+    if (n >= 0) b[n] = 0;
+    for (i = 0; i < n; i++) if (b[i] == '\n') b[i] = '/'; else if (!b[i]) b[i] = '0';
+    put_line("%s: %d \"%s\"\n", what, n, n >= 0 ? b : "");
+}
+
+/* What is in a stream's buffer, and which way it is turned. */
+static void say_stream(const char *what, FILE *f)
+{
+    put_line("%s: pending %d size %d reading %d writing %d lines %d end %d error %d place %ld\n", what, __fwriting(f) ? (int)__fpending(f) : 0, (int)__fbufsize(f), __freading(f) != 0,
+             __fwriting(f) != 0, __flbf(f) != 0, feof(f) != 0, ferror(f) != 0, ftell(f));
+}
+
+/* The streams' buffers, call after call: what is on the disk when, what a turn from reading to writing does, what is given back, and where the stream says it is. */
+static void more_streams(void)
+{
+    static char big[20000];
+    char b[64], *line = NULL, *mem = NULL;
+    wchar_t w[16];
+    size_t cap = 0, msize = 0;
+    fpos_t place;
+    FILE *f, *same;
+    int i, x, y, fd;
+    for (i = 0; i < (int)sizeof(big); i++) big[i] = (char)('a' + i % 26);
+
+    f = fopen(P("w"), "w");
+    put_line("fwide at first: %d\n", fwide(f, 0));
+    fputs("abc", f);
+    put_line("in the buffer: on disk %ld\n", size_of("w"));
+    say_stream("a writer", f);
+    put_line("said its place: on disk %ld\n", size_of("w"));
+    put_line("fwide after bytes: %d, asked for wide %d\n", fwide(f, 0), fwide(f, 1));
+    R("fflush", fflush(f));
+    put_line("flushed: on disk %ld\n", size_of("w"));
+    put_line("a big one: %d", (int)fwrite(big, 1, 4096 + 10, f));
+    put_line(", on disk %ld\n", size_of("w"));
+    put_line("more: %d", (int)fwrite(big, 1, 4000, f));
+    put_line(", on disk %ld\n", size_of("w"));
+    put_line("and more: %d", (int)fwrite(big, 1, 200, f));
+    put_line(", on disk %ld\n", size_of("w"));
+    R("fgetc of a writer", fgetc(f));
+    put_line("ferror: %d\n", ferror(f) != 0);
+    clearerr(f);
+    R("ungetc to a writer", ungetc('x', f));
+    R("fclose", fclose(f));
+    put_line("closed: on disk %ld\n", size_of("w"));
+    R("fclose again", fclose(f));
+
+    f = fopen(P("w"), "w");
+    R("setvbuf lines", setvbuf(f, NULL, _IOLBF, 0));
+    fputs("one\ntwo", f);
+    put_line("by lines: on disk %ld\n", size_of("w"));
+    fputc('\n', f);
+    put_line("a line's end: on disk %ld\n", size_of("w"));
+    fputs("x\ny\nz", f);
+    put_line("three lines: on disk %ld\n", size_of("w"));
+    say_stream("by lines", f);
+    R("setvbuf none", setvbuf(f, NULL, _IONBF, 0));
+    fputc('q', f);
+    put_line("no buffer: on disk %ld\n", size_of("w"));
+    say_stream("no buffer", f);
+    R("setvbuf bad", setvbuf(f, NULL, 7, 0));
+    R("setvbuf own", setvbuf(f, b, _IOFBF, 8));
+    fputs("12345", f);
+    put_line("five of eight: on disk %ld\n", size_of("w"));
+    fputs("6789", f);
+    put_line("nine: on disk %ld\n", size_of("w"));
+    say_stream("a buffer of eight", f);
+    fpurge(f);
+    say_stream("purged", f);
+    fclose(f);
+    say_file("what it wrote", "w");
+
+    put_file("s", "line one\nline two\nline three\n");
+    f = fopen(P("s"), "r");
+    say_stream("a reader", f);
+    put_line("fgetc: %d\n", fgetc(f));
+    say_stream("read one", f);
+    for (i = 0; i < 6; i++) ungetc('A' + i, f);
+    say_stream("given back six", f);
+    put_line("fgets of eight: %s\n", fgets(b, 8, f));
+    put_line("fgets of one: %d", fgets(b, 1, f) == b);
+    put_line(" \"%s\"\n", b);
+    ungetc('?', f);
+    put_line("fread over it: %d", (int)fread(b, 1, 5, f));
+    put_line(" %.5s\n", b);
+    say_stream("read over it", f);
+    R("fflush of a reader", fflush(f));
+    R("fputc to a reader", fputc('x', f));
+    put_line("ferror after it: %d\n", ferror(f) != 0);
+    clearerr(f);
+    fgetpos(f, &place);
+    put_line("getline: %d", (int)getline(&line, &cap, f));
+    put_line(" %s", line);
+    put_line("cap: %d\n", (int)cap);
+    put_line("getline: %d", (int)getline(&line, &cap, f));
+    put_line(" %s", line);
+    R("getline at the end", getline(&line, &cap, f));
+    say_stream("at the end", f);
+    ungetc('u', f);
+    say_stream("given back at the end", f);
+    put_line("that: %d\n", fgetc(f));
+    R("fsetpos", fsetpos(f, &place));
+    put_line("getdelim: %d", (int)getdelim(&line, &cap, 'w', f));
+    for (i = 0; line[i]; i++) if (line[i] == '\n') line[i] = '/';
+    put_line(" %s\n", line);
+    rewind(f);
+    say_stream("rewound", f);
+    x = y = 0;
+    put_line("fseek 5: %d", fseek(f, 5, SEEK_SET));
+    put_line(" then %d\n", fgetc(f));
+    R("fseek before the end", fseek(f, -6, SEEK_END));
+    put_line("fgets: %s", fgets(b, sizeof(b), f));
+    fclose(f);
+
+    put_file("n", "12 abc 0x1f end");
+    f = fopen(P("n"), "r");
+    put_line("fscanf: %d", fscanf(f, "%d", &x));
+    put_line(" %d, at %ld\n", x, ftell(f));
+    put_line("fscanf: %d", fscanf(f, "%d", &y));
+    put_line(" at %ld", ftell(f));
+    put_line(", next %d\n", fgetc(f));
+    put_line("fscanf: %d", fscanf(f, "%3s %i", b, &y));
+    put_line(" %s %d, at %ld\n", b, y, ftell(f));
+    fclose(f);
+
+    put_file("u", "0123456789");
+    f = fopen(P("u"), "r+");
+    fread(b, 1, 3, f);
+    put_line("read three, written: %d\n", fputs("XY", f));
+    say_stream("turned to writing", f);
+    fclose(f);
+    say_file("read, then written with no fseek", "u");
+    put_file("u", "0123456789");
+    f = fopen(P("u"), "r+");
+    fputs("AB", f);
+    put_line("written two, read: %d\n", fgetc(f));
+    say_stream("turned to reading", f);
+    fseek(f, 0, SEEK_CUR);
+    fputs("CD", f);
+    fclose(f);
+    say_file("written, read, sought, written", "u");
+    f = fopen(P("u"), "r+");
+    fseek(f, 14, SEEK_SET);
+    fputc('!', f);
+    fclose(f);
+    say_file("past the end", "u");
+    f = fopen(P("u"), "a");
+    put_line("an appender stands at: %ld\n", ftell(f));
+    fputs("+", f);
+    fseek(f, 0, SEEK_SET);
+    fputs("-", f);
+    fclose(f);
+    say_file("appended", "u");
+    f = fopen(P("u"), "w+");
+    fputs("rewritten", f);
+    rewind(f);
+    put_line("w+: %s\n", fgets(b, sizeof(b), f));
+    fclose(f);
+
+    f = fopen(P("u"), "r");
+    fd = fileno(f);
+    fgetc(f);
+    same = freopen(P("s"), "r", f);
+    put_line("freopen: the same %d, its descriptor %d\n", same == f, same && fileno(same) == fd);
+    put_line("it reads: %s", fgets(b, sizeof(b), f));
+    fclose(f);
+    f = fopen(P("u"), "r");
+    PTR("freopen of none", freopen(P("none"), "r", f));
+    R("fclose after it", fclose(f));
+
+    f = fopen(P("t"), "w+");
+    fputwc(0x416, f);
+    fputws(L"w\x20ac", f);
+    put_line("wide: turned %d\n", fwide(f, 0));
+    rewind(f);
+    put_line("fgetwc: %x\n", (unsigned)fgetwc(f));
+    put_line("ungetwc: %x", (unsigned)ungetwc(0x20ac, f));
+    put_line(" %x\n", (unsigned)fgetwc(f));
+    w[0] = 0;
+    fgetws(w, 16, f);
+    put_line("fgetws: %x %x %x\n", (unsigned)w[0], (unsigned)w[1], (unsigned)w[2]);
+    fclose(f);
+
+    f = open_memstream(&mem, &msize);
+    fputs("hello", f);
+    fflush(f);
+    put_line("open_memstream: %s %d\n", mem, (int)msize);
+    fseek(f, 1, SEEK_SET);
+    fputs("EL", f);
+    fflush(f);
+    put_line("written over: %s %d, at %ld\n", mem, (int)msize, ftell(f));
+    fseek(f, 0, SEEK_END);
+    fputs("!", f);
+    fclose(f);
+    put_line("closed: %s %d\n", mem, (int)msize);
+    free(mem);
+    free(line);
+
+    strcpy(b, "in memory");
+    f = fmemopen(b, sizeof("in memory") - 1, "r");
+    put_line("fmemopen: %d", fgetc(f));
+    fseek(f, -2, SEEK_END);
+    put_line(" %d %d", fgetc(f), fgetc(f));
+    put_line(" %d, end %d\n", fgetc(f), feof(f) != 0);
+    fclose(f);
+}
+
 static void descriptors(void)
 {
     char b[8];
@@ -1159,6 +1375,7 @@ int t_calls_run(const char *dir, char *out, int cap)
     times();
     temps();
     streams();
+    more_streams();
     descriptors();
     waits();
     memory();

@@ -17386,6 +17386,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     snprintf(buf, sizeof(buf), "/scratch");
     (void)scratch;
     CHECK_INT(FN(lib, int (*)(const char *), "t_files")(buf), 1);
+    say("an app's own copy of fflush, fclose, fgets and putc, on the streams fopen gives");
+    CHECK_INT(FN(lib, int (*)(const char *), "t_own_streams")(buf), 0);
     /* mmap(MAP_FIXED) over the library's own image, anonymous and from a file (bionic/mg_libc_mem.c, over_image: issue #35). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_mmap_over_image")(buf), 2);
     /* And over two of the app's mappings side by side, one range to Linux, as mprotect takes them. */

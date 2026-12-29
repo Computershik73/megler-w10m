@@ -7952,3 +7952,180 @@ int t_fork_exec(const char *path)
     if (waitpid(pid, &status, 0) != pid || !T_EXITED(status) || T_EXITCODE(status) != 0) return 200 + T_EXITCODE(status);
     return 0;
 }
+
+/* ------------------------------------------------ a part of the C library's streams, an app's library's own copy of it */
+
+/*
+ * bionic's FILE as its own code has it, and its fflush, fclose, fgets and putc as a library that was linked with them carries them along: they work on the streams the
+ * system's fopen gives. Kuaishou's libksse.so has the first three (the byte at 28 of the extension, where that copy keeps whether to lock, is what it reads first, and
+ * where it ended: there was no extension). The macros are the NDK's before r15.
+ */
+struct own_buf { unsigned char *base; unsigned long size; };
+struct own_file {
+    unsigned char *p;
+    int r, w;
+#if defined(__LP64__)
+    int flags, file;
+#else
+    short flags, file;
+#endif
+    struct own_buf bf;
+    int lbfsize;
+    void *cookie;
+    int (*close)(void *);
+    int (*read)(void *, char *, int);
+    long (*seek)(void *, long, int);
+    int (*write)(void *, const char *, int);
+    struct own_buf ext;
+    unsigned char *up;
+    int ur;
+    unsigned char ubuf[3], nbuf[1];
+    struct own_buf lb;
+    int blksize;
+    long unused;
+};
+int fputs(const char *, void *);
+int fgetc(void *);
+int ungetc(int, void *);
+int feof(void *);
+int fileno(void *);
+int fflush(void *);
+#define OWN_UB(f) ((struct own_buf *)(f)->ext.base)
+#define OWN_LOCKS(f) (((unsigned char *)(f)->ext.base)[sizeof(void *) == 4 ? 28 : 56])
+int __srget(void *);
+int __swbuf(int, void *);
+
+static int own_sflush(struct own_file *f)
+{
+    unsigned char *p = f->bf.base;
+    int n, t;
+    if (!(f->flags & 8) || !p) return 0;
+    n = (int)(f->p - p);
+    f->p = p;
+    f->w = f->flags & 3 ? 0 : (int)f->bf.size;
+    for (; n > 0; n -= t, p += t) {
+        t = f->write(f->cookie, (char *)p, n);
+        if (t <= 0) {
+            f->flags |= 0x40;
+            return -1;
+        }
+    }
+    return 0;
+}
+static int own_fflush(struct own_file *f)
+{
+    if (OWN_LOCKS(f)) return -100;
+    if (!(f->flags & 0x18)) return -1;
+    return own_sflush(f);
+}
+static int own_fclose(struct own_file *f)
+{
+    int r;
+    if (!f->flags) return -1;
+    if (OWN_LOCKS(f)) return -100;
+    r = own_sflush(f);
+    if (f->close && f->close(f->cookie) < 0) r = -1;
+    if (f->flags & 0x80) free(f->bf.base);
+    if (OWN_UB(f)->base && OWN_UB(f)->base != f->ubuf) free(OWN_UB(f)->base);
+    OWN_UB(f)->base = 0;
+    if (f->lb.base) free(f->lb.base);
+    f->lb.base = 0;
+    f->flags = 0;
+    f->r = f->w = 0;
+    return r;
+}
+static int own_refill(struct own_file *f)
+{
+    f->r = 0;
+    if (!(f->flags & 4)) {
+        if (!(f->flags & 0x10)) return -1;
+        if (f->flags & 8) {
+            if (own_sflush(f)) return -1;
+            f->flags &= ~8;
+            f->w = f->lbfsize = 0;
+        }
+        f->flags |= 4;
+    } else if (OWN_UB(f)->base) {
+        if (OWN_UB(f)->base != f->ubuf) free(OWN_UB(f)->base);
+        OWN_UB(f)->base = 0;
+        if ((f->r = f->ur) != 0) {
+            f->p = f->up;
+            return 0;
+        }
+    }
+    if (!f->bf.base) {
+        f->bf.base = f->p = malloc(1024);
+        f->bf.size = 1024;
+        f->flags |= 0x80;
+    }
+    f->p = f->bf.base;
+    f->r = f->read(f->cookie, (char *)f->p, (int)f->bf.size);
+    if (f->r > 0) return 0;
+    f->flags |= f->r ? 0x40 : 0x20;
+    f->r = 0;
+    return -1;
+}
+static char *own_fgets(char *buf, int n, struct own_file *f)
+{
+    char *s = buf;
+    while (--n > 0) {
+        if (f->r <= 0 && own_refill(f)) {
+            if (s == buf) return 0;
+            break;
+        }
+        f->r--;
+        if ((*s++ = (char)*f->p++) == '\n') break;
+    }
+    *s = 0;
+    return buf;
+}
+#define OWN_GETC(f) (--(f)->r < 0 ? __srget(f) : (int)(*(f)->p++))
+static int own_putc(int c, struct own_file *f)
+{
+    if (--f->w >= 0 || (f->w >= f->lbfsize && (char)c != '\n')) return *f->p++ = (unsigned char)c;
+    return __swbuf(c, f);
+}
+static int on_disk(const char *path)
+{
+    static char b[300];
+    int fd = open(path, 0), n = fd < 0 ? -1 : (int)read(fd, b, sizeof(b));
+    if (fd >= 0) close(fd);
+    return n;
+}
+
+/* The two by turns on one stream: 0, or the number of the step that went wrong. */
+int t_own_streams(const char *dir)
+{
+    static const char lines[] = "first\nsecond\nthird\nfourth\n0123456789";
+    char b[64], path[256];
+    struct own_file *f;
+    int i;
+    snprintf(path, sizeof(path), "%s/t_own_streams.txt", dir);
+    f = (struct own_file *)fopen(path, "w");
+    if (!f || !f->ext.base || f->cookie != (void *)f || !(f->flags & 8) || fileno(f) != f->file) return 1;
+    if (fwrite("abc", 1, 3, f) != 3 || on_disk(path) != 0) return 2;
+    if (own_fflush(f) != 0 || on_disk(path) != 3) return 3;
+    if (fputs("def", f) < 0 || own_putc('g', f) != 'g' || own_putc('\n', f) != '\n' || on_disk(path) != 3) return 4;
+    if (ftell(f) != 8 || on_disk(path) != 8) return 5;
+    if (own_putc('h', f) != 'h' || fputs("ij", f) < 0 || own_fclose(f) != 0 || on_disk(path) != 11) return 6;
+    if (fclose(f) != -1) return 7;                                     /* closed is closed, whoever did it */
+    f = (struct own_file *)fopen(path, "w");
+    if (!f || fwrite(lines, 1, sizeof(lines) - 1, f) != sizeof(lines) - 1 || fclose(f) != 0 || fclose(f) != -1) return 8;
+    f = (struct own_file *)fopen(path, "r");
+    if (!f || !fgets(b, sizeof(b), f) || strcmp(b, "first\n")) return 9;
+    if (!own_fgets(b, sizeof(b), f) || strcmp(b, "second\n") || ftell(f) != 13) return 10;
+    if (OWN_GETC(f) != 't' || fgetc(f) != 'h' || ungetc('H', f) != 'H' || OWN_GETC(f) != 'H') return 11;
+    if (!own_fgets(b, sizeof(b), f) || strcmp(b, "ird\n") || !fgets(b, sizeof(b), f) || strcmp(b, "fourth\n")) return 12;
+    if (fread(b, 1, 4, f) != 4 || memcmp(b, "0123", 4) || OWN_GETC(f) != '4' || own_fclose(f) != 0) return 13;
+    /* Its own copy's buffer, and the system's functions on it. */
+    f = (struct own_file *)fopen(path, "r");
+    if (!f || !own_fgets(b, sizeof(b), f) || strcmp(b, "first\n") || !fgets(b, 4, f) || strcmp(b, "sec") || fseek(f, -3, 2) || !own_fgets(b, sizeof(b), f) || strcmp(b, "789")) return 14;
+    if (own_fgets(b, sizeof(b), f) || !feof(f)) return 15;
+    f->flags &= ~0x60;                                                 /* (the old headers' clearerr) */
+    if (feof(f) || fclose(f) != 0) return 16;
+    /* Everything written that is not yet: fflush of no stream. */
+    f = (struct own_file *)fopen(path, "w");
+    for (i = 0; f && i < 5; i++) own_putc('0' + i, f);
+    if (!f || on_disk(path) != 0 || fflush(0) != 0 || on_disk(path) != 5 || fclose(f) != 0) return 17;
+    return 0;
+}

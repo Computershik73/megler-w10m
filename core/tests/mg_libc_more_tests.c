@@ -959,6 +959,75 @@ static void test_property_record(void)
     CHECK(mg_sysprop("ro.more.long") && !strcmp(mg_sysprop("ro.more.long"), text));
 }
 
+/*
+ * Threads that write into one stream at once, as an app's log has them: each call's text whole, in a line of its own, and all of them there. (Without a lock two could take the
+ * same place in the buffer, and go past its end.) And flockfile holds the others off for as long as its thread wants.
+ */
+enum { WRITERS = 6, LINES = 3000 };
+static int (*g_fprintf)(void *, const char *, ...);
+static void (*g_flockfile)(void *), (*g_funlockfile)(void *);
+static int (*g_fputs)(const char *, void *);
+static void *g_shared_stream;
+static void *writer_thread(void *arg)
+{
+    const int me = (int)(mg_addr)arg;
+    int i;
+    for (i = 0; i < LINES; i++) {
+        if (i % 7) {
+            g_fprintf(g_shared_stream, "%d:%d:%.*s.\n", me, i, (me * 31 + i) % 40, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz");
+        } else {
+            char number[40];
+            snprintf(number, sizeof(number), "%d:%d:", me, i);
+            g_flockfile(g_shared_stream);
+            g_fputs(number, g_shared_stream);
+            g_fprintf(g_shared_stream, "%.*s", (me * 31 + i) % 40, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz");
+            g_fputs(".\n", g_shared_stream);
+            g_funlockfile(g_shared_stream);
+        }
+    }
+    return NULL;
+}
+static void test_shared_stream(void)
+{
+    FN(void *, fopen, (const char *, const char *));
+    FN(int, fclose, (void *));
+    FN(int, fseek, (void *, long, int));
+    FN(char *, fgets, (char *, int, void *));
+    FN(int, fprintf, (void *, const char *, ...));
+    FN(int, fputs, (const char *, void *));
+    FN(void, flockfile, (void *));
+    FN(void, funlockfile, (void *));
+    FN(int, pthread_create, (void **, const void *, void *(*)(void *), void *));
+    FN(int, pthread_join, (void *, void **));
+    void *t[WRITERS];
+    char line[128], want[128];
+    static int next[WRITERS];
+    int i, bad = 0, all = 0;
+    if (!fopen_ || !fclose_ || !fseek_ || !fgets_ || !fprintf_ || !fputs_ || !flockfile_ || !funlockfile_ || !pthread_create_ || !pthread_join_) return;
+    g_fprintf = fprintf_;
+    g_fputs = fputs_;
+    g_flockfile = flockfile_;
+    g_funlockfile = funlockfile_;
+    g_shared_stream = fopen_("/more/shared.txt", "w+");         /* (the folder test_streams has made) */
+    CHECK(g_shared_stream != NULL);
+    if (!g_shared_stream) return;
+    memset(next, 0, sizeof(next));
+    for (i = 0; i < WRITERS; i++) CHECK(pthread_create_(&t[i], NULL, writer_thread, (void *)(mg_addr)i) == 0);
+    for (i = 0; i < WRITERS; i++) pthread_join_(t[i], NULL);
+    CHECK(fseek_(g_shared_stream, 0, 0) == 0);
+    while (fgets_(line, sizeof(line), g_shared_stream)) {
+        const int who = line[0] - '0';
+        if (who < 0 || who >= WRITERS) { bad++; continue; }
+        snprintf(want, sizeof(want), "%d:%d:%.*s.\n", who, next[who], (who * 31 + next[who]) % 40, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz");
+        next[who]++;
+        all++;
+        if (strcmp(line, want)) bad++;
+    }
+    CHECK(fclose_(g_shared_stream) == 0);
+    if (bad || all != WRITERS * LINES) say("  of %d lines written %d were there, %d of them not as they were written", WRITERS * LINES, all, bad);
+    CHECK(!bad && all == WRITERS * LINES);
+}
+
 static void test_told(void)
 {
     FN(int, cfsetospeed, (u32 *, u32));
@@ -1107,6 +1176,7 @@ int mg_libc_more_tests_run(const char *scratch, mg_test_sink sink, void *user, i
     test_signals();
     test_properties();
     test_property_record();
+    test_shared_stream();
     test_told();
     test_math();
     if (checks) *checks += t_checks;

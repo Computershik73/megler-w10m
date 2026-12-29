@@ -102,6 +102,7 @@ static void run_exit_fns(void)
         mg_lock_acquire(&g_exit_lock);
         if (!g_nexit) {
             mg_lock_release(&g_exit_lock);
+            mg_stdio_flush_all();
             return;
         }
         e = g_exit_fns[--g_nexit];
