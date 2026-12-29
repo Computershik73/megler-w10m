@@ -17,7 +17,11 @@
  * translated. An instruction is never changed where it is, so code that jumps over bytes that are none (metasec's
  * anti-disassembly stubs have a false `svc 0` in each) is translated right whatever the bytes in between read as. Direct
  * branches between blocks are a trap the first time, a jump from then on. A jump or a return whose place is in a register
- * goes where it says, and faults when that is one of the pages: 8 us on a Leap (probe/xnfault.c), a trap 2.3 us.
+ * or on the stack looks it up in a table of the blocks that were come to by a fault (g_ways: eleven instructions, the
+ * dispatcher at the translation's beginning) and goes where it says if it is not there: outside the pages, or to a fault,
+ * after which it is there. A fault is 8 us on a Leap (probe/xnfault.c), a trap 2.3 us. DroidGuard's interpreter makes each
+ * system call through a register, from one function of the page to another and back, 31,832 reads of its APK for each check:
+ * three such faults each were one, from outside. The flag no-shadow-ways: each to the library's address, as before.
  *
  * What an instruction becomes:
  *
@@ -49,7 +53,7 @@
 
 enum {
     RANGES = 32,               /* runs of pages, all libraries' */
-    CODE_SIZE = 256 * 1024,    /* the translation; never given back, as a thread may be in it */
+    CODE_SIZE = 512 * 1024,    /* the translation; never given back, as a thread may be in it */
     BLOCKS = 4096,
     HASH = 2048,               /* a power of two */
     PLACES = 32768,
@@ -99,6 +103,10 @@ static u32 g_nplaces;
 static i32 *g_hash;
 static mg_lock g_lock;
 static mg_shadow_stats g_stats;
+/* Where the library's addresses that were come to by a fault are in the translation: the address in the low word, the place in the high one, both with their Thumb bit; 0: none. Read
+   by the dispatcher in one (ldrexd), written in one, by the number of the address' halfword. */
+enum { WAYS = 4096 };                          /* (the dispatcher's ubfx has it) */
+static volatile i64 *g_ways;
 static bool g_full_said, g_told;               /* (told: the flag shadow-stats) */
 
 /* ---------------------------------------------------------------- the pages */
@@ -115,6 +123,17 @@ static const sh_range *range_of(mg_addr a)
 static bool shut(mg_addr pc, u32 size) { return range_of(pc) || range_of(pc + size - 1); }
 
 static bool in_translation(mg_addr pc) { return g_code && pc >= (mg_addr)g_code && pc < (mg_addr)g_code + g_used; }
+
+static void way_put(volatile i64 *way, i64 now)
+{
+    i64 was = *way, seen;
+    while ((seen = mg_atomic_cas64(way, was, now)) != was) was = seen;
+}
+
+static void way_add(mg_addr from, mg_addr to)
+{
+    if (g_ways) way_put(&g_ways[from >> 1 & (WAYS - 1)], (i64)((u64)(u32)to << 32 | (u32)from));
+}
 
 /* ------------------------------------------------------------- the blocks */
 
@@ -293,6 +312,45 @@ static void trap(sh_state *s, u32 kind)
     else put(s, A_TRAP(kind));
 }
 
+/* A jump to where register `rm` says (not sp, not pc), or, with rm 16, to the word on the top of the stack, which is taken off: by the dispatcher, with that word on the stack and r0 to r3 and
+   r12 below it, no register and no flag else than as it was. The instructions of the one being translated. */
+static void jump(sh_state *s, u32 rm)
+{
+    if (s->thumb) {
+        if (rm < 8) t_put(s, 0xB400u | 1u << rm);      /* push {rm} */
+        else if (rm == 14) t_put(s, 0xB500u);
+        else if (rm < 16) t_put2(s, 0xF84D, rm << 12 | 0x0D04);                        /* str.w rm, [sp, #-4]! */
+        t_put2(s, 0xE92D, 0x100F);                     /* push.w {r0-r3, r12} */
+        if ((mg_addr)s->at & 2) t_put(s, T_NOP);
+        t_put2(s, 0xF8DF, 0xF000);                     /* ldr.w pc, [pc, #0] */
+    } else {
+        if (rm < 16) put(s, 0xE52D0004u | rm << 12);
+        put(s, 0xE92D100Fu);
+        put(s, 0xE51FF004u);
+    }
+    put(s, (u32)(mg_addr)g_code);
+}
+
+/* The dispatcher, ARM code: the word above r0 to r3 and r12 made the place in the translation where the table has it, and on to that word. */
+static void dispatcher(void)
+{
+    sh_state s;
+    memset(&s, 0, sizeof(s));
+    s.at = s.start = g_code;
+    put(&s, 0xE59D0014u);                              /* ldr r0, [sp, #20] */
+    put(&s, 0xE10FC000u);                              /* mrs r12, cpsr */
+    a_const(&s, 14, 1, (u32)(mg_addr)g_ways);
+    put(&s, 0xE7EB20D0u);                              /* ubfx r2, r0, #1, #12 */
+    put(&s, 0xE0811182u);                              /* add r1, r1, r2, lsl #3 */
+    put(&s, 0xE1B12F9Fu);                              /* ldrexd r2, r3, [r1] */
+    put(&s, 0xE1520000u);                              /* cmp r2, r0 */
+    put(&s, 0x058D3014u);                              /* streq r3, [sp, #20] */
+    put(&s, 0xE128F00Cu);                              /* msr cpsr_f, r12 */
+    put(&s, 0xE8BD900Fu);                              /* pop {r0-r3, r12, pc} */
+    g_used = (u32)(s.at - s.start);
+    mg_icache_flush(g_code, g_used);
+}
+
 /* A branch over what follows where `cond` fails; land() says where it goes. NULL: no condition. */
 static u8 *over(sh_state *s, u32 cond)
 {
@@ -380,8 +438,13 @@ static bool t16(sh_state *s, u32 h)
                 } else {
                     t_const(s, 14, (u32)(pc + 2) | 1);
                     place(s);
-                    t_put(s, 0x4700u | rm << 3);
+                    if (g_ways && rm != 13) jump(s, rm);
+                    else t_put(s, 0x4700u | rm << 3);
                 }
+            } else if (g_ways && rm < 15 && rm != 13) {
+                o = over(s, cond);
+                place(s);
+                jump(s, rm);
             } else if (rm == 15) {
                 o = over(s, cond);
                 exit_to(s, base);                      /* to ARM code */
@@ -430,7 +493,15 @@ static bool t16(sh_state *s, u32 h)
         mg_wr16(o, (u16)(mg_rd16(o) | (n >> 6 & 1) << 9 | (n >> 1 & 31) << 3));
         return false;
     } else if ((h & 0xFF00) == 0xBD00) {               /* pop {..., pc} */
-        t_same(s, h, 0, false);
+        if (!g_ways) {
+            t_same(s, h, 0, false);
+            return always;
+        }
+        o = over(s, cond);
+        place(s);
+        if (h & 0xFF) t_put(s, 0xBC00u | (h & 0xFF));
+        jump(s, 16);
+        land(s, o);
         return always;
     } else if ((h & 0xFF00) == 0xBE00) {               /* bkpt: under no condition, in an IT block or not */
         trap(s, TRAP_GUEST);
@@ -496,9 +567,27 @@ static bool t32(sh_state *s, u32 h1, u32 h2)
             return always && rt == 15;
         }
         if (rt == 15 && size == 2 && !with_sign) {     /* ldr pc, [rn...] */
+            if (g_ways && h1 == 0xF85D && h2 == 0xFB04) {                              /* pop {pc} */
+                o = over(s, cond);
+                place(s);
+                jump(s, 16);
+                land(s, o);
+                return always;
+            }
             t_same(s, h1, h2, true);
             return always;
         }
+    } else if (g_ways && h1 == 0xE8BD && (h2 & 0xA000) == 0x8000) {                    /* pop {..., pc} */
+        const u32 list = h2 & 0x5FFF;
+        u32 r = 0;
+        o = over(s, cond);
+        place(s);
+        while (r < 15 && !(list >> r & 1)) r++;
+        if (list & (list - 1)) t_put2(s, 0xE8BD, list);
+        else if (list) t_put2(s, 0xF85D, r << 12 | 0x0B04);                            /* (one alone: ldr.w r, [sp], #4) */
+        jump(s, 16);
+        land(s, o);
+        return always;
     } else if ((h1 & 0xFE50) == 0xE810) {              /* ldm, pop: with pc, a jump */
         t_same(s, h1, h2, true);
         return always && (h2 & 0x8000) != 0;
@@ -548,6 +637,16 @@ static void a_same(sh_state *s, u32 w)
 {
     place(s);
     put(s, w);
+}
+
+/* A jump through a register, or off the stack (jump). */
+static bool a_jump(sh_state *s, u32 cond, u32 rm)
+{
+    u8 *o = over(s, cond);
+    place(s);
+    jump(s, rm);
+    land(s, o);
+    return cond == 14;
 }
 
 /* One that a trap or a jump stands for, under its condition: `to` where it goes, 0 a trap of `kind`. */
@@ -608,6 +707,7 @@ static bool a32(sh_state *s, u32 w)
         if ((w & 0x01900000u) == 0x01000000u) {
             if ((w & 0x0FFFFFF0u) == 0x012FFF10u) {    /* bx */
                 if (rm == 15) return a_exit(s, cond, base, false);
+                if (g_ways && rm != 13) return a_jump(s, cond, rm);
                 a_same(s, w);
                 return always;
             }
@@ -619,7 +719,8 @@ static bool a32(sh_state *s, u32 w)
                 }
                 o = over(s, cond);
                 a_const(s, 14, 14, (u32)pc + 4);
-                a_same(s, 0xE12FFF10u | rm);
+                if (g_ways && rm != 13) a_jump(s, 14, rm);
+                else a_same(s, 0xE12FFF10u | rm);
                 land(s, o);
                 return always;
             }
@@ -636,6 +737,7 @@ static bool a32(sh_state *s, u32 w)
             const bool has_n = op != 13 && op != 15, has_d = op < 8 || op > 11;
             const bool pc_n = has_n && rn == 15, pc_m = rm == 15, pc_d = has_d && rd == 15, plain = !(w & 0xFF0) && !load;
             if (!pc_n && !pc_m) {
+                if (g_ways && pc_d && plain && op == 13 && rm != 13) return a_jump(s, cond, rm);             /* mov pc, rm */
                 a_same(s, w);
                 return pc_d && always;
             }
@@ -698,9 +800,18 @@ static bool a32(sh_state *s, u32 w)
             a_trap(s, cond, load ? TRAP_DO : TRAP_GUEST);
             return load && rd == 15 && always;
         }
+        if (g_ways && (w & 0x0FFFFFFFu) == 0x049DF004u) return a_jump(s, cond, 16);   /* pop {pc} */
         a_same(s, w);
         return load && rd == 15 && always;
     case 4:
+        if (g_ways && (w & 0x0FFFA000u) == 0x08BD8000u) {                              /* pop {..., pc} */
+            u8 *o = over(s, cond);
+            place(s);
+            if (w & 0x5FFF) put(s, 0xE8BD0000u | (w & 0x5FFF));
+            jump(s, 16);
+            land(s, o);
+            return always;
+        }
         a_same(s, w);
         return load && (w & 0x8000) && always;
     case 5:
@@ -826,6 +937,7 @@ static mg_addr enter(mg_addr from, u32 it, bool fetched)
     if (!b) b = translate(from, it);
     if (!b) return 0;
     if (fetched) b->hits++;
+    if (fetched && !it) way_add(from, (mg_addr)(g_code + b->code) | (from & 1));
     return (mg_addr)(g_code + b->code) | (from & 1);
 }
 
@@ -1078,6 +1190,11 @@ static bool ready(void)
         for (i = 0; i < HASH; i++) g_hash[i] = -1;
         if (p && mg_mem_commit(p, CODE_SIZE, MG_PROT_RW) && mg_mem_protect(p, CODE_SIZE, MG_PROT_RWX)) g_code = p;
     }
+    if (g_code && !mg_flag("no-shadow-ways")) {
+        void *ways = calloc(WAYS + 1, sizeof(*g_ways));
+        g_ways = (volatile i64 *)MG_ALIGN_UP((mg_addr)ways, (mg_addr)sizeof(*g_ways));
+        if (g_ways) dispatcher();
+    }
     if (!g_code) mg_warn("shadow: no memory for code run from a translation");
     return g_code != NULL;
 }
@@ -1155,6 +1272,8 @@ void mg_shadow_drop(const u8 *p, size_t size, bool forget)
         if (g_ranges[i].lo < hi && lo < g_ranges[i].hi) any = true;
     if (!any) return;
     mg_lock_acquire(&g_lock);
+    for (i = 0; g_ways && i < WAYS; i++)
+        if ((u32)g_ways[i] + 4 * (INSNS + 4) > lo && (u32)g_ways[i] < hi && g_ways[i]) way_put(&g_ways[i], 0);
     /* (A thread in one of the blocks goes on in it: what is dropped is the way to it. A block that starts before the pages may reach into them.) */
     for (i = 0; i < HASH; i++)
         for (at = &g_hash[i]; *at >= 0;) {

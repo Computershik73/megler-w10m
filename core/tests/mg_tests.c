@@ -18332,8 +18332,8 @@ static void test_vfork_in_place(void)
  * (Two are told what they are to come to: a system call and a read of the thread pointer under a condition, in ARM code, which no compiler makes, are left as they
  * are in a patched library, and only the translation answers them.)
  */
-static const char *const g_shadow_shapes[] = { "sh_t_pcs", "sh_t_adds", "sh_t_its", "sh_t_tables", "sh_t_calls", "sh_t_vfp", "sh_t_svc", "sh_t_junk", "sh_t_lr", "sh_t_tp", "sh_t_wide",
-                                               "sh_a_pcs", "sh_a_conds", "sh_a_tables", "sh_a_vfp", "sh_a_svc", "sh_a_tp", "sh_a_lr" };
+static const char *const g_shadow_shapes[] = { "sh_t_pcs", "sh_t_adds", "sh_t_its", "sh_t_tables", "sh_t_calls", "sh_t_vfp", "sh_t_svc", "sh_t_junk", "sh_t_lr", "sh_t_keeps", "sh_t_tp", "sh_t_wide",
+                                               "sh_a_pcs", "sh_a_conds", "sh_a_tables", "sh_a_vfp", "sh_a_svc", "sh_a_keeps", "sh_a_tp", "sh_a_lr" };
 static const char *const g_shadow_works[] = { "work_t", "work_a" };
 enum { SHADOW_ARGS = 24, SHADOW_SEEDS = 6 };
 static bool shadow_tp(size_t i) { return strstr(g_shadow_shapes[i], "_tp") != NULL; }       /* (gives the thread's own pointer) */
@@ -18398,6 +18398,17 @@ static void test_shadow(void)
             for (k = 0; k < SHADOW_SEEDS; k++) CHECK(FN(lib, u32 (*)(u32, u8 *, u32), g_shadow_works[i])((u32)k * 77 + 1, mem, 1500) == g_shadow_work[i][k]);
         /* (The second turn anew: what was translated is forgotten, the pages stay shut.) */
         if (!turn) mg_shadow_drop(text, size, false);
+    }
+    /* A jump through a register and a return go on in the translation: what faults is the call from outside, one for each. */
+    for (i = 0; i < MG_COUNT(g_shadow_shapes); i++) {
+        u32 before;
+        if (!strstr(g_shadow_shapes[i], "_keeps")) continue;
+        mg_shadow_get_stats(&st);
+        before = st.fetches;
+        for (k = 0; k < 100; k++) CHECK(FN(lib, u32 (*)(int), g_shadow_shapes[i])(k % SHADOW_ARGS) == g_shadow_shape[i][k % SHADOW_ARGS]);
+        mg_shadow_get_stats(&st);
+        say("  %s: %u fetches for a hundred calls", g_shadow_shapes[i], (unsigned)(st.fetches - before));
+        CHECK(st.fetches - before <= 100 + (mg_flag("no-shadow-ways") ? 100000 : 60));
     }
     g_shadow_wrong = 0;
     mg_shadow_drop(text, size, false);
