@@ -1546,6 +1546,13 @@ u32 mg_run_wait_for_shell(void)
     return (u32)(waited / 1000000u);
 }
 
+/* (On a thread of its own: it waits there for the process's end.) */
+static MG_HOSTCB void nothing_to_compile(void *unused)
+{
+    (void)unused;
+    mg_compile_only_done(MEGLER_COMPILE_NONE, "the app's code is all in its libraries, or its engine's: nothing to compile ahead of time");
+}
+
 bool mg_run_start(const megler_run_config *config)
 {
     static mg_apk_info info;
@@ -1798,6 +1805,16 @@ bool mg_run_start(const megler_run_config *config)
             mg_host_reserve_want((u32)count, (u32)mb);
             mg_host_reserve_refill();
         }
+    }
+    /*
+     * Started for the app's code to be compiled and nothing of it to be run (megler_compile_ahead_only): only the Java driver's apps have such code. The other drivers
+     * ran the app all the same, a game with no window and out of sight, and every app after it waited for its turn (Hexcellence, HP Elite x3, 0.1.0.1042).
+     */
+    if (mg_compile_only() && g_driver != &mg_driver_java) {
+        mg_thread *const t = mg_thread_start(nothing_to_compile, NULL, 512u * 1024u, "nothing to compile");
+        if (t) mg_thread_detach(t);
+        mg_apk_info_free(&info);
+        return t != NULL;
     }
     if (!g_driver->start(&g_config, &info)) {
         mg_atomic_xchg(&g_active, 0);
