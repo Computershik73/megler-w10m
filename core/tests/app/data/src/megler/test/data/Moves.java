@@ -83,7 +83,7 @@ final class Moves {
         };
         h.postDelayed(() -> {
             final TransitionSet all = new TransitionSet().addTransition(new Fade()).addTransition(new ChangeBounds()).addTransition(new Own(b));
-            all.setDuration(400);
+            all.setDuration(1000);
             all.addListener(told);
             TransitionManager.beginDelayedTransition(root, all);
             box.setLayoutParams(at(100, 60, 200, 100));
@@ -91,35 +91,42 @@ final class Moves {
             root.removeView(away);
             comes.setVisibility(View.VISIBLE);
         }, 200);
-        h.postDelayed(() -> {
+        // (Each is looked at when it is half way, and when its listener has been told of its end, however slow the machine.)
+        final java.util.function.BooleanSupplier over = () -> b.lastIndexOf("end ") == b.length() - 4;
+        final Runnable first = () -> {
             b.append(between(box.getLeft(), 0, 200)).append(between(box.getWidth(), 40, 100)).append(between(gone.getTransitionAlpha(), 0, 1)).append(gone.getVisibility() == View.VISIBLE)
                 .append(between(away.getTransitionAlpha(), 0, 1)).append(away.getParent() != null).append(between(comes.getTransitionAlpha(), 0, 1)).append(' ');
-        }, 420);
-        h.postDelayed(() -> {
+        };
+        final Runnable second = () -> {
             b.append(box.getLeft()).append(',').append(box.getTop()).append(' ').append(box.getWidth()).append('x').append(box.getHeight()).append(' ')
                 .append(gone.getTransitionAlpha()).append(' ').append(comes.getTransitionAlpha()).append(' ').append(away.getParent()).append("; ");
             // A view that changes the group it is in: seen on its way over the whole of the screen, by a ghost of it.
             final ChangeTransform moved = new ChangeTransform();
-            moved.setDuration(300);
+            moved.setDuration(1000);
             moved.addListener(told);
             TransitionManager.beginDelayedTransition(root, moved);
             root.removeView(box);
             other.addView(box, at(40, 40, 10, 10));
             box.setRotation(90);
-        }, 900);
-        h.postDelayed(() -> b.append(box.getVisibility() == View.INVISIBLE).append(box.getAnimationMatrix() != null).append(redLeftOf(root, 260) > 100).append(' '), 1040);
-        h.postDelayed(() -> {
+        };
+        final Runnable third = () -> b.append(box.getVisibility() == View.INVISIBLE).append(box.getAnimationMatrix() != null).append(redLeftOf(root, 260) > 100).append(' ');
+        final Runnable last = () -> {
             b.append(box.getRotation()).append(' ').append(box.getParent() == other).append(' ').append(box.getVisibility()).append(' ').append(redLeftOf(root, 260)).append("; ");
             // Scenes: each with what is to be done as it is entered and left.
-            final Scene first = new Scene(root), second = new Scene(root);
-            first.setEnterAction(() -> b.append("in1 "));
-            first.setExitAction(() -> b.append("out1 "));
-            second.setEnterAction(() -> b.append("in2 "));
-            TransitionManager.go(first, null);
-            TransitionManager.go(second, null);
+            final Scene one = new Scene(root), two = new Scene(root);
+            one.setEnterAction(() -> b.append("in1 "));
+            one.setExitAction(() -> b.append("out1 "));
+            two.setEnterAction(() -> b.append("in2 "));
+            TransitionManager.go(one, null);
+            TransitionManager.go(two, null);
             d.dismiss();
             then.accept(b.toString().trim());
-        }, 1500);
+        };
+        h.postDelayed(() ->
+            Main.whenever(h, () -> between(box.getLeft(), 40, 160), () -> { first.run();
+            Main.whenever(h, over, () -> { second.run();
+            Main.whenever(h, () -> box.getVisibility() == View.INVISIBLE && box.getAnimationMatrix() != null, () -> { third.run();
+            Main.whenever(h, over, last); }); }); }), 210);
     }
     static final String WANTED = "own 0>200 start truetruetruetruetruetruetrue end 200,100 100x60 1.0 1.0 null; start truetruetrue end 90.0 true 0 0; in1 out1 in2";
 }

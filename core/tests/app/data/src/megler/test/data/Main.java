@@ -66,6 +66,7 @@ public class Main extends Activity {
         }
         Log.i("DataTest", "only-steps over");
     }
+    private void moves() { Moves.start(this, said -> Log.i("DataTest", "transitions " + (said.equals(Moves.WANTED) ? "ok" : "FAILED: " + said))); }
     private void actionBars() { ActionBars.start(this, said -> Log.i("DataTest", "action-bars " + (said.equals(ActionBars.wanted(this)) ? "ok" : "FAILED: " + said))); }
     /** The steps to run, a name a line in the file "only" among the app's files: for a phone, where all of them take minutes. Without it, all. */
     private java.util.List<String> only;
@@ -3995,7 +3996,7 @@ public class Main extends Activity {
     private void pointer() { Pointing.start(this, this::layoutTransition); }
 
     /** `then` as soon as `now` says so, asked every 10 ms; after ten seconds without it. */
-    private static void whenever(android.os.Handler h, java.util.function.BooleanSupplier now, Runnable then) { whenever(h, now, then, android.os.SystemClock.uptimeMillis() + 10000); }
+    static void whenever(android.os.Handler h, java.util.function.BooleanSupplier now, Runnable then) { whenever(h, now, then, android.os.SystemClock.uptimeMillis() + 10000); }
     private static void whenever(android.os.Handler h, java.util.function.BooleanSupplier now, Runnable then, long until) {
         h.postDelayed(() -> { if (now.getAsBoolean() || android.os.SystemClock.uptimeMillis() > until) then.run(); else whenever(h, now, then, until); }, 10);
     }
