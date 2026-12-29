@@ -108,7 +108,7 @@ public final class Parcel {
         }
         final List<ParcelFileDescriptor> its = mOwned == null ? null : mOwned.remove(o);
         if (its != null && !mForReader) for (ParcelFileDescriptor d : its) {
-            if (!mMoves) megler.Processes.claimDescriptor(d.getFd());
+            if (!mMoves) megler.Processes.claimDescriptor(megler.Fd.of(d.getFileDescriptor()));
             d.meglerLetGo();
         }
         return o;
