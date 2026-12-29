@@ -53,9 +53,9 @@ public class SurfaceView extends View {
     private final ArrayList<SurfaceHolder.Callback> mCallbacks = new ArrayList<>();
     private final Surface mSurface = new Surface();
     private final Object mLock = new Object();
-    private Bitmap mFront, mBack;
-    private Canvas mBackCanvas;
-    private boolean mCreated, mLocked, mFixed, mHasFrame, mDrawn = true;
+    private Bitmap mFront, mBack, mThird;
+    private Canvas mFrontCanvas, mBackCanvas, mThirdCanvas;
+    private boolean mCreated, mLocked, mFixed, mHasFrame, mThirdRefused, mDrawn = true;
     private int mFixedW, mFixedH, mFormat = PixelFormat.OPAQUE, mSurfaceW, mSurfaceH;
     /** Android's sublayer of the surface: -2 under the window (APPLICATION_MEDIA_SUBLAYER), -1 a media overlay, 1 on top. */
     private int mSubLayer = -2;
@@ -175,7 +175,19 @@ public class SurfaceView extends View {
         int gpu;
         synchronized (mLock) { gpu = mGpuId; mGpuId = 0; mGpuAt = 0; }
         if (gpu != 0) megler.Gfx.textureGone(gpu);
-        synchronized (mLock) { mCreated = false; mHasFrame = false; mLock.notifyAll(); }
+        synchronized (mLock) {
+            mCreated = false;
+            mHasFrame = false;
+            if (!mLocked) releaseBuffers();
+            mLock.notifyAll();
+        }
+    }
+    private void releaseBuffers() {
+        if (mFrontCanvas != null) { mFrontCanvas.meglerRelease(); mFrontCanvas = null; }
+        if (mBackCanvas != null) { mBackCanvas.meglerRelease(); mBackCanvas = null; }
+        if (mThirdCanvas != null) { mThirdCanvas.meglerRelease(); mThirdCanvas = null; }
+        mFront = mBack = mThird = null;
+        mThirdRefused = false;
     }
     /** Software drawing: a canvas on the back buffer (kept from the last frame, as Android's is). */
     private Canvas lock(Rect dirty) {
@@ -184,11 +196,40 @@ public class SurfaceView extends View {
             while (mLocked) { try { mLock.wait(); } catch (InterruptedException e) { return null; } if (!mCreated) return null; }
             int w = mSurfaceW, h = mSurfaceH;
             if (w <= 0 || h <= 0) return null;
-            if (mBack == null || mBack.getWidth() != w || mBack.getHeight() != h) {
+            if (mBack != null && (mBack.getWidth() != w || mBack.getHeight() != h)) {
                 if (mBackCanvas != null) mBackCanvas.meglerRelease();
-                mBack = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                mBackCanvas = new Canvas(mBack);
-                if (mFront != null) mBackCanvas.drawBitmap(mFront, 0, 0, null);
+                mBackCanvas = null;
+                mBack = null;
+            }
+            if (mThird != null && (mThird.getWidth() != w || mThird.getHeight() != h)) {
+                if (mThirdCanvas != null) mThirdCanvas.meglerRelease();
+                mThirdCanvas = null;
+                mThird = null;
+                mThirdRefused = false;
+            }
+            if (mBack == null) {
+                if (mThird != null) {
+                    if (!mThirdRefused) {
+                        try {
+                            mBack = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                        } catch (OutOfMemoryError e) {
+                            mThirdRefused = true;
+                        }
+                    }
+                    if (mBack == null) {
+                        mBack = mThird;
+                        mBackCanvas = mThirdCanvas;
+                        mThird = null;
+                        mThirdCanvas = null;
+                    }
+                } else {
+                    mBack = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                }
+            }
+            if (mBackCanvas == null) mBackCanvas = new Canvas(mBack);
+            if (mFront != null) {
+                mBackCanvas.drawColor(0, PorterDuff.Mode.CLEAR);
+                mBackCanvas.drawBitmap(mFront, 0, 0, null);
             }
             mLocked = true;
             int save = mBackCanvas.save();
@@ -202,13 +243,32 @@ public class SurfaceView extends View {
         synchronized (mLock) {
             if (!mLocked) throw new IllegalStateException("Surface was not locked");
             mBackCanvas.restoreToCount(mSaveMegler);
-            // swap: the posted buffer becomes the front, the next lock draws on a copy of it
-            Bitmap f = mFront;
+            if (!mCreated) {
+                mLocked = false;
+                releaseBuffers();
+                mLock.notifyAll();
+                return;
+            }
+            // Swap: the posted buffer becomes the front keeping its owned canvas so draw_canvas composes on the GPU without
+            // a CPU readback; the previous front waits one turn in mThird while the render thread may still draw a recorded
+            // list referencing it, and the next lock copies the newest front into the oldest buffer.
+            Bitmap oldFront = mFront;
+            Canvas oldFrontCanvas = mFrontCanvas;
             mFront = mBack;
-            if (f != null && f.getWidth() == mFront.getWidth() && f.getHeight() == mFront.getHeight()) { mBackCanvas.meglerRelease(); mBack = f; mBackCanvas = new Canvas(mBack); mBackCanvas.drawBitmap(mFront, 0, 0, null); }
-            else { mBack = null; if (mBackCanvas != null) mBackCanvas.meglerRelease(); mBackCanvas = null; }
+            mFrontCanvas = mBackCanvas;
+            mBack = mThird;
+            mBackCanvas = mThirdCanvas;
+            if (oldFront != null && oldFrontCanvas != null && oldFront.getWidth() == mFront.getWidth() && oldFront.getHeight() == mFront.getHeight()) {
+                mThird = oldFront;
+                mThirdCanvas = oldFrontCanvas;
+            } else {
+                if (oldFrontCanvas != null) oldFrontCanvas.meglerRelease();
+                mThird = null;
+                mThirdCanvas = null;
+            }
             mHasFrame = true;
             mGpuAt = 0;
+            mDrawn = false;
             mLocked = false;
             mLock.notifyAll();
         }
@@ -222,10 +282,8 @@ public class SurfaceView extends View {
     public boolean meglerPostBitmap(Bitmap b) {
         synchronized (mLock) {
             if (!mCreated || mLocked || b == null) return false;
+            releaseBuffers();
             mFront = b;
-            if (mBackCanvas != null) mBackCanvas.meglerRelease();
-            mBack = null;
-            mBackCanvas = null;
             mHasFrame = true;
             mGpuAt = 0;
             mDrawn = false;
