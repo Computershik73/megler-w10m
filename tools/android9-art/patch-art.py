@@ -2358,6 +2358,93 @@ patch('runtime/oat_file_manager.cc', [
         !HasCollisions(oat_file.get(), context.get(), /*out*/ &error_msg);''', 'replace'),
 ])
 
+# An app's compiled code is of the framework it was compiled with: the vtable indexes and the field offsets of its classes are
+# in it. Android's framework is in the boot image, whose checksum every oat file has, so a new framework makes each of them out
+# of date; Megler's is on the class path, ahead of the app, and there ART held an oat file compiled with other files on it for
+# good as long as the app had no class of a name of theirs. So an app started after an update of Megler and before Megler had
+# compiled it again (which it does out of sight, within minutes) ran the code of the framework before: its calls of the
+# framework's virtual methods went to whatever had their places now. Clover 3.0.2, compiled under 0.1.0.1029 and opened under
+# 0.1.0.1035, called ContextWrapper.bindService for another method and ended at every start (report #395); the same under the
+# emulator. Now such a file is not taken, and the app runs from its DEX files and by the JIT until it is compiled.
+#   - "othersneeds", "othersdeclare", "othersdefine": whether the class path an oat file was compiled with names a file that is
+#     on this one too with another checksum. (Other files, more or fewer of them, are the check of duplicate classes' as before:
+#     Google Play services' modules are compiled against the framework alone.)
+#   - "othersrefused": asked of every oat file with a class loader, before that check, and for the loaders that pass it by. For
+#     a loader whose chain ART does not know the framework is what the system class loader has.
+patch('runtime/class_loader_context.h', [
+    ('othersdeclare', '''  // Creates the class loader context from the given string.
+  // The format: ClassLoaderType1[ClasspathElem1:ClasspathElem2...];ClassLoaderType2[...]...
+''', '''  // MEGLER: othersdeclare (tools/android9-art/patch-art.py)
+  // Whether `context_spec`, the class path an oat file was compiled with, names a DEX file that this context has too, but with
+  // another checksum: another version of it. `which` says the file. Files that only one of the two has do not count.
+  bool MeglerCompiledWithOthers(const std::string& context_spec, std::string* which) const;
+
+''', 'before'),
+])
+patch('runtime/class_loader_context.cc', [
+    ('othersneeds', '#include "art_field-inl.h"\n', '#include "android-base/stringprintf.h"  // MEGLER: othersneeds\n\n', 'before'),
+    ('othersdefine', '''bool ClassLoaderContext::VerifyClassLoaderContextMatch(const std::string& context_spec,
+''', '''// MEGLER: othersdefine (tools/android9-art/patch-art.py)
+bool ClassLoaderContext::MeglerCompiledWithOthers(const std::string& context_spec, std::string* which) const {
+  ClassLoaderContext compiled;
+  if (special_shared_library_ || !compiled.Parse(context_spec, /* parse_checksums */ true) ||
+      compiled.special_shared_library_) {
+    return false;
+  }
+  for (const ClassLoaderInfo& was : compiled.class_loader_chain_) {
+    for (size_t k = 0; k < was.classpath.size() && k < was.checksums.size(); ++k) {
+      const std::string& name = was.classpath[k];
+      // (A split's says the files of its own package without their folder: "base.apk".)
+      const std::string end = IsAbsoluteLocation(name) ? "" : "/" + name;
+      bool there = false;
+      bool same = false;
+      uint32_t now = 0;
+      for (const ClassLoaderInfo& is : class_loader_chain_) {
+        for (size_t i = 0; i < is.classpath.size() && i < is.checksums.size(); ++i) {
+          const std::string& here = is.classpath[i];
+          if (here == name || (!end.empty() && here.size() > end.size() &&
+                               here.compare(here.size() - end.size(), std::string::npos, end) == 0)) {
+            there = true;
+            now = is.checksums[i];
+            same = same || now == was.checksums[k];
+          }
+        }
+      }
+      if (there && !same) {
+        *which = android::base::StringPrintf("%s (%08x, now %08x)", name.c_str(), was.checksums[k], now);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+''', 'before'),
+])
+patch('runtime/oat_file_manager.cc', [
+    ('othersrefused', '''  if ((class_loader != nullptr || dex_elements != nullptr) && oat_file != nullptr) {
+    // Prevent oat files from being loaded if no class_loader or dex_elements are provided.
+''', '''  // MEGLER: othersrefused (tools/android9-art/patch-art.py) -- code compiled with another version of a file that is on the class
+  // path, Megler's framework before an update: its vtable indexes and field offsets are that one's. The app's DEX files, then.
+  if (oat_file != nullptr && class_loader != nullptr) {
+    std::unique_ptr<ClassLoaderContext> system;
+    const ClassLoaderContext* with = context.get();
+    if (with == nullptr && runtime->GetSystemClassLoader() != nullptr) {
+      system = ClassLoaderContext::CreateContextForClassLoader(runtime->GetSystemClassLoader(), nullptr);
+      with = system.get();
+    }
+    std::string which;
+    if (with != nullptr && with->MeglerCompiledWithOthers(oat_file->GetClassLoaderContext(), &which) &&
+        oat_file_assistant.HasOriginalDexFiles()) {
+      LOG(WARNING) << oat_file->GetLocation() << ": compiled with another " << which
+                   << ": not taken, its DEX files are run as they are";
+      oat_file.reset();
+    }
+  }
+
+''', 'before'),
+])
+
 # An app of the platform's own (Android's Settings: sharedUserId android.uid.system) has Android 9's framework on its class
 # path after Megler's (drivers/mg_java.c, add_platform_framework), and Megler's framework has many of the platform's hidden
 # interfaces and classes only as generated stand-ins (core/framework/gen-src): an interface with no method
