@@ -116,6 +116,30 @@ bool mg_aot_stamp_cut(const char *text, size_t n)
            ends_with(text, n, "; splits started");
 }
 
+bool mg_aot_splits_left(const char *text, size_t n)
+{
+    if (!text) return false;
+    while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) n--;
+    return ends_with(text, n, "; splits started") || ends_with(text, n, "; the splits' compile ended unfinished");
+}
+
+u32 mg_aot_split_begins(const char *path, u64 dex, const char *name)
+{
+    char *mine = mg_sprintf(" %016llx %s\n", (unsigned long long)dex, name), *line;
+    size_t size = 0;
+    char *was = (char *)mg_file_read_all(path, &size);
+    const char *at = was ? (const char *)memchr(was, ' ', size) : NULL;
+    u32 begun = 0;
+    if (at && (size_t)(was + size - at) == strlen(mine) && !memcmp(at, mine, strlen(mine)))
+        for (line = was; line < at; line++) begun = begun < 1000 && *line >= '0' && *line <= '9' ? begun * 10 + (u32)(*line - '0') : begun;
+    line = mg_sprintf("%u%s", (unsigned)begun + 1, mine);
+    if (!mg_file_write_all(path, line, strlen(line))) mg_warn("art: %s could not be written", path);
+    free(line);
+    free(was);
+    free(mine);
+    return begun;
+}
+
 mg_aot_level mg_aot_level_for(u32 cutoffs, bool full, bool light, const char **why)
 {
     if (full) {

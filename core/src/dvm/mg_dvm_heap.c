@@ -1080,8 +1080,8 @@ bool mg_dvm_heap_large_report(char *out, size_t cap, int top)
         u32 best = 0;
         for (j = 1; j < nk; j++)
             if (k[j].bytes > k[best].bytes) best = j;
-        n += (size_t)snprintf(out + n, cap - n, "%s%s %.1f MB in %u", n ? ", " : "", k[best].c && k[best].c->name ? k[best].c->name : "?",
-                              (double)k[best].bytes / 1048576.0, (unsigned)k[best].n);
+        n += mg_put(out + n, cap - n, "%s%s %.1f MB in %u", n ? ", " : "", k[best].c && k[best].c->name ? k[best].c->name : "?",
+                    (double)k[best].bytes / 1048576.0, (unsigned)k[best].n);
         k[best] = k[--nk];
     }
     return true;
@@ -1141,8 +1141,8 @@ bool mg_dvm_heap_class_report(char *out, size_t cap, int top, u64 min_bytes)
         for (i = 0; i < MG_COUNT(g_tally); i++)
             if (g_tally[i].c && g_tally[i].n && (best == MG_COUNT(g_tally) || g_tally[i].bytes > g_tally[best].bytes)) best = i;
         if (best == MG_COUNT(g_tally)) break;
-        n += (size_t)snprintf(out + n, cap - n, "%s%s %.1f MB in %u", n ? ", " : "", g_tally[best].c->name ? g_tally[best].c->name : "?",
-                              (double)g_tally[best].bytes / 1048576.0, (unsigned)g_tally[best].n);
+        n += mg_put(out + n, cap - n, "%s%s %.1f MB in %u", n ? ", " : "", g_tally[best].c->name ? g_tally[best].c->name : "?",
+                    (double)g_tally[best].bytes / 1048576.0, (unsigned)g_tally[best].n);
         g_tally[best].n = 0;
         classes--;
     }

@@ -84,7 +84,11 @@ public final class Services {
     /* The app's service an intent names, or the first whose filters take it (as megler.Broadcasts finds the receivers); null: none of the app's. */
     private static Manifest.Component find(Intent i) {
         java.util.List<Manifest.Component> found = Manifest.match(Manifest.services, i);
-        return found.isEmpty() ? null : found.get(0);
+        if (found.isEmpty()) return null;
+        // (Google Play services' own app started for a sign-in: without their search index, whose 118 MB of addresses are the
+        // sign-in's. megler.MicroG, icingRefused; started any other way that app has it.)
+        if (AppRunner.signingIn() && MicroG.icingRefused(i, found.get(0).name)) return null;
+        return found.get(0);
     }
     private static Service create(Manifest.Component c) throws Exception {
         Service s = sRunning.get(c.name);

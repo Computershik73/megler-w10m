@@ -80,7 +80,7 @@ static void techs_text(int techs, char *out, size_t size)
     int i;
     out[0] = 0;
     for (i = 1; i < (int)MG_COUNT(names); i++)
-        if (techs & (1 << i)) at += (size_t)snprintf(out + at, at < size ? size - at : 0, "%s%s", at ? " " : "", names[i]);
+        if (techs & (1 << i)) at += mg_put(out + at, at < size ? size - at : 0, "%s%s", at ? " " : "", names[i]);
     if (!out[0]) snprintf(out, size, "none known");
 }
 
@@ -89,7 +89,7 @@ static void hex_text(const u8 *data, int size, char *out, size_t cap)
     size_t at = 0;
     int i;
     out[0] = 0;
-    for (i = 0; i < size && at + 3 < cap; i++) at += (size_t)snprintf(out + at, cap - at, "%02X", data[i]);
+    for (i = 0; i < size && at + 3 < cap; i++) at += mg_put(out + at, cap - at, "%02X", data[i]);
 }
 
 static group *group_locked(const char *name, bool make)
@@ -491,7 +491,7 @@ bool mg_nfc_register_group(const char *name, int category, const u8 *aids, const
     for (i = 0; i < count && at + 40 < sizeof(list); i++) {
         char hex[40];
         hex_text(aids + off, sizes[i] < 16 ? sizes[i] : 16, hex, sizeof(hex));
-        at += (size_t)snprintf(list + at, sizeof(list) - at, "%s%s", i ? " " : "", sizes[i] ? hex : "(every APDU)");
+        at += mg_put(list + at, sizeof(list) - at, "%s%s", i ? " " : "", sizes[i] ? hex : "(every APDU)");
         off += sizes[i];
     }
     mg_info("nfc: the app's AID group %s (%s) registered: %s", name, category == MEGLER_NFC_CATEGORY_PAYMENT ? "payment" : "other", list);

@@ -4875,6 +4875,7 @@ static void gl1_reader_pictures(gl1_run *r, void *d, void *scenes_ctx, void *sce
         f->GenTextures(1, &mine);
         for (k = 6; k < 8; k++) {
             for (y = 0; y < 32; y++) rgba[y] = other_pixel((u32)k, y % 8, y / 8);
+            f->BindTexture(0xFFFF, 0);                 /* (an error of the app's own that nobody has asked for: not the frame's) */
             gl1_check(r, mg_egl_external_upload(mine, &helper, &image, &hw, &hh, (const u8 *)rgba, 8, 4), "a SurfaceTexture's frame was not put on the external texture");
             f->BindTexture(GL_TEXTURE_EXTERNAL_OES_, mine);
             f->TexParameteri(GL_TEXTURE_EXTERNAL_OES_, 0x2801, GL_NEAREST_);
@@ -4909,6 +4910,7 @@ static void gl1_reader_pictures(gl1_run *r, void *d, void *scenes_ctx, void *sce
                 o.seed = (u32)k;
                 there = i && mg_image_picture(i, other_copy, &o);
                 if (there) mg_image_reader_post(i, k);
+                f->BindTexture(0xFFFF, 0);             /* (the app's own error, as above) */
                 there = there && mg_image_reader_take(own, true, &taken) == MG_IMAGE_OK && mg_egl_external_picture(mine, mg_ahb_of(mg_image_buffer(taken)));
                 snprintf(what, sizeof(what), "a SurfaceTexture's picture %d was not put on the texture as its buffer", k);
                 gl1_check(r, there, what);

@@ -39,6 +39,55 @@ int MGGfxWindowQuads(void *quads, int max);
  */
 int MGGfxComposeUnder(void *layer, int window_w, int window_h, CGImageRef *image);
 
+/*
+ * For the drawing on the graphics processor (MGCanvasGL.m), whose base is this host.
+ *
+ * MGGfxShaderGradient: a linear or a radial gradient's kind, tile (MEGLER_GFX_TILE_*), ends (linear: from (a, b) to (c, d);
+ * radial: centre (a, b), radius c), the drawing's coordinates to its own (inv, row by row: a b c / d e f), and its 256
+ * colours from 0 to 1, premultiplied B, G, R, A, the same while `serial` is. MGGfxShaderPattern: which bitmap a pattern is
+ * of. False for a shader of another kind.
+ */
+enum { MG_GRADIENT_LINEAR, MG_GRADIENT_RADIAL };
+typedef struct MGGradient {
+    int kind, tile;
+    double a, b, c, d;
+    double inv[6];
+    const uint32_t *table;
+    unsigned serial;
+} MGGradient;
+bool MGGfxShaderGradient(const void *shader, MGGradient *out);
+typedef struct MGPattern {
+    double inv[6];
+    uint32_t id, version;
+    int tile;
+} MGPattern;
+bool MGGfxShaderPattern(const void *shader, MGPattern *out);
+
+/*
+ * A text's glyphs in the order they are drawn: each its font (a number that is never another font's), its glyph and where
+ * it stands from the text's x (`shift` more) and baseline, y down, in the drawing's coordinates. How many, or -1 where the
+ * text has pictures of its own colours in it. `hold` is let go of with MGGfxTextRunDone.
+ */
+typedef struct MGGlyphAt {
+    uint32_t font;
+    uint16_t glyph;
+    float x, y;
+} MGGlyphAt;
+int MGGfxTextRun(const uint16_t *text, int count, const megler_gfx_paint *p, void *typeface, float *shift, const MGGlyphAt **out, void **hold);
+void MGGfxTextRunDone(void *hold);
+
+/*
+ * A glyph's mask at the matrix's `scale`, its pen (fx, fy) into a pixel, thickened by `bold`: what of it has ink, w x h of
+ * coverage in `mask` (rows of `side`, side of them at most), its top left (left, top) from the pen's pixel. Nothing to draw:
+ * w is 0. False: too large, or its font is no longer known. On one thread.
+ */
+bool MGGfxGlyphMask(uint32_t font, uint16_t glyph, float scale, float fx, float fy, float bold, bool smooth, uint8_t *mask, int side, int *w, int *h, int *left, int *top);
+
+/* The texture of a picture kept on the graphics processor (texture_frame), its rows bottom first, held -- no new picture is
+   copied into it -- until MGGfxPictureLet; 0, and nothing held, where there is none. */
+unsigned MGGfxPictureHold(int id);
+void MGGfxPictureLet(void);
+
 #ifdef __cplusplus
 }
 #endif

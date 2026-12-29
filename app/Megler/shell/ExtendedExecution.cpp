@@ -41,6 +41,7 @@ Kind gHeld = Kind::none; // held, or being asked for
 ExtendedExecutionSession gOrdinary{nullptr};
 fg::ExtendedExecutionForegroundSession gUnconstrained{nullptr};
 int gSessionId = 0; // each session asked for has its own: a Revoked of one let go of is not taken for the one held now
+std::function<void()> gHeldOff; // the suspension held off by the session for saving data goes on (holdOffSuspension): called once that is gone
 bool gSettling = false, gSettleAgain = false;
 std::string gLetGoWhy; // why the last that wanted the session no longer does
 // The unconstrained session: refused in this run (and why), the capability in the token (tokenHas; -2 not looked at yet).
@@ -95,9 +96,11 @@ void revoked(int id, bool resumed) {
     std::vector<std::pair<std::string, std::function<std::string()>>> works;
     ExtendedExecutionSession ordinary{nullptr};
     fg::ExtendedExecutionForegroundSession unconstrained{nullptr};
+    std::function<void()> suspend;
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (id != gSessionId || gHeld == Kind::none) return;
+        suspend = std::exchange(gHeldOff, nullptr);
         was = gHeld;
         ordinary = gOrdinary;
         unconstrained = gUnconstrained;
@@ -140,6 +143,7 @@ void revoked(int id, bool resumed) {
         }
     }
     shellLog::flush();
+    if (suspend) suspend();
     if (again) settle();
 }
 
@@ -165,6 +169,7 @@ winrt::fire_and_forget settling() {
         int id = 0;
         ExtendedExecutionSession ordinary{nullptr};
         fg::ExtendedExecutionForegroundSession unconstrained{nullptr};
+        std::function<void()> suspend;
         {
             std::lock_guard<std::mutex> lock(gMutex);
             const Facts f = factsLocked(noUnconstrainedFlag);
@@ -188,6 +193,7 @@ winrt::fire_and_forget settling() {
                 gUnconstrained = nullptr;
                 gHeld = Kind::none;
                 gSessionId++;
+                suspend = std::exchange(gHeldOff, nullptr);
             }
             if (p.ask != Kind::none) {
                 gHeld = p.ask;
@@ -205,6 +211,7 @@ winrt::fire_and_forget settling() {
                                 " (it was " + kindName(was) + ")");
             else
                 shellLog::write(std::string("background: ") + kindName(was) + " is let go of, Megler shown, for " + kindName(p.ask) + ", for " + reasons);
+            if (suspend) suspend();
         }
         if (p.ask == Kind::none) continue;
         shellLog::write(std::string("background: ") + kindName(p.ask) + " asked for, for " + reasons + (visible ? ", Megler shown" : ", Megler out of sight"));
@@ -289,6 +296,76 @@ winrt::fire_and_forget settling() {
 
 void settle() { settling(); }
 
+/// holdOffSuspension's: the session held is let go of (one at a time), and one for saving data asked for in its place.
+winrt::fire_and_forget holdingOff(std::function<void()> goOn) {
+    ExtendedExecutionSession ordinary{nullptr};
+    fg::ExtendedExecutionForegroundSession unconstrained{nullptr};
+    Kind was = Kind::none;
+    int id = 0;
+    std::string reasons;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        // (Nobody wants to run on; or Windows took the session back, and has said so that Megler may not; or one is being asked for or let go of at this moment.)
+        const bool wanted = gWants[0].on || gWants[1].on || gWants[2].on;
+        if (wanted && !gVisible && !gSettling && (gOrdinary || gUnconstrained)) {
+            was = gHeld;
+            ordinary = gOrdinary;
+            unconstrained = gUnconstrained;
+            gOrdinary = nullptr;
+            gUnconstrained = nullptr;
+            gHeld = Kind::saving;
+            id = ++gSessionId;
+            reasons = reasonsLocked();
+        }
+    }
+    if (!id) {
+        goOn();
+        co_return;
+    }
+    shellLog::write(std::string("background: Windows suspends Megler though ") + kindName(was) + " is held, for " + reasons + ": more time is asked for");
+    ExtendedExecutionSession asked{nullptr};
+    bool allowed = false;
+    std::string failed;
+    try {
+        if (ordinary) ordinary.Close();
+        if (unconstrained) unconstrained.Close();
+        asked = ExtendedExecutionSession();
+        asked.Reason(ExtendedExecutionReason::SavingData);
+        asked.Description(widen(reasons.size() > 200 ? reasons.substr(0, 200) : reasons));
+        asked.Revoked([id](auto&&, ExtendedExecutionRevokedEventArgs const& e) { revoked(id, e.Reason() == ExtendedExecutionRevokedReason::Resumed); });
+        allowed = co_await asked.RequestExtensionAsync() == ExtendedExecutionResult::Allowed;
+    } catch (const winrt::hresult_error& e) {
+        failed = hresultText(e);
+    }
+    bool current;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        current = gSessionId == id;
+        if (current && allowed) {
+            gOrdinary = asked;
+            gHeldOff = goOn;
+        }
+        if (current && !allowed) {
+            gHeld = Kind::none;
+            gRefused = true;
+        }
+    }
+    if (allowed && current) {
+        shellLog::writeNow(std::string("background: Windows allowed ") + kindName(Kind::saving) + ": Megler runs on, its suspension held off");
+        settle(); // (what wanted it may have ended meanwhile, or Megler been shown)
+        co_return;
+    }
+    if (asked) {
+        try {
+            asked.Close();
+        } catch (const winrt::hresult_error&) {
+        }
+    }
+    shellLog::write("background: " + (!failed.empty() ? "no more time: " + failed : allowed ? std::string("the time is not wanted any more") : std::string("Windows denied more time (ExtendedExecutionResult::Denied)")) +
+                    ": Megler is suspended");
+    goOn();
+}
+
 /// The capabilities the unconstrained session and the apps' compiles go by, as Megler's manifest declares them and as its
 /// token has them, said once; whether the unconstrained one is tried goes by the token where it can be read.
 void sayCapabilitiesOnce() {
@@ -361,6 +438,8 @@ void setVisible(bool visible) {
     }
     settle();
 }
+
+void holdOffSuspension(std::function<void()> goOn) { holdingOff(std::move(goOn)); }
 
 void setSuspended(bool suspended) {
     std::lock_guard<std::mutex> lock(gMutex);

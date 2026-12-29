@@ -7,8 +7,9 @@
  * process (megler.MicroG.remote, the way of the flag gms-process). An app that has run out of addresses so has them there from
  * its next start on: that is noted in its data as it happens (gms-apart.txt), for the process seldom lives on.
  *
- * It is let go of where it does not do: three starts in a row that did not last a minute, and their addresses not the reason.
- * Another version of Megler's tries again. The flag no-gms-process: never; nor where the shell can start no other app's process.
+ * It is let go of where it does not do: three starts in a row that ended with a fault within a minute, and their addresses not the
+ * reason, or twelve that were only short. Another version of Megler's tries again. The flag no-gms-process: never; nor where the
+ * shell can start no other app's process.
  */
 #ifndef MG_APART_H
 #define MG_APART_H
@@ -23,6 +24,8 @@ extern "C" {
 bool mg_apart_wanted(void);
 /* A run that has them so begins: counted, till it has lasted a minute (mg_apart_tick) or its own addresses ran short. */
 void mg_apart_begins(void);
+/* The app ends with a fault, or its own abort: counted for more than a start that was only short. */
+void mg_apart_faulted(void);
 /* They run in this process: from now on a want of addresses is theirs too. */
 void mg_apart_hosted(void);
 /* The addresses are out, or all but: an allocation of `kb` was refused, or (0) few are left. Noted once in a run. */

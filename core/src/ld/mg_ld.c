@@ -795,7 +795,7 @@ static void names_line(const char *const *names, u32 count, char *out, size_t ca
     for (i = 0; i < count; i++) {
         size_t len = strlen(names[i]);
         if (n + 2 + len + MORE >= cap) break;
-        n += (size_t)snprintf(out + n, cap - n, "%s%s", i ? ", " : "", names[i]);
+        n += mg_put(out + n, cap - n, "%s%s", i ? ", " : "", names[i]);
         said++;
     }
     if (!said && count) {
@@ -1935,7 +1935,7 @@ static void say_slow_steps(const char *name, const u64 *t, int n)
     int i;
     if (t[n - 1] - t[0] < 500000000ull) return;
     for (i = 1; i < n && at < sizeof(line); i++)
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s %u", i > 1 ? ", " : "", k[i - 1], (unsigned)((t[i] - t[i - 1]) / 1000000u));
+        at += mg_put(line + at, sizeof(line) - at, "%s%s %u", i > 1 ? ", " : "", k[i - 1], (unsigned)((t[i] - t[i - 1]) / 1000000u));
     mg_info("ld: %s: %u ms to load before its constructors: %s (ms); mapping: code sections read %u, reserved %u, segments %u, its text made %u; "
             "waited for others' places %u",
             name, (unsigned)((t[n - 1] - t[0]) / 1000000u), line, (unsigned)((t_map_steps[1] - t_map_steps[0]) / 1000000u),

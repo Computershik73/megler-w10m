@@ -4,6 +4,7 @@
 #include "player/PlayService.h"
 
 #include "library/PhoneAppsList.h"
+#include "player/InputDevices.h"
 #include "player/PermissionHost.h"
 #include "player/PickerHost.h"
 #include "player/Session.h"
@@ -373,6 +374,7 @@ megler_system_host callbacks() {
     host.adb_key = &adbKeyThunk;
     host.background_app = &backgroundAppThunk;
     host.vibrate = &vibrateThunk;
+    host.pointer = [](void*, int shape) { inputDevices::pointerWanted(shape); };
     return host;
 }
 

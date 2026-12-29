@@ -1,5 +1,11 @@
 # Megler on an Xbox
 
+Xbox builds pass `--single-process --in-process-gpu` through
+`/data/local/chrome-command-line` for Chromium browsers, including Chrome,
+Edge and Brave. This applies to the x64 core and the translated ARM64 core.
+Browsers that honor these switches lose renderer crash isolation. Other
+targets keep their existing renderer policy.
+
 An Xbox One or Xbox Series X|S in Developer Mode runs UWP packages that it is
 given, and its processor is x64: Megler for desktop Windows on x64
 ([DESKTOP.md](DESKTOP.md)) runs Android's `x86_64` code there as it does on a
@@ -250,8 +256,8 @@ cookies' names (never their values), each refusal, each install.
   on-screen keyboard restore pointer interaction while they are open.
 - **The screen.** A XAML app on an Xbox is drawn at 200 percent on 1920 by
   1080: 960 by 540 of its pixels, within the television's safe area (the
-  library: `UseVisible`), the player on the whole of it. The phone-shaped
-  window Megler opens on a PC is not asked for there, and the window is never
+  library: `UseVisible`), the player on the whole of it. The shape Megler
+  gives a window on a PC is not asked for there, and the window is never
   resized or turned: an app that asks for portrait gets a surface of that
   shape in the middle of the television, letterboxed (docs/DESKTOP.md, "The
   window").

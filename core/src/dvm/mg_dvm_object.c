@@ -153,8 +153,8 @@ void mg_dvm_fault_frames(char *out, size_t cap)
         if (!mg_dvm_in_frames(t, f, sizeof(*f))) break;
         m = f->m;
         if (!m || !m->cls || !m->cls->name || !m->name) break;
-        n += (size_t)snprintf(out + n, cap - n, "%s%s.%s%s at %u", depth ? ", " : "\n  its Java frames: ", m->cls->name, m->name,
-                              (m->flags & DVM_ACC_NATIVE) ? " (native)" : "", (unsigned)f->pc);
+        n += mg_put(out + n, cap - n, "%s%s.%s%s at %u", depth ? ", " : "\n  its Java frames: ", m->cls->name, m->name,
+                    (m->flags & DVM_ACC_NATIVE) ? " (native)" : "", (unsigned)f->pc);
         if (n >= cap) { out[cap - 1] = 0; return; }
     }
 }
@@ -348,11 +348,11 @@ void mg_dvm_made_say(void)
                 at_best = i;
             }
         if (!best || best * 100 < all) break;
-        at += (size_t)snprintf(line + at, sizeof(line) - at, ", %u%% %s%s%s%s %s", (unsigned)(best * 100 / all), g_made[at_best].m ? g_made[at_best].m->cls->name : "(no method)",
-                               g_made[at_best].m ? "." : "", g_made[at_best].m ? g_made[at_best].m->name : "",
-                               g_made[at_best].m && (g_made[at_best].m->flags & DVM_ACC_NATIVE) ? " (native)" : "", g_made[at_best].c->name);
+        at += mg_put(line + at, sizeof(line) - at, ", %u%% %s%s%s%s %s", (unsigned)(best * 100 / all), g_made[at_best].m ? g_made[at_best].m->cls->name : "(no method)",
+                     g_made[at_best].m ? "." : "", g_made[at_best].m ? g_made[at_best].m->name : "",
+                     g_made[at_best].m && (g_made[at_best].m->flags & DVM_ACC_NATIVE) ? " (native)" : "", g_made[at_best].c->name);
         if (g_made[at_best].by)
-            at += (size_t)snprintf(line + at, sizeof(line) - at, " for %s.%s", g_made[at_best].by->cls->name, g_made[at_best].by->name);
+            at += mg_put(line + at, sizeof(line) - at, " for %s.%s", g_made[at_best].by->cls->name, g_made[at_best].by->name);
         g_made[at_best].n = 0;
     }
     memset(g_made, 0, sizeof(g_made));
@@ -1334,7 +1334,7 @@ static MG_HOSTCB void stacks_observer(void *unused)
         }
         missing[0] = 0;
         for (i = 0, k = 0; i < nmissed && k < (int)sizeof(missing) - 16; ++i)
-            k += snprintf(missing + k, sizeof(missing) - (size_t)k, "%s%u", i ? ", " : "; not stopped: ", (unsigned)missed[i]);
+            k += (int)mg_put(missing + k, sizeof(missing) - (size_t)k, "%s%u", i ? ", " : "; not stopped: ", (unsigned)missed[i]);
         if (!stacks_line_left()) break;
         mg_info("stacks: round %d, %d Java threads, %d as two seconds before%s%s", round, count + nmissed + more, same, more ? " (and more not said)" : "",
                 missing);

@@ -86,6 +86,12 @@ uint64_t mg_sys_physical_memory(void);
  */
 int mg_sys_region_filename(uint32_t address, char *buf, uint32_t size);
 uint64_t mg_sys_resident(void);
+/*
+ * What of the machine's memory can still be had, by the kernel's own count (kern.memorystatus_level, a percentage: free
+ * pages and those it can take back, a file's, without ending anybody), which is what it ends processes by; 0 where it does
+ * not say.
+ */
+uint64_t mg_sys_available(void);
 
 /*
  * One conversion of printf, made by iOS's own snprintf: the core's printf (mg_ios_format.c) parses the format and fetches

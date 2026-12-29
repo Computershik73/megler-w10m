@@ -65,4 +65,13 @@ bool mg_kuser_cp15_barrier(const u8 *insn, u32 cpsr);
  */
 bool mg_kuser_align(const u8 *insn, bool thumb, u32 *regs, u32 *cpsr, mg_addr *next);
 
+/*
+ * A trap that stands for an instruction of Thumb's, in an IT block (the one to four instructions after an IT run under its
+ * condition): whether that instruction runs, and the block's state in `cpsr` moved on past it. An undefined instruction whose
+ * condition does not hold may stop the thread all the same -- the processor's to choose, and a Krait does --, and who goes on
+ * after a trap goes on in the block: the next IT, met in one, is itself undefined. True, and nothing changed, outside of one
+ * and in ARM state.
+ */
+bool mg_kuser_it_step(u32 *cpsr);
+
 #endif

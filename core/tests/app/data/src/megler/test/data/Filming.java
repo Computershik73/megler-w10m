@@ -142,6 +142,7 @@ final class Filming {
         l.prepare();
         final Surface again = l.getSurface();
         l.start();
+        Thread.sleep(120);      // (Its length is counted from the first picture, not from here.)
         for (int n = 0; n < 40 && over.getCount() > 0; n++) { drawn(again, n); Thread.sleep(50); }
         is(bad, "told of its length", android.media.MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED, over.await(5, TimeUnit.SECONDS) ? told[0] : -1);
         l.stop();

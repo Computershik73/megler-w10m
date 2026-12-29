@@ -12,8 +12,7 @@
         w.meglerProps.put("LinkSpeed", Integer.valueOf(72));
         w.meglerProps.put("TxLinkSpeedMbps", Integer.valueOf(72));
         w.meglerProps.put("RxLinkSpeedMbps", Integer.valueOf(72));
-        w.meglerProps.put("Frequency", Integer.valueOf(2437));
-        w.meglerProps.put("24GHz", Boolean.TRUE);
+        w.meglerProps.put("Frequency", Integer.valueOf(-1));       // (UNKNOWN_FREQUENCY, until the phone's Wi-Fi says it)
         w.meglerProps.put("IpAddress", Integer.valueOf(ipAddress));
         w.meglerProps.put("NetworkId", Integer.valueOf(0));
         w.meglerProps.put("SupplicantState", SupplicantState.COMPLETED);
@@ -40,12 +39,20 @@
         w.meglerProps.put("HiddenSSID", Boolean.valueOf(ssid == null || ssid.getBytes().length == 0));
         w.meglerProps.put("BSSID", bssid);
         w.meglerProps.put("Rssi", Integer.valueOf(rssi));
-        w.meglerProps.put("Frequency", Integer.valueOf(frequency));
+        w.meglerProps.put("Frequency", Integer.valueOf(frequency > 0 ? frequency : -1));
         w.meglerProps.put("24GHz", Boolean.valueOf(ScanResult.is24GHz(frequency)));
         w.meglerProps.put("5GHz", Boolean.valueOf(ScanResult.is5GHz(frequency)));
         w.meglerProps.put("6GHz", Boolean.valueOf(ScanResult.is6GHz(frequency)));
         if (standard != 0) w.meglerProps.put("WifiStandard", Integer.valueOf(standard));
         return w;
+    }
+    // What Android leaves out for an app that may not have the location: the name, the BSSID and the network id, and nothing else.
+    public void meglerUnlocated() {
+        meglerProps.put("SSID", "<unknown ssid>");
+        meglerProps.remove("WifiSsid");
+        meglerProps.put("HiddenSSID", Boolean.FALSE);
+        meglerProps.put("BSSID", "02:00:00:00:00:00");
+        meglerProps.put("NetworkId", Integer.valueOf(-1));
     }
     // No Wi-Fi network, as Android's getConnectionInfo gives it while the phone is on none (WifiManager, overlaid, while the phone's
     // network is not a Wi-Fi one): disconnected, no BSSID, no address, network id -1, no signal or speed.

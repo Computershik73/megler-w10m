@@ -813,12 +813,12 @@ static void starts_priority_text(const start_steps *w, char *out, size_t size)
     if (!w->ran_known || at >= size) return;
     for (i = 0; i < MG_PRIO_RAN; i++) cycles += w->ran[i];
     if (w->all)
-        at += (size_t)snprintf(out + at, size - at, "; meanwhile the cores %.0f%% idle, the process %.0f%% of them", 100.0 * (double)w->idle / (double)w->all,
-                               100.0 * (double)w->proc / (double)w->all);
+        at += mg_put(out + at, size - at, "; meanwhile the cores %.0f%% idle, the process %.0f%% of them", 100.0 * (double)w->idle / (double)w->all,
+                     100.0 * (double)w->proc / (double)w->all);
     if (!cycles || at >= size) return;
-    at += (size_t)snprintf(out + at, size - at, "; the layer's threads' cycles");
+    at += mg_put(out + at, size - at, "; the layer's threads' cycles");
     for (i = MG_PRIO_RAN - 1; i >= 0 && at < size; i--)
-        if (w->ran[i] * 200 >= cycles) at += (size_t)snprintf(out + at, size - at, " %s %.0f%%", names[i], 100.0 * (double)w->ran[i] / (double)cycles);
+        if (w->ran[i] * 200 >= cycles) at += mg_put(out + at, size - at, " %s %.0f%%", names[i], 100.0 * (double)w->ran[i] / (double)cycles);
 }
 
 void mg_dvm_thread_starts_say(void)
@@ -2169,7 +2169,7 @@ N(VMRuntime_bootClassPath)
     size_t k = 0;
     int n = boot_jars(jars, 8), i;
     text[0] = 0;
-    for (i = 0; i < n; i++) k += (size_t)snprintf(text + k, sizeof(text) - k, "%s%s", i ? ":" : "", jars[i]);
+    for (i = 0; i < n; i++) k += mg_put(text + k, sizeof(text) - k, "%s%s", i ? ":" : "", jars[i]);
     c->ret.l = mg_dvm_new_string(text);
 }
 
@@ -2839,14 +2839,22 @@ static int code_process_dvm(void)
 
 static int code_process_art(void)
 {
+    mg_artvm_call call;
     mg_jvalue r;
+    int scope = 0;
     r.l = NULL;
     if (!mg_artvm_in_platform_native() || mg_dvm_pending()) return 0;
-    if (!mg_dvm_call_static("dalvik/system/VMStack", "getClosestUserClassLoader", "()Ljava/lang/ClassLoader;", NULL, &r)) {
-        mg_dvm_clear_pending();
-        return 0;
-    }
-    return mg_dvm_library_scope(mg_dvm_art_scope_of_loader(r.l));
+    /*
+     * As a native of Megler's is called: what it is given is held till its end. ART is in a native of its own here -- Thread.nativeCreate, as it makes the thread --, where
+     * the loader's handle was nobody's, and another thread's native that had it too let go of its reference as it ended, between its finding here and its use: "accessed
+     * deleted Global", and the app's end. Two threads that made threads at the same time were enough, in an app with Google Play services in it: the Play Store ended so
+     * on a BlackBerry Leap, one start in some forty.
+     */
+    mg_artvm_call_begin(&call);
+    if (mg_dvm_call_static("dalvik/system/VMStack", "getClosestUserClassLoader", "()Ljava/lang/ClassLoader;", NULL, &r)) scope = mg_dvm_library_scope(mg_dvm_art_scope_of_loader(r.l));
+    else mg_dvm_clear_pending();
+    mg_artvm_call_end(&call);
+    return scope;
 }
 
 /* libcore.io.Linux.getpid (android.system.Os.getpid): the pid of the process whose code asks, as Process.myPid says it. */

@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A mouse pointer of the app's own (PointerIcon.load, Pointing.java). -->
+<pointer-icon xmlns:android="http://schemas.android.com/apk/res/android" android:bitmap="@drawable/star" android:hotSpotX="2dp" android:hotSpotY="1dp" />

@@ -786,6 +786,16 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     }
     public boolean isTextSelectable() { return mTextIsSelectable; }
     public boolean isTextEditable() { return mText instanceof Editable && onCheckIsTextEditor() && isEnabled(); }
+    /* As Android's: a hand over a link in the text, a beam over text that is edited or can be selected. */
+    @Override public android.view.PointerIcon onResolvePointerIcon(MotionEvent e, int index) {
+        if (mText instanceof Spannable && mLinksClickable) {
+            final int at = getOffsetForPosition(e.getX(index), e.getY(index));
+            if (at >= 0 && ((Spannable) mText).getSpans(at, at, android.text.style.ClickableSpan.class).length > 0)
+                return android.view.PointerIcon.getSystemIcon(getContext(), android.view.PointerIcon.TYPE_HAND);
+        }
+        if (isTextSelectable() || isTextEditable()) return android.view.PointerIcon.getSystemIcon(getContext(), android.view.PointerIcon.TYPE_TEXT);
+        return super.onResolvePointerIcon(e, index);
+    }
     public void setFreezesText(boolean f) { mFreezesText = f; }
     public boolean getFreezesText() { return mFreezesText; }
     /* Who makes the text its own, an app's own kinds of it too; and the text made anew by them. */

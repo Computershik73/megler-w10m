@@ -9,9 +9,25 @@ bool mg_webp_is(const void *data, size_t size)
 
 #if defined(MG_HAVE_WEBP) && MG_HAVE_WEBP
 
+#include "mg_webp_config.h"
 #include "src/webp/decode.h"
 
 bool mg_webp_available(void) { return true; }
+
+bool mg_webp_plain(bool plain)
+{
+#if defined(WEBP_HAVE_NEON)
+    /* (libwebp looks at this before each picture, and fills its tables again where it is another than the last.) */
+    extern VP8CPUInfo VP8GetCPUInfo;     /* (src/dsp/cpu.c's) */
+    static VP8CPUInfo own;
+    if (!own) own = VP8GetCPUInfo;
+    VP8GetCPUInfo = plain ? NULL : own;
+    return true;
+#else
+    (void)plain;
+    return false;
+#endif
+}
 
 bool mg_webp_size(const void *data, size_t size, int *width, int *height)
 {
@@ -170,6 +186,12 @@ bool mg_webp_decode_part(const void *data, size_t size, const int part[4], void 
 #else
 
 bool mg_webp_available(void) { return false; }
+
+bool mg_webp_plain(bool plain)
+{
+    (void)plain;
+    return false;
+}
 
 bool mg_webp_size(const void *data, size_t size, int *width, int *height)
 {

@@ -1485,6 +1485,17 @@ static bool dns_ready(int fd)
     return N.poll(&p, 1, 20000) == 1 && (p.revents & POLLIN_);
 }
 
+/* What this machine's resolver says of a name that cannot be there, as the rcode Android's DnsResolver has for it. */
+#define NO_SUCH_NAME "megler-no-such-name.invalid"
+static int no_such_name(void)
+{
+    mg_sockaddr *addrs = NULL;
+    int count = 0;
+    const int said = mg_net_resolve(NO_SUCH_NAME, 0, 0, &addrs, &count, NULL);
+    free(addrs);
+    return said == MG_EAI_NONAME ? 3 : said == MG_EAI_NODATA || said == MG_EAI_OK ? 0 : 2;
+}
+
 static const u8 k_localhost_wire[] = { 9, 'l', 'o', 'c', 'a', 'l', 'h', 'o', 's', 't', 0 };
 
 static void test_dns_resolver(void)
@@ -1576,15 +1587,20 @@ static void test_dns_resolver(void)
         R.cancel(fd);
         CHECK(N.fcntl(fd, F_GETFD_, 0) == -1 && err() == EBADF_);
     }
-    /* A name no resolver knows (.invalid, RFC 6761): NXDOMAIN, where this machine's resolver says so (without a network,
-       Linux's says it cannot tell: SERVFAIL, said and not counted). */
-    fd = R.nquery(0, "megler-no-such-name.invalid", NS_IN_, NS_A_, 0);
-    CHECK(fd >= 0);
-    if (fd >= 0) {
-        rcode = -1;
-        n = R.nresult(fd, &rcode, ans, sizeof(ans));
-        if (n > 12 && rcode == 2) say("network: (this machine's resolver could not tell whether megler-no-such-name.invalid exists: SERVFAIL, not counted)");
-        else CHECK(n > 12 && rcode == 3 && be16(ans + 6) == 0 && (be16(ans + 2) & 0xF) == 3);
+    /* A name no resolver knows (.invalid, RFC 6761): what this machine's own says of it, asked before and after, for that may change meanwhile. NXDOMAIN as a rule; without a network
+       Linux's cannot tell (SERVFAIL), and there are networks whose resolver has the name there without an address (NOERROR, no records). */
+    {
+        const int before = no_such_name();
+        fd = R.nquery(0, NO_SUCH_NAME, NS_IN_, NS_A_, 0);
+        CHECK(fd >= 0);
+        if (fd >= 0) {
+            int after;
+            rcode = -1;
+            n = R.nresult(fd, &rcode, ans, sizeof(ans));
+            after = no_such_name();
+            if (rcode != 3) say("network: (this machine's resolver has no NXDOMAIN for %s: rcode %d before, %d after, %d through Android's)", NO_SUCH_NAME, before, after, rcode);
+            CHECK(n > 12 && (rcode == before || rcode == after) && be16(ans + 6) == 0 && (be16(ans + 2) & 0xF) == rcode);
+        }
     }
     /* The answers to outcomes a resolver gives only now and then, made as the descriptor's are. */
     {

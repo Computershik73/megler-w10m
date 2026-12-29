@@ -261,8 +261,12 @@ that starts the screen itself for a result (Play Store calls `addAccount` with
 no activity and starts the intent it gets with `startActivityForResult`) gets
 the result the sign-in sets as it finishes (`RESULT_OK`): `megler.AppResults`
 passes it through `/data/megler-services/results/`, and microG's app brings the
-caller to the front again. There is no account chooser, no visibility, and no
-session API.
+caller to the front again. Android's account chooser
+(`AccountManager.newChooseAccountIntent`) is a dialog over the app
+(`megler.AccountPicker`): the accounts of the types it may have and "Add
+account", or the sign-in at once where there is none; `getAuthTokenByFeatures`
+asks with it which account, where there are several. There is no visibility,
+and no session API.
 
 A content provider's caller (`ContentProvider.getCallingPackage`) is the app:
 every caller is in the app's one process, whose uid and pid are the app's, and

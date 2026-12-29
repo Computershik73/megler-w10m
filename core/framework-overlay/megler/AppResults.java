@@ -34,6 +34,7 @@ public final class AppResults {
     private static final class Awaited {
         Activity caller;
         int request;
+        Runnable back;             /* run instead of a result given to the caller */
         File result;
         String what;
     }
@@ -71,6 +72,24 @@ public final class AppResults {
         Log.i(TAG, "phone apps: " + caller.getClass().getName() + " waits for the result of " + w.what + " (request " + request + ")");
     }
 
+    /** `pkg`'s `activity`, which the shell is to start, brings this app back as it finishes, and `back` is run then: for a request that is no activity's. */
+    public static boolean await(String pkg, String activity, Runnable back) {
+        File dir = folder(pkg);
+        if (dir == null) return false;
+        dir.mkdirs();
+        Awaited w = new Awaited();
+        w.back = back;
+        w.result = new File(dir, activity + ".json");
+        w.what = pkg + "/" + activity;
+        w.result.delete();
+        if (!write(new File(dir, activity + ".caller"), Native.packageName())) return false;
+        sAwaited = w;
+        return true;
+    }
+
+    /** That app was not started after all. */
+    public static void forget() { sAwaited = null; }
+
     /** This app is in front again: the result, when the other app wrote it, goes to the activity that asked. */
     static void resumed() {
         Awaited w = sAwaited;
@@ -82,6 +101,11 @@ public final class AppResults {
         sAwaited = null;
         String text = read(w.result);
         w.result.delete();
+        if (w.back != null) {
+            Log.i(TAG, "phone apps: " + w.what + " has finished");
+            w.back.run();
+            return;
+        }
         if (w.caller.isFinishing() || w.caller.isDestroyed()) return;
         int code = Activity.RESULT_CANCELED;
         Intent data = null;

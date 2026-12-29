@@ -701,7 +701,7 @@ static void wv_trace(wv_functor *f, int l, int t, int w, int h)
         u8 px[4] = { 0, 0, 0, 0 };
         int x = w * at[i][0] / 4, y = f->ph - h * at[i][1] / 4;   /* from the part's top left, in OpenGL's rows */
         read_pixels(x, y, 1, 1, 0x1908 /* GL_RGBA */, 0x1401 /* GL_UNSIGNED_BYTE */, px);
-        used += (size_t)snprintf(line + used, sizeof(line) - used, " %02x%02x%02x%02x", px[0], px[1], px[2], px[3]);
+        used += mg_put(line + used, sizeof(line) - used, " %02x%02x%02x%02x", px[0], px[1], px[2], px[3]);
     }
     mg_info("%s", line);
 }

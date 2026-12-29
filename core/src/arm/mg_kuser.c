@@ -187,6 +187,18 @@ static void it_advance(u32 *cpsr)
     *cpsr = (*cpsr & ~0x0600FC00u) | ((it & 0xFCu) << 8) | ((it & 3u) << 25);
 }
 
+bool mg_kuser_it_step(u32 *cpsr)
+{
+    u32 it;
+    bool runs;
+    if (!cpsr || !(*cpsr & 0x20u)) return true;
+    it = ((*cpsr >> 8) & 0xFCu) | ((*cpsr >> 25) & 3u);
+    if (!(it & 15u)) return true;
+    runs = cond_holds(it >> 4, *cpsr);
+    it_advance(cpsr);
+    return runs;
+}
+
 /* LDRD or STRD of rt and rt2 at `at`, the base rn written back with `wb` (its new value) where `write_back`. */
 static void do_pair(u32 *regs, bool load, u32 rt, u32 rt2, u32 at, u32 rn, bool write_back, u32 wb)
 {

@@ -86,7 +86,7 @@ final class Heard {
                 sHeld = null;
                 sFiles = null;
                 dir.delete();
-                Covers.start(a, () -> Notices.start(a));
+                Covers.start(a, () -> { Players.start(a); Notices.start(a); });
             }
         });
     }

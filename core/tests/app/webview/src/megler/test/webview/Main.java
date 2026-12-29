@@ -687,7 +687,7 @@ public class Main extends Activity {
                 // The page's CSS pixel is the app's density in the WebView's pixels, as on Android: Chromium's scale is the display's.
                 popupWeb.evaluateJavascript("window.devicePixelRatio", dpr -> {
                     Log.i(T, "popup-scale " + (Math.abs(Float.parseFloat(dpr) - density) < 0.01f ? "ok" : "FAILED") + " dpr=" + dpr + " density=" + density);
-                    Log.i(T, "popup-at " + Math.round(at[0] + r[0] + r[3] / 2) + "," + Math.round(at[1] + r[1] + r[2] / 2));
+                    painted(popupWeb, () -> Log.i(T, "popup-at " + Math.round(at[0] + r[0] + r[3] / 2) + "," + Math.round(at[1] + r[1] + r[2] / 2)));
                 });
             });
         }
@@ -800,7 +800,7 @@ public class Main extends Activity {
             public void onPageFinished(WebView view, String url) {
                 if (once) return;
                 once = true;
-                main.postDelayed(() -> at(mouseWeb, "b", "mouse-at"), 800);
+                painted(mouseWeb, () -> at(mouseWeb, "b", "mouse-at"));
                 // (No click in a minute: said, and the steps after it go on.)
                 main.postDelayed(() -> {
                     if (mouseClicked) return;
@@ -813,6 +813,14 @@ public class Main extends Activity {
         });
         root.addView(mouseWeb, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
         mouseWeb.loadUrl(base + "/mouse");
+    }
+
+    /**
+     * Run a moment after the page's first picture. Chromium takes no touch of a page before that (DropInputEventsBeforeFirstPaint), and on a busy
+     * machine it comes well after onPageFinished: the test's tap on the file input was lost there, one run in some.
+     */
+    private void painted(WebView view, Runnable then) {
+        view.postVisualStateCallback(1, new WebView.VisualStateCallback() { @Override public void onComplete(long id) { main.postDelayed(then, 800); } });
     }
 
     /** Where the element `id` of the page of `view` is on the screen, its middle: logged as "<what> x,y". */
@@ -872,11 +880,11 @@ public class Main extends Activity {
             public void onPageFinished(WebView view, String url) {
                 if (once) return;
                 once = true;
-                main.postDelayed(() -> {
+                painted(mouseWeb, () -> {
                     int[] on = new int[2];
                     mouseWeb.getLocationOnScreen(on);
                     Log.i(T, "mouse-wheel-at " + (on[0] + mouseWeb.getWidth() / 2) + "," + Math.max(on[1] + 200, 200) + " list-y=" + mouseList.getScrollY());
-                }, 800);
+                });
             }
         });
         column.addView(mouseWeb, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, tall));
@@ -902,12 +910,12 @@ public class Main extends Activity {
             public void onPageFinished(WebView view, String url) {
                 if (once) return;
                 once = true;
-                main.postDelayed(() -> {
+                painted(page, () -> {
                     int[] on = new int[2];
                     page.getLocationOnScreen(on);
                     Log.i(T, "mouse-scroll-at " + (on[0] + page.getWidth() / 2) + "," + (on[1] + page.getHeight() / 2) + " y=" + page.getScrollY());
                     watchScroll(page, 0);
-                }, 800);
+                });
             }
         });
         root.addView(page, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1075,11 +1083,11 @@ public class Main extends Activity {
             public void onPageFinished(WebView view, String url) {
                 if (once) return;
                 once = true;
-                main.postDelayed(() -> {
+                painted(form, () -> {
                     int[] at = new int[2];
                     form.getLocationOnScreen(at);
                     Log.i(T, "file-at " + (at[0] + form.getWidth() / 2) + "," + (at[1] + form.getHeight() / 2) + " chrome-client=" + form.getWebChromeClient());
-                }, 800);
+                });
             }
         });
         root.addView(form, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));

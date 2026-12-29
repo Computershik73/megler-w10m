@@ -638,7 +638,7 @@ public class TelephonyManager {
     public java.lang.String getManualNetworkSelectionPlmn() { return null; }
     public java.lang.String getManufacturerCode() { return null; }
     public java.lang.String getManufacturerCode(int p0) { return null; }
-    public int getMaxNumberOfSimultaneouslyActiveSims() { return 0; }
+    public int getMaxNumberOfSimultaneouslyActiveSims() { return 1; }
     public java.lang.String getMeid() { return null; }
     public java.lang.String getMeid(int p0) { return null; }
     public java.lang.String[] getMergedImsisFromGroup() { return null; }
@@ -689,7 +689,7 @@ public class TelephonyManager {
     public int getSimCardState(int p0, int p1) { return 0; }
     public int getSimCarrierId() { return -1; }
     public java.lang.CharSequence getSimCarrierIdName() { return null; }
-    public int getSimCount() { return 0; }
+    public int getSimCount() { return getPhoneCount(); }
     public java.util.Locale getSimLocale() { return null; }
     public java.lang.String getSimOperator(int p0) { return null; }
     public java.lang.String getSimOperatorName(int p0) { return null; }
@@ -712,7 +712,7 @@ public class TelephonyManager {
     public java.lang.String getSubscriberId(int p0) { return null; }
     public int getSubscriptionId() { return 0; }
     public int getSubscriptionId(android.telecom.PhoneAccountHandle p0) { return 0; }
-    public int getSupportedModemCount() { return 0; }
+    public int getSupportedModemCount() { return getPhoneCount(); }
     public long getSupportedRadioAccessFamily() { return 0L; }
     public java.util.List getSystemSelectionChannels() { return (megler.Fill.get(meglerFill, "SystemSelectionChannels") != null ? (java.util.List) megler.Fill.get(meglerFill, "SystemSelectionChannels") : new java.util.ArrayList()); }
     public java.util.List getTelephonyHistograms() { return new java.util.ArrayList(); }
@@ -787,7 +787,8 @@ public class TelephonyManager {
     public boolean isMobileDataPolicyEnabled(int p0) { return false; }
     public boolean isModemEnabledForSlot(int p0) { return false; }
     public boolean isMultiSimEnabled() { return false; }
-    public int isMultiSimSupported() { return 0; }
+    /* (One SIM: the device has not the hardware for more. 0 says that it has.) */
+    public int isMultiSimSupported() { return MULTISIM_NOT_SUPPORTED_BY_HARDWARE; }
     public boolean isNetworkRoaming(int p0) { return false; }
     public boolean isNrDualConnectivityEnabled() { return false; }
     public boolean isNullCipherAndIntegrityPreferenceEnabled() { return false; }

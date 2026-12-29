@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The mouse pointer's shape a view is given in a layout, by its name and as a pointer of the app's own; and two things a screen reader goes by (Pointing.java). -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="wrap_content" android:layout_height="wrap_content">
+    <View android:layout_width="8dp" android:layout_height="8dp" android:pointerIcon="hand" android:accessibilityHeading="true" />
+    <View android:layout_width="8dp" android:layout_height="8dp" android:pointerIcon="@drawable/pointer" android:screenReaderFocusable="true" />
+</FrameLayout>

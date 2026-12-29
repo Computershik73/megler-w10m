@@ -27,8 +27,11 @@ public final class WifiNative {
      * number and time in meta (M_SIZE of them); null when no scan was made.
      */
     public static native Object[] scan(long[] meta);
-    /** The network the phone is connected to by Wi-Fi, as scan() gives one; null when it is not on Wi-Fi. */
-    public static native Object[] connection(long[] meta);
+    /**
+     * The network the phone is connected to by Wi-Fi, as scan() gives one; null when it is not on Wi-Fi. `located`: whether the app may know
+     * where the phone is; where it may not, its channel and layer may be 0, not known (megler_wifi_host.connection).
+     */
+    public static native Object[] connection(long[] meta, boolean located);
     /* join()'s answers, MEGLER_WIFI_JOIN_*. */
     public static final int JOIN_OK = 0, JOIN_DENIED = 1, JOIN_BAD_PASSWORD = 2, JOIN_NOT_HEARD = 3, JOIN_TIMEOUT = 4, JOIN_FAILED = 5;
     /** The phone joined to the network of that SSID with that password (null: none), Windows' answer waited for (30 s at most). */

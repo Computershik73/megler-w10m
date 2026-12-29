@@ -11,7 +11,13 @@
 
 const char *megler_data_dir(void);
 
-#define STARTS_MOST 3u
+/*
+ * How much is too much: a start that did not last a minute counts one, and three more where the app ended with a fault or its own abort -- three of those in a row, or twelve that
+ * whoever plays cut short. (Three short ones of any kind were enough until 2026-12-29: a game looked at and put away three times had them in its own process again, for good, and
+ * ended at every start of an evening; Arknights on an HP Elite x3.)
+ */
+#define STARTS_MOST 12u
+#define A_FAULT 3u
 
 static struct {
     const char *file, *version;        /* the tests' (mg_apart_test) */
@@ -28,7 +34,12 @@ typedef struct {
     char why[200];
 } apart_note;
 
-static const char *version(void) { return A.version ? A.version : megler_version(); }
+/* (The package's own: megler_version() is "0.1" for all of them, and what one Megler had refused every later one refused as well.) */
+static const char *version(void)
+{
+    const char *package = mg_run_config()->package_version;
+    return A.version ? A.version : package && package[0] ? package : megler_version();
+}
 
 /* Whether another app's process can be started from here at all (megler_system_host.background_app; the tests' other process is there by itself). */
 static bool can(void) { return A.file || mg_run_config()->system.background_app || mg_flag("ipc-host-scan"); }
@@ -77,9 +88,12 @@ bool mg_apart_wanted(void)
     if (!can() || mg_flag("no-gms-process")) return false;
     note_read(&n);
     if (n.refused && strcmp(n.version, version()) != 0) {
+        /* (Written at once: what that start comes to is counted by the note.) */
         n.refused = false;
         n.wanted = true;
         n.starts = 0;
+        snprintf(n.version, sizeof(n.version), "%s", version());
+        note_write(&n);
     }
     if (!n.wanted) return false;
     if (n.starts >= STARTS_MOST) {
@@ -87,7 +101,7 @@ bool mg_apart_wanted(void)
         n.refused = true;
         snprintf(n.version, sizeof(n.version), "%s", version());
         note_write(&n);
-        mg_info("gms: Google Play services run in this app's process again: with them in their own it did not last a minute %u times in a row", (unsigned)n.starts);
+        mg_info("gms: Google Play services run in this app's process again, until another Megler comes: with them in their own it did not last a minute time after time");
         return false;
     }
     mg_info("gms: Google Play services are to run in a process of their own for this app, which needs its addresses: %s", n.why);
@@ -114,6 +128,17 @@ static void lasted(void)
     note_read(&n);
     if (!n.wanted || !n.starts) return;
     n.starts = 0;
+    note_write(&n);
+}
+
+void mg_apart_faulted(void)
+{
+    apart_note n;
+    if (!A.began) return;
+    A.began = 0;
+    note_read(&n);
+    if (!n.wanted) return;
+    n.starts += A_FAULT;
     note_write(&n);
 }
 

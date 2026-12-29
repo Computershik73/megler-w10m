@@ -1069,6 +1069,20 @@ descriptor's position, grown through another descriptor, with a page
 unmapped, and through a writable mapping's `msync`; with the copies not kept
 in step six of its checks fail.
 
+And it is the file's still when `mremap` makes it longer (`file_remap`,
+`bionic/mg_libc_mem.c`): mapped anew with its new length, what the app wrote
+into the old one in the file by then. SQLite with `mmap_size` makes its
+mapping of a database longer so as the database grows (`unixRemapfile`).
+Until 0.1.0.1029 the longer one was memory of its own, a copy of the old
+part with zeros behind it, which nothing kept in step: SQLite read its own
+last commits as old pages and zeros and wrote the next ones over them. Opera
+93.2, whose SQLite is Chromium's, ended soon after every start: the
+file of its tabs had two of the five tables made in it, and a page of a lost
+one. The test is `t_mremap_file`. (Viber asks its own SQLite for such a
+mapping, `PRAGMA mmap_size=`, and that library, `libsqliteX.so` 3.45.1,
+calls `mremap`: its "database disk image is malformed", below, is likely
+this. Not tried with an account.)
+
 **Names Windows refuses.** Android allows any character in a file's name but
 '/', and apps use that: MX Player's Amazon SDK names a database after an ARN,
 `arn:aws:remote-config:us-west-2:...:apiz0o87_ConfigurationCache.db`, and on
@@ -3295,6 +3309,22 @@ no native code or has it for 32-bit ARM.
   text field has the text service, whose text the typing keys are, only the
   others (arrows, Home, End, the page keys, Delete, Insert, Tab, F1 to F12, any
   key with Ctrl); Escape stays its menu. Pointer capture is not there.
+- **The mouse's pointer has the shape the app gives it.** After each move of
+  the mouse, hovering or with a button held, the view under it is asked
+  (`View.onResolvePointerIcon`, from the window's root down as Android's
+  `ViewGroup` goes: `ViewRoot.pointerMoved`), and asked again where the mouse
+  rests as a view is given another shape -- Chromium's WebView has the shape
+  of what its page shows there set on itself some time after the move. A
+  change goes to the shell with Android's number (`megler_system_host.pointer`,
+  `PointerIcon.TYPE_*`), which shows Windows' nearest cursor while the mouse is
+  over the app, and the arrow anywhere else (`inputDevices::cursorOf`,
+  `ui/PlayerScreen.cpp`). Buttons, spinners and image buttons that can be
+  pressed have a hand, as have links in a text; text that is edited or can be
+  selected a beam; a layout's `android:pointerIcon` is read. A picture of the
+  app's own (`PointerIcon.create`, `load`) is kept, and shown as the arrow:
+  Windows takes a cursor from a UWP app only out of its own resources. It was
+  always the arrow before. The data app's page "pointer" moves the mouse over
+  a view of each kind.
 - **Input devices** (issues #84, #91). The shell says the devices it has with
   `megler_input_device` -- the keyboard (id 2) and the mouse (3) while Windows
   says they are there or as soon as one is used, game controllers from id 16
@@ -5708,6 +5738,12 @@ carried forward and stopped at the duration); "session-controller-command"
 "session-remote-volume" (a `VolumeProvider` set and adjusted through the
 controller, then the stream again); "rating".
 
+A player of before Android 5 has none: a `RemoteControlClient`, which says what plays,
+and a receiver for a headset's buttons (`AudioManager.registerRemoteControlClient`,
+`registerMediaButtonEventReceiver`). They are Android 14's own classes, which make a
+media session of the two (`MediaSessionLegacyHelper`): what is pressed on Windows'
+controls or a headset comes to the receiver as keys. Pandora 5.0 is such a player.
+
 ### Installing, and the phone's other apps
 
 What a Java app asks of the phone beyond its window goes to the shell through
@@ -6621,7 +6657,9 @@ in the log ("I/EventLog: sqlite_db_corrupt: <path>"), and the core's lines of
 what goes wrong with a database's file -- a write cut short, a flush refused,
 two libraries' locks on it -- now come for a file SQLite locks whatever its
 name, where they came only for names that end in `.db`, `.sqlite` or
-`.sqlite3` (`sqlite_lock_at`, bionic/mg_libc_io.c).
+`.sqlite3` (`sqlite_lock_at`, bionic/mg_libc_io.c). (What Megler gave it was
+likely not what the file held: a mapping of the database made longer by
+`mremap`, "A file mapped shared shows what is written to it" above.)
 
 Each such process has a list of security providers of its own, as on Android,
 where `java.security.Security`'s list is the process's: what `insertProviderAt`,
@@ -6749,14 +6787,15 @@ process is a scope inside the app's (`megler.Processes`), and the pieces were:
    (`--in-process-gpu`) and one renderer process (`--renderer-process-limit=1`):
    each copy of libchrome.so takes 100 MB of the 2 GB of addresses, and the
    browser leaves room for one more. Since 0.1.0.795 also no partial site
-   isolation (`--disable-site-isolation-for-policy`, below). Other Chromium-based
-   apps keep a single process on a 32-bit Megler. On a 64-bit one (ARM64,
-   x64), whose addresses are no limit, every Chromium-based app gets the
-   same processes, without Chrome's low-end mode: in a single process
-   Microsoft Edge's renderer added an observer to a registry of the
-   browser's at its first navigation's commit and ended at Chromium's check
-   that it was the registry's own sequence (Lumia 950 XL, 0.1.0.817). The
-   flag `chromium-single-process` keeps such an app in one process.
+   isolation (`--disable-site-isolation-for-policy`, below). Every other
+   Chromium-based app gets the same processes, without Chrome's low-end
+   mode: in a single process Microsoft Edge's renderer added an observer to
+   a registry of the browser's at its first navigation's commit and ended at
+   Chromium's check that it was the registry's own sequence (a Lumia 950 XL,
+   0.1.0.817 on ARM64). A 32-bit Megler kept all but Chrome in a single
+   process up to 0.1.0.1029, for its 2 GB of addresses, and there Edge 159
+   ended at the same check (a Lumia 950 XL, 0.1.0.989). The flag
+   `chromium-single-process` keeps such an app in one process.
 
 On the phone (0.1.0.759, the Elite x3): Chrome binds its renderer as
 `SandboxedProcessService0` instance "0", which is made in
@@ -11125,6 +11164,20 @@ on a looper thread of its own and takes it back with `next()`.
   "hardware-accelerated" checks the view, its list's canvas, a SurfaceView's
   and a bitmap's. (A WebView whose page is drawn through the draw functor
   says it is: "The WebView".)
+  And a group whose children are animated as they come and go
+  (`LayoutTransition`, `animateLayoutChanges="true"` in a layout) has that
+  run: Android 14's own class (the overlay's `android.animation`), which had
+  been one that kept what it was given and did nothing -- a child was there or
+  gone at once, and an app that waits for a listener's `endTransition` heard
+  nothing. `ViewGroup` tells it of each child added, taken out, shown and
+  hidden and of each layout, is not laid out itself while its children are
+  moved by it, and lays them out once at the end if that was asked for
+  meanwhile; a child taken out keeps its parent and its window, and one hidden
+  is drawn on, until its animation is over (the way of `startViewTransition`).
+  What a layout moved begins to move after that layout and before the picture
+  of it (`megler.ViewRoot.startTransitions`), so that the first picture has it
+  where it was. The data app's step "layout-transition-runs" looks at what is
+  heard, where the others stand and what is drawn, at eight moments.
   And the window's frames are drawn and shown by a render thread, as
   Android's RenderThread draws what the UI thread recorded:
   `megler.ViewRoot.drawAll` records a frame -- every window, the part of the
@@ -12208,6 +12261,29 @@ utterance ends in `onError` with `ERROR_NOT_INSTALLED_YET` -- what an app
 tells as "install voice data" on Android. (So the code says; no test runs
 with no voices.)
 
+### Vibration
+
+`Vibrator`, `VibrationEffect` and `View.performHapticFeedback` turn the
+phone's motor on and off (`megler.Vibration` over the shell's
+`megler_system_host.vibrate`, Windows'
+`Windows.Phone.Devices.Notification.VibrationDevice`: on for up to five
+seconds from now, or off). A single buzz, a pattern with its pauses and its
+repeat index, the predefined effects and compositions are played so, the last
+two as buzzes long enough for a motor to be felt. Another takes the place of
+the one under way, and `cancel` ends it. Arguments Android refuses are
+refused as it refuses them.
+
+- **The strength cannot be set**: Windows' motor has one, and
+  `hasAmplitudeControl` is false.
+- `hasVibrator` is false where nothing vibrates (a PC), and nothing is done.
+- **A long press is felt**, unless the view or Android's setting for touch
+  vibration says no.
+- The flag `no-vibration` leaves it out.
+
+The data app's step "vibration" has a stand-in for the shell write down what
+it is asked for, in order. The Android shell gives none of this to its core
+yet: an app there is told that nothing vibrates.
+
 ### Sensors
 
 `SensorManager` hands out the phone's sensors as Android's own
@@ -12402,9 +12478,14 @@ kinda awful", every minute's summary "0 of them from the satellites").
   the network's name whatever the location, as Android 9 lets it. Google Play services in the app scans for it: the app's
   permission is what counts. The Wi-Fi's own permissions are not asked of the
   app (Transit, which asks Google Play services for the location, names
-  neither). `getConnectionInfo`'s network has its name (quoted), BSSID, signal
-  and channel where the app may have the location, else what Android 8.1 tells
-  others ("<unknown ssid>", 02:00:00:00:00:00). `isScanAlwaysAvailable` stays
+  neither). `getConnectionInfo`'s network has its signal, channel, standard and
+  rates for every app, and its name (quoted), BSSID and id where the app may have
+  the location, else what Android 8.1 tells others ("<unknown ssid>",
+  02:00:00:00:00:00, -1); a channel nobody knows is -1. Until 2026-12-28 an app
+  without the location was told a made-up 2437 MHz, and XStreaming showed "2.4
+  GHz" on a 5 GHz network (issue #161). `NetworkCapabilities.getTransportInfo`,
+  Android 12's way to the same, gives a copy of it without the name, but to a
+  callback with `FLAG_INCLUDE_LOCATION_INFO`. `isScanAlwaysAvailable` stays
   false: Windows scans only with the Wi-Fi on. `getSystemService("wifiscanner")`
   stays null (`WifiScanner.java` says why).
 - **Joining and the radio**, as Android's Settings does them: `connect` with a

@@ -256,7 +256,7 @@ static void hex(char *out, size_t cap, const void *p, size_t n)
     for (i = 0; i < n && at + 4 < cap; i += 4) {
         UINT32 v = 0;
         memcpy(&v, b + i, n - i >= 4 ? 4 : n - i);
-        at += (size_t)snprintf(out + at, cap - at, "%s%08x", i ? " " : "", (unsigned)v);
+        at += mg_put(out + at, cap - at, "%s%08x", i ? " " : "", (unsigned)v);
     }
 }
 
@@ -738,8 +738,8 @@ int mg_host_kmt_trace_start(const char *path, char *why, size_t size)
         if (!stub) continue;
         stub = (BYTE *)((UINT_PTR)stub & ~(UINT_PTR)1);
         if (((UINT_PTR)stub & 3) || !is_stub(stub)) {
-            at += (size_t)snprintf(skipped + at, at < sizeof(skipped) ? sizeof(skipped) - at : 0, "%s%s (%02x%02x %02x%02x %02x%02x %02x%02x)",
-                                   at ? ", " : "", k_names[i], stub[0], stub[1], stub[2], stub[3], stub[4], stub[5], stub[6], stub[7]);
+            at += mg_put(skipped + at, at < sizeof(skipped) ? sizeof(skipped) - at : 0, "%s%s (%02x%02x %02x%02x %02x%02x %02x%02x)",
+                         at ? ", " : "", k_names[i], stub[0], stub[1], stub[2], stub[3], stub[4], stub[5], stub[6], stub[7]);
             continue;
         }
         memcpy(page + i * 16, stub, 8);

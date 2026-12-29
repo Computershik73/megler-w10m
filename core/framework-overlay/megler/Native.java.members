@@ -42,6 +42,9 @@
      *  sysconf's _SC_PHYS_PAGES and /proc/meminfo have them: what ActivityManager.getMemoryInfo tells (core/src/drivers/mg_java.c). */
     public static native long memoryLimit();
     public static native long memoryInUse();
+    /** What of memoryLimit() is free: what the process does not use, but no more than the system lets it take before it ends an app
+     *  for want of it, where all programs share the phone's memory (BlackBerry 10; mg_mem_told_free). */
+    public static native long memoryFree();
     /** A 32-bit process's addresses in all, in megabytes: some 2048 on Windows, 1024 on iOS; 0 in a 64-bit process or where
      *  they cannot be walked (core/src/drivers/mg_java.c). */
     public static native int addressSpaceMb();

@@ -36,6 +36,14 @@
 // it stopped: the waits count the time Megler ran alone (Stopwatch), and a compile cut off meanwhile is started again, not
 // counted failed (player/PlayService.cpp, ui/SeparateApps.cpp).
 //
+// Suspended all the same: on a phone Windows suspends Megler as it leaves the screen in about half of all times, though the
+// session is held, of either kind (the HP Elite x3, Windows 10.0.15254, 0.1.0.1028: 14 of 27 with a compile under way, and
+// the apps' compiles were cut off with it). Windows' own log has its foreground manager pause the app as ever and, those
+// times, not ask whether it may run on (FM_IsApplicationStateBackgroundEligible); no session was taken back. What is to be
+// had in that moment is a session for saving data (ExtendedExecutionReason::SavingData), asked for in Suspending with the
+// suspension held off by its deferral: holdOffSuspension, for whoever wants Megler kept running. The flag
+// no-suspend-extension: suspended, as before, to compare.
+//
 // The screen off: Megler keeps the screen on while it installs (ui/AppShell.cpp, updateDisplayRequest), but only while it is
 // shown -- Windows lets a hidden app's display request go. Minimized, the phone's own timeout turns the screen off and locks
 // it; with the ordinary session Windows may then take it back and suspend Megler (the Keeps Running history in
@@ -61,11 +69,13 @@ enum class Kind {
     none,
     ordinary,      // ExtendedExecutionSession, ExtendedExecutionReason::Unspecified
     unconstrained, // ExtendedExecutionForegroundSession, ExtendedExecutionForegroundReason::Unconstrained
+    saving,        // ExtendedExecutionSession, ExtendedExecutionReason::SavingData: asked for as Windows suspends Megler all the same
 };
 
 inline const char* kindName(Kind k) {
     return k == Kind::ordinary ? "an ordinary session (ExtendedExecutionSession, Unspecified)"
            : k == Kind::unconstrained ? "the unconstrained session (ExtendedExecutionForegroundSession, Unconstrained)"
+           : k == Kind::saving ? "a session for saving data (ExtendedExecutionSession, SavingData)"
                                       : "no session";
 }
 
@@ -101,7 +111,7 @@ inline Plan plan(const Facts& f) {
         if (f.refused) return {};
         return {false, want};
     }
-    // Of the other kind: changed while shown alone.
+    // Of the other kind, or the one a suspension is held off with: changed while shown alone.
     if (!f.visible) return {};
     return {true, want};
 }
@@ -196,6 +206,11 @@ Kind held();
 void setVisible(bool visible);
 void setSuspended(bool suspended);
 bool visible();
+/// App.cpp, as Windows suspends Megler (Suspending) and its deferral is taken: where a session is held for someone all the
+/// same, it is changed for one for saving data. `goOn` is called once, on any thread, when the suspension is to go on: at
+/// once where no more time is wanted or to be had, else when nobody wants it any more, Windows takes it back, or Megler is
+/// shown again.
+void holdOffSuspension(std::function<void()> goOn);
 
 /// The ledger as it stands now, and the clock's now (ms).
 Ledger ledger(long long* now);

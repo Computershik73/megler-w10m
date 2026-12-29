@@ -50,6 +50,7 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".Main$Target" android:exported="false" />
+        <receiver android:name=".Players$Buttons" android:exported="false" />
         <!-- Links and addresses (Main's steps "intent-filter-data" and "link-..."), as megler.Resolver matches them: a filter for a
              site's links that is not verified, as Komi Store's for github.com (its sign-in page, /login/device, matches
              "/.*/.*" too); the app's own scheme, of one path prefix; geo:, as a maps app's; a port; and one without

@@ -396,4 +396,59 @@ void mouseUsed()
     megler_input_device(MEGLER_DEVICE_ID_MOUSE, MEGLER_DEVICE_MOUSE, true, "Mouse", 0, 0);
 }
 
+namespace {
+std::mutex gPointerMutex; // the two below
+winrt::Windows::UI::Core::CoreDispatcher gPointerDispatcher{nullptr};
+std::shared_ptr<std::function<void(int)>> gShowPointer;
+} // namespace
+
+void showPointerBy(std::function<void(int shape)> show)
+{
+    std::lock_guard<std::mutex> lock(gPointerMutex);
+    gPointerDispatcher = show ? winrt::Windows::UI::Core::CoreWindow::GetForCurrentThread().Dispatcher() : nullptr;
+    gShowPointer = show ? std::make_shared<std::function<void(int)>>(std::move(show)) : nullptr;
+}
+
+void pointerWanted(int shape)
+{
+    winrt::Windows::UI::Core::CoreDispatcher dispatcher{nullptr};
+    std::weak_ptr<std::function<void(int)>> show;
+    {
+        std::lock_guard<std::mutex> lock(gPointerMutex);
+        dispatcher = gPointerDispatcher;
+        show = gShowPointer;
+    }
+    if (!dispatcher) return;
+    try {
+        dispatcher.RunAsync(winrt::Windows::UI::Core::CoreDispatcherPriority::Normal, [show, shape] {
+            // (Put away on this very thread, so it is not put away in the middle of this; the player gone since: nothing.)
+            if (auto to = show.lock()) (*to)(shape);
+        });
+    } catch (const hresult_error&) {
+        // The window is going away; so is the request.
+    }
+}
+
+winrt::Windows::UI::Core::CoreCursor cursorOf(int shape)
+{
+    using winrt::Windows::UI::Core::CoreCursor;
+    using winrt::Windows::UI::Core::CoreCursorType;
+    CoreCursorType type = CoreCursorType::Arrow;
+    switch (shape) {
+    case 0: return nullptr;                                         // TYPE_NULL
+    case 1002: case 1020: type = CoreCursorType::Hand; break;       // TYPE_HAND, TYPE_GRAB
+    case 1003: type = CoreCursorType::Help; break;                  // TYPE_HELP
+    case 1004: type = CoreCursorType::Wait; break;                  // TYPE_WAIT
+    case 1006: case 1007: type = CoreCursorType::Cross; break;      // TYPE_CELL, TYPE_CROSSHAIR
+    case 1008: case 1009: type = CoreCursorType::IBeam; break;      // TYPE_TEXT, TYPE_VERTICAL_TEXT
+    case 1012: type = CoreCursorType::UniversalNo; break;           // TYPE_NO_DROP
+    case 1013: case 1021: type = CoreCursorType::SizeAll; break;    // TYPE_ALL_SCROLL, TYPE_GRABBING
+    case 1014: type = CoreCursorType::SizeWestEast; break;          // TYPE_HORIZONTAL_DOUBLE_ARROW
+    case 1015: type = CoreCursorType::SizeNorthSouth; break;        // TYPE_VERTICAL_DOUBLE_ARROW
+    case 1016: type = CoreCursorType::SizeNortheastSouthwest; break;// TYPE_TOP_RIGHT_DIAGONAL_DOUBLE_ARROW
+    case 1017: type = CoreCursorType::SizeNorthwestSoutheast; break;// TYPE_TOP_LEFT_DIAGONAL_DOUBLE_ARROW
+    }
+    return CoreCursor(type, 0);
+}
+
 } // namespace megler::app::inputDevices
