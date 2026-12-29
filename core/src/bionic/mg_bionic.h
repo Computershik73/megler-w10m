@@ -763,6 +763,9 @@ bool mg_mem_file_viewed(u32 ino);
 void mg_mem_views_written(u32 ino, u64 at, u64 n);
 #define MG_CUT_OFF ((u64)1 << 40)              /* (what a file has no more from its new end on) */
 void mg_mmap_set_views_stale(int on);
+/* Who reads a page of a file first (the flag first-touch-<name>), told by its fault. */
+extern volatile i32 mg_touch_on;
+bool mg_mem_first_touch(mg_addr address, const mg_addr *regs);
 u32 mg_mmap_views_read_again(void);
 /* The file cut, or grown (ftruncate, an open with O_TRUNC): a mapping of it nobody wrote into since is to be written back all the same. */
 void mg_mem_file_cut(void *file);

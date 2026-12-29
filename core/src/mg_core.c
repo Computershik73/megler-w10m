@@ -484,6 +484,10 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
      * First, before anything here that takes a lock or says something: the thread may hold anything.
      */
     if (f->kind == MG_FAULT_ACCESS && !f->unread && mg_ld_text_fault(f->address, f->write, f->exec)) return true;
+#if MG_ARCH_ARM32 && !MG_HOST_WINDOWS
+    /* (The flag first-touch-<name>: bionic/mg_libc_mem.c.) */
+    if (mg_touch_on > 0 && f->kind == MG_FAULT_ACCESS && mg_mem_first_touch(f->address, f->regs)) return true;
+#endif
 #if MG_ARCH_ARM32
     /*
      * A page of a library that sums its own code, run from a translation of it (arm/mg_shadow.c): a thread that comes to
