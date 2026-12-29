@@ -245,6 +245,8 @@
     public static native void processEnded(int scope);
     /** Descriptor `fd` is the process of class scope `scope`'s own from now on (0: the app's own), as one handed to it is: its end closes it. */
     public static native void fdProcess(int fd, int scope);
+    /** Whether the class loader made next goes without the app's compiled code (1; 2: where addresses are few; 0: over). */
+    public static native void shareCode(int how);
     /**
      * The apps the phone has (megler_run_config.apps_dir), a line for each: package, launcher activity, label, version name,
      * version code, separated by tabs; null when the shell told none. megler.PhoneApps reads it.

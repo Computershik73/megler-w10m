@@ -6214,6 +6214,122 @@ static bool g_megler_dex_files_together = false;
 ])
 
 
+# Another of the app's processes -- a browser's renderer, a sandboxed service -- is a class scope of the one process here, with a class loader of its own (megler.Processes),
+# and ART opened the app's compiled code anew for each: the whole file mapped once more, 90 MB of addresses for Edge 139. The process has 2 GB; four such were 361 MB of them,
+# those of processes that had ended among them, and the next renderer found no room for its libchrome.so: a black page, for good (site reports #399 and #400). Android's
+# processes have 4 GB each.
+# Asked to (MeglerShareCode, which megler.Processes has core/src/artvm/mg_artvm.c call round the making of such a loader), ART gives the loader the DEX files of the file
+# another loader has open already: DexFile objects of its own over the same bytes, and nothing is mapped. The compiled code there is the other loader's -- it keeps the
+# classes, strings and methods it has resolved in its .bss --, so these files' methods are interpreted and compiled by the JIT, and nothing of theirs is written there. That
+# their classes were verified as the file was made counts for them as well; and it has to: what the compiler left quickened cannot be verified again.
+#   - "withoutcode": such a DexFile says so. "sharing", "scopeshares": the thread asked for, and the files taken.
+#   - "nooatclass": no compiled code is found for its classes. "nobssinit", "nobssdone", "nobssroots": its registration has nothing to do with the .bss. "nobsstype",
+#     "nobssstring", "nobssmethod": what JIT-compiled code of theirs resolves is not written into it.
+WITHOUT_CODE = [r"""
+  // MEGLER: withoutcode (tools/android9-art/patch-art.py)
+  // Opened for a class loader that is not to have the compiled code: the OatDexFile is another loader's, which has the same DEX file.
+  mutable bool megler_without_code_ = false;
+
+ public:
+  bool MeglerWithoutCode() const { return megler_without_code_; }
+  void MeglerSetWithoutCode() const { megler_without_code_ = true; }
+
+ private:
+""", r"""  if (dex_file.MeglerWithoutCode()) {  // MEGLER: nobssinit
+    oat_file = nullptr;
+  }
+""", r"""          !it->dex_file->MeglerWithoutCode() &&  // MEGLER: nobssdone
+"""]
+RUNNING_ONLY += WITHOUT_CODE
+patch('libdexfile/dex/dex_file.h', [
+    ('withoutcode', """  // If the dex file is located in /system/framework/.
+  bool is_platform_dex_;
+""", WITHOUT_CODE[0], 'after'),
+])
+patch('runtime/class_linker.cc', [
+    ('nobssinit', """      (dex_file.GetOatDexFile() != nullptr) ? dex_file.GetOatDexFile()->GetOatFile() : nullptr;
+""", WITHOUT_CODE[1], 'after'),
+    ('nobssdone', """          it->dex_file->GetOatDexFile() != nullptr &&
+          it->dex_file->GetOatDexFile()->GetOatFile() == oat_file) {
+""", WITHOUT_CODE[2], 'before'),
+])
+patch('runtime/class_table.cc', [
+    ('nobssroots', """    if (dex_file != nullptr && dex_file->GetOatDexFile() != nullptr) {
+""", """    if (dex_file != nullptr && dex_file->GetOatDexFile() != nullptr &&
+        !dex_file->MeglerWithoutCode()) {  // MEGLER: nobssroots
+""", 'replace'),
+])
+patch('runtime/entrypoints/quick/quick_dexcache_entrypoints.cc', [
+    ('nobsstype', """  if (oat_dex_file != nullptr) {
+    size_t bss_offset = IndexBssMappingLookup::GetBssOffset(oat_dex_file->GetTypeBssMapping(),
+""", """  if (oat_dex_file != nullptr && !dex_file->MeglerWithoutCode()) {  // MEGLER: nobsstype
+    size_t bss_offset = IndexBssMappingLookup::GetBssOffset(oat_dex_file->GetTypeBssMapping(),
+""", 'replace'),
+    ('nobssstring', """  if (oat_dex_file != nullptr) {
+    size_t bss_offset = IndexBssMappingLookup::GetBssOffset(oat_dex_file->GetStringBssMapping(),
+""", """  if (oat_dex_file != nullptr && !dex_file->MeglerWithoutCode()) {  // MEGLER: nobssstring
+    size_t bss_offset = IndexBssMappingLookup::GetBssOffset(oat_dex_file->GetStringBssMapping(),
+""", 'replace'),
+])
+patch('runtime/entrypoints/quick/quick_trampoline_entrypoints.cc', [
+    ('nobssmethod', """    if (called != nullptr && called_method.dex_file->GetOatDexFile() != nullptr) {
+""", """    if (called != nullptr && called_method.dex_file->GetOatDexFile() != nullptr &&
+        !called_method.dex_file->MeglerWithoutCode()) {  // MEGLER: nobssmethod
+""", 'replace'),
+])
+patch('runtime/oat_file.cc', [
+    ('nooatclass', """  if (oat_dex_file == nullptr || oat_dex_file->GetOatFile() == nullptr) {
+    *found = false;
+    return OatFile::OatClass::Invalid();
+""", """  if (oat_dex_file == nullptr || oat_dex_file->GetOatFile() == nullptr ||
+      dex_file.MeglerWithoutCode()) {  // MEGLER: nooatclass
+    *found = false;
+    return OatFile::OatClass::Invalid();
+""", 'replace'),
+])
+patch('runtime/oat_file_manager.cc', [
+    ('sharing', """std::vector<std::unique_ptr<const DexFile>> OatFileManager::OpenDexFilesFromOat(
+    const char* dex_location,
+""", """// MEGLER: sharing (tools/android9-art/patch-art.py) -- the thread whose next class loaders are to share another's DEX files.
+static std::atomic<Thread*> g_megler_share_for(nullptr);
+extern "C" __attribute__((visibility("default"))) void MeglerShareCode(int on) {
+  g_megler_share_for.store(on != 0 ? Thread::Current() : nullptr);
+}
+
+""", 'before'),
+    ('scopeshares', """  // Get the oat file on disk.
+  std::unique_ptr<const OatFile> oat_file(oat_file_assistant.GetBestOatFile().release());
+""", """  // MEGLER: scopeshares (tools/android9-art/patch-art.py)
+  if (class_loader != nullptr && g_megler_share_for.load() == self) {
+    const OatFile* there = nullptr;
+    {
+      ReaderMutexLock mu(self, *Locks::oat_file_manager_lock_);
+      for (const std::unique_ptr<const OatFile>& open : oat_files_) {
+        std::string none;
+        if (open->GetOatDexFile(dex_location, nullptr, &none) != nullptr) {
+          there = open.get();
+          break;
+        }
+      }
+    }
+    if (there != nullptr) {
+      std::vector<std::unique_ptr<const DexFile>> shared = OatFileAssistant::LoadDexFiles(*there, dex_location);
+      for (const std::unique_ptr<const DexFile>& dex_file : shared) {
+        dex_file->MeglerSetWithoutCode();
+        dex::tracking::RegisterDexFile(dex_file.get());
+      }
+      if (!shared.empty()) {
+        LOG(INFO) << dex_location << ": its DEX files as another class loader has them open, without the compiled code, "
+                  << (there->Size() >> 10) << " KB that are not mapped again";
+        return shared;
+      }
+    }
+  }
+
+""", 'before'),
+])
+
+
 def compiler_rules():
     '''The id of all that has a say in the code the compiler makes: its sources, dex2oat's, libdexfile's, the assembler's, and
     of the runtime's the headers -- its objects' and threads' layout -- and the class linker, but for what only a running app's

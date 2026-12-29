@@ -913,6 +913,22 @@ N(Native_processScope)
         mg_mmap_census_line(when);
     }
 }
+/*
+ * shareCode(how): whether the class loader made next, one of the app's other processes', is to go without the app's compiled code, which each loader maps for itself: 90 MB
+ * of addresses for Edge, once for every renderer, of the 2 GB they all have together here (site reports #399, #400). 1: it is (a sandboxed process, which runs little
+ * Java); 2: where addresses are few by now; 0: over. A 64-bit process has addresses enough. ART alone maps any (artvm/mg_artvm.c).
+ */
+N(Native_shareCode)
+{
+    bool on = c->args[0].i == 1;
+    if (sizeof(void *) == 8) return;
+    if (c->args[0].i == 2) {
+        u32 free_mb = 0, largest, reserved, committed;
+        on = mg_host_address_space(&free_mb, &largest, &reserved, &committed) && free_mb < 500;
+        if (on) mg_info("java: %u MB of addresses are free: the process made now goes without a mapping of the app's compiled code of its own", (unsigned)free_mb);
+    }
+    mg_artvm_share_code(on);
+}
 /* processEnded(scope): that process has ended (megler.Processes.end); what it held goes back (mg_bionic_end_process). */
 N(Native_processEnded) { mg_bionic_end_process(mg_dvm_library_scope(c->args[0].i)); }
 /* fdProcess(fd, scope): the descriptor is that process's own from now on (mg_fd_set_process); scope 0, the app's. */
@@ -3286,6 +3302,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "packageName", NULL, Native_packageName },
     { "megler/Native", "setProcessName", NULL, Native_setProcessName },
     { "megler/Native", "processScope", NULL, Native_processScope },
+    { "megler/Native", "shareCode", NULL, Native_shareCode },
     { "megler/Native", "processEnded", NULL, Native_processEnded },
     { "megler/Native", "fdProcess", NULL, Native_fdProcess },
     { "megler/Native", "platformApp", NULL, Native_platformApp },

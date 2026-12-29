@@ -705,7 +705,16 @@ public final class Processes {
                               android.content.pm.ApplicationInfo appInfo) {
         Scope s;
         try {
-            ServiceClassLoader loader = libraries != null ? new ServiceClassLoader(apk, libraries) : new ServiceClassLoader(apk);
+            // Its loader has the DEX files as the app's own has them open. The code compiled from them each loader maps anew,
+            // 90 MB of addresses for Edge, for a renderer that runs a few hundred of its methods: a sandboxed process goes
+            // without, and any other where addresses are few.
+            ServiceClassLoader loader;
+            Native.shareCode(isolated ? 1 : 2);
+            try {
+                loader = libraries != null ? new ServiceClassLoader(apk, libraries) : new ServiceClassLoader(apk);
+            } finally {
+                Native.shareCode(0);
+            }
             // A pid of its own, isolated or not, as each process on Android has: Gecko keeps its child processes by pid
             // (GeckoProcessManager's content processes, its IPC's endpoints), and with the app's pid in every one of them
             // Fennec's parent took its own process for a child's (issue #93).
