@@ -1191,6 +1191,18 @@ public class Main extends Activity {
             });
             return true;
         });
+        // And one asked for on another thread while the main thread is busy for more than five seconds, as an app's own start may be: the process is still the main
+        // thread's to make, as its own is on Android (said once it is there). Yandex Market's ":passport" was made on the thread that asked and ended at once.
+        step("process-for-a-busy-app", () -> {
+            new Thread(() -> {
+                final android.os.Bundle r = getContentResolver().call(android.net.Uri.parse("content://megler.test.data.late"), "where", null, null);
+                Log.i("DataTest", "process-for-a-busy-app-made " + (r != null && r.getBoolean("main") ? "ok" : "FAILED") + ": on " + (r == null ? null : r.getString("thread")));
+            }, "asks-late").start();
+            long turns = 0;
+            for (final long until = android.os.SystemClock.uptimeMillis() + 5600; android.os.SystemClock.uptimeMillis() < until; turns++) { }
+            detail = "turned " + turns + " times";
+            return true;
+        });
         // A provider of another process (":faraway"): not made in this one as the app started (its class's static here stays
         // unset), made in its own as the first call starts that process, which it names, and its answer's Note one of this
         // process's class.
@@ -8674,6 +8686,28 @@ public class Main extends Activity {
             }
         }
         @Override public boolean onCreate() { end(); return true; }
+        @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
+        @Override public String getType(android.net.Uri u) { return null; }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }
+        @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
+    }
+
+    /** A provider of process ":late" (the step process-for-a-busy-app): it says which thread its process was made on. */
+    public static final class Late extends android.content.ContentProvider {
+        private static String sThread;
+        private static boolean sMain;
+        @Override public boolean onCreate() {
+            sThread = Thread.currentThread().getName();
+            sMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper();
+            return true;
+        }
+        @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+            android.os.Bundle b = new android.os.Bundle();
+            b.putString("thread", sThread);
+            b.putBoolean("main", sMain);
+            return b;
+        }
         @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
         @Override public String getType(android.net.Uri u) { return null; }
         @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }

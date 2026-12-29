@@ -179,6 +179,9 @@
         <!-- And one whose process ends by a thread of its own, for which the provider waits as it is made (the step process-ends-as-it-starts), as WeChat's ":tools" did. -->
         <provider android:name=".Main$Ends" android:authorities="megler.test.data.ends" android:exported="false"
             android:process=":ends" />
+        <!-- And one asked for on a thread while the main one is busy (the step process-for-a-busy-app). -->
+        <provider android:name=".Main$Late" android:authorities="megler.test.data.late" android:exported="false"
+            android:process=":late" />
         <!-- The same in a service's onCreate (the step process-ends-in-its-service). -->
         <service android:name=".Main$EndsService" android:exported="false" android:process=":endsserve" />
         <!-- A sync adapter and the provider it syncs (Main's step "sync"), as Gmail has them. -->
