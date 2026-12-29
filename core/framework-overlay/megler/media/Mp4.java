@@ -121,7 +121,7 @@ final class Mp4 extends Container {
         }
     }
     private void item(int name, int kind, long at, long end) throws IOException {
-        if (name == id("covr")) { tags.picture(in.take(at, end - at), 3); return; }
+        if (name == id("covr")) { if (!in.words) tags.picture(in.take(at, end - at), 3); return; }
         if (name >>> 24 == 0xA9) { if (named(name) < 1000) tags.put(named(name), new String(in.take(at, end - at), StandardCharsets.UTF_8)); return; }
         if (name == id("aART")) tags.put(Tags.ALBUM_ARTIST, new String(in.take(at, end - at), StandardCharsets.UTF_8));
         else if (name == id("gnre") && end - at >= 2) tags.put(Tags.GENRE, Tags.genre(in.u16(at) - 1));

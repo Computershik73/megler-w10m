@@ -36,6 +36,8 @@ public abstract class Container implements Closeable {
     public String mime = "application/octet-stream";
     public long durationUs = -1;
     protected Container(Bytes in) { this.in = in; }
+    /** Whether its tracks are taken apart here; false for one that is only read for what it says of itself. */
+    public boolean playable() { return true; }
     @Override public void close() throws IOException { in.close(); }
 
     /** The file read as what its first bytes say it is; an IOException for one that is none of these. */
@@ -52,6 +54,7 @@ public abstract class Container implements Closeable {
                 else if (in.is(0, "OggS")) c = new Ogg(in);
                 else if (in.is(0, "RIFF") && in.is(8, "WAVE")) c = new Wave(in);
                 else if (in.is(0, "#!AMR")) c = new Frames.Amr(in);
+                else if (Asf.is(in)) c = new Asf(in);
                 else if (Hls.is(in)) c = new Hls(in);
                 else if (Ts.is(in)) c = new Ts(in);
             }
