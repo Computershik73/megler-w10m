@@ -1037,6 +1037,17 @@ DEX files (`profiles/<apk_dex_id>.prof`, `tools/android9-art/profiles`), made by
 methods of the APK's profile, and the classes that were made. `MEGLER_READY_FLAGS=art-app-image` for `tools/android9-art-ready.sh`. ART took such an image for a
 PathClassLoader alone; megler.ServiceClassLoader is one to it here too (patch-art.py, "svcimage").
 
+**Code compiled with another framework is not taken (2026-12-29, report #395).** An app's compiled code has the framework's vtable
+indexes and field offsets in it. Android's framework is in the boot image, and every oat file has the boot image's checksum, so
+an update of Android puts them all out of date. Megler's is on the class path ahead of the app, in the oat file's class loader
+context; and where that context differs ART 9 only looks whether the app has a class of the same name as one there, says "checksum
+mismatch" and takes the file. So an app opened after an update of Megler, before Megler had compiled it again out of sight, ran
+its old code against the new framework. Clover 3.0.2, compiled under 0.1.0.1029 and opened under 0.1.0.1035, called
+`ContextWrapper.bindService` in another method's place and ended at every start; so under qemu too, at the same instruction.
+Now an oat file whose context names a file that is on the class path with another checksum is refused (patch-art.py,
+`othersrefused`), whichever loader it is for, and the app runs from its DEX files until it is compiled, as the core's log says it
+does. `tools/android9-art-others.sh` checks it.
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
