@@ -1732,15 +1732,18 @@ public class Main extends Activity {
         step("intent-categories", () -> {
             android.content.pm.PackageManager pm = getPackageManager();
             String own = getPackageName();
-            int homes = pm.queryIntentActivities(new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME), 0).size();
+            java.util.List<android.content.pm.ResolveInfo> homes = pm.queryIntentActivities(new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME), 0);
+            /* (An app reads whose it is without a check for none, as Zalo does for the count on its icon.) */
+            String home = pm.resolveActivity(new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME), android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+                    .activityInfo.packageName;
             android.content.pm.ResolveInfo launcher = pm.resolveActivity(new android.content.Intent(android.content.Intent.ACTION_MAIN)
                     .addCategory(android.content.Intent.CATEGORY_LAUNCHER).setPackage(own), 0);
             android.content.pm.ResolveInfo plain = pm.resolveActivity(new android.content.Intent(android.content.Intent.ACTION_MAIN).setPackage(own), 0);
             android.content.pm.ResolveInfo other = pm.resolveActivity(new android.content.Intent(android.content.Intent.ACTION_MAIN)
                     .addCategory("megler.test.NONE").setPackage(own), 0);
-            detail = "homes=" + homes + " launcher=" + (launcher == null ? null : launcher.activityInfo.name) + " plain=" + (plain == null ? null : plain.activityInfo.name)
+            detail = "homes=" + homes.size() + " home=" + home + " launcher=" + (launcher == null ? null : launcher.activityInfo.name) + " plain=" + (plain == null ? null : plain.activityInfo.name)
                     + " other=" + (other == null ? null : other.activityInfo.name);
-            return homes == 0 && launcher != null && Main.class.getName().equals(launcher.activityInfo.name) && plain != null && other == null;
+            return homes.size() == 1 && "android".equals(home) && launcher != null && Main.class.getName().equals(launcher.activityInfo.name) && plain != null && other == null;
         });
         // The filter that took an implicit intent, which Android's resolver gives with GET_RESOLVED_FILTER (and only then), and
         // none for an intent that names its component: the Google app's receivers check a broadcast against it, and ended the

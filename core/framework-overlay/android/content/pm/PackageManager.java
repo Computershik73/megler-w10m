@@ -656,6 +656,9 @@ public class PackageManager {
         } else if (i.getComponent() == null && (other || target == null)) {
             l.addAll(megler.PhoneApps.query(i));
         }
+        // (The phone's home screen, where no app is one.)
+        final ResolveInfo home = l.isEmpty() ? megler.AppRunner.homeResolveInfo(i) : null;
+        if (home != null) l.add(home);
         return l;
     }
     public List<ResolveInfo> queryIntentActivities(Intent i, ResolveInfoFlags flags) { return queryIntentActivities(i, (int) flags.getValue()); }
