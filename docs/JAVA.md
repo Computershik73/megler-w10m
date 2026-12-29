@@ -3349,7 +3349,11 @@ no native code or has it for 32-bit ARM.
   the app's Back and `KEYCODE_FORWARD`. So a drag in a Compose list or a page is
   what Android makes of a mouse there (Compose scrolls by the wheel, Chromium
   selects text); the flag `mouse-as-touch` makes the primary button a finger
-  again, as it was until 0.1.0.884. Hovering and the wheel go to the window under the
+  again, as it was until 0.1.0.884. Xbox enables this automatically for the
+  Google Play Store (`com.android.vending`) so that dragging with the mouse
+  or controller pointer sends a touch gesture. Other apps and platforms
+  still require the flag. The wheel continues to send `ACTION_SCROLL`.
+  Hovering and the wheel go to the window under the
   pointer that takes touches (a toast's does not), then to `dispatchHoverEvent`,
   a group's to the children under the pointer, the top one first; a view that
   can be clicked is hovered (`state_hovered`). `ScrollView`,

@@ -1154,6 +1154,13 @@ static void gms_boot_news(void)
 N(Native_flag)
 {
     const char *name = text_of(c->args[0].l);
+#if defined(MG_APPX_XBOX)
+    /* AppRunner handles the wheel separately. Send primary drags as touch in Play Store. */
+    if (name && !strcmp(name, "mouse-as-touch") && !strcmp(J.package, "com.android.vending")) {
+        c->ret.z = true;
+        return;
+    }
+#endif
     c->ret.z = mg_flag_kept(name) || (name && !strcmp(name, "gms-no-boot") && gms_boot_hold()) || (name && !strcmp(name, "gms-boot-messages") && gms_boot_messages());
 }
 /* gmsApart(what): Google Play services in a process of their own for an app that needs its addresses (run/mg_apart.h): 0 whether this app is to have

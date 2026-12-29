@@ -245,7 +245,10 @@ cookies' names (never their values), each refusal, each install.
 
 - **Input.** The library and touch apps use mouse mode: the console's pointer,
   driven by the controller. The left stick moves the pointer, A taps, and B goes
-  Back. A USB mouse works only in a build with Microsoft Edge's identity (above,
+  Back. Only the Play Store (`com.android.vending`) defaults to `mouse-as-touch`
+  on Xbox. Primary clicks and drags from the mouse or controller pointer
+  become touch gestures. The wheel still sends Android scroll events.
+  A USB mouse works only in a build with Microsoft Edge's identity (above,
   "Mouse support"), never the release's. If an APK declares `android.hardware.gamepad`,
   the player starts in gamepad mode and gives the Android app the first connected
   controller's buttons, D-pad, both sticks and triggers. Press **View + Menu** to
