@@ -2299,12 +2299,15 @@ struct Canvas {
     // bitmap's texture, not into a texture made for the frame. Never shared with another canvas or a persistent bitmap
     // shader.
     struct Changing {
+        enum { ring = 3 };
         uint32_t id = 0, version = 0;
         int w = 0, h = 0;
         uint64_t used = 0;
-        Ref<ID2D1Bitmap1> bitmap;
+        uint8_t current = 0;
+        Ref<ID2D1Bitmap1> bitmaps[ring];
+        uint64_t endedAt[ring] = {};
     };
-    enum { changings = 4 };
+    enum { changings = 8 };
     Changing changing[changings];
     uint64_t changingClock = 0;
     // On the graphics processor, what a drawing call is put together in there (workSurface): its colours times its
@@ -3784,12 +3787,15 @@ bool gpuShadow(Canvas& cv, Surface& target, const Ink& ink, const megler_gfx_pai
     return gpuPut(cv, target, lands, a.get(), keepsUncovered(paint.blend) ? nullptr : c->gpu.get(), paint.blend);
 }
 
+ID2D1ImageBrush* keptBrush(GpuContext& gc, ID2D1Image* kept, const Box& part, const float* src, const float* dst, float opacity,
+                           D2D1_INTERPOLATION_MODE interpolation);
+
 /*
  * A rectangle (`onto`, in the coordinates `m` takes to the canvas's pixels) filled with one brush, under a clip that is one
  * rounded rectangle (Clip::round) whose corners it reaches: the rounded rectangle filled with the brush, with the box of the
  * clip and of the rectangle as the clip. That is what the rectangle shows under the clip, and no layer is pushed for it
- * (Clip). False, nothing done, where it is not so: no such clip, a matrix that turns, a rectangle whose sides are not on whole
- * pixels (its own edge would be smoothed there, which the box does not do).
+ * (Clip). False, nothing done, where it is not so: no such clip, a matrix that turns, or a rectangle side inside the clip
+ * that is not on a whole pixel (its own edge would be smoothed there, which the box does not do).
  */
 bool fillThroughRound(Surface& s, const Clip& clip, const Matrix3x2F& m, const D2D1_RECT_F& onto, ID2D1Brush* brush) {
     if (!clip.round || !scalesOnly(m) || !brush) return false;
@@ -3797,16 +3803,21 @@ bool fillThroughRound(Surface& s, const Clip& clip, const Matrix3x2F& m, const D
     if (s.clipApplied && s.pushedSerial == clip.serial && s.pushedLayer) return false;
     const D2D1_POINT_2F a = m.TransformPoint(D2D1::Point2F(onto.left, onto.top)), b = m.TransformPoint(D2D1::Point2F(onto.right, onto.bottom));
     const float l = std::min(a.x, b.x), t = std::min(a.y, b.y), r = std::max(a.x, b.x), bottom = std::max(a.y, b.y);
+    if (!(r > l && bottom > t)) return false;
+    const D2D1_RECT_F& c = clip.rr.rect;
+    // A side at or past the rounded rectangle's own edge is cut by the rounded rectangle itself, not by the box clip:
+    // fractional scroll offsets and center-cropped edges outside `c` need not sit on whole pixels.
+    const bool coversL = l <= c.left + 0.01f, coversT = t <= c.top + 0.01f;
+    const bool coversR = r >= c.right - 0.01f, coversB = bottom >= c.bottom - 0.01f;
     auto whole = [](float v) { return std::fabs(v - std::round(v)) < 0.01f; };
-    if (!whole(l) || !whole(t) || !whole(r) || !whole(bottom)) return false;
+    if ((!coversL && !whole(l)) || (!coversT && !whole(t)) || (!coversR && !whole(r)) || (!coversB && !whole(bottom))) return false;
     Matrix3x2F back = m;
     if (!back.Invert()) return false;
-    Box area;
-    area.l = int(std::lround(l));
-    area.t = int(std::lround(t));
-    area.r = int(std::lround(r));
-    area.b = int(std::lround(bottom));
-    area.intersect(clip.box);
+    Box area = clip.box;
+    if (!coversL) area.l = std::max(area.l, int(std::lround(l)));
+    if (!coversT) area.t = std::max(area.t, int(std::lround(t)));
+    if (!coversR) area.r = std::min(area.r, int(std::lround(r)));
+    if (!coversB) area.b = std::min(area.b, int(std::lround(bottom)));
     area.intersect(s.bounds());
     ++G().roundUses[1];
     if (area.empty()) return true;                               /* (nothing of it is within the clip's box) */
@@ -6082,17 +6093,35 @@ void drawTexture(void*, void* canvas, int id, float l, float t, float r, float b
         if (topFirst)
             ++s.videoCount[!s.videoUnder ? State::videoAmongFlag : !windowCanvas ? State::videoAmongOther : target != &cv->base ? State::videoAmongLayer
                            : alpha < 255 ? State::videoAmongAlpha : cv->clip().g ? State::videoAmongShape : State::videoAmongTurned];
-        target->useClip(cv->clip());
         // An OpenGL ES picture is turned over, its rows bottom first -- but Mesa's, whose rows come top first as a video's do
         // (glFramesTopFirst): a TextureView's frames and the WebView's pages of an app set to Mesa.
         const bool upright = topFirst || glFramesTopFirst();
         const Matrix3x2F turned = upright ? cv->matrix : Matrix3x2F::Scale(1.0f, -1.0f, D2D1::Point2F(0.0f, (t + b) / 2.0f)) * cv->matrix;
-        target->setMatrix(turned);
-        target->rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         const D2D1_RECT_F onto = D2D1::RectF(l, t, r, b);
+        const float opacity = float(std::max(0, std::min(255, alpha))) / 255.0f;
         D2D1_RECT_F framePart;
-        target->rt->DrawBitmap(frame.get(), &onto, float(std::max(0, std::min(255, alpha))) / 255.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                               glFramePart(frame.get(), frameWidth, frameHeight, framePart));
+        const D2D1_RECT_F* sub = glFramePart(frame.get(), frameWidth, frameHeight, framePart);
+        const Clip& clip = cv->clip();
+        const Box lands = coverOf(cv->matrix, l, t, r, b, 1);
+        bool filledRound = false;
+        if (clip.round && !clip.offCorners(lands)) {
+            const D2D1_SIZE_U size = frame->GetPixelSize();
+            const float srcW = sub ? sub->right : float(size.width), srcH = sub ? sub->bottom : float(size.height);
+            if (srcW > 0 && srcH > 0) {
+                const Box part = boxOf(0, 0, int(std::ceil(srcW)), int(std::ceil(srcH)));
+                const float src[4] = {0.0f, 0.0f, srcW, srcH}, dst[4] = {l, t, r, b};
+                if (ID2D1ImageBrush* brush = keptBrush(*target->gc, frame.get(), part, src, dst, opacity, D2D1_INTERPOLATION_MODE_LINEAR)) {
+                    filledRound = fillThroughRound(*target, clip, turned, onto, brush);
+                    brush->SetImage(nullptr);
+                }
+            }
+        }
+        if (!filledRound) {
+            target->useClip(clip, &lands);
+            target->setMatrix(turned);
+            target->rt->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            target->rt->DrawBitmap(frame.get(), &onto, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, sub);
+        }
         target->setMatrix(cv->matrix);
         Ink ink;
         ink.kind = Ink::rectangle;
@@ -6103,7 +6132,7 @@ void drawTexture(void*, void* canvas, int id, float l, float t, float r, float b
         ink.b = b;
         ink.smooth = true;
         Box drawn = inkCover(ink, cv->matrix);
-        drawn.intersect(cv->clip().box);
+        drawn.intersect(clip.box);
         target->drew(drawn);
         ++G().direct;
     });
@@ -7149,7 +7178,7 @@ void forgetKept(uint32_t id, uint32_t version) {
 Ref<ID2D1Bitmap1> bitmapForDrawing(Canvas& cv, const megler_gfx_image& image) {
     const uint64_t pixels = uint64_t(image.width) * uint64_t(image.height);
     const GpuDevice* const d = cv.gc ? cv.gc->dev : nullptr;
-    if (!image.id || pixels < 256 * 256 || pixels > (4u << 20) / 4) return keptBitmap(d, image);
+    if (!image.id || pixels < 64 * 64 || pixels > (8u << 20) / 4) return keptBitmap(d, image);
     Canvas::Changing* slot = nullptr;
     for (Canvas::Changing& c : cv.changing)
         if (c.id == image.id && c.w == image.width && c.h == image.height) slot = &c;
@@ -7166,29 +7195,58 @@ Ref<ID2D1Bitmap1> bitmapForDrawing(Canvas& cv, const megler_gfx_image& image) {
         slot->used = ++cv.changingClock;
         return keptBitmap(d, image);
     }
+    State& s = G();
+    const uint64_t ended = s.drawingsEnded.load(std::memory_order_relaxed);
     slot->used = ++cv.changingClock;
-    if (slot->bitmap && slot->version == image.version) return slot->bitmap;
-    if (!slot->bitmap && slot->version == image.version) return keptBitmap(d, image);
+    if (slot->version == image.version) {
+        if (slot->bitmaps[slot->current]) {
+            slot->endedAt[slot->current] = ended;
+            return slot->bitmaps[slot->current];
+        }
+        return keptBitmap(d, image);
+    }
     forgetKept(image.id, image.version);
+    // Rotate to an entry last drawn at least `ring` completed GPU drawings ago so CopyFromMemory does not stall on an
+    // in-flight frame; allocate up to 3 ring entries for changing bitmaps up to 2 MB (animated stickers and thumbnails),
+    // while multi-megabyte changing surfaces (2-8 MB) reuse [0] in place without multiplying memory 3x.
+    const uint8_t ring = pixels <= (2u << 20) / 4 ? uint8_t(Canvas::Changing::ring) : uint8_t(1);
+    uint8_t pick = slot->current < ring ? slot->current : 0;
+    if (ring > 1 && slot->bitmaps[pick] && ended - slot->endedAt[pick] < ring) {
+        uint8_t oldest = uint8_t((pick + 1) % ring);
+        bool foundIdle = false;
+        for (uint8_t i = 1; i < ring; ++i) {
+            const uint8_t k = uint8_t((pick + i) % ring);
+            if (!slot->bitmaps[k] || ended - slot->endedAt[k] >= ring) {
+                pick = k;
+                foundIdle = true;
+                break;
+            }
+            if (slot->endedAt[k] < slot->endedAt[oldest]) oldest = k;
+        }
+        if (!foundIdle) pick = oldest;
+    }
+    Ref<ID2D1Bitmap1>& target = slot->bitmaps[pick];
     const uint64_t started = ticksNow();
     HRESULT hr;
-    if (slot->bitmap) {
+    if (target) {
         // CopyFromMemory flushes a pending batch using this image before its
         // contents change, preserving earlier drawings in this same context.
-        hr = slot->bitmap->CopyFromMemory(nullptr, image.pixels, UINT32(image.stride));
+        hr = target->CopyFromMemory(nullptr, image.pixels, UINT32(image.stride));
     } else {
         hr = cv.gc->dc->CreateBitmap(D2D1::SizeU(UINT32(image.width), UINT32(image.height)), image.pixels, UINT32(image.stride),
             D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f),
-            slot->bitmap.put());
+            target.put());
     }
-    G().uploadTicks += ticksNow() - started;
-    ++G().uploads;
-    G().uploadPixels += pixels;
+    s.uploadTicks += ticksNow() - started;
+    ++s.uploads;
+    s.uploadPixels += pixels;
     if (SUCCEEDED(hr)) {
+        slot->current = pick;
         slot->version = image.version;
-        return slot->bitmap;
+        slot->endedAt[pick] = ended;
+        return target;
     }
-    slot->bitmap.reset();
+    target.reset();
     return keptBitmap(d, image);
 }
 
@@ -7459,15 +7517,28 @@ bool drawCanvas(void*, void* canvas, void* source, const float* src, const float
         GpuContext& g = *cv->gc;
         const unsigned alpha = paint.color >> 24;
         if (!hasFilter(paint) && paint.blend == MEGLER_GFX_BLEND_SRC_OVER) {
-            // Fast path: unfiltered SRC_OVER whole-canvas draw uses DrawBitmap directly instead of building a ColorMatrix
-            // effect and an ID2D1ImageBrush per call (avoids ~18 ms/5s brush churn and image-graph overhead on Adreno 305).
+            // Fast path: unfiltered SRC_OVER whole-canvas draw uses fillThroughRound under a rounded-rectangle clip (avoiding
+            // a clip PushLayer) or DrawBitmap directly instead of building a ColorMatrix effect and an ID2D1ImageBrush per call.
             if (!target->begin()) return;
-            target->useClip(cv->clip(), &box);
-            target->setMatrix(cv->matrix);
-            target->rt->SetAntialiasMode(ink.smooth ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED);
-            const auto sampling = (paint.flags & MEGLER_GFX_FILTER_BITMAP) ? D2D1_BITMAP_INTERPOLATION_MODE_LINEAR : D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
-            const D2D1_RECT_F fromRect = D2D1::RectF(src[0], src[1], src[2], src[3]);
-            target->rt->DrawBitmap(from->base.gpu.get(), &ink.box, float(alpha) / 255.0f, sampling, &fromRect);
+            const Clip& clip = cv->clip();
+            const float opacity = float(alpha) / 255.0f;
+            bool filledRound = false;
+            if (clip.round && !clip.offCorners(box)) {
+                const Box part = boxOf(0, 0, from->memoryW, from->memoryH);
+                const auto interp = (paint.flags & MEGLER_GFX_FILTER_BITMAP) ? D2D1_INTERPOLATION_MODE_LINEAR : D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+                if (ID2D1ImageBrush* brush = keptBrush(g, from->base.gpu.get(), part, src, dst, opacity, interp)) {
+                    filledRound = fillThroughRound(*target, clip, cv->matrix, ink.box, brush);
+                    brush->SetImage(nullptr);
+                }
+            }
+            if (!filledRound) {
+                target->useClip(clip, &box);
+                target->setMatrix(cv->matrix);
+                target->rt->SetAntialiasMode(ink.smooth ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED);
+                const auto sampling = (paint.flags & MEGLER_GFX_FILTER_BITMAP) ? D2D1_BITMAP_INTERPOLATION_MODE_LINEAR : D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+                const D2D1_RECT_F fromRect = D2D1::RectF(src[0], src[1], src[2], src[3]);
+                target->rt->DrawBitmap(from->base.gpu.get(), &ink.box, opacity, sampling, &fromRect);
+            }
             target->drew(box);
             ++G().direct;
         } else {
