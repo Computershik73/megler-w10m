@@ -10207,7 +10207,8 @@ static int run_gms_host(void)
  * "wait:MILLISECONDS", "back", "key:CODE", "keymeta:CODE,META" (megler_key_meta: 67,12288 is Ctrl and Backspace), "start:REQUEST" (another app asks for an
  * activity of the app's, MG_JAVA_START_ACTIVITY's way but while the app runs), in the order given. After each the app is waited for
  * until it is still (a minute at most) and its picture written as app-N. And the keyboard's part, as a phone's shell plays it:
- * "type:TEXT" (megler_text_commit), "textkey:N" (megler_text_key, MEGLER_TEXT_*), "kbd:PIXELS" (megler_keyboard_height).
+ * "type:TEXT" (megler_text_commit), "textkey:N" (megler_text_key, MEGLER_TEXT_*), "kbd:PIXELS" (megler_keyboard_height); "insets:LEFT,TOP,RIGHT,BOTTOM",
+ * what the phone's bars cover (megler_set_insets).
  */
 static int run_app(void)
 {
@@ -10276,6 +10277,9 @@ static int run_app(void)
         } else if (sscanf(s, "textkey:%d", &code) == 1) {
             megler_text_key(code);
             mg_sleep_ns(300000000ull);
+        } else if (sscanf(s, "insets:%d,%d,%d,%d", &x, &y, &x2, &y2) == 4) {
+            megler_set_insets(x, y, x2, y2);
+            say("  %s", s);
         } else if (sscanf(s, "kbd:%d", &code) == 1) {
             megler_keyboard_height(code);
             mg_sleep_ns(300000000ull);
