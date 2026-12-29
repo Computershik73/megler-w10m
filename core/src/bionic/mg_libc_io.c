@@ -2862,7 +2862,7 @@ static int g_open(const char *path, int flags, int mode)
             if (!is_dir) why = acc ? GE_ACCES : GE_NOENT;
         } else if (mg_path_is_foreign(h) && !(flags & G_O_DIRECTORY)) {
             is_dir = asked = false;
-        } else if (mg_path_stat(h, &st, NULL)) {
+        } else if (mg_path_stat(h, &st, &err)) {
             is_dir = st.is_dir;
             read_only = st.read_only;
             fifo = !is_dir && fifo_marked(h, st.size);
@@ -2871,7 +2871,12 @@ static int g_open(const char *path, int flags, int mode)
             is_dir = leads_to_mount(g);
             existed = is_dir;
         }
-        if (!why && !is_dir && (flags & G_O_DIRECTORY)) why = GE_NOTDIR;
+        /*
+         * O_DIRECTORY: a file is no directory, and where there is nothing there is nothing (ENOENT). It was "not a directory" for both, and
+         * libc++'s std::filesystem::remove_all, which opens what it removes so, took a folder that was not there for a file, whose unlink then
+         * failed: an exception where Linux's gives 0, which ended ArtFlow at its first picture (report #256).
+         */
+        if (!why && !is_dir && (flags & G_O_DIRECTORY)) why = existed || (flags & G_O_CREAT) ? GE_NOTDIR : mg_errno_of(err ? err : MG_E_NOENT);
         /* A file made read-only (chmod) is not opened for writing, whoever this process is on the host (root under qemu). */
         if (!why && !is_dir && acc && read_only) why = GE_ACCES;
         /* A named pipe (mkfifo, "Named pipes" below): an end of its pipe, never its file's bytes, which O_TRUNC leaves alone. */

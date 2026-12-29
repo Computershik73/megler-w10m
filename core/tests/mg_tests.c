@@ -9624,6 +9624,17 @@ static void test_libc_gaps(const char *scratch)
             fd = openat_(dfd, "f.txt", 01 | 0100, 0600);
             CHECK(fd >= 0);
             if (fd >= 0) close_(fd);
+            {
+                /* (O_DIRECTORY, as remove_all opens what it removes: a folder, a file, which is none, and what is not there. That one
+                   was "not a directory" too, and remove_all took it for a file and threw as its unlink failed: report #256.) */
+                const int directory = MG_ARCH_X86_64 || MG_ARCH_X86 ? 0200000 : 040000;
+                fd = openat_(dfd, "sub", directory, 0);
+                CHECK(fd >= 0);
+                if (fd >= 0) close_(fd);
+                CHECK(openat_(dfd, "f.txt", directory, 0) == -1 && *errno_() == GE_NOTDIR);
+                CHECK(openat_(dfd, "none", directory, 0) == -1 && *errno_() == GE_NOENT);
+                CHECK(open_("/syscall-files/none/none", directory, 0) == -1 && *errno_() == GE_NOENT);
+            }
             CHECK(renameat_(dfd, "f.txt", dfd, "sub/g.txt") == 0 && stat_("/syscall-files/at/sub/g.txt", st) == 0 &&
                   stat_("/syscall-files/at/f.txt", st) == -1);
             CHECK(fchownat_(dfd, "sub/g.txt", 10100, 10100, 0) == 0);
