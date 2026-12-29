@@ -196,6 +196,7 @@ public final class AppRunner {
      */
     public static android.content.pm.ResolveInfo systemResolveInfo(Intent i) {
         final String pkg = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage(), action = i.getAction();
+        if (isHome(i)) return homeResolveInfo(i);
         if (pkg != null && !SYSTEM.contains(pkg)) return null;
         if (DocumentPicker.shown(i) != null) return WindowsApps.activity("com.android.documentsui", "com.android.documentsui.files.FilesActivity", Words.of("Files"));
         if (action != null && (SystemScreens.screenFor(i) != null || ANSWERED.contains(action))) return WindowsApps.activity(SETTINGS, "com.android.settings.Settings", Words.of("Settings"));
@@ -1878,6 +1879,18 @@ public final class AppRunner {
      */
     static boolean isHome(Intent i) {
         return Intent.ACTION_MAIN.equals(i.getAction()) && i.hasCategory(Intent.CATEGORY_HOME);
+    }
+    /**
+     * That home for the package manager's lists, null for another intent: every phone has one, and apps read the answer without a check. Zalo asks whose it is each time the count on its icon
+     * changes, and each time it was a NullPointerException, "read from field ResolveInfo.activityInfo" of none (a BlackBerry Passport's log, 2026-12-28). As Android answers where none of several is
+     * the user's choice yet: its own window that asks -- no launcher, so no count on an icon is tried.
+     */
+    public static android.content.pm.ResolveInfo homeResolveInfo(Intent i) {
+        final String of = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
+        if (!isHome(i) || of != null && !"android".equals(of)) return null;
+        final android.content.pm.ResolveInfo r = OpenFile.resolveInfo();
+        r.nonLocalizedLabel = r.activityInfo.nonLocalizedLabel = r.activityInfo.applicationInfo.nonLocalizedLabel = "Android System";
+        return r;
     }
     /** The activity that opened Windows' location settings for a result, and its request code (-1: none waits). */
     private static Activity sWindowsCaller;
