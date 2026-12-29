@@ -2804,6 +2804,52 @@ public class Main extends Activity {
             detail = "adb_enabled=" + adb + " development_settings_enabled=" + dev + " refused=" + refused + " after=" + after + " secure=" + secure;
             return adb == 0 && dev == 0 && refused && after == 0 && secure == 0;
         });
+        // The settings by their addresses, as Android's settings provider answers them (megler.SettingsProvider): one by its name, a
+        // table whole, another table or selection refused, and call(), which some libraries ask ANDROID_ID by; a value of null is
+        // none, a setting's observer is told, and the hidden members with a user are the ones without.
+        step("settings-by-address", () -> {
+            android.content.ContentResolver cr = getContentResolver();
+            android.net.Uri system = android.provider.Settings.System.CONTENT_URI, secure = android.provider.Settings.Secure.CONTENT_URI;
+            String name = "megler_test_setting", id = android.provider.Settings.Secure.getString(cr, android.provider.Settings.Secure.ANDROID_ID);
+            android.os.Bundle called = cr.call(secure, "GET_secure", "android_id", null);
+            boolean byCall = id != null && called != null && id.equals(called.getString("value"));
+            String one = null;
+            try (android.database.Cursor c = cr.query(system, new String[] { "_id", "name", "value" }, "name=\"haptic_feedback_enabled\"", null, null)) {
+                if (c != null && c.getCount() == 1 && c.moveToFirst()) one = c.getString(1) + "=" + c.getString(2);
+            }
+            int whole = 0;
+            boolean there = false;
+            try (android.database.Cursor c = cr.query(android.provider.Settings.Global.CONTENT_URI, null, null, null, null)) {
+                while (c != null && c.moveToNext()) { whole++; there |= "device_provisioned".equals(c.getString(c.getColumnIndex("name"))); }
+            }
+            int refused = 0;
+            for (Runnable bad : new Runnable[] { () -> cr.query(android.net.Uri.parse("content://settings/SYSTEM"), null, "name=?", new String[] { "a" }, null),
+                    () -> cr.query(system, null, "value=?", new String[] { "1" }, null), () -> cr.query(system, new String[] { "package" }, null, null, null),
+                    () -> cr.delete(system, null, null) }) {
+                try { bad.run(); } catch (IllegalArgumentException e) { refused++; }
+            }
+            String types = cr.getType(system) + " " + cr.getType(android.net.Uri.withAppendedPath(secure, "android_id")) + " " + cr.getType(android.net.Uri.parse("content://settings/SYSTEM"));
+            final java.util.concurrent.CountDownLatch told = new java.util.concurrent.CountDownLatch(2);
+            android.os.HandlerThread t = new android.os.HandlerThread("settings-told");
+            t.start();
+            android.database.ContentObserver o = new android.database.ContentObserver(new android.os.Handler(t.getLooper())) {
+                @Override public void onChange(boolean self) { told.countDown(); }
+            };
+            cr.registerContentObserver(android.provider.Settings.System.getUriFor(name), false, o);
+            android.provider.Settings.System.putString(cr, name, "a");
+            String put = android.provider.Settings.System.getString(cr, name);
+            android.provider.Settings.System.putString(cr, name, null);
+            String none = String.valueOf(android.provider.Settings.System.getString(cr, name) == null);
+            boolean heard = told.await(3, java.util.concurrent.TimeUnit.SECONDS);
+            cr.unregisterContentObserver(o);
+            t.quit();
+            Object forUser = android.provider.Settings.System.class.getMethod("getIntForUser", android.content.ContentResolver.class, String.class, int.class, int.class)
+                .invoke(null, cr, "haptic_feedback_enabled", 5, 0);
+            detail = "byCall=" + byCall + " one=" + one + " whole=" + (whole > 5) + "," + there + " refused=" + refused + " types=" + types + " put=" + put + " none=" + none
+                + " heard=" + heard + " forUser=" + forUser;
+            return byCall && "haptic_feedback_enabled=1".equals(one) && whole > 5 && there && refused == 4
+                && "vnd.android.cursor.dir/system vnd.android.cursor.item/secure null".equals(types) && "a".equals(put) && "true".equals(none) && heard && Integer.valueOf(1).equals(forUser);
+        });
         // The phone's users: one, 0, with serial number 0, its handle found by that number (Play Store counts them before it
         // installs, and ended on the null array it was given; getSerialNumbersOfUsers is a system API, so by reflection).
         step("users", () -> {

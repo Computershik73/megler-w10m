@@ -88,7 +88,16 @@ public class ContentResolver {
     }
     public final String getType(Uri u) {
         ContentProvider p = provider(u);
-        if (p != null) return p.getType(u);
+        if (p != null && mWrapped != null) return p.getType(u);
+        // (As Android's: of a provider that throws there is no type, and a line in the log.)
+        if (p != null) {
+            try {
+                return p.getType(u);
+            } catch (RuntimeException e) {
+                android.util.Log.w("ContentResolver", "Failed to get type for: " + u + " (" + e.getMessage() + ")");
+                return null;
+            }
+        }
         String path = u.getPath();
         return path == null ? null : java.net.URLConnection.guessContentTypeFromName(path);
     }

@@ -1,6 +1,0 @@
-    // Megler: a member added to the original's megler.SettingsProvider (tools/build-framework.sh, "X.java.members"): the default sounds' addresses
-    // (Settings.System.DEFAULT_RINGTONE_URI and the others, and Android's copies of them, "..._cache") open the sounds, as Android's settings provider
-    // opens them for MediaPlayer, SoundPool and android.media.Ringtone (megler.Sounds). Every other setting is no file.
-    @Override public android.os.ParcelFileDescriptor openFile(Uri uri, String mode) throws java.io.FileNotFoundException {
-        return Sounds.openDefault("system".equals(table(uri)) ? key(uri, null, null) : null, mode);
-    }
