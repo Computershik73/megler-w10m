@@ -481,6 +481,7 @@ void markHeadless(const std::string& package) {
     static bool held = false;
     gHeadlessAt = Clock::now();
     gHeadless = true;
+    startup::withoutWindow();
     if (held) return;
     held = relaunch::hold(appPackage::sharedFolder(), package + ".background");
     if (!held) shellLog::write(format("play service: the file that says this process runs could not be held (error %lu)", GetLastError()));

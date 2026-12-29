@@ -15,7 +15,7 @@ namespace {
 std::mutex gMutex;
 std::condition_variable gChanged;
 std::string gStep = "launching";
-bool gLaunched = false, gShown = false;
+bool gLaunched = false, gShown = false, gNoWindow = false;
 std::chrono::steady_clock::time_point gLaunch = std::chrono::steady_clock::now();
 
 std::string seconds(uint64_t ms) { return format("%.1f s", double(ms) / 1000.0); }
@@ -55,7 +55,7 @@ void launched(std::function<std::string(unsigned threadId)> where, std::vector<u
             std::string step;
             {
                 std::unique_lock<std::mutex> lock(gMutex);
-                if (gChanged.wait_until(lock, gLaunch + std::chrono::milliseconds(mark), [] { return gShown; })) return;
+                if (gChanged.wait_until(lock, gLaunch + std::chrono::milliseconds(mark), [] { return gShown || gNoWindow; })) return;
                 step = gStep;
             }
             std::string at;
@@ -93,6 +93,14 @@ void shown() {
     }
     gChanged.notify_all();
     shellLog::writeNow("start: the window is shown, " + since(ms));
+}
+
+void withoutWindow() {
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        gNoWindow = true;
+    }
+    gChanged.notify_all();
 }
 
 bool isShown() {
