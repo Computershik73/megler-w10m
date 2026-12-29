@@ -3127,7 +3127,8 @@ public class Main extends Activity {
             on.post(new Runnable() {
                 @Override public void run() {
                     long waited = android.os.SystemClock.elapsedRealtime() - since;
-                    if (timed.isHeld() && waited < 240000) {
+                    // (The main thread lets go of it, as on Android, and it is at these steps until the last: four minutes and more on a busy PC.)
+                    if (timed.isHeld() && waited < 1200000) {
                         on.postDelayed(this, 100);
                         return;
                     }
