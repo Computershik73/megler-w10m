@@ -83,6 +83,8 @@ public final class Looper {
                 // (Code of another of the app's processes, one of services alone: that process ends, the rest go on, as on Android
                 // its own main thread's exception ends it alone; megler.Processes.endForMainThread.)
                 if (main && megler.Processes.endForMainThread(t)) continue;
+                // (A message of Google Play services' own, whose process on Android ends alone too; megler.Processes.serviceThrew.)
+                if (main && megler.Processes.serviceThrew(t, m.callback != null ? m.callback : m.target)) continue;
                 android.util.Log.e("Looper", "uncaught exception on " + Thread.currentThread().getName(), t);
                 if (main) throw t;
             }
