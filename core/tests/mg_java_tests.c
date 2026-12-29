@@ -9643,7 +9643,7 @@ static int run_procs(void)
     return g_failed;
 }
 
-/* `phoenix`'s run: 1, 2 or 3 (the script's first, second, third), or 4 (`stale`). */
+/* `phoenix`'s run: 1, 2 or 3 (the script's first, second, third), 4 (`stale`), 5 or 6 (`kills`, `killed`). */
 static int g_phoenix_run;
 
 /* Whether the record the app is started again from is in the shared folder (megler.Restarts). */
@@ -9711,14 +9711,36 @@ static void phoenix_stale_record(void)
  * its flags), which ends the process with nothing to come: the app ends, not to be started again, the record taken. Fourth
  * (`stale`): a record of two minutes ago, as from a process the shell could not start again, is not taken -- the app starts
  * from its launcher, and restarts itself anew.
+ *
+ * And ProcessPhoenix 3's way, two runs over a folder of their own (`kills`, `killed`; Aurora Store's): Main starts Rebirth and stays, Rebirth ends Main's process by its pid, goes on -- it starts
+ * the intent --, finishes and exits; the app asks for Main at once. Then the app runs for Main, one start after the first.
  */
 static int run_phoenix(void)
 {
     int at = -1, tries;
     const int run = g_phoenix_run;
+    const bool again = run != 3 && run != 6;
     say("  run %d: %s", run, run == 1 ? "from the launcher" : run == 2 ? "started again for Rebirth, of :phoenix" : run == 3 ? "started again for Main, by Rebirth"
-                                       : "from the launcher, a record of two minutes ago in the shared folder");
-    if (run == 4) {
+                                       : run == 4 ? "from the launcher, a record of two minutes ago in the shared folder"
+                                       : run == 5 ? "from the launcher, its process ended by Rebirth" : "started again for Main, by the Rebirth that ended its process");
+    if (run == 5) {
+        CHECK(!phoenix_record());
+        expect_line("I/PhoenixTest: main first in megler.test.phoenix", &at, 120);
+        expect_line("I/PhoenixTest: main started Rebirth and leaves its end to it", &at, 60);
+        expect_line("I/PhoenixTest: application made in megler.test.phoenix:phoenix", &at, 120);
+        expect_line("I/PhoenixTest: rebirth in megler.test.phoenix:phoenix intents=1 next=megler.test.phoenix.Main reborn=1 note=carried", &at, 120);
+        expect_line("I/Megler: Process.killProcess: the process megler.test.phoenix:phoenix ends the app's main process and goes on", &at, 60);
+        expect_line("I/PhoenixTest: rebirth goes on, the main process 4242 ended; its own is another: true", &at, 60);
+        expect_line("I/Megler: process megler.test.phoenix:phoenix (pid ", &at, 60);
+        expect_line("I/Megler: the app's process megler.test.phoenix ends (exit 0) with megler.test.phoenix.Main to come: the app is started again for it", &at, 60);
+        expect_line("run: the app ends to be started again, a new process, for megler.test.phoenix.Main (megler_restart_asked)", &at, 60);
+    } else if (run == 6) {
+        expect_line("I/Megler: the app is started again for megler.test.phoenix.Main, which its process megler.test.phoenix started as it ended", &at, 120);
+        CHECK(find_line("starts in a row)", 0) < 0);
+        expect_line("I/PhoenixTest: application made in megler.test.phoenix", &at, 120);
+        expect_line("I/PhoenixTest: main reborn=1 in megler.test.phoenix flags=0x8000 word=again task-root=true", &at, 120);
+        expect_line("I/PhoenixTest: main ends with nothing to come", &at, 60);
+    } else if (run == 4) {
         /* A record older than a minute is not taken: the app starts as from its launcher, and restarts itself anew. */
         expect_line("s ago to be started again for megler.test.phoenix.Rebirth: too long ago, the app starts as it would", &at, 120);
         CHECK(find_line("I/Megler: the app's process megler.test.phoenix asked 12", 0) >= 0);
@@ -9754,8 +9776,8 @@ static int run_phoenix(void)
     if (g_exited) say("  the app ended with status %d%s%s%s", g_status, g_reason[0] ? ": " : "", g_reason, megler_restart_asked() ? ", to be started again" : "");
     else say("  the app did not end");
     /* Started again after the first two, for what they left in the shared folder; not after the third, which took it. */
-    CHECK(megler_restart_asked() == (run != 3));
-    CHECK(phoenix_record() == (run != 3));
+    CHECK(megler_restart_asked() == again);
+    CHECK(phoenix_record() == again);
     /* The activity to come was never made in the process that ended: Rebirth in the first run, Main in the second. */
     if (run == 1) CHECK(find_line("I/PhoenixTest: rebirth", 0) < 0 && find_line("D/Megler: launch megler.test.phoenix.Rebirth", 0) < 0);
     if (run == 2) CHECK(find_line("D/Megler: launch megler.test.phoenix.Main", 0) < 0 && find_line("I/PhoenixTest: main", 0) < 0);
@@ -9763,7 +9785,8 @@ static int run_phoenix(void)
     if (run == 2) CHECK(find_line("D/Megler: launch megler.test.phoenix.Rebirth", 0) >= 0);
     if (run == 3) CHECK(find_line("I/PhoenixTest: main first", 0) < 0 && count_lines("D/Megler: launch megler.test.phoenix.Main") == 1);
     if (run == 3) CHECK(find_line("the app's process megler.test.phoenix ends", 0) < 0);
-    CHECK(count_lines("I/PhoenixTest: application made in ") == 1);
+    if (run == 5) CHECK(find_line("I/PhoenixTest: main reborn", 0) < 0);
+    CHECK(count_lines("I/PhoenixTest: application made in ") == (run == 5 ? 2 : 1));
     CHECK(find_line("FATAL EXCEPTION", 0) < 0);
     if (g_failed) {
         say_app_lines("/PhoenixTest: ");
@@ -11064,9 +11087,21 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     g_procs_alias = !strcmp(which, "procs") && g_script_count && !strcmp(g_script[0], "alias");
     /* `phoenix`: which of its three runs this is; the app's own exit ends the run, not this process (mg_guest_exit_stays). */
     if (!strcmp(which, "phoenix")) {
-        g_phoenix_run = !g_script_count ? 1 : !strcmp(g_script[0], "stale") ? 4 : !strcmp(g_script[0], "third") ? 3 : !strcmp(g_script[0], "second") ? 2 : 1;
+        g_phoenix_run = !g_script_count ? 1 : !strcmp(g_script[0], "stale") ? 4 : !strcmp(g_script[0], "third") ? 3 : !strcmp(g_script[0], "second") ? 2
+                        : !strcmp(g_script[0], "kills") ? 5 : !strcmp(g_script[0], "killed") ? 6 : 1;
         mg_atomic_xchg(&mg_guest_exit_stays, 1);
         if (g_phoenix_run == 4) phoenix_stale_record();
+        if (g_phoenix_run == 5) {
+            /* (What tells Main: a file in its own data folder.) */
+            char *dir = mg_sprintf("%s/apps/megler.test.phoenix/data", megler_data_dir()), *file = mg_sprintf("%s/kills", dir);
+            FILE *f;
+            mg_path_mkdirs(dir);
+            f = fopen(file, "wb");
+            CHECK(f != NULL);
+            if (f) fclose(f);
+            free(dir);
+            free(file);
+        }
     }
     if (g_play_client) apk = play_client_before(apk);
     /* `first`: the player's start on a PC (the script's `pc`) or an Xbox (`xbox`), what it tells the core before megler_run. */

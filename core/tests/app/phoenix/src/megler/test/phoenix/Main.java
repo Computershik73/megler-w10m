@@ -14,7 +14,7 @@ import java.util.ArrayList;
  * Viber's ViberApplication.exit does from a posted runnable: Rebirth (":phoenix") started from the Application's context
  * with FLAG_ACTIVITY_NEW_TASK and the intents to start again in its extras, then Runtime.exit(0), before Rebirth is made.
  * Started again as one of those intents (its extra "reborn"), it says what it was given and ends the process with nothing to
- * come.
+ * come. With the file "kills" in the app's data folder it does as ProcessPhoenix 3's: its pid is among Rebirth's extras, and its process's end is left to Rebirth.
  */
 public class Main extends Activity {
     @Override
@@ -42,6 +42,11 @@ public class Main extends Activity {
             intents.add(next);
             Intent phoenix = new Intent(app, Rebirth.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putParcelableArrayListExtra("phoenix_restart_intents", intents).putExtra("note", "carried");
+            if (new java.io.File(getApplicationInfo().dataDir, "kills").exists()) {
+                app.startActivity(phoenix.putExtra("phoenix_main_process_pid", android.os.Process.myPid()));
+                Log.i("PhoenixTest", "main started Rebirth and leaves its end to it");
+                return;
+            }
             app.startActivity(phoenix);
             Log.i("PhoenixTest", "main started Rebirth and ends its process");
             Runtime.getRuntime().exit(0);
