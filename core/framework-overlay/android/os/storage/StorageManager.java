@@ -192,7 +192,12 @@ public class StorageManager {
     public long getStorageCacheBytes(java.io.File p0, int p1) { return 0L; }
     public long getStorageFullBytes(java.io.File p0) { return 0L; }
     public long getStorageLowBytes(java.io.File p0) { return 0L; }
-    public android.os.storage.StorageVolume getStorageVolume(android.net.Uri p0) { return null; }
+    /** The volume a MediaStore item is on: the phone's one; an IllegalArgumentException for the address of anything else, as Android's. */
+    public android.os.storage.StorageVolume getStorageVolume(android.net.Uri uri) {
+        final String volume = android.provider.MediaStore.getVolumeName(uri);
+        if (!volume.equals("external") && !volume.equals("external_primary")) throw new IllegalStateException("Unknown volume for " + uri);
+        return getPrimaryStorageVolume();
+    }
     public java.util.List getStorageVolumesIncludingSharedProfiles() { return new java.util.ArrayList(); }
     public android.os.storage.StorageVolume[] getVolumeList() { return new StorageVolume[] { getPrimaryStorageVolume() }; }
     public java.lang.String[] getVolumePaths() { return new String[] { megler.Native.externalDir() }; }

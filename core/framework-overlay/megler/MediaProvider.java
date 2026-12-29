@@ -33,6 +33,15 @@
 // decoding pixels -- when a query asks for those columns: the rows of its result first, for up to META_BUDGET_MS, the rest
 // on the provider's own thread newest first, the collections told when they are done so that the app asks again.
 //
+// Sounds. A song's title, artist, album, genre, year, number and length are what its tags say (megler.media.Songs: ID3, MP4,
+// FLAC, Ogg, WAV, Matroska and Windows Media), as Android's scanner takes them; where there are none, its file's name, no
+// artist and its folder's name. Every sound's tags are read before a query about sounds is answered -- a player asks once and
+// shows from then on what it was told -- for up to SONGS_BUDGET_MS, on the main thread META_BUDGET_MS. Albums, artists,
+// genres, an artist's albums and a genre's sounds are made of the sounds' rows as Android 14's views are, their ids out of
+// their names' keys (MediaStore.Audio.keyFor). An album's cover (audio/albumart/<album>, a sound's or an album's
+// loadThumbnail) is the picture its sounds carry or the best one in their folder. A playlist is its file, as on Android: its
+// songs are read out of it and written into it (megler.Playlists).
+//
 // What an app may see, as Android 14 decides it: images and videos with READ_MEDIA_IMAGES and READ_MEDIA_VIDEO, sounds
 // with READ_MEDIA_AUDIO -- or, for an app whose target is Android 12L or older, READ_EXTERNAL_STORAGE (or a
 // WRITE_EXTERNAL_STORAGE it holds, which implies it), which then shows the other files too; MANAGE_EXTERNAL_STORAGE shows
@@ -59,11 +68,10 @@
 // Camera Roll's pictures, sooner than a decode of the photo); of the rest, and where Windows has none, the picture decoded
 // subsampled and turned upright by its EXIF orientation (android.media.ThumbnailUtils).
 //
-// Not here: thumbnails of videos outside the phone's folders, and album art; tags of sounds (title, artist,
-// album: the file's name, "<unknown>" and its folder, as Android has them without tags); folders as rows of the Files
-// collection; trash that renames the file (IS_TRASHED is a flag); createWriteRequest and createDeleteRequest's dialog;
-// playlists and genres (empty); other apps' volumes and a memory card's own volume (a folder of one linked into /sdcard is
-// indexed as part of it). The ids are this app's: another app's index numbers the same files its own way.
+// Not here: thumbnails of videos outside the phone's folders; folders as rows of the Files collection; trash that renames
+// the file (IS_TRASHED is a flag); createWriteRequest and createDeleteRequest's dialog; other apps' volumes and a memory
+// card's own volume (a folder of one linked into /sdcard is indexed as part of it). The ids are this app's: another app's
+// index numbers the same files its own way.
 package megler;
 
 import android.content.ContentProvider;
@@ -104,10 +112,12 @@ public final class MediaProvider extends ContentProvider {
     static final long CHECK_MS = 1500, RELIST_MS = 30000;
     /* How long one query may spend reading headers for its rows before it leaves the rest to the provider's thread. */
     static final long META_BUDGET_MS = 1200;
+    /* How long one query about sounds may wait for all of their tags, when it is not the main thread that asks. */
+    static final long SONGS_BUDGET_MS = 20000;
     /* The thumbnails' kinds, as MediaStore's: the picture whole within 512 x 512 (MINI), within 1024 (FULL_SCREEN), and
        cropped to 96 x 96 (MICRO). */
     public static final int MINI = 1, FULL = 2, MICRO = 3;
-    private static final int SCHEMA = 1;
+    private static final int SCHEMA = 2;
     private static final String TAG = "Megler";
 
     // ---------------------------------------------------------------------------------------------------------- columns
@@ -136,6 +146,8 @@ public final class MediaProvider extends ContentProvider {
     private static final HashSet<String> KNOWN = new HashSet<>(Arrays.asList(COLUMNS));
     /* What a query names when it wants what only the file's headers say. */
     private static final String[] META_COLUMNS = { "width", "height", "orientation", "datetaken", "duration", "resolution" };
+    /* And what only a sound's tags say. */
+    private static final String[] SONG_COLUMNS = { "title", "artist", "album", "genre", "track", "year", "composer", "writer", "author", "compilation", "disc_number", "bitrate", "duration" };
     private static final String SHOWN;
     static {
         StringBuilder b = new StringBuilder();
@@ -167,7 +179,13 @@ public final class MediaProvider extends ContentProvider {
 
     private static SQLiteDatabase open(File f) {
         SQLiteDatabase d = SQLiteDatabase.openOrCreateDatabase(f, null);
-        if (d.getVersion() != SCHEMA) {
+        int was = d.getVersion();
+        if (was == 1) {
+            // (The index of a build that read no tags: its ids stay, and whose each file is; its sounds are read again.)
+            d.execSQL("UPDATE files SET megler_meta = 0 WHERE media_type IN (2, 4)");
+            lists(d);
+            d.setVersion(SCHEMA);
+        } else if (was != SCHEMA) {
             d.execSQL("DROP TABLE IF EXISTS files");
             d.execSQL("DROP TABLE IF EXISTS folders");
             d.execSQL("DROP TABLE IF EXISTS meta");
@@ -188,9 +206,19 @@ public final class MediaProvider extends ContentProvider {
             d.execSQL("INSERT INTO meta VALUES ('generation', '0')");
             d.execSQL("INSERT INTO meta VALUES ('version', '" + Long.toHexString(System.currentTimeMillis()) + "')");
             d.execSQL("INSERT INTO meta VALUES ('scanned', '0')");
+            lists(d);
             d.setVersion(SCHEMA);
         }
         return d;
+    }
+
+    /* The playlists' songs, as their files name them, and the covers an app has given albums itself. */
+    private static void lists(SQLiteDatabase d) {
+        d.execSQL("DROP TABLE IF EXISTS playlist_map");
+        d.execSQL("DROP TABLE IF EXISTS covers");
+        d.execSQL("CREATE TABLE playlist_map (_id INTEGER PRIMARY KEY AUTOINCREMENT, audio_id INTEGER NOT NULL, playlist_id INTEGER NOT NULL, play_order INTEGER NOT NULL)");
+        d.execSQL("CREATE TABLE covers (album_id INTEGER PRIMARY KEY, _data TEXT)");
+        d.execSQL("CREATE INDEX IF NOT EXISTS files_album ON files (album_id)");
     }
 
     private String meta(String key) {
@@ -217,14 +245,17 @@ public final class MediaProvider extends ContentProvider {
 
     // --------------------------------------------------------------------------------------------------------- the URIs
 
-    /** A media URI taken apart: content://media/<volume>/<collection>[/<id>]. */
+    /** A media URI taken apart: content://media/<volume>/<collection>[/<id>], and audio/artists/<of>/albums and its like. */
     static final class Target {
         String volume, kind;
         long id = -1;
+        long of = -1;          /* the artist whose albums they are, the genre or the playlist whose sounds, the sound whose genres or cover; ALL: every genre's */
         int mediaType = -1;
         boolean ours;          /* the shared storage's volume: external, external_primary */
         String collectionPath; /* what follows the volume, without the id */
     }
+
+    private static final long ALL = -2;
 
     static Target target(Uri u) {
         if (u == null || !"media".equals(u.getAuthority())) return null;
@@ -240,10 +271,21 @@ public final class MediaProvider extends ContentProvider {
             if (b.equals("media")) t.kind = a;
             else if (b.equals("thumbnails") && !a.equals("audio")) t.kind = a + "_thumbnails";
             else if (a.equals("audio") && (b.equals("albums") || b.equals("artists") || b.equals("genres") || b.equals("playlists"))) t.kind = "audio_" + b;
+            else if (a.equals("audio") && b.equals("albumart")) t.kind = "cover";
             else return null;
-            t.mediaType = a.equals("images") ? MediaFiles.IMAGE : a.equals("video") ? MediaFiles.VIDEO : MediaFiles.AUDIO;
+            t.mediaType = a.equals("images") ? MediaFiles.IMAGE : a.equals("video") ? MediaFiles.VIDEO : b.equals("playlists") ? MediaFiles.PLAYLIST : MediaFiles.AUDIO;
             t.collectionPath = a + "/" + b;
             idAt = 3;
+            if (a.equals("audio") && s.size() > 4) {
+                String what = b + "/" + s.get(4);
+                t.kind = what.equals("artists/albums") ? "artist_albums" : what.equals("genres/members") ? "genre_members" : what.equals("playlists/members") ? "playlist_members"
+                        : what.equals("media/genres") ? "audio_genres" : what.equals("media/albumart") ? "cover" : null;
+                if (t.kind == null) return null;
+                t.mediaType = MediaFiles.AUDIO;
+                try { t.of = s.get(3).equals("all") && t.kind.equals("genre_members") ? ALL : Long.parseLong(s.get(3)); } catch (NumberFormatException e) { return null; }
+                t.collectionPath += "/" + s.get(3) + "/" + s.get(4);
+                idAt = 5;
+            }
             break;
         case "file": case "downloads":
             t.kind = a;
@@ -264,20 +306,25 @@ public final class MediaProvider extends ContentProvider {
         return t.kind.equals("images") || t.kind.equals("video") || t.kind.equals("audio") || t.kind.equals("file") || t.kind.equals("downloads");
     }
 
+    /* Files that are more than an entry in a list: a collection's, or a playlist. */
+    private static boolean files(Target t) { return media(t) || t.kind.equals("audio_playlists"); }
+
     /** The item's URI in its collection: content://media/<volume>/images/media/<id> and the like, or the Files one. */
     static Uri itemUri(String volume, int mediaType, long id) {
-        String c = mediaType == MediaFiles.IMAGE ? "images/media" : mediaType == MediaFiles.VIDEO ? "video/media" : mediaType == MediaFiles.AUDIO ? "audio/media" : "file";
+        String c = mediaType == MediaFiles.IMAGE ? "images/media" : mediaType == MediaFiles.VIDEO ? "video/media" : mediaType == MediaFiles.AUDIO ? "audio/media"
+                : mediaType == MediaFiles.PLAYLIST ? "audio/playlists" : "file";
         return Uri.parse("content://media/" + volume + "/" + c + "/" + id);
     }
 
     /* The rows of the collection a target names (its media type, the downloads): a clause of `files`. */
     private static String collection(Target t) {
         switch (t.kind) {
-        case "images": return "media_type = 1";
-        case "video": return "media_type = 3";
-        case "audio": return "media_type = 2";
+        case "images": case "images_thumbnails": return "media_type = 1";
+        case "video": case "video_thumbnails": return "media_type = 3";
         case "downloads": return "is_download = 1";
-        default: return "1";
+        case "file": return "1";
+        case "audio_playlists": return "media_type = 4";
+        default: return "media_type = 2";
         }
     }
 
@@ -307,7 +354,7 @@ public final class MediaProvider extends ContentProvider {
         StringBuilder types = new StringBuilder();
         if (images) types.append("1");
         if (video) types.append(types.length() > 0 ? ", " : "").append("3");
-        if (audio) types.append(types.length() > 0 ? ", " : "").append("2");
+        if (audio) types.append(types.length() > 0 ? ", " : "").append("2, 4");
         StringBuilder b = new StringBuilder("(").append(own());
         if (types.length() > 0) b.append(" OR media_type IN (").append(types).append(')');
         if (legacy) b.append(" OR media_type NOT IN (1, 2, 3)");
@@ -329,6 +376,12 @@ public final class MediaProvider extends ContentProvider {
 
     @Override public Cursor query(Uri uri, String[] projection, Bundle queryArgs, android.os.CancellationSignal signal) {
         Bundle q = queryArgs != null ? queryArgs : Bundle.EMPTY;
+        if (uri != null && "/none/media_scanner".equals(uri.getPath())) {
+            // (MediaStore.getMediaScannerUri: the volume being scanned. Always one row, of none here: no one waits for a scan.)
+            MatrixCursor none = new MatrixCursor(new String[] { android.provider.MediaStore.MEDIA_SCANNER_VOLUME });
+            none.addRow(new Object[] { null });
+            return none;
+        }
         Target t = target(uri);
         if (t == null) {
             Log.w(TAG, "media: a query of " + uri + ", which is no collection here: nothing");
@@ -336,8 +389,9 @@ public final class MediaProvider extends ContentProvider {
         }
         // The internal volume: the phone's own sounds, a table of three rows that the app's SQL runs over like any other (megler.Sounds).
         final boolean internal = INTERNAL.equals(t.volume) && (t.kind.equals("audio") || t.kind.equals("file"));
-        if (!t.ours && !internal || t.kind.equals("audio_genres") || t.kind.equals("audio_playlists")) {
-            // A volume there is not, genres and playlists: none here.
+        if (t.kind.equals("cover")) return covers(t, uri, projection);
+        if (!t.ours && !internal) {
+            // A volume there is not.
             String[] cols = projection != null ? projection : t.kind.equals("audio_genres") ? new String[] { "_id", "name" }
                     : t.kind.equals("audio_playlists") ? new String[] { "_id", "name", "_data", "date_added", "date_modified" } : COLUMNS;
             MatrixCursor empty = new MatrixCursor(cols);
@@ -375,6 +429,13 @@ public final class MediaProvider extends ContentProvider {
         if (group != null) honored.add(ContentResolver.QUERY_ARG_SQL_GROUP_BY);
         if (having != null) honored.add(ContentResolver.QUERY_ARG_SQL_HAVING);
 
+        final boolean sounds = !internal && (t.mediaType == MediaFiles.AUDIO || t.mediaType == MediaFiles.PLAYLIST);
+        if (sounds && (!t.kind.equals("audio") || wants(SONG_COLUMNS, projection, selection, sort, group) || uri.getQueryParameter("filter") != null)
+                || !internal && t.mediaType < 0 && wants(SONG_COLUMNS, projection, selection, sort, group)) {
+            if (t.kind.equals("audio") && t.id >= 0) readMetaFor("_id = " + t.id, null, null);
+            else readSongs();
+        }
+        if (t.kind.equals("audio_playlists") || t.kind.equals("playlist_members")) readPlaylists();
         String where = internal ? "1" : filters(t, q, uri);
         String from = internal ? "(" + Sounds.rows(COLUMNS, projection == null || Arrays.asList(projection).contains("_data")) + ")" : from(t, where);
         StringBuilder sql = new StringBuilder("SELECT ");
@@ -388,12 +449,14 @@ public final class MediaProvider extends ContentProvider {
             if (t.id >= 0) sql.append(" AND _id = ").append(t.id);
         }
         if (selection != null && !selection.trim().isEmpty()) sql.append(" AND (").append(selection).append(')');
+        if (sounds && uri.getQueryParameter("filter") != null) sql.append(containing(t, uri.getQueryParameter("filter")));
         if (group != null) sql.append(" GROUP BY ").append(group);
         if (having != null) sql.append(" HAVING ").append(having);
         if (sort != null && !sort.trim().isEmpty()) sql.append(" ORDER BY ").append(sort);
+        else if (t.kind.equals("playlist_members") && group == null) sql.append(" ORDER BY play_order");
         if (limit != null) sql.append(" LIMIT ").append(limit);
 
-        if (!internal && media(t) && wantsMeta(projection, selection, sort, group)) readMetaFor(where + (t.id >= 0 ? " AND _id = " + t.id : ""), selection, args);
+        if (!internal && media(t) && !sounds && wants(META_COLUMNS, projection, selection, sort, group)) readMetaFor(where + (t.id >= 0 ? " AND _id = " + t.id : ""), selection, args);
         if (t.kind.endsWith("_thumbnails")) thumbnailsFor(from, t, selection, args);
 
         Cursor c = db().rawQuery(sql.toString(), args);
@@ -411,16 +474,17 @@ public final class MediaProvider extends ContentProvider {
        trashed and favourite items as the query asks for them (MediaStore's QUERY_ARG_MATCH_*; the URI's includePending). */
     private static String filters(Target t, Bundle q, Uri uri) {
         StringBuilder w = new StringBuilder(collection(t)).append(" AND ").append(visible());
+        // (An item's own URI finds it pending and in the trash too; a list has neither unless it is asked for, the app's own neither.)
+        final boolean item = t.id >= 0 && files(t);
         int pending = q.getInt(android.provider.MediaStore.QUERY_ARG_MATCH_PENDING,
-                uri.getBooleanQueryParameter("includePending", false) ? android.provider.MediaStore.MATCH_INCLUDE : android.provider.MediaStore.MATCH_DEFAULT);
+                item || uri.getBooleanQueryParameter("includePending", false) ? android.provider.MediaStore.MATCH_INCLUDE : android.provider.MediaStore.MATCH_DEFAULT);
         int trashed = q.getInt(android.provider.MediaStore.QUERY_ARG_MATCH_TRASHED,
-                t.id >= 0 ? android.provider.MediaStore.MATCH_INCLUDE : android.provider.MediaStore.MATCH_DEFAULT);
+                item ? android.provider.MediaStore.MATCH_INCLUDE : android.provider.MediaStore.MATCH_DEFAULT);
         int favorite = q.getInt(android.provider.MediaStore.QUERY_ARG_MATCH_FAVORITE, android.provider.MediaStore.MATCH_DEFAULT);
         switch (pending) {
-        case android.provider.MediaStore.MATCH_EXCLUDE: w.append(" AND is_pending = 0"); break;
         case android.provider.MediaStore.MATCH_ONLY: w.append(" AND is_pending = 1"); break;
         case android.provider.MediaStore.MATCH_INCLUDE: break;
-        default: w.append(" AND (is_pending = 0 OR ").append(own()).append(')');
+        default: w.append(" AND is_pending = 0");
         }
         switch (trashed) {
         case android.provider.MediaStore.MATCH_ONLY: w.append(" AND is_trashed = 1"); break;
@@ -436,11 +500,25 @@ public final class MediaProvider extends ContentProvider {
     private String from(Target t, String where) {
         switch (t.kind) {
         case "audio_albums":
-            return "(SELECT album_id AS _id, album_id, album, artist, artist_id, album_key, COUNT(*) AS numsongs, COUNT(*) AS numsongs_by_artist,"
-                    + " MIN(year) AS minyear, MAX(year) AS maxyear, NULL AS album_art FROM files WHERE " + where + " GROUP BY album_id)";
+            return "(SELECT album_id AS _id, album_id, MIN(album) AS album, artist, artist_id, artist_key, album_key, COUNT(*) AS numsongs, COUNT(*) AS numsongs_by_artist,"
+                    + " MIN(year) AS minyear, MAX(year) AS maxyear, NULL AS album_art FROM files WHERE " + where + " AND is_music = 1 GROUP BY album_id)";
+        case "artist_albums":
+            return "(SELECT album_id AS _id, album_id, MIN(album) AS album, artist, artist_id, artist_key, album_key,"
+                    + " (SELECT COUNT(*) FROM files AS all_of_it WHERE all_of_it.album_id = files.album_id AND all_of_it.media_type = 2 AND all_of_it.is_music = 1"
+                    + " AND all_of_it.is_pending = 0 AND all_of_it.is_trashed = 0) AS numsongs, COUNT(*) AS numsongs_by_artist,"
+                    + " MIN(year) AS minyear, MAX(year) AS maxyear, NULL AS album_art FROM files WHERE " + where + " AND is_music = 1 AND artist_id = " + t.of + " GROUP BY album_id)";
         case "audio_artists":
-            return "(SELECT artist_id AS _id, artist, artist_key, COUNT(DISTINCT album_id) AS number_of_albums, COUNT(*) AS number_of_tracks"
-                    + " FROM files WHERE " + where + " GROUP BY artist_id)";
+            return "(SELECT artist_id AS _id, MIN(artist) AS artist, artist_key, COUNT(DISTINCT album_id) AS number_of_albums, COUNT(*) AS number_of_tracks"
+                    + " FROM files WHERE " + where + " AND is_music = 1 GROUP BY artist_id)";
+        case "audio_genres":
+            return "(SELECT genre_id AS _id, MIN(genre) AS name FROM files WHERE " + where + " AND genre_id IS NOT NULL" + (t.of >= 0 ? " AND _id = " + t.of : "") + " GROUP BY genre_id)";
+        case "genre_members":
+            return "(SELECT " + SHOWN + ", _id AS audio_id FROM files WHERE " + where + (t.of == ALL ? "" : " AND genre_id = " + t.of) + ")";
+        case "audio_playlists":
+            return "(SELECT " + SHOWN + ", title AS name FROM files WHERE " + where + ")";
+        case "playlist_members":
+            return "(SELECT playlist_map._id AS _id, audio_id, playlist_id, play_order" + SHOWN.substring(SHOWN.indexOf(',')) + " FROM playlist_map, files WHERE playlist_id = " + t.of
+                    + " AND files._id = audio_id AND " + where + ")";
         case "images_thumbnails": case "video_thumbnails": {
             String idColumn = t.kind.startsWith("images") ? "image_id" : "video_id";
             String dir = DatabaseUtils.sqlEscapeString(thumbnailDir().getPath() + "/");
@@ -459,16 +537,30 @@ public final class MediaProvider extends ContentProvider {
         }
     }
 
-    private static boolean wantsMeta(String[] projection, String selection, String sort, String group) {
+    /* Whether a query names one of these, or all there are. */
+    private static boolean wants(String[] columns, String[] projection, String selection, String sort, String group) {
         if (projection == null || projection.length == 0) return true;
-        for (String p : projection) if (mentions(p)) return true;
-        return mentions(selection) || mentions(sort) || mentions(group);
+        for (String p : projection) if (mentions(columns, p)) return true;
+        return mentions(columns, selection) || mentions(columns, sort) || mentions(columns, group);
     }
-    private static boolean mentions(String s) {
+    private static boolean mentions(String[] columns, String s) {
         if (s == null) return false;
         String l = s.toLowerCase(Locale.ROOT);
-        for (String c : META_COLUMNS) if (l.contains(c)) return true;
+        for (String c : columns) if (l.contains(c)) return true;
         return false;
+    }
+
+    /* A URI's "filter", which a player searches by: each of its words in the artist, the album or the title, as their keys have them. */
+    private static String containing(Target t, String filter) {
+        String in = t.kind.equals("audio_artists") ? "artist_key" : t.kind.endsWith("_albums") ? "COALESCE(artist_key, '') || COALESCE(album_key, '')"
+                : "COALESCE(artist_key, '') || COALESCE(album_key, '') || COALESCE(title_key, '')";
+        if (t.kind.equals("audio_genres") || t.kind.equals("audio_playlists")) return "";
+        StringBuilder b = new StringBuilder();
+        for (String word : filter.trim().split("\\s+")) {
+            String key = android.provider.MediaStore.Audio.keyFor(word);
+            if (!key.isEmpty()) b.append(" AND ").append(in).append(" LIKE '%").append(key).append("%'");
+        }
+        return b.toString();
     }
 
     private ContentResolver resolver() { return ContextImpl.app().getContentResolver(); }
@@ -479,15 +571,18 @@ public final class MediaProvider extends ContentProvider {
         Target t = target(uri);
         if (t == null) return null;
         if (t.id >= 0 && INTERNAL.equals(t.volume)) return "audio/x-wav";
-        if (t.id >= 0 && media(t)) {
+        if (t.id >= 0 && files(t)) {
             return DatabaseUtils.stringForQuery(db(), "SELECT mime_type FROM files WHERE _id = " + t.id, null);
         }
         switch (t.kind) {
         case "images": return t.id >= 0 ? "vnd.android.cursor.item/image" : "vnd.android.cursor.dir/image";
         case "video": return "vnd.android.cursor.dir/video";
-        case "audio": return "vnd.android.cursor.dir/audio";
-        case "audio_albums": return "vnd.android.cursor.dir/albums";
-        case "audio_artists": return "vnd.android.cursor.dir/artists";
+        case "audio": case "genre_members": case "playlist_members": return "vnd.android.cursor.dir/audio";
+        case "audio_albums": case "artist_albums": return t.id >= 0 ? "vnd.android.cursor.item/album" : "vnd.android.cursor.dir/albums";
+        case "audio_artists": return t.id >= 0 ? "vnd.android.cursor.item/artist" : "vnd.android.cursor.dir/artists";
+        case "audio_genres": return t.id >= 0 ? "vnd.android.cursor.item/genre" : "vnd.android.cursor.dir/genre";
+        case "audio_playlists": return "vnd.android.cursor.dir/playlist";
+        case "cover": return "image/jpeg";
         case "images_thumbnails": case "video_thumbnails": return t.id >= 0 ? "image/jpeg" : "vnd.android.cursor.dir/image";
         default: return "vnd.android.cursor.dir/file";
         }
@@ -540,7 +635,7 @@ public final class MediaProvider extends ContentProvider {
             base = new Target();
             base.kind = t.kind.startsWith("images") ? "images" : "video";
             base.id = t.id;
-        } else if (!media(t)) {
+        } else if (!files(t)) {
             throw new FileNotFoundException("No item at " + uri);
         }
         ArrayList<Row> l = rows(base, null, null, false);
@@ -555,6 +650,10 @@ public final class MediaProvider extends ContentProvider {
         if (t != null && INTERNAL.equals(t.volume)) {
             if (mode != null && !mode.equals("r")) throw new FileNotFoundException("The phone's own sounds can only be read: " + uri);
             return Sounds.open(t.id);
+        }
+        if (t != null && t.kind.equals("cover")) {
+            if (mode != null && !mode.equals("r")) throw new FileNotFoundException("An album's cover can only be read: " + uri);
+            return ParcelFileDescriptor.open(cover(t, MINI), ParcelFileDescriptor.MODE_READ_ONLY);
         }
         Row r = item(uri);
         if (t.kind.endsWith("_thumbnails")) return ParcelFileDescriptor.open(thumbnail(r, MINI), ParcelFileDescriptor.MODE_READ_ONLY);
@@ -581,18 +680,22 @@ public final class MediaProvider extends ContentProvider {
 
     @Override public AssetFileDescriptor openTypedAssetFile(Uri uri, String mimeFilter, Bundle opts) throws FileNotFoundException {
         Object size = opts != null ? opts.get(ContentResolver.EXTRA_SIZE) : null;
-        if (size != null) {
-            Row r = item(uri);
-            if (r.mediaType == MediaFiles.IMAGE || r.mediaType == MediaFiles.VIDEO) {
-                int w = 0, h = 0;
-                if (size instanceof android.graphics.Point) { w = ((android.graphics.Point) size).x; h = ((android.graphics.Point) size).y; }
-                else if (size instanceof android.util.Size) { w = ((android.util.Size) size).getWidth(); h = ((android.util.Size) size).getHeight(); }
-                File th = thumbnail(r, Math.max(w, h) > 512 ? FULL : MINI);
-                return new AssetFileDescriptor(ParcelFileDescriptor.open(th, ParcelFileDescriptor.MODE_READ_ONLY), 0, th.length());
-            }
-            throw new FileNotFoundException("No thumbnail of " + uri + " (" + r.mime + ")");
-        }
         Target t = target(uri);
+        if (size != null) {
+            int w = 0, h = 0;
+            if (size instanceof android.graphics.Point) { w = ((android.graphics.Point) size).x; h = ((android.graphics.Point) size).y; }
+            else if (size instanceof android.util.Size) { w = ((android.util.Size) size).getWidth(); h = ((android.util.Size) size).getHeight(); }
+            final int kind = Math.max(w, h) > 512 ? FULL : MINI;
+            File th;
+            if (t != null && t.ours && (t.kind.equals("cover") || t.kind.equals("audio_albums"))) th = cover(t, kind);
+            else {
+                Row r = item(uri);
+                if (r.mediaType != MediaFiles.IMAGE && r.mediaType != MediaFiles.VIDEO && r.mediaType != MediaFiles.AUDIO) throw new FileNotFoundException("No thumbnail of " + uri + " (" + r.mime + ")");
+                th = thumbnail(r, kind);
+            }
+            return new AssetFileDescriptor(ParcelFileDescriptor.open(th, ParcelFileDescriptor.MODE_READ_ONLY), 0, th.length());
+        }
+        if (t != null && t.kind.equals("cover")) return openAssetFile(uri, "r");
         if (t != null && INTERNAL.equals(t.volume)) return openAssetFile(uri, "r");
         Row r = item(uri);
         if (mimeFilter != null && !matches(mimeFilter, r.mime)) throw new FileNotFoundException("Can't open " + uri + " as type " + mimeFilter);
@@ -608,6 +711,43 @@ public final class MediaProvider extends ContentProvider {
     // ------------------------------------------------------------------------------------------------------- thumbnails
 
     private static final Object sThumbnailing = new Object();
+    /* The sounds that were found to have no picture, by what its file would be called: a list of songs asks for it again and again. */
+    private static final HashSet<String> sBare = new HashSet<>();
+
+    /** The cover of an album (its id the target's) or of one sound: a picture's file, a JPEG but for one the app gave it itself. */
+    private File cover(Target t, int kind) throws FileNotFoundException {
+        if (!t.ours) throw new FileNotFoundException("No cover on the volume " + t.volume);
+        ArrayList<Row> l = new ArrayList<>();
+        String which = " AND _id = " + t.of;
+        if (t.of < 0) {
+            try (Cursor c = db().rawQuery("SELECT _data FROM covers WHERE album_id = " + t.id, null)) {
+                if (c.moveToFirst() && c.getString(0) != null && new File(c.getString(0)).isFile()) return new File(c.getString(0));
+            }
+            readSongs();
+            which = " AND album_id = " + t.id;
+        }
+        try (Cursor c = db().rawQuery("SELECT " + ROW + " FROM files WHERE media_type = 2 AND is_pending = 0 AND is_trashed = 0 AND " + visible() + which + " ORDER BY track, _id LIMIT 8", null)) {
+            while (c.moveToNext()) l.add(row(c));
+        }
+        FileNotFoundException none = new FileNotFoundException("No media for " + (t.of < 0 ? "album " + t.id : "sound " + t.of));
+        for (Row r : l) {
+            try { return thumbnail(r, kind); } catch (FileNotFoundException e) { none = e; }
+        }
+        throw none;
+    }
+
+    /* MediaStore.Audio.Thumbnails: a cover's row, of the album or the sound asked for, made as it is asked for. */
+    private Cursor covers(Target t, Uri uri, String[] projection) {
+        MatrixCursor c = new MatrixCursor(projection != null ? projection : new String[] { "_id", "album_id", "_data" });
+        c.setNotificationUri(resolver(), uri);
+        if (t.id < 0 && t.of < 0) return c;
+        try {
+            String path = cover(t, MINI).getPath();
+            MatrixCursor.RowBuilder row = c.newRow();
+            for (String column : c.getColumnNames()) row.add(column.equals("_data") ? path : column.equals("_id") || column.equals("album_id") ? (Object) (t.of < 0 ? t.id : t.of) : null);
+        } catch (FileNotFoundException e) { /* (none) */ }
+        return c;
+    }
 
     static File thumbnailDir() {
         File d = new File(ContextImpl.app().getCacheDir(), "megler-media");
@@ -619,6 +759,8 @@ public final class MediaProvider extends ContentProvider {
     File thumbnail(Row r, int kind) throws FileNotFoundException {
         File f = new File(thumbnailDir(), r.id + "-" + kind + "-" + r.mtime + ".jpg");
         if (f.length() > 0) return f;
+        final boolean sound = r.mediaType == MediaFiles.AUDIO;
+        if (sound) synchronized (sBare) { if (sBare.contains(r.id + "-" + r.mtime)) throw new FileNotFoundException("No album art found of " + r.path); }
         // One at a time: a photo of 13 megapixels is read whole to be decoded, and a phone has 1 GB.
         synchronized (sThumbnailing) {
             if (f.length() > 0) return f;
@@ -628,12 +770,14 @@ public final class MediaProvider extends ContentProvider {
                 // Windows' own picture first, where the file is in one of the phone's folders: for a video always (there is
                 // no other way to its frame here), for a photo of more than WINDOWS_PHOTO_BYTES (out of Windows' cache, which
                 // the Photos app has filled, sooner than a decode of megabytes of JPEG on a Lumia).
-                if (r.mediaType == MediaFiles.VIDEO || r.size > WINDOWS_PHOTO_BYTES) b = windowsThumbnail(r, kind == MICRO ? 256 : box.getWidth());
+                if (r.mediaType == MediaFiles.VIDEO || !sound && r.size > WINDOWS_PHOTO_BYTES) b = windowsThumbnail(r, kind == MICRO ? 256 : box.getWidth());
                 // Else, and where Windows has none or the file is in none of the phone's folders, decoded here.
+                if (b == null && sound) b = android.media.ThumbnailUtils.createAudioThumbnail(new File(r.path), box, null);
                 if (b == null) b = r.mediaType == MediaFiles.VIDEO ? android.media.ThumbnailUtils.createVideoThumbnail(new File(r.path), box, null)
                                                                   : android.media.ThumbnailUtils.createImageThumbnail(new File(r.path), box, null);
                 if (b != null && kind == MICRO) b = android.media.ThumbnailUtils.extractThumbnail(b, 96, 96, android.media.ThumbnailUtils.OPTIONS_RECYCLE_INPUT);
             } catch (IOException | RuntimeException e) {
+                if (sound) synchronized (sBare) { sBare.add(r.id + "-" + r.mtime); }
                 throw new FileNotFoundException("No thumbnail of " + r.path + ": " + e);
             }
             if (b == null) throw new FileNotFoundException("No thumbnail of " + r.path);
@@ -756,7 +900,22 @@ public final class MediaProvider extends ContentProvider {
     }
 
     /* A row's headers read and written into it (unless the file changed meanwhile). */
-    private void readMeta(Row r) {
+    private void readMeta(Row r) { if (r.mediaType == MediaFiles.PLAYLIST) readPlaylist(r); else readMeta(java.util.Collections.singletonList(r)); }
+    /* Those of several, and then all written at once: each writing by itself waits for the phone's memory. */
+    private void readMeta(java.util.List<Row> l) {
+        ContentValues[] v = new ContentValues[l.size()];
+        for (int i = 0; i < v.length; i++) v[i] = metaOf(l.get(i));
+        SQLiteDatabase d = db();
+        d.beginTransaction();
+        try {
+            for (int i = 0; i < v.length; i++)
+                d.update("files", v[i], "_id = ? AND megler_mtime = ?", new String[] { Long.toString(l.get(i).id), Long.toString(l.get(i).mtime) });
+            d.setTransactionSuccessful();
+        } finally {
+            d.endTransaction();
+        }
+    }
+    private static ContentValues metaOf(Row r) {
         MediaFiles.Meta m = MediaFiles.read(new File(r.path), r.mime, r.mtime);
         ContentValues v = new ContentValues();
         v.put("megler_meta", 1);
@@ -768,7 +927,99 @@ public final class MediaProvider extends ContentProvider {
             if (m.dateTaken > 0) v.put("datetaken", m.dateTaken);
         }
         if (r.mediaType == MediaFiles.VIDEO || r.mediaType == MediaFiles.AUDIO) v.put("duration", m.duration);
-        db().update("files", v, "_id = ? AND megler_mtime = ?", new String[] { Long.toString(r.id), Long.toString(r.mtime) });
+        if (r.mediaType == MediaFiles.AUDIO && m.song != null) song(v, r.path, m.song);
+        return v;
+    }
+
+    /* What a sound's tags say, as Android's scanner takes them (ModernMediaScanner.scanItemAudio): no title is its file's name, no artist its
+       album's artist or nobody known, no album its folder's name; a song's number has its disc's before it, 2003 for the third of the second. */
+    private static void song(ContentValues v, String path, megler.media.Songs.Song s) {
+        final megler.media.Tags t = s.tags;
+        final File f = new File(path);
+        final String name = f.getName(), title = t.get(megler.media.Tags.TITLE), artist = t.get(megler.media.Tags.ARTIST), of = t.get(megler.media.Tags.ALBUM_ARTIST), album = t.get(megler.media.Tags.ALBUM);
+        v.put("title", title != null ? title : name.lastIndexOf('.') > 0 ? name.substring(0, name.lastIndexOf('.')) : name);
+        v.put("artist", artist != null ? artist : of != null ? of : android.provider.MediaStore.UNKNOWN_STRING);
+        v.put("album", album != null ? album : f.getParentFile().getName());
+        v.put("album_artist", of);
+        v.put("composer", t.get(megler.media.Tags.COMPOSER));
+        v.put("writer", t.get(megler.media.Tags.WRITER));
+        v.put("author", t.get(megler.media.Tags.AUTHOR));
+        v.put("genre", t.get(megler.media.Tags.GENRE));
+        v.put("year", year(t.get(megler.media.Tags.YEAR) != null ? t.get(megler.media.Tags.YEAR) : t.get(megler.media.Tags.DATE)));
+        final Integer disc = first(t.get(megler.media.Tags.DISC)), track = first(t.get(megler.media.Tags.CD_TRACK));
+        v.put("track", disc != null && track != null ? (Integer) (disc * 1000 + track) : track);
+        v.put("disc_number", t.get(megler.media.Tags.DISC));
+        v.put("cd_track_number", t.get(megler.media.Tags.CD_TRACK));
+        v.put("compilation", first(t.get(megler.media.Tags.COMPILATION)));
+        v.put("bitrate", s.bitrate > 0 ? s.bitrate : null);
+        v.put("samplerate", s.rate > 0 ? s.rate : null);
+        v.put("bits_per_sample", s.bits > 0 ? s.bits : null);
+        keys(v, path, of);
+    }
+    /* "3" of "3/12"; null where no number stands. */
+    private static Integer first(String s) {
+        if (s == null) return null;
+        int n = 0;
+        while (n < s.length() && n < 6 && s.charAt(n) >= '0' && s.charAt(n) <= '9') n++;
+        return n == 0 ? null : (Integer) Integer.parseInt(s.substring(0, n));
+    }
+    /* The first four digits that stand together. */
+    private static Integer year(String s) {
+        for (int i = 0, n = 0; s != null && i < s.length(); i++) {
+            n = s.charAt(i) >= '0' && s.charAt(i) <= '9' ? n + 1 : 0;
+            if (n == 4) return Integer.parseInt(s.substring(i - 3, i + 1));
+        }
+        return null;
+    }
+
+    /* The keys of a sound's names, by which they are sorted and told apart, and the ids made of them (MediaProvider.computeAudioKeyValues): one
+       artist however it is written, and an album one for its artist or, where none is said, for its folder. */
+    private static void keys(ContentValues v, String path, String albumArtist) {
+        key(v, "title", "title_key", null, 0);
+        key(v, "artist", "artist_key", "artist_id", 0);
+        key(v, "genre", "genre_key", "genre_id", 0);
+        key(v, "album", "album_key", "album_id", albumArtist != null && !albumArtist.isEmpty() ? albumArtist.hashCode() : key(path.substring(0, Math.max(0, path.lastIndexOf('/')))).hashCode());
+    }
+    private static void key(ContentValues v, String of, String keyName, String idName, int more) {
+        if (!v.containsKey(of)) return;
+        final String said = v.getAsString(of), key = said == null || said.isEmpty() ? null : android.provider.MediaStore.Audio.keyFor(said);
+        v.put(keyName, key);
+        if (idName == null) return;
+        // (Not Android's own number, which no one knows, but like it never negative -- and small enough for an app that keeps it as an int.)
+        long h = 0xcbf29ce484222325L;
+        if (key != null) for (char c : (key + more).toCharArray()) h = (h ^ c) * 0x100000001b3L;
+        v.put(idName, key == null ? null : (Long) Math.max(1, (h ^ h >>> 32) & 0x7fffffffL));
+    }
+
+    /* The rows of some media types that no one has looked into yet, the newest first. */
+    private ArrayList<Row> unread(String types, int most) {
+        ArrayList<Row> l = new ArrayList<>();
+        try (Cursor c = db().rawQuery("SELECT " + ROW + " FROM files WHERE megler_meta = 0 AND media_type IN (" + types + ") ORDER BY date_modified DESC LIMIT " + most, null)) {
+            while (c.moveToNext()) l.add(row(c));
+        }
+        return l;
+    }
+
+    /* Held by who reads the tags of the sounds, a few at a time. */
+    private final java.util.concurrent.locks.ReentrantLock mReading = new java.util.concurrent.locks.ReentrantLock();
+
+    /* The tags of every sound that has not had them read, before a query about sounds is answered: which are an artist's is not known sooner. What
+       takes longer than such a query may wait is read on the provider's thread, and the collections told. */
+    private void readSongs() {
+        final long start = SystemClock.uptimeMillis(), until = start + (android.os.Looper.myLooper() == android.os.Looper.getMainLooper() ? META_BUDGET_MS : SONGS_BUDGET_MS);
+        int n = 0;
+        boolean left = false;
+        try { left = !mReading.tryLock(until - start, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); left = true; }
+        if (!left) try {
+            for (ArrayList<Row> l; !(l = unread("2", 16)).isEmpty(); n += l.size()) {
+                if (left = SystemClock.uptimeMillis() > until) break;
+                readMeta(l);
+            }
+        } finally {
+            mReading.unlock();
+        }
+        if (left) fillLater();
+        if (n > 0) Log.i(TAG, "media: the tags of " + n + " sounds read in " + (SystemClock.uptimeMillis() - start) + " ms" + (left ? ", the others later" : ""));
     }
 
     private volatile boolean mFilling;
@@ -784,16 +1035,17 @@ public final class MediaProvider extends ContentProvider {
             int n = 0;
             try {
                 for (;;) {
-                    ArrayList<Row> l = new ArrayList<>();
-                    try (Cursor c = db().rawQuery("SELECT " + ROW + " FROM files WHERE megler_meta = 0 AND media_type IN (1, 2, 3) ORDER BY date_modified DESC LIMIT 32", null)) {
-                        while (c.moveToNext()) l.add(row(c));
+                    ArrayList<Row> l;
+                    mReading.lock();
+                    try {
+                        l = unread("1, 2, 3", 16);
+                        if (!l.isEmpty()) readMeta(l);
+                    } finally {
+                        mReading.unlock();
                     }
                     if (l.isEmpty()) break;
-                    for (Row r : l) {
-                        readMeta(r);
-                        types.add(r.mediaType);
-                        n++;
-                    }
+                    for (Row r : l) types.add(r.mediaType);
+                    n += l.size();
                     if (SystemClock.uptimeMillis() - told > 5000) {
                         told = SystemClock.uptimeMillis();
                         tellCollections(types);
@@ -1139,6 +1391,7 @@ public final class MediaProvider extends ContentProvider {
                     v.put("alias", e.getValue().alias ? 1 : 0);
                     d.insert("folders", null, v);
                 }
+                if (s.types.contains(MediaFiles.AUDIO) || gone > 0) soundsChanged();
                 if (!scanned) setMeta("scanned", "1");
                 saveGeneration();
                 d.setTransactionSuccessful();
@@ -1192,11 +1445,9 @@ public final class MediaProvider extends ContentProvider {
         v.put("generation_modified", g);
         if (type == MediaFiles.AUDIO) {
             String top = rel == null ? "" : rel.split("/")[0].toLowerCase(Locale.ROOT);
-            String album = rel == null || rel.equals("/") ? "" : new File(parent).getName();
             v.put("artist", android.provider.MediaStore.UNKNOWN_STRING);
-            v.put("album", album);
-            v.put("album_id", parent.toLowerCase(Locale.ROOT).hashCode() & 0x7fffffffL);
-            v.put("artist_id", android.provider.MediaStore.UNKNOWN_STRING.hashCode() & 0x7fffffffL);
+            v.put("album", new File(parent).getName());
+            keys(v, path, null);
             v.put("is_ringtone", top.equals("ringtones") ? 1 : 0);
             v.put("is_notification", top.equals("notifications") ? 1 : 0);
             v.put("is_alarm", top.equals("alarms") ? 1 : 0);
@@ -1237,16 +1488,25 @@ public final class MediaProvider extends ContentProvider {
 
     private static final String[] IMAGE_DIRS = { "DCIM", "Pictures" }, VIDEO_DIRS = { "DCIM", "Movies", "Pictures" },
         AUDIO_DIRS = { "Alarms", "Audiobooks", "Music", "Notifications", "Podcasts", "Recordings", "Ringtones" },
-        DOWNLOAD_DIRS = { "Download" }, OTHER_DIRS = { "Download", "Documents" };
+        LIST_DIRS = { "Music", "Movies" }, DOWNLOAD_DIRS = { "Download" }, OTHER_DIRS = { "Download", "Documents" };
 
     @Override public Uri insert(Uri uri, ContentValues values) {
         Target t = target(uri);
-        if (t == null || t.id >= 0 || !media(t)) {
+        if (t != null && t.ours && t.kind.equals("playlist_members") && t.id < 0) return addSongs(t, values);
+        if (t != null && (t.kind.equals("audio_genres") || t.kind.equals("genre_members"))) throw new UnsupportedOperationException("Genres are read-only");
+        if (t == null || t.id >= 0 || !files(t) && !t.kind.equals("cover")) {
             Log.w(TAG, "media: an insert into " + uri + ", which takes none here");
             return null;
         }
         if (!t.ours) throw new UnsupportedOperationException("Writing to " + t.volume + " storage is not supported");
         ContentValues in = values != null ? new ContentValues(values) : new ContentValues();
+        if (t.kind.equals("cover")) {
+            // (A player that found an album's cover itself: a picture's path, kept beside the album's id.)
+            Long album = in.getAsLong("album_id");
+            if (album == null || in.getAsString("_data") == null) return null;
+            db().execSQL("INSERT OR REPLACE INTO covers VALUES (?, ?)", new Object[] { album, in.getAsString("_data") });
+            return ContentUris.withAppendedId(uri, album);
+        }
         Row r;
         synchronized (mScan) {
             String data = in.getAsString("_data");
@@ -1256,6 +1516,7 @@ public final class MediaProvider extends ContentProvider {
         }
         Uri item = t.kind.equals("file") || t.kind.equals("downloads") ? Uri.parse("content://media/" + t.volume + "/" + t.collectionPath + "/" + r.id)
                                                                       : itemUri(t.volume, r.mediaType, r.id);
+        if (r.mediaType == MediaFiles.AUDIO) soundsChanged();
         Log.i(TAG, "media: the app saved " + r.path.substring(Math.min(r.path.length(), ROOT.length() + 1)) + (r.pending ? ", pending," : "") + " as " + item);
         changed(r.id, r.mediaType);
         return item;
@@ -1263,12 +1524,15 @@ public final class MediaProvider extends ContentProvider {
 
     /* A new file in the collection, as Android's provider makes one of DISPLAY_NAME, MIME_TYPE and RELATIVE_PATH. */
     private Row insertNew(Target t, ContentValues in) {
-        String name = in.getAsString("_display_name");
+        final boolean list = t.kind.equals("audio_playlists");
+        String name = list ? in.getAsString("name") : null;
+        if (name == null) name = in.getAsString("_display_name");
         if (name == null || name.trim().isEmpty()) name = in.getAsString("title");
         if (name == null || name.trim().isEmpty()) name = Long.toString(System.currentTimeMillis());
         name = validName(name);
         String mime = in.getAsString("mime_type");
         if (mime == null) mime = MediaFiles.mimeOf(name);
+        if (list && (mime == null || mime.equalsIgnoreCase("audio/mpegurl"))) mime = "audio/x-mpegurl";
         if (mime == null) mime = t.kind.equals("images") ? "image/jpeg" : t.kind.equals("video") ? "video/mp4" : t.kind.equals("audio") ? "audio/mpeg" : "application/octet-stream";
         int type = MediaFiles.mediaTypeOf(mime);
         String family = t.kind.equals("images") ? "image/" : t.kind.equals("video") ? "video/" : t.kind.equals("audio") ? "audio/" : null;
@@ -1276,31 +1540,9 @@ public final class MediaProvider extends ContentProvider {
             throw new IllegalArgumentException("MIME type " + mime + " cannot be inserted into " + Uri.parse("content://media/" + t.volume + "/" + t.collectionPath)
                     + "; expected MIME type under " + family + "*");
         // The extension of the MIME type, where the name has none or one of another type (Android adds it the same way).
-        String ext = MediaFiles.extensionOf(mime), byName = MediaFiles.mimeOf(name);
-        if (ext != null && (byName == null || !sameType(byName, mime))) name = name + "." + ext;
-        String[] allowed = t.kind.equals("images") ? IMAGE_DIRS : t.kind.equals("video") ? VIDEO_DIRS : t.kind.equals("audio") ? AUDIO_DIRS
-                : t.kind.equals("downloads") ? DOWNLOAD_DIRS : type == MediaFiles.IMAGE ? IMAGE_DIRS : type == MediaFiles.VIDEO ? VIDEO_DIRS
-                : type == MediaFiles.AUDIO ? AUDIO_DIRS : OTHER_DIRS;
-        String rel = in.getAsString("relative_path");
-        if (rel == null || rel.trim().isEmpty() || rel.trim().equals("/")) {
-            rel = t.kind.equals("downloads") ? "Download" : type == MediaFiles.IMAGE ? "Pictures" : type == MediaFiles.VIDEO ? "Movies"
-                    : type == MediaFiles.AUDIO ? "Music" : "Download";
-        }
-        ArrayList<String> parts = new ArrayList<>();
-        for (String p : rel.split("/")) {
-            p = p.trim();
-            if (p.isEmpty() || p.equals(".")) continue;
-            if (p.equals("..")) throw new IllegalArgumentException("Invalid path " + rel);
-            parts.add(validName(p));
-        }
-        if (parts.isEmpty()) parts.add(allowed[0]);
-        String topDir = null;
-        for (String a : allowed) if (a.equalsIgnoreCase(parts.get(0))) topDir = a;
-        if (topDir == null)
-            throw new IllegalArgumentException("Primary directory " + parts.get(0) + " not allowed for " + Uri.parse("content://media/" + t.volume + "/" + t.collectionPath)
-                    + "; allowed directories are " + Arrays.toString(allowed));
-        parts.set(0, topDir);
-        File dir = new File(ROOT, String.join("/", parts));
+        if (list && type != MediaFiles.PLAYLIST) throw new IllegalArgumentException("MIME type " + mime + " cannot be inserted into " + Uri.parse("content://media/" + t.volume + "/" + t.collectionPath));
+        name = named(name, mime);
+        File dir = folder(t, type, in.getAsString("relative_path"));
         dir.mkdirs();
         File f = unique(dir, name);
         try {
@@ -1328,6 +1570,39 @@ public final class MediaProvider extends ContentProvider {
         r.owner = Native.packageName();
         r.pending = pending;
         return r;
+    }
+
+    /* A name with the extension of what it is, where it has none or another's: "a.png" of a JPEG is "a.png.jpg", as Android names it. */
+    private static String named(String name, String mime) {
+        String ext = MediaFiles.extensionOf(mime), byName = MediaFiles.mimeOf(name);
+        return ext != null && (byName == null || !sameType(byName, mime)) ? name + "." + ext : name;
+    }
+
+    /* The folder a RELATIVE_PATH names for a file of a collection, the collection's own for none; an IllegalArgumentException, as Android's, for one
+       that is no place for such a file, or none at all. */
+    private static File folder(Target t, int type, String rel) {
+        String[] allowed = t.kind.equals("images") ? IMAGE_DIRS : t.kind.equals("video") ? VIDEO_DIRS : t.kind.equals("audio") ? AUDIO_DIRS
+                : t.kind.equals("audio_playlists") ? LIST_DIRS : t.kind.equals("downloads") ? DOWNLOAD_DIRS : type == MediaFiles.IMAGE ? IMAGE_DIRS : type == MediaFiles.VIDEO ? VIDEO_DIRS
+                : type == MediaFiles.AUDIO ? AUDIO_DIRS : OTHER_DIRS;
+        if (rel == null || rel.trim().isEmpty() || rel.trim().equals("/")) {
+            rel = t.kind.equals("downloads") ? "Download" : type == MediaFiles.IMAGE ? "Pictures" : type == MediaFiles.VIDEO ? "Movies"
+                    : type == MediaFiles.AUDIO || type == MediaFiles.PLAYLIST ? "Music" : "Download";
+        }
+        ArrayList<String> parts = new ArrayList<>();
+        for (String p : rel.split("/")) {
+            p = p.trim();
+            if (p.isEmpty() || p.equals(".")) continue;
+            if (p.equals("..")) throw new IllegalArgumentException("Invalid path " + rel);
+            parts.add(validName(p));
+        }
+        if (parts.isEmpty()) parts.add(allowed[0]);
+        String topDir = null;
+        for (String a : allowed) if (a.equalsIgnoreCase(parts.get(0))) topDir = a;
+        if (topDir == null)
+            throw new IllegalArgumentException("Primary directory " + parts.get(0) + " not allowed for " + Uri.parse("content://media/" + t.volume + "/" + t.collectionPath)
+                    + "; allowed directories are " + Arrays.toString(allowed));
+        parts.set(0, topDir);
+        return new File(ROOT, String.join("/", parts));
     }
 
     /* An insert that names its file (_data), as an app did before Android 10 for a file it wrote itself: that file indexed,
@@ -1375,7 +1650,9 @@ public final class MediaProvider extends ContentProvider {
         "download_uri", "referer_uri", "latitude", "longitude", "isprivate", "tags", "category", "language", "author", "writer",
         "width", "height", "duration", "document_id", "instance_id", "original_document_id"));
     private static void copyAllowed(ContentValues in, ContentValues out) {
-        for (String k : in.keySet()) if (SETTABLE.contains(k)) putValue(out, k, in.get(k));
+        // (Where a picture was taken is in it, and nowhere else since Android 10.)
+        for (String k : in.keySet()) if (SETTABLE.contains(k)) putValue(out, k, k.equals("latitude") || k.equals("longitude") ? null : in.get(k));
+        if (out.containsKey("artist_key")) keys(out, out.getAsString("_data"), out.getAsString("album_artist"));
     }
     private static void putValue(ContentValues v, String k, Object o) {
         if (o == null) v.putNull(k);
@@ -1429,11 +1706,12 @@ public final class MediaProvider extends ContentProvider {
 
     @Override public int update(Uri uri, ContentValues values, String selection, String[] args) {
         Target t = target(uri);
-        if (t == null || !t.ours || !media(t) || values == null) return 0;
+        if (t != null && t.ours && t.kind.equals("playlist_members") && values != null) return changeSongs(t, uri, values, selection, args);
+        if (t == null || !t.ours || !files(t) || values == null) return 0;
         int n = 0;
         synchronized (mScan) {
             for (Row r : rows(t, selection, args, true)) {
-                if (updateRow(r, values)) n++;
+                if (updateRow(t, r, values)) n++;
             }
             saveGeneration();
         }
@@ -1444,19 +1722,25 @@ public final class MediaProvider extends ContentProvider {
                 extras != null ? extras.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS) : null);
     }
 
-    private boolean updateRow(Row r, ContentValues values) {
+    private boolean updateRow(Target t, Row r, ContentValues values) {
         ContentValues v = new ContentValues();
         copyAllowed(values, v);
+        // (What kind of file it is, which an app may say too: a film of sound alone is a sound.)
+        if (values.getAsString("mime_type") != null) {
+            v.put("mime_type", values.getAsString("mime_type"));
+            v.put("media_type", MediaFiles.mediaTypeOf(values.getAsString("mime_type")));
+        }
+        if (values.getAsInteger("media_type") != null) v.put("media_type", values.getAsInteger("media_type"));
+        if (r.mediaType == MediaFiles.AUDIO && (v.containsKey("title") || v.containsKey("artist") || v.containsKey("album") || v.containsKey("genre") || v.containsKey("album_artist")))
+            keys(v, r.path, v.containsKey("album_artist") ? v.getAsString("album_artist") : DatabaseUtils.stringForQuery(db(), "SELECT album_artist FROM files WHERE _id = " + r.id, null));
         File f = new File(r.path);
-        // A new name or folder moves the file, as Android's provider does for DISPLAY_NAME and RELATIVE_PATH.
+        // A new name or folder moves the file, as Android's provider does for DISPLAY_NAME and RELATIVE_PATH (a playlist's NAME is its file's).
         String name = values.getAsString("_display_name"), rel = values.getAsString("relative_path");
+        if (name == null && t.kind.equals("audio_playlists")) name = values.getAsString("name");
+        final boolean placed = values.containsKey("_display_name") || values.containsKey("relative_path");
         if (name != null || rel != null) {
-            File dir = f.getParentFile();
-            if (rel != null) {
-                String r2 = rel.replaceAll("^/+", "");
-                dir = new File(ROOT, r2);
-            }
-            File to = new File(dir, name != null ? validName(name) : f.getName());
+            File dir = rel != null ? folder(t, r.mediaType, rel) : f.getParentFile();
+            File to = new File(dir, name != null ? named(validName(name), r.mime) : f.getName());
             if (!to.getPath().equalsIgnoreCase(f.getPath())) {
                 dir.mkdirs();
                 to = unique(dir, to.getName());
@@ -1490,15 +1774,17 @@ public final class MediaProvider extends ContentProvider {
                     putValue(v, k, d.get(k));
             }
         }
-        if (v.size() == 0) return true;
+        // (Nothing of it an app may set: no row was changed.)
+        if (v.size() == 0) return placed;
         v.put("generation_modified", nextGeneration());
         if (!v.containsKey("date_modified") && (v.containsKey("_data") || v.containsKey("is_pending"))) v.put("date_modified", System.currentTimeMillis() / 1000);
         db().update("files", v, "_id = " + r.id, null);
-        if (Integer.valueOf(0).equals(pending) || v.containsKey("_data")) {
+        if (Integer.valueOf(0).equals(pending) || v.containsKey("_data") || v.containsKey("media_type")) {
             forgetThumbnails(r.id);
             Row now = rowById(r.id);
             if (now != null) readMeta(now);
         }
+        if (v.getAsInteger("media_type") != null && v.getAsInteger("media_type") != r.mediaType) changed(r.id, v.getAsInteger("media_type"));
         changed(r.id, r.mediaType);
         return true;
     }
@@ -1517,7 +1803,9 @@ public final class MediaProvider extends ContentProvider {
 
     @Override public int delete(Uri uri, String selection, String[] args) {
         Target t = target(uri);
-        if (t == null || !t.ours || !media(t)) return 0;
+        if (t != null && t.ours && t.kind.equals("playlist_members")) return removeSongs(t, selection, args);
+        if (t != null && t.kind.equals("cover") && t.id >= 0) return db().delete("covers", "album_id = " + t.id, null);
+        if (t == null || !t.ours || !files(t)) return 0;
         int n = 0;
         synchronized (mScan) {
             for (Row r : rows(t, selection, args, true)) {
@@ -1527,6 +1815,7 @@ public final class MediaProvider extends ContentProvider {
                     continue;
                 }
                 db().delete("files", "_id = " + r.id, null);
+                if (r.mediaType == MediaFiles.AUDIO || r.mediaType == MediaFiles.PLAYLIST) db().delete("playlist_map", "audio_id = " + r.id + " OR playlist_id = " + r.id, null);
                 nextGeneration();
                 forgetThumbnails(r.id);
                 changed(r.id, r.mediaType);
@@ -1559,6 +1848,157 @@ public final class MediaProvider extends ContentProvider {
         Row now = rowById(id);
         if (now != null) readMeta(now);
         changed(id, r.mediaType);
+    }
+
+    // -------------------------------------------------------------------------------------------------------- playlists
+
+    /* The sounds there are have changed, and with them what a playlist's file names: each is read again when it is asked for. */
+    private void soundsChanged() { db().execSQL("UPDATE files SET megler_meta = 0 WHERE media_type = 4"); }
+
+    private void readPlaylists() { synchronized (mScan) { for (Row r : unread("4", 1000)) readPlaylist(r); } }
+
+    /* A playlist's songs out of its file: each by its path from the file's folder, or else, as Android does, by its name where one sound alone has it
+       (which is what finds those of a Windows playlist, whose paths are Windows'). One that is not there keeps its place in the file and has no row. */
+    private void readPlaylist(Row list) {
+        ArrayList<String> names;
+        try { names = Playlists.read(new File(list.path)); } catch (IOException e) {
+            Log.w(TAG, "media: the playlist " + list.path + " could not be read: " + e);
+            names = new ArrayList<>();
+        }
+        final String folder = new File(list.path).getParent();
+        SQLiteDatabase d = db();
+        d.beginTransaction();
+        try {
+            d.delete("playlist_map", "playlist_id = " + list.id, null);
+            for (int i = 0; i < names.size(); i++) {
+                final String n = names.get(i), path = canonical(n.startsWith("/") ? n : folder + "/" + n);
+                long id = DatabaseUtils.longForQuery(d, "SELECT COALESCE(MAX(_id), -1) FROM files WHERE media_type = 2 AND _data = ?", new String[] { path });
+                if (id < 0) id = DatabaseUtils.longForQuery(d, "SELECT CASE COUNT(*) WHEN 1 THEN MAX(_id) ELSE -1 END FROM files WHERE media_type = 2 AND _display_name = ? COLLATE NOCASE",
+                                                            new String[] { n.substring(n.lastIndexOf('/') + 1) });
+                if (id < 0) continue;
+                ContentValues v = new ContentValues();
+                v.put("audio_id", id);
+                v.put("playlist_id", list.id);
+                v.put("play_order", i + 1);
+                d.insert("playlist_map", null, v);
+            }
+            d.execSQL("UPDATE files SET megler_meta = 1 WHERE _id = " + list.id);
+            d.setTransactionSuccessful();
+        } finally {
+            d.endTransaction();
+        }
+    }
+
+    /* The playlist whose songs a URI names, to be written into; an exception for one there is not or that is not the app's to change. */
+    private Row list(Target t) {
+        Target of = new Target();
+        of.kind = "audio_playlists";
+        of.id = t.of;
+        ArrayList<Row> l = rows(of, null, null, false);
+        if (l.isEmpty()) throw new IllegalArgumentException("No playlist " + t.of);
+        Row r = l.get(0);
+        if (!r.own() && !legacyWrite()) throw new SecurityException(Native.packageName() + " has no access to the playlist " + t.of);
+        if (!Playlists.writable(new File(r.path))) throw new UnsupportedOperationException("A playlist of this kind can only be read: " + r.path);
+        return r;
+    }
+    private static ArrayList<String> namesOf(Row list) {
+        try { return Playlists.read(new File(list.path)); } catch (IOException e) { throw new IllegalStateException("Failed to update playlist: " + e.getMessage(), e); }
+    }
+    /* A playlist's file written, and its songs read out of it again; its row says the file's new size and time, so that the next look at the storage finds nothing new. */
+    private void save(Target t, Row list, ArrayList<String> names) {
+        File f = new File(list.path);
+        try { Playlists.write(f, names); } catch (IOException e) { throw new IllegalStateException("Failed to update playlist: " + e.getMessage(), e); }
+        ContentValues v = new ContentValues();
+        v.put("_size", f.length());
+        v.put("date_modified", seconds(f) / 1000);
+        v.put("megler_mtime", seconds(f));
+        v.put("generation_modified", nextGeneration());
+        db().update("files", v, "_id = " + list.id, null);
+        saveGeneration();
+        readPlaylist(list);
+        changed(list.id, MediaFiles.PLAYLIST);
+        LinkedHashSet<Uri> songs = new LinkedHashSet<>();
+        for (String volume : new String[] { EXTERNAL, PRIMARY }) songs.add(Uri.parse("content://media/" + volume + "/" + t.collectionPath));
+        tell(songs);
+    }
+    private int put(ArrayList<String> names, Row list, ContentValues v) {
+        final Long audio = v.getAsLong("audio_id");
+        final Integer order = v.getAsInteger("play_order");
+        final Row song = audio != null ? rowById(audio) : null;
+        if (song == null || song.mediaType != MediaFiles.AUDIO) throw new IllegalArgumentException("No sound " + audio);
+        final int at = order == null ? names.size() : Math.max(0, Math.min(names.size(), order - 1));
+        names.add(at, Playlists.from(new File(list.path).getParentFile(), song.path));
+        return at;
+    }
+    private Uri addSongs(Target t, ContentValues... in) {
+        synchronized (mScan) {
+            Row list = list(t);
+            ArrayList<String> names = namesOf(list);
+            int last = -1;
+            for (ContentValues v : in) last = put(names, list, v);
+            save(t, list, names);
+            return ContentUris.withAppendedId(Uri.parse("content://media/" + t.volume + "/" + t.collectionPath),
+                    DatabaseUtils.longForQuery(db(), "SELECT COALESCE(MAX(_id), 0) FROM playlist_map WHERE playlist_id = " + t.of + " AND play_order = " + (last + 1), null));
+        }
+    }
+    @Override public int bulkInsert(Uri uri, ContentValues[] values) {
+        Target t = target(uri);
+        if (t == null || !t.ours || !t.kind.equals("playlist_members") || t.id >= 0) return super.bulkInsert(uri, values);
+        if (values.length > 0) addSongs(t, values);
+        return values.length;
+    }
+    /* The places in the file of the songs a query of them finds, from the last to the first. */
+    private ArrayList<Integer> places(Target t, String selection, String[] args) {
+        ArrayList<Integer> l = new ArrayList<>();
+        readPlaylists();
+        StringBuilder b = new StringBuilder("SELECT play_order FROM ").append(from(t, "1")).append(" WHERE 1");
+        if (t.id >= 0) b.append(" AND _id = ").append(t.id);
+        if (selection != null && !selection.trim().isEmpty()) b.append(" AND (").append(selection).append(')');
+        try (Cursor c = db().rawQuery(b.append(" ORDER BY play_order DESC").toString(), args)) { while (c.moveToNext()) l.add(c.getInt(0) - 1); }
+        return l;
+    }
+    private int removeSongs(Target t, String selection, String[] args) {
+        synchronized (mScan) {
+            Row list = list(t);
+            ArrayList<Integer> at = places(t, selection, args);
+            if (at.isEmpty()) return 0;
+            ArrayList<String> names = namesOf(list);
+            for (int i : at) if (i < names.size()) names.remove(i);
+            save(t, list, names);
+            return at.size();
+        }
+    }
+    /* A song given another place (PLAY_ORDER), or another song given its place (AUDIO_ID). With "move", as MediaStore.Audio.Playlists.Members.moveItem asks it,
+       the URI has the place, and both are counted from nought. */
+    private int changeSongs(Target t, Uri uri, ContentValues values, String selection, String[] args) {
+        synchronized (mScan) {
+            Row list = list(t);
+            ArrayList<String> names = namesOf(list);
+            final Integer order = values.getAsInteger("play_order");
+            int from, to;
+            if (uri.getBooleanQueryParameter("move", false)) {
+                if (order == null) return 0;
+                from = (int) t.id;
+                to = order;
+            } else {
+                ArrayList<Integer> at = places(t, selection, args);
+                if (at.isEmpty()) return 0;
+                from = at.get(at.size() - 1);
+                to = order != null ? order - 1 : from;
+            }
+            if (from < 0 || from >= names.size()) return 0;
+            to = Math.max(0, Math.min(names.size() - 1, to));
+            names.add(to, names.remove(from));
+            if (values.getAsLong("audio_id") != null) {
+                names.remove(to);
+                ContentValues v = new ContentValues();
+                v.put("audio_id", values.getAsLong("audio_id"));
+                v.put("play_order", to + 1);
+                put(names, list, v);
+            }
+            save(t, list, names);
+            return 1;
+        }
     }
 
     // ------------------------------------------------------------------------------------------------------- the scanner
@@ -1595,6 +2035,7 @@ public final class MediaProvider extends ContentProvider {
             }
             if (id < 0) {
                 id = db().insert("files", null, describe(p, f.length(), seconds(f), null, System.currentTimeMillis()));
+                soundsChanged();
             } else {
                 ContentValues v = new ContentValues();
                 v.put("_size", f.length());
@@ -1700,7 +2141,8 @@ public final class MediaProvider extends ContentProvider {
             for (int t : types) {
                 if (t == MediaFiles.IMAGE) uris.add(Uri.parse("content://media/" + volume + "/images/media"));
                 else if (t == MediaFiles.VIDEO) uris.add(Uri.parse("content://media/" + volume + "/video/media"));
-                else if (t == MediaFiles.AUDIO) uris.add(Uri.parse("content://media/" + volume + "/audio/media"));
+                else if (t == MediaFiles.AUDIO) for (String of : new String[] { "media", "albums", "artists", "genres", "playlists" }) uris.add(Uri.parse("content://media/" + volume + "/audio/" + of));
+                else if (t == MediaFiles.PLAYLIST) uris.add(Uri.parse("content://media/" + volume + "/audio/playlists"));
             }
             uris.add(Uri.parse("content://media/" + volume + "/file"));
         }

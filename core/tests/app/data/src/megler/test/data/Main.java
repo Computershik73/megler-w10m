@@ -4375,6 +4375,7 @@ public class Main extends Activity {
         step("media-observer", () -> mediaSaid(m, m.observer()));
         step("media-scanner", () -> mediaSaid(m, m.scanner()));
         step("media-delete", () -> mediaSaid(m, m.delete()));
+        step("media-songs", () -> (detail = Songs.all(this)).isEmpty());
     }
 
     private boolean mediaSaid(MediaSteps m, boolean held) {

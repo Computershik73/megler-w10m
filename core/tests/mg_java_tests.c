@@ -6720,7 +6720,7 @@ static int run_data(void)
                                             seen as the storage permission lets it -- the first run only what it saved itself --,
                                             queried with the app's SQL, read, thumbnailed, watched, scanned and deleted. */
                                          "media-save", "media-gated", "media-query", "media-bundle", "media-read", "media-thumbnails",
-                                         "media-observer", "media-scanner", "media-delete",
+                                         "media-observer", "media-scanner", "media-delete", "media-songs",
                                          "permissions", "download",
                                          /* And a folder moved out of a folder of the phone's own, as Files by Google moves one out of DCIM: the
                                             rename refused, each file copied and checked by its AssetFileDescriptor's length. */

@@ -8,8 +8,8 @@
 //  - extractThumbnail: the bitmap scaled to cover the size and its middle cut out, as Android's does.
 //  - createVideoThumbnail: a frame as MediaMetadataRetriever gives it, which is nothing here yet, else Windows' own picture of
 //    the video where it is in one of the phone's folders (megler.MediaFiles.windowsThumbnail); createAudioThumbnail: the
-//    embedded picture as MediaMetadataRetriever gives it. Where there is none: null, or for the forms with a size an
-//    IOException, as Android's says it found none.
+//    embedded picture as MediaMetadataRetriever gives it, else the picture beside it in its folder that is most likely the
+//    album's. Where there is none: null, or for the forms with a size an IOException, as Android's says it found none.
 //
 // Why. The media provider (megler.MediaProvider) makes its thumbnails here, as Android's does; and apps call these
 // themselves -- extractThumbnail to cut a square avatar or preview, which answered null and was drawn as nothing.
@@ -30,11 +30,25 @@ public class ThumbnailUtils {
 
     public static Bitmap createAudioThumbnail(File file, Size size, android.os.CancellationSignal signal) throws IOException {
         Bitmap b = embedded(file, size);
-        if (b == null) throw new IOException("No album art found in " + file);
-        return b;
+        if (b != null) return b;
+        if (signal != null) signal.throwIfCanceled();
+        final File folder = file.getParentFile();
+        // (Not among the downloads, nor in the storage's own folder: a picture there is of something else.)
+        if (folder == null || folder.getName().equals(android.os.Environment.DIRECTORY_DOWNLOADS) || folder.equals(android.os.Environment.getExternalStorageDirectory()))
+            throw new IOException("No album art found in " + file);
+        final String[] names = folder.list();
+        String best = null;
+        int most = 0;
+        if (names != null) for (String n : names) {
+            final String l = n.toLowerCase(java.util.Locale.ROOT);
+            final int score = l.equals("albumart.jpg") ? 5 : !l.endsWith(".jpg") ? l.endsWith(".png") ? 1 : 0 : l.startsWith("albumart") ? 4 : l.contains("albumart") ? 3 : 2;
+            if (score > most) { most = score; best = n; }
+        }
+        if (best == null) throw new IOException("No album art found of " + file);
+        return createImageThumbnail(new File(folder, best), size, signal);
     }
     public static Bitmap createAudioThumbnail(String filePath, int kind) {
-        return embedded(new File(filePath), kindSize(kind));
+        try { return createAudioThumbnail(new File(filePath), kindSize(kind), null); } catch (IOException e) { return null; }
     }
 
     /* The picture a file carries in it (an album's cover), as MediaMetadataRetriever finds it. */
