@@ -395,6 +395,8 @@ MG_HOSTAPI void mg_thread_waits_for(mg_thread *owner);
 MG_HOSTAPI void mg_thread_waits_for_too(mg_thread *t);
 MG_HOSTAPI void mg_thread_waits_over(void);
 MG_HOSTAPI bool mg_thread_can_lend(void);          /* whether the caller's priority is above normal */
+/* What a thread may use of the processor in a period at a priority it was lent, in milliseconds, before it stands where it would without it; 0: no end to it. */
+MG_HOSTAPI void mg_thread_budget_lent(int ms);
 /*
  * The caller stops all other threads of the runtime's, a collector's pause, and lets them go on: above every one of the app's in between, for all of them wait for it. And one it
  * waits for, that runs yet: above them too, till all go on.
@@ -408,6 +410,7 @@ MG_HOSTAPI void mg_thread_before_all(bool begins);
 #define mg_thread_waits_for_too(t) ((void)(t))
 #define mg_thread_waits_over() ((void)0)
 #define mg_thread_can_lend() false
+#define mg_thread_budget_lent(ms) ((void)(ms))
 #define mg_thread_stops_others(begins) ((void)(begins))
 #define mg_thread_before_all(begins) ((void)(begins))
 #define mg_thread_hurry(t) ((void)(t))

@@ -2065,9 +2065,36 @@ void mg_thread_base_behind(void)
  * Android's kernel has no lending of priorities in such a wait either, but shares the processors by weight, and has eight of them. TikTok Lite's UI thread stood 5.7
  * of ten seconds at the monitor of its settings' store, and an app that stands so does not answer a finger (the BlackBerry Leap, two processors, 2026-12-27).
  *
- * The holder runs at the waiter's level, for as long as it is waited for, with no budget to use up; and so does whom the holder waits for itself, four deep. The
- * threads of a level at normal lend nothing: theirs is the holder's own. The locks here are held for some instructions and one call of the kernel's.
+ * The holder runs at the waiter's level for as long as it is waited for; and so does whom the holder waits for itself, four deep. The threads of a level at normal
+ * lend nothing: theirs is the holder's own. The locks here are held for some instructions and one call of the kernel's.
+ *
+ * What is lent has a budget too, the largest there is. Without one, whom the UI thread waits for could keep both processors for good while it waited itself for a
+ * thread of no rank: the UI thread waits for a task in the queue of a pool, every thread of that pool has its priority, and two of them look again and again for
+ * what a third thread is to bring, which never ran. The app stood still until it was closed: the test app `lending` made it so every time, on the Leap, and TikTok
+ * Lite stood so at a swipe (2026-12-30: two threads with 92 and 85 % of a core for a minute, which ones its log does not say, and next to nothing for all others).
+ * The flag lent-budget-<ms>: another budget, 0 none.
  */
+static int g_budget_lent_ms = 70;
+void mg_thread_budget_lent(int ms) { g_budget_lent_ms = ms; }
+
+static void prio_lend(pthread_t t, int level, const mg_thread *of)
+{
+    /* (Where it stands by itself with its own budget used up, or without one.) */
+    const int over = g_budget_ms > 0 ? 1 : 0, own = g_prio_base + (of && of->level > 0 && !of->by_app ? (int)of->level + over : 0);
+    struct sched_param p;
+    memset(&p, 0, sizeof(p));
+    p.sched_priority = g_prio_base + level + over;
+    if (g_budget_ms <= 0 || g_budget_lent_ms <= 0 || g_budget_lent_ms >= g_budget_period_ms || own >= p.sched_priority) {
+        pthread_setschedparam(t, SCHED_RR, &p);
+        return;
+    }
+    p.sched_ss_low_priority = own;
+    p.sched_ss_max_repl = BUDGET_BLOCKS;
+    p.sched_ss_repl_period.tv_nsec = (long)g_budget_period_ms * 1000000;
+    p.sched_ss_init_budget.tv_nsec = (long)g_budget_lent_ms * 1000000;
+    pthread_setschedparam(t, SCHED_SPORADIC, &p);
+}
+
 void mg_thread_waits_for(mg_thread *owner)
 {
     mg_thread *const me = t_current, *t;
@@ -2080,7 +2107,7 @@ void mg_thread_waits_for(mg_thread *owner)
     for (t = owner, n = 0; level > 0 && t && t != me && t->listed && n < 4; t = t->waits_for) {
         if (t->lenders++ == 0 || level > t->lent_level) {
             t->lent_level = level;
-            if (level > t->level || t->by_app) prio_give(t->t, level > t->level ? level : t->level, false);
+            if (level > t->level || t->by_app) prio_lend(t->t, level > t->level ? level : t->level, t);
         }
         me->lent[n++] = t;
     }
@@ -2100,7 +2127,7 @@ void mg_thread_waits_for_too(mg_thread *t)
     if (level > 0 && t->listed && me->nlent < (int)MG_COUNT(me->lent)) {
         if (t->lenders++ == 0 || level > t->lent_level) {
             t->lent_level = level;
-            if (level > t->level || t->by_app) prio_give(t->t, level > t->level ? level : t->level, false);
+            if (level > t->level || t->by_app) prio_lend(t->t, level > t->level ? level : t->level, t);
         }
         me->lent[me->nlent++] = t;
     }
@@ -2137,7 +2164,10 @@ static void prio_above(pthread_t t)
     pthread_setschedparam(t, SCHED_RR, &p);
 }
 
-/* The threads a stop waits for (mg_thread_hurry), under g_lend_lock: lent to, as by one that waits for them, until the stop is over. */
+/*
+ * The threads a stop waits for (mg_thread_hurry), under g_lend_lock: lent to, as by one that waits for them, until the stop is over. With the budget of what is lent: one that
+ * leaves the runtime for native code goes on there while all others stand, and may wait there for one of them.
+ */
 static mg_thread *g_hurried[64];
 static int g_nhurried;
 
@@ -2149,7 +2179,7 @@ void mg_thread_hurry(mg_thread *t)
     if (t->listed && g_nhurried < (int)MG_COUNT(g_hurried)) {
         t->lenders++;
         t->lent_level = 3;
-        prio_above(t->t);
+        prio_lend(t->t, 3, t);
         g_hurried[g_nhurried++] = t;
     }
     pthread_mutex_unlock(&g_lend_lock);
@@ -2188,7 +2218,9 @@ int mg_thread_lift_begin(void)
 {
     const int level = t_current ? (int)t_current->level : 0;
     if (g_prio_off || level > 0 || (t_current && t_current->lenders > 0)) return -1;
-    return prio_give(pthread_self(), 1, false) ? level + 2 : -1;
+    /* (With a budget: a library's own beginnings may wait for a thread they started.) */
+    prio_lend(pthread_self(), 1, t_current);
+    return level + 2;
 }
 
 void mg_thread_lift_end(int was)
