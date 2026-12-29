@@ -6504,6 +6504,7 @@ static void asks_phone(void)
         "mailto:a@megler.example?subject=Own&body=x%20y",
         "mailto:a@megler.example?bcc=b@megler.example",
         "tel:+123456",
+        "tel:+12(34)5%23",
         "tel:",
         "sms:+123,+456?body=hi%20%26%20by",
         "sms:+789?body=old",

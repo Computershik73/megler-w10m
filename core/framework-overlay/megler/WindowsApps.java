@@ -130,6 +130,8 @@ final class WindowsApps {
         final String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
         switch (scheme) {
             case "mailto": return mail(i);
+            /* (A number an app hands to Uri.fromParts has its plus and its spaces written as %2B and %20, which Windows' phone would dial as they stand.) */
+            case "tel": return "tel:" + (u.getSchemeSpecificPart() == null ? "" : Uri.encode(u.getSchemeSpecificPart().replaceAll("\\s+", ""), "+*(),;-./"));
             case "sms": case "smsto": case "mms": case "mmsto": return message(i);
             case "voicemail": return "tel:";
             case "market": return "https://play.google.com/store/apps/" + u.toString().substring(u.toString().startsWith("market://") ? 9 : 7);
@@ -180,7 +182,8 @@ final class WindowsApps {
         final int at = link.indexOf('?');
         if (at >= 0) { query = link.substring(at + 1); link = link.substring(0, at); }
         while (link.startsWith("/")) link = link.substring(1);   // (mailto://a@b.c, which some apps write)
-        final StringBuilder to = new StringBuilder(link), cc = new StringBuilder(), bcc = new StringBuilder(), rest = new StringBuilder();
+        // (Uri.fromParts, by which an app makes such a link of an address, writes its @ as %40.)
+        final StringBuilder to = new StringBuilder(link.replace("%40", "@")), cc = new StringBuilder(), bcc = new StringBuilder(), rest = new StringBuilder();
         String subject = null, body = null;
         for (String p : query.split("&")) {
             final int is = p.indexOf('=');

@@ -22,7 +22,7 @@ import java.util.ArrayList;
 final class AsksPhone {
     private AsksPhone() {}
 
-    static final String TAKEN = "letter com.android.email; its link's own com.android.email; two of a kind com.android.email; call com.android.dialer; dialer com.android.dialer; "
+    static final String TAKEN = "letter com.android.email; its link's own com.android.email; two of a kind com.android.email; call com.android.dialer; a number of an app's com.android.dialer; dialer com.android.dialer; "
         + "message com.android.messaging; as of old com.android.messaging; event com.android.calendar; whole days com.android.calendar; contact com.android.contacts; its rows com.android.contacts; "
         + "search com.android.browser; an address com.android.browser; wi-fi com.android.settings; internet com.android.settings; alarms com.android.deskclock; mail app com.android.email; "
         + "calculator android; sound com.android.soundpicker, not started; nobody's nobody, not started; listeners nobody";
@@ -35,6 +35,7 @@ final class AsksPhone {
             .putExtra(Intent.EXTRA_EMAIL, new String[] { "other@megler.example" }));
         ask(a, s, "two of a kind", new Intent(Intent.ACTION_SENDTO, Uri.fromParts("mailto", "a@megler.example", null)).putExtra(Intent.EXTRA_BCC, new String[] { "b@megler.example" }));
         ask(a, s, "call", new Intent(Intent.ACTION_CALL, Uri.parse("tel:+123456")));
+        ask(a, s, "a number of an app's", new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", "+12 (34) 5#", null)));
         ask(a, s, "dialer", new Intent(Intent.ACTION_DIAL));
         ask(a, s, "message", new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:+123;+456")).putExtra("sms_body", "hi & by"));
         ask(a, s, "as of old", new Intent(Intent.ACTION_VIEW).setType("vnd.android-dir/mms-sms").putExtra("address", "+789").putExtra("sms_body", "old"));
