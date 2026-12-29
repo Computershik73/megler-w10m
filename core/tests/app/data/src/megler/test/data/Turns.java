@@ -137,7 +137,7 @@ final class Turns {
                 @Override public void onScroll(AbsListView v, int first, int count, int all) { been.add(first); }
             });
             list.smoothScrollToPosition(12);
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            still(list, () -> {
                 /* (A row just gone above may still be there, its bottom at the list's top, as on Android.) */
                 /* (And a little of the next one, a fading edge's length.) */
                 is(bad, "a row two screens on: seen whole, at the bottom", "88", String.valueOf(list.getChildAt(12 - list.getFirstVisiblePosition()).getBottom()));
@@ -145,20 +145,37 @@ final class Turns {
                 is(bad, "by way of others", "true", between != null && between < 7 ? "true" : String.valueOf(been));
                 been.clear();
                 list.smoothScrollToPositionFromTop(150, 10);
-                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                still(list, () -> {
                     is(bad, "one far off, its top so far down", "149 -10 10", list.getFirstVisiblePosition() + " " + list.getChildAt(0).getTop() + " " + list.getChildAt(150 - list.getFirstVisiblePosition()).getTop());
                     is(bad, "not by way of all", "true", String.valueOf(been.size() > 3 && been.size() < 60));
                     list.smoothScrollToPosition(170, 152);
-                    new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    still(list, () -> {
                         is(bad, "no further than another stays in sight", "12", String.valueOf(list.getChildAt(152 - list.getFirstVisiblePosition()).getTop()));
                         is(bad, "the children's turns heard", "start end ", heard);
                         is(bad, "to the end of the last", "true", String.valueOf(at[1] - at[0] >= 390));
                         d.dismiss();
                         Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
                         Bars.start(a);
-                    }, 1500);
-                }, 2500);
-            }, 2000);
+                    });
+                });
+            });
         });
+    }
+
+    /* Once the list has stood still for a second, and 30 at the most: how long a smooth scroll takes is the machine's to say. (After fixed times, on a PC that was busy, the row
+       asked about was not there yet, and the whole app ended.) */
+    private static void still(final ListView list, final Runnable then) {
+        final Handler h = new Handler(Looper.getMainLooper());
+        final int[] was = { -1, 0, 0, 0 };
+        h.postDelayed(new Runnable() {
+            @Override public void run() {
+                final int first = list.getFirstVisiblePosition(), top = list.getChildCount() > 0 ? list.getChildAt(0).getTop() : 0;
+                was[2] = first == was[0] && top == was[1] ? was[2] + 1 : 0;
+                was[0] = first;
+                was[1] = top;
+                if (was[2] >= 10 || ++was[3] >= 300) then.run();
+                else h.postDelayed(this, 100);
+            }
+        }, 1000);
     }
 }
