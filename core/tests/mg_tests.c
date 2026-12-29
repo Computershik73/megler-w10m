@@ -10851,6 +10851,28 @@ static void test_free_stretches(void)
         if (big) mg_mem_release(big, 3u << 20);
         g_census_big = NULL;
         CHECK(mg_host_address_census(&after, NULL) && after.private_mb + 3 <= k.private_mb + 1);
+        if (MG_HOST_WINDOWS) {
+            u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+            CHECK(after.has_space && mg_host_address_space(&free_mb, &largest, &reserved, &committed));
+            CHECK(after.free_mb > 0 && after.largest_free_mb > 0 && after.committed_mb > 0);
+        }
+    }
+    {
+        /* mg_mem_touched_from on a lazy-stack-shaped region: 960 KB reserved, 4 KB guard, 60 KB committed, 16 KB touched at top. */
+        u8 *stk = (u8 *)mg_mem_reserve(1u << 20);
+        CHECK(stk != NULL);
+        if (stk && MG_HOST_WINDOWS) {
+            u8 *hi = stk + (1u << 20);
+            i64 touched0, touched1;
+            CHECK(mg_mem_commit(hi - (60u << 10), 60u << 10, MG_PROT_RW));
+            CHECK(mg_mem_stack_end(hi - (64u << 10), 4096));
+            touched0 = mg_mem_touched_from(stk, hi);
+            CHECK(touched0 == 0);
+            hi[-16384] = 0x42;
+            touched1 = mg_mem_touched_from(stk, hi);
+            CHECK_INT(touched1, 16384);
+        }
+        if (stk) mg_mem_release(stk, 1u << 20);
     }
     {
         /* And the allocations of exactly 1 MB no one has (the segment heap's segments on the phone), with what of them is reserved. */

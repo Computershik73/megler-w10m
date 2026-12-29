@@ -1034,13 +1034,25 @@ i64 mg_mem_touched_from(const void *lo, const void *hi)
     }
     if (!g_query_vm) return -1;
     while (a < end) {
-        size_t n = (size_t)((end - a) / page), i;
-        if (n > MG_COUNT(e)) n = MG_COUNT(e);
-        for (i = 0; i < n; i++) e[i].address = (PVOID)(a + i * page);
-        if (g_query_vm(GetCurrentProcess(), NULL, 4, e, n * sizeof(e[0]), NULL) < 0) return -1;
-        for (i = 0; i < n; i++)
-            if (e[i].flags & 1) return (i64)((uintptr_t)hi - (a + i * page));
-        a += n * page;
+        MEMORY_BASIC_INFORMATION info;
+        uintptr_t stop;
+        if (VirtualQuery((LPCVOID)a, &info, sizeof(info)) != sizeof(info) || !info.RegionSize) return -1;
+        stop = (uintptr_t)info.BaseAddress + (uintptr_t)info.RegionSize;
+        if (stop > end) stop = end;
+        /* (Skip uncommitted and guard regions: a lazy or resting 1 MB stack has 900+ KB reserved below its live top.) */
+        if (info.State != MEM_COMMIT || (info.Protect & PAGE_GUARD)) {
+            a = stop;
+            continue;
+        }
+        while (a < stop) {
+            size_t n = (size_t)((stop - a) / page), i;
+            if (n > MG_COUNT(e)) n = MG_COUNT(e);
+            for (i = 0; i < n; i++) e[i].address = (PVOID)(a + i * page);
+            if (g_query_vm(GetCurrentProcess(), NULL, 4, e, n * sizeof(e[0]), NULL) < 0) return -1;
+            for (i = 0; i < n; i++)
+                if (e[i].flags & 1) return (i64)((uintptr_t)hi - (a + i * page));
+            a += n * page;
+        }
     }
     return 0;
 }
@@ -9788,20 +9800,35 @@ static SIZE_T largest_free(mg_addr *where)
 }
 
 /* One more reserve of `mb`, with the lock held: false where there is no slot or no free stretch three times its size. */
-static bool reserve_take_locked(u32 mb, bool again)
+static bool reserve_take_locked(u32 mb, bool again, mg_addr *hint_lo, SIZE_T *hint_size)
 {
     const size_t size = (size_t)mb << 20;
-    mg_addr best = 0;
-    SIZE_T best_size;
-    void *p;
+    mg_addr best = 0, at;
+    SIZE_T best_size = 0;
+    void *p = NULL;
     int i;
     if (!mb || mb >= 1024) return false;
     for (i = 0; i < RESERVES && g_reserves[i].at; i++) { }
     if (i == RESERVES) return false;
-    best_size = largest_free(&best);
-    if (best_size < (SIZE_T)size * 3) return false;
-    p = mg_mem_reserve_at((void *)((best + best_size - size) & ~(mg_addr)0xFFFF), size);
-    if (!p) return false;
+    if (hint_lo && hint_size && *hint_size >= (SIZE_T)size * 3) {
+        best = *hint_lo;
+        best_size = *hint_size;
+        at = (best + best_size - size) & ~(mg_addr)0xFFFF;
+        if (at >= best) p = mg_mem_reserve_at((void *)at, size);
+        if (p) *hint_size = (SIZE_T)(at - best);
+        else *hint_size = 0;
+    }
+    if (!p) {
+        best_size = largest_free(&best);
+        if (best_size < (SIZE_T)size * 3) return false;
+        at = (best + best_size - size) & ~(mg_addr)0xFFFF;
+        p = mg_mem_reserve_at((void *)at, size);
+        if (!p) return false;
+        if (hint_lo && hint_size) {
+            *hint_lo = best;
+            *hint_size = at > best ? (SIZE_T)(at - best) : 0;
+        }
+    }
     g_reserves[i].at = p;
     g_reserves[i].mb = mb;
     mg_info("host: %u MB of addresses kept in reserve%s at %p, at the top of the largest free stretch (%u MB): given to an allocation that "
@@ -9822,10 +9849,12 @@ u32 mg_host_reserve_refill(void)
 {
     static bool given_once;
     u32 held = 0, taken = 0;
+    mg_addr hint_lo = 0;
+    SIZE_T hint_size = 0;
     int i;
     AcquireSRWLockExclusive(&g_reserve_lock);
     for (i = 0; i < RESERVES; i++) held += g_reserves[i].at != NULL;
-    while (held + taken < g_reserve_count && reserve_take_locked(g_reserve_mb, given_once)) taken++;
+    while (held + taken < g_reserve_count && reserve_take_locked(g_reserve_mb, given_once, &hint_lo, &hint_size)) taken++;
     given_once = true;
     ReleaseSRWLockExclusive(&g_reserve_lock);
     return taken;
@@ -9835,7 +9864,7 @@ bool mg_host_reserve_take(u32 mb)
 {
     bool ok;
     AcquireSRWLockExclusive(&g_reserve_lock);
-    ok = reserve_take_locked(mb, false);
+    ok = reserve_take_locked(mb, false, NULL, NULL);
     ReleaseSRWLockExclusive(&g_reserve_lock);
     return ok;
 }
@@ -9973,6 +10002,7 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
     MEMORY_BASIC_INFORMATION info;
     SYSTEM_INFO si;
     u64 images = 0, views = 0, priv = 0, priv_reserved = 0, current = 0, current_reserved = 0, others_1mb_reserved = 0;
+    u64 free_bytes = 0, largest = 0, reserved_all = 0, committed_all = 0;
     void *base = NULL;
     bool guarded = false, combined = false;
     const SIZE_T program_stack = program_stack_size();
@@ -10021,6 +10051,14 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             combined = false;
         }
         if (!more) break;
+        if (info.State == MEM_FREE) {
+            free_bytes += info.RegionSize;
+            if (info.RegionSize > largest) largest = info.RegionSize;
+        } else if (info.State == MEM_RESERVE) {
+            reserved_all += info.RegionSize;
+        } else {
+            committed_all += info.RegionSize;
+        }
         if (info.State == MEM_COMMIT) {
             if (info.Type == MEM_IMAGE) images += info.RegionSize;
             else if (info.Type == MEM_MAPPED) views += info.RegionSize;
@@ -10041,6 +10079,11 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
     k->views_mb = (u32)(views >> 20);
     k->private_mb = (u32)(priv >> 20);
     k->private_reserved_mb = (u32)(priv_reserved >> 20);
+    k->has_space = true;
+    k->free_mb = (u32)(free_bytes >> 20);
+    k->largest_free_mb = (u32)(largest >> 20);
+    k->reserved_mb = (u32)(reserved_all >> 20);
+    k->committed_mb = (u32)(committed_all >> 20);
     k->others_1mb_reserved_mb = (u32)(others_1mb_reserved >> 20);
     k->program_stack_kb = (u32)(program_stack >> 10);
     /* The four sizes that hold the most, and of each the owners with the most of them (none named: NULL, said as "others"). */

@@ -3813,13 +3813,31 @@ typedef struct addr_reading {
     u64 held;                  /* what the app held then: its use, and its views (memory_held) */
 } addr_reading;
 
-static void meter_census(const addr_reading *addr_cached)
+static void meter_census(addr_reading *addr_cached)
 {
     u64 process = mg_mem_usage();
     mg_dvm_stats s;
+    mg_host_address_kinds census_k;
+    bool have_census = false;
     char mem[1700];
+    memset(&census_k, 0, sizeof(census_k));
     mg_dvm_get_stats(&s);
     mem[0] = 0;
+    if (process) {
+        const u64 census_began = mg_time_monotonic_ns();
+        have_census = mg_host_address_census(&census_k, address_whose);
+        if (have_census && census_k.has_space && addr_cached) {
+            const u64 now = mg_time_monotonic_ns();
+            addr_cached->valid = true;
+            addr_cached->at = now;
+            addr_cached->took = now - census_began;
+            addr_cached->free_mb = census_k.free_mb;
+            addr_cached->largest = census_k.largest_free_mb;
+            addr_cached->reserved = census_k.reserved_mb;
+            addr_cached->committed = census_k.committed_mb;
+            addr_cached->held = process + ((u64)mg_views_kb() << 10);
+        }
+    }
     if (process) {
         /* And the parts of it the core can name: the Java heap's memory, the DEX files, what madvise has given back. */
         mg_dvm_heap_info hi;
@@ -3905,7 +3923,13 @@ static void meter_census(const addr_reading *addr_cached)
             u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
             size_t used = strlen(mem);
             bool have_addr = false;
-            if (addr_cached && addr_cached->valid && mg_time_monotonic_ns() - addr_cached->at < 3000000000ull) {
+            if (have_census && census_k.has_space) {
+                free_mb = census_k.free_mb;
+                largest = census_k.largest_free_mb;
+                reserved = census_k.reserved_mb;
+                committed = census_k.committed_mb;
+                have_addr = true;
+            } else if (addr_cached && addr_cached->valid && mg_time_monotonic_ns() - addr_cached->at < 3000000000ull) {
                 free_mb = addr_cached->free_mb;
                 largest = addr_cached->largest;
                 reserved = addr_cached->reserved;
@@ -4019,13 +4043,13 @@ static void meter_census(const addr_reading *addr_cached)
      * stack is committed whole for Android code (mg_thread_whole_stack), so it is memory, not only addresses. Where the
      * memory line's parts do not add up, this says where the rest is.
      */
-    if (process) {
-        mg_host_address_kinds k;
+    if (process && have_census) {
+        const mg_host_address_kinds k = census_k;
         u32 gpu_used = 0, gpu_budget = 0, threads = 0, attached = 0;
         u64 frames = 0, c_reserved = 0, c_peak = 0;
         char sizes[700], chunks[100], system[160];
         int i, o;
-        if (mg_host_address_census(&k, address_whose)) {
+        {
             sizes[0] = system[0] = 0;
             /* (And the threads that are not the core's, on stacks of the size the program's header gives: mg_host.h.) */
             if (k.program_stacks)

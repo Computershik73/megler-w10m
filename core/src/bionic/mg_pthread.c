@@ -924,9 +924,9 @@ static size_t default_stack(void)
 {
     static volatile size_t chosen;
     if (!chosen) {
-        u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+        u32 all = 0;
         size_t size = 1024 * 1024;
-        if (sizeof(void *) == 4 && mg_host_address_space(&free_mb, &largest, &reserved, &committed) && free_mb + reserved + committed <= 1100)
+        if (sizeof(void *) == 4 && mg_host_address_space(NULL, NULL, NULL, &all) && all <= 1100)
             size = 512 * 1024;
         chosen = size;
     }
