@@ -8617,13 +8617,13 @@ patch('runtime/class_linker.cc', [
     ('resolvedkept', '''bool ClassLinker::AddImageSpace(
 ''', '''// MEGLER: resolvedkept (tools/android9-art/patch-art.py)
 struct MeglerKeptHead {
-  uint32_t magic, sum, oat_checksum, images, methods, roots, verdicts;  // magic: and which strings are given as others; sum: of all behind it; verdicts: words of them
+  uint32_t magic, sum, oat_checksum, images, methods, roots, verdicts, numbers;  // magic: and which strings are given as others; sum: of all behind it; verdicts, numbers: words of them
 };
 static uint32_t MeglerSwapsSum();
 struct MeglerKeptImage {
   uint32_t begin, size, sum, verdicts;  // verdicts: what the verifier found is of this one too, wherever it lies
 };
-static constexpr uint32_t kMeglerKeptMagic = 0x3456474du;
+static constexpr uint32_t kMeglerKeptMagic = 0x3556474du;
 static constexpr size_t kMeglerKeptHeadWords = sizeof(MeglerKeptHead) / sizeof(uint32_t);
 static constexpr size_t kMeglerKeptImageWords = sizeof(MeglerKeptImage) / sizeof(uint32_t);
 static constexpr size_t kMeglerKeptImages = 16u;
@@ -8821,6 +8821,136 @@ static int MeglerImageOf(const std::vector<gc::space::ImageSpace*>& images, cons
   return -1;
 }
 
+// What the numbers of a DEX file stand for, as an earlier start found it (MEGLER: numbered). The words of compiled code are not all that is looked up by name: ART asks for types, methods, fields and strings itself, as it resolves a
+// call, makes a class or runs an initializer, and a running app's DEX caches have 1024 of each, by the number's last ten bits. What was not there was looked up by its name: three pages of the DEX file for the name, three more for
+// each class it is held against. Kept are the answers that lie in an image, of the DEX caches that lie in one: such a DEX cache is of one class loader, for which a number stands for the same thing each time.
+enum MeglerNumberKind : uint32_t { kMeglerType = 0u, kMeglerString = 1u, kMeglerMethod = 2u, kMeglerMethodOf = 3u, kMeglerField = 4u, kMeglerShorty = 5u, kMeglerShortyMore = 6u };
+static constexpr uint32_t kMeglerNumberBits = 29u;
+struct MeglerNumbers {                                 // of one DEX cache
+  const mirror::DexCache* of;
+  const OatFile* oat_file;                             // the image it lies in is beside this one's code,
+  uint32_t at;                                         // and it is this one of its DEX caches
+  std::atomic<const std::vector<uint32_t>*> known;     // kinds and numbers in order, then as many words, what they stand for
+};
+static constexpr uint32_t kMeglerCachesMost = 128u;
+static MeglerNumbers g_megler_caches[kMeglerCachesMost];
+static std::atomic<uint32_t> g_megler_caches_count(0);
+struct MeglerNoted {
+  uint32_t cache, key, word;
+};
+static constexpr size_t kMeglerNotedMost = 200000u;
+static std::atomic<bool> g_megler_noting(false);       // a start's answers are written down
+static std::mutex g_megler_noted_lock;
+static std::vector<MeglerNoted> g_megler_noted;        // under it
+
+static int MeglerCacheOf(ObjPtr<mirror::DexCache> dex_cache) REQUIRES_SHARED(Locks::mutator_lock_) {
+  for (uint32_t i = 0, n = g_megler_caches_count.load(std::memory_order_acquire); i < n; ++i) {
+    if (g_megler_caches[i].of == dex_cache.Ptr()) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+static uint32_t MeglerNumberIn(const std::vector<uint32_t>& known, uint32_t key) {
+  const size_t n = known.size() / 2u;
+  const auto end = known.begin() + n, it = std::lower_bound(known.begin(), end, key);
+  return it != end && *it == key ? known[n + (it - known.begin())] : 0u;
+}
+
+// 0: not known.
+static uint32_t MeglerNumbered(ObjPtr<mirror::DexCache> dex_cache, MeglerNumberKind kind, uint32_t number) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (g_megler_kept.load(std::memory_order_relaxed) != 1u) {
+    return 0u;
+  }
+  const int cache = MeglerCacheOf(dex_cache);
+  const std::vector<uint32_t>* const known = cache >= 0 ? g_megler_caches[cache].known.load(std::memory_order_acquire) : nullptr;
+  return known != nullptr ? MeglerNumberIn(*known, kind << kMeglerNumberBits | number) : 0u;
+}
+
+static void MeglerNumber(ObjPtr<mirror::DexCache> dex_cache, MeglerNumberKind kind, uint32_t number, uint32_t word) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (word == 0u || !g_megler_noting.load(std::memory_order_relaxed)) {
+    return;
+  }
+  const int cache = MeglerCacheOf(dex_cache);
+  if (cache >= 0) {
+    std::lock_guard<std::mutex> lock(g_megler_noted_lock);
+    if (g_megler_noted.size() < kMeglerNotedMost) {
+      g_megler_noted.push_back(MeglerNoted{ static_cast<uint32_t>(cache), kind << kMeglerNumberBits | number, word });
+    }
+  }
+}
+
+// The types of a static method's arguments ("shorty"), which are read in its DEX file, three pages, as it is called before its class is initialized: `text`, room for nine.
+const char* MeglerShortyOf(ArtMethod* method, char* text, uint32_t* length) REQUIRES_SHARED(Locks::mutator_lock_) {
+  const uint32_t words[3] = { MeglerNumbered(method->GetDexCache(), kMeglerShorty, method->GetDexMethodIndex()),
+                              MeglerNumbered(method->GetDexCache(), kMeglerShortyMore, method->GetDexMethodIndex()), 0u };
+  if (words[0] == 0u) {
+    return nullptr;
+  }
+  memcpy(text, words, 9u);
+  *length = strlen(text);
+  return text;
+}
+
+void MeglerNoteShorty(ArtMethod* method, const char* shorty, uint32_t length) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (length != 0u && length <= 8u && g_megler_noting.load(std::memory_order_relaxed)) {
+    uint32_t words[2] = { 0u, 0u };
+    memcpy(words, shorty, length);
+    MeglerNumber(method->GetDexCache(), kMeglerShorty, method->GetDexMethodIndex(), words[0]);
+    MeglerNumber(method->GetDexCache(), kMeglerShortyMore, method->GetDexMethodIndex(), words[1]);
+  }
+}
+
+// What is known of each DEX cache of this oat file's image by now: its place among them, how many, their keys, their words.
+static std::vector<uint32_t> MeglerNumbersOf(const OatFile* oat_file, const std::vector<gc::space::ImageSpace*>& images, uint32_t* used) REQUIRES_SHARED(Locks::mutator_lock_) {
+  std::vector<uint32_t> all;
+  std::vector<MeglerNoted> noted;
+  {
+    std::lock_guard<std::mutex> lock(g_megler_noted_lock);
+    noted = g_megler_noted;
+  }
+  for (uint32_t i = 0, n = g_megler_caches_count.load(std::memory_order_acquire); i < n; ++i) {
+    if (g_megler_caches[i].oat_file != oat_file) {
+      continue;
+    }
+    std::map<uint32_t, uint32_t> words;
+    const std::vector<uint32_t>* const known = g_megler_caches[i].known.load(std::memory_order_acquire);
+    for (size_t k = 0, count = known != nullptr ? known->size() / 2u : 0u; k < count; ++k) {
+      words[(*known)[k]] = (*known)[count + k];
+    }
+    for (const MeglerNoted& one : noted) {
+      if (one.cache == i) {
+        words[one.key] = one.word;
+      }
+    }
+    for (auto it = words.begin(); it != words.end();) {
+      const uint32_t kind = it->first >> kMeglerNumberBits;
+      const int in = kind == kMeglerShorty || kind == kMeglerShortyMore ? 0 : MeglerImageOf(images, reinterpret_cast<const void*>(static_cast<uintptr_t>(it->second)));
+      if (in < 0) {
+        it = words.erase(it);
+        continue;
+      }
+      if (kind != kMeglerShorty && kind != kMeglerShortyMore) {
+        *used |= 1u << in;
+      }
+      ++it;
+    }
+    if (words.empty()) {
+      continue;
+    }
+    all.push_back(g_megler_caches[i].at);
+    all.push_back(static_cast<uint32_t>(words.size()));
+    for (const auto& one : words) {
+      all.push_back(one.first);
+    }
+    for (const auto& one : words) {
+      all.push_back(one.second);
+    }
+  }
+  return all;
+}
+
 // What the code of this oat file has looked up by now, as the file it is kept in has it; empty: nothing.
 static std::vector<uint32_t> MeglerResolvedOf(const OatFile* oat_file, const std::vector<gc::space::ImageSpace*>& images) REQUIRES_SHARED(Locks::mutator_lock_) {
   ArtMethod* const unresolved = Runtime::Current()->GetResolutionMethod();
@@ -8870,11 +9000,12 @@ static std::vector<uint32_t> MeglerResolvedOf(const OatFile* oat_file, const std
       used_by_verifier |= 1u << i;
     }
   }
-  if (methods.empty() && roots.empty() && verdicts.empty()) {
+  const std::vector<uint32_t> numbers = MeglerNumbersOf(oat_file, images, &used);
+  if (methods.empty() && roots.empty() && verdicts.empty() && numbers.empty()) {
     return data;
   }
-  const MeglerKeptHead head = { kMeglerKeptMagic ^ MeglerSwapsSum(), 0u, oat_file->GetOatHeader().GetChecksum(), static_cast<uint32_t>(POPCOUNT(used)),
-                                static_cast<uint32_t>(methods.size() / 2u), static_cast<uint32_t>(roots.size() / 2u), static_cast<uint32_t>(verdicts.size()) };
+  const MeglerKeptHead head = { kMeglerKeptMagic ^ MeglerSwapsSum(), 0u, oat_file->GetOatHeader().GetChecksum(), static_cast<uint32_t>(POPCOUNT(used)), static_cast<uint32_t>(methods.size() / 2u),
+                                static_cast<uint32_t>(roots.size() / 2u), static_cast<uint32_t>(verdicts.size()), static_cast<uint32_t>(numbers.size()) };
   data.resize(kMeglerKeptHeadWords);
   memcpy(data.data(), &head, sizeof(head));
   for (size_t i = 0; i < images.size(); ++i) {
@@ -8888,6 +9019,7 @@ static std::vector<uint32_t> MeglerResolvedOf(const OatFile* oat_file, const std
   data.insert(data.end(), methods.begin(), methods.end());
   data.insert(data.end(), roots.begin(), roots.end());
   data.insert(data.end(), verdicts.begin(), verdicts.end());
+  data.insert(data.end(), numbers.begin(), numbers.end());
   data[1] = MeglerKeptSum(data);
   return data;
 }
@@ -8931,8 +9063,30 @@ static void MeglerCompare(const OatFile* oat_file) REQUIRES_SHARED(Locks::mutato
       LOG(ERROR) << "MEGLER: another class or string than what was kept, at " << at[0] << ": " << object->PrettyTypeOf() << " " << object << ", before " << std::hex << at[1];
     }
   }
-  LOG(INFO) << "MEGLER: compared with what the code looked up at an earlier start: " << same << " the same, " << other << " others, " << not_yet << " not looked up by now ("
-            << oat_file->GetLocation() << ")";
+  // (And by number: what this start found of them, one after another.)
+  std::vector<MeglerNoted> noted;
+  {
+    std::lock_guard<std::mutex> lock(g_megler_noted_lock);
+    noted = g_megler_noted;
+  }
+  uint32_t numbers_same = 0, numbers_new = 0;
+  for (const MeglerNoted& one : noted) {
+    if (g_megler_caches[one.cache].oat_file != oat_file) {
+      continue;
+    }
+    const std::vector<uint32_t>* const known = g_megler_caches[one.cache].known.load(std::memory_order_acquire);
+    const uint32_t word = known != nullptr ? MeglerNumberIn(*known, one.key) : 0u;
+    if (word == 0u) {
+      ++numbers_new;
+    } else if (word == one.word) {
+      ++numbers_same;
+    } else if (++other <= 20u) {
+      LOG(ERROR) << "MEGLER: another answer than what was kept for number " << (one.key & ((1u << kMeglerNumberBits) - 1u)) << " of kind " << (one.key >> kMeglerNumberBits) << " in "
+                 << const_cast<mirror::DexCache*>(g_megler_caches[one.cache].of)->GetDexFile()->GetLocation() << ": " << std::hex << one.word << ", before " << word;
+    }
+  }
+  LOG(INFO) << "MEGLER: compared with what the code looked up at an earlier start: " << same << " the same, " << other << " others, " << not_yet << " not looked up by now; by number " << numbers_same
+            << " the same, " << numbers_new << " new or in no image (" << oat_file->GetLocation() << ")";
 }
 
 // The app has run for a while: what the code of each oat file with an image beside it has looked up by now.
@@ -8994,8 +9148,8 @@ void MeglerKeepResolved() {
       std::lock_guard<std::mutex> lock(g_megler_kept_lock);
       g_megler_kept_files[one.first] = MeglerKeptFile{ one.second[1], one.first };
     }
-    LOG(INFO) << "MEGLER: what the code looked up is kept for the next start: " << one.second[4] << " methods, " << one.second[5] << " classes and strings, " << one.second[6] << " words of the verifier's ("
-              << one.first << ")";
+    LOG(INFO) << "MEGLER: what the code looked up is kept for the next start: " << one.second[4] << " methods, " << one.second[5] << " classes and strings, " << one.second[6] << " words of the verifier's, "
+              << one.second[7] / 2u << " answers by number (" << one.first << ")";
   }
 }
 
@@ -9026,6 +9180,10 @@ static void* MeglerKeeper(void*) {
     std::lock_guard<std::mutex> lock(g_megler_keeper_lock);
     if (g_megler_last_opened == opened) {
       g_megler_keeper = false;
+      // (Nor are answers written down any more: nobody will look.)
+      g_megler_noting.store(false);
+      std::lock_guard<std::mutex> noted(g_megler_noted_lock);
+      std::vector<MeglerNoted>().swap(g_megler_noted);
       return nullptr;
     }
   }
@@ -9036,6 +9194,7 @@ static void MeglerOpened() {
   {
     std::lock_guard<std::mutex> lock(g_megler_keeper_lock);
     g_megler_last_opened = NanoTime();
+    g_megler_noting.store(true);
     begin = !g_megler_keeper;
     g_megler_keeper = true;
   }
@@ -9046,10 +9205,25 @@ static void MeglerOpened() {
 }
 
 // An image is opened, its oat file's .bss still empty.
-static void MeglerTakeResolved(const OatFile* oat_file) REQUIRES_SHARED(Locks::mutator_lock_) {
+static void MeglerTakeResolved(const OatFile* oat_file, ObjPtr<mirror::ObjectArray<mirror::DexCache>> dex_caches) REQUIRES_SHARED(Locks::mutator_lock_) {
   const uint32_t mode = g_megler_kept.load();
   if (mode == 0) {
     return;
+  }
+  // (Images are opened one at a time, but not all by one thread.)
+  static std::mutex caches_lock;
+  uint32_t first_cache;
+  {
+    std::lock_guard<std::mutex> lock(caches_lock);
+    first_cache = g_megler_caches_count.load();
+    uint32_t n = first_cache;
+    for (int32_t i = 0; i < dex_caches->GetLength() && n < kMeglerCachesMost; ++i, ++n) {
+      g_megler_caches[n].of = dex_caches->Get(i);
+      g_megler_caches[n].oat_file = oat_file;
+      g_megler_caches[n].at = static_cast<uint32_t>(i);
+      g_megler_caches[n].known.store(nullptr);
+    }
+    g_megler_caches_count.store(n, std::memory_order_release);
   }
   MeglerOpened();
   const uint64_t start_time = NanoTime();
@@ -9078,7 +9252,7 @@ static void MeglerTakeResolved(const OatFile* oat_file) REQUIRES_SHARED(Locks::m
     return;
   }
   memcpy(&head, data.data(), sizeof(head));
-  const uint64_t words = kMeglerKeptHeadWords + static_cast<uint64_t>(kMeglerKeptImageWords) * head.images + 2ull * head.methods + 2ull * head.roots + head.verdicts;
+  const uint64_t words = kMeglerKeptHeadWords + static_cast<uint64_t>(kMeglerKeptImageWords) * head.images + 2ull * head.methods + 2ull * head.roots + head.verdicts + head.numbers;
   if (head.magic != (kMeglerKeptMagic ^ MeglerSwapsSum()) || head.oat_checksum != oat_file->GetOatHeader().GetChecksum() || words != data.size() ||
       head.sum != MeglerKeptSum(data)) {
     return;
@@ -9139,7 +9313,7 @@ static void MeglerTakeResolved(const OatFile* oat_file) REQUIRES_SHARED(Locks::m
   uint32_t verdicts = 0;
   {
     const std::vector<const OatDexFile*>& dex_files = oat_file->GetOatDexFiles();
-    const uint32_t* const end = data.data() + data.size();
+    const uint32_t* const end = data.data() + data.size() - head.numbers;
     std::lock_guard<std::mutex> lock(g_megler_kept_lock);
     MeglerVerdicts& into = mode == 2u ? g_megler_verdicts_before : g_megler_verdicts;
     while (verifier_same && at + 3 <= end) {
@@ -9166,16 +9340,45 @@ static void MeglerTakeResolved(const OatFile* oat_file) REQUIRES_SHARED(Locks::m
       g_megler_kept_files[path] = MeglerKeptFile{ head.sum, name };
     }
   }
+  uint32_t numbers = 0;
+  {
+    const uint32_t* const end = data.data() + data.size();
+    const uint32_t caches = g_megler_caches_count.load();
+    at = end - head.numbers;
+    while (end - at >= 2 && at[1] <= static_cast<size_t>(end - at - 2) / 2u) {
+      const uint32_t cache = at[0], count = at[1];
+      const uint32_t* const keys = at + 2;
+      const uint32_t* const words_of = keys + count;
+      at = words_of + count;
+      if (cache >= caches - first_cache || g_megler_caches[first_cache + cache].oat_file != oat_file) {
+        continue;
+      }
+      std::unique_ptr<std::vector<uint32_t>> known(new std::vector<uint32_t>());
+      std::vector<uint32_t> answers;
+      known->reserve(2u * count);
+      for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t kind = keys[i] >> kMeglerNumberBits;
+        if (kind == kMeglerShorty || kind == kMeglerShortyMore || is_there(words_of[i])) {
+          known->push_back(keys[i]);
+          answers.push_back(words_of[i]);
+        }
+      }
+      known->insert(known->end(), answers.begin(), answers.end());
+      numbers += answers.size();
+      // (It lives as long as the process: others look into it without a lock.)
+      g_megler_caches[first_cache + cache].known.store(known.release(), std::memory_order_release);
+    }
+  }
   g_megler_kept_taken.fetch_add(mode == 2u ? 0u : taken);
-  LOG(INFO) << "MEGLER: " << taken << " of what the code looked up at an earlier start " << (mode == 2u ? "to be compared" : "put in place") << ", and " << verdicts << " classes known to the verifier, in "
-            << PrettyDuration(NanoTime() - start_time) << " (" << name << ")";
+  LOG(INFO) << "MEGLER: " << taken << " of what the code looked up at an earlier start " << (mode == 2u ? "to be compared" : "put in place") << ", " << numbers << " answers by number, and " << verdicts
+            << " classes known to the verifier, in " << PrettyDuration(NanoTime() - start_time) << " (" << name << ")";
 }
 
 ''', 'before'),
     ('resolvedtaken', '''  if (kIsDebugBuild && app_image) {
     // This verification needs to happen after the classes have been added to the class loader.
 ''', '''  if (app_image && !runtime->IsAotCompiler()) {
-    MeglerTakeResolved(oat_file);  // MEGLER: resolvedtaken
+    MeglerTakeResolved(oat_file, dex_caches.Get());  // MEGLER: resolvedtaken
   }
 
 ''', 'before'),
@@ -9370,6 +9573,196 @@ static TypeReferenceCollection* g_megler_used = nullptr;
     ('ranusedtaken', '''    for (const auto& pair : resolved_classes.GetMap()) {
 ''', '''    const bool megler_ran = filename.size() > 4u && filename.compare(filename.size() - 4u, 4u, ".ran") == 0;  // MEGLER: ranusedtaken
     for (const auto& pair : megler_ran ? megler_used.GetMap() : resolved_classes.GetMap()) {  // (none but at the start's look)
+''', 'replace'),
+])
+
+# Where a type, a method, a field or a string is asked for by its number in a DEX file and that DEX cache has it not (any more): what an earlier start found, if that is known (numbered); and what is found now is written down.
+patch('runtime/class_linker.cc', [
+    ('numberedtype', '''  Thread* self = Thread::Current();
+  const char* descriptor = dex_cache->GetDexFile()->StringByTypeIdx(type_idx);
+  ObjPtr<mirror::Class> resolved = FindClass(self, descriptor, class_loader);
+''', '''  if (const uint32_t known = MeglerNumbered(dex_cache.Get(), kMeglerType, type_idx.index_)) {  // MEGLER: numberedtype
+    ObjPtr<mirror::Class> type = reinterpret_cast<mirror::Class*>(static_cast<uintptr_t>(known));
+    dex_cache->SetResolvedType(type_idx, type);
+    return type;
+  }
+''', 'before'),
+    ('numberedtypenoted', '''    //       same name to be loaded simultaneously by different loaders
+    dex_cache->SetResolvedType(type_idx, resolved);
+''', '''    MeglerNumber(dex_cache.Get(), kMeglerType, type_idx.index_, MeglerWord(resolved.Ptr()));  // MEGLER: numberedtypenoted
+''', 'after'),
+    ('numberedtypelook', '''  const DexFile& dex_file = *dex_cache->GetDexFile();
+  const char* descriptor = dex_file.StringByTypeIdx(type_idx);
+  DCHECK_NE(*descriptor, '\\0') << "descriptor is empty string";
+''', '''  if (const uint32_t known = MeglerNumbered(dex_cache, kMeglerType, type_idx.index_)) {  // MEGLER: numberedtypelook
+    ObjPtr<mirror::Class> known_type = reinterpret_cast<mirror::Class*>(static_cast<uintptr_t>(known));
+    dex_cache->SetResolvedType(type_idx, known_type);
+    return known_type;
+  }
+''', 'before'),
+    ('numberedtypelooknoted', '''    if (type->IsResolved()) {
+      dex_cache->SetResolvedType(type_idx, type);
+''', '''      MeglerNumber(dex_cache, kMeglerType, type_idx.index_, MeglerWord(type.Ptr()));  // MEGLER: numberedtypelooknoted
+''', 'after'),
+    ('numberedstring', '''  const DexFile& dex_file = *dex_cache->GetDexFile();
+  uint32_t utf16_length;
+  const char* utf8_data = dex_file.StringDataAndUtf16LengthByIdx(string_idx, &utf16_length);
+  MeglerSwapString(dex_file, &utf8_data, &utf16_length);  // MEGLER: swapresolve
+''', '''  if (const uint32_t known = MeglerNumbered(dex_cache.Get(), kMeglerString, string_idx.index_)) {  // MEGLER: numberedstring
+    ObjPtr<mirror::String> text = reinterpret_cast<mirror::String*>(static_cast<uintptr_t>(known));
+    dex_cache->SetResolvedString(string_idx, text);
+    return text;
+  }
+''', 'before'),
+    ('numberedstringnoted', '''  ObjPtr<mirror::String> string = intern_table_->InternStrong(utf16_length, utf8_data);
+  if (string != nullptr) {
+''', '''    MeglerNumber(dex_cache.Get(), kMeglerString, string_idx.index_, MeglerWord(string.Ptr()));  // MEGLER: numberedstringnoted
+''', 'after'),
+    ('numberedstringlook', '''  const DexFile& dex_file = *dex_cache->GetDexFile();
+  uint32_t utf16_length;
+  const char* utf8_data = dex_file.StringDataAndUtf16LengthByIdx(string_idx, &utf16_length);
+  MeglerSwapString(dex_file, &utf8_data, &utf16_length);  // MEGLER: swaplookup
+''', '''  if (const uint32_t known = MeglerNumbered(dex_cache, kMeglerString, string_idx.index_)) {  // MEGLER: numberedstringlook
+    ObjPtr<mirror::String> text = reinterpret_cast<mirror::String*>(static_cast<uintptr_t>(known));
+    dex_cache->SetResolvedString(string_idx, text);
+    return text;
+  }
+''', 'before'),
+    ('numberedfield', '''                                    bool is_static) {
+  DCHECK(dex_cache != nullptr);
+  ArtField* resolved = dex_cache->GetResolvedField(field_idx, image_pointer_size_);
+''', '''  if (resolved == nullptr && (resolved = reinterpret_cast<ArtField*>(static_cast<uintptr_t>(MeglerNumbered(dex_cache.Get(), kMeglerField, field_idx)))) != nullptr) {  // MEGLER: numberedfield
+    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+  }
+''', 'after'),
+    ('numberedfieldjls', '''                                       Handle<mirror::ClassLoader> class_loader) {
+  DCHECK(dex_cache != nullptr);
+  ArtField* resolved = dex_cache->GetResolvedField(field_idx, image_pointer_size_);
+''', '''  if (resolved == nullptr && (resolved = reinterpret_cast<ArtField*>(static_cast<uintptr_t>(MeglerNumbered(dex_cache.Get(), kMeglerField, field_idx)))) != nullptr) {  // MEGLER: numberedfieldjls
+    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+  }
+''', 'after'),
+    ('numberedfieldlook', '''                                           bool is_static) {
+  const DexFile& dex_file = *dex_cache->GetDexFile();
+  const DexFile::FieldId& field_id = dex_file.GetFieldId(field_idx);
+  ObjPtr<mirror::Class> klass = dex_cache->GetResolvedType(field_id.class_idx_);
+''', '''                                           bool is_static) {
+  if (const uint32_t known = MeglerNumbered(dex_cache, kMeglerField, field_idx)) {  // MEGLER: numberedfieldlook
+    ArtField* const known_field = reinterpret_cast<ArtField*>(static_cast<uintptr_t>(known));
+    dex_cache->SetResolvedField(field_idx, known_field, image_pointer_size_);
+    return known_field;
+  }
+  const DexFile& dex_file = *dex_cache->GetDexFile();
+  const DexFile::FieldId& field_id = dex_file.GetFieldId(field_idx);
+  ObjPtr<mirror::Class> klass = dex_cache->GetResolvedType(field_id.class_idx_);
+''', 'replace'),
+    ('numberedfieldnoted', '''    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+  }
+
+  return resolved;
+}
+
+ArtField* ClassLinker::FindResolvedFieldJLS(ObjPtr<mirror::Class> klass,
+''', '''    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+    MeglerNumber(dex_cache, kMeglerField, field_idx, MeglerWord(resolved));  // MEGLER: numberedfieldnoted
+  }
+
+  return resolved;
+}
+
+ArtField* ClassLinker::FindResolvedFieldJLS(ObjPtr<mirror::Class> klass,
+''', 'replace'),
+    ('numberedfieldjlsnoted', '''    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+  }
+
+  return resolved;
+}
+
+ObjPtr<mirror::MethodType> ClassLinker::ResolveMethodType(
+''', '''    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+    MeglerNumber(dex_cache, kMeglerField, field_idx, MeglerWord(resolved));  // MEGLER: numberedfieldjlsnoted
+  }
+
+  return resolved;
+}
+
+ObjPtr<mirror::MethodType> ClassLinker::ResolveMethodType(
+''', 'replace'),
+    ('numberedmethod', '''  bool valid_dex_cache_method = resolved != nullptr;
+''', '''  if (resolved == nullptr && (resolved = reinterpret_cast<ArtMethod*>(static_cast<uintptr_t>(MeglerNumbered(dex_cache.Get(), kMeglerMethod, method_idx)))) != nullptr) {  // MEGLER: numberedmethod
+    dex_cache->SetResolvedMethod(method_idx, resolved, pointer_size);
+  }
+''', 'before'),
+    ('numberedmethodof', '''    klass = LookupResolvedType(method_id.class_idx_, dex_cache.Get(), class_loader.Get());
+    if (UNLIKELY(klass == nullptr)) {
+      // We normaly should not end up here. However the verifier currently doesn't guarantee
+''', '''    // MEGLER: numberedmethodof (the class it is named with: its number alone is in the DEX file's table)
+    klass = reinterpret_cast<mirror::Class*>(static_cast<uintptr_t>(MeglerNumbered(dex_cache.Get(), kMeglerMethodOf, method_idx)));
+    if (klass == nullptr) {
+      klass = LookupResolvedType(method_id.class_idx_, dex_cache.Get(), class_loader.Get());
+    }
+    if (UNLIKELY(klass == nullptr)) {
+      // We normaly should not end up here. However the verifier currently doesn't guarantee
+''', 'replace'),
+    ('numberedmethodnoted', '''    // Be a good citizen and update the dex cache to speed subsequent calls.
+    dex_cache->SetResolvedMethod(method_idx, resolved, image_pointer_size_);
+''', '''    MeglerNumber(dex_cache, kMeglerMethod, method_idx, MeglerWord(resolved));  // MEGLER: numberedmethodnoted
+    MeglerNumber(dex_cache, kMeglerMethodOf, method_idx, MeglerWord(klass.Ptr()));
+''', 'after'),
+    # An initialized class's static methods get their code: its class data was read to count them, and is again for its static fields' values, though most classes have none said there.
+    ('fixupcounted', '''  const DexFile& dex_file = klass->GetDexFile();
+  const DexFile::ClassDef* dex_class_def = klass->GetClassDef();
+  CHECK(dex_class_def != nullptr);
+  const uint8_t* class_data = dex_file.GetClassData(*dex_class_def);
+  // There should always be class data if there were direct methods.
+  CHECK(class_data != nullptr) << klass->PrettyDescriptor();
+  ClassDataItemIterator it(dex_file, class_data);
+  it.SkipAllFields();
+  bool has_oat_class;
+  OatFile::OatClass oat_class = OatFile::FindOatClass(dex_file,
+                                                      klass->GetDexClassDefIndex(),
+                                                      &has_oat_class);
+  // Link the code of methods skipped by LinkCode.
+  for (size_t method_index = 0; it.HasNextDirectMethod(); ++method_index, it.Next()) {
+''', '''  // MEGLER: fixupcounted (they are here in the order they have there)
+  const DexFile& dex_file = klass->GetDexFile();
+  bool has_oat_class;
+  OatFile::OatClass oat_class = OatFile::FindOatClass(dex_file,
+                                                      klass->GetDexClassDefIndex(),
+                                                      &has_oat_class);
+  // Link the code of methods skipped by LinkCode.
+  for (size_t method_index = 0, direct = klass->NumDirectMethods(); method_index < direct; ++method_index) {
+''', 'replace'),
+    ('staticvaluesalone', '''    const DexFile& dex_file = *dex_cache->GetDexFile();
+    const uint8_t* class_data = dex_file.GetClassData(*dex_class_def);
+    ClassDataItemIterator field_it(dex_file, class_data);
+    if (value_it.HasNext()) {
+''', '''    if (value_it.HasNext()) {  // MEGLER: staticvaluesalone
+      const DexFile& dex_file = *dex_cache->GetDexFile();
+      const uint8_t* class_data = dex_file.GetClassData(*dex_class_def);
+      ClassDataItemIterator field_it(dex_file, class_data);
+''', 'replace'),
+])
+# A static method called before its class is initialized comes through the trampoline, which asks its DEX file for the types of its arguments: kept with the numbers (shortyknown).
+patch('runtime/entrypoints/quick/quick_trampoline_entrypoints.cc', [
+    ('shortyknowndecl', '''// Lazily resolve a method for quick. Called by stub code.
+''', '''const char* MeglerShortyOf(ArtMethod* method, char* text, uint32_t* length) REQUIRES_SHARED(Locks::mutator_lock_);  // MEGLER: shortyknowndecl (runtime/class_linker.cc)
+void MeglerNoteShorty(ArtMethod* method, const char* shorty, uint32_t length) REQUIRES_SHARED(Locks::mutator_lock_);
+''', 'before'),
+    ('shortyknown', '''  uint32_t shorty_len;
+  const char* shorty =
+      called_method.dex_file->GetMethodShorty(called_method.GetMethodId(), &shorty_len);
+  RememberForGcArgumentVisitor visitor(sp, invoke_type == kStatic, shorty, shorty_len, &soa);
+''', '''  uint32_t shorty_len;
+  char megler_shorty[9];  // MEGLER: shortyknown
+  const char* shorty = called_method_known_on_entry ? MeglerShortyOf(called, megler_shorty, &shorty_len) : nullptr;
+  if (shorty == nullptr) {
+    shorty = called_method.dex_file->GetMethodShorty(called_method.GetMethodId(), &shorty_len);
+    if (called_method_known_on_entry) {
+      MeglerNoteShorty(called, shorty, shorty_len);
+    }
+  }
+  RememberForGcArgumentVisitor visitor(sp, invoke_type == kStatic, shorty, shorty_len, &soa);
 ''', 'replace'),
 ])
 
