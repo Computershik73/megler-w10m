@@ -174,6 +174,8 @@ void mg_artvm_note_scope_loader(mg_jobj *loader, int scope);
 void mg_artvm_share_code(bool on);
 /* The app's first frame has come. */
 void mg_artvm_first_frame(void);
+/* The app has ended, on a fault or not: what was kept of its starts' lookups for the next. */
+void mg_artvm_ended(bool fault);
 /* A wait of the calling thread's may be left from outside from now on, or no more; and has the one that says so leave the wait it is in with `e` (dvm/mg_dvm_internal.h, mg_dvm_leave_wait). */
 void mg_artvm_may_leave(bool on);
 bool mg_artvm_leave_wait(mg_jobj *e);

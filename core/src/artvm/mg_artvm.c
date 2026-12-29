@@ -3789,12 +3789,19 @@ static u32 splits_still(const char *host_oat, const char *pkg)
     return still;
 }
 
-/* The image of the app's classes beside its code, which is of that code alone. */
+/* The image of the app's classes beside its code, which is of that code alone; and what its starts looked up (lookups_kept), which is of that image. */
 static void image_gone(const char *host_oat)
 {
+    static const char *const ends[] = { "", ".1", ".2", ".3", ".next" };
     char *image = beside_oat(host_oat, "art");
+    size_t i;
     mg_path_remove(image, NULL);
     free(image);
+    for (i = 0; i < MG_COUNT(ends); i++) {
+        char *kept = mg_sprintf("%s.resolved%s", host_oat, ends[i]);
+        mg_path_remove(kept, NULL);
+        free(kept);
+    }
 }
 
 #define FIRST_PART "; what its starts ran lies at "     /* in a compile's stamp: from-to, from-to in the code file, of its frames' maps and its code (patch-art.py, gMeglerRanLaid) */
@@ -4166,6 +4173,11 @@ static void own_profile_calls(mg_lib *art)
     free(of);
 }
 
+/*
+ * What compiled code looks up at a start -- each method, class and string of another place as it is first come to -- is written down as that start is noted, beside the app's code, and put in place at
+ * the next (tools/android9-art/patch-art.py, "resolvedkept"): of the app's, of the framework's and of Google Play services', each with an image of its classes. The flag art-no-kept-lookups: not;
+ * art-compare-kept-lookups: what is there is held against what this start looks up, and the log says what differs.
+ */
 static void note_after_flag(const char *rest, void *user)
 {
     const int ms = atoi(rest);
@@ -4178,6 +4190,46 @@ static unsigned start_takes_ms(void)
     unsigned ms = gms_noted_wanted() ? 45000 : 12000;
     mg_flags_each("art-note-after-", note_after_flag, &ms);
     return ms;
+}
+
+static char *g_kept_dir;                    /* the host's folder of them; NULL: none are taken or kept here */
+
+static void lookups_kept(mg_lib *art)
+{
+    const mg_addr in = (mg_addr)mg_ld_sym(art, "MeglerKeepResolvedIn"), compare = (mg_addr)mg_ld_sym(art, "MeglerCompareResolved"), takes = (mg_addr)mg_ld_sym(art, "MeglerStartTakes");
+    if (takes) MG_GFN(void (*)(u32), takes)(start_takes_ms());
+    if (!in || !APP_IMAGE_WANTED() || mg_flag("art-no-kept-lookups")) return;
+    MG_GFN(void (*)(const char *), in)("/data/dalvik-cache/arm");
+    free(g_kept_dir);
+    g_kept_dir = mg_fs_host_path("/data/dalvik-cache/arm");
+    if (compare && mg_flag("art-compare-kept-lookups")) MG_GFN(void (*)(void), compare)();
+}
+
+/*
+ * The app has ended. A start that takes such a file gives it another name (....resolved.1, .2, .3), and living to keep it anew gives it its own back; the fourth after three that did not does without (patch-art.py).
+ * One that ended in order before that was no failure: the name is given back here. And after an end on a fault, whosever that was, the next start does without them all, and looks everything up itself.
+ */
+static MG_HOSTCB void kept_seen(const char *name, bool is_dir, void *user)
+{
+    const bool fault = *(const bool *)user;
+    const char *at = strstr(name, ".resolved");
+    char *path;
+    if (is_dir || !at) return;
+    path = mg_sprintf("%s/%s", g_kept_dir, name);
+    if (fault) mg_path_remove(path, NULL);
+    else if (at[9] == '.' && at[10] >= '1' && at[10] <= '3' && !at[11]) {
+        char *own = mg_sprintf("%s/%.*s", g_kept_dir, (int)(at + 9 - name), name);
+        mg_stat st;
+        if (!mg_path_stat(own, &st, NULL)) mg_path_rename(path, own, NULL);
+        free(own);
+    }
+    free(path);
+}
+
+void mg_artvm_ended(bool fault)
+{
+    if (!g_kept_dir || mg_flag("art-compare-kept-lookups")) return;
+    mg_path_list(g_kept_dir, kept_seen, &fault, NULL);
 }
 
 /* The app's class loader is made: ART is told of the app and of the file. */
@@ -6167,6 +6219,7 @@ static bool create_vm(void)
         args.n = n;
         own_profile_calls(art);
     }
+    lookups_kept(art);
     framework_images_mount();
     mg_info("art: starting ART: %s; %s", boot_path, class_path);
     rc = MG_GFN(i32 (*)(void **, void **, void *), create)(&vm, &env, &args);
@@ -6283,6 +6336,7 @@ const char *mg_artvm_app_libraries(void) { return NULL; }
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope) { (void)loader; (void)scope; }
 void mg_artvm_share_code(bool on) { (void)on; }
 void mg_artvm_first_frame(void) { }
+void mg_artvm_ended(bool fault) { (void)fault; }
 void mg_artvm_may_leave(bool on) { (void)on; }
 bool mg_artvm_leave_wait(mg_jobj *e) { (void)e; return false; }
 bool mg_artvm_in_platform_native(void) { return false; }
