@@ -6699,17 +6699,26 @@ static void test_mmap_view_written(const char *scratch)
     n = mg_mmap_views_read_again();
     CHECK(i >= 0 && pwrite_(i, "p", 1, 11 * PAGE) == 1 && q[11 * PAGE] == 'p' && mg_mmap_views_read_again() == n + 1);
     if (i >= 0) close_(i);
-    /* Cut short, and grown again: what was there is gone. */
+    /* Cut short, and grown again: what was there is gone. (Not on Windows, which cuts no file that is mapped: the file of that name is another one from then on, and the view and the descriptor it was
+       mapped by keep the old, host/mg_host_win32.c's mapped_cut.) */
     n = mg_mmap_views_read_again();
-    CHECK(ftruncate_(wr[1], 9 * PAGE) == 0 && ftruncate_(wr[1], PAGES * PAGE) == 0 && q[9 * PAGE] == 0 && q[11 * PAGE] == 0 && q[3 * PAGE] == 'k' && mg_mmap_views_read_again() == n + 1);
+    CHECK(ftruncate_(wr[1], 9 * PAGE) == 0 && ftruncate_(wr[1], PAGES * PAGE) == 0 && q[3 * PAGE] == 'k');
+#if MG_HOST_WINDOWS
+    CHECK(q[9 * PAGE] == 'm' && q[11 * PAGE] == 'p');
+    close_(rd[1]);
+    rd[1] = open_(k_name[1], 0, 0);
+    CHECK(rd[1] >= 0);
+#else
+    CHECK(q[9 * PAGE] == 0 && q[11 * PAGE] == 0 && mg_mmap_views_read_again() == n + 1);
+#endif
     /* Given back: nothing to read again. */
     CHECK(munmap_(again, PAGES * PAGE) == 0 && munmap_(part, 4 * PAGE) == 0 && munmap_(q, PAGES * PAGE) == 0 && munmap_(own, PAGES * PAGE) == 0);
     n = mg_mmap_views_read_again();
     CHECK(pwrite_(wr[0], "n", 1, 17 * PAGE) == 1 && pwrite_(wr[1], "o", 1, 0) == 1 && mg_mmap_views_read_again() == n);
     /* But the next view is read anew, whole: the host may have kept the pages of the last. One of a file that was never written so is not. */
     q = (u8 *)mmap_(NULL, PAGES * PAGE, READ, SHARED, rd[1], 0);
-    CHECK(q && q != (u8 *)(mg_addr)-1 && q[0] == 'o' && mg_mmap_views_read_again() == n + 1);
-    if (q && q != (u8 *)(mg_addr)-1) CHECK(munmap_(q, PAGES * PAGE) == 0);
+    CHECK(q && q != (u8 *)(mg_addr)-1 && q[0] == 'o' && (MG_HOST_WINDOWS || mg_mmap_views_read_again() == n + 1));
+    if (q && q != (u8 *)(mg_addr)-1) CHECK(q[9 * PAGE] == 0 && q[11 * PAGE] == 0 && q[3 * PAGE] == 'k' && munmap_(q, PAGES * PAGE) == 0);
     i = open_("/view-written/three.bin", 02 | 0100 | 01000, 0600);
     CHECK(i >= 0 && write_(i, data, PAGE) == PAGE);
     n = mg_mmap_views_read_again();
