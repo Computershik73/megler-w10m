@@ -3017,6 +3017,24 @@ N(Native_inotify)
     r = what == 0 ? ((make_fn)f)(0) : what == 1 ? ((add_fn)f)(c->args[1].i, text_of(c->args[2].l), (u32)c->args[3].i) : ((rm_fn)f)(c->args[1].i, c->args[3].i);
     c->ret.i = r >= 0 ? r : -(*err ? *err : 22);
 }
+/*
+ * socketSend(int fd, byte[] b, int offset, int count, int[] descriptors) and socketReceive(int fd, byte[] b, int offset, int count, int[] came): LocalSocket's
+ * streams, which send descriptors with their bytes and take them (mg_net.h). How many bytes, or -errno; came[0] is how many descriptors came, whose numbers
+ * follow it.
+ */
+static u8 *bytes_at(const mg_jobj *b, i32 off, i32 n) { return b && off >= 0 && n >= 0 && (u32)off + (u32)n <= b->u.arr.len ? (u8 *)b->u.arr.data + off : NULL; }
+N(Native_socketSend)
+{
+    const mg_jobj *fds = c->args[4].l;
+    const u8 *at = bytes_at(c->args[1].l, c->args[2].i, c->args[3].i);
+    c->ret.i = !at ? -14 /* EFAULT */ : mg_net_send_fds(c->args[0].i, at, (u32)c->args[3].i, fds ? (const int *)fds->u.arr.data : NULL, fds ? (int)fds->u.arr.len : 0);
+}
+N(Native_socketReceive)
+{
+    mg_jobj *came = c->args[4].l;
+    u8 *at = bytes_at(c->args[1].l, c->args[2].i, c->args[3].i);
+    c->ret.i = !at || !came || came->u.arr.len < 2 ? -14 : mg_net_recv_fds(c->args[0].i, at, (u32)c->args[3].i, (int *)came->u.arr.data + 1, (int)came->u.arr.len - 1, (int *)came->u.arr.data);
+}
 
 /*
  * exit(): the framework calls it when the last activity is gone. The main
@@ -3173,6 +3191,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "thrownInService", NULL, Native_thrownInService },
     { "megler/Native", "memfdCreate", NULL, Native_memfdCreate },
     { "megler/Native", "inotify", NULL, Native_inotify },
+    { "megler/Native", "socketSend", NULL, Native_socketSend },
+    { "megler/Native", "socketReceive", NULL, Native_socketReceive },
     { "megler/Native", "readAsset", NULL, Native_readAsset },
     { "megler/Native", "listAssets", NULL, Native_listAssets },
     { "megler/Native", "assetFd", NULL, Native_assetFd },

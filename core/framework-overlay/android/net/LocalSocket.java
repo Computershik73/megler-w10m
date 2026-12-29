@@ -1,219 +1,348 @@
-// Overlay of core/framework/gen-src/android/net/LocalSocket.java (tools/build-framework.sh).
-// It differs in being a socket: the generated stub connected nowhere and gave no streams (null), and an app that talks to a
-// part of its own over a socket of AF_UNIX stopped at its first use -- VirtualHere's USB server, at its start, on an
-// InputStreamReader of null.
-//
-// How. As Android's LocalSocketImpl, on Linux's calls, here libcore's android.system.Os by reflection (the stubs the framework
-// is compiled against have no Os), which the core answers with sockets of the app's own (core/src/bionic/mg_net.c): socket,
-// connect and bind to a UnixSocketAddress of the namespace's kind, read and write for the streams, shutdown, close. A socket
-// connects only to one of the same app here; descriptors are not passed (getAncillaryFileDescriptors is null).
+/*
+ * Copyright (C) 2007 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package android.net;
 
+import android.system.ErrnoException;
+import android.system.Os;
+
+import java.io.Closeable;
 import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
+import java.net.SocketOptions;
 
-public class LocalSocket implements java.io.Closeable {
+/**
+ * Creates a (non-server) socket in the UNIX-domain namespace. The interface
+ * here is not entirely unlike that of java.net.Socket. This class and the streams
+ * returned from it may be used from multiple threads.
+ */
+public class LocalSocket implements Closeable {
+
+    private final LocalSocketImpl impl;
+    /** false if impl.create() needs to be called */
+    private volatile boolean implCreated;
+    private LocalSocketAddress localAddress;
+    private boolean isBound;
+    private boolean isConnected;
+    private final int sockType;
+
+    /** unknown socket type (used for constructor with existing file descriptor) */
+    /* package */ static final int SOCKET_UNKNOWN = 0;
+    /** Datagram socket type */
     public static final int SOCKET_DGRAM = 1;
+    /** Stream socket type */
     public static final int SOCKET_STREAM = 2;
+    /** Sequential packet socket type */
     public static final int SOCKET_SEQPACKET = 3;
 
-    private final int sockType;
-    private FileDescriptor fd;
-    private boolean bound, connected, closed, inputShutdown, outputShutdown;
-    private LocalSocketAddress localAddress, remoteAddress;
-    private int soTimeout, receiveBufferSize = 212992, sendBufferSize = 212992;
-    private FileDescriptor[] toSend;
-    private InputStream in;
-    private OutputStream out;
-
-    public LocalSocket() { this(SOCKET_STREAM); }
-
-    public LocalSocket(int sockType) {
-        if (sockType != SOCKET_DGRAM && sockType != SOCKET_STREAM && sockType != SOCKET_SEQPACKET) throw new IllegalArgumentException("unknown sockType");
-        this.sockType = sockType;
-    }
-
-    /** A socket of AF_UNIX that is connected already. */
-    public LocalSocket(FileDescriptor fd) {
+    /**
+     * Creates a AF_LOCAL/UNIX domain stream socket.
+     */
+    public LocalSocket() {
         this(SOCKET_STREAM);
-        this.fd = fd;
-        connected = bound = true;
     }
 
-    // ---- libcore's Os, by reflection
+    /**
+     * Creates a AF_LOCAL/UNIX domain stream socket with given socket type
+     *
+     * @param sockType either {@link #SOCKET_DGRAM}, {@link #SOCKET_STREAM}
+     * or {@link #SOCKET_SEQPACKET}
+     */
+    public LocalSocket(int sockType) {
+        this(new LocalSocketImpl(), sockType);
+    }
 
-    static Object os(String name, Class<?>[] types, Object... args) throws IOException {
+    private LocalSocket(LocalSocketImpl impl, int sockType) {
+        this.impl = impl;
+        this.sockType = sockType;
+        this.isConnected = false;
+        this.isBound = false;
+    }
+
+    private void checkConnected() {
         try {
-            Method m = Class.forName("android.system.Os").getMethod(name, types);
-            return m.invoke(null, args);
-        } catch (InvocationTargetException e) {
-            Throwable t = e.getCause();
-            if (t instanceof IOException) throw (IOException) t;
-            if (t instanceof RuntimeException) throw (RuntimeException) t;
-            // (android.system.ErrnoException, as LocalSocketImpl turns it.)
-            throw new IOException(t != null ? t.getMessage() : name, t);
-        } catch (ReflectiveOperationException e) {
-            throw new IOException("Os." + name + " is not there", e);
+            Os.getpeername(impl.getFileDescriptor());
+        } catch (ErrnoException e) {
+            throw new IllegalArgumentException("Not a connected socket", e);
         }
+        isConnected = true;
+        isBound = true;
+        implCreated = true;
     }
 
-    static int constant(String name) {
-        try {
-            return Class.forName("android.system.OsConstants").getField(name).getInt(null);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException("OsConstants." + name + " is not there", e);
-        }
+    /**
+     * Creates a LocalSocket instance using the {@link FileDescriptor} for an already-connected
+     * AF_LOCAL/UNIX domain stream socket. The passed-in FileDescriptor is not managed by this class
+     * and must be closed by the caller. Calling {@link #close()} on a socket created by this
+     * method has no effect.
+     *
+     * @param fd the filedescriptor to adopt
+     *
+     * @hide
+     */
+    public LocalSocket(FileDescriptor fd) {
+        this(new LocalSocketImpl(fd), SOCKET_UNKNOWN);
+        checkConnected();
     }
 
-    /** The address as libcore's UnixSocketAddress: abstract, a path, or a socket of /dev/socket. */
-    static java.net.SocketAddress unixAddress(LocalSocketAddress a) throws IOException {
-        try {
-            Class<?> c = Class.forName("android.system.UnixSocketAddress");
-            switch (a.getNamespace()) {
-                case ABSTRACT: return (java.net.SocketAddress) c.getMethod("createAbstract", String.class).invoke(null, a.getName());
-                case RESERVED: return (java.net.SocketAddress) c.getMethod("createFileSystem", String.class).invoke(null, "/dev/socket/" + a.getName());
-                default: return (java.net.SocketAddress) c.getMethod("createFileSystem", String.class).invoke(null, a.getName());
+    /**
+     * for use with LocalServerSocket.accept()
+     */
+    static LocalSocket createLocalSocketForAccept(LocalSocketImpl impl) {
+        LocalSocket socket = new LocalSocket(impl, SOCKET_UNKNOWN);
+        socket.checkConnected();
+        return socket;
+    }
+
+    /** {@inheritDoc} */
+    @Override
+    public String toString() {
+        return super.toString() + " impl:" + impl;
+    }
+
+    /**
+     * It's difficult to discern from the spec when impl.create() should be
+     * called, but it seems like a reasonable rule is "as soon as possible,
+     * but not in a context where IOException cannot be thrown"
+     *
+     * @throws IOException from SocketImpl.create()
+     */
+    private void implCreateIfNeeded() throws IOException {
+        if (!implCreated) {
+            synchronized (this) {
+                if (!implCreated) {
+                    try {
+                        impl.create(sockType);
+                    } finally {
+                        implCreated = true;
+                    }
+                }
             }
-        } catch (ReflectiveOperationException e) {
-            throw new IOException("no UnixSocketAddress for " + a.getName(), e);
         }
     }
 
-    static FileDescriptor newSocket(int sockType) throws IOException {
-        int type = sockType == SOCKET_DGRAM ? constant("SOCK_DGRAM") : sockType == SOCKET_SEQPACKET ? constant("SOCK_SEQPACKET") : constant("SOCK_STREAM");
-        return (FileDescriptor) os("socket", new Class<?>[] { int.class, int.class, int.class }, constant("AF_UNIX"), type, 0);
-    }
-
-    private synchronized FileDescriptor socket() throws IOException {
-        if (closed) throw new IOException("socket closed");
-        if (fd == null) fd = newSocket(sockType);
-        return fd;
-    }
-
-    // ---- what an app calls
-
+    /**
+     * Connects this socket to an endpoint. May only be called on an instance
+     * that has not yet been connected.
+     *
+     * @param endpoint endpoint address
+     * @throws IOException if socket is in invalid state or the address does
+     * not exist.
+     */
     public void connect(LocalSocketAddress endpoint) throws IOException {
         synchronized (this) {
-            if (connected) throw new IOException("already connected");
-            os("connect", new Class<?>[] { FileDescriptor.class, java.net.SocketAddress.class }, socket(), unixAddress(endpoint));
-            connected = bound = true;
-            remoteAddress = endpoint;
+            if (isConnected) {
+                throw new IOException("already connected");
+            }
+
+            implCreateIfNeeded();
+            impl.connect(endpoint, 0);
+            isConnected = true;
+            isBound = true;
         }
     }
 
-    public void connect(LocalSocketAddress endpoint, int timeout) throws IOException { connect(endpoint); }
-
+    /**
+     * Binds this socket to an endpoint name. May only be called on an instance
+     * that has not yet been bound.
+     *
+     * @param bindpoint endpoint address
+     * @throws IOException
+     */
     public void bind(LocalSocketAddress bindpoint) throws IOException {
+        implCreateIfNeeded();
+
         synchronized (this) {
-            if (bound) throw new IOException("already bound");
-            os("bind", new Class<?>[] { FileDescriptor.class, java.net.SocketAddress.class }, socket(), unixAddress(bindpoint));
-            bound = true;
+            if (isBound) {
+                throw new IOException("already bound");
+            }
+
             localAddress = bindpoint;
+            impl.bind(localAddress);
+            isBound = true;
         }
     }
 
-    public synchronized InputStream getInputStream() throws IOException {
-        socket();
-        if (in == null) in = new SocketInput();
-        return in;
+    /**
+     * Retrieves the name that this socket is bound to, if any.
+     *
+     * @return Local address or null if anonymous
+     */
+    public LocalSocketAddress getLocalSocketAddress() {
+        return localAddress;
     }
 
-    public synchronized OutputStream getOutputStream() throws IOException {
-        socket();
-        if (out == null) out = new SocketOutput();
-        return out;
+    /**
+     * Retrieves the input stream for this instance.
+     *
+     * @return input stream
+     * @throws IOException if socket has been closed or cannot be created.
+     */
+    public InputStream getInputStream() throws IOException {
+        implCreateIfNeeded();
+        return impl.getInputStream();
     }
 
+    /**
+     * Retrieves the output stream for this instance.
+     *
+     * @return output stream
+     * @throws IOException if socket has been closed or cannot be created.
+     */
+    public OutputStream getOutputStream() throws IOException {
+        implCreateIfNeeded();
+        return impl.getOutputStream();
+    }
+
+    /**
+     * Closes the socket.
+     *
+     * @throws IOException
+     */
     @Override
     public void close() throws IOException {
-        FileDescriptor f;
-        synchronized (this) {
-            if (closed) return;
-            closed = true;
-            f = fd;
-        }
-        if (f != null && f.valid()) os("close", new Class<?>[] { FileDescriptor.class }, f);
+        implCreateIfNeeded();
+        impl.close();
     }
 
+    /**
+     * Shuts down the input side of the socket.
+     *
+     * @throws IOException
+     */
     public void shutdownInput() throws IOException {
-        os("shutdown", new Class<?>[] { FileDescriptor.class, int.class }, socket(), constant("SHUT_RD"));
-        inputShutdown = true;
+        implCreateIfNeeded();
+        impl.shutdownInput();
     }
 
+    /**
+     * Shuts down the output side of the socket.
+     *
+     * @throws IOException
+     */
     public void shutdownOutput() throws IOException {
-        os("shutdown", new Class<?>[] { FileDescriptor.class, int.class }, socket(), constant("SHUT_WR"));
-        outputShutdown = true;
+        implCreateIfNeeded();
+        impl.shutdownOutput();
+    }
+
+    public void setReceiveBufferSize(int size) throws IOException {
+        impl.setOption(SocketOptions.SO_RCVBUF, Integer.valueOf(size));
+    }
+
+    public int getReceiveBufferSize() throws IOException {
+        return ((Integer) impl.getOption(SocketOptions.SO_RCVBUF)).intValue();
     }
 
     public void setSoTimeout(int n) throws IOException {
-        soTimeout = n;
-        try {
-            Object tv = Class.forName("android.system.StructTimeval").getMethod("fromMillis", long.class).invoke(null, (long) n);
-            os("setsockoptTimeval", new Class<?>[] { FileDescriptor.class, int.class, int.class, Class.forName("android.system.StructTimeval") },
-                socket(), constant("SOL_SOCKET"), constant("SO_RCVTIMEO"), tv);
-        } catch (ReflectiveOperationException e) {
-            // (The time is kept; reads wait as long as they must.)
-        }
+        impl.setOption(SocketOptions.SO_TIMEOUT, Integer.valueOf(n));
     }
 
-    public int getSoTimeout() { return soTimeout; }
-    public void setReceiveBufferSize(int size) { receiveBufferSize = size; }
-    public int getReceiveBufferSize() { return receiveBufferSize; }
-    public void setSendBufferSize(int n) { sendBufferSize = n; }
-    public int getSendBufferSize() { return sendBufferSize; }
-    public LocalSocketAddress getRemoteSocketAddress() { return remoteAddress; }
-    public LocalSocketAddress getLocalSocketAddress() { return localAddress; }
-    public synchronized boolean isConnected() { return connected; }
-    public synchronized boolean isClosed() { return closed; }
-    public synchronized boolean isBound() { return bound; }
-    public boolean isOutputShutdown() { return outputShutdown; }
-    public boolean isInputShutdown() { return inputShutdown; }
-    public void setFileDescriptorsForSend(FileDescriptor[] fds) { toSend = fds; }
-    public FileDescriptor[] getAncillaryFileDescriptors() { return null; }
-    /** The peer is of this app: its ids. */
-    public Credentials getPeerCredentials() { return new Credentials(android.os.Process.myPid(), android.os.Process.myUid(), android.os.Process.myUid()); }
-    public FileDescriptor getFileDescriptor() { return fd; }
-
-    @Override
-    public String toString() { return super.toString() + " impl:" + fd; }
-
-    private final class SocketInput extends InputStream {
-        @Override
-        public int read() throws IOException {
-            byte[] b = new byte[1];
-            int n = read(b, 0, 1);
-            return n <= 0 ? -1 : b[0] & 0xFF;
-        }
-
-        @Override
-        public int read(byte[] b, int off, int len) throws IOException {
-            if (len == 0) return 0;
-            int n = (Integer) os("read", new Class<?>[] { FileDescriptor.class, byte[].class, int.class, int.class }, socket(), b, off, len);
-            return n == 0 ? -1 : n;
-        }
-
-        @Override
-        public void close() throws IOException { LocalSocket.this.close(); }
+    public int getSoTimeout() throws IOException {
+        return ((Integer) impl.getOption(SocketOptions.SO_TIMEOUT)).intValue();
     }
 
-    private final class SocketOutput extends OutputStream {
-        @Override
-        public void write(int b) throws IOException { write(new byte[] { (byte) b }, 0, 1); }
+    public void setSendBufferSize(int n) throws IOException {
+        impl.setOption(SocketOptions.SO_SNDBUF, Integer.valueOf(n));
+    }
 
-        @Override
-        public void write(byte[] b, int off, int len) throws IOException {
-            while (len > 0) {
-                int n = (Integer) os("write", new Class<?>[] { FileDescriptor.class, byte[].class, int.class, int.class }, socket(), b, off, len);
-                off += n;
-                len -= n;
-            }
-        }
+    public int getSendBufferSize() throws IOException {
+        return ((Integer) impl.getOption(SocketOptions.SO_SNDBUF)).intValue();
+    }
 
-        @Override
-        public void close() throws IOException { LocalSocket.this.close(); }
+    //???SEC
+    public LocalSocketAddress getRemoteSocketAddress() {
+        throw new UnsupportedOperationException();
+    }
+
+    //???SEC
+    public synchronized boolean isConnected() {
+        return isConnected;
+    }
+
+    //???SEC
+    public boolean isClosed() {
+        throw new UnsupportedOperationException();
+    }
+
+    //???SEC
+    public synchronized boolean isBound() {
+        return isBound;
+    }
+
+    //???SEC
+    public boolean isOutputShutdown() {
+        throw new UnsupportedOperationException();
+    }
+
+    //???SEC
+    public boolean isInputShutdown() {
+        throw new UnsupportedOperationException();
+    }
+
+    //???SEC
+    public void connect(LocalSocketAddress endpoint, int timeout)
+            throws IOException {
+        throw new UnsupportedOperationException();
+    }
+
+    /**
+     * Enqueues a set of file descriptors to send to the peer. The queue
+     * is one deep. The file descriptors will be sent with the next write
+     * of normal data, and will be delivered in a single ancillary message.
+     * See "man 7 unix" SCM_RIGHTS on a desktop Linux machine.
+     *
+     * @param fds non-null; file descriptors to send.
+     */
+    public void setFileDescriptorsForSend(FileDescriptor[] fds) {
+        impl.setFileDescriptorsForSend(fds);
+    }
+
+    /**
+     * Retrieves a set of file descriptors that a peer has sent through
+     * an ancillary message. This method retrieves the most recent set sent,
+     * and then returns null until a new set arrives.
+     * File descriptors may only be passed along with regular data, so this
+     * method can only return a non-null after a read operation.
+     *
+     * @return null or file descriptor array
+     * @throws IOException
+     */
+    public FileDescriptor[] getAncillaryFileDescriptors() throws IOException {
+        return impl.getAncillaryFileDescriptors();
+    }
+
+    /**
+     * Retrieves the credentials of this socket's peer. Only valid on
+     * connected sockets.
+     *
+     * @return non-null; peer credentials
+     * @throws IOException
+     */
+    public Credentials getPeerCredentials() throws IOException {
+        return impl.getPeerCredentials();
+    }
+
+    /**
+     * Returns file descriptor or null if not yet open/already closed
+     *
+     * @return fd or null
+     */
+    public FileDescriptor getFileDescriptor() {
+        return impl.getFileDescriptor();
     }
 }

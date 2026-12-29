@@ -1126,6 +1126,35 @@ static void test_waiting(void)
 
 /* ----------------------------------------------------- the app's own: AF_UNIX */
 
+/* A sender's SO_SNDBUF: Linux keeps twice what was asked and 4608 at the least, and so much sent and not yet read holds the sender up, the other way free. */
+static void test_unix_room(void)
+{
+    static u8 much[3 * 8000];
+    mg_pollfd p;
+    int sv[2], v, k;
+    u32 len;
+    say("network: a sender's buffer holds it up");
+    CHECK(N.socketpair(AF_UNIX_, SOCK_STREAM_, 0, sv) == 0);
+    for (k = 0; k < 4; k++) {
+        static const int SET[4][3] = { { SO_RCVBUF_, 1999, 3998 }, { SO_RCVBUF_, 1, 2304 }, { SO_SNDBUF_, 100, 4608 }, { SO_SNDBUF_, 3998, 7996 } };
+        v = SET[k][1];
+        CHECK(N.setsockopt(sv[0], SOL_SOCKET_, SET[k][0], &v, 4) == 0);
+        v = 0;
+        len = 4;
+        CHECK(N.getsockopt(sv[0], SOL_SOCKET_, SET[k][0], &v, &len) == 0 && v == SET[k][2]);
+    }
+    p.fd = sv[0];
+    p.events = POLLOUT_;
+    CHECK(N.poll(&p, 1, 0) == 1 && p.revents == POLLOUT_);
+    CHECK(N.send(sv[0], much, sizeof(much), MSG_DONTWAIT_) == 7996);
+    CHECK(N.send(sv[0], much, 1, MSG_DONTWAIT_) == -1 && err() == GE_AGAIN && N.poll(&p, 1, 0) == 0);
+    CHECK(N.send(sv[1], much, sizeof(much), MSG_DONTWAIT_) == (int)sizeof(much));
+    CHECK(N.recv(sv[1], much, 1000, 0) == 1000 && N.poll(&p, 1, 0) == 1);
+    CHECK(N.send(sv[0], much, sizeof(much), MSG_DONTWAIT_) == 1000);
+    N.close(sv[0]);
+    N.close(sv[1]);
+}
+
 static void test_unix(void)
 {
     mg_pollfd p;
@@ -2561,6 +2590,7 @@ int mg_net_tests_run(mg_test_sink sink, void *user, int *checks)
     test_waiting();
     test_targeted_wake();
     test_unix();
+    test_unix_room();
     test_unix_rights();
     test_names();
     test_dns_resolver();

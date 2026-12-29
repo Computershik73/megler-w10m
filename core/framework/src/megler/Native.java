@@ -75,5 +75,9 @@ public final class Native {
     public static native int thrownInService(Throwable t);
     /** The guest's memfd_create: the descriptor, or -errno (libcore's android.system.Os.memfd_create, core/libcore-overlay; core: mg_java.c). */
     public static native int memfdCreate(String name, int flags);
+    /** LocalSocket's streams (android.net.LocalSocketImpl): bytes sent with descriptors, null for none; how many went, or -errno. */
+    public static native int socketSend(int fd, byte[] b, int offset, int count, int[] descriptors);
+    /** What there is to read, 0 at the end, or -errno; came[0] is how many descriptors came with it, their numbers after it. */
+    public static native int socketReceive(int fd, byte[] b, int offset, int count, int[] came);
     public static native long uptimeNanos();
 }
