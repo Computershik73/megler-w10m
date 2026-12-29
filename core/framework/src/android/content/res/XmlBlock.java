@@ -34,7 +34,7 @@ public final class XmlBlock {
     private final int from;   // (where the first of them is)
 
     private int word(int off) { return (off & 3) == 0 ? words[(off - from) >> 2] : b.getInt(off); }
-    private int half(int off) { return (off & 1) == 0 ? words[(off - from) >> 2] >>> ((off & 2) << 3) & 0xffff : b.getShort(off) & 0xffff; }
+    private int half(int off) { return (off & 1) == 0 && (off - from) >> 2 < words.length ? words[(off - from) >> 2] >>> ((off & 2) << 3) & 0xffff : b.getShort(off) & 0xffff; }
     /* Whether string `i` of the file is `s`. It is that very object from then on: most names are asked for again and again, by the same constants. */
     private boolean is(int i, String s) {
         String t = strings.get(i);
@@ -173,15 +173,22 @@ public final class XmlBlock {
 
         // ---- attributes
         private int at(int i) { return attrStart + i * attrSize; }
+        /*
+         * Whether the tag has an attribute of that number. Android asks it of each (ResXMLParser::getAttributeDataType and its kin): one that is not there has no value, and who asks for its number
+         * or its truth gets the default; its name, its namespace and its text throw. AMap's MapView, in every app that has the map in a layout, asks for an attribute by android:visibility's
+         * *resource id* in place of its number, getAttributeIntValue(0x010100dc, 0): the app ended there (site report 389, BmapLite).
+         */
+        private boolean has(int i) { return event == START_TAG && i >= 0 && i < attrCount; }
+        private int asked(int i) { if (!has(i)) throw new IndexOutOfBoundsException(String.valueOf(i)); return at(i); }
         public int getAttributeCount() { return event == START_TAG ? attrCount : -1; }
-        public String getAttributeNamespace(int i) { return str(word(at(i))); }
-        public String getAttributeName(int i) { return str(word(at(i) + 4)); }
+        public String getAttributeNamespace(int i) { int ns = word(asked(i)); return ns == -1 ? "" : str(ns); }
+        public String getAttributeName(int i) { return str(word(asked(i) + 4)); }
         public String getAttributePrefix(int i) { return null; }
         public String getAttributeType(int i) { return "CDATA"; }
         public boolean isAttributeDefault(int i) { return false; }
-        public int getAttributeNameResource(int i) { int n = word(at(i) + 4); return n >= 0 && n < resMap.length ? own(resMap[n]) : 0; }
-        public int getAttributeDataType(int i) { return half(at(i) + 14) >>> 8; }
-        public int getAttributeData(int i) { int d = word(at(i) + 16); return isRef(getAttributeDataType(i)) ? own(d) : d; }
+        public int getAttributeNameResource(int i) { if (!has(i)) return 0; int n = word(at(i) + 4); return n >= 0 && n < resMap.length ? own(resMap[n]) : 0; }
+        public int getAttributeDataType(int i) { return has(i) ? half(at(i) + 14) >>> 8 : TypedValue.TYPE_NULL; }
+        public int getAttributeData(int i) { if (!has(i)) return 0; int d = word(at(i) + 16); return isRef(getAttributeDataType(i)) ? own(d) : d; }
         /** The attribute's compiled value into v. */
         public void getAttributeTypedValue(int i, TypedValue v) {
             v.type = getAttributeDataType(i); v.data = getAttributeData(i); v.resourceId = 0;
@@ -191,7 +198,7 @@ public final class XmlBlock {
             if (v.type == TypedValue.TYPE_STRING && v.string == null) v.string = str(word(at(i) + 8));
         }
         public String getAttributeValue(int i) {
-            int raw = word(at(i) + 8);
+            int raw = word(asked(i) + 8);
             if (raw >= 0) return str(raw);
             int t = getAttributeDataType(i), d = getAttributeData(i);
             if (t == TypedValue.TYPE_STRING) return str(d);
@@ -219,7 +226,12 @@ public final class XmlBlock {
         public int getAttributeIntValue(String ns, String a, int def) { int i = indexOf(ns, a); return i < 0 ? def : getAttributeIntValue(i, def); }
         public int getAttributeUnsignedIntValue(String ns, String a, int def) { int i = indexOf(ns, a); return i < 0 ? def : getAttributeUnsignedIntValue(i, def); }
         public float getAttributeFloatValue(String ns, String a, float def) { int i = indexOf(ns, a); return i < 0 ? def : getAttributeFloatValue(i, def); }
-        public int getAttributeListValue(int i, String[] opts, int def) { String v = getAttributeValue(i); if (opts != null) for (int k = 0; k < opts.length; k++) if (opts[k].equals(v)) return k; return def; }
+        public int getAttributeListValue(int i, String[] opts, int def) {
+            if (getAttributeDataType(i) != TypedValue.TYPE_STRING) return getAttributeData(i);
+            String v = str(getAttributeData(i));
+            if (v != null && opts != null) for (int k = 0; k < opts.length; k++) if (v.equals(opts[k])) return k;
+            return def;
+        }
         public boolean getAttributeBooleanValue(int i, boolean def) { int t = getAttributeDataType(i); return t >= TypedValue.TYPE_FIRST_INT && t <= TypedValue.TYPE_LAST_INT ? getAttributeData(i) != 0 : def; }
         public int getAttributeResourceValue(int i, int def) { int t = getAttributeDataType(i); return t == TypedValue.TYPE_REFERENCE || t == ResTable.TYPE_DYNAMIC_REFERENCE ? getAttributeData(i) : def; }
         public int getAttributeIntValue(int i, int def) { int t = getAttributeDataType(i); return t >= TypedValue.TYPE_FIRST_INT && t <= TypedValue.TYPE_LAST_INT ? getAttributeData(i) : def; }

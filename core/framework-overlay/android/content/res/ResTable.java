@@ -47,7 +47,7 @@ public final class ResTable {
     /** A string pool: offsets, decoded on demand. */
     public static final class StringPool {
         final ByteBuffer b;
-        final int count, stringsStart, base;
+        final int count, stringsStart, base, end;
         final boolean utf8;
         final String[] cache;
         StringPool(ByteBuffer b, int off) {
@@ -56,6 +56,8 @@ public final class ResTable {
             count = b.getInt(off + 8);
             int flags = b.getInt(off + 16);
             stringsStart = off + b.getInt(off + 20);
+            final int size = b.getInt(off + 4);
+            end = size > 0 && size <= b.limit() - off ? off + size : b.limit();
             utf8 = (flags & 0x100) != 0;
             cache = new String[count];
             this.hsz = hsz;
@@ -66,7 +68,10 @@ public final class ResTable {
             if (i < 0 || i >= count) return null;
             String s = cache[i];
             if (s != null) return s;
-            int p = stringsStart + b.getInt(base + hsz + 4 * i);
+            final int at = b.getInt(base + hsz + 4 * i);
+            // (Megler: an entry that points past the end has no string, as on Android: files made so against those who would read them.)
+            if (at < 0 || at >= end - stringsStart - 1) return bad(i, at);
+            int p = stringsStart + at;
             // (Megler: of a file read whole, as every compiled XML is, straight from its array.)
             if (b.hasArray()) return cache[i] = read(b.array(), b.arrayOffset() + p);
             if (utf8) {
@@ -85,6 +90,11 @@ public final class ResTable {
             }
             cache[i] = s;
             return s;
+        }
+        private static int sBad;
+        private String bad(int i, int at) {
+            if (sBad++ < 4) android.util.Log.w("ResourceType", "Bad string block: string #" + i + " entry is at " + at + ", past end at " + (end - stringsStart));
+            return null;
         }
         private String read(byte[] d, int p) {
             if (utf8) {
