@@ -14,6 +14,7 @@
 #include <d3d11.h>
 
 #include "player/GfxHost.h"
+#include "player/Room.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -600,6 +601,37 @@ int mg_gfx_windows_check_gl(const megler_gfx_host* h, void (*line)(const char* t
     }
     angleContext->Release();
     angle->Release();
+    return failed;
+}
+
+extern "C" void mg_host_reserve_want(uint32_t count, uint32_t mb);
+extern "C" uint32_t mg_host_reserve_refill(void);
+extern "C" uint32_t mg_host_reserve_held(uint32_t* count);
+
+/// What Windows' graphics make, asked for again where they had no memory for it (player/Room.h): once for each reserve of addresses that is given back for it, no more than three times, not at all where
+/// there is none, nor for any other error. Lines to `line`; how many checks failed.
+int mg_gfx_windows_check_room(void (*line)(const char* text, void* user), int* checks) {
+    int failed = 0, asked = 0;
+    auto check = [&](bool ok, const char* what) {
+        ++*checks;
+        if (!ok) { ++failed; line(what, nullptr); }
+    };
+    auto refusing = [&asked](int times, HRESULT with) {
+        asked = 0;
+        return [&asked, times, with] { return asked++ < times ? with : S_OK; };
+    };
+    auto held = [] { uint32_t count = 0; mg_host_reserve_held(&count); return count; };
+    line("  what Direct3D had no memory for, asked for again with the addresses kept in reserve", nullptr);
+    mg_host_reserve_want(0, 0);
+    while (held() && megler_spare_addresses()) { }
+    check(megler::app::withRoom(refusing(9, E_OUTOFMEMORY)) == E_OUTOFMEMORY && asked == 1, "  FAIL with no reserve it is asked once");
+    mg_host_reserve_want(2, 8);
+    mg_host_reserve_refill();
+    check(held() == 2, "  FAIL two reserves are held");
+    check(megler::app::withRoom(refusing(9, E_FAIL)) == E_FAIL && asked == 1 && held() == 2, "  FAIL another error is not asked again, and costs no reserve");
+    check(megler::app::withRoom(refusing(1, E_OUTOFMEMORY)) == S_OK && asked == 2 && held() == 1, "  FAIL one reserve is given, and it is asked again");
+    check(megler::app::withRoom(refusing(9, E_OUTOFMEMORY)) == E_OUTOFMEMORY && asked == 2 && held() == 0, "  FAIL the last reserve is given, and no more is asked");
+    mg_host_reserve_want(0, 0);
     return failed;
 }
 

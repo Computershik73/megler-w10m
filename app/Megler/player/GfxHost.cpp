@@ -157,6 +157,7 @@
 #include <wincodec.h>
 
 #include "player/GfxHost.h"
+#include "player/Room.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1227,9 +1228,11 @@ inline uint64_t defaultD2dTextureBytes() { return lowMemoryDevice() ? (16ull << 
 Ref<ID2D1Bitmap1> gpuBitmap(const GpuDevice* d, int w, int h, D2D1_BITMAP_OPTIONS options) {
     Ref<ID2D1Bitmap1> made;
     if (!d || !d->resource || (d == gpuDev() && gpuGone()) || w <= 0 || h <= 0 || UINT32(w) > d->maxSize || UINT32(h) > d->maxSize) return made;
-    const HRESULT hr = d->resource->CreateBitmap(
-        D2D1::SizeU(UINT32(w), UINT32(h)), nullptr, 0,
-        D2D1::BitmapProperties1(options, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f), made.put());
+    const HRESULT hr = withRoom([&] {
+        return d->resource->CreateBitmap(
+            D2D1::SizeU(UINT32(w), UINT32(h)), nullptr, 0,
+            D2D1::BitmapProperties1(options, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f), made.put());
+    });
     if (FAILED(hr)) {
         gpuFailed("ID2D1DeviceContext::CreateBitmap", hr, d);
         made.reset();
@@ -5601,7 +5604,7 @@ bool takeFrame(const GpuDevice* d, Composition::Layer& l, void* handle, int widt
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         desc.CPUAccessFlags = 0;
         desc.MiscFlags = 0;
-        hr = d->d3d->CreateTexture2D(&desc, nullptr, l.copy.put());
+        hr = withRoom([&] { return d->d3d->CreateTexture2D(&desc, nullptr, l.copy.put()); });
         Ref<IDXGISurface> surface;
         if (SUCCEEDED(hr)) hr = l.copy->QueryInterface(__uuidof(IDXGISurface), reinterpret_cast<void**>(surface.put()));
         if (SUCCEEDED(hr))
@@ -6019,7 +6022,7 @@ bool textureFrame(void*, int id, void* handle, int width, int height) {
             desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
             desc.CPUAccessFlags = 0;
             desc.MiscFlags = 0;
-            hr = d->d3d->CreateTexture2D(&desc, nullptr, t.copy.put());
+            hr = withRoom([&] { return d->d3d->CreateTexture2D(&desc, nullptr, t.copy.put()); });
             Ref<IDXGISurface> surface;
             if (SUCCEEDED(hr)) hr = t.copy->QueryInterface(__uuidof(IDXGISurface), reinterpret_cast<void**>(surface.put()));
             if (SUCCEEDED(hr))
@@ -7207,9 +7210,11 @@ Ref<ID2D1Bitmap1> keptTinted(const GpuDevice* d, const megler_gfx_image& image, 
     for (int y = 0; y < image.height; y++)
         tintRow(pixels.data() + size_t(y) * size_t(image.width),
                 reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(image.pixels) + size_t(y) * size_t(image.stride)), image.width, paint);
-    const HRESULT hr = d->resource->CreateBitmap(
-        D2D1::SizeU(UINT32(image.width), UINT32(image.height)), pixels.data(), UINT32(image.width) * 4,
-        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f), out.put());
+    const HRESULT hr = withRoom([&] {
+        return d->resource->CreateBitmap(
+            D2D1::SizeU(UINT32(image.width), UINT32(image.height)), pixels.data(), UINT32(image.width) * 4,
+            D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f), out.put());
+    });
     s.uploadTicks += ticksNow() - from;
     if (FAILED(hr)) {
         gpuFailed("ID2D1DeviceContext::CreateBitmap", hr, d);
@@ -7253,9 +7258,11 @@ Ref<ID2D1Bitmap1> keptBitmap(const GpuDevice* d, const megler_gfx_image& image) 
         s.kept.erase(found);
     }
     const uint64_t from = ticksNow();
-    const HRESULT hr = d->resource->CreateBitmap(
-        D2D1::SizeU(UINT32(image.width), UINT32(image.height)), image.pixels, UINT32(image.stride),
-        D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f), out.put());
+    const HRESULT hr = withRoom([&] {
+        return d->resource->CreateBitmap(
+            D2D1::SizeU(UINT32(image.width), UINT32(image.height)), image.pixels, UINT32(image.stride),
+            D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f), out.put());
+    });
     s.uploadTicks += ticksNow() - from;
     if (FAILED(hr)) {
         gpuFailed("ID2D1DeviceContext::CreateBitmap", hr, d);
@@ -7352,9 +7359,11 @@ Ref<ID2D1Bitmap1> bitmapForDrawing(Canvas& cv, const megler_gfx_image& image) {
         // contents change, preserving earlier drawings in this same context.
         hr = target->CopyFromMemory(nullptr, image.pixels, UINT32(image.stride));
     } else {
-        hr = cv.gc->dc->CreateBitmap(D2D1::SizeU(UINT32(image.width), UINT32(image.height)), image.pixels, UINT32(image.stride),
-            D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f),
-            target.put());
+        hr = withRoom([&] {
+            return cv.gc->dc->CreateBitmap(D2D1::SizeU(UINT32(image.width), UINT32(image.height)), image.pixels, UINT32(image.stride),
+                D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f),
+                target.put());
+        });
     }
     s.uploadTicks += ticksNow() - started;
     ++s.uploads;
@@ -10495,7 +10504,7 @@ int GfxHost::showVideoFrame(int id, ID3D11Texture2D* picture, int width, int hei
                 desc.SampleDesc.Count = 1;
                 desc.Usage = D3D11_USAGE_DEFAULT;
                 desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-                HRESULT hr = d->d3d->CreateTexture2D(&desc, nullptr, t.copy.put());
+                HRESULT hr = withRoom([&] { return d->d3d->CreateTexture2D(&desc, nullptr, t.copy.put()); });
                 Ref<IDXGISurface> surface;
                 if (SUCCEEDED(hr)) hr = t.copy->QueryInterface(__uuidof(IDXGISurface), reinterpret_cast<void**>(surface.put()));
                 if (SUCCEEDED(hr))

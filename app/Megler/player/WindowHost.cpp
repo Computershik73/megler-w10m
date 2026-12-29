@@ -2,6 +2,8 @@
 
 #include "player/WindowHost.h"
 
+#include "player/Room.h"
+
 #include "shell/Files.h"
 #include "shell/Platform.h"
 #include "shell/ShellLog.h"
@@ -745,7 +747,7 @@ ID3D11Texture2D* WindowHost::acquire(int width, int height) {
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
 #if MG_MOBILE_GRAPHICS
-    HRESULT hr = device_->CreateTexture2D(&td, nullptr, target_.put());
+    HRESULT hr = withRoom([&] { return device_->CreateTexture2D(&td, nullptr, target_.put()); });
     if (FAILED(hr)) {
         shellLog::write(format("window: no %dx%d target texture, 0x%08X", width, height, unsigned(hr)));
         return nullptr;
@@ -776,7 +778,7 @@ ID3D11Texture2D* WindowHost::acquire(int width, int height) {
             }
         }
 #else
-    const HRESULT created = device_->CreateTexture2D(&td, nullptr, target_.put());
+    const HRESULT created = withRoom([&] { return device_->CreateTexture2D(&td, nullptr, target_.put()); });
     if (FAILED(created)) {
         noteDeviceLoss(created, "CreateTexture2D");
         shellLog::write(format("window: no %dx%d target texture, 0x%08X", width, height, unsigned(created)));
@@ -1120,7 +1122,7 @@ void WindowHost::writeScreenshot(const std::wstring& path, ID3D11Texture2D* from
     td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     td.MiscFlags = 0;
     com_ptr<ID3D11Texture2D> staging;
-    HRESULT hr = device_->CreateTexture2D(&td, nullptr, staging.put());
+    HRESULT hr = withRoom([&] { return device_->CreateTexture2D(&td, nullptr, staging.put()); });
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(hr)) {
         context_->CopyResource(staging.get(), from);
