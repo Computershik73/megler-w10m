@@ -3132,10 +3132,37 @@ static void fd_made(int fd)
     }
 }
 
+/*
+ * A socket's descriptors that a process left open as it ended stay in the table (mg_fd_close_process). Whether a live process has one of it, and else one of those left, or
+ * -1 where there is none; with the lock held.
+ */
+static volatile i32 g_fd_processes_ended;
+static bool fd_live_locked(const gobj *o, int *dead)
+{
+    int fd;
+    *dead = -1;
+    if (o->type != OBJ_EXT) return true;
+    for (fd = 0; fd < MAX_FDS; fd++) {
+        if (g_fds[fd] != o) continue;
+        if (!mg_bionic_scope_ended(g_fd_process[fd])) return true;
+        *dead = fd;
+    }
+    return false;
+}
+/* It is shut, as the last close of it is on Linux: its peer hears the end. */
+static bool shut_dead(int fd)
+{
+    const int e = *mg_errno_ptr();
+    const bool shut = mg_net_shutdown_fd(fd) == 0;
+    mg_set_errno(e);
+    return shut;
+}
+
 static int g_close(int fd)
 {
     gobj *o;
     bool unavailable;
+    int dead = -1;
     MG_VFORK_CALL();
     io_init();
     if (fd < 0 || fd >= MAX_FDS) {
@@ -3147,8 +3174,10 @@ static int g_close(int fd)
     g_fds[fd] = NULL;
     unavailable = g_fork_fd_unavailable[fd] != 0;
     g_fork_fd_unavailable[fd] = 0;
+    if (o && g_fd_processes_ended && fd_live_locked(o, &dead)) dead = -1;
     mg_lock_release(&g_io_lock);
     if (unavailable) return 0;
+    if (dead >= 0) shut_dead(dead);
     if (!o) {
         if (mg_guest_tp_get() && mg_atomic_add(&g_fd_ebadf_said, 1) < 20) {
             int scope = mg_ld_scope();
@@ -3897,26 +3926,24 @@ int mg_fd_close_process(int ld_scope, int *left)
     if (left) *left = 0;
     if (ld_scope <= 0 || ld_scope >= 256) return 0;
     io_init();
+    mg_atomic_xchg(&g_fd_processes_ended, 1);        /* (before the look: a live process's close after it looks too, g_close) */
     for (fd = 3; fd < MAX_FDS; fd++) {
-        bool its, shared = false;
-        int other, e;
+        bool its, shared;
+        int dead;
         mg_lock_acquire(&g_io_lock);
         its = g_fds[fd] && g_fd_process[fd] == (u8)ld_scope;
-        for (other = 0; its && !shared && other < MAX_FDS; other++)
-            shared = other != fd && g_fds[other] == g_fds[fd] && g_fd_process[other] != (u8)ld_scope;
+        shared = its && fd_live_locked(g_fds[fd], &dead);
         mg_lock_release(&g_io_lock);
         if (its && left) (*left)++;
         if (!its || shared) continue;
         /*
-         * A socket no live process holds a descriptor of is shut, as the last close of it is on Linux: its peer hears the end.
+         * A socket no live process holds a descriptor of is shut, now or with the last close a live one makes of it (g_close).
          * The number itself stays taken: whose a descriptor is goes by the thread that made it, and the browser's own code
          * runs on the renderer's threads here (the binder's calls back are made on the caller's thread), so a descriptor of
          * the browser's may be counted the renderer's; closed, the browser's own close of it later failed (EBADF), and
          * Chromium's ScopedFD ends the app on that. Left open, it costs a slot of the table.
          */
-        e = *mg_errno_ptr();
-        if (mg_net_shutdown_fd(fd) == 0) n++;
-        mg_set_errno(e);
+        n += shut_dead(fd);
     }
     return n;
 }

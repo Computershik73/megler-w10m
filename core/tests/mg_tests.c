@@ -10860,6 +10860,41 @@ static void test_process_ends(void)
         mg_sleep_ns(20000000ull);
     }
     CHECK_INT(left, 0);
+    /*
+     * A socket an ended process has a descriptor of, and a live one too: it is shut with the live one's close, the last there would be on Linux. (A browser that closed its own end of
+     * a renderer's channel after the renderer had ended was never told, and showed a black page.) Another ended process's descriptor keeps it no more than its own.
+     */
+    say("a socket of an ended process is shut with the last close of a live one");
+    {
+        typedef int (*socketpair_fn)(int, int, int, int *);
+        typedef int (*dup_fn)(int);
+        socketpair_fn socketpair_ = (socketpair_fn)mg_bionic_find("socketpair");
+        dup_fn dup_ = (dup_fn)mg_bionic_find("dup");
+        int a[2] = { -1, -1 }, one, two;
+        mg_pollfd p;
+        u8 byte;
+        CHECK(socketpair_ && dup_ && socketpair_(1, 1, 0, a) == 0);
+        one = dup_(a[1]);
+        two = dup_(a[1]);
+        CHECK(one >= 0 && two >= 0);
+        mg_bionic_set_process(44, 30044);
+        mg_bionic_set_process(45, 30045);
+        mg_fd_set_process(one, 44);
+        mg_fd_set_process(two, 45);
+        for (i = 44; i <= 45; i++) {
+            e = mg_ends_seen();
+            mg_bionic_end_process(i);
+            mg_ends_again(&e);
+        }
+        p.fd = a[0];
+        p.events = MG_POLLIN;
+        CHECK_INT(mg_fd_poll(&p, 1, 0), 0);
+        CHECK_INT(mg_fd_close(a[1]), 0);
+        i = mg_fd_poll(&p, 1, 2000);
+        CHECK_INT(i, 1);
+        CHECK(i != 1 || mg_fd_read(a[0], &byte, 1) == 0);
+        mg_fd_close(a[0]);
+    }
 }
 
 static void test_free_stretches(void)
