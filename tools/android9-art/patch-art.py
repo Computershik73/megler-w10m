@@ -6222,7 +6222,7 @@ static bool g_megler_dex_files_together = false;
 # another loader has open already: DexFile objects of its own over the same bytes, and nothing is mapped. The compiled code there is the other loader's -- it keeps the
 # classes, strings and methods it has resolved in its .bss --, so these files' methods are interpreted and compiled by the JIT, and nothing of theirs is written there. That
 # their classes were verified as the file was made counts for them as well; and it has to: what the compiler left quickened cannot be verified again.
-#   - "withoutcode": such a DexFile says so. "sharing", "scopeshares": the thread asked for, and the files taken.
+#   - "withoutcode": such a DexFile says so. "sharing", "scopesharesfirst": the thread asked for, and the files taken.
 #   - "nooatclass": no compiled code is found for its classes. "nobssinit", "nobssdone", "nobssroots": its registration has nothing to do with the .bss. "nobsstype",
 #     "nobssstring", "nobssmethod": what JIT-compiled code of theirs resolves is not written into it.
 WITHOUT_CODE = [r"""
@@ -6297,9 +6297,10 @@ extern "C" __attribute__((visibility("default"))) void MeglerShareCode(int on) {
 }
 
 """, 'before'),
-    ('scopeshares', """  // Get the oat file on disk.
-  std::unique_ptr<const OatFile> oat_file(oat_file_assistant.GetBestOatFile().release());
-""", """  // MEGLER: scopeshares (tools/android9-art/patch-art.py)
+    # (First of all: the assistant opens the file to say whether it is up to date, 93 MB of addresses for Edge 139 -- all that was kept for the renderer's library, for a moment.)
+    ('scopesharesfirst', """  std::unique_ptr<ClassLoaderContext> context;
+  // If the class_loader is null there's not much we can do. This happens if a dex files is loaded
+""", """  // MEGLER: scopesharesfirst (tools/android9-art/patch-art.py)
   if (class_loader != nullptr && g_megler_share_for.load() == self) {
     const OatFile* there = nullptr;
     {
