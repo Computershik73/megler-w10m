@@ -701,6 +701,8 @@ public class Main extends Activity {
                    maker = Lib.systemProperty("ro.product.manufacturer"), platform = Lib.systemProperty("ro.board.platform");
             detail = "model=" + android.os.Build.MODEL + "/" + model + " device=" + android.os.Build.DEVICE + "/" + device + " maker="
                     + android.os.Build.MANUFACTURER + "/" + maker + " platform=" + platform;
+            // (And what it says of its radio is no empty text: Aurora Store threw the whole description away for one, and asked Google Play for a Pixel 9a's apps.)
+            if (!"unknown".equals(android.os.Build.getRadioVersion())) return false;
             return "Pixel".equals(android.os.Build.MODEL) && android.os.Build.MODEL.equals(model) && android.os.Build.DEVICE.equals(device)
                     && android.os.Build.MANUFACTURER.equals(maker) && "msm8996".equals(platform);
         });

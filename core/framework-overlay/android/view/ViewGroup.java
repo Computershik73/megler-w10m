@@ -1160,7 +1160,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         // (The children as they are now, those its onAttachedToWindow added among them; one a child's attaching took out of
         // this group meanwhile is not this group's to attach.)
         View[] children = java.util.Arrays.copyOf(mChildren, mChildrenCount);
-        for (View c : children) if (c.mParent == this) c.dispatchAttachedToWindow(root, visibility);
+        for (View c : children) if (c.mParent == this) c.dispatchAttachedToWindow(root, Math.max(visibility, c.getVisibility()));
     }
     @Override protected void destroyHardwareResources() {
         super.destroyHardwareResources();

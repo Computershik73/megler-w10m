@@ -67,6 +67,8 @@ void mg_java_set_insets(int left, int top, int right, int bottom);
 void mg_java_redraw(void);
 /* The phone's accent colour and night (megler.h, megler_set_theme), for the next app to read as it starts. */
 void mg_java_set_theme(uint32_t accent_argb, bool night);
+/* The phone's modem firmware (megler.h, megler_set_radio_version), for Build.getRadioVersion and gsm.version.baseband. */
+void mg_java_set_radio_version(const char *version);
 /*
  * Memory running short, told to the app as Android tells it (mg_java.c, memory_look): the onTrimMemory level for the
  * addresses free and their largest stretch (where `addresses`: a 32-bit host) and the use against the limit (where there is

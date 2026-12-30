@@ -2301,7 +2301,8 @@ enum {
     MEGLER_NOTIFICATION_SILENT = 2, /* a banner without a sound */
     MEGLER_NOTIFICATION_CALL = 4,   /* a call comes in: it stays and rings until it is answered or taken away */
     MEGLER_NOTIFICATION_ALARM = 8,  /* an alarm rings */
-    MEGLER_NOTIFICATION_ROUND = 16  /* its icon is somebody's portrait, shown round */
+    MEGLER_NOTIFICATION_ROUND = 16, /* its icon is somebody's portrait, shown round */
+    MEGLER_NOTIFICATION_HEARD = 32  /* with _QUIET: no banner, for the app is in front, but its sound, where the phone can sound one without the other */
 };
 /* What a button does: opens one of the app's pages (its window is to come to the front); acts without it; or takes words first. */
 enum { MEGLER_NOTIFICATION_OPENS = 0, MEGLER_NOTIFICATION_ACTS = 1, MEGLER_NOTIFICATION_REPLIES = 2 };
@@ -3333,6 +3334,15 @@ MEGLER_API void megler_set_timezone(const char *id);
  * empty tag or one that is not a language's leaves "en-US", which is also what an app has until the first call.
  */
 MEGLER_API void megler_set_locale(const char *tag);
+
+/*
+ * The phone's modem firmware: what Build.getRadioVersion() and the property gsm.version.baseband say. BlackBerry 10's radio
+ * service gives it ("M8960A-AAAATCZM-6.1.02149  1  [Feb 04 2016 04:00:00]", /pps/services/radioctrl/modem0/status_public's
+ * radio_device_info.modem_fw_version). Before megler_run. NULL or "": "unknown". Play API clients require a device config's
+ * Build.RADIO to be non-empty (gplayapi's DeviceRegistry.parse); with "" Aurora Store threw this device's profile away and
+ * fell back to its bundled Pixel 9a's (arm64-v8a, 420 dpi), so Play served 64-bit ARM splits to a 32-bit phone.
+ */
+MEGLER_API void megler_set_radio_version(const char *version);
 
 /*
  * The phone's look, for a Java app. `accent_argb` is the phone's accent colour (Windows' UISettings Accent): Android's

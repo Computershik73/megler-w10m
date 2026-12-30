@@ -285,8 +285,7 @@ public final class DecorView extends FrameLayout {
             super.onMeasure(ws, hs);
         }
         private void tellContent() {
-            if (mInsets != null) mContent.dispatchApplyWindowInsets(mInsets.replaceSystemWindowInsets(mInsets.getSystemWindowInsetLeft(), mInsets.getSystemWindowInsetTop() + mAbove,
-                mInsets.getSystemWindowInsetRight(), mInsets.getSystemWindowInsetBottom()));
+            if (mInsets != null) mContent.dispatchApplyWindowInsets(mInsets.meglerAbove(mAbove));
         }
         @Override public WindowInsets dispatchApplyWindowInsets(WindowInsets in) {
             mInsets = in;
@@ -493,7 +492,7 @@ public final class DecorView extends FrameLayout {
                 lp.setMargins(mInsetLeft, mInsetTop, mInsetRight, mInsetBottom);
                 mStack.setLayoutParams(lp);
             }
-            WindowInsets rest = in.replaceSystemWindowInsets(l - mInsetLeft, top ? 0 : t, r - mInsetRight, b - mInsetBottom);
+            WindowInsets rest = in.inset(mInsetLeft, top ? t : 0, mInsetRight, mInsetBottom);
             super.dispatchApplyWindowInsets(rest);
             return rest;
         }

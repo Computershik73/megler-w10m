@@ -3657,6 +3657,8 @@ public class Main extends Activity {
         roundRectShape();
         alpha8Mask();
         visibilityAggregated();
+        visibilityHeard();
+        keyboardVisible();
         visibilityScrap();
         addViewParams();
         cleanupLayoutState();
@@ -9557,6 +9559,34 @@ public class Main extends Activity {
             detail = "duration " + duration + " ms";
             return duration >= 450 && duration <= 550;
         });
+        // That a player is ready is told after a prepare() that waits for it too, once the thread comes to it and whatever the player is at by then, as Android's tells it: an app that makes
+        // its player by create() and starts it when it hears that was silent. One that was reset meanwhile is told nothing.
+        step("media-player-ready", () -> {
+            java.io.File wav = new java.io.File(getCacheDir(), "tone-ready.wav");
+            writeWav(wav, 22050, 11025);
+            final int[] told = new int[3];
+            final long t0 = System.nanoTime();
+            final android.media.MediaPlayer made = android.media.MediaPlayer.create(this, android.net.Uri.fromFile(wav)), goes = new android.media.MediaPlayer(), reset = new android.media.MediaPlayer();
+            made.setOnPreparedListener(p -> { told[0]++; p.start(); });
+            made.setOnCompletionListener(p -> {
+                long ms = (System.nanoTime() - t0) / 1000000;
+                Log.i("DataTest", "media-player-ready-done " + (ms >= 300 && told[0] == 1 && told[1] == 1 && told[2] == 0 ? "ok" : "FAILED") + " after " + ms + " ms, told " + told[0] + " " + told[1] + " " + told[2]);
+                p.release();
+                goes.release();
+                reset.release();
+            });
+            goes.setDataSource(wav.getPath());
+            goes.setOnPreparedListener(p -> told[1]++);
+            goes.setVolume(0, 0);
+            goes.prepare();
+            goes.start();
+            reset.setDataSource(wav.getPath());
+            reset.setOnPreparedListener(p -> told[2]++);
+            reset.prepare();
+            reset.reset();
+            detail = "playing " + made.isPlaying() + " " + goes.isPlaying() + ", told " + told[0] + " " + told[1] + " " + told[2];
+            return detail.equals("playing false true, told 0 0 0");
+        });
         // A MediaPlayer given a file's descriptor keeps its own copy of it, as Android's setDataSource dups it: cocos2d-x's
         // Cocos2dxMusic closes its FileInputStream right after, before prepare (Metal Slug 3's music: "unsupported or damaged
         // media source"). Prepared after the stream is closed, and released.
@@ -14256,6 +14286,90 @@ public class Main extends Activity {
             ((android.view.ViewGroup) text.getParent()).addView(outer, new android.view.ViewGroup.LayoutParams(20, 20));
             detail = "in the window now " + outer.isAttachedToWindow();
             return true;
+        });
+    }
+
+    /** A group that writes down what it hears of a view's visibility: + shown, ~ invisible, - gone; "of" where it is another's. */
+    static class HearsVisibility extends android.widget.FrameLayout {
+        final String name;
+        final StringBuilder said;
+        HearsVisibility(Context c, String name, StringBuilder said) { super(c); this.name = name; this.said = said; }
+        @Override protected void onVisibilityChanged(android.view.View changed, int v) {
+            super.onVisibilityChanged(changed, v);
+            if (said == null) throw new NullPointerException("told of its visibility as it is made");
+            said.append(said.length() == 0 ? "" : " ").append(name).append(v == VISIBLE ? '+' : v == GONE ? '-' : '~');
+            if (changed != this) said.append("of ").append(((HearsVisibility) changed).name);
+        }
+    }
+
+    /**
+     * What a view hears of its visibility (View.onVisibilityChanged), as on Android: nothing while it is in no window, whatever is done to it; as it comes into one each view of the subtree its own, the
+     * least shown of itself and those over it; then a change of a view's, it and all under it. Excel's command palette hides itself in its onFinishInflate and asks after its parts, which it has not found
+     * yet, in its onVisibilityChanged: Megler told it at once, and Excel ended as the keyboard opened (a BlackBerry Passport's logs of 0.1.0.84). Said on its own line, once it has been in the window.
+     */
+    private void visibilityHeard() {
+        step("visibility-heard", () -> {
+            final StringBuilder said = new StringBuilder();
+            final HearsVisibility top = new HearsVisibility(this, "top", said), in = new HearsVisibility(this, "in", said), hidden = new HearsVisibility(this, "hidden", said), under = new HearsVisibility(this, "under", said);
+            top.setVisibility(android.view.View.GONE);
+            top.setVisibility(android.view.View.VISIBLE);
+            in.setVisibility(android.view.View.INVISIBLE);
+            in.setVisibility(android.view.View.VISIBLE);
+            hidden.setVisibility(android.view.View.INVISIBLE);
+            hidden.addView(under);
+            top.addView(in);
+            top.addView(hidden);
+            final String apart = said.toString();
+            top.addOnAttachStateChangeListener(new android.view.View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(android.view.View v) {
+                    top.removeOnAttachStateChangeListener(this);
+                    said.setLength(0);
+                    top.post(() -> {
+                        String attached = said.toString();
+                        said.setLength(0);
+                        hidden.setVisibility(android.view.View.VISIBLE);
+                        top.setVisibility(android.view.View.GONE);
+                        String changed = said.toString();
+                        ((android.view.ViewGroup) top.getParent()).removeView(top);
+                        said.setLength(0);
+                        top.setVisibility(android.view.View.VISIBLE);
+                        Log.i("DataTest", "visibility-heard in no window [" + apart + "], attached [" + attached + "], changed [" + changed + "], out of it again [" + said + "]");
+                    });
+                }
+                @Override public void onViewDetachedFromWindow(android.view.View v) {}
+            });
+            ((android.view.ViewGroup) text.getParent()).addView(top, new android.view.ViewGroup.LayoutParams(20, 20));
+            detail = "heard in no window: [" + apart + "]";
+            return apart.isEmpty();
+        });
+    }
+
+    /**
+     * Whether the keyboard is there, as a window's insets say it (WindowInsets.isVisible of Type.ime()): the window says so, and it stays so whatever a view takes from them, as on Android. Facebook's
+     * sign-in hides the keyboard and clears the focus where it hears that there is none, and it heard that from what the window's content had left of the keyboard: nothing. The insets of a window with a
+     * keyboard of 300 pixels are Megler's own to make (meglerOf); those of a Builder have none until it is said. And how high it is, which a window that is moved for it hears too, apart from the system's
+     * window insets, as since Android 11: Facebook lays its page out by it. (A sign, the keyboard's height, and what the older getSystemWindowInsetBottom says.)
+     */
+    private void keyboardVisible() {
+        step("keyboard-visible", () -> {
+            // (Android 11's, which the SDK this is compiled with has not.)
+            final Class<?> insets = android.view.WindowInsets.class, builder = Class.forName("android.view.WindowInsets$Builder");
+            final int ime = (Integer) Class.forName("android.view.WindowInsets$Type").getMethod("ime").invoke(null);
+            final java.lang.reflect.Method of = insets.getMethod("meglerOf", int.class, int.class, int.class, int.class, int.class, android.view.DisplayCutout.class);
+            final java.lang.reflect.Method put = builder.getMethod("setInsets", int.class, android.graphics.Insets.class), say = builder.getMethod("setVisible", int.class, boolean.class), build = builder.getMethod("build");
+            final java.lang.reflect.Constructor<?> with = builder.getConstructor(insets), empty = builder.getConstructor();
+            final android.graphics.Insets keys = android.graphics.Insets.of(0, 0, 0, 300);
+            android.view.WindowInsets up = (android.view.WindowInsets) of.invoke(null, 0, 20, 0, 30, 300, null), away = (android.view.WindowInsets) of.invoke(null, 0, 20, 0, 30, 0, null);
+            android.view.WindowInsets moved = (android.view.WindowInsets) insets.getMethod("meglerIme", boolean.class, boolean.class).invoke(of.invoke(null, 0, 20, 0, 30, 300, null), true, true);
+            Object[] all = {
+                up, up.inset(0, 0, 0, 300), up.replaceSystemWindowInsets(0, 0, 0, 0), up.consumeSystemWindowInsets(), new android.view.WindowInsets(up), build.invoke(put.invoke(with.newInstance(up), ime, android.graphics.Insets.NONE)),
+                up.consumeSystemWindowInsets().replaceSystemWindowInsets(0, 1, 0, 1), build.invoke(say.invoke(put.invoke(empty.newInstance(), ime, keys), ime, true)), moved, moved.inset(0, 20, 0, 30),
+                away, away.inset(0, 0, 0, 30), build.invoke(put.invoke(empty.newInstance(), ime, keys)), build.invoke(say.invoke(with.newInstance(up), ime, false)), insets.getField("CONSUMED").get(null) };
+            StringBuilder s = new StringBuilder();
+            for (Object w : all) s.append((Boolean) insets.getMethod("isVisible", int.class).invoke(w, ime) ? '+' : '-').append(((android.graphics.Insets) insets.getMethod("getInsets", int.class).invoke(w, ime)).bottom)
+                .append('/').append(((android.view.WindowInsets) w).getSystemWindowInsetBottom()).append(' ');
+            detail = s + "the same " + up.inset(0, 0, 0, 300).equals(away.inset(0, 0, 0, 30));
+            return detail.equals("+300/300 +0/0 +300/0 +0/0 +300/300 +0/30 +0/0 +300/0 +300/30 +270/0 -0/30 -0/0 -300/0 -300/30 -0/0 the same false");
         });
     }
 

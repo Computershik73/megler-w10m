@@ -713,6 +713,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             onWindowVisibilityChanged(VISIBLE);
             if (isShown()) onVisibilityAggregated(true);
         }
+        // (Itself, and not dispatchVisibilityChanged: each view under it hears its own. `visibility`: the least shown of it and those over it.)
+        onVisibilityChanged(this, visibility);
         if (mPrivateFlags != 0 && (mPrivateFlags & PFLAG_DRAWABLE_STATE_DIRTY) != 0) refreshDrawableState();
         if (mKeepScreenOn) root.keepScreenOn(true);
         if (mSystemUiVisibility != 0) root.systemUiChanged();
@@ -819,7 +821,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if ((v == GONE || v == INVISIBLE && getRootView() != this) && hasFocus()) meglerGiveUpFocus();
         invalidateParent();
         if (mParent != null) mParent.onChildVisibilityChanged(this, old, v);
-        dispatchVisibilityChanged(this, v);
+        // (In a window alone, as Android's setFlags has it; one that is not hears it as it comes into one, dispatchAttachedToWindow. Excel's command palette hides itself in its onFinishInflate, before it
+        // knows its own parts, which its onVisibilityChanged asks after: heard there, it ended the app as the keyboard opened.)
+        if (mRoot != null) dispatchVisibilityChanged(this, v);
         if (mRoot != null && mRoot.systemUi() != 0 | mSystemUiVisibility != 0) mRoot.systemUiChanged();
         // In a window, where the parent is shown (or as the window's root): the subtree hears whether it is shown now (as
         // Android's setFlags). Not a view out of its parent for a while (RecyclerView's scrap): it hears it once it is back.

@@ -6252,7 +6252,7 @@ static void notifications_shown(int run)
         "phone: shows Anna how=0 text=Hi sub=reply 2 Hello there icon=8x8/ffff0000 picture=0x0 until=0 buttons: 0/1/Read/ 1/0/Open/ 2/2/Reply/Your words.",
         "phone: shows Pressed how=0 text=goes sub=press icon=0x0/00000000 picture=0x0 until=0 buttons:.",
         "phone: shows Button how=0 text=stays sub=button 0 icon=0x0/00000000 picture=0x0 until=0 buttons: 0/1/Do/.",
-        "phone: shows News how=1 text=low ", "phone: shows Usual how=1 text=in front ", "phone: shows Mute how=2 text=no sound ",
+        "phone: shows News how=1 text=low ", "phone: shows Usual how=33 text=in front ", "phone: shows Mute how=2 text=no sound ",
         "phone: shows First how=0 text=of two ", "phone: shows Second how=0 text=of two ", "phone: shows Alone how=0 text=a summary of nothing ",
         "phone: shows Trip: Boris how=16 text=Anna: Hi|Boris: Where to? ", "phone: shows Short how=0 text=lived sub= icon=0x0/00000000 picture=0x0 until=1 ",
         "phone: shows Once how=0 text=one ", "phone: shows Once how=1 text=two ",
@@ -6959,6 +6959,8 @@ static int run_data(void)
                                          /* And whether a view is shown, heard by its drawables (onVisibilityAggregated): said once the
                                             window is attached, checked below. */
                                          "visibility-aggregated",
+                                         "visibility-heard",
+                                         "keyboard-visible",
                                          /* And a list's rows taken out and put back as RecyclerView's scrap, heard as Android tells them
                                             whether they are shown: said once the window has the list, checked below. */
                                          "visibility-scrap",
@@ -7150,7 +7152,7 @@ static int run_data(void)
                                             the controller, a remote session's volume through its VolumeProvider, a Rating. */
                                          "session-token", "session-controller", "session-controller-callback", "session-controller-command",
                                          "session-remote-volume", "rating",
-                                         "audio-track", "audio-track-notifications", "audio-track-heard", "audio-track-paused", "audio-track-stop", "playback-params", "media-player", "media-player-ogg", "media-player-closed-fd", "sound-pool", "sound-pool-streams", "sound-ahead", "sound-kept", "sound-least", "sound-shaped", "sound-now",
+                                         "audio-track", "audio-track-notifications", "audio-track-heard", "audio-track-paused", "audio-track-stop", "playback-params", "media-player", "media-player-ogg", "media-player-ready", "media-player-closed-fd", "sound-pool", "sound-pool-streams", "sound-ahead", "sound-kept", "sound-least", "sound-shaped", "sound-now",
                                          /* And TextToSpeech with Megler's engine on the stand-in's voices (mg_speech_standin.c): its
                                             package and service listed, its voices' check; the rest says "tts-done" (below). */
                                          "text-to-speech",
@@ -7756,6 +7758,8 @@ static int run_data(void)
     /* The step "visibility-aggregated": an ImageView's picture and a view's background hidden with their parent made GONE and
        taken out of the window, shown with it again, as Android's onVisibilityAggregated tells them. */
     CHECK(wait_line("I/DataTest: visibility-aggregated attached true true, gone false false, visible true true, removed false false", 0, 30) >= 0);
+    /* And what a view hears of its own visibility and of that of those over it, in a window alone (the step "visibility-heard"). */
+    CHECK(wait_line("I/DataTest: visibility-heard in no window [], attached [top+ in+ hidden~ under~], changed [hidden+ under+of hidden top- in-of top hidden-of top under-of top], out of it again []", 0, 30) >= 0);
     /* The step "visibility-scrap", as Android's: a row out of its list not shown; each row put back tells the list's rows they
        are shown; a row taken out and removed hears its detach alone and keeps its background visible; a row out while its list
        was shown again hears it once back; a row's own visibility changed while it is out says nothing. */
@@ -7859,6 +7863,7 @@ static int run_data(void)
     CHECK(wait_line("audio: a Java track closed: 11013 frames written, 11013 played", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: media-player-done ok", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: media-player-ogg-done ok", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: media-player-ready-done ok", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: sound-pool-played ok", 0, 30) >= 0);
     /*
      * The step "text-to-speech": TextToSpeech bound Megler's engine on the stand-in's voices (mg_speech_standin.c), and all it
@@ -10621,6 +10626,9 @@ static int run_gms_host(void)
     CHECK(find_line("within 10.0,20.0,30.0,40.0, at most 1", 0) >= 0);
     CHECK(wait_line("I/GmsHostTest: geocoder listener: 1 address(es) [Red Square | Moscow, 109012 | Moscow RU 55.7539,37.6208 ru_RU] off the main thread true", 0, 60) >= 0);
     CHECK(wait_line("I/GmsHostTest: geocoder listener of an error: no place south of the equator", 0, 60) >= 0);
+    /* (What a listener throws ends in the log, as at a one-way call of a binder's on Android: Opera Mini's onError throws the IOException, and ended the app.) */
+    CHECK(wait_line("I/GmsHostTest: geocoder listener that throws: told of an error 1 time(s), of addresses 1 time(s)", 0, 60) >= 0);
+    CHECK(find_line("*** Uncaught remote exception!  (Exceptions are not yet supported across processes.)", 0) >= 0);
     CHECK(find_line("I/Geocoder: Google Play services' geocode provider answers the app's geocoding", 0) >= 0);
     CHECK(find_line("geocoder FAILED", 0) < 0 && find_line("geocoder on the main thread FAILED", 0) < 0 && find_line("geocoder listener FAILED", 0) < 0 &&
           find_line("of an error FAILED", 0) < 0);

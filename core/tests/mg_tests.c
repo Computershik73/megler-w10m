@@ -78,6 +78,8 @@
 #include "../src/zip/mg_zip.h"
 #include "../src/aacenc/mg_aacenc.h"
 #include "../src/xaac/mg_xaac.h"
+#include "../src/bionic/mg_keva_scan.h"
+#include "../src/host/mg_gl_lost.h"
 
 /* Whether the heap is whole (mg_gfx_tests.h; declared by hand: this file has no windows.h). */
 #if defined(_WIN32) && !defined(WINAPI_FAMILY)
@@ -23784,6 +23786,170 @@ static void arsc_string_seen(const u8 *s, size_t len, void *user)
     a->hash = (a->hash ^ 0xFF) * 16777619u;
 }
 
+#if MG_ARCH_ARM32
+/*
+ * A shared store of Keva's gone through for a name (bionic/mg_keva_scan.h), of the test's own making: the library's part, a name's block and what is done with a chunk, is played here. The place that is
+ * found is the one that going through all of it by the library's way finds, for names that are there, twice, of no use any more and not there, short and long; and a store that is otherwise is left alone.
+ */
+enum { KV_NAMES = 900, KV_WORDS = 8192 };
+static u32 kv_file[4096], kv_text[KV_NAMES * 24], kv_calls;
+static u32 *kv_block(u8 *blocks, u32 index, int looked_at, int quietly)
+{
+    (void)quietly;
+    return looked_at == 1 && index < (u32)KV_NAMES ? (u32 *)(void *)blocks + index * 24 : NULL;
+}
+static void kv_name(const u8 *visitor, const u8 **name, u32 *len)
+{
+    const u8 *const s = visitor + 4;
+    *len = s[0] & 1 ? *(const u32 *)(const void *)(s + 4) : s[0] >> 1;
+    *name = s[0] & 1 ? *(const u8 *const *)(const void *)(s + 8) : s + 1;
+}
+static int kv_chunk(u8 *keva, u8 *visitor, i64 offset, u32 *chunk, int mark, u8 *stop)
+{
+    const u32 *b = kv_block(*(u8 **)(void *)(keva + 40), *chunk & 0xFFFFFFu, 1, 1);
+    const u8 *name;
+    u32 len;
+    kv_calls++;
+    *stop = 0;
+    kv_name(visitor, &name, &len);
+    if (mark || !b || b[0] >> 24 != 1) return 0;
+    if ((b[0] & 0xFFFFFFu) == len && !memcmp(b + 1, name, len)) {
+        *(i64 *)(void *)(visitor + 16) = offset;
+        *stop = 1;
+    }
+    return 1;
+}
+/* By the library's way: each chunk that is in use, in the order they lie in. */
+static i64 kv_slowly(u8 *keva, u8 *visitor)
+{
+    static const u8 words[8] = { 1, 2, 1, 3, 2, 3, 2, 2 };
+    u32 *const c = *(u32 **)(void *)(keva + 36), *const head = (u32 *)c[6], d, i, *p;
+    u8 stop = 0;
+    *(i64 *)(void *)(visitor + 16) = 0;
+    for (d = 0; d < head[6] && !stop; d++)
+        for (i = 0, p = (u32 *)c[7 + d]; i < head[7 + d] && !stop; i++, p += d + 1)
+            if (*p >> 31) kv_chunk(keva, visitor, (i64)((mg_addr)p - c[1]), p, 0, &stop);
+    for (i = 0; i < head[5] && !stop; i += words[*p >> 24 & 7]) {
+        p = (u32 *)c[10] + i;
+        if (*p >> 31) kv_chunk(keva, visitor, (i64)((mg_addr)p - c[1]), p, 0, &stop);
+    }
+    return *(i64 *)(void *)(visitor + 16);
+}
+static u32 kv_random(u32 *seed, u32 below)
+{
+    *seed = *seed * 1103515245u + 12345u;
+    return (*seed >> 16) % below;
+}
+static void test_keva(void)
+{
+    static const u32 words[8] = { 1, 2, 1, 3, 2, 3, 2, 2 };
+    u32 keva[16], chunks[12], visitor[8], at = 64, i, n, looked = 0, wrong = 0, here = 0, seed = 20261230;
+    keva_lib k;
+    char name[80];
+#define KV_RANDOM(m) kv_random(&seed, m)
+    memset(kv_file, 0, sizeof(kv_file));
+    memset(&k, 0, sizeof(k));
+    memset(keva, 0, sizeof(keva));
+    memset(chunks, 0, sizeof(chunks));
+    k.chunk = kv_chunk;
+    k.block = kv_block;
+    k.shared = 0x1008;
+    for (i = 0; i < (u32)KV_NAMES; i++) {
+        u32 *b = kv_text + i * 24;
+        n = (u32)snprintf((char *)(b + 1), 80, i % 5 ? "com.ss.android.setting.%u.of.the.app_%u" : "k%u_%u", KV_RANDOM(9000), i % 450);
+        b[0] = (i % 71 == 5 ? 0x02000000u : 0x01000000u) | n;      /* (some blocks are no string any more) */
+    }
+    chunks[0] = k.shared;
+    chunks[1] = (u32)(mg_addr)kv_file;
+    chunks[2] = sizeof(kv_file);
+    chunks[6] = (u32)(mg_addr)kv_file;
+    kv_file[6] = 3;
+    for (i = 0, n = 0; i < 3; i++) {
+        u32 j, count = 60 + 70 * i;
+        chunks[7 + i] = (u32)(mg_addr)(kv_file + at);
+        kv_file[7 + i] = count;
+        for (j = 0; j < count; j++, at += i + 1) kv_file[at] = (KV_RANDOM(6) ? 0x80000000u : 0) | (1 + KV_RANDOM(7)) << 24 | n++;
+    }
+    chunks[10] = (u32)(mg_addr)(kv_file + at);
+    for (i = at; n < (u32)KV_NAMES + 9; n++) {                     /* (the last few name blocks that are not there) */
+        const u32 type = 1 + KV_RANDOM(7);
+        kv_file[i] = (KV_RANDOM(6) ? 0x80000000u : 0) | type << 24 | n;
+        i += words[type];
+    }
+    kv_file[5] = i - at;
+    CHECK(i < MG_COUNT(kv_file));
+    keva[9] = (u32)(mg_addr)chunks;
+    keva[10] = (u32)(mg_addr)kv_text;
+    for (i = 0; i < 2u * KV_NAMES; i++) {
+        i64 slowly;
+        if (i < (u32)KV_NAMES) mg_strlcpy(name, (const char *)(kv_text + i * 24 + 1), sizeof(name));
+        else snprintf(name, sizeof(name), i & 1 ? "k%u" : "com.ss.android.setting.%u.missing", i);
+        n = (u32)strlen(name);
+        memset(visitor, 0, sizeof(visitor));
+        if (n < 11) {
+            ((u8 *)visitor)[4] = (u8)(n << 1);
+            memcpy((u8 *)visitor + 5, name, n);
+        } else {
+            visitor[1] = 81;
+            visitor[2] = n;
+            visitor[3] = (u32)(mg_addr)name;
+        }
+        slowly = kv_slowly((u8 *)keva, (u8 *)visitor);
+        visitor[4] = visitor[5] = 0;
+        keva[12] = 7;
+        kv_calls = 0;
+        if (!keva_seek(&k, (u8 *)keva, (u8 *)visitor, &looked) || *(i64 *)(void *)(visitor + 4) != slowly || keva[12] || !looked) wrong++;
+        if (slowly) here++;
+        if (kv_calls > 30) wrong++;                                /* (the names that are another are not gone into: the blocks that are no name are) */
+    }
+    say("  a shared store of settings gone through for %d names, %u of them there, %u answers wrong", 2 * KV_NAMES, (unsigned)here, (unsigned)wrong);
+    CHECK(wrong == 0 && here > 600 && here < (u32)KV_NAMES);
+    /* Of another kind, or with counts that do not fit its file: nothing is read there, and nothing done. */
+    keva[12] = 7;
+    kv_calls = 0;
+#define KV_LEFT_ALONE(what, value) do { const u32 was_ = (what); (what) = (value); CHECK(!keva_seek(&k, (u8 *)keva, (u8 *)visitor, &looked)); (what) = was_; } while (0)
+    KV_LEFT_ALONE(chunks[0], 0x2008);
+    KV_LEFT_ALONE(chunks[1], 0);
+    KV_LEFT_ALONE(chunks[2], 32);
+    KV_LEFT_ALONE(chunks[6], (u32)(mg_addr)kv_text);
+    KV_LEFT_ALONE(kv_file[6], 4);
+    KV_LEFT_ALONE(kv_file[7], 4096);
+    KV_LEFT_ALONE(kv_file[9], 0x55555556u);
+    KV_LEFT_ALONE(kv_file[5], 4096);
+    KV_LEFT_ALONE(chunks[8], chunks[8] + 2);
+    KV_LEFT_ALONE(chunks[10], 4);
+    KV_LEFT_ALONE(keva[9], 0);
+    KV_LEFT_ALONE(keva[10], 0);
+    CHECK(kv_calls == 0 && keva[12] == 7);
+    CHECK(keva_seek(&k, (u8 *)keva, (u8 *)visitor, &looked));
+#undef KV_LEFT_ALONE
+#undef KV_RANDOM
+}
+#endif
+
+/*
+ * A call of OpenGL ES with no context current, which BlackBerry 10's libEGL.so.1 makes a call of a null pointer (host/mg_gl_lost.h): known by the file it comes back to, by the instruction and by the
+ * register, that is taken from what a Passport's log had of Telegram's end.
+ */
+static void test_gl_lost(void)
+{
+    mg_addr r[16];
+    int i;
+    for (i = 0; i < 16; i++) r[i] = 0x10000u + (mg_addr)i * 16u;
+    r[6] = 0;
+    r[14] = 0x78144789u;
+    r[15] = 0;
+    CHECK(mg_gl_lost_call(r, "libEGL.so.1", 0x47b0) && mg_gl_lost_call(r, "libEGL.so", 0x47b0));                 /* blx r6 */
+    CHECK(!mg_gl_lost_call(r, "libGLESv2.so.1", 0x47b0) && !mg_gl_lost_call(r, "libart.so", 0x47b0) && !mg_gl_lost_call(r, NULL, 0x47b0));
+    CHECK(!mg_gl_lost_call(r, "libEGL.so.1", 0x47a8));                                                              /* blx r5: that held a function */
+    CHECK(!mg_gl_lost_call(r, "libEGL.so.1", 0x4730) && !mg_gl_lost_call(r, "libEGL.so.1", 0xbd10));                /* bx r6, pop {r4, pc}: no calls */
+    r[15] = 0x10;
+    CHECK(!mg_gl_lost_call(r, "libEGL.so.1", 0x47b0));
+    r[15] = 0;
+    r[14] &= ~(mg_addr)1;
+    CHECK(!mg_gl_lost_call(r, "libEGL.so.1", 0x47b0));
+}
+
 /*
  * The kernel's user helpers done in their place (arm/mg_kuser.h): __kuser_get_tls gives the thread pointer, the barrier
  * returns, each to the caller's lr; __kuser_cmpxchg and __kuser_cmpxchg64 swap when the value is the old one (r0 0, C set)
@@ -25260,6 +25426,10 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("appx_pri", test_appx_pri());
     GROUP("arsc", test_arsc(libdir));
     GROUP("kuser", test_kuser());
+    GROUP("gl_lost", test_gl_lost());
+#if MG_ARCH_ARM32
+    GROUP("keva", test_keva());
+#endif
     GROUP("palette", test_palette());
     GROUP("pem", test_pem());
     GROUP("syscall_fds", test_syscall_fds(scratch));
