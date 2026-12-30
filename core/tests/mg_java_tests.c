@@ -6885,7 +6885,7 @@ static int run_data(void)
                                          "activity-thread-instrumentation",
                                          /* And the app's Context as Google Play's PairIP makes it before the Application exists:
                                             mBoundApplication's LoadedApk and ContextImpl.createAppContext, by reflection. */
-                                         "activity-thread-bound-context", "hidden-members", "window-roots", "thread-states", "activity-records", "start-through-instrumentation",
+                                         "activity-thread-bound-context", "hidden-members", "window-roots", "view-root-impl", "hidden-view-members", "thread-states", "activity-records", "start-through-instrumentation",
                                          /* And the hidden ServiceManager, the platform's services each a binder that refuses every
                                             transaction and any other name a service that is not there, as Shizuku's SystemServiceHelper
                                             asks it (Morphe Manager ended at its start without the class); and its "window" cast to
@@ -7915,6 +7915,7 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: field-actions ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: service-ended-its-process ok", 0, 60) >= 0);
     CHECK(wait_line("I/DataTest: process-for-a-busy-app-made ok", 0, 60) >= 0);
+    CHECK(wait_line("I/DataTest: view-root-impl-there ok", 0, 60) >= 0);
     CHECK(wait_line("I/DataTest: instrumentation-answered ok", 0, 60) >= 0);
     /* What the keyboard types to and when it comes and goes with a window (Keyboards.java); a view that takes no text hears what is typed here as keys. */
     /* (Minutes away on a loaded machine, behind all that is posted before it.) */

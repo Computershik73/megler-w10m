@@ -12,6 +12,7 @@ public final class WindowManagerGlobal {
     private static WindowManagerGlobal sDefaultWindowManager;
     private final Object mLock = new Object();
     private final ArrayList<View> mViews = new ArrayList<View>();
+    private final ArrayList<ViewRootImpl> mRoots = new ArrayList<ViewRootImpl>();
     private final ArrayList<WindowManager.LayoutParams> mParams = new ArrayList<WindowManager.LayoutParams>();
 
     private WindowManagerGlobal() {}
@@ -49,9 +50,10 @@ public final class WindowManagerGlobal {
     public void trimMemory(int level) {}
 
     /** megler.ViewRoot: a window has come, and one has gone. (Its list may be somebody's own by now, which is told by being changed.) */
-    public static void meglerAdded(View root, WindowManager.LayoutParams lp) {
+    public static void meglerAdded(View root, ViewRootImpl impl, WindowManager.LayoutParams lp) {
         final WindowManagerGlobal g = getInstance();
         synchronized (g.mLock) {
+            g.mRoots.add(impl);
             g.mParams.add(lp);
             g.mViews.add(root);
         }
@@ -62,6 +64,7 @@ public final class WindowManagerGlobal {
             final int i = g.mViews.indexOf(root);
             if (i < 0) return;
             if (i < g.mParams.size()) g.mParams.remove(i);
+            if (i < g.mRoots.size()) g.mRoots.remove(i);
             g.mViews.remove(i);
         }
     }

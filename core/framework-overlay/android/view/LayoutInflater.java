@@ -28,7 +28,8 @@ public abstract class LayoutInflater {
     public interface Filter { boolean onLoadClass(Class clazz); }
     private static final String TAG_MERGE = "merge", TAG_INCLUDE = "include", TAG_1995 = "blink", TAG_REQUEST_FOCUS = "requestFocus", TAG_TAG = "tag";
     private static final int[] ATTRS_THEME = { android.R.attr.theme };
-    private static final HashMap<String, Constructor<? extends View>> sConstructors = new HashMap<>();
+    /** By Android's name: apps that make views ahead take it by reflection (Kuaishou). */
+    private static final HashMap<String, Constructor<? extends View>> sConstructorMap = new HashMap<>();
     static final Class<?>[] mConstructorSignature = { Context.class, AttributeSet.class };
 
     protected final Context mContext;
@@ -140,11 +141,11 @@ public abstract class LayoutInflater {
     public final View createView(Context viewContext, String name, String prefix, AttributeSet attrs) throws ClassNotFoundException, InflateException {
         String full = prefix != null ? prefix + name : name;
         Constructor<? extends View> ctor;
-        synchronized (sConstructors) {
-            ctor = sConstructors.get(full);
+        synchronized (sConstructorMap) {
+            ctor = sConstructorMap.get(full);
             // Megler: a constructor kept for a class of this name that another class loader loaded is not this context's (see
             // the top of the file), as Android's verifyClassLoader has it.
-            if (ctor != null && !verifyClassLoader(ctor)) { ctor = null; sConstructors.remove(full); }
+            if (ctor != null && !verifyClassLoader(ctor)) { ctor = null; sConstructorMap.remove(full); }
         }
         try {
             if (ctor == null) {
@@ -152,7 +153,7 @@ public abstract class LayoutInflater {
                 if (mFilter != null && !mFilter.onLoadClass(clazz)) throw new InflateException(attrs.getPositionDescription() + ": Class not allowed to be inflated " + full);
                 ctor = clazz.getConstructor(mConstructorSignature);
                 ctor.setAccessible(true);
-                synchronized (sConstructors) { sConstructors.put(full, ctor); }
+                synchronized (sConstructorMap) { sConstructorMap.put(full, ctor); }
             }
             Object last = mConstructorArgs[0];
             mConstructorArgs[0] = viewContext;

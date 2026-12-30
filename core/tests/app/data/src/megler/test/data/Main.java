@@ -13652,6 +13652,70 @@ public class Main extends Activity {
             detail = "heard " + heard + " known " + known + " left " + own.size() + " of " + before;
             return known && "[+, -]".equals(heard.toString()) && own.size() == before && !own.contains(root);
         });
+        // The root of a view's window by Android's hidden way, and what covers the window, as AndroidX's WindowInsetsCompat finds the keyboard by them before Android 11 (its loadReflectionField);
+        // the keeper of the windows has the same root; a view in no window has none.
+        step("view-root-impl", () -> {
+            final java.lang.reflect.Method root = android.view.View.class.getDeclaredMethod("getViewRootImpl");
+            final java.lang.reflect.Field visible = Class.forName("android.view.View$AttachInfo").getDeclaredField("mVisibleInsets"), attached = Class.forName("android.view.ViewRootImpl").getDeclaredField("mAttachInfo");
+            visible.setAccessible(true);
+            attached.setAccessible(true);
+            final Class<?> keeper = Class.forName("android.view.WindowManagerGlobal");
+            final java.lang.reflect.Field roots = keeper.getDeclaredField("mRoots");
+            roots.setAccessible(true);
+            // (A window of its own, looked at once its views are attached, by its first frame.)
+            final android.widget.FrameLayout window = new android.widget.FrameLayout(this);
+            final android.view.View in = new android.view.View(this);
+            window.addView(in);
+            final boolean none = root.invoke(in) == null;
+            in.addOnAttachStateChangeListener(new android.view.View.OnAttachStateChangeListener() {
+                @Override public void onViewDetachedFromWindow(android.view.View v) {}
+                @Override public void onViewAttachedToWindow(android.view.View v) {
+                    v.post(() -> {
+                        String said;
+                        try {
+                            final Object impl = root.invoke(window);
+                            final android.graphics.Rect covered = (android.graphics.Rect) visible.get(attached.get(impl));
+                            final android.view.WindowInsets now = window.getRootWindowInsets();
+                            said = (now != null && covered.top == now.getSystemWindowInsetTop() && covered.bottom == now.getSystemWindowInsetBottom() && impl.getClass().getMethod("getView").invoke(impl) == window
+                                && root.invoke(in) == impl && ((java.util.List<?>) roots.get(keeper.getMethod("getInstance").invoke(null))).contains(impl) ? "ok " : "FAILED: ") + covered + " of " + now;
+                        } catch (ReflectiveOperationException | RuntimeException e) {
+                            said = "FAILED: " + e;
+                        }
+                        Log.i("DataTest", "view-root-impl-there " + said);
+                        getWindowManager().removeViewImmediate(window);
+                    });
+                }
+            });
+            getWindowManager().addView(window, new android.view.WindowManager.LayoutParams(10, 10, android.view.WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, android.graphics.PixelFormat.TRANSLUCENT));
+            return none;
+        });
+        // What has the touch, by Android's hidden list (mFirstTouchTarget: the child, its pointers), which libraries that take a gesture over read; and the inflater's constructors by its name for them.
+        step("hidden-view-members", () -> {
+            final android.widget.FrameLayout f = new android.widget.FrameLayout(this);
+            final android.widget.Button b = new android.widget.Button(this);
+            f.addView(b, 100, 100);
+            f.measure(android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.EXACTLY));
+            f.layout(0, 0, 200, 200);
+            final java.lang.reflect.Field first = android.view.ViewGroup.class.getDeclaredField("mFirstTouchTarget");
+            first.setAccessible(true);
+            final long now = android.os.SystemClock.uptimeMillis();
+            f.dispatchTouchEvent(android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_DOWN, 20, 20, 0));
+            final Object target = first.get(f);
+            String had = "none";
+            if (target != null) {
+                final java.lang.reflect.Field child = target.getClass().getDeclaredField("child"), bits = target.getClass().getDeclaredField("pointerIdBits"), next = target.getClass().getDeclaredField("next");
+                child.setAccessible(true);
+                bits.setAccessible(true);
+                next.setAccessible(true);
+                had = (child.get(target) == b ? "the button" : "another") + " " + bits.getInt(target) + " " + next.get(target);
+            }
+            f.dispatchTouchEvent(android.view.MotionEvent.obtain(now, now + 10, android.view.MotionEvent.ACTION_UP, 20, 20, 0));
+            final java.lang.reflect.Field made = android.view.LayoutInflater.class.getDeclaredField("sConstructorMap");
+            made.setAccessible(true);
+            detail = Class.forName("android.view.ViewGroup$TouchTarget") + ": " + had + ", after it " + first.get(f) + ", constructors " + ((java.util.Map<?, ?>) made.get(null)).size();
+            return "the button 1 null".equals(had) && first.get(f) == null;
+        });
         // A thread's state as others see it: the main one's, which Java did not start, runs; one that waits says so, with a time or without; one not started yet, and one that is over.
         step("thread-states", () -> {
             final Object lock = new Object();
