@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tongue">fr-CA</string>
+    <plurals name="minutes">
+        <item quantity="one">%d minute-fr</item>
+        <item quantity="other">%d minutes-fr</item>
+    </plurals>
+</resources>

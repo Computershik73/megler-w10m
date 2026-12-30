@@ -130,7 +130,12 @@ public final class AssetManager implements AutoCloseable {
         return "android";
     }
     /** Whether its APKs are not the app's: an app made it, or it is another package's. */
-    private boolean apart() { return mOwn || mPackage != null; }
+    private boolean apart() {
+        if (mClosed) throw new RuntimeException("AssetManager has been closed");
+        return mOwn || mPackage != null;
+    }
+    /** One an app made was closed; the app's own, which others have too, stays. */
+    private volatile boolean mClosed;
     private java.util.List<Library> added() { synchronized (mAdded) { return new java.util.ArrayList<>(mAdded); } }
     /**
      * The table its Resources look things up in, besides the platform's and the shared libraries' (ResourcesImpl): another package's and what was added to it, or what was added to one an app
@@ -153,7 +158,7 @@ public final class AssetManager implements AutoCloseable {
     private InputStream packageFile(String name) throws IOException {
         byte[] b = apartFile(name);
         if (b == null) throw new FileNotFoundException(name);
-        return new ByteArrayInputStream(b);
+        return new BytesAssetStream(b);
     }
     private static String norm(String p) { while (p.startsWith("/")) p = p.substring(1); while (p.startsWith("./")) p = p.substring(2); return p; }
     /** Megler: a font file of these assets -- the app's, or the package's whose they are --, one however often it is asked for (megler.FontFace); its bytes are null where it is not there. */
@@ -183,7 +188,7 @@ public final class AssetManager implements AutoCloseable {
         String n = norm(name);
         if (apart()) return packageFile("assets/" + n);
         Library over = over("assets/" + n);
-        if (over != null) return new ByteArrayInputStream(over.read("assets/" + n));
+        if (over != null) return new BytesAssetStream(over.read("assets/" + n));
         long len = megler.Native.assetLength(n);
         // a large asset stored uncompressed is read from the APK as it is consumed, not copied whole into memory (a game's
         // repacked data, hundreds of MB, unpacked through this stream on first launch)
@@ -200,7 +205,7 @@ public final class AssetManager implements AutoCloseable {
         byte[] b = megler.Native.readAsset(n);
         if (b == null) b = libraryFile("assets/" + n);
         if (b == null) throw new FileNotFoundException(name);
-        return new ByteArrayInputStream(b);
+        return new BytesAssetStream(b);
     }
     public String[] list(String path) throws IOException {
         if (apart()) {
@@ -240,21 +245,21 @@ public final class AssetManager implements AutoCloseable {
             byte[] of = apartFile(norm(name));
             if (of == null && mOwn) of = platformFile(norm(name));
             if (of == null) throw new FileNotFoundException(name);
-            return new ByteArrayInputStream(of);
+            return new BytesAssetStream(of);
         }
         Library over = over(norm(name));
         byte[] b = over != null ? over.read(norm(name)) : megler.Native.readAsset("/" + norm(name));
         if (b == null) b = libraryFile(norm(name));
         if (b == null) b = platformFile(norm(name));
         if (b == null) throw new FileNotFoundException(name);
-        return new ByteArrayInputStream(b);
+        return new BytesAssetStream(b);
     }
     public InputStream openNonAsset(int cookie, String name) throws IOException {
         Library lib = libraryOf(cookie);
         if (cookie == PLATFORM || lib != null) {
             byte[] b = cookie == PLATFORM ? platformFile(norm(name)) : lib.read(norm(name));
             if (b == null) throw new FileNotFoundException(name);
-            return new ByteArrayInputStream(b);
+            return new BytesAssetStream(b);
         }
         return openNonAsset(name);
     }
@@ -288,7 +293,18 @@ public final class AssetManager implements AutoCloseable {
     private static FileDescriptor descriptor(int number) {
         return megler.Fd.made(number);
     }
-    public String[] getLocales() { return new String[] { "en-US" }; }
+    /**
+     * The languages its APKs have resources in, as language tags ("pt-BR"), the platform's own among them: what an app fills its list of languages with, and by which of several languages of the
+     * user's an app is shown in is chosen (ResourcesImpl). Up to 0.1.0.1046 it was "en-US" for every app. (Where a big table was cut to the phone's languages, Resources.tableOf, those.)
+     */
+    public String[] getLocales() { return locales(true); }
+    /** Of them the app's own alone. */
+    public String[] getNonSystemLocales() { return locales(false); }
+    private String[] locales(boolean platform) {
+        final java.util.TreeSet<String> all = new java.util.TreeSet<>();
+        Resources.meglerLocales(this, platform, all);
+        return all.toArray(new String[0]);
+    }
 
     /**
      * A compiled XML file of an APK, the cookie's (see the top), another package's any but the platform's; with cookie 0 the
@@ -654,12 +670,42 @@ public final class AssetManager implements AutoCloseable {
             void end() { inf.end(); }
         }
     }
-    public void close() {}
+    public void close() { mClosed = mOwn; }
+    /** A small file, read: what open and Resources.openRawResource give, which apps cast to AssetInputStream. Its bytes are let go of as it is closed, and it says so, as Android's does. */
+    static final class BytesAssetStream extends AssetInputStream {
+        private byte[] mBytes;
+        private int mAt, mMark;
+        BytesAssetStream(byte[] bytes) { mBytes = bytes; }
+        private byte[] bytes() {
+            final byte[] b = mBytes;
+            if (b == null) throw new IllegalStateException("AssetInputStream is closed");
+            return b;
+        }
+        @Override public void close() { mBytes = null; }
+        @Override public int available() { return bytes().length - mAt; }
+        @Override public int read() { final byte[] all = bytes(); return mAt < all.length ? all[mAt++] & 0xff : -1; }
+        @Override public int read(byte[] b) { return read(b, 0, b.length); }
+        @Override public int read(byte[] b, int off, int n) {
+            java.util.Objects.requireNonNull(b, "b");
+            if ((off | n) < 0 || n > b.length - off) throw new IndexOutOfBoundsException("length=" + b.length + "; regionStart=" + off + "; regionLength=" + n);
+            final byte[] all = bytes();
+            if (n == 0) return 0;
+            if (mAt >= all.length) return -1;
+            n = Math.min(n, all.length - mAt);
+            System.arraycopy(all, mAt, b, off, n);
+            mAt += n;
+            return n;
+        }
+        @Override public long skip(long n) { n = Math.max(0, Math.min(n, bytes().length - mAt)); mAt += (int) n; return n; }
+        @Override public boolean markSupported() { return true; }
+        @Override public void mark(int limit) { mMark = mAt; }
+        @Override public void reset() { bytes(); mAt = mMark; }
+    }
     // ---- generated by tools/compat/genstubs.py: signatures only
     public static abstract class AssetInputStream extends java.io.InputStream {
         protected AssetInputStream() { super(); }
         // ---- generated by tools/compat/fillmembers.py (AssetInputStream): the platform's members this class does not write (signatures only)
-        public int getAssetInt() { return 0; }
+        public int getAssetInt() { throw new UnsupportedOperationException(); }
         public long getNativeAsset() { return 0L; }
         // ---- end of generated members (AssetInputStream)
     }
@@ -676,10 +722,9 @@ public final class AssetManager implements AutoCloseable {
     public boolean containsAllocatedTable() { return false; }
     public java.lang.String getLastResourceResolution() { return null; }
     public java.util.List getLoaders() { return new java.util.ArrayList(); }
-    public java.lang.String[] getNonSystemLocales() { return null; }
     public java.util.Map getOverlayableMap(java.lang.String p0) { return new java.util.HashMap(); }
     public java.lang.String getOverlayablesToString(java.lang.String p0) { return null; }
-    public boolean isUpToDate() { return false; }
+    public boolean isUpToDate() { return true; }
     public void setConfiguration(int p0, int p1, java.lang.String p2, java.lang.String[] p3, int p4, int p5, int p6, int p7, int p8, int p9, int p10, int p11, int p12, int p13, int p14, int p15, int p16, int p17, int p18, int p19) {}
     public void setOverlayConstraints(int p0, int p1) {}
     public void setResourceResolutionLoggingEnabled(boolean p0) {}

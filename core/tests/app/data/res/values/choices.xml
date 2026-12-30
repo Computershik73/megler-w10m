@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What a resource is chosen for: the step resource-choices and its like (Choices.java). -->
+<resources>
+    <string name="tongue">default</string>
+    <plurals name="minutes">
+        <item quantity="one">%d minute</item>
+        <item quantity="other">%d minutes</item>
+    </plurals>
+    <array name="mixed">
+        <item>text</item>
+        <item>5</item>
+        <item>@null</item>
+        <item>@string/house</item>
+        <item>#ff112233</item>
+    </array>
+</resources>

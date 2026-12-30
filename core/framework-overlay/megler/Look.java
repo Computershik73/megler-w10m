@@ -178,6 +178,17 @@ public final class Look {
         delta.unset();
         delta.setLocales(l);
         android.content.res.Resources.meglerScreenChanged(delta, null);
+        shownIn(l);
+    }
+
+    /**
+     * The language of the user's the app's resources were found in is the process's (Locale.getDefault), the user's list staying what LocaleList.getDefault() says: an app with no Ukrainian,
+     * shown in Russian to one who has both, writes its dates in Russian too (Android's ActivityThread.updateLocaleListFromAppContext).
+     */
+    private static void shownIn(android.os.LocaleList asked) {
+        final java.util.Locale best = Screen.configuration().getLocales().get(0);
+        for (int i = 0; i < asked.size(); i++) if (asked.get(i).equals(best)) { android.os.LocaleList.setDefault(asked, i); return; }
+        if (best != null) android.os.LocaleList.setDefault(new android.os.LocaleList(best, asked));
     }
 
     /* What of the look Android's Settings set, said as the app starts (a phone's log says what every app was given). */
@@ -243,5 +254,6 @@ public final class Look {
         sScale = scale;
         sLangs = langs;
         Screen.lookChanged(look);
+        if (langsChanged && langs != null) shownIn(langs);
     }
 }

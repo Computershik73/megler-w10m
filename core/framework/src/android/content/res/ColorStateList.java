@@ -58,7 +58,10 @@ public class ColorStateList implements android.os.Parcelable {
     public int getDefaultColor() { return mDefaultColor; }
     public int[][] getStates() { return mStateSpecs; }
     public int[] getColors() { return mColors; }
-    public int getChangingConfigurations() { return 0; }
+    private int mChangingConfigurations;
+    /** Megler: what of a configuration the resource it came of differs by (Resources.loadColorStateList). */
+    public void meglerChanges(int configurations) { mChangingConfigurations |= configurations; }
+    public int getChangingConfigurations() { return mChangingConfigurations; }
     public boolean canApplyTheme() { return false; }
     public int describeContents() { return 0; }
     @Override public String toString() { return "ColorStateList{mStateSpecs=" + java.util.Arrays.deepToString(mStateSpecs) + "mColors=" + java.util.Arrays.toString(mColors) + "mDefaultColor=" + mDefaultColor + '}'; }

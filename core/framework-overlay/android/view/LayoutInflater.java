@@ -97,7 +97,7 @@ public abstract class LayoutInflater {
             try {
                 int type;
                 while ((type = parser.next()) != XmlPullParser.START_TAG && type != XmlPullParser.END_DOCUMENT) {}
-                if (type != XmlPullParser.START_TAG) throw new InflateException(parser.getPositionDescription() + ": No start tag found!");
+                if (type != XmlPullParser.START_TAG) throw new InflateException(where(attrs) + ": No start tag found!");
                 String name = parser.getName();
                 if (TAG_MERGE.equals(name)) {
                     if (root == null || !attachToRoot) throw new InflateException("<merge /> can be used only with a valid ViewGroup root and attachToRoot=true");
@@ -117,7 +117,7 @@ public abstract class LayoutInflater {
                 InflateException ie = new InflateException(e.getMessage()); ie.initCause(e); throw ie;
             } catch (InflateException e) { throw e;
             } catch (Exception e) {
-                InflateException ie = new InflateException(parser.getPositionDescription() + ": " + e.getMessage()); ie.initCause(e); throw ie;
+                InflateException ie = new InflateException(where(attrs) + ": " + e.getMessage()); ie.initCause(e); throw ie;
             } finally {
                 mConstructorArgs[0] = last;
                 mConstructorArgs[1] = null;
@@ -126,6 +126,13 @@ public abstract class LayoutInflater {
         }
     }
 
+    /** Where in which layout something is, as Android 12 and later say it: "Binary XML file line #8 in com.example:layout/main". */
+    private String where(AttributeSet attrs) {
+        final int of = Resources.getAttributeSetSourceResId(attrs);
+        String name = null;
+        if (of != 0) try { name = getContext().getResources().getResourceName(of); } catch (Resources.NotFoundException e) { name = "0x" + Integer.toHexString(of); }
+        return name == null ? attrs.getPositionDescription() : attrs.getPositionDescription() + " in " + name;
+    }
     /** Megler: whether the constructor's class is the framework's, or of this context's class loader or one of its parents. */
     private boolean verifyClassLoader(Constructor<? extends View> constructor) {
         ClassLoader own = constructor.getDeclaringClass().getClassLoader();
@@ -150,7 +157,7 @@ public abstract class LayoutInflater {
         try {
             if (ctor == null) {
                 Class<? extends View> clazz = Class.forName(full, false, mContext.getClassLoader()).asSubclass(View.class);
-                if (mFilter != null && !mFilter.onLoadClass(clazz)) throw new InflateException(attrs.getPositionDescription() + ": Class not allowed to be inflated " + full);
+                if (mFilter != null && !mFilter.onLoadClass(clazz)) throw new InflateException(where(attrs) + ": Class not allowed to be inflated " + full);
                 ctor = clazz.getConstructor(mConstructorSignature);
                 ctor.setAccessible(true);
                 synchronized (sConstructorMap) { sConstructorMap.put(full, ctor); }
@@ -164,15 +171,15 @@ public abstract class LayoutInflater {
                 return v;
             } finally { mConstructorArgs[0] = last; }
         } catch (NoSuchMethodException e) {
-            InflateException ie = new InflateException(attrs.getPositionDescription() + ": Error inflating class " + full); ie.initCause(e); throw ie;
+            InflateException ie = new InflateException(where(attrs) + ": Error inflating class " + full); ie.initCause(e); throw ie;
         } catch (ClassCastException e) {
-            InflateException ie = new InflateException(attrs.getPositionDescription() + ": Class is not a View " + full); ie.initCause(e); throw ie;
+            InflateException ie = new InflateException(where(attrs) + ": Class is not a View " + full); ie.initCause(e); throw ie;
         } catch (ClassNotFoundException e) { throw e;
         } catch (java.lang.reflect.InvocationTargetException e) {
             Throwable t = e.getCause();
-            InflateException ie = new InflateException(attrs.getPositionDescription() + ": Error inflating class " + full + (t != null ? ": " + t : "")); ie.initCause(t != null ? t : e); throw ie;
+            InflateException ie = new InflateException(where(attrs) + ": Error inflating class " + full + (t != null ? ": " + t : "")); ie.initCause(t != null ? t : e); throw ie;
         } catch (Exception e) {
-            InflateException ie = new InflateException(attrs.getPositionDescription() + ": Error inflating class " + full + ": " + e); ie.initCause(e); throw ie;
+            InflateException ie = new InflateException(where(attrs) + ": Error inflating class " + full + ": " + e); ie.initCause(e); throw ie;
         }
     }
     protected View onCreateView(String name, AttributeSet attrs) throws ClassNotFoundException { return createView(name, "android.view.", attrs); }
@@ -201,9 +208,9 @@ public abstract class LayoutInflater {
             return view;
         } catch (InflateException e) { throw e;
         } catch (ClassNotFoundException e) {
-            InflateException ie = new InflateException(attrs.getPositionDescription() + ": Error inflating class " + name); ie.initCause(e); throw ie;
+            InflateException ie = new InflateException(where(attrs) + ": Error inflating class " + name); ie.initCause(e); throw ie;
         } catch (Exception e) {
-            InflateException ie = new InflateException(attrs.getPositionDescription() + ": Error inflating class " + name + ": " + e); ie.initCause(e); throw ie;
+            InflateException ie = new InflateException(where(attrs) + ": Error inflating class " + name + ": " + e); ie.initCause(e); throw ie;
         }
     }
     public final View tryCreateView(View parent, String name, Context context, AttributeSet attrs) {

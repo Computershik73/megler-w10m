@@ -1542,6 +1542,17 @@ public class Main extends Activity {
         });
         // APKs added to the app's resources and AssetManagers of an app's own: skins, plugins, the rest of the app's own package, and one put in another's place.
         step("added-apks", () -> (detail = AddedApks.check(this)).isEmpty());
+        // Which of a resource's values a phone gets: by its language and region, the number, the density; and what is none of what it is asked for.
+        step("choice-of-languages", () -> (detail = Choices.languages(this)).isEmpty());
+        step("choice-by-number", () -> (detail = Choices.numbers(this)).equals("0 minutes, 1 minute, 2 minutes, 5 minutes, 11 minutes, 21 minutes, 22 minutes, 100 minutes, 111 minutes; "
+            + "0 \u043c\u0438\u043d\u0443\u0442, 1 \u043c\u0438\u043d\u0443\u0442\u0430, 2 \u043c\u0438\u043d\u0443\u0442\u044b, 5 \u043c\u0438\u043d\u0443\u0442, 11 \u043c\u0438\u043d\u0443\u0442, 21 \u043c\u0438\u043d\u0443\u0442\u0430, 22 \u043c\u0438\u043d\u0443\u0442\u044b, 100 \u043c\u0438\u043d\u0443\u0442, 111 \u043c\u0438\u043d\u0443\u0442; "
+            + "0 z, 1 1, 2 2, 5 f, 11 m, 21 m, 22 m, 100 o, 111 m; 0 minute-fr, 1 minute-fr, 2 minutes-fr, 5 minutes-fr, 11 minutes-fr, 21 minutes-fr, 22 minutes-fr, 100 minutes-fr, 111 minutes-fr; "
+            + "0 minutes, 1 minutes, 2 minutes, 5 minutes, 11 minutes, 21 minutes, 22 minutes, 100 minutes, 111 minutes; 5 \u043c\u0438\u043d\u0443\u0442"));
+        step("choice-of-several", () -> (detail = Choices.several(this)).equals("ru ru-UA,uk-UA,en-US, en_US, missing none"));
+        step("choice-by-density", () -> (detail = Choices.densities(this)).equals("1.0 0: 160 10 10, 160: 160 10 10, 320: 320 20 20, 480: 640 30 30, 640: 640 40 40, 10"));
+        step("choice-when-turned", () -> (detail = Choices.turned(this)).equals("port port land land port port 80"));
+        step("resources-of-others", () -> (detail = Choices.others(this)).equals("[text, null, null, house, null] [0, 5, 0, 0, -15654349], null, no font, ColorStateListDrawable, 0 2 1, true 0"));
+        step("colour-of-lightness", () -> (detail = Choices.light(this)).equals("10 50 90 same 10 50 90 same 10 50 90 same"));
         step("attribute-by-number", () -> (detail = Attributes.byNumber(this)).equals("7 8 5 true 00 0; true threw -1 threw 16842960; -1 true; at its end -1 3; broken 1: TextView -1 null"));
         /*
          * A resource table cut to the languages the phone has (Resources.tableOf: for a big one on BlackBerry 10 and iOS; for any under the flag cut-tables, which this is run with too), and an app that

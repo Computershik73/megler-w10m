@@ -133,7 +133,8 @@ public final class ResInflate {
         o.inDensity = density == 0 ? 160 : density == 0xffff ? o.inTargetDensity : density;
         Rect pad = new Rect();
         Bitmap b = BitmapFactory.meglerDecode(data, pad, o);
-        if (b == null) throw new Resources.NotFoundException("cannot decode " + path);
+        // (No picture, as on Android, whose getDrawable gives null for one: some apps count on it.)
+        if (b == null) { android.util.Log.w("Resources", "the picture " + path + " cannot be decoded: none"); return null; }
         return Drawable.meglerOf(r, b, pad, path);
     }
 
@@ -667,6 +668,7 @@ public final class ResInflate {
     public static Typeface fontFamily(Resources r, XmlPullParser p) {
         try {
             toStart(p);
+            if (!"font-family".equals(p.getName())) return null;
             final Typeface asked = ofProvider(r, as(p));
             if (asked != null) return asked;
             /* Every file of the family with its style; it is the one nearest to a regular one until a bold or an italic is asked for (Typeface.Part). */
@@ -694,9 +696,11 @@ public final class ResInflate {
                 try { r.getValue(id, v, true); } catch (Resources.NotFoundException e) { continue; }
                 if (v.string == null || v.string.toString().endsWith(".xml")) continue;
                 final FontFace f = r.meglerFont(v.string.toString(), id);
+                if (!f.isFont()) throw new Resources.NotFoundException("Font resource ID #0x" + Integer.toHexString(id) + " could not be retrieved.");
                 all.add(Typeface.Part.of(f, ttc, axes == null ? null : android.graphics.fonts.FontVariationAxis.fromFontVariationSettings(axes), w, st));
             }
-            return Typeface.meglerOfFamily(all.toArray(new Typeface.Part[0]));
-        } catch (Exception e) { return Typeface.DEFAULT; }
+            // (A family with no font in it is none, as Android's Resources.getFont says.)
+            return all.isEmpty() ? null : Typeface.meglerOfFamily(all.toArray(new Typeface.Part[0]));
+        } catch (Resources.NotFoundException e) { throw e; } catch (Exception e) { return Typeface.DEFAULT; }
     }
 }

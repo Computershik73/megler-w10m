@@ -1402,6 +1402,19 @@ leaves "en-US". And in the data app, the `locale` step: `Locale`,
 harness starts the first run in "en-US" and the second in "ru-RU", and reads
 the tag and the country off the app's line.
 
+**Which of an app's resources that language gets** is Android 14's choice
+(`android.content.res.ResTable.Config`, its `ResTable_config`, with the tables
+of `tools/make-locale-tables.py`). The script must be the same, the region
+need not: Portugal's phone has an app's Brazilian Portuguese where there is no
+other, Mexico's its Latin American Spanish before Spain's. The form of a
+number's word is ICU's rule for that language (`getQuantityString`: "5 минут").
+Of several languages -- a user's list, set in Android's Settings -- the first
+the app has is taken, and is then what `Locale.getDefault()` says
+(`ResourcesImpl.languages`, `megler.Look.shownIn`). The data app's steps
+`choice-of-languages` (forty phones, each answer Android's own),
+`choice-by-number`, `choice-of-several`, `choice-by-density` and
+`choice-when-turned` hold it.
+
 **Dates in the locale's words.** `android.text.format.DateFormat` and
 `DateUtils` are Android's (10 and later), on the ICU of Android 9's
 core-libart: a pattern for a skeleton is ICU's `DateTimePatternGenerator`'s
