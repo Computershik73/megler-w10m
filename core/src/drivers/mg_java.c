@@ -3209,6 +3209,8 @@ static struct {
     u32 left;                          /* the Back that was being waited for when the app went to the back */
     bool waiting;
     u64 late_ns;                       /* when the app went to the back with no Back waiting; 0: not since the last Back or touch */
+    int unanswered;                    /* Backs one after another that the main thread did not answer in time */
+    bool stood;                        /* where every thread stood was said for them, once a run */
 } B;
 
 static void back_init(void)
@@ -6781,6 +6783,19 @@ static int java_back(unsigned quiet_ms, unsigned max_ms, unsigned by_ms, void (*
     if (!told) answered(verdict, user);
     mg_info("java: Back: %s, in %u ms", verdict == MEGLER_BACK_LEAVE ? "the app went to the back" : verdict == MEGLER_BACK_ENDED ? "the app ended its last activity"
             : quiet_from ? "the app showed nothing new" : got_answer ? "the app took it" : "no answer in time", (unsigned)((mg_time_monotonic_ns() - start) / ms));
+    /*
+     * Two of them left without an answer, one after the other: the app stands still, and its user wants out of it. Where each of its threads is then, said once a run, as ui-stacks-<n> has it said:
+     * a log sent of it says what the main thread waits for otherwise, and not who has it (Bilibili International on an ARM64 PC, GitHub issue #4: a mutex of the app's own).
+     */
+    if (verdict == MEGLER_BACK_TAKEN && !quiet_from && !got_answer) {
+        if (++B.unanswered >= 2 && !B.stood) {
+            B.stood = true;
+            mg_info("java: Back found no answer twice, one after the other: where every thread of the app is now");
+            mg_bionic_stacks_now();
+        }
+    } else {
+        B.unanswered = 0;
+    }
     return verdict;
 }
 
