@@ -1081,6 +1081,8 @@ public final class ViewRoot implements ViewParent {
     /* The host's window is hidden whole (AppRunner.hostPause: minimized, the screen off): nothing is laid out or drawn until
        it comes back, as Android neither lays out nor draws a stopped app's windows; the whole screen is drawn again then. */
     private static boolean sHostHidden;
+    /** Whether the host's window is hidden whole: the app is in the background, or the screen is off. */
+    static boolean hostIsHidden() { return sHostHidden; }
     public static void hostHidden(boolean hidden) {
         if (sHostHidden == hidden) return;
         sHostHidden = hidden;

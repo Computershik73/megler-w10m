@@ -9687,7 +9687,7 @@ static int run_procs(void)
     return g_failed;
 }
 
-/* `phoenix`'s run: 1, 2 or 3 (the script's first, second, third), 4 (`stale`), 5 or 6 (`kills`, `killed`). */
+/* `phoenix`'s run: 1, 2 or 3 (the script's first, second, third), 4 (`stale`), 5 or 6 (`kills`, `killed`), 7 or 8 (`covers`, `covered`). */
 static int g_phoenix_run;
 
 /* Whether the record the app is started again from is in the shared folder (megler.Restarts). */
@@ -9758,16 +9758,31 @@ static void phoenix_stale_record(void)
  *
  * And ProcessPhoenix 3's way, two runs over a folder of their own (`kills`, `killed`; Aurora Store's): Main starts Rebirth and stays, Rebirth ends Main's process by its pid, goes on -- it starts
  * the intent --, finishes and exits; the app asks for Main at once. Then the app runs for Main, one start after the first.
+ *
+ * And a process ended by the page on top of another of its own, two runs over a folder of their own (`covers`, `covered`; Kuaishou's): Main opens Cover, which ends the process once Main has
+ * stopped; the app asks for Main, as Android starts the process again for the activity below the one it has no state of. Then Main runs alone, ends the process, and the app ends.
  */
 static int run_phoenix(void)
 {
     int at = -1, tries;
     const int run = g_phoenix_run;
-    const bool again = run != 3 && run != 6;
+    const bool again = run != 3 && run != 6 && run != 8;
     say("  run %d: %s", run, run == 1 ? "from the launcher" : run == 2 ? "started again for Rebirth, of :phoenix" : run == 3 ? "started again for Main, by Rebirth"
                                        : run == 4 ? "from the launcher, a record of two minutes ago in the shared folder"
-                                       : run == 5 ? "from the launcher, its process ended by Rebirth" : "started again for Main, by the Rebirth that ended its process");
-    if (run == 5) {
+                                       : run == 5 ? "from the launcher, its process ended by Rebirth" : run == 6 ? "started again for Main, by the Rebirth that ended its process"
+                                       : run == 7 ? "from the launcher, its process ended by the page over it" : "started again for Main, which a page that ended the process covered");
+    if (run == 7) {
+        CHECK(!phoenix_record());
+        expect_line("I/PhoenixTest: main first in megler.test.phoenix", &at, 120);
+        expect_line("I/PhoenixTest: cover ends its process, main stopped: true in megler.test.phoenix", &at, 60);
+        expect_line("I/Megler: the app's process megler.test.phoenix ends (exit 0) with megler.test.phoenix.Main under the page on top: the app is started again for it", &at, 60);
+        expect_line("run: the app ends to be started again, a new process, for megler.test.phoenix.Main (megler_restart_asked)", &at, 60);
+    } else if (run == 8) {
+        expect_line("I/Megler: the app is started again for megler.test.phoenix.Main, which its process megler.test.phoenix started as it ended", &at, 120);
+        expect_line("I/PhoenixTest: main first in megler.test.phoenix", &at, 120);
+        expect_line("I/PhoenixTest: main, once covered, ends alone, task-root=true", &at, 60);
+        CHECK(find_line("D/Megler: launch megler.test.phoenix.Cover", 0) < 0);
+    } else if (run == 5) {
         CHECK(!phoenix_record());
         expect_line("I/PhoenixTest: main first in megler.test.phoenix", &at, 120);
         expect_line("I/PhoenixTest: main started Rebirth and leaves its end to it", &at, 60);
@@ -11162,12 +11177,12 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     /* `phoenix`: which of its three runs this is; the app's own exit ends the run, not this process (mg_guest_exit_stays). */
     if (!strcmp(which, "phoenix")) {
         g_phoenix_run = !g_script_count ? 1 : !strcmp(g_script[0], "stale") ? 4 : !strcmp(g_script[0], "third") ? 3 : !strcmp(g_script[0], "second") ? 2
-                        : !strcmp(g_script[0], "kills") ? 5 : !strcmp(g_script[0], "killed") ? 6 : 1;
+                        : !strcmp(g_script[0], "kills") ? 5 : !strcmp(g_script[0], "killed") ? 6 : !strcmp(g_script[0], "covers") ? 7 : !strcmp(g_script[0], "covered") ? 8 : 1;
         mg_atomic_xchg(&mg_guest_exit_stays, 1);
         if (g_phoenix_run == 4) phoenix_stale_record();
-        if (g_phoenix_run == 5) {
+        if (g_phoenix_run == 5 || g_phoenix_run == 7) {
             /* (What tells Main: a file in its own data folder.) */
-            char *dir = mg_sprintf("%s/apps/megler.test.phoenix/data", megler_data_dir()), *file = mg_sprintf("%s/kills", dir);
+            char *dir = mg_sprintf("%s/apps/megler.test.phoenix/data", megler_data_dir()), *file = mg_sprintf("%s/%s", dir, g_script[0]);
             FILE *f;
             mg_path_mkdirs(dir);
             f = fopen(file, "wb");

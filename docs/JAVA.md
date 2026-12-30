@@ -6801,7 +6801,13 @@ by its crash reporter, had libc++ abort in one ("terminating": a thread still
 joinable) and ended with status 134 (issue #141). The test
 app `phoenix` does what ProcessPhoenix 1.x does, three runs over one data
 folder (`mg_java_tests.c`, `run_phoenix`; the core stays past the app's exit
-there, `mg_guest_exit_stays`). Not done: ProcessPhoenix 2 and later, whose
+there, `mg_guest_exit_stays`). An app that ends its process with a page of its
+own on top of others, on the screen, is started again for those others: Android
+takes only the one on top away, whose state it has not, and starts the process
+anew for the one below. Kuaishou does so once it has fetched its resources
+(above). They start as they were first started, without the state each saved; an
+app that ends for an exception, or out of sight, is not started again (the
+app `phoenix`, runs `covers` and `covered`). Not done: ProcessPhoenix 2 and later, whose
 `:phoenix` calls `Process.killProcess` of the main process's pid before it
 starts the intents. Each process has a pid of its own since issue #93
 (`megler.Processes.make`), but the app's own process, 4242, is ended by
