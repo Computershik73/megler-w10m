@@ -139,6 +139,10 @@ public final class ViewRoot implements ViewParent {
     private boolean mOverlayAway;
     /* Whether something in it takes away what is under it rather than lie over it (Canvas.sMeglerReplaced): drawn in a layer of its own then, where another window is under it. */
     private boolean mReplaces;
+    private void replaces(boolean over) {
+        mReplaces = true;
+        if (over) android.util.Log.i("MeglerViews", windowName() + " takes away what is under it: drawn in a layer of its own, as on its own surface");
+    }
     /** What of this window is to be drawn again, in its own coordinates; or all of it. */
     private final Rect mDirty = new Rect();
     private boolean mDirtyAll = true;
@@ -1764,11 +1768,14 @@ public final class ViewRoot implements ViewParent {
         View.meglerPartsMoved();
         for (ViewRoot r : roots) {
             if (r.mRemoved || r.mOwnerStopped) continue;
+            Canvas.sMeglerReplaced = false;
             try {
                 r.mView.meglerUpdateLists();
             } catch (RuntimeException e) {
                 android.util.Log.e("ViewRoot", "recording the window's display lists threw", e);
             }
+            /* (A sheet of Telegram's paints nothing behind itself at first, and more and more as it comes up: recorded here, not in drawWindows.) */
+            if (Canvas.sMeglerReplaced && !r.mReplaces) { r.replaces(roots.indexOf(r) > 0); whole = true; }
         }
         if (sFullRedraw) noteDirtier(sFullWhy != null ? sFullWhy : "windows added, removed, moved or resized", Float.MAX_VALUE);
         sFullWhy = null;
@@ -2026,9 +2033,8 @@ public final class ViewRoot implements ViewParent {
                 if (screen != null) screen.meglerViewSizeBack(was);
             }
             if (Canvas.sMeglerReplaced && !r.mReplaces) {
-                r.mReplaces = true;
+                r.replaces(over);
                 if (over) {
-                    android.util.Log.i("MeglerViews", r.windowName() + " takes away what is under it: drawn in a layer of its own, as on its own surface");
                     c.restoreToCount(save);
                     c.drawColor(0, PorterDuff.Mode.CLEAR);
                     if (sDrawingPart) { fullRedraw("a window that takes away what is under it"); scheduleFrame(); }

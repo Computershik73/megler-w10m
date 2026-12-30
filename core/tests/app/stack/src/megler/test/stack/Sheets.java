@@ -42,7 +42,10 @@ final class Sheets {
         if (k == 0) {
             w.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR);
             all.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
-            all.setBackground(new Behind());
+            final Behind behind = new Behind();
+            all.setBackground(behind);
+            /* (Nothing at first: it comes with the sheet, after the window's first pictures.) */
+            sHandler.postDelayed(() -> behind.setAlpha(0x80), 150);
         }
         if (k == 3) w.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
         if (k == 4) w.addFlags(WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
@@ -63,9 +66,9 @@ final class Sheets {
     /** What a sheet of Telegram's paints behind itself: not over what is there but in its place. */
     private static final class Behind extends Drawable {
         private final Paint mPaint = new Paint();
-        Behind() { mPaint.setColor(0x80000000); mPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC)); }
-        @Override public void draw(Canvas c) { c.drawRect(getBounds(), mPaint); }
-        @Override public void setAlpha(int alpha) {}
+        Behind() { mPaint.setColor(0); mPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC)); }
+        @Override public void draw(Canvas c) { if (mPaint.getAlpha() != 0) c.drawRect(getBounds(), mPaint); }
+        @Override public void setAlpha(int alpha) { mPaint.setAlpha(alpha); invalidateSelf(); }
         @Override public void setColorFilter(ColorFilter f) {}
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
