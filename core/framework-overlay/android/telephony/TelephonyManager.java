@@ -810,7 +810,18 @@ public class TelephonyManager {
     public boolean isDeviceVoiceCapable() { return false; }
     public boolean isDomainSelectionSupported() { return false; }
     public boolean isEmergencyAssistanceEnabled() { return false; }
-    public boolean isEmergencyNumber(java.lang.String p0) { return false; }
+    /**
+     * Whether a call of that number is one for help: 112 and 911 anywhere, the numbers of the country the phone is in, and with no SIM those Android has for a phone that knows no country.
+     * (It said false of every number, and an app that keeps such a call to itself or shows a warning went by that.)
+     */
+    public boolean isEmergencyNumber(java.lang.String number) {
+        if (number == null || PhoneNumberUtils.isUriNumber(number)) return false;
+        final String n = PhoneNumberUtils.extractNetworkPortionAlt(number);
+        if (n == null || n.isEmpty()) return false;
+        if (n.equals("112") || n.equals("911")) return true;
+        if (!simReady()) for (String e : new String[] { "000", "08", "110", "118", "119", "999" }) if (e.equals(n)) return true;
+        return com.android.i18n.phonenumbers.ShortNumberInfo.getInstance().isEmergencyNumber(n, getNetworkCountryIso().toUpperCase(java.util.Locale.ROOT));
+    }
     public boolean isHearingAidCompatibilitySupported() { return false; }
     public boolean isIccLockEnabled() { return false; }
     public boolean isIdle() { return false; }

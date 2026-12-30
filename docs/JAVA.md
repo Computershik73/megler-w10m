@@ -1415,6 +1415,15 @@ the app has is taken, and is then what `Locale.getDefault()` says
 `choice-by-number`, `choice-of-several`, `choice-by-density` and
 `choice-when-turned` hold it.
 
+**Phone numbers** are formatted, checked and found in texts by Android's own
+copy of Google's libphonenumber (`com.android.i18n.phonenumbers`, as in Android
+14), behind `PhoneNumberUtils`, `PhoneNumberFormattingTextWatcher` and
+`Linkify`. On Android what it knows of each country is some five hundred small
+files on the class path; here `tools/make-phone-data.py` packs them into a class
+(`metadata/init/PhoneData`), 114 KB for 323, of which a country's part alone is
+unpacked when it is asked for. The data app's steps are `phone-number`,
+`phone-number-abroad` and `links-made`.
+
 **An app's own language** (Android 13: `LocaleManager.setApplicationLocales`,
 to which AppCompat's in-app choice of a language goes on such an Android) comes
 before the phone's (`megler.Look`): kept with the app's data, in

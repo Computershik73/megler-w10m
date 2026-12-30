@@ -5437,7 +5437,7 @@ public class Main extends Activity {
             android.text.SpannableStringBuilder typed = new android.text.SpannableStringBuilder("6505551234");
             android.telephony.PhoneNumberUtils.formatNumber(typed, android.telephony.PhoneNumberUtils.FORMAT_NANP);
             String nanp = typed.toString();
-            boolean same = android.telephony.PhoneNumberUtils.compare("+7 912 345 67 89", "8 (912) 345-67-89");
+            boolean same = android.telephony.PhoneNumberUtils.compare("+44 20 7946 0958", "020 7946-0958"); // (Of Russia's 8 for +7 Android knows nothing here.)
             boolean other = android.telephony.PhoneNumberUtils.compare("+7 912 345 67 89", "+7 912 345 67 80");
             detail = stripped + " " + normal + " " + network + " " + post + " " + nanp + " same=" + same + " other=" + other;
             return android.telephony.PhoneNumberUtils.isNonSeparator('7') && android.telephony.PhoneNumberUtils.isNonSeparator('+')
@@ -5446,6 +5446,10 @@ public class Main extends Activity {
                     && "+79123456789".equals(stripped) && "18003569377".equals(normal) && "+1650".equals(network) && ",123;4".equals(post)
                     && "650-555-1234".equals(nanp) && same && !other;
         });
+        step("phone-number-abroad", () -> (detail = Calls.numbers(this)).isEmpty());
+        step("messages-counted", () -> (detail = Calls.messages()).isEmpty());
+        step("message-not-sent", () -> (detail = Calls.notSent(this)).isEmpty());
+        step("service-state", () -> (detail = Calls.service(this)).isEmpty());
     }
 
     /**
