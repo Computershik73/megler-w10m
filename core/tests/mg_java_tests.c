@@ -7844,7 +7844,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: account-removed-broadcast ok removed=removed by run ", 0, 30) >= 0);
     /* The stub the step "stub-said" called: its first call said, with the app's method that called it (megler-stubs.txt). */
     if (!mg_artvm_routed())
-        CHECK(find_line("api: android/app/Activity.getContentScene()Landroid/transition/Scene; is a stub here (its signature alone), first called from megler/test/data/Main", 0) >= 0);
+        CHECK(find_line("api: android/app/Activity.getContentScene()Landroid/transition/Scene; is a stub here (its signature alone), first called from megler/test/data/Main", 0) >= 0
+              && find_line("api: android/os/Process.getStartUptimeMillis()J is a stub here", 0) < 0);
     else   /* (ART's are said with the ten seconds' lines, several on one: tools/android9-art/patch-art.py, stubsaid.) */
         CHECK(wait_line("android.app.Activity.getContentScene() <- megler.test.data.Main", 0, 30) >= 0 && find_line("of the framework's signatures called so far, each said once with who called it first", 0) >= 0);
     /* The sync the step "sync" asked for: on the adapter's own thread, with the provider's client, the account syncable. */
