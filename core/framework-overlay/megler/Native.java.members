@@ -237,6 +237,14 @@
      * start the app again, a new process, for them (megler_restart_asked). `activity` is the first of them, for the log.
      */
     public static native void restartAsked(String activity);
+    /** How the app ended when it last ran: megler.h's MEGLER_ENDED_* (megler_run_config.ended_unseen; megler.KeptTask). */
+    public static native int howItEnded();
+    /** Whether the shell says such a thing at all: where it does not, no task is kept. */
+    public static native boolean keepsTasks();
+    /** The app is being brought back so (true): a fault of its native code from here on has it started again from its first page, until false. */
+    public static native void comesBack(boolean on);
+    /** Which Megler this is, by its package's number. */
+    public static native String meglerIs();
     /** The app's process is about to be killed (android.os.Process.killProcess, which then halts): it ends with the exit handlers
      *  of its native code not run, as SIGKILL ends it on Android (mg_guest_exit_now). */
     public static native void killing();

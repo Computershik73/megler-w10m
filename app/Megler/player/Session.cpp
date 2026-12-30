@@ -145,6 +145,9 @@ Surface gSurface, gSurfaceWaiting;
 bool gEarly = false, gWindowReady = false;
 std::condition_variable gWindowReadyCame;
 
+// How the app had ended (endedBefore; MEGLER_ENDED_*).
+std::atomic<int> gEndedBefore{MEGLER_ENDED_NOT_SAID};
+
 megler_arm64_event arm64Surface(const Surface& surface) {
     return {MEGLER_ARM64_SURFACE, {surface.width, surface.height, surface.dpi, surface.rotation}, 0, 0};
 }
@@ -516,7 +519,13 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
                         (xboxMesa ? "Mesa D3D12 (experimental)" : gles == "mesa" ? "Mesa freedreno" : "ANGLE") +
                         (start.why.empty() ? std::string() : " -- " + start.why));
     }
-    std::thread([window, audio, width, height, densityDpi, rotation, playStore, java, messages, calls, permissions, ownVariant, gles, gamepadConnected, early] {
+    // (Megler's own process plays an app of its library: what Windows says of how that process had ended is of the app it played last.)
+    int ended = gEndedBefore;
+    if (!appPackage::isSingleApp()) {
+        if (ended == MEGLER_ENDED_UNSEEN && settings::get("ran-last", "") != apk.report.package) ended = MEGLER_ENDED_OTHERWISE;
+        settings::set("ran-last", apk.report.package);
+    }
+    std::thread([window, audio, width, height, densityDpi, rotation, playStore, java, messages, calls, permissions, ownVariant, gles, gamepadConnected, early, ended] {
         // The flags a diagnosis over USB asked for, in place before the run reads them (shell/PicturesDiag.h).
         picturesDiag::waitForFlags();
         gGamepadRequested.store(false);
@@ -677,6 +686,7 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // (Kept by the core: what an app's data notes of a failed run is for this Megler alone.)
         const std::string version = platform::packageVersion();
         config.package_version = version.c_str();
+        config.ended_unseen = ended;
         config.on_exit = &onExit;
         config.user = nullptr;
         if (early) megler_app_waits(true);
@@ -855,6 +865,11 @@ void setSurface(int width, int height, int densityDpi, int rotation) {
     }
     // (Like touch: the core takes it from any thread, and it returns at once.)
     megler_set_surface(width, height, densityDpi, rotation);
+}
+
+void endedBefore(int how) {
+    int none = MEGLER_ENDED_NOT_SAID;
+    gEndedBefore.compare_exchange_strong(none, how);
 }
 
 void setSuspended(bool suspended) {

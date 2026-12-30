@@ -292,8 +292,16 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         session::setSuspended(false);
     }
 
+    /// What Windows says of how the app had ended, in megler.h's words (megler_run_config.ended_unseen).
+    static int howEnded(ApplicationExecutionState before) {
+        return before == ApplicationExecutionState::Terminated     ? MEGLER_ENDED_UNSEEN
+               : before == ApplicationExecutionState::ClosedByUser ? MEGLER_ENDED_BY_USER
+                                                                   : MEGLER_ENDED_OTHERWISE;
+    }
+
     void OnLaunched(LaunchActivatedEventArgs const& args) {
         shellLog::write("app: launched (previous state " + std::to_string(int(args.PreviousExecutionState())) + ")");
+        session::endedBefore(howEnded(args.PreviousExecutionState()));
         // The UI thread above normal: an app's threads at nice 0 run at normal (bionic/mg_bionic.c, mg_app_threads_give_way),
         // and the touches, keys and the window's events this thread takes go before them, as Android's input goes before an
         // app's threads.
@@ -323,7 +331,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     /// A megler: link (Package.appxmanifest, the protocol), by which a package of Megler's asks another: an APK an app's own
     /// package hands over to install, an app a launcher starts.
     void OnActivated(IActivatedEventArgs const& args) {
-        shellLog::write(format("app: activated (kind %d)", int(args.Kind())));
+        shellLog::write(format("app: activated (kind %d, previous state %d)", int(args.Kind()), int(args.PreviousExecutionState())));
+        session::endedBefore(howEnded(args.PreviousExecutionState()));
         if (busyInBackground()) return;
         appPackage::probeDeployment("activated");
         ensureContent();

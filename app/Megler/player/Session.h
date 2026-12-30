@@ -102,6 +102,10 @@ void setSurface(int width, int height, int densityDpi, int rotation);
 // The app's place on the phone, from the application's and the window's
 // events. Android has one "paused": here it is suspended or not visible.
 void setSuspended(bool suspended);
+/// How this package's app ended when it last ran (MEGLER_ENDED_*), as Windows says it with the activation this process began with. A
+/// later activation, of this very process, is no word on that. Before start() (megler_run_config.ended_unseen: one that Windows
+/// ended while it was suspended comes back on the page it was on).
+void endedBefore(int how);
 void trimGraphicsForSuspend();
 void setVisible(bool visible);
 /// Megler's screen saver covers the app's window whole (AppShell::updateCovered), or no longer does: to the app the screen

@@ -271,6 +271,8 @@ void mg_run_dying(const char *reason);
  */
 void mg_run_restart_asked(const char *activity);
 bool mg_run_restart_wanted(void);
+/* The app is being brought back on the page it was on when the system ended it (megler.KeptTask): a fault until this is said to be over has it started again, from its first page. */
+void mg_run_comes_back(bool on);
 
 const char *megler_data_dir(void);
 const char *megler_package_dir(void);

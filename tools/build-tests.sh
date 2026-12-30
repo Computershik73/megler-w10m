@@ -616,6 +616,16 @@ if [ "$MODE" = arm ]; then
           java_run phoenix phoenix - 0 480x800@160 "$run"
         done
       fi
+      # An app that the system ends out of the user's sight and that comes back on the page it was on (`kept`), runs over one data folder: each but
+      # the one that fails ends with its app running, and the next is told how (mg_java_tests.c: run_kept).
+      if [ -f "$ROOT/build/guest/java/kept.apk" ]; then
+        job kept "java" "an app the system ends out of sight"
+        step "rm -rf $WB/java-data-kept"
+        for run in leaves comes closed asked result fails over seen clears kills killed quits breaks broken; do
+          note "the Java test app kept (build/guest/java/kept.apk), through megler_run: run $run, the app brought back on the page it was on"
+          java_run kept kept - 0 480x800@160 "$run"
+        done
+      fi
       # Isolated processes (`isoproc`), as Chrome's renderers: an isolated service bound as two instances, each a process with
       # its own copy of the app's native library (mg_java_tests.c: run_isoproc).
       if [ -f "$ROOT/build/guest/java/isoproc.apk" ]; then

@@ -162,7 +162,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mFragments.attachHost(null);
         mUiThread = Thread.currentThread();
         mApplication = app;
-        mIntent = intent != null ? intent : new Intent(Intent.ACTION_MAIN);
+        mIntent = mStartedWith = intent != null ? intent : new Intent(Intent.ACTION_MAIN);
         mInfo = info;
         mNoHistory = (info != null && (info.flags & android.content.pm.ActivityInfo.FLAG_NO_HISTORY) != 0) || (mIntent.getFlags() & Intent.FLAG_ACTIVITY_NO_HISTORY) != 0;
         mCaller = caller;
@@ -193,6 +193,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mTitle == null) mTitle = megler.AppRunner.appLabel(this);
         if (info != null && info.screenOrientation >= 0) mRequestedOrientation = info.screenOrientation;
     }
+    /* The intent it was started with, whatever setIntent gave it since: the one the system starts it with again (ActivityRecord.intent; megler.KeptTask). */
+    private Intent mStartedWith;
+    public final Intent meglerStartedWith() { return mStartedWith; }
     /* Whether it is gone once another covers it (megler.AppRunner.covered), as it was started: its manifest's, or its intent's. */
     private boolean mNoHistory;
     public final boolean meglerNoHistory() { return mNoHistory; }
@@ -416,6 +419,33 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mFragmentRequests == null) mFragmentRequests = new android.util.SparseArray<>();
         mFragmentRequests.put(request, f.mWho);
     }
+    /* Which fragments wait for which requests, for the activity made in this one's place once the system has ended the process (megler.KeptTask). */
+    public final int[] meglerFragmentRequests() {
+        final int[] r = new int[mFragmentRequests == null ? 0 : mFragmentRequests.size()];
+        for (int k = 0; k < r.length; k++) r[k] = mFragmentRequests.keyAt(k);
+        return r;
+    }
+    public final String[] meglerFragmentNames(int[] requests) {
+        final String[] r = new String[requests.length];
+        for (int k = 0; k < r.length; k++) r[k] = String.valueOf(mFragmentRequests.get(requests[k]));
+        return r;
+    }
+    public final void meglerSetFragmentRequests(int[] requests, String[] whos) {
+        for (int k = 0; k < requests.length; k++) {
+            if (mFragmentRequests == null) mFragmentRequests = new android.util.SparseArray<>();
+            mFragmentRequests.put(requests[k], whos[k]);
+        }
+    }
+    /* It stands in the stack for an activity that is not made (megler.KeptTask.Page): what the stack asks of one, and nothing that runs. */
+    public final void meglerStandsFor(megler.Manifest.Component info, Activity caller, int request, String referrer) {
+        mInfo = info;
+        mCaller = caller;
+        mRequestCode = request;
+        mReferrer = referrer;
+        mComponent = new ComponentName(megler.Native.packageName(), info.name);
+        mStopped = true;
+        if (info.screenOrientation >= 0) mRequestedOrientation = info.screenOrientation;
+    }
     /*
      * A screen Megler itself starts from this activity for a result, as Android's system starts one from an activity of its
      * own: Android 14's Credential Manager starts a credential provider's screen, the PendingIntent of the entry the user
@@ -429,6 +459,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
      */
     public interface MeglerResult { void onResult(int resultCode, Intent data); }
     private static final int MEGLER_REQUESTS = 0x6d670000;
+    /* Whether a request is one of those, whose callback is this process's alone. */
+    public static boolean meglerOwnRequest(int request) { return request >= MEGLER_REQUESTS; }
     private static int sMeglerNextRequest;
     private static final android.util.SparseArray<MeglerResult> sMeglerRequests = new android.util.SparseArray<>();
     public final void meglerStartIntentSenderForResult(IntentSender s, Intent fill, MeglerResult callback) throws IntentSender.SendIntentException {
