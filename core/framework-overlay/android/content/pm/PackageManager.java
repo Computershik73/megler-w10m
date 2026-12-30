@@ -1387,6 +1387,17 @@ public class PackageManager {
     public void deletePackageAsUser(java.lang.String p0, android.content.pm.IPackageDeleteObserver p1, int p2, int p3) { megler.Installs.deleteObserved(p0, p1); }
     /* Space freed for a download (Google Play asks before each): there is no cache of others' to clear here; the observer
        (the app's own IPackageDataObserver Stub) is told it went well, on the main thread, as Android tells it. */
+    /**
+     * Android's hidden way to a package's sizes of before Android 8, which later ones have for apps made for earlier ones alone, and to those say nothing (StorageStatsManager has
+     * them): one made for Android 8 or later is refused. Wandoujia asked for it by reflection, another app for the observer's class (megler-reports' 360): neither was there.
+     */
+    public void getPackageSizeInfo(String packageName, android.content.pm.IPackageStatsObserver observer) { getPackageSizeInfoAsUser(packageName, 0, observer); }
+    public void getPackageSizeInfoAsUser(String packageName, int userId, android.content.pm.IPackageStatsObserver observer) {
+        if (megler.ContextImpl.app().getApplicationInfo().targetSdkVersion >= 26)
+            throw new UnsupportedOperationException("Shame on you for calling the hidden API getPackageSizeInfoAsUser(). Shame!");
+        if (observer == null) return;
+        try { observer.onGetStatsCompleted(null, false); } catch (android.os.RemoteException e) { }
+    }
     public void freeStorageAndNotify(long size, android.content.pm.IPackageDataObserver observer) { freeStorageAndNotify(null, size, observer); }
     public void freeStorageAndNotify(java.lang.String volumeUuid, long size, android.content.pm.IPackageDataObserver observer) {
         if (observer == null) return;

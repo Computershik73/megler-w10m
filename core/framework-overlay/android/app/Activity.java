@@ -110,6 +110,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
      * the number it goes by (Kuaishou asks for mIdent), and whether it is stopped.
      */
     private Instrumentation mInstrumentation;
+    /* Megler: its process's record of it (ActivityThread.mActivities, an ActivityClientRecord; null for another process's), told as each step of its life is over. */
+    private Object mRecord;
+    private void recordState(int s) { if (mRecord != null) ActivityThread.meglerRecordState(mRecord, s, this); }
     android.content.pm.ActivityInfo mActivityInfo;
     ActivityThread mMainThread;
     private int mIdent;
@@ -153,6 +156,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         /* as Activity.attach: the window is made after attachBaseContext, so getWindow() is null in it (AppCompat's delegate
            installs itself into a window it finds there, reading the theme before the base context is set -- Todoist) */
         mAttaching = true;
+        /* (Another process's activities are that one's on Android, whose ActivityThread knows them.) */
+        if (!mOtherProcess) mRecord = ActivityThread.meglerLaunching(mToken, intent);
         try { attachBaseContext(base); } finally { mAttaching = false; }
         mFragments.attachHost(null);
         mUiThread = Thread.currentThread();
@@ -169,6 +174,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mMainThread = ActivityThread.currentActivityThread();
         mIdent = System.identityHashCode(mToken);
         if (info != null) mActivityInfo = android.content.pm.PackageManager.meglerActivityInfo(info);
+        if (mRecord != null) ActivityThread.meglerAttached(mRecord, this, mReferrer, mActivityInfo);
         int theme = info != null && info.theme != 0 ? info.theme : megler.ContextImpl.defaultTheme();
         setTheme(theme);
         if ("com.google.android.gms".equals(megler.Native.packageName())) {
@@ -204,7 +210,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     private Instrumentation instrumentation() {
         return mOtherProcess ? ActivityThread.meglerPlatformInstrumentation() : ActivityThread.meglerInstrumentation();
     }
-    public final void meglerCreate(Bundle state) { instrumentation().callActivityOnCreate(this, state); }
+    public final void meglerCreate(Bundle state) {
+        instrumentation().callActivityOnCreate(this, state);
+        recordState(1);
+    }
     final void meglerPerformCreate(Bundle state) {
         // as Activity.attach: the activity is its inflater's private factory, after any the app sets (FragmentActivity makes
         // <fragment> and FragmentContainerView there)
@@ -243,6 +252,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mFragments.dispatchStart();
         mFragments.reportLoaderStart();
         each(c -> c.onActivityPostStarted(this));
+        recordState(2);
         mEnters = true;
     }
     /* It has come onto the screen since it was started, and has not been told that it is there (onEnterAnimationComplete), or that it is the first of all (onTopResumedActivityChanged). */
@@ -275,6 +285,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mFragments.execPendingActions();
         onPostResume();
         each(c -> c.onActivityPostResumed(this));
+        recordState(3);
         if (mParent == null) { mTopResumed = true; onTopResumedActivityChanged(true); }
         // (A child's decor is no window of its own: its group's TabHost shows it, android.app.LocalActivityManager.)
         if (mParent == null && mVisibleFromClient && !mStartedActivity) {
@@ -286,6 +297,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final void meglerPause() {
         if (mTopResumed) { mTopResumed = false; onTopResumedActivityChanged(false); }
         instrumentation().callActivityOnPause(this);
+        recordState(4);
         android.content.MeglerSharedPreferences.flushAll();      /* as QueuedWork after onPause */
     }
     final void meglerPerformPause() {
@@ -305,6 +317,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             mFragments.dispatchStop();
             mStarted = false; instrumentation().callActivityOnStop(this); mStopped = true;
             each(c -> c.onActivityPostStopped(this));
+            recordState(5);
         }
         if (keepWindows) return;
         /*
@@ -318,6 +331,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     public final void meglerDestroy() {
         instrumentation().callActivityOnDestroy(this);
+        if (mRecord != null) ActivityThread.meglerDestroyed(mRecord);
         if (mWindow != null) mWindow.meglerDestroy();
         /* its window goes after its onDestroy, and those it left open with it, as ActivityThread.handleDestroyActivity removes them (WindowManagerGlobal.closeAll) */
         final megler.ViewRoot own = mParent == null && mWindow != null && mWindow.peekDecorView() != null ? megler.ViewRoot.of(mWindow.peekDecorView()) : null;

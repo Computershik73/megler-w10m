@@ -59,6 +59,94 @@ public final class ActivityThread {
     /* Megler: the base context the app's Application is attached to (meglerBind), whose Application.mLoadedApk is the package's. */
     private android.content.Context mBoundContext;
 
+    /**
+     * Android's: a record of each activity the process has, by its token, from before it is attached until it has been destroyed. An app's code finds the activities there are, and
+     * which one is on top, by these two hidden names (the first whose `paused` is false): AndroidUtilCode, a library of very many Chinese apps, and what is copied from page to page
+     * for "the current activity". IT Home's first screen asked it for the list from its onCreate, which was empty without them, and ended on the last of nothing.
+     */
+    final android.util.ArrayMap<android.os.IBinder, ActivityClientRecord> mActivities = new android.util.ArrayMap<>();
+    /** Android's record of an activity, of what it keeps in it what Megler has. */
+    public static final class ActivityClientRecord {
+        public android.os.IBinder token;
+        public android.os.IBinder assistToken;
+        public android.os.IBinder shareableActivityToken;
+        public android.os.IBinder mTaskFragmentToken;
+        public android.os.IBinder initialCallerInfoAccessToken;
+        int ident;
+        android.content.Intent intent;
+        String referrer;
+        android.os.Bundle state;
+        Activity activity;
+        android.view.Window window;
+        Activity parent;
+        String embeddedID;
+        boolean paused, stopped, hideForNow;
+        android.content.res.Configuration createdConfig, overrideConfig;
+        boolean isTopResumedActivity;
+        android.content.pm.ActivityInfo activityInfo;
+        public LoadedApk packageInfo;
+        boolean startsNotResumed;
+        public final boolean isForward;
+        int pendingConfigChanges;
+        boolean mPreserveWindow;
+        private int mLifecycleState;
+        public ActivityClientRecord() { isForward = false; }
+        public int getLifecycleState() { return mLifecycleState; }
+        public void setState(int s) {
+            mLifecycleState = s;
+            paused = s != 3;
+            stopped = s == 1 || s == 5;
+        }
+        public boolean isPersistable() { return false; }
+        public boolean isVisibleFromServer() { return activity != null && !stopped; }
+        public String getStateString() {
+            return "ActivityClientRecord{paused=" + paused + ", stopped=" + stopped + ", hideForNow=" + hideForNow + ", startsNotResumed=" + startsNotResumed + ", isForward=" + isForward
+                + ", pendingConfigChanges=" + pendingConfigChanges + ", preserveWindow=" + mPreserveWindow + "}";
+        }
+        public android.window.ActivityWindowInfo getActivityWindowInfo() { return null; }
+        @Override public String toString() {
+            return "ActivityRecord{" + Integer.toHexString(System.identityHashCode(this)) + " token=" + token + " " + (intent != null && intent.getComponent() != null ? intent.getComponent().toShortString() : "no component name") + "}";
+        }
+    }
+    /** Megler: an activity is about to be attached, and one has been destroyed (the overlaid Activity). */
+    static Object meglerLaunching(android.os.IBinder token, android.content.Intent intent) {
+        final ActivityClientRecord r = new ActivityClientRecord();
+        r.token = r.assistToken = r.shareableActivityToken = token;
+        r.ident = System.identityHashCode(token);
+        r.intent = intent;
+        r.packageInfo = meglerPackageInfo();
+        final ActivityThread t = sCurrentActivityThread;
+        synchronized (t.mActivities) { t.mActivities.put(token, r); }
+        return r;
+    }
+    static void meglerAttached(Object record, Activity a, String referrer, android.content.pm.ActivityInfo info) {
+        final ActivityClientRecord r = (ActivityClientRecord) record;
+        r.activity = a;
+        r.intent = a.getIntent();
+        r.referrer = referrer;
+        r.activityInfo = info;
+        r.createdConfig = new android.content.res.Configuration(megler.Screen.configuration());
+    }
+    /* A step of its life is over, by Android's numbers (ActivityLifecycleItem): 1 created, 2 started, 3 resumed, 4 paused, 5 stopped. */
+    static void meglerRecordState(Object record, int s, Activity a) {
+        final ActivityClientRecord r = (ActivityClientRecord) record;
+        r.setState(s);
+        if (s == 3) r.window = a.getWindow();
+    }
+    static void meglerDestroyed(Object record) {
+        final ActivityThread t = sCurrentActivityThread;
+        synchronized (t.mActivities) { t.mActivities.remove(((ActivityClientRecord) record).token); }
+    }
+    /** Android's: the record of a token, null for none. */
+    public ActivityClientRecord getActivityClient(android.os.IBinder token) { synchronized (mActivities) { return mActivities.get(token); } }
+    /** Android's: the activity of a token, null for none. */
+    public final Activity getActivity(android.os.IBinder token) {
+        synchronized (mActivities) {
+            final ActivityClientRecord r = mActivities.get(token);
+            return r != null ? r.activity : null;
+        }
+    }
+
     /** Android's, with the numbers of its messages as Android 14 has them. */
     static final class H extends android.os.Handler {
         public static final int BIND_APPLICATION = 110, EXIT_APPLICATION = 111, RECEIVER = 113, CREATE_SERVICE = 114, SERVICE_ARGS = 115, STOP_SERVICE = 116, CONFIGURATION_CHANGED = 118,
@@ -273,8 +361,6 @@ public final class ActivityThread {
     public android.content.Context createDisplayContextIfNeeded(android.content.Context p0, android.app.ActivityThread.ReceiverData p1) { return null; }
     public android.content.Context createSystemUiContextForTesting(int p0) { return null; }
     public java.util.Map getActivitiesToBeDestroyed() { return new java.util.HashMap(); }
-    public android.app.Activity getActivity(android.os.IBinder p0) { return null; }
-    public android.app.ActivityThread.ActivityClientRecord getActivityClient(android.os.IBinder p0) { return null; }
     public java.util.concurrent.Executor getExecutor() { return null; }
     public android.app.Activity getLastCreatedActivity() { return null; }
     public java.lang.String getProfileFilePath() { return null; }
@@ -317,23 +403,6 @@ public final class ActivityThread {
     public void updateProcessState(int p0, boolean p1) {}
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
-    public static final class ActivityClientRecord {
-        private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public android.os.IBinder assistToken;
-        public android.os.IBinder initialCallerInfoAccessToken;
-        public boolean isForward;
-        public android.os.IBinder mTaskFragmentToken;
-        public android.app.LoadedApk packageInfo;
-        public android.os.IBinder shareableActivityToken;
-        public android.os.IBinder token;
-        public ActivityClientRecord() {}
-        public android.window.ActivityWindowInfo getActivityWindowInfo() { return (android.window.ActivityWindowInfo) meglerProps.get("ActivityWindowInfo"); }
-        public int getLifecycleState() { return (meglerProps.get("LifecycleState") instanceof Integer ? (Integer) meglerProps.get("LifecycleState") : 0); }
-        public java.lang.String getStateString() { return (java.lang.String) meglerProps.get("StateString"); }
-        public boolean isPersistable() { return (meglerProps.get("Persistable") instanceof Boolean ? (Boolean) meglerProps.get("Persistable") : false); }
-        public boolean isVisibleFromServer() { return (meglerProps.get("VisibleFromServer") instanceof Boolean ? (Boolean) meglerProps.get("VisibleFromServer") : false); }
-        public void setState(int p0) { meglerProps.put("State", Integer.valueOf(p0)); }
-    }
     public static final class ReceiverData extends android.content.BroadcastReceiver.PendingResult {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public ReceiverData(android.content.Intent p0, int p1, java.lang.String p2, android.os.Bundle p3, boolean p4, boolean p5, boolean p6, android.os.IBinder p7, int p8, int p9, java.lang.String p10) { super(); }

@@ -178,8 +178,29 @@ public class Main extends Activity {
         return DatabaseUtils.queryNumEntries(db, "notes");
     }
 
+    /* What ActivityThread's record of this activity says as onCreate begins: that it is this one's, and is not paused (the step activity-records). */
+    private String mRecordAsMade;
+    private String recordNow() {
+        try {
+            final Object thread = Class.forName("android.app.ActivityThread").getMethod("currentActivityThread").invoke(null);
+            final java.lang.reflect.Field field = thread.getClass().getDeclaredField("mActivities");
+            field.setAccessible(true);
+            String said = "";
+            for (Object r : ((java.util.Map<?, ?>) field.get(thread)).values()) {
+                final java.lang.reflect.Field activity = r.getClass().getDeclaredField("activity"), paused = r.getClass().getDeclaredField("paused");
+                activity.setAccessible(true);
+                paused.setAccessible(true);
+                said += (activity.get(r) == this ? "this " : "another ") + paused.getBoolean(r);
+            }
+            return said;
+        } catch (ReflectiveOperationException e) {
+            return String.valueOf(e);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle state) {
+        mRecordAsMade = recordNow();
         super.onCreate(state);
         text = new TextView(this);
         text.setTextSize(10);
@@ -13598,6 +13619,37 @@ public class Main extends Activity {
             detail = "process=" + process + " activity's wrong: \"" + of + "\" contrast=" + contrast;
             return process && of.isEmpty() && Boolean.FALSE.equals(contrast);
         });
+        // Android's hidden list of the process's windows, by their root views, and one of somebody's own in its place, told of each that comes and goes (Curtains, in LeakCanary).
+        step("window-roots", () -> {
+            final Class<?> keeper = Class.forName("android.view.WindowManagerGlobal");
+            final Object one = keeper.getMethod("getInstance").invoke(null);
+            final java.lang.reflect.Field views = keeper.getDeclaredField("mViews");
+            views.setAccessible(true);
+            @SuppressWarnings("unchecked") final java.util.ArrayList<android.view.View> was = (java.util.ArrayList<android.view.View>) views.get(one);
+            final java.util.ArrayList<String> heard = new java.util.ArrayList<>();
+            final java.util.ArrayList<android.view.View> own = new java.util.ArrayList<android.view.View>(was) {
+                @Override public boolean add(android.view.View v) { heard.add("+"); return super.add(v); }
+                @Override public android.view.View remove(int i) { heard.add("-"); return super.remove(i); }
+            };
+            final int before = own.size();
+            final android.view.View root = new android.view.View(this);
+            final boolean known;
+            views.set(one, own);
+            try {
+                final android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(10, 10, android.view.WindowManager.LayoutParams.TYPE_APPLICATION_PANEL,
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, android.graphics.PixelFormat.TRANSLUCENT);
+                lp.setTitle("root of a test");
+                getWindowManager().addView(root, lp);
+                String name = "";
+                for (String n : (String[]) keeper.getMethod("getViewRootNames").invoke(one)) if (n.startsWith("root of a test/")) name = n;
+                known = own.size() == before + 1 && own.get(before) == root && keeper.getMethod("getRootView", String.class).invoke(one, name) == root;
+                getWindowManager().removeViewImmediate(root);
+            } finally {
+                views.set(one, was);
+            }
+            detail = "heard " + heard + " known " + known + " left " + own.size() + " of " + before;
+            return known && "[+, -]".equals(heard.toString()) && own.size() == before && !own.contains(root);
+        });
         // A thread's state as others see it: the main one's, which Java did not start, runs; one that waits says so, with a time or without; one not started yet, and one that is over.
         step("thread-states", () -> {
             final Object lock = new Object();
@@ -13613,6 +13665,27 @@ public class Main extends Activity {
             sleeps.join();
             detail = "new " + fresh + " main " + main + " waits " + waiting + " sleeps " + sleeping + " over " + waits.getState();
             return fresh == Thread.State.NEW && main == Thread.State.RUNNABLE && waiting == Thread.State.WAITING && sleeping == Thread.State.TIMED_WAITING && waits.getState() == Thread.State.TERMINATED;
+        });
+        // And ActivityThread's records of its activities, as AndroidUtilCode reads them (its getActivitiesByReflect, line for line): the one on top is the one not paused, this one, whose
+        // record says what it is in this step of its life.
+        step("activity-records", () -> {
+            final Object thread = Class.forName("android.app.ActivityThread").getMethod("currentActivityThread").invoke(null);
+            final java.lang.reflect.Field field = thread.getClass().getDeclaredField("mActivities");
+            field.setAccessible(true);
+            Activity top = null;
+            int others = 0;
+            String said = "";
+            for (Object r : ((java.util.Map<?, ?>) field.get(thread)).values()) {
+                final java.lang.reflect.Field activity = r.getClass().getDeclaredField("activity"), paused = r.getClass().getDeclaredField("paused"), stopped = r.getClass().getDeclaredField("stopped");
+                activity.setAccessible(true);
+                paused.setAccessible(true);
+                stopped.setAccessible(true);
+                if (top == null && !paused.getBoolean(r)) top = (Activity) activity.get(r);
+                else others++;
+                said += r + " paused " + paused.getBoolean(r) + " stopped " + stopped.getBoolean(r) + "; ";
+            }
+            detail = said + "in the creation: " + mRecordAsMade;
+            return top == this && "this false".equals(mRecordAsMade);
         });
         // Every activity is started through the Instrumentation: an app's own one, put into the activity's field and the process's, is asked for each start (frameworks of plug-ins), may
         // answer it itself, and passes on to the platform's by reflection what it does not know.

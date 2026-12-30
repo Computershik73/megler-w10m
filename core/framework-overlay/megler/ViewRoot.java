@@ -192,6 +192,7 @@ public final class ViewRoot implements ViewParent {
         if (!sHostFocus || !r.focusable()) r.mHasFocus = false;
         r.mForward = owner != null ? !owner.meglerMadeAgain() : (r.mLp.softInputMode & WindowManager.LayoutParams.SOFT_INPUT_IS_FORWARD_NAVIGATION) != 0;
         sRoots.add(at, r);
+        android.view.WindowManagerGlobal.meglerAdded(v, r.mLp);
         if (under) for (int i = at + 1; i < sRoots.size(); i++) if (sRoots.get(i).focusable() && !sRoots.get(i).mOwnerStopped) { r.mHasFocus = false; break; }
         if (v.getLayoutParams() == null) v.setLayoutParams(r.mLp);
         r.mOwnDirection = v.getRawLayoutDirection() != View.LAYOUT_DIRECTION_INHERIT;
@@ -312,6 +313,7 @@ public final class ViewRoot implements ViewParent {
         fullRedraw("a window removed: " + windowName());
         boolean hadFocus = mHasFocus;
         sRoots.remove(this);
+        android.view.WindowManagerGlobal.meglerRemoved(mView);
         PhoneSettings.windowsChanged();
         if (sTouchTarget == this) sTouchTarget = null;
         Drag.gone(this);
