@@ -1214,16 +1214,16 @@ public class Main extends Activity {
         });
         // And one asked for on another thread while the main thread is busy for more than five seconds, as an app's own start may be: the process is still the main
         // thread's to make, as its own is on Android (said once it is there). Yandex Market's ":passport" was made on the thread that asked and ended at once.
-        step("process-for-a-busy-app", () -> {
+        // (In a message of its own, the next one: behind this one come steps that wait, and a main thread that stands still is not waited for.)
+        step("process-for-a-busy-app", () -> new android.os.Handler(android.os.Looper.getMainLooper()).postAtFrontOfQueue(() -> {
             new Thread(() -> {
                 final android.os.Bundle r = getContentResolver().call(android.net.Uri.parse("content://megler.test.data.late"), "where", null, null);
                 Log.i("DataTest", "process-for-a-busy-app-made " + (r != null && r.getBoolean("main") ? "ok" : "FAILED") + ": on " + (r == null ? null : r.getString("thread")));
             }, "asks-late").start();
             long turns = 0;
             for (final long until = android.os.SystemClock.uptimeMillis() + 5600; android.os.SystemClock.uptimeMillis() < until; turns++) { }
-            detail = "turned " + turns + " times";
-            return true;
-        });
+            Log.i("DataTest", "process-for-a-busy-app turned " + turns + " times");
+        }));
         // A provider of another process (":faraway"): not made in this one as the app started (its class's static here stays
         // unset), made in its own as the first call starts that process, which it names, and its answer's Note one of this
         // process's class.

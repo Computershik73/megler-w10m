@@ -918,7 +918,8 @@ public final class Processes {
      * lock, may be waiting for this very one, and the process is made on this thread. (It was so whenever the main thread
      * had not come to it in 5 seconds, busy or not, and an Application made on another thread is one Android has none of:
      * Yandex Market's asks at once whether it is on the main one, and its ":passport" process ended, "This is not a main
-     * thread!", where the app's own start took longer than that.)
+     * thread!", where the app's own start took longer than that.) It is the next thing the main thread does, ahead of what
+     * waits in its queue: on Android a process starts beside that queue, not behind it.
      */
     public static android.content.ContentProvider providerElsewhere(String authority) {
         Deferred d;
@@ -928,7 +929,7 @@ public final class Processes {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             final Deferred w = d;
             final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
-            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> { try { start(w); } finally { started.countDown(); } });
+            new android.os.Handler(android.os.Looper.getMainLooper()).postAtFrontOfQueue(() -> { try { start(w); } finally { started.countDown(); } });
             final Thread main = android.os.Looper.getMainLooper().getThread();
             int still = 0, waited = 0;
             try {
