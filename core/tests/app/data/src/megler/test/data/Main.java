@@ -5011,6 +5011,7 @@ public class Main extends Activity {
      * after which the listener is removed. What came is one line, "sensors-events".
      */
     private void sensors() {
+        step("magnetic-field", () -> (detail = Small.magnetic()).isEmpty());
         step("sensors", () -> {
             final android.hardware.SensorManager sm = (android.hardware.SensorManager) getSystemService(Context.SENSOR_SERVICE);
             java.util.List<android.hardware.Sensor> all = sm.getSensorList(android.hardware.Sensor.TYPE_ALL);
