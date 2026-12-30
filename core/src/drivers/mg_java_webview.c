@@ -326,8 +326,12 @@ enum {
     WV_FUNCTORS = 32,
     WV_ROUND = 64,                     /* a pbuffer's size, rounded up to this: a part that changes a little keeps its pbuffer */
     WV_PICTURES = MG_PAGE_PICTURES,    /* the shell's ids of functors' pictures: above any a TextureView's texture is given */
-    WV_WAIT_MS = 4000,                 /* how long the UI thread waits for a functor's draw before it looks why: see wv_ask */
+    WV_WAIT_MS = 500,                  /* how long the UI thread waits for a functor's draw before it withdraws it: see wv_ask */
+#if defined(__QNXNTO__)
+    WV_WAIT_ES2_MS = WV_WAIT_MS,       /* (BlackBerry 10's OpenGL ES 2 is the driver's own, and makes a program in milliseconds) */
+#else
     WV_WAIT_ES2_MS = 15000,            /* the same on a display of OpenGL ES 2 at most (Direct3D 9_3) */
+#endif
 };
 
 /* wv_ask's answer where the render thread was not asked, or the request was withdrawn: megler.WebFunctors.BUSY. */
@@ -378,6 +382,11 @@ typedef struct wv_functor {
     EGLSurface surface;                /* its pbuffer, pw x ph */
     int pw, ph;
     mg_java_gl_share share;
+    u32 tex[2], fbo[2];                /* by name: the textures the page is drawn into (taking turns), and their framebuffers */
+    int cur;                           /* the one drawn into next */
+    u32 old_tex[2], old_fbo[2];        /* those of the size before, which the shell may be drawing a frame with yet; and the draws since */
+    int old_age;
+    void *fence;                       /* the EGL fence sync of the last draw into tex[cur ^ 1], until the shell takes it (mg_java_webview_fence) */
     u32 draws;
     u64 draw_ns;
 } wv_functor;
@@ -412,6 +421,20 @@ static struct {
     void (*viewport)(i32, i32, i32, i32), (*scissor)(i32, i32, i32, i32);
     void (*enable)(u32), (*disable)(u32), (*clear)(u32), (*bind_framebuffer)(u32, u32), (*color_mask)(u8, u8, u8, u8);
     void (*clear_color)(float, float, float, float);
+    /* by name (mg_java_gl_shares_textures): the textures a functor is drawn into, and their framebuffers */
+    void (*gen_textures)(i32, u32 *), (*delete_textures)(i32, const u32 *);
+    void (*bind_texture)(u32, u32);
+    void (*tex_image_2d)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    void (*tex_parameter)(u32, u32, i32);
+    void (*gen_framebuffers)(i32, u32 *), (*delete_framebuffers)(i32, const u32 *);
+    void (*framebuffer_texture_2d)(u32, u32, u32, u32, i32);
+    u32 (*check_framebuffer_status)(u32);
+    void (*finish)(void), (*flush)(void);
+    /* EGL_KHR_fence_sync: the texture's fence, waited for by the shell (eglClientWaitSyncKHR) instead of glFinish here */
+    void *(*create_sync)(void *display, u32 type, const i32 *attribs);
+    u32 (*destroy_sync)(void *display, void *sync);
+    bool textures;                     /* the functions above are there */
+    bool synced;                       /* the functor's on_sync is over in the draw under way */
 } W;
 
 /*
@@ -449,6 +472,7 @@ static bool wv_pick(void)
     EGLConfig configs[32];
     EGLint n, id = 0;
     int version, i, tried = 0;
+    bool by_name = mg_java_gl_shares_textures();
     if (WP.state) return WP.state == 1;
     mg_lock_acquire(&WP.lock);
     if (!WP.state) {
@@ -459,13 +483,20 @@ static bool wv_pick(void)
         config_attrib = (u32(*)(EGLDisplay, EGLConfig, EGLint, EGLint *))mg_egl_host("eglGetConfigAttrib");
         /* Chromium's display: what its own eglGetDisplay is given (ndk/mg_egl.c). */
         display = mg_egl_display_for_library("libwebviewchromium.so");
-        for (version = 3; version >= 2 && !WP.config && choose && create_pbuffer && destroy_surface && query_pointer && display; version--) {
+        for (version = 3; version >= 2 && !WP.config && choose && create_pbuffer && destroy_surface && display && (by_name || query_pointer); version--) {
             want[3] = version == 3 ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_ES2_BIT;
             n = 0;
             if (!choose(display, want, configs, (EGLint)MG_COUNT(configs), &n)) n = 0;
             for (i = 0; i < n && !WP.config; i++) {
-                EGLSurface pb = create_pbuffer(display, configs[i], probe);
+                EGLSurface pb;
                 void *handle = NULL;
+                if (by_name) {
+                    /* (The shell draws the page's texture by its name: no pbuffer's texture to share.) */
+                    WP.config = configs[i];
+                    WP.version = version;
+                    break;
+                }
+                pb = create_pbuffer(display, configs[i], probe);
                 tried++;
                 if (!pb) continue;
                 if (!query_pointer(display, pb, EGL_D3D_TEXTURE_2D_SHARE_HANDLE_ANGLE, &handle)) handle = NULL;
@@ -476,7 +507,10 @@ static bool wv_pick(void)
             }
         }
         if (WP.config && config_attrib) config_attrib(display, WP.config, EGL_CONFIG_ID, &id);
-        if (WP.config)
+        if (WP.config && by_name)
+            mg_info("webview: the render thread's pages are drawn into textures of EGL configuration %d (OpenGL ES %d), which the shell draws by name",
+                    (int)id, WP.version);
+        else if (WP.config)
             mg_info("webview: the render thread's pbuffers are of EGL configuration %d (OpenGL ES %d), whose texture the display shares (%d tried)",
                     (int)id, WP.version, tried);
         else
@@ -495,7 +529,7 @@ static bool wv_wanted(void)
 {
     static i32 wanted = -1;
     if (wanted < 0) {
-        bool on = !mg_flag("no-webview-gpu") && mg_java_gfx_textures() && mg_java_gl_shares_frames() && wv_pick();
+        bool on = !mg_flag("no-webview-gpu") && mg_java_gfx_textures() && (mg_java_gl_shares_frames() || mg_java_gl_shares_textures()) && wv_pick();
         wanted = on ? 1 : 0;
         /*
          * On the app's own OpenGL ES, whichever its setting Graphics chose (megler_run_config.gles): Chromium's GPU code is
@@ -620,6 +654,21 @@ static bool wv_egl(void)
     W.bind_framebuffer = (void (*)(u32, u32))mg_egl_host("glBindFramebuffer");
     W.color_mask = (void (*)(u8, u8, u8, u8))mg_egl_host("glColorMask");
     W.clear_color = (void (*)(float, float, float, float))mg_egl_host("glClearColor");
+    W.gen_textures = (void (*)(i32, u32 *))mg_egl_host("glGenTextures");
+    W.delete_textures = (void (*)(i32, const u32 *))mg_egl_host("glDeleteTextures");
+    W.bind_texture = (void (*)(u32, u32))mg_egl_host("glBindTexture");
+    W.tex_image_2d = (void (*)(u32, i32, i32, i32, i32, i32, u32, u32, const void *))mg_egl_host("glTexImage2D");
+    W.tex_parameter = (void (*)(u32, u32, i32))mg_egl_host("glTexParameteri");
+    W.gen_framebuffers = (void (*)(i32, u32 *))mg_egl_host("glGenFramebuffers");
+    W.delete_framebuffers = (void (*)(i32, const u32 *))mg_egl_host("glDeleteFramebuffers");
+    W.framebuffer_texture_2d = (void (*)(u32, u32, u32, u32, i32))mg_egl_host("glFramebufferTexture2D");
+    W.check_framebuffer_status = (u32 (*)(u32))mg_egl_host("glCheckFramebufferStatus");
+    W.finish = (void (*)(void))mg_egl_host("glFinish");
+    W.flush = (void (*)(void))mg_egl_host("glFlush");
+    W.create_sync = (void *(*)(void *, u32, const i32 *))mg_egl_host("eglCreateSyncKHR");
+    W.destroy_sync = (u32 (*)(void *, void *))mg_egl_host("eglDestroySyncKHR");
+    W.textures = W.gen_textures && W.delete_textures && W.bind_texture && W.tex_image_2d && W.tex_parameter && W.gen_framebuffers && W.delete_framebuffers &&
+                 W.framebuffer_texture_2d && W.check_framebuffer_status && W.finish;
     if (!W.create_context || !W.create_pbuffer || !W.destroy_surface || !W.make_current || !W.get_error || !W.current_context || !W.viewport || !W.scissor ||
         !W.enable || !W.disable || !W.clear || !W.bind_framebuffer || !W.clear_color) {
         mg_warn("webview: EGL or OpenGL ES lacks what the render thread draws with: pages are drawn in software");
@@ -631,7 +680,17 @@ static bool wv_egl(void)
     W.config = WP.config;
     W.version = WP.version;
     context[1] = W.version;
-    W.context = W.create_context(W.display, W.config, NULL, context);
+    {
+        /*
+         * The shell's context, where it shares textures with the render thread by name: the two are of one share group, so a
+         * texture drawn here is the shell's to draw by its name (mg_java_gl_shares_textures). The shell's may be made later
+         * with this context as its share_context (mg_java_webview_context).
+         */
+        const megler_gfx_host *sh = mg_java_gl_shell();
+        void *share = mg_java_gl_shares_textures() && sh && sh->gl_share_context ? sh->gl_share_context(sh->user) : NULL;
+        W.context = W.create_context(W.display, W.config, share, context);
+        if (W.context && share) mg_info("webview: the render thread's context shares with the shell's (textures by name)");
+    }
     if (!W.context) {
         mg_warn("webview: no OpenGL ES %d context for the render thread (EGL error 0x%x): pages are drawn in software", W.version, (unsigned)W.get_error());
         return false;
@@ -641,9 +700,86 @@ static bool wv_egl(void)
     return true;
 }
 
-static void wv_surface_free(wv_functor *f)
+/* Two textures of a functor's and their framebuffers deleted, the context current. */
+static void wv_two_free(u32 *tex, u32 *fbo)
+{
+    if (W.delete_framebuffers) W.delete_framebuffers(2, fbo);
+    if (W.delete_textures) W.delete_textures(2, tex);
+    tex[0] = tex[1] = fbo[0] = fbo[1] = 0;
+}
+
+/* The textures a functor is drawn into (by name), let go: the context current on its pbuffer for it. */
+static void wv_textures_free(wv_functor *f)
+{
+    if (!f->tex[0] && !f->tex[1] && !f->fbo[0] && !f->fbo[1] && !f->old_tex[0]) return;
+    if (W.egl == 1 && W.context && f->surface && W.make_current(W.display, f->surface, f->surface, W.context)) {
+        wv_two_free(f->tex, f->fbo);
+        wv_two_free(f->old_tex, f->old_fbo);
+    }
+    memset(f->tex, 0, sizeof(f->tex)), memset(f->fbo, 0, sizeof(f->fbo));
+    memset(f->old_tex, 0, sizeof(f->old_tex)), memset(f->old_fbo, 0, sizeof(f->old_fbo));
+    f->cur = 0;
+}
+
+/*
+ * The part has another size: the textures it was drawn into are kept until two draws later (wv_draw). The shell draws the frame before on a thread of its own, by a texture's
+ * name: deleted under it, that name is nobody's, or already another picture's. (Those of a size before that go now.) The context current on the functor's pbuffer.
+ */
+static void wv_textures_retire(wv_functor *f)
+{
+    if (!f->tex[0]) return;
+    if (!W.make_current(W.display, f->surface, f->surface, W.context)) return;
+    wv_two_free(f->old_tex, f->old_fbo);
+    memcpy(f->old_tex, f->tex, sizeof(f->tex)), memcpy(f->old_fbo, f->fbo, sizeof(f->fbo));
+    memset(f->tex, 0, sizeof(f->tex)), memset(f->fbo, 0, sizeof(f->fbo));
+    f->old_age = 0;
+    f->cur = 0;
+}
+
+/*
+ * The two textures a functor is drawn into (by name), pw x ph, R, G, B, A, and their framebuffers: the context current. False:
+ * the driver refused one (nothing kept).
+ */
+static bool wv_textures_make(wv_functor *f, int pw, int ph)
+{
+    enum {
+        GL_TEXTURE_2D = 0x0DE1, GL_RGBA = 0x1908, GL_UNSIGNED_BYTE = 0x1401, GL_TEXTURE_MIN_FILTER = 0x2801, GL_TEXTURE_MAG_FILTER = 0x2800,
+        GL_LINEAR = 0x2601, GL_TEXTURE_WRAP_S = 0x2802, GL_TEXTURE_WRAP_T = 0x2803, GL_CLAMP_TO_EDGE = 0x812F,
+        GL_FRAMEBUFFER = 0x8D40, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_FRAMEBUFFER_COMPLETE = 0x8CD5
+    };
+    int i;
+    if (!W.textures) return false;
+    W.gen_textures(2, f->tex);
+    W.gen_framebuffers(2, f->fbo);
+    for (i = 0; i < 2; i++) {
+        if (!f->tex[i] || !f->fbo[i]) break;
+        W.bind_texture(GL_TEXTURE_2D, f->tex[i]);
+        W.tex_image_2d(GL_TEXTURE_2D, 0, GL_RGBA, pw, ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        W.tex_parameter(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        W.tex_parameter(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        W.tex_parameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        W.tex_parameter(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        W.bind_framebuffer(GL_FRAMEBUFFER, f->fbo[i]);
+        W.framebuffer_texture_2d(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, f->tex[i], 0);
+        if (W.check_framebuffer_status(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) break;
+    }
+    W.bind_framebuffer(GL_FRAMEBUFFER, 0);
+    if (i < 2) {
+        if (W.delete_framebuffers) W.delete_framebuffers(2, f->fbo);
+        if (W.delete_textures) W.delete_textures(2, f->tex);
+        f->tex[0] = f->tex[1] = f->fbo[0] = f->fbo[1] = 0;
+        return false;
+    }
+    f->cur = 0;
+    return true;
+}
+
+/* The functor's pbuffer let go, for one of another size (`again`: its pictures are kept a while) or for good. */
+static void wv_surface_free(wv_functor *f, bool again)
 {
     if (!f->surface) return;
+    if (again) wv_textures_retire(f);
+    else wv_textures_free(f);
     W.make_current(W.display, NULL, NULL, NULL);
     W.destroy_surface(W.display, f->surface);
     f->surface = NULL;
@@ -661,7 +797,7 @@ static int wv_round(int n) { return (n + WV_ROUND - 1) / WV_ROUND * WV_ROUND; }
 static void wv_prepare(wv_functor *f, int w, int h)
 {
     enum { GL_FRAMEBUFFER = 0x8D40, GL_SCISSOR_TEST = 0x0C11, GL_STENCIL_TEST = 0x0B90, GL_COLOR_BUFFER_BIT = 0x4000 };
-    W.bind_framebuffer(GL_FRAMEBUFFER, 0);
+    W.bind_framebuffer(GL_FRAMEBUFFER, mg_java_gl_shares_textures() && f->fbo[f->cur] ? f->fbo[f->cur] : 0);
     W.disable(GL_SCISSOR_TEST);
     W.disable(GL_STENCIL_TEST);
     if (W.color_mask) W.color_mask(1, 1, 1, 1);
@@ -727,7 +863,7 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
     /* A new pbuffer where the part has outgrown this one, or shrunk to under half of it either way. */
     if (!f->surface || pw > f->pw || ph > f->ph || pw * 2 < f->pw || ph * 2 < f->ph) {
         EGLint attribs[] = { EGL_WIDTH, 0, EGL_HEIGHT, 0, EGL_NONE };
-        wv_surface_free(f);
+        wv_surface_free(f, true);
         attribs[1] = pw;
         attribs[3] = ph;
         f->surface = W.create_pbuffer(W.display, W.config, attribs);
@@ -742,10 +878,19 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
         mg_warn("webview: the render thread's context could not be made current (EGL error 0x%x)", (unsigned)W.get_error());
         return 0;
     }
+    if (mg_java_gl_shares_textures() && !f->tex[0] && !wv_textures_make(f, f->pw, f->ph)) {
+        mg_warn("webview: no %dx%d texture for draw functor %d: pages are drawn in software", f->pw, f->ph, (int)f->id);
+        return 0;
+    }
+    if (f->old_tex[0] && ++f->old_age > 2) wv_two_free(f->old_tex, f->old_fbo);
     ready = mg_time_monotonic_ns();
     memset(&sync, 0, sizeof(sync));
     sync.version = AW_DRAW_FN_VERSION;
     if (f->cb.on_sync) MG_GFN(void (*)(i32, void *, aw_sync_params *), f->cb.on_sync)(f->id, f->data, &sync);
+    mg_lock_acquire(&g_wv_lock);
+    W.synced = true;
+    mg_cond_broadcast(&g_wv_answered);
+    mg_lock_release(&g_wv_lock);
     memset(&p, 0, sizeof(p));
     p.version = AW_DRAW_FN_VERSION;
     p.clip_left = 0;
@@ -782,13 +927,51 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h)
         if (W.current_context() != W.context && !W.make_current(W.display, f->surface, f->surface, W.context)) return 0;
     }
     rendered = mg_time_monotonic_ns();
-    wv_trace(f, l, t, w, h);
-    if (!mg_java_gl_share_frame(W.display, f->surface, &f->share, WV_PICTURES + f->id, f->pw, f->ph)) {
+    if (mg_java_gl_shares_textures()) {
+        /*
+         * The texture is whole before the shell draws it: a fence sync of this context's commands (EGL_KHR_fence_sync), which
+         * the shell waits for (eglClientWaitSyncKHR) before it draws the texture -- not glFinish here, which held the UI
+         * thread that asked for the draw until the graphics processor had finished the page's frame. Where the driver has
+         * no fence, glFinish as before.
+         *
+         * And the frame's commands are given to the graphics processor here (glFlush), as HWUI's swap at a frame's end gives
+         * them on Android: until then neither this fence opens nor Chromium's own, made as it lets go of the tiles it has
+         * laid on the page. Its GPU thread waits for those before it draws a tile anew, and with nothing given before this
+         * thread's next draw, a page nobody asked to draw again kept it waiting (mg_egl.c, host_fence_wait).
+         */
+        const megler_gfx_host *sh = mg_java_gl_shell();
+        void *fence = W.create_sync && W.destroy_sync ? W.create_sync(W.display, 0x30F9 /* EGL_SYNC_FENCE_KHR */, NULL) : NULL;
+        void *old;
+        if (!fence && W.finish) W.finish();
+        else if (W.flush) W.flush();
+        W.bind_framebuffer(0x8D40, f->fbo[f->cur]);
+        wv_trace(f, l, t, w, h);
+        /* (The fence before the picture is handed over: the shell that takes the new texture finds its fence.) */
+        mg_lock_acquire(&g_wv_lock);
+        old = f->fence;
+        f->fence = fence;
+        mg_lock_release(&g_wv_lock);
+        if (old) W.destroy_sync(W.display, old);
+        if (!sh || !sh->texture_frame || !sh->texture_frame(sh->user, WV_PICTURES + f->id, (void *)(mg_addr)f->tex[f->cur], f->pw, f->ph)) {
+            if (fence) {
+                mg_lock_acquire(&g_wv_lock);
+                if (f->fence == fence) f->fence = NULL;
+                mg_lock_release(&g_wv_lock);
+                W.destroy_sync(W.display, fence);
+            }
+            mg_note_once("webview: the shell did not take a functor's picture: pages are drawn in software");
+            return 0;
+        }
+        f->cur ^= 1;
+    } else {
+        wv_trace(f, l, t, w, h);
+        if (!mg_java_gl_share_frame(W.display, f->surface, &f->share, WV_PICTURES + f->id, f->pw, f->ph)) {
 #if !MG_MOBILE_GRAPHICS
-        if (f->share.mutex_failed) wv_surface_free(f);
+            if (f->share.mutex_failed) wv_surface_free(f, false);
 #endif
-        mg_note_once("webview: the shell did not take a functor's picture: pages are drawn in software");
-        return 0;
+            mg_note_once("webview: the shell did not take a functor's picture: pages are drawn in software");
+            return 0;
+        }
     }
     f->draws++;
     mg_java_gfx_page_drawn();
@@ -817,8 +1000,11 @@ static void wv_releases(void)
         if (f->drawn && f->cb.on_context_destroyed && W.egl == 1 && f->surface && W.make_current(W.display, f->surface, f->surface, W.context))
             MG_GFN(void (*)(i32, void *), f->cb.on_context_destroyed)(f->id, f->data);
         if (f->cb.on_destroyed) MG_GFN(void (*)(i32, void *), f->cb.on_destroyed)(f->id, f->data);
-        if (f->surface) wv_surface_free(f);
+        /* (The shell lets its picture go first: the textures are deleted after.) */
         mg_java_gl_share_gone(WV_PICTURES + f->id);
+        if (f->fence && W.destroy_sync) W.destroy_sync(W.display, f->fence);
+        f->fence = NULL;
+        if (f->surface) wv_surface_free(f, false);
         mg_info("webview: draw functor %d gone, drawn %u times", (int)f->id, (unsigned)f->draws);
         /* (What a draw asked for meanwhile waited for: wv_ask.) */
         if (mg_time_monotonic_ns() - t0 >= 1000000000ull)
@@ -857,7 +1043,7 @@ static MG_HOSTCB void wv_main(void *arg)
             wv_functor *f = wv_find(W.ask_id);
             i32 l = W.ask_l, t = W.ask_t, w = W.ask_w, h = W.ask_h;
             i64 answer = 0;
-            W.asked = false;
+            W.asked = W.synced = false;
             mg_lock_release(&g_wv_lock);
             /* (Only this thread frees a slot: f stays this functor's while it draws.) */
             if (f && !f->released) answer = wv_draw(f, l, t, w, h);
@@ -895,21 +1081,17 @@ N(WF_on) { c->ret.z = wv_wanted(); }
 /*
  * The functor drawn on the render thread, the part of the view at (l, t), w x h; the calling thread waits. The shell's id of
  * its picture and the pbuffer's size (id | width << 32 | height << 48); 0 when it could not be drawn; WV_BUSY when the
- * render thread was not asked, or did not take the request and it was withdrawn.
+ * render thread was not asked, or the request was withdrawn at the wait's end.
  *
- * The wait is HWUI's for a frame it cannot let go of, and once the render thread has taken the request it has no end of its
- * own: Chromium is then in the functor's callbacks, and a UI thread that went on would be in the same WebView with it. It
- * did: a draw that outlasted four seconds was left behind, still drawing, and the page was drawn in software from then on,
- * on the UI thread. Candy Crush Saga's pages took Chromium 4.9 and 5.6 seconds to draw (their first frames, with the game's
- * own thread drawing on the same display), and the app ended during the software frames that followed, in Chromium's
- * compositor (libwebviewchromium.so+0x3879a08: a frame's view transition saved by a frame sink manager given no shared
- * images, which is where a page that starts a view transition ends when it is drawn in software -- the webview test app's
- * did under qemu, given document.startViewTransition and a draw into a bitmap; Chromium 128's own). So a draw that takes
- * long is said in the log and waited for to its end. Only a request the render thread has not
- * taken by then -- it is in a released functor's last callbacks, or does not run -- is withdrawn, under the lock it would
- * take it under, so that it is never started; and none is made until the render thread is back at its wait (W.behind), the
- * WebView showing its last picture meanwhile (android.webkit.WebView.meglerDrawFunctor). The pages stay on the graphics
- * processor throughout.
+ * The wait is HWUI's for a frame it cannot let go of, and the UI thread must not stay in it: Chromium's frame future, which
+ * the render thread's draw waits for (FrameFuture::GetFrame), is signaled by the browser's own work on the UI thread's loop
+ * (SynchronousCompositorBrowserFilter). A draw waited for to its end here hung the app when that frame was not ready yet --
+ * a page loading, the URL field focused: the UI thread in wv_ask, the render thread in GetFrame, neither able to move. So a
+ * draw not answered in time is withdrawn, whether the render thread had taken it or not, and none is made until the render
+ * thread is back at its wait (W.behind), the WebView showing its last picture meanwhile and asking to be drawn again a tenth
+ * of a second later (android.webkit.WebView.meglerDrawFunctor, WebFunctors.BUSY). The pages stay on the graphics processor
+ * throughout: a draw that outlasted the wait is still drawn on the render thread, and its picture is the next frame's. (Not
+ * before the functor's on_sync is over: until then Android's UI thread stands, too.)
  *
  * (At Direct3D feature level 9_3 -- OpenGL ES 2 at most -- a draw that needs a program of Skia's not made yet waits for it
  * to be compiled, by D3DCompile on the phone's processor -- a Lumia 650's Cortex-A7 -- and the first frames of a page need
@@ -943,22 +1125,31 @@ static i64 wv_ask(i32 id, i32 l, i32 t, i32 w, i32 h)
         if (now >= until) break;
         mg_cond_wait_ns(&g_wv_answered, &g_wv_lock, until - now);
     }
-    if (!W.done && W.asked) {
-        /* Not taken: withdrawn, and the render thread woken to say when it is back. */
+    /* (Taken, and Chromium still in on_sync: there it takes over what the UI thread has made of the page, which Android's UI thread waits for the end of in every frame. What it
+       waits for of the UI thread's comes after that, in draw_gl.) */
+    while (!W.done && !W.asked && !W.synced) mg_cond_wait(&g_wv_answered, &g_wv_lock);
+    if (!W.done) {
+        /*
+         * Not answered in time: withdrawn, whether the render thread had taken it or not, and none is asked for until it is
+         * back at its wait. The UI thread goes on so that the browser's own work can run -- the frame the render thread's
+         * draw waits for is made on the UI thread's loop (Chromium's SynchronousCompositorBrowserFilter): a draw waited for
+         * to its end here hung the app when that frame was not signaled yet (a page loading, the URL field focused), the
+         * UI thread in wv_ask and the render thread in FrameFuture::GetFrame. The WebView shows its last picture meanwhile
+         * (android.webkit.WebView.meglerDrawFunctor) and asks to be drawn again a tenth of a second later.
+         */
+        bool taken = !W.asked;
         W.asked = false;
         W.behind = true;
         W.behind_since = mg_time_monotonic_ns();
         mg_cond_signal(&g_wv_wake);
         answer = WV_BUSY;
-        mg_warn("webview: the render thread did not take draw functor %d's draw in %d ms: withdrawn, and none is asked for until it answers",
-                (int)id, wait_ms);
+        if (taken)
+            mg_warn("webview: draw functor %d has been drawing for %d ms on the render thread: withdrawn, and none is asked for until it answers",
+                    (int)id, wait_ms);
+        else
+            mg_warn("webview: the render thread did not take draw functor %d's draw in %d ms: withdrawn, and none is asked for until it answers",
+                    (int)id, wait_ms);
     } else {
-        if (!W.done) {
-            /* Taken, and Chromium still draws. */
-            mg_warn("webview: draw functor %d has been drawing for %d ms on the render thread: waited for to its end", (int)id, wait_ms);
-            while (!W.done) mg_cond_wait(&g_wv_answered, &g_wv_lock);
-            mg_info("webview: draw functor %d's draw ended after %d ms", (int)id, (int)((mg_time_monotonic_ns() - t0) / 1000000ull));
-        }
         answer = W.answer;
     }
     mg_lock_release(&g_wv_lock);
@@ -978,6 +1169,38 @@ void mg_java_webview_wait_ms(int ms)
     mg_lock_acquire(&g_wv_lock);
     W.wait_ms = ms;
     mg_lock_release(&g_wv_lock);
+}
+
+/* The render thread's EGL context, once it has one: the shell's context shares with it (mg_java_gl_shares_textures). */
+void *mg_java_webview_context(void)
+{
+    void *ctx;
+    mg_lock_acquire(&g_wv_lock);
+    ctx = W.egl == 1 ? W.context : NULL;
+    mg_lock_release(&g_wv_lock);
+    return ctx;
+}
+
+/*
+ * The fence sync (EGLsyncKHR) of the last picture `id` (the shell's picture id, WV_PICTURES + the functor's, as texture_frame
+ * handed it over) which the shell waits for (eglClientWaitSyncKHR) before it draws the texture, and destroys
+ * (eglDestroySyncKHR) after; NULL where none is owed (the driver has no fence, or the shell took it already). The shell's
+ * render thread, before it draws the texture.
+ */
+void *mg_java_webview_fence(int id)
+{
+    void *fence = NULL;
+    int i;
+    mg_lock_acquire(&g_wv_lock);
+    for (i = 0; i < WV_FUNCTORS; i++) {
+        if (W.f[i].id && W.f[i].id == id - WV_PICTURES) {
+            fence = W.f[i].fence;
+            W.f[i].fence = NULL;
+            break;
+        }
+    }
+    mg_lock_release(&g_wv_lock);
+    return fence;
 }
 
 void mg_java_webview_forget_egl(void)

@@ -382,71 +382,41 @@ static char *g_stpcpy_chk(char *d, const char *s, size_t dn) { (void)dn; return 
 
 /* ------------------------------------------------------------------ errors */
 
-static const char *errno_text(int e)
-{
-    switch (e) {
-    case 0: return "Success";
-    case GE_PERM: return "Operation not permitted";
-    case GE_NOENT: return "No such file or directory";
-    case GE_SRCH: return "No such process";
-    case GE_INTR: return "Interrupted system call";
-    case GE_IO: return "I/O error";
-    case GE_NXIO: return "No such device or address";
-    case GE_2BIG: return "Argument list too long";
-    case GE_NOEXEC: return "Exec format error";
-    case GE_BADF: return "Bad file descriptor";
-    case GE_CHILD: return "No child processes";
-    case GE_AGAIN: return "Try again";
-    case GE_NOMEM: return "Out of memory";
-    case GE_ACCES: return "Permission denied";
-    case GE_FAULT: return "Bad address";
-    case GE_BUSY: return "Device or resource busy";
-    case GE_EXIST: return "File exists";
-    case GE_XDEV: return "Cross-device link";
-    case GE_NODEV: return "No such device";
-    case GE_NOTDIR: return "Not a directory";
-    case GE_ISDIR: return "Is a directory";
-    case GE_INVAL: return "Invalid argument";
-    case GE_NFILE: return "File table overflow";
-    case GE_MFILE: return "Too many open files";
-    case GE_NOTTY: return "Not a typewriter";
-    case GE_FBIG: return "File too large";
-    case GE_NOSPC: return "No space left on device";
-    case GE_SPIPE: return "Illegal seek";
-    case GE_ROFS: return "Read-only file system";
-    case GE_PIPE: return "Broken pipe";
-    case GE_DOM: return "Math argument out of domain of func";
-    case GE_RANGE: return "Math result not representable";
-    case GE_DEADLK: return "Resource deadlock would occur";
-    case GE_NAMETOOLONG: return "File name too long";
-    case GE_NOSYS: return "Function not implemented";
-    case GE_NOTEMPTY: return "Directory not empty";
-    case GE_ILSEQ: return "Illegal byte sequence";
-    case GE_OVERFLOW: return "Value too large for defined data type";
-    case GE_NOTSOCK: return "Socket operation on non-socket";
-    case GE_OPNOTSUPP: return "Operation not supported on transport endpoint";
-    case GE_AFNOSUPPORT: return "Address family not supported by protocol";
-    case GE_ADDRINUSE: return "Address already in use";
-    case GE_NETUNREACH: return "Network is unreachable";
-    case GE_CONNABORTED: return "Software caused connection abort";
-    case GE_CONNRESET: return "Connection reset by peer";
-    case GE_NOBUFS: return "No buffer space available";
-    case GE_ISCONN: return "Transport endpoint is already connected";
-    case GE_NOTCONN: return "Transport endpoint is not connected";
-    case GE_TIMEDOUT: return "Connection timed out";
-    case GE_CONNREFUSED: return "Connection refused";
-    case GE_HOSTUNREACH: return "No route to host";
-    case GE_ALREADY: return "Operation already in progress";
-    case GE_INPROGRESS: return "Operation now in progress";
-    default: return NULL;
-    }
-}
+/* (Android's texts, by the number: NULL where Linux has no such error.) */
+static const char *const k_errors[] = {
+    "Success", "Operation not permitted", "No such file or directory", "No such process", "Interrupted system call", "I/O error",
+    "No such device or address", "Argument list too long", "Exec format error", "Bad file descriptor", "No child processes", "Try again",
+    "Out of memory", "Permission denied", "Bad address", "Block device required", "Device or resource busy", "File exists", "Cross-device link",
+    "No such device", "Not a directory", "Is a directory", "Invalid argument", "File table overflow", "Too many open files", "Not a typewriter",
+    "Text file busy", "File too large", "No space left on device", "Illegal seek", "Read-only file system", "Too many links", "Broken pipe",
+    "Math argument out of domain of func", "Math result not representable", "Resource deadlock would occur", "File name too long",
+    "No record locks available", "Function not implemented", "Directory not empty", "Too many symbolic links encountered", NULL,
+    "No message of desired type", "Identifier removed", "Channel number out of range", "Level 2 not synchronized", "Level 3 halted", "Level 3 reset",
+    "Link number out of range", "Protocol driver not attached", "No CSI structure available", "Level 2 halted", "Invalid exchange",
+    "Invalid request descriptor", "Exchange full", "No anode", "Invalid request code", "Invalid slot", NULL, "Bad font file format",
+    "Device not a stream", "No data available", "Timer expired", "Out of streams resources", "Machine is not on the network", "Package not installed",
+    "Object is remote", "Link has been severed", "Advertise error", "Srmount error", "Communication error on send", "Protocol error",
+    "Multihop attempted", "RFS specific error", "Not a data message", "Value too large for defined data type", "Name not unique on network",
+    "File descriptor in bad state", "Remote address changed", "Can not access a needed shared library", "Accessing a corrupted shared library",
+    ".lib section in a.out corrupted", "Attempting to link in too many shared libraries", "Cannot exec a shared library directly",
+    "Illegal byte sequence", "Interrupted system call should be restarted", "Streams pipe error", "Too many users", "Socket operation on non-socket",
+    "Destination address required", "Message too long", "Protocol wrong type for socket", "Protocol not available", "Protocol not supported",
+    "Socket type not supported", "Operation not supported on transport endpoint", "Protocol family not supported",
+    "Address family not supported by protocol", "Address already in use", "Cannot assign requested address", "Network is down",
+    "Network is unreachable", "Network dropped connection because of reset", "Software caused connection abort", "Connection reset by peer",
+    "No buffer space available", "Transport endpoint is already connected", "Transport endpoint is not connected",
+    "Cannot send after transport endpoint shutdown", "Too many references: cannot splice", "Connection timed out", "Connection refused",
+    "Host is down", "No route to host", "Operation already in progress", "Operation now in progress", "Stale NFS file handle",
+    "Structure needs cleaning", "Not a XENIX named type file", "No XENIX semaphores available", "Is a named type file", "Remote I/O error",
+    "Quota exceeded", "No medium found", "Wrong medium type", "Operation Canceled", "Required key not available", "Key has expired",
+    "Key has been revoked", "Key was rejected by service", "Owner died", "State not recoverable", "Operation not possible due to RF-kill",
+    "Memory page has hardware error",
+};
 
 static char *g_strerror(int e)
 {
     static MG_THREAD_LOCAL char buf[40];
-    const char *t = errno_text(e);
-    if (t) return (char *)t;
+    if (e >= 0 && e < (int)MG_COUNT(k_errors) && k_errors[e]) return (char *)(uintptr_t)k_errors[e];
     snprintf(buf, sizeof(buf), "Unknown error %d", e);
     return buf;
 }
@@ -464,55 +434,156 @@ static char *g_gnu_strerror_r(int e, char *buf, size_t n)
     return buf;
 }
 
+static const char *const k_signals[] = {
+    NULL, "Hangup", "Interrupt", "Quit", "Illegal instruction", "Trap", "Aborted", "Bus error", "Floating point exception", "Killed", "User signal 1",
+    "Segmentation fault", "User signal 2", "Broken pipe", "Alarm clock", "Terminated", "Stack fault", "Child exited", "Continue", "Stopped (signal)",
+    "Stopped", "Stopped (tty input)", "Stopped (tty output)", "Urgent I/O condition", "CPU time limit exceeded", "File size limit exceeded",
+    "Virtual timer expired", "Profiling timer expired", "Window size changed", "I/O possible", "Power failure", "Bad system call",
+};
+enum { G_SIGRTMIN = 36 };       /* (__libc_current_sigrtmin's) */
 static char *g_strsignal(int sig)
 {
     static MG_THREAD_LOCAL char buf[32];
-    switch (sig) {
-    case 2: return (char *)"Interrupt";
-    case 4: return (char *)"Illegal instruction";
-    case 6: return (char *)"Aborted";
-    case 7: return (char *)"Bus error";
-    case 8: return (char *)"Floating point exception";
-    case 9: return (char *)"Killed";
-    case 11: return (char *)"Segmentation fault";
-    case 13: return (char *)"Broken pipe";
-    case 15: return (char *)"Terminated";
-    default:
-        snprintf(buf, sizeof(buf), "Signal %d", sig);
-        return buf;
-    }
+    if (sig > 0 && sig < (int)MG_COUNT(k_signals)) return (char *)(uintptr_t)k_signals[sig];
+    if (sig >= G_SIGRTMIN && sig <= 64) snprintf(buf, sizeof(buf), "Real-time signal %d", sig - G_SIGRTMIN);
+    else snprintf(buf, sizeof(buf), "Unknown signal %d", sig);
+    return buf;
 }
 
 /* ----------------------------------------------------------------- numbers */
 
-/* The host's parsers set the host's errno; ERANGE has the same number on Linux, in bionic and in the UCRT. */
-#define PARSE(ret, name, call)        \
-    {                                 \
-        ret v;                        \
-        errno = 0;                    \
-        v = call;                     \
-        if (errno) mg_set_errno(GE_RANGE); \
-        return v;                     \
+/*
+ * strtol and its kin as bionic's: a base that is none is EINVAL, and "0x" with no digit after it is the number 0 with an x left.
+ * The number without its sign; *over: past what 64 bits hold.
+ */
+static u64 digits_of(const char *s, char **end, int base, bool *negative, bool *over)
+{
+    const char *p = s, *from;
+    u64 v = 0;
+    *negative = *over = false;
+    if (end) *end = (char *)(uintptr_t)s;
+    if (base < 0 || base == 1 || base > 36) {
+        mg_set_errno(GE_INVAL);
+        return 0;
     }
+    while (*p == ' ' || (*p >= 9 && *p <= 13)) p++;
+    if (*p == '-' || *p == '+') *negative = *p++ == '-';
+#define DIGIT(c) ((c) >= '0' && (c) <= '9' ? (c) - '0' : ((c) | 0x20) >= 'a' && ((c) | 0x20) <= 'z' ? ((c) | 0x20) - 'a' + 10 : 99)
+    if ((base == 0 || base == 16) && p[0] == '0' && (p[1] | 0x20) == 'x' && DIGIT(p[2]) < 16) {
+        p += 2;
+        base = 16;
+    }
+    if (!base) base = *p == '0' ? 8 : 10;
+    for (from = p; DIGIT(*p) < base; p++) {
+        const u64 next = v * (u64)base + (u64)DIGIT(*p);
+        if (v > ~(u64)0 / (u64)base || next < v * (u64)base) *over = true;
+        v = next;
+    }
+#undef DIGIT
+    if (p != from && end) *end = (char *)(uintptr_t)p;
+    return v;
+}
+/* Within a signed type of so many bytes, and within an unsigned one (where a minus turns the number about): ERANGE and its limit else. */
+static i64 signed_of(const char *s, char **end, int base, int bytes)
+{
+    const u64 most = ((u64)1 << (bytes * 8 - 1)) - 1;
+    bool negative, over;
+    const u64 v = digits_of(s, end, base, &negative, &over);
+    if (over || v > most + (negative ? 1 : 0)) {
+        mg_set_errno(GE_RANGE);
+        return negative ? -(i64)most - 1 : (i64)most;
+    }
+    return (i64)(negative ? 0 - v : v);
+}
+static u64 unsigned_of(const char *s, char **end, int base, int bytes)
+{
+    const u64 most = ~(u64)0 >> (64 - bytes * 8);
+    bool negative, over;
+    const u64 v = digits_of(s, end, base, &negative, &over);
+    if (over || v > most) {
+        mg_set_errno(GE_RANGE);
+        return most;
+    }
+    return (negative ? 0 - v : v) & most;
+}
 
-static long g_strtol(const char *s, char **end, int base) PARSE(long, strtol, strtol(s, end, base))
-static unsigned long g_strtoul(const char *s, char **end, int base) PARSE(unsigned long, strtoul, strtoul(s, end, base))
-static i64 g_strtoll(const char *s, char **end, int base) PARSE(i64, strtoll, strtoll(s, end, base))
-static u64 g_strtoull(const char *s, char **end, int base) PARSE(u64, strtoull, strtoull(s, end, base))
-static double parse_double(const char *s, char **end) PARSE(double, strtod, strtod(s, end))
-static float parse_float(const char *s, char **end) PARSE(float, strtof, strtof(s, end))
+static glong g_strtol(const char *s, char **end, int base) { return (glong)signed_of(s, end, base, (int)sizeof(glong)); }
+static gulong g_strtoul(const char *s, char **end, int base) { return (gulong)unsigned_of(s, end, base, (int)sizeof(gulong)); }
+static i64 g_strtoll(const char *s, char **end, int base) { return signed_of(s, end, base, 8); }
+static u64 g_strtoull(const char *s, char **end, int base) { return unsigned_of(s, end, base, 8); }
+
+/* Whether a number in hexadecimal, which ends at `end`, has no bit below 2^least: 0x1p-1074 is what it says to the last bit. */
+static bool hex_exact(const char *s, const char *end, int least)
+{
+    int at = 0, low = 0, exp = 0;
+    bool point = false, any = false, neg;
+    while (s < end && *s != 'x' && *s != 'X') {
+        if (*s >= '1' && *s <= '9') return false;       /* (a decimal one) */
+        s++;
+    }
+    if (s >= end) return false;
+    for (s++; s < end && (*s | 0x20) != 'p'; s++) {
+        const int d = *s >= '0' && *s <= '9' ? *s - '0' : (*s | 0x20) - 'a' + 10;
+        if (*s == '.') {
+            point = true;
+            continue;
+        }
+        /* (`at`: the power of two the digit's lowest bit stands for, as if the point were behind it.) */
+        if (point) at -= 4;
+        else if (any) low += 4;
+        if (d) {
+            low = at + (d & 1 ? 0 : d & 2 ? 1 : d & 4 ? 2 : 3);
+            any = true;
+        }
+    }
+    if (!any) return true;
+    if (s < end) {
+        neg = s[1] == '-';
+        for (s += s[1] == '-' || s[1] == '+' ? 2 : 1; s < end; s++) exp = exp < 100000 ? exp * 10 + (*s - '0') : exp;
+        low += neg ? -exp : exp;
+    }
+    return low >= least;
+}
+
+/*
+ * The host's own for these: digits rounded right on each. It sets the host's errno, ERANGE for what is too great or too
+ * small; bionic has it too for a number too small for all its digits (a denormal one, 1e-310), and glibc, the tests' host,
+ * for the least that is none as well.
+ */
+static double parse_double(const char *s, char **end)
+{
+    double v, a;
+    char *past;
+    errno = 0;
+    v = strtod(s, &past);
+    if (end) *end = past;
+    a = v < 0 ? -v : v;
+    if ((errno && (a == 0 || a > 1.7976931348623157e308)) || (a > 0 && a < 2.2250738585072014e-308 && !hex_exact(s, past, -1074))) mg_set_errno(GE_RANGE);
+    return v;
+}
+static float parse_float(const char *s, char **end)
+{
+    float v, a;
+    char *past;
+    errno = 0;
+    v = strtof(s, &past);
+    if (end) *end = past;
+    a = v < 0 ? -v : v;
+    if ((errno && (a == 0 || a > 3.40282347e38f)) || (a > 0 && a < 1.17549435e-38f && !hex_exact(s, past, -149))) mg_set_errno(GE_RANGE);
+    return v;
+}
 static gdouble g_strtod(const char *s, char **end) { return mg_gdb(parse_double(s, end)); }
 static gfloat g_strtof(const char *s, char **end) { return mg_gfb(parse_float(s, end)); }
 static gldouble g_strtold(const char *s, char **end) { return mg_gldb(parse_double(s, end)); }
-static long g_strtol_l(const char *s, char **end, int base, void *loc) { (void)loc; return g_strtol(s, end, base); }
-static unsigned long g_strtoul_l(const char *s, char **end, int base, void *loc) { (void)loc; return g_strtoul(s, end, base); }
+static glong g_strtol_l(const char *s, char **end, int base, void *loc) { (void)loc; return g_strtol(s, end, base); }
+static gulong g_strtoul_l(const char *s, char **end, int base, void *loc) { (void)loc; return g_strtoul(s, end, base); }
 static i64 g_strtoll_l(const char *s, char **end, int base, void *loc) { (void)loc; return g_strtoll(s, end, base); }
 static u64 g_strtoull_l(const char *s, char **end, int base, void *loc) { (void)loc; return g_strtoull(s, end, base); }
 static gdouble g_strtod_l(const char *s, char **end, void *loc) { (void)loc; return g_strtod(s, end); }
 static gfloat g_strtof_l(const char *s, char **end, void *loc) { (void)loc; return g_strtof(s, end); }
 static gldouble g_strtold_l(const char *s, char **end, void *loc) { (void)loc; return g_strtold(s, end); }
-static int g_atoi(const char *s) { return (int)strtol(s, NULL, 10); }
-static long g_atol(const char *s) { return strtol(s, NULL, 10); }
+static int g_atoi(const char *s) { return (int)g_strtol(s, NULL, 10); }
+static glong g_atol(const char *s) { return g_strtol(s, NULL, 10); }
 static i64 g_atoll(const char *s) { return strtoll(s, NULL, 10); }
 static gdouble g_atof(const char *s) { return mg_gdb(strtod(s, NULL)); }
 static int g_abs(int v) { return v < 0 ? -v : v; }
@@ -612,6 +683,11 @@ static bool fn_leading_period(const char *s, const char *start, int flags)
     return (flags & G_FNM_PERIOD) && *s == '.' && (s == start || ((flags & G_FNM_PATHNAME) && s[-1] == '/'));
 }
 
+static const struct { const char *name; int (*is)(int c); } k_classes[] = {
+    { "alpha", g_isalpha }, { "digit", g_isdigit }, { "alnum", g_isalnum }, { "space", g_isspace }, { "upper", g_isupper }, { "lower", g_islower },
+    { "punct", g_ispunct }, { "print", g_isprint }, { "graph", g_isgraph }, { "cntrl", g_iscntrl }, { "xdigit", g_isxdigit }, { "blank", g_isblank },
+};
+
 /* The bracket expression at p (just after its `[`) against c: 1 in it, 0 not, -1 not closed. *end: just after its `]`. */
 static int fn_bracket(const char *p, int c, int flags, const char **end)
 {
@@ -619,8 +695,21 @@ static int fn_bracket(const char *p, int c, int flags, const char **end)
     if (negate) p++;
     c = fn_fold(c, flags);
     do {
-        int lo = (u8)*p, hi;
+        int lo = (u8)*p, hi, i;
         if (!lo) return -1;
+        if (lo == '[' && p[1] == ':') {
+            /* A class of characters, [:digit:]. */
+            const char *const close = strstr(p + 2, ":]");
+            for (i = 0; close && i < (int)MG_COUNT(k_classes); i++) {
+                if (strlen(k_classes[i].name) != (size_t)(close - p - 2) || strncmp(p + 2, k_classes[i].name, (size_t)(close - p - 2))) continue;
+                if (k_classes[i].is(c)) in = true;
+                break;
+            }
+            if (close && i < (int)MG_COUNT(k_classes)) {
+                p = close + 2;
+                continue;
+            }
+        }
         if (lo == '\\' && !(flags & G_FNM_NOESCAPE) && p[1]) lo = (u8)*++p;
         p++;
         hi = lo;

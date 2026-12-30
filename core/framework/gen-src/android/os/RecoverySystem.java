@@ -5,14 +5,14 @@ package android.os;
 public class RecoverySystem {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static java.io.File BLOCK_MAP_FILE;
+    public static java.io.File UNCRYPT_PACKAGE_FILE;
+    public static java.io.File UNCRYPT_STATUS_FILE;
     public static final int RESUME_ON_REBOOT_REBOOT_ERROR_INVALID_PACKAGE_NAME = 2000;
     public static final int RESUME_ON_REBOOT_REBOOT_ERROR_LSKF_NOT_CAPTURED = 3000;
     public static final int RESUME_ON_REBOOT_REBOOT_ERROR_NONE = 0;
     public static final int RESUME_ON_REBOOT_REBOOT_ERROR_PROVIDER_PREPARATION_FAILURE = 5000;
     public static final int RESUME_ON_REBOOT_REBOOT_ERROR_SLOT_MISMATCH = 4000;
     public static final int RESUME_ON_REBOOT_REBOOT_ERROR_UNSPECIFIED = 1000;
-    public static java.io.File UNCRYPT_PACKAGE_FILE;
-    public static java.io.File UNCRYPT_STATUS_FILE;
     public RecoverySystem() {}
     public RecoverySystem(android.os.IRecoverySystem p0) {}
     public static void cancelScheduledUpdate(android.content.Context p0) {}

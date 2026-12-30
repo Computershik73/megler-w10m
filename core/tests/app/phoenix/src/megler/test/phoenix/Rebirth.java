@@ -7,7 +7,7 @@ import android.os.Bundle;
 import android.util.Log;
 import java.util.ArrayList;
 
-/** ProcessPhoenix 1.x's activity, as Viber has it: in ":phoenix", it starts the intents it was given, finishes and exits. */
+/** ProcessPhoenix 1.x's activity, as Viber has it: in ":phoenix", it starts the intents it was given, finishes and exits. Given the main process's pid, as ProcessPhoenix 3's is, it ends that one first. */
 public class Rebirth extends Activity {
     @Override
     protected void onCreate(Bundle state) {
@@ -19,6 +19,11 @@ public class Rebirth extends Activity {
             + " reborn=" + (next == null ? 0 : next.getIntExtra("reborn", 0)) + " note=" + getIntent().getStringExtra("note")
             + " flags=0x" + Integer.toHexString(getIntent().getFlags()));
         if (intents == null) return;
+        int main = getIntent().getIntExtra("phoenix_main_process_pid", -1);
+        if (main != -1) {
+            android.os.Process.killProcess(main);
+            Log.i("PhoenixTest", "rebirth goes on, the main process " + main + " ended; its own is another: " + (android.os.Process.myPid() != main));
+        }
         startActivities(intents.toArray(new Intent[intents.size()]));
         finish();
         Runtime.getRuntime().exit(0);

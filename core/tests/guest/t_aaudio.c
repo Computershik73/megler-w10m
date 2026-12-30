@@ -38,6 +38,9 @@ static int32_t (*getFormat)(AAudioStream *);
 static int64_t (*getFramesWritten)(AAudioStream *);
 static int64_t (*getFramesRead)(AAudioStream *);
 static int32_t (*getTimestamp)(AAudioStream *, int32_t, int64_t *, int64_t *);
+static int32_t (*readStream)(AAudioStream *, void *, int32_t, int64_t);
+static int32_t (*getDirection)(AAudioStream *);
+static int32_t (*getInputPreset)(AAudioStream *);
 static const char *(*resultToText)(int32_t);
 
 static volatile int g_calls, g_stop_after;
@@ -168,6 +171,127 @@ int t_aaudio_run(int *r)
         closeStream(s);
     }
     r[19] = !strcmp(resultToText(-885), "AAUDIO_ERROR_TIMEOUT");
+    return 1;
+}
+
+/* What an input stream's callback heard: a ramp, each frame one more than the last (the test's microphone), in the stream's format. */
+static volatile int g_heard_calls, g_heard_frames, g_heard_breaks, g_heard_stop, g_heard_loud;
+static int g_heard_next;
+
+static int16_t ramp_of(const void *data, int32_t i, int32_t format)
+{
+    if (format == 2) return (int16_t)(((const float *)data)[i] * 32768.0f);
+    if (format == 4) return (int16_t)(((const int32_t *)data)[i] >> 16);
+    return ((const int16_t *)data)[i];
+}
+
+static int32_t hear(AAudioStream *stream, void *user, void *data, int32_t frames)
+{
+    const int32_t format = getFormat(stream);
+    int32_t i;
+    (void)user;
+    for (i = 0; i < frames; i++) {
+        const int16_t x = ramp_of(data, i, format);
+        if (g_heard_frames + i && x != (int16_t)g_heard_next) g_heard_breaks++;
+        g_heard_next = x + 1;
+        if (x) g_heard_loud++;
+    }
+    g_heard_frames += frames;
+    g_heard_calls++;
+    return g_heard_stop && g_heard_calls >= g_heard_stop ? 1 : 0;
+}
+
+/*
+ * AAudio's input streams, as Oboe records: after t_aaudio_run, which looked the functions up. The test's microphone hears a ramp.
+ * r[0]  read, getDirection and getInputPreset are there   r[1]  a callback stream's open: mono, 48 kHz, float (0)
+ * r[2]  its direction (1) and preset (6), as 16           r[3]  callbacks in 300 ms
+ * r[4]  frames out of the ramp's order (0)                r[5]  the frames it was given are the callbacks' bursts, and as many were read
+ * r[6]  callbacks after the stop, in 100 ms               r[7]  started again: callbacks in 200 ms
+ * r[8]  a callback that says stop on its third call: the state (10), and r[9] its calls (3)
+ * r[10] a read stream (stereo, 16 kHz, 16-bit): frames read of 3200 with a second's time
+ * r[11] of them out of order (0)                          r[12] milliseconds that took
+ * r[13] frames read with no wait just after (fewer than 3200)   r[14] pause (-890)   r[15] a write (-898)
+ * r[16] a read once stopped (-895)                        r[17] 32-bit samples out of order (0) of the 800 read
+ * r[18] another stream started: the first reads silence, its frames of 800   r[19] samples of them that are not 0
+ * r[20] three channels' open (-882)                       r[21] what the second one read of 800
+ */
+int t_aaudio_input(int *r)
+{
+    void *lib = dlopen("libaaudio.so", 0);
+    extern int clock_gettime(int, void *);
+    struct { long s, ns; } a, b;
+    AAudioStream *s, *other;
+    static int16_t pcm[2 * 3200];
+    static int32_t wide[2 * 800];
+    int32_t res, i;
+    int before;
+    for (i = 0; i < 22; i++) r[i] = -1;
+    r[0] = lib && LOOK(readStream, "AAudioStream_read") && LOOK(getDirection, "AAudioStream_getDirection") && LOOK(getInputPreset, "AAudioStream_getInputPreset");
+    if (!r[0]) return 0;
+
+    s = open_with(48000, 1, 2, 1, hear, &res);
+    r[1] = res;
+    if (!s) return 0;
+    r[2] = getDirection(s) * 10 + getInputPreset(s);
+    requestStart(s);
+    usleep(300000);
+    requestStop(s);
+    r[3] = before = g_heard_calls;
+    r[4] = g_heard_breaks;
+    usleep(100000);
+    r[5] = g_heard_frames == g_heard_calls * getFramesPerBurst(s) && getFramesRead(s) == g_heard_frames && getFramesWritten(s) == g_heard_frames;
+    r[6] = g_heard_calls - before;
+    g_heard_calls = g_heard_frames = 0;
+    requestStart(s);
+    usleep(200000);
+    r[7] = g_heard_calls;
+    closeStream(s);
+
+    g_heard_calls = g_heard_frames = 0;
+    g_heard_stop = 3;
+    s = open_with(44100, 1, 1, 1, hear, &res);
+    if (s) {
+        requestStart(s);
+        usleep(200000);
+        r[8] = getState(s);
+        r[9] = g_heard_calls;
+        closeStream(s);
+    }
+
+    s = open_with(16000, 2, 1, 1, 0, &res);
+    if (s) {
+        requestStart(s);
+        clock_gettime(1, &a);
+        r[10] = readStream(s, pcm, 3200, 1000000000LL);
+        clock_gettime(1, &b);
+        r[12] = (int)((b.s - a.s) * 1000 + (b.ns - a.ns) / 1000000);
+        for (i = 1, r[11] = 0; i < 3200; i++) r[11] += pcm[2 * i] != (int16_t)(pcm[2 * i - 2] + 1) || pcm[2 * i + 1] != pcm[2 * i];
+        r[13] = readStream(s, pcm, 3200, 0);
+        r[14] = requestPause(s);
+        r[15] = writeStream(s, pcm, 16, 0);
+        requestStop(s);
+        r[16] = readStream(s, pcm, 16, 0);
+        closeStream(s);
+    }
+
+    s = open_with(8000, 2, 4, 1, 0, &res);
+    if (s) {
+        requestStart(s);
+        r[17] = readStream(s, wide, 800, 1000000000LL) == 800 ? 0 : 1000;
+        for (i = 1; i < 800; i++) r[17] += ramp_of(wide, 2 * i, 4) != (int16_t)(ramp_of(wide, 2 * i - 2, 4) + 1);
+        /* One microphone: who starts last has it, and the one before hears nothing from then on. */
+        other = open_with(8000, 1, 1, 1, 0, &res);
+        if (other) {
+            requestStart(other);
+            r[18] = readStream(s, wide, 800, 1000000000LL);
+            for (i = 0, r[19] = 0; i < 2 * 800; i++) r[19] += wide[i] != 0;
+            r[21] = readStream(other, pcm, 800, 1000000000LL);
+            closeStream(other);
+        }
+        closeStream(s);
+    }
+    open_with(48000, 3, 1, 1, 0, &res);
+    r[20] = res;
     return 1;
 }
 

@@ -599,6 +599,12 @@ if [ "$MODE" = arm ]; then
           note "the Java test app phoenix (build/guest/java/phoenix.apk), through megler_run: run $run, the app restarting its process as ProcessPhoenix does"
           java_run phoenix phoenix - 0 480x800@160 "$run"
         done
+        # (And as ProcessPhoenix 3 does, whose activity ends the main process itself: on a folder of their own.)
+        step "rm -rf $WB/java-data-phoenix"
+        for run in kills killed; do
+          note "the Java test app phoenix (build/guest/java/phoenix.apk), through megler_run: run $run, the app's main process ended by its activity of :phoenix"
+          java_run phoenix phoenix - 0 480x800@160 "$run"
+        done
       fi
       # Isolated processes (`isoproc`), as Chrome's renderers: an isolated service bound as two instances, each a process with
       # its own copy of the app's native library (mg_java_tests.c: run_isoproc).
@@ -643,6 +649,12 @@ if [ "$MODE" = arm ]; then
           fi
           step "rm -rf $WB/java-data-gms-host && ${stands}MG_JAVA_GMS_APK=$WB/gms-own.apks $Q --java gms-host $WB/gms-host.apk $WB/java-data-gms-host $WB/android-root - 0 480x800@160 $answer"
         done
+      fi
+      # Google's settings as an app reads them, beside a stand-in for Google Services Framework (mg_java_tests.c, run_gsettings).
+      if [ -f "$ROOT/build/guest/java/gsettings.apk" ] && [ -f "$ROOT/build/guest/java/gsfstand.apk" ]; then
+        job gsettings "gsfstand java" "Google's settings"
+        note "the Java test app gsettings (build/guest/java/gsettings.apk), beside the stand-in for Google Services Framework (gsfstand.apk)"
+        step "rm -rf $WB/java-data-gsettings && MG_JAVA_GSF_APK=$WB/gsfstand.apk $Q --java gsettings $WB/gsettings.apk $WB/java-data-gsettings $WB/android-root - 0 480x800@160"
       fi
       # The app in several APKs, from each of its bundles: unpacked as the shell unpacks one, for a screen of 320 dpi, and run.
       if [ -f "$ROOT/build/guest/java/splits.apks" ] || [ -f "$ROOT/build/guest/java/splits.xapk" ]; then
@@ -726,6 +738,10 @@ if [ "$MODE" = arm ]; then
         # And once more after the WebView package's JavaScript sandbox, a process of its own (androidx.javascriptengine; run_webview).
         note "the Java test app webview (build/guest/java/webview.apk), through megler_run: after a JavaScript sandbox"
         java_run webview webview - 0 480x800@160 sandbox
+        step "rm -rf $WB/java-data-webview"
+        # And a page the app opens in a browser's tab, where the shell's browser brings nobody back (run_webview_tab).
+        note "the Java test app webview (build/guest/java/webview.apk), through megler_run: a browser's tab of Megler's"
+        java_run webview webview "$PICS" 0 480x800@160 tab
         step "rm -rf $WB/java-data-webview"
       else
         echo "(the Java test app webview is not run: no WebView in the Android root -- tools/webview-fetch.sh fetches it)"
@@ -978,12 +994,12 @@ elif [ "$MODE" = win ]; then
   mapfile -t CORE_W < <(cygpath -w "${SRCS[@]/#/$ROOT/}")
   mapfile -t ZALL < <(cygpath -w "${ZSRCS[@]/#/$ROOT/}")
   # (MG_GFX_WINDOWS, MG_STORAGE_WINDOWS, MG_CODEC_WINDOWS, MG_CAMERA_WINDOWS, MG_SENSORS_WINDOWS, MG_BLUETOOTH_WINDOWS,
-  # MG_WIFI_WINDOWS, MG_SPEECH_WINDOWS, MG_PORTAL_WINDOWS, MG_WINDOW_WINDOWS, MG_ANGLE_WINDOWS: this build has the shell's
+  # MG_WIFI_WINDOWS, MG_SPEECH_WINDOWS, MG_PDF_WINDOWS, MG_PORTAL_WINDOWS, MG_WINDOW_WINDOWS, MG_ANGLE_WINDOWS: this build has the shell's
   # drawing, its storage host, its decoders, its cameras, its sensors, its Bluetooth, its Wi-Fi, its speech synthesis, the
   # Xbox build's Device Portal client and the shell's window in it, and loads ANGLE itself; mg_tests_main.c's --gfx-windows,
   # --storage-windows, --codec-windows, --camera-windows, --sensors-windows, --bluetooth-windows, --wifi-windows,
-  # --speech-windows, --portal-windows, --window-windows and --angle-windows modes.)
-  cl_group "$OUT/obj" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" ${INTEGRITY_CL[@]+"${INTEGRITY_CL[@]}"} ${XBOX_GFX[@]+"${XBOX_GFX[@]}"} \
+  # --speech-windows, --pdf-windows, --portal-windows, --window-windows and --angle-windows modes.)
+  cl_group "$OUT/obj" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PDF_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" ${INTEGRITY_CL[@]+"${INTEGRITY_CL[@]}"} ${XBOX_GFX[@]+"${XBOX_GFX[@]}"} \
     "/I$(w "$ROOT/core/third_party/zlib")" "/I$(w "$ROOT/core/third_party/libxaac")" "/I$(w "$ROOT/core/third_party/libvpx")" -- "${CORE_W[@]}"
   cl_group "$OUT/zobj" /nologo /c /O1 /MT /w "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS -- "${ZALL[@]}"
   # The shell's drawing itself, the very file the phone's package is built from (it is plain COM, no WinRT), and the few
@@ -1019,7 +1035,8 @@ elif [ "$MODE" = win ]; then
   # sensors (player/SensorHost.cpp: Windows.Devices.Sensors), likewise (core/tests/mg_sensors_windows.cpp). And its
   # Bluetooth (player/BluetoothHost.cpp: Windows.Devices.Bluetooth), likewise (core/tests/mg_bluetooth_windows.cpp), and its
   # Wi-Fi (player/WifiHost.cpp: Windows.Devices.WiFi), likewise (core/tests/mg_wifi_windows.cpp), and its speech synthesis
-  # (player/SpeechHost.cpp: Windows.Media.SpeechSynthesis), likewise (core/tests/mg_speech_windows.cpp). And the Xbox
+  # (player/SpeechHost.cpp: Windows.Media.SpeechSynthesis), likewise (core/tests/mg_speech_windows.cpp), and its PDF files
+  # (player/PdfHost.cpp: Windows.Data.Pdf), likewise (core/tests/mg_pdf_windows.cpp). And the Xbox
   # build's Device Portal client (shell/DevicePortal.cpp: Windows.Web.Http), with the tests that drive it against the mock
   # portal (core/tests/mg_portal_windows.cpp); no package but the Xbox's has the client (tools/build-appx.sh --xbox).
   STORAGE_SRC=("$(w "$ROOT/app/Megler/player/StorageHost.cpp")" "$(w "$ROOT/app/Megler/shell/Strings.cpp")" "$(w "$ROOT/core/tests/mg_storage_windows.cpp")"
@@ -1030,11 +1047,12 @@ elif [ "$MODE" = win ]; then
                "$(w "$ROOT/app/Megler/player/BluetoothHost.cpp")" "$(w "$ROOT/core/tests/mg_bluetooth_windows.cpp")"
                "$(w "$ROOT/app/Megler/player/WifiHost.cpp")" "$(w "$ROOT/core/tests/mg_wifi_windows.cpp")"
                "$(w "$ROOT/app/Megler/player/SpeechHost.cpp")" "$(w "$ROOT/core/tests/mg_speech_windows.cpp")"
+               "$(w "$ROOT/app/Megler/player/PdfHost.cpp")" "$(w "$ROOT/core/tests/mg_pdf_windows.cpp")"
                "$(w "$ROOT/app/Megler/shell/DevicePortal.cpp")" "$(w "$ROOT/core/tests/mg_portal_windows.cpp")"
                "$(w "$ROOT/app/Megler/player/WindowHost.cpp")" "$(w "$ROOT/core/tests/mg_window_windows.cpp")")
   INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
     cl_group "$OUT/storageobj" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" -- "${STORAGE_SRC[@]}"
-  for obj in StorageHost Strings mg_storage_windows CodecHost PictureEncoder mg_codec_windows MediaHost CameraHost mg_camera_windows SensorHost mg_sensors_windows BluetoothHost mg_bluetooth_windows WifiHost mg_wifi_windows SpeechHost mg_speech_windows DevicePortal mg_portal_windows WindowHost mg_window_windows; do
+  for obj in StorageHost Strings mg_storage_windows CodecHost PictureEncoder mg_codec_windows MediaHost CameraHost mg_camera_windows SensorHost mg_sensors_windows BluetoothHost mg_bluetooth_windows WifiHost mg_wifi_windows SpeechHost mg_speech_windows PdfHost mg_pdf_windows DevicePortal mg_portal_windows WindowHost mg_window_windows; do
     [ -f "$OUT/storageobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
   # The shell's start and its copies (shell/Files.cpp, ShellLog.cpp, Startup.cpp, BundledApks.cpp and Strings.cpp), its
@@ -1054,6 +1072,7 @@ elif [ "$MODE" = win ]; then
              "$(w "$ROOT/app/Megler/player/PickerHost.cpp")" "$(w "$ROOT/app/Megler/player/NetworkState.cpp")" "$(w "$ROOT/app/Megler/shell/TpmHello.cpp")"
              "$(w "$ROOT/app/Megler/shell/Text.cpp")" "$(w "$ROOT/app/Megler/shell/HttpRange.cpp")" "$(w "$ROOT/app/Megler/shell/OwnDelta.cpp")"
              "$(w "$ROOT/app/Megler/player/WindowsVolume.cpp")" "$(w "$ROOT/app/Megler/library/Library.cpp")" "$(w "$ROOT/app/Megler/shell/PickedFile.cpp")"
+             "$(w "$ROOT/app/Megler/player/AudioHost.cpp")"
              "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
   mkdir -p "$OUT/shellobj" "$OUT/shelltext"
   # (Megler's texts, which these files say theirs through: tools/strings-gen.py, docs/I18N.md. It writes the header only
@@ -1061,7 +1080,7 @@ elif [ "$MODE" = win ]; then
   python -I "$(w "$ROOT/tools/strings-gen.py")" "$(w "$OUT/shelltext/TextData.h")" > /dev/null || exit 1
   INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
     cl_group "$OUT/shellobj" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" "/I$(w "$OUT/shelltext")" -- "${SHELL_SRC[@]}"
-  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks FreeSpace Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello Text HttpRange OwnDelta WindowsVolume Library PickedFile mg_shell_windows; do
+  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks FreeSpace Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello Text HttpRange OwnDelta WindowsVolume AudioHost Library PickedFile mg_shell_windows; do
     [ -f "$OUT/shellobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
   echo "compiled $COMPILED files (the others' objects were up to date)"
@@ -1095,7 +1114,7 @@ elif [ "$MODE" = win ]; then
       [ -f "$OUT/mg-dl-$src.dll" ] || { echo "mg-dl-$src.dll was not made" >&2; exit 1; }
     done
   fi
-  link_if "$OUT/mg_shell_tests.exe" "$(w "$OUT/shellobj")\*.obj" "$(w "$OUT/zobj")\*.obj" bcrypt.lib ole32.lib oleaut32.lib onecore.lib mmdevapi.lib || exit 1
+  link_if "$OUT/mg_shell_tests.exe" "$(w "$OUT/shellobj")\*.obj" "$(w "$OUT/zobj")\*.obj" bcrypt.lib ole32.lib oleaut32.lib onecore.lib mmdevapi.lib xaudio2.lib || exit 1
   echo "built $OUT/mg_shell_tests.exe"
   fi
   if [ "$RUN" = 1 ]; then
@@ -1246,8 +1265,8 @@ PY
     # core's, and a passive scan of three seconds (nothing connected to or paired with). Its Wi-Fi: one scan and the network
     # it is connected to. Its speech synthesis: this PC's default voice speaking SSML as Megler's engine makes it, its sound
     # and marks checked, and a long utterance stopped; what it said is kept in scratch-speech/speech.wav. A PC without one of
-    # them says so.
-    for dev in camera sensors bluetooth wifi speech; do
+    # them says so. Its PDF files: one of the tests' own opened and drawn by Windows, and its colours looked at.
+    for dev in camera sensors bluetooth wifi speech pdf; do
       job "$dev" "devices" "the shell's $dev on this PC's"
       step "rm -rf $(q "$OUT/scratch-$dev") && $(q "$T" "--$dev-windows" "$(w "$OUT/scratch-$dev")")"
     done

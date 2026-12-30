@@ -7,7 +7,7 @@ public final class VisualVoicemailSmsFilterSettings implements android.os.Parcel
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.telephony.VisualVoicemailSmsFilterSettings.class);
     public static final java.lang.String DEFAULT_CLIENT_PREFIX = "//VVM";
     public static final int DEFAULT_DESTINATION_PORT = -1;
-    public static java.util.List DEFAULT_ORIGINATING_NUMBERS;
+    public static final java.util.List DEFAULT_ORIGINATING_NUMBERS = java.util.Collections.emptyList();
     public static final int DESTINATION_PORT_ANY = -1;
     public static final int DESTINATION_PORT_DATA_SMS = -2;
     public static final int MAX_LIST_SIZE = 100;

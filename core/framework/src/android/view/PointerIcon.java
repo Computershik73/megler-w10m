@@ -9,9 +9,15 @@ public final class PointerIcon implements android.os.Parcelable {
     private android.graphics.Bitmap mBitmap;
     private float mHotSpotX, mHotSpotY;
     private PointerIcon(int t) { mType = t; }
+    private static final android.util.SparseArray<PointerIcon> sSystem = new android.util.SparseArray<>();
+    /** One for each kind: apps ask whether it is still that one. */
     public static PointerIcon getSystemIcon(android.content.Context c, int type) {
         if (c == null) throw new IllegalArgumentException("context must not be null");
-        return new PointerIcon(type);
+        synchronized (sSystem) {
+            PointerIcon p = sSystem.get(type);
+            if (p == null) sSystem.put(type, p = new PointerIcon(type));
+            return p;
+        }
     }
     public static PointerIcon create(android.graphics.Bitmap b, float x, float y) {
         if (b == null) throw new IllegalArgumentException("bitmap must not be null");

@@ -4,7 +4,7 @@ package android.app;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class GrammaticalInflectionManager {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public static java.util.Set VALID_GRAMMATICAL_GENDER_VALUES;
+    public static final java.util.Set VALID_GRAMMATICAL_GENDER_VALUES = java.util.Collections.unmodifiableSet(new java.util.HashSet<>(java.util.Arrays.asList( android.content.res.Configuration.GRAMMATICAL_GENDER_NOT_SPECIFIED, android.content.res.Configuration.GRAMMATICAL_GENDER_NEUTRAL, android.content.res.Configuration.GRAMMATICAL_GENDER_FEMININE, android.content.res.Configuration.GRAMMATICAL_GENDER_MASCULINE)));
     public GrammaticalInflectionManager(android.content.Context p0, android.app.IGrammaticalInflectionManager p1) {}
     public int getApplicationGrammaticalGender() { return (meglerProps.get("ApplicationGrammaticalGender") instanceof Integer ? (Integer) meglerProps.get("ApplicationGrammaticalGender") : 0); }
     public int getSystemGrammaticalGender() { return (meglerProps.get("SystemGrammaticalGender") instanceof Integer ? (Integer) meglerProps.get("SystemGrammaticalGender") : 0); }

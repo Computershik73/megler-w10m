@@ -78,8 +78,8 @@
 #   etc/fonts.xml           Android's list of those families and their
 #                           files, which native code that draws its own text
 #                           reads (Chromium's Skia, in the WebView)
-#   usr/icu/icudt60l.dat    ICU's data
-#   usr/share/zoneinfo/*    the time zones
+#   usr/icu/icudt60l.dat    ICU's data, with the time zones of core/timezones
+#   usr/share/zoneinfo/*    the time zones: core/timezones
 #   app/webview/webview.apk Android's System WebView, AOSP's prebuilt of
 #                           Chromium for 32-bit ARM, where Android's image has
 #                           it (/system/app/webview): android.webkit.WebView
@@ -169,8 +169,17 @@ if [ "$RES" = full ]; then
 elif [ "$RES" = none ]; then
   rm -f "$OUT/framework/framework-res.apk"
 fi
-put "$A9/system/usr/icu/icudt60l.dat" "$OUT/usr/icu"
-for f in "$A9/system/usr/share/zoneinfo/"*; do put "$f" "$OUT/usr/share/zoneinfo"; done
+# The time zones, of now and not Android 9's of 2018: core/timezones (tools/make-timezones.py), as libcore and the C library read them,
+# and ICU's own put into its data. (A file is replaced whole, not written over: roots share theirs by hard links.)
+for f in tzdata tzlookup.xml; do
+  cmp -s "$ROOT/core/timezones/$f" "$OUT/usr/share/zoneinfo/$f" || cp --remove-destination "$ROOT/core/timezones/$f" "$OUT/usr/share/zoneinfo/$f"
+done
+ICU="$A9/system/usr/icu/icudt60l.dat"
+# (Windows' Python is told the paths as Windows has them. MSYS makes them so by itself, but not where it is to leave the arguments alone, MSYS2_ARG_CONV_EXCL, as the
+# tests' build has it for the compiler's.)
+host_path() { if command -v cygpath > /dev/null; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+if [ -f "$ICU" ]; then "${MEGLER_PYTHON:-python}" "$(host_path "$ROOT/tools/make-timezones.py")" icu "$(host_path "$ICU")" "$(host_path "$ROOT/core/timezones")" "$(host_path "$OUT/usr/icu/icudt60l.dat")"
+else echo "  (not there: ${ICU#$ROOT/})"; fi
 # (Each kind of file copied by one cp: a process a file was most of this script's time on Windows.)
 LIBS=0
 FILES=("$NATIVES/"*.so)

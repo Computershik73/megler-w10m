@@ -46,6 +46,8 @@ public final class Recorder {
     private long mMostUs, mMostBytes;
     private ParcelFileDescriptor mFile, mNext;
     private AudioRecord mFrom;
+    /** Its microphone's session, the same for all it records: what AudioManager's callbacks know its recordings by. */
+    public final int session = android.media.AudioManager.meglerNewSession();
     private Thread mThread;
     /* What the recording's thread and the app's share, under this object's lock. */
     private boolean mStop, mPaused, mLoudestAsked;
@@ -194,6 +196,9 @@ public final class Recorder {
         return best;
     }
 
+    /** What it records from the microphone now, or null. */
+    public synchronized android.media.AudioRecordingConfiguration activeRecording() { return mFrom == null ? null : mFrom.getActiveRecordingConfiguration(); }
+
     public synchronized void start() {
         if (mState != PREPARED) throw wrong("start");
         AacEncoder encoder = null;
@@ -205,7 +210,9 @@ public final class Recorder {
             if (mSource != 0) {
                 encoder = new AacEncoder(mRate, mChannels, mBits);
                 final int mask = mChannels == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
-                from = new AudioRecord(mSource, mRate, mask, AudioFormat.ENCODING_PCM_16BIT, 2 * AudioRecord.getMinBufferSize(mRate, mask, AudioFormat.ENCODING_PCM_16BIT));
+                from = new AudioRecord(new android.media.AudioAttributes.Builder().setInternalCapturePreset(mSource).build(),
+                    new AudioFormat.Builder().setSampleRate(mRate).setChannelMask(mask).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build(),
+                    2 * AudioRecord.getMinBufferSize(mRate, mask, AudioFormat.ENCODING_PCM_16BIT), session);
                 from.startRecording();
             }
             out = new Out(mFile, encoder, pictures);

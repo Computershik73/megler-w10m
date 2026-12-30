@@ -46,6 +46,17 @@
      */
     public static native void rnDefer(long node, boolean recording);
     /**
+     * A RenderEffect's half in the core (core/src/drivers/mg_java_gfx.c, a node's RenderEffect), which android.graphics.RenderEffect
+     * makes and frees: `kind` one of its constants, `f` a blur's radii and edge or an offset, `paint` a Paint's numbers with the
+     * colour filter or the mode, `list` a display list drawn in the picture's place, `in` and `in2` the effects it is made of.
+     */
+    public static native long fxNew(int kind, float[] f, int[] paint, long list, long in, long in2);
+    /** A RuntimeShader (rsNew) as an effect, with its uniforms and inputs as they are now; `input`: the one given the picture. 0: it has no such input. */
+    public static native long fxProgram(long rs, String input);
+    public static native void fxFree(long effect);
+    /** RenderNode.setRenderEffect, handed over with the node's properties; 0: none. */
+    public static native void rnEffect(long node, long effect);
+    /**
      * The frame the recording canvas `rec` has recorded so far, walked node by node before it is handed over
      * (core/src/drivers/mg_java_gfx.c, G_damage): with `compare`, the rectangle of the screen (w x h) its nodes changed since
      * the frame before in out[0..3], and true, or false when they changed nothing; without (a frame drawn whole), where every

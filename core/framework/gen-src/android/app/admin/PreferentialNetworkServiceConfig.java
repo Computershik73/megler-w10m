@@ -5,7 +5,7 @@ package android.app.admin;
 public final class PreferentialNetworkServiceConfig implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.app.admin.PreferentialNetworkServiceConfig.class);
-    public static android.app.admin.PreferentialNetworkServiceConfig DEFAULT;
+    public static final android.app.admin.PreferentialNetworkServiceConfig DEFAULT = (new PreferentialNetworkServiceConfig.Builder()).build();
     public static final int PREFERENTIAL_NETWORK_ID_1 = 1;
     public static final int PREFERENTIAL_NETWORK_ID_2 = 2;
     public static final int PREFERENTIAL_NETWORK_ID_3 = 3;

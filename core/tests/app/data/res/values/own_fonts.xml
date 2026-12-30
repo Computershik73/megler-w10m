@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Of a text's font its family in one place and its style in the other (OwnFonts.java, layout/own_fonts.xml). -->
+    <style name="OwnFontWord"><item name="android:fontFamily">@font/word_family</item></style>
+    <string name="own_font_name" translatable="false">sans-serif-medium</string>
+    <style name="OwnFontNamed"><item name="android:fontFamily">@string/own_font_name</item></style>
+    <style name="OwnFontBold"><item name="android:textStyle">bold</item></style>
+</resources>

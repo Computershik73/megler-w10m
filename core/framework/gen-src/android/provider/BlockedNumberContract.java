@@ -5,7 +5,7 @@ package android.provider;
 public class BlockedNumberContract {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final java.lang.String AUTHORITY = "com.android.blockednumber";
-    public static android.net.Uri AUTHORITY_URI;
+    public static final android.net.Uri AUTHORITY_URI = android.net.Uri.parse("content://" + AUTHORITY);
     public static final java.lang.String EXTRA_CALL_PRESENTATION = "extra_call_presentation";
     public static final java.lang.String EXTRA_CONTACT_EXIST = "extra_contact_exist";
     public static final java.lang.String EXTRA_ENHANCED_SETTING_KEY = "extra_enhanced_setting_key";
@@ -37,7 +37,7 @@ public class BlockedNumberContract {
         public static final java.lang.String COLUMN_ORIGINAL_NUMBER = "original_number";
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/blocked_number";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/blocked_number";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.withAppendedPath(AUTHORITY_URI, "blocked");
         protected BlockedNumbers() {}
     }
     public static class SystemContract {

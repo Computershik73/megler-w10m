@@ -232,12 +232,20 @@ public final class ContextImpl extends Context {
         return theirs != null ? theirs : Permissions.check(p);
     }
     @Override public Context createPackageContext(String pkg, int flags) throws PackageManager.NameNotFoundException {
-        if (pkg.equals(getPackageName()) || "android".equals(pkg)) return this;
+        if (pkg.equals(getPackageName()) || "android".equals(pkg)) {
+            if ((flags & CONTEXT_RESTRICTED) == 0) return this;
+            /* (One in which what its layouts name is not trusted: a text view there takes no font of theirs, a view no method of the activity for its clicks.) */
+            final ContextImpl made = new ContextImpl(getResources(), mDeviceProtected);
+            made.mRestricted = made.mInflaterOnSelf = true;
+            return withLoader(made);
+        }
         Context external = MicroG.context(pkg);
         if (external == null) external = Gsf.context(pkg);
         if (external != null) return external;
         throw new PackageManager.NameNotFoundException(pkg);
     }
+    private boolean mRestricted;
+    @Override public boolean isRestricted() { return mRestricted; }
     @Override public Context createConfigurationContext(Configuration c) {
         /* the override applies over this context's configuration, as on Android */
         Configuration base = new Configuration(getResources().getConfiguration());

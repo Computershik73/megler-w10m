@@ -28,6 +28,8 @@
 //    credentials), are said not to be installed (issue #103).
 //  - the files received over Bluetooth (com.android.bluetooth.action.TransferHistory, the screen of Android's Bluetooth app
 //    that Android's Settings opens at Files received via Bluetooth): none, as Windows receives them and tells no app of it.
+//  - a browser's Custom Tab, where the phone's browser brings nobody back to an app (megler.BrowserTab): not an intent of the
+//    Settings app's either, and opened by megler.Resolver and AppRunner.tab.
 //  - the sign-in another app asked Google Play services' own app for (AddAccount; android.accounts.AccountManager): not an
 //    intent's, but asked for by its class as megler.AppRunner.startRequested asks for an app's activities.
 // They are made from their classes, not by the app's component factory: on Android they are the Settings app's.
@@ -88,7 +90,7 @@ public final class SystemScreens {
             case BluetoothFiles.ACTION:
                 return BLUETOOTH_FILES;
             default:
-                return null;
+                return DocumentPicker.shown(i) != null ? DocumentPicker.class.getName() : null;
         }
     }
 
@@ -99,7 +101,7 @@ public final class SystemScreens {
     }
 
     static boolean isScreen(String cls) {
-        if (DocumentPicker.class.getName().equals(cls)) return true;
+        if (DocumentPicker.class.getName().equals(cls) || BrowserTab.NAME.equals(cls)) return true;
         return ACCOUNTS.equals(cls) || APP_INFO.equals(cls) || OPEN_BY_DEFAULT.equals(cls) || DEFAULT_APPS.equals(cls) || SETTINGS_SEARCH.equals(cls)
             || REQUEST_ROLE.equals(cls) || INSTALL_CERTIFICATE.equals(cls) || BLUETOOTH_FILES.equals(cls) || ADD_ACCOUNT.equals(cls);
     }
@@ -110,6 +112,10 @@ public final class SystemScreens {
         c.name = cls;
         c.kind = "activity";
         c.theme = SETTINGS_SEARCH.equals(cls) || BLUETOOTH_FILES.equals(cls) ? android.R.style.Theme_DeviceDefault_Settings : android.R.style.Theme_DeviceDefault;
+        if (BrowserTab.NAME.equals(cls)) {
+            c.theme = Look.night() ? android.R.style.Theme_DeviceDefault_NoActionBar : android.R.style.Theme_DeviceDefault_Light_NoActionBar;
+            c.configChanges = BrowserTab.TAKES;
+        }
         return c;
     }
 
@@ -633,7 +639,8 @@ public final class SystemScreens {
             super.onCreate(state);
             LinearLayout column = page(this, Words.of("Bluetooth received"));
             add(this, column, text(this, Words.of("No transfer history"), 20, false, 1f), 0);
-            add(this, column, text(this, Words.of("Files sent to this device over Bluetooth are received by Windows, not by Megler: look for them in File Explorer."), 14, false, 0.85f), 8);
+            add(this, column, text(this, Words.of(Words.onWindows() ? "Files sent to this device over Bluetooth are received by Windows, not by Megler: look for them in File Explorer."
+                : "Files sent to this device over Bluetooth are received by the phone itself, not by Megler: look for them in its own file manager."), 14, false, 0.85f), 8);
         }
     }
 }

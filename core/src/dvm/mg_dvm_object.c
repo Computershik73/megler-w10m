@@ -1543,6 +1543,11 @@ bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **i
         if (idle_on) *idle_on = on;
         return false;
     }
+    /* (It has left its wait since the sampler saw it there: it does not stand.) */
+    if (main_copied && seconds > 0 && !on && !s[0].object) {
+        mg_dvm_unlock();
+        return false;
+    }
     for (t = g_threads; t; t = t->next) {
         if (t == main_thread || !t->waiting_monitor) continue;
         ++blocked;
@@ -1934,6 +1939,47 @@ void mg_dvm_monitor_interrupt(mg_dvm_thread *t)
         }
         mg_sleep_ns(100000);
     }
+}
+
+static mg_dvm_thread *g_may_leave;
+static mg_lock g_leave_lock = MG_LOCK_NAMED("a wait left from outside");
+
+void mg_dvm_may_leave(bool on)
+{
+    mg_dvm_thread *t = mg_dvm_self();
+    mg_lock_acquire(&g_leave_lock);
+    if (g_may_leave == t && t->leave_with) {
+        /* (What it was to leave with is over with that code, or it is in another's now.) */
+        t->leave_with = NULL;
+        t->interrupted = false;
+    }
+    if (on) g_may_leave = t;
+    else if (g_may_leave == t) g_may_leave = NULL;
+    mg_lock_release(&g_leave_lock);
+}
+
+bool mg_dvm_leave_wait(mg_jobj *e)
+{
+    mg_dvm_thread *t;
+    mg_lock_acquire(&g_leave_lock);
+    t = g_may_leave;
+    if (t && (t == mg_dvm_self() || !t->waiting_on)) t = NULL;
+    if (t) {
+        t->leave_with = e;
+        t->interrupted = true;
+        mg_dvm_monitor_interrupt(t);
+    }
+    mg_lock_release(&g_leave_lock);
+    return t != NULL;
+}
+
+void mg_dvm_wait_cut(mg_dvm_thread *t)
+{
+    mg_jobj *e = t->leave_with;
+    t->interrupted = false;
+    t->leave_with = NULL;
+    if (e) mg_dvm_throw_object(e);
+    else mg_dvm_throw("java/lang/InterruptedException", NULL);
 }
 
 bool mg_dvm_monitor_notify(mg_jobj *o, bool all)

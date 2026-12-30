@@ -87,6 +87,8 @@
 //   - the Probe's TPM step through the Windows Runtime (shell/TpmHello.cpp) without its flag: what it says of the system's
 //     id and of Windows Hello's keys, and that it makes no key and shows no dialog; and a device's own certificate names
 //     with their long runs of hex or base64 taken out;
+//   - an app's sound through Windows.Media's player (player/AudioHost.cpp, PlayerPlace.h), given silence as the core's mixer would give it: as many blocks a
+//     second as there are, how long one takes to be heard known, and a mixer that stands a moment heard by nobody. (A PC without a sound output: left out.)
 //   - an Android app's notification as a toast (player/ToastXml.h): its XML read by Windows' own reader -- the words whole,
 //     whatever is in them, the fields before the buttons, a call that rings, a quiet one's silence --, and what comes back with it
 //     when it is pressed. None is shown: that wants a package.
@@ -99,9 +101,12 @@
 #include "pch.h"
 
 #include "library/Library.h"
+#include "player/AudioHost.h"
+#include "player/MediaControls.h"
 #include "player/NetworkState.h"
 #include "player/PermissionHost.h"
 #include "player/PickerHost.h"
+#include "player/PlayerPlace.h"
 #include "player/ToastXml.h"
 #include "player/WindowsVolume.h"
 #include "shell/AfterUpdate.h"
@@ -115,6 +120,7 @@
 #include "shell/OwnDelta.h"
 #include "shell/OwnUpdate.h"
 #include "shell/PackageVersions.h"
+#include "shell/PhoneLinks.h"
 #include "shell/PickedFile.h"
 #include "shell/Placement.h"
 #include "shell/Platform.h"
@@ -138,11 +144,22 @@
 #include <bcrypt.h>
 
 #include <winrt/Windows.Data.Xml.Dom.h>
+#include <winrt/Windows.Media.Devices.h>
 #include <winrt/Windows.UI.Notifications.h>
 
 #include <atomic>
 #include <cstdio>
 #include <thread>
+
+// operator new as this program has it: a thread that says so (testLog) has no piece of memory of that many bytes or more.
+static thread_local size_t tNoneFrom = SIZE_MAX;
+void* operator new(size_t size) {
+    if (size < tNoneFrom)
+        if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, size_t) noexcept { std::free(p); }
 
 namespace megler::app {
 
@@ -176,7 +193,16 @@ bool gmsName(const std::string& package) { return package == "com.google.android
 bool registerServiceApk(const ApkEntry&, const std::string&, bool) { return true; }
 } // namespace appPackage
 
+// What the sound's output asks: the player's own media controls are nobody's here.
+namespace mediaControls {
+void usePlayerControls(winrt::Windows::Media::SystemMediaTransportControls const&) {}
+} // namespace mediaControls
+
 } // namespace megler::app
+
+// What the sound's output tells the core: which output it is, and how loud Windows is.
+extern "C" void megler_set_audio_output(int, const char*) {}
+extern "C" void megler_set_media_volume(float, bool, bool) {}
 
 // The core is not in this program. An APK's report, for the tests: a file that begins "APK <package> <version code>" is that
 // app's, any other none; its icon, the package's name. How often one was read, for what is not to be read again.
@@ -776,6 +802,31 @@ void testLog() {
     const std::string written = writtenLog();
     const size_t fault = written.find("fault: a fault's report of the shell's tests"), meanwhile = written.find("a line said while a write of the file stands");
     check(fault != std::string::npos && meanwhile != std::string::npos && fault < meanwhile, "the line said meanwhile is in the file after it");
+
+    // A thread there is no memory for (operator new, above). With no piece of 2 KB or more to be had: every line is in the file, each
+    // write's room used again, however many are said between two writes. With none at all: nothing is thrown at the core, whose C has
+    // nobody to catch it -- the process ended there, with no word (site report 318) --, and the next line says what is missing.
+    shellLog::flush();
+    tNoneFrom = 2048;
+    for (int i = 0; i < 2000; i++) shellLog::core(1, "a line of the shell's tests with no large piece of memory to be had, one of two thousand", nullptr);
+    tNoneFrom = 0;
+    bool threw = false;
+    try {
+        for (int i = 0; i < 3; i++) shellLog::core(1, "a line of the shell's tests with no memory at all", nullptr);
+        shellLog::flush();
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    tNoneFrom = SIZE_MAX;
+    shellLog::core(1, "the first line of the shell's tests with memory again", nullptr);
+    shellLog::flush();
+    const std::string after = writtenLog();
+    check(!threw, "no memory for a line: nothing is thrown out of the log");
+    check(count(after, "with no large piece of memory to be had, one of two thousand\r\n") == 2000,
+          format("two thousand lines with no large piece of memory to be had: %d in the file", (int)count(after, "with no large piece of memory to be had, one of two thousand\r\n")));
+    check(count(after, "a line of the shell's tests with no memory at all") == 0 &&
+              after.find("the first line of the shell's tests with memory again [3 lines before this one are lost: there was no memory for them]\r\n") != std::string::npos,
+          "the lines there was no memory for are counted in the next one");
 }
 
 void testStartup() {
@@ -3043,6 +3094,15 @@ void testPicker(const std::wstring& root) {
     check(pickerHost::pathInStorage(L"D:\\Work\\notes\\a", links) == "Notes/a", "a link's path with a backslash at its end");
     check(pickerHost::pathInStorage(L"C:\\Users\\Someone\\Musical", links).empty(), "a folder beside a link's, its name beginning alike, is in none");
     check(pickerHost::pathInStorage(L"E:\\Other", links).empty(), "a folder in no link is in none");
+    // What Windows' picker of a place to save to is given for the name an app proposes.
+    const auto named = [](const char* proposed) {
+        const pickerHost::SaveName n = pickerHost::saveNameOf(proposed);
+        return narrow(n.stem) + "|" + narrow(n.extension) + "|" + narrow(n.choice);
+    };
+    check(named("notes.json") == "notes|.json|JSON", "a name's extension apart, and what the list of types calls it");
+    check(named("note 1.5.txt") == "note 1.5|.txt|TXT", "the last dot's");
+    check(named("library.tachibk") == "library|.tachibk|TACHIBK", "an app's own type");
+    check(named("README") == "README|.|*" && named("v1.2 final") == "v1.2 final|.|*" && named(".nomedia") == ".nomedia|.|*", "a name with none: any");
     files::write(flags + L"\\pick-folder-Documents~Picked", "");
     r.id = 12;
     r.kind = MEGLER_PICK_FOLDER;
@@ -3148,6 +3208,153 @@ void testGraphics() {
           "the last 16 kept");
     check(!graphics::record(L"", identity, a, true) && !graphics::recordedMesa(L"", identity, a), "no shared folder: nothing written, nothing read");
     for (const wchar_t* file : graphics::mesaFiles) files::remove(gInstall + L"\\" + file);
+}
+
+/// A phone's links as Windows has them (shell/PhoneLinks.h): messages, places and the way to them, the settings' pages; what the log may say of one; and how an
+/// event comes again.
+void testPhoneLinks() {
+    using namespace phoneLinks;
+    printf("a phone's links for Windows (shell/PhoneLinks.h)\n");
+    const auto is = [](const wchar_t* link, const wchar_t* uri, const wchar_t* otherwise = L"", bool phone = true) {
+        const Address a = forWindows(link, phone);
+        const bool good = a.uri == uri && a.otherwise == otherwise;
+        if (!good) printf("  %s: %s, else \"%s\"\n", narrow(link).c_str(), narrow(a.uri).c_str(), narrow(a.otherwise).c_str());
+        check(good, "as Windows has it: " + narrow(link));
+    };
+    is(L"sms:+123,+456?body=hi%20%26%20by", L"ms-chat:?Addresses=%2B123%2C%2B456&Body=hi%20%26%20by");
+    is(L"smsto:%2B7%20999", L"ms-chat:?Addresses=%2B7%20999");
+    is(L"sms:?body=a", L"ms-chat:?Body=a");
+    is(L"SMS:", L"ms-chat:");
+    is(L"tel:+7%20(999)", L"tel:+7%20(999)");
+    is(L"mailto:a@b.example?subject=x", L"mailto:a@b.example?subject=x");
+    is(L"tg:resolve?domain=x", L"tg:resolve?domain=x");
+    is(L"ms-settings:sound", L"ms-settings:sounds");
+    is(L"ms-settings:sound", L"ms-settings:sound", L"", false);
+    is(L"ms-settings:network-wifi", L"ms-settings:network-wifi");
+    is(L"geo:55.75,37.61", L"bingmaps:?cp=55.75~37.61&lvl=16", L"https://www.google.com/maps/@?api=1&map_action=map&center=55.75%2C37.61&zoom=16");
+    is(L"geo:55.75,-37.61;u=35?z=9", L"bingmaps:?cp=55.75~-37.61&lvl=9", L"https://www.google.com/maps/@?api=1&map_action=map&center=55.75%2C-37.61&zoom=9");
+    is(L"geo:0,0?q=55.75,37.61(Red+Square)", L"bingmaps:?cp=55.75~37.61&lvl=16&collection=point.55.75_37.61_Red%20Square", L"https://www.google.com/maps/search/?api=1&query=55.75%2C37.61");
+    is(L"geo:0,0?q=55.75%2C%2037.61&z=12", L"bingmaps:?cp=55.75~37.61&lvl=12&collection=point.55.75_37.61_55.75%2C%2037.61", L"https://www.google.com/maps/search/?api=1&query=55.75%2C37.61");
+    is(L"geo:0,0?q=%D0%9A%D0%B0%D1%84%D0%B5", L"bingmaps:?q=%D0%9A%D0%B0%D1%84%D0%B5", L"https://www.google.com/maps/search/?api=1&query=%D0%9A%D0%B0%D1%84%D0%B5");
+    is(L"geo:55.75,37.61?q=1600 Main St", L"bingmaps:?q=1600%20Main%20St&cp=55.75~37.61", L"https://www.google.com/maps/search/?api=1&query=1600%20Main%20St");
+    is(L"geo:0,0", L"bingmaps:", L"https://www.google.com/maps/");
+    is(L"geo:91,0?z=x", L"bingmaps:", L"https://www.google.com/maps/");
+    is(L"google.navigation:q=55.75,37.61", L"ms-drive-to:?destination.latitude=55.75&destination.longitude=37.61", L"https://www.google.com/maps/dir/?api=1&destination=55.75%2C37.61&travelmode=driving");
+    is(L"google.navigation:q=Main+St,+1&mode=w", L"bingmaps:?rtp=~adr.Main%20St%2C%201&mode=w", L"https://www.google.com/maps/dir/?api=1&destination=Main%20St%2C%201&travelmode=walking");
+    is(L"google.navigation:q=1.5,2.5&mode=w", L"ms-walk-to:?destination.latitude=1.5&destination.longitude=2.5", L"https://www.google.com/maps/dir/?api=1&destination=1.5%2C2.5&travelmode=walking");
+    is(L"nothing at all", L"nothing at all");
+
+    check(said(L"https://user:word@site.example/login?code=1") == L"https://site.example" && said(L"http://site.example?q") == L"http://site.example", "the log: a page's site alone");
+    check(said(L"mailto:a@b.example?subject=x") == L"mailto:" && said(L"ms-chat:?Addresses=1") == L"ms-chat:" && said(L"tel:+7") == L"tel:", "a letter, a message, a number: the scheme alone");
+    check(said(L"ms-settings:network-wifi") == L"ms-settings:network-wifi" && said(L"megler:install?name=x") == L"megler:install", "a page of the settings whole");
+
+    Repeats r;
+    check(repeatsBy(L"FREQ=WEEKLY;BYDAY=MO,WE;COUNT=10", r) && r.unit == Repeats::Weekly && r.days == (2 | 8) && r.times == 10 && r.every == 1, "each Monday and Wednesday, ten times");
+    r = {};
+    check(repeatsBy(L"RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20270131T000000Z;WKST=MO", r) && r.unit == Repeats::Daily && r.every == 2 && r.until == L"20270131" && r.times == 0, "every other day until one");
+    r = {};
+    check(repeatsBy(L"FREQ=YEARLY", r) && r.unit == Repeats::Yearly && repeatsBy(L"FREQ=MONTHLY", r) && r.unit == Repeats::Monthly, "each year, each month");
+    bool refused = true;
+    for (const wchar_t* rule : {L"FREQ=MONTHLY;BYDAY=2TU", L"FREQ=MONTHLY;BYMONTHDAY=3", L"FREQ=HOURLY", L"COUNT=3", L"FREQ=DAILY;COUNT=0", L"FREQ", L"FREQ=YEARLY;BYDAY=MO", L"FREQ=DAILY;UNTIL=soon"}) {
+        Repeats n;
+        if (repeatsBy(rule, n)) {
+            printf("  taken: %s\n", narrow(rule).c_str());
+            refused = false;
+        }
+    }
+    check(refused, "one that Windows' calendar has not, or that is none: refused");
+}
+
+/// Where Windows.Media's player plays (player/PlayerPlace.h): between two answers of its, once an answer is old, and past what it was given; and how long its
+/// request for a sample waits for the mixer's next block.
+void testPlayerPlace() {
+    printf("where Windows' player plays (player/PlayerPlace.h)\n");
+    constexpr int64_t ms = PlayerPlace::millisecond, after = 20 * ms, quiet = 150 * ms;
+    const int64_t t = 5000000 * ms;
+    PlayerPlace p;
+    check(p.now(t) == -1 && p.left(t, 100 * ms) == -1, "it has said nothing: not known");
+    check(p.waitUntil(t, 0, 0, after, quiet) == t + after, "nor has the mixer given a block: 20 ms, then silence");
+    check(p.waitUntil(t, 0, t - 10 * ms, after, quiet) == t + 140 * ms && p.waitUntil(t, 0, t - 400 * ms, after, quiet) == t + after,
+          "a mixer at work is waited for until 150 ms after its last block; one that has stopped is not");
+    p.said(1000 * ms, t);
+    check(p.now(t) == 1000 * ms && p.now(t + 250 * ms) == 1250 * ms, "between two answers it goes on as time does");
+    check(p.left(t + 250 * ms, 1330 * ms) == 80 * ms && p.left(t + 400 * ms, 1330 * ms) == -1, "what it has left to play; past that it has run dry");
+    check(p.now(t + 3001 * ms) == -1 && p.now(t - 1) == -1, "an answer three seconds old says nothing");
+    check(p.waitUntil(t, 1330 * ms, t - 100 * ms, after, quiet) == t + 210 * ms, "330 ms still to play: the mixer is waited for until 120 of them are left");
+    check(p.waitUntil(t, 1140 * ms, t - 100 * ms, after, quiet) == t + 50 * ms, "140 ms to play: as before, until 150 ms after its last block");
+    check(p.waitUntil(t, 3000 * ms, t - 10000 * ms, after, quiet) == t + 1880 * ms, "a phone's deep buffer, its screen off: two seconds to play, no silence meanwhile");
+    check(p.waitUntil(t, 3000 * ms, 0, after, quiet) == t + after, "no block yet at all: silence");
+    p.unknown();
+    check(p.now(t) == -1 && p.waitUntil(t, 1330 * ms, t - 100 * ms, after, quiet) == t + 50 * ms, "it stands: not known");
+    p.said(-1, t);
+    check(p.now(t) == -1, "a place before the stream's start is none");
+}
+
+/// An app's sound through Windows.Media's player (player/AudioHost.cpp), a thread of the test's giving it silence as the core's mixer gives it an app's sound: ten
+/// milliseconds at a time, each asked for when it is heard. It keeps Windows' pace; what a block takes to be heard is known, and never waited for; and where the mixer
+/// stands for longer than its 50 ms ahead, less than the player holds, no silence is put into the sound for it.
+void testPlayerSound() {
+    printf("an app's sound through Windows.Media's player (player/AudioHost.cpp)\n");
+    winrt::hstring output;
+    try {
+        output = winrt::Windows::Media::Devices::MediaDevice::GetDefaultAudioRenderId(winrt::Windows::Media::Devices::AudioDeviceRole::Default);
+    } catch (winrt::hresult_error const&) {
+    }
+    if (output.empty()) {
+        printf("  left out: this PC has no sound output\n");
+        return;
+    }
+    auto host = std::make_unique<AudioHost>();
+    host->setMedia(true);
+    host->mediaSession(true, false);
+    const megler_audio_host audio = host->callbacks();
+    check(audio.open(audio.user, 44100), "opened");
+    std::atomic<bool> quit{false};
+    std::atomic<unsigned> blocks{0};
+    std::atomic<int> stand{0}, delay{-1}, slowest{0};
+    std::thread mixer([&] {
+        const std::vector<int16_t> quiet(882, 0);
+        while (!quit) {
+            if (const int ms = stand.exchange(0)) Sleep(DWORD(ms));
+            audio.write(audio.user, quiet.data(), 441);
+            ++blocks;
+            const auto from = std::chrono::steady_clock::now();
+            delay = audio.delay(audio.user);
+            slowest = std::max(slowest.load(), int(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from).count()));
+        }
+    });
+    // (The player is made on a thread of the output's own, a second or two the first time.)
+    const auto playing = [&] { return host->describe().find("Windows.Media's player is playing") == 0; };
+    for (int i = 0; i < 200 && !(playing() && delay > 0); i++) Sleep(50);
+    check(playing() && delay > 0, "the player plays, and when a block is heard is known: " + host->describe());
+    Sleep(500);
+    const auto rate = [&](int ms) {
+        const unsigned from = blocks;
+        const auto began = std::chrono::steady_clock::now();
+        Sleep(DWORD(ms));
+        return double(blocks - from) / std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    };
+    slowest = 0;
+    const double steady = rate(2500);
+    check(steady > 95 && steady < 106, format("%.1f blocks a second taken of the 100 there are", steady));
+    check(delay > 0 && delay < 1500000, format("a block is heard %d ms after it is given", delay.load() / 1000));
+    // What was given in silence for want of blocks is said by the log's line of counts: up to here, and after the mixer has stood.
+    const auto silences = [&] {
+        const std::string said = host->describe();
+        const size_t at = said.find("samples of silence");
+        size_t from = said.rfind(' ', at == std::string::npos ? 0 : at - 2);
+        return at == std::string::npos || from == std::string::npos ? -1 : atoi(said.c_str() + from + 1);
+    };
+    const int silent = silences();
+    stand = 130;
+    const double after = rate(2000);
+    check(silent >= 0 && silences() == silent, format("the mixer stood for 130 ms: %d samples of silence for it (%d before)", silences() - silent, silent));
+    check(after > 90 && after < 106, format("and is back at its pace: %.1f blocks a second with that in them", after));
+    check(slowest < 20000, format("the longest it waited to be told when a block is heard: %.1f ms", slowest / 1000.0));
+    quit = true;
+    mixer.join();
+    host->end();
+    host.reset();
 }
 
 /// The screen saver (shell/ScreenSaver.h): its delay as Megler's Settings keep it, the clock of the time without input that
@@ -3779,6 +3986,9 @@ int wmain(int argc, wchar_t** argv) {
     testPicker(root);
     testGraphics();
     testScreenSaver();
+    testPhoneLinks();
+    testPlayerPlace();
+    testPlayerSound();
     testAfterUpdate();
     testExtendedExecution();
     testWindowsVolume();

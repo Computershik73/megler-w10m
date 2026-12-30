@@ -15,12 +15,14 @@
 #include <icodecapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace megler::app {
@@ -104,6 +106,7 @@ struct Encoder {
     DWORD in = 0, out = 0, outBytes = 0;
     int wants = 0;          // pictures an asynchronous one has asked for
     bool ended = false;     // it has said that nothing more comes
+    std::atomic<bool> left{false}; // it was not made in time, and nobody waits for it any more
     std::vector<uint8_t> sets; // the parameter sets, as its output type has them
     uint64_t pictures = 0, units = 0, bytes = 0, busyNs = 0;
 
@@ -335,12 +338,23 @@ struct Encoder {
         else outputs();
     }
 
+    /**
+     * Shut down, and only then let go of. One that works beside the program is let go of a second later: a callback of its own work queue may be under way, which nothing of ours can
+     * wait for, and NVIDIA's holds nothing of the encoder meanwhile. It was gone under the callback, which entered a lock that was deleted, and the program ended
+     * (nvEncMFTH264x.dll and nvEncMFThevcx.dll, one of some dozen encoders closed after a few pictures). Once shut down, such a callback finds so and leaves.
+     */
     void close() {
         if (transform) transform->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
         api = nullptr;
         events = nullptr;
-        transform = nullptr;
         if (activate) activate->ShutdownObject();
+        if (async && transform) {
+            std::thread([held = std::move(transform)]() mutable {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                held = nullptr;
+            }).detach();
+        }
+        transform = nullptr;
         activate = nullptr;
     }
 };
@@ -368,7 +382,9 @@ bool limitsThunk(void*, int kind, megler_codec_limits* out) {
     return asked[kind] > 0;
 }
 
-void* openThunk(void*, int kind, const megler_codec_want* asked) {
+/// An encoder that takes it, the first of them that Windows lists; none of the names in `stuck`. One that does not come back from being
+/// made has its name put there.
+void* openPastStuck(int kind, const megler_codec_want* asked, std::vector<std::string>& stuck) {
     auto encoder = std::make_unique<Encoder>();
     Encoder* e = encoder.get();
     e->kind = kind;
@@ -376,8 +392,9 @@ void* openThunk(void*, int kind, const megler_codec_want* asked) {
     e->want.rate = std::clamp(e->want.rate, 1, 240);
     e->want.bits = std::max(e->want.bits, 16000);
     auto ok = std::make_shared<bool>(false);
-    const bool ran = e->worker->run([e, ok] {
+    const bool ran = e->worker->run([e, ok, stuck] {
         for (Found& f : encodersFor(e->kind)) {
+            if (std::find(stuck.begin(), stuck.end(), f.name) != stuck.end()) continue;
             e->name = f.name;
             e->chip = f.chip;
             e->failed = e->said = false;
@@ -393,13 +410,30 @@ void* openThunk(void*, int kind, const megler_codec_want* asked) {
         shellLog::write(*ok ? format("encoder: %s by %s%s, %dx%d, %d pictures and %d kbit a second, a key picture every %d", kindName(e->kind), e->name.c_str(), e->async ? " (beside the program)" : "",
                                      e->want.width, e->want.height, e->want.rate, e->want.bits / 1000, e->want.key_every)
                             : format("encoder: none for %s of %dx%d", kindName(e->kind), e->want.width, e->want.height));
+        if (*ok && e->left) {
+            shellLog::write(format("encoder: %s (%s) is closed again: it was no longer waited for", kindName(e->kind), e->name.c_str()));
+            e->close();
+        }
     });
     if (!ran) {
         shellLog::write(format("encoder: %s (%s) did not return from being made", kindName(kind), e->name.c_str()));
+        stuck.push_back(e->name);
+        e->left = true;
         encoder.release(); // left to its worker's thread, which may yet come back to it
         return nullptr;
     }
     return *ok ? encoder.release() : nullptr;
+}
+
+/// (A graphics driver may not come back: NVIDIA's HEVC encoder did not within the eight seconds, once, with other tests beside it. The next
+/// encoder is asked then -- another chip's, or Windows' in software --, on a thread of its own; an app that records a film had none.)
+void* openThunk(void*, int kind, const megler_codec_want* asked) {
+    std::vector<std::string> stuck;
+    for (;;) {
+        const size_t before = stuck.size();
+        void* const encoder = openPastStuck(kind, asked, stuck);
+        if (encoder || stuck.size() == before || stuck.size() >= 2) return encoder;
+    }
 }
 
 bool encodeThunk(void*, void* encoder, const megler_codec_picture* p, bool key) {

@@ -224,7 +224,11 @@ public final class MediaStore {
     public static boolean getRequireOriginal(android.net.Uri p0) { return p0.getBooleanQueryParameter(PARAM_REQUIRE_ORIGINAL, false); }
     public static java.lang.String getVersion(android.content.Context p0) { return megler.MediaProvider.INSTANCE.version(); }
     public static java.lang.String getVersion(android.content.Context p0, java.lang.String p1) { return megler.MediaProvider.INSTANCE.version(); }
-    public static java.lang.String getVolumeName(android.net.Uri p0) { java.util.List<String> s = p0.getPathSegments(); return s.isEmpty() ? VOLUME_EXTERNAL : s.get(0); }
+    public static java.lang.String getVolumeName(android.net.Uri p0) {
+        java.util.List<String> s = p0.getPathSegments();
+        if (!AUTHORITY.equals(p0.getAuthority()) || s.isEmpty()) throw new IllegalArgumentException("Missing volume name: " + p0);
+        return s.get(0);
+    }
     public static java.lang.String getVolumeName(java.io.File p0) {
         if (megler.MediaProvider.relativePath(megler.MediaProvider.canonical(p0.getPath()) + "/") != null) return VOLUME_EXTERNAL_PRIMARY;
         throw new IllegalStateException("Unknown volume at " + p0);
@@ -270,7 +274,31 @@ public final class MediaStore {
     public static final class Audio {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public Audio() {}
-        public static java.lang.String keyFor(java.lang.String p0) { return null; }
+        private static final java.util.regex.Pattern TRIM_BEFORE = java.util.regex.Pattern.compile("(?i)(^(the|an|a) |,\\s*(the|an|a)$|[^\\w\\s]|^\\s+|\\s+$)");
+        private static java.text.Collator sKeys;
+        /** What a name is sorted and told apart by, as Android 14 makes it: no article before or after it, no marks, small and capital letters and their accents alike. */
+        public static java.lang.String keyFor(java.lang.String name) {
+            if (name == null || name.isEmpty()) return "";
+            if (UNKNOWN_STRING.equals(name)) return "01";
+            final boolean first = name.startsWith("\001");
+            name = TRIM_BEFORE.matcher(name).replaceAll("");
+            if (name.isEmpty()) return "";
+            final byte[] key;
+            synchronized (TRIM_BEFORE) {
+                if (sKeys == null) {
+                    sKeys = java.text.Collator.getInstance(java.util.Locale.ROOT);
+                    sKeys.setStrength(java.text.Collator.PRIMARY);
+                }
+                key = sKeys.getCollationKey(name).toByteArray();
+            }
+            /* (In hexadecimal, the noughts at its ends left.) */
+            int from = 0, to = key.length;
+            while (from < to && key[from] == 0) from++;
+            while (to > from && key[to - 1] == 0) to--;
+            final StringBuilder b = new StringBuilder(first ? "01" : "");
+            for (int i = from; i < to; i++) b.append(Character.forDigit(key[i] >> 4 & 15, 16)).append(Character.forDigit(key[i] & 15, 16));
+            return b.toString();
+        }
         public interface AlbumColumns {
             java.lang.String ALBUM = "album";
             java.lang.String ALBUM_ART = "album_art";
@@ -352,7 +380,7 @@ public final class MediaStore {
             public static final android.net.Uri INTERNAL_CONTENT_URI = getContentUri("internal");
             public Genres() {}
             public static android.net.Uri getContentUri(java.lang.String p0) { return android.net.Uri.parse("content://media/" + p0 + "/audio/genres"); }
-            public static android.net.Uri getContentUriForAudioId(java.lang.String p0, int p1) { return null; }
+            public static android.net.Uri getContentUriForAudioId(java.lang.String p0, int p1) { return android.net.Uri.parse("content://media/" + p0 + "/audio/media/" + p1 + "/genres"); }
             public static final class Members implements android.provider.MediaStore.Audio.AudioColumns {
                 private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
                 public static final java.lang.String AUDIO_ID = "audio_id";
@@ -399,7 +427,11 @@ public final class MediaStore {
                 public static final java.lang.String _ID = "_id";
                 public Members() {}
                 public static android.net.Uri getContentUri(java.lang.String p0, long p1) { return android.net.Uri.parse("content://media/" + p0 + "/audio/playlists/" + p1 + "/members"); }
-                public static boolean moveItem(android.content.ContentResolver p0, long p1, int p2, int p3) { return false; }
+                public static boolean moveItem(android.content.ContentResolver res, long playlistId, int from, int to) {
+                    android.content.ContentValues values = new android.content.ContentValues();
+                    values.put(PLAY_ORDER, to);
+                    return res.update(android.net.Uri.parse(getContentUri("external", playlistId) + "/" + from + "?move=true"), values, null, null) != 0;
+                }
             }
         }
         public interface PlaylistsColumns extends android.provider.MediaStore.MediaColumns {

@@ -123,6 +123,7 @@
 #define G_MSG_DONTWAIT 0x40
 #define G_MSG_WAITALL 0x100
 #define G_MSG_ERRQUEUE 0x2000
+#define G_MSG_NOSIGNAL 0x4000
 
 #define G_POLLIN 1
 #define G_POLLOUT 4
@@ -196,7 +197,7 @@ typedef struct gsock {
     bool shut_rd, shut_wr;
     u64 rcvtimeo, sndtimeo;            /* SO_RCVTIMEO, SO_SNDTIMEO in ns; 0: none */
     int keepidle, keepintvl, keepcnt;  /* what was set where the host has no such option, to be said back */
-    int rcvbuf, sndbuf;                /* AF_UNIX: what was asked, said back */
+    int rcvbuf, sndbuf;                /* AF_UNIX: the sizes set, as Linux keeps them (local_buffer); 0: none was */
     bool first, first_own;             /* the app's first connection, its outcome not yet said (first_connection_ended) */
     bool traced;                       /* a connection the flag trace-net is to say the outcome of */
     char trace_to[56];
@@ -227,6 +228,8 @@ typedef struct gsock {
     u64 put_at, taken_at;              /* what was ever put into the ring and taken from it: a stream's bytes, the others' messages */
     gpass *passes, *passes_tail;       /* descriptors sent with what is to be read, in the order sent (SCM_RIGHTS) */
     char *name;                        /* the name it is bound to: sun_path's bytes, an abstract one beginning with a NUL */
+    char *key;                         /* ... and what it is found by (local_key) */
+    u32 keylen;
     u32 namelen;
     char *to;                          /* a datagram socket connected to a name: that name */
     u32 tolen;
@@ -728,7 +731,22 @@ static void give_local_name(const char *name, u32 namelen, void *out, u32 *len)
 
 static gsock *g_bound;                 /* sockets bound to a name */
 
-static u32 local_room(const gsock *p) { return p->rcount >= LOCAL_ROOM ? 0 : LOCAL_ROOM - p->rcount; }
+/*
+ * How much `s` may still send to `p`: what of it has not been read counts, as Linux charges a message in flight to its sender's SO_SNDBUF. No more than
+ * LOCAL_ROOM whatever was set.
+ */
+static u32 local_room(const gsock *s, const gsock *p)
+{
+    u32 most = s->sndbuf && (u32)s->sndbuf < LOCAL_ROOM ? (u32)s->sndbuf : LOCAL_ROOM;
+    return p->rcount >= most ? 0 : most - p->rcount;
+}
+
+/* A buffer's size as Linux keeps the one asked for: net.core.[rw]mem_max at most, doubled for its own accounts, and not less than `least` (sock_setsockopt). */
+static int local_buffer(int asked, int least)
+{
+    int n = 2 * (int)((u32)asked < LOCAL_ROOM ? (u32)asked : LOCAL_ROOM);
+    return n > least ? n : least;
+}
 
 static void ring_put(gsock *s, const u8 *p, u32 n)
 {
@@ -809,12 +827,37 @@ static gpass *pass_take(gsock *s)
     return q;
 }
 
-static gsock *find_bound(const char *name, u32 namelen)
+/*
+ * What a bound socket is found by: an abstract name's own bytes, or the file a path names, by its one name, so that "sock" in the current folder and
+ * the whole path are one socket. malloc'd.
+ */
+static char *local_key(const char *name, u32 namelen, u32 *keylen)
+{
+    char *k = (char *)mg_alloc(namelen + 1), *g;
+    memcpy(k, name, namelen);
+    k[namelen] = 0;
+    *keylen = namelen;
+    if (!namelen || !name[0]) return k;
+    g = mg_fs_one_name(k);
+    free(k);
+    *keylen = (u32)strlen(g);
+    return g;
+}
+
+/* The newest bound to it: one whose path was unlinked and bound again is found by nobody. */
+static gsock *find_bound(const char *key, u32 keylen)
 {
     gsock *b;
     for (b = g_bound; b; b = b->next_bound)
-        if (b->namelen == namelen && !memcmp(b->name, name, namelen)) return b;
+        if (b->keylen == keylen && !memcmp(b->key, key, keylen)) return b;
     return NULL;
+}
+
+/* A path a socket is asked for by: 0 where a socket's node is there, ECONNREFUSED where something else is, ENOENT (or why else) where nothing. */
+static int local_path_refused(const char *key)
+{
+    const int at = key[0] ? mg_fs_socket_at(key) : 1;
+    return at > 0 ? 0 : at == 0 ? GE_CONNREFUSED : *mg_errno_ptr();
 }
 
 /* Under the lock: what poll says of one of the app's own sockets. */
@@ -826,7 +869,7 @@ static int local_poll(const gsock *s)
     if ((s->type == G_SOCK_STREAM ? s->rcount : s->mcount) || s->peer_done || s->shut_rd) r |= G_POLLIN | G_POLLRDNORM;
     if (s->peer_done || s->shut_rd) r |= G_POLLRDHUP;
     /* (Writable also where writing fails at once: unconnected, shut down, the other end gone.) */
-    if (!s->peer || s->shut_wr || local_room(s->peer) > 0) r |= G_POLLOUT | G_POLLWRNORM;
+    if (!s->peer || s->shut_wr || local_room(s, s->peer) > 0) r |= G_POLLOUT | G_POLLWRNORM;
     if (s->peer_closed || (s->shut_rd && s->shut_wr) || (connected_kind && s->state == S_FRESH)) r |= G_POLLHUP;
     return r;
 }
@@ -853,7 +896,15 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
     u32 done = 0;
     int e = 0;
     bool msg = s->type != G_SOCK_STREAM;
+    char *key = NULL;
     if (flags & G_MSG_DONTWAIT) nonblock = true;
+    if (to) {
+        to = key = local_key(to, tolen, &tolen);
+        if (s->type == G_SOCK_DGRAM && (e = local_path_refused(key)) != 0) {
+            free(key);
+            return fail(e);
+        }
+    }
     mg_fd_lock();
     for (;;) {
         gsock *p;
@@ -871,7 +922,7 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
         }
         p = to ? find_bound(to, tolen) : s->peer;
         if (to && (!p || p->type != G_SOCK_DGRAM)) {
-            e = to[0] ? GE_NOENT : GE_CONNREFUSED;
+            e = GE_CONNREFUSED;
             break;
         }
         if (!p) {
@@ -887,7 +938,7 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
                 e = GE_MSGSIZE;
                 break;
             }
-            if (local_room(p) >= n || !p->rcount) {
+            if (local_room(s, p) >= n || !p->rcount) {
                 pass_attach(p, pass);
                 msg_put(p, buf, n);
                 done = n;
@@ -895,7 +946,7 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
                 break;
             }
         } else {
-            u32 room = local_room(p), take = n - done < room ? n - done : room;
+            u32 room = local_room(s, p), take = n - done < room ? n - done : room;
             if (take) {
                 if (!done) pass_attach(p, pass);
                 ring_put(p, buf + done, take);
@@ -915,6 +966,7 @@ static i32 local_send(gsock *s, const u8 *buf, u32 n, int flags, const char *to,
         }
     }
     mg_fd_unlock();
+    free(key);
     return e ? fail(e) : (i32)done;
 }
 
@@ -1041,6 +1093,7 @@ static void local_close(gsock *s)
     free(s->rbuf);
     free(s->msgs);
     free(s->name);
+    free(s->key);
     free(s->to);
 }
 
@@ -1065,10 +1118,23 @@ static int local_name_of(const void *sa, u32 len, const char **name, u32 *namele
 static int local_bind(gsock *s, const void *sa, u32 len)
 {
     const char *name;
-    u32 namelen;
-    char made[6];
+    u32 namelen, keylen = 0;
+    char made[6], *key = NULL;
     int e = local_name_of(sa, len, &name, &namelen);
     if (e) return e;
+    /*
+     * A path has a node made at it, a file that says it is a socket's (mg_fs_socket_make), as Linux makes one: stat and a listing see it, chmod and
+     * unlink have something to act on, a second bind finds it in use, and it stays when the socket has gone. (There was none, and a program that
+     * set its socket's mode after the bind, or looked whether it was there, was told that it was not.)
+     */
+    if (namelen && name[0]) {
+        if (s->name) return GE_INVAL;
+        key = local_key(name, namelen, &keylen);
+        if ((e = mg_fs_socket_make(key)) != 0) {
+            free(key);
+            return e;
+        }
+    }
     mg_fd_lock();
     if (s->name) {
         e = GE_INVAL;
@@ -1083,9 +1149,14 @@ static int local_bind(gsock *s, const void *sa, u32 len)
             name = made;
             namelen = 6;
         }
-        if (find_bound(name, namelen)) {
-            e = GE_ADDRINUSE;
-        } else {
+        if (!key) {
+            key = local_key(name, namelen, &keylen);
+            if (find_bound(key, keylen)) e = GE_ADDRINUSE;
+        }
+        if (!e) {
+            s->key = key;
+            s->keylen = keylen;
+            key = NULL;
             s->name = (char *)mg_alloc(namelen + 1);
             memcpy(s->name, name, namelen);
             s->namelen = namelen;
@@ -1094,35 +1165,43 @@ static int local_bind(gsock *s, const void *sa, u32 len)
         }
     }
     mg_fd_unlock();
+    free(key);
     return e;
 }
 
 static int local_connect(gsock *s, const void *sa, u32 len, bool nonblock)
 {
     const char *name;
-    u32 namelen;
+    char *key;
+    u32 namelen, keylen;
     u64 deadline = deadline_of(s->sndtimeo);
     int e = local_name_of(sa, len, &name, &namelen);
     if (e) return e;
+    key = local_key(name, namelen, &keylen);
+    if ((e = local_path_refused(key)) != 0) {
+        free(key);
+        return e;
+    }
     mg_fd_lock();
     if (s->type == G_SOCK_DGRAM) {
         /* A datagram socket is only given a default destination. */
-        gsock *b = find_bound(name, namelen);
-        if (!b || b->type != G_SOCK_DGRAM) e = name[0] ? GE_NOENT : GE_CONNREFUSED;
+        gsock *b = find_bound(key, keylen);
+        if (!b || b->type != G_SOCK_DGRAM) e = GE_CONNREFUSED;
         else {
             free(s->to);
-            s->to = (char *)mg_alloc(namelen + 1);
-            memcpy(s->to, name, namelen);
-            s->tolen = namelen;
+            s->to = key;
+            s->tolen = keylen;
+            key = NULL;
         }
         mg_fd_unlock();
+        free(key);
         return e;
     }
     for (;;) {
-        gsock *l = find_bound(name, namelen), *q;
+        gsock *l = find_bound(key, keylen), *q;
         if (s->state == S_CONNECTED) e = GE_ISCONN;
         else if (s->state == S_LISTENING) e = GE_INVAL;
-        else if (!l) e = name[0] ? GE_NOENT : GE_CONNREFUSED;
+        else if (!l) e = GE_CONNREFUSED;
         else if (l->type != s->type) e = GE_PROTOTYPE;
         else if (l->state != S_LISTENING) e = GE_CONNREFUSED;
         if (e) break;
@@ -1151,6 +1230,7 @@ static int local_connect(gsock *s, const void *sa, u32 len, bool nonblock)
         if ((e = local_wait(l, deadline, s->sndtimeo)) != 0) break;
     }
     mg_fd_unlock();
+    free(key);
     return e;
 }
 
@@ -1343,7 +1423,7 @@ static i32 host_recv(gsock *s, u8 *buf, u32 n, int flags, mg_sockaddr *from, int
 {
     u64 deadline = deadline_of(s->rcvtimeo);
     u32 done = 0;
-    bool stream = s->type == G_SOCK_STREAM, all = (flags & G_MSG_WAITALL) && stream && !(flags & G_MSG_PEEK);
+    bool stream = s->type == G_SOCK_STREAM, all = (flags & G_MSG_WAITALL) && stream && !(flags & G_MSG_PEEK), bound = false;
     if (flags & G_MSG_DONTWAIT) nonblock = true;
     settle(s, "a receive");
     for (;;) {
@@ -1352,6 +1432,18 @@ static i32 host_recv(gsock *s, u8 *buf, u32 n, int flags, mg_sockaddr *from, int
         if (!(flags & G_MSG_PEEK)) traffic(0, r);
         /* (A datagram socket's peer refused what it was sent: Linux says ECONNREFUSED, Windows WSAECONNRESET.) */
         if (r < 0 && !stream && err == MG_NE_CONNRESET) err = MG_NE_CONNREFUSED;
+        /*
+         * A socket with no address yet: Windows refuses to receive on one (WSAEINVAL). Linux says a stream is not connected, and waits for a
+         * datagram, which can come to nobody: the socket is given an address of its own here, as its first send would give it one.
+         */
+        if (r < 0 && err == MG_NE_INVAL && stream && s->state != S_CONNECTED) err = MG_NE_NOTCONN;
+        if (r < 0 && err == MG_NE_INVAL && !stream && !bound) {
+            mg_sockaddr any;
+            memset(&any, 0, sizeof(any));
+            any.family = s->family == G_AF_INET6 ? MG_AF_INET6 : MG_AF_INET;
+            bound = true;
+            if (mg_sock_bind(s->host, &any, &err)) continue;
+        }
         if (r >= 0) {
             if (!stream || r == 0) return (i32)(done + (u32)r);
             done += (u32)r;
@@ -1672,6 +1764,68 @@ static gssize g_recvmsg(int fd, g_msghdr *m, int flags)
     return r;
 }
 
+/* -errno for a call that failed. */
+static i32 or_errno(i32 r) { return r >= 0 ? r : -(*mg_errno_ptr() ? *mg_errno_ptr() : GE_INVAL); }
+
+i32 mg_net_send_fds(int fd, const void *buf, u32 n, const int *fds, int count)
+{
+    g_iovec v;
+    g_msghdr m;
+    u8 *control = NULL;
+    i32 r;
+    memset(&m, 0, sizeof(m));
+    v.base = (void *)buf;
+    v.len = n;
+    m.iov = &v;
+    m.iovlen = 1;
+    if (count > 0) {
+        size_t len = G_CMSG_HDR + (size_t)count * sizeof(int);
+        g_cmsghdr *c;
+        if (count > G_SCM_MAX_FD) return -GE_INVAL;
+        control = (u8 *)mg_alloc(G_CMSG_ALIGN(len));
+        c = (g_cmsghdr *)control;
+        c->len = len;
+        c->level = G_SOL_SOCKET;
+        c->type = G_SCM_RIGHTS;
+        memcpy(control + G_CMSG_HDR, fds, (size_t)count * sizeof(int));
+        m.control = control;
+        m.controllen = G_CMSG_ALIGN(len);
+    }
+    do r = (i32)g_sendmsg(fd, &m, G_MSG_NOSIGNAL);
+    while (r < 0 && *mg_errno_ptr() == GE_INTR);
+    r = or_errno(r);
+    free(control);
+    return r;
+}
+
+i32 mg_net_recv_fds(int fd, void *buf, u32 n, int *fds, int most, int *count)
+{
+    const size_t room = G_CMSG_ALIGN(G_CMSG_HDR + (size_t)most * sizeof(int));
+    u8 *control = (u8 *)mg_alloc(room);
+    g_iovec v;
+    g_msghdr m;
+    i32 r;
+    *count = 0;
+    v.base = buf;
+    v.len = n;
+    do {
+        memset(&m, 0, sizeof(m));
+        m.iov = &v;
+        m.iovlen = 1;
+        m.control = control;
+        m.controllen = room;
+        r = (i32)g_recvmsg(fd, &m, G_MSG_NOSIGNAL | G_MSG_CMSG_CLOEXEC);
+    } while (r < 0 && *mg_errno_ptr() == GE_INTR);
+    r = or_errno(r);
+    if (r >= 0 && m.controllen >= G_CMSG_HDR) {
+        const g_cmsghdr *c = (const g_cmsghdr *)control;
+        *count = (int)((c->len - G_CMSG_HDR) / sizeof(int));
+        memcpy(fds, control + G_CMSG_HDR, (size_t)*count * sizeof(int));
+    }
+    free(control);
+    return r;
+}
+
 /* Several messages: one after another until one is not taken. */
 static int g_sendmmsg(int fd, g_mmsghdr *v, unsigned count, int flags)
 {
@@ -1809,7 +1963,7 @@ static int g_listen(int fd, int backlog)
         }
         mg_fd_unlock();
     } else if (!mg_sock_listen(s->host, backlog, &err)) {
-        e = gerr(err);
+        e = err == MG_NE_ISCONN ? GE_INVAL : gerr(err);        /* (Linux's word for a connected one) */
     } else {
         s->state = S_LISTENING;
     }
@@ -1823,6 +1977,7 @@ static int g_accept4(int fd, void *addr, u32 *addrlen, int flags)
     gsock *n = NULL;
     HOLD_OR_FAIL(fd, s, held, nonblock, -1)
     if (flags & ~(G_SOCK_NONBLOCK | G_SOCK_CLOEXEC)) e = GE_INVAL;
+    else if (s->type == G_SOCK_DGRAM || s->type == G_SOCK_RAW) e = GE_OPNOTSUPP;
     else if (s->state != S_LISTENING) e = GE_INVAL;
     else if (!s->host) {
         u64 deadline = deadline_of(s->rcvtimeo);
@@ -2142,13 +2297,13 @@ static int setsockopt_held(gsock *s, int level, int name, const void *val, u32 l
         case G_SO_DONTROUTE: return local ? 0 : set_host(s, MG_SO_DONTROUTE, v != 0, "SO_DONTROUTE");
         case G_SO_RCVBUF: case G_SO_RCVBUFFORCE:
             if (local) {
-                s->rcvbuf = v;
+                s->rcvbuf = local_buffer(v, 2304);
                 return 0;
             }
             return set_host(s, MG_SO_RCVBUF, v, "SO_RCVBUF");
         case G_SO_SNDBUF: case G_SO_SNDBUFFORCE:
             if (local) {
-                s->sndbuf = v;
+                s->sndbuf = local_buffer(v, 4608);
                 return 0;
             }
             return set_host(s, MG_SO_SNDBUF, v, "SO_SNDBUF");

@@ -124,7 +124,7 @@ public final class ArchiveInfo {
                         ProviderInfo r = new ProviderInfo();
                         component = r;
                         String both = p.getAttributeValue(NS, "permission");
-                        r.authority = p.getAttributeValue(NS, "authorities");
+                        r.authority = authorities(p, path);
                         r.readPermission = p.getAttributeValue(NS, "readPermission");
                         r.writePermission = p.getAttributeValue(NS, "writePermission");
                         if (r.readPermission == null) r.readPermission = both;
@@ -180,6 +180,13 @@ public final class ArchiveInfo {
         i.icon = resource(p, "icon");
         i.logo = resource(p, "logo");
         i.banner = resource(p, "banner");
+    }
+
+    /** A provider's authorities, of the APK at `path`: a string of its resources is read there, as Android reads it with the manifest. */
+    public static String authorities(XmlBlock.Parser p, String path) {
+        final int named = resource(p, "authorities");
+        final String text = named == 0 ? null : Native.apkText(path, named);
+        return text != null ? text : p.getAttributeValue(NS, "authorities");
     }
 
     private static int resource(XmlBlock.Parser p, String name) {

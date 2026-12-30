@@ -229,7 +229,7 @@ typedef struct cst {
 
 typedef struct childst {
     int kind;                           /* 0 none, 1 image, 2 program */
-    u32 *px;
+    u32 *px;                            /* its pixels, shared by the copies of the program (px_new) */
     int w, h;
     u32 id, version;
     int tx, ty;
@@ -238,6 +238,12 @@ typedef struct childst {
     float inv[6];
     mg_agsl *sh;
 } childst;
+
+/* A program's code as its copies share it: how many have it, and how long a pixel takes it (mg_agsl_cost). */
+typedef struct acode {
+    i32 sharers;
+    float ns_pixel;
+} acode;
 
 struct mg_agsl {
     ablock *ar;
@@ -258,6 +264,8 @@ struct mg_agsl {
     u64 serial;
     float *mem;
     bool busy, aborted, uses_deriv;
+    acode *code;                        /* what the copies of a program (mg_agsl_copy) have in common */
+    bool copied;                        /* a copy: its uniforms' values and its input programs are its own */
 };
 
 /* ------------------------------------------------------------------ tokens */
@@ -1946,6 +1954,27 @@ static bool compile(P *p, const char *src)
     return true;
 }
 
+/*
+ * An input's pixels, with a count of who has them before the first: a program and its copies share them. The counts are
+ * changed by the thread that sets a shader up, by the one that draws and by the collector's.
+ */
+#define PX_HEAD 16
+
+static u32 *px_new(size_t bytes)
+{
+    u8 *p = (u8 *)malloc(PX_HEAD + bytes);
+    if (!p) return NULL;
+    *(i32 *)(void *)p = 1;
+    return (u32 *)(void *)(p + PX_HEAD);
+}
+
+static i32 *px_count(u32 *px) { return (i32 *)(void *)((u8 *)px - PX_HEAD); }
+
+static void px_free(u32 *px)
+{
+    if (px && mg_atomic_add(px_count(px), -1) == 0) free((u8 *)px - PX_HEAD);
+}
+
 mg_agsl *mg_agsl_new(const char *src, char *err, size_t cap)
 {
     P *p;
@@ -1955,8 +1984,10 @@ mg_agsl *mg_agsl_new(const char *src, char *err, size_t cap)
     if (!src) return NULL;
     p = (P *)calloc(1, sizeof(P));
     s = (mg_agsl *)calloc(1, sizeof(mg_agsl));
-    if (!p || !s) {
+    if (s) s->code = (acode *)calloc(1, sizeof(acode));
+    if (!p || !s || !s->code) {
         free(p);
+        if (s) free(s->code);
         free(s);
         if (err && cap) snprintf(err, cap, "no memory");
         return NULL;
@@ -1971,19 +2002,56 @@ mg_agsl *mg_agsl_new(const char *src, char *err, size_t cap)
     free(p);
     if (!ok) {
         afree(s->ar);
+        free(s->code);
         free(s);
         return NULL;
     }
+    s->code->sharers = 1;
     return s;
 }
+
+static mg_agsl *copy_of(const mg_agsl *s, int depth)
+{
+    mg_agsl *n;
+    int i;
+    if (!s || depth > MAX_DEPTH) return NULL;
+    n = (mg_agsl *)calloc(1, sizeof(mg_agsl));
+    if (!n) return NULL;
+    *n = *s;
+    n->mem = NULL;
+    n->busy = n->aborted = false;
+    n->copied = true;
+    n->uval = (float *)malloc(sizeof(float) * (size_t)(s->nuval ? s->nuval : 1));
+    if (n->uval && s->nuval) memcpy(n->uval, s->uval, sizeof(float) * (size_t)s->nuval);
+    mg_atomic_add(&n->code->sharers, 1);
+    for (i = 0; i < n->nchild; i++) {
+        childst *c = &n->ch[i];
+        if (c->px) mg_atomic_add(px_count(c->px), 1);
+        if (c->kind != 2) continue;
+        c->sh = copy_of(s->ch[i].sh, depth + 1);
+        if (!c->sh) c->kind = 0;
+    }
+    if (n->uval) return n;
+    mg_agsl_free(n);
+    return NULL;
+}
+
+mg_agsl *mg_agsl_copy(const mg_agsl *s) { return copy_of(s, 0); }
 
 void mg_agsl_free(mg_agsl *s)
 {
     int i;
     if (!s) return;
-    for (i = 0; i < s->nchild; i++) free(s->ch[i].px);
+    for (i = 0; i < s->nchild; i++) {
+        px_free(s->ch[i].px);
+        if (s->copied && s->ch[i].kind == 2) mg_agsl_free(s->ch[i].sh);
+    }
+    if (s->copied) free(s->uval);
     free(s->mem);
-    afree(s->ar);
+    if (mg_atomic_add(&s->code->sharers, -1) == 0) {
+        afree(s->ar);
+        free(s->code);
+    }
     free(s);
 }
 
@@ -2066,6 +2134,15 @@ static void set_inv(childst *c, const float *inv)
     else memset(c->inv, 0, sizeof(c->inv));
 }
 
+/* What an input was goes: its pixels, or in a copy the program it has of its own. */
+static void drop_child(mg_agsl *s, childst *c)
+{
+    px_free(c->px);
+    c->px = NULL;
+    if (s->copied && c->kind == 2) mg_agsl_free(c->sh);
+    c->sh = NULL;
+}
+
 static bool inv_same(const childst *c, const float *inv)
 {
     if (!inv) return !c->has_inv;
@@ -2083,10 +2160,10 @@ bool mg_agsl_child_image(mg_agsl *s, const char *name, const u32 *px, int w, int
     if (c->kind == 1 && (id || version) && c->id == id && c->version == version && c->w == w && c->h == h) {
         if (c->tx == tile_x && c->ty == tile_y && c->filter == filter && inv_same(c, inv)) return true;
     } else {
-        u32 *copy = (u32 *)malloc((size_t)w * (size_t)h * 4);
+        u32 *copy = px_new((size_t)w * (size_t)h * 4);
         if (!copy) return mg_agsl_child_none(s, name);
         for (y = 0; y < h; y++) memcpy(copy + (size_t)y * (size_t)w, (const u8 *)px + (size_t)y * (size_t)stride, (size_t)w * 4);
-        free(c->px);
+        drop_child(s, c);
         c->px = copy;
         c->w = w;
         c->h = h;
@@ -2111,8 +2188,7 @@ bool mg_agsl_child_shader(mg_agsl *s, const char *name, mg_agsl *child, const fl
     if (!child || child == s) return mg_agsl_child_none(s, name);
     c = &s->ch[i];
     if (c->kind == 2 && c->sh == child && inv_same(c, inv)) return true;
-    free(c->px);
-    c->px = NULL;
+    drop_child(s, c);
     c->kind = 2;
     c->sh = child;
     set_inv(c, inv);
@@ -2127,7 +2203,7 @@ bool mg_agsl_child_none(mg_agsl *s, const char *name)
     if (i < 0) return false;
     c = &s->ch[i];
     if (c->kind == 0) return true;
-    free(c->px);
+    drop_child(s, c);
     memset(c, 0, sizeof(*c));
     s->serial++;
     return true;
@@ -2144,6 +2220,7 @@ static u64 serial_of(const mg_agsl *s, int depth)
 }
 
 u64 mg_agsl_serial(const mg_agsl *s) { return s ? serial_of(s, 0) : 0; }
+float mg_agsl_cost(const mg_agsl *s) { return s ? s->code->ns_pixel : 0; }
 
 /* ------------------------------------------------------------------ running */
 
@@ -3241,7 +3318,9 @@ bool mg_agsl_render(mg_agsl *s, u32 *px, int w, int h, int stride, const float *
     mg_thread *threads[RENDER_WORKERS];
     int n = 1, i, y;
     bool abort = false, quads;
+    u64 t0;
     if (!s || !px || w <= 0 || h <= 0 || stride < w * 4 || !m) return false;
+    t0 = mg_time_monotonic_ns();
     quads = has_deriv(s, 0);
     if (!prepare(s, 0)) abort = true;
     if (!abort && (i64)w * h >= 65536 && h >= (quads ? 4 : 2) * RENDER_WORKERS) {
@@ -3294,6 +3373,11 @@ bool mg_agsl_render(mg_agsl *s, u32 *px, int w, int h, int stride, const float *
         for (y = 0; y < h; y++) memset((u8 *)px + (size_t)y * (size_t)stride, 0, (size_t)w * 4);
         s->aborted = true;
         return false;
+    }
+    /* (Of a few pixels it says little.) */
+    if ((i64)w * h >= 1024) {
+        const float ns = (float)(mg_time_monotonic_ns() - t0) / ((float)w * (float)h), was = s->code->ns_pixel;
+        s->code->ns_pixel = was > 0 ? was + (ns - was) / 4 : ns;
     }
     return true;
 }

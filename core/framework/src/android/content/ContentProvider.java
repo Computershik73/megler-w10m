@@ -29,16 +29,26 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
     public Cursor query(Uri u, String[] proj, String sel, String[] args, String sort, android.os.CancellationSignal c) { return query(u, proj, sel, args, sort); }
     public Cursor query(Uri u, String[] proj, Bundle args, android.os.CancellationSignal c) {
         if (args == null) args = Bundle.EMPTY;
-        return query(u, proj, args.getString(ContentResolver.QUERY_ARG_SQL_SELECTION), args.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS), args.getString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER), c);
+        /* (Without an order in SQL one is made of the columns to sort by, as Android's makes it.) */
+        String sort = args.getString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER);
+        if (sort == null && args.containsKey(ContentResolver.QUERY_ARG_SORT_COLUMNS)) sort = ContentResolver.createSqlSortClause(args);
+        return query(u, proj, args.getString(ContentResolver.QUERY_ARG_SQL_SELECTION), args.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS), sort, c);
     }
     public abstract String getType(Uri u);
     public abstract Uri insert(Uri u, ContentValues v);
     public Uri insert(Uri u, ContentValues v, Bundle extras) { return insert(u, v); }
     public abstract int delete(Uri u, String sel, String[] args);
-    public int delete(Uri u, Bundle extras) { return delete(u, null, null); }
+    /* (Which rows is in the extras. It was left out: every row was deleted, or changed.) */
+    public int delete(Uri u, Bundle extras) {
+        if (extras == null) extras = Bundle.EMPTY;
+        return delete(u, extras.getString(ContentResolver.QUERY_ARG_SQL_SELECTION), extras.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS));
+    }
     public abstract int update(Uri u, ContentValues v, String sel, String[] args);
-    public int update(Uri u, ContentValues v, Bundle extras) { return update(u, v, null, null); }
-    public int bulkInsert(Uri u, ContentValues[] v) { int n = 0; for (ContentValues c : v) if (insert(u, c) != null) n++; return n; }
+    public int update(Uri u, ContentValues v, Bundle extras) {
+        if (extras == null) extras = Bundle.EMPTY;
+        return update(u, v, extras.getString(ContentResolver.QUERY_ARG_SQL_SELECTION), extras.getStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS));
+    }
+    public int bulkInsert(Uri u, ContentValues[] v) { for (ContentValues c : v) insert(u, c); return v.length; }
     public Bundle call(String method, String arg, Bundle extras) { return null; }
     public Bundle call(String authority, String method, String arg, Bundle extras) { return call(method, arg, extras); }
     public ParcelFileDescriptor openFile(Uri u, String mode) throws java.io.FileNotFoundException { throw new java.io.FileNotFoundException("No files supported by provider at " + u); }
@@ -123,6 +133,87 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
         token.binderToken = token.meglerAcross != 0 ? android.os.Binder.clearCallingIdentity() : megler.Callers.clear(true);
         return token;
     }
+    // ---- An address' user, as Android 14 reads and writes it ("10@media")
+    public static int getUserIdFromAuthority(String auth, int defaultUserId) {
+        if (auth == null) return defaultUserId;
+        int end = auth.lastIndexOf('@');
+        if (end == -1) return defaultUserId;
+        String userIdString = auth.substring(0, end);
+        try {
+            return Integer.parseInt(userIdString);
+        } catch (NumberFormatException e) {
+            android.util.Log.w("ContentProvider", "Error parsing userId.", e);
+            return android.os.UserHandle.USER_NULL;
+        }
+    }
+    public static int getUserIdFromAuthority(String auth) {
+        return getUserIdFromAuthority(auth, android.os.UserHandle.USER_CURRENT);
+    }
+    public static int getUserIdFromUri(Uri uri, int defaultUserId) {
+        if (uri == null) return defaultUserId;
+        return getUserIdFromAuthority(uri.getAuthority(), defaultUserId);
+    }
+    public static int getUserIdFromUri(Uri uri) {
+        return getUserIdFromUri(uri, android.os.UserHandle.USER_CURRENT);
+    }
+    public static String getAuthorityWithoutUserId(String auth) {
+        if (auth == null) return null;
+        int end = auth.lastIndexOf('@');
+        return auth.substring(end+1);
+    }
+    public static Uri getUriWithoutUserId(Uri uri) {
+        if (uri == null) return null;
+        Uri.Builder builder = uri.buildUpon();
+        builder.authority(getAuthorityWithoutUserId(uri.getAuthority()));
+        return builder.build();
+    }
+    public static boolean uriHasUserId(Uri uri) {
+        if (uri == null) return false;
+        return !android.text.TextUtils.isEmpty(uri.getUserInfo());
+    }
+    public static Uri maybeAddUserId(Uri uri, int userId) {
+        if (uri == null) return null;
+        if (userId != android.os.UserHandle.USER_CURRENT
+                && ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+            if (!uriHasUserId(uri)) {
+                //We don't add the user Id if there's already one
+                Uri.Builder builder = uri.buildUpon();
+                builder.encodedAuthority("" + userId + "@" + uri.getEncodedAuthority());
+                return builder.build();
+            }
+        }
+        return uri;
+    }
+    public static Uri createContentUriForUser(
+            Uri contentUri, android.os.UserHandle userHandle) {
+        if (!ContentResolver.SCHEME_CONTENT.equals(contentUri.getScheme())) {
+            throw new IllegalArgumentException(String.format(
+                "Given URI [%s] is not a content URI: ", contentUri));
+        }
+
+        int userId = userHandle.getIdentifier();
+        if (uriHasUserId(contentUri)) {
+            if (String.valueOf(userId).equals(contentUri.getUserInfo())) {
+                return contentUri;
+            }
+            throw new IllegalArgumentException(String.format(
+                "Given URI [%s] already has a user ID, different from given user handle [%s]",
+                contentUri,
+                userId));
+        }
+
+        Uri.Builder builder = contentUri.buildUpon();
+        builder.encodedAuthority(
+                "" + userHandle.getIdentifier() + "@" + contentUri.getEncodedAuthority());
+        return builder.build();
+    }
+    public static android.os.UserHandle getUserHandleFromUri(Uri uri) {
+        return android.os.UserHandle.of(getUserIdFromUri(uri, android.os.Process.myUserHandle().getIdentifier()));
+    }
+    public static boolean isAuthorityRedirectedForCloneProfile(String authority) {
+        // For now, only MediaProvider gets redirected.
+        return android.provider.MediaStore.AUTHORITY.equals(authority);
+    }
     // ---- platform API stubs (tools/compat/genstubs.py)
     public static final class CallingIdentity { CallingIdentity() {}
         int meglerAcross;   /* of a call from another app's process (megler.Ipc.clearCallingPackage) */
@@ -135,32 +226,21 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
     public ContentProvider(android.content.Context p0, java.lang.String p1, java.lang.String p2, android.content.pm.PathPermission[] p3) { this(); }
-    public static android.net.Uri createContentUriForUser(android.net.Uri p0, android.os.UserHandle p1) { return null; }
-    public static java.lang.String getAuthorityWithoutUserId(java.lang.String p0) { return null; }
-    public static android.net.Uri getUriWithoutUserId(android.net.Uri p0) { return null; }
-    public static android.os.UserHandle getUserHandleFromUri(android.net.Uri p0) { return null; }
-    public static int getUserIdFromAuthority(java.lang.String p0) { return 0; }
-    public static int getUserIdFromAuthority(java.lang.String p0, int p1) { return 0; }
-    public static int getUserIdFromUri(android.net.Uri p0) { return 0; }
-    public static int getUserIdFromUri(android.net.Uri p0, int p1) { return 0; }
-    public static boolean isAuthorityRedirectedForCloneProfile(java.lang.String p0) { return false; }
-    public static android.net.Uri maybeAddUserId(android.net.Uri p0, int p1) { return null; }
-    public static boolean uriHasUserId(android.net.Uri p0) { return false; }
     public int checkUriPermission(android.net.Uri p0, int p1, int p2) { return 0; }
     protected int enforceReadPermissionInner(android.net.Uri p0, android.content.AttributionSource p1) { return 0; }
     protected int enforceWritePermissionInner(android.net.Uri p0, android.content.AttributionSource p1) { return 0; }
     public android.app.AppOpsManager getAppOpsManager() { return null; }
-    public android.content.AttributionSource getCallingAttributionSource() { return null; }
+    public android.content.AttributionSource getCallingAttributionSource() { return mContext == null ? null : mContext.getAttributionSource(); }
     public java.lang.String getCallingAttributionTag() { return null; }
     public int getCallingDeviceId() { return 0; }
     public java.lang.String getCallingFeatureId() { return null; }
     public android.content.pm.PathPermission[] getPathPermissions() { return (android.content.pm.PathPermission[]) megler.Fill.get(meglerFill, "PathPermissions"); }
-    protected boolean matchesOurAuthorities(java.lang.String p0) { return false; }
+    protected boolean matchesOurAuthorities(java.lang.String p0) { return mAuthority != null && java.util.Arrays.asList(mAuthority.split(";")).contains(p0); }
     public void onCallingPackageChanged() {}
-    public android.net.Uri rejectInsert(android.net.Uri p0, android.content.ContentValues p1) { return null; }
+    public android.net.Uri rejectInsert(android.net.Uri p0, android.content.ContentValues p1) { return p0.buildUpon().appendPath("0").build(); }
     public void setAppOps(int p0, int p1) {}
     protected void setPathPermissions(android.content.pm.PathPermission[] p0) { meglerFill = megler.Fill.put(meglerFill, "PathPermissions", p0); }
     public void setTransportLoggingEnabled(boolean p0) {}
-    public android.net.Uri validateIncomingUri(android.net.Uri p0) { return null; }
+    public android.net.Uri validateIncomingUri(android.net.Uri p0) { return p0; }
     // ---- end of generated members
 }

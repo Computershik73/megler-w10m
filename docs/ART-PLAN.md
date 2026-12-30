@@ -571,6 +571,12 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
   many and whose, and a fault report of a capped thread out of stack what it asked for. A capped thread that needs more
   runs out of stack: the phone's sweep of apps says whether any does.
 
+- **Less for the threads of a crowd**: once 128 threads are alive in a 32-bit process, a new one of ART's has a
+  stack of 384 KB (576 before, or 448), as the cap gives native code's (`stack_of_many`; the flag `many-threads-<N>`, 0
+  for never). Bilibili had 505 alive on a user's phone, with 255 MB of addresses in their stacks; 454 of 467 had never
+  been deeper than 32 KB, none than 80 (issue #150): some 45 MB less for it. The census counts pages touched, not how
+  far a frame reaches: with 320 KB, and 256 for native code's, the core's tests ended on their frame of 300 KB.
+
 - **ART's own small and middling mappings** (2026-12-27). Windows hands out addresses by 64 KB. An array or a string has a
   mapping of its own from 64 KB on, not from 12 (`-XX:LargeObjectThreshold`; the flag `art-large-kb-<N>`): Subway Surfers'
   767 of them, 29 MB, took 54, each a call to the system to make and one to let go. And the threads' tables of local
@@ -909,6 +915,31 @@ taken; `art-aot-check-taken`, everything is compiled and the log says of which m
 1080 classes changed in what Play Store, Instagram or TikTok Lite use of them (methods, fields, superclasses, interfaces, bodies),
 no method that would have been taken was another; up to 2897 of the app's were, all among those said to be affected.
 
+*With an image of the app's classes, and by what the app ran, too* (2026-12-28, branch bb10-1226). Nothing was taken where dex2oat makes an image of the app's classes (`--app-image-file`), nor by a profile
+that says what was called at a call (inline caches). On BlackBerry 10 each app has both, so after each update of Megler's all of their code was made anew: 640 s of a BlackBerry Leap's for seven apps. Now
+
+* what the notes say by classes and methods is worked out before the image is made, which most of the classes are thrown away for (`NameCameTo`), and the rest once the OAT file is whole;
+* of a method's code a profile says one thing, what was called at its calls. A method the compiler made by that, of its own calls or of those of what it compiled into it, is in the notes' list `again`, and is made
+  anew the next time; so is each of which the profile of now has such a word. The profile itself need not be the last compile's any more, nor what was asked for, all methods or the profile's (`speed`,
+  `speed-profile`). An app's own profile grows with each of its first starts; and its second compile, by that, takes the code of the first, which its install had: 47,859 methods of Play Store's, and the
+  file is the same to the byte as one made anew. (A method that had another compiled into it before the profile had such a word of that other's calls keeps its code: it is right, only not what the compiler might
+  make now. Play Store has none.)
+* the two OAT files, the last compile's and the one just written, are in memory where there is the room (`--megler-in-memory`; the core gives it by `mg_mem_room`, which BlackBerry 10 alone says). All of both is
+  gone over, from many places at a time, and a page of a file that is not in memory came in 0.3 to 0.9 ms: "Keep Notes" took 3 to 12 s of Play Store's compile there, and takes 0.8.
+
+Checked under qemu over the frameworks of BlackBerry's 0.1.0.53 and the next one (603 classes changed): Play Store with an image by the phone's own profile, by its APK's and then by its own, AIDA64 without either,
+TikTok Lite with its 14 splits, whose DEX files are deflated: each OAT file the same to the byte as one made anew, and by `--megler-check-taken` "0 not the same" for all. An image differs in some of its DEX
+caches' slots, which is filled first when two share one: what was found by the last compile's verification is not looked up again.
+
+| on a BlackBerry Leap (2 cores) | anew, before | taken |
+|---|---|---|
+| Play Store 55.1.15 | 115 s | 33 |
+| Reddit 2026.50.0 | 110 | 40 |
+| Google Calculator | 39 | 12 |
+| TikTok Lite and its 14 splits | 228 | 80 |
+
+A swap file for the code (`mg_aot_room_for_code`) was 13 s of the 115: it is written to the flash as the code is made and once more as it goes. A phone that says it has the memory goes without.
+
 *Ready with the package.* The first thing a phone compiled was what Megler's package itself brings: Google Play services 43 s,
 their code for every app 47, the Play Store 55 and Android's Settings 8 on the HP Elite x3 with 0.1.0.967, two and a half of the
 three and a half minutes until the Play Store could be used; and again after an update of Megler's. The APKs, the boot image and
@@ -1005,6 +1036,17 @@ do: of the 31,825 classes it names a run uses 19,300, and those are half of what
 DEX files (`profiles/<apk_dex_id>.prof`, `tools/android9-art/profiles`), made by `class-profile.py --apk` of ART's own word on what it loads (`art-verbose-class`): the
 methods of the APK's profile, and the classes that were made. `MEGLER_READY_FLAGS=art-app-image` for `tools/android9-art-ready.sh`. ART took such an image for a
 PathClassLoader alone; megler.ServiceClassLoader is one to it here too (patch-art.py, "svcimage").
+
+**Code compiled with another framework is not taken (2026-12-29, report #395).** An app's compiled code has the framework's vtable
+indexes and field offsets in it. Android's framework is in the boot image, and every oat file has the boot image's checksum, so
+an update of Android puts them all out of date. Megler's is on the class path ahead of the app, in the oat file's class loader
+context; and where that context differs ART 9 only looks whether the app has a class of the same name as one there, says "checksum
+mismatch" and takes the file. So an app opened after an update of Megler, before Megler had compiled it again out of sight, ran
+its old code against the new framework. Clover 3.0.2, compiled under 0.1.0.1029 and opened under 0.1.0.1035, called
+`ContextWrapper.bindService` in another method's place and ended at every start; so under qemu too, at the same instruction.
+Now an oat file whose context names a file that is on the class path with another checksum is refused (patch-art.py,
+`othersrefused`), whichever loader it is for, and the app runs from its DEX files until it is compiled, as the core's log says it
+does. `tools/android9-art-others.sh` checks it.
 
 ## How to tell it worked
 

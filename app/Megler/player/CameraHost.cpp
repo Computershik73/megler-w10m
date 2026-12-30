@@ -13,6 +13,7 @@
 #include <winrt/Windows.Media.Capture.h>
 #include <winrt/Windows.Media.Devices.h>
 #include <winrt/Windows.Media.MediaProperties.h>
+#include <winrt/Windows.Storage.Streams.h>
 
 #include <algorithm>
 #include <chrono>
@@ -48,6 +49,9 @@ using winrt::Windows::Graphics::Imaging::SoftwareBitmap;
 using winrt::Windows::Media::Devices::AutoFocusRange;
 using winrt::Windows::Media::Devices::FocusMode;
 using winrt::Windows::Media::Devices::FocusSettings;
+using winrt::Windows::Media::MediaProperties::IMediaEncodingProperties;
+using winrt::Windows::Media::MediaProperties::ImageEncodingProperties;
+using winrt::Windows::Media::MediaProperties::VideoEncodingProperties;
 
 namespace {
 
@@ -192,7 +196,10 @@ struct CameraHost::Camera {
     MediaFrameSource source{nullptr};
     MediaFrameReader reader{nullptr};
     winrt::event_token arrived{}, failed{};
-    bool focusControl = false, continuousFocus = false, macro = false, torch = false, torchOn = false;
+    bool focusControl = false, continuousFocus = false, macro = false, torch = false, torchOn = false, flash = false;
+    // The photo stream: whether it is one of its own (a photo leaves the preview's format alone), and the size it was last set to.
+    bool photos = false;
+    int photoWidth = 0, photoHeight = 0;
     // The picture's way to the core: one call at a time, and none once `streaming` has gone false under the lock.
     std::mutex frameMutex;
     bool streaming = false, gone = false;
@@ -596,6 +603,8 @@ megler_camera_host CameraHost::callbacks() {
     host.focus = &focusThunk;
     host.torch = &torchThunk;
     host.close = &closeThunk;
+    host.photo_sizes = &photoSizesThunk;
+    host.photo = &photoThunk;
     return host;
 }
 
@@ -691,6 +700,9 @@ void* CameraHost::openThunk(void*, int index, megler_camera_caps* caps, int* err
                     for (AutoFocusRange r : focus.SupportedFocusRanges()) camera->macro |= r == AutoFocusRange::Macro;
                 }
                 camera->torch = controller.TorchControl().Supported();
+                camera->flash = controller.FlashControl().Supported();
+                const auto streams = camera->capture.MediaCaptureSettings().VideoDeviceCharacteristic();
+                camera->photos = streams != VideoDeviceCharacteristic::AllStreamsIdentical && streams != VideoDeviceCharacteristic::PreviewPhotoStreamsIdentical;
                 // A camera that stops for good (another app takes it, it is unplugged): the core hears it once.
                 std::weak_ptr<Camera> weak = camera;
                 camera->failed = camera->capture.Failed([weak](const MediaCapture&, const MediaCaptureFailedEventArgs& args) {
@@ -727,6 +739,7 @@ void* CameraHost::openThunk(void*, int index, megler_camera_caps* caps, int* err
     caps->focus = camera->focusControl;
     caps->macro = camera->macro;
     caps->torch = camera->torch;
+    caps->flash = camera->photos && camera->flash;
     {
         std::lock_guard<std::mutex> lock(gMutex);
         for (Device& known : gDevices)
@@ -983,6 +996,120 @@ void CameraHost::torchThunk(void*, void* handle, bool on) {
             }
         },
         callLimit);
+}
+
+namespace {
+
+/// A size of the photo stream's, however Windows says it.
+std::pair<int, int> sizeOf(const IMediaEncodingProperties& p) {
+    if (auto image = p.try_as<ImageEncodingProperties>()) return {int(image.Width()), int(image.Height())};
+    if (auto video = p.try_as<VideoEncodingProperties>()) return {int(video.Width()), int(video.Height())};
+    return {0, 0};
+}
+
+} // namespace
+
+/// The sizes a photo can have: the photo stream's, where the camera has one of its own. A camera whose photos come from the preview's stream (most of a PC's) would
+/// have to stop previewing for another size, so it says none, and the layer makes a photo of the preview's picture.
+int CameraHost::photoSizesThunk(void*, void* handle, megler_camera_size* sizes, int most) {
+    auto c = of(handle);
+    if (!c || !c->capture || !c->photos) return 0;
+    auto found = std::make_shared<std::vector<std::pair<int, int>>>();
+    const bool ran = worker().run(
+        [c, found] {
+            try {
+                for (const IMediaEncodingProperties& p : c->capture.VideoDeviceController().GetAvailableMediaStreamProperties(MediaStreamType::Photo)) {
+                    const std::pair<int, int> s = sizeOf(p);
+                    if (s.first >= 32 && s.second >= 32 && std::find(found->begin(), found->end(), s) == found->end()) found->push_back(s);
+                }
+            } catch (const winrt::hresult_error& e) {
+                shellLog::write("camera: the sizes of its photos could not be read: " + hresultText(e));
+            }
+        },
+        callLimit);
+    if (!ran) return 0;
+    std::stable_sort(found->begin(), found->end(), [](const auto& a, const auto& b) { return int64_t(a.first) * a.second > int64_t(b.first) * b.second; });
+    int n = 0;
+    std::string text;
+    for (const auto& s : *found) {
+        if (n == most) break;
+        sizes[n++] = {s.first, s.second, 0, 0};
+        text += format("%s%dx%d", text.empty() ? "" : ", ", s.first, s.second);
+    }
+    shellLog::write(format("camera: camera %d takes photos of %s%s", c->index, n ? text.c_str() : "no size of its own", c->flash ? "; its light flashes" : ""));
+    return n;
+}
+
+/// A photo while the preview goes on: the photo stream set to the size, once, and the file Windows makes of it. (Its quality is Windows' own.)
+bool CameraHost::photoThunk(void*, void* handle, int width, int height, int, int flash, megler_camera_photo_fn photo, void* core) {
+    auto c = of(handle);
+    if (!c || !c->capture || !c->reader || !c->photos) return false;
+    struct Taken {
+        std::vector<uint8_t> file;
+        std::string why;
+        double setMs = 0, tookMs = 0;
+    };
+    auto t = std::make_shared<Taken>();
+    const bool ran = worker().run(
+        [c, t, width, height, flash] {
+            using winrt::Windows::Storage::Streams::DataReader;
+            using winrt::Windows::Storage::Streams::InMemoryRandomAccessStream;
+            const auto ms = [](std::chrono::steady_clock::time_point since) { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count(); };
+            auto began = std::chrono::steady_clock::now();
+            try {
+                auto controller = c->capture.VideoDeviceController();
+                if (c->photoWidth != width || c->photoHeight != height) {
+                    IMediaEncodingProperties best{nullptr};
+                    for (const IMediaEncodingProperties& p : controller.GetAvailableMediaStreamProperties(MediaStreamType::Photo)) {
+                        if (sizeOf(p) != std::pair<int, int>{width, height}) continue;
+                        if (!best || (best.Subtype() != L"JPEG" && p.Subtype() == L"JPEG")) best = p;
+                    }
+                    if (!best) {
+                        t->why = "it has no such size";
+                        return;
+                    }
+                    controller.SetMediaStreamPropertiesAsync(MediaStreamType::Photo, best).get();
+                    c->photoWidth = width;
+                    c->photoHeight = height;
+                }
+                auto light = controller.FlashControl();
+                if (light.Supported()) {
+                    // (The light on for the video is the user's: no flash is fired over it.)
+                    light.Enabled(flash != MEGLER_CAMERA_FLASH_OFF && !c->torchOn);
+                    if (flash != MEGLER_CAMERA_FLASH_OFF) light.Auto(flash == MEGLER_CAMERA_FLASH_AUTO);
+                }
+                t->setMs = ms(began);
+                began = std::chrono::steady_clock::now();
+                ImageEncodingProperties jpeg = ImageEncodingProperties::CreateJpeg();
+                jpeg.Width(uint32_t(width));
+                jpeg.Height(uint32_t(height));
+                InMemoryRandomAccessStream stream;
+                c->capture.CapturePhotoToStreamAsync(jpeg, stream).get();
+                const uint64_t size = stream.Size();
+                if (size == 0 || size > 64u << 20) {
+                    t->why = format("a file of %llu bytes came", (unsigned long long)size);
+                    return;
+                }
+                DataReader reader(stream.GetInputStreamAt(0));
+                reader.LoadAsync(uint32_t(size)).get();
+                t->file.resize(size_t(size));
+                reader.ReadBytes(t->file);
+                reader.Close();
+                stream.Close();
+                t->tookMs = ms(began);
+            } catch (const winrt::hresult_error& e) {
+                t->why = hresultText(e);
+                t->file.clear();
+            }
+        },
+        callLimit);
+    if (!ran || t->file.empty()) {
+        shellLog::write(format("camera: camera %d's photo of %dx%d failed: %s", c->index, width, height, ran ? t->why.c_str() : "Windows did not answer in time"));
+        return false;
+    }
+    shellLog::write(format("camera: camera %d's photo of %dx%d: %u KB, taken in %.0f ms (%.0f more to set it up)", c->index, width, height, unsigned(t->file.size() >> 10), t->tookMs, t->setMs));
+    photo(core, t->file.data(), t->file.size());
+    return true;
 }
 
 void CameraHost::closeThunk(void* user, void* handle) {

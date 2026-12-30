@@ -156,6 +156,15 @@ public class MainActivity extends Activity {
     protected void onStop() {
         super.onStop();
         Log.i("HelloTest", "onStop");
+        leave();
+    }
+
+    /* Garbage as the app goes out of sight, which says when it is collected: some five seconds later, though nothing asks for memory. */
+    private static void leave() {
+        final long at = android.os.SystemClock.uptimeMillis();
+        new Object() {
+            @Override protected void finalize() { Log.i("HelloTest", "collected out of sight, after " + (android.os.SystemClock.uptimeMillis() - at) + " ms"); }
+        };
     }
 
     /*

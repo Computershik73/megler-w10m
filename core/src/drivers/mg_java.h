@@ -41,6 +41,8 @@ void mg_java_suspending(void);
  */
 struct mg_zip;
 const struct mg_zip *mg_java_apk(int number);
+/* That APK's file on the host, and whether it is one of the app's own, its base or a split, and none that the framework added (Google Play services', the WebView's). NULL: there is none. */
+const char *mg_java_apk_path(int number, bool *own);
 
 /*
  * The shell's keyboard (megler.h, megler_keyboard_host): text, editing keys, the keyboard put away by the user, and how much of
@@ -253,6 +255,9 @@ void mg_jcamera_counts(mg_jcamera *c, i64 *kept, i64 *dropped);
 bool mg_jcamera_focus(mg_jcamera *c, int mode);
 void mg_jcamera_torch(mg_jcamera *c, bool on);
 void mg_jcamera_close(mg_jcamera *c);
+/* The sizes the shell takes a photo at, the largest first (none: it takes none), and one of them: the JPEG file, to be freed; NULL where it took none. */
+int mg_jcamera_photo_sizes(mg_jcamera *c, megler_camera_size *out, int most);
+u8 *mg_jcamera_photo(mg_jcamera *c, int width, int height, int quality, int flash, size_t *size);
 
 /* mg_java_webview.c: what Android's platform gives the WebView besides Java (its library loader, its platform support). */
 const mg_jhle *mg_java_webview_natives(void);

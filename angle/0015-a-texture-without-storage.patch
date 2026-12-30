@@ -1,0 +1,82 @@
+--- a/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/Renderer11.cpp
+@@ -2843,8 +2843,10 @@
+         TextureStorage *sourceStorage = nullptr;
+         ANGLE_TRY(sourceD3D->getNativeTexture(context, &sourceStorage));
+ 
++        // Megler: none where the source's memory could not be had (StateManager11.cpp,
++        // setTextureForSampler).
++        ANGLE_CHECK_GL_ALLOC(GetImplAs<Context11>(context), sourceStorage != nullptr);
+         TextureStorage11 *sourceStorage11 = GetAs<TextureStorage11>(sourceStorage);
+-        ASSERT(sourceStorage11);
+ 
+         const d3d11::SharedSRV *sourceSRV = nullptr;
+         ANGLE_TRY(
+@@ -2924,8 +2926,9 @@
+     TextureStorage *sourceStorage = nullptr;
+     ANGLE_TRY(sourceD3D->getNativeTexture(context, &sourceStorage));
+ 
++    // Megler: none where the source's memory could not be had, as above.
++    ANGLE_CHECK_GL_ALLOC(GetImplAs<Context11>(context), sourceStorage != nullptr);
+     TextureStorage11_2D *sourceStorage11 = GetAs<TextureStorage11_2D>(sourceStorage);
+-    ASSERT(sourceStorage11);
+ 
+     const TextureHelper11 *sourceResource = nullptr;
+     ANGLE_TRY(sourceStorage11->getResource(context, &sourceResource));
+--- a/src/libANGLE/renderer/d3d/d3d11/StateManager11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/StateManager11.cpp
+@@ -2548,19 +2548,22 @@
+         TextureStorage *texStorage = nullptr;
+         ANGLE_TRY(textureImpl->getNativeTexture(context, &texStorage));
+ 
+-        // Texture should be complete and have a storage
+-        ASSERT(texStorage);
+-
+-        TextureStorage11 *storage11 = GetAs<TextureStorage11>(texStorage);
++        // Megler: a texture complete by OpenGL's state whose memory could not be had has no storage.
++        // The app was told GL_OUT_OF_MEMORY then, and goes on: such a texture is drawn as nothing,
++        // not read through a null pointer.
++        if (texStorage != nullptr)
++        {
++            TextureStorage11 *storage11 = GetAs<TextureStorage11>(texStorage);
+ 
+-        ANGLE_TRY(
+-            storage11->getSRVForSampler(context, texture->getTextureState(), sampler, &textureSRV));
++            ANGLE_TRY(storage11->getSRVForSampler(context, texture->getTextureState(), sampler,
++                                                  &textureSRV));
+ 
+-        // If we get an invalid SRV here, something went wrong in the texture class and we're
+-        // unexpectedly missing the shader resource view.
+-        ASSERT(textureSRV->valid());
++            // If we get an invalid SRV here, something went wrong in the texture class and we're
++            // unexpectedly missing the shader resource view.
++            ASSERT(textureSRV->valid());
+ 
+-        textureImpl->resetDirty();
++            textureImpl->resetDirty();
++        }
+     }
+ 
+     ASSERT(
+@@ -2677,8 +2680,8 @@
+ 
+     TextureStorage *texStorage = nullptr;
+     ANGLE_TRY(textureImpl->getNativeTexture(context, &texStorage));
+-    // Texture should be complete and have a storage
+-    ASSERT(texStorage);
++    // Megler: none where its memory could not be had (setTextureForSampler).
++    ANGLE_CHECK_GL_ALLOC(GetImplAs<Context11>(context), texStorage != nullptr);
+     TextureStorage11 *storage11 = GetAs<TextureStorage11>(texStorage);
+ 
+     const d3d11::SharedSRV *textureSRV = nullptr;
+@@ -2714,8 +2717,8 @@
+ 
+     TextureStorage *texStorage = nullptr;
+     ANGLE_TRY(textureImpl->getNativeTexture(context, &texStorage));
+-    // Texture should be complete and have a storage
+-    ASSERT(texStorage);
++    // Megler: none where its memory could not be had (setTextureForSampler).
++    ANGLE_CHECK_GL_ALLOC(GetImplAs<Context11>(context), texStorage != nullptr);
+     TextureStorage11 *storage11 = GetAs<TextureStorage11>(texStorage);
+ 
+     const d3d11::SharedUAV *textureUAV = nullptr;

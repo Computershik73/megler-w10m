@@ -119,7 +119,8 @@ public final class ExternalStorage extends DocumentsProvider {
             if (!parent.isDirectory()) throw new FileNotFoundException("Not a directory: " + parentDocumentId);
             return c;
         }
-        String prefix = parentDocumentId.endsWith(":") ? parentDocumentId : parentDocumentId + "/";
+        // (By its own name, whatever way the asker wrote the folder's: "primary:Music/" is "primary:Music".)
+        final String folder = relativeOf(parentDocumentId), prefix = folder.isEmpty() ? idOf("") : idOf(folder) + "/";
         for (File child : children) include(c, prefix + child.getName(), child);
         return c;
     }
@@ -177,9 +178,10 @@ public final class ExternalStorage extends DocumentsProvider {
     }
 
     @Override public boolean isChildDocument(String parentDocumentId, String documentId) {
+        // (A folder is in itself, as Android's FileUtils.contains has it: Poweramp asks for the folder its user chose as "primary:Music/" of the tree "primary:Music", was refused, and found no music.)
         String parent = relativeOf(parentDocumentId), child = relativeOf(documentId);
         if (parent == null || child == null) return false;
-        return parent.isEmpty() ? !child.isEmpty() : child.startsWith(parent + "/");
+        return parent.isEmpty() || child.equals(parent) || child.startsWith(parent + "/");
     }
 
     /*

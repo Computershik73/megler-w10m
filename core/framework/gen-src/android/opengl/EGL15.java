@@ -32,11 +32,11 @@ public final class EGL15 {
     public static final int EGL_GL_TEXTURE_ZOFFSET = 12477;
     public static final int EGL_IMAGE_PRESERVED = 12498;
     public static final int EGL_LOSE_CONTEXT_ON_RESET = 12735;
-    public static android.opengl.EGLContext EGL_NO_CONTEXT;
-    public static android.opengl.EGLDisplay EGL_NO_DISPLAY;
+    public static final android.opengl.EGLContext EGL_NO_CONTEXT = EGL14.EGL_NO_CONTEXT;
+    public static final android.opengl.EGLDisplay EGL_NO_DISPLAY = EGL14.EGL_NO_DISPLAY;
     public static android.opengl.EGLImage EGL_NO_IMAGE;
     public static final int EGL_NO_RESET_NOTIFICATION = 12734;
-    public static android.opengl.EGLSurface EGL_NO_SURFACE;
+    public static final android.opengl.EGLSurface EGL_NO_SURFACE = EGL14.EGL_NO_SURFACE;
     public static android.opengl.EGLSync EGL_NO_SYNC;
     public static final int EGL_OPENGL_ES3_BIT = 64;
     public static final int EGL_PLATFORM_ANDROID_KHR = 12609;

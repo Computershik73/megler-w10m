@@ -71,13 +71,16 @@ for stub in sorted(overlay.rglob('*.java.stub')):
 (out / 'stubs.arg').write_text('\n'.join(stubs), encoding='utf-8')
 PY
 CP="$(cygpath -m "$SDK/platforms/android-29/android.jar")"
+BOOT=()
 if [ -s "$OUT/stubs.arg" ]; then
   mkdir -p "$OUT/stubs"
   "$JDK/bin/javac" -source 8 -target 8 -encoding UTF-8 -nowarn -cp "$CP" -d "$(cygpath -m "$OUT/stubs")" "@$(cygpath -m "$OUT/stubs.arg")"
   # (Before the SDK's: what it hides of a class of its own is seen, dalvik.system.BaseDexClassLoader's constructor of buffers.)
   CP="$(cygpath -m "$OUT/stubs");$CP"
+  # (And before the JDK's own, which javac has every java.* class of else: java.text.DateFormat's is24Hour.)
+  BOOT=("-Xbootclasspath/p:$(cygpath -m "$OUT/stubs")")
 fi
-"$JDK/bin/javac" -source 8 -target 8 -encoding UTF-8 -cp "$CP" -sourcepath "$(cygpath -m "$OUT/sourcepath")" -implicit:class -d "$(cygpath -m "$OUT/classes")" "@$(cygpath -m "$OUT/sources.arg")"
+"$JDK/bin/javac" -source 8 -target 8 -encoding UTF-8 "${BOOT[@]}" -cp "$CP" -sourcepath "$(cygpath -m "$OUT/sourcepath")" -implicit:class -d "$(cygpath -m "$OUT/classes")" "@$(cygpath -m "$OUT/sources.arg")"
 (cd "$OUT/classes" && "$JDK/bin/jar" cf ../classes.jar .)
 "$JDK/bin/java" -cp "$(cygpath -m "$SDK/build-tools/${MEGLER_BUILD_TOOLS_VERSION:-29.0.3}/lib/d8.jar")" com.android.tools.r8.D8 --release --min-api 26 --lib "$(cygpath -m "$SDK/platforms/android-29/android.jar")" --output "$(cygpath -m "$OUT/dex")" "$(cygpath -m "$OUT/classes.jar")"
 # (Nothing of the classes it replaces may be gone: ART's boot image is not made then.)

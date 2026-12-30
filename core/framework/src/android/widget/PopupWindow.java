@@ -243,6 +243,7 @@ public class PopupWindow {
          */
         above(place(anchor, p, xoff, yoff, mWidth, mHeight, gravity, false, mScrollsAnchor && mWidth >= 0 && mHeight >= 0));
         p.windowAnimations = animations();
+        if (mContentView.getRawLayoutDirection() == View.LAYOUT_DIRECTION_INHERIT) mDecorView.setLayoutDirection(anchor.getLayoutDirection());      /* (the way of what it belongs to) */
         mWindowManager.addView(mDecorView, p);
         if (mWidth < 0 || mHeight < 0) {
             // (Its window attaches and measures it at its first frame, megler.ViewRoot: placed then, by the size it was given,

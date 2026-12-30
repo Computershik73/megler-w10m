@@ -47,7 +47,7 @@ public final class ResTable {
     /** A string pool: offsets, decoded on demand. */
     public static final class StringPool {
         final ByteBuffer b;
-        final int count, stringsStart, base;
+        final int count, stringsStart, base, end;
         final boolean utf8;
         final String[] cache;
         StringPool(ByteBuffer b, int off) {
@@ -56,6 +56,8 @@ public final class ResTable {
             count = b.getInt(off + 8);
             int flags = b.getInt(off + 16);
             stringsStart = off + b.getInt(off + 20);
+            final int size = b.getInt(off + 4);
+            end = size > 0 && size <= b.limit() - off ? off + size : b.limit();
             utf8 = (flags & 0x100) != 0;
             cache = new String[count];
             this.hsz = hsz;
@@ -66,7 +68,12 @@ public final class ResTable {
             if (i < 0 || i >= count) return null;
             String s = cache[i];
             if (s != null) return s;
-            int p = stringsStart + b.getInt(base + hsz + 4 * i);
+            final int at = b.getInt(base + hsz + 4 * i);
+            // (Megler: an entry that points past the end has no string, as on Android: files made so against those who would read them.)
+            if (at < 0 || at >= end - stringsStart - 1) return bad(i, at);
+            int p = stringsStart + at;
+            // (Megler: of a file read whole, as every compiled XML is, straight from its array.)
+            if (b.hasArray()) return cache[i] = read(b.array(), b.arrayOffset() + p);
             if (utf8) {
                 int n = b.get(p) & 255; p += (n & 0x80) != 0 ? 2 : 1;
                 n = b.get(p) & 255;
@@ -83,6 +90,25 @@ public final class ResTable {
             }
             cache[i] = s;
             return s;
+        }
+        private static int sBad;
+        private String bad(int i, int at) {
+            if (sBad++ < 4) android.util.Log.w("ResourceType", "Bad string block: string #" + i + " entry is at " + at + ", past end at " + (end - stringsStart));
+            return null;
+        }
+        private String read(byte[] d, int p) {
+            if (utf8) {
+                p += d[p] < 0 ? 2 : 1;   // (how many UTF-16 units it is)
+                int n = d[p++];
+                if (n < 0) n = (n & 0x7f) << 8 | (d[p++] & 255);
+                return new String(d, p, n, java.nio.charset.StandardCharsets.UTF_8);
+            }
+            int n = (d[p] & 255) | (d[p + 1] & 255) << 8;
+            p += 2;
+            if ((n & 0x8000) != 0) { n = (n & 0x7fff) << 16 | (d[p] & 255) | (d[p + 1] & 255) << 8; p += 2; }
+            char[] c = new char[n];
+            for (int k = 0; k < n; k++, p += 2) c[k] = (char) ((d[p] & 255) | d[p + 1] << 8);
+            return new String(c);
         }
     }
 
@@ -533,14 +559,14 @@ public final class ResTable {
             if (size >= 52) { c[LAYOUT2] = b.get(o + 48) & 255; c[COLOR] = b.get(o + 49) & 255; }
         }
         /** The device: its language (two letters, packed as in the table), screen in dp, density, orientation, night mode. */
-        public Config(String lang, String country, int widthDp, int heightDp, int densityDpi, boolean night, int sdk) {
+        public Config(String lang, String country, int widthDp, int heightDp, int densityDpi, boolean night, boolean fromRight, int sdk) {
             d[LANG] = pack(lang); d[COUNTRY] = pack(country);
             d[ORIENTATION] = widthDp > heightDp ? 2 : 1;
             d[TOUCH] = 3; d[DENSITY] = densityDpi; d[KEYBOARD] = 1; d[NAV] = 1;
             d[SDK] = sdk;
             int sw = Math.min(widthDp, heightDp);
             int size = sw >= 720 ? 4 : sw >= 600 ? 3 : sw >= 320 ? 2 : 1;
-            d[LAYOUT] = size | 0x20 /* long */ | 0x40 /* ltr */;
+            d[LAYOUT] = size | 0x20 /* long */ | (fromRight ? 0x80 /* rtl */ : 0x40 /* ltr */);
             d[UIMODE] = 1 | (night ? 0x20 : 0x10);
             d[SMALLEST_W] = sw; d[WIDTH_DP] = widthDp; d[HEIGHT_DP] = heightDp;
             d[LAYOUT2] = 0x1;   /* not round */
@@ -565,12 +591,12 @@ public final class ResTable {
         /** Whether the night resources are chosen (uiMode's night bits: night). */
         public boolean night() { return (d[UIMODE] & 0x30) == 0x20; }
         /**
-         * Whether a style chosen for this configuration may be another for `o`: their night bits, languages or densities
+         * Whether a style chosen for this configuration may be another for `o`: their night bits, languages, directions or densities
          * differ. (Not their screens' sizes and orientation, which change at each step of a window's resizing, and by which
          * hardly any style differs.)
          */
         boolean stylesDiffer(Config o) {
-            return o == null || ((d[UIMODE] ^ o.d[UIMODE]) & 0x30) != 0 || d[LANG] != o.d[LANG] || d[COUNTRY] != o.d[COUNTRY] || d[DENSITY] != o.d[DENSITY];
+            return o == null || ((d[UIMODE] ^ o.d[UIMODE]) & 0x30) != 0 || ((d[LAYOUT] ^ o.d[LAYOUT]) & 0xc0) != 0 || d[LANG] != o.d[LANG] || d[COUNTRY] != o.d[COUNTRY] || d[DENSITY] != o.d[DENSITY];
         }
         /** Whether a resource configuration can be used on this device at all. */
         boolean matches(int[] c) {
@@ -590,7 +616,7 @@ public final class ResTable {
             int llong = c[LAYOUT] & 0x30;
             if (llong != 0 && llong != (d[LAYOUT] & 0x30)) return false;
             int ldir = c[LAYOUT] & 0xc0;
-            if (ldir != 0 && ldir != 0x40) return false;
+            if (ldir != 0 && ldir != (d[LAYOUT] & 0xc0)) return false;
             int round = c[LAYOUT2] & 3;
             if (round != 0 && round != 1) return false;
             int ut = c[UIMODE] & 0xf;

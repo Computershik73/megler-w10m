@@ -48,7 +48,7 @@ public class WifiManager {
     public static final java.lang.String ACTION_REQUEST_SCAN_ALWAYS_AVAILABLE = "android.net.wifi.action.REQUEST_SCAN_ALWAYS_AVAILABLE";
     public static final java.lang.String ACTION_WIFI_NETWORK_SUGGESTION_POST_CONNECTION = "android.net.wifi.action.WIFI_NETWORK_SUGGESTION_POST_CONNECTION";
     public static final java.lang.String ACTION_WIFI_SCAN_AVAILABILITY_CHANGED = "android.net.wifi.action.WIFI_SCAN_AVAILABILITY_CHANGED";
-    public static android.net.MacAddress ALL_ZEROS_MAC_ADDRESS;
+    public static final android.net.MacAddress ALL_ZEROS_MAC_ADDRESS = android.net.MacAddress.fromString("00:00:00:00:00:00");
     public static final int API_ADD_NETWORK = 10;
     public static final int API_ALLOW_AUTOJOIN = 12;
     public static final int API_AUTOJOIN_GLOBAL = 5;

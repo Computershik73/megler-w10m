@@ -7,7 +7,7 @@
 // System WebView asks how many cameras there are as soon as a page enumerates its media devices, and a null ended the app
 // in Chromium's native code.) An app that asks the old android.hardware.Camera still has it, the overlay's.
 //
-// The availability callbacks hear every camera available once, at once; torch callbacks and setTorchMode are not done.
+// The availability callbacks hear every camera available once, at once; the torch callbacks and setTorchMode are MeglerCameras's.
 // Everything else is the original's, unchanged.
 package android.hardware.camera2;
 
@@ -37,7 +37,7 @@ public final class CameraManager {
     public java.util.Set getConcurrentCameraIds() { return (meglerProps.get("ConcurrentCameraIds") != null ? (java.util.Set) meglerProps.get("ConcurrentCameraIds") : new java.util.HashSet()); }
     public int getDevicePolicyFromContext(android.content.Context p0) { return 0; }
     public java.util.Map getPhysicalIdToCharsMap(android.hardware.camera2.CameraCharacteristics p0) { return new java.util.HashMap(); }
-    public int getTorchStrengthLevel(java.lang.String p0) { return 0; }
+    public int getTorchStrengthLevel(java.lang.String p0) { return android.hardware.camera2.impl.MeglerCameras.isTorchOn(android.hardware.camera2.impl.MeglerCameras.index(p0)) ? 1 : 0; }
     public void injectCamera(java.lang.String p0, java.lang.String p1, java.lang.String p2, java.util.concurrent.Executor p3, android.hardware.camera2.CameraInjectionSession.InjectionStatusCallback p4) {}
     public void injectSessionParams(java.lang.String p0, android.hardware.camera2.CaptureRequest p1) {}
     public boolean isCameraDeviceSetupSupported(java.lang.String p0) { return false; }
@@ -65,12 +65,23 @@ public final class CameraManager {
         for (java.lang.String id : android.hardware.camera2.impl.MeglerCameras.ids()) p0.execute(() -> p1.onCameraAvailable(id));
     }
     public void registerDeviceStateListener(android.hardware.camera2.CameraCharacteristics p0) {}
-    public void registerTorchCallback(android.hardware.camera2.CameraManager.TorchCallback p0, android.os.Handler p1) {}
-    public void registerTorchCallback(java.util.concurrent.Executor p0, android.hardware.camera2.CameraManager.TorchCallback p1) {}
-    public void setTorchMode(java.lang.String p0, boolean p1) {}
-    public void turnOnTorchWithStrengthLevel(java.lang.String p0, int p1) {}
+    public void registerTorchCallback(android.hardware.camera2.CameraManager.TorchCallback p0, android.os.Handler p1) {
+        registerTorchCallback(android.hardware.camera2.impl.MeglerCameraDevice.executorOf(p1), p0);
+    }
+    public void registerTorchCallback(java.util.concurrent.Executor p0, android.hardware.camera2.CameraManager.TorchCallback p1) {
+        android.hardware.camera2.impl.MeglerCameras.registerTorchCallback(p0, p1);
+    }
+    public void setTorchMode(java.lang.String p0, boolean p1) {
+        android.hardware.camera2.impl.MeglerCameras.setTorch(android.hardware.camera2.impl.MeglerCameras.index(p0), p1);
+    }
+    public void turnOnTorchWithStrengthLevel(java.lang.String p0, int p1) {
+        if (p1 <= 0) throw new IllegalArgumentException("strengthLevel should be a positive integer");
+        android.hardware.camera2.impl.MeglerCameras.setTorch(android.hardware.camera2.impl.MeglerCameras.index(p0), true);
+    }
     public void unregisterAvailabilityCallback(android.hardware.camera2.CameraManager.AvailabilityCallback p0) {}
-    public void unregisterTorchCallback(android.hardware.camera2.CameraManager.TorchCallback p0) {}
+    public void unregisterTorchCallback(android.hardware.camera2.CameraManager.TorchCallback p0) {
+        android.hardware.camera2.impl.MeglerCameras.unregisterTorchCallback(p0);
+    }
     CameraManager() { this((android.content.Context) null); }
     public static abstract class AvailabilityCallback {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();

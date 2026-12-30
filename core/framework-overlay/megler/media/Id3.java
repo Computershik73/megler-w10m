@@ -14,6 +14,7 @@ final class Id3 {
         final int size = in.u8(at + 6) << 21 | in.u8(at + 7) << 14 | in.u8(at + 8) << 7 | in.u8(at + 9);
         final long end = at + 10 + size + ((flags & 0x10) != 0 ? 10 : 0);
         if (version < 2 || version > 4 || size > 48 << 20) return end;
+        if (in.words && (flags & 0x80) == 0) { words(in, at + 10, at + 10 + size, version, flags, to); return end; }
         byte[] b = new byte[size];
         final int got = in.read(at + 10, b, 0, size);
         if (got < size) b = java.util.Arrays.copyOf(b, got);
@@ -26,22 +27,34 @@ final class Id3 {
             final int n = version == 2 ? num(b, i + 3, 3) : version == 3 ? num(b, i + 4, 4) : safe(b, i + 4), how = version == 2 ? 0 : num(b, i + 8, 2);
             i += head;
             if (n <= 0 || n > b.length - i) break;
-            int from = i, to2 = i + n;
-            byte[] f = b;
-            /* (Packed or ciphered ones are passed over.) */
-            final boolean closed = version == 3 ? (how & 0xC0) != 0 : version == 4 && (how & 0x0C) != 0;
-            if (!closed) {
-                if (version == 3 && (how & 0x20) != 0) from++;
-                if (version == 4) {
-                    if ((how & 0x40) != 0) from++;
-                    if ((how & 0x01) != 0) from += 4;
-                    if ((how & 0x02) != 0) { f = whole(b, from, to2); from = 0; to2 = f.length; }
-                }
-                if (from < to2) frame(id, f, from, to2, to);
-            }
+            opened(id, b, i, i + n, version, how, to);
             i += n;
         }
         return end;
+    }
+    /* The words alone: each frame's head read where it stands, and what is no text passed over. */
+    private static void words(Bytes in, long at, long end, int version, int flags, Tags to) throws IOException {
+        if ((flags & 0x40) != 0 && version > 2 && at + 4 <= end) at += version == 4 ? safe(in.take(at, 4), 0) : in.u32(at) + 4;
+        final int head = version == 2 ? 6 : 10, name = version == 2 ? 3 : 4;
+        while (at + head <= end && in.u8(at) != 0) {
+            final byte[] b = in.take(at, head);
+            final int n = version == 2 ? num(b, 3, 3) : version == 3 ? num(b, 4, 4) : safe(b, 4), how = version == 2 ? 0 : num(b, 8, 2);
+            at += head;
+            if (n <= 0 || n > end - at) return;
+            if (b[0] == 'T' && n <= 16384) opened(new String(b, 0, name, StandardCharsets.ISO_8859_1), in.take(at, n), 0, n, version, how, to);
+            at += n;
+        }
+    }
+    /* A frame, its own wrappings taken off; packed or ciphered ones are passed over. */
+    private static void opened(String id, byte[] b, int from, int to, int version, int how, Tags t) {
+        if (version == 3 ? (how & 0xC0) != 0 : version == 4 && (how & 0x0C) != 0) return;
+        if (version == 3 && (how & 0x20) != 0) from++;
+        if (version == 4) {
+            if ((how & 0x40) != 0) from++;
+            if ((how & 0x01) != 0) from += 4;
+            if ((how & 0x02) != 0) { b = whole(b, from, to); from = 0; to = b.length; }
+        }
+        if (from < to) frame(id, b, from, to, t);
     }
     /** The one of the first kind, the file's last 128 bytes. */
     static void last(Bytes in, Tags to) throws IOException {

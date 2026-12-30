@@ -39,6 +39,10 @@ public class GservicesProvider extends ContentProvider {
         try (Cursor c = helper.getWritableDatabase().rawQuery("SELECT name, value FROM main", null)) {
             while (c.moveToNext()) now.put(c.getString(0), c.getString(1));
         }
+        // (Among them a digest of them all, which Google's provider makes as it reads them, and writes where it is another.)
+        String was = now.remove("digest"), digest = "1-" + Integer.toHexString(now.hashCode());
+        now.put("digest", digest);
+        if (!digest.equals(was)) helper.getWritableDatabase().execSQL("INSERT OR REPLACE INTO main (name, value) VALUES ('digest', ?)", new Object[] { digest });
         values = now;
     }
 

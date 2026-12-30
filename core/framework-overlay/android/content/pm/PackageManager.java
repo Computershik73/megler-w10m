@@ -122,7 +122,7 @@ public class PackageManager {
     private static String process(megler.Manifest.Component c) { return megler.Manifest.processOf(c); }
     private static ActivityInfo activity(megler.Manifest.Component c) {
         ActivityInfo a = new ActivityInfo();
-        a.name = c.name; a.packageName = megler.Native.packageName(); a.theme = c.theme; a.labelRes = c.label; a.icon = c.icon; a.screenOrientation = c.screenOrientation;
+        a.name = c.name; a.packageName = megler.Native.packageName(); a.theme = c.theme; a.labelRes = c.label; a.nonLocalizedLabel = c.labelText; a.icon = c.icon; a.screenOrientation = c.screenOrientation;
         a.configChanges = c.configChanges; a.launchMode = c.launchMode; a.exported = c.exported; a.enabled = c.enabled; a.metaData = c.metaData; a.parentActivityName = c.parentActivity;
         a.softInputMode = c.windowSoftInputMode; a.processName = process(c); a.taskAffinity = c.taskAffinity;
         a.splitName = c.split;
@@ -143,9 +143,9 @@ public class PackageManager {
      * settings tiles of Developer options by their services' icons (DevelopmentTilePreferenceController:
      * Preference.setIcon(serviceInfo.icon)), and with 0 there it ended on Resources$NotFoundException #0x0 (Megler 775).
      */
-    private static ServiceInfo service(megler.Manifest.Component c) { ServiceInfo s = new ServiceInfo(); s.name = c.name; s.packageName = megler.Native.packageName(); s.labelRes = c.label; s.icon = c.icon; s.exported = c.exported; s.enabled = c.enabled; s.metaData = c.metaData; s.permission = c.permission; s.processName = process(c); s.splitName = c.split; return s; }
+    private static ServiceInfo service(megler.Manifest.Component c) { ServiceInfo s = new ServiceInfo(); s.name = c.name; s.packageName = megler.Native.packageName(); s.labelRes = c.label; s.nonLocalizedLabel = c.labelText; s.icon = c.icon; s.exported = c.exported; s.enabled = c.enabled; s.metaData = c.metaData; s.permission = c.permission; s.processName = process(c); s.splitName = c.split; return s; }
     private static ProviderInfo provider(megler.Manifest.Component c) {
-        ProviderInfo p = new ProviderInfo(); p.name = c.name; p.packageName = megler.Native.packageName(); p.labelRes = c.label; p.icon = c.icon; p.authority = c.authorities; p.exported = c.exported; p.enabled = c.enabled; p.metaData = c.metaData; p.processName = process(c);
+        ProviderInfo p = new ProviderInfo(); p.name = c.name; p.packageName = megler.Native.packageName(); p.labelRes = c.label; p.nonLocalizedLabel = c.labelText; p.icon = c.icon; p.authority = megler.Manifest.authorities(c); p.exported = c.exported; p.enabled = c.enabled; p.metaData = c.metaData; p.processName = process(c);
         p.splitName = c.split;
         // (Its permissions, as Android's: permission stands for whichever of the two is not given. Yandex's account library
         // finds its own provider by its read permission, and stopped Yandex Music at its start without it.)
@@ -197,6 +197,10 @@ public class PackageManager {
         p.requestedPermissionsFlags = new int[p.requestedPermissions.length];
         for (int i = 0; i < p.requestedPermissions.length; i++)
             if (megler.Permissions.check(p.requestedPermissions[i]) == PERMISSION_GRANTED) p.requestedPermissionsFlags[i] = PackageInfo.REQUESTED_PERMISSION_GRANTED;
+        if ((flags & GET_PERMISSIONS) != 0 && !megler.Manifest.defined.isEmpty()) {
+            p.permissions = new PermissionInfo[megler.Manifest.defined.size()];
+            for (int i = 0; i < p.permissions.length; i++) p.permissions[i] = new PermissionInfo(megler.Manifest.defined.get(i));
+        }
         if ((flags & GET_ACTIVITIES) != 0) { p.activities = new ActivityInfo[megler.Manifest.activities.size()]; for (int i = 0; i < p.activities.length; i++) p.activities[i] = activity(megler.Manifest.activities.get(i)); }
         if ((flags & GET_RECEIVERS) != 0) { p.receivers = new ActivityInfo[megler.Manifest.receivers.size()]; for (int i = 0; i < p.receivers.length; i++) p.receivers[i] = activity(megler.Manifest.receivers.get(i)); }
         if ((flags & GET_SERVICES) != 0) { p.services = new ServiceInfo[megler.Manifest.services.size()]; for (int i = 0; i < p.services.length; i++) p.services[i] = service(megler.Manifest.services.get(i)); }
@@ -240,7 +244,7 @@ public class PackageManager {
     private static ApplicationInfo windowsBrowser() {
         ApplicationInfo a = new ApplicationInfo();
         a.packageName = a.processName = megler.Resolver.WINDOWS_PACKAGE;
-        a.nonLocalizedLabel = "Windows' browser";
+        a.nonLocalizedLabel = megler.Words.here("Windows' browser");
         a.flags = ApplicationInfo.FLAG_INSTALLED | ApplicationInfo.FLAG_SYSTEM;
         a.enabled = true;
         a.uid = 1000;
@@ -293,8 +297,10 @@ public class PackageManager {
     public ProviderInfo resolveContentProvider(String authority, int flags) {
         // The app's own first: asked for one of its providers, Google Play services were read whole for theirs (2.7 s and more
         // on a Lumia 650), which no app's authority is.
-        for (megler.Manifest.Component p : megler.Manifest.providers)
-            if (p.authorities != null && java.util.Arrays.asList(p.authorities.split(";")).contains(authority)) return provider(p);
+        for (megler.Manifest.Component p : megler.Manifest.providers) {
+            final String its = megler.Manifest.authorities(p);
+            if (its != null && java.util.Arrays.asList(its.split(";")).contains(authority)) return provider(p);
+        }
         // (microG's own first when it is the Google Play services here, as megler.GmsProviders answers: its GServices. Only for
         // an authority that may be theirs: Spotify's question for another had GmsCore read whole, 3.8 s on a Lumia 650.)
         android.content.pm.PackageInfo gms = megler.MicroG.mayBeGmsAuthority(authority) ? megler.MicroG.packageInfo(megler.GooglePackages.GMS) : null;
@@ -392,52 +398,62 @@ public class PackageManager {
      * NullPointerException in String.hashCode at its first start (report #266).
      */
     public PermissionInfo getPermissionInfo(String name, int flags) throws NameNotFoundException {
+        // (The platform's and the app's own as their manifests define them, with their names, what they are for and how far they reach: megler.PermissionList.)
+        PermissionInfo p = megler.PermissionList.of(name);
+        if (p != null) return p;
         String definer = permissionDefiner(name);
         if (definer == null) throw new NameNotFoundException(name);
-        PermissionInfo p = new PermissionInfo();
+        p = new PermissionInfo();
         p.name = name;
         p.packageName = definer;
-        String group = megler.Permissions.groupOf(name);
-        if (group != null) {
-            p.protectionLevel = PermissionInfo.PROTECTION_DANGEROUS;
-            p.group = "android.permission-group." + group.toUpperCase(java.util.Locale.ROOT);
-        }
         return p;
     }
     private static String permissionDefiner(String name) {
         if (name == null) return null;
-        if (name.startsWith("android.permission.")) return "android";
         if (name.startsWith("com.google.android.c2dm.permission.") || name.startsWith("com.google.android.gms.")
                 || name.startsWith("com.google.android.providers.gsf.permission.")) return megler.GooglePackages.GMS;
-        if (name.startsWith("com.android.vending.")) return megler.GooglePackages.VENDING;
-        String own = megler.Native.packageName();
-        return name.startsWith(own + ".") ? own : null;
+        return name.startsWith("com.android.vending.") ? megler.GooglePackages.VENDING : null;
     }
-    /* The platform's group of dangerous permissions by its name (as getPermissionInfo gives it), "android"'s; any other is
-       NameNotFoundException. It was null, which apps that show permissions by their groups read on (Aurora Store, report #266). */
+    /* A group of the platform's permissions, or NameNotFoundException. It was null, which apps that show permissions by their groups read on (Aurora
+       Store, report #266). */
     public PermissionGroupInfo getPermissionGroupInfo(String name, int flags) throws NameNotFoundException {
-        String prefix = "android.permission-group.";
-        if (name == null || !name.startsWith(prefix) || !megler.Permissions.isGroup(name.substring(prefix.length()).toLowerCase(java.util.Locale.ROOT)))
-            throw new NameNotFoundException(name);
-        PermissionGroupInfo g = new PermissionGroupInfo();
-        g.name = name;
-        g.packageName = "android";
-        String word = name.substring(prefix.length()).replace('_', ' ').toLowerCase(java.util.Locale.ROOT);
-        g.nonLocalizedLabel = Character.toUpperCase(word.charAt(0)) + word.substring(1);
+        PermissionGroupInfo g = megler.PermissionList.group(name);
+        if (g == null) throw new NameNotFoundException(name);
         return g;
     }
+    public java.util.List<PermissionGroupInfo> getAllPermissionGroups(int flags) { return megler.PermissionList.groups(); }
+    public java.util.List<PermissionInfo> queryPermissionsByGroup(String group, int flags) throws NameNotFoundException {
+        if (group != null && megler.PermissionList.group(group) == null) throw new NameNotFoundException(group);
+        return megler.PermissionList.inGroup(group);
+    }
     /*
-     * Whether two packages are signed alike. Any two the phone has are said to be (their certificates are not compared here);
-     * one it does not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers, where it was said to match too: Google Play
+     * Whether two packages are signed alike, by their certificates. (Until 0.1.0.1034 any two the phone has were said to be, so that an app that opens
+     * something of its own to its maker's other apps alone opened it to every app. And Facebook Lite, which asks Google Play services for the phone's advertising id only where somebody else than its
+     * maker signed them, found nobody to ask and asked again, 69 times in a session on a BlackBerry.) One the phone does not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers, where it was said to match too: Google Play
      * services 26.41 takes a match of com.google.android.pixelsystemservice with "android" (fyjd.c) for a Pixel's system
      * service on the phone, asks for its ApplicationInfo next, and logged "E/BusinessScope: Unhandled exception in #1 block
      * ... NameNotFoundException: com.google.android.pixelsystemservice" in the apps that host it (Transit, 0.1.0.675). A uid
      * with no package is unknown likewise. (has: as getPackageInfo answers, below.)
      */
-    public int checkSignatures(String a, String b) { return has(a) && has(b) ? SIGNATURE_MATCH : SIGNATURE_UNKNOWN_PACKAGE; }
+    public int checkSignatures(String a, String b) {
+        if (!has(a) || !has(b)) return SIGNATURE_UNKNOWN_PACKAGE;
+        if (a.equals(b)) return SIGNATURE_MATCH;
+        final java.util.Set<Signature> one = signers(a), other = signers(b);
+        if (one.isEmpty() || other.isEmpty()) return one.isEmpty() ? other.isEmpty() ? SIGNATURE_NEITHER_SIGNED : SIGNATURE_FIRST_NOT_SIGNED : SIGNATURE_SECOND_NOT_SIGNED;
+        return one.equals(other) ? SIGNATURE_MATCH : SIGNATURE_NO_MATCH;
+    }
+    private java.util.Set<Signature> signers(String pkg) {
+        final java.util.HashSet<Signature> l = new java.util.HashSet<>();
+        try {
+            final Signature[] of = getPackageInfo(pkg, GET_SIGNATURES).signatures;
+            if (of != null) for (Signature x : of) if (x != null && x.toByteArray().length > 0) l.add(x);
+        } catch (NameNotFoundException e) {}
+        return l;
+    }
     public int checkSignatures(int a, int b) {
         String[] pa = getPackagesForUid(a), pb = getPackagesForUid(b);
-        return pa != null && pa.length > 0 && pb != null && pb.length > 0 ? SIGNATURE_MATCH : SIGNATURE_UNKNOWN_PACKAGE;
+        if (pa == null || pa.length == 0 || pb == null || pb.length == 0) return SIGNATURE_UNKNOWN_PACKAGE;
+        return a == b ? SIGNATURE_MATCH : checkSignatures(pa[0], pb[0]);
     }
     /*
      * Whether a package is signed with that certificate (its DER, CERT_INPUT_RAW_X509, or its SHA-256, CERT_INPUT_SHA256), or
@@ -571,6 +587,8 @@ public class PackageManager {
     public String getInstallerPackageName(String pkg) { return "com.android.vending"; }
     public InstallSourceInfo getInstallSourceInfo(String pkg) throws NameNotFoundException { return new InstallSourceInfo(); }
     public List<ResolveInfo> queryIntentActivities(Intent i, int flags) {
+        // (By its selector alone where it has one and names no component, as Android's resolver asks.)
+        if (i.getSelector() != null && i.getComponent() == null) i = i.getSelector();
         ArrayList<ResolveInfo> l = new ArrayList<>();
         String target = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
         // (VIEW and nothing more, asked by the platform's own Settings: megler.Resolver.bareView.)
@@ -585,15 +603,30 @@ public class PackageManager {
         if (system == null) system = megler.Speech.activityResolveInfo(i);
         // (or Android's Settings' screens of the phone's lock, SET_NEW_PASSWORD and the like: Windows' sign-in options open)
         if (system == null) system = megler.AppRunner.lockScreenResolveInfo(i);
+        // (or its equalizer, for a music player)
+        if (system == null) system = megler.AppRunner.equalizerResolveInfo(i);
         if (system != null) {
             if (c != null) { ResolveInfo r = new ResolveInfo(); r.activityInfo = activity(c); l.add(r); }
             l.add(system);
             return l;
         }
+        // What is shared: Android's sheet, which has Windows' apps besides (megler.Share) -- the answer of resolveActivity, as Android's ResolverActivity
+        // is where several take it --, and the screens that take it, this app's and the other apps'.
+        final ResolveInfo sheet = megler.Share.resolveInfo(i);
+        if (sheet != null) {
+            l.add(sheet);
+            megler.Resolver.shareTakers(i, l, flags);
+            return l;
+        }
         megler.Manifest.Component hosted = c == null ? megler.MicroG.activity(i) : null;
         // A link, an address, a file of a type, for no package: the app's activities and the other apps' whose filters take
         // it, a web link's as Android 12 resolves it (megler.Resolver), with Windows' browser.
-        if (hosted == null && megler.Resolver.applies(i)) return megler.Resolver.query(i, flags);
+        if (hosted == null && megler.Resolver.applies(i)) {
+            final List<ResolveInfo> of = megler.Resolver.query(i, flags);
+            final ResolveInfo ours = of.isEmpty() ? megler.AppRunner.systemResolveInfo(i) : null;
+            if (ours != null) of.add(ours);
+            return of;
+        }
         if (c != null) {
             // Every activity of the app's own whose filters take an implicit intent, as Android lists them, not the first
             // alone (Android's Settings finds its own screens for its main list so: com.android.settings.action.SETTINGS);
@@ -626,6 +659,13 @@ public class PackageManager {
             if (a != null) { ResolveInfo r = new ResolveInfo(); r.activityInfo = megler.PhoneApps.activityInfo(a, i.getComponent().getClassName()); l.add(r); }
         } else if (i.getComponent() == null && (other || target == null)) {
             l.addAll(megler.PhoneApps.query(i));
+        }
+        // (And what a phone's own apps are asked by with nothing it is about, the clock's alarms: the other apps' that take it. Then, where nobody does, the
+        // system's own for what Megler or Windows does: megler.AppRunner.systemResolveInfo.)
+        if (l.isEmpty() && i.getComponent() == null && target == null) megler.Resolver.addOthers(i, l, flags);
+        if (l.isEmpty()) {
+            final ResolveInfo ours = megler.AppRunner.systemResolveInfo(i);
+            if (ours != null) l.add(ours);
         }
         return l;
     }
@@ -727,6 +767,7 @@ public class PackageManager {
             if (megler.Gsf.packageInfo(megler.GooglePackages.GSF) != null) google.add(megler.GooglePackages.GSF);
             return google.isEmpty() ? null : google.toArray(new String[0]);
         }
+        if (uid == android.os.Process.SYSTEM_UID) return new String[] { "android" };
         String other = otherOfUid(uid);
         if (other != null) return new String[] { other };
         java.util.ArrayList<String> out = new java.util.ArrayList<>();
@@ -739,6 +780,7 @@ public class PackageManager {
     }
     public String getNameForUid(int uid) {
         if (uid == megler.GooglePackages.SHARED_UID && uid != android.os.Process.myUid()) return "com.google.uid.shared:" + uid;   /* a shared uid's name, as Android's */
+        if (uid == android.os.Process.SYSTEM_UID) return "android.uid.system:" + uid;
         String other = otherOfUid(uid); return other != null ? other : megler.Native.packageName();
     }
     /* Another app the phone has by its uid (megler.PhoneApps gives each one of its own; one connected with this process,
@@ -750,7 +792,7 @@ public class PackageManager {
         for (megler.PhoneApps.App a : megler.PhoneApps.all()) if (a.uid == uid) return a.packageName;
         return null;
     }
-    public int getPackageUid(String pkg, int flags) throws NameNotFoundException { if (!mine(pkg) && megler.GooglePackages.is(pkg)) return megler.GooglePackages.applicationInfo(pkg).uid; if (!mine(pkg)) { megler.PhoneApps.App a = megler.PhoneApps.find(pkg); if (a != null) return a.uid; throw new NameNotFoundException(pkg); } return android.os.Process.myUid(); }
+    public int getPackageUid(String pkg, int flags) throws NameNotFoundException { if ("android".equals(pkg)) return android.os.Process.SYSTEM_UID; if (!mine(pkg) && megler.GooglePackages.is(pkg)) return megler.GooglePackages.applicationInfo(pkg).uid; if (!mine(pkg)) { megler.PhoneApps.App a = megler.PhoneApps.find(pkg); if (a != null) return a.uid; throw new NameNotFoundException(pkg); } return android.os.Process.myUid(); }
     public int getPackageUid(String pkg, PackageInfoFlags flags) throws NameNotFoundException { return getPackageUid(pkg, (int) flags.getValue()); }
     /* components the app enabled or disabled (Instagram turns its own on in stages and checks each took), kept across launches */
     private static java.util.Properties sStates;
@@ -763,10 +805,12 @@ public class PackageManager {
     }
     private static java.io.File stateFile() { return new java.io.File(ApplicationInfo.self().dataDir, ".megler-component-states"); }
     public void setComponentEnabledSetting(ComponentName c, int state, int flags) {
-        if (c == null) return;
+        if (c != null) keepState(c.flattenToString(), state);
+    }
+    private static void keepState(String k, int state) {
         synchronized (PackageManager.class) {
             java.util.Properties p = states();
-            String k = c.flattenToString(), v = Integer.toString(state);
+            String v = Integer.toString(state);
             if (state == COMPONENT_ENABLED_STATE_DEFAULT ? p.remove(k) == null : v.equals(p.setProperty(k, v))) return;    /* unchanged */
             /* written once, shortly after a burst of changes (apps set hundreds at start-up) */
             if (sSavePending) return;
@@ -818,10 +862,18 @@ public class PackageManager {
         }
         return m.enabled;
     }
-    public void setApplicationEnabledSetting(String pkg, int state, int flags) {}
+    /* (The app's own word on itself, kept as those on its components are; that it is off is not acted on, as it runs.) */
+    public void setApplicationEnabledSetting(String pkg, int state, int flags) {
+        if (!has(pkg)) throw unknown("package", pkg, pkg);
+        if (!mine(pkg)) throw new SecurityException("Attempt to change component state; pid=" + android.os.Process.myPid() + ", uid=" + android.os.Process.myUid() + ", package=" + pkg);
+        keepState(pkg, state);
+    }
     public int getApplicationEnabledSetting(String pkg) {
         if (!has(pkg)) throw unknown("package", pkg, pkg);
-        return COMPONENT_ENABLED_STATE_DEFAULT;
+        if (!mine(pkg)) return COMPONENT_ENABLED_STATE_DEFAULT;
+        final String v;
+        synchronized (PackageManager.class) { v = states().getProperty(pkg); }
+        return v == null ? COMPONENT_ENABLED_STATE_DEFAULT : Integer.parseInt(v);
     }
     /** Whether the phone has the package, as getPackageInfo answers: the app, the platform, the Google packages, the phone's other apps. */
     private static boolean has(String pkg) {
@@ -1304,9 +1356,13 @@ public class PackageManager {
     public void addCrossProfileIntentFilter(android.content.IntentFilter p0, int p1, int p2, int p3) {}
     public void addOnPermissionsChangeListener(android.content.pm.PackageManager.OnPermissionsChangedListener p0) {}
     public void addPackageToPreferred(java.lang.String p0) {}
-    public boolean addPermission(android.content.pm.PermissionInfo p0) { return false; }
-    public boolean addPermissionAsync(android.content.pm.PermissionInfo p0) { return false; }
-    public void addPreferredActivity(android.content.IntentFilter p0, int p1, android.content.ComponentName[] p2, android.content.ComponentName p3) {}
+    /* (A package may add permissions below a <permission-tree> of its own, which no app here has; and only the system's launcher may prefer an activity.) */
+    public boolean addPermission(android.content.pm.PermissionInfo p) { throw new SecurityException("No permission tree found for " + (p == null ? null : p.name)); }
+    public boolean addPermissionAsync(android.content.pm.PermissionInfo p) { return addPermission(p); }
+    public void addPreferredActivity(android.content.IntentFilter p0, int p1, android.content.ComponentName[] p2, android.content.ComponentName p3) {
+        if (megler.Native.platformApp()) return;
+        throw new SecurityException("Neither user " + android.os.Process.myUid() + " nor current process has android.permission.SET_PREFERRED_APPLICATIONS.");
+    }
     public void addPreferredActivityAsUser(android.content.IntentFilter p0, int p1, android.content.ComponentName[] p2, android.content.ComponentName p3, int p4) {}
     public void addUniquePreferredActivity(android.content.IntentFilter p0, int p1, android.content.ComponentName[] p2, android.content.ComponentName p3) {}
     public boolean addWhitelistedRestrictedPermission(java.lang.String p0, java.lang.String p1, int p2) { return false; }
@@ -1350,7 +1406,6 @@ public class PackageManager {
         for (megler.Manifest.Filter f : megler.Resolver.filtersOfPackage(p0)) l.add(intentFilter(f));
         return l;
     }
-    public java.util.List getAllPermissionGroups(int p0) { return new java.util.ArrayList(); }
     public android.os.PersistableBundle getAppMetadata(java.lang.String p0) { return null; }
     public int getAppMetadataSource(java.lang.String p0) { return 0; }
     public java.lang.String getAppPredictionServicePackageName() { return null; }
@@ -1372,7 +1427,7 @@ public class PackageManager {
     public android.graphics.drawable.Drawable getApplicationLogo(java.lang.String p0) { return null; }
     public android.content.pm.ArchivedPackageInfo getArchivedPackage(java.lang.String p0) { return null; }
     public java.lang.String getAttentionServicePackageName() { return null; }
-    public java.lang.CharSequence getBackgroundPermissionOptionLabel() { return null; }
+    public java.lang.CharSequence getBackgroundPermissionOptionLabel() { return megler.Words.of("Allow all the time"); }
     public android.content.Intent getCarLaunchIntentForPackage(java.lang.String p0) { return null; }
     public java.lang.String getContentCaptureServicePackageName() { return null; }
     public java.util.List getDeclaredSharedLibraries(java.lang.String p0, int p1) { return new java.util.ArrayList(); }
@@ -1439,8 +1494,18 @@ public class PackageManager {
     public int getPackageUidAsUser(java.lang.String p0, android.content.pm.PackageManager.PackageInfoFlags p1, int p2) throws NameNotFoundException {
         return getPackageUid(p0, p1);
     }
-    public java.util.List getPackagesHoldingPermissions(java.lang.String[] p0, int p1) { return new java.util.ArrayList(); }
-    public java.util.List getPackagesHoldingPermissions(java.lang.String[] p0, android.content.pm.PackageManager.PackageInfoFlags p1) { return new java.util.ArrayList(); }
+    /* Those of the packages installed that hold one of them, by what each asks for and holds (getPackageInfo). */
+    public java.util.List<PackageInfo> getPackagesHoldingPermissions(java.lang.String[] names, int flags) {
+        final java.util.ArrayList<PackageInfo> l = new java.util.ArrayList<>();
+        for (PackageInfo p : getInstalledPackages(flags | GET_PERMISSIONS)) {
+            boolean holds = false;
+            if (p.requestedPermissions != null) for (int k = 0; k < p.requestedPermissions.length && !holds; k++)
+                holds = java.util.Arrays.asList(names).contains(p.requestedPermissions[k]) && (p.requestedPermissionsFlags == null || (p.requestedPermissionsFlags[k] & PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0);
+            if (holds) l.add(p);
+        }
+        return l;
+    }
+    public java.util.List<PackageInfo> getPackagesHoldingPermissions(java.lang.String[] p0, android.content.pm.PackageManager.PackageInfoFlags p1) { return getPackagesHoldingPermissions(p0, (int) p1.getValue()); }
     public java.lang.String getPageSizeCompatWarningMessage(java.lang.String p0) { return null; }
     public java.lang.String getPermissionControllerPackageName() { return null; }
     public int getPermissionFlags(java.lang.String p0, java.lang.String p1, android.os.UserHandle p2) { return 0; }
@@ -1537,8 +1602,53 @@ public class PackageManager {
     public java.util.List queryIntentActivitiesAsUser(android.content.Intent p0, android.content.pm.PackageManager.ResolveInfoFlags p1, android.os.UserHandle p2) {
         return queryIntentActivities(p0, p1);
     }
-    public java.util.List queryIntentActivityOptions(android.content.ComponentName p0, java.util.List p1, android.content.Intent p2, android.content.pm.PackageManager.ResolveInfoFlags p3) { return new java.util.ArrayList(); }
-    public java.util.List queryIntentActivityOptions(android.content.ComponentName p0, android.content.Intent[] p1, android.content.Intent p2, int p3) { return new java.util.ArrayList(); }
+    public java.util.List<ResolveInfo> queryIntentActivityOptions(android.content.ComponentName caller, java.util.List<Intent> specifics, Intent intent, ResolveInfoFlags flags) {
+        return queryIntentActivityOptions(caller, specifics == null ? null : specifics.toArray(new Intent[0]), intent, (int) flags.getValue());
+    }
+    /* Whom a menu offers for what is in front of the user (Menu.addIntentOptions), as Android puts the list together: first the ones for the specific intents, in their
+       order, then the others that take the intent, each action once and none for the caller itself. */
+    public java.util.List<ResolveInfo> queryIntentActivityOptions(android.content.ComponentName caller, Intent[] specifics, Intent intent, int flags) {
+        final String wanted = intent.getAction();
+        final java.util.ArrayList<ResolveInfo> l = new java.util.ArrayList<>(queryIntentActivities(intent, flags | GET_RESOLVED_FILTER));
+        int first = 0;
+        for (int i = 0; specifics != null && i < specifics.length; i++) {
+            final Intent one = specifics[i];
+            if (one == null) continue;
+            final String action = wanted != null && wanted.equals(one.getAction()) ? null : one.getAction();
+            android.content.ComponentName c = one.getComponent();
+            ResolveInfo r = null;
+            ActivityInfo a = null;
+            if (c == null) {
+                r = resolveActivity(one, flags);
+                if (r == null) continue;
+                a = r.activityInfo;
+                c = new android.content.ComponentName(a.packageName, a.name);
+            } else {
+                try { a = getActivityInfo(c, flags); } catch (NameNotFoundException e) { continue; }
+            }
+            for (int j = first; j < l.size(); j++) {
+                final ResolveInfo x = l.get(j);
+                if (!(x.activityInfo.name.equals(c.getClassName()) && x.activityInfo.packageName.equals(c.getPackageName()) || action != null && x.filter != null && x.filter.matchAction(action))) continue;
+                l.remove(j--);
+                if (r == null) r = x;
+            }
+            if (r == null) { r = new ResolveInfo(); r.activityInfo = a; }
+            r.specificIndex = i;
+            l.add(first++, r);
+        }
+        for (int i = first; i < l.size() - 1; i++) {
+            final java.util.Iterator<String> it = l.get(i).filter == null ? null : l.get(i).filter.actionsIterator();
+            while (it != null && it.hasNext()) {
+                final String action = it.next();
+                if (action.equals(wanted)) continue;
+                for (int j = i + 1; j < l.size(); j++) if (l.get(j).filter != null && l.get(j).filter.hasAction(action)) l.remove(j--);
+            }
+        }
+        for (int i = 0; caller != null && i < l.size(); i++)
+            if (caller.getPackageName().equals(l.get(i).activityInfo.packageName) && caller.getClassName().equals(l.get(i).activityInfo.name)) { l.remove(i); break; }
+        if ((flags & GET_RESOLVED_FILTER) == 0) for (ResolveInfo r : l) r.filter = null;
+        return l;
+    }
     public java.util.List queryIntentContentProvidersAsUser(android.content.Intent p0, int p1, int p2) {
         return queryIntentContentProviders(p0, p1);
     }
@@ -1559,7 +1669,6 @@ public class PackageManager {
     public java.util.List queryIntentServicesAsUser(android.content.Intent p0, android.content.pm.PackageManager.ResolveInfoFlags p1, android.os.UserHandle p2) {
         return queryIntentServices(p0, p1);
     }
-    public java.util.List queryPermissionsByGroup(java.lang.String p0, int p1) { return new java.util.ArrayList(); }
     public java.util.List queryProviderProperty(java.lang.String p0) { return new java.util.ArrayList(); }
     public java.util.List queryReceiverProperty(java.lang.String p0) { return new java.util.ArrayList(); }
     public java.util.List queryServiceProperty(java.lang.String p0) { return new java.util.ArrayList(); }

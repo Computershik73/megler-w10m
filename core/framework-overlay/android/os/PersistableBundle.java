@@ -1,6 +1,7 @@
 // Overlay of core/framework/src/android/os/PersistableBundle.java (tools/build-framework.sh).
-// It differs in saveToXml and restoreFromXml, which write and read the bundle as Android's XML (megler.PersistableXml), and
-// isValidType, which says the types Android keeps: the generated ones did nothing and said null and false.
+// It differs in saveToXml and restoreFromXml, which write and read the bundle as Android's XML (megler.PersistableXml), writeToStream and
+// readFromStream, which do the same with a stream, and isValidType, which says the types Android keeps: the generated ones did nothing and said null
+// and false.
 //
 // Why. Android's own Settings (AOSP 9, which Megler's package carries) keeps the state of its main screen's notices so and
 // ended at its start on the null. Everything else is the original's.
@@ -23,7 +24,16 @@ public final class PersistableBundle extends BaseBundle implements Parcelable, C
     public static boolean isValidType(java.lang.Object p0) {
         return megler.PersistableXml.validType(p0);
     }
-    public static android.os.PersistableBundle readFromStream(java.io.InputStream p0) { return null; }
+    public static android.os.PersistableBundle readFromStream(java.io.InputStream p0) throws java.io.IOException {
+        try {
+            org.xmlpull.v1.XmlPullParser in = android.util.Xml.newPullParser();
+            in.setInput(p0, "UTF-8");
+            in.next();
+            return restoreFromXml(in);
+        } catch (org.xmlpull.v1.XmlPullParserException e) {
+            throw new java.io.IOException(e);
+        }
+    }
     public static android.os.PersistableBundle restoreFromXml(org.xmlpull.v1.XmlPullParser p0) throws java.io.IOException, org.xmlpull.v1.XmlPullParserException {
         return megler.PersistableXml.restore(p0);
     }
@@ -33,6 +43,17 @@ public final class PersistableBundle extends BaseBundle implements Parcelable, C
         megler.PersistableXml.save(this, p0);
     }
     public java.lang.String toShortString() { return null; }
-    public void writeToStream(java.io.OutputStream p0) {}
+    public void writeToStream(java.io.OutputStream p0) throws java.io.IOException {
+        try {
+            org.xmlpull.v1.XmlSerializer out = android.util.Xml.newSerializer();
+            out.setOutput(p0, "UTF-8");
+            out.startTag(null, "bundle");
+            saveToXml(out);
+            out.endTag(null, "bundle");
+            out.flush();
+        } catch (org.xmlpull.v1.XmlPullParserException e) {
+            throw new java.io.IOException(e);
+        }
+    }
     // ---- end of generated members
 }

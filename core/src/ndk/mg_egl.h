@@ -177,6 +177,8 @@ void mg_egl_webview_own_display(bool on);
 void mg_egl_mesa_said(const char *line);
 /* What Mesa's core calls for a reserve of addresses when an allocation of its found no room (mg_egl.c; fd_kmt.c). */
 int mg_egl_mesa_reserve_for(unsigned long long bytes);
+/* And what ANGLE calls where Direct3D had no memory for something: 1 where there is room now, and it is asked for again. */
+int MG_HOSTCB mg_egl_angle_no_room(unsigned long long bytes);
 u32 mg_egl_lost(void);
 #if !MG_MOBILE_GRAPHICS
 /* EGL attribute for requesting reset notification from the selected Mesa D3D12 implementation, or 0. */
@@ -283,6 +285,8 @@ bool mg_egl_pictures_shared(void);
  * deleted. Each on a thread of this layer's that keeps a context of its own current.
  */
 void *mg_egl_ahb_image(struct mg_ahb *b, void *display);
+/* A buffer's own lock, waited for without the display's turn, which a job of whoever has it may want. */
+void mg_egl_ahb_lock(struct mg_ahb *b);
 bool mg_egl_ahb_read(struct mg_ahb *b);
 bool mg_egl_ahb_upload(struct mg_ahb *b);
 void mg_egl_ahb_forget(struct mg_ahb *b);

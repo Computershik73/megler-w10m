@@ -1064,6 +1064,67 @@ N(gsf_version)
     sqlite3_reset(st);
 }
 
+/* Whether `sql` has a row, by a connection that waits for nobody: 1, 0; -1 where it cannot be said (no such table, or somebody writes). */
+static int has_row(sqlite3 *db, const char *sql)
+{
+    sqlite3_stmt *st = NULL;
+    int rc = sqlite3_prepare_v2(db, sql, -1, &st, NULL);
+    if (rc == SQLITE_OK) rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    return rc == SQLITE_ROW ? 1 : rc == SQLITE_DONE ? 0 : -1;
+}
+
+/*
+ * megler.Gsf.databaseRead(asked): the names and the values of Google's settings over that same connection, all of them as one text: each name and each value with a 0 after it, in the names' order (by
+ * their UTF-16 units, as Java's String compares). Null where Google Services Framework's own provider has to look: it has not been there yet (it writes the values' "digest"), there are
+ * settings put over the server's (the table `overrides`), somebody writes just now, or it holds what such a text cannot.
+ */
+N(gsf_read)
+{
+    sqlite3 *db = c->args[0].j ? sqlite3_db_handle((sqlite3_stmt *)(mg_addr)c->args[0].j) : NULL;
+    sqlite3_stmt *st = NULL;
+    u16 *text = NULL;
+    size_t n = 0, room = 0, before = 0, at, j;
+    int rc = SQLITE_ERROR, i;
+    bool good = true;
+    c->ret.l = NULL;
+    if (!db || has_row(db, "SELECT 1 FROM main WHERE name = 'digest'") != 1) return;
+    if (has_row(db, "SELECT 1 FROM sqlite_master WHERE name = 'overrides'") != 0 && has_row(db, "SELECT 1 FROM overrides LIMIT 1") != 0) return;
+    /* (+name: sorted once read, where the table's index of the names would have each row looked for by itself.) */
+    if (sqlite3_prepare_v2(db, "SELECT name, value FROM main ORDER BY +name", -1, &st, NULL) != SQLITE_OK) return;
+    while (good && (rc = sqlite3_step(st)) == SQLITE_ROW) {
+        at = n;
+        for (i = 0; i < 2 && good; i++) {
+            const u16 *u = sqlite3_column_type(st, i) == SQLITE_TEXT ? (const u16 *)sqlite3_column_text16(st, i) : NULL;
+            const size_t k = u ? (size_t)sqlite3_column_bytes16(st, i) / 2 : 0;
+            for (j = 0; j < k && u[j]; j++) { }
+            good = u && j == k;
+            if (good && n + k + 1 > room) {
+                u16 *more = (u16 *)realloc(text, (room = (n + k + 1) * 2 + 4096) * sizeof(u16));
+                good = more != NULL;
+                if (more) text = more;
+            }
+            if (!good) break;
+            memcpy(text + n, u, k * sizeof(u16));
+            text[n + k] = 0;
+            n += k + 1;
+        }
+        /* (SQLite's order is that of the UTF-8 bytes: another where there are characters past U+FFFF.) */
+        if (good && at) {
+            for (j = 0; text[before + j] == text[at + j] && text[at + j]; j++) { }
+            good = text[before + j] < text[at + j];
+        }
+        before = at;
+    }
+    sqlite3_finalize(st);
+    if (good && rc == SQLITE_DONE && n < 1u << 26) {
+        mg_jobj *a = mg_dvm_new_array("[C", (i32)n);
+        if (a) memcpy(a->u.arr.data, text, n * sizeof(u16));
+        c->ret.l = a;
+    }
+    free(text);
+}
+
 #define CONNECTION "android/database/sqlite/SQLiteConnection"
 
 static const mg_jhle k_sqlite[] = {
@@ -1100,6 +1161,7 @@ static const mg_jhle k_sqlite[] = {
     { "android/database/sqlite/SQLiteGlobal", "nativeReleaseMemory", "()I", sq_nativeReleaseMemory },
     { "megler/Gsf", "databaseAsked", "(Ljava/lang/String;)J", gsf_asked },
     { "megler/Gsf", "databaseVersion", "(J)J", gsf_version },
+    { "megler/Gsf", "databaseRead", "(J)[C", gsf_read },
     { NULL, NULL, NULL, NULL },
 };
 

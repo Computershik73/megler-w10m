@@ -12,6 +12,7 @@ static struct {
     int channels;
     u32 owner, tokens;      /* the recording the ring is for, and the last token handed out */
     const megler_microphone_host *host;
+    bool muted;             /* what is heard is dropped for silence, and what the ring still holds of before (mg_mic_mute) */
     /*
      * Held over the shell's start and stop, so that the stop of a recording taken over from cannot come after the start of
      * the one that took over and silence it (an AudioRecord released on one thread while an OpenSL ES recorder starts on
@@ -40,7 +41,7 @@ void megler_microphone_push(const int16_t *samples, int frames)
     if (MIC.on && MIC.ring) {
         n = (u32)frames * (u32)MIC.channels;
         for (i = 0; i < n; i++) {
-            MIC.ring[(MIC.head + MIC.count) % MIC.cap] = samples[i];
+            MIC.ring[(MIC.head + MIC.count) % MIC.cap] = MIC.muted ? 0 : samples[i];
             if (MIC.count < MIC.cap) MIC.count++;
             else MIC.head = (MIC.head + 1) % MIC.cap;   /* full: the oldest goes */
         }
@@ -50,6 +51,18 @@ void megler_microphone_push(const int16_t *samples, int frames)
 }
 
 int (*mg_mic_asks)(void);
+
+void mg_mic_mute(bool muted)
+{
+    mic_init();
+    mg_lock_acquire(&MIC.lock);
+    /* (What was heard before and not read yet is not said any more either.) */
+    if (muted && MIC.ring) memset(MIC.ring, 0, sizeof(i16) * MIC.cap);
+    MIC.muted = muted;
+    mg_lock_release(&MIC.lock);
+}
+
+bool mg_mic_muted(void) { return MIC.muted; }
 
 u32 mg_mic_start(const megler_microphone_host *h, int rate, int channels)
 {
@@ -101,6 +114,8 @@ int mg_mic_read(u32 token, i16 *out, int want, bool blocking)
 {
     int got = 0;
     if (!token || !out || want <= 0) return 0;
+    /* (An app that asks again and again without waiting takes no lock while there is nothing.) */
+    if (!blocking && !*(volatile u32 *)&MIC.count) return 0;
     mic_init();
     mg_lock_acquire(&MIC.lock);
     while (got < want && MIC.owner == token) {
@@ -117,4 +132,36 @@ int mg_mic_read(u32 token, i16 *out, int want, bool blocking)
     }
     mg_lock_release(&MIC.lock);
     return got;
+}
+
+int mg_mic_read_for(u32 token, i16 *out, int want, u64 wait_ns)
+{
+    const u64 end = mg_time_monotonic_ns() + wait_ns;
+    int got = 0;
+    if (!token || !out || want <= 0) return 0;
+    mic_init();
+    mg_lock_acquire(&MIC.lock);
+    while (MIC.owner == token) {
+        u64 now;
+        while (MIC.count > 0 && got < want) {
+            out[got++] = MIC.ring[MIC.head];
+            MIC.head = (MIC.head + 1) % MIC.cap;
+            MIC.count--;
+        }
+        if (got >= want || !MIC.on || (now = mg_time_monotonic_ns()) >= end) break;
+        mg_cond_wait_ns(&MIC.more, &MIC.lock, end - now);
+    }
+    mg_lock_release(&MIC.lock);
+    return got;
+}
+
+int mg_mic_waiting(u32 token)
+{
+    int n = -1;
+    if (!token) return -1;
+    mic_init();
+    mg_lock_acquire(&MIC.lock);
+    if (MIC.on && MIC.owner == token) n = (int)MIC.count;
+    mg_lock_release(&MIC.lock);
+    return n;
 }

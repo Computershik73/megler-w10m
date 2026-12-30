@@ -68,7 +68,7 @@
 // screen so (DashboardFeatureProviderImpl.launchIntentOrSelectProfile).
 //
 // And its framework fragments are saved with its state and made again in the activity made in its place, as Android's
-// onSaveInstanceState and onCreate carry them (FragmentManager.meglerSaveAllState, meglerRestoreAllState): after a
+// onSaveInstanceState and onCreate carry them (FragmentController.saveAllState, restoreAllState): after a
 // configuration change such a screen came back empty.
 //
 // And startActionMode starts one, the window's (megler.ActionModes): it was null.
@@ -108,17 +108,18 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
        own, for an activity it started; the system's, for the one the shell started for the user's tap on the app's tile
        (AppRunner.SHELL_REFERRER); one made again in its place keeps it (AppRunner.relaunch). */
     private String mReferrer;
-    private final Handler mHandler = new Handler(Looper.getMainLooper());
+    final Handler mHandler = new Handler(Looper.getMainLooper());
     /* The activity's token, as ActivityThread gives Activity.attach the record's (getActivityToken): its windows' token
        (WindowManager.LayoutParams.token), which WindowManagerImpl.addView puts on a window of it that has none. */
     private final android.os.IBinder mToken = new android.os.Binder();
     private ActionBar mActionBar;
     private final ArrayList<Application.ActivityLifecycleCallbacks> mLifecycleCallbacks = new ArrayList<>();
-    private FragmentManager mFragments;
-    /* how far the platform fragments may go (FragmentManager's host states): created, activity created, started, resumed */
-    private int mFragmentHost;
-    final int meglerFragmentHost() { return mFragmentHost; }
-    private void fragmentHost(int state) { mFragmentHost = state; if (mFragments != null) mFragments.meglerHostState(state); }
+    /*
+     * The platform's fragments and loaders, Android 14's own (Fragment, FragmentManager, BackStackRecord, LoaderManager) since 2026-12-29: the activity takes them through each step
+     * of its life where Android's Activity does (its performCreate, performStart...). There were short ones of Megler's before, with no fragments within fragments.
+     */
+    static final String FRAGMENTS_TAG = "android:fragments";
+    final FragmentController mFragments = FragmentController.createController(new HostCallbacks());
     private int mRequestedOrientation = -1;
     private megler.Manifest.Component mInfo;
     /* The configuration this activity last met (megler.Screen: at its creation, and at each change it took), and what changed
@@ -141,6 +142,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
            installs itself into a window it finds there, reading the theme before the base context is set -- Todoist) */
         mAttaching = true;
         try { attachBaseContext(base); } finally { mAttaching = false; }
+        mFragments.attachHost(null);
         mUiThread = Thread.currentThread();
         mApplication = app;
         mIntent = intent != null ? intent : new Intent(Intent.ACTION_MAIN);
@@ -164,6 +166,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
                     + " applied=" + getTheme());
         }
         if (info != null && info.label != 0) { try { mTitle = getResources().getText(info.label); } catch (Exception e) {} }
+        else if (info != null) mTitle = info.labelText;
         if (mTitle == null) mTitle = megler.AppRunner.appLabel(this);
         if (info != null && info.screenOrientation >= 0) mRequestedOrientation = info.screenOrientation;
     }
@@ -194,10 +197,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mCurrentConfig = new Configuration(megler.Screen.configuration());
         mSystemConfig = new Configuration(megler.Screen.system());
         mCalled = false;
-        mFragmentHost = FragmentManager.HOST_CREATED;
         onCreate(state);
-        if (!mCalled) throw new SuperNotCalledException("Activity " + getClass().getName() + " did not call through to super.onCreate()");
-        fragmentHost(FragmentManager.HOST_ACTIVITY_CREATED);   /* as performCreate: fragments hear onActivityCreated after onCreate */
+        if (!mCalled) throw new android.util.SuperNotCalledException("Activity " + getClass().getName() + " did not call through to super.onCreate()");
+        mFragments.dispatchActivityCreated();
         /* as Activity.performCreate: visibility comes from the theme after onCreate, so setVisible(false) there does not hide
            the activity (Spotify's login calls it and never shows itself again) */
         try {
@@ -218,32 +220,61 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final void meglerPostCreate(Bundle state) { instrumentation().callActivityOnPostCreate(this, state); }
     public final void meglerStart() {
         each(c -> c.onActivityPreStarted(this));
-        mCalled = false; instrumentation().callActivityOnStart(this); mStarted = true;
-        fragmentHost(FragmentManager.HOST_STARTED);
-        if (mLoaders != null) { mLoaders.doStart(); mLoaders.doReportStart(); }
+        mFragments.noteStateNotSaved();
+        mCalled = false;
+        mFragments.execPendingActions();
+        instrumentation().callActivityOnStart(this); mStarted = true;
+        mFragments.dispatchStart();
+        mFragments.reportLoaderStart();
         each(c -> c.onActivityPostStarted(this));
+        mEnters = true;
+    }
+    /* It has come onto the screen since it was started, and has not been told that it is there (onEnterAnimationComplete), or that it is the first of all (onTopResumedActivityChanged). */
+    private boolean mEnters, mTopResumed;
+    /*
+     * Android tells an activity once its window has come in (Activity.dispatchEnterAnimationComplete), at every coming, with an animation or without: some
+     * begin what they show, or put the focus somewhere, only then. Here once the frame it is first seen in is drawn.
+     */
+    private void entered() {
+        final View decor = mWindow != null ? mWindow.peekDecorView() : null;
+        if (decor == null) return;
+        android.view.Choreographer.getInstance().postFrameCallback(t -> decor.post(() -> {
+            if (!mStarted || mDestroyed) return;
+            onEnterAnimationComplete();
+            decor.getViewTreeObserver().dispatchOnEnterAnimationComplete();
+        }));
     }
     public final void meglerRestart() { instrumentation().callActivityOnRestart(this); }
     public final void meglerResume() {
+        onStateNotSaved();                 /* as ActivityThread.performResumeActivity: what the fragments saved is not their last word any more */
+        mFragments.noteStateNotSaved();
         each(c -> c.onActivityPreResumed(this));
+        mFragments.execPendingActions();
         mLastNonConfig = null;             /* as Activity.performResume: only onCreate and onStart had it */
+        mRetainedFragments = null;
         mCalled = false;
         instrumentation().callActivityOnResume(this);
         mResumed = true;
-        fragmentHost(FragmentManager.HOST_RESUMED);
+        mFragments.dispatchResume();
+        mFragments.execPendingActions();
         onPostResume();
         each(c -> c.onActivityPostResumed(this));
+        if (mParent == null) { mTopResumed = true; onTopResumedActivityChanged(true); }
         // (A child's decor is no window of its own: its group's TabHost shows it, android.app.LocalActivityManager.)
-        if (mParent == null && mVisibleFromClient && !mStartedActivity) makeVisible();
+        if (mParent == null && mVisibleFromClient && !mStartedActivity) {
+            makeVisible();
+            if (mEnters) { mEnters = false; entered(); }
+        }
         mStartedActivity = false;
     }
     public final void meglerPause() {
+        if (mTopResumed) { mTopResumed = false; onTopResumedActivityChanged(false); }
         instrumentation().callActivityOnPause(this);
         android.content.MeglerSharedPreferences.flushAll();      /* as QueuedWork after onPause */
     }
     final void meglerPerformPause() {
         each(c -> c.onActivityPrePaused(this));
-        fragmentHost(FragmentManager.HOST_STARTED);            /* fragments pause before the activity, as performPause */
+        mFragments.dispatchPause();                            /* (before the activity, as performPause) */
         mResumed = false; onPause();
         each(c -> c.onActivityPostPaused(this));
     }
@@ -253,10 +284,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
        hidden (megler.ViewRoot.hostHidden). It starts again as the window comes back (AppRunner.hostPause). */
     public final void meglerStop(boolean keepWindows) {
         if (mStarted) {                                  /* one that finished in onCreate never started, and does not stop */
+            mFragments.doLoaderStop(mChangingConfigurations);
             each(c -> c.onActivityPreStopped(this));
-            fragmentHost(FragmentManager.HOST_ACTIVITY_CREATED);
+            mFragments.dispatchStop();
             mStarted = false; instrumentation().callActivityOnStop(this);
-            if (mLoaders != null) mLoaders.doStop();
             each(c -> c.onActivityPostStopped(this));
         }
         if (keepWindows) return;
@@ -279,9 +310,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     final void meglerPerformDestroy() {
         each(c -> c.onActivityPreDestroyed(this));
-        fragmentHost(FragmentManager.HOST_NONE);
-        mDestroyed = true; onDestroy();
-        if (mLoaders != null) mLoaders.doDestroy();
+        mDestroyed = true;
+        mFragments.dispatchDestroy();
+        onDestroy();
+        mFragments.doLoaderDestroy();
         each(c -> c.onActivityPostDestroyed(this));
     }
     /* Whether its windows other than its own are hidden: it was stopped and is not on the screen again (ViewRoot.ownerStopped). */
@@ -310,14 +342,15 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
      * The requests this activity's framework fragments made (Fragment.startActivityForResult, startActivityFromFragment), by
      * their codes: the result of one is that fragment's onActivityResult's, not the activity's, as Android's
      * dispatchActivityResult gives it by the fragment's "who". The activity heard them all, and Android's Settings, whose
-     * screens are fragments that ask (a ringtone in Sound, a screen lock's confirmation), gives none on to them. A fragment
-     * that has gone since -- the activity made again -- leaves its result to the activity, as before.
+     * screens are fragments that ask (a ringtone in Sound, a screen lock's confirmation), gives none on to them. (By its "who"
+     * too, for an activity made again has the fragment again under that name; one that has gone for good leaves its result to
+     * the activity.)
      */
-    private android.util.SparseArray<Fragment> mFragmentRequests;
+    private android.util.SparseArray<String> mFragmentRequests;
     public final void meglerFragmentRequest(int request, Fragment f) {
         if (request < 0 || f == null) return;
         if (mFragmentRequests == null) mFragmentRequests = new android.util.SparseArray<>();
-        mFragmentRequests.put(request, f);
+        mFragmentRequests.put(request, f.mWho);
     }
     /*
      * A screen Megler itself starts from this activity for a result, as Android's system starts one from an activity of its
@@ -349,10 +382,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             own.onResult(result, data);
             return;
         }
-        Fragment f = mFragmentRequests != null ? mFragmentRequests.get(request) : null;
-        if (f != null) {
+        mFragments.noteStateNotSaved();
+        final String who = mFragmentRequests != null ? mFragmentRequests.get(request) : null;
+        if (who != null) {
             mFragmentRequests.remove(request);
-            if (f.isAdded()) {
+            final Fragment f = mFragments.findFragmentByWho(who);
+            if (f != null) {
                 f.onActivityResult(request, result, data);
                 return;
             }
@@ -375,14 +410,18 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     // ---- lifecycle
     protected void onCreate(Bundle state) {
         mCalled = true;
-        /* its fragments again, as the one in whose place it was made saved them (FragmentManager.meglerRestoreAllState) */
-        Bundle fragments = state != null ? state.getBundle(FragmentManager.FRAGMENTS_TAG) : null;
-        if (fragments != null) getFragmentManager().meglerRestoreAllState(fragments);
+        /* its loaders and its fragments again, as the one in whose place it was made kept and saved them */
+        if (mRetainedFragments != null) mFragments.restoreLoaderNonConfig((android.util.ArrayMap<String, LoaderManager>) mRetainedFragments[1]);
+        if (state != null) {
+            final android.os.Parcelable p = state.getParcelable(FRAGMENTS_TAG);
+            mFragments.restoreAllState(p, mRetainedFragments != null ? (FragmentManagerNonConfig) mRetainedFragments[0] : null);
+        }
+        mFragments.dispatchCreate();
         for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivityCreated(this, state);
     }
     public void onCreate(Bundle state, android.os.PersistableBundle p) { onCreate(state); }
     protected void onPostCreate(Bundle state) {}
-    protected void onStart() { mCalled = true; for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivityStarted(this); }
+    protected void onStart() { mCalled = true; mFragments.doLoaderStart(); for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivityStarted(this); }
     protected void onRestart() { mCalled = true; }
     protected void onResume() { mCalled = true; for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivityResumed(this); }
     protected void onPostResume() { if (mActionBar != null) mActionBar.setShowHideAnimationEnabled(true); }
@@ -394,7 +433,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mManagedDialogs != null) {
             for (int i = 0; i < mManagedDialogs.size(); i++) { Dialog d = mManagedDialogs.valueAt(i); if (d.isShowing()) d.dismiss(); }
             mManagedDialogs = null;
+            mManagedArgs = null;
         }
+        if (mSearchManager != null) mSearchManager.stopSearch();
         for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivityDestroyed(this);
     }
     protected void onSaveInstanceState(Bundle out) {
@@ -402,11 +443,23 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         Bundle views = meglerSaveViews();
         if (views != null) out.putBundle(WINDOW_HIERARCHY_TAG, views);
         /* and its fragments', as Android's saveAllState: the activity made in its place has them again (onCreate) */
-        Bundle fragments = mFragments != null ? mFragments.meglerSaveAllState() : null;
-        if (fragments != null) out.putBundle(FragmentManager.FRAGMENTS_TAG, fragments);
+        final android.os.Parcelable fragments = mFragments.saveAllState();
+        if (fragments != null) out.putParcelable(FRAGMENTS_TAG, fragments);
         for (Application.ActivityLifecycleCallbacks c : callbacks()) c.onActivitySaveInstanceState(this, out);
     }
     public void onSaveInstanceState(Bundle out, android.os.PersistableBundle p) { onSaveInstanceState(out); }
+    /* Android's performSaveInstanceState, which Instrumentation calls: with what is told before and after. */
+    final void meglerPerformSave(Bundle out, android.os.PersistableBundle p) {
+        each(c -> c.onActivityPreSaveInstanceState(this, out));
+        if (p != null) onSaveInstanceState(out, p); else onSaveInstanceState(out);
+        saveManagedDialogs(out);
+        each(c -> c.onActivityPostSaveInstanceState(this, out));
+    }
+    /* And its performRestoreInstanceState: the activity's, then the dialogs it manages. */
+    final void meglerPerformRestore(Bundle state) {
+        onRestoreInstanceState(state);
+        restoreManagedDialogs(state);
+    }
     protected void onRestoreInstanceState(Bundle state) {
         Bundle views = state != null ? state.getBundle(WINDOW_HIERARCHY_TAG) : null;
         if (views != null) meglerRestoreViews(views);
@@ -439,6 +492,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         i = megler.Processes.forLoader(i, getClass().getClassLoader());
         boolean up = isResumedMegler();
         if (up) meglerPause();
+        onStateNotSaved();
         // The new intent's referrer while it hears it, as Instrumentation.callActivityOnNewIntent has it: the app's, which sent it.
         String was = mReferrer;
         mReferrer = megler.Native.packageName();
@@ -457,12 +511,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void onConfigurationChanged(Configuration c) {
         mCalled = true;
         /* as Android's: the fragments, the window and the action bar hear it too */
-        if (mFragments != null) for (Fragment f : new ArrayList<>(mFragments.mAdded)) f.onConfigurationChanged(c);
+        mFragments.dispatchConfigurationChanged(c);
         if (mWindow != null) mWindow.onConfigurationChanged(c);
         if (mActionBar != null) mActionBar.onConfigurationChanged(c);
     }
-    public void onLowMemory() { mCalled = true; }
-    public void onTrimMemory(int level) { mCalled = true; }
+    public void onLowMemory() { mCalled = true; mFragments.dispatchLowMemory(); }
+    public void onTrimMemory(int level) { mCalled = true; mFragments.dispatchTrimMemory(level); }
     public void onMultiWindowModeChanged(boolean m) {}
     public void onMultiWindowModeChanged(boolean m, Configuration c) {}
     public void onPictureInPictureModeChanged(boolean m) {}
@@ -522,8 +576,22 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     /* Made again for these configuration changes (0: recreate): isChangingConfigurations and getChangingConfigurations say so. */
     public final void meglerChanging(int changes) { mChangingConfigurations = true; mChangingConfigFlags = changes; }
     /* What it retains for the activity made again in its place (onRetainNonConfigurationInstance), and that one's having it. */
-    public final Object meglerRetain() { return onRetainNonConfigurationInstance(); }
-    public final void meglerSetRetained(Object retained) { mLastNonConfig = retained; mMadeAgain = true; }
+    public final Object meglerRetain() {
+        final Object own = onRetainNonConfigurationInstance();
+        final FragmentManagerNonConfig fragments = mFragments.retainNestedNonConfig();
+        /* (As retainNonConfigurationInstances: the loaders are started again before they are kept, for stopping to have them retained.) */
+        mFragments.doLoaderStart();
+        mFragments.doLoaderStop(true);
+        return new Object[] { own, fragments, mFragments.retainLoaderNonConfig() };
+    }
+    public final void meglerSetRetained(Object retained) {
+        final Object[] all = (Object[]) retained;
+        mLastNonConfig = all == null ? null : all[0];
+        mRetainedFragments = all == null ? null : new Object[] { all[1], all[2] };
+        mMadeAgain = true;
+    }
+    /* What of its fragments and its loaders was kept for it, until it resumes: the fragments that asked to be (setRetainInstance), and the loaders by their owners. */
+    private Object[] mRetainedFragments;
     private boolean mMadeAgain;
     /* Made in the place of one that was there already. */
     public final boolean meglerMadeAgain() { return mMadeAgain; }
@@ -553,7 +621,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (!report) return;
         mCalled = false;
         onConfigurationChanged(new Configuration(c));
-        if (!mCalled) throw new SuperNotCalledException("Activity " + getClass().getName() + " did not call through to super.onConfigurationChanged()");
+        if (!mCalled) throw new android.util.SuperNotCalledException("Activity " + getClass().getName() + " did not call through to super.onConfigurationChanged()");
         each(cb -> cb.onActivityConfigurationChanged(this));
     }
     /* The activity whose request for a result started this one: the one made again in its place, after a configuration change. */
@@ -572,8 +640,15 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         return mWindow;
     }
     public WindowManager getWindowManager() { return (WindowManager) getSystemService(WINDOW_SERVICE); }
+    private android.print.PrintManager mPrintManager;
     @Override public Object getSystemService(String name) {
         if (WINDOW_SERVICE.equals(name)) return new WindowManagerImpl(this);
+        if (PRINT_SERVICE.equals(name)) {
+            // (An activity's own, as on Android: one prints from an activity only.)
+            if (mPrintManager == null) mPrintManager = new android.print.PrintManager(this);
+            return mPrintManager;
+        }
+        if (SEARCH_SERVICE.equals(name)) return searchManager();
         return super.getSystemService(name);
     }
     public final boolean requestWindowFeature(int f) { return getWindow().requestFeature(f); }
@@ -636,8 +711,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void setTaskDescription(ActivityManager.TaskDescription d) {}
     public void setRecentsScreenshotEnabled(boolean e) {}
     public void reportFullyDrawn() {}
-    public void setVolumeControlStream(int stream) {}
-    public final int getVolumeControlStream() { return 3; }
+    public final void setVolumeControlStream(int stream) { getWindow().setVolumeControlStream(stream); }
+    public final int getVolumeControlStream() { return getWindow().getVolumeControlStream(); }
     public final void setDefaultKeyMode(int m) {}
     public void overridePendingTransition(int a, int b) {}
     public void overridePendingTransition(int a, int b, int c) {}
@@ -814,26 +889,67 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void stopManagingCursor(android.database.Cursor c) {}
     public final Cursor_ managedQueryMegler() { return null; }
     interface Cursor_ {}
-    public FragmentManager getFragmentManager() { if (mFragments == null) mFragments = new FragmentManager(this); return mFragments; }
+    public FragmentManager getFragmentManager() { return mFragments.getFragmentManager(); }
     public void onAttachFragment(Fragment f) {}
-    private LoaderManagerImpl mLoaders;
-    public LoaderManager getLoaderManager() { if (mLoaders == null) mLoaders = new LoaderManagerImpl("(root)", null, mStarted); return mLoaders; }
+    public LoaderManager getLoaderManager() { return mFragments.getLoaderManager(); }
     /*
      * The activity's managed dialogs (showDialog, dismissDialog, removeDialog), as Android keeps them: made once by
      * onCreateDialog(id, args), kept by id, prepared (onPrepareDialog) and shown at each showDialog. They did nothing here:
      * WhatsApp asks "is this the right number?" through showDialog(21) when one taps Next on its phone number, and nothing
-     * came up, so the registration went no further.
+     * came up, so the registration went no further. And saved with the activity, each as it is and with the arguments it was
+     * asked for with, and made again in the one that takes its place: a dialog was gone once the screen had been turned, until
+     * 2026-12-29.
      */
     private android.util.SparseArray<Dialog> mManagedDialogs;
+    private android.util.SparseArray<Bundle> mManagedArgs;
+    private static final String SAVED_DIALOGS_TAG = "android:savedDialogs", SAVED_DIALOG_IDS_KEY = "android:savedDialogIds", SAVED_DIALOG_KEY_PREFIX = "android:dialog_",
+            SAVED_DIALOG_ARGS_KEY_PREFIX = "android:dialog_args_";
+    private Dialog createDialog(int id, Bundle state, Bundle args) {
+        final Dialog d = onCreateDialog(id, args);
+        if (d != null) d.dispatchOnCreate(state);
+        return d;
+    }
+    private void saveManagedDialogs(Bundle out) {
+        if (mManagedDialogs == null || mManagedDialogs.size() == 0) return;
+        final Bundle all = new Bundle();
+        final int[] ids = new int[mManagedDialogs.size()];
+        for (int i = 0; i < ids.length; i++) {
+            ids[i] = mManagedDialogs.keyAt(i);
+            all.putBundle(SAVED_DIALOG_KEY_PREFIX + ids[i], mManagedDialogs.valueAt(i).onSaveInstanceState());
+            final Bundle args = mManagedArgs != null ? mManagedArgs.get(ids[i]) : null;
+            if (args != null) all.putBundle(SAVED_DIALOG_ARGS_KEY_PREFIX + ids[i], args);
+        }
+        all.putIntArray(SAVED_DIALOG_IDS_KEY, ids);
+        out.putBundle(SAVED_DIALOGS_TAG, all);
+    }
+    private void restoreManagedDialogs(Bundle state) {
+        final Bundle all = state.getBundle(SAVED_DIALOGS_TAG);
+        final int[] ids = all != null ? all.getIntArray(SAVED_DIALOG_IDS_KEY) : null;
+        if (ids == null) return;
+        mManagedDialogs = new android.util.SparseArray<>();
+        for (int id : ids) {
+            final Bundle its = all.getBundle(SAVED_DIALOG_KEY_PREFIX + id), args = all.getBundle(SAVED_DIALOG_ARGS_KEY_PREFIX + id);
+            final Dialog d = its != null ? createDialog(id, its, args) : null;
+            if (d == null) continue;
+            kept(id, d, args);
+            onPrepareDialog(id, d, args);
+            d.onRestoreInstanceState(its);
+        }
+    }
+    private void kept(int id, Dialog d, Bundle args) {
+        mManagedDialogs.put(id, d);
+        if (args != null && mManagedArgs == null) mManagedArgs = new android.util.SparseArray<>();
+        if (mManagedArgs != null) mManagedArgs.put(id, args);
+    }
     public final void showDialog(int id) { showDialog(id, null); }
     public final boolean showDialog(int id, Bundle args) {
         if (mManagedDialogs == null) mManagedDialogs = new android.util.SparseArray<>();
         Dialog d = mManagedDialogs.get(id);
         if (d == null) {
-            d = onCreateDialog(id, args);
+            d = createDialog(id, null, args);
             if (d == null) return false;
-            mManagedDialogs.put(id, d);
         }
+        kept(id, d, args);
         onPrepareDialog(id, d, args);
         d.show();
         return true;
@@ -848,6 +964,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (d == null) return;
         d.dismiss();
         mManagedDialogs.remove(id);
+        if (mManagedArgs != null) mManagedArgs.remove(id);
     }
     protected Dialog onCreateDialog(int id) { return null; }
     protected Dialog onCreateDialog(int id, Bundle args) { return onCreateDialog(id); }
@@ -860,9 +977,18 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void startLockTask() {}
     public void stopLockTask() {}
     public void setDisablePreviewScreenshots(boolean d) {}
-    public void triggerSearch(String q, Bundle d) {}
-    public void startSearch(String q, boolean s, Bundle d, boolean g) {}
-    public void takeKeyEvents(boolean b) {}
+    /*
+     * The app's search: Android's search dialog over this activity, whose query goes to the activity its description names (SearchManager, SearchDialog, megler.Searchables). None
+     * was opened until 2026-12-29.
+     */
+    private SearchManager mSearchManager;
+    private SearchEvent mSearchEvent;
+    private SearchManager searchManager() { if (mSearchManager == null) mSearchManager = new SearchManager(this, null); return mSearchManager; }
+    public void triggerSearch(String query, Bundle appSearchData) { searchManager().triggerSearch(query, getComponentName(), appSearchData); }
+    public void startSearch(String initialQuery, boolean selectInitialQuery, Bundle appSearchData, boolean globalSearch) {
+        searchManager().startSearch(initialQuery, selectInitialQuery, getComponentName(), appSearchData, globalSearch);
+    }
+    public void takeKeyEvents(boolean b) { getWindow().takeKeyEvents(b); }
     public void registerScreenCaptureCallback(java.util.concurrent.Executor e, ScreenCaptureCallback cb) {}
     public void unregisterScreenCaptureCallback(ScreenCaptureCallback cb) {}
 
@@ -884,11 +1010,11 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (getWindow().superDispatchTouchEvent(e)) return true;
         return onTouchEvent(e);
     }
-    public boolean dispatchTrackballEvent(MotionEvent e) { return onTrackballEvent(e); }
+    public boolean dispatchTrackballEvent(MotionEvent e) { onUserInteraction(); return getWindow().superDispatchTrackballEvent(e) || onTrackballEvent(e); }
     public boolean dispatchGenericMotionEvent(MotionEvent e) { if (getWindow().superDispatchGenericMotionEvent(e)) return true; return onGenericMotionEvent(e); }
     public boolean dispatchPopulateAccessibilityEvent(AccessibilityEvent e) { return false; }
     public boolean onTouchEvent(MotionEvent e) {
-        if (getWindow().shouldCloseOnTouchMegler() && e.getActionMasked() == MotionEvent.ACTION_DOWN) { finish(); return true; }
+        if (getWindow().shouldCloseOnTouch(this, e)) { finish(); return true; }
         return false;
     }
     public boolean onTrackballEvent(MotionEvent e) { return false; }
@@ -909,14 +1035,21 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     public void onBackPressed() {
         if (mActionBar != null && mActionBar.collapseActionView()) return;
-        if (mFragments != null && mFragments.popBackStackImmediate()) return;
+        final FragmentManager fragments = mFragments.getFragmentManager();
+        if (!fragments.isStateSaved() && fragments.popBackStackImmediate()) return;
         // Android 12 and later: Back on the task's root activity sends the task to the back, as Home does, instead of
         // finishing it (ActivityClientController.onBackPressed); the activity is stopped, not destroyed (megler.AppRunner).
         if (isTaskRoot()) { megler.AppRunner.moveTaskToBack(this, true); return; }
         finishAfterTransition();
     }
-    public boolean onSearchRequested() { return false; }
-    public boolean onSearchRequested(SearchEvent e) { return false; }
+    public boolean onSearchRequested() { startSearch(null, false, null, false); return true; }
+    public boolean onSearchRequested(SearchEvent e) {
+        mSearchEvent = e;
+        final boolean opened = onSearchRequested();
+        mSearchEvent = null;
+        return opened;
+    }
+    public final SearchEvent getSearchEvent() { return mSearchEvent; }
     public void onPointerCaptureChanged(boolean c) {}
     public void onProvideAssistData(Bundle d) {}
     public void onProvideKeyboardShortcuts(java.util.List<KeyboardShortcutGroup> d, Menu m, int dev) {}
@@ -928,29 +1061,29 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public boolean onCreatePanelMenu(int f, Menu m) {
         if (f != Window.FEATURE_OPTIONS_PANEL) return false;
         boolean show = onCreateOptionsMenu(m);
-        if (mFragments != null) show |= mFragments.meglerCreateOptionsMenu(m, getMenuInflater());
+        show |= mFragments.dispatchCreateOptionsMenu(m, getMenuInflater());
         return show;
     }
     public boolean onPreparePanel(int f, View v, Menu m) {
         if (f != Window.FEATURE_OPTIONS_PANEL || m == null) return true;
         boolean show = onPrepareOptionsMenu(m);
-        if (mFragments != null) show |= mFragments.meglerPrepareOptionsMenu(m);
+        show |= mFragments.dispatchPrepareOptionsMenu(m);
         return show;
     }
     public boolean onMenuOpened(int f, Menu m) { return true; }
     public boolean onMenuItemSelected(int f, MenuItem item) {
-        if (f == Window.FEATURE_CONTEXT_MENU) return onContextItemSelected(item) || mFragments != null && mFragments.meglerContextItemSelected(item);
+        if (f == Window.FEATURE_CONTEXT_MENU) return onContextItemSelected(item) || mFragments.dispatchContextItemSelected(item);
         if (f != Window.FEATURE_OPTIONS_PANEL) return false;
-        return onOptionsItemSelected(item) || (mFragments != null && mFragments.meglerOptionsItemSelected(item));
+        return onOptionsItemSelected(item) || mFragments.dispatchOptionsItemSelected(item);
     }
-    public void onPanelClosed(int f, Menu m) { if (f == Window.FEATURE_CONTEXT_MENU) onContextMenuClosed(m); else if (f == Window.FEATURE_OPTIONS_PANEL) onOptionsMenuClosed(m); }
+    public void onPanelClosed(int f, Menu m) { if (f == Window.FEATURE_CONTEXT_MENU) onContextMenuClosed(m); else if (f == Window.FEATURE_OPTIONS_PANEL) { mFragments.dispatchOptionsMenuClosed(m); onOptionsMenuClosed(m); } }
     public boolean onCreateOptionsMenu(Menu m) { return true; }
     public boolean onPrepareOptionsMenu(Menu m) { return true; }
     public boolean onOptionsItemSelected(MenuItem item) { if (item.getItemId() == android.R.id.home && mInfo != null && mInfo.parentActivity != null) return onNavigateUp(); return false; }
     public void onOptionsMenuClosed(Menu m) {}
-    public void openOptionsMenu() {}
-    public void closeOptionsMenu() {}
-    public void invalidateOptionsMenu() { if (mActionBar != null) mActionBar.invalidateOptionsMenu(); }
+    public void openOptionsMenu() { if (mActionBar == null || !mActionBar.openOptionsMenu()) getWindow().openPanel(Window.FEATURE_OPTIONS_PANEL, null); }
+    public void closeOptionsMenu() { if (mActionBar == null || !mActionBar.closeOptionsMenu()) getWindow().closePanel(Window.FEATURE_OPTIONS_PANEL); }
+    public void invalidateOptionsMenu() { if (mActionBar == null || !mActionBar.invalidateOptionsMenu()) getWindow().invalidatePanelMenu(Window.FEATURE_OPTIONS_PANEL); }
     public void onCreateContextMenu(ContextMenu m, View v, ContextMenu.ContextMenuInfo i) {}
     public void registerForContextMenu(View v) { v.setOnCreateContextMenuListener(this); }
     public void unregisterForContextMenu(View v) { v.setOnCreateContextMenuListener(null); }
@@ -971,10 +1104,38 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public View onCreateView(String name, Context c, android.util.AttributeSet a) { return null; }
     public View onCreateView(View parent, String name, Context c, android.util.AttributeSet a) {
         if (!"fragment".equals(name)) return onCreateView(name, c, a);
-        return getFragmentManager().meglerInflateFragment(parent, c, a);
+        return mFragments.onCreateView(parent, name, c, a);
     }
     public void dump(String prefix, java.io.FileDescriptor fd, java.io.PrintWriter w, String[] args) {}
-    static final class SuperNotCalledException extends android.util.AndroidRuntimeException { SuperNotCalledException(String s) { super(s); } }
+    /** What the fragments ask of the activity they are in (Android's Activity.HostCallbacks). */
+    class HostCallbacks extends FragmentHostCallback<Activity> {
+        HostCallbacks() { super(Activity.this); }
+        @Override public void onDump(String prefix, java.io.FileDescriptor fd, java.io.PrintWriter writer, String[] args) { Activity.this.dump(prefix, fd, writer, args); }
+        @Override public boolean onShouldSaveFragmentState(Fragment fragment) { return !isFinishing(); }
+        @Override public LayoutInflater onGetLayoutInflater() {
+            final LayoutInflater result = Activity.this.getLayoutInflater();
+            return onUseFragmentManagerInflaterFactory() ? result.cloneInContext(Activity.this) : result;
+        }
+        /* (The inflater a fragment's view is made with makes the fragments in it as the fragment's own.) */
+        @Override public boolean onUseFragmentManagerInflaterFactory() { return getApplicationInfo().targetSdkVersion >= android.os.Build.VERSION_CODES.LOLLIPOP; }
+        @Override public Activity onGetHost() { return Activity.this; }
+        @Override public void onInvalidateOptionsMenu() { Activity.this.invalidateOptionsMenu(); }
+        @Override public void onStartActivityFromFragment(Fragment fragment, Intent intent, int requestCode, Bundle options) { Activity.this.startActivityFromFragment(fragment, intent, requestCode, options); }
+        @Override public void onStartActivityAsUserFromFragment(Fragment fragment, Intent intent, int requestCode, Bundle options, android.os.UserHandle user) {
+            Activity.this.startActivityFromFragment(fragment, intent, requestCode, options);
+        }
+        @Override public void onStartIntentSenderFromFragment(Fragment fragment, IntentSender intent, int requestCode, Intent fillInIntent, int flagsMask, int flagsValues, int extraFlags,
+                Bundle options) throws IntentSender.SendIntentException {
+            meglerFragmentRequest(requestCode, fragment);
+            startIntentSenderForResult(intent, requestCode, fillInIntent, flagsMask, flagsValues, extraFlags, options);
+        }
+        @Override public void onRequestPermissionsFromFragment(Fragment fragment, String[] permissions, int requestCode) { meglerRequestPermissions(permissions, requestCode, fragment); }
+        @Override public boolean onHasWindowAnimations() { return getWindow() != null; }
+        @Override public int onGetWindowAnimations() { final Window w = getWindow(); return w == null ? 0 : w.getAttributes().windowAnimations; }
+        @Override public void onAttachFragment(Fragment fragment) { Activity.this.onAttachFragment(fragment); }
+        @Override public <T extends View> T onFindViewById(int id) { return Activity.this.findViewById(id); }
+        @Override public boolean onHasView() { final Window w = getWindow(); return w != null && w.peekDecorView() != null; }
+    }
     // ---- platform API stubs (tools/compat/genstubs.py)
     public interface ScreenCaptureCallback {
         void onScreenCaptured();
@@ -992,7 +1153,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             public static final int FULLSCREEN_MODE_REQUEST_ENTER = 1;
             public static final int FULLSCREEN_MODE_REQUEST_EXIT = 0;
             public boolean addDumpable(android.util.Dumpable p0) { return false; }
-            public boolean canStartActivityForResult() { return false; }
+            public boolean canStartActivityForResult() { return true; }
             public android.content.ComponentName contentCaptureClientGetComponentName() { return null; }
             public void convertFromTranslucent() {}
             public boolean convertToTranslucent(android.app.Activity.TranslucentConversionListener p0, android.app.ActivityOptions p1) { return false; }
@@ -1017,7 +1178,6 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             public int getMaxNumPictureInPictureActions() { return 0; }
             public android.media.session.MediaController getMediaController() { return (android.media.session.MediaController) megler.Fill.get(meglerFill, "MediaController"); }
             public int getNextAutofillId() { return 0; }
-            public android.view.SearchEvent getSearchEvent() { return null; }
             public android.os.IBinder getShareableActivityToken() { return null; }
             public android.app.VoiceInteractor getVoiceInteractor() { return null; }
             public boolean isBackgroundVisibleBehind() { return false; }
@@ -1056,7 +1216,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             public void setContentTransitionManager(android.transition.TransitionManager p0) { meglerFill = megler.Fill.put(meglerFill, "ContentTransitionManager", p0); }
             public void setFeatureDrawableAlpha(int p0, int p1) {}
             public void setFeatureDrawableUri(int p0, android.net.Uri p1) {}
-            public void setFinishOnTouchOutside(boolean p0) {}
+            public void setFinishOnTouchOutside(boolean finish) { getWindow().setCloseOnTouchOutside(finish); }
             public void setForceSendResultForMediaProjection() {}
             public void setHandoffEnabled(boolean p0, boolean p1) {}
             public void setIntent(android.content.Intent p0, android.app.ComponentCaller p1) {}
@@ -1080,7 +1240,25 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
                 // the phone has one user
                 startActivity(p0);
             }
-            public void startActivityForResult(java.lang.String p0, android.content.Intent p1, int p2, android.os.Bundle p3) {}
+            /**
+             * What a view asks for a result of its own (View.startActivityForResult: a text's words given to a translator): the result is that
+             * view's onActivityResult's, found by its name in the activity's windows, as Android's dispatchActivityResult gives it. Nothing started.
+             */
+            @Override public void startActivityForResult(final java.lang.String who, android.content.Intent i, final int request, android.os.Bundle o) {
+                android.net.Uri referrer = onProvideReferrer();
+                if (referrer != null && i != null) i.putExtra(Intent.EXTRA_REFERRER, referrer);
+                int code = -1;
+                if (request >= 0 && who != null) {
+                    code = MEGLER_REQUESTS + (sMeglerNextRequest++ & 0xffff);
+                    sMeglerRequests.put(code, (result, data) -> {
+                        for (megler.ViewRoot r : new java.util.ArrayList<>(megler.ViewRoot.roots())) {
+                            final View v = r.getView();
+                            if (v != null && v.dispatchActivityResult(who, request, result, data)) return;
+                        }
+                    });
+                }
+                megler.AppRunner.startActivity(this, i, code, o);
+            }
             public void startActivityForResultAsUser(android.content.Intent p0, int p1, android.os.Bundle p2, android.os.UserHandle p3) {
                 // the phone has one user
                 startActivityForResult(p0, p1, p2);

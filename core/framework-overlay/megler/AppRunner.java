@@ -128,7 +128,9 @@ public final class AppRunner {
      */
     private static final java.util.Set<String> PERMISSION_SCREENS = new java.util.HashSet<>(java.util.Arrays.asList(
         "android.intent.action.MANAGE_PERMISSIONS", "android.intent.action.MANAGE_APP_PERMISSIONS", "android.intent.action.MANAGE_PERMISSION_APPS",
-        "android.intent.action.REVIEW_PERMISSIONS", "android.intent.action.REVIEW_PERMISSION_USAGE", "android.intent.action.MANAGE_PERMISSION_USAGE"));
+        "android.intent.action.REVIEW_PERMISSIONS", "android.intent.action.REVIEW_PERMISSION_USAGE", "android.intent.action.MANAGE_PERMISSION_USAGE",
+        "android.intent.action.MANAGE_APP_PERMISSION", "android.intent.action.REVIEW_PERMISSION_HISTORY", "android.intent.action.REVIEW_PERMISSION_DECISIONS",
+        "android.intent.action.AUTO_REVOKE_PERMISSIONS", Intent.ACTION_MANAGE_UNUSED_APPS));
     /*
      * Android's screens where the phone's lock is set (DevicePolicyManager.ACTION_SET_NEW_PASSWORD, Settings' security page)
      * and its fingerprints or face enrolled: Windows' sign-in options, where the phone's PIN and Windows Hello are set up --
@@ -145,6 +147,8 @@ public final class AppRunner {
      * passwords.google.com in the browser and finished ("Need to start password manager in browser", 0.1.0.957: its entry in
      * the Credential Manager's chooser closed at once).
      */
+    /** And the phone's equalizer (EqualizerPanel). */
+    public static android.content.pm.ResolveInfo equalizerResolveInfo(Intent i) { return EqualizerPanel.resolveInfo(i); }
     public static android.content.pm.ResolveInfo lockScreenResolveInfo(Intent i) {
         if (!isLockScreen(i)) return null;
         String action = i.getAction();
@@ -177,6 +181,29 @@ public final class AppRunner {
         return r;
     }
     private static final String SETTINGS = "com.android.settings";
+    /* The packages PackageManager names the activities of the phone's own by (systemResolveInfo, megler.WindowsApps). */
+    private static final java.util.Set<String> SYSTEM = new java.util.HashSet<>(java.util.Arrays.asList("android", SETTINGS, "com.android.browser", "com.android.email", "com.android.dialer",
+        "com.android.messaging", "com.android.maps", "com.android.calendar", "com.android.contacts", "com.android.deskclock", "com.android.music", "com.android.soundpicker",
+        "com.android.packageinstaller", "com.android.systemui", "com.android.documentsui"));
+    /* What startActivity answers with a screen of its own, besides Settings' (SystemScreens) and Windows' (WindowsApps). */
+    private static final java.util.Set<String> ANSWERED = new java.util.HashSet<>(java.util.Arrays.asList("android.bluetooth.adapter.action.REQUEST_ENABLE", "android.bluetooth.adapter.action.REQUEST_DISABLE",
+        "android.bluetooth.adapter.action.REQUEST_DISCOVERABLE", "android.settings.BLUETOOTH_SETTINGS", "android.nfc.cardemulation.action.ACTION_CHANGE_DEFAULT", "android.settings.NFC_SETTINGS",
+        "android.settings.NFC_PAYMENT_SETTINGS", "android.settings.panel.action.NFC", "com.android.intent.action.SHOW_BRIGHTNESS_DIALOG"));
+    /**
+     * What PackageManager answers for an intent that no activity of this app's or another's takes and startActivity does something with all the same: the
+     * system app's activity a phone has there. Until 0.1.0.1034 it answered that nobody takes it, and an app that asks before it starts one, as Android's
+     * documentation has it, said there is no app for it or left the button out: the choice of a sound, the settings of the phone's networks, a call.
+     */
+    public static android.content.pm.ResolveInfo systemResolveInfo(Intent i) {
+        final String pkg = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage(), action = i.getAction();
+        if (isHome(i)) return homeResolveInfo(i);
+        if (pkg != null && !SYSTEM.contains(pkg)) return null;
+        if (DocumentPicker.shown(i) != null) return WindowsApps.activity("com.android.documentsui", "com.android.documentsui.files.FilesActivity", Words.of("Files"));
+        if (action != null && (SystemScreens.screenFor(i) != null || ANSWERED.contains(action))) return WindowsApps.activity(SETTINGS, "com.android.settings.Settings", Words.of("Settings"));
+        if (android.media.RingtoneManager.ACTION_RINGTONE_PICKER.equals(action)) return WindowsApps.activity("com.android.soundpicker", "com.android.soundpicker.RingtonePickerActivity", Words.of("Notification sounds"));
+        if (Installs.isInstall(i) || Installs.isUninstall(i)) return WindowsApps.activity("com.android.packageinstaller", "com.android.packageinstaller.InstallStart", "Megler");
+        return WindowsApps.takes(i) ? WindowsApps.resolveInfo(i) : null;
+    }
     /** One of LOCK_SCREENS, for no component or Android's Settings' (what PackageManager answered for it). */
     static boolean isLockScreen(Intent i) {
         if (i == null || !LOCK_SCREENS.contains(i.getAction())) return false;
@@ -508,6 +535,12 @@ public final class AppRunner {
         } else {
             launch(activityClass, main, null, -1, launcher, null, SHELL_REFERRER);
         }
+        /* (For the tests: megler.Monkey, which no package has.) */
+        if (Native.flag("monkey")) try {
+            java.lang.reflect.Method m = Class.forName("megler.Monkey").getDeclaredMethod("start");
+            m.setAccessible(true);
+            m.invoke(null);
+        } catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "the flag monkey is on, and megler.Monkey is not in this build"); }
         Looper.loop();
     }
     public static Application application() { return sApp; }
@@ -641,7 +674,7 @@ public final class AppRunner {
         java.util.ArrayList<ProviderInfo> list = new java.util.ArrayList<>();
         for (Manifest.Component p : ordered) {
             ProviderInfo info = new ProviderInfo();
-            info.name = p.name; info.authority = p.authorities; info.packageName = Native.packageName(); info.exported = p.exported; info.metaData = p.metaData; info.grantUriPermissions = p.grantUriPermissions;
+            info.name = p.name; info.authority = Manifest.authorities(p); info.packageName = Native.packageName(); info.exported = p.exported; info.metaData = p.metaData; info.grantUriPermissions = p.grantUriPermissions;
             info.splitName = p.split;
             info.initOrder = p.initOrder;
             info.applicationInfo = android.content.pm.ApplicationInfo.self();
@@ -721,7 +754,7 @@ public final class AppRunner {
         CharSequence hosted = HostedApps.label(c);
         if (hosted != null) return hosted;
         try { if (Manifest.appLabel != 0) return c.getResources().getText(Manifest.appLabel); } catch (Exception e) {}
-        return Native.packageName();
+        return Manifest.appLabelText != null ? Manifest.appLabelText : Native.packageName();
     }
     /*
      * Who starts the activity the shell starts for the user's tap on the app's tile, as Activity.getReferrer says it. On
@@ -1063,6 +1096,15 @@ public final class AppRunner {
             startActivity(caller, new Intent(i).setFlags(i.getFlags() & ~Intent.FLAG_ACTIVITY_FORWARD_RESULT), forwarded, opts);
             return;
         }
+        // What it is to be looked for by, where that is not what the intent itself says (Intent.setSelector): Android's resolver goes by it alone. "Open your
+        // mail" of a sign-in is one (Intent.makeMainSelectorActivity: MAIN and LAUNCHER for the phone's app of APP_EMAIL), which this app's own first screen
+        // took. (What is shared goes on with its files to the sheet, which has the phone's mail app too.)
+        if (i.getSelector() != null && i.getComponent() == null && !(i.getClipData() != null && (Intent.ACTION_SEND.equals(i.getAction()) || Intent.ACTION_SEND_MULTIPLE.equals(i.getAction())))) {
+            final Intent by = new Intent(i.getSelector());
+            if (i.getExtras() != null) by.putExtras(i.getExtras());
+            startActivity(from, by.addFlags(i.getFlags()), request, opts);
+            return;
+        }
         // An APK to install (a file manager's, a browser's download, an app store's): Megler's installer has it, as Android's
         // package installer would (megler.Installs). Asked for a result, the caller hears RESULT_OK: the APK went.
         // An app to uninstall (ACTION_DELETE of package:<name>), likewise: Megler asks the user.
@@ -1085,6 +1127,8 @@ public final class AppRunner {
         // (an app that takes GET_CONTENT itself, a file manager, asks the system's when it wants a file); and before Google
         // Play services', whose own photo picker an app may name.
         if (Pickers.start(from instanceof Activity ? (Activity) from : top(), i, request)) return;
+        // What the app shares, as a rule from Intent.createChooser (megler.Share): "Share with", or Windows' share sheet.
+        if (Share.start(from, i, request)) return;
         // Android's account chooser (AccountManager.newChooseAccountIntent), over the app.
         if (AccountPicker.start(from, i, request)) return;
         // An activity of Google Play services, which this app hosts (megler.MicroG.activity): it runs here, in GmsCore's class
@@ -1146,6 +1190,8 @@ public final class AppRunner {
         // app's that takes it, as Android resolves it -- a web link to the apps approved for its domain, else to the browser
         // --, or "Open with" where several do. Nothing taking it, it goes on below as before.
         if (Resolver.start(from, i, request)) return;
+        // (and a file for Windows' own apps, which an app that asks who takes it chose from the package manager's list)
+        if (OpenFile.named(i) && OpenFile.is(i)) { OpenFile.open(from, i, request); return; }
         Manifest.Component c = Manifest.resolve(i);
         android.util.Log.d("Megler", "startActivity " + i + (c != null ? " -> " + c.name : " (not an activity of this app)"));
         if (c != null) {
@@ -1159,34 +1205,16 @@ public final class AppRunner {
             toBack();
             return;
         }
-        android.net.Uri u = i.getData();
+        // An action of another app's alone, with nothing it is about (megler.Resolver.others): the clock's alarms, where the phone has Android's clock.
+        if (Resolver.startOther(from, i, request)) return;
         String action = i.getAction();
-        if (u != null && (Intent.ACTION_VIEW.equals(action) || Intent.ACTION_SENDTO.equals(action) || action == null || "android.intent.action.DIAL".equals(action))) {
-            String s = u.toString();
-            if (s.startsWith("market://")) s = "https://play.google.com/store/apps/" + s.substring(9);
-            Native.openUrl(s);
-            return;
-        }
-        if (Intent.ACTION_SEND.equals(action)) {
-            String text = i.getStringExtra(Intent.EXTRA_TEXT);
-            if (text != null) Native.share(text);
-            return;
-        }
-        // The phone's mail or messages app as a category of MAIN names it (Intent.CATEGORY_APP_EMAIL, APP_MESSAGING): Windows'
-        // own, through the scheme it answers. Spotify's sign-in by a link sent in a mail opens the mail app so, from a chooser, and
-        // ended on the ActivityNotFoundException below (report #89).
-        if (Intent.ACTION_MAIN.equals(action) && i.getCategories() != null && u == null) {
-            String app = i.hasCategory(Intent.CATEGORY_APP_EMAIL) ? "mailto:" : i.hasCategory(Intent.CATEGORY_APP_MESSAGING) ? "sms:" : null;
-            if (app != null) {
-                android.util.Log.d("Megler", "startActivity " + i + " -> the phone's app of " + app);
-                Native.openUrl(app);
-                return;
-            }
-        }
+        if (BrowserTab.takes(i)) { tab(from, i, request); return; }
         if ("android.intent.action.CHOOSER".equals(action)) { Intent inner = i.getParcelableExtra("android.intent.extra.INTENT"); if (inner != null) startActivity(from, inner, request, opts); return; }
         // Android's sound picker (RingtoneManager.ACTION_RINGTONE_PICKER, the system's SoundPicker): Megler's, over the app
         // (megler.RingtonePicker). WhatsApp's "Notification tone" ended the app on the ActivityNotFoundException below.
         if (RingtonePicker.start(from, i, request)) return;
+        // (and its equalizer, which a music player opens from its settings)
+        if (EqualizerPanel.start(from, i, request)) return;
         // A screen of Android's Settings that Megler has (megler.SystemScreens): shown on top of the app.
         final String screen = SystemScreens.screenFor(i);
         if (screen != null) {
@@ -1199,32 +1227,6 @@ public final class AppRunner {
             });
             return;
         }
-        // Android's location settings (an app's "turn the location on"): Windows' page of them, where the phone's location is
-        // switched on; a caller that asked for a result hears the user backed out once it is in front again (windowsSettingsBack).
-        if ("android.settings.LOCATION_SOURCE_SETTINGS".equals(action)) {
-            android.util.Log.d("Megler", "startActivity " + i + " -> Windows' location settings (ms-settings:privacy-location)");
-            Native.openUrl("ms-settings:privacy-location");
-            awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
-            return;
-        }
-        // The app's own page of its notifications, or of one channel of them: Windows' page of them, where the package the app runs in
-        // has its switch (megler.Notifications).
-        if ("android.settings.APP_NOTIFICATION_SETTINGS".equals(action) || "android.settings.CHANNEL_NOTIFICATION_SETTINGS".equals(action)) {
-            android.util.Log.d("Megler", "startActivity " + action + " -> Windows' settings of notifications (ms-settings:notifications)");
-            Native.openUrl("ms-settings:notifications");
-            awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
-            return;
-        }
-        // Android's "free up space" (StorageManager.ACTION_MANAGE_STORAGE, the Storage Manager app's on a phone): Megler's own page
-        // of what can go (ui/FreeSpaceScreen.cpp), which has a link to Windows' storage settings; the shell opens Megler on it
-        // (player/SystemHost.cpp), or Windows' settings where it cannot. Android's Settings opens it from Storage's "Free up
-        // space" and ended on the ActivityNotFoundException below (report #278).
-        if ("android.os.storage.action.MANAGE_STORAGE".equals(action)) {
-            android.util.Log.d("Megler", "startActivity " + i + " -> Megler's page of what can be freed (megler:storage)");
-            Native.openUrl("megler:storage");
-            awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
-            return;
-        }
         // Android's screens of the phone's lock (LOCK_SCREENS): Windows' sign-in options; a caller that asked for a result hears
         // RESULT_CANCELED once it is in front again, as from Android's Settings' Back, and asks KeyguardManager again.
         if (isLockScreen(i)) {
@@ -1233,6 +1235,11 @@ public final class AppRunner {
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }
+        // What an app of Windows' or its settings do (megler.WindowsApps): a letter, a call, a text message, a place, an event, a contact, the clock,
+        // the pages of Android's Settings -- its location, where the phone's is switched on, its notifications, its networks -- and the storage's page of
+        // what can go, Megler's own (ui/FreeSpaceScreen.cpp; report #278). A link of a scheme that nothing here knows goes on to the exception below, as
+        // on Android: an app that sees it opens its page in the browser instead.
+        if (WindowsApps.start(from, i, request, opts)) return;
         /* a screen of the system's (the account chooser, Settings pages, the permission dialog, the permission controller's lists of
            permissions and of apps, the certificate installer): Megler has none of them -- asked for a result, the caller hears the
            user backed out, as it would on a phone; otherwise nothing opens */
@@ -1243,13 +1250,23 @@ public final class AppRunner {
             sHandler.post(() -> Brightness.showDialog(over));
             return;
         }
+        // Its question whether the app may see the screen (MediaProjectionManager): there is no showing it here, and the app hears no, as from a user who declines.
+        if ("com.android.systemui".equals(pkg)) {
+            final Activity caller = from instanceof Activity ? (Activity) from : top();
+            android.util.Log.i("Megler", "startActivity " + i + ": the app asks to see the screen, which it cannot here: it hears no");
+            if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
+            if (caller != null) sHandler.post(() -> android.widget.Toast.makeText(caller, Words.of("Megler can't show the screen to an app"), android.widget.Toast.LENGTH_LONG).show());
+            return;
+        }
         boolean system = "android".equals(pkg) || "com.android.settings".equals(pkg) || "com.android.permissioncontroller".equals(pkg)
-            || "com.android.certinstaller".equals(pkg)
+            || "com.google.android.permissioncontroller".equals(pkg) || "com.android.certinstaller".equals(pkg)
             || (action != null && (action.startsWith("android.settings.") || action.startsWith("android.provider.Settings") || PERMISSION_SCREENS.contains(action)));
         if (system) {
             final Activity caller = from instanceof Activity ? (Activity) from : top();
             if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
-            else if (Native.platformApp()) notHere(i, caller);
+            /* (Play Store's settings have a row for the apps not used for long, and name Google's permission controller: it ended there with
+               ActivityNotFoundException, on a BlackBerry Passport. Whoever tapped it is told why nothing opens.) */
+            else notHere(i, caller);
             return;
         }
         // Android's own Settings expects no such exception where it opens a screen of another of the system's apps: on a phone each is
@@ -1267,6 +1284,18 @@ public final class AppRunner {
     private static void notHere(Intent i, Activity over) {
         android.util.Log.w("Megler", "startActivity " + i + ": a screen of the system's that is not here");
         if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, Words.of("This screen is not in Megler"), android.widget.Toast.LENGTH_LONG).show());
+    }
+    /** A browser's Custom Tab as a screen of the app's, on top of whoever opened it (megler.BrowserTab). */
+    static void tab(Context from, Intent i, int request) {
+        final Activity caller = from instanceof Activity ? (Activity) from : top();
+        final Intent intent = new Intent(i);
+        sHandler.post(() -> {
+            try { launch(BrowserTab.NAME, intent, caller, request, SystemScreens.component(BrowserTab.NAME)); }
+            catch (Throwable t) {
+                android.util.Log.e("Megler", "a browser's tab was not opened", t);
+                Native.openUrl(intent.getDataString());
+            }
+        });
     }
     /* The process of Android's phone app, where the platform's telephony stack lives (startOwn). */
     private static final String PHONE_PROCESS = "com.android.phone";
@@ -1851,6 +1880,18 @@ public final class AppRunner {
     static boolean isHome(Intent i) {
         return Intent.ACTION_MAIN.equals(i.getAction()) && i.hasCategory(Intent.CATEGORY_HOME);
     }
+    /**
+     * That home for the package manager's lists, null for another intent: every phone has one, and apps read the answer without a check. Zalo asks whose it is each time the count on its icon
+     * changes, and each time it was a NullPointerException, "read from field ResolveInfo.activityInfo" of none (a BlackBerry Passport's log, 2026-12-28). As Android answers where none of several is
+     * the user's choice yet: its own window that asks -- no launcher, so no count on an icon is tried.
+     */
+    public static android.content.pm.ResolveInfo homeResolveInfo(Intent i) {
+        final String of = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
+        if (!isHome(i) || of != null && !"android".equals(of)) return null;
+        final android.content.pm.ResolveInfo r = OpenFile.resolveInfo();
+        r.nonLocalizedLabel = r.activityInfo.nonLocalizedLabel = r.activityInfo.applicationInfo.nonLocalizedLabel = "Android System";
+        return r;
+    }
     /** The activity that opened Windows' location settings for a result, and its request code (-1: none waits). */
     private static Activity sWindowsCaller;
     private static int sWindowsRequest = -1;
@@ -1913,7 +1954,9 @@ public final class AppRunner {
      * Memory running short, as the core measures it (drivers/mg_java.c, memory_look: the addresses free in a 32-bit process,
      * the use against the phone's limit for the app): told as Android's ActivityManager tells a process whose memory runs low
      * -- onTrimMemory(TRIM_MEMORY_RUNNING_MODERATE, _LOW, _CRITICAL) as the level rises (0: no new level) -- and, at the
-     * critical level, onLowMemory, after which ActivityThread (handleLowMemory) collects the heap. Chromium's WebView answers
+     * critical level, onLowMemory, after which ActivityThread (handleLowMemory) collects the heap. An app out of sight is told
+     * what Android tells such a one: TRIM_MEMORY_BACKGROUND, _MODERATE, _COMPLETE (40, 60, 80), at which image caches go whole
+     * that a RUNNING level only makes smaller (Glide's, Fresco's). Chromium's WebView answers
      * them with its memory pressure: V8 collects and gives its pages back, Blink's and Skia's caches go. An exception of an
      * app's there is logged, not the end of the app it would be on Android.
      */
@@ -1931,6 +1974,21 @@ public final class AppRunner {
         }
         Runtime.getRuntime().gc();
     }
+    /*
+     * The heap of an app nobody has seen for five seconds is collected, on the runtime's own thread for that, as Android's
+     * runtime does five seconds after ActivityManager says that a process is no longer perceived (VMRuntime.updateProcessState):
+     * what its UI had is garbage by then, and nothing an app does out of sight makes enough for a collection to come by itself.
+     * Facebook Lite kept 33 MB of it out of sight on a Passport, of 76, until the phone had none left (BlackBerry 10, 0.1.0.78).
+     */
+    private static final Runnable sCollectHidden = () -> {
+        if (!sPausedByHost) return;
+        try {
+            dalvik.system.VMRuntime.getRuntime().requestConcurrentGC();
+        } catch (Throwable e) {
+            // (A runtime without it, Megler's own: its collector has rules of its own.)
+            android.util.Log.i("Megler", "out of sight for five seconds: no collection asked for (" + e + ")");
+        }
+    };
     private static void hostPause(boolean pause) {
         if (pause == sPausedByHost) return;
         hostPaused(pause);
@@ -1977,8 +2035,11 @@ public final class AppRunner {
                 sStoppedByHost.add(0, s);
             }
             trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, "the window is hidden");
+            sHandler.removeCallbacks(sCollectHidden);
+            sHandler.postDelayed(sCollectHidden, 5000);
             return;
         }
+        sHandler.removeCallbacks(sCollectHidden);
         // Those it stopped start again, the lowest first, unless they went meanwhile or another covered them (a stop of the
         // stack's own, which hides their windows); then the top one resumes.
         ArrayList<Activity> stopped = new ArrayList<>(sStoppedByHost);
@@ -2078,6 +2139,34 @@ public final class AppRunner {
         final boolean mouse = m.isFromSource(android.view.InputDevice.SOURCE_MOUSE);
         ViewRoot.dispatchTouch(m);
         if (mouse) pointerAgain();
+    }
+
+    /**
+     * A key or a touch the app itself sends to its own windows (android.app.Instrumentation, InputManager.injectInputEvent), on the main thread, after what came before it: whether
+     * something took it.
+     */
+    public static boolean sent(android.view.InputEvent e) {
+        movesDispatched();
+        ViewRoot.imeKeysNow();
+        if (e instanceof KeyEvent) {
+            final KeyEvent k = (KeyEvent) e;
+            final ViewRoot r = ViewRoot.top();
+            final Activity a = top();
+            /* (Back in the activity's own window as the shell's: to whom the window's dispatcher knows, else as both of the key's events.) */
+            if (k.getKeyCode() == KeyEvent.KEYCODE_BACK && r != null && a != null && r.getView() == a.getWindow().peekDecorView()) {
+                if (k.getAction() == KeyEvent.ACTION_UP && !k.isCanceled()) a.meglerBack();
+                return true;
+            }
+            return ViewRootDispatch.key(k);
+        }
+        final MotionEvent m = (MotionEvent) e;
+        if (m.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER) && !hovers(m)) return ViewRoot.dispatchTouch(m);
+        final Activity a = top();
+        return a != null && (m.isFromSource(android.view.InputDevice.SOURCE_CLASS_TRACKBALL) ? a.dispatchTrackballEvent(m) : a.dispatchGenericMotionEvent(m));
+    }
+    private static boolean hovers(MotionEvent m) {
+        final int a = m.getActionMasked();
+        return a == MotionEvent.ACTION_HOVER_ENTER || a == MotionEvent.ACTION_HOVER_MOVE || a == MotionEvent.ACTION_HOVER_EXIT || a == MotionEvent.ACTION_SCROLL;
     }
 
     static final class ViewRootDispatch {

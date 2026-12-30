@@ -6,25 +6,36 @@
 #include "library/PhoneAppsList.h"
 #include "player/InputDevices.h"
 #include "player/PermissionHost.h"
+#include "player/PhoneState.h"
 #include "player/PickerHost.h"
 #include "player/Session.h"
 #include "player/StorageHost.h"
 
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
+#include "shell/PhoneLinks.h"
+#include "shell/Platform.h"
 #include "shell/Relaunch.h"
+#include "shell/ShareSheet.h"
 #include "shell/SharedApks.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "shell/Text.h"
 
+#include <winrt/Windows.ApplicationModel.Appointments.h>
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
+#include <winrt/Windows.ApplicationModel.Email.h>
+#include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.System.UserProfile.h>
 
 #include <roapi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <future>
+#include <map>
 #include <memory>
 
 namespace megler::app::systemHost {
@@ -42,7 +53,11 @@ std::mutex gMutex; // everything below
 CoreDispatcher gDispatcher{nullptr};
 Hooks gHooks;
 std::string gLabel = "The app", gPackage;
-std::string gShared; // what share_text was last given, for the share sheet's request
+/// What the app shares.
+struct Shared {
+    std::string text, html, subject;
+    std::vector<winrt::Windows::Storage::StorageFile> files;
+};
 
 void onUi(std::function<void()> f) {
     CoreDispatcher d{nullptr};
@@ -53,13 +68,88 @@ void onUi(std::function<void()> f) {
     if (d) d.RunAsync(CoreDispatcherPriority::Normal, [f = std::move(f)] { f(); });
 }
 
-fire_and_forget openUri(std::wstring uri) {
+/// A letter by Windows' own way for one, its parts out of its link (RFC 6068): for a link Windows did not take, as one with a long text may be.
+fire_and_forget writeLetter(std::wstring link) {
+    using namespace winrt::Windows::ApplicationModel::Email;
+    using phoneLinks::decoded;
     try {
-        const bool ok = co_await Launcher::LaunchUriAsync(Uri(uri));
-        shellLog::write("system: " + narrow(uri) + (ok ? " opened" : " was not opened: Windows has nothing for it"));
+        std::wstring to = link.substr(link.find(L':') + 1), query;
+        if (const size_t at = to.find(L'?'); at != std::wstring::npos) {
+            query = to.substr(at + 1);
+            to.resize(at);
+        }
+        EmailMessage letter;
+        letter.Subject(decoded(phoneLinks::valueOf(query, L"subject")));
+        letter.Body(decoded(phoneLinks::valueOf(query, L"body")));
+        const auto put = [](std::wstring list, winrt::Windows::Foundation::Collections::IVector<EmailRecipient> const& into) {
+            while (!list.empty()) {
+                const size_t comma = std::min(list.find(L','), list.size());
+                if (const std::wstring one = decoded(list.substr(0, comma)); !one.empty()) into.Append(EmailRecipient(one));
+                list.erase(0, comma + 1);
+            }
+        };
+        put(to, letter.To());
+        put(phoneLinks::valueOf(query, L"cc"), letter.CC());
+        put(phoneLinks::valueOf(query, L"bcc"), letter.Bcc());
+        co_await EmailManager::ShowComposeNewEmailAsync(letter);
+        shellLog::write("system: a letter, by its parts");
     } catch (const hresult_error& e) {
-        shellLog::write(format("system: %s could not be opened (0x%08X)", narrow(uri).c_str(), unsigned(e.code().value)));
+        shellLog::write(format("system: a letter could not be begun (0x%08X)", unsigned(e.code().value)));
     }
+}
+
+/// A link opened by the phone's app for it, or a page of Windows' settings; a phone's link as Windows has it (shell/PhoneLinks.h).
+fire_and_forget openUri(std::wstring link) {
+    const phoneLinks::Address address = phoneLinks::forWindows(link, platform::isMobile());
+    const std::string said = narrow(phoneLinks::said(address.uri));
+    bool ok = false;
+    try {
+        LauncherOptions options;
+        if (!address.otherwise.empty()) options.FallbackUri(Uri(address.otherwise));
+        ok = co_await Launcher::LaunchUriAsync(Uri(address.uri), options);
+        shellLog::write("system: " + said + (ok ? " opened" : " was not opened: Windows has nothing for it"));
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: %s could not be opened (0x%08X)", said.c_str(), unsigned(e.code().value)));
+    }
+    if (!ok && phoneLinks::schemeOf(link) == L"mailto") writeLetter(link);
+}
+
+/// Whether Windows has an app for a link of that scheme, `told` of it. On a thread of Windows' pool: the app's own waits.
+fire_and_forget askWhoOpens(std::wstring uri, std::shared_ptr<std::promise<bool>> told) {
+    using namespace winrt::Windows::System;
+    co_await resume_background();
+    bool is = true;
+    std::string how;
+    try {
+        const LaunchQuerySupportStatus status = Launcher::QueryUriSupportAsync(Uri(uri), LaunchQuerySupportType::Uri).get();
+        is = status != LaunchQuerySupportStatus::AppNotInstalled;
+        how = format("%s (%d)", is ? "there is" : "there is none", int(status));
+    } catch (const hresult_error& e) {
+        how = format("Windows does not say (0x%08X)", unsigned(e.code().value));
+    }
+    shellLog::write("system: an app for " + narrow(phoneLinks::schemeOf(uri)) + ": " + how);
+    told->set_value(is);
+}
+
+bool canOpenThunk(void*, const char* link) {
+    const std::wstring uri = phoneLinks::forWindows(widen(link ? link : ""), platform::isMobile()).uri, scheme = phoneLinks::schemeOf(uri);
+    if (scheme.empty()) return false;
+    // (Asked again and again as an app fills a menu; an app may come or go meanwhile.)
+    static std::mutex mutex;
+    static std::map<std::wstring, std::pair<uint64_t, bool>> known;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto at = known.find(scheme);
+        if (at != known.end() && GetTickCount64() - at->second.first < 30000) return at->second.second;
+    }
+    const auto told = std::make_shared<std::promise<bool>>();
+    std::future<bool> answer = told->get_future();
+    askWhoOpens(uri, told);
+    if (answer.wait_for(std::chrono::seconds(3)) != std::future_status::ready) return true;
+    const bool is = answer.get();
+    std::lock_guard<std::mutex> lock(mutex);
+    known[scheme] = {GetTickCount64(), is};
+    return is;
 }
 
 /// The hooks as they are now, for calling outside the lock.
@@ -80,6 +170,25 @@ fire_and_forget openIn(std::wstring family, std::wstring uri, std::function<void
     }
     shellLog::write("system: " + narrow(uri) + (ok ? " opened in " : " not opened in ") + narrow(family));
     if (then) then(ok);
+}
+
+/// The same for a package that may not be installed, asked about first. Opened all the same, Windows had put a question of its own
+/// up, or nothing at all, and had not answered two minutes later: an app that is in Megler's library alone, picked out of the list
+/// of a picture's receivers, never came (Material Files on the HP Elite x3, 0.1.0.1043).
+fire_and_forget openInInstalled(std::wstring family, std::wstring uri, std::function<void(bool)> then) {
+    using namespace winrt::Windows::System;
+    bool installed = true;
+    try {
+        installed = co_await Launcher::QueryUriSupportAsync(Uri(uri), LaunchQuerySupportType::Uri, family) != LaunchQuerySupportStatus::AppNotInstalled;
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: Windows does not say whether %s is installed (0x%08X)", narrow(family).c_str(), unsigned(e.code().value)));
+    }
+    if (installed) {
+        openIn(family, uri, then);
+        co_return;
+    }
+    shellLog::write("system: " + narrow(family) + " is not installed");
+    if (then) then(false);
 }
 
 std::wstring escaped(const std::string& s) { return std::wstring(Uri::EscapeComponent(hs(s))); }
@@ -105,36 +214,228 @@ void openUrlThunk(void*, const char* uri) {
     onUi([u] { openUri(u); });
 }
 
-void shareTextThunk(void*, const char* text, const char*) {
-    const std::string t = text ? text : "";
-    onUi([t] {
-        using namespace winrt::Windows::ApplicationModel::DataTransfer;
-        static bool hooked = false;
-        {
-            std::lock_guard<std::mutex> lock(gMutex);
-            gShared = t;
-        }
-        try {
-            auto manager = DataTransferManager::GetForCurrentView();
-            if (!hooked) {
-                hooked = true;
-                manager.DataRequested([](auto&&, DataRequestedEventArgs const& e) {
-                    std::string shared, label;
-                    {
-                        std::lock_guard<std::mutex> lock(gMutex);
-                        shared = gShared;
-                        label = gLabel;
-                    }
-                    e.Request().Data().Properties().Title(hs(label));
-                    e.Request().Data().SetText(hs(shared));
-                });
+/// Windows' share sheet with what the app shares, on the UI thread.
+void showShareSheet(const Shared& shared) {
+    using namespace winrt::Windows::ApplicationModel::DataTransfer;
+    try {
+        shareSheet::show([shared, label = runningLabel()](DataRequest const& request) {
+            const DataPackage data = request.Data();
+            data.Properties().Title(hs(shared.subject.empty() ? label : shared.subject));
+            if (!shared.text.empty()) data.SetText(hs(shared.text));
+            if (!shared.html.empty()) data.SetHtmlFormat(HtmlFormatHelper::CreateHtmlFormat(hs(shared.html)));
+            try {
+                // (A link alone, as browsers share one: for the apps that take links and no text.)
+                if (shared.text.rfind("http", 0) == 0 && shared.text.find_first_of(" \n\t") == std::string::npos) data.SetWebLink(Uri(hs(shared.text)));
+            } catch (const hresult_error&) {
             }
-            DataTransferManager::ShowShareUI();
-            shellLog::write("system: the share sheet, with what the app shares");
+            if (shared.files.empty()) return;
+            std::vector<winrt::Windows::Storage::IStorageItem> items(shared.files.begin(), shared.files.end());
+            data.SetStorageItems(winrt::single_threaded_vector<winrt::Windows::Storage::IStorageItem>(std::move(items)), true);
+            // (One picture, for the apps that take a picture and no files.)
+            if (shared.files.size() == 1 && std::wstring_view(shared.files[0].ContentType()).rfind(L"image/", 0) == 0) {
+                const auto picture = winrt::Windows::Storage::Streams::RandomAccessStreamReference::CreateFromFile(shared.files[0]);
+                data.SetBitmap(picture);
+                data.Properties().Thumbnail(picture);
+            }
+        });
+        shellLog::write("system: the share sheet, with what the app shares");
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: no share sheet (0x%08X)", unsigned(e.code().value)));
+    }
+}
+
+/// The files found by their paths (the framework's copies, in the app's own data), and the sheet asked for with them. Off the UI thread.
+fire_and_forget shareAll(Shared what, std::vector<std::wstring> paths) {
+    co_await resume_background();
+    for (std::wstring& p : paths) {
+        std::replace(p.begin(), p.end(), L'/', L'\\');
+        try {
+            what.files.push_back(winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(p).get());
         } catch (const hresult_error& e) {
-            shellLog::write(format("system: no share sheet (0x%08X)", unsigned(e.code().value)));
+            shellLog::write(format("system: a file the app shares is not to be had (0x%08X)", unsigned(e.code().value)));
         }
-    });
+    }
+    if (what.files.empty() && what.text.empty() && what.html.empty()) co_return;
+    shellLog::write(format("system: the app shares %s%zu file%s", what.text.empty() ? "" : "a text and ", what.files.size(), what.files.size() == 1 ? "" : "s"));
+    onUi([what] { showShareSheet(what); });
+}
+
+void shareTextThunk(void*, const char* text, const char* subject) {
+    Shared what;
+    what.text = text ? text : "";
+    what.subject = subject ? subject : "";
+    shareAll(std::move(what), {});
+}
+
+bool shareThunk(void*, const megler_share* share) {
+    if (!share || !shareSheet::there()) return false;
+    Shared what;
+    what.text = share->text ? share->text : "";
+    what.html = share->html ? share->html : "";
+    what.subject = share->subject ? share->subject : "";
+    std::vector<std::wstring> paths;
+    for (int k = 0; k < share->file_count; k++) paths.push_back(widen(share->files[k]));
+    shareAll(std::move(what), std::move(paths));
+    return true;
+}
+
+/// The app's file opened by Windows' app of its kind. UI thread: Windows may ask the user which that is to be, or whether to look for one in its store.
+fire_and_forget launchFile(winrt::Windows::Storage::StorageFile file) {
+    bool ok = false;
+    try {
+        ok = co_await Launcher::LaunchFileAsync(file);
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: the app's file could not be handed to Windows (0x%08X)", unsigned(e.code().value)));
+    }
+    shellLog::write("system: a file of the app's, " + narrow(std::wstring(file.FileType())) + (ok ? ", opened by Windows" : ", was not opened: Windows has nothing for it"));
+    if (ok) co_return;
+    if (auto h = hooks(); h.ask) h.ask(i18n::t("shell.cannotOpenFile"), i18n::t("shell.cannotOpenFileWhy"), {i18n::t("common.ok")}, [](int) {});
+}
+
+/// The file found by its path, on a thread of Windows' pool (the app's own has a small stack), `found` told whether, and then opened.
+fire_and_forget findAndLaunch(std::wstring path, std::shared_ptr<std::promise<bool>> found) {
+    co_await resume_background();
+    winrt::Windows::Storage::StorageFile file{nullptr};
+    try {
+        file = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(path).get();
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: the file the app opens is not to be had (0x%08X)", unsigned(e.code().value)));
+    }
+    found->set_value(file != nullptr);
+    if (file) onUi([file] { launchFile(file); });
+}
+
+bool openFileThunk(void*, const char* hostPath) {
+    std::wstring path = widen(hostPath ? hostPath : "");
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    const auto found = std::make_shared<std::promise<bool>>();
+    std::future<bool> answer = found->get_future();
+    findAndLaunch(std::move(path), found);
+    return answer.wait_for(std::chrono::seconds(20)) == std::future_status::ready && answer.get();
+}
+
+/// The app's picture as Windows' background, its lock screen's or both, on a thread of Windows' pool: `told` which of them were set; with no path, which of them may be.
+fire_and_forget setWallpaper(std::wstring path, int which, std::shared_ptr<std::promise<int>> told) {
+    using winrt::Windows::System::UserProfile::UserProfilePersonalizationSettings;
+    co_await resume_background();
+    int done = 0;
+    try {
+        if (!UserProfilePersonalizationSettings::IsSupported()) {
+            shellLog::write("system: this Windows lets no app set its background");
+        } else if (path.empty()) {
+            done = 3;
+        } else {
+            const auto file = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(path).get();
+            const auto settings = UserProfilePersonalizationSettings::Current();
+            if ((which & 1) && settings.TrySetWallpaperImageAsync(file).get()) done |= 1;
+            if ((which & 2) && settings.TrySetLockScreenImageAsync(file).get()) done |= 2;
+            shellLog::write(format("system: the app's picture for Windows' background: asked %d, set %d (1 the start screen, 2 the lock screen)", which, done));
+        }
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: the app's picture was not set as Windows' background (0x%08X), %d done", unsigned(e.code().value), done));
+    }
+    told->set_value(done);
+}
+
+int setWallpaperThunk(void*, const char* hostPath, int which) {
+    std::wstring path = widen(hostPath ? hostPath : "");
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    static std::atomic<int> may{-1};
+    if (path.empty() && may.load() >= 0) return may.load();
+    const bool asks = path.empty();
+    const auto told = std::make_shared<std::promise<int>>();
+    std::future<int> answer = told->get_future();
+    setWallpaper(std::move(path), which, told);
+    const int done = answer.wait_for(std::chrono::seconds(30)) == std::future_status::ready ? answer.get() : 0;
+    if (asks) may = done;
+    return done;
+}
+
+/// The start of the day that a time in milliseconds since 1970 is in by its date in UTC, on this phone's clock.
+winrt::Windows::Foundation::DateTime localDay(int64_t ms) {
+    ULARGE_INTEGER t;
+    t.QuadPart = uint64_t(ms) * 10000ull + 116444736000000000ull;
+    FILETIME ft = {t.LowPart, t.HighPart};
+    SYSTEMTIME date = {}, utc = {};
+    FileTimeToSystemTime(&ft, &date);
+    date.wHour = date.wMinute = date.wSecond = date.wMilliseconds = 0;
+    TzSpecificLocalTimeToSystemTime(nullptr, &date, &utc);
+    SystemTimeToFileTime(&utc, &ft);
+    return winrt::clock::from_file_time(winrt::file_time(ft));
+}
+
+/// What an app says of an event, kept past its call.
+struct Event {
+    std::string title, place, notes;
+    int64_t begin = 0, end = 0;
+    bool allDay = false, repeats = false;
+    phoneLinks::Repeats how;
+};
+
+/// The phone's own page for a new event of its calendar, on the UI thread: `told` once it is closed, or false where Windows has none.
+fire_and_forget showNewEvent(Event e, std::shared_ptr<std::promise<bool>> told) {
+    using namespace winrt::Windows::ApplicationModel::Appointments;
+    bool shown = false;
+    try {
+        Appointment a;
+        a.Subject(hs(e.title));
+        a.Location(hs(e.place));
+        a.Details(hs(e.notes));
+        a.AllDay(e.allDay);
+        a.StartTime(e.allDay ? localDay(e.begin) : winrt::clock::from_sys(std::chrono::system_clock::time_point(std::chrono::milliseconds(e.begin))));
+        a.Duration(e.allDay ? std::chrono::hours(24) * std::max<int64_t>(1, (e.end - e.begin + 86399999) / 86400000) : std::chrono::duration_cast<winrt::Windows::Foundation::TimeSpan>(std::chrono::milliseconds(e.end - e.begin)));
+        if (e.repeats) {
+            using phoneLinks::Repeats;
+            AppointmentRecurrence again;
+            SYSTEMTIME date = {};
+            const FILETIME ft = winrt::clock::to_file_time(a.StartTime());
+            FILETIME local = {};
+            FileTimeToLocalFileTime(&ft, &local);
+            FileTimeToSystemTime(&local, &date);
+            again.Unit(e.how.unit == Repeats::Weekly ? AppointmentRecurrenceUnit::Weekly : e.how.unit == Repeats::Monthly ? AppointmentRecurrenceUnit::Monthly
+                       : e.how.unit == Repeats::Yearly ? AppointmentRecurrenceUnit::Yearly : AppointmentRecurrenceUnit::Daily);
+            again.Interval(e.how.every);
+            if (e.how.unit == Repeats::Weekly) again.DaysOfWeek(AppointmentDaysOfWeek(e.how.days ? e.how.days : 1u << date.wDayOfWeek));
+            if (e.how.unit == Repeats::Monthly || e.how.unit == Repeats::Yearly) again.Day(date.wDay);
+            if (e.how.unit == Repeats::Yearly) again.Month(date.wMonth);
+            if (e.how.times > 0) again.Occurrences(e.how.times);
+            else if (!e.how.until.empty()) {
+                SYSTEMTIME last = {};
+                last.wYear = WORD(_wtoi(e.how.until.substr(0, 4).c_str()));
+                last.wMonth = WORD(_wtoi(e.how.until.substr(4, 2).c_str()));
+                last.wDay = WORD(_wtoi(e.how.until.substr(6, 2).c_str()));
+                last.wHour = 12;
+                FILETIME until = {};
+                if (SystemTimeToFileTime(&last, &until)) again.Until(winrt::clock::from_file_time(winrt::file_time(until)));
+            }
+            a.Recurrence(again);
+        }
+        const winrt::hstring made = co_await AppointmentManager::ShowEditNewAppointmentAsync(a);
+        shown = true;
+        shellLog::write(made.empty() ? "system: the calendar's page for a new event was closed" : "system: a new event is in the calendar");
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: the calendar has no page for a new event (0x%08X)", unsigned(e.code().value)));
+    }
+    told->set_value(shown);
+}
+
+bool addEventThunk(void*, const megler_event* event) {
+    if (!event) return false;
+    Event e;
+    e.title = event->title ? event->title : "";
+    e.place = event->place ? event->place : "";
+    e.notes = event->notes ? event->notes : "";
+    e.begin = event->begin;
+    e.end = std::max(event->begin, event->end);
+    e.allDay = event->all_day;
+    e.repeats = event->rule && event->rule[0];
+    // (One that comes again in a way Windows' calendar does not know goes on as a file, which says it in full.)
+    if (e.repeats && !phoneLinks::repeatsBy(widen(event->rule), e.how)) return false;
+    const auto told = std::make_shared<std::promise<bool>>();
+    std::future<bool> answer = told->get_future();
+    onUi([e, told] { showNewEvent(e, told); });
+    // (It says at once that it has no page; one that is there stays as long as the user takes.)
+    return answer.wait_for(std::chrono::seconds(5)) != std::future_status::ready || answer.get();
 }
 
 void cannotLaunch(const std::string& why) {
@@ -148,10 +449,14 @@ void askInstall(const std::wstring& path, const std::string& file) {
     });
 }
 
+/// How many of the app's APKs are on their way to Megler's installer: copied, or Megler being opened on them (handingOver).
+std::atomic<int> gHandingOver{0};
+
 /// Megler opened on `file` of the shared folder's incoming\, which the app of this package has put there.
 void openInstall(const std::string& file) {
     const std::wstring uri = appPackage::linkScheme() + L":install?name=" + escaped(file);
-    onUi([uri] { openIn(meglerFamilyName(), uri, nullptr); });
+    gHandingOver++;
+    onUi([uri] { openIn(meglerFamilyName(), uri, [](bool) { gHandingOver--; }); });
 }
 
 bool installFolderThunk(void*, const char* hostPath, const char* name) {
@@ -171,7 +476,11 @@ bool installApkThunk(void*, const char* hostPath, const char* name) {
         return true;
     }
     // An app's own package: the APK to the shared folder's incoming\, then Megler opened on it.
+    gHandingOver++;
     std::thread([path, file = narrow(sharedApks::handedName(widen(file)))] {
+        struct Done {
+            ~Done() { gHandingOver--; }
+        } done;
         const std::wstring shared = appPackage::sharedFolder();
         if (shared.empty()) {
             shellLog::write("system: no shared folder to hand " + file + " to Megler through");
@@ -358,6 +667,7 @@ void attach(Hooks hooks) {
             if (!why.empty()) shellLog::write("picker: the folder picked could not be added to Android's storage: " + why);
             return why.empty() ? name : std::string();
         });
+    pickerHost::setSaved([](winrt::Windows::Storage::StorageFile const& file, std::string& why) { return StorageHost::shared().keepSaved(file, why); });
     pickerHost::setFolderAdded([](std::function<void()> answer) { folderAdded(answer); });
 }
 
@@ -365,12 +675,20 @@ megler_system_host callbacks() {
     megler_system_host host = {};
     host.open_url = &openUrlThunk;
     host.share_text = &shareTextThunk;
+    host.share = &shareThunk;
+    host.open_file = &openFileThunk;
+    host.set_wallpaper = &setWallpaperThunk;
+    host.can_open = &canOpenThunk;
+    host.add_event = &addEventThunk;
+    host.look_at_battery = [](void*) { phoneState::lookAtBattery(); };
     host.install_apk = &installApkThunk;
     host.install_folder = &installFolderThunk;
     host.launch_app = &launchAppThunk;
     host.uninstall_app = &uninstallAppThunk;
     host.permission = &permissionHost::thunk;
     host.pick = &pickerHost::thunk;
+    host.open_saved = &StorageHost::openSavedThunk;
+    host.remove_saved = &StorageHost::removeSavedThunk;
     host.adb_key = &adbKeyThunk;
     host.background_app = &backgroundAppThunk;
     host.vibrate = &vibrateThunk;
@@ -425,6 +743,8 @@ int askUser(const std::string& title, const std::string& message, const std::vec
 }
 
 std::wstring meglerFamilyName() { return appPackage::meglerFamilyName(); }
+
+bool handingOver() { return gHandingOver > 0; }
 
 void openMegler(const std::wstring& what) { openIn(meglerFamilyName(), appPackage::linkScheme() + L":" + what, nullptr); }
 
@@ -529,7 +849,7 @@ void launch(const std::string& package, const std::string& activity) {
     const std::wstring own = appFamilyName(package);
     shellLog::write("system: starting " + package + (activity.empty() ? "" : "/" + activity));
     // Its own package first; without one, Megler, which plays it from its library.
-    openIn(own, uri, [package, uri](bool ok) {
+    openInInstalled(own, uri, [package, uri](bool ok) {
         if (ok) return;
         if (appPackage::isSingleApp()) {
             openIn(meglerFamilyName(), uri, [package](bool started) {

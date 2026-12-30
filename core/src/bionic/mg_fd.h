@@ -54,8 +54,13 @@ int mg_fd_close(int fd);
 /* Descriptor `fd` is the process of linker scope `ld_scope`'s own from now on (0: the app's own), as one handed to it is. */
 void mg_fd_set_process(int fd, int ld_scope);
 /* That process has ended: its own sockets that no live process shares are shut, as the kernel's close of a dead process's
-   last descriptor of them shuts them (their numbers stay taken); how many. */
-int mg_fd_close_process(int ld_scope);
+   last descriptor of them shuts them (their numbers stay taken: *left, all of its); how many. */
+int mg_fd_close_process(int ld_scope, int *left);
+/* How many descriptors there may be, as getrlimit says too. (1024 up to 0.1.0.1041, as Android had it to version 8, 32768 since. The app's other processes are threads of this one, and what
+   one of them leaves open as it ends stays taken: a browser has some for each of its pages' processes.) */
+#define MG_MAX_FDS 4096
+/* How often a thread that waits for a descriptor has been woken so far (for the tests). */
+u32 mg_fd_wakes(void);
 /* shutdown(fd, SHUT_RDWR) of a socket (mg_net.c): its peer hears its end. 0, or -1 for a descriptor that is no socket. */
 int mg_net_shutdown_fd(int fd);
 /* An open and a close that bionic makes inside its C library for an app's call (fopen's, fclose's...): through libc.so's
@@ -64,6 +69,8 @@ int mg_guest_open(const char *path, int flags, int mode);
 int mg_guest_close(int fd);
 /* The guest path a regular file open as `fd` was opened by (malloc'd), and its inode; NULL for any other descriptor. */
 char *mg_fd_file_path(int fd, u32 *ino);
+/* Which file of the host's a descriptor is of (mg_file_id); false where it is of none, or the host does not say. */
+bool mg_fd_file_id(int fd, u64 id[2]);
 /*
  * mmap(MAP_SHARED) of shared memory (ashmem, memfd, ASharedMemory): a view of the same pages as every other mapping of it,
  * at an address of its own. *writable says whether the view may be written; *base and *mapped are what

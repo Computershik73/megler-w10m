@@ -61,6 +61,8 @@ constexpr size_t keptAtMost = 256;
 constexpr int workersAtMost = 4;
 /// Windows' pictures made at once at most: each is a decode of Windows' own, a video's frame among them, and a phone has 1 GB.
 constexpr int thumbnailWorkersAtMost = 2;
+/// What FutureAccessList has beside a file saved, before the time it was saved at: a folder added has its name there, and no name begins so.
+const std::string savedNote = "/saved/";
 
 /// What megler.h calls an error of Windows': the broker's are Win32 errors as
 /// HRESULTs (0x80070002 for a file that is not there, on the phone tried).
@@ -452,6 +454,7 @@ void StorageHost::search() {
         const auto list = winrt::Windows::Storage::AccessCache::StorageApplicationPermissions::FutureAccessList();
         for (const auto& entry : list.Entries()) {
             const std::string token = narrow(std::wstring(entry.Token)), name = narrow(std::wstring(entry.Metadata));
+            if (name.rfind(savedNote, 0) == 0) continue; // (a file saved, not a folder)
             try {
                 take(name, "a folder you added", list.GetFolderAsync(entry.Token).get(), token);
             } catch (const winrt::hresult_error& e) {
@@ -672,6 +675,95 @@ std::string StorageHost::summary() {
         text += format("; %u pictures of files made by Windows, %u asked for and none had (%u of them only the icon of their type)", c.thumbnails.load(),
                        c.noThumbnail.load(), c.iconOnly.load());
     return text;
+}
+
+// MARK: Files the user chose a place for
+
+std::string StorageHost::keepSaved(StorageFile const& file, std::string& why) {
+    const auto list = winrt::Windows::Storage::AccessCache::StorageApplicationPermissions::FutureAccessList();
+    try {
+        // The list holds a thousand things, and an app that exports each day fills it: the oldest file saved goes when there are two hundred.
+        std::vector<std::pair<std::string, winrt::hstring>> files;
+        for (const auto& entry : list.Entries())
+            if (std::string note = narrow(std::wstring(entry.Metadata)); note.rfind(savedNote, 0) == 0) files.emplace_back(note, entry.Token);
+        std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (size_t k = 0; k + 199 < files.size(); k++) list.Remove(files[k].second);
+        const long long now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        return narrow(std::wstring(list.Add(file, hs(savedNote + format("%016llx", now)))));
+    } catch (const winrt::hresult_error& e) {
+        why = format("Windows would not keep the way to it (0x%08X)", unsigned(e.code()));
+        return std::string();
+    }
+}
+
+StorageFile StorageHost::savedFile(const std::string& word, int& error) {
+    {
+        std::lock_guard<std::mutex> lock(savedMutex_);
+        if (const auto it = saved_.find(word); it != saved_.end()) return it->second;
+    }
+    // (As the list hands it back, on a thread of the workers': the picker's own object is the UI thread's -- add().)
+    StorageFile file{nullptr};
+    guarded("a file saved, asked of Windows' list", L"", error, [&] {
+        file = winrt::Windows::Storage::AccessCache::StorageApplicationPermissions::FutureAccessList().GetFileAsync(hs(word)).get();
+    });
+    if (file) {
+        std::lock_guard<std::mutex> lock(savedMutex_);
+        saved_.insert_or_assign(word, file);
+    } else if (!error) {
+        error = MEGLER_STORAGE_NOT_FOUND;
+    }
+    return file;
+}
+
+void* StorageHost::openSavedThunk(void*, const char* path, int flags, int kind, int* error) {
+    const std::string all = path ? path : "", word = all.substr(0, all.find('/'));
+    int why = kind == MEGLER_STORAGE_FOLDER ? MEGLER_STORAGE_NOT_A_FOLDER : MEGLER_STORAGE_OK;
+    HANDLE h = nullptr;
+    if (!why)
+        shared().run([&] {
+            const StorageFile file = shared().savedFile(word, why);
+            if (!file) return;
+            // (Made anew by the app: it is there since the user chose its place.)
+            if ((flags & MEGLER_STORAGE_CREATE) && (flags & MEGLER_STORAGE_EXCLUSIVE)) {
+                why = MEGLER_STORAGE_EXISTS;
+                return;
+            }
+            HRESULT hr = S_OK;
+            h = ownHandle(file, kind == MEGLER_STORAGE_ANY ? HAO_READ_ATTRIBUTES : accessOf(flags), hr);
+            if (!h && kind == MEGLER_STORAGE_ANY) h = ownHandle(file, HAO_READ, hr);
+            if (!h) {
+                why = errorOf(hr);
+                unknown("a file saved", L"", hr);
+                std::lock_guard<std::mutex> lock(shared().savedMutex_);
+                shared().saved_.erase(word);
+            } else if (kind == MEGLER_STORAGE_FILE && (flags & MEGLER_STORAGE_TRUNCATE)) {
+                LARGE_INTEGER none = {};
+                if (!SetFilePointerEx(h, none, nullptr, FILE_BEGIN) || !SetEndOfFile(h)) {
+                    why = errorOf(HRESULT_FROM_WIN32(GetLastError()));
+                    CloseHandle(h);
+                    h = nullptr;
+                }
+            }
+        });
+    if (error) *error = why;
+    return h;
+}
+
+bool StorageHost::removeSavedThunk(void*, const char* path, int* error) {
+    const std::string all = path ? path : "", word = all.substr(0, all.find('/'));
+    int why = MEGLER_STORAGE_OK;
+    shared().run([&] {
+        const StorageFile file = shared().savedFile(word, why);
+        if (!file) return;
+        guarded("a file saved, to be deleted", L"", why, [&] {
+            callPatiently([&] { file.DeleteAsync(StorageDeleteOption::PermanentDelete).get(); });
+            winrt::Windows::Storage::AccessCache::StorageApplicationPermissions::FutureAccessList().Remove(hs(word));
+        });
+        std::lock_guard<std::mutex> lock(shared().savedMutex_);
+        shared().saved_.erase(word);
+    });
+    if (error) *error = why;
+    return why == MEGLER_STORAGE_OK;
 }
 
 std::shared_ptr<const StorageHost::Roots> StorageHost::given() {

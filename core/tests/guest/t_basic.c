@@ -1185,6 +1185,54 @@ int t_proc_statm(void)
     return n == 7 && text[i] == '\n' && v[1] <= v[0];
 }
 
+/*
+ * The table of mounted file systems (/proc/mounts, a link to self/mounts; mountinfo; getmntent, which reads it) and the process's limits, as an app finds them on every Android:
+ * Shumei's library (DeepSeek's) opens the table and reads through a null where it is not there. 1 when all is right, else the first step that is not, below 0.
+ */
+struct mntent_like { char *fsname, *dir, *type, *opts; int freq, passno; };
+void *setmntent(const char *, const char *);
+struct mntent_like *getmntent(void *);
+int endmntent(void *);
+char *strstr(const char *, const char *);
+int strncmp(const char *, const char *, size_t);
+int access(const char *, int);
+long readlink(const char *, char *, size_t);
+int t_proc_mounts(void)
+{
+    char line[512], to[32];
+    struct mntent_like *e;
+    int system = 0, data = 0, shared = 0, root = 0, lines = 0, info = 0, files = 0, n;
+    void *f = fopen("/proc/mounts", "r");
+    if (!f) return -1;
+    while (fgets(line, sizeof(line), f)) lines++;
+    fclose(f);
+    n = (int)readlink("/proc/mounts", to, sizeof(to));
+    if (n != 11 || memcmp(to, "self/mounts", 11)) return -2;
+    if (!(f = setmntent("/proc/self/mounts", "r"))) return -3;
+    while ((e = getmntent(f)) != 0) {
+        lines--;
+        if (!strcmp(e->dir, "/")) root++;
+        if (!strcmp(e->dir, "/system") && !strncmp(e->opts, "ro", 2) && !strcmp(e->type, "ext4")) system++;
+        if (!strcmp(e->dir, "/data") && !strncmp(e->opts, "rw", 2) && !e->freq && !e->passno) data++;
+        if (!strcmp(e->dir, "/storage/emulated")) shared++;
+    }
+    endmntent(f);
+    if (lines || root != 1 || system != 1 || data != 1 || shared != 1) return -4;
+    if (!(f = fopen("/proc/self/mountinfo", "r"))) return -5;
+    while (fgets(line, sizeof(line), f)) {
+        info++;
+        if (!strstr(line, " - ")) return -6;
+        /* (The shared storage is mounted below /storage, that below the root.) */
+        if (strstr(line, " /storage/emulated ") && !strstr(line, "9 8 0:9 / /storage/emulated rw,")) return -7;
+    }
+    fclose(f);
+    if (info != 9) return -8;
+    if (!(f = fopen("/proc/self/limits", "r"))) return -9;
+    while (fgets(line, sizeof(line), f)) if (!strncmp(line, "Max open files            ", 26) && line[26] >= '1' && line[26] <= '9' && strstr(line, " files ")) files++;
+    fclose(f);
+    return files == 1 && !access("/proc/mounts", 4) ? 1 : -10;
+}
+
 /* /proc/<its own pid>/status and /proc/thread-self/status, which are /proc/self's on Linux (Tuya's security library reads
    the first): 1 when both open and say the process's pid on their Pid line. */
 int getpid(void);
@@ -3435,6 +3483,22 @@ int t_go_net_files(const char *dir)
     }
     if (n < 0 || found != 1) return 33;
     if (lseek(dfd, 0, 0) != 0 || syscall(NR_getdents64, dfd, ents, sizeof(ents)) <= 0) return 34;
+#if defined(__arm__)
+    /* getdents, in the older form (TapTap's libthemis): the same file, its name behind the record's length, the type the record's last byte. */
+    if (lseek(dfd, 0, 0) != 0) return 135;
+    found = 0;
+    while ((n = syscall(141, dfd, ents, sizeof(ents))) > 0) {
+        for (off = 0; off < n;) {
+            unsigned short reclen;
+            memcpy(&reclen, ents + off + 8, 2);
+            if (reclen < 12 || reclen % 4 || off + reclen > n) return 136;
+            if (!strcmp(ents + off + 10, "bolt.db") && ents[off + reclen - 1] == 8 /* DT_REG */) found++;
+            off += reclen;
+        }
+    }
+    if (n < 0 || found != 1) return 137;
+    if (lseek(dfd, 0, 0) != 0 || syscall(141, dfd, ents, 8) != -1) return 138;
+#endif
     close(dfd);
     unlink(path);
     if (syscall(NR_prlimit64, 0, 7 /* RLIMIT_NOFILE */, 0, &lim) != 0 || !lim.cur || lim.cur > lim.max) return 35;
@@ -7795,6 +7859,7 @@ int t_popen(const char *dir)
         { "su -c id 2>&1", "/system/bin/sh: su: inaccessible or not found\n", 127 << 8 },
         { "/system/bin/toybox echo toy", "toy\n", 0 },
         { "which sh su", "/system/bin/sh\n", 1 << 8 },
+        { "mount | grep ' /system '; mount -o remount,rw /system 2>&1", "/dev/block/by-name/system on /system type ext4 (ro,relatime)\nmount: Operation not permitted\n", 1 << 8 },
     };
     char buf[256], path[256];
     unsigned i, n;

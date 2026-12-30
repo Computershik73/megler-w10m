@@ -35,6 +35,8 @@ u32 mg_core_wx_flips(void);
  * so, and its end -- the shell told how it went, and the calling thread held until the process ends.
  */
 bool mg_compile_only(void);
+bool mg_compile_shared(void);           /* what it leaves out: megler_compile_leaves_out */
+bool mg_compile_into_memory(void);
 void mg_compile_only_done(int result, const char *said);
 /*
  * 32-bit ARM and ARM64: the system calls of svc led out of their libraries (mg_arm_svc_call, mg_arm64_syscall_call) so

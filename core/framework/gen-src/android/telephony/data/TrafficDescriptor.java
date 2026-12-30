@@ -20,7 +20,7 @@ public final class TrafficDescriptor implements android.os.Parcelable {
     }
     public static final class OsAppId {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static java.util.UUID ANDROID_OS_ID;
+        public static final java.util.UUID ANDROID_OS_ID = java.util.UUID.fromString("97a498e3-fc92-5c94-8986-0333d06e4e47");
         public OsAppId(java.util.UUID p0, java.lang.String p1) {}
         public OsAppId(java.util.UUID p0, java.lang.String p1, int p2) {}
         public OsAppId(byte[] p0) {}

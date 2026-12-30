@@ -36,7 +36,7 @@
         String name = ssid == null ? "" : ssid.toString();
         w.meglerProps.put("SSID", name.isEmpty() || "\"\"".equals(name) ? "<unknown ssid>" : name);
         if (ssid != null) w.meglerProps.put("WifiSsid", ssid);
-        w.meglerProps.put("HiddenSSID", Boolean.valueOf(ssid == null || ssid.getBytes().length == 0));
+        w.meglerProps.put("HiddenSSID", Boolean.valueOf(ssid != null && ssid.getBytes().length == 0));
         w.meglerProps.put("BSSID", bssid);
         w.meglerProps.put("Rssi", Integer.valueOf(rssi));
         w.meglerProps.put("Frequency", Integer.valueOf(frequency > 0 ? frequency : -1));

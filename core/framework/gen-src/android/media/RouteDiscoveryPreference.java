@@ -5,7 +5,7 @@ package android.media;
 public final class RouteDiscoveryPreference implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.media.RouteDiscoveryPreference.class);
-    public static android.media.RouteDiscoveryPreference EMPTY;
+    public static final android.media.RouteDiscoveryPreference EMPTY = new Builder(java.util.Collections.emptyList(), false).build();
     public int describeContents() { return 0; }
     public void dump(java.io.PrintWriter p0, java.lang.String p1) {}
     public java.util.List getAllowedPackages() { return (meglerProps.get("AllowedPackages") != null ? (java.util.List) meglerProps.get("AllowedPackages") : new java.util.ArrayList()); }

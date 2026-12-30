@@ -41,6 +41,7 @@
 #include "player/PhoneState.h"
 #include "player/Session.h"
 #include "player/StorageHost.h"
+#include "player/SystemHost.h"
 #include "player/WindowHost.h"
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
@@ -215,8 +216,17 @@ public:
         cover_[0] = left;
         cover_[1] = top;
         cover_[2] = right;
+        const bool bottomMoved = cover_[3] != bottom;
         cover_[3] = bottom;
         tellInsets();
+        // (An app that had the navigation bar hidden has it back while the keyboard is up, and more is covered then.)
+        if (bottomMoved && keyboardUp_ && keyboardWanted_) {
+            try {
+                const auto pane = winrt::Windows::UI::ViewManagement::InputPane::GetForCurrentView().OccludedRect();
+                if (pane.Height > 0) tellKeyboard(pane);
+            } catch (const hresult_error&) {
+            }
+        }
     }
 
     bool backIsTheSystems() override { return backLeaves_; }
@@ -483,7 +493,10 @@ public:
         if (ended && menuShown_) showMenu(false);
         if (settingsShown_ && settings_) settings_->refresh();
         if (ended && exitWhenEnded_) {
-            closeMegler();
+            // (Not before an APK the app handed over last is with Megler's installer; half a minute at most.)
+            const auto now = std::chrono::steady_clock::now();
+            if (endedAt_ == std::chrono::steady_clock::time_point{}) endedAt_ = now;
+            if (!systemHost::handingOver() || now - endedAt_ > std::chrono::seconds(30)) closeMegler();
             return;
         }
         if (ended && !endShown_) showEnd(snap);
@@ -1377,7 +1390,7 @@ private:
                     putKeyboardAwayLater();
                     return;
                 }
-                tellKeyboardHeight(e.OccludedRect().Height);
+                tellKeyboard(e.OccludedRect());
                 showNavigationBar(true);
             });
             paneHiding_ = pane.Hiding([this](auto&&, winrt::Windows::UI::ViewManagement::InputPaneVisibilityEventArgs const& e) {
@@ -1913,6 +1926,20 @@ private:
         keyboardText_ = now;
         // Deleted into the fixed beginning, or grown long: afresh. (The keyboard then knows nothing of what came before.)
         return common < keyboardStartLength || keyboardText_.size() > 200;
+    }
+
+    /// The keyboard as it stands in the window. The rectangle is the pane's alone. An app here has the whole screen: where the phone's navigation bar lies below the pane,
+    /// the app is covered by both, and what of the bar is below the pane counts as well. (Edge puts its address bar right above the height it is told of; on an Elite x3
+    /// that bar was almost hidden under the keyboard, site report #400.) The log says the rectangle and what came of it.
+    void tellKeyboard(const winrt::Windows::Foundation::Rect& pane) {
+        const float height = Window::Current().Bounds().Height, below = height - (pane.Y + pane.Height);
+        const float covered = pane.Height + (pane.Height > 0 && pane.Y > 0 ? std::min(std::max(below, 0.0f), float(cover_[3])) : 0.0f);
+        if (paneSaid_ != pane.Height + covered) {
+            paneSaid_ = pane.Height + covered;
+            shellLog::write(format("player: the keyboard's pane is %.0f DIPs high, from %.0f on in a window of %.0f, the navigation bar %.0f: %.0f are covered", double(pane.Height),
+                                   double(pane.Y), double(height), cover_[3], double(covered)));
+        }
+        tellKeyboardHeight(covered);
     }
 
     /// How much of the app's picture the keyboard covers, in the pixels of the surface the app was last told of.
@@ -2678,6 +2705,7 @@ private:
     bool settingsShown_ = false; // an app's own package: its settings are over the menu
     bool endShown_ = false;
     bool exitWhenEnded_ = false; // the app ended its last activity with Back in its own package, or the flag ui-quit stopped it
+    std::chrono::steady_clock::time_point endedAt_{}; // when it was seen to have ended so
     bool backLeaves_ = false;    // the app went to the back with the last Back: it is the system's
     double lastWidth_ = 0, lastHeight_ = 0;                     // the panel's size as last looked at (waitForShape)
     std::chrono::steady_clock::time_point shapeSince_{}, waitingSince_{}; // since when it is that; since when it is looked at
@@ -2704,6 +2732,7 @@ private:
     double windowW_ = 0, windowH_ = 0;     // the window that surface was made of, in DIPs
     double seenWidth_ = 0, seenHeight_ = 0; // the window at the last poll: a size that held for a poll is followed
     float occludedDips_ = 0;               // what the keyboard covers of the window now (0: it is not up)
+    float paneSaid_ = 0;                   // (its rectangle and what that covers, as last put in the log)
     std::chrono::steady_clock::time_point stopAsked_{};
     std::chrono::steady_clock::time_point rateAnchorTime_ = std::chrono::steady_clock::now();
     uint32_t rateAnchorFrames_ = 0;

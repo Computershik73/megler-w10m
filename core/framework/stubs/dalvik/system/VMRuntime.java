@@ -7,4 +7,6 @@ public final class VMRuntime {
     /** The app's targetSdkVersion, which libcore's compatibility checks read (Runtime.loadLibrary's, Collections.sort's). */
     public synchronized void setTargetSdkVersion(int targetSdkVersion) {}
     public synchronized int getTargetSdkVersion() { return 0; }
+    /** A collection of the whole heap begun soon, on the runtime's thread for that (HeapTaskDaemon). */
+    public void requestConcurrentGC() {}
 }

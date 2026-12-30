@@ -9,6 +9,7 @@
 #include "mg_core.h"
 #include "host/mg_host.h"
 #include "drivers/mg_java.h"
+#include "drivers/mg_java_gfx.h"
 #include "dvm/mg_dvm.h"
 #include "ndk/mg_egl.h"
 #include "run/mg_run.h"
@@ -452,6 +453,9 @@ bool megler_file_by_handle(const char *path, megler_handle_opener open, void *us
 const char *megler_version(void) { return "0.1"; }
 void megler_free(void *p) { free(p); }
 
+/* (The app's own malloc comes to the reserve the same way: mg_libc_mem.c, no_room.) */
+bool megler_spare_addresses(void) { return mg_host_reserve_free_for(1u << 20, "an allocation of the shell's own that found no room"); }
+
 bool megler_run(const megler_run_config *config) { return mg_run_start(config); }
 bool megler_running(void) { return mg_run_active(); }
 const char *megler_last_error(void) { return mg_run_last_error(); }
@@ -467,7 +471,11 @@ void megler_mouse(int what, float x, float y, float amount) { mg_run_mouse(what,
 void megler_input_device(int id, int kind, bool present, const char *name, int vendor, int product) { mg_run_input_device(id, kind, present, name, vendor, product); }
 void megler_device_key(int device_id, int android_keycode, bool down, int meta_state) { mg_run_device_key(device_id, android_keycode, down, meta_state); }
 void megler_gamepad_axes(int device_id, const float *axes) { mg_run_gamepad_axes(device_id, axes); }
-int megler_back(unsigned quiet_ms, unsigned max_ms) { return mg_run_back(quiet_ms, max_ms); }
+int megler_back(unsigned quiet_ms, unsigned max_ms) { return mg_run_back(quiet_ms, max_ms, 0, NULL, NULL); }
+int megler_back_answered(unsigned quiet_ms, unsigned max_ms, unsigned by_ms, void (*answered)(int verdict, void *user), void *user)
+{
+    return mg_run_back(quiet_ms, max_ms, by_ms, answered, user);
+}
 /* Text entry is the Java driver's alone: its framework has the text fields. For any other app these do nothing. */
 void megler_text_commit(const char *utf8) { mg_java_text(utf8); }
 void megler_text_key(int key) { mg_java_text_key(key); }
@@ -475,6 +483,7 @@ void megler_keyboard_closed(void) { mg_java_keyboard_closed(); }
 void megler_keyboard_height(int pixels) { mg_java_keyboard_height(pixels); }
 void megler_set_insets(int left, int top, int right, int bottom) { mg_java_set_insets(left, top, right, bottom); }
 void megler_redraw(void) { mg_java_redraw(); }
+bool megler_between_frames(void (MEGLER_CB *fn)(void *user), void *user) { return mg_java_gfx_between(fn, user); }
 void megler_set_surface(int width, int height, int density_dpi, int rotation) { mg_run_set_surface(width, height, density_dpi, rotation); }
 void megler_set_paused(bool paused) { mg_run_set_paused(paused); }
 
@@ -515,6 +524,11 @@ void megler_compile_ahead_only(megler_compiled_fn done, void *user)
     g_compile_only = 1;
     mg_info("art: this process compiles the app's code ahead of time and runs nothing of the app (the shell's request)");
 }
+
+static unsigned g_compile_left_out;
+void megler_compile_leaves_out(unsigned what) { g_compile_left_out = what; }
+bool mg_compile_shared(void) { return !(g_compile_left_out & MEGLER_COMPILE_NOT_SHARED); }
+bool mg_compile_into_memory(void) { return !(g_compile_left_out & MEGLER_COMPILE_NOT_IN_MEMORY); }
 
 /* (The flag art-compile-only: so with no shell to tell -- a test's run of an app (tools/android9-art-app.sh): the process
    ends once the compile is over, with 0, or 1 where it failed.) */
@@ -699,6 +713,11 @@ void megler_set_media_volume(float level, bool muted, bool settable)
                 now.settable ? "may be set" : "not to be set");
 }
 
+/* What a lithium cell's label has as its voltage: milliwatt-hours become the milliampere-hours that are printed beside it. */
+#define CELL_MV 3800
+
+static int uah_of(int mwh) { return mwh > 0 && mwh < 8000000 ? (int)((i64)mwh * 1000000 / CELL_MV) : 0; }
+
 void megler_set_battery(const megler_battery *now)
 {
     mg_battery b;
@@ -716,5 +735,13 @@ void megler_set_battery(const megler_battery *now)
     b.voltage_mv = now->voltage_mv > 0 ? now->voltage_mv : 3400 + 8 * b.level;
     b.temperature = now->temperature == INT_MIN ? 250 : now->temperature;
     mg_strlcpy(b.technology, "Li-ion", sizeof(b.technology));
+    b.has_current = now->present && now->rate_known && now->rate_mw > -1000000 && now->rate_mw < 1000000;
+    if (b.has_current) b.current_ua = (int)((i64)now->rate_mw * 1000000 / b.voltage_mv);
+    if (now->present) {
+        b.charge_uah = uah_of(now->remaining_mwh);
+        b.full_uah = uah_of(now->full_mwh);
+        b.design_uah = uah_of(now->design_mwh);
+        if (b.charge_uah) b.energy_mwh = now->remaining_mwh;
+    }
     mg_battery_set(&b);
 }

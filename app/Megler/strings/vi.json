@@ -118,6 +118,8 @@
   "tab.log": "Nhật ký",
   "tab.settings": "Cài đặt",
   "shell.cannotStart": "Không thể khởi động ứng dụng",
+  "shell.cannotOpenFile": "Không thể mở tệp",
+  "shell.cannotOpenFileWhy": "Windows không có ứng dụng cho loại tệp này hoặc không cho phép ứng dụng mở chúng.",
   "shell.notInLibrary": "{package} không có trong thư viện của Megler.",
   "shell.noSharedFolder": "Megler không có thư mục chung",
   "shell.phoneApp": "Một ứng dụng riêng của điện thoại",
@@ -256,6 +258,9 @@
   },
   "app.data.done": {
     "other": "{n} tệp ({size}), trong đó có {obbs} tệp mở rộng, hiện đã ở trong bộ nhớ của {app}."
+  },
+  "app.data.private": {
+    "other": "{n} tệp trong số đó là tệp riêng của ứng dụng (cài đặt, cơ sở dữ liệu) và sẽ được đưa vào đúng chỗ khi {app} khởi động lần sau."
   },
   "app.data.installed": "Đã cài dữ liệu",
   "app.data.failed": "Không thể cài dữ liệu",
@@ -659,6 +664,7 @@
   "settings.thanks.a7ex": "TikTok Lite trên Lumia 830, âm thanh và vẽ nhanh hơn, ít bộ nhớ hơn trên điện thoại 1 GB",
   "settings.thanks.pedro": "Megler trên Xbox: hiển thị, đăng nhập Device Portal, khôi phục sau khi mất thiết bị đồ họa; âm thanh trò chơi không bị ngắt",
   "settings.thanks.airisu": "Megler trên PC ARM64, nơi ngoại lệ C++ làm nó dừng; cửa sổ mở lại đúng như khi đóng, và cửa sổ lớn",
+  "settings.thanks.vietsman": "Tay cầm trên trang web, đèn pin, tệp riêng của ứng dụng từ ZIP và nhiều thứ khác, tìm thấy trên BlackBerry Classic",
   "settings.thanks.starkka": "Môi trường chạy riêng của Android 9 (ART) trong Megler: JIT của nó và ứng dụng được biên dịch trước",
   "settings.thanks.benli": "Trình chọn tệp kiểu Android cho ứng dụng, và hình ảnh trong trang web khi thiếu bộ nhớ",
   "settings.thanks.testers": "Người thử nghiệm",

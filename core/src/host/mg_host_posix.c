@@ -348,6 +348,61 @@ static void view_add(mg_section *s, void *base, size_t size, u64 offset, int pro
 }
 
 /*
+ * The views this process has of files kept in memory (mg_ram_files_root, further down), each as long as it shows its file's bytes and nothing else: what the
+ * file itself may take the place of (ram_views_back). A view that may be written is a private one, whose pages are copies of its own then: it is struck off before
+ * anybody may write to it, and as anything else is put where it is or it is unmapped.
+ */
+typedef struct ram_view {
+    struct ram_view *next;
+    const void *of;                        /* its ram_file */
+    u8 *at;
+    size_t size;
+} ram_view;
+static pthread_mutex_t g_ram_views_lock = PTHREAD_MUTEX_INITIALIZER;
+static ram_view *g_ram_views;
+static volatile mg_addr g_ram_own_lo = ~(mg_addr)0, g_ram_own_hi;        /* where the private ones have been so far: from the lowest to the highest one's end */
+
+static void ram_view_add(const void *of, void *at, size_t size, bool own)
+{
+    ram_view *v = (ram_view *)malloc(sizeof(*v));
+    if (!v) return;
+    size = MG_ALIGN_UP(size, (size_t)MG_PAGE);
+    v->of = of;
+    v->at = (u8 *)at;
+    v->size = size;
+    pthread_mutex_lock(&g_ram_views_lock);
+    v->next = g_ram_views;
+    g_ram_views = v;
+    if (own && (mg_addr)at < g_ram_own_lo) g_ram_own_lo = (mg_addr)at;
+    if (own && (mg_addr)at + size > g_ram_own_hi) g_ram_own_hi = (mg_addr)at + size;
+    pthread_mutex_unlock(&g_ram_views_lock);
+}
+
+/* (Under g_ram_views_lock.) */
+static void ram_views_off(const void *p, size_t size)
+{
+    ram_view **at = &g_ram_views;
+    while (*at) {
+        ram_view *v = *at;
+        if (v->at < (const u8 *)p + size && v->at + v->size > (const u8 *)p) {
+            *at = v->next;
+            free(v);
+        } else at = &v->next;
+    }
+}
+
+static void ram_view_gone(const void *p, size_t size)
+{
+    pthread_mutex_lock(&g_ram_views_lock);
+    ram_views_off(p, size);
+    pthread_mutex_unlock(&g_ram_views_lock);
+}
+
+/* Whether a private one may be in [p, p + size), whose pages are about to be something else. */
+#define RAM_OWN(p, size) ((mg_addr)(p) < g_ram_own_hi && (mg_addr)(p) + (size) > g_ram_own_lo)
+#define RAM_OWN_GOES(p, size) do { if (RAM_OWN(p, size)) ram_view_gone(p, size); } while (0)
+
+/*
  * The shared views of files that are written (mg_file_map_shared). What is written into one is in the file as other handles read it
  * once it was written out (msync), else a while after the view is gone -- at once on Linux (probe/viewwrite.c) --: so each is
  * written out before it goes, and when the app asks for it.
@@ -648,6 +703,9 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
         if (!moved) return NULL;
     }
 #endif
+#if defined(__QNXNTO__)
+    RAM_OWN_GOES(at, size);
+#endif
     v = mmap(at, size, PROT_NONE, MAP_PRIVATE | MG_PRIVATE_EXTRA | (t_holds_places ? MAP_FIXED : 0), s->fd, (off_t)offset);
     if (v == MAP_FAILED) return NULL;
     if (v != at) {
@@ -749,6 +807,7 @@ int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t
     if (!s || !size || size > whole || s->ashmem) return 0;
 #if defined(__QNXNTO__)
     if (!s->on_file) return 0;
+    RAM_OWN_GOES(at, whole);
 #endif
     v = mmap(at, size, PROT_NONE, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, s->fd, (off_t)offset);
     if (v == MAP_FAILED) {
@@ -766,6 +825,7 @@ void *mg_section_unmap_reserve(void *base, size_t size)
     if (!base || !size) return NULL;
 #if defined(__QNXNTO__)
     view_remove(base);
+    if (g_ram_views) ram_view_gone(base, size);
 #endif
     p = mmap(base, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MG_RESERVE_EXTRA, -1, 0);
     views_count(size, -1);
@@ -781,6 +841,7 @@ void mg_section_unmap(void *base, size_t size)
 #if defined(__QNXNTO__)
     view_remove(base);
     out_write(base, size, true);
+    if (g_ram_views) ram_view_gone(base, size);
 #endif
     if (t_holds_places) mmap(base, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MG_RESERVE_EXTRA, -1, 0);
     else munmap(base, size);
@@ -1068,6 +1129,9 @@ static void watch_forget(void *p)
 bool mg_mem_commit(void *p, size_t size, int prot)
 {
     exec_abilities_once();
+#if defined(__QNXNTO__)
+    RAM_OWN_GOES(p, size);
+#endif
 #if MG_WATCH_BY_PROTECTION
     if (g_nwatched && watch_overlaps(p, size)) {
         watch_mask old;
@@ -1086,6 +1150,17 @@ bool mg_mem_rwx(void) { exec_abilities_once(); return true; }
 
 bool mg_mem_protect(void *p, size_t size, int prot)
 {
+#if defined(__QNXNTO__)
+    if (RAM_OWN(p, size)) {
+        /* (Under the lock: ram_views_back asks what a view's pages allow and maps the file so.) */
+        bool ok;
+        pthread_mutex_lock(&g_ram_views_lock);
+        if (prot_of(prot) & PROT_WRITE) ram_views_off(p, size);
+        ok = mprotect(p, size, prot_of(prot)) == 0;
+        pthread_mutex_unlock(&g_ram_views_lock);
+        return ok;
+    }
+#endif
     return mprotect(p, size, prot_of(prot)) == 0;
 }
 
@@ -1096,6 +1171,9 @@ bool mg_mem_stack_end(void *p, size_t size) { return mprotect(p, size, PROT_NONE
 bool mg_mem_decommit(void *p, size_t size)
 {
     void *q;
+#if defined(__QNXNTO__)
+    RAM_OWN_GOES(p, size);
+#endif
 #if MG_WATCH_BY_PROTECTION
     if (g_nwatched && watch_overlaps(p, size)) {
         watch_mask old;
@@ -1163,6 +1241,7 @@ size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *u
 #if MG_WATCH_BY_PROTECTION
         if (g_nwatched && watch_overlaps(p, size)) return 0;
 #endif
+        RAM_OWN_GOES(p, size);
         return posix_madvise(p, size, POSIX_MADV_DISCARD_NP) == 0 ? size : 0;
 #else
         return 0;
@@ -1176,6 +1255,13 @@ size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *u
 static void (*g_before_system_write)(void *p, size_t size);
 void mg_mem_set_before_system_write(void (*fn)(void *p, size_t size)) { g_before_system_write = fn; }
 
+/* (msync says ENOMEM of a page nobody mapped, and does nothing here to one that is.) */
+int mg_mem_there(const void *p)
+{
+    int r;
+    do r = msync((void *)((uintptr_t)p & ~(uintptr_t)(sysconf(_SC_PAGESIZE) - 1)), 1, MS_ASYNC); while (r != 0 && errno == EINTR);
+    return r == 0 ? 1 : errno == ENOMEM ? 0 : -1;
+}
 bool mg_mem_page_state(const void *p, bool *committed, int *prot)
 {
     (void)p;
@@ -1214,6 +1300,9 @@ void mg_mem_release(void *p, size_t size)
 {
 #if MG_WATCH_BY_PROTECTION
     watch_forget(p);
+#endif
+#if defined(__QNXNTO__)
+    RAM_OWN_GOES(p, size);
 #endif
     if (!t_holds_places) munmap(p, size);
 }
@@ -2503,12 +2592,15 @@ static void suspend_setup(void)
  * priority alone, and sched_yield lets only a thread of this one's priority or higher run: a thread of a lower one, the
  * collector and its helper spinning on both of the Leap's processors, waited -- a stop of Play Store's 445 and 662 ms. So,
  * after a few turns, t is given this thread's priority while it is waited for, and this one sleeps a little between looks.
+ *
+ * It is given back what it had only if it still has what it was given: let go, it runs on above this thread, and may have been put elsewhere by then, by itself or
+ * by another -- which would be undone for good, for a thread that asks for the level it has already is not given it again (prio_set).
  */
 static void flag_wait(mg_thread *t, int want)
 {
     int spins = 0;
 #if defined(__QNXNTO__)
-    struct sched_param was, mine;
+    struct sched_param was, mine, up;
     int policy = 0, mine_policy;
     bool boosted = false;
 #endif
@@ -2521,7 +2613,6 @@ static void flag_wait(mg_thread *t, int want)
         if (spins == 64 && pthread_getschedparam(t->t, &policy, &was) == 0 && pthread_getschedparam(pthread_self(), &mine_policy, &mine) == 0 &&
             was.sched_curpriority <= mine.sched_curpriority) {
             /* (By what each stands at now, a thread out of its budget at the lower of its two; and above this one, not in its line.) */
-            struct sched_param up;
             memset(&up, 0, sizeof(up));
             up.sched_priority = mine.sched_curpriority + 1;
             boosted = pthread_setschedparam(t->t, SCHED_RR, &up) == 0;
@@ -2535,7 +2626,11 @@ static void flag_wait(mg_thread *t, int want)
 #endif
     }
 #if defined(__QNXNTO__)
-    if (boosted) pthread_setschedparam(t->t, policy, &was);
+    if (boosted) {
+        struct sched_param is;
+        int its;
+        if (pthread_getschedparam(t->t, &its, &is) == 0 && its == SCHED_RR && is.sched_priority == up.sched_priority) pthread_setschedparam(t->t, policy, &was);
+    }
 #endif
 }
 
@@ -4194,6 +4289,10 @@ static void view_keep(const mg_file *f)
 #define view_keep(f) ((void)(f))
 #endif
 
+#if defined(__QNXNTO__)
+static bool in_memory(const mg_file *f);   /* (Of its struct, further down: ram_file.) */
+#endif
+
 void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
 {
     u64 aligned = offset & ~(u64)(sysconf(_SC_PAGESIZE) - 1);
@@ -4203,6 +4302,9 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     HELD_FIRST();
     v = mmap(NULL, size + delta, PROT_READ, MAP_SHARED, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
+#if defined(__QNXNTO__)
+    if (in_memory(f)) ram_view_add(f->ram, v, size + delta, false);
+#endif
     view_keep(f);
     views_count(size + delta, 1);
     *base = v;
@@ -4211,8 +4313,6 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
 }
 
 #if defined(__QNXNTO__)
-/* (Of its struct, further down: ram_file.) */
-static bool in_memory(const mg_file *f);
 bool mg_file_in_memory(const mg_file *f) { return f && in_memory(f); }
 
 bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at)
@@ -4221,7 +4321,10 @@ bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at)
 #if MG_WATCH_BY_PROTECTION
     if (g_nwatched && watch_overlaps(at, size)) return false;
 #endif
-    return mmap(at, size, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, f->fd, (off_t)offset) == at;
+    RAM_OWN_GOES(at, size);
+    if (mmap(at, size, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, f->fd, (off_t)offset) != at) return false;
+    ram_view_add(f->ram, at, size, true);
+    return true;
 }
 #endif
 
@@ -4234,6 +4337,9 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     HELD_FIRST();
     v = mmap(NULL, size + delta, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
+#if defined(__QNXNTO__)
+    if (in_memory(f)) ram_view_add(f->ram, v, size + delta, true);
+#endif
     view_keep(f);
     views_count(size + delta, 1);
     *base = v;
@@ -4250,6 +4356,7 @@ bool mg_file_map_own(mg_file *f, u64 offset, size_t size, void *at)
      */
     if (!f || !size || (offset & (MG_PAGE - 1))) return false;
     HELD_FIRST();
+    RAM_OWN_GOES(at, size);
     if (mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, f->fd, (off_t)offset) != at) return false;
     views_count(size, 1);
     return true;
@@ -4466,16 +4573,21 @@ bool mg_file_by_handle(const char *path, void *(*open)(void *user), void *user)
  * index was checked against; under another each file is asked for its size and time first, and the index checked whole by the
  * thread above, which then writes the new stamp in it.
  *
- * As much as the caller says, and only while the phone has 300 MB free besides; under 150 all of it goes. An app's process is a user
+ * As much as the caller says, and only while the phone has 400 MB free besides. And all of it goes as the phone's memory runs short, before the system ends
+ * an app for want of it (mg_ram_files_give_back), and is not made again for ten minutes. An app's process is a user
  * of its own to BlackBerry 10, and what they share is the group of the folder the root lies in: that group alone reads the copies
  * and writes the index, as it alone reaches the folder. A copy is its maker's to remove: what is no longer in the index each app
  * removes of its own as it runs next (ram_sweep), or the phone's restart.
  */
-#define RAM_NAMES "megler-files"
-#define RAM_INDEX "/" RAM_NAMES "-2"       /* (another number for another form of it: those of the other numbers go as this one is made) */
+#define RAM_NAMES (g_ram_names)
+#define RAM_INDEX (g_ram_index)
 #define RAM_MOST 400
 #define RAM_LARGEST (40u << 20)            /* (not the WebView's library, 69 MB: shown from its file, ld/mg_ld_text.c) */
+#define RAM_BESIDES (400ull << 20)
 #define RAM_AFTER_NS 20000000000ull
+#define RAM_REST_NS 600000000000ull
+static char g_ram_names[24] = "megler-files", g_ram_index[32] = "/megler-files-3";    /* (another number for another form of it: those of the other numbers go as this one is made) */
+static bool g_ram_by_hand;                 /* a test's: no thread, its turns are asked for (mg_ram_files_test) */
 typedef struct ram_entry {
     u32 hash;                              /* its path's */
     volatile u32 made;                     /* its object's number, 0 once another took its place */
@@ -4487,6 +4599,7 @@ typedef struct ram_index {
     volatile i32 next;                     /* the next object's number */
     volatile i32 busy;                     /* the process that adds to it now; 0: none */
     volatile u64 stamp;                    /* the root's, that all of it was checked against; 0: none yet */
+    volatile u64 short_at;                 /* when the copies were last let go of for want of memory, on the phone's clock since its start; 0: never */
     ram_entry e[RAM_MOST];
 } ram_index;
 typedef struct ram_file {
@@ -4496,6 +4609,7 @@ typedef struct ram_file {
     const u8 *base;                        /* NULL: no copy, the file itself, open (lasting_look) */
     mg_stat st;                            /* the file's own */
     char *path;                            /* ... and its path */
+    bool given;                            /* its copy given back: base and fd are the file's own now (ram_views_back) */
 } ram_file;
 static bool in_memory(const mg_file *f) { return f->ram && f->ram->base; }
 /* Whether a view of a file leaves a page of it mapped (view_keep), and its size: one that is only read -- an APK, compiled code, a font --, not one in memory. */
@@ -4521,9 +4635,24 @@ static u32 g_ram_hits;
 static u64 g_ram_hit_bytes;
 static pthread_mutex_t g_ram_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/*
+ * Files of the root that a start opens and reads next to nothing of: the framework's DEX files and the class library's jars, whose DEX code is taken from the .vdex beside
+ * their compiled code; what a compile alone reads (framework.facts); Android's own framework, for its Settings alone. 47 MB of 200, of which Play Store's start reads
+ * seven pages (by a PC's page cache under qemu, nothing of them in memory before; 2026-12-29).
+ */
+static bool ram_little(const char *path)
+{
+    const char *in = path + strlen(g_ram_root), *name = strrchr(path, '/') + 1;
+    const size_t n = strlen(name);
+    if (strncmp(in, "/framework/", 11)) return false;
+    return !strncmp(in, "/framework/art/", 15) || !strncmp(name, "platform-", 9) || !strcmp(name, "framework.facts") ||
+           (!strncmp(name, "megler-framework", 16) && n > 4 && !strcmp(name + n - 4, ".dex"));
+}
+
 static void ram_want(const char *path)
 {
     int i;
+    if (ram_little(path)) return;
     pthread_mutex_lock(&g_ram_lock);
     for (i = 0; i < g_nram_wanted && strcmp(g_ram_wanted[i], path); i++) {}
     if (i == g_nram_wanted && i < RAM_MOST) g_ram_wanted[g_nram_wanted++] = strdup(path);
@@ -4589,7 +4718,7 @@ static const ram_file *ram_look(const char *path)
     if (!r && made) {
         struct stat o;
         int fd;
-        snprintf(name, sizeof(name), RAM_INDEX "-%u", made);
+        snprintf(name, sizeof(name), "%s-%u", RAM_INDEX, made);
         fd = shm_open(name, O_RDONLY, 0);
         if (fd >= 0 && fstat(fd, &o) == 0 && (u64)o.st_size == e->st.size) {
             void *v = mmap(NULL, (size_t)e->st.size, PROT_READ, MAP_SHARED, fd, 0);
@@ -4599,6 +4728,7 @@ static const ram_file *ram_look(const char *path)
                 r->fd = fd;
                 r->base = (const u8 *)v;
                 r->st = e->st;
+                r->path = strdup(path);
                 r->next = g_ram_open;
                 g_ram_open = r;
                 fd = -1;
@@ -4665,8 +4795,8 @@ static int ram_section(const char *path, bool exec, u64 *size)
 
 static void ram_unlink(u32 made)
 {
-    char name[40];
-    snprintf(name, sizeof(name), RAM_INDEX "-%u", made);
+    char name[48];
+    snprintf(name, sizeof(name), "%s-%u", RAM_INDEX, made);
     shm_unlink(name);
 }
 
@@ -4691,7 +4821,7 @@ static bool ram_has(const void *p)
 static bool ram_keep(const char *path, u64 *total)
 {
     enum { PIECE = 256 * 1024 };
-    char name[40];
+    char name[48];
     struct stat s;
     ram_entry *was = ram_entry_of(path), *e;
     const u32 made = (u32)__atomic_add_fetch(&g_ram->next, 1, __ATOMIC_SEQ_CST);
@@ -4701,10 +4831,10 @@ static bool ram_keep(const char *path, u64 *total)
     if (strlen(path) >= sizeof(e->path) || AGAIN(stat(path, &s)) != 0 || !S_ISREG(s.st_mode) || s.st_size <= 0) return true;
     if ((was && ram_same(was, &s)) || s.st_size > RAM_LARGEST) return true;
     if (g_ram->n >= RAM_MOST) return false;
-    if (*total + (u64)s.st_size > g_ram_budget || ram_free() < (u64)s.st_size + (300ull << 20)) return true;
+    if (*total + (u64)s.st_size > g_ram_budget || ram_free() < (u64)s.st_size + RAM_BESIDES) return true;
     in = open(path, O_RDONLY | O_CLOEXEC);
     if (in < 0) return true;
-    snprintf(name, sizeof(name), RAM_INDEX "-%u", made);
+    snprintf(name, sizeof(name), "%s-%u", RAM_INDEX, made);
     fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
     if (fd >= 0 && ftruncate(fd, s.st_size) == 0) v = (u8 *)mmap(NULL, (size_t)s.st_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (fd >= 0 && v && v != (u8 *)MAP_FAILED) {
@@ -4747,14 +4877,15 @@ static bool ram_keep(const char *path, u64 *total)
 /* This user's copies that the index has no longer, removed. (By the process that has the index: another's in the making is not in it yet.) */
 static void ram_sweep(void)
 {
-    static const char prefix[] = RAM_INDEX "-";    /* (its slash is none of the file's name) */
+    const char *const prefix = RAM_INDEX + 1;      /* (its slash is none of the file's name) */
+    const size_t n = strlen(prefix);
     DIR *d = opendir("/dev/shmem");
     struct dirent *e;
     int i;
     while (d && (e = readdir(d)) != NULL) {
         unsigned long made;
-        if (strncmp(e->d_name, prefix + 1, sizeof(prefix) - 2)) continue;
-        made = strtoul(e->d_name + sizeof(prefix) - 2, NULL, 10);
+        if (strncmp(e->d_name, prefix, n) || e->d_name[n] != '-') continue;
+        made = strtoul(e->d_name + n + 1, NULL, 10);
         for (i = 0; i < g_ram->n && g_ram->e[i].made != made; i++) {}
         if (made && i == g_ram->n) ram_unlink((u32)made);
     }
@@ -4776,6 +4907,102 @@ static void ram_check(bool all)
     }
     if (!all) g_ram->stamp = g_ram_stamp;
     if (gone) mg_info("host: %d of the Android root's files in memory let go of: %s", gone, all ? "the phone's memory runs short" : "the root has others by their names");
+}
+
+/*
+ * The views this process has of copies in memory made views of the files themselves, each at its place, and the copies' descriptors the files': whoever reads there or by them
+ * meanwhile finds the same bytes and never none (probe/backtofile.c: 100 times over, two threads reading), and what a copy held is the phone's again once every process has
+ * done so or ended. What was a private view and has been written since is no longer in the list and keeps its copy, as ART's image of Google Play services does; so does a
+ * file that is another now than was copied. What the process has mapped where, and what each page of it allows, the system says.
+ */
+static void ram_views_back(void)
+{
+    const u64 start = mg_time_monotonic_ns(), before = ram_free();
+    procfs_mapinfo *maps = NULL;
+    ram_file *r;
+    ram_view *v;
+    int as, n = 0, room = 0, i, given = 0, kept = 0, views = 0;
+    u64 bytes = 0;
+    bool any = false;
+    pthread_mutex_lock(&g_ram_lock);
+    for (r = g_ram_open; r; r = r->next) if (!r->given) any = true;
+    as = any ? open("/proc/self/as", O_RDONLY | O_CLOEXEC) : -1;
+    /* (The room for the answer is made before the lock: an allocation may give back or take addresses.) */
+    if (as >= 0 && devctl(as, DCMD_PROC_MAPINFO, NULL, 0, &n) == EOK && n > 0) {
+        room = n + 256;
+        maps = (procfs_mapinfo *)malloc((size_t)room * sizeof(*maps));
+    }
+    if (!maps) {
+        if (as >= 0) close(as);
+        pthread_mutex_unlock(&g_ram_lock);
+        return;
+    }
+    pthread_mutex_lock(&g_ram_views_lock);
+    if (devctl(as, DCMD_PROC_MAPINFO, maps, (size_t)room * sizeof(*maps), &n) != EOK) n = 0;
+    close(as);
+    if (n > room) n = room;
+    for (r = g_ram_open; r && n > 0; r = r->next) {
+        struct stat s, o;
+        int fd;
+        bool left = false;
+        if (r->given || !r->path) continue;
+        fd = open(r->path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        if (fstat(fd, &s) != 0 || fstat(r->fd, &o) != 0 || (u64)s.st_size != r->st.size || (i64)s.st_mtime * 1000000000ll != r->st.mtime_ns ||
+            mmap((void *)r->base, (size_t)r->st.size, PROT_READ, MAP_SHARED | MAP_FIXED, fd, 0) != (void *)r->base) {
+            close(fd);
+            r->given = true;       /* (not asked again: the root is another one) */
+            kept++;
+            continue;
+        }
+        for (i = 0; i < n; i++) {
+            const mg_addr at = (mg_addr)maps[i].vaddr;
+            const size_t size = (size_t)maps[i].size;
+            const int prot = (maps[i].flags & PROT_READ ? PROT_READ : 0) | (maps[i].flags & PROT_EXEC ? PROT_EXEC : 0);
+            if (maps[i].ino != o.st_ino || maps[i].dev != o.st_dev || at == (mg_addr)r->base) continue;
+            for (v = g_ram_views; v && !(v->of == r && (mg_addr)v->at <= at && at + size <= (mg_addr)v->at + v->size); v = v->next) {}
+            if (!v || (maps[i].flags & PROT_WRITE) ||
+                mmap((void *)at, size, prot, ((maps[i].flags & MAP_TYPE) == MAP_SHARED ? MAP_SHARED : MAP_PRIVATE | MG_PRIVATE_EXTRA) | MAP_FIXED, fd, (off_t)maps[i].offset) !=
+                    (void *)at) left = true;
+            else views++;
+        }
+        dup2(fd, r->fd);
+        fcntl(r->fd, F_SETFD, FD_CLOEXEC);
+        close(fd);
+        r->given = true;
+        if (left) kept++;
+        else {
+            given++;
+            bytes += r->st.size;
+        }
+    }
+    pthread_mutex_unlock(&g_ram_views_lock);
+    pthread_mutex_unlock(&g_ram_lock);
+    free(maps);
+    mg_info("host: %d of the Android root's files in memory shown to this process from the files themselves now, %u MB, %d more views of them too; %d kept (written into, or others by "
+            "their names); in %u ms, the phone's free memory %u MB before and %u after", given, (unsigned)(bytes >> 20), views, kept, (unsigned)((mg_time_monotonic_ns() - start) / 1000000u),
+            (unsigned)(before >> 20), (unsigned)(ram_free() >> 20));
+}
+
+/* The index is this process's to write now: not another's that lives. */
+static bool ram_busy(void)
+{
+    const i32 me = (i32)getpid(), other = mg_atomic_cas(&g_ram->busy, 0, me);
+    /* (One that ended meanwhile has left its word there.) */
+    return !other || other == me || (kill(other, 0) != 0 && errno == ESRCH && mg_atomic_cas(&g_ram->busy, other, me) == other);
+}
+
+void mg_ram_files_give_back(bool views)
+{
+    int i;
+    if (!g_ram) return;
+    for (i = 0; i < g_ram->n && !g_ram->e[i].made; i++) {}
+    if (i < g_ram->n && ram_busy()) {
+        ram_check(true);
+        g_ram->short_at = mg_time_monotonic_ns();
+        mg_atomic_xchg(&g_ram->busy, 0);
+    }
+    if (views) ram_views_back();
 }
 
 /*
@@ -4814,6 +5041,7 @@ bool mg_file_code_shown(const char *path, u64 offset, size_t size, void *at)
     if (size / MG_PAGE < CODE_LOOKS || (offset & (MG_PAGE - 1))) return false;
     fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
+    RAM_OWN_GOES(at, size);
     v = mmap(at, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, fd, (off_t)offset);
     close(fd);
     if (v == at && view_there(at, size)) return true;
@@ -4925,23 +5153,26 @@ static MG_HOSTCB void ram_main(void *arg)
     int turn;
     (void)arg;
     for (turn = 0; turn < 3; turn++) {
-        const i32 me = (i32)getpid();
-        i32 other;
         u64 total = 0, start, before;
-        int i, n, had = g_ram->n;
-        mg_sleep_ns(turn ? 60000000000ull : RAM_AFTER_NS);
-        code_bring();
-        other = mg_atomic_cas(&g_ram->busy, 0, me);
-        /* (One that ended meanwhile has left its word there.) */
-        if (other && other != me && (kill(other, 0) == 0 || errno != ESRCH || mg_atomic_cas(&g_ram->busy, other, me) != other)) continue;
+        int i, n, had;
+        if (!g_ram_by_hand) {
+            mg_sleep_ns(turn ? 60000000000ull : RAM_AFTER_NS);
+            code_bring();
+        } else if (turn) return;
+        if (!ram_busy()) continue;
         start = mg_time_monotonic_ns();
         if (ram_free() < 150ull << 20) {
+            g_ram->short_at = start;
             ram_check(true);
             mg_atomic_xchg(&g_ram->busy, 0);
             return;
         }
         if (g_ram->stamp != g_ram_stamp) ram_check(false);
         if (!turn) ram_sweep();
+        if (g_ram->short_at && start - g_ram->short_at < RAM_REST_NS) {
+            mg_atomic_xchg(&g_ram->busy, 0);
+            continue;
+        }
         for (i = 0; i < g_ram->n; i++) if (g_ram->e[i].made) total += g_ram->e[i].st.size;
         before = total;
         pthread_mutex_lock(&g_ram_lock);
@@ -4996,7 +5227,7 @@ void mg_ram_files_root(const char *root, u32 most_mb)
         struct dirent *e;
         while (d && (e = readdir(d)) != NULL) {
             char name[300];
-            if (strncmp(e->d_name, RAM_NAMES, sizeof(RAM_NAMES) - 1) || !strncmp(e->d_name, RAM_INDEX + 1, sizeof(RAM_INDEX) - 2)) continue;
+            if (strncmp(e->d_name, RAM_NAMES, strlen(RAM_NAMES)) || !strncmp(e->d_name, RAM_INDEX + 1, strlen(RAM_INDEX) - 1)) continue;
             snprintf(name, sizeof(name), "/%s", e->d_name);
             shm_unlink(name);
         }
@@ -5010,8 +5241,30 @@ void mg_ram_files_root(const char *root, u32 most_mb)
     g_ram_trusted = g_ram_stamp && x->stamp == g_ram_stamp;
     g_ram = x;
     g_ram_on = true;
-    t = mg_thread_start(ram_main, NULL, 64 * 1024, "files kept");
+    t = g_ram_by_hand ? NULL : mg_thread_start(ram_main, NULL, 64 * 1024, "files kept");
     if (t) mg_thread_detach(t);
+}
+
+/* Tests (mg_host.h). */
+int mg_ram_files_test(int what)
+{
+    int n = 0, i;
+    if (what == 0) {
+        if (g_ram) return -1;
+        snprintf(g_ram_names, sizeof(g_ram_names), "megler-tried");
+        snprintf(g_ram_index, sizeof(g_ram_index), "/megler-tried-%d", (int)getpid());
+        g_ram_by_hand = true;
+    } else if (what == 1 && g_ram_by_hand && g_ram) {
+        g_ram->short_at = 0;
+        ram_main(NULL);
+    } else if (what == 3 && g_ram_by_hand && g_ram) {
+        ram_check(true);
+        shm_unlink(RAM_INDEX);
+        g_ram_on = false;
+        g_ram = NULL;
+    }
+    for (i = 0; g_ram && i < g_ram->n; i++) if (g_ram->e[i].made) n++;
+    return n;
 }
 
 void mg_ram_files_counts(u32 *files, u64 *bytes)
@@ -5056,13 +5309,10 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     dev_t dev = 0;
     ino_t ino = 0;
     /* (What the file is, of a folder known by heart: the open need not ask it again. An empty one may be a pipe.) */
-    if (!mg_path_is_foreign(path) && !(flags & (MG_O_CREATE | MG_O_TRUNC)) && mg_known_root(path)) {
+    if (!mg_path_is_foreign(path) && !(flags & (MG_O_CREATE | MG_O_TRUNC))) {
         mg_stat st;
-        int why = MG_E_OK;
-        u32 asked = 0;
-        const u32 before = mg_known_ticket(path);
-        heard = mg_known_stat(path, &st, &why, &asked) == 1 && !st.is_dir && st.size && st.id;
-        if (heard) id = st.id, ino = (ino_t)st.id, ticket = before;
+        heard = mg_known_here(path, &st, &ticket) && !st.is_dir && st.size && st.id;
+        if (heard) id = st.id, ino = (ino_t)st.id;
     }
     if (!mg_path_is_foreign(path)) {
         const int known = (flags & MG_O_WRITE) && !(flags & MG_O_CREATE) ? mg_known_open(path) : MG_E_OK;      /* (to be read: asked above) */
@@ -5093,7 +5343,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         if (fd < 0) {
             SET_ERR();
 #if defined(__QNXNTO__)
-            mg_known_refused(path, err_of(errno));
+            mg_known_refused(path, err_of(errno), ticket);
 #endif
             return NULL;
         }
@@ -6191,6 +6441,23 @@ bool mg_file_stat(mg_file *f, mg_stat *st)
     return true;
 }
 
+bool mg_file_id(mg_file *f, u64 id[2])
+{
+    struct stat s;
+#if defined(__QNXNTO__)
+    if (f->ram) {
+        /* (One of the system's, read from its copy in memory: the same copy for as long as the process runs.) */
+        id[0] = (u64)(uintptr_t)f->ram;
+        id[1] = f->ram->st.id;
+        return true;
+    }
+#endif
+    if (fstat(f->fd, &s) != 0 || !s.st_ino) return false;
+    id[0] = (u64)s.st_dev;
+    id[1] = (u64)s.st_ino;
+    return true;
+}
+
 static bool path_stat_now(const char *path, mg_stat *st, int *err)
 {
     struct stat s;
@@ -6204,11 +6471,11 @@ static bool path_stat_now(const char *path, mg_stat *st, int *err)
         const int known = mg_known_stat(path, st, err, &ticket);
         if (known >= 0) return known == 1;
     }
-    const bool keep = ours && strlen(path) < sizeof(g_stat_kept[0].path);
-    if (keep) {
+    /* (Not in a folder known by heart: there the changes of Megler's other processes are heard of, and what this one alone keeps of a path may be of before one.) */
+    const bool keep = ours && !mg_known_root(path) && strlen(path) < sizeof(g_stat_kept[0].path);
+    if (ours) {
         int kerr = 0;
-        h = path_hash(path);
-        if (stat_look(path, h, st, &kerr, &kept_ok)) {
+        if (keep && stat_look(path, h = path_hash(path), st, &kerr, &kept_ok)) {
             if (!kept_ok && err) *err = kerr;
             return kept_ok;
         }
@@ -6223,12 +6490,12 @@ static bool path_stat_now(const char *path, mg_stat *st, int *err)
         }
         if (r != 0) {
             if (err) *err = e;
-            stat_keep(path, h, gen, at, false, NULL, e);
+            if (keep) stat_keep(path, h, gen, at, false, NULL, e);
             mg_known_told(path, ticket, false, NULL, e);
             return false;
         }
         fill_stat(&s, st);
-        stat_keep(path, h, gen, at, true, st, 0);
+        if (keep) stat_keep(path, h, gen, at, true, st, 0);
         mg_known_told(path, ticket, true, st, 0);
         return true;
     }
@@ -6351,10 +6618,12 @@ static bool path_set_times_now(const char *path, i64 atime_ns, i64 mtime_ns, int
 bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 {
     bool ok;
+    int why = MG_E_OK;
     HELD_FIRST();
-    ok = path_set_times_now(path, atime_ns, mtime_ns, err);
+    ok = path_set_times_now(path, atime_ns, mtime_ns, &why);
+    if (err && !ok) *err = why;
     stat_changed(path);
-    KNOWN(mg_known_ask(path));
+    KNOWN(ok ? mg_known_ask(path) : mg_known_refused(path, why, 0));
     return ok;
 }
 
@@ -6372,7 +6641,7 @@ bool mg_path_mkdir(const char *path, int *err)
     if (ok) stat_changed(path);
     else if (err) *err = why;
     if (why == MG_E_EXIST) stat_there(path);
-    KNOWN(ok ? mg_known_made_dir(path) : mg_known_refused(path, why));
+    KNOWN(ok ? mg_known_made_dir(path) : mg_known_refused(path, why, 0));
     return ok;
 }
 
@@ -6404,7 +6673,7 @@ bool mg_raw_path_remove(const char *path, int *err)
     ok = path_remove_now(path, &why);
     if (!ok && err) *err = why;
     stat_changed(path);
-    KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why));
+    KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why, 0));
     return ok;
 }
 
@@ -6426,7 +6695,7 @@ bool mg_path_rmdir(const char *path, int *err)
     bool ok = path_rmdir_now(path, &why);
     if (!ok && err) *err = why;
     stat_changed(path);
-    KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why));
+    KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why, 0));
     return ok;
 }
 
@@ -6474,8 +6743,8 @@ bool mg_raw_path_rename(const char *from, const char *to, int *err)
         written_moved(from, to);
         mg_known_moved(from, to);
     } else {
-        mg_known_refused(from, why);
-        mg_known_refused(to, why);
+        mg_known_refused(from, why, 0);
+        mg_known_refused(to, why, 0);
     }
     /* (A folder: all that is in it has another path now.) */
     if (ok && (!mg_raw_path_stat(to, &st, NULL) || st.is_dir)) stat_forget_all();
@@ -6499,9 +6768,11 @@ static bool path_set_writable_now(const char *path, bool writable, int *err)
 
 bool mg_path_set_writable(const char *path, bool writable, int *err)
 {
-    bool ok = path_set_writable_now(path, writable, err);
+    int why = MG_E_OK;
+    const bool ok = path_set_writable_now(path, writable, &why);
+    if (err && !ok) *err = why;
     stat_changed(path);
-    KNOWN(mg_known_ask(path));
+    KNOWN(ok ? mg_known_ask(path) : mg_known_refused(path, why, 0));
     return ok;
 }
 
@@ -7654,18 +7925,43 @@ bool mg_sock_get(mg_sock *k, int option, int *value, int *err)
     return true;
 }
 
+#if defined(__QNXNTO__)
+/* An IPv4 address of the interface of that index: false where it has none, or there is no such interface. */
+static bool v4_of_interface(u32 index, struct in_addr *out)
+{
+    mg_netif *list = (mg_netif *)malloc(sizeof(*list) * 32);
+    const int n = list ? mg_net_interfaces(list, 32) : 0;
+    bool found = false;
+    int i, j;
+    for (i = 0; i < n && i < 32 && !found; i++)
+        for (j = 0; list[i].index == index && j < list[i].naddrs && !found; j++)
+            if (list[i].addrs[j].addr.family == MG_AF_INET) {
+                memcpy(out, list[i].addrs[j].addr.addr, 4);
+                found = true;
+            }
+    free(list);
+    return found;
+}
+#endif
+
 bool mg_sock_multicast(mg_sock *k, bool join, const mg_sockaddr *group, const mg_sockaddr *iface, u32 index, int *err)
 {
     int r;
     if (group->family == MG_AF_INET) {
 #if defined(__QNXNTO__)
-        /* QNX has no struct ip_mreqn (no imr_ifindex); use ip_mreq with the
-         * interface address (or INADDR_ANY) instead of an interface index. */
+        /*
+         * QNX has no struct ip_mreqn: an interface is named by its address. (Its index was left out: a socket that joined a
+         * group on each of the phone's interfaces, as Google Play services' search for Chromecasts does, joined it twice on
+         * the first, was told EADDRINUSE, and the search ended there, in every app: a Passport, 0.1.0.78.)
+         */
         struct ip_mreq m;
         memset(&m, 0, sizeof(m));
         memcpy(&m.imr_multiaddr, group->addr, 4);
         if (iface && iface->family == MG_AF_INET) memcpy(&m.imr_interface, iface->addr, 4);
-        (void)index;
+        else if (index && !v4_of_interface(index, &m.imr_interface)) {
+            *err = MG_NE_ADDRNOTAVAIL;
+            return false;
+        }
 #else
         struct ip_mreqn m;
         memset(&m, 0, sizeof(m));
@@ -8011,6 +8307,65 @@ static int prefix_of(const struct sockaddr *mask, int family)
     return n;
 }
 
+#if defined(__QNXNTO__)
+/*
+ * BlackBerry 10's networking service keeps each interface's name servers in a PPS object besides,
+ * /pps/services/networking/interfaces/<interface> ("connected:b:true", "nameservers:json:[\"192.168.0.254\"]"). The
+ * connected interfaces' first, then any other's that has name servers; each address once.
+ */
+static int qnx_dns_servers(char (*out)[48], int max)
+{
+    static const char *const dir = "/pps/services/networking/interfaces";
+    int n = 0, pass;
+    for (pass = 0; pass < 2 && n < max; pass++) {
+        DIR *d = opendir(dir);
+        struct dirent *e;
+        if (!d) break;
+        while (n < max && (e = readdir(d)) != NULL) {
+            char path[300], buf[2048], addr[64];
+            const char *p, *end;
+            bool connected;
+            FILE *f;
+            size_t len;
+            if (e->d_name[0] == '.') continue;
+            snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+            f = fopen(path, "r");
+            if (!f) continue;
+            len = fread(buf, 1, sizeof(buf) - 1, f);
+            fclose(f);
+            buf[len] = 0;
+            connected = strstr(buf, "connected:b:true") != NULL || strstr(buf, "up:b:true") != NULL;
+            if ((pass == 0) != connected) continue;
+            p = strstr(buf, "nameservers:json:");
+            if (!p) continue;
+            p += 17;
+            end = strchr(p, '\n');
+            if (!end) end = p + strlen(p);
+            while (p < end && n < max) {
+                const char *q = memchr(p, '"', (size_t)(end - p)), *r;
+                unsigned char probe[16];
+                int i;
+                bool seen = false;
+                if (!q) break;
+                r = memchr(q + 1, '"', (size_t)(end - q - 1));
+                if (!r) break;
+                if ((size_t)(r - q - 1) < sizeof(addr)) {
+                    memcpy(addr, q + 1, (size_t)(r - q - 1));
+                    addr[r - q - 1] = 0;
+                    if (inet_pton(AF_INET, addr, probe) == 1 || inet_pton(AF_INET6, addr, probe) == 1) {
+                        for (i = 0; i < n && !seen; i++) seen = !strcmp(out[i], addr);
+                        if (!seen) mg_strlcpy(out[n++], addr, sizeof(out[0]));
+                    }
+                }
+                p = r + 1;
+            }
+        }
+        closedir(d);
+    }
+    return n;
+}
+#endif
+
 /* The name servers of /etc/resolv.conf, in its order, each once. */
 #if defined(__QNXNTO__)
 /*
@@ -8042,7 +8397,8 @@ int mg_net_dns_servers(char (*out)[48], int max)
         }
         named = false;
     }
-    return n;
+    /* (None there: the networking service's word of them, interface by interface.) */
+    return n ? n : qnx_dns_servers(out, max);
 }
 #else
 int mg_net_dns_servers(char (*out)[48], int max)
@@ -8299,7 +8655,8 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
 #define RESERVES 4
 static struct {
     void *at;
-    u32 mb;
+    u32 mb;                     /* (its whole megabytes) */
+    size_t size;
 } g_reserves[RESERVES];
 static u32 g_reserve_count, g_reserve_mb;
 static pthread_mutex_t g_reserve_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -8315,6 +8672,7 @@ static bool reserve_take_locked(u32 mb, bool again)
     if (p == MAP_FAILED) return false;
     g_reserves[i].at = p;
     g_reserves[i].mb = mb;
+    g_reserves[i].size = (size_t)mb << 20;
     mg_info("host: %u MB of addresses kept in reserve%s at %p: given to an allocation that finds no room, and it is tried again there",
             (unsigned)mb, again ? " again" : "", p);
     return true;
@@ -8358,14 +8716,13 @@ bool mg_host_reserve_free_for(u64 bytes, const char *why)
     void *p = NULL;
     pthread_mutex_lock(&g_reserve_lock);
     for (i = 0; i < RESERVES; i++)
-        if (g_reserves[i].at && ((u64)g_reserves[i].mb << 20) >= bytes && (pick < 0 || g_reserves[i].mb < g_reserves[pick].mb)) pick = i;
+        if (g_reserves[i].at && g_reserves[i].size >= bytes && (pick < 0 || g_reserves[i].size < g_reserves[pick].size)) pick = i;
     if (g_reserve_count && want > g_reserve_mb && want < 1024) g_reserve_mb = want;
     if (pick >= 0) {
         p = g_reserves[pick].at;
         mb = g_reserves[pick].mb;
-        munmap(p, (size_t)mb << 20);
-        g_reserves[pick].at = NULL;
-        g_reserves[pick].mb = 0;
+        munmap(p, g_reserves[pick].size);
+        memset(&g_reserves[pick], 0, sizeof(g_reserves[pick]));
     }
     for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
     pthread_mutex_unlock(&g_reserve_lock);
@@ -8391,6 +8748,7 @@ void *mg_host_reserve_carve(u64 bytes, const char *why)
     if (pick >= 0) {
         at = (u8 *)g_reserves[pick].at;
         mb = g_reserves[pick].mb;
+        if (g_reserves[pick].size > (size_t)mb << 20) munmap(at + ((size_t)mb << 20), g_reserves[pick].size - ((size_t)mb << 20));
         p = at + ((size_t)mb << 20) - (size_t)size;
         rest_mb = (u32)((((u64)mb << 20) - size) >> 20);
         if (mprotect(p, (size_t)size, PROT_READ | PROT_WRITE) != 0) {
@@ -8402,6 +8760,7 @@ void *mg_host_reserve_carve(u64 bytes, const char *why)
         }
         g_reserves[pick].at = rest_mb ? at : NULL;
         g_reserves[pick].mb = rest_mb;
+        g_reserves[pick].size = (size_t)rest_mb << 20;
     }
     for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
     pthread_mutex_unlock(&g_reserve_lock);
@@ -8410,6 +8769,38 @@ void *mg_host_reserve_carve(u64 bytes, const char *why)
             (unsigned)mb, why ? why : "an allocation", (unsigned long long)(bytes >> 10), (unsigned)rest_mb, (unsigned)left);
     return p;
 }
+
+bool mg_host_reserve_keep(void *at, size_t size)
+{
+    int i, held = 0, slot = -1;
+    u64 all = size, most;
+    void *p = NULL;
+    pthread_mutex_lock(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++) {
+        held += g_reserves[i].at != NULL;
+        all += g_reserves[i].size;
+        if (slot < 0 && !g_reserves[i].at) slot = i;
+    }
+    /* (As Windows' has it: no more in all than there are to be, and a place bigger than all that are held instead of them.) */
+    most = (u64)g_reserve_count * ((u64)g_reserve_mb + 8) << 20;
+    if (slot >= 0 && held < (int)g_reserve_count && size >= (size_t)1 << 20 && size <= most && (all <= most || size > all - size)) p = mg_mem_reserve_at(at, size);
+    for (i = 0; i < RESERVES && p && all > most; i++) {
+        if (!g_reserves[i].at) continue;
+        mg_mem_release(g_reserves[i].at, g_reserves[i].size);
+        memset(&g_reserves[i], 0, sizeof(g_reserves[i]));
+    }
+    if (p) {
+        g_reserves[slot].at = p;
+        g_reserves[slot].mb = (u32)(size >> 20);
+        g_reserves[slot].size = size;
+    }
+    pthread_mutex_unlock(&g_reserve_lock);
+    return p != NULL;
+}
+
+/* (The free stretches are not known here: those held stay as they are.) */
+void mg_host_reserve_hold(u64 bytes) { (void)bytes; }
+void mg_host_reserve_test_range(void *lo, void *hi) { (void)lo; (void)hi; }
 
 u32 mg_host_reserve_held(u32 *count)
 {

@@ -135,6 +135,7 @@ public final class AudioOutput {
         if (personal(type) && (o[0] != type || o[1] != id)) Broadcasts.sendSystem(new Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY), 26);
         // (To the receivers registered while the app runs alone, as Android sends it: FLAG_RECEIVER_REGISTERED_ONLY.)
         if (wired(type) != wired(o[0]) || wired(o[0]) && o[1] != id) Broadcasts.sendSystem(headsetPlug(o[0], nowName), Integer.MIN_VALUE);
+        android.media.MediaRouter2.meglerOutputChanged();
         final AudioDeviceInfo[] removed = external(type, id, name, AudioManager.GET_DEVICES_ALL).toArray(new AudioDeviceInfo[0]);
         final AudioDeviceInfo[] added = external(o[0], o[1], nowName, AudioManager.GET_DEVICES_ALL).toArray(new AudioDeviceInfo[0]);
         ArrayList<Object[]> targets;

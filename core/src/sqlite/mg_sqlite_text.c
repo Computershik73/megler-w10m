@@ -316,11 +316,58 @@ static void *collator_of(const char *locale, int strength)
     return made;
 }
 
+/*
+ * A collator is made at the first comparison by it, not as a database is opened. The first of a process is ICU's data of every language, brought in from the disk and looked through: with qemu 20 to
+ * 30 ms of a processor, more than all the rest of the opening of a process's first database, which a thread waits for in nearly every app that starts. And of all the databases apps open hardly one
+ * compares by LOCALIZED or UNICODE. One of these for each language and strength, for good, as the collators are. (Whether there is ICU at all is seen as the database is opened.)
+ */
+typedef struct later_collator { char locale[40]; int strength; void *made; volatile i32 looked; } later_collator;
+
+static int compare_later(void *user, int na, const void *a, int nb, const void *b)
+{
+    later_collator *c = (later_collator *)user;
+    if (!mg_atomic_add(&c->looked, 0)) {
+        /* (Two threads here at once find the same one.) */
+        c->made = collator_of(c->locale[0] ? c->locale : NULL, c->strength);
+        mg_atomic_xchg(&c->looked, 1);
+    }
+    return c->made ? compare_icu(c->made, na, a, nb, b) : c->strength == BY_ITS_OWN ? compare_binary(NULL, na, a, nb, b) : compare_nocase(NULL, na, a, nb, b);
+}
+
+static later_collator *collator_later(const char *locale, int strength)
+{
+    static mg_lock lock;
+    static later_collator all[8];
+    static int n;
+    later_collator *found = NULL;
+    int i;
+    if (!locale) locale = "";
+    if (strlen(locale) >= sizeof(all[0].locale) || !icu_there()) return NULL;
+    mg_lock_acquire(&lock);
+    for (i = 0; i < n && !found; i++)
+        if (all[i].strength == strength && !strcmp(all[i].locale, locale)) found = &all[i];
+    if (!found && n < (int)MG_COUNT(all)) {
+        found = &all[n++];
+        snprintf(found->locale, sizeof(found->locale), "%s", locale);
+        found->strength = strength;
+    }
+    mg_lock_release(&lock);
+    return found;
+}
+
+/* The collation `name` of a connection: by ICU's collator of that language and strength, or, where there is none, as SQLite compares. */
+static int collation(sqlite3 *db, const char *name, const char *locale, int strength)
+{
+    later_collator *later = collator_later(locale, strength);
+    void *made = later ? NULL : collator_of(locale, strength);
+    if (later) return sqlite3_create_collation(db, name, SQLITE_UTF8, later, compare_later);
+    return sqlite3_create_collation(db, name, SQLITE_UTF8, made, made ? compare_icu : strength == BY_ITS_OWN ? compare_binary : compare_nocase);
+}
+
 int mg_sqlite_text_localized(sqlite3 *db, const char *locale)
 {
-    void *made = collator_of(locale, PRIMARY);
-    const int rc = sqlite3_create_collation(db, "LOCALIZED", SQLITE_UTF8, made, made ? compare_icu : compare_nocase);
-    return rc != SQLITE_OK ? rc : sqlite3_create_collation(db, "PHONEBOOK", SQLITE_UTF8, made, made ? compare_icu : compare_nocase);
+    const int rc = collation(db, "LOCALIZED", locale, PRIMARY);
+    return rc != SQLITE_OK ? rc : collation(db, "PHONEBOOK", locale, PRIMARY);
 }
 
 static void collator_gone(void *made) { MG_GFN(void (*)(void *), I.col_close)(made); }
@@ -508,8 +555,7 @@ int mg_sqlite_text_init(sqlite3 *db)
 
 int mg_sqlite_text_android(sqlite3 *db)
 {
-    void *made = collator_of(NULL, BY_ITS_OWN);
-    int rc = sqlite3_create_collation(db, "UNICODE", SQLITE_UTF8, made, made ? compare_icu : compare_binary), i;
+    int rc = collation(db, "UNICODE", NULL, BY_ITS_OWN), i;
     for (i = 2; rc == SQLITE_OK && i <= 4; i++) rc = sqlite3_create_function(db, "PHONE_NUMBERS_EQUAL", i, SQLITE_UTF8, NULL, sql_phones_equal, NULL, NULL);
     if (rc == SQLITE_OK) rc = sqlite3_create_function(db, "_PHONE_NUMBER_STRIPPED_REVERSED", 1, SQLITE_UTF8, NULL, sql_phone_reversed, NULL, NULL);
     return rc;

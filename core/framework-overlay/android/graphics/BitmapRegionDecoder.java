@@ -35,7 +35,7 @@ public final class BitmapRegionDecoder {
     private static boolean readsPartsOf(byte[] d) {
         if (d.length <= 12) return false;
         String mime = BitmapFactory.mime(d, 0);
-        return isHeif(d) || !"image/gif".equals(mime) && !("image/png".equals(mime) && (d[0] & 255) != 0x89);
+        return isHeif(d) || "image/png".equals(mime) || "image/jpeg".equals(mime) || "image/webp".equals(mime);
     }
 
     public static BitmapRegionDecoder newInstance(byte[] data, int offset, int length) throws IOException { return newInstance(data, offset, length, false); }

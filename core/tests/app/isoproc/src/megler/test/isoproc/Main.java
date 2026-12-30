@@ -48,6 +48,22 @@ public class Main extends Activity {
         }
     }
 
+    private static String text(IBinder b, int code) {
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        try {
+            d.writeInt(0);
+            if (!b.transact(code, d, r, 0)) return "no answer";
+            r.readInt();
+            return r.readString();
+        } catch (Exception e) {
+            Log.e(T, "call " + code, e);
+            return e.toString();
+        } finally {
+            d.recycle();
+            r.recycle();
+        }
+    }
+
     private ServiceConnection connection(final String name) {
         return new ServiceConnection() {
             @Override public void onServiceConnected(ComponentName cn, IBinder b) {
@@ -80,6 +96,8 @@ public class Main extends Activity {
                     // A library loaded by its path into the APK is each process's own as well: each of the three counts from 1.
                     Log.i(T, "by path 0=" + call(firstZero, Renderer.BY_PATH, 0) + " 1=" + call(lastOne, Renderer.BY_PATH, 0) + " app=" + ByPath.next(Main.this)
                         + " and again 0=" + call(firstZero, Renderer.BY_PATH, 0) + " app=" + ByPath.next(Main.this));
+                    // The same code run by a sandboxed process and then by the app's: each has its own classes, strings and counts of it.
+                    Log.i(T, "worked 0=" + text(firstZero, Renderer.WORK) + " app=" + Work.all() + " 1=" + text(lastOne, Renderer.WORK) + " app again=" + Work.all());
                     // Instance "1" _exits from a thread of its native code, another in the JNI_OnLoad of a library just loaded.
                     call(lastOne, Renderer.SLOW, 0);
                     call(lastOne, Renderer.EXIT, 7);
@@ -103,10 +121,11 @@ public class Main extends Activity {
     private IBinder lastOne, firstZero;
 
     /*
-     * Twenty more processes, one after another, each bound, asked and let go, as Chrome starts and ends its spare renderers and
-     * utility processes: each a fresh process (its copy counts from 1), more than the 15 class scopes there were for them.
+     * Forty more processes, one after another, each bound, asked and let go, as Chrome starts and ends its spare renderers and
+     * utility processes: each a fresh process (its copy counts from 1), more than the 15 class scopes there were for them, and
+     * than the 31 of later.
      */
-    static final int CHAIN = 20;
+    static final int CHAIN = 40;
     private boolean chainFresh = true;
     private void chain(final int k) {
         if (k == CHAIN) {
@@ -154,6 +173,7 @@ public class Main extends Activity {
                             // (No thread of an ended process is one a collection waits for.)
                             for (int i = 0; i < 3; i++) Runtime.getRuntime().gc();
                             Log.i(T, "collected");
+                            Log.i(T, "threads of ended processes " + threads("ChildMain", "LockedMain", "ReadingMain", "Reporter"));
                             // (Nor has one stopped with what the loading of a library needs.)
                             Slow.load();
                             Log.i(T, "loaded after it: " + Slow.value());
@@ -186,11 +206,86 @@ public class Main extends Activity {
                     told = true;
                     Log.i(T, "crasher " + how + " disconnected; main bump=" + Lib.bump());
                     unbindService(this);
-                    if (how < 4) crasher(how + 1); else poster();
+                    if (how < 4) crasher(how + 1); else mainExit(0);
                 }
             });
         if (!ok) {
             Log.e(T, "crasher: not bound");
+            finish();
+        }
+    }
+
+    /*
+     * Three whose main threads are as Chromium's -- Java's, with a big stack -- and which _exit in the middle of Java's code and their native code's: the thread goes with its process, but
+     * where one of the methods it is in holds a lock (1), and where it is in a read of libcore's (2), which has a thing of its stack's in a list all of the process's reads go through.
+     */
+    private void mainExit(final int how) {
+        boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "e" + how, getMainExecutor(),
+            new ServiceConnection() {
+                private boolean told;
+                @Override public void onServiceConnected(ComponentName cn, IBinder b) { call(b, Renderer.MAIN_EXIT, how); }
+                @Override public void onServiceDisconnected(ComponentName cn) {
+                    if (told) return;
+                    told = true;
+                    Log.i(T, "main-exit " + how + " disconnected");
+                    unbindService(this);
+                    if (how < 2) mainExit(how + 1); else handed();
+                }
+            });
+        if (!ok) {
+            Log.e(T, "main-exit: not bound");
+            finish();
+        }
+    }
+    /** The names of the threads the runtime has that begin so, sorted. */
+    private static String threads(String... names) {
+        java.util.TreeSet<String> found = new java.util.TreeSet<>();
+        for (Thread t : Thread.getAllStackTraces().keySet()) for (String n : names) if (t.getName().equals(n)) found.add(n);
+        return found.toString();
+    }
+
+    /*
+     * One that is handed the end of a channel and ends before it has done anything with it, by an exception it has written down first: as Android's kernel closes what a dead process had,
+     * the other end hears it. Chromium's browser waits for that where a renderer could not start, and its page stayed black (Edge, 0.1.0.1040).
+     */
+    private void handed() {
+        final android.os.ParcelFileDescriptor[] ends;
+        try { ends = android.os.ParcelFileDescriptor.createReliableSocketPair(); }
+        catch (java.io.IOException e) { Log.e(T, "no socket pair", e); finish(); return; }
+        final Thread reader = new Thread(() -> {
+            try (java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(ends[0])) { Log.i(T, "the channel's other end hears " + in.read()); }
+            catch (java.io.IOException e) { Log.i(T, "the channel's other end hears " + e); }
+        }, "Reader");
+        boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "h", getMainExecutor(),
+            new ServiceConnection() {
+                private boolean told;
+                @Override public void onServiceConnected(ComponentName cn, IBinder b) {
+                    Parcel d = Parcel.obtain(), r = Parcel.obtain();
+                    try {
+                        Bundle given = new Bundle();
+                        given.putParcelable("fd", ends[1]);
+                        d.writeBundle(given);
+                        b.transact(Renderer.HANDED, d, r, 0);
+                        Log.i(T, "handed " + r.readInt());
+                        ends[1].close();
+                    } catch (Exception e) {
+                        Log.e(T, "handed", e);
+                    } finally {
+                        d.recycle();
+                        r.recycle();
+                    }
+                    reader.start();
+                }
+                @Override public void onServiceDisconnected(ComponentName cn) {
+                    if (told) return;
+                    told = true;
+                    Log.i(T, "handed disconnected");
+                    unbindService(this);
+                    poster();
+                }
+            });
+        if (!ok) {
+            Log.e(T, "handed: not bound");
             finish();
         }
     }

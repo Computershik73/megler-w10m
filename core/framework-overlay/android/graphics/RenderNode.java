@@ -28,6 +28,8 @@
 //   - A node that stands higher than what it is drawn on has Android's shadows: its elevation, translationZ and shadow colours
 //     go to the core with its outline (megler.Gfx.rnShadow), which draws the shadow where it is told to (meglerDrawShadow:
 //     Canvas.enableZ, ViewGroup.dispatchDraw). hasShadow says whether it has one.
+//   - A RenderEffect (setRenderEffect: Compose's Modifier.blur, a View's) goes to the core too, which draws the node through it
+//     (mg_java_gfx.c, node_through_effect). It was kept and never drawn.
 // Everything else is the original's.
 package android.graphics;
 
@@ -50,7 +52,7 @@ public final class RenderNode {
     private Rect mClipRect;
     private Outline mOutline;
     private Paint mLayerPaint;
-    private RenderEffect mEffect;
+    private RenderEffect mEffect, mMeglerToldEffect;
     private RecordingCanvas mCanvas;
     private boolean mHasDisplayList;
     public long mNativeRenderNode;
@@ -98,6 +100,7 @@ public final class RenderNode {
     public RecordingCanvas start(int width, int height) { return beginRecording(width, height); }
     public void endRecording() {
         if (mCanvas == null) throw new IllegalStateException("No recording in progress, forgot to call #beginRecording()?");
+        mCanvas.disableZ();   // (what waits in a section that nobody ended is drawn, as at the end of Android's list)
         megler.Gfx.rnEnd(mMeglerNode, mCanvas.meglerNative());
         mCanvas.meglerRelease();
         mCanvas = null;
@@ -229,6 +232,10 @@ public final class RenderNode {
         k[3] = fill;
         k[4] = count;
         megler.Gfx.rnSet(mMeglerNode, f, k, path, paint);
+        if (mEffect != mMeglerToldEffect) {
+            mMeglerToldEffect = mEffect;
+            megler.Gfx.rnEffect(mMeglerNode, mEffect == null ? 0 : mEffect.meglerNative());
+        }
         float z = meglerZ(), a = mOutline != null ? mOutline.mAlpha : 0;
         // (Only of a node that has a shadow, or had one: most never do.)
         if ((z > 0 || mMeglerToldZ > 0) && (z != mMeglerToldZ || a != mMeglerToldAlpha || mAmbient != mMeglerToldAmbient || mSpot != mMeglerToldSpot)) {
@@ -364,7 +371,7 @@ public final class RenderNode {
     public boolean getUseCompositingLayer() { return mCompositing; }
     public boolean setLayerType(int type) { boolean c = type != mLayerType; mLayerType = type; if (c) meglerChanged(); return true; }
     public boolean setLayerPaint(Paint paint) { mLayerPaint = paint == null ? null : new Paint(paint); meglerChanged(); return true; }
-    public boolean setRenderEffect(RenderEffect e) { mEffect = e; return true; }
+    public boolean setRenderEffect(RenderEffect e) { if (e != mEffect) { mEffect = e; meglerChanged(); } return true; }
     public boolean setBackdropRenderEffect(RenderEffect e) { return true; }
     public boolean setForceDarkAllowed(boolean b) { mForceDark = b; return true; }
     public boolean isForceDarkAllowed() { return mForceDark; }

@@ -877,6 +877,45 @@ static void test_big_library(const char *java_dir, const char *scratch)
         mg_path_remove(apk, NULL);
         free(apk);
     }
+    /* An app with native libraries and no activity at all (gsfstand.apk, which has providers alone, and this one's library): it is told that, not that Java is not run here. */
+    {
+        char *apk = mg_sprintf("%s/no-activity.apk", dir), *bare = mg_sprintf("%s/gsfstand.apk", java_dir);
+        const mg_zip_entry *lib = mg_zip_find(&src, "lib/armeabi-v7a/libnatives.so");
+        mg_zip from_bare;
+        zip_out z;
+        int ferr = 0;
+        memset(&z, 0, sizeof(z));
+        if (lib && mg_zip_open(&from_bare, bare, err, sizeof(err))) {
+            z.f = mg_file_open(apk, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &ferr);
+            CHECK(z.f != NULL);
+            if (z.f) {
+                size_t n = 0;
+                u8 *data;
+                memset(&names, 0, sizeof(names));
+                mg_zip_each(&from_bare, "", name_seen, &names);
+                for (i = 0; i < names.n; i++) {
+                    const mg_zip_entry *e = mg_zip_find(&from_bare, names.names[i]);
+                    data = e ? mg_zip_read(&from_bare, e, 64u << 20, &n) : NULL;
+                    if (data) zip_add(&z, names.names[i], data, (u32)n);
+                    free(data);
+                }
+                data = mg_zip_read(&src, lib, 64u << 20, &n);
+                if (data) zip_add(&z, "lib/armeabi-v7a/libnatives.so", data, (u32)n);
+                free(data);
+                zip_end(&z);
+                memset(&info, 0, sizeof(info));
+                if (mg_apk_read_info(apk, &info)) {
+                    say("  with a library and no activity to start: %s, %s", info.engine, info.runnable ? "runnable" : info.reason);
+                    CHECK(!strcmp(info.engine, "unknown") && !info.runnable && strstr(info.reason, "has no activity to start"));
+                    mg_apk_info_free(&info);
+                } else CHECK(false);
+            }
+            mg_zip_close(&from_bare);
+        } else CHECK(false);
+        mg_path_remove(apk, NULL);
+        free(apk);
+        free(bare);
+    }
     mg_zip_close(&src);
     mg_path_rmdir(dir, NULL);
 done:
@@ -1351,6 +1390,19 @@ static bool data_zip_has(const char *storage, const char *rel, const char *name)
     return same;
 }
 
+/* Whether one of the app's private files waits for its next start in the shared storage, with `name` as its bytes. */
+static bool data_zip_private_has(const char *storage, const char *rel, const char *name)
+{
+    char *path = mg_sprintf("%s/put-data/com.example.data/%s", storage, rel);
+    size_t size = 0;
+    u8 *bytes = mg_file_read_all(path, &size);
+    bool same = bytes && size == strlen(name) && !memcmp(bytes, name, size);
+    if (!same) say("  not as written: %s", path);
+    free(bytes);
+    free(path);
+    return same;
+}
+
 /* ------------------------------------------------- whom an APK says it is signed by */
 
 /* Bytes put one after another; a length that stands before a run of them is filled in once the run is there. */
@@ -1625,7 +1677,9 @@ static void test_apk_signers(const char *scratch)
 /*
  * megler_data_zip_install, the app page's Install Data from ZIP: where each file of a ZIP goes in the app's own storage, a
  * ZIP of one folder (a game's files, as GTA: Vice City's come: "Grand Theft Auto Vice City/Audio/sfx.RAW") without that
- * folder, and nothing written outside the app's storage whatever the names say.
+ * folder, the app's private files (data/data/<package>, data/user/0/<package>, and the folders only they are in under
+ * Android/data/<package>) left for its next start (mg_storage_tests.c, test_put_data), and nothing written outside the app's
+ * storage whatever the names say.
  */
 static void test_data_zip(const char *scratch)
 {
@@ -1635,7 +1689,10 @@ static void test_data_zip(const char *scratch)
     static const char *const whole[] = { "Android/obb/com.example.data/patch.3.com.example.data.obb", "com.example.data/files/save.dat",
                                          "sdcard/Android/data/com.example.data/files/x.bin", "files/y.bin", "loose.txt",
                                          "obb/com.example.data/main.1.obb", "/abs.txt", "a\\..\\..\\b.txt", "Android/data/com.other/z.txt",
-                                         "c:/d.txt" };
+                                         "c:/d.txt", "data/data/com.example.data/shared_prefs/prefs.xml",
+                                         "data/user/0/com.example.data/databases/app.db", "Android/data/com.example.data/app_webview/Cookies",
+                                         "data/data/com.other/x.txt", "data/data/com.example.data/files/kept.bin",
+                                         "data/data/com.example.data/lib/libgame.so", "data/data/com.example.data/../com.other/y.txt" };
     char *dir = mg_sprintf("%s/datazip", scratch), *storage = mg_sprintf("%s/storage", dir), *zip = mg_sprintf("%s/game.zip", dir), *json, *outside;
     seen_progress p;
     say("an app's data from a ZIP file");
@@ -1661,13 +1718,26 @@ static void test_data_zip(const char *scratch)
     CHECK(data_zip_make(zip, whole, (int)MG_COUNT(whole)));
     json = megler_data_zip_install(zip, storage, "com.example.data", NULL, NULL);
     say("  a ZIP of the storage's own folders: %s", json ? json : "(nothing)");
-    CHECK(json && strstr(json, "\"ok\":true") && strstr(json, "\"files\":6") && strstr(json, "\"obbs\":2"));
+    CHECK(json && strstr(json, "\"ok\":true") && strstr(json, "\"files\":10") && strstr(json, "\"obbs\":2") && strstr(json, "\"private\":4"));
     CHECK(data_zip_has(storage, "Android/obb/com.example.data/patch.3.com.example.data.obb", whole[0]));
     CHECK(data_zip_has(storage, "Android/data/com.example.data/files/save.dat", whole[1]));
     CHECK(data_zip_has(storage, "Android/data/com.example.data/files/x.bin", whole[2]));
     CHECK(data_zip_has(storage, "Android/data/com.example.data/files/y.bin", whole[3]));
     CHECK(data_zip_has(storage, "Android/data/com.example.data/files/loose.txt", whole[4]));
     CHECK(data_zip_has(storage, "Android/obb/com.example.data/main.1.obb", whole[5]));
+    CHECK(data_zip_private_has(storage, "shared_prefs/prefs.xml", whole[10]));
+    CHECK(data_zip_private_has(storage, "databases/app.db", whole[11]));
+    CHECK(data_zip_private_has(storage, "app_webview/Cookies", whole[12]));
+    CHECK(data_zip_private_has(storage, "files/kept.bin", whole[14]));
+    outside = mg_sprintf("%s/put-data/com.example.data/lib", storage);
+    CHECK(!exists(outside));
+    free(outside);
+    outside = mg_sprintf("%s/apps/com.example.data/sdcard/Android/data/com.example.data/shared_prefs/prefs.xml", storage);
+    CHECK(!exists(outside));
+    free(outside);
+    outside = mg_sprintf("%s/put-data/com.other", storage);
+    CHECK(!exists(outside));
+    free(outside);
     outside = mg_sprintf("%s/abs.txt", storage);
     CHECK(!exists(outside));
     free(outside);

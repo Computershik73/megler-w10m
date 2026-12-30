@@ -378,8 +378,30 @@ final class Animations {
     private static String now(ValueAnimator[] ab) { return tenth(ab[0]) + " " + tenth(ab[1]); }
     private static float tenth(ValueAnimator a) { return Math.round((Float) a.getAnimatedValue() * 10) / 10f; }
 
+    /** What an animator puts its places to, one after another (the same again is not noted). */
+    public static final class Placed {
+        final StringBuilder at = new StringBuilder();
+        private void note(String s) { if (!at.toString().endsWith(s)) at.append(s); }
+        public void setOne(int v) { note("a" + v + " "); }
+        public void setTwo(int v) { note("b" + v + " "); }
+    }
+
     private static void sets(StringBuilder bad) {
         StringBuilder heard = new StringBuilder();
+        // The first start puts nothing at its end, and leaves alone what comes later; the next finds all at their beginnings.
+        final Placed placed = new Placed();
+        AnimatorSet twice = new AnimatorSet();
+        twice.playSequentially(android.animation.ObjectAnimator.ofInt(placed, "one", 0, 100).setDuration(100), android.animation.ObjectAnimator.ofInt(placed, "two", 0, 100).setDuration(100));
+        clock(0);
+        twice.start();
+        is(bad, "a set's first start", "a0 ", placed.at);
+        frame(0);
+        frame(200);
+        placed.at.setLength(0);
+        clock(0);
+        twice.start();
+        is(bad, "a set's second start", "b0 a0 ", placed.at);
+        twice.cancel();
         ValueAnimator[] ab = new ValueAnimator[2];
         AnimatorSet s = two(ab, heard);
         is(bad, "a set's length", 200, s.getTotalDuration());

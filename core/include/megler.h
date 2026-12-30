@@ -107,6 +107,12 @@ MEGLER_API const char *megler_version(void);
  */
 MEGLER_API void megler_set_gl_provider(void *(*resolve)(const char *name));
 MEGLER_API void megler_free(void *p);
+/*
+ * An allocation of the shell's own has found no room (C++: from std::set_new_handler): a stretch of the addresses that are kept
+ * in reserve in a 32-bit process, for the app's allocations and the core's own, is given back, and it is to be tried again.
+ * False where none is left. From any thread, whatever it holds of the shell's.
+ */
+MEGLER_API bool megler_spare_addresses(void);
 
 /* ------------------------------------------------------------------- APKs */
 
@@ -297,12 +303,18 @@ MEGLER_API char *megler_bundle_unpack(const char *bundle_path, const char *apk_p
  *                                                             Android/data/<package>/files (getExternalFilesDir), or
  *                                                             into Android/data/<package> where it starts with files/
  *                                                             or cache/
+ *     data/data/<package>/..., data/user/0/<package>/...      the app's private files (/data/data/<package>), but for lib/
+ *     (Android/)data/<package>/shared_prefs/..., databases/, app_webview/, no_backup/, code_cache/, app_textures/,
+ *     device_protected/, and <package>/ before one of these   the same, as no app has them in Android/data
+ *
+ * The private files wait for the app in `storage_dir`/put-data/<package> and are put in their place as it next starts, each
+ * over the one that was there: only its own process may write there, and only before its databases are open.
  *
  * A folder every file of the ZIP is in, as a ZIP made of a folder has one ("Grand Theft Auto Vice City/" over a game's
  * files), is left out first, unless it is one of those above (Android, sdcard, storage, obb, data, the package), files or
  * cache. Another package's folders, and paths that would leave the app's, are left out. Files there already are written
  * over.
- * { "ok": true, "files": 3, "obbs": 1, "bytes": 123, "to": "<the app's storage>" } or { "ok": false, "error": "..." }.
+ * { "ok": true, "files": 3, "obbs": 1, "private": 0, "bytes": 123, "to": "<the app's storage>" } or { "ok": false, "error": "..." }.
  * Takes as long as the files take to write: not on the UI thread. Freed with megler_free.
  */
 MEGLER_API char *megler_data_zip_install(const char *zip_path, const char *storage_dir, const char *package,
@@ -828,6 +840,20 @@ typedef struct megler_codec_host {
  *   torch        the light on or off. While streaming; the shell turns it off
  *                when streaming stops.
  *   close        the handle is done with (the layer stops it first).
+ *   photo_sizes  the sizes a photo may be taken at (width and height alone),
+ *                the largest first: at most `most` of them into `sizes`; how
+ *                many. NULL, or none: a photo is a picture of the stream then,
+ *                which the layer makes a JPEG file of itself.
+ *   photo        a photo, now, while streaming: `width` x `height` (one of
+ *                those), a JPEG file of about `quality` in 100, as the
+ *                camera's sensor sees it, not turned; `flash`: whether its
+ *                light flashes for it, MEGLER_CAMERA_FLASH_OFF, _ON or, where it
+ *                is dark, _AUTO (caps' flash: it has one). `photo` is called once
+ *                before this returns, with `core` and the file's bytes, which
+ *                are the shell's for the call alone; not at all where none was
+ *                taken, and this is false (the layer makes one of the
+ *                stream's then). It may take seconds; the stream's pictures may
+ *                stop meanwhile and go on after it.
  *
  * A picture is NV12: `width` x `height`, as the camera's sensor sees it (not
  * turned: `orientation` says how far the layer turns it), `y` the luma of the
@@ -843,6 +869,7 @@ typedef struct megler_codec_host {
 enum { MEGLER_CAMERA_BACK = 0, MEGLER_CAMERA_FRONT = 1 };
 enum { MEGLER_CAMERA_OK = 0, MEGLER_CAMERA_DENIED, MEGLER_CAMERA_BUSY, MEGLER_CAMERA_FAILED };
 enum { MEGLER_CAMERA_FOCUS_NONE = 0, MEGLER_CAMERA_FOCUS_ONCE, MEGLER_CAMERA_FOCUS_MACRO, MEGLER_CAMERA_FOCUS_CONTINUOUS };
+enum { MEGLER_CAMERA_FLASH_OFF = 0, MEGLER_CAMERA_FLASH_ON, MEGLER_CAMERA_FLASH_AUTO };
 #define MEGLER_CAMERA_MAX_SIZES 24
 
 typedef struct megler_camera_info {
@@ -863,6 +890,7 @@ typedef struct megler_camera_caps {
     bool focus;                        /* focuses once and continuously */
     bool macro;                        /* focuses close up */
     bool torch;
+    bool flash;                        /* its light flashes for a photo */
     char why[256];                     /* open failed: why, for the log */
 } megler_camera_caps;
 
@@ -875,6 +903,7 @@ typedef struct megler_camera_frame {
 
 typedef void (MEGLER_CB *megler_camera_frame_fn)(void *core, const megler_camera_frame *frame);
 typedef void (MEGLER_CB *megler_camera_focus_fn)(void *core, bool focused);
+typedef void (MEGLER_CB *megler_camera_photo_fn)(void *core, const uint8_t *jpeg, size_t size);
 
 typedef struct megler_camera_host {
     void *user;
@@ -886,6 +915,8 @@ typedef struct megler_camera_host {
     bool (MEGLER_CB *focus)(void *user, void *camera, int mode, megler_camera_focus_fn done, void *core);
     void (MEGLER_CB *torch)(void *user, void *camera, bool on);
     void (MEGLER_CB *close)(void *user, void *camera);
+    int (MEGLER_CB *photo_sizes)(void *user, void *camera, megler_camera_size *sizes, int most);
+    bool (MEGLER_CB *photo)(void *user, void *camera, int width, int height, int quality, int flash, megler_camera_photo_fn photo, void *core);
 } megler_camera_host;
 
 /*
@@ -1202,7 +1233,10 @@ typedef struct megler_storage_host {
  *                 what the layer covers and the clip is cut to is the
  *                 upright box round the rectangle in the bitmap's pixels, as
  *                 on Android (and as the layer's own clip box has it), not
- *                 the slanted rectangle. The blend takes in the layer's whole
+ *                 the slanted rectangle. A clip that is a path cuts the layer
+ *                 as it is put onto the picture, not what is drawn into it: a
+ *                 pixel its smoothed edge covers by half gets half of the
+ *                 layer, not a quarter. The blend takes in the layer's whole
  *                 extent (the clip at the save, within bounds), transparent
  *                 pixels too: a DST_IN layer erases what its empty parts
  *                 cover. Layers nest. A layer has to outlive a flush (above)
@@ -1216,7 +1250,13 @@ typedef struct megler_storage_host {
  *                 units at the save: a standard deviation of 0.57735 *
  *                 radius + 0.5, as Skia's blur takes them), what lies outside
  *                 the layer taken as transparent, or with `clamp` as the
- *                 layer's edge carried on. What a view with Android's
+ *                 layer's edge carried on. The clip at the save cuts what is
+ *                 put onto the picture, not what is blurred: the layer has
+ *                 to hold what is drawn within `bounds` up to three standard
+ *                 deviations outside the clip, or a part of the screen drawn
+ *                 again shows a seam where its clip ends. What lies inside
+ *                 `bounds` and that clip is put on, nothing outside. What a
+ *                 view with Android's
  *                 RenderEffect.createBlurEffect draws comes this way. May be
  *                 left NULL: such a view is then drawn through save_layer,
  *                 sharp.
@@ -1445,6 +1485,15 @@ typedef struct megler_storage_host {
  *   bitmap may be scaled or blended afterwards. Underlines and strike-through
  *   are drawn by the layer as rectangles.
  *
+ *   MEGLER_GFX_TEXT_RTL in the paint's flags: the run is one that goes from
+ *   right to left. What has no direction of its own -- a space or a mark at
+ *   its ends or between its words, a bracket, which is mirrored -- is placed
+ *   as Unicode's algorithm places it in a paragraph of that direction; its
+ *   letters go their way with or without. x is the run's left end all the
+ *   same (or what text_align says), and text_widths gives the advances in the
+ *   text's order. A shell that knows nothing of it draws the run as it would
+ *   without.
+ *
  *   What has no glyph: a tab advances as a space does and draws nothing (the
  *   framework's own line layout places what follows a tab; a tab only comes
  *   here inside a run that is measured or drawn as it stands). Every other
@@ -1541,6 +1590,10 @@ typedef struct megler_storage_host {
  *   typeface_from_data  a face out of a font file's bytes (TrueType or
  *                       OpenType; apps carry their own fonts). The bytes are
  *                       the app's: copy them. NULL when it is not a font.
+ *   typeface_from_kept  optional: the same of bytes that stay where they are,
+ *                       as they are, for the process's life, a view of a file
+ *                       as a rule: read there and not copied. Left NULL:
+ *                       typeface_from_data is called.
  *
  *   A typeface is never freed: megler.Gfx has no call for it. The layer makes
  *   each derived face once. The default face, NULL, is the upright
@@ -1610,17 +1663,34 @@ typedef struct megler_storage_host {
  *   bitmap_gone    a bitmap whose image was passed in (megler_gfx_image.id) is
  *                  freed. See below.
  *
+ * PDF FILES (optional, the four together: android.graphics.pdf.PdfRenderer)
+ *
+ *   pdf_open       the file's bytes, the call's alone; `password` UTF-8 or NULL.
+ *                  How many pages it has in `pages`. NULL: `why` is
+ *                  MEGLER_PDF_BROKEN, or MEGLER_PDF_PASSWORD where it wants one,
+ *                  or another than this.
+ *   pdf_page       the page's size, in points (1/72 inch), as it is to be seen:
+ *                  one that is turned has its sides changed.
+ *   pdf_draw       `part` of the page (left, top, right, bottom, in points from
+ *                  its top left corner) over the whole of the bitmap, of the
+ *                  format above. What the page leaves empty is transparent, and
+ *                  so is what of `part` is outside the page, by a pixel.
+ *   pdf_close      done with.
+ *
+ *                  From any thread, one call at a time.
+ *
  * An image handed to draw_bitmap or shader_bitmap comes with two numbers for
  * a shell that keeps textures: `id` is the bitmap's own for as long as it
  * lives, and `version` is different whenever the pixels may have changed. A
  * copy kept under (id, version) can be used again, and bitmap_gone says when
  * to drop it. A shell that copies every time needs none of the three.
  */
+enum { MEGLER_PDF_BROKEN = 0, MEGLER_PDF_PASSWORD = 1 };
 enum { MEGLER_GFX_FILL = 0, MEGLER_GFX_STROKE = 1, MEGLER_GFX_FILL_AND_STROKE = 2 };
 enum { MEGLER_GFX_CAP_BUTT = 0, MEGLER_GFX_CAP_ROUND = 1, MEGLER_GFX_CAP_SQUARE = 2 };
 enum { MEGLER_GFX_JOIN_MITER = 0, MEGLER_GFX_JOIN_ROUND = 1, MEGLER_GFX_JOIN_BEVEL = 2 };
 enum { MEGLER_GFX_ALIGN_LEFT = 0, MEGLER_GFX_ALIGN_CENTER = 1, MEGLER_GFX_ALIGN_RIGHT = 2 };
-enum { MEGLER_GFX_ANTI_ALIAS = 1, MEGLER_GFX_FILTER_BITMAP = 2, MEGLER_GFX_FAKE_BOLD = 4 };
+enum { MEGLER_GFX_ANTI_ALIAS = 1, MEGLER_GFX_FILTER_BITMAP = 2, MEGLER_GFX_FAKE_BOLD = 4, MEGLER_GFX_TEXT_RTL = 8 };
 /* gl_place's flags: where an OpenGL ES view's frames go among the window's views, and how (see gl_frame above). */
 enum { MEGLER_GL_ABOVE = 1, MEGLER_GL_TRANSLUCENT = 2, MEGLER_GL_OVERLAY = 4 };
 enum {
@@ -1643,7 +1713,7 @@ typedef struct megler_gfx_paint {
     uint32_t color;                    /* 0xAARRGGBB, not premultiplied; its alpha is the paint's alpha */
     int style;                         /* MEGLER_GFX_FILL, _STROKE, _FILL_AND_STROKE */
     float stroke_width;                /* 0: a hairline */
-    int flags;                         /* MEGLER_GFX_ANTI_ALIAS | MEGLER_GFX_FILTER_BITMAP | MEGLER_GFX_FAKE_BOLD */
+    int flags;                         /* MEGLER_GFX_ANTI_ALIAS | MEGLER_GFX_FILTER_BITMAP | MEGLER_GFX_FAKE_BOLD | MEGLER_GFX_TEXT_RTL */
     int cap, join;                     /* MEGLER_GFX_CAP_*, MEGLER_GFX_JOIN_* */
     float miter_limit;                 /* 4 unless the app says otherwise */
     float text_size;                   /* the em's height, in the drawing's coordinates */
@@ -1759,6 +1829,21 @@ typedef struct megler_gfx_host {
     void (MEGLER_CB *save_layer_paint)(void *user, void *canvas, const float *bounds, const megler_gfx_paint *paint);
     /* Optional: how many of a run's glyphs would be the box that stands for one that no font has (see TEXT above). */
     int (MEGLER_CB *text_missing)(void *user, const uint16_t *text, int count, const megler_gfx_paint *paint, void *typeface);
+    /* Optional: PDF files (see above). */
+    void *(MEGLER_CB *pdf_open)(void *user, const void *data, size_t size, const char *password, int *pages, int *why);
+    bool (MEGLER_CB *pdf_page)(void *user, void *pdf, int page, float *width, float *height);
+    bool (MEGLER_CB *pdf_draw)(void *user, void *pdf, int page, const float *part, void *pixels, int width, int height, int stride);
+    void (MEGLER_CB *pdf_close)(void *user, void *pdf);
+    /*
+     * Optional: the shell's OpenGL ES context (an EGLContext), which the WebView's render thread's context shares with, so that
+     * a texture the render thread draws a page into is the shell's to draw by its name (texture_frame's share_handle: the
+     * texture's name, a GLuint as a pointer). NULL: none yet, or the shell cannot share; the WebView's context is then made
+     * without one, and the shell's may be made with the WebView's (mg_java_webview_context). Where this is NULL the WebView's
+     * pictures reach the shell as EGL shares them (EGL_ANGLE_surface_d3d_texture_2d_share_handle), as before.
+     */
+    void *(MEGLER_CB *gl_share_context)(void *user);
+    /* Optional: a font out of bytes that stay (see TEXT above). */
+    void *(MEGLER_CB *typeface_from_kept)(void *user, const void *data, size_t size);
 } megler_gfx_host;
 
 /*
@@ -1931,6 +2016,12 @@ typedef struct megler_display_host {
  * shell does it on its own thread. Any call left NULL: the app runs, and the log says what it asked.
  *   open_url     A link to open, UTF-8: what the app starts with Intent.ACTION_VIEW (or SENDTO, DIAL) when none of its own
  *                activities takes it -- an http(s) page, mailto:, tel:, a Play Store page (market:// made https://).
+ *   web_tabs     The browser open_url's web pages open in brings nobody back to the app, as BlackBerry 10's does not: a page an app
+ *                opens in a browser's Custom Tab, most of all to sign in, is shown on top of the app then, in the WebView
+ *                (megler.BrowserTab). False: open_url has it, as every other page.
+ *   to_back      The app goes to the back by itself (Activity.moveTaskToBack, an intent for the phone's home screen) while the shell
+ *                waits for no Back of its own: the shell puts its window behind, as the phone does with one of its own apps. NULL
+ *                where an app's shell cannot, as on Windows 10 Mobile: the next Back within five seconds is the system's then.
  *   share_text   Text the app shares (ACTION_SEND with EXTRA_TEXT), and its subject or NULL.
  *   install_apk  An APK or a bundle of APKs (megler_bundle_unpack) the app wants installed, a host path the shell can read
  *                (in the app's data folder or the shared storage): what it opens with ACTION_VIEW or
@@ -1970,7 +2061,8 @@ typedef struct megler_display_host {
  *                Left NULL: every group is granted, nothing asked.
  *   pick         The phone's own picker of files, or its camera, for what an app asks of Android's: its documents UI and
  *                gallery (ACTION_GET_CONTENT, ACTION_OPEN_DOCUMENT, ACTION_PICK of pictures, Android 13's photo picker
- *                MediaStore.ACTION_PICK_IMAGES) and its camera app (MediaStore.ACTION_IMAGE_CAPTURE, ACTION_VIDEO_CAPTURE).
+ *                MediaStore.ACTION_PICK_IMAGES; ACTION_CREATE_DOCUMENT, a place for a file the app makes) and its camera app
+ *                (MediaStore.ACTION_IMAGE_CAPTURE, ACTION_VIDEO_CAPTURE).
  *                See megler_pick_request. It comes on the app's main thread and returns at once: true when the shell will
  *                answer (megler_pick_done, once), false when it will not (a picker is up already, or there is none) -- the
  *                app is then told the user backed out. Left NULL: every such request is answered so.
@@ -2005,9 +2097,34 @@ typedef struct megler_display_host {
  *   vibrate      The phone's vibration (android.os.Vibrator; megler.Vibration has the patterns): on for `ms` milliseconds from now, in place of what it
  *                did, five seconds at the most; 0: off; below 0: nothing changed. What it answers: 1 where there is one, 0 where nothing vibrates (a
  *                PC). At once, on any thread. Left NULL: none.
+ *   vibrate_at   The same as strongly as an app asks (VibrationEffect's amplitude): `strength` 1 to 255, or -1, as strongly as the phone does by itself.
+ *                Left NULL: its strength is not to be set (Vibrator.hasAmplitudeControl says so), and `vibrate` is called for all.
  *   pointer      The mouse pointer's shape over the app's window (View.setPointerIcon, View.onResolvePointerIcon), as it changes: Android's number for it,
  *                android.view.PointerIcon.TYPE_* -- 0 none is shown, 1000 the arrow, 1002 a hand, 1008 a text's beam, 1010 to 1021 the others; a
  *                picture of the app's own is said as the arrow. The app's main thread; returns at once. Left NULL: the shell's own pointer stays.
+ *   open_saved   The operating system's own handle for a file the user chose a place for (MEGLER_PICK_SAVE) that is in none of the links:
+ *                `path` is the word the answer gave, a slash and the file's name; `flags`, `kind` and `error` as megler_storage_host.open's.
+ *                From any run of the app: the word is kept by who asked. Any thread of the app's; waited for. Left NULL: there is none.
+ *   remove_saved  That file deleted (DocumentsContract.deleteDocument, after an export that failed), and its word forgotten.
+ *   share        What the app shares, handed to the phone's other apps (Windows' share sheet): see megler_share. True: the sheet comes up;
+ *                false: there is none here. Any thread; returns at once. Left NULL: share_text is called with the text alone.
+ *   open_file    A file of the app's for the phone's own app of its kind (Windows' Photos, Word, Edge for a PDF): what it opens with ACTION_VIEW and a
+ *                content: or file: URI -- a letter's attachment, a chat's document, a page it printed. `host_path` is a copy of the file under its own
+ *                name, in the app's data (megler.OpenFile), or the file itself where it is in the shared storage. True: the shell has it, and says
+ *                itself where the phone has no app for it; false: the shell cannot get at the file. Never the app's main thread; it may wait. Left
+ *                NULL: open_url is called with the URI, as with a link.
+ *   set_wallpaper  A picture (JPEG or PNG, `host_path`, in the app's own data) made the background of the phone's start screen (`which` 1), its lock
+ *                screen's (2) or both (3): what an app sets with WallpaperManager. It answers which of them were set, and with no path (NULL) which of
+ *                them may be. Any thread of the app's; it waits for it, some seconds at the most. Left NULL: there are none to set.
+ *   can_open     Whether the phone has an app for a link of `uri`'s scheme ("tg:", "ms-clock:"): asked before an app is told that something takes
+ *                it, and before it is opened. No: the app hears that nobody does, as on Android, and opens a page of the web, as a rule. Any
+ *                thread, often the app's main one; it may wait a moment. Left NULL: there is one for each, and open_url says what it finds.
+ *   add_event    A new event for the phone's calendar: the phone's own page for one, with what the app says of it filled in (an app's "Add to
+ *                calendar"). True: the page is there, or was; false: the phone has none, and the framework hands the event on as a file. Never
+ *                the app's main thread; it may wait some seconds. Left NULL: there is none.
+ *   look_at_battery  An app asks what goes into the battery, or what is in it: the shell reads it and calls megler_set_battery before it
+ *                returns. Any thread of the app's, often its main one, once a second at the most: some milliseconds, no more. Left NULL: an app
+ *                has what the shell said last.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
@@ -2021,7 +2138,9 @@ enum { MEGLER_BACKGROUND_FAILED = -1, MEGLER_BACKGROUND_NONE = 0, MEGLER_BACKGRO
  *               a photo or a video the user takes (Windows' CameraCaptureUI); MEGLER_PICK_FOLDER: a folder the user picks
  *               (Windows' FolderPicker), for Android's ACTION_OPEN_DOCUMENT_TREE -- one of the app's shared storage, /sdcard,
  *               where the phone's folders are linked (megler_storage_host): nothing is copied into `folder`, and the answer
- *               is the folder's path there.
+ *               is the folder's path there; MEGLER_PICK_SAVE: a place and a name for a file the app makes (Windows'
+ *               FileSavePicker), for ACTION_CREATE_DOCUMENT: the file is there, empty, when the answer comes, and nothing is
+ *               put into `folder`.
  *   types       the MIME types the app takes, as its intent has them (its type, EXTRA_MIME_TYPES), each followed by '\n':
  *               "application/pdf\n", "image/png\nvideo/mp4\n"; a kind of them whole is its name, a slash and a star
  *               (every picture), and any file at all a star, a slash and a star -- or "".
@@ -2037,10 +2156,11 @@ enum { MEGLER_BACKGROUND_FAILED = -1, MEGLER_BACKGROUND_NONE = 0, MEGLER_BACKGRO
  *   start       where the picker opens (MEGLER_PICK_START_*): the pictures, videos or music library, for an app that
  *               takes those, else the documents.
  *   initial     MEGLER_PICK_FOLDER: the folder of the shared storage the app asks the picker to open in (EXTRA_INITIAL_URI),
- *               its path under /sdcard ("Music/Live", "Android/data"), or "" for none; "" for the other kinds.
+ *               its path under /sdcard ("Music/Live", "Android/data"), or "" for none. MEGLER_PICK_SAVE: the name the app
+ *               proposes for the file (EXTRA_TITLE), with the extension of its type; never "". "" for the other kinds.
  * The strings are the call's alone: the shell copies what it keeps before it returns.
  */
-enum { MEGLER_PICK_FILES = 0, MEGLER_PICK_PHOTO = 1, MEGLER_PICK_VIDEO = 2, MEGLER_PICK_FOLDER = 3 };
+enum { MEGLER_PICK_FILES = 0, MEGLER_PICK_PHOTO = 1, MEGLER_PICK_VIDEO = 2, MEGLER_PICK_FOLDER = 3, MEGLER_PICK_SAVE = 4 };
 enum { MEGLER_PICK_START_DOCUMENTS = 0, MEGLER_PICK_START_PICTURES = 1, MEGLER_PICK_START_VIDEOS = 2, MEGLER_PICK_START_MUSIC = 3 };
 typedef struct megler_pick_request {
     unsigned id;
@@ -2057,13 +2177,38 @@ typedef struct megler_pick_request {
  * The answer to a request (megler_system_host.pick), from any thread, once: MEGLER_PICK_OK with the names of the `count`
  * files the shell put in the request's folder, in the order picked (UTF-8, names alone) -- for MEGLER_PICK_FOLDER one: the
  * folder's path under the app's shared storage, /sdcard, its parts joined by '/' ("Music", "Documents/Notes"; "." for
- * /sdcard itself), which the shell answers only for a folder that is there (a link's, or within one); MEGLER_PICK_CANCELED when the
+ * /sdcard itself), which the shell answers only for a folder that is there (a link's, or within one); for MEGLER_PICK_SAVE one, the
+ * file's path under /sdcard, where it is in one of the links, or two for a file anywhere else: its name, and the word the shell
+ * opens it by from now on (megler_system_host.open_saved; letters, digits, '-', '{' and '}'); MEGLER_PICK_CANCELED when the
  * user backed out; MEGLER_PICK_FAILED when Windows could not show the picker or the camera, or the copy failed (the shell's
  * log says why). It reaches the app's main thread, which gives it to the activity that asked once the app is in front
  * again (onActivityResult, as Android gives the result of another app's activity). With no Java app running it is dropped.
  */
 enum { MEGLER_PICK_OK = 0, MEGLER_PICK_CANCELED = 1, MEGLER_PICK_FAILED = 2 };
 MEGLER_API void megler_pick_done(unsigned id, int status, int count, const char *const *names);
+
+/*
+ * What an app shares (Android's ACTION_SEND and ACTION_SEND_MULTIPLE; megler.Share), for megler_system_host.share: its text (EXTRA_TEXT),
+ * the same as a page has it (EXTRA_HTML_TEXT) and what it is about (EXTRA_SUBJECT), each NULL for none, and `file_count` files, host
+ * paths of copies the framework made of them under the names they are to have, in the app's data, where they stay for a week.
+ * The strings are the call's alone.
+ */
+typedef struct megler_share {
+    const char *text, *html, *subject;
+    const char *const *files;
+    int file_count;
+} megler_share;
+
+/*
+ * A new event for the phone's calendar, for megler_system_host.add_event: what it is, where, and what else is said of it (NULL for none); from
+ * when to when, in milliseconds since 1970 UTC -- a whole day's by its date in UTC, `end` the day after the last --; and how it comes again, by
+ * RFC 5545's rule ("FREQ=WEEKLY;COUNT=10"), or NULL. The strings are the call's alone.
+ */
+typedef struct megler_event {
+    const char *title, *place, *notes, *rule;
+    int64_t begin, end;
+    bool all_day;
+} megler_event;
 
 typedef struct megler_system_host {
     void *user;
@@ -2079,6 +2224,17 @@ typedef struct megler_system_host {
     bool (MEGLER_CB *install_folder)(void *user, const char *host_path, const char *name);
     int (MEGLER_CB *vibrate)(void *user, int ms);
     void (MEGLER_CB *pointer)(void *user, int shape);
+    void *(MEGLER_CB *open_saved)(void *user, const char *path, int flags, int kind, int *error);
+    bool (MEGLER_CB *remove_saved)(void *user, const char *path, int *error);
+    bool (MEGLER_CB *share)(void *user, const megler_share *what);
+    int (MEGLER_CB *vibrate_at)(void *user, int ms, int strength);
+    bool web_tabs;
+    void (MEGLER_CB *to_back)(void *user);
+    bool (MEGLER_CB *open_file)(void *user, const char *host_path);
+    int (MEGLER_CB *set_wallpaper)(void *user, const char *host_path, int which);
+    bool (MEGLER_CB *can_open)(void *user, const char *uri);
+    bool (MEGLER_CB *add_event)(void *user, const megler_event *event);
+    void (MEGLER_CB *look_at_battery)(void *user);
 } megler_system_host;
 
 /*
@@ -2952,6 +3108,14 @@ MEGLER_API void megler_gamepad_axes(int device_id, const float *axes);
  */
 enum { MEGLER_BACK_TAKEN = 0, MEGLER_BACK_LEAVE = 1, MEGLER_BACK_ENDED = 2 };
 MEGLER_API int megler_back(unsigned quiet_ms, unsigned max_ms);
+/*
+ * megler_back_answered: as megler_back, for a shell that has to say soon whether the key is the app's -- BlackBerry 10's navigator takes
+ * one answer for each press of a Classic's Back, waits some 150 ms for it, and goes home where it is false or late. `answered` is
+ * called once, before this returns and on its thread: as soon as the app has gone to the back (MEGLER_BACK_LEAVE), ended its last
+ * activity (MEGLER_BACK_ENDED) or taken the key (MEGLER_BACK_TAKEN: a page or a dialog went); and where by_ms have gone by with none of
+ * these, with MEGLER_BACK_TAKEN. What this returns may be MEGLER_BACK_LEAVE all the same then: the shell puts the app away itself.
+ */
+MEGLER_API int megler_back_answered(unsigned quiet_ms, unsigned max_ms, unsigned by_ms, void (*answered)(int verdict, void *user), void *user);
 /* The touch keyboard's half of text entry, for a Java app: see megler_keyboard_host. Any thread. */
 MEGLER_API void megler_text_commit(const char *utf8);
 MEGLER_API void megler_text_key(int key);
@@ -2964,6 +3128,13 @@ MEGLER_API void megler_set_insets(int left, int top, int right, int bottom);
  * moves, and which so shows nothing new by itself (the shell's flag ui-frame). Nothing for any other app. Any thread.
  */
 MEGLER_API void megler_redraw(void);
+/*
+ * `fn` called once, soon, on the thread that draws a Java app's frames and shows them (the render thread), while it does
+ * neither: for what the shell keeps of its graphics system there, whose context is that thread's alone -- an app out of sight
+ * draws no frame that could be waited for. False, and `fn` is not called: no frame has been drawn yet, the frames are the main
+ * thread's (the flag no-render-thread), or a call asked for before has not been made yet. Any thread.
+ */
+MEGLER_API bool megler_between_frames(void (MEGLER_CB *fn)(void *user), void *user);
 /* The app's surface resized or turned, for any app: see megler_display_host. Any thread. */
 MEGLER_API void megler_set_surface(int width, int height, int density_dpi, int rotation);
 /* The app went to the background or came back; lost or gained input focus. */
@@ -3012,6 +3183,12 @@ MEGLER_API void megler_start_activity(const char *activity_class);
 enum { MEGLER_COMPILED = 0, MEGLER_COMPILED_ALREADY = 1, MEGLER_COMPILE_FAILED = 2, MEGLER_COMPILE_NONE = 3 };
 typedef void (MEGLER_CB *megler_compiled_fn)(void *user, int result, const char *said);
 MEGLER_API void megler_compile_ahead_only(megler_compiled_fn done, void *user);
+/*
+ * What such a compile leaves out, said before the app is started: what every app has, Google Play services' code, where no app's compile has made it yet -- for one of two that a
+ * shell has done at once: both would write the same files; and the look into memory at what it made, for the app's start -- where others are to follow, and no app is opened.
+ */
+enum { MEGLER_COMPILE_NOT_SHARED = 1, MEGLER_COMPILE_NOT_IN_MEMORY = 2 };
+MEGLER_API void megler_compile_leaves_out(unsigned what);
 /*
  * How far that compile is, in thousandths of its work, for who waits for it to be told: from 0 as it begins, as dex2oat's
  * threads go over the app's classes; never less than said before. -1 where nothing compiles: before, after, or where there is
@@ -3155,12 +3332,21 @@ MEGLER_API uint32_t megler_palette_tone(uint32_t seed_argb, int palette, int ton
  * ACTION_POWER_CONNECTED or ACTION_POWER_DISCONNECTED is sent when `plugged`
  * goes between 0 and not 0 -- on the app's main thread, and no more often
  * than those three change: calling this with what is already there sends
- * nothing. A change of the voltage or the temperature alone is not sent; the
- * app has it when it next asks.
+ * nothing. What is in the battery (remaining_mwh) is sent when it alone
+ * changes too, ten seconds after the last news at the earliest. A change of the
+ * voltage, the temperature or the rate alone is not sent; the app has it when
+ * it next asks.
  *
  * What is not in here is filled in: the scale is 100, the health good (while
  * there is a battery), the technology "Li-ion". A level outside 0..100 is
  * brought inside, a status outside 1..5 is "unknown".
+ *
+ * What the phone measures of it is in milliwatts and milliwatt-hours, as
+ * Windows has it (Windows.Devices.Power); Android's microamperes are made of
+ * the rate and the voltage, its microampere-hours of a cell's 3.8 V. What the
+ * phone does not measure an app is told it does not (BatteryManager's
+ * Integer.MIN_VALUE), never a zero: AccuBattery took one for a current it
+ * could not be calibrated by.
  */
 typedef struct megler_battery {
     int level;        /* 0..100 */
@@ -3169,6 +3355,11 @@ typedef struct megler_battery {
     int voltage_mv;   /* 0: the phone does not say (Windows does not) -- the app is given a plausible one for the level, 3.4 V empty to 4.2 V full */
     int temperature;  /* tenths of a degree Celsius; INT_MIN: the phone does not say -- then 25.0 */
     bool present;
+    bool rate_known;  /* the phone measures rate_mw */
+    int rate_mw;      /* what goes into the battery now; below zero, what it gives */
+    int remaining_mwh; /* what is in it now; 0: the phone does not say */
+    int full_mwh;     /* what it holds, fully charged, today; 0: the phone does not say */
+    int design_mwh;   /* what it held when it was new; 0: the phone does not say */
 } megler_battery;
 MEGLER_API void megler_set_battery(const megler_battery *now);
 

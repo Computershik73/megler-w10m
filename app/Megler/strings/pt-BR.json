@@ -118,6 +118,8 @@
   "tab.log": "Log",
   "tab.settings": "Configurações",
   "shell.cannotStart": "Não foi possível abrir o app",
+  "shell.cannotOpenFile": "Não foi possível abrir o arquivo",
+  "shell.cannotOpenFileWhy": "O Windows não tem um app para arquivos deste tipo ou não permite que os apps os abram.",
   "shell.notInLibrary": "{package} não está na biblioteca do Megler.",
   "shell.noSharedFolder": "O Megler não tem pasta compartilhada",
   "shell.phoneApp": "Um app do próprio telefone",
@@ -267,6 +269,10 @@
   "app.data.done": {
     "one": "{n} arquivo ({size}), {obbs} deles de expansão, está no armazenamento de {app} agora.",
     "other": "{n} arquivos ({size}), {obbs} deles de expansão, estão no armazenamento de {app} agora."
+  },
+  "app.data.private": {
+    "one": "{n} deles é privado do aplicativo (ajustes, bancos de dados) e será colocado no lugar na próxima vez que {app} iniciar.",
+    "other": "{n} deles são privados do aplicativo (ajustes, bancos de dados) e serão colocados no lugar na próxima vez que {app} iniciar."
   },
   "app.data.installed": "Dados instalados",
   "app.data.failed": "Não foi possível instalar os dados",
@@ -682,6 +688,7 @@
   "settings.thanks.a7ex": "TikTok Lite num Lumia 830, som e desenho mais rápidos e menos memória em telefones com 1 GB",
   "settings.thanks.pedro": "Megler no Xbox: a imagem, o login no Device Portal e a recuperação após a perda do dispositivo gráfico; som dos jogos sem falhas",
   "settings.thanks.airisu": "Megler em PCs ARM64, onde exceções de C++ o encerravam; janelas que abrem como foram deixadas, e janelas grandes",
+  "settings.thanks.vietsman": "Um controle em páginas da web, a lanterna, os arquivos privados de um aplicativo a partir de um ZIP e mais, encontrados em um BlackBerry Classic",
   "settings.thanks.starkka": "O runtime do próprio Android 9 (ART) no Megler: seu JIT e apps compilados antecipadamente",
   "settings.thanks.benli": "Um seletor de arquivos do Android para os apps e as imagens das páginas da web quando falta memória",
   "settings.thanks.testers": "Testadores",

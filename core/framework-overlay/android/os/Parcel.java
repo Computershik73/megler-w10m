@@ -101,9 +101,16 @@ public final class Parcel {
      * (mForReader), which keeps the descriptors in its turn, or for a reader of another class scope (mMoves) -- has the descriptors themselves.
      */
     private Object taken(Object o) {
-        if (o instanceof java.io.FileDescriptor && !mForReader && !mMoves) return ParcelFileDescriptor.meglerDuplicate((java.io.FileDescriptor) o);
+        if (o instanceof java.io.FileDescriptor && !mForReader && !mMoves) {
+            final java.io.FileDescriptor copy = ParcelFileDescriptor.meglerDuplicate((java.io.FileDescriptor) o);
+            if (copy != null) megler.Processes.claimDescriptor(megler.Fd.of(copy));
+            return copy;
+        }
         final List<ParcelFileDescriptor> its = mOwned == null ? null : mOwned.remove(o);
-        if (its != null && !mForReader) for (ParcelFileDescriptor d : its) d.meglerLetGo();
+        if (its != null && !mForReader) for (ParcelFileDescriptor d : its) {
+            if (!mMoves) megler.Processes.claimDescriptor(megler.Fd.of(d.getFileDescriptor()));
+            d.meglerLetGo();
+        }
         return o;
     }
     /** Megler: this parcel is an object of another's, which keeps its descriptors (megler.Flat). */
@@ -739,7 +746,7 @@ public final class Parcel {
     }
     public static class ReadWriteHelper {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.os.Parcel.ReadWriteHelper DEFAULT;
+        public static final android.os.Parcel.ReadWriteHelper DEFAULT = new ReadWriteHelper();
         public ReadWriteHelper() {}
         public java.lang.String readString16(android.os.Parcel p0) { return null; }
         public java.lang.String readString8(android.os.Parcel p0) { return null; }

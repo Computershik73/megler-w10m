@@ -1,0 +1,38 @@
+--- a/src/libANGLE/renderer/d3d/d3d11/ResourceManager11.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/ResourceManager11.cpp
+@@ -166,6 +166,10 @@
+     }
+ }
+ 
++// Megler: whom to ask for room where Direct3D had no memory for something of so many bytes: not 0 where
++// there is some now (angle_megler_set_no_room, below).
++int (*gNoRoom)(unsigned long long bytes) = nullptr;
++
+ HRESULT CreateResource(ID3D11Device *device,
+                        const D3D11_BLEND_DESC *desc,
+                        void * /*initData*/,
+@@ -552,6 +556,13 @@
+     }
+ 
+     HRESULT hr = CreateResource(device, desc, shadowInitData, &resource);
++    // Megler: asked for again as long as room is made for it, four times at most.
++    for (int again = 0; hr == E_OUTOFMEMORY && again < 4 && gNoRoom != nullptr &&
++                        gNoRoom(ComputeMemoryUsage(desc)) != 0;
++         again++)
++    {
++        hr = CreateResource(device, desc, shadowInitData, &resource);
++    }
+     ANGLE_TRY_HR(context, hr, kResourceTypeErrors[ResourceTypeIndex<T>()]);
+ 
+     if (!shadowInitData && mInitializeAllocations)
+@@ -722,3 +733,10 @@
+ 
+ ANGLE_RESOURCE_TYPE_OP(Instantitate, ANGLE_INSTANTIATE_OP)
+ }  // namespace rx
++
++// Megler: called on the thread that draws, with ANGLE's locks held.
++extern "C" __declspec(dllexport) void angle_megler_set_no_room(
++    int (*noRoom)(unsigned long long bytes))
++{
++    rx::gNoRoom = noRoom;
++}

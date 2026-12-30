@@ -1,402 +1,2359 @@
-// Overlay of core/framework/src/android/widget/Toolbar.java (tools/build-framework.sh).
-// It differs in getNavigationView, Android's hidden method, which gives the navigation button as Android's does, not null.
-//
-// Why. Android's own Settings (AOSP 9, which Megler's package carries) makes its search bar's navigation button
-// unclickable and without a ripple, so that the whole bar is the one thing to tap (SettingsActivity.onCreate:
-// "toolbar.getNavigationView().setClickable(false)"); with null it ended at its start. And in the navigation button, which is
-// there only once it has an icon, as Android's (its toolbars name a description for it in XML, and showed an empty button
-// before the title). And in the title's colour, the theme's textColorPrimary: a colour file is read from the value the theme
-// gives (Resources.loadColorStateList), not asked for by its number -- Android 9's btn_colored_borderless_text_material,
-// which Android's Settings' bars name, has the number of one of Android 12's system colours, which Resources gives when an
-// app's code asks by number, and their titles were white on light bars. And in onTouchEvent, as Android's: a toolbar eats every
-// touch, but one made clickable gets its click -- the original ate them all, and Android's Settings' search bar, whose
-// toolbar's click starts the search (SearchFeatureProvider.initSearchToolbar), did nothing when tapped. And in its menu: a
-// change of the items is on the bar by itself (MenuImpl.meglerOnChange), and the buttons stay where only what they say has
-// changed; an item's own listener is asked before the toolbar's, and an item with a menu of its own opens it. An app that hid
-// an item, or gave it another icon, once the bar was there saw no difference. An item's icon comes tinted (MenuImpl).
-// Everything else is the original's.
+/*
+ * Copyright (C) 2014 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package android.widget;
 
+import android.app.ActionBar;
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.content.res.TypedArray;
-import android.graphics.Canvas;
-import android.graphics.Paint;
 import android.graphics.drawable.Drawable;
+import android.os.Build;
+import android.os.Parcel;
+import android.os.Parcelable;
+import android.text.Layout;
+import android.text.TextUtils;
 import android.util.AttributeSet;
-import android.util.TypedValue;
-import android.view.*;
+import android.view.CollapsibleActionView;
+import android.view.ContextThemeWrapper;
+import android.view.Gravity;
+import android.view.Menu;
+import android.view.MenuInflater;
+import android.view.MenuItem;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
+
+
 import java.util.ArrayList;
+import java.util.List;
 
 /**
- * An app bar: navigation button, logo, title and subtitle, the app's own children, then the menu's action items and an overflow
- * button whose popup lists the rest.
+ * A standard toolbar for use within application content.
+ *
+ * <p>A Toolbar is a generalization of {@link android.app.ActionBar action bars} for use
+ * within application layouts. While an action bar is traditionally part of an
+ * {@link android.app.Activity Activity's} opaque window decor controlled by the framework,
+ * a Toolbar may be placed at any arbitrary level of nesting within a view hierarchy.
+ * An application may choose to designate a Toolbar as the action bar for an Activity
+ * using the {@link android.app.Activity#setActionBar(Toolbar) setActionBar()} method.</p>
+ *
+ * <p>Toolbar supports a more focused feature set than ActionBar. From start to end, a toolbar
+ * may contain a combination of the following optional elements:
+ *
+ * <ul>
+ *     <li><em>A navigation button.</em> This may be an Up arrow, navigation menu toggle, close,
+ *     collapse, done or another glyph of the app's choosing. This button should always be used
+ *     to access other navigational destinations within the container of the Toolbar and
+ *     its signified content or otherwise leave the current context signified by the Toolbar.
+ *     The navigation button is vertically aligned within the Toolbar's
+ *     {@link android.R.styleable#View_minHeight minimum height}, if set.</li>
+ *     <li><em>A branded logo image.</em> This may extend to the height of the bar and can be
+ *     arbitrarily wide.</li>
+ *     <li><em>A title and subtitle.</em> The title should be a signpost for the Toolbar's current
+ *     position in the navigation hierarchy and the content contained there. The subtitle,
+ *     if present should indicate any extended information about the current content.
+ *     If an app uses a logo image it should strongly consider omitting a title and subtitle.</li>
+ *     <li><em>One or more custom views.</em> The application may add arbitrary child views
+ *     to the Toolbar. They will appear at this position within the layout. If a child view's
+ *     {@link LayoutParams} indicates a {@link Gravity} value of
+ *     {@link Gravity#CENTER_HORIZONTAL CENTER_HORIZONTAL} the view will attempt to center
+ *     within the available space remaining in the Toolbar after all other elements have been
+ *     measured.</li>
+ *     <li><em>An {@link ActionMenuView action menu}.</em> The menu of actions will pin to the
+ *     end of the Toolbar offering a few
+ *     <a href="http://developer.android.com/design/patterns/actionbar.html#ActionButtons">
+ *     frequent, important or typical</a> actions along with an optional overflow menu for
+ *     additional actions. Action buttons are vertically aligned within the Toolbar's
+ *     {@link android.R.styleable#View_minHeight minimum height}, if set.</li>
+ * </ul>
+ * </p>
+ *
+ * <p>In modern Android UIs developers should lean more on a visually distinct color scheme for
+ * toolbars than on their application icon. The use of application icon plus title as a standard
+ * layout is discouraged on API 21 devices and newer.</p>
+ *
+ * @attr ref android.R.styleable#Toolbar_buttonGravity
+ * @attr ref android.R.styleable#Toolbar_collapseContentDescription
+ * @attr ref android.R.styleable#Toolbar_collapseIcon
+ * @attr ref android.R.styleable#Toolbar_contentInsetEnd
+ * @attr ref android.R.styleable#Toolbar_contentInsetLeft
+ * @attr ref android.R.styleable#Toolbar_contentInsetRight
+ * @attr ref android.R.styleable#Toolbar_contentInsetStart
+ * @attr ref android.R.styleable#Toolbar_contentInsetStartWithNavigation
+ * @attr ref android.R.styleable#Toolbar_contentInsetEndWithActions
+ * @attr ref android.R.styleable#Toolbar_gravity
+ * @attr ref android.R.styleable#Toolbar_logo
+ * @attr ref android.R.styleable#Toolbar_logoDescription
+ * @attr ref android.R.styleable#Toolbar_maxButtonHeight
+ * @attr ref android.R.styleable#Toolbar_navigationContentDescription
+ * @attr ref android.R.styleable#Toolbar_navigationIcon
+ * @attr ref android.R.styleable#Toolbar_popupTheme
+ * @attr ref android.R.styleable#Toolbar_subtitle
+ * @attr ref android.R.styleable#Toolbar_subtitleTextAppearance
+ * @attr ref android.R.styleable#Toolbar_subtitleTextColor
+ * @attr ref android.R.styleable#Toolbar_title
+ * @attr ref android.R.styleable#Toolbar_titleMargin
+ * @attr ref android.R.styleable#Toolbar_titleMarginBottom
+ * @attr ref android.R.styleable#Toolbar_titleMarginEnd
+ * @attr ref android.R.styleable#Toolbar_titleMarginStart
+ * @attr ref android.R.styleable#Toolbar_titleMarginTop
+ * @attr ref android.R.styleable#Toolbar_titleTextAppearance
+ * @attr ref android.R.styleable#Toolbar_titleTextColor
  */
 public class Toolbar extends ViewGroup {
-    public interface OnMenuItemClickListener { boolean onMenuItemClick(MenuItem item); }
-    public static class LayoutParams extends android.app.ActionBar.LayoutParams {
-        public LayoutParams(Context c, AttributeSet a) { super(c, a); }
-        public LayoutParams(int w, int h) { super(w, h); gravity = Gravity.CENTER_VERTICAL | Gravity.START; }
-        public LayoutParams(int w, int h, int g) { super(w, h); gravity = g; }
-        public LayoutParams(int g) { this(WRAP_CONTENT, MATCH_PARENT, g); }
-        public LayoutParams(LayoutParams s) { super(s); }
-        public LayoutParams(android.app.ActionBar.LayoutParams s) { super(s); }
-        public LayoutParams(ViewGroup.MarginLayoutParams s) { super(s); }
-        public LayoutParams(ViewGroup.LayoutParams s) { super(s); }
-    }
-    private ImageButton mNavButton;
+    /* Megler: Android 14's, but for its menu, which is megler.MenuImpl shown by this framework's own ActionMenuView. */
+    private static final String TAG = "Toolbar";
+
+    private ActionMenuView mMenuView;
+    private TextView mTitleTextView;
+    private TextView mSubtitleTextView;
+    private ImageButton mNavButtonView;
     private ImageView mLogoView;
-    private TextView mTitleTextView, mSubtitleTextView;
-    private CharSequence mTitleText, mSubtitleText;
-    private int mTitleTextColor = 0, mSubtitleTextColor = 0, mTitleAppearance, mSubtitleAppearance, mContentInsetStart, mContentInsetEnd, mTitleMargin;
-    private boolean mTitleColorSet, mSubtitleColorSet;
-    private final LinearLayout mMenuView;
-    private ImageButton mOverflow;
-    private megler.MenuImpl mMenu;
-    private OnMenuItemClickListener mOnMenuItemClickListener;
-    private Drawable mOverflowIcon;
+
+    private Drawable mCollapseIcon;
+    private CharSequence mCollapseDescription;
+    private ImageButton mCollapseButtonView;
+    View mExpandedActionView;
+
+    /** Context against which to inflate popup menus. */
+    private Context mPopupContext;
+
+    /** Theme resource against which to inflate popup menus. */
     private int mPopupTheme;
-    private final ArrayList<View> mTemp = new ArrayList<>();
-    private final float mD;
-    public Toolbar(Context c) { this(c, null); }
-    public Toolbar(Context c, AttributeSet a) { this(c, a, android.R.attr.toolbarStyle); }
-    public Toolbar(Context c, AttributeSet a, int s) { this(c, a, s, 0); }
-    public Toolbar(Context c, AttributeSet attrs, int s, int r) {
-        super(c, attrs, s, r);
-        mD = c.getResources().getDisplayMetrics().density;
-        TypedArray a = c.obtainStyledAttributes(attrs, megler.S.Toolbar, s, r);
-        mTitleAppearance = a.getResourceId(megler.S.Toolbar_titleTextAppearance, 0);
-        mSubtitleAppearance = a.getResourceId(megler.S.Toolbar_subtitleTextAppearance, 0);
-        mContentInsetStart = a.getDimensionPixelOffset(megler.S.Toolbar_contentInsetStart, (int) (16 * mD));
-        mContentInsetEnd = a.getDimensionPixelOffset(megler.S.Toolbar_contentInsetEnd, 0);
-        mTitleMargin = a.getDimensionPixelOffset(megler.S.Toolbar_titleMargin, 0);
-        mPopupTheme = a.getResourceId(megler.S.Toolbar_popupTheme, 0);
-        CharSequence title = a.getText(megler.S.Toolbar_title);
-        CharSequence subtitle = a.getText(megler.S.Toolbar_subtitle);
-        if (a.hasValue(megler.S.Toolbar_titleTextColor)) { mTitleTextColor = a.getColor(megler.S.Toolbar_titleTextColor, 0xFFFFFFFF); mTitleColorSet = true; }
-        if (a.hasValue(megler.S.Toolbar_subtitleTextColor)) { mSubtitleTextColor = a.getColor(megler.S.Toolbar_subtitleTextColor, 0xFFFFFFFF); mSubtitleColorSet = true; }
-        Drawable nav = null, logo = null;
-        try { nav = a.getDrawable(megler.S.Toolbar_navigationIcon); } catch (RuntimeException e) {}
-        try { logo = a.getDrawable(megler.S.Toolbar_logo); } catch (RuntimeException e) {}
-        CharSequence navDesc = a.getText(megler.S.Toolbar_navigationContentDescription);
-        a.recycle();
-        mMenuView = new LinearLayout(c);
-        mMenuView.setOrientation(LinearLayout.HORIZONTAL);
-        mMenuView.setGravity(Gravity.CENTER_VERTICAL);
-        addSystemView(mMenuView);
-        if (title != null && title.length() > 0) setTitle(title);
-        if (subtitle != null && subtitle.length() > 0) setSubtitle(subtitle);
-        if (nav != null) setNavigationIcon(nav);
-        if (navDesc != null) setNavigationContentDescription(navDesc);
-        if (logo != null) setLogo(logo);
-        if (getMinimumHeight() == 0) setMinimumHeight(actionBarSize());
-    }
-    private int actionBarSize() { TypedValue v = new TypedValue(); return getContext().getTheme().resolveAttribute(android.R.attr.actionBarSize, v, true) ? TypedValue.complexToDimensionPixelSize(v.data, getResources().getDisplayMetrics()) : (int) (56 * mD); }
-    private void addSystemView(View v) { LayoutParams lp = new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT); lp.gravity = Gravity.CENTER_VERTICAL; v.setTag(megler.IR.id.action_bar, "system"); addView(v, lp); }
-    private boolean isSystem(View v) { return "system".equals(v.getTag(megler.IR.id.action_bar)); }
-    private int foreground() {
-        TypedValue v = new TypedValue();
-        if (getContext().getTheme().resolveAttribute(android.R.attr.textColorPrimary, v, true)) {
-            if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT && v.type <= TypedValue.TYPE_LAST_COLOR_INT) return v.data;
-            // (the colour state list of the theme's value itself: by its number alone a platform colour of Android 12's would be
-            // given in its stead, android.content.res.Resources, and Android's Settings' titles were white on their light bars)
-            if (v.resourceId != 0) { try { return getResources().loadColorStateList(v, v.resourceId, getContext().getTheme()).getDefaultColor(); } catch (Exception e) {} }
+
+    private int mTitleTextAppearance;
+    private int mSubtitleTextAppearance;
+    private int mNavButtonStyle;
+
+    private int mButtonGravity;
+
+    private int mMaxButtonHeight;
+
+    private int mTitleMarginStart;
+    private int mTitleMarginEnd;
+    private int mTitleMarginTop;
+    private int mTitleMarginBottom;
+
+    private RtlSpacingHelper mContentInsets;
+    private int mContentInsetStartWithNavigation;
+    private int mContentInsetEndWithActions;
+
+    private int mGravity = Gravity.START | Gravity.CENTER_VERTICAL;
+
+    private CharSequence mTitleText;
+    private CharSequence mSubtitleText;
+
+    private int mTitleTextColor;
+    private int mSubtitleTextColor;
+
+    private boolean mEatingTouch;
+
+    // Clear me after use.
+    private final ArrayList<View> mTempViews = new ArrayList<View>();
+
+    // Used to hold views that will be removed while we have an expanded action view.
+    private final ArrayList<View> mHiddenViews = new ArrayList<>();
+
+    private final int[] mTempMargins = new int[2];
+
+    private OnMenuItemClickListener mOnMenuItemClickListener;
+
+    private final ActionMenuView.OnMenuItemClickListener mMenuViewItemClickListener =
+            new ActionMenuView.OnMenuItemClickListener() {
+                @Override
+                public boolean onMenuItemClick(MenuItem item) {
+                    if (mOnMenuItemClickListener != null) {
+                        return mOnMenuItemClickListener.onMenuItemClick(item);
+                    }
+                    return false;
+                }
+            };
+
+    private Expanded mExpandedMenuPresenter;
+
+    /* (Toolbar's of R.styleable: gravity, title, logo, subtitle, titleTextAppearance, subtitleTextAppearance, contentInsetStart, contentInsetEnd, contentInsetLeft,
+       contentInsetRight, popupTheme, navigationIcon, navigationContentDescription, collapseContentDescription, titleTextColor, subtitleTextColor, logoDescription,
+       titleMargin, titleMarginStart, titleMarginEnd, titleMarginTop, titleMarginBottom, maxButtonHeight, buttonGravity, collapseIcon, contentInsetStartWithNavigation,
+       contentInsetEndWithActions, navigationButtonStyle.) */
+    private static final int[] STYLE = { 0x010100af, 0x010101e1, 0x010102be, 0x010102d1, 0x0101042e, 0x0101042f, 0x01010453, 0x01010454, 0x01010455, 0x01010456, 0x010104a9, 0x010104c0,
+        0x010104c1, 0x010104d0, 0x010104e3, 0x010104e4, 0x010104e9, 0x010104f8, 0x010104f9, 0x010104fa, 0x010104fb, 0x010104fc, 0x010104fd, 0x010104fe, 0x010104ff, 0x01010522, 0x01010523,
+        0x01110073 };
+
+    private boolean mCollapsible;
+
+    private final Runnable mShowOverflowMenuRunnable = new Runnable() {
+        @Override public void run() {
+            showOverflowMenu();
         }
-        Drawable bg = getBackground();
-        if (bg instanceof android.graphics.drawable.ColorDrawable) return android.graphics.Color.luminance(((android.graphics.drawable.ColorDrawable) bg).getColor()) > 0.5f ? 0xDE000000 : 0xFFFFFFFF;
-        return 0xDE000000;
+    };
+
+    public Toolbar(Context context) {
+        this(context, null);
     }
-    public void setPopupTheme(int r) { mPopupTheme = r; } public int getPopupTheme() { return mPopupTheme; }
-    public void setTitleMargin(int s, int t, int e, int b) { mTitleMargin = s; requestLayout(); }
-    public int getTitleMarginStart() { return mTitleMargin; } public void setTitleMarginStart(int m) { mTitleMargin = m; requestLayout(); }
-    public int getTitleMarginTop() { return 0; } public void setTitleMarginTop(int m) {} public int getTitleMarginEnd() { return mTitleMargin; } public void setTitleMarginEnd(int m) {} public int getTitleMarginBottom() { return 0; } public void setTitleMarginBottom(int m) {}
-    public void setLogo(int r) { setLogo(getContext().getDrawable(r)); }
-    public void setLogo(Drawable d) {
-        if (d != null) { if (mLogoView == null) { mLogoView = new ImageView(getContext()); mLogoView.setScaleType(ImageView.ScaleType.CENTER_INSIDE); addSystemView(mLogoView); } mLogoView.setImageDrawable(d); mLogoView.setVisibility(VISIBLE); }
-        else if (mLogoView != null) mLogoView.setVisibility(GONE);
+
+    public Toolbar(Context context, AttributeSet attrs) {
+        this(context, attrs, android.R.attr.toolbarStyle);
     }
-    public Drawable getLogo() { return mLogoView != null ? mLogoView.getDrawable() : null; }
-    public void setLogoDescription(int r) {} public void setLogoDescription(CharSequence d) {} public CharSequence getLogoDescription() { return null; }
-    public CharSequence getTitle() { return mTitleText; }
-    public void setTitle(int r) { setTitle(getContext().getText(r)); }
-    public void setTitle(CharSequence t) {
-        if (t != null && t.length() > 0) {
-            if (mTitleTextView == null) {
-                mTitleTextView = new TextView(getContext());
-                mTitleTextView.setSingleLine(); mTitleTextView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                if (mTitleAppearance != 0) mTitleTextView.setTextAppearance(mTitleAppearance);
-                else { mTitleTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20); mTitleTextView.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)); }
-                mTitleTextView.setTextColor(mTitleColorSet ? mTitleTextColor : foreground());
-                addSystemView(mTitleTextView);
+
+    public Toolbar(Context context, AttributeSet attrs, int defStyleAttr) {
+        this(context, attrs, defStyleAttr, 0);
+    }
+
+    public Toolbar(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+        super(context, attrs, defStyleAttr, defStyleRes);
+
+        final TypedArray a = context.obtainStyledAttributes(attrs, STYLE,
+                defStyleAttr, defStyleRes);
+
+        mTitleTextAppearance = a.getResourceId(4 /* titleTextAppearance */, 0);
+        mSubtitleTextAppearance = a.getResourceId(5 /* subtitleTextAppearance */, 0);
+        mNavButtonStyle = a.getResourceId(27 /* navigationButtonStyle */, 0);
+        mGravity = a.getInteger(0 /* gravity */, mGravity);
+        mButtonGravity = a.getInteger(23 /* buttonGravity */, Gravity.TOP);
+        mTitleMarginStart = mTitleMarginEnd = mTitleMarginTop = mTitleMarginBottom =
+                a.getDimensionPixelOffset(17 /* titleMargin */, 0);
+
+        final int marginStart = a.getDimensionPixelOffset(18 /* titleMarginStart */, -1);
+        if (marginStart >= 0) {
+            mTitleMarginStart = marginStart;
+        }
+
+        final int marginEnd = a.getDimensionPixelOffset(19 /* titleMarginEnd */, -1);
+        if (marginEnd >= 0) {
+            mTitleMarginEnd = marginEnd;
+        }
+
+        final int marginTop = a.getDimensionPixelOffset(20 /* titleMarginTop */, -1);
+        if (marginTop >= 0) {
+            mTitleMarginTop = marginTop;
+        }
+
+        final int marginBottom = a.getDimensionPixelOffset(21 /* titleMarginBottom */,
+                -1);
+        if (marginBottom >= 0) {
+            mTitleMarginBottom = marginBottom;
+        }
+
+        mMaxButtonHeight = a.getDimensionPixelSize(22 /* maxButtonHeight */, -1);
+
+        final int contentInsetStart =
+                a.getDimensionPixelOffset(6 /* contentInsetStart */,
+                        RtlSpacingHelper.UNDEFINED);
+        final int contentInsetEnd =
+                a.getDimensionPixelOffset(7 /* contentInsetEnd */,
+                        RtlSpacingHelper.UNDEFINED);
+        final int contentInsetLeft =
+                a.getDimensionPixelSize(8 /* contentInsetLeft */, 0);
+        final int contentInsetRight =
+                a.getDimensionPixelSize(9 /* contentInsetRight */, 0);
+
+        ensureContentInsets();
+        mContentInsets.setAbsolute(contentInsetLeft, contentInsetRight);
+
+        if (contentInsetStart != RtlSpacingHelper.UNDEFINED ||
+                contentInsetEnd != RtlSpacingHelper.UNDEFINED) {
+            mContentInsets.setRelative(contentInsetStart, contentInsetEnd);
+        }
+
+        mContentInsetStartWithNavigation = a.getDimensionPixelOffset(
+                25 /* contentInsetStartWithNavigation */, RtlSpacingHelper.UNDEFINED);
+        mContentInsetEndWithActions = a.getDimensionPixelOffset(
+                26 /* contentInsetEndWithActions */, RtlSpacingHelper.UNDEFINED);
+
+        mCollapseIcon = a.getDrawable(24 /* collapseIcon */);
+        mCollapseDescription = a.getText(13 /* collapseContentDescription */);
+
+        final CharSequence title = a.getText(1 /* title */);
+        if (!TextUtils.isEmpty(title)) {
+            setTitle(title);
+        }
+
+        final CharSequence subtitle = a.getText(3 /* subtitle */);
+        if (!TextUtils.isEmpty(subtitle)) {
+            setSubtitle(subtitle);
+        }
+
+        // Set the default context, since setPopupTheme() may be a no-op.
+        mPopupContext = mContext;
+        setPopupTheme(a.getResourceId(10 /* popupTheme */, 0));
+
+        final Drawable navIcon = a.getDrawable(11 /* navigationIcon */);
+        if (navIcon != null) {
+            setNavigationIcon(navIcon);
+        }
+
+        final CharSequence navDesc = a.getText(
+                12 /* navigationContentDescription */);
+        if (!TextUtils.isEmpty(navDesc)) {
+            setNavigationContentDescription(navDesc);
+        }
+
+        final Drawable logo = a.getDrawable(2 /* logo */);
+        if (logo != null) {
+            setLogo(logo);
+        }
+
+        final CharSequence logoDesc = a.getText(16 /* logoDescription */);
+        if (!TextUtils.isEmpty(logoDesc)) {
+            setLogoDescription(logoDesc);
+        }
+
+        if (a.hasValue(14 /* titleTextColor */)) {
+            setTitleTextColor(a.getColor(14 /* titleTextColor */, 0xffffffff));
+        }
+
+        if (a.hasValue(15 /* subtitleTextColor */)) {
+            setSubtitleTextColor(a.getColor(15 /* subtitleTextColor */, 0xffffffff));
+        }
+        a.recycle();
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+
+        // If the container is a cluster, unmark itself as a cluster to avoid having nested
+        // clusters.
+        ViewParent parent = getParent();
+        while (parent != null && parent instanceof ViewGroup) {
+            final ViewGroup vgParent = (ViewGroup) parent;
+            if (vgParent.isKeyboardNavigationCluster()) {
+                setKeyboardNavigationCluster(false);
+                if (vgParent.getTouchscreenBlocksFocus()) {
+                    setTouchscreenBlocksFocus(false);
+                }
+                break;
             }
-            mTitleTextView.setVisibility(VISIBLE);
-        } else if (mTitleTextView != null) mTitleTextView.setVisibility(GONE);
-        if (mTitleTextView != null) mTitleTextView.setText(t);
-        mTitleText = t;
+            parent = vgParent.getParent();
+        }
     }
-    public CharSequence getSubtitle() { return mSubtitleText; }
-    public void setSubtitle(int r) { setSubtitle(getContext().getText(r)); }
-    public void setSubtitle(CharSequence t) {
-        if (t != null && t.length() > 0) {
-            if (mSubtitleTextView == null) {
-                mSubtitleTextView = new TextView(getContext());
-                mSubtitleTextView.setSingleLine(); mSubtitleTextView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                if (mSubtitleAppearance != 0) mSubtitleTextView.setTextAppearance(mSubtitleAppearance); else mSubtitleTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-                int fg = foreground();
-                mSubtitleTextView.setTextColor(mSubtitleColorSet ? mSubtitleTextColor : (fg & 0x00FFFFFF) | 0xB3000000);
-                addSystemView(mSubtitleTextView);
+
+    /**
+     * Specifies the theme to use when inflating popup menus. By default, uses
+     * the same theme as the toolbar itself.
+     *
+     * @param resId theme used to inflate popup menus
+     * @see #getPopupTheme()
+     */
+    public void setPopupTheme(int resId) {
+        if (mPopupTheme != resId) {
+            mPopupTheme = resId;
+            if (resId == 0) {
+                mPopupContext = mContext;
+            } else {
+                mPopupContext = new ContextThemeWrapper(mContext, resId);
             }
-            mSubtitleTextView.setVisibility(VISIBLE);
-        } else if (mSubtitleTextView != null) mSubtitleTextView.setVisibility(GONE);
-        if (mSubtitleTextView != null) mSubtitleTextView.setText(t);
-        mSubtitleText = t;
+        }
     }
-    public void setTitleTextAppearance(Context c, int r) { mTitleAppearance = r; if (mTitleTextView != null) mTitleTextView.setTextAppearance(r); }
-    public void setSubtitleTextAppearance(Context c, int r) { mSubtitleAppearance = r; if (mSubtitleTextView != null) mSubtitleTextView.setTextAppearance(r); }
-    public void setTitleTextColor(int c) { mTitleTextColor = c; mTitleColorSet = true; if (mTitleTextView != null) mTitleTextView.setTextColor(c); }
-    /** Megler: the title's color, for icons drawn to match it (the decor action bar's up arrow). */
-    public int getTitleTextColorMegler() { return mTitleColorSet ? mTitleTextColor : foreground(); }
-    public void setTitleTextColor(ColorStateList c) { setTitleTextColor(c.getDefaultColor()); }
-    public void setSubtitleTextColor(int c) { mSubtitleTextColor = c; mSubtitleColorSet = true; if (mSubtitleTextView != null) mSubtitleTextView.setTextColor(c); }
-    public void setSubtitleTextColor(ColorStateList c) { setSubtitleTextColor(c.getDefaultColor()); }
-    public CharSequence getNavigationContentDescription() { return mNavButton != null ? mNavButton.getContentDescription() : null; }
-    public void setNavigationContentDescription(int r) { setNavigationContentDescription(r != 0 ? getContext().getText(r) : null); }
-    public void setNavigationContentDescription(CharSequence d) { ensureNavButton(); mNavButton.setContentDescription(d); }
-    public void setNavigationIcon(int r) { setNavigationIcon(getContext().getDrawable(r)); }
-    public void setNavigationIcon(Drawable d) {
-        if (d != null) { ensureNavButton(); mNavButton.setVisibility(VISIBLE); }
-        else if (mNavButton != null) mNavButton.setVisibility(GONE);
-        if (mNavButton != null) mNavButton.setImageDrawable(d);
+
+    /**
+     * @return resource identifier of the theme used to inflate popup menus, or
+     *         0 if menus are inflated against the toolbar theme
+     * @see #setPopupTheme(int)
+     */
+    public int getPopupTheme() {
+        return mPopupTheme;
     }
-    public Drawable getNavigationIcon() { return mNavButton != null ? mNavButton.getDrawable() : null; }
-    public void setNavigationOnClickListener(OnClickListener l) { ensureNavButton(); mNavButton.setOnClickListener(l); }
-    public View getNavigationViewMegler() { return mNavButton; }
-    /** Android's hidden one, the same button (Settings' search bar takes its clicks and ripple away). */
-    public View getNavigationView() { return mNavButton; }
-    private ImageButton iconButton() {
-        ImageButton b = new ImageButton(getContext(), null, 0);
-        b.setScaleType(ImageView.ScaleType.CENTER);
-        TypedValue v = new TypedValue();
-        b.setBackground(null);
-        try { if (getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, v, true) && v.resourceId != 0) b.setBackground(getContext().getDrawable(v.resourceId)); } catch (RuntimeException e) {}
-        b.setMinimumWidth((int) (48 * mD)); b.setMinimumHeight((int) (48 * mD));
-        b.setColorFilter(foreground(), android.graphics.PorterDuff.Mode.SRC_IN);
-        return b;
+
+    /**
+     * Sets the title margin.
+     *
+     * @param start the starting title margin in pixels
+     * @param top the top title margin in pixels
+     * @param end the ending title margin in pixels
+     * @param bottom the bottom title margin in pixels
+     * @see #getTitleMarginStart()
+     * @see #getTitleMarginTop()
+     * @see #getTitleMarginEnd()
+     * @see #getTitleMarginBottom()
+     * @attr ref android.R.styleable#Toolbar_titleMargin
+     */
+    public void setTitleMargin(int start, int top, int end, int bottom) {
+        mTitleMarginStart = start;
+        mTitleMarginTop = top;
+        mTitleMarginEnd = end;
+        mTitleMarginBottom = bottom;
+
+        requestLayout();
     }
-    /* (Shown once it has an icon, as Android's Toolbar puts its navigation button in only then: a content description or a click
-       listener alone left an empty button before the title -- Android's Settings' toolbars name their description in XML.) */
-    private void ensureNavButton() { if (mNavButton == null) { mNavButton = iconButton(); mNavButton.clearColorFilter(); mNavButton.setVisibility(GONE); addSystemView(mNavButton); } }
-    public Menu getMenu() { if (mMenu == null) { mMenu = new megler.MenuImpl(getContext()).meglerHolder(this::onItem, this::picked); mMenu.meglerOnChange(this::menuChanged); } return mMenu; }
-    /* A change of the menu's items is on the bar with the main thread's next turn, however many there were. */
-    private boolean mMenuPosted;
-    private void menuChanged() { if (!mMenuPosted) { mMenuPosted = true; post(() -> { mMenuPosted = false; meglerMenuChanged(); }); } }
-    public void setOverflowIcon(Drawable d) { mOverflowIcon = d; if (mOverflow != null) mOverflow.setImageDrawable(d); }
-    public Drawable getOverflowIcon() { return mOverflowIcon; }
-    public void inflateMenu(int r) { new MenuInflater(getContext()).inflate(r, getMenu()); meglerMenuChanged(); }
-    public void setOnMenuItemClickListener(OnMenuItemClickListener l) { mOnMenuItemClickListener = l; }
-    public boolean showOverflowMenu() { if (mMenu == null) return false; showOverflow(); return true; }
-    public boolean isOverflowMenuShowing() { return mOverflowPopup != null && mOverflowPopup.isShowing(); }
-    public boolean hideOverflowMenu() { if (mOverflowPopup != null) mOverflowPopup.dismiss(); return true; }
-    public void dismissPopupMenus() { hideOverflowMenu(); }
-    public boolean hasExpandedActionView() { return false; }
-    public void collapseActionView() {}
-    public void setContentInsetsRelative(int s, int e) { mContentInsetStart = s; mContentInsetEnd = e; requestLayout(); }
-    public int getContentInsetStart() { return mContentInsetStart; } public int getContentInsetEnd() { return mContentInsetEnd; }
-    public void setContentInsetsAbsolute(int l, int r) { setContentInsetsRelative(l, r); }
-    public int getContentInsetLeft() { return mContentInsetStart; } public int getContentInsetRight() { return mContentInsetEnd; }
-    public int getContentInsetStartWithNavigation() { return mContentInsetStart; } public void setContentInsetStartWithNavigation(int i) {}
-    public int getContentInsetEndWithActions() { return mContentInsetEnd; } public void setContentInsetEndWithActions(int i) {}
-    public int getCurrentContentInsetStart() { return mContentInsetStart; } public int getCurrentContentInsetEnd() { return mContentInsetEnd; }
-    public int getCurrentContentInsetLeft() { return mContentInsetStart; } public int getCurrentContentInsetRight() { return mContentInsetEnd; }
-    private PopupMenu.Shown mOverflowPopup;
-    /* An item was picked, by a finger or by the app: the open list goes, or the item's own menu comes in its place, else by its button. */
-    private void picked(MenuItem it) {
-        if (isOverflowMenuShowing()) { mOverflowPopup.picked(it); return; }
-        if (it == null || !it.hasSubMenu()) return;
-        final int at = mShown.indexOf(it);
-        mOverflowPopup = PopupMenu.showMenu(popupContext(), at >= 0 ? mMenuView.getChildAt(at) : mOverflow != null ? mOverflow : this, (megler.MenuImpl) it.getSubMenu(), Gravity.END, this::onItem, null);
+
+    /**
+     * @return the starting title margin in pixels
+     * @see #setTitleMarginStart(int)
+     * @attr ref android.R.styleable#Toolbar_titleMarginStart
+     */
+    public int getTitleMarginStart() {
+        return mTitleMarginStart;
     }
-    private boolean onItem(MenuItem it) {
-        if (mOnMenuItemClickListener != null && mOnMenuItemClickListener.onMenuItemClick(it)) return true;
+
+    /**
+     * Sets the starting title margin in pixels.
+     *
+     * @param margin the starting title margin in pixels
+     * @see #getTitleMarginStart()
+     * @attr ref android.R.styleable#Toolbar_titleMarginStart
+     */
+    public void setTitleMarginStart(int margin) {
+        mTitleMarginStart = margin;
+
+        requestLayout();
+    }
+
+    /**
+     * @return the top title margin in pixels
+     * @see #setTitleMarginTop(int)
+     * @attr ref android.R.styleable#Toolbar_titleMarginTop
+     */
+    public int getTitleMarginTop() {
+        return mTitleMarginTop;
+    }
+
+    /**
+     * Sets the top title margin in pixels.
+     *
+     * @param margin the top title margin in pixels
+     * @see #getTitleMarginTop()
+     * @attr ref android.R.styleable#Toolbar_titleMarginTop
+     */
+    public void setTitleMarginTop(int margin) {
+        mTitleMarginTop = margin;
+
+        requestLayout();
+    }
+
+    /**
+     * @return the ending title margin in pixels
+     * @see #setTitleMarginEnd(int)
+     * @attr ref android.R.styleable#Toolbar_titleMarginEnd
+     */
+    public int getTitleMarginEnd() {
+        return mTitleMarginEnd;
+    }
+
+    /**
+     * Sets the ending title margin in pixels.
+     *
+     * @param margin the ending title margin in pixels
+     * @see #getTitleMarginEnd()
+     * @attr ref android.R.styleable#Toolbar_titleMarginEnd
+     */
+    public void setTitleMarginEnd(int margin) {
+        mTitleMarginEnd = margin;
+
+        requestLayout();
+    }
+
+    /**
+     * @return the bottom title margin in pixels
+     * @see #setTitleMarginBottom(int)
+     * @attr ref android.R.styleable#Toolbar_titleMarginBottom
+     */
+    public int getTitleMarginBottom() {
+        return mTitleMarginBottom;
+    }
+
+    /**
+     * Sets the bottom title margin in pixels.
+     *
+     * @param margin the bottom title margin in pixels
+     * @see #getTitleMarginBottom()
+     * @attr ref android.R.styleable#Toolbar_titleMarginBottom
+     */
+    public void setTitleMarginBottom(int margin) {
+        mTitleMarginBottom = margin;
+        requestLayout();
+    }
+
+    @Override
+    public void onRtlPropertiesChanged(int layoutDirection) {
+        super.onRtlPropertiesChanged(layoutDirection);
+        ensureContentInsets();
+        mContentInsets.setDirection(layoutDirection == LAYOUT_DIRECTION_RTL);
+    }
+
+    /**
+     * Set a logo drawable from a resource id.
+     *
+     * <p>This drawable should generally take the place of title text. The logo cannot be
+     * clicked. Apps using a logo should also supply a description using
+     * {@link #setLogoDescription(int)}.</p>
+     *
+     * @param resId ID of a drawable resource
+     */
+    public void setLogo(int resId) {
+        setLogo(getContext().getDrawable(resId));
+    }
+
+    /** @hide */
+    public boolean canShowOverflowMenu() {
+        return getVisibility() == VISIBLE && mMenuView != null && mMenuView.isOverflowReserved();
+    }
+
+    /**
+     * Check whether the overflow menu is currently showing. This may not reflect
+     * a pending show operation in progress.
+     *
+     * @return true if the overflow menu is currently showing
+     */
+    public boolean isOverflowMenuShowing() {
+        return mMenuView != null && mMenuView.isOverflowMenuShowing();
+    }
+
+    /** @hide */
+    public boolean isOverflowMenuShowPending() {
+        return mMenuView != null && mMenuView.isOverflowMenuShowPending();
+    }
+
+    /**
+     * Show the overflow items from the associated menu.
+     *
+     * @return true if the menu was able to be shown, false otherwise
+     */
+    public boolean showOverflowMenu() {
+        return mMenuView != null && mMenuView.showOverflowMenu();
+    }
+
+    /**
+     * Hide the overflow items from the associated menu.
+     *
+     * @return true if the menu was able to be hidden, false otherwise
+     */
+    public boolean hideOverflowMenu() {
+        return mMenuView != null && mMenuView.hideOverflowMenu();
+    }
+
+    /**
+     * Dismiss all currently showing popup menus, including overflow or submenus.
+     */
+    public void dismissPopupMenus() {
+        if (mMenuView != null) {
+            mMenuView.dismissPopupMenus();
+        }
+    }
+
+    /** @hide */
+    public boolean isTitleTruncated() {
+        if (mTitleTextView == null) {
+            return false;
+        }
+
+        final Layout titleLayout = mTitleTextView.getLayout();
+        if (titleLayout == null) {
+            return false;
+        }
+
+        final int lineCount = titleLayout.getLineCount();
+        for (int i = 0; i < lineCount; i++) {
+            if (titleLayout.getEllipsisCount(i) > 0) {
+                return true;
+            }
+        }
         return false;
     }
-    /* Which of the menu's items are on the bar, and which behind its overflow button. */
-    private void share(ArrayList<MenuItem> bar, ArrayList<MenuItem> rest) {
-        int maxActions = Math.max(2, (int) (megler.Native.screenWidth() / mD / 120));
-        for (int i = 0; i < mMenu.size(); i++) {
-            MenuItem it = mMenu.getItem(i);
-            if (!it.isVisible()) continue;
-            int show = ((megler.MenuImpl.Item) it).meglerShowAs();
-            boolean always = (show & MenuItem.SHOW_AS_ACTION_ALWAYS) != 0, ifRoom = (show & MenuItem.SHOW_AS_ACTION_IF_ROOM) != 0;
-            if ((always || (ifRoom && bar.size() < maxActions)) && (it.getActionView() != null || it.getIcon() != null || it.getTitle() != null)) bar.add(it);
-            else rest.add(it);
-        }
-    }
-    /* What an item is on the bar: the view the app gave it, a picture or its words. */
-    private static Object shownAs(MenuItem it) {
-        if (it.getActionView() != null) return it.getActionView();
-        return it.getIcon() != null && (((megler.MenuImpl.Item) it).meglerShowAs() & MenuItem.SHOW_AS_ACTION_WITH_TEXT) == 0 ? ImageButton.class : Button.class;
-    }
-    private final ArrayList<MenuItem> mShown = new ArrayList<>();
-    private final ArrayList<Object> mShownAs = new ArrayList<>();
+
     /**
-     * Megler: the menu's items changed. The buttons are made anew only when others are to be on the bar; else each is told what
-     * its item has now (a search view on the bar keeps the focus while the item beside it is greyed out).
+     * Set a logo drawable.
+     *
+     * <p>This drawable should generally take the place of title text. The logo cannot be
+     * clicked. Apps using a logo should also supply a description using
+     * {@link #setLogoDescription(int)}.</p>
+     *
+     * @param drawable Drawable to use as a logo
      */
-    public void meglerMenuChanged() {
-        ArrayList<MenuItem> bar = new ArrayList<>(), rest = new ArrayList<>();
-        ArrayList<Object> as = new ArrayList<>();
-        if (mMenu != null) share(bar, rest);
-        for (MenuItem it : bar) as.add(shownAs(it));
-        boolean same = bar.equals(mShown) && as.equals(mShownAs) && (mOverflow != null) == !rest.isEmpty();
-        for (int i = 0; same && i < as.size(); i++) if (as.get(i) instanceof View && ((View) as.get(i)).getParent() != mMenuView) same = false;
-        if (!same) {
-            mMenuView.removeAllViews();
-            mOverflow = null;
-            mShown.clear(); mShown.addAll(bar);
-            mShownAs.clear(); mShownAs.addAll(as);
-            for (int i = 0; i < bar.size(); i++) {
-                final MenuItem it = bar.get(i);
-                View v;
-                if (as.get(i) instanceof View) { v = (View) as.get(i); if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v); }
-                else {
-                    if (as.get(i) == ImageButton.class) v = iconButton();
-                    else { Button b = new Button(getContext(), null, 0); b.setBackground(null); b.setTextColor(foreground()); b.setAllCaps(true); b.setPadding((int) (12 * mD), 0, (int) (12 * mD), 0); b.setMinHeight((int) (48 * mD)); b.setMinimumHeight((int) (48 * mD)); b.setGravity(Gravity.CENTER); v = b; }
-                    v.setOnClickListener(x -> { if (it.isEnabled()) { ((megler.MenuImpl.Item) it).meglerInvoke(this::onItem); picked(it); } });
+    public void setLogo(Drawable drawable) {
+        if (drawable != null) {
+            ensureLogoView();
+            if (!isChildOrHidden(mLogoView)) {
+                addSystemView(mLogoView, true);
+            }
+        } else if (mLogoView != null && isChildOrHidden(mLogoView)) {
+            removeView(mLogoView);
+            mHiddenViews.remove(mLogoView);
+        }
+        if (mLogoView != null) {
+            mLogoView.setImageDrawable(drawable);
+        }
+    }
+
+    /**
+     * Return the current logo drawable.
+     *
+     * @return The current logo drawable
+     * @see #setLogo(int)
+     * @see #setLogo(android.graphics.drawable.Drawable)
+     */
+    public Drawable getLogo() {
+        return mLogoView != null ? mLogoView.getDrawable() : null;
+    }
+
+    /**
+     * Set a description of the toolbar's logo.
+     *
+     * <p>This description will be used for accessibility or other similar descriptions
+     * of the UI.</p>
+     *
+     * @param resId String resource id
+     */
+    public void setLogoDescription(int resId) {
+        setLogoDescription(getContext().getText(resId));
+    }
+
+    /**
+     * Set a description of the toolbar's logo.
+     *
+     * <p>This description will be used for accessibility or other similar descriptions
+     * of the UI.</p>
+     *
+     * @param description Description to set
+     */
+    public void setLogoDescription(CharSequence description) {
+        if (!TextUtils.isEmpty(description)) {
+            ensureLogoView();
+        }
+        if (mLogoView != null) {
+            mLogoView.setContentDescription(description);
+        }
+    }
+
+    /**
+     * Return the description of the toolbar's logo.
+     *
+     * @return A description of the logo
+     */
+    public CharSequence getLogoDescription() {
+        return mLogoView != null ? mLogoView.getContentDescription() : null;
+    }
+
+    private void ensureLogoView() {
+        if (mLogoView == null) {
+            mLogoView = new ImageView(getContext());
+        }
+    }
+
+    /**
+     * Check whether this Toolbar is currently hosting an expanded action view.
+     *
+     * <p>An action view may be expanded either directly from the
+     * {@link android.view.MenuItem MenuItem} it belongs to or by user action. If the Toolbar
+     * has an expanded action view it can be collapsed using the {@link #collapseActionView()}
+     * method.</p>
+     *
+     * @return true if the Toolbar has an expanded action view
+     */
+    public boolean hasExpandedActionView() {
+        return mExpandedMenuPresenter != null &&
+                mExpandedMenuPresenter.mCurrentExpandedItem != null;
+    }
+
+    /**
+     * Collapse a currently expanded action view. If this Toolbar does not have an
+     * expanded action view this method has no effect.
+     *
+     * <p>An action view may be expanded either directly from the
+     * {@link android.view.MenuItem MenuItem} it belongs to or by user action.</p>
+     *
+     * @see #hasExpandedActionView()
+     */
+    public void collapseActionView() {
+        final MenuItem item = mExpandedMenuPresenter == null ? null :
+                mExpandedMenuPresenter.mCurrentExpandedItem;
+        if (item != null) {
+            item.collapseActionView();
+        }
+    }
+
+    /**
+     * Returns the title of this toolbar.
+     *
+     * @return The current title.
+     */
+    public CharSequence getTitle() {
+        return mTitleText;
+    }
+
+    /**
+     * Set the title of this toolbar.
+     *
+     * <p>A title should be used as the anchor for a section of content. It should
+     * describe or name the content being viewed.</p>
+     *
+     * @param resId Resource ID of a string to set as the title
+     */
+    public void setTitle(int resId) {
+        setTitle(getContext().getText(resId));
+    }
+
+    /**
+     * Set the title of this toolbar.
+     *
+     * <p>A title should be used as the anchor for a section of content. It should
+     * describe or name the content being viewed.</p>
+     *
+     * @param title Title to set
+     */
+    public void setTitle(CharSequence title) {
+        if (!TextUtils.isEmpty(title)) {
+            if (mTitleTextView == null) {
+                final Context context = getContext();
+                mTitleTextView = new TextView(context);
+                mTitleTextView.setSingleLine();
+                mTitleTextView.setEllipsize(TextUtils.TruncateAt.END);
+                if (mTitleTextAppearance != 0) {
+                    mTitleTextView.setTextAppearance(mTitleTextAppearance);
                 }
-                mMenuView.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                if (mTitleTextColor != 0) {
+                    mTitleTextView.setTextColor(mTitleTextColor);
+                }
             }
-            if (!rest.isEmpty()) {
-                mOverflow = iconButton();
-                mOverflow.setImageDrawable(mOverflowIcon != null ? mOverflowIcon : new OverflowDrawable(foreground(), mD));
-                mOverflow.clearColorFilter();
-                mOverflow.setContentDescription(getContext().getString(megler.IR.string.action_menu_overflow_description));
-                mOverflow.setTooltipText(mOverflow.getContentDescription());
-                mOverflow.setOnClickListener(v -> showOverflow());
-                mMenuView.addView(mOverflow);
+            if (!isChildOrHidden(mTitleTextView)) {
+                addSystemView(mTitleTextView, true);
             }
-            requestLayout();
+        } else if (mTitleTextView != null && isChildOrHidden(mTitleTextView)) {
+            removeView(mTitleTextView);
+            mHiddenViews.remove(mTitleTextView);
         }
-        for (int i = 0; i < bar.size(); i++) {
-            MenuItem it = bar.get(i);
-            View v = mMenuView.getChildAt(i);
-            CharSequence says = it.getContentDescription() != null ? it.getContentDescription() : it.getTitle();
-            if (as.get(i) == ImageButton.class) {
-                ImageButton b = (ImageButton) v;
-                if (b.getDrawable() != it.getIcon()) b.setImageDrawable(it.getIcon());
-                b.clearColorFilter();
-                b.setContentDescription(says);
-                /* (A picture says what it is for under a finger that stays.) */
-                b.setTooltipText(it.getTooltipText() != null ? it.getTooltipText() : it.getTitle());
-            } else if (as.get(i) == Button.class) {
-                if (!android.text.TextUtils.equals(((Button) v).getText(), it.getTitleCondensed())) ((Button) v).setText(it.getTitleCondensed());
-                if (it.getContentDescription() != null) v.setContentDescription(says);
-                v.setTooltipText(it.getTooltipText());
+        if (mTitleTextView != null) {
+            mTitleTextView.setText(title);
+        }
+        mTitleText = title;
+    }
+
+    /**
+     * Return the subtitle of this toolbar.
+     *
+     * @return The current subtitle
+     */
+    public CharSequence getSubtitle() {
+        return mSubtitleText;
+    }
+
+    /**
+     * Set the subtitle of this toolbar.
+     *
+     * <p>Subtitles should express extended information about the current content.</p>
+     *
+     * @param resId String resource ID
+     */
+    public void setSubtitle(int resId) {
+        setSubtitle(getContext().getText(resId));
+    }
+
+    /**
+     * Set the subtitle of this toolbar.
+     *
+     * <p>Subtitles should express extended information about the current content.</p>
+     *
+     * @param subtitle Subtitle to set
+     */
+    public void setSubtitle(CharSequence subtitle) {
+        if (!TextUtils.isEmpty(subtitle)) {
+            if (mSubtitleTextView == null) {
+                final Context context = getContext();
+                mSubtitleTextView = new TextView(context);
+                mSubtitleTextView.setSingleLine();
+                mSubtitleTextView.setEllipsize(TextUtils.TruncateAt.END);
+                if (mSubtitleTextAppearance != 0) {
+                    mSubtitleTextView.setTextAppearance(mSubtitleTextAppearance);
+                }
+                if (mSubtitleTextColor != 0) {
+                    mSubtitleTextView.setTextColor(mSubtitleTextColor);
+                }
             }
-            v.setEnabled(it.isEnabled());
+            if (!isChildOrHidden(mSubtitleTextView)) {
+                addSystemView(mSubtitleTextView, true);
+            }
+        } else if (mSubtitleTextView != null && isChildOrHidden(mSubtitleTextView)) {
+            removeView(mSubtitleTextView);
+            mHiddenViews.remove(mSubtitleTextView);
+        }
+        if (mSubtitleTextView != null) {
+            mSubtitleTextView.setText(subtitle);
+        }
+        mSubtitleText = subtitle;
+    }
+
+    /**
+     * Sets the text color, size, style, hint color, and highlight color
+     * from the specified TextAppearance resource.
+     */
+    public void setTitleTextAppearance(Context context, int resId) {
+        mTitleTextAppearance = resId;
+        if (mTitleTextView != null) {
+            mTitleTextView.setTextAppearance(resId);
         }
     }
-    private Context popupContext() { return mPopupTheme != 0 ? new ContextThemeWrapper(getContext(), mPopupTheme) : getContext(); }
-    private void showOverflow() {
-        ArrayList<MenuItem> bar = new ArrayList<>(), rest = new ArrayList<>();
-        share(bar, rest);
-        mOverflowPopup = PopupMenu.showMenu(popupContext(), mOverflow != null ? mOverflow : this, megler.MenuImpl.viewOf(getContext(), rest), Gravity.END, this::onItem, null);
-    }
-    /** Three dots. */
-    static final class OverflowDrawable extends Drawable {
-        private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG); private final float d;
-        OverflowDrawable(int color, float d) { p.setColor(color); this.d = d; }
-        @Override public void draw(Canvas c) { android.graphics.Rect b = getBounds(); float cx = b.exactCenterX(), cy = b.exactCenterY(); for (int i = -1; i <= 1; i++) c.drawCircle(cx, cy + i * 6 * d, 2 * d, p); }
-        @Override public int getIntrinsicWidth() { return (int) (24 * d); } @Override public int getIntrinsicHeight() { return (int) (24 * d); }
-        @Override public void setAlpha(int a) { p.setAlpha(a); } @Override public void setColorFilter(android.graphics.ColorFilter f) { p.setColorFilter(f); } @Override public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
-    }
-    // ---- layout: [nav][logo][title/subtitle][app children...] ... [menu]
-    @Override protected void onMeasure(int ws, int hs) {
-        int width = 0, height = 0, state = 0;
-        int avail = MeasureSpec.getSize(ws);
-        int childHs = getChildMeasureSpec(hs, getPaddingTop() + getPaddingBottom(), ViewGroup.LayoutParams.WRAP_CONTENT);
-        for (int i = 0; i < getChildCount(); i++) {
-            View c = getChildAt(i);
-            if (c.getVisibility() == GONE) continue;
-            if (isSystem(c)) c.measure(MeasureSpec.makeMeasureSpec(avail, MeasureSpec.AT_MOST), childHs);
-            else measureChildWithMargins(c, ws, 0, hs, 0);
-            height = Math.max(height, c.getMeasuredHeight() + (c.getLayoutParams() instanceof MarginLayoutParams ? ((MarginLayoutParams) c.getLayoutParams()).topMargin + ((MarginLayoutParams) c.getLayoutParams()).bottomMargin : 0));
-            state = combineMeasuredStates(state, c.getMeasuredState());
-        }
-        int titleH = (mTitleTextView != null && mTitleTextView.getVisibility() != GONE ? mTitleTextView.getMeasuredHeight() : 0) + (mSubtitleTextView != null && mSubtitleTextView.getVisibility() != GONE ? mSubtitleTextView.getMeasuredHeight() : 0);
-        height = Math.max(Math.max(height, titleH) + getPaddingTop() + getPaddingBottom(), getSuggestedMinimumHeight());
-        width = MeasureSpec.getMode(ws) == MeasureSpec.UNSPECIFIED ? avail : avail;
-        setMeasuredDimension(resolveSizeAndState(width, ws, state), resolveSizeAndState(height, hs, state << MEASURED_HEIGHT_STATE_SHIFT));
-    }
-    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        int w = r - l, h = b - t, pt = getPaddingTop(), pb = getPaddingBottom();
-        int left = getPaddingLeft(), right = w - getPaddingRight();
-        if (mNavButton != null && mNavButton.getVisibility() != GONE) { left = placeV(mNavButton, left + (int) (4 * mD), h, pt, pb) ; }
-        int menuW = mMenuView.getMeasuredWidth();
-        if (mMenuView.getChildCount() > 0) { int x = right - menuW - (int) (4 * mD); placeAt(mMenuView, x, h, pt, pb); right = x; }
-        else mMenuView.layout(right, 0, right, 0);
-        left = Math.max(left, getPaddingLeft() + mContentInsetStart);
-        if (mNavButton != null && mNavButton.getVisibility() != GONE) left = Math.max(left, mNavButton.getRight() + (int) (16 * mD));
-        if (mLogoView != null && mLogoView.getVisibility() != GONE) left = placeV(mLogoView, left, h, pt, pb) + (int) (8 * mD);
-        left += mTitleMargin;
-        boolean hasTitle = mTitleTextView != null && mTitleTextView.getVisibility() != GONE, hasSub = mSubtitleTextView != null && mSubtitleTextView.getVisibility() != GONE;
-        if (hasTitle || hasSub) {
-            int th = (hasTitle ? mTitleTextView.getMeasuredHeight() : 0) + (hasSub ? mSubtitleTextView.getMeasuredHeight() : 0);
-            int y = pt + (h - pt - pb - th) / 2, tw = 0;
-            if (hasTitle) { int mw = Math.min(mTitleTextView.getMeasuredWidth(), Math.max(0, right - left)); if (mw != mTitleTextView.getMeasuredWidth()) mTitleTextView.measure(MeasureSpec.makeMeasureSpec(mw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(mTitleTextView.getMeasuredHeight(), MeasureSpec.EXACTLY)); mTitleTextView.layout(left, y, left + mw, y + mTitleTextView.getMeasuredHeight()); y += mTitleTextView.getMeasuredHeight(); tw = mw; }
-            if (hasSub) { int mw = Math.min(mSubtitleTextView.getMeasuredWidth(), Math.max(0, right - left)); if (mw != mSubtitleTextView.getMeasuredWidth()) mSubtitleTextView.measure(MeasureSpec.makeMeasureSpec(mw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(mSubtitleTextView.getMeasuredHeight(), MeasureSpec.EXACTLY)); mSubtitleTextView.layout(left, y, left + mw, y + mSubtitleTextView.getMeasuredHeight()); tw = Math.max(tw, mw); }
-            left += tw + (int) (16 * mD);
-        }
-        // the app's own children: by their gravity in the space that is left
-        for (int i = 0; i < getChildCount(); i++) {
-            View c = getChildAt(i);
-            if (c.getVisibility() == GONE || isSystem(c)) continue;
-            LayoutParams lp = c.getLayoutParams() instanceof LayoutParams ? (LayoutParams) c.getLayoutParams() : null;
-            int cw = c.getMeasuredWidth(), ch = c.getMeasuredHeight();
-            int g = lp != null ? lp.gravity : Gravity.NO_GRAVITY;
-            int hg = Gravity.getAbsoluteGravity(g, getLayoutDirection()) & Gravity.HORIZONTAL_GRAVITY_MASK, vg = g & Gravity.VERTICAL_GRAVITY_MASK;
-            int ml = lp != null ? lp.leftMargin : 0, mr = lp != null ? lp.rightMargin : 0, mt = lp != null ? lp.topMargin : 0, mb = lp != null ? lp.bottomMargin : 0;
-            int x;
-            if (hg == Gravity.CENTER_HORIZONTAL) x = Math.max(left, (w - cw) / 2);
-            else if (hg == Gravity.RIGHT) { x = right - mr - cw; right = x - ml; }
-            else { x = left + ml; left = x + cw + mr; }
-            int y = vg == Gravity.TOP ? pt + mt : vg == Gravity.BOTTOM ? h - pb - mb - ch : pt + (h - pt - pb - ch) / 2;
-            c.layout(x, y, x + Math.min(cw, Math.max(0, w - x)), y + ch);
+
+    /**
+     * Sets the text color, size, style, hint color, and highlight color
+     * from the specified TextAppearance resource.
+     */
+    public void setSubtitleTextAppearance(Context context, int resId) {
+        mSubtitleTextAppearance = resId;
+        if (mSubtitleTextView != null) {
+            mSubtitleTextView.setTextAppearance(resId);
         }
     }
-    private int placeV(View v, int x, int h, int pt, int pb) { int cw = v.getMeasuredWidth(), ch = v.getMeasuredHeight(), y = pt + (h - pt - pb - ch) / 2; v.layout(x, y, x + cw, y + ch); return x + cw; }
-    private void placeAt(View v, int x, int h, int pt, int pb) { placeV(v, x, h, pt, pb); }
-    @Override protected boolean checkLayoutParams(ViewGroup.LayoutParams p) { return p instanceof LayoutParams; }
-    @Override public LayoutParams generateLayoutParams(AttributeSet a) { return new LayoutParams(getContext(), a); }
-    @Override protected LayoutParams generateLayoutParams(ViewGroup.LayoutParams p) { if (p instanceof LayoutParams) return new LayoutParams((LayoutParams) p); if (p instanceof MarginLayoutParams) return new LayoutParams((MarginLayoutParams) p); return new LayoutParams(p); }
-    @Override protected LayoutParams generateDefaultLayoutParams() { return new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT); }
-    /* Toolbars eat touches, as Android's, but a toolbar made clickable hears its click: the gesture goes to View's handling
-       until that refuses its first event (Android's mEatingTouch). */
-    private boolean mEatingTouch;
-    @Override public boolean onTouchEvent(MotionEvent e) {
-        int action = e.getActionMasked();
-        if (action == MotionEvent.ACTION_DOWN) mEatingTouch = false;
+
+    /**
+     * Sets the text color of the title, if present.
+     *
+     * @param color The new text color in 0xAARRGGBB format
+     */
+    public void setTitleTextColor(int color) {
+        mTitleTextColor = color;
+        if (mTitleTextView != null) {
+            mTitleTextView.setTextColor(color);
+        }
+    }
+
+    /**
+     * Sets the text color of the subtitle, if present.
+     *
+     * @param color The new text color in 0xAARRGGBB format
+     */
+    public void setSubtitleTextColor(int color) {
+        mSubtitleTextColor = color;
+        if (mSubtitleTextView != null) {
+            mSubtitleTextView.setTextColor(color);
+        }
+    }
+
+    /**
+     * Retrieve the currently configured content description for the navigation button view.
+     * This will be used to describe the navigation action to users through mechanisms such
+     * as screen readers or tooltips.
+     *
+     * @return The navigation button's content description
+     *
+     * @attr ref android.R.styleable#Toolbar_navigationContentDescription
+     */
+    public CharSequence getNavigationContentDescription() {
+        return mNavButtonView != null ? mNavButtonView.getContentDescription() : null;
+    }
+
+    /**
+     * Set a content description for the navigation button if one is present. The content
+     * description will be read via screen readers or other accessibility systems to explain
+     * the action of the navigation button.
+     *
+     * @param resId Resource ID of a content description string to set, or 0 to
+     *              clear the description
+     *
+     * @attr ref android.R.styleable#Toolbar_navigationContentDescription
+     */
+    public void setNavigationContentDescription(int resId) {
+        setNavigationContentDescription(resId != 0 ? getContext().getText(resId) : null);
+    }
+
+    /**
+     * Set a content description for the navigation button if one is present. The content
+     * description will be read via screen readers or other accessibility systems to explain
+     * the action of the navigation button.
+     *
+     * @param description Content description to set, or <code>null</code> to
+     *                    clear the content description
+     *
+     * @attr ref android.R.styleable#Toolbar_navigationContentDescription
+     */
+    public void setNavigationContentDescription(CharSequence description) {
+        if (!TextUtils.isEmpty(description)) {
+            ensureNavButtonView();
+        }
+        if (mNavButtonView != null) {
+            mNavButtonView.setContentDescription(description);
+        }
+    }
+
+    /**
+     * Set the icon to use for the toolbar's navigation button.
+     *
+     * <p>The navigation button appears at the start of the toolbar if present. Setting an icon
+     * will make the navigation button visible.</p>
+     *
+     * <p>If you use a navigation icon you should also set a description for its action using
+     * {@link #setNavigationContentDescription(int)}. This is used for accessibility and
+     * tooltips.</p>
+     *
+     * @param resId Resource ID of a drawable to set
+     *
+     * @attr ref android.R.styleable#Toolbar_navigationIcon
+     */
+    public void setNavigationIcon(int resId) {
+        setNavigationIcon(getContext().getDrawable(resId));
+    }
+
+    /**
+     * Set the icon to use for the toolbar's navigation button.
+     *
+     * <p>The navigation button appears at the start of the toolbar if present. Setting an icon
+     * will make the navigation button visible.</p>
+     *
+     * <p>If you use a navigation icon you should also set a description for its action using
+     * {@link #setNavigationContentDescription(int)}. This is used for accessibility and
+     * tooltips.</p>
+     *
+     * @param icon Drawable to set, may be null to clear the icon
+     *
+     * @attr ref android.R.styleable#Toolbar_navigationIcon
+     */
+    public void setNavigationIcon(Drawable icon) {
+        if (icon != null) {
+            ensureNavButtonView();
+            if (!isChildOrHidden(mNavButtonView)) {
+                addSystemView(mNavButtonView, true);
+            }
+        } else if (mNavButtonView != null && isChildOrHidden(mNavButtonView)) {
+            removeView(mNavButtonView);
+            mHiddenViews.remove(mNavButtonView);
+        }
+        if (mNavButtonView != null) {
+            mNavButtonView.setImageDrawable(icon);
+        }
+    }
+
+    /**
+     * Return the current drawable used as the navigation icon.
+     *
+     * @return The navigation icon drawable
+     *
+     * @attr ref android.R.styleable#Toolbar_navigationIcon
+     */
+    public Drawable getNavigationIcon() {
+        return mNavButtonView != null ? mNavButtonView.getDrawable() : null;
+    }
+
+    /**
+     * Set a listener to respond to navigation events.
+     *
+     * <p>This listener will be called whenever the user clicks the navigation button
+     * at the start of the toolbar. An icon must be set for the navigation button to appear.</p>
+     *
+     * @param listener Listener to set
+     * @see #setNavigationIcon(android.graphics.drawable.Drawable)
+     */
+    public void setNavigationOnClickListener(OnClickListener listener) {
+        ensureNavButtonView();
+        mNavButtonView.setOnClickListener(listener);
+    }
+
+    /**
+     * @hide
+     */
+    public View getNavigationView() {
+        return mNavButtonView;
+    }
+
+    /**
+     * Retrieve the currently configured content description for the collapse button view.
+     * This will be used to describe the collapse action to users through mechanisms such
+     * as screen readers or tooltips.
+     *
+     * @return The collapse button's content description
+     *
+     * @attr ref android.R.styleable#Toolbar_collapseContentDescription
+     */
+    public CharSequence getCollapseContentDescription() {
+        return mCollapseButtonView != null ? mCollapseButtonView.getContentDescription() : null;
+    }
+
+    /**
+     * Set a content description for the collapse button if one is present. The content description
+     * will be read via screen readers or other accessibility systems to explain the action of the
+     * collapse button.
+     *
+     * @param resId Resource ID of a content description string to set, or 0 to
+     *              clear the description
+     *
+     * @attr ref android.R.styleable#Toolbar_collapseContentDescription
+     */
+    public void setCollapseContentDescription(int resId) {
+        setCollapseContentDescription(resId != 0 ? getContext().getText(resId) : null);
+    }
+
+    /**
+     * Set a content description for the collapse button if one is present. The content description
+     * will be read via screen readers or other accessibility systems to explain the action of the
+     * navigation button.
+     *
+     * @param description Content description to set, or <code>null</code> to
+     *                    clear the content description
+     *
+     * @attr ref android.R.styleable#Toolbar_collapseContentDescription
+     */
+    public void setCollapseContentDescription(CharSequence description) {
+        if (!TextUtils.isEmpty(description)) {
+            ensureCollapseButtonView();
+        }
+        if (mCollapseButtonView != null) {
+            mCollapseButtonView.setContentDescription(description);
+        }
+    }
+
+    /**
+     * Return the current drawable used as the collapse icon.
+     *
+     * @return The collapse icon drawable
+     *
+     * @attr ref android.R.styleable#Toolbar_collapseIcon
+     */
+    public Drawable getCollapseIcon() {
+        return mCollapseButtonView != null ? mCollapseButtonView.getDrawable() : null;
+    }
+
+    /**
+     * Set the icon to use for the toolbar's collapse button.
+     *
+     * <p>The collapse button appears at the start of the toolbar when an action view is present
+     * .</p>
+     *
+     * @param resId Resource ID of a drawable to set
+     *
+     * @attr ref android.R.styleable#Toolbar_collapseIcon
+     */
+    public void setCollapseIcon(int resId) {
+        setCollapseIcon(getContext().getDrawable(resId));
+    }
+
+    /**
+     * Set the icon to use for the toolbar's collapse button.
+     *
+     * <p>The collapse button appears at the start of the toolbar when an action view is present
+     * .</p>
+     *
+     * @param icon Drawable to set, may be null to use the default icon
+     *
+     * @attr ref android.R.styleable#Toolbar_collapseIcon
+     */
+    public void setCollapseIcon(Drawable icon) {
+        if (icon != null) {
+            ensureCollapseButtonView();
+            mCollapseButtonView.setImageDrawable(icon);
+        } else if (mCollapseButtonView != null) {
+            mCollapseButtonView.setImageDrawable(mCollapseIcon);
+        }
+    }
+
+    /**
+     * Return the Menu shown in the toolbar.
+     *
+     * <p>Applications that wish to populate the toolbar's menu can do so from here. To use
+     * an XML menu resource, use {@link #inflateMenu(int)}.</p>
+     *
+     * @return The toolbar's Menu
+     */
+    public Menu getMenu() {
+        ensureMenu();
+        return mMenuView.getMenu();
+    }
+
+    /**
+     * Set the icon to use for the overflow button.
+     *
+     * @param icon Drawable to set, may be null to clear the icon
+     */
+    public void setOverflowIcon(Drawable icon) {
+        ensureMenu();
+        mMenuView.setOverflowIcon(icon);
+    }
+
+    /**
+     * Return the current drawable used as the overflow icon.
+     *
+     * @return The overflow icon drawable
+     */
+    public Drawable getOverflowIcon() {
+        ensureMenu();
+        return mMenuView.getOverflowIcon();
+    }
+
+    private void ensureMenu() {
+        ensureMenuView();
+        if (mMenuView.peekMenu() == null) {
+            // Initialize a new menu for the first time.
+            final megler.MenuImpl menu = (megler.MenuImpl) mMenuView.getMenu();
+            mExpandedMenuPresenter = new Expanded();
+            menu.meglerExpander(mExpandedMenuPresenter);
+        }
+    }
+
+    private void ensureMenuView() {
+        if (mMenuView == null) {
+            mMenuView = new ActionMenuView(getContext());
+            mMenuView.setPopupTheme(mPopupTheme);
+            mMenuView.setOnMenuItemClickListener(mMenuViewItemClickListener);
+            final LayoutParams lp = generateDefaultLayoutParams();
+            lp.gravity = Gravity.END | (mButtonGravity & Gravity.VERTICAL_GRAVITY_MASK);
+            mMenuView.setLayoutParams(lp);
+            addSystemView(mMenuView, false);
+        }
+    }
+
+    private MenuInflater getMenuInflater() {
+        return new MenuInflater(getContext());
+    }
+
+    /**
+     * Inflate a menu resource into this toolbar.
+     *
+     * <p>Inflate an XML menu resource into this toolbar. Existing items in the menu will not
+     * be modified or removed.</p>
+     *
+     * @param resId ID of a menu resource to inflate
+     */
+    public void inflateMenu(int resId) {
+        getMenuInflater().inflate(resId, getMenu());
+    }
+
+    /**
+     * Set a listener to respond to menu item click events.
+     *
+     * <p>This listener will be invoked whenever a user selects a menu item from
+     * the action buttons presented at the end of the toolbar or the associated overflow.</p>
+     *
+     * @param listener Listener to set
+     */
+    public void setOnMenuItemClickListener(OnMenuItemClickListener listener) {
+        mOnMenuItemClickListener = listener;
+    }
+
+    /**
+     * Sets the content insets for this toolbar relative to layout direction.
+     *
+     * <p>The content inset affects the valid area for Toolbar content other than
+     * the navigation button and menu. Insets define the minimum margin for these components
+     * and can be used to effectively align Toolbar content along well-known gridlines.</p>
+     *
+     * @param contentInsetStart Content inset for the toolbar starting edge
+     * @param contentInsetEnd Content inset for the toolbar ending edge
+     *
+     * @see #setContentInsetsAbsolute(int, int)
+     * @see #getContentInsetStart()
+     * @see #getContentInsetEnd()
+     * @see #getContentInsetLeft()
+     * @see #getContentInsetRight()
+     * @attr ref android.R.styleable#Toolbar_contentInsetEnd
+     * @attr ref android.R.styleable#Toolbar_contentInsetStart
+     */
+    public void setContentInsetsRelative(int contentInsetStart, int contentInsetEnd) {
+        ensureContentInsets();
+        mContentInsets.setRelative(contentInsetStart, contentInsetEnd);
+    }
+
+    /**
+     * Gets the starting content inset for this toolbar.
+     *
+     * <p>The content inset affects the valid area for Toolbar content other than
+     * the navigation button and menu. Insets define the minimum margin for these components
+     * and can be used to effectively align Toolbar content along well-known gridlines.</p>
+     *
+     * @return The starting content inset for this toolbar
+     *
+     * @see #setContentInsetsRelative(int, int)
+     * @see #setContentInsetsAbsolute(int, int)
+     * @see #getContentInsetEnd()
+     * @see #getContentInsetLeft()
+     * @see #getContentInsetRight()
+     * @attr ref android.R.styleable#Toolbar_contentInsetStart
+     */
+    public int getContentInsetStart() {
+        return mContentInsets != null ? mContentInsets.getStart() : 0;
+    }
+
+    /**
+     * Gets the ending content inset for this toolbar.
+     *
+     * <p>The content inset affects the valid area for Toolbar content other than
+     * the navigation button and menu. Insets define the minimum margin for these components
+     * and can be used to effectively align Toolbar content along well-known gridlines.</p>
+     *
+     * @return The ending content inset for this toolbar
+     *
+     * @see #setContentInsetsRelative(int, int)
+     * @see #setContentInsetsAbsolute(int, int)
+     * @see #getContentInsetStart()
+     * @see #getContentInsetLeft()
+     * @see #getContentInsetRight()
+     * @attr ref android.R.styleable#Toolbar_contentInsetEnd
+     */
+    public int getContentInsetEnd() {
+        return mContentInsets != null ? mContentInsets.getEnd() : 0;
+    }
+
+    /**
+     * Sets the content insets for this toolbar.
+     *
+     * <p>The content inset affects the valid area for Toolbar content other than
+     * the navigation button and menu. Insets define the minimum margin for these components
+     * and can be used to effectively align Toolbar content along well-known gridlines.</p>
+     *
+     * @param contentInsetLeft Content inset for the toolbar's left edge
+     * @param contentInsetRight Content inset for the toolbar's right edge
+     *
+     * @see #setContentInsetsAbsolute(int, int)
+     * @see #getContentInsetStart()
+     * @see #getContentInsetEnd()
+     * @see #getContentInsetLeft()
+     * @see #getContentInsetRight()
+     * @attr ref android.R.styleable#Toolbar_contentInsetLeft
+     * @attr ref android.R.styleable#Toolbar_contentInsetRight
+     */
+    public void setContentInsetsAbsolute(int contentInsetLeft, int contentInsetRight) {
+        ensureContentInsets();
+        mContentInsets.setAbsolute(contentInsetLeft, contentInsetRight);
+    }
+
+    /**
+     * Gets the left content inset for this toolbar.
+     *
+     * <p>The content inset affects the valid area for Toolbar content other than
+     * the navigation button and menu. Insets define the minimum margin for these components
+     * and can be used to effectively align Toolbar content along well-known gridlines.</p>
+     *
+     * @return The left content inset for this toolbar
+     *
+     * @see #setContentInsetsRelative(int, int)
+     * @see #setContentInsetsAbsolute(int, int)
+     * @see #getContentInsetStart()
+     * @see #getContentInsetEnd()
+     * @see #getContentInsetRight()
+     * @attr ref android.R.styleable#Toolbar_contentInsetLeft
+     */
+    public int getContentInsetLeft() {
+        return mContentInsets != null ? mContentInsets.getLeft() : 0;
+    }
+
+    /**
+     * Gets the right content inset for this toolbar.
+     *
+     * <p>The content inset affects the valid area for Toolbar content other than
+     * the navigation button and menu. Insets define the minimum margin for these components
+     * and can be used to effectively align Toolbar content along well-known gridlines.</p>
+     *
+     * @return The right content inset for this toolbar
+     *
+     * @see #setContentInsetsRelative(int, int)
+     * @see #setContentInsetsAbsolute(int, int)
+     * @see #getContentInsetStart()
+     * @see #getContentInsetEnd()
+     * @see #getContentInsetLeft()
+     * @attr ref android.R.styleable#Toolbar_contentInsetRight
+     */
+    public int getContentInsetRight() {
+        return mContentInsets != null ? mContentInsets.getRight() : 0;
+    }
+
+    /**
+     * Gets the start content inset to use when a navigation button is present.
+     *
+     * <p>Different content insets are often called for when additional buttons are present
+     * in the toolbar, as well as at different toolbar sizes. The larger value of
+     * {@link #getContentInsetStart()} and this value will be used during layout.</p>
+     *
+     * @return the start content inset used when a navigation icon has been set in pixels
+     *
+     * @see #setContentInsetStartWithNavigation(int)
+     * @attr ref android.R.styleable#Toolbar_contentInsetStartWithNavigation
+     */
+    public int getContentInsetStartWithNavigation() {
+        return mContentInsetStartWithNavigation != RtlSpacingHelper.UNDEFINED
+                ? mContentInsetStartWithNavigation
+                : getContentInsetStart();
+    }
+
+    /**
+     * Sets the start content inset to use when a navigation button is present.
+     *
+     * <p>Different content insets are often called for when additional buttons are present
+     * in the toolbar, as well as at different toolbar sizes. The larger value of
+     * {@link #getContentInsetStart()} and this value will be used during layout.</p>
+     *
+     * @param insetStartWithNavigation the inset to use when a navigation icon has been set
+     *                                 in pixels
+     *
+     * @see #getContentInsetStartWithNavigation()
+     * @attr ref android.R.styleable#Toolbar_contentInsetStartWithNavigation
+     */
+    public void setContentInsetStartWithNavigation(int insetStartWithNavigation) {
+        if (insetStartWithNavigation < 0) {
+            insetStartWithNavigation = RtlSpacingHelper.UNDEFINED;
+        }
+        if (insetStartWithNavigation != mContentInsetStartWithNavigation) {
+            mContentInsetStartWithNavigation = insetStartWithNavigation;
+            if (getNavigationIcon() != null) {
+                requestLayout();
+            }
+        }
+    }
+
+    /**
+     * Gets the end content inset to use when action buttons are present.
+     *
+     * <p>Different content insets are often called for when additional buttons are present
+     * in the toolbar, as well as at different toolbar sizes. The larger value of
+     * {@link #getContentInsetEnd()} and this value will be used during layout.</p>
+     *
+     * @return the end content inset used when a menu has been set in pixels
+     *
+     * @see #setContentInsetEndWithActions(int)
+     * @attr ref android.R.styleable#Toolbar_contentInsetEndWithActions
+     */
+    public int getContentInsetEndWithActions() {
+        return mContentInsetEndWithActions != RtlSpacingHelper.UNDEFINED
+                ? mContentInsetEndWithActions
+                : getContentInsetEnd();
+    }
+
+    /**
+     * Sets the start content inset to use when action buttons are present.
+     *
+     * <p>Different content insets are often called for when additional buttons are present
+     * in the toolbar, as well as at different toolbar sizes. The larger value of
+     * {@link #getContentInsetEnd()} and this value will be used during layout.</p>
+     *
+     * @param insetEndWithActions the inset to use when a menu has been set in pixels
+     *
+     * @see #setContentInsetEndWithActions(int)
+     * @attr ref android.R.styleable#Toolbar_contentInsetEndWithActions
+     */
+    public void setContentInsetEndWithActions(int insetEndWithActions) {
+        if (insetEndWithActions < 0) {
+            insetEndWithActions = RtlSpacingHelper.UNDEFINED;
+        }
+        if (insetEndWithActions != mContentInsetEndWithActions) {
+            mContentInsetEndWithActions = insetEndWithActions;
+            if (getNavigationIcon() != null) {
+                requestLayout();
+            }
+        }
+    }
+
+    /**
+     * Gets the content inset that will be used on the starting side of the bar in the current
+     * toolbar configuration.
+     *
+     * @return the current content inset start in pixels
+     *
+     * @see #getContentInsetStartWithNavigation()
+     */
+    public int getCurrentContentInsetStart() {
+        return getNavigationIcon() != null
+                ? Math.max(getContentInsetStart(), Math.max(mContentInsetStartWithNavigation, 0))
+                : getContentInsetStart();
+    }
+
+    /**
+     * Gets the content inset that will be used on the ending side of the bar in the current
+     * toolbar configuration.
+     *
+     * @return the current content inset end in pixels
+     *
+     * @see #getContentInsetEndWithActions()
+     */
+    public int getCurrentContentInsetEnd() {
+        boolean hasActions = false;
+        if (mMenuView != null) {
+            final megler.MenuImpl mb = mMenuView.peekMenu();
+            hasActions = mb != null && mb.hasVisibleItems();
+        }
+        return hasActions
+                ? Math.max(getContentInsetEnd(), Math.max(mContentInsetEndWithActions, 0))
+                : getContentInsetEnd();
+    }
+
+    /**
+     * Gets the content inset that will be used on the left side of the bar in the current
+     * toolbar configuration.
+     *
+     * @return the current content inset left in pixels
+     *
+     * @see #getContentInsetStartWithNavigation()
+     * @see #getContentInsetEndWithActions()
+     */
+    public int getCurrentContentInsetLeft() {
+        return isLayoutRtl()
+                ? getCurrentContentInsetEnd()
+                : getCurrentContentInsetStart();
+    }
+
+    /**
+     * Gets the content inset that will be used on the right side of the bar in the current
+     * toolbar configuration.
+     *
+     * @return the current content inset right in pixels
+     *
+     * @see #getContentInsetStartWithNavigation()
+     * @see #getContentInsetEndWithActions()
+     */
+    public int getCurrentContentInsetRight() {
+        return isLayoutRtl()
+                ? getCurrentContentInsetStart()
+                : getCurrentContentInsetEnd();
+    }
+
+    private void ensureNavButtonView() {
+        if (mNavButtonView == null) {
+            mNavButtonView = new ImageButton(getContext(), null, 0, mNavButtonStyle);
+            final LayoutParams lp = generateDefaultLayoutParams();
+            lp.gravity = Gravity.START | (mButtonGravity & Gravity.VERTICAL_GRAVITY_MASK);
+            mNavButtonView.setLayoutParams(lp);
+        }
+    }
+
+    private void ensureCollapseButtonView() {
+        if (mCollapseButtonView == null) {
+            mCollapseButtonView = new ImageButton(getContext(), null, 0, mNavButtonStyle);
+            mCollapseButtonView.setImageDrawable(mCollapseIcon);
+            mCollapseButtonView.setContentDescription(mCollapseDescription);
+            final LayoutParams lp = generateDefaultLayoutParams();
+            lp.gravity = Gravity.START | (mButtonGravity & Gravity.VERTICAL_GRAVITY_MASK);
+            lp.mViewType = LayoutParams.EXPANDED;
+            mCollapseButtonView.setLayoutParams(lp);
+            mCollapseButtonView.setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    collapseActionView();
+                }
+            });
+        }
+    }
+
+    private void addSystemView(View v, boolean allowHide) {
+        final ViewGroup.LayoutParams vlp = v.getLayoutParams();
+        final LayoutParams lp;
+        if (vlp == null) {
+            lp = generateDefaultLayoutParams();
+        } else if (!checkLayoutParams(vlp)) {
+            lp = generateLayoutParams(vlp);
+        } else {
+            lp = (LayoutParams) vlp;
+        }
+        lp.mViewType = LayoutParams.SYSTEM;
+
+        if (allowHide && mExpandedActionView != null) {
+            v.setLayoutParams(lp);
+            mHiddenViews.add(v);
+        } else {
+            addView(v, lp);
+        }
+    }
+
+    @Override
+    protected Parcelable onSaveInstanceState() {
+        SavedState state = new SavedState(super.onSaveInstanceState());
+
+        if (mExpandedMenuPresenter != null && mExpandedMenuPresenter.mCurrentExpandedItem != null) {
+            state.expandedMenuItemId = mExpandedMenuPresenter.mCurrentExpandedItem.getItemId();
+        }
+
+        state.isOverflowOpen = isOverflowMenuShowing();
+
+        return state;
+    }
+
+    @Override
+    protected void onRestoreInstanceState(Parcelable state) {
+        final SavedState ss = (SavedState) state;
+        super.onRestoreInstanceState(ss.getSuperState());
+
+        final Menu menu = mMenuView != null ? mMenuView.peekMenu() : null;
+        if (ss.expandedMenuItemId != 0 && mExpandedMenuPresenter != null && menu != null) {
+            final MenuItem item = menu.findItem(ss.expandedMenuItemId);
+            if (item != null) {
+                item.expandActionView();
+            }
+        }
+
+        if (ss.isOverflowOpen) {
+            postShowOverflowMenu();
+        }
+    }
+
+    private void postShowOverflowMenu() {
+        removeCallbacks(mShowOverflowMenuRunnable);
+        post(mShowOverflowMenuRunnable);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        removeCallbacks(mShowOverflowMenuRunnable);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent ev) {
+        // Toolbars always eat touch events, but should still respect the touch event dispatch
+        // contract. If the normal View implementation doesn't want the events, we'll just silently
+        // eat the rest of the gesture without reporting the events to the default implementation
+        // since that's what it expects.
+
+        final int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            mEatingTouch = false;
+        }
+
         if (!mEatingTouch) {
-            boolean handled = super.onTouchEvent(e);
-            if (action == MotionEvent.ACTION_DOWN && !handled) mEatingTouch = true;
+            final boolean handled = super.onTouchEvent(ev);
+            if (action == MotionEvent.ACTION_DOWN && !handled) {
+                mEatingTouch = true;
+            }
         }
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) mEatingTouch = false;
+
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            mEatingTouch = false;
+        }
+
         return true;
     }
+
+    /**
+     * @hide
+     */
+    @Override
+    protected void onSetLayoutParams(View child, ViewGroup.LayoutParams lp) {
+        /*
+         * Apps may set ActionBar.LayoutParams on their action bar custom views when
+         * a Toolbar is actually acting in the role of the action bar. Perform a quick
+         * switch with Toolbar.LayoutParams whenever this happens. This does leave open
+         * one potential gotcha: if an app retains the ActionBar.LayoutParams reference
+         * and attempts to keep making changes to it before layout those changes won't
+         * be reflected in the final results.
+         */
+        if (!checkLayoutParams(lp)) {
+            child.setLayoutParams(generateLayoutParams(lp));
+        }
+    }
+
+    private void measureChildConstrained(View child, int parentWidthSpec, int widthUsed,
+            int parentHeightSpec, int heightUsed, int heightConstraint) {
+        final MarginLayoutParams lp = (MarginLayoutParams) child.getLayoutParams();
+
+        int childWidthSpec = getChildMeasureSpec(parentWidthSpec,
+                mPaddingLeft + mPaddingRight + lp.leftMargin + lp.rightMargin
+                        + widthUsed, lp.width);
+        int childHeightSpec = getChildMeasureSpec(parentHeightSpec,
+                mPaddingTop + mPaddingBottom + lp.topMargin + lp.bottomMargin
+                        + heightUsed, lp.height);
+
+        final int childHeightMode = MeasureSpec.getMode(childHeightSpec);
+        if (childHeightMode != MeasureSpec.EXACTLY && heightConstraint >= 0) {
+            final int size = childHeightMode != MeasureSpec.UNSPECIFIED ?
+                    Math.min(MeasureSpec.getSize(childHeightSpec), heightConstraint) :
+                    heightConstraint;
+            childHeightSpec = MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY);
+        }
+        child.measure(childWidthSpec, childHeightSpec);
+    }
+
+    /**
+     * Returns the width + uncollapsed margins
+     */
+    private int measureChildCollapseMargins(View child,
+            int parentWidthMeasureSpec, int widthUsed,
+            int parentHeightMeasureSpec, int heightUsed, int[] collapsingMargins) {
+        final MarginLayoutParams lp = (MarginLayoutParams) child.getLayoutParams();
+
+        final int leftDiff = lp.leftMargin - collapsingMargins[0];
+        final int rightDiff = lp.rightMargin - collapsingMargins[1];
+        final int leftMargin = Math.max(0, leftDiff);
+        final int rightMargin = Math.max(0, rightDiff);
+        final int hMargins = leftMargin + rightMargin;
+        collapsingMargins[0] = Math.max(0, -leftDiff);
+        collapsingMargins[1] = Math.max(0, -rightDiff);
+
+        final int childWidthMeasureSpec = getChildMeasureSpec(parentWidthMeasureSpec,
+                mPaddingLeft + mPaddingRight + hMargins + widthUsed, lp.width);
+        final int childHeightMeasureSpec = getChildMeasureSpec(parentHeightMeasureSpec,
+                mPaddingTop + mPaddingBottom + lp.topMargin + lp.bottomMargin
+                        + heightUsed, lp.height);
+
+        child.measure(childWidthMeasureSpec, childHeightMeasureSpec);
+        return child.getMeasuredWidth() + hMargins;
+    }
+
+    /**
+     * Returns true if the Toolbar is collapsible and has no child views with a measured size > 0.
+     */
+    private boolean shouldCollapse() {
+        if (!mCollapsible) return false;
+
+        final int childCount = getChildCount();
+        for (int i = 0; i < childCount; i++) {
+            final View child = getChildAt(i);
+            if (shouldLayout(child) && child.getMeasuredWidth() > 0 &&
+                    child.getMeasuredHeight() > 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        int width = 0;
+        int height = 0;
+        int childState = 0;
+
+        final int[] collapsingMargins = mTempMargins;
+        final int marginStartIndex;
+        final int marginEndIndex;
+        if (isLayoutRtl()) {
+            marginStartIndex = 1;
+            marginEndIndex = 0;
+        } else {
+            marginStartIndex = 0;
+            marginEndIndex = 1;
+        }
+
+        // System views measure first.
+
+        int navWidth = 0;
+        if (shouldLayout(mNavButtonView)) {
+            measureChildConstrained(mNavButtonView, widthMeasureSpec, width, heightMeasureSpec, 0,
+                    mMaxButtonHeight);
+            navWidth = mNavButtonView.getMeasuredWidth() + getHorizontalMargins(mNavButtonView);
+            height = Math.max(height, mNavButtonView.getMeasuredHeight() +
+                    getVerticalMargins(mNavButtonView));
+            childState = combineMeasuredStates(childState, mNavButtonView.getMeasuredState());
+        }
+
+        if (shouldLayout(mCollapseButtonView)) {
+            measureChildConstrained(mCollapseButtonView, widthMeasureSpec, width,
+                    heightMeasureSpec, 0, mMaxButtonHeight);
+            navWidth = mCollapseButtonView.getMeasuredWidth() +
+                    getHorizontalMargins(mCollapseButtonView);
+            height = Math.max(height, mCollapseButtonView.getMeasuredHeight() +
+                    getVerticalMargins(mCollapseButtonView));
+            childState = combineMeasuredStates(childState, mCollapseButtonView.getMeasuredState());
+        }
+
+        final int contentInsetStart = getCurrentContentInsetStart();
+        width += Math.max(contentInsetStart, navWidth);
+        collapsingMargins[marginStartIndex] = Math.max(0, contentInsetStart - navWidth);
+
+        int menuWidth = 0;
+        if (shouldLayout(mMenuView)) {
+            measureChildConstrained(mMenuView, widthMeasureSpec, width, heightMeasureSpec, 0,
+                    mMaxButtonHeight);
+            menuWidth = mMenuView.getMeasuredWidth() + getHorizontalMargins(mMenuView);
+            height = Math.max(height, mMenuView.getMeasuredHeight() +
+                    getVerticalMargins(mMenuView));
+            childState = combineMeasuredStates(childState, mMenuView.getMeasuredState());
+        }
+
+        final int contentInsetEnd = getCurrentContentInsetEnd();
+        width += Math.max(contentInsetEnd, menuWidth);
+        collapsingMargins[marginEndIndex] = Math.max(0, contentInsetEnd - menuWidth);
+
+        if (shouldLayout(mExpandedActionView)) {
+            width += measureChildCollapseMargins(mExpandedActionView, widthMeasureSpec, width,
+                    heightMeasureSpec, 0, collapsingMargins);
+            height = Math.max(height, mExpandedActionView.getMeasuredHeight() +
+                    getVerticalMargins(mExpandedActionView));
+            childState = combineMeasuredStates(childState, mExpandedActionView.getMeasuredState());
+        }
+
+        if (shouldLayout(mLogoView)) {
+            width += measureChildCollapseMargins(mLogoView, widthMeasureSpec, width,
+                    heightMeasureSpec, 0, collapsingMargins);
+            height = Math.max(height, mLogoView.getMeasuredHeight() +
+                    getVerticalMargins(mLogoView));
+            childState = combineMeasuredStates(childState, mLogoView.getMeasuredState());
+        }
+
+        final int childCount = getChildCount();
+        for (int i = 0; i < childCount; i++) {
+            final View child = getChildAt(i);
+            final LayoutParams lp = (LayoutParams) child.getLayoutParams();
+            if (lp.mViewType != LayoutParams.CUSTOM || !shouldLayout(child)) {
+                // We already got all system views above. Skip them and GONE views.
+                continue;
+            }
+
+            width += measureChildCollapseMargins(child, widthMeasureSpec, width,
+                    heightMeasureSpec, 0, collapsingMargins);
+            height = Math.max(height, child.getMeasuredHeight() + getVerticalMargins(child));
+            childState = combineMeasuredStates(childState, child.getMeasuredState());
+        }
+
+        int titleWidth = 0;
+        int titleHeight = 0;
+        final int titleVertMargins = mTitleMarginTop + mTitleMarginBottom;
+        final int titleHorizMargins = mTitleMarginStart + mTitleMarginEnd;
+        if (shouldLayout(mTitleTextView)) {
+            titleWidth = measureChildCollapseMargins(mTitleTextView, widthMeasureSpec,
+                    width + titleHorizMargins, heightMeasureSpec, titleVertMargins,
+                    collapsingMargins);
+            titleWidth = mTitleTextView.getMeasuredWidth() + getHorizontalMargins(mTitleTextView);
+            titleHeight = mTitleTextView.getMeasuredHeight() + getVerticalMargins(mTitleTextView);
+            childState = combineMeasuredStates(childState, mTitleTextView.getMeasuredState());
+        }
+        if (shouldLayout(mSubtitleTextView)) {
+            titleWidth = Math.max(titleWidth, measureChildCollapseMargins(mSubtitleTextView,
+                    widthMeasureSpec, width + titleHorizMargins,
+                    heightMeasureSpec, titleHeight + titleVertMargins,
+                    collapsingMargins));
+            titleHeight += mSubtitleTextView.getMeasuredHeight() +
+                    getVerticalMargins(mSubtitleTextView);
+            childState = combineMeasuredStates(childState, mSubtitleTextView.getMeasuredState());
+        }
+
+        width += titleWidth;
+        height = Math.max(height, titleHeight);
+
+        // Measurement already took padding into account for available space for the children,
+        // add it in for the final size.
+        width += getPaddingLeft() + getPaddingRight();
+        height += getPaddingTop() + getPaddingBottom();
+
+        final int measuredWidth = resolveSizeAndState(
+                Math.max(width, getSuggestedMinimumWidth()),
+                widthMeasureSpec, childState & MEASURED_STATE_MASK);
+        final int measuredHeight = resolveSizeAndState(
+                Math.max(height, getSuggestedMinimumHeight()),
+                heightMeasureSpec, childState << MEASURED_HEIGHT_STATE_SHIFT);
+
+        setMeasuredDimension(measuredWidth, shouldCollapse() ? 0 : measuredHeight);
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        final boolean isRtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+        final int width = getWidth();
+        final int height = getHeight();
+        final int paddingLeft = getPaddingLeft();
+        final int paddingRight = getPaddingRight();
+        final int paddingTop = getPaddingTop();
+        final int paddingBottom = getPaddingBottom();
+        int left = paddingLeft;
+        int right = width - paddingRight;
+
+        final int[] collapsingMargins = mTempMargins;
+        collapsingMargins[0] = collapsingMargins[1] = 0;
+
+        // Align views within the minimum toolbar height, if set.
+        final int minHeight = getMinimumHeight();
+        final int alignmentHeight = minHeight >= 0 ? Math.min(minHeight, b - t) : 0;
+
+        if (shouldLayout(mNavButtonView)) {
+            if (isRtl) {
+                right = layoutChildRight(mNavButtonView, right, collapsingMargins,
+                        alignmentHeight);
+            } else {
+                left = layoutChildLeft(mNavButtonView, left, collapsingMargins,
+                        alignmentHeight);
+            }
+        }
+
+        if (shouldLayout(mCollapseButtonView)) {
+            if (isRtl) {
+                right = layoutChildRight(mCollapseButtonView, right, collapsingMargins,
+                        alignmentHeight);
+            } else {
+                left = layoutChildLeft(mCollapseButtonView, left, collapsingMargins,
+                        alignmentHeight);
+            }
+        }
+
+        if (shouldLayout(mMenuView)) {
+            if (isRtl) {
+                left = layoutChildLeft(mMenuView, left, collapsingMargins,
+                        alignmentHeight);
+            } else {
+                right = layoutChildRight(mMenuView, right, collapsingMargins,
+                        alignmentHeight);
+            }
+        }
+
+        final int contentInsetLeft = getCurrentContentInsetLeft();
+        final int contentInsetRight = getCurrentContentInsetRight();
+        collapsingMargins[0] = Math.max(0, contentInsetLeft - left);
+        collapsingMargins[1] = Math.max(0, contentInsetRight - (width - paddingRight - right));
+        left = Math.max(left, contentInsetLeft);
+        right = Math.min(right, width - paddingRight - contentInsetRight);
+
+        if (shouldLayout(mExpandedActionView)) {
+            if (isRtl) {
+                right = layoutChildRight(mExpandedActionView, right, collapsingMargins,
+                        alignmentHeight);
+            } else {
+                left = layoutChildLeft(mExpandedActionView, left, collapsingMargins,
+                        alignmentHeight);
+            }
+        }
+
+        if (shouldLayout(mLogoView)) {
+            if (isRtl) {
+                right = layoutChildRight(mLogoView, right, collapsingMargins,
+                        alignmentHeight);
+            } else {
+                left = layoutChildLeft(mLogoView, left, collapsingMargins,
+                        alignmentHeight);
+            }
+        }
+
+        final boolean layoutTitle = shouldLayout(mTitleTextView);
+        final boolean layoutSubtitle = shouldLayout(mSubtitleTextView);
+        int titleHeight = 0;
+        if (layoutTitle) {
+            final LayoutParams lp = (LayoutParams) mTitleTextView.getLayoutParams();
+            titleHeight += lp.topMargin + mTitleTextView.getMeasuredHeight() + lp.bottomMargin;
+        }
+        if (layoutSubtitle) {
+            final LayoutParams lp = (LayoutParams) mSubtitleTextView.getLayoutParams();
+            titleHeight += lp.topMargin + mSubtitleTextView.getMeasuredHeight() + lp.bottomMargin;
+        }
+
+        if (layoutTitle || layoutSubtitle) {
+            int titleTop;
+            final View topChild = layoutTitle ? mTitleTextView : mSubtitleTextView;
+            final View bottomChild = layoutSubtitle ? mSubtitleTextView : mTitleTextView;
+            final LayoutParams toplp = (LayoutParams) topChild.getLayoutParams();
+            final LayoutParams bottomlp = (LayoutParams) bottomChild.getLayoutParams();
+            final boolean titleHasWidth = layoutTitle && mTitleTextView.getMeasuredWidth() > 0
+                    || layoutSubtitle && mSubtitleTextView.getMeasuredWidth() > 0;
+
+            switch (mGravity & Gravity.VERTICAL_GRAVITY_MASK) {
+                case Gravity.TOP:
+                    titleTop = getPaddingTop() + toplp.topMargin + mTitleMarginTop;
+                    break;
+                default:
+                case Gravity.CENTER_VERTICAL:
+                    final int space = height - paddingTop - paddingBottom;
+                    int spaceAbove = (space - titleHeight) / 2;
+                    if (spaceAbove < toplp.topMargin + mTitleMarginTop) {
+                        spaceAbove = toplp.topMargin + mTitleMarginTop;
+                    } else {
+                        final int spaceBelow = height - paddingBottom - titleHeight -
+                                spaceAbove - paddingTop;
+                        if (spaceBelow < toplp.bottomMargin + mTitleMarginBottom) {
+                            spaceAbove = Math.max(0, spaceAbove -
+                                    (bottomlp.bottomMargin + mTitleMarginBottom - spaceBelow));
+                        }
+                    }
+                    titleTop = paddingTop + spaceAbove;
+                    break;
+                case Gravity.BOTTOM:
+                    titleTop = height - paddingBottom - bottomlp.bottomMargin - mTitleMarginBottom -
+                            titleHeight;
+                    break;
+            }
+            if (isRtl) {
+                final int rd = (titleHasWidth ? mTitleMarginStart : 0) - collapsingMargins[1];
+                right -= Math.max(0, rd);
+                collapsingMargins[1] = Math.max(0, -rd);
+                int titleRight = right;
+                int subtitleRight = right;
+
+                if (layoutTitle) {
+                    final LayoutParams lp = (LayoutParams) mTitleTextView.getLayoutParams();
+                    final int titleLeft = titleRight - mTitleTextView.getMeasuredWidth();
+                    final int titleBottom = titleTop + mTitleTextView.getMeasuredHeight();
+                    mTitleTextView.layout(titleLeft, titleTop, titleRight, titleBottom);
+                    titleRight = titleLeft - mTitleMarginEnd;
+                    titleTop = titleBottom + lp.bottomMargin;
+                }
+                if (layoutSubtitle) {
+                    final LayoutParams lp = (LayoutParams) mSubtitleTextView.getLayoutParams();
+                    titleTop += lp.topMargin;
+                    final int subtitleLeft = subtitleRight - mSubtitleTextView.getMeasuredWidth();
+                    final int subtitleBottom = titleTop + mSubtitleTextView.getMeasuredHeight();
+                    mSubtitleTextView.layout(subtitleLeft, titleTop, subtitleRight, subtitleBottom);
+                    subtitleRight = subtitleRight - mTitleMarginEnd;
+                    titleTop = subtitleBottom + lp.bottomMargin;
+                }
+                if (titleHasWidth) {
+                    right = Math.min(titleRight, subtitleRight);
+                }
+            } else {
+                final int ld = (titleHasWidth ? mTitleMarginStart : 0) - collapsingMargins[0];
+                left += Math.max(0, ld);
+                collapsingMargins[0] = Math.max(0, -ld);
+                int titleLeft = left;
+                int subtitleLeft = left;
+
+                if (layoutTitle) {
+                    final LayoutParams lp = (LayoutParams) mTitleTextView.getLayoutParams();
+                    final int titleRight = titleLeft + mTitleTextView.getMeasuredWidth();
+                    final int titleBottom = titleTop + mTitleTextView.getMeasuredHeight();
+                    mTitleTextView.layout(titleLeft, titleTop, titleRight, titleBottom);
+                    titleLeft = titleRight + mTitleMarginEnd;
+                    titleTop = titleBottom + lp.bottomMargin;
+                }
+                if (layoutSubtitle) {
+                    final LayoutParams lp = (LayoutParams) mSubtitleTextView.getLayoutParams();
+                    titleTop += lp.topMargin;
+                    final int subtitleRight = subtitleLeft + mSubtitleTextView.getMeasuredWidth();
+                    final int subtitleBottom = titleTop + mSubtitleTextView.getMeasuredHeight();
+                    mSubtitleTextView.layout(subtitleLeft, titleTop, subtitleRight, subtitleBottom);
+                    subtitleLeft = subtitleRight + mTitleMarginEnd;
+                    titleTop = subtitleBottom + lp.bottomMargin;
+                }
+                if (titleHasWidth) {
+                    left = Math.max(titleLeft, subtitleLeft);
+                }
+            }
+        }
+
+        // Get all remaining children sorted for layout. This is all prepared
+        // such that absolute layout direction can be used below.
+
+        addCustomViewsWithGravity(mTempViews, Gravity.LEFT);
+        final int leftViewsCount = mTempViews.size();
+        for (int i = 0; i < leftViewsCount; i++) {
+            left = layoutChildLeft(mTempViews.get(i), left, collapsingMargins,
+                    alignmentHeight);
+        }
+
+        addCustomViewsWithGravity(mTempViews, Gravity.RIGHT);
+        final int rightViewsCount = mTempViews.size();
+        for (int i = 0; i < rightViewsCount; i++) {
+            right = layoutChildRight(mTempViews.get(i), right, collapsingMargins,
+                    alignmentHeight);
+        }
+
+        // Centered views try to center with respect to the whole bar, but views pinned
+        // to the left or right can push the mass of centered views to one side or the other.
+        addCustomViewsWithGravity(mTempViews, Gravity.CENTER_HORIZONTAL);
+        final int centerViewsWidth = getViewListMeasuredWidth(mTempViews, collapsingMargins);
+        final int parentCenter = paddingLeft + (width - paddingLeft - paddingRight) / 2;
+        final int halfCenterViewsWidth = centerViewsWidth / 2;
+        int centerLeft = parentCenter - halfCenterViewsWidth;
+        final int centerRight = centerLeft + centerViewsWidth;
+        if (centerLeft < left) {
+            centerLeft = left;
+        } else if (centerRight > right) {
+            centerLeft -= centerRight - right;
+        }
+
+        final int centerViewsCount = mTempViews.size();
+        for (int i = 0; i < centerViewsCount; i++) {
+            centerLeft = layoutChildLeft(mTempViews.get(i), centerLeft, collapsingMargins,
+                    alignmentHeight);
+        }
+
+        mTempViews.clear();
+    }
+
+    private int getViewListMeasuredWidth(List<View> views, int[] collapsingMargins) {
+        int collapseLeft = collapsingMargins[0];
+        int collapseRight = collapsingMargins[1];
+        int width = 0;
+        final int count = views.size();
+        for (int i = 0; i < count; i++) {
+            final View v = views.get(i);
+            final LayoutParams lp = (LayoutParams) v.getLayoutParams();
+            final int l = lp.leftMargin - collapseLeft;
+            final int r = lp.rightMargin - collapseRight;
+            final int leftMargin = Math.max(0, l);
+            final int rightMargin = Math.max(0, r);
+            collapseLeft = Math.max(0, -l);
+            collapseRight = Math.max(0, -r);
+            width += leftMargin + v.getMeasuredWidth() + rightMargin;
+        }
+        return width;
+    }
+
+    private int layoutChildLeft(View child, int left, int[] collapsingMargins,
+            int alignmentHeight) {
+        final LayoutParams lp = (LayoutParams) child.getLayoutParams();
+        final int l = lp.leftMargin - collapsingMargins[0];
+        left += Math.max(0, l);
+        collapsingMargins[0] = Math.max(0, -l);
+        final int top = getChildTop(child, alignmentHeight);
+        final int childWidth = child.getMeasuredWidth();
+        child.layout(left, top, left + childWidth, top + child.getMeasuredHeight());
+        left += childWidth + lp.rightMargin;
+        return left;
+    }
+
+    private int layoutChildRight(View child, int right, int[] collapsingMargins,
+            int alignmentHeight) {
+        final LayoutParams lp = (LayoutParams) child.getLayoutParams();
+        final int r = lp.rightMargin - collapsingMargins[1];
+        right -= Math.max(0, r);
+        collapsingMargins[1] = Math.max(0, -r);
+        final int top = getChildTop(child, alignmentHeight);
+        final int childWidth = child.getMeasuredWidth();
+        child.layout(right - childWidth, top, right, top + child.getMeasuredHeight());
+        right -= childWidth + lp.leftMargin;
+        return right;
+    }
+
+    private int getChildTop(View child, int alignmentHeight) {
+        final LayoutParams lp = (LayoutParams) child.getLayoutParams();
+        final int childHeight = child.getMeasuredHeight();
+        final int alignmentOffset = alignmentHeight > 0 ? (childHeight - alignmentHeight) / 2 : 0;
+        switch (getChildVerticalGravity(lp.gravity)) {
+            case Gravity.TOP:
+                return getPaddingTop() - alignmentOffset;
+
+            case Gravity.BOTTOM:
+                return getHeight() - getPaddingBottom() - childHeight
+                        - lp.bottomMargin - alignmentOffset;
+
+            default:
+            case Gravity.CENTER_VERTICAL:
+                final int paddingTop = getPaddingTop();
+                final int paddingBottom = getPaddingBottom();
+                final int height = getHeight();
+                final int space = height - paddingTop - paddingBottom;
+                int spaceAbove = (space - childHeight) / 2;
+                if (spaceAbove < lp.topMargin) {
+                    spaceAbove = lp.topMargin;
+                } else {
+                    final int spaceBelow = height - paddingBottom - childHeight -
+                            spaceAbove - paddingTop;
+                    if (spaceBelow < lp.bottomMargin) {
+                        spaceAbove = Math.max(0, spaceAbove - (lp.bottomMargin - spaceBelow));
+                    }
+                }
+                return paddingTop + spaceAbove;
+        }
+    }
+
+    private int getChildVerticalGravity(int gravity) {
+        final int vgrav = gravity & Gravity.VERTICAL_GRAVITY_MASK;
+        switch (vgrav) {
+            case Gravity.TOP:
+            case Gravity.BOTTOM:
+            case Gravity.CENTER_VERTICAL:
+                return vgrav;
+            default:
+                return mGravity & Gravity.VERTICAL_GRAVITY_MASK;
+        }
+    }
+
+    /**
+     * Prepare a list of non-SYSTEM child views. If the layout direction is RTL
+     * this will be in reverse child order.
+     *
+     * @param views List to populate. It will be cleared before use.
+     * @param gravity Horizontal gravity to match against
+     */
+    private void addCustomViewsWithGravity(List<View> views, int gravity) {
+        final boolean isRtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+        final int childCount = getChildCount();
+        final int absGrav = Gravity.getAbsoluteGravity(gravity, getLayoutDirection());
+
+        views.clear();
+
+        if (isRtl) {
+            for (int i = childCount - 1; i >= 0; i--) {
+                final View child = getChildAt(i);
+                final LayoutParams lp = (LayoutParams) child.getLayoutParams();
+                if (lp.mViewType == LayoutParams.CUSTOM && shouldLayout(child) &&
+                        getChildHorizontalGravity(lp.gravity) == absGrav) {
+                    views.add(child);
+                }
+            }
+        } else {
+            for (int i = 0; i < childCount; i++) {
+                final View child = getChildAt(i);
+                final LayoutParams lp = (LayoutParams) child.getLayoutParams();
+                if (lp.mViewType == LayoutParams.CUSTOM && shouldLayout(child) &&
+                        getChildHorizontalGravity(lp.gravity) == absGrav) {
+                    views.add(child);
+                }
+            }
+        }
+    }
+
+    private int getChildHorizontalGravity(int gravity) {
+        final int ld = getLayoutDirection();
+        final int absGrav = Gravity.getAbsoluteGravity(gravity, ld);
+        final int hGrav = absGrav & Gravity.HORIZONTAL_GRAVITY_MASK;
+        switch (hGrav) {
+            case Gravity.LEFT:
+            case Gravity.RIGHT:
+            case Gravity.CENTER_HORIZONTAL:
+                return hGrav;
+            default:
+                return ld == LAYOUT_DIRECTION_RTL ? Gravity.RIGHT : Gravity.LEFT;
+        }
+    }
+
+    private boolean shouldLayout(View view) {
+        return view != null && view.getParent() == this && view.getVisibility() != GONE;
+    }
+
+    private int getHorizontalMargins(View v) {
+        final MarginLayoutParams mlp = (MarginLayoutParams) v.getLayoutParams();
+        return mlp.getMarginStart() + mlp.getMarginEnd();
+    }
+
+    private int getVerticalMargins(View v) {
+        final MarginLayoutParams mlp = (MarginLayoutParams) v.getLayoutParams();
+        return mlp.topMargin + mlp.bottomMargin;
+    }
+
+    @Override
+    public LayoutParams generateLayoutParams(AttributeSet attrs) {
+        return new LayoutParams(getContext(), attrs);
+    }
+
+    @Override
+    protected LayoutParams generateLayoutParams(ViewGroup.LayoutParams p) {
+        if (p instanceof LayoutParams) {
+            return new LayoutParams((LayoutParams) p);
+        } else if (p instanceof ActionBar.LayoutParams) {
+            return new LayoutParams((ActionBar.LayoutParams) p);
+        } else if (p instanceof MarginLayoutParams) {
+            return new LayoutParams((MarginLayoutParams) p);
+        } else {
+            return new LayoutParams(p);
+        }
+    }
+
+    @Override
+    protected LayoutParams generateDefaultLayoutParams() {
+        return new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+    }
+
+    @Override
+    protected boolean checkLayoutParams(ViewGroup.LayoutParams p) {
+        return super.checkLayoutParams(p) && p instanceof LayoutParams;
+    }
+
+    private static boolean isCustomView(View child) {
+        return ((LayoutParams) child.getLayoutParams()).mViewType == LayoutParams.CUSTOM;
+    }
+
+    void removeChildrenForExpandedActionView() {
+        final int childCount = getChildCount();
+        // Go backwards since we're removing from the list
+        for (int i = childCount - 1; i >= 0; i--) {
+            final View child = getChildAt(i);
+            final LayoutParams lp = (LayoutParams) child.getLayoutParams();
+            if (lp.mViewType != LayoutParams.EXPANDED && child != mMenuView) {
+                removeViewAt(i);
+                mHiddenViews.add(child);
+            }
+        }
+    }
+
+    void addChildrenForExpandedActionView() {
+        final int count = mHiddenViews.size();
+        // Re-add in reverse order since we removed in reverse order
+        for (int i = count - 1; i >= 0; i--) {
+            addView(mHiddenViews.get(i));
+        }
+        mHiddenViews.clear();
+    }
+
+    private boolean isChildOrHidden(View child) {
+        return child.getParent() == this || mHiddenViews.contains(child);
+    }
+
+    /**
+     * Force the toolbar to collapse to zero-height during measurement if
+     * it could be considered "empty" (no visible elements with nonzero measured size)
+     * @hide
+     */
+    public void setCollapsible(boolean collapsible) {
+        mCollapsible = collapsible;
+        requestLayout();
+    }
+
+    private void ensureContentInsets() {
+        if (mContentInsets == null) {
+            mContentInsets = new RtlSpacingHelper();
+        }
+    }
+
+    /**
+     * Accessor to enable LayoutLib to get ActionMenuPresenter directly.
+     */
+    Context getPopupContext() {
+        return mPopupContext;
+    }
+
+    /**
+     * Interface responsible for receiving menu item click events if the items themselves
+     * do not have individual item click listeners.
+     */
+    public interface OnMenuItemClickListener {
+        /**
+         * This method will be invoked when a menu item is clicked if the item itself did
+         * not already handle the event.
+         *
+         * @param item {@link MenuItem} that was clicked
+         * @return <code>true</code> if the event was handled, <code>false</code> otherwise.
+         */
+        public boolean onMenuItemClick(MenuItem item);
+    }
+
+    /**
+     * Layout information for child views of Toolbars.
+     *
+     * <p>Toolbar.LayoutParams extends ActionBar.LayoutParams for compatibility with existing
+     * ActionBar API. See {@link android.app.Activity#setActionBar(Toolbar) Activity.setActionBar}
+     * for more info on how to use a Toolbar as your Activity's ActionBar.</p>
+     *
+     * @attr ref android.R.styleable#Toolbar_LayoutParams_layout_gravity
+     */
+    public static class LayoutParams extends ActionBar.LayoutParams {
+        static final int CUSTOM = 0;
+        static final int SYSTEM = 1;
+        static final int EXPANDED = 2;
+
+        int mViewType = CUSTOM;
+
+        public LayoutParams(Context c, AttributeSet attrs) {
+            super(c, attrs);
+        }
+
+        public LayoutParams(int width, int height) {
+            super(width, height);
+            this.gravity = Gravity.CENTER_VERTICAL | Gravity.START;
+        }
+
+        public LayoutParams(int width, int height, int gravity) {
+            super(width, height);
+            this.gravity = gravity;
+        }
+
+        public LayoutParams(int gravity) {
+            this(WRAP_CONTENT, MATCH_PARENT, gravity);
+        }
+
+        public LayoutParams(LayoutParams source) {
+            super(source);
+
+            mViewType = source.mViewType;
+        }
+
+        public LayoutParams(ActionBar.LayoutParams source) {
+            super(source);
+        }
+
+        public LayoutParams(MarginLayoutParams source) {
+            super(source);
+            // ActionBar.LayoutParams doesn't have a MarginLayoutParams constructor.
+            // Fake it here and copy over the relevant data.
+            copyMarginsFrom(source);
+        }
+
+        public LayoutParams(ViewGroup.LayoutParams source) {
+            super(source);
+        }
+    }
+
+    static class SavedState extends BaseSavedState {
+        public int expandedMenuItemId;
+        public boolean isOverflowOpen;
+
+        public SavedState(Parcel source) {
+            super(source);
+            expandedMenuItemId = source.readInt();
+            isOverflowOpen = source.readInt() != 0;
+        }
+
+        public SavedState(Parcelable superState) {
+            super(superState);
+        }
+
+        @Override
+        public void writeToParcel(Parcel out, int flags) {
+            super.writeToParcel(out, flags);
+            out.writeInt(expandedMenuItemId);
+            out.writeInt(isOverflowOpen ? 1 : 0);
+        }
+
+        public static final Creator<SavedState> CREATOR = new Creator<SavedState>() {
+
+            @Override
+            public SavedState createFromParcel(Parcel source) {
+                return new SavedState(source);
+            }
+
+            @Override
+            public SavedState[] newArray(int size) {
+                return new SavedState[size];
+            }
+        };
+    }
+
+    /* Who has an item's own view in the place of all but the menu, until the arrow at the start or Back puts it away (Android's ExpandedActionViewMenuPresenter). */
+    private class Expanded implements megler.MenuImpl.Expander {
+        megler.MenuImpl.Item mCurrentExpandedItem;
+
+        @Override public boolean expand(megler.MenuImpl.Item item) {
+            if (mCurrentExpandedItem != null) mCurrentExpandedItem.collapseActionView();
+            ensureCollapseButtonView();
+            if (mCollapseButtonView.getParent() != Toolbar.this) {
+                addView(mCollapseButtonView);
+            }
+            mExpandedActionView = item.getActionView();
+            mCurrentExpandedItem = item;
+            if (mExpandedActionView.getParent() != Toolbar.this) {
+                if (mExpandedActionView.getParent() instanceof ViewGroup) ((ViewGroup) mExpandedActionView.getParent()).removeView(mExpandedActionView);
+                final LayoutParams lp = generateDefaultLayoutParams();
+                lp.gravity = Gravity.START | (mButtonGravity & Gravity.VERTICAL_GRAVITY_MASK);
+                lp.mViewType = LayoutParams.EXPANDED;
+                mExpandedActionView.setLayoutParams(lp);
+                addView(mExpandedActionView);
+            }
+
+            removeChildrenForExpandedActionView();
+            requestLayout();
+            item.meglerExpanded(true);
+
+            if (mExpandedActionView instanceof CollapsibleActionView) {
+                ((CollapsibleActionView) mExpandedActionView).onActionViewExpanded();
+            }
+            return true;
+        }
+
+        @Override public boolean collapse(megler.MenuImpl.Item item) {
+            if (item != mCurrentExpandedItem) return false;
+            // Do this before detaching the actionview from the hierarchy, in case
+            // it needs to dismiss the soft keyboard, etc.
+            if (mExpandedActionView instanceof CollapsibleActionView) {
+                ((CollapsibleActionView) mExpandedActionView).onActionViewCollapsed();
+            }
+
+            removeView(mExpandedActionView);
+            removeView(mCollapseButtonView);
+            mExpandedActionView = null;
+
+            addChildrenForExpandedActionView();
+            mCurrentExpandedItem = null;
+            requestLayout();
+            item.meglerExpanded(false);
+            return true;
+        }
+    }
+
+    // ---- Megler's own
+
+    /** The menu's items changed: what is on the bar is made again (megler.ActionModes, megler.SimpleActionBar). One whose view is in the bar's place and is no longer there goes. */
+    public void meglerMenuChanged() {
+        ensureMenu();
+        final megler.MenuImpl menu = mMenuView.peekMenu();
+        if (hasExpandedActionView()) {
+            boolean there = false;
+            for (int i = 0; i < menu.size(); i++) there |= menu.getItem(i) == mExpandedMenuPresenter.mCurrentExpandedItem;
+            if (!there) mExpandedMenuPresenter.collapse(mExpandedMenuPresenter.mCurrentExpandedItem);
+        }
+        mMenuView.meglerMenuChanged();
+    }
+    /** Who hears that the menu behind the three dots opens and closes. */
+    public void meglerOnOverflow(java.util.function.Consumer<Boolean> told) { ensureMenu(); mMenuView.meglerOnOverflow(told); }
     @Override public CharSequence getAccessibilityClassName() { return Toolbar.class.getName(); }
-    // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
-    private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
-    public boolean canShowOverflowMenu() { return false; }
-    public java.lang.CharSequence getCollapseContentDescription() { return (java.lang.CharSequence) megler.Fill.get(meglerFill, "CollapseContentDescription"); }
-    public android.graphics.drawable.Drawable getCollapseIcon() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "CollapseIcon"); }
-    public boolean isOverflowMenuShowPending() { return false; }
-    public boolean isTitleTruncated() { return false; }
-    public void setCollapseContentDescription(int p0) { meglerFill = megler.Fill.put(meglerFill, "CollapseContentDescription", Integer.valueOf(p0)); }
-    public void setCollapseContentDescription(java.lang.CharSequence p0) { meglerFill = megler.Fill.put(meglerFill, "CollapseContentDescription", p0); }
-    public void setCollapseIcon(int p0) { meglerFill = megler.Fill.put(meglerFill, "CollapseIcon", Integer.valueOf(p0)); }
-    public void setCollapseIcon(android.graphics.drawable.Drawable p0) { meglerFill = megler.Fill.put(meglerFill, "CollapseIcon", p0); }
-    public void setCollapsible(boolean p0) {}
-    // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public static final class InspectionCompanion implements android.view.inspector.InspectionCompanion {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();

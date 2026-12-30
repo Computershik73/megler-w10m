@@ -109,6 +109,8 @@ void mg_gl_standin_set_reset_status(u32 status);
  * (ANGLE's "ANGLE (Qualcomm, ...)"); NULL for the stand-in's own, "Megler" and "stand-in for OpenGL ES", as at first.
  */
 void mg_gl_standin_set_strings(const char *vendor, const char *renderer);
+/* An EGL error the next pbuffer made leaves behind although it is made, as a driver does whose last call for it was refused something of no matter. */
+void mg_gl_standin_leave_egl_error(int error);
 /* An error for the calling thread's current context to give glGetError next, as if one of its calls had failed so. */
 void mg_gl_standin_set_error(u32 error);
 /* The colour of a pixel of the calling thread's current surface as 0xRRGGBBAA, (0, 0) its bottom left; 0 with none. */
@@ -133,6 +135,14 @@ bool mg_gl_standin_keyed(void *share_handle, bool acquire);
  * turn (mg_java_gl.c, the ring), as it does on Mesa. Off unless asked for; mg_gl_standin_reset ends it.
  */
 void mg_gl_standin_set_mesa_sharing(bool on);
+/*
+ * EGL as BlackBerry 10's is over an Adreno 225's driver: no context is current without a surface (EGL_BAD_MATCH, and
+ * EGL_KHR_surfaceless_context is not listed), a surface is current on one thread alone (EGL_BAD_ACCESS), a context is made
+ * with a configuration, and an EGL image is made of a complete texture alone -- of another, none, with no error. A fence
+ * (EGL_KHR_fence_sync) opens once the context it was made in has given its commands: a flush, a finish, another context
+ * made current there. Off unless asked for; mg_gl_standin_reset ends it.
+ */
+void mg_gl_standin_set_blackberry(bool on);
 #if !MG_MOBILE_GRAPHICS
 /* Return EGL_TIMEOUT_EXPIRED_KHR on this wait (counting from one); zero disables injection. */
 void mg_gl_standin_timeout_fence_at(int wait);

@@ -101,7 +101,7 @@ public class PackageInstaller {
     public android.graphics.Bitmap getAppIcon() { return null; }
     public java.lang.CharSequence getAppLabel() { return null; }
     public int getAutoRevokePermissionsMode() { return 0; }
-    public int[] getChildSessionIds() { return null; }
+    public int[] getChildSessionIds() { return new int[0]; }
     public long getCreatedMillis() { return 0L; }
     public android.content.Intent getDetailsIntent() { return null; }
     public boolean getDontKillApp() { return false; }
@@ -126,9 +126,9 @@ public class PackageInstaller {
     public int getRollbackDataPolicy() { return 0; }
     public long getSize() { return 0L; }
     public int getStagedSessionErrorCode() { return 0; }
-    public java.lang.String getStagedSessionErrorMessage() { return null; }
+    public java.lang.String getStagedSessionErrorMessage() { return ""; }
     public long getUpdatedMillis() { return 0L; }
-    public android.os.UserHandle getUser() { return null; }
+    public android.os.UserHandle getUser() { return android.os.Process.myUserHandle(); }
     public java.util.Set getWhitelistedRestrictedPermissions() { return new java.util.HashSet(); }
     public boolean hasParentSessionId() { return false; }
     public boolean isApplicationEnabledSettingPersistent() { return false; }
@@ -308,7 +308,7 @@ public class PackageInstaller {
     public static final class InstallConstraints implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.content.pm.PackageInstaller.InstallConstraints.class);
-        public static android.content.pm.PackageInstaller.InstallConstraints GENTLE_UPDATE;
+        public static final android.content.pm.PackageInstaller.InstallConstraints GENTLE_UPDATE = new Builder().setAppNotInteractingRequired().build();
         public InstallConstraints(boolean p0, boolean p1, boolean p2, boolean p3, boolean p4) {}
         public int describeContents() { return 0; }
         public boolean isAppNotForegroundRequired() { return (meglerProps.get("AppNotForegroundRequired") instanceof Boolean ? (Boolean) meglerProps.get("AppNotForegroundRequired") : false); }

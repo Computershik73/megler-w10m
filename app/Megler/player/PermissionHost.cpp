@@ -322,6 +322,10 @@ void prepare() {
     locationAhead().ask([] { return windowsNow("location"); });
 }
 
+void forgetAhead() {
+    locationAhead().clear();
+}
+
 int MEGLER_CB thunk(void*, const char* name, bool ask) {
     const std::string group = name ? name : "";
     if (group == gmsLocationGroup) return gmsQuestion(ask);

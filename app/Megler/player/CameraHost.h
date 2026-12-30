@@ -75,6 +75,8 @@ private:
     static bool focusThunk(void* user, void* camera, int mode, megler_camera_focus_fn done, void* core);
     static void torchThunk(void* user, void* camera, bool on);
     static void closeThunk(void* user, void* camera);
+    static int photoSizesThunk(void* user, void* camera, megler_camera_size* sizes, int most);
+    static bool photoThunk(void* user, void* camera, int width, int height, int quality, int flash, megler_camera_photo_fn photo, void* core);
 };
 
 } // namespace megler::app

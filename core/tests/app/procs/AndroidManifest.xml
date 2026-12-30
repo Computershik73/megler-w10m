@@ -35,6 +35,9 @@
         <activity android:name=".Seen$Far" android:process=":far" android:launchMode="singleTop" android:exported="false" />
         <service android:name=".Near" android:exported="false" />
         <service android:name=".FarService" android:process=":far" android:exported="false" />
+        <!-- One in each process, asked by the first activity with objects of the app's own classes (Asked). -->
+        <provider android:name=".Asked$Near" android:authorities="megler.test.procs.near" android:exported="false" />
+        <provider android:name=".Asked$Far" android:authorities="megler.test.procs.far" android:process=":far" android:exported="false" />
         <!-- A service whose process calls System.exit(0), as Gecko's child processes do: that process ends alone. -->
         <service android:name=".Exiting" android:process=":exiting" android:exported="false" />
         <receiver android:name=".NearReceiver" android:exported="false">

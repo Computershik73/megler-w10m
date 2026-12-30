@@ -1618,6 +1618,41 @@ static void gl1_compressed_image(gl1_run *r, void *d, void *scenes_ctx, void *sc
     gl1_check(r, image && kept == 1 && e == GL_NO_ERROR_, "an image of an RGBA8 texture was not kept by the core, or deleting its texture gave an error");
     if (image) destroy_image(d, image);
     gl1_check(r, mg_egl_sources_count(&later) == 0 && later == 0, "the RGBA8 texture was not deleted once its image was destroyed");
+    /*
+     * And by ANGLE's own functions, which keep nothing (angle/0014): the block-compressed source deleted first. ANGLE cannot copy it, and the image is to have let go of it
+     * all the same; it went to the freed texture as it was destroyed. Memory of about a texture's size (792 bytes of 64-bit code) is asked for between, enough of it that what
+     * was freed holds something else: without the patch this ends in Image::onDestroy.
+     */
+    {
+        typedef void *(*fn_proc)(const char *);
+        HMODULE egl = GetModuleHandleW(L"libEGL.dll");
+        fn_proc proc = egl ? (fn_proc)(void *)GetProcAddress(egl, "eglGetProcAddress") : NULL;
+        fn_create_image own_create = proc ? (fn_create_image)proc("eglCreateImageKHR") : NULL;
+        fn_destroy own_destroy = proc ? (fn_destroy)proc("eglDestroyImageKHR") : NULL;
+        void (*own_gen)(i32, u32 *) = proc ? (void (*)(i32, u32 *))proc("glGenTextures") : NULL;
+        void (*own_bind)(u32, u32) = proc ? (void (*)(u32, u32))proc("glBindTexture") : NULL;
+        void (*own_delete)(i32, const u32 *) = proc ? (void (*)(i32, const u32 *))proc("glDeleteTextures") : NULL;
+        fn_compressed own_compressed = proc ? (fn_compressed)proc("glCompressedTexImage2D") : NULL;
+        gl1_check(r, own_create && own_destroy && own_gen && own_bind && own_delete && own_compressed, "ANGLE's own functions are not there");
+        for (i = 0; i < 8 && own_create && own_destroy && own_gen && own_bind && own_delete && own_compressed; i++) {
+            enum { SIZES = 40, OF_EACH = 200 };
+            static void *junk[SIZES * OF_EACH];
+            int k;
+            own_gen(1, &tex);
+            own_bind(GL_TEXTURE_2D_, tex);
+            own_compressed(GL_TEXTURE_2D_, 0, GL_COMPRESSED_RGB_S3TC_DXT1_, S, S, 0, (i32)sizeof(blocks), blocks);
+            image = own_create(d, ctx, EGL_GL_TEXTURE_2D_KHR_, (void *)(uintptr_t)tex, preserved);
+            own_delete(1, &tex);
+            for (k = 0; k < SIZES * OF_EACH; k++) {
+                const size_t size = 512 + (size_t)(k / OF_EACH) * 16;
+                if ((junk[k] = malloc(size)) != NULL) memset(junk[k], 0xE5, size);
+            }
+            if (!i) gl1_say(r, "  ANGLE's own: an image of a block-compressed texture deleted first: glGetError 0x%x", (unsigned)f->GetError());
+            gl1_check(r, image && own_destroy(d, image) != 0, "ANGLE's own image was not made, or not destroyed");
+            for (k = 0; k < SIZES * OF_EACH; k++) free(junk[k]);
+            while (f->GetError()) {}
+        }
+    }
 done:
     while (f->GetError()) {}
     make_current(d, NULL, NULL, NULL);
@@ -1834,32 +1869,40 @@ typedef struct oom_ctx {
     i32 colour;
 } oom_ctx;
 
-/* The program and the square of two triangles over the whole target; false where the program does not link. */
-static bool oom_program(const gl1 *f, const oom_gl *g, oom_ctx *c)
+/* A program that gives each pixel of a square `fs`'s colour; 0 where it does not link. */
+static u32 oom_linked(const oom_gl *g, const char *fs)
 {
     static const char *const vs = "attribute vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
-    static const char *const fs = "precision mediump float; uniform vec4 c; void main() { gl_FragColor = c; }";
-    static const float square[12] = { -1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1 };
-    u32 v = g->CreateShader(0x8B31), fr = g->CreateShader(0x8B30);   /* GL_VERTEX_SHADER, GL_FRAGMENT_SHADER */
+    u32 v = g->CreateShader(0x8B31), fr = g->CreateShader(0x8B30), program;   /* GL_VERTEX_SHADER, GL_FRAGMENT_SHADER */
     i32 linked = 0;
     g->ShaderSource(v, 1, &vs, NULL);
     g->ShaderSource(fr, 1, &fs, NULL);
     g->CompileShader(v);
     g->CompileShader(fr);
-    c->program = g->CreateProgram();
-    g->AttachShader(c->program, v);
-    g->AttachShader(c->program, fr);
-    g->BindAttribLocation(c->program, 0, "p");
-    g->LinkProgram(c->program);
-    g->GetProgramiv(c->program, 0x8B82, &linked);                     /* GL_LINK_STATUS */
+    program = g->CreateProgram();
+    g->AttachShader(program, v);
+    g->AttachShader(program, fr);
+    g->BindAttribLocation(program, 0, "p");
+    g->LinkProgram(program);
+    g->GetProgramiv(program, 0x8B82, &linked);                        /* GL_LINK_STATUS */
     g->DeleteShader(v);
     g->DeleteShader(fr);
-    c->colour = g->GetUniformLocation(c->program, "c");
+    if (linked) return program;
+    g->DeleteProgram(program);
+    return 0;
+}
+
+/* The program and the square of two triangles over the whole target; false where the program does not link. */
+static bool oom_program(const gl1 *f, const oom_gl *g, oom_ctx *c)
+{
+    static const float square[12] = { -1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1 };
+    c->program = oom_linked(g, "precision mediump float; uniform vec4 c; void main() { gl_FragColor = c; }");
+    c->colour = c->program ? g->GetUniformLocation(c->program, "c") : -1;
     f->GenBuffers(1, &c->square);
     f->BindBuffer(GL_ARRAY_BUFFER_, c->square);
     f->BufferData(GL_ARRAY_BUFFER_, (intptr_t)sizeof(square), square, GL_STATIC_DRAW_);
     f->BindBuffer(GL_ARRAY_BUFFER_, 0);
-    return linked != 0;
+    return c->program != 0;
 }
 
 /* The context's own target, 8x8 of RGBA8 (a framebuffer is no share group's): true where it is complete. */
@@ -1907,6 +1950,26 @@ static void oom_no_room(const gl1 *f, const oom_gl *g, const oom_ctx *c)
     f->DrawArrays(GL_LINE_LOOP_, 0, 1 << 30);
 }
 
+/* What they draw with, asked for; false where one is missing. */
+static bool oom_functions(oom_gl *g)
+{
+    static const char *const names[] = {
+        "glCreateShader", "glShaderSource", "glCompileShader", "glCreateProgram", "glAttachShader", "glBindAttribLocation", "glLinkProgram",
+        "glGetProgramiv", "glUseProgram", "glDeleteShader", "glDeleteProgram", "glGetUniformLocation", "glUniform4f", "glVertexAttribPointer",
+        "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer",
+        "glFramebufferTexture2D", "glCheckFramebufferStatus",
+    };
+    void **slots = (void **)g;
+    bool all = true;
+    size_t i;
+    memset(g, 0, sizeof(*g));
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+        if (!(slots[i] = mg_egl_host(names[i]))) all = false;
+    g->AppGetError = (u32 (*)(void))mg_egl_resolve("glGetError");
+    g->AppResetStatus = (u32 (*)(void))mg_egl_resolve("glGetGraphicsResetStatusEXT");
+    return all && g->AppGetError && g->AppResetStatus;
+}
+
 /* The core's log while gl1_out_of_memory listens: its line of GL_OUT_OF_MEMORY told to the app, kept. */
 static mg_log_sink g_oom_was;
 static void *g_oom_was_user;
@@ -1938,12 +2001,6 @@ static void gl1_out_of_memory(gl1_run *r, void *d, void *scenes_ctx, void *scene
 {
     enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_ = 0x31BD,
            EGL_LOSE_CONTEXT_ON_RESET_ = 0x31BF, GL_OUT_OF_MEMORY_ = 0x0505, GL_UNKNOWN_CONTEXT_RESET_ = 0x8255 };
-    static const char *const names[] = {
-        "glCreateShader", "glShaderSource", "glCompileShader", "glCreateProgram", "glAttachShader", "glBindAttribLocation", "glLinkProgram",
-        "glGetProgramiv", "glUseProgram", "glDeleteShader", "glDeleteProgram", "glGetUniformLocation", "glUniform4f", "glVertexAttribPointer",
-        "glEnableVertexAttribArray", "glDisableVertexAttribArray", "glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer",
-        "glFramebufferTexture2D", "glCheckFramebufferStatus",
-    };
     typedef void *(*fn_create)(void *, void *, void *, const int *);
     typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
     typedef unsigned (*fn_destroy)(void *, void *);
@@ -1955,22 +2012,16 @@ static void gl1_out_of_memory(gl1_run *r, void *d, void *scenes_ctx, void *scene
     const gl1 *f = r->f;
     oom_gl g;
     oom_ctx a, b, w1, w2;
-    void **slots = (void **)&g, *webview, *ctx_a = NULL, *ctx_b = NULL, *ctx_w1 = NULL, *ctx_w2 = NULL;
+    void *webview, *ctx_a = NULL, *ctx_b = NULL, *ctx_w1 = NULL, *ctx_w2 = NULL;
     u32 e, again, reset, later, px;
-    size_t i;
     char what[300];
-    bool all = create && make_current && destroy_context, ok;
-    memset(&g, 0, sizeof(g));
+    bool all = oom_functions(&g) && create && make_current && destroy_context, ok;
     memset(&a, 0, sizeof(a));
     memset(&b, 0, sizeof(b));
     memset(&w1, 0, sizeof(w1));
     memset(&w2, 0, sizeof(w2));
-    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++)
-        if (!(slots[i] = mg_egl_host(names[i]))) all = false;
-    g.AppGetError = (u32 (*)(void))mg_egl_resolve("glGetError");
-    g.AppResetStatus = (u32 (*)(void))mg_egl_resolve("glGetGraphicsResetStatusEXT");
     snprintf(r->scene, sizeof(r->scene), "out of memory");
-    if (!all || !g.AppGetError || !g.AppResetStatus) {
+    if (!all) {
         gl1_check(r, false, "a function of EGL's or OpenGL ES's is missing");
         return;
     }
@@ -2078,6 +2129,185 @@ back:
     make_current(d, NULL, NULL, NULL);
     if (ctx_b) destroy_context(d, ctx_b);
     if (ctx_a) destroy_context(d, ctx_a);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
+/*
+ * A texture OpenGL has whole and Direct3D has no memory for (angle/0015-a-texture-without-storage.patch): one of GL_TEXTURE_EXTERNAL_OES,
+ * its EGL image's picture not to be had. ANGLE writes the image's size down as the texture's before it asks Direct3D for the picture, so
+ * the texture counts as complete, and the next draw with it went through a null pointer. Chrome ended so on an HP Elite x3 that was short
+ * of addresses, half a second after a GL_OUT_OF_MEMORY (StateManager11::applyTexturesForSRVs, package 1044).
+ *
+ * Here the picture is refused on any machine: the image is of a block-compressed texture, which Direct3D does not draw into. ANGLE's own
+ * functions are called, past the core's, which refuses such a target itself. A draw with the texture leaves black, and one without it is
+ * as ever.
+ */
+static void gl1_without_storage(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, EGL_GL_TEXTURE_2D_KHR_ = 0x30B1, EGL_IMAGE_PRESERVED_KHR_ = 0x30D2,
+           GL_COMPRESSED_RGB_S3TC_DXT1_ = 0x83F0, GL_TEXTURE_EXTERNAL_OES_ = 0x8D65 };
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void *(WINAPI *fn_create_image)(void *, void *, unsigned, void *, const int *);
+    typedef unsigned (WINAPI *fn_destroy_image)(void *, void *);
+    typedef void (WINAPI *fn_compressed)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    typedef void (WINAPI *fn_target)(u32, void *);
+    HMODULE egl = GetModuleHandleW(L"libEGL.dll"), gles = GetModuleHandleW(L"libGLESv2.dll");
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_create_image create_image = egl ? (fn_create_image)(void *)GetProcAddress(egl, "eglCreateImageKHR") : NULL;
+    fn_destroy_image destroy_image = egl ? (fn_destroy_image)(void *)GetProcAddress(egl, "eglDestroyImageKHR") : NULL;
+    fn_compressed compressed = gles ? (fn_compressed)(void *)GetProcAddress(gles, "glCompressedTexImage2D") : NULL;
+    fn_target target = gles ? (fn_target)(void *)GetProcAddress(gles, "glEGLImageTargetTexture2DOES") : NULL;
+    static const int preserved[] = { EGL_IMAGE_PRESERVED_KHR_, 1, EGL_NONE_ };
+    static const u8 blocks[32] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 };
+    const int version[] = { EGL_CONTEXT_CLIENT_VERSION_, level_9_3 ? 2 : 3, EGL_NONE_ };
+    const gl1 *f = r->f;
+    oom_gl g;
+    oom_ctx c, with;
+    void *ctx, *image = NULL;
+    u32 tex = 0, seen = 0, e_made, e_target, e_draw, px, after;
+    char what[300];
+    snprintf(r->scene, sizeof(r->scene), "a texture without memory");
+    if (!oom_functions(&g) || !create || !make_current || !destroy_context || !create_image || !destroy_image || !compressed || !target) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES's is missing");
+        return;
+    }
+    memset(&c, 0, sizeof(c));
+    ctx = create(d, NULL, NULL, version);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of its own");
+    if (!ctx) goto back;
+    gl1_check(r, oom_program(f, &g, &c) && oom_target(f, &g, &c), "no program or no target");
+    with = c;
+    with.program = oom_linked(&g, "#extension GL_OES_EGL_image_external : require\nprecision mediump float; uniform samplerExternalOES t; uniform vec4 c;\n"
+                                  "void main() { gl_FragColor = texture2D(t, vec2(0.5)) * c; }");
+    with.colour = with.program ? g.GetUniformLocation(with.program, "c") : -1;
+    gl1_check(r, with.program != 0, "no program that draws with a texture of an image");
+    f->GenTextures(1, &tex);
+    f->BindTexture(GL_TEXTURE_2D_, tex);
+    compressed(GL_TEXTURE_2D_, 0, GL_COMPRESSED_RGB_S3TC_DXT1_, 8, 8, 0, (i32)sizeof(blocks), blocks);
+    e_made = f->GetError();
+    image = create_image(d, ctx, EGL_GL_TEXTURE_2D_KHR_, (void *)(uintptr_t)tex, preserved);
+    gl1_check(r, e_made == GL_NO_ERROR_ && image, "no image of a block-compressed texture");
+    if (!image || !with.program) goto done;
+    f->GenTextures(1, &seen);
+    f->BindTexture(GL_TEXTURE_EXTERNAL_OES_, seen);
+    target(GL_TEXTURE_EXTERNAL_OES_, image);
+    e_target = f->GetError();
+    px = oom_draw(f, &g, &with, 1, 1, 1);
+    e_draw = f->GetError();
+    f->BindTexture(GL_TEXTURE_EXTERNAL_OES_, 0);
+    after = oom_draw(f, &g, &c, 0, 1, 0);
+    gl1_say(r, "  a texture whose image Direct3D refuses (glGetError 0x%x): drawn with, %08x (0x%x); a draw without it, %08x", (unsigned)e_target, (unsigned)px, (unsigned)e_draw,
+            (unsigned)after);
+    gl1_check(r, e_target != GL_NO_ERROR_, "the image's picture was to be had: this checks nothing");
+    snprintf(what, sizeof(what), "a texture without memory was drawn as %08x, not as nothing", (unsigned)px);
+    gl1_check(r, px >> 8 == 0, what);
+    gl1_check(r, gl1_near(after, GREEN, 3), "the context does not draw as before after it");
+    f->DeleteTextures(1, &seen);
+done:
+    while (f->GetError()) {}
+    if (image) destroy_image(d, image);
+    f->DeleteTextures(1, &tex);
+    if (with.program) g.DeleteProgram(with.program);
+    g.DeleteFramebuffers(1, &c.fbo);
+    f->DeleteTextures(1, &c.texture);
+    f->DeleteBuffers(1, &c.square);
+    g.DeleteProgram(c.program);
+    while (f->GetError()) {}
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
+/* What gl1_room_asked_for gives ANGLE to ask instead of the core: room said to be made `g_room_says` times. */
+static int g_room_asked, g_room_says;
+static unsigned long long g_room_bytes;
+static int WINAPIV room_asked(unsigned long long bytes)
+{
+    g_room_asked++;
+    g_room_bytes = bytes;
+    return g_room_asked <= g_room_says;
+}
+
+/*
+ * Where Direct3D has no memory for something, ANGLE asks for room before it gives up (angle/0016-room-asked-for.patch), and Direct3D
+ * again each time some was made, four times at most: a texture of 16384x16384 of RGBA32F, 4 GB, which no Direct3D 11 makes. Asked
+ * once where there is no room, with its size; four times where there is said to be some each time; and the app told GL_OUT_OF_MEMORY
+ * in the end, the context drawing as before.
+ */
+static void gl1_room_asked_for(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, GL_RGBA32F_ = 0x8814, GL_OUT_OF_MEMORY_ = 0x0505, S = 16384 };
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_storage)(u32, i32, u32, i32, i32);
+    typedef void (WINAPIV *fn_set)(int (WINAPIV *)(unsigned long long));
+    HMODULE gles = GetModuleHandleW(L"libGLESv2.dll");
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_storage storage = (fn_storage)mg_egl_host("glTexStorage2D");
+    fn_set set = gles ? (fn_set)(void *)GetProcAddress(gles, "angle_megler_set_no_room") : NULL;
+    const int version[] = { EGL_CONTEXT_CLIENT_VERSION_, 3, EGL_NONE_ };
+    const gl1 *f = r->f;
+    oom_gl g;
+    oom_ctx c;
+    void *ctx;
+    int says;
+    if (level_9_3) return;                                             /* (no texture of that size there) */
+    snprintf(r->scene, sizeof(r->scene), "room asked for");
+    if (!oom_functions(&g) || !create || !make_current || !destroy_context || !storage || !set) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES's, or ANGLE's of whom to ask for room, is missing");
+        return;
+    }
+    memset(&c, 0, sizeof(c));
+    ctx = create(d, NULL, NULL, version);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of its own");
+    if (!ctx) goto back;
+    gl1_check(r, oom_program(f, &g, &c) && oom_target(f, &g, &c), "no program or no target");
+    while (f->GetError()) {}
+    set(room_asked);
+    for (says = 0; says <= 100; says += 100) {
+        u32 big = 0, fbo = 0, e, px;
+        char what[200];
+        g_room_says = says;
+        g_room_asked = 0;
+        g_room_bytes = 0;
+        f->GenTextures(1, &big);
+        f->BindTexture(GL_TEXTURE_2D_, big);
+        storage(GL_TEXTURE_2D_, 1, GL_RGBA32F_, S, S);
+        g.GenFramebuffers(1, &fbo);
+        g.BindFramebuffer(0x8D40, fbo);
+        g.FramebufferTexture2D(0x8D40, 0x8CE0, GL_TEXTURE_2D_, big, 0);
+        f->ClearColor(1, 0, 0, 1);
+        f->Clear(GL_COLOR_BUFFER_BIT_);
+        e = f->GetError();
+        while (f->GetError()) {}
+        gl1_say(r, "  a texture of 4 GB, room %s: asked for %d times, %llu MB; glGetError 0x%x", says ? "said to be made each time" : "never made", g_room_asked, g_room_bytes >> 20,
+                (unsigned)e);
+        snprintf(what, sizeof(what), "ANGLE asked for room %d times, for %llu bytes", g_room_asked, g_room_bytes);
+        gl1_check(r, (says ? g_room_asked >= 4 && g_room_asked % 4 == 0 : g_room_asked >= 1) && g_room_bytes == (unsigned long long)S * S * 16, what);
+        gl1_check(r, e == GL_OUT_OF_MEMORY_, "the app was not told GL_OUT_OF_MEMORY");
+        g.DeleteFramebuffers(1, &fbo);
+        f->DeleteTextures(1, &big);
+        while (f->GetError()) {}
+        px = oom_draw(f, &g, &c, 0, 1, 0);
+        gl1_check(r, gl1_near(px, GREEN, 3), "the context does not draw as before after it");
+    }
+    g.DeleteFramebuffers(1, &c.fbo);
+    f->DeleteTextures(1, &c.texture);
+    f->DeleteBuffers(1, &c.square);
+    g.DeleteProgram(c.program);
+    while (f->GetError()) {}
+    set((int (WINAPIV *)(unsigned long long))(void *)mg_egl_angle_no_room);
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
 
@@ -5203,6 +5433,8 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl1_compressed_image(&r, d, ctx, pb, level_9_3);
     gl1_images_kept(&r, d, ctx, pb, level_9_3);
     gl1_out_of_memory(&r, d, ctx, pb, level_9_3);
+    gl1_without_storage(&r, d, ctx, pb, level_9_3);
+    gl1_room_asked_for(&r, d, ctx, pb, level_9_3);
     gl3_shadow_array(&r, d, ctx, pb, level_9_3);
     gl3_es32_names(&r, d, ctx, pb, level_9_3);
     gl3_trace_draws(&r, d, ctx, pb, level_9_3);

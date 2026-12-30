@@ -17,7 +17,8 @@
 // app again, a new process, which takes them (take) and starts them in place of its launcher activity, the first of them
 // naming the process the app runs as (megler.Processes.started). ProcessPhoenix's two steps are two such starts: the main
 // process ends with ProcessPhoenix to come, the app runs as ":phoenix" for it, and ":phoenix" ends with the main intent to
-// come, which the app's next start runs as its main process.
+// come, which the app's next start runs as its main process. ProcessPhoenix 3's activity ends the main process itself, by its
+// pid, before it starts the intents (megler.Processes.mainKilled): one start is enough there, for what it has started.
 //
 // An exit with nothing to come ends the app as before. A record older than a minute is not taken (the shell could not start
 // the app again then, and the user's next start is the launcher's), and an app that has asked so ten times in a row, each
@@ -79,7 +80,7 @@ public final class Restarts {
      * intents written and the core told; false when it simply ends. Any thread.
      */
     static boolean atExit(int status) {
-        String ending = Processes.own();
+        String ending = Processes.own(), by = Processes.mainEndedBy();
         ArrayList<Intent> again = new ArrayList<>();
         ArrayList<String> classes = new ArrayList<>();
         // The activities of another process on the stack, from the bottom: that process lives on, on Android. The app's own
@@ -89,6 +90,8 @@ public final class Restarts {
                 android.app.Activity a = AppRunner.activityAt(k);
                 Manifest.Component c = a.meglerInfo();
                 if (c == null || Manifest.activity(c.name) != c || a.isFinishing() || ending.equals(Manifest.processOf(c)) || a.getIntent() == null) continue;
+                // (nor of the process that ended this one, and has ended itself or is ended with it)
+                if (by != null && by.equals(Manifest.processOf(c))) continue;
                 again.add(new Intent(a.getIntent()));
                 classes.add(c.name);
             }

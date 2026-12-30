@@ -20,6 +20,13 @@ public final class FontFamily {
         return best;
     }
 
+    /** Megler: its files, each with its style, for a Typeface. */
+    public android.graphics.Typeface.Part[] meglerParts() {
+        final android.graphics.Typeface.Part[] all = new android.graphics.Typeface.Part[mFonts.size()];
+        for (int i = 0; i < all.length; i++) all[i] = mFonts.get(i).meglerPart();
+        return all;
+    }
+
     public static final class Builder {
         public static final int VARIABLE_FONT_FAMILY_TYPE_NONE = 0, VARIABLE_FONT_FAMILY_TYPE_SINGLE_FONT_WGHT_ONLY = 1,
                 VARIABLE_FONT_FAMILY_TYPE_SINGLE_FONT_WGHT_ITAL = 2, VARIABLE_FONT_FAMILY_TYPE_TWO_FONTS_WGHT = 3, VARIABLE_FONT_FAMILY_TYPE_UNKNOWN = -1;

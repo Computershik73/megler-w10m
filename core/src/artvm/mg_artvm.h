@@ -98,9 +98,14 @@ void *mg_artvm_out(mg_jobj *o);
 /* The calling thread's JNIEnv, attaching the thread to the VM when it is not yet. */
 void *mg_artvm_env(void);
 /*
- * What ART says thread `t`, the calling one, does (art/runtime/thread_state.h; 0: it is none of ART's), and whether an address is
- * in libart.so: for the end of one of the app's processes (bionic/mg_libc_misc.c, mg_process_may_stop).
+ * What ART says thread `t` does (art/runtime/thread_state.h; 0: it is none of ART's), the calling one or one that does not end meanwhile, and whether an address is
+ * in libart.so: for the end of one of the app's processes (bionic/mg_libc_misc.c, mg_process_may_stop), and for a main thread that stands (mg_artvm_stuck_say).
  */
+/*
+ * The app's main thread has stood in one wait for so many seconds, ART's state of it says (drivers/mg_java.c, hot_main): where it and the app's other threads are is said by
+ * megler.Stuck, on a thread of its own, which ART stops none of the others for longer than it takes to read each one's stack.
+ */
+void mg_artvm_stuck_say(int seconds);
 enum { MG_ART_TIMED_WAITING = 68, MG_ART_SLEEPING = 69, MG_ART_BLOCKED = 70, MG_ART_WAITING = 71, MG_ART_NATIVE = 91 };
 struct mg_gthread;
 int mg_artvm_thread_state(const struct mg_gthread *t);
@@ -163,6 +168,11 @@ bool mg_artvm_add_app_library(const char *host_path);
 const char *mg_artvm_app_libraries(void);
 /* A scope loader (megler.ServiceClassLoader under ART) and its scope: native methods of its classes run in that scope. */
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope);
+/* The class loaders this thread makes until it is off again have the DEX files another loader has open, without the code compiled from them and without a mapping of their own. */
+void mg_artvm_share_code(bool on);
+/* A wait of the calling thread's may be left from outside from now on, or no more; and has the one that says so leave the wait it is in with `e` (dvm/mg_dvm_internal.h, mg_dvm_leave_wait). */
+void mg_artvm_may_leave(bool on);
+bool mg_artvm_leave_wait(mg_jobj *e);
 /* Whether the calling thread runs a native method of the platform's, of a class of the boot class path: Java may be called. */
 bool mg_artvm_in_platform_native(void);
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t);

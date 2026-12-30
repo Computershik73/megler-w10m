@@ -161,6 +161,10 @@ static void thread_unlock(void)
     mg_lock_release(&g_thread_lock);
 }
 
+/* The ids taken: the threads alive (a joinable one's until it is joined). Under the lock. */
+static volatile i32 g_tids_taken;
+i32 mg_gthreads_alive(void) { return g_tids_taken; }
+
 i32 mg_gthread_take_tid(mg_gthread *thread)
 {
     i32 n;
@@ -179,6 +183,7 @@ i32 mg_gthread_take_tid(mg_gthread *thread)
         if (!(g_tid_used[t >> 3] & (1 << (t & 7)))) {
             g_tid_used[t >> 3] |= (u8)(1 << (t & 7));
             g_tid_thread[t] = thread;
+            g_tids_taken++;
             thread_unlock();
             return t;
         }
@@ -254,7 +259,7 @@ void mg_stacks_census(char *out, size_t cap)
                          (unsigned)used[i], (unsigned)(((u8 *)s.v[i].hi - (u8 *)s.v[i].lo) >> 10));
     /* (And the stacks of native code's threads made smaller than they asked for: mg_pthread.c, stack_capped.) */
     if (at + 3 < cap) {
-        char capped[300];
+        char capped[480];
         if (mg_pthread_stack_cap_said(capped, sizeof(capped))) at += mg_put(out + at, cap - at, "; %s", capped);
     }
     /* (And ART's threads' stacks committed as they grow: mg_pthread.c, stack_lazy_kb.) */
@@ -287,6 +292,35 @@ void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user)
     for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++)
         if (g_tid_thread[i]) fn(g_tid_thread[i], user);
     thread_unlock();
+}
+
+void mg_gthreads_doing_beside(u32 id)
+{
+    struct { u32 id; char name[32]; } of[24];
+    char part[32] = "", doing[300];
+    const char *end;
+    size_t len;
+    int i, n = 0;
+    thread_lock("mg_gthreads_doing_beside");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && !part[0]; i++) {
+        const mg_gthread *g = g_tid_thread[i];
+        if (g && g->sig_thread && mg_thread_number(g->sig_thread) == id) mg_strlcpy(part, g->name, sizeof(part));
+    }
+    end = strchr(part, ':');
+    len = end ? (size_t)(end - part) + 1 : strlen(part);
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread) && len && n < (int)MG_COUNT(of); i++) {
+        const mg_gthread *g = g_tid_thread[i];
+        if (!g || !g->sig_thread || strncmp(g->name, part, len)) continue;
+        of[n].id = mg_thread_number(g->sig_thread);
+        mg_strlcpy(of[n++].name, g->name, sizeof(of[0].name));
+    }
+    thread_unlock();
+    for (i = 0; i < n; i++) {
+        u64 ran = 0, waited = 0;
+        if (!mg_thread_doing(of[i].id, doing, sizeof(doing))) continue;
+        mg_thread_spent(of[i].id, &ran, &waited);
+        mg_info("  %s (%u): %s; it has run %u ms and waited %u so far", of[i].name, (unsigned)of[i].id, doing, (unsigned)(ran / 1000000u), (unsigned)(waited / 1000000u));
+    }
 }
 
 /*
@@ -363,6 +397,7 @@ void mg_bionic_after_fork_child(int pid)
 void mg_gthread_release_tid(i32 tid)
 {
     thread_lock("mg_gthread_release_tid");
+    if (g_tid_used[tid >> 3] & (1 << (tid & 7))) g_tids_taken--;
     g_tid_used[tid >> 3] &= (u8)~(1 << (tid & 7));
     g_tid_thread[tid] = NULL;
     thread_unlock();
@@ -886,6 +921,18 @@ static MG_READS_STACKS void stacks_round(native_stack *stacks, int most, int *li
             last = w;
             found++;
         }
+        mg_info("%s", text);
+        ++*lines;
+        /* (What is further up of the app's own libraries: a wait of Megler's takes most of those fourteen, and who waits was not among them -- Unity's Swappy, for its next frame.) */
+        at = (size_t)snprintf(text, sizeof(text), "stacks: native thread %d further up, the app's libraries:", (int)s->tid);
+        for (found = 0; k < s->nwords && found < 24 && at + 64 < sizeof(text); k++) {
+            const mg_addr w = MG_CODE_ADDR(s->words[k]);
+            if (w < 0x10000 || w == last || !mg_ld_is_guest_code(w) || !code_at(w, where, sizeof(where))) continue;
+            at += mg_put(text + at, sizeof(text) - at, "%s %s", found ? "," : "", where);
+            last = w;
+            found++;
+        }
+        if (!found) continue;
         mg_info("%s", text);
         ++*lines;
     }
@@ -2325,6 +2372,7 @@ void mg_timezone_set(const char *id)
 {
     mg_strlcpy(g_timezone, id ? id : "", sizeof(g_timezone));
     mg_sysprop_set("persist.sys.timezone", g_timezone[0] ? g_timezone : "UTC");
+    mg_tz_changed();
 }
 
 const char *mg_timezone_id(void) { return g_timezone; }

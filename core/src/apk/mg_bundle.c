@@ -980,7 +980,24 @@ end:
  * them (GTA: Vice City's, whose STORAGE_ROOT is getExternalFilesDir). The first `strip` characters of the name are left
  * out first: the folder the whole ZIP is in (data_zip_folder). Empty (false) for another package's folders or a path
  * that leaves.
+ *
+ * An app's private files (/data/data/<package>: shared_prefs, databases, app_webview, ...) are "@private/<rest>": a path the
+ * ZIP gives as "data/data/<package>/..." or "data/user/0/<package>/...", and one under Android/data/<package>/ (or
+ * data/<package>/, or <package>/) whose first folder is one only an app's private files have (data_zip_internal_dir). files/
+ * and cache/ there stay the app's external ones (getExternalFilesDir, getExternalCacheDir). They wait for the app in the
+ * shared storage, <storage_dir>/put-data/<package>, and its own process puts them in their place as it next starts
+ * (mg_run_put_data_if_there): no other may write into the folder of an app of its own, on a phone where each has a sandbox,
+ * and one that runs has its databases open. Its lib/ is left out: its libraries are the APK's.
  */
+static bool data_zip_internal_dir(const char *rest)
+{
+    static const char *const dirs[] = { "shared_prefs/", "databases/", "app_webview/", "no_backup/", "code_cache/", "app_textures/", "device_protected/" };
+    size_t i;
+    for (i = 0; i < MG_COUNT(dirs); i++)
+        if (!strncmp(rest, dirs[i], strlen(dirs[i]))) return true;
+    return false;
+}
+
 static bool data_zip_target(const char *name, size_t strip, const char *package, char *out, size_t cap)
 {
     static const char *const roots[] = { "sdcard/", "storage/emulated/0/", "/storage/emulated/0/", "/sdcard/" };
@@ -990,21 +1007,30 @@ static bool data_zip_target(const char *name, size_t strip, const char *package,
     bool own_folder = false;
     for (i = 0; i < MG_COUNT(roots); i++)
         if (!strncmp(rest, roots[i], strlen(roots[i]))) { rest += strlen(roots[i]); break; }
+    if (!strncmp(rest, "data/data/", 10) || !strncmp(rest, "data/user/0/", 12)) {
+        const char *p = rest + (rest[5] == 'd' ? 10 : 12);
+        if (strncmp(p, package, plen) || p[plen] != '/' || !safe_rest(p) || !strncmp(p + plen + 1, "lib/", 4)) return false;
+        return (size_t)snprintf(out, cap, "@private/%s", p + plen + 1) < cap;
+    }
     if (!strncmp(rest, "Android/obb/", 12) || !strncmp(rest, "Android/data/", 13)) {
         const char *p = rest + (rest[8] == 'o' ? 12 : 13);
         if (strncmp(p, package, plen) || p[plen] != '/' || !safe_rest(p)) return false;
+        if (rest[8] == 'd' && data_zip_internal_dir(p + plen + 1)) return (size_t)snprintf(out, cap, "@private/%s", p + plen + 1) < cap;
         return (size_t)snprintf(out, cap, "%s", rest) < cap;
     }
     if (!strncmp(rest, "obb/", 4) || !strncmp(rest, "data/", 5)) {
         const char *p = rest + (rest[0] == 'o' ? 4 : 5);
-        if (!strncmp(p, package, plen) && p[plen] == '/' && safe_rest(p))
+        if (!strncmp(p, package, plen) && p[plen] == '/' && safe_rest(p)) {
+            if (rest[0] == 'd' && data_zip_internal_dir(p + plen + 1)) return (size_t)snprintf(out, cap, "@private/%s", p + plen + 1) < cap;
             return (size_t)snprintf(out, cap, "Android/%s", rest) < cap;
+        }
     }
     if (!strncmp(rest, package, plen) && rest[plen] == '/') {
         rest += plen + 1;
         own_folder = true;
     }
     if (!safe_rest(rest)) return false;
+    if (own_folder && data_zip_internal_dir(rest)) return (size_t)snprintf(out, cap, "@private/%s", rest) < cap;
     if (obb) {
         const char *base = strrchr(rest, '/');
         return (size_t)snprintf(out, cap, "Android/obb/%s/%s", package, base ? base + 1 : rest) < cap;
@@ -1304,7 +1330,7 @@ static char *zip_install(const char *zip_path, const char *storage_dir, const ch
     mg_jbuf j;
     char err[300] = { 0 }, to[400], sub[400] = "";
     char *own = NULL;
-    int i, obbs = 0;
+    int i, obbs = 0, privates = 0;
     size_t strip = 0;
     memset(&z, 0, sizeof(z));
     memset(&d, 0, sizeof(d));
@@ -1351,8 +1377,13 @@ static char *zip_install(const char *zip_path, const char *storage_dir, const ch
         for (i = 0; i < d.n && !err[0]; i++) {
             char *path;
             zip_target(&d, d.list[i]->name, strip, to, sizeof(to));
-            if (!strncmp(to, "Android/obb/", 12)) obbs++;
-            path = mg_sprintf("%s/%s", own, to);
+            if (!sdcard && !strncmp(to, "@private/", 9)) {
+                path = mg_sprintf("%s/" MG_RUN_PUT_DATA "/%s/%s", storage_dir, package, to + 9);
+                privates++;
+            } else {
+                if (!strncmp(to, "Android/obb/", 12)) obbs++;
+                path = mg_sprintf("%s/%s", own, to);
+            }
             if (!make_parent(path)) snprintf(err, sizeof(err), "a folder for %s could not be made", to);
             else if (!mg_zip_extract(&z, d.list[i], path, data_zip_written, &p, err, sizeof(err)) && !err[0])
                 snprintf(err, sizeof(err), "%s could not be written", to);
@@ -1393,6 +1424,7 @@ static char *zip_install(const char *zip_path, const char *storage_dir, const ch
     } else {
         mg_info("data zip: %s: %d files, %llu bytes, into %s (%d of them expansion files)", last_part(zip_path), d.n,
                 (unsigned long long)d.total, own, obbs);
+        if (privates) mg_info("data zip: %d of them are the app's private files, put in their place as it next starts", privates);
         mg_jraw(&j, "{");
         mg_jkey(&j, "ok", true);
         mg_jraw(&j, "true");
@@ -1400,6 +1432,8 @@ static char *zip_install(const char *zip_path, const char *storage_dir, const ch
         mg_jint(&j, d.n);
         mg_jkey(&j, "obbs", false);
         mg_jint(&j, obbs);
+        mg_jkey(&j, "private", false);
+        mg_jint(&j, privates);
         mg_jkey(&j, "bytes", false);
         mg_jint(&j, (long long)d.total);
         mg_jkey(&j, "to", false);

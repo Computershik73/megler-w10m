@@ -8,8 +8,14 @@
     // The battery, asked of the core (mg_battery_read, core/src/run/mg_run.h), which is the one place that knows it: the
     // original's framework had a full battery written into the two classes that answer an app (megler.Broadcasts and
     // android.os.BatteryManager, both overlaid here to ask this instead).
-    /** level, scale, status, plugged, health, millivolts, tenths of a degree Celsius, present (1 or 0): the numbers of Android's ACTION_BATTERY_CHANGED. */
+    /**
+     * level, scale, status, plugged, health, millivolts, tenths of a degree Celsius, present (1 or 0): the numbers of Android's ACTION_BATTERY_CHANGED. Then what the
+     * phone measures: whether it does the current (1 or 0), the current into it in microamperes (below zero: out of it), and in microampere-hours what is in it, what it
+     * holds fully charged today and what it held when it was new, and what is in it in milliwatt-hours; 0: the phone does not say.
+     */
     public static native int[] battery();
+    /** The phone is asked anew what goes into the battery and what is in it, once a second at the most: before an app is told one of those. */
+    public static native void lookAtBattery();
     // Where the phone's sound goes, as the shell said it to the core (megler_set_audio_output, mg_audio_output_read): Android's
     // AudioDeviceInfo type of the output and its id; its name, "" for the phone's own (megler.AudioOutput).
     public static native int[] audioOutput();
@@ -32,6 +38,8 @@
     public static native int[] network();
     /** The microphone (megler_microphone_host): asked for at `rate` Hz in 1 or 2 channels, true when it hears; stopped;
      *  and what it heard, 16-bit samples, into `b` (blocking: until `n` are there) -- how many (core/src/drivers/mg_java.c). */
+    /** The microphone hears nothing for this app, whichever way it records, or hears again. */
+    public static native void micMute(boolean muted);
     public static native boolean micStart(int rate, int channels);
     public static native void micStop();
     public static native int micRead(short[] b, int off, int n, boolean blocking);
@@ -237,6 +245,12 @@
     public static native void processEnded(int scope);
     /** Descriptor `fd` is the process of class scope `scope`'s own from now on (0: the app's own), as one handed to it is: its end closes it. */
     public static native void fdProcess(int fd, int scope);
+    /** Whether the class loader made next goes without the app's compiled code (1; 2: where addresses are few; 0: over). */
+    public static native void shareCode(int how);
+    /** From now on, or no more: another thread may have the calling one leave a wait of its (Object.wait, Thread.sleep, and what is made of them) by leaveWait. One thread at a time. */
+    public static native void mayLeave(boolean on);
+    /** The thread that said so leaves the wait it is in now with `t` thrown out of it; false where it is in none. */
+    public static native boolean leaveWait(Throwable t);
     /**
      * The apps the phone has (megler_run_config.apps_dir), a line for each: package, launcher activity, label, version name,
      * version code, separated by tabs; null when the shell told none. megler.PhoneApps reads it.
@@ -282,13 +296,16 @@
      *  0 undecided, 1 granted, 2 denied (may be asked again), 3 denied for good. With `ask` the user is asked first and this
      *  thread waits, as long as they take: never on the main thread. A shell without it grants every group. */
     public static native int permission(String group, boolean ask);
-    /** The phone's picker of files (kind 0) or of a folder (3), or its camera, for a photo (1) or a video (2)
+    /** The phone's picker of files (kind 0), of a folder (3) or of a place to save a file to (4), or its camera, for a photo (1) or a video (2)
      *  (megler_system_host.pick, megler.Pickers): request `id`, the MIME types each followed by '\n', several or one (at most
      *  `max`, 0 none), the request's folder as the app sees it, where the shell puts what was picked or taken, a video's limit
      *  and quality (-1 none said), where the picker starts (0 documents, 1 pictures, 2 videos, 3 music), and for a folder the
-     *  one of the shared storage it opens in ("" none). Returns at once: true when the shell will answer -- an event for the
+     *  one of the shared storage it opens in ("" none), for a file to save its name. Returns at once: true when the shell will answer -- an event for the
      *  main thread, which takes the answer with pickAnswer (for a folder, its path under /sdcard) -- false when it will not. */
     public static native boolean pick(int id, int kind, String types, boolean multiple, int max, String folder, int durationS, int quality, int start, String initial);
+    /** What the app shares, handed to the phone's other apps (megler_system_host.share; megler.Share): its text, the same as a page has it, what it is
+     *  about, and files by their paths; each null for none. Whether the sheet comes up. */
+    public static native boolean shareFiles(String text, String html, String subject, String[] paths);
     /** The shell's answer to request `id`, taken: { status (0 picked, 1 backed out, 2 failed), the files' names... }; null while none came. */
     public static native String[] pickAnswer(int id);
     /** A colour of Material You's palettes made from a seed (megler_palette_tone): palette 0 neutral 1 ... 5 error, tone 0 to 100. */
@@ -335,6 +352,8 @@
     /** Whether this app is one of the platform's own: its manifest's sharedUserId is android.uid.system, as Android's
      *  Settings' is (android.os.ServiceManager gives it a binder for every service it names). */
     public static native boolean platformApp();
+    /** Whether a browser's Custom Tab is a screen of the app's own here (megler.BrowserTab): the phone's browser brings nobody back to an app. */
+    public static native boolean webTabs();
     /** Settings.Global's adb_enabled changed (an app of the platform's own wrote it): the adb daemon of this process looks
      *  at it again at once, not at its next look of every half second (core/src/adb, docs/ADB.md). */
     public static native void adbSettingsChanged();
@@ -366,3 +385,8 @@
     /** The core's inotify (android.os.FileObserver): what 0, one made; 1, a path watched, `arg` the events; 2, the watch `arg` ended.
      *  A descriptor, a watch's number, 0; or -errno. */
     public static native int inotify(int what, int fd, String path, int arg);
+    /** Android's shared memory (android.os.SharedMemory): a region of so many bytes by its descriptor, below 0 where there is no room; its size, below 0 where the descriptor is none; and
+     *  what a mapping of it may be from now on (core/src/drivers/mg_java.c). */
+    public static native int sharedMemory(String name, int size);
+    public static native int sharedMemorySize(int fd);
+    public static native boolean sharedMemoryProtect(int fd, int prot);

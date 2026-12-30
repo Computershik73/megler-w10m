@@ -11,7 +11,7 @@ public final class TextClassification implements android.os.Parcelable {
     public static android.view.View.OnClickListener createIntentOnClickListener(android.app.PendingIntent p0) { return null; }
     public static android.app.PendingIntent createPendingIntent(android.content.Context p0, android.content.Intent p1, int p2) { return null; }
     public int describeContents() { return 0; }
-    public java.util.List getActions() { return (meglerProps.get("Actions") != null ? (java.util.List) meglerProps.get("Actions") : new java.util.ArrayList()); }
+    public java.util.List<android.app.RemoteAction> getActions() { return (meglerProps.get("Actions") != null ? (java.util.List) meglerProps.get("Actions") : new java.util.ArrayList()); }
     public float getConfidenceScore(java.lang.String p0) { return 0f; }
     public java.lang.String getEntity(int p0) { return null; }
     public int getEntityCount() { return (meglerProps.get("EntityCount") instanceof Integer ? (Integer) meglerProps.get("EntityCount") : 0); }

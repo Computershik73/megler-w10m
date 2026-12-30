@@ -43,8 +43,17 @@ void mg_java_gfx_set_present_probe(bool (*due)(void), void (*probe)(const void *
 void mg_java_gfx_set_present_part(void (*fn)(const i32 part[4]));
 /* Until the frame last handed to the render thread has been shown (Gfx.frameWait): before the app's end. */
 void mg_java_gfx_frames_wait(void);
+/* A call of the shell's made on the render thread between two frames (megler_between_frames). */
+bool mg_java_gfx_between(void (MEGLER_CB *fn)(void *user), void *user);
 /* Bytes of bitmap memory now allocated and bitmaps alive, for the memory report. */
 void mg_java_gfx_stats(uint64_t *bitmap_bytes, uint32_t *bitmaps);
+/* How many pictures have been made of shapes blurred by a BlurMaskFilter (blur_kept). */
+uint32_t mg_java_gfx_blurs_made(void);
+
+/* What a RenderEffect's program may take of a frame, in nanoseconds, before it is run on fewer pixels (25 ms to begin with); 0: as long as it does. For the tests. */
+void mg_java_gfx_effect_budget(float ns);
+/* On how many pixels each way a node's (rnNew) programs are run now, of those they cover: 1 all of them, 0 none has been run on the screen. */
+float mg_java_gfx_effect_fewer(int64_t node);
 /* Whether the shell keeps pictures on the graphics processor for views to draw (megler_gfx_host.texture_frame, draw_texture). */
 bool mg_java_gfx_textures(void);
 /* Bytes the display lists of RenderNodes and Pictures now take, how many lists there are, and how many nodes. */

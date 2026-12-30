@@ -108,7 +108,7 @@ public final class TvContract {
         public static final java.lang.String COLUMN_VIDEO_RESOLUTION = "video_resolution";
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/channel";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/channel";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://" + AUTHORITY + "/" + ("channel"));
         public static final java.lang.String SERVICE_TYPE_AUDIO = "SERVICE_TYPE_AUDIO";
         public static final java.lang.String SERVICE_TYPE_AUDIO_VIDEO = "SERVICE_TYPE_AUDIO_VIDEO";
         public static final java.lang.String SERVICE_TYPE_OTHER = "SERVICE_TYPE_OTHER";
@@ -221,7 +221,7 @@ public final class TvContract {
         public static final java.lang.String COLUMN_WEIGHT = "weight";
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/preview_program";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/preview_program";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://" + AUTHORITY + "/" + ("preview_program"));
         protected PreviewPrograms() {}
     }
     public interface ProgramColumns {
@@ -270,7 +270,7 @@ public final class TvContract {
         public static final java.lang.String COLUMN_START_TIME_UTC_MILLIS = "start_time_utc_millis";
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/program";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/program";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://" + AUTHORITY + "/" + ("program"));
         protected Programs() {}
         public static final class Genres {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
@@ -312,7 +312,7 @@ public final class TvContract {
         public static final java.lang.String COLUMN_START_TIME_UTC_MILLIS = "start_time_utc_millis";
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/recorded_program";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/recorded_program";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://" + AUTHORITY + "/" + ("recorded_program"));
         protected RecordedPrograms() {}
     }
     public static final class WatchNextPrograms implements android.media.tv.TvContract.BaseTvColumns, android.media.tv.TvContract.ProgramColumns, android.media.tv.TvContract.PreviewProgramColumns {
@@ -321,7 +321,7 @@ public final class TvContract {
         public static final java.lang.String COLUMN_WATCH_NEXT_TYPE = "watch_next_type";
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/watch_next_program";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/watch_next_program";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://" + AUTHORITY + "/" + ("watch_next_program"));
         public static final int WATCH_NEXT_TYPE_CONTINUE = 0;
         public static final int WATCH_NEXT_TYPE_NEW = 2;
         public static final int WATCH_NEXT_TYPE_NEXT = 1;
@@ -341,7 +341,7 @@ public final class TvContract {
         public static final java.lang.String COLUMN_WATCH_START_TIME_UTC_MILLIS = "watch_start_time_utc_millis";
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/watched_program";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/watched_program";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://" + AUTHORITY + "/watched_program");
         protected WatchedPrograms() {}
     }
 }

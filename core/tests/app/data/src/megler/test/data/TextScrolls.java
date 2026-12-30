@@ -52,8 +52,9 @@ final class TextScrolls {
         if (type == LINES) f.setSingleLine(false);
         return text(f, text);
     }
-    /** Laid out and drawn once, as in a window: where the text is scrolled to then. */
+    /** Laid out and drawn once, as in a window: where the text is scrolled to then, from the left of its first line (a line without an end begins far to the right where it is centred). */
     private static String frame(TextView v, int width, int height) {
+        if (v.getLayoutParams() == null) v.setLayoutParams(new android.view.ViewGroup.LayoutParams(width, height > 0 ? height : android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
         v.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                   height > 0 ? View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY) : View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         v.layout(0, 0, width, v.getMeasuredHeight());
@@ -61,7 +62,7 @@ final class TextScrolls {
     }
     private static String frame(TextView v) {
         v.getViewTreeObserver().dispatchOnPreDraw();
-        return v.getScrollX() + "," + v.getScrollY();
+        return v.getScrollX() - (int) Math.floor(v.getLayout().getLineLeft(0)) + "," + v.getScrollY();
     }
     private static String to(EditText f, int... places) {
         StringBuilder s = new StringBuilder();
@@ -90,7 +91,7 @@ final class TextScrolls {
         String s = frame(f, 120, 20);
         is(bad, "in the middle", "120,0 0,0", s + " " + to(f, 0));
         f.setText("abc");
-        is(bad, "short, in the middle", "0,0", frame(f, 120, 20));
+        is(bad, "short, in the middle", "-42,0", frame(f, 120, 20));
         f = field(c, "abcdefghijklmnopqrst", LINE);
         f.setGravity(Gravity.RIGHT);
         f.setSelection(0);
@@ -116,6 +117,7 @@ final class TextScrolls {
         is(bad, "how far it goes", "true false", f.canScrollVertically(-1) + " " + f.canScrollVertically(1));
         TextView v = text(new TextView(c), "1\n2\n3\n4\n5");
         is(bad, "a text without a cursor", "0,0", frame(v, 120, 60));
+        v = text(new TextView(c), "1\n2\n3\n4\n5");
         v.setGravity(Gravity.BOTTOM);
         is(bad, "at the bottom", "0,40", frame(v, 120, 60));
     }

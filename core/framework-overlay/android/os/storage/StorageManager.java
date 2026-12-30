@@ -137,10 +137,10 @@ public class StorageManager {
     public static final java.lang.String STORAGE_THRESHOLD_PERCENT_HIGH_KEY = "storage_threshold_percent_high";
     public static final java.util.UUID UUID_DEFAULT = java.util.UUID.fromString("41217664-9172-527a-b3d5-edabb50a7d69");
     public static final java.lang.String UUID_PRIMARY_PHYSICAL = "primary_physical";
-    public static java.util.UUID UUID_PRIMARY_PHYSICAL_;
+    public static final java.util.UUID UUID_PRIMARY_PHYSICAL_ = java.util.UUID .fromString("0f95a519-dae7-5abf-9519-fbd6209e05fd");
+    public static final java.util.UUID UUID_SYSTEM_ = java.util.UUID .fromString("5d258386-e60d-59e3-826d-0089cdd42cc0");
     public static java.lang.String UUID_PRIVATE_INTERNAL;
     public static final java.lang.String UUID_SYSTEM = "system";
-    public static java.util.UUID UUID_SYSTEM_;
     public StorageManager(android.content.Context p0, android.os.Looper p1) { this(); }
     public static boolean checkPermissionAndAppOp(android.content.Context p0, boolean p1, int p2, int p3, java.lang.String p4, java.lang.String p5, java.lang.String p6, int p7) { return false; }
     public static boolean checkPermissionAndCheckOp(android.content.Context p0, boolean p1, int p2, int p3, java.lang.String p4, java.lang.String p5, int p6) { return false; }
@@ -192,7 +192,12 @@ public class StorageManager {
     public long getStorageCacheBytes(java.io.File p0, int p1) { return 0L; }
     public long getStorageFullBytes(java.io.File p0) { return 0L; }
     public long getStorageLowBytes(java.io.File p0) { return 0L; }
-    public android.os.storage.StorageVolume getStorageVolume(android.net.Uri p0) { return null; }
+    /** The volume a MediaStore item is on: the phone's one; an IllegalArgumentException for the address of anything else, as Android's. */
+    public android.os.storage.StorageVolume getStorageVolume(android.net.Uri uri) {
+        final String volume = android.provider.MediaStore.getVolumeName(uri);
+        if (!volume.equals("external") && !volume.equals("external_primary")) throw new IllegalStateException("Unknown volume for " + uri);
+        return getPrimaryStorageVolume();
+    }
     public java.util.List getStorageVolumesIncludingSharedProfiles() { return new java.util.ArrayList(); }
     public android.os.storage.StorageVolume[] getVolumeList() { return new StorageVolume[] { getPrimaryStorageVolume() }; }
     public java.lang.String[] getVolumePaths() { return new String[] { megler.Native.externalDir() }; }

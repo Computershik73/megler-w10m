@@ -21,7 +21,11 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 
-/** Optional system activity over the same /sdcard (including linked Windows folders) as ExternalStorage. */
+/**
+ * Optional system activity over the same /sdcard (including linked Windows folders) as ExternalStorage. And what Android's Files is for where an app only wants files
+ * shown (shown): "View downloads" (DownloadManager.ACTION_VIEW_DOWNLOADS), "Show in folder", the phone's files; a file tapped there opens as from any app (megler.Resolver).
+ * Such an intent ended the app with ActivityNotFoundException until 0.1.0.1034.
+ */
 public final class DocumentPicker extends Activity {
     private static final String KEY = "android-picker";
 
@@ -39,6 +43,30 @@ public final class DocumentPicker extends Activity {
                 || Intent.ACTION_GET_CONTENT.equals(action));
     }
 
+    /** The folder the intent asks to be shown, by its path under /sdcard; null for an intent that asks for no such thing. */
+    static String shown(Intent i) {
+        final String action = i.getAction(), type = i.getType();
+        if (android.app.DownloadManager.ACTION_VIEW_DOWNLOADS.equals(action)) return android.os.Environment.DIRECTORY_DOWNLOADS;
+        if (Intent.ACTION_MAIN.equals(action)) return i.hasCategory("android.intent.category.APP_FILES") ? "" : null;
+        final Uri u = i.getData();
+        if (u == null || !Intent.ACTION_VIEW.equals(action) && !"android.provider.action.BROWSE".equals(action)) return null;
+        String rel = null;
+        if (ExternalStorage.AUTHORITY.equals(u.getAuthority())) {
+            if (u.getPathSegments().size() > 0 && "root".equals(u.getPathSegments().get(0))) return "";
+            try { rel = ExternalStorage.relativeOf(DocumentsContract.isTreeUri(u) && u.getPathSegments().size() == 2 ? DocumentsContract.getTreeDocumentId(u) : DocumentsContract.getDocumentId(u)); }
+            catch (IllegalArgumentException e) { return null; }
+        } else if ("file".equals(u.getScheme()) && u.getPath() != null && (type == null || "resource/folder".equals(type) || "inode/directory".equals(type)
+                || DocumentsContract.Document.MIME_TYPE_DIR.equals(type) || "*/*".equals(type))) {
+            for (String top : new String[] { ExternalStorage.top().getPath(), "/sdcard", "/storage/emulated/0" })
+                if (rel == null && (u.getPath() + "/").startsWith(top + "/")) rel = u.getPath().substring(top.length());
+            while (rel != null && rel.startsWith("/")) rel = rel.substring(1);
+            while (rel != null && rel.endsWith("/")) rel = rel.substring(0, rel.length() - 1);
+        }
+        return rel != null && validPath(rel) && new File(ExternalStorage.top(), rel).isDirectory() ? rel : null;
+    }
+
+    /* Where files are only shown: the folder it began at; else null. */
+    private String shows;
     private boolean tree, multiple;
     private static final int WINDOWS = 911;
     private Button windows;
@@ -66,7 +94,9 @@ public final class DocumentPicker extends Activity {
         tree = Pickers.kind(i) == Pickers.FOLDER;
         multiple = !tree && i.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
         types = Pickers.types(i, Pickers.kind(i));
-        setTitle(tree ? Words.of("Choose a folder") : Words.of("Open files"));
+        shows = shown(i);
+        if (shows != null) { multiple = false; types = java.util.Collections.singletonList("*/*"); }
+        setTitle(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS.equals(i.getAction()) ? Words.of("Downloads") : shows != null ? Words.of("Files") : tree ? Words.of("Choose a folder") : Words.of("Open files"));
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(12);
@@ -76,7 +106,7 @@ public final class DocumentPicker extends Activity {
             windows.setEnabled(false);
             if (!Pickers.windows(this, getIntent(), WINDOWS)) windows.setEnabled(true);
         });
-        page.addView(windows);
+        if (shows == null) page.addView(windows);
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
         up = button(Words.of("Up"), v -> parent());
@@ -106,7 +136,7 @@ public final class DocumentPicker extends Activity {
         page.addView(actions);
         setContentView(page);
         if (state != null) selected.addAll(state.getStringArrayList("selected"));
-        String initial = state == null ? Pickers.initialFolder(i) : state.getString("directory", "");
+        String initial = state != null ? state.getString("directory", "") : shows != null ? shows : Pickers.initialFolder(i);
         if (!validPath(initial)) initial = "";
         if (!initial.isEmpty() && !new File(ExternalStorage.top(), initial).isDirectory()) initial = parentOf(initial);
         open(initial);
@@ -130,7 +160,7 @@ public final class DocumentPicker extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (directory.isEmpty()) finish();
+        if (directory.isEmpty() || directory.equals(shows)) finish();
         else parent();
     }
 
@@ -156,7 +186,8 @@ public final class DocumentPicker extends Activity {
     private static final class Entry {
         final String name;
         final boolean folder;
-        Entry(String name, boolean folder) { this.name = name; this.folder = folder; }
+        final long time;
+        Entry(String name, boolean folder, long time) { this.name = name; this.folder = folder; this.time = time; }
     }
 
     private String relative(Entry e) { return directory.isEmpty() ? e.name : directory + "/" + e.name; }
@@ -172,6 +203,7 @@ public final class DocumentPicker extends Activity {
         status.setText(Words.of("Loading…"));
         if (tree) create.setEnabled(false);
         if (confirm != null) confirm.setEnabled(false);
+        final boolean newest = android.os.Environment.DIRECTORY_DOWNLOADS.equals(shows) && rel.equals(shows);
         // Linked folders can be slow. A late reply must not replace the new directory after Back or rotation.
         new Thread(() -> {
             ArrayList<Entry> entries = new ArrayList<>();
@@ -184,9 +216,10 @@ public final class DocumentPicker extends Activity {
                         if (!validName(name)) continue;
                         boolean folder = f.isDirectory();
                         if (folder || (!tree && f.isFile() && matches(types, Pickers.mimeOf(name))))
-                            entries.add(new Entry(name, folder));
+                            entries.add(new Entry(name, folder, newest ? f.lastModified() : 0));
                     }
-                    entries.sort((a, b) -> a.folder == b.folder ? a.name.compareToIgnoreCase(b.name) : a.folder ? -1 : 1);
+                    /* (Of the downloads the last one first: it is what is looked for.) */
+                    entries.sort((a, b) -> a.time != b.time ? Long.compare(b.time, a.time) : a.folder == b.folder ? a.name.compareToIgnoreCase(b.name) : a.folder ? -1 : 1);
                     read = true;
                 }
             } catch (SecurityException ignored) {}
@@ -213,6 +246,12 @@ public final class DocumentPicker extends Activity {
     private void choose(Entry entry) {
         String rel = relative(entry);
         if (entry.folder) { open(rel); return; }
+        if (shows != null) {
+            final Uri u = DocumentsContract.buildDocumentUri(ExternalStorage.AUTHORITY, ExternalStorage.idOf(rel));
+            try { startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(u, Pickers.mimeOf(entry.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION)); }
+            catch (android.content.ActivityNotFoundException e) { Toast.makeText(this, Words.of("No app here opens this file"), Toast.LENGTH_SHORT).show(); }
+            return;
+        }
         if (!selected.add(rel)) selected.remove(rel);
         if (!multiple) { done(); return; }
         rows.notifyDataSetChanged();

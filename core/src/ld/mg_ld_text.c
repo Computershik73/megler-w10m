@@ -831,6 +831,12 @@ u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below
         u8 *all = (u8 *)mg_ld_reserve_lasting(whole), *map, *span, *rest;
         u8 *base;
         bool made;
+        /* (No room: what is kept in reserve of the addresses, as for a private copy, which would take the app 90 MB of memory for a browser's library besides.) */
+        if (!all) {
+            char why[160];
+            snprintf(why, sizeof(why), "%s, whose image found no room", lib->name);
+            if (mg_make_room(whole, why)) all = (u8 *)mg_mem_reserve_lasting(whole);
+        }
         if (!all) break;
         /* (Given back, and taken again at once in parts: what is before the span, the span, the rest with the island above. The app's other threads
            take none of it meanwhile.) */
@@ -1340,6 +1346,47 @@ static mg_lock g_spans_lock = MG_LOCK_INIT;
 static span_job *g_spans;
 static bool g_spans_written_now;
 
+/*
+ * With a new one there those of the same library that nobody shows any more go: a patch names places in the player, so each Megler has spans of its own, 8 MB of libart.so's and dex2oat's, and an
+ * evening of thirty of them had left 200 MB. The newest of the others stays, for an app that still has the Megler before.
+ */
+enum { SPAN_NAME = 8 + 1 + 16 + 1 };           /* where the library's name begins in a span's file's */
+typedef struct span_others { const char *own; i64 newest_ns; bool remove; char newest[200]; } span_others;
+
+static MG_HOSTCB void span_other(const char *name, bool is_dir, void *user)
+{
+    span_others *o = (span_others *)user;
+    const char *own = strrchr(o->own, '/') + 1;
+    const size_t n = strlen(own + SPAN_NAME);
+    bool part;
+    char *path;
+    mg_stat st;
+    if (is_dir || strlen(name) <= SPAN_NAME || name[8] != '-' || name[SPAN_NAME - 1] != '-' || !strcmp(name, own) || strncmp(name + SPAN_NAME, own + SPAN_NAME, n) != 0) return;
+    part = !strcmp(name + SPAN_NAME + n, ".part");
+    if (name[SPAN_NAME + n] && !part) return;
+    path = mg_sprintf("%s/%s", g_record_dir, name);
+    if (part) {
+        /* (Left unfinished: none is written for ten minutes.) */
+        if (o->remove && mg_path_stat(path, &st, NULL) && mg_time_realtime_ns() - st.mtime_ns > 600000000000ll) mg_path_remove(path, NULL);
+    } else if (o->remove) {
+        if (strcmp(name, o->newest) != 0) mg_path_remove(path, NULL);
+    } else if (mg_path_stat(path, &st, NULL) && st.mtime_ns > o->newest_ns) {
+        o->newest_ns = st.mtime_ns;
+        snprintf(o->newest, sizeof(o->newest), "%s", name);
+    }
+    free(path);
+}
+
+static void spans_of_before(const char *own)
+{
+    span_others o;
+    memset(&o, 0, sizeof(o));
+    o.own = own;
+    mg_path_list(g_record_dir, span_other, &o, NULL);
+    o.remove = true;
+    if (o.newest[0]) mg_path_list(g_record_dir, span_other, &o, NULL);
+}
+
 /* A span's file made: under another name until it is whole. Another app's process may be at it: whoever made that name first. */
 static void span_file_write(const span_job *j)
 {
@@ -1365,6 +1412,7 @@ static void span_file_write(const span_job *j)
         if (at == j->size && mg_path_rename(part, j->path, &err)) {
             mg_info("ld: %s, %u KB: a library's code as its patch leaves it, shown from this file at the next starts", strrchr(j->path, '/') + 1, (unsigned)(j->size >> 10));
             mg_file_code_keep(j->path, 0, j->size);
+            spans_of_before(j->path);
         } else {
             mg_path_remove(part, NULL);
         }
@@ -1581,8 +1629,11 @@ static bool record_edits(mg_ld_text *t, const mg_lib *lib, const lib_source *src
             while (k < n) {
                 size_t start, end, gap;
                 if (mem[k] == buf[k]) {
-                    k++;
-                    continue;
+                    /* Fast-skip unchanged pages and 64-byte blocks (almost all of a large .so is untouched by the patcher). */
+                    while (n - k >= MG_PAGE && !memcmp(mem + k, buf + k, MG_PAGE)) k += MG_PAGE;
+                    while (n - k >= 64 && !memcmp(mem + k, buf + k, 64)) k += 64;
+                    while (k < n && mem[k] == buf[k]) k++;
+                    if (k >= n) break;
                 }
                 start = k;
                 end = k + 1;
@@ -2235,9 +2286,20 @@ static u64 fnv(u64 h, const void *p, size_t n)
 }
 static const u64 FNV = 14695981039346656037ull;
 
-/* This build's patcher: the program's own identity, and when the patcher's files were compiled for one that has none. */
+/*
+ * This build's patcher: the program's own identity, and when the patcher's files were compiled for one that has none. A build may say instead what its patcher's sources are, core/src/ld
+ * and core/src/arm (MG_PATCHER_SUM: tools/build-player-qnx.sh of megler-bb10): most updates of Megler's leave them as they were, and what one found is good for the next then. On
+ * BlackBerry 10 the look through the WebView's 69 MB was 14 s of the first app's compile after each update. RECORD_FORM is to be raised where a library would be patched
+ * otherwise for a reason outside of the two folders.
+ */
+#define RECORD_FORM 1u
 static u32 record_build(void)
 {
+#if defined(MG_PATCHER_SUM)
+    static u32 build;
+    if (!build) build = (u32)fnv(FNV, &(u32[2]){ MG_PATCHER_SUM, RECORD_FORM }, 2 * sizeof(u32)) | 1u;
+    return build;
+#else
     static const char when[] = __DATE__ " " __TIME__;
     static u32 build;
     if (!build) {
@@ -2247,6 +2309,7 @@ static u32 record_build(void)
         build = (u32)(h ^ h >> 32) | 1u;
     }
     return build;
+#endif
 }
 
 static void record_tp(u32 tp[8])

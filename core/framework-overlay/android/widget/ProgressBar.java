@@ -87,6 +87,7 @@ public class ProgressBar extends View {
         a.recycle();
         applyProgressTints();
         applyIndeterminateTint();
+        if (getImportantForAccessibility() == IMPORTANT_FOR_ACCESSIBILITY_AUTO) setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
     }
     /* (A drawable that cannot be read is none: the page is not lost for it.) */
     private static Drawable read(TypedArray a, int which) { try { return a.getDrawable(which); } catch (RuntimeException e) { android.util.Log.w("ProgressBar", "a style's drawable could not be read", e); return null; } }

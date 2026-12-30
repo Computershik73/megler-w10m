@@ -23,7 +23,9 @@
 // PRIVATE pictures (its engine's ImageReaderSurfaceProducer; reads each image's hardware buffer with OpenGL ES): the surface
 // had no way to be drawn on, and they stayed empty.
 //
-// Not done: a camera's JPEG and RAW pictures, images detached or attached, and multi-resolution readers' parents.
+// A camera's photo comes to a reader of JPEG as a file's bytes (meglerPhoto), one plane, as Android gives it.
+//
+// Not done: a camera's RAW pictures, images detached or attached, and multi-resolution readers' parents.
 package android.media;
 
 import android.graphics.ImageFormat;
@@ -216,13 +218,26 @@ public class ImageReader implements java.lang.AutoCloseable {
     private void released(MeglerImage image) {
         synchronized (mLock) {
             mAcquired--;
-            if (!mClosed) mFree.add(image.mData);
+            if (!mClosed && !image.mPhoto) mFree.add(image.mData);
         }
     }
 
-    /** One picture: YUV_420_888's planes over NV21's bytes. */
+    /** A photo for a reader of JPEG, taken at `timestamp`: queued, the oldest that waits dropped for it where there is no room, and the listener told. */
+    public void meglerPhoto(byte[] jpeg, long timestamp) {
+        final ByteBuffer data = ByteBuffer.allocateDirect(jpeg.length);
+        data.put(jpeg).flip();
+        synchronized (mLock) {
+            if (mClosed) return;
+            if (mAcquired + mQueued.size() >= mMaxImages && mQueued.poll() == null) return;
+            mQueued.add(new MeglerImage(this, data, timestamp));
+        }
+        came();
+    }
+
+    /** One picture: YUV_420_888's planes over NV21's bytes; or a photo, a JPEG file's bytes. */
     private static final class MeglerImage extends Image {
         private final ImageReader mReader;
+        final boolean mPhoto;
         private final ByteBuffer mData;
         private final long mTimestamp;
         private Plane[] mPlanes;
@@ -230,6 +245,7 @@ public class ImageReader implements java.lang.AutoCloseable {
 
         MeglerImage(ImageReader reader, ByteBuffer data, long timestamp) {
             mReader = reader;
+            mPhoto = reader.mFormat == ImageFormat.JPEG;
             mData = data;
             mTimestamp = timestamp;
             setCropRect(new Rect(0, 0, reader.mWidth, reader.mHeight));
@@ -243,11 +259,12 @@ public class ImageReader implements java.lang.AutoCloseable {
         @Override public long getTimestamp() { valid(); return mTimestamp; }
         @Override public int getTransform() { return 0; }
         @Override public int getScalingMode() { return 0; }
-        @Override public int getPlaneCount() { return 3; }
+        @Override public int getPlaneCount() { return mPhoto ? 1 : 3; }
         @Override public android.hardware.SyncFence getFence() { return android.hardware.SyncFence.createEmpty(); }
 
         @Override public Plane[] getPlanes() {
             valid();
+            if (mPlanes == null && mPhoto) mPlanes = new Plane[] { new MeglerPlane(mData.slice(), 0, 0) };
             if (mPlanes == null) {
                 int w = mReader.mWidth, h = mReader.mHeight, luma = w * h, chroma = luma / 2;
                 mPlanes = new Plane[] {

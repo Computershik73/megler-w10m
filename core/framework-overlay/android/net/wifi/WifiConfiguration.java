@@ -80,7 +80,7 @@ public class WifiConfiguration implements android.os.Parcelable {
     public static final java.lang.String pskVarName = "psk";
     public static final java.lang.String ssidVarName = "ssid";
     public static final java.lang.String updateIdentiferVarName = "update_identifier";
-    public static java.lang.String[] wepKeyVarNames;
+    public static final java.lang.String[] wepKeyVarNames = { "wep_key0", "wep_key1", "wep_key2", "wep_key3" };
     public static final java.lang.String wepTxKeyIdxVarName = "wep_tx_keyidx";
     public java.lang.String BSSID;
     public java.lang.String FQDN;
@@ -316,7 +316,7 @@ public class WifiConfiguration implements android.os.Parcelable {
         public static final int OPEN = 0;
         public static final int SAE = 3;
         public static final int SHARED = 1;
-        public static java.lang.String[] strings;
+        public static final java.lang.String[] strings = { "OPEN", "SHARED", "LEAP", "SAE" };
         public static final java.lang.String varName = "auth_alg";
         protected AuthAlgorithm() {}
     }
@@ -330,7 +330,7 @@ public class WifiConfiguration implements android.os.Parcelable {
         public static final int TKIP = 2;
         public static final int WEP104 = 1;
         public static final int WEP40 = 0;
-        public static java.lang.String[] strings;
+        public static final java.lang.String[] strings = { "WEP40", "WEP104", "TKIP", "CCMP", "GTK_NOT_USED", "GCMP_256", "SMS4", "GCMP_128" };
         public static final java.lang.String varName = "group";
         protected GroupCipher() {}
     }
@@ -339,7 +339,7 @@ public class WifiConfiguration implements android.os.Parcelable {
         public static final int BIP_CMAC_256 = 0;
         public static final int BIP_GMAC_128 = 1;
         public static final int BIP_GMAC_256 = 2;
-        public static java.lang.String[] strings;
+        public static final java.lang.String[] strings = { "BIP_CMAC_256", "BIP_GMAC_128", "BIP_GMAC_256" };
         protected GroupMgmtCipher() {}
     }
     public static class KeyMgmt {
@@ -362,7 +362,7 @@ public class WifiConfiguration implements android.os.Parcelable {
         public static final int WPA_EAP_SHA256 = 12;
         public static final int WPA_PSK = 1;
         public static final int WPA_PSK_SHA256 = 11;
-        public static java.lang.String[] strings;
+        public static final java.lang.String[] strings = { "NONE", "WPA_PSK", "WPA_EAP", "IEEE8021X", "WPA2_PSK", "OSEN", "FT_PSK", "FT_EAP", "SAE", "OWE", "SUITE_B_192", "WPA_PSK_SHA256", "WPA_EAP_SHA256", "WAPI_PSK", "WAPI_CERT", "FILS_SHA256", "FILS_SHA384", "DPP" };
         public static final java.lang.String varName = "key_mgmt";
         protected KeyMgmt() {}
     }
@@ -476,7 +476,7 @@ public class WifiConfiguration implements android.os.Parcelable {
         public static final int NONE = 0;
         public static final int SMS4 = 4;
         public static final int TKIP = 1;
-        public static java.lang.String[] strings;
+        public static final java.lang.String[] strings = { "NONE", "TKIP", "CCMP", "GCMP_256", "SMS4", "GCMP_128" };
         public static final java.lang.String varName = "pairwise";
         protected PairwiseCipher() {}
     }
@@ -486,7 +486,7 @@ public class WifiConfiguration implements android.os.Parcelable {
         public static final int RSN = 1;
         public static final int WAPI = 3;
         public static final int WPA = 0;
-        public static java.lang.String[] strings;
+        public static final java.lang.String[] strings = { "WPA", "RSN", "OSEN", "WAPI" };
         public static final java.lang.String varName = "proto";
         protected Protocol() {}
     }
@@ -506,14 +506,14 @@ public class WifiConfiguration implements android.os.Parcelable {
         public static final int CURRENT = 0;
         public static final int DISABLED = 1;
         public static final int ENABLED = 2;
-        public static java.lang.String[] strings;
+        public static final java.lang.String[] strings = { "current", "disabled", "enabled" };
         protected Status() {}
     }
     public static class SuiteBCipher {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final int ECDHE_ECDSA = 0;
         public static final int ECDHE_RSA = 1;
-        public static java.lang.String[] strings;
+        public static final java.lang.String[] strings = { "ECDHE_ECDSA", "ECDHE_RSA" };
         protected SuiteBCipher() {}
     }
 }

@@ -287,3 +287,35 @@ same, and it is gone.)
   each column; the win suite runs `--angle-windows` with the ring asked for,
   of 4 MB and of 1 KB (a new ring every draw or two), and without the ring
   too.
+- `0014-image-let-go-of-a-source-that-goes.patch`: an EGL image keeps a pointer
+  to the texture it was made of, and asks for a copy of it when the texture is
+  deleted first (`EGLImageD3D::orphan`). Where the copy fails -- Direct3D has
+  no memory left, or the texture is block-compressed, which cannot be drawn
+  into -- ANGLE returned there, the texture was deleted all the same, and the
+  image, destroyed later, went on to a freed texture: the end of the process.
+  Edge on a phone ended so when its addresses ran out (site report #400,
+  `Image::onDestroy`, `e5e5e5e5`). The image lets go of the texture now
+  whatever comes of the copy, and one left with neither is an error to whoever
+  draws with it.
+- `0015-a-texture-without-storage.patch`: `Texture::setEGLImageTarget` writes
+  the image's size and format down as the texture's before it asks Direct3D for
+  the image's picture. Where Direct3D has none to give -- no memory left -- the
+  app is told so, and goes on with a texture that counts as complete and, if it
+  is an external one, has no storage. The next draw with it read through a null
+  pointer: Chrome on an HP Elite x3 ended so, half a second after a
+  `GL_OUT_OF_MEMORY`. Such a texture is drawn as nothing now, as an unbound one
+  is. An image unit that has one, and a copy out of one, are a
+  `GL_OUT_OF_MEMORY` again. `core/tests/mg_angle_windows.c`
+  (`gl1_without_storage`) draws with an external texture whose image Direct3D
+  refuses on any machine, that of a block-compressed texture.
+- `0016-room-asked-for.patch`: where Direct3D has no memory for a texture, a
+  buffer or a view (`E_OUTOFMEMORY`), `ResourceManager11::allocate` asks whoever
+  uses ANGLE for room (`angle_megler_set_no_room`, a function given to it) and
+  Direct3D once more, as long as some was made, four times at most. In a 32-bit
+  process what runs out is addresses, and Megler keeps some in reserve for just
+  that (`mg_host_reserve_*`), which the app's own mappings had and Direct3D never:
+  Chrome was told `GL_OUT_OF_MEMORY` on an HP Elite x3 with 96 MB of them still
+  kept. The core gives one, or what the Java heap can spare
+  (`core/src/ndk/mg_egl.c`, `mg_egl_angle_no_room`).
+  `core/tests/mg_angle_windows.c` (`gl1_room_asked_for`) asks for a texture of
+  4 GB, which no Direct3D 11 makes, and counts.

@@ -54,8 +54,14 @@ public final class KeyChain {
         if (p0 == null) throw new NullPointerException("context == null");
         return new KeyChainConnection(p0, null, (android.security.IKeyChainService) megler.PlatformInterfaces.local("android.security.IKeyChainService"));
     }
-    public static void choosePrivateKeyAlias(android.app.Activity p0, android.security.KeyChainAliasCallback p1, java.lang.String[] p2, java.security.Principal[] p3, android.net.Uri p4, java.lang.String p5) {}
-    public static void choosePrivateKeyAlias(android.app.Activity p0, android.security.KeyChainAliasCallback p1, java.lang.String[] p2, java.security.Principal[] p3, java.lang.String p4, int p5, java.lang.String p6) {}
+    public static void choosePrivateKeyAlias(android.app.Activity p0, android.security.KeyChainAliasCallback p1, java.lang.String[] p2, java.security.Principal[] p3, android.net.Uri p4, java.lang.String p5) { none(p0, p1); }
+    public static void choosePrivateKeyAlias(android.app.Activity p0, android.security.KeyChainAliasCallback p1, java.lang.String[] p2, java.security.Principal[] p3, java.lang.String p4, int p5, java.lang.String p6) { none(p0, p1); }
+    /* There is no key of the user's to choose from here: the app is told so (null), on a thread of its own, as the user's "no" is on Android; it waited for ever. */
+    private static void none(android.app.Activity a, android.security.KeyChainAliasCallback c) {
+        if (a == null) throw new NullPointerException("activity == null");
+        if (c == null) throw new NullPointerException("response == null");
+        new Thread(() -> c.alias(null), "KeyChain").start();
+    }
     /* As Android's: the certificate installer's screen (com.android.certinstaller's), which Megler shows itself
        (megler.SystemScreens.InstallCertificate): given EXTRA_CERTIFICATE, it installs that authority among the user's
        (megler.UserCerts) once the user says so; given nothing, it lets the user pick a certificate's file. */

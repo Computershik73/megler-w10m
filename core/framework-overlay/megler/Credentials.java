@@ -309,7 +309,7 @@ public final class Credentials {
                 continue;
             }
             if (b instanceof Bound) out.add(new Provider(declared.get(n), ((Bound) b).service));
-            else if (b instanceof Ipc.RemoteBinder) out.add(new Provider(declared.get(n), new Remote(b)));
+            else if (b instanceof android.os.BinderProxy) out.add(new Provider(declared.get(n), new Remote(b)));
             else Log.w(TAG, "the credential provider " + i.getComponent().flattenToShortString() + " did not bind (" + (b == null ? "no binder" : b.getClass().getName()) + ")");
         }
         return out;

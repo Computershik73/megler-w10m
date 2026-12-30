@@ -45,6 +45,12 @@ void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out);
  * art-aot-threads-<n> (1 to 8) and art-aot-no-swap. Said in `said` (one clause, for the log).
  */
 void mg_aot_plan_here(mg_aot_plan *out, char *said, size_t cap);
+/*
+ * Whether the phone has memory for the code of a compile that has no swap file: `room` is what may be taken yet before the system ends an app for want of it (mg_mem_room; ~0
+ * where the host does not say, and then the file is what it was), `dex` the bytes of the DEX files, `whole` whether all their code is made or what a profile names of it. Asked with
+ * twice the DEX, whether it also has the memory for the file of that code, and for the last compile's, which are else read from its flash (--megler-in-memory).
+ */
+bool mg_aot_room_for_code(u64 room, u64 dex, bool whole);
 
 /* ------------------------------------------------------------------------------------- the cut-off compiles */
 

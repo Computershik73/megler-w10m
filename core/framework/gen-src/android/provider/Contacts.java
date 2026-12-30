@@ -5,7 +5,7 @@ package android.provider;
 public class Contacts {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final java.lang.String AUTHORITY = "contacts";
-    public static android.net.Uri CONTENT_URI;
+    public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://" + AUTHORITY);
     public static final int KIND_EMAIL = 1;
     public static final int KIND_IM = 3;
     public static final int KIND_ORGANIZATION = 4;
@@ -16,12 +16,12 @@ public class Contacts {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final java.lang.String CONTENT_EMAIL_ITEM_TYPE = "vnd.android.cursor.item/email";
         public static final java.lang.String CONTENT_EMAIL_TYPE = "vnd.android.cursor.dir/email";
-        public static android.net.Uri CONTENT_EMAIL_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://contacts/contact_methods");
+        public static final android.net.Uri CONTENT_EMAIL_URI = android.net.Uri.parse("content://contacts/contact_methods/email");
         public static final java.lang.String CONTENT_IM_ITEM_TYPE = "vnd.android.cursor.item/jabber-im";
         public static final java.lang.String CONTENT_POSTAL_ITEM_TYPE = "vnd.android.cursor.item/postal-address";
         public static final java.lang.String CONTENT_POSTAL_TYPE = "vnd.android.cursor.dir/postal-address";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/contact-methods";
-        public static android.net.Uri CONTENT_URI;
         public static final java.lang.String DEFAULT_SORT_ORDER = "name ASC";
         public static final java.lang.String PERSON_ID = "person";
         public static final java.lang.String POSTAL_LOCATION_LATITUDE = "data";
@@ -60,7 +60,7 @@ public class Contacts {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/contact_extensions";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/contact_extensions";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://contacts/extensions");
         public static final java.lang.String DEFAULT_SORT_ORDER = "person, name ASC";
         public static final java.lang.String PERSON_ID = "person";
         protected Extensions() {}
@@ -74,23 +74,23 @@ public class Contacts {
         public static final java.lang.String CONTENT_DIRECTORY = "groupmembership";
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/contactsgroupmembership";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/contactsgroupmembership";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://contacts/groupmembership");
+        public static final android.net.Uri RAW_CONTENT_URI = android.net.Uri.parse("content://contacts/groupmembershipraw");
         public static final java.lang.String DEFAULT_SORT_ORDER = "group_id ASC";
         public static final java.lang.String GROUP_ID = "group_id";
         public static final java.lang.String GROUP_SYNC_ACCOUNT = "group_sync_account";
         public static final java.lang.String GROUP_SYNC_ACCOUNT_TYPE = "group_sync_account_type";
         public static final java.lang.String GROUP_SYNC_ID = "group_sync_id";
         public static final java.lang.String PERSON_ID = "person";
-        public static android.net.Uri RAW_CONTENT_URI;
         protected GroupMembership() {}
     }
     public static final class Groups implements android.provider.BaseColumns, android.provider.Contacts.GroupsColumns {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/contactsgroup";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/contactsgroup";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://contacts/groups");
+        public static final android.net.Uri DELETED_CONTENT_URI = android.net.Uri.parse("content://contacts/deleted_groups");
         public static final java.lang.String DEFAULT_SORT_ORDER = "name ASC";
-        public static android.net.Uri DELETED_CONTENT_URI;
         public static final java.lang.String GROUP_ANDROID_STARRED = "Starred in Android";
         public static final java.lang.String GROUP_MY_CONTACTS = "Contacts";
         protected Groups() {}
@@ -173,23 +173,23 @@ public class Contacts {
     public static final class Organizations implements android.provider.BaseColumns, android.provider.Contacts.OrganizationColumns {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final java.lang.String CONTENT_DIRECTORY = "organizations";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://contacts/organizations");
         public static final java.lang.String DEFAULT_SORT_ORDER = "company, title, isprimary ASC";
         public static java.lang.CharSequence getDisplayLabel(android.content.Context p0, int p1, java.lang.CharSequence p2) { return null; }
         protected Organizations() {}
     }
     public static final class People implements android.provider.BaseColumns, android.provider.Contacts.PeopleColumns, android.provider.Contacts.PhonesColumns, android.provider.Contacts.PresenceColumns {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.net.Uri CONTENT_FILTER_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://contacts/people");
+        public static final android.net.Uri CONTENT_FILTER_URI = android.net.Uri.parse("content://contacts/people/filter");
+        public static final android.net.Uri DELETED_CONTENT_URI = android.net.Uri.parse("content://contacts/deleted_people");
+        public static final android.net.Uri WITH_EMAIL_OR_IM_FILTER_URI = android.net.Uri.parse("content://contacts/people/with_email_or_im_filter");
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/person";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/person";
-        public static android.net.Uri CONTENT_URI;
         public static final java.lang.String DEFAULT_SORT_ORDER = "name ASC";
-        public static android.net.Uri DELETED_CONTENT_URI;
         public static final java.lang.String PRIMARY_EMAIL_ID = "primary_email";
         public static final java.lang.String PRIMARY_ORGANIZATION_ID = "primary_organization";
         public static final java.lang.String PRIMARY_PHONE_ID = "primary_phone";
-        public static android.net.Uri WITH_EMAIL_OR_IM_FILTER_URI;
         public static android.net.Uri addToGroup(android.content.ContentResolver p0, long p1, long p2) { return null; }
         public static android.net.Uri addToGroup(android.content.ContentResolver p0, long p1, java.lang.String p2) { return null; }
         public static android.net.Uri addToMyContactsGroup(android.content.ContentResolver p0, long p1) { return null; }
@@ -236,10 +236,10 @@ public class Contacts {
     }
     public static final class Phones implements android.provider.BaseColumns, android.provider.Contacts.PhonesColumns, android.provider.Contacts.PeopleColumns {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.net.Uri CONTENT_FILTER_URL;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://contacts/phones");
+        public static final android.net.Uri CONTENT_FILTER_URL = android.net.Uri.parse("content://contacts/phones/filter");
         public static final java.lang.String CONTENT_ITEM_TYPE = "vnd.android.cursor.item/phone";
         public static final java.lang.String CONTENT_TYPE = "vnd.android.cursor.dir/phone";
-        public static android.net.Uri CONTENT_URI;
         public static final java.lang.String DEFAULT_SORT_ORDER = "name ASC";
         public static final java.lang.String PERSON_ID = "person";
         public static java.lang.CharSequence getDisplayLabel(android.content.Context p0, int p1, java.lang.CharSequence p2) { return null; }
@@ -264,7 +264,7 @@ public class Contacts {
     public static final class Photos implements android.provider.BaseColumns, android.provider.Contacts.PhotosColumns {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final java.lang.String CONTENT_DIRECTORY = "photo";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://contacts/photos");
         public static final java.lang.String DEFAULT_SORT_ORDER = "person ASC";
         protected Photos() {}
     }
@@ -278,7 +278,7 @@ public class Contacts {
     }
     public static final class Presence implements android.provider.BaseColumns, android.provider.Contacts.PresenceColumns, android.provider.Contacts.PeopleColumns {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://contacts/presence");
         public static final java.lang.String PERSON_ID = "person";
         public Presence() {}
         public static int getPresenceIconResourceId(int p0) { return 0; }
@@ -301,7 +301,7 @@ public class Contacts {
     public static final class Settings implements android.provider.BaseColumns, android.provider.Contacts.SettingsColumns {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final java.lang.String CONTENT_DIRECTORY = "settings";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://contacts/settings");
         public static final java.lang.String DEFAULT_SORT_ORDER = "key ASC";
         public static final java.lang.String SYNC_EVERYTHING = "syncEverything";
         public static java.lang.String getSetting(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2) { return null; }

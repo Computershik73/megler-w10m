@@ -29,7 +29,9 @@ public final class MediaExtractor {
     private synchronized void open(Bytes b) throws IOException {
         release();
         try {
-            mFile = Container.open(b);
+            final Container c = Container.open(b);
+            if (!c.playable()) throw new IOException(c.mime + " is not taken apart here");
+            mFile = c;
             mChosen = new boolean[mFile.tracks.size()];
             mAhead = new Container.Sample[mChosen.length];
         } catch (IOException e) {

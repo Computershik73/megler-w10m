@@ -170,6 +170,9 @@ int *mg_errno_ptr(void);
 int mg_vsnprintf(char *out, size_t cap, const char *fmt, va_list ap);
 #define mg_guest_vsnprintf mg_vsnprintf
 int mg_guest_snprintf(char *out, size_t cap, const char *fmt, ...);
+/* scanf as bionic answers it (mg_scanf.c): of a text, and of a stream by its getc and ungetc. */
+int mg_vsscanf(const char *text, const char *fmt, va_list ap);
+int mg_vfscanf(void *stream, int (*get)(void *), int (*unget)(int, void *), const char *fmt, va_list ap);
 /* argv as the kernel lays it out for a process, envp (empty) and the auxiliary vector after it: what a library's init
    functions are given (mg_libc_misc.c). */
 char **mg_bionic_initial_argv(void);
@@ -295,7 +298,7 @@ typedef struct mg_gthread {
     /* A Java thread the classes of one of the app's isolated processes started: that process's linker scope (0: none). */
     int java_home;
     /* How many calls of native methods of each isolated process's classes are under way on it (mg_bionic_process_code). */
-    volatile i32 process_code[64];
+    volatile i32 process_code[256];            /* (MG_LD_MAX_SCOPES) */
     /*
      * Its stack from the threads' stacks' region (mg_pthread.c, region_main), given by its creator: [region_lo, region_hi),
      * NULL for a stack of the host's own; and while the thread runs on it, the run's record on the host's stack, for the
@@ -332,14 +335,24 @@ u32 mg_pthread_stack_cap(void);
 void mg_pthread_set_stack_lazy(u32 kb);
 u32 mg_pthread_stack_lazy(void);
 size_t mg_pthread_stack_cap_said(char *out, size_t cap);
+/* From how many threads alive on a new one gets a smaller stack, 0 for never (mg_pthread.c, stack_of_many; the flag many-threads-<N>). */
+void mg_pthread_set_many(u32 n);
+u32 mg_pthread_many(void);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);
+/* How many threads have one. */
+i32 mg_gthreads_alive(void);
 void mg_gthread_release_tid(i32 tid);
 /* What the runtime does as a thread the layer started ends (the host's end hook, mg_thread_set_end_hook, is the records'). */
 void mg_gthread_set_runtime_end(void (*fn)(void));
 /* tkill's and tgkill's: `sig` sent to the live thread of id `tid` as pthread_kill sends it (mg_signal_send); 0 or an errno
    (ESRCH where no thread has that id). */
 int mg_gthread_signal_tid(i32 tid, int sig);
+/*
+ * What every thread of a player does now, a line of the log each: those whose name begins as that of host thread `id` does, to its ':' ("ExoPlayer:Playback" feeds the track,
+ * "ExoPlayer:SimpleDecoder" decodes for it). Where the host can say (mg_thread_doing).
+ */
+void mg_gthreads_doing_beside(u32 id);
 /* The host thread of the live guest thread whose gettid() is `tid`, or NULL (its processor time, mg_libc_time.c). */
 mg_thread *mg_gthread_host_of_tid(i32 tid);
 /* The name and id of the live guest thread on host thread `h` (compared, never read); false for none. */
@@ -428,6 +441,14 @@ MG_HOSTCB void mg_signals_check(void);
 bool mg_mmap_writable(void *p, size_t n);
 /* Whether the app may read [p, p + n), as a system call finds out before it reads its argument there: false for EFAULT. */
 bool mg_mmap_readable(const void *p, size_t n);
+/* What mmap refuses a descriptor for (bionic/mg_libc_io.c), an errno; 0: nothing. `shared_write`: a shared mapping that is written. */
+int mg_fd_map_refused(int fd, bool shared_write);
+/* How a file was opened: 0 to read, 1 to write, 2 both; 2 for what is no file; -1 (EBADF) for no descriptor. */
+int mg_fd_mode(int fd);
+/* A path-named AF_UNIX socket's: the path as one name (malloc'd), its node made (0 or an errno), and whether a node is there (1, 0, -1). */
+char *mg_fs_one_name(const char *path);
+int mg_fs_socket_make(const char *path);
+int mg_fs_socket_at(const char *path);
 /* A fault's signal for the app's own handler (an inline hook's trap, mg_mmap_app_trap): true if one ran and f says where to go on. */
 bool mg_signal_fault(int sig, mg_fault *f);
 /* An undefined instruction in the app's code sent as SIGILL to the app's plain handler (OpenSSL's probes): true if f now
@@ -556,6 +577,9 @@ u32 mg_g_malloc_gaps(u32 *blocks);
 void mg_g_malloc_host_out(bool out);
 /* For the tests: blocks of `bytes` or more are mappings of their own from now on (the flag malloc-map-from-<KB>); 0: none, -1: as the flag says. */
 void mg_g_malloc_map_from(i32 bytes);
+/* The largest blocks, committed as they are touched (mg_libc_mem.c, touched_block), for the tests: from how many bytes on, 0 for the default; and whose, with no room for one of its own. */
+void mg_g_malloc_touched_from(size_t bytes);
+void mg_g_malloc_touched_scope(int scope);
 /* The addresses the app's mappings (mmap) span, and the bytes of them reserved and not committed. */
 void mg_g_mapped_addresses(u64 *spanned, u64 *reserved);
 /* Of what they span, the addresses the app unmapped or never had, kept reserved until the rest of their mapping goes. */
@@ -602,6 +626,8 @@ void mg_mmap_set_app_high(int on);
 void mg_mmap_set_follow_hints(int on);
 /* How many read-only mappings of a file were given the view of the same bytes there was (mg_libc_mem.c, view_again). */
 u32 mg_mmap_views_again(void);
+/* Whether a mapping there is is of a file with that number (st_ino): a file nothing has but its mapping. Takes the mappings' lock, which goes after every other. */
+bool mg_mmap_has_ino(u32 ino);
 /* The addresses mmap was given without MAP_FIXED on a host's 64 KB: followed, taken for how to line the mapping up, neither. */
 void mg_mmap_hints(u32 *followed, u32 *lined_up, u32 *passed);
 void *mg_g_calloc(size_t n, size_t m);
@@ -681,6 +707,8 @@ char *mg_fs_shared_path(const char *guest_path, const char *at);
 /* Whether native code of the app's has the file at this path of the host's open. */
 bool mg_fs_host_file_open(const char *host_path);
 const char *mg_fs_internal_dir(void);  /* guest paths */
+/* A variable more in the app's environment, before any of its code runs (mg_libc_misc.c). */
+void mg_env_add(const char *name, const char *value);
 const char *mg_fs_external_dir(void);
 const char *mg_fs_package(void);
 /* A library's path as Android has it: the system's (/system/lib/<name>) or the app's APK's (/data/app/...); malloc'd. */
@@ -830,11 +858,27 @@ void mg_sysprop_set(const char *name, const char *value);
  * The phone's time zone as tzdata names it ("Europe/Moscow"), which the shell knows and says (megler_set_timezone); "" until
  * it has, and after NULL or "". The property persist.sys.timezone says the same, "UTC" while there is none: it is where
  * Android's own code looks (ICU's default zone, an app's __system_property_get). The Java runtime asks mg_timezone_id for
- * libcore's default zone (dvm/mg_dvm_art.c). Set before an app runs: both read it once. The C library's localtime does not
- * read it; it has the host's offset for each instant (mg_time_utc_offset).
+ * libcore's default zone (dvm/mg_dvm_art.c). Set before an app runs: Java reads it once, the C library's localtime each time.
  */
 void mg_timezone_set(const char *id);
 const char *mg_timezone_id(void);
+/*
+ * The C library's local time (mg_libc_tz.c): TZ's zone, else the phone's, by Android's tzdata; the host's offsets without it.
+ * mg_tz_set is tzset, which sets the three below it. mg_tz_at: the offset from UTC at an instant, whether that is daylight
+ * time, and the zone's name then, kept for good; `again`: TZ is looked at first (localtime; not localtime_r).
+ * mg_tz_from_local is mktime: the instant a local time (as seconds, as if it were UTC) is at, of `word` bytes; `dst` and
+ * `off` as in struct tm. False for one there is not.
+ */
+extern glong mg_tz_timezone;
+extern int mg_tz_daylight;
+extern char *mg_tz_names[2];
+void mg_tz_set(void);
+void mg_tz_changed(void);        /* the phone's has another name: looked at before the next time is said, localtime_r's too */
+i32 mg_tz_at(i64 t, bool again, bool *dst, const char **name);
+bool mg_tz_from_local(i64 local, int dst, i64 off, int word, i64 *t);
+/* The days from 1970 to the first of a year, and the year an instant is in, in UTC. */
+i64 mg_days_to_year(i64 y);
+i64 mg_year_of(i64 t);
 /*
  * The phone's language and region (megler_set_locale), a BCP 47 tag: "en-US" until one is set, and in place of one that does
  * not begin with a language (two or three letters). The property persist.sys.locale says it. mg_locale_parts gives its
@@ -1009,6 +1053,8 @@ bool mg_proc_raise_traced(int sig);
 char *mg_proc_file(int pid, const char *leaf, size_t *size);
 /* /proc/self/<leaf> of this process, malloc'd (mg_libc_io.c): what another process is told of this one. */
 char *mg_proc_self_file(const char *leaf, size_t *size);
+/* getdents, asked for by its number alone (mg_libc_io.c, dents). */
+gssize mg_getdents(int fd, void *buf, size_t size);
 /* The live guest thread of id `tid`, else the first live one with a host thread; NULL when none. */
 mg_gthread *mg_gthread_of_tid_or_first(i32 tid);
 /* In a fork's child (mg_proc.c): the parent's other threads gone, the caller's id the child's pid, the signals' pump anew. */

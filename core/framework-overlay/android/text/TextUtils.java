@@ -2083,8 +2083,9 @@ public class TextUtils {
      * Be careful: this code will need to be updated when vertical scripts will be supported
      */
     public static int getLayoutDirectionFromLocale(Locale locale) {
-        // Megler: nothing is laid out from the right here yet, so that nothing may be told so: what an app mirrors by hand would stand alone.
-        return View.LAYOUT_DIRECTION_LTR;
+        return locale != null && !locale.equals(Locale.ROOT) && android.icu.util.ULocale.forLocale(locale).isRightToLeft()
+            ? View.LAYOUT_DIRECTION_RTL
+            : View.LAYOUT_DIRECTION_LTR;
     }
 
     /**

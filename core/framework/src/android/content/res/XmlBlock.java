@@ -26,12 +26,29 @@ public final class XmlBlock {
     final int start, end;
     /** Which table this file's string values and references belong to (for its package's references). */
     final String path;
+    /*
+     * Megler: the file from its first node on as words, which all of it is made of: a parser reads a dozen of them for every attribute it is asked for, and each took the buffer some forty instructions.
+     * Google Play services' manifest, with its thousand components, is read as an app that uses them starts.
+     */
+    private final int[] words;
+    private final int from;   // (where the first of them is)
+
+    private int word(int off) { return (off & 3) == 0 ? words[(off - from) >> 2] : b.getInt(off); }
+    private int half(int off) { return (off & 1) == 0 && (off - from) >> 2 < words.length ? words[(off - from) >> 2] >>> ((off & 2) << 3) & 0xffff : b.getShort(off) & 0xffff; }
+    /* Whether string `i` of the file is `s`. It is that very object from then on: most names are asked for again and again, by the same constants. */
+    private boolean is(int i, String s) {
+        String t = strings.get(i);
+        if (t == s) return t != null;
+        if (!s.equals(t)) return false;
+        strings.cache[i] = s;
+        return true;
+    }
 
     public XmlBlock(byte[] data, String path) throws XmlPullParserException {
         this.path = path;
         b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         if ((b.getShort(0) & 0xffff) != RES_XML_TYPE) throw new XmlPullParserException("not a compiled XML file: " + path);
-        int size = Math.min(b.getInt(4), data.length);
+        int size = Math.max(0, Math.min(b.getInt(4), data.length));
         int off = b.getShort(2) & 0xffff;
         ResTable.StringPool sp = null; int[] rm = new int[0];
         int first = -1;
@@ -44,6 +61,9 @@ public final class XmlBlock {
             off += s;
         }
         strings = sp; resMap = rm; start = first < 0 ? size : first; end = size;
+        from = start & ~3;
+        words = new int[(size - from) / 4];
+        ((ByteBuffer) b.duplicate().order(ByteOrder.LITTLE_ENDIAN).position(from)).asIntBuffer().get(words);
     }
     public Parser newParser() { return new Parser(); }
     /* Android's hidden constructors (apps that inflate compiled layouts they hold themselves reach them by reflection) */
@@ -84,23 +104,23 @@ public final class XmlBlock {
             if (event == END_TAG) depth--;
             for (;;) {
                 int off = pos < 0 ? start : pos;
-                if (pos >= 0) off = pos + b.getInt(pos + 4);
+                if (pos >= 0) off = pos + word(pos + 4);
                 if (off + 8 > end) { event = END_DOCUMENT; return event; }
                 pos = off;
-                int t = b.getShort(off) & 0xffff;
+                int t = half(off);
                 cur = off;
-                int hs = b.getShort(off + 2) & 0xffff;
-                if (t == RES_XML_START_NAMESPACE) { nsStack.add(new int[] { b.getInt(off + 16), b.getInt(off + 20) }); continue; }
+                int hs = half(off + 2);
+                if (t == RES_XML_START_NAMESPACE) { nsStack.add(new int[] { word(off + 16), word(off + 20) }); continue; }
                 if (t == RES_XML_END_NAMESPACE) { if (!nsStack.isEmpty()) nsStack.remove(nsStack.size() - 1); continue; }
                 if (t == RES_XML_START_ELEMENT) {
                     int ext = off + hs;
-                    nsIdx = b.getInt(ext); nameIdx = b.getInt(ext + 4);
-                    attrStart = ext + (b.getShort(ext + 8) & 0xffff); attrSize = b.getShort(ext + 10) & 0xffff; attrCount = b.getShort(ext + 12) & 0xffff;
-                    idIndex = (b.getShort(ext + 14) & 0xffff) - 1; classIndex = (b.getShort(ext + 16) & 0xffff) - 1; styleIndex = (b.getShort(ext + 18) & 0xffff) - 1;
+                    nsIdx = word(ext); nameIdx = word(ext + 4);
+                    attrStart = ext + half(ext + 8); attrSize = half(ext + 10); attrCount = half(ext + 12);
+                    idIndex = half(ext + 14) - 1; classIndex = half(ext + 16) - 1; styleIndex = half(ext + 18) - 1;
                     depth++;
                     event = START_TAG; return event;
                 }
-                if (t == RES_XML_END_ELEMENT) { int ext = off + hs; nsIdx = b.getInt(ext); nameIdx = b.getInt(ext + 4); attrCount = 0; event = END_TAG; return event; }
+                if (t == RES_XML_END_ELEMENT) { int ext = off + hs; nsIdx = word(ext); nameIdx = word(ext + 4); attrCount = 0; event = END_TAG; return event; }
                 if (t == RES_XML_CDATA) { nameIdx = -1; attrCount = 0; event = TEXT; return event; }
             }
         }
@@ -110,11 +130,11 @@ public final class XmlBlock {
         public String getName() { return event == START_TAG || event == END_TAG ? str(nameIdx) : null; }
         public String getNamespace() { return event == START_TAG || event == END_TAG ? str(nsIdx) : null; }
         public String getPrefix() { return null; }
-        public String getText() { return event == TEXT ? str(b.getInt(cur + 16)) : null; }
+        public String getText() { return event == TEXT ? str(word(cur + 16)) : null; }
         public char[] getTextCharacters(int[] hs) { String t = getText(); if (t == null) return null; hs[0] = 0; hs[1] = t.length(); return t.toCharArray(); }
         public boolean isWhitespace() { String t = getText(); return t != null && t.trim().isEmpty(); }
         public boolean isEmptyElementTag() { return false; }
-        public int getLineNumber() { return b.getInt(cur + 8); }
+        public int getLineNumber() { return cur < start ? b.getInt(cur + 8) : word(cur + 8); }
         public int getColumnNumber() { return -1; }
         public String getPositionDescription() { return "Binary XML file " + path + " line #" + (cur > 0 ? getLineNumber() : -1); }
         public String getInputEncoding() { return null; }
@@ -153,25 +173,32 @@ public final class XmlBlock {
 
         // ---- attributes
         private int at(int i) { return attrStart + i * attrSize; }
+        /*
+         * Whether the tag has an attribute of that number. Android asks it of each (ResXMLParser::getAttributeDataType and its kin): one that is not there has no value, and who asks for its number
+         * or its truth gets the default; its name, its namespace and its text throw. AMap's MapView, in every app that has the map in a layout, asks for an attribute by android:visibility's
+         * *resource id* in place of its number, getAttributeIntValue(0x010100dc, 0): the app ended there (site report 389, BmapLite).
+         */
+        private boolean has(int i) { return event == START_TAG && i >= 0 && i < attrCount; }
+        private int asked(int i) { if (!has(i)) throw new IndexOutOfBoundsException(String.valueOf(i)); return at(i); }
         public int getAttributeCount() { return event == START_TAG ? attrCount : -1; }
-        public String getAttributeNamespace(int i) { return str(b.getInt(at(i))); }
-        public String getAttributeName(int i) { return str(b.getInt(at(i) + 4)); }
+        public String getAttributeNamespace(int i) { int ns = word(asked(i)); return ns == -1 ? "" : str(ns); }
+        public String getAttributeName(int i) { return str(word(asked(i) + 4)); }
         public String getAttributePrefix(int i) { return null; }
         public String getAttributeType(int i) { return "CDATA"; }
         public boolean isAttributeDefault(int i) { return false; }
-        public int getAttributeNameResource(int i) { int n = b.getInt(at(i) + 4); return n >= 0 && n < resMap.length ? own(resMap[n]) : 0; }
-        public int getAttributeDataType(int i) { return b.get(at(i) + 15) & 255; }
-        public int getAttributeData(int i) { int d = b.getInt(at(i) + 16); return isRef(getAttributeDataType(i)) ? own(d) : d; }
+        public int getAttributeNameResource(int i) { if (!has(i)) return 0; int n = word(at(i) + 4); return n >= 0 && n < resMap.length ? own(resMap[n]) : 0; }
+        public int getAttributeDataType(int i) { return has(i) ? half(at(i) + 14) >>> 8 : TypedValue.TYPE_NULL; }
+        public int getAttributeData(int i) { if (!has(i)) return 0; int d = word(at(i) + 16); return isRef(getAttributeDataType(i)) ? own(d) : d; }
         /** The attribute's compiled value into v. */
         public void getAttributeTypedValue(int i, TypedValue v) {
             v.type = getAttributeDataType(i); v.data = getAttributeData(i); v.resourceId = 0;
             if (v.type == ResTable.TYPE_DYNAMIC_REFERENCE) v.type = ResTable.TYPE_REFERENCE;
             if (v.type == ResTable.TYPE_DYNAMIC_ATTRIBUTE) v.type = ResTable.TYPE_ATTRIBUTE;
             v.string = v.type == TypedValue.TYPE_STRING ? str(v.data) : null;
-            if (v.type == TypedValue.TYPE_STRING && v.string == null) v.string = str(b.getInt(at(i) + 8));
+            if (v.type == TypedValue.TYPE_STRING && v.string == null) v.string = str(word(at(i) + 8));
         }
         public String getAttributeValue(int i) {
-            int raw = b.getInt(at(i) + 8);
+            int raw = word(asked(i) + 8);
             if (raw >= 0) return str(raw);
             int t = getAttributeDataType(i), d = getAttributeData(i);
             if (t == TypedValue.TYPE_STRING) return str(d);
@@ -180,9 +207,8 @@ public final class XmlBlock {
         }
         public int indexOf(String ns, String name) {
             if (event != START_TAG) return -1;
-            for (int i = 0; i < attrCount; i++) {
-                if (!name.equals(getAttributeName(i))) continue;
-                if (ns == null || ns.equals(getAttributeNamespace(i))) return i;
+            for (int i = 0, at = attrStart; i < attrCount; i++, at += attrSize) {
+                if (is(word(at + 4), name) && (ns == null || is(word(at), ns))) return i;
             }
             /* an android: attribute by its resource id: tools that shrink the manifest drop the names and keep only the ids, which
                is all Android goes by (PayPal's application and providers have no attribute names) */
@@ -200,7 +226,12 @@ public final class XmlBlock {
         public int getAttributeIntValue(String ns, String a, int def) { int i = indexOf(ns, a); return i < 0 ? def : getAttributeIntValue(i, def); }
         public int getAttributeUnsignedIntValue(String ns, String a, int def) { int i = indexOf(ns, a); return i < 0 ? def : getAttributeUnsignedIntValue(i, def); }
         public float getAttributeFloatValue(String ns, String a, float def) { int i = indexOf(ns, a); return i < 0 ? def : getAttributeFloatValue(i, def); }
-        public int getAttributeListValue(int i, String[] opts, int def) { String v = getAttributeValue(i); if (opts != null) for (int k = 0; k < opts.length; k++) if (opts[k].equals(v)) return k; return def; }
+        public int getAttributeListValue(int i, String[] opts, int def) {
+            if (getAttributeDataType(i) != TypedValue.TYPE_STRING) return getAttributeData(i);
+            String v = str(getAttributeData(i));
+            if (v != null && opts != null) for (int k = 0; k < opts.length; k++) if (v.equals(opts[k])) return k;
+            return def;
+        }
         public boolean getAttributeBooleanValue(int i, boolean def) { int t = getAttributeDataType(i); return t >= TypedValue.TYPE_FIRST_INT && t <= TypedValue.TYPE_LAST_INT ? getAttributeData(i) != 0 : def; }
         public int getAttributeResourceValue(int i, int def) { int t = getAttributeDataType(i); return t == TypedValue.TYPE_REFERENCE || t == ResTable.TYPE_DYNAMIC_REFERENCE ? getAttributeData(i) : def; }
         public int getAttributeIntValue(int i, int def) { int t = getAttributeDataType(i); return t >= TypedValue.TYPE_FIRST_INT && t <= TypedValue.TYPE_LAST_INT ? getAttributeData(i) : def; }

@@ -280,6 +280,8 @@ public class Resources {
     static final int PLATFORM_RESOURCES_SDK = 28;
     /** After the core's number of the app's last split: its splits are APKs 2 on, as many as it is run with (Native.splitPaths). */
     private static int sSplitsEnd = -1;
+    /** The number after the last split's of the app (megler.FontFace). */
+    public static int meglerSplitsEnd() { return splitsEnd(); }
     private static int splitsEnd() {
         if (sSplitsEnd < 0) {
             String[] splits = megler.Native.splitPaths();
@@ -532,7 +534,7 @@ public class Resources {
             if (e == null) return false;
             out.resourceId = id;
             out.changingConfigurations = 0;
-            out.assetCookie = (id >>> 24) == 1 ? 1 : 0;
+            out.assetCookie = AssetManager.meglerCookie(id >>> 24);
             out.sourceResourceId = id;
             if (e.complex()) { out.type = TypedValue.TYPE_NULL; out.data = 0; out.string = null; out.density = e.density; return true; }
             t.value(e, out);
@@ -671,6 +673,8 @@ public class Resources {
                 v.type = TypedValue.TYPE_INT_COLOR_ARGB8;
                 v.string = null;
             }
+            // (Words are not broken at hyphens unless an app asks: Android's own since Android 10, where Android 9's styles of text views say NORMAL.)
+            if (t == sFramework && name == android.R.attr.hyphenationFrequency) v.data = android.text.Layout.HYPHENATION_FREQUENCY_NONE;
             b.put(name, v.type, v.data, v.string, v.density);
         }
         cache.put(id, b);
@@ -998,7 +1002,9 @@ public class Resources {
     public Drawable meglerInflateDrawable(org.xmlpull.v1.XmlPullParser p, Theme t) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException {
         return megler.ResInflate.drawable(this, p, t);
     }
-    public android.graphics.Movie getMovie(int id) { return null; }
+    public android.graphics.Movie getMovie(int id) {
+        try (java.io.InputStream in = openRawResource(id)) { return android.graphics.Movie.decodeStream(in); } catch (java.io.IOException e) { return null; }
+    }
 
     // ---- files
     /** The bytes of a file in the APK that holds resource id (res/...). */
@@ -1057,6 +1063,8 @@ public class Resources {
         java.io.FileDescriptor fd = megler.Fd.made((int) (fdoff >>> 40));
         return new AssetFileDescriptor(path, fd, fdoff & 0xFFFFFFFFFFL, megler.Native.apkFileLength(apk, path));
     }
+    /** A font file of the APK that holds resource id: one however often it is asked for, read when it is needed (megler.FontFace). */
+    public megler.FontFace meglerFont(String file, int id) { return megler.FontFace.ofApk(fileApk(file, id), file, () -> meglerFile(file, id)); }
     public Typeface getFont(int id) {
         HashMap<Integer, Typeface> cache = mResourcesImpl.mFontCache;
         Typeface t = cache.get(id);
@@ -1065,7 +1073,12 @@ public class Resources {
         getValue(id, v, true);
         String file = v.string == null ? "" : v.string.toString();
         if (file.endsWith(".xml")) t = megler.ResInflate.fontFamily(this, meglerXml(file, id));
-        else t = Typeface.meglerFromData(meglerFile(file, id));
+        else {
+            final megler.FontFace f = meglerFont(file, id);
+            /* (A family's name in a string: no font of the app's, each time it is asked for.) */
+            if (!f.isFont()) throw new NotFoundException("Font resource ID #0x" + Integer.toHexString(id) + " could not be retrieved.");
+            t = Typeface.meglerFrom(f);
+        }
         cache.put(id, t);
         return t;
     }

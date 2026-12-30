@@ -71,6 +71,7 @@ public class Window {
         mTranslucent = a.getBoolean(megler.S.Window_windowIsTranslucent, false);
         if (a.getBoolean(megler.S.Window_windowNoTitle, false)) requestFeature(FEATURE_NO_TITLE);
         else if (a.getBoolean(megler.S.Window_windowActionBar, false)) requestFeature(FEATURE_ACTION_BAR);
+        if (a.getBoolean(megler.S.Window_windowActionBarOverlay, false)) requestFeature(FEATURE_ACTION_BAR_OVERLAY);
         if (a.getBoolean(megler.S.Window_windowFullscreen, false)) themed(WindowManager.LayoutParams.FLAG_FULLSCREEN);
         if (a.getBoolean(megler.S.Window_windowTranslucentStatus, false)) themed(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
         if (a.getBoolean(megler.S.Window_windowTranslucentNavigation, false)) themed(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
@@ -266,7 +267,7 @@ public class Window {
     public WindowInsetsController getInsetsController() { View d = getDecorView(); WindowInsetsController c = d.getWindowInsetsController(); return c != null ? c : megler.DecorView.fallbackInsetsController(); }
     public void setLocalFocus(boolean f, boolean inTouch) {}
     public void injectInputEvent(InputEvent e) {}
-    public void takeKeyEvents(boolean b) {}
+    public void takeKeyEvents(boolean b) { getDecorView().setFocusable(b); }
     /*
      * The window's surface and its input taken by the app, as NativeActivity takes them for its native code. Android then
      * draws none of the window's views: the window's surface is the callback's, made, changed and destroyed with the window,
@@ -320,28 +321,49 @@ public class Window {
     public View meglerTakenSurfaceView() { return mTakeSurface != null ? mTakenView : null; }
     /** Megler: an event of the window's for the queue of its input, while one takes it: true when it went there. */
     public boolean meglerTakenInput(InputEvent e) { InputQueue q = mInputQueue; return q != null && q.meglerSend(e); }
-    public void openPanel(int f, KeyEvent e) {}
-    public void closePanel(int f) { if (f == FEATURE_CONTEXT_MENU && mDecor != null) mDecor.closeContextMenu(); }
-    public void togglePanel(int f, KeyEvent e) {}
-    public void invalidatePanelMenu(int f) {}
+    /** The options menu of a window without an action bar, at its foot (megler.DecorView); and its context menu. */
+    public void openPanel(int f, KeyEvent e) { if (f == FEATURE_OPTIONS_PANEL && mDecor != null) mDecor.openOptions(); }
+    public void closePanel(int f) {
+        if (mDecor == null) return;
+        if (f == FEATURE_CONTEXT_MENU) mDecor.closeContextMenu();
+        else if (f == FEATURE_OPTIONS_PANEL) mDecor.closeOptions();
+    }
+    public void togglePanel(int f, KeyEvent e) { if (f == FEATURE_OPTIONS_PANEL && mDecor != null && !mDecor.closeOptions()) mDecor.openOptions(); }
+    public void invalidatePanelMenu(int f) { if (f == FEATURE_OPTIONS_PANEL && mDecor != null) mDecor.invalidateOptions(); }
     public boolean performPanelShortcut(int f, int code, KeyEvent e, int flags) { return false; }
     public boolean performPanelIdentifierAction(int f, int id, int flags) { return false; }
-    public void closeAllPanels() {}
+    public void closeAllPanels() { closePanel(FEATURE_OPTIONS_PANEL); closePanel(FEATURE_CONTEXT_MENU); }
     public boolean performContextMenuIdentifierAction(int id, int flags) { return false; }
     public void onConfigurationChanged(android.content.res.Configuration c) {}
     public void setChildDrawable(int f, Drawable d) {}
     public void setChildInt(int f, int v) {}
     public boolean isShortcutKey(int code, KeyEvent e) { return false; }
-    public void setVolumeControlStream(int s) {}
-    public int getVolumeControlStream() { return 3; }
+    /* (Windows' volume keys are Windows': only told what it was given.) */
+    private int mVolumeControlStream = android.media.AudioManager.USE_DEFAULT_STREAM_TYPE;
+    public void setVolumeControlStream(int s) { mVolumeControlStream = s; }
+    public int getVolumeControlStream() { return mVolumeControlStream; }
     public void setMediaController(android.media.session.MediaController c) {}
     public void setUiOptions(int o) {}
     public void setIcon(int r) {}
     public void setDefaultIcon(int r) {}
     public void setLogo(int r) {}
     public void setDefaultLogo(int r) {}
-    public void setCloseOnTouchOutside(boolean c) { if (mDecor != null) mDecor.setCloseOnTouchOutside(c); }
-    public boolean shouldCloseOnTouchMegler() { return mDecor != null && mDecor.closeOnTouchOutside(); }
+    /*
+     * Whether a touch beside it puts the window away: by its theme, or as the app said before or after its views were there; and which touch does, as Android has it, one that is
+     * lifted there. (Any touch no view took did in a screen that looks like a dialog, one on an empty place in it too, until 2026-12-29.)
+     */
+    private boolean mCloseOnTouchOutside, mCloseOnTouchOutsideSet;
+    public void setCloseOnTouchOutside(boolean c) { mCloseOnTouchOutside = c; mCloseOnTouchOutsideSet = true; }
+    public void setCloseOnTouchOutsideIfNotSet(boolean c) { if (!mCloseOnTouchOutsideSet) setCloseOnTouchOutside(c); }
+    public boolean shouldCloseOnTouchOutside() { return mCloseOnTouchOutside; }
+    public boolean shouldCloseOnTouch(Context context, MotionEvent e) {
+        return (e.getAction() == MotionEvent.ACTION_UP && isOutOfBounds(context, e) || e.getAction() == MotionEvent.ACTION_OUTSIDE) && mCloseOnTouchOutside && peekDecorView() != null;
+    }
+    private boolean isOutOfBounds(Context context, MotionEvent e) {
+        final int x = (int) e.getX(), y = (int) e.getY(), slop = ViewConfiguration.get(context).getScaledWindowTouchSlop();
+        final View d = getDecorView();
+        return x < -slop || y < -slop || x > d.getWidth() + slop || y > d.getHeight() + slop;
+    }
     public void setAllowEnterTransitionOverlap(boolean b) {}
     public void setAllowReturnTransitionOverlap(boolean b) {}
     public void setEnterTransition(android.transition.Transition t) {}
@@ -396,7 +418,7 @@ public class Window {
     public boolean superDispatchKeyEvent(KeyEvent e) { return mDecor != null && mDecor.superDispatchKeyEvent(e); }
     public boolean superDispatchKeyShortcutEvent(KeyEvent e) { return mDecor != null && mDecor.superDispatchKeyShortcutEvent(e); }
     public boolean superDispatchTouchEvent(MotionEvent e) { return mDecor != null && mDecor.superDispatchTouchEvent(e); }
-    public boolean superDispatchTrackballEvent(MotionEvent e) { return false; }
+    public boolean superDispatchTrackballEvent(MotionEvent e) { return mDecor != null && mDecor.superDispatchTrackballEvent(e); }
     public boolean superDispatchGenericMotionEvent(MotionEvent e) { return mDecor != null && mDecor.superDispatchGenericMotionEvent(e); }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
@@ -415,7 +437,7 @@ public class Window {
     public boolean decorFitsSystemWindows() { return false; }
     public void destroy() {}
     public void dispatchOnSystemBarAppearanceChanged(int p0) {}
-    public void dispatchOnWindowDismissed(boolean p0, boolean p1) {}
+    public void dispatchOnWindowDismissed(boolean p0, boolean p1) { if (mDismissed != null) mDismissed.onWindowDismissed(p0, p1); }
     public void dispatchOnWindowSwipeDismissed() {}
     protected void dispatchWindowAttributesChanged(android.view.WindowManager.LayoutParams p0) {}
     public int getColorMode() { return 0; }
@@ -442,7 +464,6 @@ public class Window {
     public void onPictureInPictureModeChanged(boolean p0) {}
     public void registerScrollCaptureCallback(android.view.ScrollCaptureCallback p0) {}
     protected void removeFeature(int p0) {}
-    public void setCloseOnTouchOutsideIfNotSet(boolean p0) {}
     public void setContainer(android.view.Window p0) { meglerFill = megler.Fill.put(meglerFill, "Container", p0); }
     public void setDecorCallback(android.view.Window.DecorCallback p0) {}
     public void setDecorCaptionShade(int p0) {}
@@ -451,7 +472,8 @@ public class Window {
     public void setFeatureDrawableAlpha(int p0, int p1) {}
     public void setFeatureDrawableUri(int p0, android.net.Uri p1) {}
     public void setFrameRatePowerSavingsBalanced(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "FrameRatePowerSavingsBalanced", Boolean.valueOf(p0)); }
-    public void setOnWindowDismissedCallback(android.view.Window.OnWindowDismissedCallback p0) {}
+    private OnWindowDismissedCallback mDismissed;
+    public void setOnWindowDismissedCallback(android.view.Window.OnWindowDismissedCallback p0) { mDismissed = p0; }
     public void setOnWindowSwipeDismissedCallback(android.view.Window.OnWindowSwipeDismissedCallback p0) {}
     public void setOverlayWithDecorCaptionEnabled(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "OverlayWithDecorCaptionEnabled", Boolean.valueOf(p0)); }
     public void setResizingCaptionDrawable(android.graphics.drawable.Drawable p0) {}
@@ -460,8 +482,6 @@ public class Window {
     public void setUiOptions(int p0, int p1) {}
     public void setWindowControllerCallback(android.view.Window.WindowControllerCallback p0) { meglerFill = megler.Fill.put(meglerFill, "WindowControllerCallback", p0); }
     public void setWindowManager(android.view.WindowManager p0, android.os.IBinder p1, java.lang.String p2, boolean p3, boolean p4) {}
-    public boolean shouldCloseOnTouch(android.content.Context p0, android.view.MotionEvent p1) { return false; }
-    public boolean shouldCloseOnTouchOutside() { return false; }
     public void unregisterScrollCaptureCallback(android.view.ScrollCaptureCallback p0) {}
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write

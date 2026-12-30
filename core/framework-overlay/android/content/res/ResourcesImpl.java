@@ -114,7 +114,8 @@ public class ResourcesImpl {
         mMetrics.scaledDensity = mMetrics.density * (c.fontScale > 0 ? c.fontScale : 1f);
         String lang = c.locale != null ? c.locale.getLanguage() : "en", country = c.locale != null ? c.locale.getCountry() : "US";
         mCfg = new ResTable.Config(lang, country, c.screenWidthDp, c.screenHeightDp, mMetrics.densityDpi,
-                                   (c.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES, Resources.PLATFORM_RESOURCES_SDK);
+                                   (c.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES,
+                                   c.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL, Resources.PLATFORM_RESOURCES_SDK);
     }
     /** What was made of these resources is let go (their loaders changed). */
     void meglerFlush() {

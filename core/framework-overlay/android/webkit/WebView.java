@@ -2462,6 +2462,7 @@ public class WebView extends AbsoluteLayout
                 boolean isTouchEvent) {
             WebView.this.overScrollBy(deltaX, deltaY, scrollX, scrollY, scrollRangeX, scrollRangeY,
                     maxOverScrollX, maxOverScrollY, isTouchEvent);
+            meglerWheelOn(beyond(scrollX + deltaX, scrollRangeX), beyond(scrollY + deltaY, scrollRangeY));
         }
 
         public void awakenScrollBars(int duration) {
@@ -2618,11 +2619,11 @@ public class WebView extends AbsoluteLayout
         mProvider.getViewDelegate().onAttachedToWindow();
     }
 
-    // Megler: this framework's View has no onDetachedFromWindowInternal; its onDetachedFromWindow is the hook.
+    /** @hide */
     @Override
-    protected void onDetachedFromWindow() {
+    protected void onDetachedFromWindowInternal() {
         mProvider.getViewDelegate().onDetachedFromWindow();
-        super.onDetachedFromWindow();
+        super.onDetachedFromWindowInternal();
     }
 
     /** @hide */
@@ -2688,12 +2689,49 @@ public class WebView extends AbsoluteLayout
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) mMeglerWheel = null;
         return mProvider.getViewDelegate().onTouchEvent(event);
     }
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_SCROLL && event.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER))
+            mMeglerWheel = MotionEvent.obtainNoHistory(event);
         return mProvider.getViewDelegate().onGenericMotionEvent(event);
+    }
+
+    /*
+     * Megler: the wheel over a page that has nowhere (left) to go. Chromium takes every turn of the wheel over a WebView,
+     * whatever the page does with it, and says afterwards how far beyond its end the page would have had to scroll. On Android
+     * that is the last of it: a page as tall as its view, in a list (the README in GitHub's app, issue #97), stands still under
+     * a mouse, and the list with it. Where people scroll with a wheel, what the page left of it goes on to the views this one is
+     * in, as an event none of their children took does. A page that has a use of its own for the wheel (preventDefault) leaves
+     * nothing; nor does what a finger scrolls beyond an end go anywhere, as on Android.
+     */
+    private MotionEvent mMeglerWheel;       /* the last turn of the wheel here, until a touch */
+    private static int beyond(int at, int range) { return at > range ? at - range : Math.min(at, 0); }
+    private void meglerWheelOn(int x, int y) {
+        final MotionEvent w = mMeglerWheel;
+        if (w == null || x == 0 && y == 0 || android.os.SystemClock.uptimeMillis() - w.getEventTime() > 1000) return;
+        final float h = left(x, getHorizontalScrollFactor(), w.getAxisValue(MotionEvent.AXIS_HSCROLL));
+        final float v = left(y, getVerticalScrollFactor(), w.getAxisValue(MotionEvent.AXIS_VSCROLL));
+        if (h == 0 && v == 0) return;
+        final MotionEvent e = MotionEvent.meglerMouse(MotionEvent.ACTION_SCROLL, w.getRawX(), w.getRawY(), w.getButtonState(), 0, w.getMetaState(), v, h);
+        e.offsetLocation(w.getX() - w.getRawX(), w.getY() - w.getRawY());
+        View from = this;
+        for (android.view.ViewParent p = getParent(); p instanceof View; p = p.getParent()) {
+            final View in = (View) p;
+            e.offsetLocation(from.getLeft() - in.getScrollX(), from.getTop() - in.getScrollY());
+            if (in.meglerGenericSelf(e)) break;
+            from = in;
+        }
+        e.recycle();
+    }
+    /* What `rest` pixels are of a turn of the wheel by `was`: all of it as it was, or that part (a hair more, that none is lost in rounding). */
+    private static float left(int rest, float factor, float was) {
+        if (rest == 0 || was == 0 || factor <= 0) return 0;
+        final int px = Math.abs(rest);
+        return px == Math.round(Math.abs(was) * factor) ? was : Math.copySign((px + 0.01f) / factor, was);
     }
 
     @Override
@@ -2890,6 +2928,7 @@ public class WebView extends AbsoluteLayout
 
     @Override
     protected void onDraw(Canvas canvas) {
+        megler.ViewRoot.meglerDrewAlso(this);
         // Megler: a canvas that says it is hardware-accelerated -- a view list's, the shell's on the graphics processor, the
         // window's frame where the WebView is a child of the window's root (View.drawFromParent, megler.ViewRoot.ScreenCanvas,
         // where megler.WebFunctors.on) -- is drawn by Chromium through the platform's draw functor
@@ -2957,9 +2996,10 @@ public class WebView extends AbsoluteLayout
     /** Megler: the WebView's bitmap for Chromium's software frame of w by h, erased (null: not one of those, a bitmap of its own). */
     public static Bitmap meglerAuxBitmap(int w, int h, Bitmap.Config c) {
         WebView v = sMeglerAuxFor;
+        if (v == null) return megler.FullPage.auxBitmap(w, h, c);
         // (Only of the frame's size, the part of the view drawn: anything else Chromium makes meanwhile is a bitmap of its own,
         // never recycled here under it.)
-        if (v == null || c != Bitmap.Config.ARGB_8888 || w != v.mMeglerVisible.width() || h != v.mMeglerVisible.height()) return null;
+        if (c != Bitmap.Config.ARGB_8888 || w != v.mMeglerVisible.width() || h != v.mMeglerVisible.height()) return null;
         Bitmap b = v.mMeglerAux;
         if (b != null && !b.isRecycled() && b.getWidth() == w && b.getHeight() == h) {
             megler.Gfx.bmEraseMemory(b.meglerNative(), 0);
