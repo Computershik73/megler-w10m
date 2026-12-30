@@ -657,8 +657,8 @@ public final class MicroG {
     /**
      * A binding the system makes and keeps, as Android's location manager keeps Google Play services' geocode provider bound
      * (its GeocoderProxy): the binder of their service whose filter takes the intent, exported or not, made and bound on the
-     * main thread -- at once when this is the main thread, else waited for, `timeoutMs` at most -- and the same binder again
-     * after. Null where Google Play services are not here, none of their services takes it, or it failed. Nothing of theirs
+     * main thread -- at once when this is the main thread, else waited for, `timeoutMs` at most (on a thread of theirs where
+     * the main one stands in a wait itself: megler.Later) -- and the same binder again after. Null where Google Play services are not here, none of their services takes it, or it failed. Nothing of theirs
      * is read for an intent of another package.
      */
     public static IBinder bindAsSystemNow(Intent intent, long timeoutMs) {
@@ -672,19 +672,21 @@ public final class MicroG {
         }
         final Intent copy = new Intent(intent);
         java.util.concurrent.Callable<IBinder> bind = () -> {
-            Running r = g.create(e);
-            String key = bindKey(copy);
-            if (!r.binders.containsKey(key)) {
-                r.binders.put(key, r.service.onBind(copy));
-                android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key + ", as the system binds it");
+            synchronized (g.making) {
+                Running r = g.create(e);
+                String key = bindKey(copy);
+                if (!r.binders.containsKey(key)) {
+                    r.binders.put(key, r.service.onBind(copy));
+                    android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key + ", as the system binds it");
+                }
+                if (g.systemBindings.add(e.info.name + "\n" + key)) synchronized (g.bindings) { r.clients++; }
+                return r.binders.get(key);
             }
-            if (g.systemBindings.add(e.info.name + "\n" + key)) r.clients++;
-            return r.binders.get(key);
         };
         try {
             if (Looper.myLooper() == Looper.getMainLooper()) return bind.call();
             java.util.concurrent.FutureTask<IBinder> task = new java.util.concurrent.FutureTask<>(bind);
-            onMain(task);
+            Later.answerNow(elsewhere -> { task.run(); return true; });
             return task.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.TimeoutException t) {
             android.util.Log.w("MicroG", "binding " + e.info.name + " as the system binds it: the main thread did not get to it in " + timeoutMs + " ms");
@@ -775,8 +777,11 @@ public final class MicroG {
     private static final class NotRestartedYet extends IllegalStateException {
         NotRestartedYet(String name) { super(name + " failed as it was made, and is not made again yet"); }
     }
-    /* (running is changed on the main thread and read by stop and stopSelf on any thread: they lock it.) */
-    private Running create(Entry e) throws Exception {
+    /* One of their services is made at a time: on the main thread, or on the one that answers for it while it stands (give). */
+    private final Object making = new Object();
+    /* (running is changed where they are made and read by stop and stopSelf on any thread: they lock it.) */
+    private Running create(Entry e) throws Exception { synchronized (making) { return made(e); } }
+    private Running made(Entry e) throws Exception {
         Running r;
         synchronized (running) { r = running.get(e.info.name); }
         if (r != null) return r;
@@ -1262,28 +1267,44 @@ public final class MicroG {
             if (g.bindings.containsKey(conn)) return true;
             g.bindings.put(conn, pending);
         }
-        Later.onMain(() -> {
-            synchronized (g.bindings) { if (g.bindings.get(conn) != pending) return; }
-            ComponentName name = new ComponentName(GooglePackages.GMS, e.info.name);
-            try {
-                Running r = g.create(e);
-                String key = bindKey(copy);
-                if (!r.binders.containsKey(key)) {
-                    r.binders.put(key, r.service.onBind(copy));
-                    android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key);
+        Later.answer(elsewhere -> g.give(e, copy, conn, pending, elsewhere));
+        return true;
+    }
+    /*
+     * A binding made and its asker told: on the main thread or, `elsewhere`, on a thread of theirs while the main one stands in a wait (megler.Later). False there: it was not told, for it went wrong -- a connection that
+     * looks which thread it is told on (the measurement library's, "must be called on the main thread"), a service that will not be made there --, and the main thread is to do what is left of it.
+     */
+    private boolean give(Entry e, Intent intent, ServiceConnection conn, Binding pending, boolean elsewhere) {
+        final ComponentName name = new ComponentName(GooglePackages.GMS, e.info.name);
+        final String key = bindKey(intent);
+        synchronized (bindings) { if (bindings.get(conn) != pending) return true; }
+        try {
+            final IBinder binder;
+            synchronized (making) {
+                if (pending.running == null) {
+                    Running r = create(e);
+                    if (!r.binders.containsKey(key)) {
+                        r.binders.put(key, r.service.onBind(intent));
+                        android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key);
+                    }
+                    synchronized (bindings) {
+                        if (bindings.get(conn) != pending) { destroyIfUnused(r); return true; }
+                        r.clients++; pending.running = r;
+                    }
                 }
-                IBinder binder = r.binders.get(key);
-                synchronized (g.bindings) {
-                    if (g.bindings.get(conn) != pending) { g.destroyIfUnused(r); return; }
-                    r.clients++; pending.running = r;
-                }
-                if (binder == null) conn.onNullBinding(name); else conn.onServiceConnected(name, binder);
-            } catch (Throwable t) {
-                if (!(t instanceof NotRestartedYet)) android.util.Log.e("MicroG", "Binding " + e.info.name + " failed", t);
-                synchronized (g.bindings) { if (g.bindings.get(conn) != pending) return; }
-                conn.onNullBinding(name);
+                binder = pending.running.binders.get(key);
             }
-        });
+            if (binder == null) conn.onNullBinding(name); else conn.onServiceConnected(name, binder);
+        } catch (Throwable t) {
+            if (elsewhere) {
+                if (!(t instanceof NotRestartedYet)) synchronized (failedAt) { failedAt.remove(e.info.name); }
+                android.util.Log.i("MicroG", "Binding " + e.info.name + " on another thread than the main one: " + t + "; it is done there after all");
+                return false;
+            }
+            if (!(t instanceof NotRestartedYet)) android.util.Log.e("MicroG", "Binding " + e.info.name + " failed", t);
+            synchronized (bindings) { if (bindings.get(conn) != pending) return true; }
+            conn.onNullBinding(name);
+        }
         return true;
     }
     /*
@@ -1321,7 +1342,9 @@ public final class MicroG {
         if (b == null) return false;
         new Handler(Looper.getMainLooper()).post(() -> {
             if (b.running == null) return;
-            if (--b.running.clients == 0) {
+            final boolean last;
+            synchronized (g.bindings) { last = --b.running.clients == 0; }
+            if (last) {
                 b.running.service.onUnbind(b.intent); b.running.binders.clear();
                 g.destroyIfUnused(b.running);
             }

@@ -169,6 +169,7 @@ public class Main extends Activity {
                                                                    new String[] { "main_busy" }, null);
             synchronized (answeredAt) { answeredAt[0] = c != null ? android.os.SystemClock.uptimeMillis() - began : -1; }
             if (c != null) c.close();
+            bindAndWait();
         }, "gms-host-main-busy").start();
         try { asking.await(); } catch (InterruptedException e) { }
         long spins = 0;
@@ -177,6 +178,45 @@ public class Main extends Activity {
         synchronized (answeredAt) { answered = answeredAt[0]; }
         Log.i("GmsHostTest", "the main thread was busy for " + busy + " ms (" + (spins > 0) + "), their provider answered "
               + (answered > 0 ? "after " + answered + " ms" : answered < 0 ? "null" : "not yet"));
+        new android.os.Handler().post(this::waitForTheBinder);
+    }
+
+    /*
+     * And what Google Maps does next: that thread binds a service of theirs by its name, as GoogleAuthUtil does for their GetToken, and waits for the answer, which comes on the main thread; and there, before the app's first
+     * frame, a check waits for that very thread. The answer was held back until the first frame, which never came: the main thread waited for good. It is to be given on another thread. (And a connection that will be told on
+     * the main thread alone, as the measurement library's, is told there, once that goes on.)
+     */
+    private final java.util.concurrent.FutureTask<IBinder> mBinder = new java.util.concurrent.FutureTask<>(() -> {
+        final java.util.concurrent.LinkedBlockingQueue<IBinder> told = new java.util.concurrent.LinkedBlockingQueue<>();
+        final Intent byName = new Intent().setClassName("com.google.android.gms", "megler.test.gmsown.LocationApi");
+        getApplicationContext().bindService(byName, new ServiceConnection() {
+            @Override
+            public void onServiceConnected(ComponentName name, IBinder binder) {
+                if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("not on the main thread");
+                Log.i("GmsHostTest", "the connection for the main thread alone was told there: " + (binder != null));
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {}
+        }, Context.BIND_AUTO_CREATE);
+        getApplicationContext().bindService(byName, new ServiceConnection() {
+            @Override
+            public void onServiceConnected(ComponentName name, IBinder binder) {
+                Log.i("GmsHostTest", "a binding asked for on a thread that waits was told on " + Thread.currentThread().getName());
+                told.add(binder);
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {}
+        }, Context.BIND_AUTO_CREATE);
+        return told.take();
+    });
+    private void bindAndWait() { mBinder.run(); }
+    private void waitForTheBinder() {
+        final long began = android.os.SystemClock.uptimeMillis();
+        IBinder binder = null;
+        try { binder = mBinder.get(20, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception e) { Log.i("GmsHostTest", "the binder: " + e); }
+        Log.i("GmsHostTest", "the main thread waited " + (android.os.SystemClock.uptimeMillis() - began) + " ms for the thread that waits for a binding of theirs: " + (binder != null));
     }
 
     /* A cold GET_PERMISSIONS query of the hosted package: its own manifest, not the client's, including tags after application. */

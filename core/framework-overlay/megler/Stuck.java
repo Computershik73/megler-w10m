@@ -61,6 +61,25 @@ final class Stuck {
         return main.getState() == Thread.State.BLOCKED ? look(main).on : null;
     }
 
+    /** Whether the main thread stands in a wait of its own: on a lock, a latch, a future, asleep; anywhere but in its message queue. */
+    static boolean mainStands() {
+        final Looper looper = Looper.getMainLooper();
+        if (!Native.art()) return Native.mainStands(looper.getQueue()) != 0;
+        final Thread main = looper.getThread();
+        final Thread.State s = main.getState();
+        if (s != Thread.State.WAITING && s != Thread.State.TIMED_WAITING && s != Thread.State.BLOCKED) return false;
+        for (StackTraceElement e : main.getStackTrace()) if ("android.os.MessageQueue".equals(e.getClassName())) return false;
+        return true;
+    }
+    /** Whether a thread waits for something: not for work, as one of a pool or with a message queue does. */
+    static boolean waits(Thread t) {
+        final Thread.State s = t.getState();
+        if (s != Thread.State.WAITING && s != Thread.State.TIMED_WAITING) return false;
+        final Found f = new Found();
+        f.frames = t.getStackTrace();
+        return !rests(f);
+    }
+
     private static Found look(Thread t) {
         final Found f = new Found();
         f.thread = t;
