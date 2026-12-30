@@ -1368,13 +1368,17 @@ public final class MicroG {
         Binding b;
         synchronized (g.bindings) { b = g.bindings.remove(conn); }
         if (b == null) return false;
+        // (Under `making`, as a stop below: an answer may be given on a thread of theirs meanwhile (give, `elsewhere`), which finds the service there and is not yet counted among its clients. The last one's
+        // going ended it then, and the new client had a dead service's binder.)
         new Handler(Looper.getMainLooper()).post(() -> {
-            if (b.running == null) return;
-            final boolean last;
-            synchronized (g.bindings) { last = --b.running.clients == 0; }
-            if (last) {
-                b.running.service.onUnbind(b.intent); b.running.binders.clear();
-                g.destroyIfUnused(b.running);
+            synchronized (g.making) {
+                if (b.running == null) return;
+                final boolean last;
+                synchronized (g.bindings) { last = --b.running.clients == 0; }
+                if (last) {
+                    b.running.service.onUnbind(b.intent); b.running.binders.clear();
+                    g.destroyIfUnused(b.running);
+                }
             }
         });
         return true;
@@ -1434,9 +1438,11 @@ public final class MicroG {
         if (remote()) { Ipc.stop(GooglePackages.GMS, theirs(intent)); return true; }
         synchronized (g.running) { if (g.running.get(e.info.name) == null) return false; }
         Later.onMain(() -> {
-            Running r;
-            synchronized (g.running) { r = g.running.get(e.info.name); }
-            if (r != null) { r.started = false; g.destroyIfUnused(r); }
+            synchronized (g.making) {
+                Running r;
+                synchronized (g.running) { r = g.running.get(e.info.name); }
+                if (r != null) { r.started = false; g.destroyIfUnused(r); }
+            }
         });
         return true;
     }
@@ -1448,9 +1454,11 @@ public final class MicroG {
         if (found == null) return -1;
         final Running r = found;
         return Services.postStop(g.startIds, name, id, () -> {
-            boolean still;
-            synchronized (g.running) { still = g.running.containsValue(r); }
-            if (still) { r.started = false; g.destroyIfUnused(r); }
+            synchronized (g.making) {
+                boolean still;
+                synchronized (g.running) { still = g.running.containsValue(r); }
+                if (still) { r.started = false; g.destroyIfUnused(r); }
+            }
         }) ? 1 : 0;
     }
     /** The attribution tag of Google Play services' package context where none was asked for, given only where the user lets
