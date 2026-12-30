@@ -19,6 +19,7 @@
 #include "../elf/mg_elf.h"
 #include "../mg_core.h"
 #include "../ndk/mg_egl.h"
+#include "../run/mg_run.h"
 #include "mg_fd.h"
 
 /* --------------------------------------------------------------- the paths
@@ -1370,6 +1371,11 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * texture found no room at about 1 GB in use. Only Chrome is told: other apps hear what the phone is (the owner's choice,
  * 2026-11-24).
  *
+ * Such a phone's Chrome keeps the pictures of its pages in 8 MB, whatever the screen (GetGpuMemoryPolicy; it counts on tiles
+ * of 16 bits a pixel, which Android has had none of since 8.0). A BlackBerry Passport's screen of 1440x1440 is 8.3 MB: the
+ * tiles past the limit were never drawn, and its pages were in pieces, with what had been there before in the rest (a user's
+ * film of 0.1.0.87 for BlackBerry 10; on a Leap, whose screen is 3.7 MB, with a limit of 2). It is told four screens of it.
+ *
  * And every other browser made of Chromium (Edge, Brave, Vivaldi, ...) has its renderer in a process of its own so
  * (mg_chromium_command_line), with Chrome's --in-process-gpu, --renderer-process-limit=1 and --disable-site-isolation-for-policy but
  * not its low-end mode: a single process fails Chromium's own checks. Microsoft Edge's renderer, on a thread of the browser's,
@@ -1408,6 +1414,18 @@ static void chromium_arg(const char *rest, void *user)
     if (at + strlen(rest) + 4 < 600) snprintf(said + at, 600 - at, " --%s", rest);
 }
 
+/* The memory Chrome may take for its pages' pictures (above), in MB: four screens of them, 8 at the least and 64 at the most; 8, its own limit, where no size is known. */
+static int page_pictures_mb(void)
+{
+    mg_surface s;
+    i64 mb;
+    memset(&s, 0, sizeof(s));
+    mg_run_surface(&s);
+    if (s.width <= 0 || s.height <= 0) return 8;
+    mb = ((i64)s.width * s.height * 4 * 4 + (1 << 20) - 1) >> 20;
+    return mb < 8 ? 8 : mb > 64 ? 64 : (int)mb;
+}
+
 /* What the file says to the app of this package; for the caller to free. */
 char *mg_chromium_command_line(const char *package)
 {
@@ -1420,7 +1438,8 @@ char *mg_chromium_command_line(const char *package)
     const char *own = mg_flag("chromium-single-process") ? "--single-process --in-process-gpu" : "--in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy";
     mg_flags_each("chromium-arg-", chromium_arg, more);
     if (!chrome_itself(package)) return mg_sprintf("chrome %s%s%s%s\n", own, depth, guard, more);
-    return mg_sprintf("chrome %s --enable-low-end-device-mode%s%s%s%s\n", own, mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth, guard, more);
+    return mg_sprintf("chrome %s --enable-low-end-device-mode --force-gpu-mem-available-mb=%d%s%s%s%s\n", own, page_pictures_mb(),
+                      mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth, guard, more);
 }
 
 /*
