@@ -11,10 +11,17 @@
  * activity that goes on to another; nor longer than a second. After the first frame all of it is posted at once, as ever.
  *
  * Not for what somebody waits for on the spot (MicroG.bindAsSystemNow, the attaching for a provider). The flag no-later leaves it out.
+ *
+ * And the answer to a binding (answer) is not left to a main thread that waits itself. Google Maps, on a phone signed in to Google, asks for the number of its user's account on a thread of its own, by GoogleAuthUtil, which
+ * binds Google Play services' GetToken and waits for the answer; that comes on the main thread, and there the check of Maps' first pages waits for that very thread. On Android the answer has come long before the check. Here
+ * it was behind it, held back until the first frame, and Maps stood white at every start (two of a BlackBerry Passport's logs, 0.1.0.84). So where the main thread is found standing in a wait of its own, on a latch, a future or
+ * a lock, with such answers behind it, a thread of theirs gives them: it has a looper and plays the part of their process's main thread, whose work goes on whatever an app's main thread does. First the answers whose askers
+ * wait for them, then the others. What goes wrong there -- a connection that will be told on the main thread and nowhere else, a service that will be made there -- is done on the main thread after all, once that goes on.
  */
 package megler;
 
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.SystemClock;
 import java.util.ArrayList;
@@ -57,5 +64,73 @@ final class Later {
         android.util.Log.i("Megler", "Google Play services: " + list.size() + " things of theirs on the main thread waited " + (SystemClock.uptimeMillis() - sSince) + " ms: " + why);
         final Handler main = new Handler(Looper.getMainLooper());
         for (Runnable r : list) main.post(r);
+    }
+
+    /** An answer to a binding, given on the main thread or, `elsewhere`, on the thread that does it for one that stands: false there when it is to be given on the main thread after all. */
+    interface Answer { boolean give(boolean elsewhere); }
+
+    private static final class Due implements Runnable {
+        final Answer answer;
+        final Thread asker;
+        private boolean begun;
+        Due(Answer answer, Thread asker) { this.answer = answer; this.asker = asker; }
+        synchronized boolean take() { return !begun && (begun = true); }
+        @Override public void run() {
+            if (!take()) return;
+            synchronized (sDue) { sDue.remove(this); }
+            answer.give(false);
+        }
+    }
+    /* The answers nobody has begun to give; how many looks in a row have found the main thread standing; the thread that looks, and gives them then. */
+    private static final ArrayList<Due> sDue = new ArrayList<>();
+    private static int sStood;
+    private static boolean sLooks, sSaid;
+    private static Handler sTheirs;
+    /** How often it is looked while an answer is due, and after how many looks that found the main thread standing answers are given elsewhere: those that are waited for, and all. */
+    private static final int LOOK_MS = 80, STOOD = 3, STOOD_LONG = 8;
+
+    static void answer(Answer a) { onMain(due(a)); }
+    /** The same with no waiting for the first frame: somebody waits for it. */
+    static void answerNow(Answer a) { new Handler(Looper.getMainLooper()).post(due(a)); }
+
+    private static Due due(Answer a) {
+        final Due due = new Due(a, Thread.currentThread());
+        synchronized (sDue) {
+            sDue.add(due);
+            if (sLooks && sTheirs.getLooper().getThread().isAlive() || Native.flag("no-answers-elsewhere")) return due;
+            sLooks = true;
+            if (sTheirs == null || !sTheirs.getLooper().getThread().isAlive()) {
+                final HandlerThread t = new HandlerThread("megler-gms-main");
+                t.start();
+                sTheirs = new Handler(t.getLooper());
+            }
+            sTheirs.postDelayed(Later::look, LOOK_MS);
+        }
+        return due;
+    }
+
+    private static void look() {
+        final ArrayList<Due> now = new ArrayList<>();
+        final boolean stands = Stuck.mainStands();
+        synchronized (sDue) {
+            sStood = stands ? sStood + 1 : 0;
+            if (sDue.isEmpty()) { sLooks = false; sStood = 0; return; }
+            if (sStood >= STOOD) {
+                for (Due d : sDue) if (d.asker != Looper.getMainLooper().getThread() && Stuck.waits(d.asker)) now.add(d);
+                if (now.isEmpty() && sStood >= STOOD_LONG) now.addAll(sDue);
+            }
+        }
+        for (Due d : now) {
+            /* (It goes on: what is left is its own again.) */
+            if (!Stuck.mainStands()) break;
+            if (!d.take()) continue;
+            synchronized (sDue) { sDue.remove(d); }
+            if (!sSaid) {
+                sSaid = true;
+                android.util.Log.i("Megler", "Google Play services: the main thread stands in a wait with " + now.size() + " answer(s) of theirs behind it: given on a thread of theirs, the first to \"" + d.asker.getName() + "\"");
+            }
+            if (!d.answer.give(true)) new Handler(Looper.getMainLooper()).post(() -> d.answer.give(false));
+        }
+        sTheirs.postDelayed(Later::look, now.isEmpty() ? LOOK_MS : 10);
     }
 }

@@ -10420,6 +10420,18 @@ static int run_gms_host(void)
         CHECK(find_line("I/MicroG: Google Play services' provider is asked by a thread (gms-host-main-busy) and the main thread, busy with the app's own "
                         "work, has not begun attaching it in a quarter of a second: their Application is attached on the asking thread", 0) >= 0);
         say("  %s", at >= 0 ? line_at(at) : "a provider asked while the main thread is busy: nothing said");
+        /*
+         * And what Maps does next (Main.bindAndWait): the thread binds a service of theirs by its name and waits for the answer, which comes on the main thread, and there a check that waits for the thread comes first. The
+         * answer was held back until the app's first frame (megler.Later), and Maps stood white for good once more on a phone signed in to Google (a BlackBerry Passport, 0.1.0.84). It is given on a thread of theirs now;
+         * a connection that will be told on the main thread alone is told there after.
+         */
+        at = wait_line("I/GmsHostTest: the main thread waited ", 0, 120);
+        busy = at >= 0 ? strstr(line_at(at), " waited ") : NULL;
+        CHECK(busy && atol(busy + 8) < 6000 && strstr(busy, " binding of theirs: true"));
+        say("  %s", at >= 0 ? line_at(at) : "a binding that the main thread waits for: nothing said");
+        CHECK(find_line("I/GmsHostTest: a binding asked for on a thread that waits was told on megler-gms-main", 0) >= 0);
+        CHECK(find_line("I/Megler: Google Play services: the main thread stands in a wait with 2 answer(s) of theirs behind it: given on a thread of theirs, the first to \"gms-host-main-busy\"", 0) >= 0);
+        CHECK(wait_line("I/GmsHostTest: the connection for the main thread alone was told there: true", 0, 120) >= 0);
         CHECK(find_line("FATAL EXCEPTION", 0) < 0);
         return g_failed;
     }
