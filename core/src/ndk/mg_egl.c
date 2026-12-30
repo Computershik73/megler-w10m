@@ -2359,7 +2359,7 @@ static bool no_config_here(EGLDisplay d)
 
 /*
  * What an app's configuration stands for where a context has to have one (BlackBerry 10's EGL): the 8888 one its windows are made with (surface_configs), in its contexts and its pbuffers as well. A context is current there on
- * surfaces of its own depth of colour alone. Chrome asks for 565 throughout on a phone it takes for one of 512 MB: its contexts were made with that and its window with 8888, every eglMakeCurrent of the two was refused
+ * surfaces of its own depth of colour alone. Chrome 101 asks for 565 throughout on a BlackBerry (what for is not known: it is told of 2048 MB of memory): its contexts were made with that and its window with 8888, every eglMakeCurrent of the two was refused
  * (EGL_BAD_MATCH), and after a few new windows Chrome ended itself, "Fatal surface initialization failure" (a BlackBerry Z10, 0.1.0.86).
  */
 static EGLConfig one_config(EGLDisplay d, EGLConfig config)

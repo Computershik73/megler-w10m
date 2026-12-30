@@ -1703,7 +1703,7 @@ static void bw_egl_destroy(void *surface) { ((unsigned (MG_GLAPI *)(void *, void
 static const mg_nwindow_ops k_bb_window = { bw_size, bw_valid, NULL, NULL, bw_egl_create, bw_egl_handle, NULL, bw_egl_destroy, NULL, NULL };
 
 /*
- * An app that draws with 565 throughout, as Chrome does on a phone it takes for one of 512 MB: it goes through the configurations for that very one, and makes its context, its offscreen surface and its window's with it. The
+ * An app that draws with 565 throughout, as Chrome 101 does on a BlackBerry: it goes through the configurations for that very one, and makes its context, its offscreen surface and its window's with it. The
  * window's is 8888 whatever was asked for, and a context of BlackBerry's EGL is current on surfaces of its own depth alone: Chrome 101 on a Z10 had every eglMakeCurrent on its window refused and ended itself. All of them
  * are of one configuration now, and so is one of 8888 with a surface of 565.
  */

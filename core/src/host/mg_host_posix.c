@@ -1657,8 +1657,8 @@ static u64 qnx_physical(void)
     static u64 total;
     if (!total) {
         /*
-         * (No less than what is free and the system's own beside it: where the table's entries of that name are not all there is, the least size these phones come in that has room for both. Chrome drew as on a phone of 512 MB
-         * on a BlackBerry Z10 of 2 GB, 1046 of them free (0.1.0.86).)
+         * (No less than what is free and the system's own beside it: should the table's entries of that name not be all there is on some phone, the least size these phones come in that has room for both. A Leap's and a Z10's
+         * say 2048 MB.)
          */
         static const u32 sizes[] = { 1024, 1536, 2048, 3072, 4096 };
         const struct asinfo_entry *as = SYSPAGE_ENTRY(asinfo);
