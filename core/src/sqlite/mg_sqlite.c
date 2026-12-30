@@ -174,6 +174,7 @@ typedef struct sq_node {
     void *reserved, *pending, *exclusive;  /* the open file that holds each, or NULL */
     bool own;                          /* nobody but this process opens it, and what follows is known: */
     bool no_journal;                   /* its rollback journal is not there, or empty; */
+    int journals;                      /* how many connections have the file of that journal open */
     bool no_log;                       /* its write-ahead log is not there; */
     bool counted;                      /* the header's bytes 24 to 39, the file's change counter among them, are these */
     u8 counter[16];
@@ -293,6 +294,30 @@ static void node_put(sq_node *n)
     mg_lock_release(&g_nodes_lock);
 }
 
+/*
+ * Journals that stay. A transaction writes the pages it is about to change into a file beside the database first, and when it is over that file is as if it were not: SQLite removes it, where nobody says
+ * otherwise (DELETE), or it is cut to nothing (TRUNCATE), which is Android's default. Removed, each transaction makes a file and removes it: two changes of a folder. Cut, it needs one flush more, and a flush is what is dear on
+ * Windows, 9 ms on an HP Elite x3: there it is removed. BlackBerry 10 has a flush done later, many at once (host/mg_host_posix.c), and there it is the folder that is dear, the more so while other threads read:
+ * in the first 45 s of TikTok Lite on a Leap (0.1.0.84) the journals of its 25 databases were made in 34 ms each, some 200 of them, and 408 files removed or renamed in 38 ms each.
+ *
+ * And it stays open. SQLite keeps a journal that is cut open from one transaction to the next where the file system says that nobody can remove an open file (SQLITE_IOCAP_UNDELETABLE_WHEN_OPEN, its
+ * own Windows layer's word), for a journal removed by a connection in the mode DELETE would be written on by this one with nobody to find it after a crash. So it is said of an own database, whose
+ * connections are all of this process, and one of those that removes a journal another has open cuts it (vfs_delete). Then a transaction is what it writes, and no folder is touched. Of a
+ * database that other apps have open too the journal is opened for each transaction, and cut.
+ *
+ * An empty journal is none (vfs_access), as SQLite's own layers have it. The flag sqlite-journals-removed: each removed.
+ */
+bool mg_sqlite_journals_stay(void)
+{
+#if (defined(__QNXNTO__) || defined(__linux__)) && !MG_HOST_WINDOWS
+    static volatile i32 is;             /* 1 yes, 2 no */
+    if (!is) is = mg_flag("sqlite-journals-removed") ? 2 : 1;
+    return is == 1;
+#else
+    return false;
+#endif
+}
+
 /* What the databases have cost so far (mg_sqlite.h). */
 static struct {
     volatile i32 reads, writes, syncs;
@@ -321,7 +346,12 @@ static int sq_close(sqlite3_file *file)
     if (s->f) mg_file_close(s->f);
     if (s->delete_on_close && s->path) mg_path_remove(s->path, NULL);
     if (s->node) node_put(s->node);
-    if (s->journal_of) node_put(s->journal_of);
+    if (s->journal_of) {
+        mg_lock_acquire(&g_nodes_lock);
+        s->journal_of->journals--;
+        mg_lock_release(&g_nodes_lock);
+        node_put(s->journal_of);
+    }
     s->journal_of = NULL;
     free(s->path);
     s->f = NULL;
@@ -614,7 +644,12 @@ static int sq_check_reserved(sqlite3_file *file, int *out)
 static int sq_control(sqlite3_file *file, int op, void *arg) { (void)file; (void)op; (void)arg; return SQLITE_NOTFOUND; }
 static int sq_sector(sqlite3_file *file) { (void)file; return 4096; }
 /* A write leaves what lies beside it in its sector as it was, whatever happens in the middle of it: what SQLite's own Unix and Windows layers say. */
-static int sq_characteristics(sqlite3_file *file) { (void)file; return SQLITE_IOCAP_POWERSAFE_OVERWRITE; }
+static int sq_characteristics(sqlite3_file *file)
+{
+    const sq_file *s = (const sq_file *)file;
+    /* (And that an open journal of an own database is removed by nobody: "Journals that stay".) */
+    return SQLITE_IOCAP_POWERSAFE_OVERWRITE | (((s->node && s->node->own) || s->journal_of) && mg_sqlite_journals_stay() ? SQLITE_IOCAP_UNDELETABLE_WHEN_OPEN : 0);
+}
 
 /* ------------------------------------------- the write-ahead log's shared memory */
 
@@ -978,7 +1013,7 @@ static int vfs_open(sqlite3_vfs *vfs, const char *name, sqlite3_file *file, int 
         if (flags & SQLITE_OPEN_MAIN_JOURNAL) {
             mg_lock_acquire(&g_nodes_lock);
             s->journal_of = node_beside(name, "-journal");
-            if (s->journal_of) s->journal_of->refs++;
+            if (s->journal_of) s->journal_of->refs++, s->journal_of->journals++;
             mg_lock_release(&g_nodes_lock);
         }
     }
@@ -986,10 +1021,30 @@ static int vfs_open(sqlite3_vfs *vfs, const char *name, sqlite3_file *file, int 
     return SQLITE_OK;
 }
 
+/* A journal that another connection of this process has open, to be removed: cut to nothing ("Journals that stay"). False: nobody has, or it could not be. */
+static bool journal_cut(const char *name)
+{
+    const sq_node *n;
+    mg_file *f;
+    bool open, cut;
+    mg_lock_acquire(&g_nodes_lock);
+    n = node_beside(name, "-journal");
+    open = n && n->journals > 0;
+    mg_lock_release(&g_nodes_lock);
+    if (!open || !(f = mg_file_open(name, MG_O_READ | MG_O_WRITE, NULL))) return false;
+    cut = mg_file_truncate(f, 0, NULL);
+    mg_file_close(f);
+    return cut;
+}
+
 static int vfs_delete(sqlite3_vfs *vfs, const char *name, int sync_dir)
 {
     int err = 0;
     (void)vfs; (void)sync_dir;
+    if (journal_cut(name)) {
+        beside_is(name, true);
+        return SQLITE_OK;
+    }
     if (mg_path_remove(name, &err)) {
         beside_is(name, true);
         return SQLITE_OK;
@@ -1002,8 +1057,10 @@ static int vfs_access(sqlite3_vfs *vfs, const char *name, int flags, int *out)
 {
     mg_stat st;
     const sq_node *n;
+    const size_t len = strlen(name);
+    const bool journal = len > 8 && !strcmp(name + len - 8, "-journal");
     bool gone = false;
-    (void)vfs; (void)flags;
+    (void)vfs;
     /* (Before each read of a database: is there a journal, is there a log?) */
     mg_lock_acquire(&g_nodes_lock);
     if ((n = node_beside(name, "-journal")) != NULL) gone = n->no_journal;
@@ -1013,7 +1070,7 @@ static int vfs_access(sqlite3_vfs *vfs, const char *name, int flags, int *out)
         *out = 0;
         return SQLITE_OK;
     }
-    *out = mg_path_stat(name, &st, NULL) && !st.is_dir;
+    *out = mg_path_stat(name, &st, NULL) && !st.is_dir && (!journal || flags != SQLITE_ACCESS_EXISTS || st.size > 0);
     if (n && !*out) beside_is(name, true);
     return SQLITE_OK;
 }

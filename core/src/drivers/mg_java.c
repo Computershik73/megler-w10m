@@ -5510,6 +5510,15 @@ static char *other_apk_find(const char *package, const char *file, void *user)
  * splits theirs, beside it, under the names Android gives installed splits (split_config.armeabi_v7a.apk), each a mount of
  * its own file wherever the shell keeps it; those with code are on the class path under their names too.
  */
+/* Where the app sees its APK and the splits: their names alone (mount_apk puts them there). */
+static void name_apks(void)
+{
+    int i;
+    /* Each app retains Android's stable base.apk path, regardless of the picked filename. */
+    snprintf(J.guest_apk, sizeof(J.guest_apk), "/data/app/%s-1/base.apk", J.package);
+    for (i = 0; i < J.nsplits; i++) J.guest_splits[i] = mg_sprintf("/data/app/%s-1/split_%s.apk", J.package, J.split_names[i]);
+}
+
 static void mount_apk(void)
 {
     const char *path = J.config->apk_path, *slash = strrchr(path, '/'), *back = strrchr(path, '\\');
@@ -5527,12 +5536,9 @@ static void mount_apk(void)
     }
     if (J.config->gsf_apk_path && strcmp(J.package, "com.google.android.gsf"))
         mg_fs_mount("/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk", J.config->gsf_apk_path);
-    /* Each app retains Android's stable base.apk path, regardless of the picked filename. */
-    snprintf(J.guest_apk, sizeof(J.guest_apk), "%s/base.apk", guest_dir);
     mg_fs_mount(J.guest_apk, path);
     mg_dvm_dex_source_added(J.guest_apk);
     for (i = 0; i < J.nsplits; i++) {
-        J.guest_splits[i] = mg_sprintf("%s/split_%s.apk", guest_dir, J.split_names[i]);
         mg_fs_mount(J.guest_splits[i], J.config->split_apks[i]);
         if (J.split_code[i]) mg_dvm_dex_source_added(J.guest_splits[i]);
         if (J.split_isolated[i]) {
@@ -6029,6 +6035,19 @@ static mg_jobj *say_uncaught(char *why, size_t size)
     return thrown;
 }
 
+/*
+ * What an app's start needs and nothing of the main thread's, begun on threads of its own while that one is at what is left of the driver's part (megler.AppRunner.ahead): first the manifest, once the APKs are open,
+ * then, once they are where the app sees them, the app's class loader. By a BlackBerry Leap's logs the manifest is 0.13 to 0.17 s of Play Store's start and 0.21 to 0.28 of TikTok Lite's with its 24 splits, and 0.1 to
+ * 0.2 s lie between here and where the main thread asks for it; the phone has two processors.
+ */
+static void begun_ahead(bool mounted)
+{
+    mg_jvalue v;
+    memset(&v, 0, sizeof(v));
+    v.i = mounted;
+    if (!mg_dvm_call_static("megler/AppRunner", "ahead", "(Z)V", &v, NULL)) mg_dvm_clear_pending();
+}
+
 static MG_HOSTCB void main_thread(void *arg)
 {
     char *framework = mg_sprintf("%s/framework/megler-framework.dex", J.root), *res = mg_sprintf("%s/framework/framework-res.apk", J.root);
@@ -6135,6 +6154,11 @@ static MG_HOSTCB void main_thread(void *arg)
         }
         /* The app's profile (the flag sdk-<N>, props.txt), over what the framework says of itself: docs/ANDROID.md. */
         apply_profile();
+        name_apks();
+        open_apk(0, J.config->apk_path);
+        open_apk(1, res);
+        for (i = 0; i < J.nsplits; i++) open_apk(FIRST_SPLIT_APK + i, J.config->split_apks[i]);
+        if (natives_registered) begun_ahead(false);
         /*
          * A feature split's code joins the app's class path after the base's, as its class loader has it on Android -- but for
          * an app with android:isolatedSplits, whose base loader has none of its feature splits: each of those is loaded by a
@@ -6143,11 +6167,9 @@ static MG_HOSTCB void main_thread(void *arg)
          */
         for (i = 0; i < J.nsplits; i++) J.split_code[i] = !J.split_isolated[i] && mg_dvm_add_apk(J.config->split_apks[i]) > 0;
         mount_apk();
+        if (natives_registered) begun_ahead(true);
         mount_host_fonts();
         place_libraries();
-        open_apk(0, J.config->apk_path);
-        open_apk(1, res);
-        for (i = 0; i < J.nsplits; i++) open_apk(FIRST_SPLIT_APK + i, J.config->split_apks[i]);
         if (!J.apk_open[1]) mg_info("java: no framework-res.apk in the Android root: the platform's own resources (themes, widgets' pictures) are not there");
         if (!natives_registered) register_natives();
         memset(args, 0, sizeof(args));

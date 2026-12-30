@@ -6828,7 +6828,7 @@ static int run_data(void)
                                             queried with the app's SQL, read, thumbnailed, watched, scanned and deleted. */
                                          "media-save", "media-gated", "media-query", "media-bundle", "media-read", "media-thumbnails",
                                          "media-observer", "media-scanner", "media-delete", "media-songs",
-                                         "permissions", "download",
+                                         "permissions", "implied-permissions", "download",
                                          /* And a folder moved out of a folder of the phone's own, as Files by Google moves one out of DCIM: the
                                             rename refused, each file copied and checked by its AssetFileDescriptor's length. */
                                          "link-move", "list-root",
@@ -7259,6 +7259,8 @@ static int run_data(void)
                                          /* And the phone's own settings, one store for every app: defaults, an app's write refused,
                                             auto-rotate and the 24-hour format acted on. */
                                          "phone-settings-store",
+                                         /* And the user's captions, for every app: their size, style and language. */
+                                         "captions",
                                          /* And the streams' volumes, the phone's for every app. */
                                          "stream-volumes",
                                          /* And Android's screen lock as its lock settings service keeps it. */
@@ -7339,7 +7341,7 @@ static int run_data(void)
                                          "intent-members",
                                          "intent-uris",
                                          /* java.nio's buffers by Android 14's signatures (Chrome's message reader). */
-                                         "later-buffers",
+                                         "later-buffers", "later-objects",
                                          /* And a window's features, asked for until its content is set (Qt 6 after androidx's splash screen). */
                                          "window-features",
                                          /* And the time zone data's version (Google's libraries as they start). */
@@ -7391,7 +7393,9 @@ static int run_data(void)
                                          /* And such classes loaded while the collector is at work (Instagram Lite's second process). */
                                          "boot-loaded-collecting",
                                          /* And an APK that two class loaders open: its code in memory once (Bilibili's four processes). */
-                                         "dex-opened-twice" };
+                                         "dex-opened-twice",
+                                         /* And a request of the passive provider, for which nothing is found (Google's location in every app). */
+                                         "location-for-others" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);
@@ -7555,6 +7559,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: location-update ok", 0, 30) >= 0);
     /* And the request of the passive interval of the step "location-request": a fix, on the main thread, after which it is removed. */
     CHECK(wait_line("I/DataTest: location-passive ok", 0, 30) >= 0);
+    /* And of the step "location-for-others": a request of the passive provider has the phone find nothing for it, and hears what is found for another; and an app out of sight has next to nothing found. */
+    CHECK(wait_line("I/DataTest: location-for-others-heard ok alone=0 ", 0, 60) >= 0);
     /* And the Geocoder's listener of the step "geocoder", with no provider: no addresses, on a thread that is not the main one. */
     CHECK(wait_line("I/DataTest: geocoder-listener ok", 0, 30) >= 0);
     CHECK(find_line("I/Geocoder: no geocode provider: the app's Google Play services have none, or none here", 0) >= 0);

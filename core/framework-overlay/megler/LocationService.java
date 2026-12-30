@@ -21,8 +21,13 @@
 // Android the location's switch is the phone's, and an app without the permission is told so by its permission; it is off
 // only where the phone's location is switched off, or nothing finds the phone.
 //
-// A request of the passive interval (LocationRequest.PASSIVE_INTERVAL, Long.MAX_VALUE) is handed every new fix and does not
-// set how often the location is followed. An app whose permission is granted after its first request (the worker asked
+// A passive request -- of the passive provider, or of the passive interval (LocationRequest.PASSIVE_INTERVAL, Long.MAX_VALUE) --
+// is handed what is found for others and has nothing found itself, as on Android: with no other request the shell does not follow
+// the location. Those of the passive provider counted as requests for a fix a second. Google Play services' network location makes
+// one as it starts, in every app they run in, and so the phone's satellites were followed every second for as long as the app was
+// open, and what Google does with each fix took a fifth to a third of a phone's two processors, out of sight too (Play Store on a
+// BlackBerry Q10: 18 to 31 % so, 0 to 2 % without). And an app out of sight with none of its services in the foreground
+// (megler.Importance) has the location followed every ten minutes at most, as Android gives it one "a few times each hour". An app whose permission is granted after its first request (the worker asked
 // nothing then) has Windows asked once it is, and so has one whose location is undecided again (the phone's location
 // switched on after it was off, the app not yet asked about).
 //
@@ -49,7 +54,7 @@ import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
 public final class LocationService {
-    private static final int FASTEST_MS = 1000;
+    private static final int FASTEST_MS = 1000, SLOWEST_MS = 60000, BEHIND_MS = 600000;
     private static final long CURRENT_TIMEOUT_MS = 30000;
     private static final long WARM_MS = 30000;
     private static final long STALE_MS = 60000;
@@ -69,7 +74,7 @@ public final class LocationService {
         long fixTime;
         Location delivered;
         boolean toldDisabled;
-        /** Of the passive interval: handed every new fix, and no say in how often the location is followed. */
+        /** Of the passive provider or the passive interval: handed what is found for others, and no say in how often the location is followed. */
         boolean passive;
         /** Google Play services' own (its fused provider's, its network location's), not the app's: ofGoogle. */
         boolean google;
@@ -82,6 +87,7 @@ public final class LocationService {
     private static final ArrayList<Request> REQUESTS = new ArrayList<>();
     private static Thread sWorker;
     private static long sWarmUntil;
+    private static boolean sChanged;        // what the thread goes by, since it looked last (with LOCK held)
     private static int sSaid;
 
     private LocationService() {}
@@ -179,8 +185,8 @@ public final class LocationService {
         if (listener == null) throw new IllegalArgumentException("invalid null listener");
         Request r = new Request();
         r.provider = provider;
-        r.passive = passiveInterval(minTimeMs);
-        r.minTimeMs = r.passive ? 0 : Math.max(0, minTimeMs);
+        r.minTimeMs = passiveInterval(minTimeMs) ? 0 : Math.max(0, minTimeMs);
+        r.passive = passiveInterval(minTimeMs) || LocationManager.PASSIVE_PROVIDER.equals(provider);
         r.minDistanceM = Math.max(0, minDistanceM);
         r.listener = listener;
         r.executor = executor != null ? executor : executorFor(null);
@@ -194,8 +200,8 @@ public final class LocationService {
         if (pending == null) throw new IllegalArgumentException("invalid null pending intent");
         Request r = new Request();
         r.provider = provider;
-        r.passive = passiveInterval(minTimeMs);
-        r.minTimeMs = r.passive ? 0 : Math.max(0, minTimeMs);
+        r.minTimeMs = passiveInterval(minTimeMs) ? 0 : Math.max(0, minTimeMs);
+        r.passive = passiveInterval(minTimeMs) || LocationManager.PASSIVE_PROVIDER.equals(provider);
         r.minDistanceM = Math.max(0, minDistanceM);
         r.pending = pending;
         r.context = context;
@@ -285,23 +291,28 @@ public final class LocationService {
 
     /* With LOCK held. */
     private static void ensureWorker() {
+        sChanged = true;
+        LOCK.notifyAll();
         if (sWorker != null) return;
         sWorker = new Thread(LocationService::follow, "megler-location");
         sWorker.setDaemon(true);
         sWorker.start();
     }
 
-    /** How often the location is followed: the shortest minimum time asked for, the passive requests' aside (60 s for those alone). */
-    private static int interval(ArrayList<Request> now) {
+    /**
+     * How often the location is followed: the shortest minimum time asked for, a minute at most; not at all (0) for passive requests alone,
+     * but for the half a minute in which a first fix is looked for (`warming`, last). For an app out of sight ten minutes at least.
+     */
+    private static int interval(ArrayList<Request> now, boolean warming) {
         long ms = Long.MAX_VALUE;
-        boolean any = false;
-        for (Request r : now) {
-            if (r.passive) continue;
-            ms = Math.min(ms, r.minTimeMs);
-            any = true;
+        for (Request r : now)
+            if (!r.passive) ms = Math.min(ms, r.minTimeMs);
+        if (ms == Long.MAX_VALUE) {
+            if (!warming) return 0;
+            ms = FASTEST_MS;
         }
-        if (!any) ms = now.isEmpty() ? FASTEST_MS : 60000;
-        return (int) Math.max(FASTEST_MS, Math.min(ms, 60000));
+        if (Importance.mine() > android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE) return BEHIND_MS;
+        return (int) Math.max(FASTEST_MS, Math.min(ms, SLOWEST_MS));
     }
 
     /** Why no fix is handed while the location is not on for the app, as the log says it. */
@@ -316,7 +327,7 @@ public final class LocationService {
     }
 
     private static void follow() {
-        int started = -1;
+        int started = -1;                   // every so many ms; 0: not followed, for passive requests alone; -1: not begun
         boolean asked = mayAsk();
         int access = LocationNative.access(asked);
         long accessAt = SystemClock.elapsedRealtime();
@@ -337,7 +348,7 @@ public final class LocationService {
                         }
                     }
                     if (REQUESTS.isEmpty() && t >= sWarmUntil) {
-                        if (started >= 0) LocationNative.stop();
+                        if (started > 0) LocationNative.stop();
                         started = -1;
                         sWorker = null;
                         for (Request r : expired) expire(r, access);
@@ -359,10 +370,8 @@ public final class LocationService {
                     accessAt = t;
                 }
                 if (access != LocationNative.ON) {
-                    if (started >= 0) {
-                        LocationNative.stop();
-                        started = -1;
-                    }
+                    if (started > 0) LocationNative.stop();
+                    started = -1;
                     String why = why(access, asked || mayAsk());
                     if (!why.equals(saidWhy) && !now.isEmpty()) {
                         saidWhy = why;
@@ -385,11 +394,12 @@ public final class LocationService {
                     r.toldDisabled = false;
                     enabled(r);
                 }
-                int interval = interval(now);
+                int interval = interval(now, t < sWarmUntil);
                 if (started != interval) {
-                    if (started >= 0) LocationNative.stop();
-                    LocationNative.start(interval);
-                    if (started < 0) {
+                    if (started > 0) LocationNative.stop();
+                    if (interval > 0) LocationNative.start(interval);
+                    else say("only what is found for others is asked for: the phone is not asked where it is");
+                    if (started <= 0) {
                         startedAt = t;
                         saidNoFix = false;
                     }
@@ -402,17 +412,18 @@ public final class LocationService {
                 if (f != null || g != null) deliver(now, f, g, t);
                 if (fresh || g != null) {
                     saidNoFix = true;
-                } else if (!saidNoFix && t - startedAt >= CURRENT_TIMEOUT_MS) {
+                } else if (interval > 0 && !saidNoFix && t - startedAt >= CURRENT_TIMEOUT_MS) {
                     saidNoFix = true;
                     android.util.Log.i("MeglerLocation", "no fix yet, " + (t - startedAt) / 1000 + " s after the location was followed: Windows' Geolocator has"
                             + " found none (indoors with no Wi-Fi or cell network position, or the satellites not found yet); requests wait for one");
                 }
-                pause(250);
+                // (Looked at four times a second while the app has places found for it; else as something changes, or now and then.)
+                await(interval == 0 ? 5000 : interval >= BEHIND_MS ? 1000 : 250);
             }
         } catch (Throwable e) {
             android.util.Log.w("MeglerLocation", "following the location ended: " + e);
             synchronized (LOCK) {
-                if (started >= 0) LocationNative.stop();
+                if (started > 0) LocationNative.stop();
                 if (sWorker == Thread.currentThread()) sWorker = null;
             }
         }
@@ -523,6 +534,18 @@ public final class LocationService {
         return l;
     }
 
+    /** Until a request comes, or a fix of Google's, or so long. */
+    private static void await(long ms) {
+        synchronized (LOCK) {
+            try {
+                if (!sChanged) LOCK.wait(ms);
+            } catch (InterruptedException e) {
+                // (Nothing interrupts this thread; a spurious wake is a shorter pause.)
+            }
+            sChanged = false;
+        }
+    }
+
     private static void pause(long ms) {
         try {
             Thread.sleep(ms);
@@ -603,6 +626,8 @@ public final class LocationService {
             began = !sGoogleFresh;
             sGoogle = l;
             sGoogleAt = t;
+            sChanged = true;
+            LOCK.notifyAll();
             sGoogleFresh = true;
             if (sGoogleFrom == 0) sGoogleFrom = t;
             sGoogleFixes++;

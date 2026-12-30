@@ -52,7 +52,7 @@ public class Main extends Activity {
     private static final boolean sStandIn = flagged("stand-in-phone");
     private static final java.util.Set<String> THE_PHONES = new java.util.HashSet<>(java.util.Arrays.asList("google-signed-out", "account-removed", "account-chooser", "sync",
         "wifi-join", "clipboard", "microphone", "recorder", "recording-refused", "stream-volumes", "look-shared", "locales-shared", "animation-scales", "screen-brightness",
-        "phone-settings-store", "lock-settings", "location-switch", "date-format-letters", "render-node-memory", "lock-screens", "manage-storage", "permission-screens", "asks-phone",
+        "phone-settings-store", "captions", "lock-settings", "location-switch", "date-format-letters", "render-node-memory", "lock-screens", "manage-storage", "permission-screens", "asks-phone",
         "install-intent", "install-provider", "phone-apps-activities", "google-play-services"));
     private static boolean thePhones(String name) {
         return THE_PHONES.contains(name) || name.startsWith("link-") || name.startsWith("media-") || name.startsWith("install-") || name.startsWith("keystore-hosted");
@@ -3711,6 +3711,7 @@ public class Main extends Activity {
         sslCertificate();
         spellCheckers();
         phoneSettingsStore();
+        captions();
         streamVolumes();
         mediaVolumes();
         lockSettings();
@@ -3746,6 +3747,7 @@ public class Main extends Activity {
         intentMembers();
         intentUris();
         laterBuffers();
+        laterObjects();
         windowFeatures();
         tzdataVersion();
         memoryStats();
@@ -3760,6 +3762,7 @@ public class Main extends Activity {
         bootLoadedClass();
         bootLoadedCollecting();
         dexOpenedTwice();
+        locationForOthers();
         Log.i("DataTest", "done ok=" + ok + " failed=" + failed);
         doneLogged = true;
         if (sOnly) { someAlone(); return; }
@@ -4466,6 +4469,43 @@ public class Main extends Activity {
             cancelled = false;
             requestPermissions(new String[] { camera }, 78);
             return held && cancelled;
+        });
+        /*
+         * What comes with the permissions an app's manifest asks for, by its target, as Android's package parser adds them (megler.ImpliedPermissions): My Boy!'s, which asks to
+         * write the storage alone and was told that it may not read it; and this app's own, for Android 9, which asks for the storage: it has the pictures of Android 13's own
+         * permission as it has the storage, and Android's flag says that its manifest does not name it.
+         */
+        step("implied-permissions", () -> {
+            java.lang.reflect.Method add = Class.forName("megler.ImpliedPermissions").getDeclaredMethod("add", java.util.List.class, int.class);
+            add.setAccessible(true);
+            String notes = "POST_NOTIFICATIONS", media = "READ_MEDIA_AUDIO READ_MEDIA_VIDEO READ_MEDIA_IMAGES", some = "READ_MEDIA_VISUAL_USER_SELECTED", read = "READ_EXTERNAL_STORAGE",
+                   radio = "BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE", place = "ACCESS_MEDIA_LOCATION";
+            String[][] cases = { /* the target, what is asked for, what comes with it */
+                { "27", "WRITE_EXTERNAL_STORAGE VIBRATE BLUETOOTH BLUETOOTH_ADMIN NFC", notes + " " + read + " " + place + " " + radio + " " + media + " " + some },
+                { "29", "WRITE_EXTERNAL_STORAGE", notes + " " + read + " " + media + " " + some }, { "33", "WRITE_EXTERNAL_STORAGE", read }, { "34", "READ_EXTERNAL_STORAGE", "" },
+                { "28", "ACCESS_FINE_LOCATION", notes + " ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION" }, { "34", "ACCESS_FINE_LOCATION INTERNET", "ACCESS_COARSE_LOCATION" },
+                { "31", "BLUETOOTH", notes }, { "34", "READ_MEDIA_IMAGES", some }, { "32", "BODY_SENSORS", notes + " BODY_SENSORS_BACKGROUND" }, { "33", "INTERNET", "" },
+                { "3", "INTERNET", notes + " WRITE_EXTERNAL_STORAGE READ_PHONE_STATE " + read + " " + place + " " + media + " " + some },
+                { "15", "READ_CONTACTS", notes + " READ_CALL_LOG" },
+            };
+            StringBuilder wrong = new StringBuilder();
+            for (String[] c : cases) {
+                java.util.ArrayList<String> asked = new java.util.ArrayList<>();
+                for (String p : c[1].split(" ")) asked.add("android.permission." + p);
+                int before = asked.size();
+                java.util.List<?> added = (java.util.List<?>) add.invoke(null, asked, Integer.parseInt(c[0]));
+                String got = added.toString().replace("android.permission.", "").replace("[", "").replace("]", "").replace(",", "");
+                if (!got.equals(c[2]) || !asked.subList(before, asked.size()).equals(added)) wrong.append(" [").append(c[0]).append(" ").append(c[1]).append(": ").append(got).append("]");
+            }
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS);
+            java.util.List<String> all = Arrays.asList(info.requestedPermissions);
+            String images = "android.permission.READ_MEDIA_IMAGES", contacts = "android.permission.READ_CONTACTS";
+            int own = info.requestedPermissionsFlags[all.indexOf(images)], named = info.requestedPermissionsFlags[all.indexOf("android.permission." + read)];
+            detail = cases.length + " manifests, wrong:" + (wrong.length() == 0 ? " none" : wrong) + "; the storage " + checkSelfPermission("android.permission." + read) + ", with it the pictures "
+                    + checkSelfPermission(images) + " and the music " + checkSelfPermission("android.permission.READ_MEDIA_AUDIO") + "; flags " + own + " " + named;
+            return wrong.length() == 0 && checkSelfPermission(images) == checkSelfPermission("android.permission." + read)
+                    && checkSelfPermission("android.permission.READ_MEDIA_AUDIO") == checkSelfPermission(images) && !all.contains("android.permission.WRITE_EXTERNAL_STORAGE")
+                    && (own & 4) != 0 && (named & 4) == 0 && ((own ^ named) & android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) == 0;
         });
         step("download", () -> {
             File dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), file = new File(dir, "megler-data-test.txt");
@@ -20718,6 +20758,68 @@ public class Main extends Activity {
     }
 
     /*
+     * A request of the passive provider, as Google Play services' network location makes one in every app they run in: it is told of what is found for others and has
+     * nothing found itself. Alone it hears of no new place; beside a request for one a second it hears each. (It had the phone's satellites followed every second
+     * for as long as an app was open.) And while no window of the app's is seen, with no service in the foreground, a place is found every ten minutes at most: none here.
+     * The verdict comes on a thread of its own, after some seventeen seconds.
+     */
+    private void locationForOthers() {
+        step("location-for-others", () -> {
+            class Heard implements android.location.LocationListener {
+                volatile int n;
+
+                @Override
+                public void onLocationChanged(android.location.Location l) { n++; }
+
+                @Override
+                public void onProviderEnabled(String provider) {}
+
+                @Override
+                public void onProviderDisabled(String provider) {}
+
+                @Override
+                public void onStatusChanged(String provider, int status, android.os.Bundle extras) {}
+            }
+            final android.location.LocationManager lm = (android.location.LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            final android.os.HandlerThread told = new android.os.HandlerThread("location-for-others");
+            told.start();
+            final Heard passive = new Heard(), active = new Heard();
+            new Thread(() -> {
+                lm.requestLocationUpdates(android.location.LocationManager.PASSIVE_PROVIDER, 0, 0, passive, told.getLooper());
+                // (the newest there is, and the end of what an earlier step asked for)
+                android.os.SystemClock.sleep(2000);
+                int had = passive.n;
+                android.os.SystemClock.sleep(3200);
+                int alone = passive.n - had;
+                lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 0, 0, active, told.getLooper());
+                android.os.SystemClock.sleep(3700);
+                int beside = passive.n - had - alone, own = active.n, behind = -1, again = -1;
+                try {
+                    // (As the shell says that no window of the app's is seen, and that one is again.)
+                    java.lang.reflect.Field hidden = Class.forName("megler.AppRunner").getDeclaredField("sPausedByHost");
+                    hidden.setAccessible(true);
+                    hidden.setBoolean(null, true);
+                    android.os.SystemClock.sleep(1700);
+                    int then = active.n;
+                    android.os.SystemClock.sleep(2500);
+                    behind = active.n - then;
+                    hidden.setBoolean(null, false);
+                    android.os.SystemClock.sleep(3700);
+                    again = active.n - then - behind;
+                } catch (ReflectiveOperationException e) {
+                    Log.w("DataTest", "location-for-others: " + e);
+                }
+                lm.removeUpdates(active);
+                lm.removeUpdates(passive);
+                told.quitSafely();
+                Log.i("DataTest", "location-for-others-heard " + (alone == 0 && beside >= 2 && own >= 2 && behind == 0 && again >= 2 ? "ok" : "FAILED") + " alone=" + alone + " beside=" + beside + " own=" + own
+                        + " out of sight=" + behind + " seen again=" + again);
+            }).start();
+            return lm.isProviderEnabled(android.location.LocationManager.PASSIVE_PROVIDER);
+        });
+    }
+
+    /*
      * The phone's own settings, one store for every app's process (android.provider.Settings, "the phone's own settings"):
      * the defaults until set (auto-rotate on, the 24-hour format, Sleep 30 minutes), an app's own write refused as Android
      * refuses it (SecurityException), and what the store says read back through Settings, acted on by the framework --
@@ -20760,6 +20862,42 @@ public class Main extends Activity {
                     + ", on " + free + ", 24h " + h24 + " 12h " + h12 + ", the locale's " + locale + " " + localeHours;
             return rotation == 1 && "24".equals(hours) && sleep == 1800000 && refused && unchanged == 1 && off == 0 && user == 5 && sensor == 4
                     && userPortrait == 1 && free == -1 && h24 && !h12 && locale == null && localeHours;
+        });
+    }
+
+    /*
+     * The user's captions (android.view.accessibility.CaptioningManager): off, of the usual size and white on black until they are set; then as Android's Settings write them, in the
+     * phone's store, for every app: their size, a style of the user's own and one of Android's, their language. Put back at the end.
+     */
+    private void captions() {
+        step("captions", () -> {
+            java.lang.reflect.Method set = Class.forName("megler.Defaults").getMethod("set", String.class, String.class);
+            android.view.accessibility.CaptioningManager cm = (android.view.accessibility.CaptioningManager) getSystemService(CAPTIONING_SERVICE);
+            android.view.accessibility.CaptioningManager.CaptionStyle usual = cm.getUserStyle();
+            boolean first = !cm.isEnabled() && cm.getFontScale() == 1f && cm.getLocale() == null && usual.foregroundColor == 0xFFFFFFFF && usual.backgroundColor == 0xFF000000
+                    && usual.edgeType == 0 && usual.getTypeface() == null;
+            boolean refused = false;
+            try {
+                android.provider.Settings.Secure.putFloat(getContentResolver(), "accessibility_captioning_font_scale", 0.5f);
+            } catch (SecurityException e) {
+                refused = true;
+            }
+            String[][] values = { { "enabled", "1" }, { "font_scale", "0.5" }, { "preset", "-1" }, { "foreground_color", "-256" }, { "background_color", "-16776961" }, { "edge_type", "2" },
+                { "typeface", "serif" }, { "locale", "ru_RU" } };
+            for (String[] v : values) set.invoke(null, "accessibility_captioning_" + v[0], v[1]);
+            android.view.accessibility.CaptioningManager.CaptionStyle own = cm.getUserStyle();
+            java.util.Locale spoken = cm.getLocale();
+            boolean theirs = cm.isEnabled() && cm.getFontScale() == 0.5f && own.foregroundColor == 0xFFFFFF00 && own.backgroundColor == 0xFF0000FF && own.edgeType == 2 && own.hasEdgeType()
+                    && own.getTypeface() != null && spoken != null && "ru".equals(spoken.getLanguage()) && "RU".equals(spoken.getCountry());
+            set.invoke(null, "accessibility_captioning_preset", "1");
+            boolean preset = cm.getUserStyle().foregroundColor == 0xFF000000 && cm.getUserStyle().backgroundColor == 0xFFFFFFFF;
+            set.invoke(null, "accessibility_captioning_preset", "4");
+            android.view.accessibility.CaptioningManager.CaptionStyle open = cm.getUserStyle();
+            boolean unsaid = !open.hasForegroundColor() && !open.hasEdgeType() && open.foregroundColor == 0xFFFFFFFF;
+            for (String[] v : values) set.invoke(null, "accessibility_captioning_" + v[0], null);
+            boolean back = !cm.isEnabled() && cm.getFontScale() == 1f && cm.getUserStyle() == usual;
+            detail = "first " + first + ", an app's own write refused " + refused + ", the user's own " + theirs + ", black on white " + preset + ", the app's " + unsaid + ", back " + back;
+            return first && refused && theirs && preset && unsaid && back;
         });
     }
 
@@ -21684,6 +21822,38 @@ public class Main extends Activity {
         step("later-buffers", () -> {
             detail = LaterBuffers.all();
             return "8 4 4030201 3 4; 8 4 4030201 3 4; 5 8 5 true 6; 2 8 2 false 3; bc40".equals(detail);
+        });
+    }
+
+    /* toString(), hashCode() and equals(Object) called through an interface that does not declare them (LaterObjects, compiled apart): each class its own, by the interpreter and by
+       compiled code (which the JIT has made of the three calls by then: more classes in turn than it would call by name). */
+    private static final class Name0 implements Named { public String toString() { return "a"; } public int hashCode() { return 10; } public boolean equals(Object o) { return "a".equals(o); } }
+    private static final class Name1 implements Named { public String toString() { return "b"; } public int hashCode() { return 11; } public boolean equals(Object o) { return "b".equals(o); } }
+    private static final class Name2 implements Named { public String toString() { return "c"; } public int hashCode() { return 12; } public boolean equals(Object o) { return "c".equals(o); } }
+    private static final class Name3 implements Named { public String toString() { return "d"; } public int hashCode() { return 13; } public boolean equals(Object o) { return "d".equals(o); } }
+    private static final class Name4 implements Named { public String toString() { return "e"; } public int hashCode() { return 14; } public boolean equals(Object o) { return "e".equals(o); } }
+    private static final class Name5 implements Named { public String toString() { return "f"; } public int hashCode() { return 15; } public boolean equals(Object o) { return "f".equals(o); } }
+    private static final class Name6 implements Named { public String toString() { return "g"; } public int hashCode() { return 16; } public boolean equals(Object o) { return "g".equals(o); } }
+    private static final class Name7 implements Named { public String toString() { return "h"; } public int hashCode() { return 17; } public boolean equals(Object o) { return "h".equals(o); } }
+    private void laterObjects() {
+        step("later-objects", () -> {
+            final Named[] all = { new Name0(), new Name1(), new Name2(), new Name3(), new Name4(), new Name5(), new Name6(), new Name7() };
+            final java.util.Map<?, ?>[] maps = { new java.util.HashMap<>(java.util.Collections.singletonMap("a", "b")), new java.util.TreeMap<>(java.util.Collections.singletonMap("a", "b")), java.util.Collections.singletonMap("a", "b") };
+            final long ends = android.os.SystemClock.uptimeMillis() + 1500;
+            int calls = 0, wrong = 0;
+            String first = "";
+            do {
+                for (int i = 0; i < 4000; i++) {
+                    final int k = i & 7;
+                    final String mine = String.valueOf((char) ('a' + k)), text = LaterObjects.text(all[k]);
+                    final String map = LaterObjects.text(maps[i % 3]);
+                    if (mine.equals(text) && LaterObjects.hash(all[k]) == 10 + k && LaterObjects.same(all[k], mine) && !LaterObjects.same(all[k], "z") && "{a=b}".equals(map)) continue;
+                    if (wrong++ == 0) first = ", the first at call " + (calls + i) + ": " + mine + " says " + text + ", a map " + map;
+                }
+                calls += 4000;
+            } while (wrong == 0 && android.os.SystemClock.uptimeMillis() < ends);
+            detail = wrong == 0 ? "each class its own" : wrong + " of " + calls + " were another class'" + first;
+            return wrong == 0 && calls >= 8000;
         });
     }
 

@@ -1040,6 +1040,7 @@ N(sq_nativeMayHaveWal)
 }
 
 N(sq_nativeReleaseMemory) { c->ret.i = mg_sqlite_start() ? sqlite3_release_memory(8 << 20) : 0; }
+N(sq_nativeJournalsStay) { c->ret.i = mg_sqlite_journals_stay(); }
 
 /* megler.Gsf.databaseAsked(path): a connection of nobody else's, with its one question ready; and databaseVersion, the question. */
 N(gsf_asked)
@@ -1159,6 +1160,7 @@ static const mg_jhle k_sqlite[] = {
     { CONNECTION, "nativeTotalChanges", "(J)J", sq_nativeTotalChanges },
     { CONNECTION, "nativeMayHaveWal", "(Ljava/lang/String;)Z", sq_nativeMayHaveWal },
     { "android/database/sqlite/SQLiteGlobal", "nativeReleaseMemory", "()I", sq_nativeReleaseMemory },
+    { "android/database/sqlite/SQLiteGlobal", "nativeJournalsStay", "()Z", sq_nativeJournalsStay },
     { "megler/Gsf", "databaseAsked", "(Ljava/lang/String;)J", gsf_asked },
     { "megler/Gsf", "databaseVersion", "(J)J", gsf_version },
     { "megler/Gsf", "databaseRead", "(J)[C", gsf_read },

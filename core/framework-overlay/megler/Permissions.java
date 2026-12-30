@@ -16,6 +16,10 @@
 //     Android grants them, unless the shell says the group is denied for good -- the user's Don't allow in the app's App
 //     Permissions, as Android's settings revoke an old app's permission (or Windows' own no). Windows still asks for the
 //     camera, the microphone and the location the first time they are used;
+//   - one the manifest does not name but that comes with another it names (megler.ImpliedPermissions), as if it named it: with
+//     its group, or, for the photos, videos and music of an app that asks for the storage, with the storage. Bluetooth's of
+//     Android 12 come with BLUETOOTH, which is granted with the install, and so do they; and to show notifications an app for
+//     Android 12 and older has as long as they are shown at all;
 //   - any other dangerous one: its group's (Android 14's groups, GROUPS below), as the shell keeps it
 //     (megler_system_host.permission): granted; denied, and may be asked again (shouldShowRequestPermissionRationale is true
 //     then); denied for good (Windows' own setting, a second no, as Android 11 and later take it, or the user's Don't allow
@@ -87,6 +91,8 @@ public final class Permissions {
      *  with the storage where the app asks for that (an app of Android 10 to 12), as it did there. */
     public static String groupOf(String permission) {
         if ("android.permission.ACCESS_MEDIA_LOCATION".equals(permission) && asks("android.permission.READ_EXTERNAL_STORAGE")) return "storage";
+        // (those of an app for Android 12 and older that asks for the storage: granted and taken away with it)
+        if (permission != null && permission.startsWith("android.permission.READ_MEDIA_") && implied(permission) && Manifest.targetSdk < 33) return "storage";
         return permission == null ? null : GROUPS.get(permission);
     }
 
@@ -94,6 +100,12 @@ public final class Permissions {
     public static boolean asks(String permission) {
         Manifest.read();
         return permission != null && Manifest.permissions.contains(permission);
+    }
+
+    /** Whether the app has the permission by another its manifest asks for, and does not name it itself (megler.ImpliedPermissions). */
+    static boolean implied(String permission) {
+        Manifest.read();
+        return Manifest.implied.contains(permission);
     }
 
     /** Whether the app's dangerous permissions come with its install: an app of before Android 6, and Google's own packages. */
@@ -139,8 +151,9 @@ public final class Permissions {
         if (!asks(permission)) return DENIED;
         String g = groupOf(permission);
         if (g == null) return GRANTED;
+        if (implied(permission) && "notifications".equals(g)) return notifications() ? GRANTED : DENIED;
         // Granted with the install, unless the user took it away (Android's settings revoke an old app's permission so).
-        if (grantedWithInstall()) return state(g) == REFUSED_FOR_GOOD ? DENIED : GRANTED;
+        if (grantedWithInstall() || implied(permission) && "nearby_devices".equals(g)) return state(g) == REFUSED_FOR_GOOD ? DENIED : GRANTED;
         return state(g) == ALLOWED ? GRANTED : DENIED;
     }
 

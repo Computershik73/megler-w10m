@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The test app of a wait that others are to end (tools/build-test-app.sh): the UI thread waits for a task that a busy pool has yet to take up, or for a monitor, and who it waits for
+     waits itself, without a pause, for what a thread of no rank is to bring. On QNX, whose scheduler runs the highest ready thread and no other, a waiter lends its priority to
+     whom it waits for (mg_thread_waits_for): where that has no end (the flag no-lend-rests), the thread of no rank never runs, and the app stands still for good. No native library. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.lending" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28" />
+    <application android:label="Megler Lending" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <activity android:name=".Main" android:label="Megler Lending">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

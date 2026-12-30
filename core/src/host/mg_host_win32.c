@@ -600,6 +600,8 @@ void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void
     return (u8 *)v + delta;
 }
 
+bool mg_section_map_fixed(mg_section *s, u64 offset, size_t size, void *at, bool writable, bool own) { (void)s; (void)offset; (void)size; (void)at; (void)writable; (void)own; return false; }
+
 void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base)
 {
     u64 aligned = offset & ~(u64)0xFFFF;

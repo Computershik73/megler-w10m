@@ -59,6 +59,8 @@ public final class Manifest {
     public static Bundle appMetaData = new Bundle();
     public static final ArrayList<Component> activities = new ArrayList<>(), services = new ArrayList<>(), receivers = new ArrayList<>(), providers = new ArrayList<>();
     public static final ArrayList<String> permissions = new ArrayList<>(), libraries = new ArrayList<>();
+    /** Those of them that the manifest does not name and that come with others it names (megler.ImpliedPermissions). */
+    public static final ArrayList<String> implied = new ArrayList<>();
     /** The permissions the app defines itself (megler.PermissionList; PackageInfo.permissions). */
     public static final ArrayList<android.content.pm.PermissionInfo> defined = new ArrayList<>();
     /**
@@ -122,6 +124,8 @@ public final class Manifest {
             byte[] m = Native.readApkFile(FIRST_SPLIT_APK + k, "AndroidManifest.xml");
             if (m != null) parse(m, true);
         }
+        /* (An app that names no target is one of Android 1's.) */
+        implied.addAll(ImpliedPermissions.add(permissions, usesSdk ? targetSdk : 1));
         sSplit = null;
         sDone = true;
     }

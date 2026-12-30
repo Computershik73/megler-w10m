@@ -232,6 +232,17 @@ MG_HOSTAPI mg_section *mg_section_create(u64 size);
 MG_HOSTAPI mg_section *mg_section_create_code(u64 size);
 MG_HOSTAPI void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base);
 /*
+ * [offset, offset + size) of the section shown at exactly `at`, in the place of what the caller has mapped there -- a reservation, anonymous memory, another view --: writable where
+ * `writable`, else read-only. All three whole pages. Given back by mg_section_unmap(at, size) where it is a view of its `own`, else with the view it was put into. False where the host has no
+ * such thing, which MG_SECTION_MAPS_OVER says beforehand: on Windows a view is made in free addresses alone and begins on 64 KB.
+ */
+#if MG_HOST_WINDOWS || defined(__APPLE__)
+#define MG_SECTION_MAPS_OVER 0
+#else
+#define MG_SECTION_MAPS_OVER 1
+#endif
+MG_HOSTAPI bool mg_section_map_fixed(mg_section *s, u64 offset, size_t size, void *at, bool writable, bool own);
+/*
  * A view that may be read and run, not written: code written through a writable view of the same section (or the
  * descriptor) and run here, as a hook's or a JIT's two mappings of one memfd are. NULL where the host refuses it.
  */
@@ -395,6 +406,8 @@ MG_HOSTAPI void mg_thread_waits_for(mg_thread *owner);
 MG_HOSTAPI void mg_thread_waits_for_too(mg_thread *t);
 MG_HOSTAPI void mg_thread_waits_over(void);
 MG_HOSTAPI bool mg_thread_can_lend(void);          /* whether the caller's priority is above normal */
+/* From here on a thread that has been waited for so for a second stands at its own priority for a moment now and then, so that whom it waits for itself comes to a processor. Once. */
+MG_HOSTAPI void mg_thread_watch_loans(void);
 /*
  * The caller stops all other threads of the runtime's, a collector's pause, and lets them go on: above every one of the app's in between, for all of them wait for it. And one it
  * waits for, that runs yet: above them too, till all go on.
@@ -408,6 +421,7 @@ MG_HOSTAPI void mg_thread_before_all(bool begins);
 #define mg_thread_waits_for_too(t) ((void)(t))
 #define mg_thread_waits_over() ((void)0)
 #define mg_thread_can_lend() false
+#define mg_thread_watch_loans() ((void)0)
 #define mg_thread_stops_others(begins) ((void)(begins))
 #define mg_thread_before_all(begins) ((void)(begins))
 #define mg_thread_hurry(t) ((void)(t))

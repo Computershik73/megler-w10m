@@ -240,8 +240,16 @@ public final class AppRunner {
      * main thread waits for what is left of it (a FutureTask, whose thread has the waiter's priority meanwhile: MeglerLend). The flag no-loader-ahead: as before.
      */
     private static java.util.concurrent.FutureTask<ClassLoader> sLoaderAhead;
+    /**
+     * Called by the driver on the main thread before run() (mg_java.c, begun_ahead): the manifest read by a thread of its own once the APKs are open, and the class loader made by another once they are
+     * `mounted`, where the app sees them. The main thread waits in Manifest.read() for what is left of the first. The flag no-manifest-ahead: read by the main thread itself.
+     */
+    static void ahead(boolean mounted) {
+        if (mounted) classLoaderAhead();
+        else if (!Native.flag("no-manifest-ahead")) new Thread(Manifest::read, "Megler manifest").start();
+    }
     private static void classLoaderAhead() {
-        if (Native.flag("no-loader-ahead")) return;
+        if (sLoaderAhead != null || Native.flag("no-loader-ahead")) return;
         sLoaderAhead = new java.util.concurrent.FutureTask<>(AppRunner::makeClassLoader);
         new Thread(sLoaderAhead, "Megler loader").start();
     }

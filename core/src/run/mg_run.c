@@ -1736,6 +1736,8 @@ bool mg_run_start(const megler_run_config *config)
     if (mg_compile_only()) mg_thread_base_here();
     else if (mg_flag("no-thread-budgets")) mg_thread_budgets(0, 0, 0, 0);
     else mg_flags_each("thread-budgets-", budgets_flag, NULL);
+    /* (The flag no-lend-rests: a priority lent has no end, as before.) */
+    if (!mg_compile_only() && !mg_flag("no-lend-rests")) mg_thread_watch_loans();
 #if defined(__QNXNTO__)
     mg_flags_each("clock-ahead-", clock_flag, NULL);
 #endif
@@ -2055,7 +2057,7 @@ void mg_run_set_paused(bool paused)
     /* Android hands an app in the background no sensor events: the phone's are stopped meanwhile. */
     mg_sensors_set_paused(paused);
     mg_atomic_xchg(&g_paused, paused ? 1 : 0);
-    if (paused) mg_storage_use_paused();
+    mg_storage_use_paused(paused);
     mg_run_timer_check();
     if (g_active && g_driver && g_driver->set_paused) g_driver->set_paused(paused);
 }

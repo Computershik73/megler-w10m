@@ -1586,6 +1586,8 @@ typedef struct region {
     /* A view of shared memory (mg_fd_shm_map): unmapped, not released, when its last page goes; its pages stay till then. */
     void *view;
     size_t view_size;
+    /* That view is of shared memory: other shared memory may be put over parts of it, which are its pages all the same (shm_placed). */
+    bool shm_view;
     /* A read-only view of a file that other mappings of the same bytes share (view_again): how many regions have it, NULL for one. */
     volatile i32 *view_users;
     /* Anonymous memory, all of it (no file was mapped into it): what madvise may give back. */
@@ -4952,6 +4954,110 @@ void mg_mmap_zero_lazy(u64 *mapped, u64 *touched)
 /* The thread is making a block of malloc's that is committed as it is touched (touched_map): the same of anonymous memory. */
 static MG_THREAD_LOCAL bool t_as_touched;
 
+/*
+ * Shared memory at a place the app names. On Linux a mapping goes over others, page by page (MAP_FIXED), and an address asked for without that is had where nothing is mapped. Emulators show
+ * the memory of the console they are so, in shared memory (ashmem), at each of the addresses the console has it at. PPSSPP reserves 256 MB, unmaps them and maps the PSP's memories into
+ * that range (MAP_SHARED | MAP_FIXED): "an address the layer does not own", and no game began. DraStic maps the DS' memory whole, unmaps it again 16 KB at a time and maps some of it in each
+ * place, with the address alone: it was given another, and ended the app (exit(-1)). (Both on a BlackBerry Q10, 0.1.0.83.) So, where the host can (MG_SECTION_MAPS_OVER):
+ *   - inside a view of shared memory the pages are mapped over, and stay pages of that view's region;
+ *   - inside a reservation or anonymous memory of the app's they become a region of their own, the one there was cut around them;
+ *   - where neither the app nor the host has anything they are a view as any other, at that address.
+ * The address; G_MAP_FAILED with errno; NULL where it goes on as before: an address that is in use and was no more than a wish, a place in a file's view or copy, or memory that is to be run
+ * (BB10 runs nothing of shared memory: mg_section_map_code moves it into a file first).
+ */
+static bool region_dead(const region *r, size_t offset, size_t size);
+static void *shm_placed(u8 *addr, size_t size, size_t len, int prot, bool fixed, int fd, u64 offset, mg_addr caller)
+{
+    const bool write = (prot & G_PROT_WRITE) != 0;
+    bool own = true;
+    region who, *r;
+    size_t off = 0;
+    u32 serial;
+    if (prot & G_PROT_EXEC) return NULL;
+    /* (Whether it can be at all, before anything there is touched.) */
+    if (!mg_fd_shm_map_over(fd, offset, len, write, NULL, false)) return G_MAP_FAILED;
+    memset(&who, 0, sizeof(who));
+    region_maker(&who, caller);
+    mg_lock_acquire(&g_region_lock);
+    r = region_of(addr);
+    if (!r) {
+        mg_lock_release(&g_region_lock);
+        if (mg_mem_reserve_at(addr, size) != addr) return NULL;
+        if (!mg_fd_shm_map_over(fd, offset, len, write, addr, true)) {
+            mg_mem_release(addr, size);
+            return G_MAP_FAILED;
+        }
+        r = (region *)mg_alloc(sizeof(*r));
+        r->base = addr;
+        r->size = size;
+        r->view = addr;
+        r->view_size = size;
+        r->shm_view = true;
+        r->maker = who.maker;
+        r->go = who.go;
+        r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
+        region_mark(r, 0, size, true);
+        if (!(prot & 7)) noaccess_mark(r, 0, size, true);
+        mg_lock_acquire(&g_region_lock);
+        region_link(r);
+        mg_lock_release(&g_region_lock);
+    } else {
+        off = (size_t)(addr - r->base);
+        if (size > r->size - off || r->file || r->oat || r->cow || (r->view && !r->shm_view) || (!fixed && !region_dead(r, off, size))) {
+            mg_lock_release(&g_region_lock);
+            return NULL;
+        }
+        if (r->view) {
+            own = false;
+        } else {
+            if (off) r = region_split(r, off);
+            if (r->size > size) region_split(r, size);
+            off = 0;
+            free(r->gone);
+            free(r->zero);
+            free(r->path);
+            free(r->shm_name);
+            r->gone = r->zero = NULL;
+            r->gone_pages = r->zero_pages = 0;
+            r->path = r->shm_name = NULL;
+            r->pieced = r->anon = r->wx = false;
+            r->view = addr;
+            r->view_size = size;
+            r->shm_view = true;
+            r->maker = who.maker;
+            r->go = who.go;
+        }
+        region_mark(r, off, size, true);
+        noaccess_mark(r, off, size, !(prot & 7));
+        ro_mark(addr, size, false);
+        r->opened = true;
+        mem_note('A', addr, size);
+        serial = r->serial;
+        mg_lock_release(&g_region_lock);
+        /* (Nor is a file to be read into these pages as they are touched, should one have been mapped there.) */
+        lazy_forget(addr, size);
+        if (!mg_fd_shm_map_over(fd, offset, len, write, addr, own)) {
+            /* (The host has no room for another mapping. What was there may be gone: nothing is there now.) */
+            mg_mem_decommit(addr, size);
+            mg_lock_acquire(&g_region_lock);
+            r = region_still(r, serial);
+            if (r) noaccess_mark(r, off, size, true);
+            if (r && own) {
+                r->view = NULL;
+                r->view_size = 0;
+                r->shm_view = false;
+                r->anon = true;
+            }
+            mg_lock_release(&g_region_lock);
+            mg_set_errno(GE_NOMEM);
+            return G_MAP_FAILED;
+        }
+    }
+    if (host_prot(prot) != MG_PROT_RW) mg_mem_protect(addr, size, host_prot(prot));
+    mg_trace("mmap(%p, %u, prot %d, %s, fd %d) -> %p, shared memory in its place", (void *)addr, (unsigned)len, prot, fixed ? "MAP_FIXED" : "the address free", fd, (void *)addr);
+    return addr;
+}
+
 #define FRESH_FROM ((size_t)256 << 10)
 /* The largest mapping the Java heap's addresses may make room for: its growth limit less what it keeps at the least, and a little more (artvm/mg_artvm.c). */
 #define HEAP_GIVES_MOST ((size_t)160 << 20)
@@ -5038,6 +5144,17 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             return G_MAP_FAILED;
         }
     }
+    if (MG_SECTION_MAPS_OVER && addr && !((mg_addr)addr & (MG_PAGE - 1)) && (flags & G_MAP_SHARED) && !(flags & G_MAP_ANONYMOUS) && mg_fd_shm_prot(fd) >= 0) {
+        /* (Over several of the app's mappings side by side: each in turn, below, which comes here again.) */
+        bool several = false;
+        if (flags & G_MAP_FIXED) {
+            mg_lock_acquire(&g_region_lock);
+            r = region_of(addr);
+            several = r && (u8 *)addr + size > r->base + r->size && regions_cover((u8 *)addr, size);
+            mg_lock_release(&g_region_lock);
+        }
+        if (!several && (p = (u8 *)shm_placed((u8 *)addr, size, len, prot, (flags & G_MAP_FIXED) != 0, fd, offset, caller)) != NULL) return p;
+    }
     if ((flags & G_MAP_SHARED) && !(flags & (G_MAP_FIXED | G_MAP_ANONYMOUS))) {
         /* Shared memory: a view of the region's pages (see the top). Anything else that is not shared memory goes on below. */
         void *base = NULL;
@@ -5056,6 +5173,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             r->size = size;
             r->view = base;
             r->view_size = mapped;
+            r->shm_view = true;
             region_maker(r, caller);
             r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
             region_mark(r, 0, size, true);
@@ -5208,7 +5326,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
     }
     lazy_path = lazy_wanted(fd, len, prot, flags, offset);
     if (flags & G_MAP_FIXED) {
-        bool view;
+        bool view, over_shm;
         void *fixed_dropped = NULL;
         /* Only over memory this layer already owns: a fresh address cannot be demanded of the host. */
         mg_lock_acquire(&g_region_lock);
@@ -5274,12 +5392,23 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) r->opened = true;
         mem_note(!(prot & 7) ? 'N' : 'A', addr, size);
         view = r->view != NULL;
+        over_shm = MG_SECTION_MAPS_OVER && r->shm_view;
         mg_lock_release(&g_region_lock);
         if (fixed_dropped) {
             mg_atomic_add(&g_file_copies, -1);
             mg_fd_let_go(fixed_dropped);
         }
         p = (u8 *)addr;
+        if (over_shm) {
+            /* (The pages there are shared memory's: what comes now comes in their place, not into them, where every other mapping of it would have it.) */
+            free(lazy_path);
+            lazy_path = NULL;
+            view = false;
+            if (!mg_mem_decommit(p, size)) {
+                mg_set_errno(GE_NOMEM);
+                return G_MAP_FAILED;
+            }
+        }
         if (!(prot & 7) && (flags & G_MAP_ANONYMOUS) && !view) {
             /* No access: given back, to be committed (zeroed) when mprotect gives it some. */
             mg_mem_decommit(p, size);

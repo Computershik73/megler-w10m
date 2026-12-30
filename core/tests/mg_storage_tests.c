@@ -1159,6 +1159,24 @@ static bool make_sized(const char *base, const char *name, size_t size)
  * record's; an app that never measured itself said so, its APK and shared files alone counted; and Clear cache and Clear
  * data carried out at once, the figures falling with them, an app that runs keeping its data until it does not.
  */
+/* And when an app that runs is measured (mg_storage_use_due): at once as Windows is about to suspend it; where it runs on behind others, not in its start nor in front of the user, and once in an hour. */
+static void test_storage_use_due(void)
+{
+#define S(n) ((u64)(n) * 1000000000ull)
+#define DUE(on, now, paused, measured) mg_storage_use_due(on, S(now), S(1000), S(paused), S(measured))
+    say("when an app is measured");
+    CHECK(DUE(false, 1000, 0, 0) == S(25) && DUE(false, 1020, 0, 0) == S(5) && DUE(false, 1025, 0, 0) == 0 && DUE(false, 1001, 1001, 0) == 0);
+    CHECK(DUE(false, 1100, 0, 1030) == MG_STORAGE_USE_NOT_YET && DUE(false, 1080, 1080, 1030) == MG_STORAGE_USE_NOT_YET && DUE(false, 1100, 1100, 1030) == 0);
+    /* Never measured: 90 s after its start in sight, or out of it for 30 s, then, too, not before. */
+    CHECK(DUE(true, 1000, 0, 0) == S(90) && DUE(true, 1090, 0, 0) == 0 && DUE(true, 1001, 1001, 0) == S(89) && DUE(true, 1085, 1085, 0) == S(30) && DUE(true, 1115, 1085, 0) == 0);
+    CHECK(DUE(true, 5000, 4995, 0) == S(25) && DUE(true, 5025, 4995, 0) == 0);
+    /* Measured within the hour, by this run or one before; longer ago, but in sight; and out of it. */
+    CHECK(DUE(true, 1200, 1100, 900) == MG_STORAGE_USE_NOT_YET && DUE(true, 5000, 1100, 1500) == MG_STORAGE_USE_NOT_YET && DUE(true, 5000, 0, 1) == MG_STORAGE_USE_NOT_YET);
+    CHECK(DUE(true, 5000, 4000, 1) == 0 && DUE(true, 5000, 4992, 1399) == S(22) && DUE(true, 5000, 4992, 1401) == MG_STORAGE_USE_NOT_YET);
+#undef DUE
+#undef S
+}
+
 static void test_storage_use(const char *base)
 {
 #define USE_PKG "org.megler.test.sized"
@@ -2546,6 +2564,7 @@ static int run_in(const char *base, mg_storage_host_maker make, mg_test_sink sin
             test_clear_cache(data);
             test_put_data(data);
             test_storage_use(data);
+            test_storage_use_due();
             test_layout(data);
             test_thumbnails(make != NULL);
             test_threads();

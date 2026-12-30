@@ -100,6 +100,12 @@ bool mg_fd_file_map_own(int fd, u64 offset, size_t len, void *at);
  */
 void *mg_fd_host_file_map(int fd, u64 offset, size_t len, void **base, size_t *mapped);
 void *mg_fd_shm_map(int fd, u64 offset, size_t len, bool code, bool *writable, void **base, size_t *mapped);
+/*
+ * The same put at `at`, a page's edge, over what the caller has mapped there (mg_section_map_fixed): writable where the region may be written, read-only else. `write`: a mapping to be written,
+ * which a region that may not be written refuses. `own`: a view of its own from then on, given back by mg_section_unmap. With no `at` nothing is mapped: whether it could be. False with errno
+ * as mmap has it.
+ */
+bool mg_fd_shm_map_over(int fd, u64 offset, size_t len, bool write, void *at, bool own);
 /* A descriptor on a host file (MG_O_* flags), for handing the guest a file that has no guest path -- the APK itself. */
 int mg_fd_open_host(const char *host_path, int host_flags);
 int mg_fd_eventfd(unsigned initial, int flags);

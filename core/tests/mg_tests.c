@@ -11263,6 +11263,112 @@ static void test_shm_views(void)
     CHECK(mapped >= before + (SIZE + MB) / 1024 && mapped < before + (SIZE + MB) / 1024 + 64);
 }
 
+/*
+ * Shared memory at the place an app names, as emulators show a console's memory (bionic/mg_libc_mem.c, shm_placed): DraStic's way, pieces of a view unmapped and other parts of the region
+ * mapped there with the address alone; PPSSPP's, a range reserved, unmapped and mapped into with MAP_FIXED; and into the middle of a mapping in use. Each place shows the region's own
+ * bytes, both ways; what is around it stays; what is mapped over it later leaves the region as it is; an address in use is no more than a wish.
+ */
+static void test_shm_places(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*madvise_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    typedef gssize (*pread_fn)(int, void *, size_t, goff);
+    enum { K = 1024, PIECE = 16 * K, SIZE = 512 * K, RW = 3, SHARED = 1, PRIVATE = 2, FIXED = 0x10, ANON = 0x20, DONTNEED = 4 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    madvise_fn madvise_ = (madvise_fn)mg_bionic_find("madvise");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    pread_fn pread_ = (pread_fn)mg_bionic_find("pread");
+    const u32 before = mg_views_kb();
+    u8 *whole, *shown, *p, *q, byte = 0;
+    int fd, i, wrong = 0;
+    if (!MG_SECTION_MAPS_OVER) return;
+    say("shared memory at the place an app names");
+    CHECK(mmap_ && munmap_ && mprotect_ && madvise_ && close_ && pread_);
+    if (!mmap_ || !munmap_ || !mprotect_ || !madvise_ || !close_ || !pread_) return;
+    fd = mg_fd_shm_create("places", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    whole = (u8 *)mmap_(NULL, SIZE, RW, SHARED, fd, 0);
+    shown = (u8 *)mmap_(NULL, SIZE, RW, SHARED, fd, 0);
+    CHECK(whole != (u8 *)(mg_addr)-1 && shown != (u8 *)(mg_addr)-1 && whole != shown);
+    for (i = 0; i < SIZE / PIECE; i++) whole[i * PIECE] = (u8)(i + 1);
+    /* Every second piece shows the region's first one, as DraStic fills the DS' map; and one then the last. */
+    for (i = 1; i < SIZE / PIECE; i += 2) {
+        CHECK(munmap_(shown + i * PIECE, PIECE) == 0);
+        wrong += mmap_(shown + i * PIECE, PIECE, RW, SHARED, fd, 0) != shown + i * PIECE;
+    }
+    CHECK_INT(wrong, 0);
+    for (i = 0; i < SIZE / PIECE; i++) wrong += shown[i * PIECE] != (i & 1 ? 1 : i + 1);
+    CHECK_INT(wrong, 0);
+    whole[7] = 77;
+    shown[3 * PIECE + 9] = 99;
+    CHECK(shown[PIECE + 7] == 77 && shown[5 * PIECE + 7] == 77 && whole[9] == 99 && shown[9] == 99 && shown[2 * PIECE + 9] == 0);
+    CHECK(munmap_(shown + 3 * PIECE, PIECE) == 0 && mmap_(shown + 3 * PIECE, PIECE, RW, SHARED, fd, SIZE - PIECE) == shown + 3 * PIECE && shown[3 * PIECE] == SIZE / PIECE);
+    /* In use: somewhere else. With MAP_FIXED: there. */
+    p = (u8 *)mmap_(shown + 5 * PIECE, PIECE, RW, SHARED, fd, 2 * PIECE);
+    CHECK(p != (u8 *)(mg_addr)-1 && p != shown + 5 * PIECE && p[0] == 3 && shown[5 * PIECE] == 1);
+    CHECK(munmap_(p, PIECE) == 0);
+    CHECK(mmap_(shown + 5 * PIECE, PIECE, RW, SHARED | FIXED, fd, 2 * PIECE) == shown + 5 * PIECE && shown[5 * PIECE] == 3 && shown[4 * PIECE] == 5 && shown[6 * PIECE] == 7);
+    /* Zero pages of its own over a part: the region keeps its bytes. */
+    CHECK(mmap_(shown + 6 * PIECE, PIECE, RW, PRIVATE | FIXED | ANON, -1, 0) == shown + 6 * PIECE && shown[6 * PIECE] == 0 && whole[6 * PIECE] == 7);
+    shown[6 * PIECE] = 55;
+    CHECK(whole[6 * PIECE] == 7);
+    {
+        /* (What a piece costs: DraStic places some 5000 as a game begins.) */
+        const u64 from = mg_time_monotonic_ns();
+        for (i = 0; i < 2000; i++) {
+            u8 *const at = shown + (i & 15) * PIECE;
+            wrong += munmap_(at, PIECE) != 0 || mmap_(at, PIECE, RW, SHARED, fd, (i & 7) * PIECE) != at;
+        }
+        CHECK_INT(wrong, 0);
+        say("  2000 pieces of 16 KB unmapped and placed: %u us each", (unsigned)((mg_time_monotonic_ns() - from) / 2000000ull));
+        CHECK(shown[3 * PIECE] == 4 && shown[11 * PIECE] == 4 && shown[17 * PIECE] == 1);
+    }
+    CHECK(munmap_(shown, SIZE) == 0);
+    /* PPSSPP's: a range found free by reserving it, and parts of the region at places in it. */
+    p = (u8 *)mmap_(NULL, 32 * K * K, 0, PRIVATE | ANON, -1, 0);
+    CHECK(p != (u8 *)(mg_addr)-1 && munmap_(p, 32 * K * K) == 0);
+    if (p != (u8 *)(mg_addr)-1) {
+        CHECK(mmap_(p + 64 * K, PIECE, RW, SHARED | FIXED, fd, 0) == p + 64 * K);
+        CHECK(mmap_(p + 8 * K * K, 4 * PIECE, RW, SHARED | FIXED, fd, PIECE) == p + 8 * K * K);
+        CHECK(mmap_(p + 16 * K * K, 4 * PIECE, RW, SHARED | FIXED, fd, PIECE) == p + 16 * K * K);
+        p[8 * K * K + 5] = 42;
+        CHECK(p[64 * K + 7] == 77 && p[8 * K * K] == 2 && p[16 * K * K + 5] == 42 && whole[PIECE + 5] == 42);
+        CHECK(munmap_(p + 64 * K, PIECE) == 0 && munmap_(p + 8 * K * K, 4 * PIECE) == 0 && munmap_(p + 16 * K * K, 4 * PIECE) == 0);
+    }
+    /* Into the middle of memory of the app's: what is around it stays, and madvise takes nothing of the region's. */
+    q = (u8 *)mmap_(NULL, 16 * PIECE, RW, PRIVATE | ANON, -1, 0);
+    CHECK(q != (u8 *)(mg_addr)-1);
+    if (q != (u8 *)(mg_addr)-1) {
+        for (i = 0; i < 16; i++) q[i * PIECE] = (u8)(100 + i);
+        CHECK(mmap_(q + 4 * PIECE, 2 * PIECE, RW, SHARED | FIXED, fd, 7 * PIECE) == q + 4 * PIECE);
+        CHECK(q[3 * PIECE] == 103 && q[4 * PIECE] == 8 && q[5 * PIECE] == 9 && q[6 * PIECE] == 106 && q[15 * PIECE] == 115);
+        q[4 * PIECE + 1] = 11;
+        CHECK(whole[7 * PIECE + 1] == 11 && pread_(fd, &byte, 1, 7 * PIECE + 1) == 1 && byte == 11);
+        CHECK(madvise_(q + 4 * PIECE, 2 * PIECE, DONTNEED) == 0 && q[4 * PIECE] == 8);
+        CHECK(mprotect_(q + 4 * PIECE, PIECE, 1) == 0 && q[4 * PIECE] == 8 && mprotect_(q + 4 * PIECE, PIECE, 0) == 0 && mprotect_(q + 4 * PIECE, PIECE, RW) == 0 && q[4 * PIECE] == 8);
+        /* Over it and both its neighbours at once: three mappings, one range. */
+        CHECK(mmap_(q + 3 * PIECE, 4 * PIECE, RW, SHARED | FIXED, fd, 10 * PIECE) == q + 3 * PIECE && q[3 * PIECE] == 11 && q[4 * PIECE] == 12 && q[6 * PIECE] == 14 && q[7 * PIECE] == 107);
+        CHECK(mmap_(q + 4 * PIECE, PIECE, 0, PRIVATE | FIXED | ANON, -1, 0) == q + 4 * PIECE && mprotect_(q + 4 * PIECE, PIECE, RW) == 0 && q[4 * PIECE] == 0 && whole[11 * PIECE] == 12);
+        CHECK(munmap_(q, 16 * PIECE) == 0);
+    }
+    CHECK(whole[10 * PIECE] == 11 && whole[7] == 77 && munmap_(whole, SIZE) == 0);
+    /* Past the region's end, or to be written where it may not be: refused, and nothing taken. */
+    p = (u8 *)mmap_(NULL, 4 * PIECE, RW, PRIVATE | ANON, -1, 0);
+    p[PIECE] = 5;
+    CHECK(mmap_(p + PIECE, PIECE, RW, SHARED | FIXED, fd, SIZE) == (void *)(mg_addr)-1 && p[PIECE] == 5);
+    CHECK(mg_fd_shm_set_prot(fd, 1) == 0 && mmap_(p + PIECE, PIECE, RW, SHARED | FIXED, fd, 0) == (void *)(mg_addr)-1 && p[PIECE] == 5);
+    CHECK(mmap_(p + PIECE, PIECE, 1, SHARED | FIXED, fd, 0) == p + PIECE && p[PIECE + 7] == 77);
+    CHECK(munmap_(p, 4 * PIECE) == 0);
+    close_(fd);
+    CHECK_INT((int)(mg_views_kb() - before), 0);
+}
+
 /* The census's owner of the test's 3 MB allocation (test_free_stretches): told apart by its name's pointer. */
 static const void *g_census_big;
 static const char k_census_big[] = "the test's 3 MB";
@@ -22441,6 +22547,100 @@ static void test_sqlite_text(void)
     sqlite3_close(db);
 }
 
+/* A file as it is, under another name: what a crash at this moment would leave. */
+static bool sq_copied(const char *from, const char *to)
+{
+    size_t n = 0;
+    u8 *all = mg_file_read_all(from, &n);
+    mg_file *f = mg_file_open(to, MG_O_READ | MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, NULL);
+    const bool ok = all && f && mg_file_pwrite(f, all, n, 0, NULL) == (i64)n;
+    if (f) mg_file_close(f);
+    free(all);
+    return ok;
+}
+
+/*
+ * Journals that stay (mg_sqlite.c): once an own database's journal is there a transaction makes, opens and removes no file; a connection that removes its journals does not take one from a connection that has
+ * it open; and what a crash leaves in the middle of a transaction is undone from it. Of a database that other processes may have open the journal is opened each time, and cut.
+ */
+static void test_sqlite_journals(const char *scratch)
+{
+    static const char *const fill = "WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 400) INSERT INTO t(name) SELECT printf('%0300d', i) FROM k";
+    char *own = mg_sprintf("%s/sqlite-own", scratch), *path, *journal, *left, *left_journal;
+    mg_call_cost before[MG_CALLS], after[MG_CALLS];
+    const bool stay = mg_sqlite_journals_stay();
+    sqlite3 *a, *b, *c;
+    u8 *was, *is;
+    size_t n, m;
+    mg_stat fs;
+    int i, round;
+    say("SQLite: journals that %s", stay ? "stay" : "are removed (this host's flushes are dear)");
+    mg_path_mkdirs(own);
+    mg_fs_mount(mg_fs_internal_dir(), own);
+    for (round = 0; round < 2; round++) {
+        path = mg_sprintf("%s/stay.db", round ? own : scratch);
+        journal = mg_sprintf("%s-journal", path);
+        left = mg_sprintf("%s/left.db", scratch);
+        left_journal = mg_sprintf("%s-journal", left);
+        mg_path_remove(path, NULL);
+        mg_path_remove(journal, NULL);
+        a = b = c = NULL;
+        CHECK_INT(sqlite3_open_v2(path, &a, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL), SQLITE_OK);
+        CHECK(sq_says(a, "PRAGMA journal_mode=TRUNCATE", "truncate"));
+        CHECK_INT(sqlite3_exec(a, "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t(name) VALUES('first')", NULL, NULL, NULL), SQLITE_OK);
+        mg_host_call_costs(before);
+        for (i = 0; i < 100; i++) CHECK_INT(sqlite3_exec(a, "INSERT INTO t(name) VALUES('a row')", NULL, NULL, NULL), SQLITE_OK);
+        CHECK_INT(sq_int(a, "SELECT count(*) FROM t"), 101);
+        mg_host_call_costs(after);
+        CHECK_INT(after[MG_CALL_MOVE].n - before[MG_CALL_MOVE].n, 0);
+        CHECK_INT(after[MG_CALL_OPEN].n - before[MG_CALL_OPEN].n, stay && round ? 0 : 100);
+        CHECK(mg_path_stat(journal, &fs, NULL) && fs.size == 0);
+        /* A second connection, which removes its journal each time: it reads and writes, and the first one's stays where it is. */
+        CHECK_INT(sqlite3_open_v2(path, &b, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+        CHECK(sq_says(b, "PRAGMA journal_mode", "delete"));
+        CHECK_INT(sqlite3_exec(b, "INSERT INTO t(name) VALUES('of the second')", NULL, NULL, NULL), SQLITE_OK);
+        CHECK(mg_path_stat(journal, &fs, NULL) == (stay && round) && (!(stay && round) || fs.size == 0));
+        CHECK_INT(sq_int(a, "SELECT count(*) FROM t"), 102);
+        CHECK_INT(sqlite3_exec(a, fill, NULL, NULL, NULL), SQLITE_OK);
+        CHECK_INT(sq_int(b, "SELECT count(*) FROM t"), 502);
+        /* A crash in the middle of the first one's transaction, some of its pages in the file already: undone from the journal, by whoever opens it next. */
+        was = mg_file_read_all(path, &n);
+        CHECK_INT(sqlite3_exec(a, "PRAGMA cache_size=4; BEGIN; UPDATE t SET name = 'lost' || name", NULL, NULL, NULL), SQLITE_OK);
+        CHECK(mg_path_stat(journal, &fs, NULL) && fs.size > 100000);
+        CHECK(sq_copied(path, left) && sq_copied(journal, left_journal));
+        is = mg_file_read_all(left, &m);
+        CHECK(was && is && (n != m || memcmp(was, is, n)));
+        free(is);
+        CHECK_INT(sqlite3_open_v2(left, &c, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+        CHECK(sq_int(c, "SELECT count(*) FROM t") == 502 && sq_int(c, "SELECT count(*) FROM t WHERE name LIKE 'lost%'") == 0 && sq_says(c, "PRAGMA integrity_check", "ok"));
+        sqlite3_close(c);
+        /* Given up by itself: the file is byte for byte what it was, but for the header's counters. */
+        CHECK_INT(sqlite3_exec(a, "ROLLBACK", NULL, NULL, NULL), SQLITE_OK);
+        CHECK(sq_int(b, "SELECT count(*) FROM t WHERE name LIKE 'lost%'") == 0 && sq_int(a, "SELECT count(*) FROM t") == 502);
+        free(was);
+        CHECK(mg_path_stat(journal, &fs, NULL) && fs.size == 0);
+        /* Another mode, and the log and back: no journal is left in the way. */
+        CHECK(sq_says(b, "PRAGMA journal_mode=PERSIST", "persist") && sqlite3_exec(b, "DELETE FROM t WHERE id > 400", NULL, NULL, NULL) == SQLITE_OK && sq_int(a, "SELECT count(*) FROM t") == 400);
+        sqlite3_close(b);
+        CHECK(sqlite3_exec(a, "INSERT INTO t(name) VALUES('after')", NULL, NULL, NULL) == SQLITE_OK && sq_int(a, "SELECT count(*) FROM t") == 401);
+        CHECK(sq_says(a, "PRAGMA journal_mode=WAL", "wal") && sqlite3_exec(a, "INSERT INTO t(name) VALUES('in the log')", NULL, NULL, NULL) == SQLITE_OK);
+        CHECK(sq_says(a, "PRAGMA journal_mode=TRUNCATE", "truncate") && sqlite3_exec(a, "INSERT INTO t(name) VALUES('out of it')", NULL, NULL, NULL) == SQLITE_OK);
+        CHECK(sq_int(a, "SELECT count(*) FROM t") == 403 && sq_says(a, "PRAGMA integrity_check", "ok"));
+        CHECK_INT(sqlite3_close(a), SQLITE_OK);
+        /* Opened anew beside its empty journal. */
+        CHECK_INT(sqlite3_open_v2(path, &a, SQLITE_OPEN_READONLY, NULL), SQLITE_OK);
+        CHECK_INT(sq_int(a, "SELECT count(*) FROM t"), 403);
+        sqlite3_close(a);
+        mg_path_remove(left, NULL);
+        mg_path_remove(left_journal, NULL);
+        free(path);
+        free(journal);
+        free(left);
+        free(left_journal);
+    }
+    free(own);
+}
+
 static void test_sqlite(const char *scratch)
 {
     char *path = mg_sprintf("%s/sqlite-test.db", scratch), *journal = mg_sprintf("%s/sqlite-test.db-journal", scratch);
@@ -22700,6 +22900,7 @@ static void test_sqlite(const char *scratch)
     free(path);
     free(journal);
     test_sqlite_log(scratch);
+    test_sqlite_journals(scratch);
     test_sqlite_text();
     test_sqlite_room();
 }
@@ -24934,6 +25135,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("rename_dir_in_use", test_rename_dir_in_use(scratch));
     GROUP("chromium_oom_report", test_chromium_oom_report());
     GROUP("shm_views", test_shm_views());
+    GROUP("shm_places", test_shm_places());
     GROUP("shm_lazy", test_shm_lazy());
     GROUP("free_stretches", test_free_stretches());
     GROUP("process_ends", test_process_ends());

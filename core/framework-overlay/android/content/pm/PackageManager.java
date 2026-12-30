@@ -197,7 +197,8 @@ public class PackageManager {
         p.requestedPermissions = megler.Manifest.permissions.toArray(new String[0]);
         p.requestedPermissionsFlags = new int[p.requestedPermissions.length];
         for (int i = 0; i < p.requestedPermissions.length; i++)
-            if (megler.Permissions.check(p.requestedPermissions[i]) == PERMISSION_GRANTED) p.requestedPermissionsFlags[i] = PackageInfo.REQUESTED_PERMISSION_GRANTED;
+            p.requestedPermissionsFlags[i] = (megler.Permissions.check(p.requestedPermissions[i]) == PERMISSION_GRANTED ? PackageInfo.REQUESTED_PERMISSION_GRANTED : 0)
+                | (megler.Manifest.implied.contains(p.requestedPermissions[i]) ? PackageInfo.REQUESTED_PERMISSION_IMPLICIT : 0);
         if ((flags & GET_PERMISSIONS) != 0 && !megler.Manifest.defined.isEmpty()) {
             p.permissions = new PermissionInfo[megler.Manifest.defined.size()];
             for (int i = 0; i < p.permissions.length; i++) p.permissions[i] = new PermissionInfo(megler.Manifest.defined.get(i));

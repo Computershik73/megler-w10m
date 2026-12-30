@@ -34,6 +34,9 @@ public final class SQLiteGlobal {
 
     private static native int nativeReleaseMemory();
 
+    /** Whether a journal is cut at the end of a transaction, and not removed (sqlite/mg_sqlite.c, "Journals that stay"). */
+    private static native boolean nativeJournalsStay();
+
     private SQLiteGlobal() {
     }
 
@@ -48,11 +51,12 @@ public final class SQLiteGlobal {
     }
 
     /**
-     * The journal mode when WAL is not in use (db_default_journal_mode, TRUNCATE there): with the journal deleted a write waits
-     * for the disk three times, with it cut to nothing four.
+     * The journal mode when WAL is not in use (db_default_journal_mode): TRUNCATE, as on Android, where making and removing files
+     * is what costs (BlackBerry 10). On Windows waiting for the disk does: with the journal deleted a write waits for it three
+     * times, with it cut to nothing four.
      */
     public static String getDefaultJournalMode() {
-        return SQLiteDatabase.JOURNAL_MODE_DELETE;
+        return nativeJournalsStay() ? SQLiteDatabase.JOURNAL_MODE_TRUNCATE : SQLiteDatabase.JOURNAL_MODE_DELETE;
     }
 
     /** The journal's size limit in bytes (db_journal_size_limit). */
