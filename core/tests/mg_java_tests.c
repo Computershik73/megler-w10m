@@ -176,13 +176,21 @@ static char *g_lines[MAX_LINES];
 static volatile i32 g_nlines;
 static int g_verbose;
 
+/* A line is there before it is counted: the tests read the lines up to the count without the lock, and one of them met a line that was counted and not there yet. */
+static void keep_line(const char *line)
+{
+    if (g_nlines >= MAX_LINES) return;
+    g_lines[g_nlines] = mg_strdup(line);
+    mg_atomic_add(&g_nlines, 1);
+}
+
 /* Every line of the layer's log, kept; the app's own (android.util.Log) are among them as "I/Tag: text". */
 MEGLER_CB void mg_java_tests_log(int level, const char *line, void *user)
 {
     (void)user;
     mg_lock_acquire(&g_log_lock);
-    if (g_nlines < MAX_LINES) g_lines[g_nlines++] = mg_strdup(line);
-    if (g_nlines == MAX_LINES - 1) g_lines[g_nlines++] = mg_strdup("the test keeps no more lines than these: what comes now is not found");
+    keep_line(line);
+    if (g_nlines == MAX_LINES - 1) keep_line("the test keeps no more lines than these: what comes now is not found");
     mg_lock_release(&g_log_lock);
     if (g_verbose || level >= MEGLER_LOG_WARN) {
         printf("%s%s\n", level >= MEGLER_LOG_ERROR ? "E " : level == MEGLER_LOG_WARN ? "W " : "  ", line);
@@ -11485,6 +11493,10 @@ static int run_webview(void)
     CHECK(x > 0 && pixel(x, y) == 0x20A040);
     if (x > 0) say("  a page that changed as the view beside it moved: %06x at %d,%d", (unsigned)pixel(x, y), x, y);
     if (x > 0 && pixel(x, y) != 0x20A040) write_picture("webview-beside");
+    /* (That page's answer about bar codes, before the key takes the page away: on a busy PC it came a moment after, and nobody was there to hear it.) */
+    line = wait_line("I/WebViewTest: barcode: ", 0, 60);
+    CHECK(line >= 0 && !strstr(line_at(line), "undefined\"") == !strstr(line_at(line), "\"none\""));
+    if (line >= 0) say("  %s", line_at(line));
     megler_key(140, true);     /* KEYCODE_F10 */
     megler_key(140, false);
     /* A page in a row that a list has moved up by a window, and one in a column that a ScrollView has scrolled by one (Main.row): what came into the window is drawn, at its top and at its bottom. */
@@ -11522,9 +11534,6 @@ static int run_webview(void)
         CHECK(first >= 0 && find_line("org.chromium.content.app.SandboxedProcessService", first + 1) > first);
         CHECK(find_line("Render process's crash wasn't handled", 0) < 0);
     }
-    line = wait_line("I/WebViewTest: barcode: ", 0, 60);
-    CHECK(line >= 0 && !strstr(line_at(line), "undefined\"") == !strstr(line_at(line), "\"none\""));
-    if (line >= 0) say("  %s", line_at(line));
     expect_line("I/WebViewTest: done", &at, 120);
     for (i = 0; i < g_nlines; i++)
         if (strstr(g_lines[i], "/WebViewTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);
