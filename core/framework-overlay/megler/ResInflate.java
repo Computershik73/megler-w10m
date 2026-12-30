@@ -58,6 +58,11 @@ public final class ResInflate {
     private static AttributeSet as(XmlPullParser p) { return android.util.Xml.asAttributeSet(p); }
 
     // =============================================================== colours
+    /*
+     * A colour's item: the colour, its alpha and, since Android 12, the lightness it is given (android:lStar, which Android 9's own resources have not). Material 3's surfaces under dynamic
+     * colours are such: a tone of the system's neutral colour, "system_neutral2_600 of lStar 94"; each was that middle grey itself up to 0.1.0.1046.
+     */
+    private static final int[] COLOR_ITEM = { android.R.attr.color, android.R.attr.alpha, 0x01010647 };
     public static ColorStateList colorStateList(Resources r, XmlPullParser p, Resources.Theme theme) {
         try {
             toStart(p);
@@ -75,9 +80,10 @@ public final class ResInflate {
             while ((t = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || t != XmlPullParser.END_TAG)) {
                 if (t != XmlPullParser.START_TAG || p.getDepth() > depth || !"item".equals(p.getName())) continue;
                 AttributeSet set = as(p);
-                TypedArray a = attrs(r, theme, set, S.ColorStateListItem);
-                int color = a.getColor(S.ColorStateListItem_color, Color.MAGENTA);
-                float alpha = a.getFloat(S.ColorStateListItem_alpha, 1f);
+                TypedArray a = attrs(r, theme, set, COLOR_ITEM);
+                int color = a.getColor(0, Color.MAGENTA);
+                float alpha = a.getFloat(1, 1f);
+                color = ColorStateList.meglerOfLStar(color, a.getFloat(2, -1f));
                 a.recycle();
                 if (alpha != 1f) color = (color & 0xFFFFFF) | (Math.round(Math.min(255, Math.max(0, (color >>> 24) * alpha))) << 24);
                 states.add(stateSpec(set));
