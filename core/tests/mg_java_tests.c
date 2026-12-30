@@ -384,11 +384,13 @@ static MEGLER_CB void present_pixels_part(void *user, const void *pixels, int wi
  * opaque or, with MEGLER_GL_TRANSLUCENT, their premultiplied colours over what is there -- whenever either changes, then
  * shown as a picture handed to present_pixels is. The frames come out of the GL stand-in's surfaces by their "shared
  * handles" (mg_gl_standin_shared). With the script's "readback" gl_frame says no, and the core composes the window itself.
+ * With "windows" there is no gl_frame: each surface is made on a window of the shell's (gl_window), as BlackBerry 10's has it,
+ * and what is in it at a swap (gl_window_shown) is the layer's frame.
  */
 #define GL_LAYERS 8
 static struct {
     mg_lock lock;
-    bool refuse, used;
+    bool refuse, windows, used;
     struct {
         i32 x, y, w, h;
         int flags;                     /* gl_place's MEGLER_GL_* */
@@ -398,6 +400,8 @@ static struct {
     u8 *views, *out;                   /* B, G, R, A premultiplied, rows top first */
     int vw, vh;
     volatile i32 frames, places, composed;
+    volatile i32 made, gone, wrong;    /* windows given, given up, and calls about one that is not there */
+    void *window[32];
     volatile i32 unlocked;             /* frames refused because the core held the surface's keyed mutex */
     /* The next frames handed over while another thread makes a call of OpenGL ES (turn_probe): asked for, made, gone on. */
     volatile i32 probe_turns, probes, probes_free;
@@ -539,6 +543,65 @@ static MEGLER_CB bool gl_frame(void *user, int layer, void *share_handle, int wi
     mg_lock_release(&GL.lock);
     mg_atomic_add(&GL.frames, 1);
     return true;
+}
+
+/* megler_gfx_host.gl_window, gl_window_shown and gl_window_gone ("windows"): a window is a number of bytes the stand-in's EGL knows the size of. */
+static MEGLER_CB void *gl_window(void *user, int layer, int width, int height, int red, int alpha)
+{
+    void *w = NULL;
+    int i;
+    (void)user;
+    if (layer < 0 || layer >= GL_LAYERS || width <= 0 || height <= 0 || red < 5 || alpha < 0) return NULL;
+    mg_lock_acquire(&GL.lock);
+    for (i = 0; i < 32 && GL.window[i]; i++) {}
+    if (i < 32) GL.window[i] = w = mg_alloc(16);
+    mg_lock_release(&GL.lock);
+    if (!w) return NULL;
+    mg_gl_standin_window_size(w, width, height);
+    mg_atomic_add(&GL.made, 1);
+    return w;
+}
+static int gl_window_at(const void *window)
+{
+    int i;
+    for (i = 0; i < 32 && GL.window[i] != window; i++) {}
+    return window ? i : 32;
+}
+static MEGLER_CB void gl_window_shown(void *user, int layer, void *window)
+{
+    const u8 *rgba;
+    int w, h;
+    (void)user;
+    mg_lock_acquire(&GL.lock);
+    if (layer < 0 || layer >= GL_LAYERS || gl_window_at(window) == 32 || !mg_gl_standin_window_pixels(window, &rgba, &w, &h)) {
+        mg_atomic_add(&GL.wrong, 1);
+    } else {
+        GL.used = true;
+        if (GL.layers[layer].fw != w || GL.layers[layer].fh != h) {
+            free(GL.layers[layer].frame);
+            GL.layers[layer].frame = (u8 *)mg_alloc((size_t)w * (size_t)h * 4);
+            GL.layers[layer].fw = w;
+            GL.layers[layer].fh = h;
+        }
+        memcpy(GL.layers[layer].frame, rgba, (size_t)w * (size_t)h * 4);
+        if (GL.layers[layer].w > 0) gl_compose();
+        mg_atomic_add(&GL.frames, 1);
+    }
+    mg_lock_release(&GL.lock);
+}
+static MEGLER_CB void gl_window_gone(void *user, void *window)
+{
+    int i;
+    (void)user;
+    mg_lock_acquire(&GL.lock);
+    i = gl_window_at(window);
+    if (i == 32) mg_atomic_add(&GL.wrong, 1);
+    else {
+        free(window);
+        GL.window[i] = NULL;
+        mg_atomic_add(&GL.gone, 1);
+    }
+    mg_lock_release(&GL.lock);
 }
 
 static MEGLER_CB void gl_place(void *user, int layer, int x, int y, int width, int height, int flags)
@@ -2759,6 +2822,12 @@ static bool start(const char *apk, const char *android_root)
     cfg.gfx.present = present_canvas;
     cfg.gfx.gl_frame = gl_frame;
     cfg.gfx.gl_place = gl_place;
+    if (GL.windows) {
+        cfg.gfx.gl_frame = NULL;
+        cfg.gfx.gl_window = gl_window;
+        cfg.gfx.gl_window_shown = gl_window_shown;
+        cfg.gfx.gl_window_gone = gl_window_gone;
+    }
     /* With ANGLE itself (MG_JAVA_ANGLE), pictures kept on the graphics processor, as a phone's shell keeps them. */
     if (AT.on) {
         cfg.gfx.texture_frame = angle_texture_frame;
@@ -8800,7 +8869,11 @@ static int run_gl(void)
     say("  the window composed by %s: %d frames handed to the shell, %d places told, %d pictures composed there", GL.refuse ? "the core" : "the shell",
         (int)GL.frames, (int)GL.places, (int)GL.composed);
     if (GL.refuse) CHECK(find_line("java: the shell did not take an OpenGL ES frame", 0) >= 0 && GL.composed == 0);
-    else CHECK(find_line("java: the app draws with EGL on a view: from now on its window is composed by the shell", 0) >= 0 && GL.frames > 0 && GL.places > 0 && GL.composed > 0);
+    else if (GL.windows) {
+        say("  each surface on a window of the shell's: %d given, %d given up, %d calls about one that is not there", (int)GL.made, (int)GL.gone, (int)GL.wrong);
+        CHECK(find_line("java: the app draws with EGL on a view: its frames go into a window of their own", 0) >= 0 && GL.frames > 0 && GL.places > 0 && GL.composed > 0);
+        CHECK(GL.made >= 2 && GL.gone < GL.made && GL.wrong == 0);
+    } else CHECK(find_line("java: the app draws with EGL on a view: from now on its window is composed by the shell", 0) >= 0 && GL.frames > 0 && GL.places > 0 && GL.composed > 0);
     /* The views over the frames: the GL view's blue, the action bar's shadow on its first rows, the triangle's yellow at its centroid, the label over it, the
        EGL10 view's green. */
     CHECK(pixel(gl[0] + 4, gl[1] + 8) == 0x0080FF && (pixel(gl[0] + 4, gl[1]) & 0xFF00) < 0x7800);
@@ -8876,8 +8949,13 @@ static int run_gl(void)
         mg_gl_standin_refuse_surfaces(1, sw, sh);
         megler_set_paused(false);
         expect_resumed("I/GlTest: onResume 4", at, &said);
-        expect_line("egl: eglCreatePbufferSurface was refused (EGL error 0x3003)", &at, 30);
-        expect_line("egl: as it was refused, the Direct3D device is not known; memory: ", &at, 30);
+        if (GL.windows) {
+            expect_line("java: no ", &at, 30);
+            CHECK(strstr(line_at(at), " surface on a window of the shell's (EGL error 0x3003)") != NULL && !strstr(line_at(at), "read back"));
+        } else {
+            expect_line("egl: eglCreatePbufferSurface was refused (EGL error 0x3003)", &at, 30);
+            expect_line("egl: as it was refused, the Direct3D device is not known; memory: ", &at, 30);
+        }
         expect_line("java: GLThread 1 has no surface to draw on beside what its context holds: the context is lost", &at, 30);
         expect_line("I/GlTest: created 3 thread=GLThread ", &at, 60);
         CHECK(strstr(line_at(at), "current=true version=2") != NULL);
@@ -11480,6 +11558,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     mg_camera_standin_refuse(g_camera_app && g_script_count && !strcmp(g_script[0], "denied"));
     /* The shell does not compose the window ("readback"): the core reads the GL frames back and composes it, as before. */
     GL.refuse = g_script_count && !strcmp(g_script[0], "readback");
+    GL.windows = g_script_count && !strcmp(g_script[0], "windows");
     /* natives runs with the flag trace-surfaces on (a file in the data folder's flags, as on the phone): natives_windows checks what it says. */
     if (!strcmp(which, "natives")) {
         char *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/flags/trace-surfaces", megler_data_dir());

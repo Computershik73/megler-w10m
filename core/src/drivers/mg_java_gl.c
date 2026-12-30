@@ -731,7 +731,7 @@ static void layer_attach(struct layer *l);
 static void layer_detach(struct layer *l);
 static void layer_unused(struct layer *l);
 
-static EGLSurface own_window(struct layer *l, EGLConfig config, int width, int height, void **window);
+static EGLSurface own_window(struct layer *l, EGLConfig config, int width, int height, void **window, bool *refused);
 static void own_window_gone(void *window);
 
 /* A pbuffer made with the first of `configs` EGL makes one with (the one configuration of the app's Java, or native code's), or a surface on a window of the shell's (own_window). */
@@ -741,12 +741,13 @@ static gl_surf *surf_new_with(int width, int height, struct layer *l, void *cons
     gl_surf *s;
     EGLSurface h = NULL;
     void *window = NULL;
+    bool refused = false;
     int i;
     if (!egl_ready()) return NULL;
     attribs[1] = width > 0 ? width : 1;
     attribs[3] = height > 0 ? height : 1;
-    for (i = 0; i < count && !h; i++) h = own_window(l, configs[i], attribs[1], attribs[3], &window);
-    if (!h)
+    for (i = 0; i < count && !h; i++) h = own_window(l, configs[i], attribs[1], attribs[3], &window, &refused);
+    if (!h && !refused)
         for (i = 0; i < count && !h; i++) h = E.create_pbuffer(E.display, configs[i], attribs);
     if (!h) {
         mg_warn("java: no %dx%d surface could be made (EGL error 0x%x)", (int)attribs[1], (int)attribs[3], (unsigned)E.get_error());
@@ -871,13 +872,14 @@ const megler_gfx_host *mg_java_gl_shell(void) { return g_shell; }
  * draws into what is put on the screen, under the views, and no frame is read back and composed with them in memory -- which on
  * BlackBerry 10, whose EGL shares no surface's texture, took Chrome 220 to 500 ms a frame on a Leap and 90 to 640 on a user's
  * Passport, and had every view of its window drawn by the processor from then on. NULL: a pbuffer, as elsewhere: no such shell, a
- * configuration that makes no windows, the driver refused one before, or the window is composed here already. The flag
- * no-gl-window leaves them out.
+ * configuration that makes no windows, the driver refused the first of all, or the window is composed here already. `refused`:
+ * the driver makes such surfaces and not this one (memory): a pbuffer is no help then, the window being the system's to put
+ * together, and whoever asked is told, as on Android. The flag no-gl-window leaves them out.
  */
 static volatile i32 g_own_windows;     /* 0: none asked for yet; 1: they are made; -1: they are not to be had */
 static int layer_index(const struct layer *l);
 
-static EGLSurface own_window(struct layer *l, EGLConfig config, int width, int height, void **window)
+static EGLSurface own_window(struct layer *l, EGLConfig config, int width, int height, void **window, bool *refused)
 {
     const megler_gfx_host *sh = g_shell;
     EGLint can = 0, red = 8, alpha = 8;
@@ -896,10 +898,11 @@ static EGLSurface own_window(struct layer *l, EGLConfig config, int width, int h
     if (!win) return NULL;
     h = E.create_window(E.display, config, win, NULL);
     if (!h) {
-        mg_warn("java: no %dx%d surface on a window of the shell's (EGL error 0x%x): OpenGL's frames are read back and composed with the views", width, height,
-                (unsigned)E.get_error());
+        mg_warn("java: no %dx%d surface on a window of the shell's (EGL error 0x%x)%s", width, height, (unsigned)E.get_error(),
+                g_own_windows > 0 ? "" : ": OpenGL's frames are read back and composed with the views");
         sh->gl_window_gone(sh->user, win);
-        g_own_windows = -1;
+        if (g_own_windows > 0) *refused = true;
+        else g_own_windows = -1;
         return NULL;
     }
     g_own_windows = 1;
@@ -2392,12 +2395,13 @@ N(EN_resizeSurface)
     EGLint attribs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
     EGLSurface fresh;
     void *window = NULL;
+    bool refused = false;
     c->ret.z = false;
     if (!s || !x || !egl_ready() || c->args[2].i <= 0 || c->args[3].i <= 0) return;
     attribs[1] = c->args[2].i;
     attribs[3] = c->args[3].i;
-    fresh = s->window ? own_window(s->layer, s->config, attribs[1], attribs[3], &window) : NULL;
-    if (!fresh) fresh = E.create_pbuffer(E.display, s->config, attribs);
+    fresh = s->window ? own_window(s->layer, s->config, attribs[1], attribs[3], &window, &refused) : NULL;
+    if (!fresh && !refused) fresh = E.create_pbuffer(E.display, s->config, attribs);
     if (!fresh) {
         mg_warn("java: a window surface could not be made %dx%d (EGL error 0x%x): it stays %dx%d", (int)attribs[1], (int)attribs[3],
                 (unsigned)E.get_error(), s->width, s->height);

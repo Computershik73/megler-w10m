@@ -1666,19 +1666,41 @@ static MG_GLAPI unsigned e_GetConfigs(void *d, void **configs, int size, int *nu
 static MG_GLAPI void *e_GetCurrentSurface(int which) { (void)which; return t_surf; }
 static MG_GLAPI void *e_GetCurrentDisplay(void) { return t_ctx ? (void *)(mg_addr)0xD15 : NULL; }
 /* A window surface is a surface of the window's size where the window says one, 1 x 1 otherwise: nothing shows it. */
-static const void *g_sized_window;
-static int g_sized_w, g_sized_h;
+static struct { const void *window; int w, h; void *surface; } g_sized[16];
+static int g_sized_next;
 void mg_gl_standin_window_size(const void *window, int w, int h)
 {
-    g_sized_window = window;
-    g_sized_w = w;
-    g_sized_h = h;
+    int i;
+    mg_lock_acquire(&g_lock);
+    for (i = 0; i < 16 && g_sized[i].window != window; i++) {}
+    if (i == 16) i = g_sized_next++ % 16;
+    g_sized[i].window = window;
+    g_sized[i].w = w;
+    g_sized[i].h = h;
+    g_sized[i].surface = NULL;
+    mg_lock_release(&g_lock);
 }
 static MG_GLAPI void *e_CreateWindowSurface(void *d, void *c, void *window, const int *attribs)
 {
-    /* (A window says its size itself: the one a test told of.) */
-    const int size[] = { 0x3057, g_sized_w, 0x3056, g_sized_h, 0x3038 };
-    return e_CreatePbuffer(d, c, window && window == g_sized_window ? size : attribs);
+    /* (A window says its size itself: those a test told of.) */
+    int i, size[] = { 0x3057, 0, 0x3056, 0, 0x3038 };
+    void *s;
+    mg_lock_acquire(&g_lock);
+    for (i = 0; i < 16 && (!window || g_sized[i].window != window); i++) {}
+    if (i < 16) size[1] = g_sized[i].w, size[3] = g_sized[i].h;
+    mg_lock_release(&g_lock);
+    s = e_CreatePbuffer(d, c, i < 16 ? size : attribs);
+    /* (No texture that is shared, so no keyed mutex: what is drawn is in it.) */
+    if (s) ((sb_surface *)s)->km = 1;
+    if (i < 16) g_sized[i].surface = s;
+    return s;
+}
+bool mg_gl_standin_window_pixels(const void *window, const u8 **rgba, int *width, int *height)
+{
+    int i;
+    for (i = 0; i < 16; i++)
+        if (window && g_sized[i].window == window && g_sized[i].surface) return mg_gl_standin_shared(g_sized[i].surface, rgba, width, height);
+    return false;
 }
 static MG_GLAPI unsigned e_SurfaceThing(void *d, void *s, int a) { (void)d; (void)s; (void)a; return 1; }
 static MG_GLAPI unsigned e_SurfaceAttrib(void *d, void *s, int a, int v) { (void)d; (void)s; (void)a; (void)v; return 1; }

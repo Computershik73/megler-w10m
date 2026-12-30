@@ -798,6 +798,13 @@ if [ "$MODE" = arm ]; then
         step "rm -rf $WB/java-data-gl-readback"
         java_run gl gl-readback "'$WROOT/build/java-pictures-readback'" 0 480x800@160 readback
       fi
+      # And with a shell that gives each surface a window of its own (gl_window), as BlackBerry 10's does.
+      if [ -f "$ROOT/build/guest/java/gl.apk" ]; then
+        job gl-windows "gl java" "the GL app, each of its surfaces on a window of the shell's"
+        note "the Java test app gl again, each of its surfaces on a window of the shell's"
+        step "rm -rf $WB/java-data-gl-windows"
+        java_run gl gl-windows "'$WROOT/build/java-pictures-windows'" 0 480x800@160 windows
+      fi
       # And natives likewise: the EGL surfaces its native code makes on a SurfaceView, in a context of its own, read back.
       if [ -f "$ROOT/build/guest/java/natives.apk" ]; then
         job natives-readback "natives java" "the natives app, the window composed by the core"
