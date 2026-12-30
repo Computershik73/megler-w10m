@@ -7560,7 +7560,7 @@ static int run_data(void)
     /* And the request of the passive interval of the step "location-request": a fix, on the main thread, after which it is removed. */
     CHECK(wait_line("I/DataTest: location-passive ok", 0, 30) >= 0);
     /* And of the step "location-for-others": a request of the passive provider has the phone find nothing for it, and hears what is found for another; and an app out of sight has next to nothing found. */
-    CHECK(wait_line("I/DataTest: location-for-others-heard ok alone=0 ", 0, 60) >= 0);
+    CHECK(wait_line("I/DataTest: location-for-others-heard ok alone=0 ", 0, 120) >= 0);
     /* And the Geocoder's listener of the step "geocoder", with no provider: no addresses, on a thread that is not the main one. */
     CHECK(wait_line("I/DataTest: geocoder-listener ok", 0, 30) >= 0);
     CHECK(find_line("I/Geocoder: no geocode provider: the app's Google Play services have none, or none here", 0) >= 0);

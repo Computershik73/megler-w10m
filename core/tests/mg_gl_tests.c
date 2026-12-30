@@ -4583,8 +4583,9 @@ static void test_android9_functor(void)
     CHECK(mg_java_webview_draw_functor((i32)id, 0, 0, 100, 50, true) == -1 && FG.over == 6);
     fg_native("process", id);
     CHECK(!strcmp(FG.order, "sdpsdsdp") && FG.over == 8 && mg_time_monotonic_ns() - t0 >= 3ull * WAIT_MS * 1000000ull);
-    /* Its end: nothing is called from then on, and it cannot be drawn. */
+    /* Its end: nothing is called from then on, and it cannot be drawn. (Asked with the time a frame has of its own: the render thread of a busy machine did not answer in WAIT_MS.) */
     FG.slow_ms = 0;
+    mg_java_webview_wait_ms(0);
     fg_native("nativeDestroyGLFunctor", id);
     mg_sleep_ns(100000000ull);
     CHECK(mg_java_webview_draw_functor((i32)id, 0, 0, 100, 50, true) == 0);
