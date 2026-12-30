@@ -61,6 +61,12 @@ public class ResourcesImpl {
     final HashMap<Integer, Typeface> mFontCache = new HashMap<>();
     /** Styles' bags by id, made once (Resources.meglerBag). */
     HashMap<Integer, Resources.Bag> mBags;
+    /** Values found, of mCfg (Resources.meglerValue). */
+    volatile Resources.Values mValues;
+    /** The XML files read last, of which APK each, and the place of the next (Resources.xmlBlock), under mXml. */
+    final XmlBlock[] mXml = new XmlBlock[8];
+    final int[] mXmlApk = new int[mXml.length];
+    int mXmlAt;
     static final ResourcesLoader[] NO_LOADERS = new ResourcesLoader[0];
     /**
      * The resources loaders added (Resources.addLoaders), in order; copied on change, read without a lock at every lookup. They
@@ -183,6 +189,8 @@ public class ResourcesImpl {
             mColorCache.clear();
             mFontCache.clear();
             mBags = null;
+            mValues = null;
+            synchronized (mXml) { java.util.Arrays.fill(mXml, null); }
         }
     }
     public void flushLayoutCache() {}
