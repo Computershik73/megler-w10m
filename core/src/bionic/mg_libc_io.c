@@ -2209,6 +2209,10 @@ typedef struct epoll_item {
     bool disarmed;                 /* reported once with EPOLLONESHOT */
 } epoll_item;
 
+/* (app_log_written) */
+#define APP_LOG_FILE "/files/Logs/whatsapp.log"
+#define APP_LOG_STEP "companion/registration/"
+
 typedef struct gobj {
     int type;
     /* Its holds: the descriptors that name it, the calls under way on it, a shared mapping's (mg_fd_hold). Changed atomically
@@ -2222,6 +2226,7 @@ typedef struct gobj {
     bool sqlite;                   /* OBJ_FILE: SQLite locks it (its lock bytes at 1 GB: db_locked), whatever its name */
     u8 flock;                      /* OBJ_FILE, OBJ_DIRFD: its lock by flock: 0 none, 1 shared, 2 exclusive (g_flock) */
     bool nameless;                 /* OBJ_FILE: its name was unlinked, or given to another file, while it was open: fstat says no links */
+    bool app_log;                  /* OBJ_FILE: a log of the app's own whose steps are said in Megler's too (app_log_written) */
     u8 *mem;
     size_t mem_size;
     u64 pos;
@@ -3156,6 +3161,10 @@ static int g_open(const char *path, int flags, int mode)
             ino_path(g, G_IN_OPEN, 0, o->type == OBJ_DIRFD);
         }
     }
+    if (o->type == OBJ_FILE && (flags & 3)) {
+        const size_t p = strlen(path), w = sizeof(APP_LOG_FILE) - 1;
+        o->app_log = p > w && !strcmp(path + p - w, APP_LOG_FILE);
+    }
     fd = fd_new(o);
     if (fd < 0) {
         /* (A named pipe's end goes as one closed: its pipe counted it.) */
@@ -4004,11 +4013,43 @@ static gssize g_read(int fd, void *buf, size_t n)
     return r;
 }
 
+/*
+ * WhatsApp says of a phone that could not be linked by its QR code that something went wrong, and nothing in Megler's log says what: its own log
+ * names every step ("companion/registration/pair-success/invalid state"), in the app's data, where a phone's user does not get at it. Those names, and
+ * nothing else of it, are said here too: a user's log of 0.1.0.86 for BlackBerry 10 has such a refusal, and another's one that was well at the third try.
+ */
+
+bool mg_app_log_step(const char *log, size_t n, size_t *at, char *out, size_t cap)
+{
+    const size_t w = sizeof(APP_LOG_STEP) - 1;
+    size_t i, k = 0;
+    for (i = *at; i + w <= n; i++) {
+        if (log[i] != 'c' || memcmp(log + i, APP_LOG_STEP, w)) continue;
+        while (i < n && k + 1 < cap && k < 100 && log[i] >= ' ' && log[i] < 127 && log[i] != '=') out[k++] = log[i++];
+        out[k] = 0;
+        while (i < n && log[i] != '\n') i++;
+        *at = i;
+        return true;
+    }
+    *at = n;
+    return false;
+}
+
+static void app_log_written(const char *log, size_t n)
+{
+    static volatile i32 said;
+    size_t at = 0;
+    char step[128];
+    while (said < 80 && mg_app_log_step(log, n, &at, step, sizeof(step)))
+        if (mg_atomic_add(&said, 1) <= 80) mg_info("the app's own log: %s", step);
+}
+
 static gssize g_write(int fd, const void *buf, size_t n)
 {
     i32 r;
     WITH_FD(fd, o, -1)
     r = obj_write(o, buf, mg_rw_count(n), false, 0);
+    if (o->app_log && r > 0) app_log_written((const char *)buf, (size_t)r);
     fd_put(o);
     return r;
 }
