@@ -112,6 +112,12 @@ static int s_read(void *cookie, char *buf, int n);
 static int s_write(void *cookie, const char *buf, int n);
 static goff s_seek(void *cookie, goff offset, int whence);
 static i64 s_seek64(void *cookie, i64 offset, int whence);
+/*
+ * One of these as a stream has it, for an app's own copy of bionic's functions to call too: the address guest code may call
+ * (mg_host_entry: on iOS one that keeps the guest's r9, which a host function may change; an own fgets held its place in the
+ * line there and wrote to address 1).
+ */
+#define ENTRY(fn) ((mg_addr)mg_host_entry((void *)(fn)))
 static int s_close(void *cookie);
 
 /* A stream as it is before anything is known of it but where it is. */
@@ -137,11 +143,11 @@ static sfile *sf_of_fd(sfile *fp, int fd, int flags)
 {
     fp->file = (i16)fd;
     fp->cookie = fp;
-    fp->read = (mg_addr)s_read;
-    fp->write = (mg_addr)s_write;
-    fp->seek = (mg_addr)s_seek;
-    fp->close = (mg_addr)s_close;
-    ((sext *)(void *)fp->ext.base)->seek64 = (mg_addr)s_seek64;
+    fp->read = ENTRY(s_read);
+    fp->write = ENTRY(s_write);
+    fp->seek = ENTRY(s_seek);
+    fp->close = ENTRY(s_close);
+    ((sext *)(void *)fp->ext.base)->seek64 = ENTRY(s_seek64);
     SF_SET(fp, flags);
     return fp;
 }
@@ -285,7 +291,7 @@ static i64 memfile_seek(void *cookie, i64 offset, int whence);
 static int memfile_close(void *cookie);
 
 /* (This layer's are called as they are; the app's, or a copy of bionic's in a library of its own, as the guest's code they are.) */
-#define IS(fn, mine) ((fn) == (mg_addr)(mine))
+#define IS(fn, mine) ((mg_addr)mg_host_entry_target((void *)(fn)) == (mg_addr)(mine))
 static int call_read(sfile *fp, void *buf, int n)
 {
     if (IS(fp->read, s_read)) return s_read(fp->cookie, (char *)buf, n);
@@ -987,8 +993,8 @@ static void *memstream_new(char **ptr, size_t *size, bool wide)
     }
     *ptr = m->mem;
     *size = 0;
-    fp = of_functions(m, 0, (mg_addr)mem_write, (mg_addr)cookie_free);
-    EXT(fp)->seek64 = (mg_addr)mem_seek;
+    fp = of_functions(m, 0, ENTRY(mem_write), ENTRY(cookie_free));
+    EXT(fp)->seek64 = ENTRY(mem_seek);
     /* (Not buffered: `*ptr` and `*size` are right after each call, not after fflush and fclose alone.) */
     SF_SET(fp, S_WR | S_NBF);
     return fp;
@@ -1073,8 +1079,8 @@ static void *g_fmemopen(void *buf, size_t size, const char *mode)
         const u8 *end = (const u8 *)memchr(buf, 0, size);
         m->pos = m->len = end ? (size_t)(end - m->mem) : size;
     }
-    fp = of_functions(m, flags & (S_RD | S_RW) ? (mg_addr)memfile_read : 0, flags & (S_WR | S_RW) ? (mg_addr)memfile_write : 0, (mg_addr)memfile_close);
-    EXT(fp)->seek64 = (mg_addr)memfile_seek;
+    fp = of_functions(m, flags & (S_RD | S_RW) ? ENTRY(memfile_read) : 0, flags & (S_WR | S_RW) ? ENTRY(memfile_write) : 0, ENTRY(memfile_close));
+    EXT(fp)->seek64 = ENTRY(memfile_seek);
     if (flags != S_RD) SF_SET(fp, flags | S_NBF);          /* (what is written is in the memory at once) */
     return fp;
 }
