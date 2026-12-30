@@ -10342,6 +10342,9 @@ static int run_gms_host(void)
     CHECK(find_line("within 10.0,20.0,30.0,40.0, at most 1", 0) >= 0);
     CHECK(wait_line("I/GmsHostTest: geocoder listener: 1 address(es) [Red Square | Moscow, 109012 | Moscow RU 55.7539,37.6208 ru_RU] off the main thread true", 0, 60) >= 0);
     CHECK(wait_line("I/GmsHostTest: geocoder listener of an error: no place south of the equator", 0, 60) >= 0);
+    /* (What a listener throws ends in the log, as at a one-way call of a binder's on Android: Opera Mini's onError throws the IOException, and ended the app.) */
+    CHECK(wait_line("I/GmsHostTest: geocoder listener that throws: told of an error 1 time(s), of addresses 1 time(s)", 0, 60) >= 0);
+    CHECK(find_line("*** Uncaught remote exception!  (Exceptions are not yet supported across processes.)", 0) >= 0);
     CHECK(find_line("I/Geocoder: Google Play services' geocode provider answers the app's geocoding", 0) >= 0);
     CHECK(find_line("geocoder FAILED", 0) < 0 && find_line("geocoder on the main thread FAILED", 0) < 0 && find_line("geocoder listener FAILED", 0) < 0 &&
           find_line("of an error FAILED", 0) < 0);

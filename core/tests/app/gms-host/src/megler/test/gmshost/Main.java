@@ -259,6 +259,9 @@ public class Main extends Activity {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void unsaid(Throwable t) throws T { throw (T) t; }
+
     /*
      * Android's Geocoder, on a thread of the app's own: there is a provider (their stand-in's); a place at a point, one of a
      * name, the error of a name it has no place for (an IOException), and Android 13's listener forms, answered on a thread
@@ -298,6 +301,26 @@ public class Main extends Activity {
                     Log.i("GmsHostTest", "geocoder listener of an error: " + error);
                 }
             });
+            // Listeners that throw, as Opera Mini's onError does, the IOException without a word of it (Kotlin): each is told once, and the app goes on.
+            final java.util.concurrent.atomic.AtomicInteger errors = new java.util.concurrent.atomic.AtomicInteger(), found = new java.util.concurrent.atomic.AtomicInteger();
+            Geocoder.GeocodeListener throwing = new Geocoder.GeocodeListener() {
+                @Override
+                public void onGeocode(List<Address> addresses) {
+                    found.incrementAndGet();
+                    throw new IllegalStateException("the listener's own");
+                }
+
+                @Override
+                public void onError(String error) {
+                    errors.incrementAndGet();
+                    Main.<RuntimeException>unsaid(new IOException(error));
+                }
+            };
+            g.getFromLocation(-33.8568, 151.2153, 1, throwing);
+            g.getFromLocation(55.7539, 37.6208, 1, throwing);
+            for (int i = 0; i < 100 && (errors.get() == 0 || found.get() == 0); i++) Thread.sleep(100);
+            Thread.sleep(500);
+            Log.i("GmsHostTest", "geocoder listener that throws: told of an error " + errors + " time(s), of addresses " + found + " time(s)");
         } catch (Throwable t) {
             Log.i("GmsHostTest", "geocoder FAILED " + t);
         }
