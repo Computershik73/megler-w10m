@@ -336,6 +336,35 @@ asks the provider for its own: the app stood ten seconds at every start
 (0.1.0.690). On Android the provider is their process's and answers whatever
 the app's main thread does.
 
+## Their work and the app's main thread
+
+On a phone Google Play services are a process of their own. Here their services
+are made and bound on the main thread of the app that hosts them
+(`MicroG.create`), and their receivers told there; `megler.Later` keeps that out
+of the app's way:
+
+- Nothing of it comes before the app's first frame -- one that was drawn, or that
+  the app holds back itself --, unless the main thread has nothing else to do; it
+  waits a second at the most. The flag `no-later` leaves this out.
+- Their Application, a second and more of flags and module configuration on a
+  phone, is made on a thread of theirs (`megler-gms-main`, `MicroG.prepare`)
+  before the first of that work comes onto the main thread, also where an app asks
+  for the first thing of theirs only once it is used. In Chrome on an HP Elite x3
+  the first of their services was bound 1.7 s after the frame that Chrome holds
+  back, and its first picture came after that (0.1.0.1046). The flag
+  `no-gms-prepare`: the main thread makes it, as before.
+- The answer to a binding is given on that thread where the main thread stands in
+  a wait of its own with such answers behind it (`Later.look`): first those whose
+  askers wait for them, after a quarter of a second, then all. Google Maps, signed
+  in to Google, has a thread that waits for their GetToken service and a main
+  thread that waits for that thread, and stood white at its start. A connection
+  that will be told on the main thread alone is told there after all. The flag
+  `no-answers-elsewhere`: as before.
+
+The log says what each took: "their application created on ...", "bound ..., in N
+ms on ...". The test app `gms-host` has two runs for it, `busy` and `after`: their
+stand-in's Application takes two seconds to attach.
+
 ## Google's own Play services: their process, and their module scans
 
 Google's own Play services (not microG) run in the app that hosts them, and

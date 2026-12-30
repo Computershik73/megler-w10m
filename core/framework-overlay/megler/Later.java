@@ -12,7 +12,8 @@
  *
  * But GmsCore's Application is made before that, where it is not there yet, on a thread of theirs (MicroG.prepare): its flags, its module configuration and what its onCreate waits for are a second and more, and the main
  * thread stood for it right after the app's first frame, or waited for whichever thread was at it. In a BlackBerry Passport's logs of sixty apps the first of their services was bound 1.1 to 5.5 s after the first frame, in
- * ChatGPT, Patreon and Discord 2.5 to 4.9, and what the user touched meanwhile was heard after it.
+ * ChatGPT, Patreon and Discord 2.5 to 4.9, and what the user touched meanwhile was heard after it. And so it is where an app asks for the first thing of theirs only once it is used, long after that frame (past): the main
+ * thread made their Application then, and stood for it in the middle of what the user was doing.
  *
  * Not for what somebody waits for on the spot (MicroG.bindAsSystemNow, the attaching for a provider). The flag no-later leaves it out.
  *
@@ -34,20 +35,25 @@ final class Later {
     private Later() {}
     /** The longest it waits for the first frame, from the first of it asked for. */
     private static final int MOST_MS = 1000;
-    /* What waits; null once the first frame is past, or there is no waiting for it any more. sPreparing: it is past, and their Application is being attached. */
+    /* What waits; null once the first frame is past, or there is no waiting for it any more. sPreparing: it is past, and their Application is being made; sPrepared: that was gone about, whatever came of it. */
     private static ArrayList<Runnable> sWaiting = new ArrayList<>();
     private static boolean sPreparing;
+    private static volatile boolean sPrepared;
     private static long sSince;
 
     static void onMain(Runnable r) {
         final Handler main = new Handler(Looper.getMainLooper());
+        final boolean waits;
         synchronized (Later.class) {
             if (sWaiting != null && Native.flag("no-later")) sWaiting = null;
-            if (sWaiting == null) { main.post(r); return; }
-            sWaiting.add(r);
-            if (sPreparing || sWaiting.size() > 1) return;
-            sSince = SystemClock.uptimeMillis();
+            waits = sWaiting != null;
+            if (waits) {
+                sWaiting.add(r);
+                if (sPreparing || sWaiting.size() > 1) return;
+                sSince = SystemClock.uptimeMillis();
+            }
         }
+        if (!waits) { past(main, r); return; }
         main.postDelayed(() -> go("a second has passed"), MOST_MS);
         main.post(() -> Looper.myQueue().addIdleHandler(() -> {
             synchronized (Later.class) { if (sWaiting == null) return false; }
@@ -55,6 +61,25 @@ final class Later {
             go("the main thread has nothing else to do");
             return false;
         }));
+    }
+    /* After the first frame: at once; but the first thing of theirs that is asked for after their Application is made, on that thread of theirs, and what is asked for meanwhile after it. */
+    private static void past(Handler main, Runnable r) {
+        // (Asked outside the lock: whether they run elsewhere is settled under MicroG's own.)
+        final boolean now = sPrepared || MicroG.prepared() || Native.flag("no-later") || Native.flag("no-gms-prepare");
+        synchronized (Later.class) {
+            if (sWaiting != null) { sWaiting.add(r); return; }
+            if (now) { main.post(r); return; }
+            sWaiting = new ArrayList<>();
+            sWaiting.add(r);
+            sPreparing = true;
+        }
+        prepare();
+    }
+    private static void prepare() {
+        theirs().post(() -> {
+            try { MicroG.prepare(); }
+            finally { sPrepared = true; letOn(); }
+        });
     }
     /** The app's main thread has been through a frame of its windows (ViewRoot.doFrame, the first time). */
     static void framePassed() { go("the app's first frame is past"); }
@@ -69,17 +94,16 @@ final class Later {
         }
         android.util.Log.i("Megler", "Google Play services: " + n + " things of theirs on the main thread waited " + (SystemClock.uptimeMillis() - sSince) + " ms: " + why);
         if (MicroG.prepared() || Native.flag("no-gms-prepare")) letOn();
-        else theirs().post(() -> { try { MicroG.prepare(); } finally { letOn(); } });
+        else prepare();
     }
     private static void letOn() {
-        final ArrayList<Runnable> list;
+        final Handler main = new Handler(Looper.getMainLooper());
         synchronized (Later.class) {
-            list = sWaiting;
+            // (Posted under the lock: what is asked for from here on comes after them.)
+            if (sWaiting != null) for (Runnable r : sWaiting) main.post(r);
             sWaiting = null;
             sPreparing = false;
         }
-        final Handler main = new Handler(Looper.getMainLooper());
-        for (Runnable r : list) main.post(r);
     }
     /* The thread that plays the part of their process's main one: made at the first need, and again should it have ended. */
     private static Handler sTheirs;

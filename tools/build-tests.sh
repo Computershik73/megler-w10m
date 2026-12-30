@@ -661,14 +661,18 @@ if [ "$MODE" = arm ]; then
       if [ -f "$ROOT/build/guest/java/gms-own.apks" ] && [ -f "$ROOT/build/guest/java/gms-host.apk" ]; then
         job gms-host "gms-own java" "Google's own Play services hosted"
         # And `messages` and `boot`, each ending there too: their boot work put off till the app is quiet, and done or left out.
-        for answer in allow deny busy messages boot; do
+        # And `after`: the first thing of theirs asked for when the app is long on the screen, while its main thread goes on.
+        for answer in allow deny busy after messages boot; do
           # (The second run asks their provider while the main thread stands on a latch, the first while it waits for a monitor,
           # the third -- which ends there -- while it is busy: their Application is attached once a run, so one run cannot show
           # two of them. Main.askWhileMainStands, Main.askWhileMainBusy.)
           stands=; [ "$answer" = deny ] && stands="MG_TEST_GMS_MAIN_STANDS=1 "
           [ "$answer" = busy ] && stands="MG_TEST_GMS_MAIN_BUSY=1 "
+          [ "$answer" = after ] && stands="MG_TEST_GMS_AFTER=1 "
           if [ "$answer" = busy ]; then
             note "the Java test app gms-host (build/guest/java/gms-host.apk), hosting the stand-in for Google's own Play services (gms-own.apks): their provider asked while the main thread is busy"
+          elif [ "$answer" = after ]; then
+            note "the Java test app gms-host (build/guest/java/gms-host.apk), hosting the stand-in for Google's own Play services (gms-own.apks): a service of theirs asked for after the app's first frame"
           elif [ "$answer" = messages ] || [ "$answer" = boot ]; then
             note "the Java test app gms-host (build/guest/java/gms-host.apk), hosting the stand-in for Google's own Play services (gms-own.apks): what is done of Android's boot in an app ($answer)"
           else

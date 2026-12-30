@@ -68,6 +68,7 @@ public class Main extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (System.getenv("MG_TEST_GMS_AFTER") != null) { useAfter(); return; }
         /* (One of the three: their Application is attached once, and each is about a provider asked before it is.) */
         if (System.getenv("MG_TEST_GMS_MAIN_STANDS") != null) askWhileMainStands();
         else if (System.getenv("MG_TEST_GMS_MAIN_BUSY") != null) askWhileMainBusy();
@@ -96,6 +97,49 @@ public class Main extends Activity {
             + getApplicationContext().getSystemService("credential"));
         askUnderLock();
         nativeAssets();
+    }
+
+    /*
+     * Nothing of theirs asked for until the app has been on the screen for a second, and then a service bound, as an app does that uses them for what its user taps. Their Application takes two seconds to attach (App): the main
+     * thread is to go on meanwhile, which a tick every 20 ms tells -- it made their Application itself, and stood for it --, and to be told of the binding after. (Run with MG_TEST_GMS_AFTER set, and nothing else of this app's.)
+     */
+    private void useAfter() {
+        final TextView text = new TextView(this);
+        text.setText("Nothing of Google Play services' yet");
+        setContentView(text);
+        final android.os.Handler main = new android.os.Handler();
+        final long[] last = new long[1];
+        final long[] longest = new long[1];
+        final Runnable tick = new Runnable() {
+            @Override
+            public void run() {
+                final long now = android.os.SystemClock.uptimeMillis();
+                longest[0] = Math.max(longest[0], now - last[0]);
+                last[0] = now;
+                main.postDelayed(this, 20);
+            }
+        };
+        main.postDelayed(() -> {
+            last[0] = android.os.SystemClock.uptimeMillis();
+            final long asked = last[0];
+            main.post(tick);
+            final boolean bound = getApplicationContext().bindService(
+                new Intent("com.google.android.location.internal.GoogleLocationManagerService.START").setPackage("com.google.android.gms"),
+                new ServiceConnection() {
+                    @Override
+                    public void onServiceConnected(ComponentName name, IBinder binder) {
+                        final long now = android.os.SystemClock.uptimeMillis();
+                        main.removeCallbacks(tick);
+                        Log.i("GmsHostTest", "a service bound after the first frame: " + bound(binder) + " after " + (now - asked) + " ms, the main thread stood " + Math.max(longest[0], now - last[0]) + " ms at the most");
+                    }
+
+                    private String bound(IBinder binder) { return (binder != null) + (Looper.myLooper() == Looper.getMainLooper() ? " on the main thread" : " on another"); }
+
+                    @Override
+                    public void onServiceDisconnected(ComponentName name) {}
+                }, Context.BIND_AUTO_CREATE);
+            Log.i("GmsHostTest", "asked for after the first frame: " + bound);
+        }, 1500);
     }
 
     /*

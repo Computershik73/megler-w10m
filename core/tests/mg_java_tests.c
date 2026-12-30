@@ -2872,6 +2872,9 @@ static bool start(const char *apk, const char *android_root)
     /* MG_TEST_GMS_MAIN_BUSY=1: and while its main thread computes for four seconds (run_gms_host). */
     if (getenv("MG_TEST_GMS_MAIN_BUSY") && mg_bionic_find("setenv"))
         ((int (*)(const char *, const char *, int))mg_bionic_find("setenv"))("MG_TEST_GMS_MAIN_BUSY", "1", 1);
+    /* MG_TEST_GMS_AFTER=1: and for the first time once the app has been on the screen for a while (run_gms_host). */
+    if (getenv("MG_TEST_GMS_AFTER") && mg_bionic_find("setenv"))
+        ((int (*)(const char *, const char *, int))mg_bionic_find("setenv"))("MG_TEST_GMS_AFTER", "1", 1);
     if (getenv("MG_MICROG_DROIDGUARD_TEST") && mg_bionic_find("setenv"))
         ((int (*)(const char *, const char *, int))mg_bionic_find("setenv"))("MG_MICROG_DROIDGUARD_TEST", "1", 1);
     if (getenv("MG_MICROG_DROIDGUARD_HANDLE_TEST") && mg_bionic_find("setenv"))
@@ -10482,6 +10485,23 @@ static int run_gms_host(void)
         CHECK(find_line("I/GmsHostTest: a binding asked for on a thread that waits was told on megler-gms-main", 0) >= 0);
         CHECK(find_line("I/Megler: Google Play services: the main thread stands in a wait with 2 answer(s) of theirs behind it: given on a thread of theirs, the first to \"gms-host-main-busy\"", 0) >= 0);
         CHECK(wait_line("I/GmsHostTest: the connection for the main thread alone was told there: true", 0, 120) >= 0);
+        CHECK(find_line("FATAL EXCEPTION", 0) < 0);
+        return g_failed;
+    }
+    /*
+     * Run with MG_TEST_GMS_AFTER (as "after", which ends here): the first thing of theirs is asked for when the app has been on the screen for a while (Main.useAfter). Their Application, two seconds in the making, is made on a
+     * thread of theirs, and the main thread goes on meanwhile; it is told of the binding once that is there.
+     */
+    if (getenv("MG_TEST_GMS_AFTER")) {
+        const int at = wait_line("I/GmsHostTest: a service bound after the first frame: ", 0, 600);
+        const char *stood = at >= 0 ? strstr(line_at(at), ", the main thread stood ") : NULL;
+        const char *after = at >= 0 ? strstr(line_at(at), " after ") : NULL;
+        CHECK(find_line("I/GmsHostTest: a service bound after the first frame: true on the main thread after ", 0) >= 0);
+        CHECK(stood && atol(stood + strlen(", the main thread stood ")) < 1800);
+        while (after && strstr(after + 1, " after ")) after = strstr(after + 1, " after ");
+        CHECK(after && atol(after + strlen(" after ")) >= 2000);
+        CHECK(find_line("I/MicroG: their application created on megler-gms-main: ", 0) >= 0);
+        say("  %s", at >= 0 ? line_at(at) : "a service of theirs asked for after the first frame: nothing said");
         CHECK(find_line("FATAL EXCEPTION", 0) < 0);
         return g_failed;
     }
