@@ -4994,9 +4994,14 @@ static void on_gcr_signal(int sig, void *info, void *context)
     g_gcr_handled++;
 }
 
+static int g_gcr_alt;
+static void *volatile g_gcr_stack[2];
+static void gc_stacks(int alt, void *volatile *bounds);
+
 static void *gcr_spinner(void *arg)
 {
     (void)arg;
+    gc_stacks(g_gcr_alt, g_gcr_stack);
     g_gcr_tid = gettid();
     t_gcr_spin(g_gcr_out, &g_gcr_stop, T_GCR_MARK >> 16);
     return 0;
@@ -5030,7 +5035,7 @@ static void *gcr_sender(void *arg)
 /* The spinning thread's id, or -1 to -4: the handler not set, a thread not started, the spinner not running after two seconds. */
 int t_gcr_start(void)
 {
-    t_sigaction act = T_SIGACTION(on_gcr_signal, 0, 4 | 0x10000000);
+    t_sigaction act = T_SIGACTION(on_gcr_signal, 0, 4 | 0x10000000 | (g_gcr_alt ? 0x08000000 : 0));
     long until;
     g_gcr_stop = 0;
     g_gcr_tid = g_gcr_quit = g_gcr_handled = 0;
@@ -5060,6 +5065,22 @@ long t_gcr_finish(void)
 }
 
 #if defined(__x86_64__) || defined(__i386__)
+/*
+ * The same, the handler on the thread's alternate signal stack (`alt`) or on its own, and the bounds of its own in stack[0]
+ * and stack[1]: for one that is stopped anywhere on a signal's way there and back (mg_tests.c, test_stop_anywhere).
+ */
+int t_gcr_start_on(int alt, void **stack)
+{
+    int tid;
+    g_gcr_alt = alt;
+    g_gcr_stack[0] = g_gcr_stack[1] = 0;
+    tid = t_gcr_start();
+    g_gcr_alt = 0;
+    stack[0] = g_gcr_stack[0];
+    stack[1] = g_gcr_stack[1];
+    return tid;
+}
+
 /*
  * A thread stopped as the collector stops one while the handler of a signal it was sent waits (mg_tests.c,
  * test_stop_in_handler): what the code the signal interrupted held in a register alone is held by nothing else meanwhile,
@@ -5103,16 +5124,28 @@ static void on_gcw_wait(int sig, void *info, void *context)
 
 static void on_gcw_go(int sig, void *info, void *context) { (void)sig; (void)info; (void)context; }
 
-static void *gcw_spinner(void *arg)
+/* The calling thread's own stack; and, with `alt`, an alternate one for its signals from now on. (One such thread at a time.) */
+typedef struct { void *sp; int flags; t_word size; } t_gc_altstack;
+int gc_sigaltstack(const t_gc_altstack *set, t_gc_altstack *old) __asm__("sigaltstack");
+
+static void gc_stacks(int alt, void *volatile *bounds)
 {
+    static char altstack[65536] __attribute__((aligned(16)));
+    t_gc_altstack s = { altstack, 0, sizeof(altstack) };
     pthread_attr_t a;
     void *base = 0;
     size_t size = 0;
-    (void)arg;
+    if (alt) gc_sigaltstack(&s, 0);
     if (!pthread_getattr_np(pthread_self(), &a) && !pthread_attr_getstack(&a, &base, &size) && base && size) {
-        g_gcw_stack[0] = base;
-        g_gcw_stack[1] = (char *)base + size;
+        bounds[0] = base;
+        bounds[1] = (char *)base + size;
     }
+}
+
+static void *gcw_spinner(void *arg)
+{
+    (void)arg;
+    gc_stacks(0, g_gcw_stack);
     g_gcw_tid = gettid();
     t_gcr_spin(g_gcw_out, &g_gcw_stop, T_GCW_MARK >> 16);
     return 0;
