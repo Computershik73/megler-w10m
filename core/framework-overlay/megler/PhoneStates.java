@@ -6,6 +6,8 @@ package megler;
 import android.os.Handler;
 import android.os.Looper;
 import android.telephony.PhoneStateListener;
+import android.telephony.AccessNetworkConstants;
+import android.telephony.NetworkRegistrationInfo;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyCallback;
@@ -106,12 +108,28 @@ public final class PhoneStates {
         if (on != null) on.execute(tells);
         else new Handler(Looper.getMainLooper()).post(tells);
     }
-    private static ServiceState service(TelephonyManager t) {
-        final int state = t.getSimState() == TelephonyManager.SIM_STATE_READY ? ServiceState.STATE_IN_SERVICE : ServiceState.STATE_OUT_OF_SERVICE;
+    /**
+     * The phone's service: in it with a SIM that is, with the operator, and the network registered for calls and for data. (Android's own class since after 0.1.0.1046. What was here before kept
+     * nothing it was told: "in service" without a SIM too, and no operator.)
+     */
+    public static ServiceState service(TelephonyManager t) {
         final ServiceState s = new ServiceState();
-        s.setState(state);
-        s.setVoiceRegState(state);
-        s.setDataRegState(state);
+        s.setStateOutOfService();
+        if (t.getSimState() != TelephonyManager.SIM_STATE_READY) return s;
+        s.setVoiceRegState(ServiceState.STATE_IN_SERVICE);
+        s.setDataRegState(ServiceState.STATE_IN_SERVICE);
+        final String name = t.getNetworkOperatorName(), plmn = t.getNetworkOperator();
+        s.setOperatorName(name, name, plmn);
+        for (int domain : new int[] { NetworkRegistrationInfo.DOMAIN_CS, NetworkRegistrationInfo.DOMAIN_PS }) {
+            final boolean calls = domain == NetworkRegistrationInfo.DOMAIN_CS;
+            s.addNetworkRegistrationInfo(new NetworkRegistrationInfo.Builder()
+                .setDomain(domain).setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN).setRegisteredPlmn(plmn)
+                .setRegistrationState(t.isNetworkRoaming() ? NetworkRegistrationInfo.REGISTRATION_STATE_ROAMING : NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setAccessNetworkTechnology(t.getNetworkType())
+                .setAvailableServices(calls ? java.util.Arrays.asList(NetworkRegistrationInfo.SERVICE_TYPE_VOICE, NetworkRegistrationInfo.SERVICE_TYPE_SMS)
+                                            : java.util.Arrays.asList(NetworkRegistrationInfo.SERVICE_TYPE_DATA))
+                .build());
+        }
         return s;
     }
 }

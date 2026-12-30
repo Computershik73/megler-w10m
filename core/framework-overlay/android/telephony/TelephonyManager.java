@@ -516,7 +516,33 @@ public class TelephonyManager {
     public static int getIntAtIndex(android.content.ContentResolver p0, java.lang.String p1, int p2) { return 0; }
     public static long getMaxNumberVerificationTimeoutMillis() { return 0L; }
     public static long getMaximumCallComposerPictureSize() { return 0L; }
-    public static java.lang.String getNetworkTypeName(int p0) { return null; }
+    /** A network type's name, as Android has them. (It said null.) */
+    public static java.lang.String getNetworkTypeName(int type) {
+        switch (type) {
+            case NETWORK_TYPE_GPRS: return "GPRS";
+            case NETWORK_TYPE_EDGE: return "EDGE";
+            case NETWORK_TYPE_UMTS: return "UMTS";
+            case NETWORK_TYPE_HSDPA: return "HSDPA";
+            case NETWORK_TYPE_HSUPA: return "HSUPA";
+            case NETWORK_TYPE_HSPA: return "HSPA";
+            case NETWORK_TYPE_CDMA: return "CDMA";
+            case NETWORK_TYPE_EVDO_0: return "CDMA - EvDo rev. 0";
+            case NETWORK_TYPE_EVDO_A: return "CDMA - EvDo rev. A";
+            case NETWORK_TYPE_EVDO_B: return "CDMA - EvDo rev. B";
+            case NETWORK_TYPE_1xRTT: return "CDMA - 1xRTT";
+            case NETWORK_TYPE_LTE: return "LTE";
+            case NETWORK_TYPE_EHRPD: return "CDMA - eHRPD";
+            case NETWORK_TYPE_IDEN: return "iDEN";
+            case NETWORK_TYPE_HSPAP: return "HSPA+";
+            case NETWORK_TYPE_GSM: return "GSM";
+            case NETWORK_TYPE_TD_SCDMA: return "TD_SCDMA";
+            case NETWORK_TYPE_IWLAN: return "IWLAN";
+            case NETWORK_TYPE_LTE_CA: return "LTE_CA";
+            case NETWORK_TYPE_NR: return "NR";
+            case NETWORK_TYPE_UNKNOWN: return "UNKNOWN";
+            default: return "UNKNOWN(" + type + ")";
+        }
+    }
     public static java.lang.String getSimCountryIso(int p0) { return null; }
     public static java.lang.String getSimCountryIsoForPhone(int p0) { return null; }
     public static int getSimStateForSlotIndex(int p0) { return 0; }
@@ -667,7 +693,7 @@ public class TelephonyManager {
     public void getNetworkSlicingConfiguration(java.util.concurrent.Executor p0, android.os.OutcomeReceiver p1) {}
     public java.lang.String getNetworkSpecifier() { return null; }
     public int getNetworkType(int p0) { return 0; }
-    public java.lang.String getNetworkTypeName() { return null; }
+    public java.lang.String getNetworkTypeName() { return getNetworkTypeName(getNetworkType()); }
     public int getNumberOfModemsWithSimultaneousDataConnections() { return 0; }
     public java.lang.String getOtaSpNumberSchemaForPhone(int p0, java.lang.String p1) { return null; }
     public java.util.Set getPackagesWithCarrierPrivileges() { return new java.util.HashSet(); }
@@ -681,10 +707,13 @@ public class TelephonyManager {
     public android.util.Pair getRadioHalVersion() { return null; }
     public java.util.Set getRadioPowerOffReasons() { return new java.util.HashSet(); }
     public int getRadioPowerState() { return 0; }
-    public android.telephony.ServiceState getServiceState() { return null; }
-    public android.telephony.ServiceState getServiceState(int p0) { return null; }
-    public android.telephony.ServiceState getServiceStateForSlot(int p0) { return null; }
-    public android.telephony.ServiceState getServiceStateForSubscriber(int p0) { return null; }
+    /** Whether the phone has a network, whose, and of what kind, as its listeners are told it (megler.PhoneStates), to an app that may read the phone's state. It said null. */
+    public android.telephony.ServiceState getServiceState() {
+        return megler.Permissions.check("android.permission.READ_PHONE_STATE") == megler.Permissions.GRANTED ? megler.PhoneStates.service(this) : null;
+    }
+    public android.telephony.ServiceState getServiceState(int includeLocationData) { return getServiceState(); }
+    public android.telephony.ServiceState getServiceStateForSlot(int slot) { return slot == 0 ? getServiceState() : null; }
+    public android.telephony.ServiceState getServiceStateForSubscriber(int id) { return getServiceState(); }
     public java.util.List getShaIdFromAllowList(java.lang.String p0, int p1) { return new java.util.ArrayList(); }
     public android.telephony.SignalStrength getSignalStrength() { return null; }
     public int getSimApplicationState() { return 0; }
