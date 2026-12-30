@@ -6772,7 +6772,7 @@ static int run_data(void)
                                             queried with the app's SQL, read, thumbnailed, watched, scanned and deleted. */
                                          "media-save", "media-gated", "media-query", "media-bundle", "media-read", "media-thumbnails",
                                          "media-observer", "media-scanner", "media-delete", "media-songs",
-                                         "permissions", "download",
+                                         "permissions", "implied-permissions", "download",
                                          /* And a folder moved out of a folder of the phone's own, as Files by Google moves one out of DCIM: the
                                             rename refused, each file copied and checked by its AssetFileDescriptor's length. */
                                          "link-move", "list-root",

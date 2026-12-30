@@ -4384,6 +4384,43 @@ public class Main extends Activity {
             return held && cancelled;
         });
         step("download", () -> {
+        /*
+         * What comes with the permissions an app's manifest asks for, by its target, as Android's package parser adds them (megler.ImpliedPermissions): My Boy!'s, which asks to
+         * write the storage alone and was told that it may not read it; and this app's own, for Android 9, which asks for the storage: it has the pictures of Android 13's own
+         * permission as it has the storage, and Android's flag says that its manifest does not name it.
+         */
+        step("implied-permissions", () -> {
+            java.lang.reflect.Method add = Class.forName("megler.ImpliedPermissions").getDeclaredMethod("add", java.util.List.class, int.class);
+            add.setAccessible(true);
+            String notes = "POST_NOTIFICATIONS", media = "READ_MEDIA_AUDIO READ_MEDIA_VIDEO READ_MEDIA_IMAGES", some = "READ_MEDIA_VISUAL_USER_SELECTED", read = "READ_EXTERNAL_STORAGE",
+                   radio = "BLUETOOTH_SCAN BLUETOOTH_CONNECT BLUETOOTH_ADVERTISE", place = "ACCESS_MEDIA_LOCATION";
+            String[][] cases = { /* the target, what is asked for, what comes with it */
+                { "27", "WRITE_EXTERNAL_STORAGE VIBRATE BLUETOOTH BLUETOOTH_ADMIN NFC", notes + " " + read + " " + place + " " + radio + " " + media + " " + some },
+                { "29", "WRITE_EXTERNAL_STORAGE", notes + " " + read + " " + media + " " + some }, { "33", "WRITE_EXTERNAL_STORAGE", read }, { "34", "READ_EXTERNAL_STORAGE", "" },
+                { "28", "ACCESS_FINE_LOCATION", notes + " ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION" }, { "34", "ACCESS_FINE_LOCATION INTERNET", "ACCESS_COARSE_LOCATION" },
+                { "31", "BLUETOOTH", notes }, { "34", "READ_MEDIA_IMAGES", some }, { "32", "BODY_SENSORS", notes + " BODY_SENSORS_BACKGROUND" }, { "33", "INTERNET", "" },
+                { "3", "INTERNET", notes + " WRITE_EXTERNAL_STORAGE READ_PHONE_STATE " + read + " " + place + " " + media + " " + some },
+                { "15", "READ_CONTACTS", notes + " READ_CALL_LOG" },
+            };
+            StringBuilder wrong = new StringBuilder();
+            for (String[] c : cases) {
+                java.util.ArrayList<String> asked = new java.util.ArrayList<>();
+                for (String p : c[1].split(" ")) asked.add("android.permission." + p);
+                int before = asked.size();
+                java.util.List<?> added = (java.util.List<?>) add.invoke(null, asked, Integer.parseInt(c[0]));
+                String got = added.toString().replace("android.permission.", "").replace("[", "").replace("]", "").replace(",", "");
+                if (!got.equals(c[2]) || !asked.subList(before, asked.size()).equals(added)) wrong.append(" [").append(c[0]).append(" ").append(c[1]).append(": ").append(got).append("]");
+            }
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS);
+            java.util.List<String> all = Arrays.asList(info.requestedPermissions);
+            String images = "android.permission.READ_MEDIA_IMAGES", contacts = "android.permission.READ_CONTACTS";
+            int own = info.requestedPermissionsFlags[all.indexOf(images)], named = info.requestedPermissionsFlags[all.indexOf("android.permission." + read)];
+            detail = cases.length + " manifests, wrong:" + (wrong.length() == 0 ? " none" : wrong) + "; the storage " + checkSelfPermission("android.permission." + read) + ", with it the pictures "
+                    + checkSelfPermission(images) + " and the music " + checkSelfPermission("android.permission.READ_MEDIA_AUDIO") + "; flags " + own + " " + named;
+            return wrong.length() == 0 && checkSelfPermission(images) == checkSelfPermission("android.permission." + read)
+                    && checkSelfPermission("android.permission.READ_MEDIA_AUDIO") == checkSelfPermission(images) && !all.contains("android.permission.WRITE_EXTERNAL_STORAGE")
+                    && (own & 4) != 0 && (named & 4) == 0 && ((own ^ named) & android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) == 0;
+        });
             File dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), file = new File(dir, "megler-data-test.txt");
             String before = null;
             if (file.exists()) {
