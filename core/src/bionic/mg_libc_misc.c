@@ -2832,6 +2832,18 @@ bool mg_signal_take(u64 mask, i32 info[4])
 }
 
 /* What raise did before it looked at the mask, and kill still does where no signalfd waits: the handler, run at once. */
+/*
+ * A signal that ends a process on Linux where it has no handler, sent by the app to itself -- kill(getpid(), SIGKILL), SIGTERM -- and let be here: said once
+ * for each, for a log that goes on past it. (An abort's and the faults' do end it, raise_now.)
+ */
+static void say_let_be(int sig)
+{
+    static volatile i32 said[32];
+    /* (Those Linux lets be too, SIGCHLD, SIGCONT, SIGURG and SIGWINCH, and those that stop a process.) */
+    if (sig > 31 || sig == 17 || sig == 23 || sig == 28 || (sig >= 18 && sig <= 22) || said[sig] || mg_atomic_add(&said[sig], 1) != 1) return;
+    mg_info("signal: the app's own code sent it signal %d, which has no handler: on Android the process ends there, here it goes on", sig);
+}
+
 static int raise_now(int sig)
 {
     g_sigaction a;
@@ -2842,6 +2854,7 @@ static int raise_now(int sig)
     if (a.handler == 1) return 0;                  /* SIG_IGN */
     if (a.handler == 0) {                          /* SIG_DFL */
         if (sig == 6 || sig == 11 || sig == 4 || sig == 7 || sig == 8) mg_guest_fatal("guest: raise(%d) with no handler", sig);
+        say_let_be(sig);
         return 0;
     }
     call_handler(&a, sig, false);
