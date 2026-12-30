@@ -37,6 +37,9 @@ public final class Accounts {
     private static final class Entry {
         String name, type, password, previousName;
         final LinkedHashMap<String, String> data = new LinkedHashMap<>(), tokens = new LinkedHashMap<>();
+        /** To which packages it is said to be visible (AccountManager.setAccountVisibility), and when it was last signed in. */
+        final LinkedHashMap<String, Integer> visibility = new LinkedHashMap<>();
+        long signedIn = -1;
         boolean is(Account a) { return a != null && name.equals(a.name) && type.equals(a.type); }
     }
 
@@ -74,6 +77,9 @@ public final class Accounts {
                     e.previousName = o.has("previousName") ? o.getString("previousName") : null;
                     map(o.optJSONObject("data"), e.data);
                     map(o.optJSONObject("tokens"), e.tokens);
+                    final JSONObject seen = o.optJSONObject("visibility");
+                    if (seen != null) for (Iterator<String> k = seen.keys(); k.hasNext(); ) { String of = k.next(); e.visibility.put(of, seen.getInt(of)); }
+                    e.signedIn = o.optLong("signedIn", -1);
                     read.add(e);
                 }
             } catch (Exception ex) {
@@ -140,6 +146,8 @@ public final class Accounts {
                 if (e.previousName != null) o.put("previousName", e.previousName);
                 o.put("data", new JSONObject(e.data));
                 o.put("tokens", new JSONObject(e.tokens));
+                if (!e.visibility.isEmpty()) o.put("visibility", new JSONObject(e.visibility));
+                if (e.signedIn >= 0) o.put("signedIn", e.signedIn);
                 list.put(o);
             }
             try (FileOutputStream out = new FileOutputStream(next)) {
@@ -205,11 +213,39 @@ public final class Accounts {
     public static synchronized Account[] accounts(String type) {
         refresh();
         ArrayList<Account> out = new ArrayList<>();
-        for (Entry e : sEntries) if (type == null || type.equals(e.type)) out.add(new Account(e.name, e.type));
+        // (Each type's together, as Android gives them.)
+        final java.util.LinkedHashSet<String> types = new java.util.LinkedHashSet<>();
+        for (Entry e : sEntries) if (type == null || type.equals(e.type)) types.add(e.type);
+        for (String t : types) for (Entry e : sEntries) if (t.equals(e.type)) out.add(new Account(e.name, e.type));
         return out.toArray(new Account[0]);
     }
+    /** The packages an account's visibility was set for, and to what; null where there is no such account. */
+    public static synchronized Map<String, Integer> visibility(Account a) { final Entry e = find(a); return e == null ? null : new LinkedHashMap<>(e.visibility); }
+    public static synchronized boolean setVisibility(Account a, String pkg, int visibility) {
+        begin();
+        try {
+            final Entry e = find(a);
+            if (e == null) return false;
+            e.visibility.put(pkg, visibility);
+            save();
+        } finally { end(); }
+        return true;
+    }
+    /** When the account was last signed in or its credentials confirmed (System.currentTimeMillis), -1 where that is not known; and that it is so now. */
+    public static synchronized long signedIn(Account a) { final Entry e = find(a); return e == null ? -1 : e.signedIn; }
+    public static synchronized boolean signedInNow(Account a) {
+        begin();
+        try {
+            final Entry e = find(a);
+            if (e == null) return false;
+            e.signedIn = System.currentTimeMillis();
+            save();
+        } finally { end(); }
+        return true;
+    }
     public static synchronized boolean exists(Account a) { return find(a) != null; }
-    public static synchronized boolean add(Account a, String password, Bundle userData) {
+    public static boolean add(Account a, String password, Bundle userData) { return add(a, password, userData, null); }
+    public static synchronized boolean add(Account a, String password, Bundle userData, Map<String, Integer> visibility) {
         if (a == null) return false;
         begin();
         try {
@@ -219,6 +255,7 @@ public final class Accounts {
             e.type = a.type;
             e.password = password;
             if (userData != null) for (String k : userData.keySet()) e.data.put(k, userData.getString(k));
+            if (visibility != null) e.visibility.putAll(visibility);
             sEntries.add(e);
             save();
         } finally { end(); }

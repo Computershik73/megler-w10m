@@ -11,8 +11,9 @@
 // the exception Android throws for it; a token is kept unless the authenticator keeps its own (customTokens). The futures
 // block as Android's do, and refuse to on the main thread while they are not done.
 //
-// The system's account chooser (newChooseAccountIntent) is megler.AccountPicker. What is not here: visibility (every app
-// sees every account), and the session API (startAddAccountSession and its kin fail as unsupported).
+// The system's account chooser (newChooseAccountIntent) is megler.AccountPicker. The visibility an authenticator sets is kept
+// and said, but every app sees every account all the same (getAccounts). What is not here: the session API
+// (startAddAccountSession and its kin, which a phone's own setup uses, fail as unsupported).
 package android.accounts;
 
 import android.app.Activity;
@@ -113,7 +114,16 @@ public class AccountManager {
     public Account[] getAccountsAsUser(int userId) { return getAccounts(); }
     public Account[] getAccountsByType(String type) { return megler.Accounts.accounts(type); }
     public Account[] getAccountsByTypeAsUser(String type, UserHandle user) { return getAccountsByType(type); }
-    public Account[] getAccountsByTypeForPackage(String type, String packageName) { return getAccountsByType(type); }
+    public Account[] getAccountsByTypeForPackage(String type, String packageName) {
+        if (packageName == null || packageName.equals(callerPackage())) return getAccountsByType(type);
+        // (An authenticator that asks which of its accounts another package sees, by what it set.)
+        final ArrayList<Account> out = new ArrayList<>();
+        for (Account a : getAccountsByType(type)) {
+            final int v = getAccountVisibility(a, packageName);
+            if (v != VISIBILITY_NOT_VISIBLE && (type != null || v != VISIBILITY_USER_MANAGED_NOT_VISIBLE)) out.add(a);
+        }
+        return out.toArray(new Account[0]);
+    }
     public Account[] getAccountsForPackage(String packageName, int uid) { return getAccounts(); }
 
     public boolean addAccountExplicitly(Account account, String password, Bundle userdata) {
@@ -121,7 +131,8 @@ public class AccountManager {
         return megler.Accounts.add(account, password, userdata);
     }
     public boolean addAccountExplicitly(Account account, String password, Bundle extras, Map<String, Integer> visibility) {
-        return addAccountExplicitly(account, password, extras);
+        if (account == null) throw new IllegalArgumentException("account is null");
+        return megler.Accounts.add(account, password, extras, visibility);
     }
     public boolean removeAccountExplicitly(Account account) {
         if (account == null) throw new IllegalArgumentException("account is null");
@@ -152,20 +163,39 @@ public class AccountManager {
     }
     public void invalidateAuthToken(String accountType, String authToken) {
         if (accountType == null) throw new IllegalArgumentException("accountType is null");
+        synchronized (sPassing) { sPassing.values().removeIf(t -> t.token.equals(authToken)); }
         megler.Accounts.invalidateToken(accountType, authToken);
     }
     public String getPreviousName(Account account) { check(account); return megler.Accounts.previousName(account); }
-    public boolean notifyAccountAuthenticated(Account account) { check(account); return megler.Accounts.exists(account); }
+    public boolean notifyAccountAuthenticated(Account account) { check(account); return megler.Accounts.signedInNow(account); }
     public boolean someUserHasAccount(Account account) { return account != null && megler.Accounts.exists(account); }
     public boolean hasAccountAccess(Account account, String packageName, UserHandle userHandle) { return account != null && megler.Accounts.exists(account); }
-    public int getAccountVisibility(Account account, String packageName) { check(account); return megler.Accounts.exists(account) ? VISIBILITY_VISIBLE : VISIBILITY_UNDEFINED; }
-    public boolean setAccountVisibility(Account account, String packageName, int visibility) { check(account); return megler.Accounts.exists(account); }
+    /** What an account's authenticator set for a package (AccountManagerService.resolveAccountVisibility): the authenticator's own sees it whatever was set, and so does the app that asks here. */
+    public int getAccountVisibility(Account account, String packageName) {
+        check(account);
+        final Map<String, Integer> set = megler.Accounts.visibility(account);
+        if (set == null) return VISIBILITY_NOT_VISIBLE;
+        final Integer said = set.get(packageName), others = set.get(PACKAGE_NAME_KEY_LEGACY_NOT_VISIBLE);
+        if (PACKAGE_NAME_KEY_LEGACY_VISIBLE.equals(packageName)) return said != null ? said : VISIBILITY_USER_MANAGED_VISIBLE;
+        final megler.Accounts.Authenticator of = megler.Accounts.authenticator(account.type);
+        if (callerPackage().equals(packageName) || of != null && of.description.packageName.equals(packageName)) return VISIBILITY_VISIBLE;
+        return said != null ? said : others != null ? others : VISIBILITY_USER_MANAGED_NOT_VISIBLE;
+    }
+    public boolean setAccountVisibility(Account account, String packageName, int visibility) {
+        check(account);
+        if (packageName == null) throw new IllegalArgumentException("packageName is null");
+        return megler.Accounts.setVisibility(account, packageName, visibility);
+    }
     public Map<Account, Integer> getAccountsAndVisibilityForPackage(String packageName, String accountType) {
         HashMap<Account, Integer> out = new HashMap<>();
-        for (Account a : getAccountsByType(accountType)) out.put(a, VISIBILITY_VISIBLE);
+        for (Account a : getAccountsByType(accountType)) out.put(a, getAccountVisibility(a, packageName));
         return out;
     }
-    public Map<String, Integer> getPackagesAndVisibilityForAccount(Account account) { check(account); return new HashMap<>(); }
+    public Map<String, Integer> getPackagesAndVisibilityForAccount(Account account) {
+        check(account);
+        final Map<String, Integer> set = megler.Accounts.visibility(account);
+        return set == null ? new HashMap<>() : new HashMap<>(set);
+    }
     public void updateAppPermission(Account account, String authTokenType, int uid, boolean value) {}
     private static void check(Account account) { if (account == null) throw new IllegalArgumentException("account is null"); }
 
@@ -365,7 +395,12 @@ public class AccountManager {
                 if (value == null) { onError(ERROR_CODE_INVALID_RESPONSE, "null bundle returned"); return; }
                 Intent intent = value.getParcelable(KEY_INTENT);
                 if (intent != null) {
-                    if (activity == null) { result.set(value); return; }
+                    if (activity == null) {
+                        // (What is said with every answer is said with this one: when the account was last signed in.)
+                        try { if (finish != null) finish.run(value); } catch (Throwable t) { android.util.Log.w(TAG, "after " + type + "'s answer", t); }
+                        result.set(value);
+                        return;
+                    }
                     // The authenticator's screen (the sign-in), started for the caller; the request goes on until it answers.
                     MAIN.post(() -> {
                         try { activity.startActivity(intent); }
@@ -457,8 +492,26 @@ public class AccountManager {
             Activity activity, AccountManagerCallback<Bundle> callback, Handler handler) {
         if (accountType == null) throw new IllegalArgumentException("accountType is null");
         final Bundle o = options(addAccountOptions);
-        return session(accountType, activity, callback, handler, (a, r) -> a.addAccount(r, accountType, authTokenType, requiredFeatures, o), null, true);
+        return session(accountType, activity, callback, handler, (a, r) -> a.addAccount(r, accountType, authTokenType, requiredFeatures, o), result -> {
+            final String name = result.getString(KEY_ACCOUNT_NAME), type = result.getString(KEY_ACCOUNT_TYPE);
+            if (name != null && type != null && !name.isEmpty() && !type.isEmpty()) signedIn(new Account(name, type), true, result);
+            result.remove(KEY_AUTHTOKEN);
+        }, true);
     }
+    /** The credentials of an account were given or confirmed now (`now`), and when that was last, said in the answer. */
+    /* (No token with it but where one is asked for: Android's sessions take it out of what an authenticator answers to anything else.) */
+    private static void signedIn(Account account, boolean now, Bundle result) {
+        if (now) megler.Accounts.signedInNow(account);
+        result.putLong(KEY_LAST_AUTHENTICATED_TIME, megler.Accounts.signedIn(account));
+    }
+
+    /*
+     * Tokens an authenticator keeps itself and says the end of (customTokens, KEY_CUSTOM_TOKEN_EXPIRY), by account, kind and the app that asked, until then: asked for again it is this one, as Android's
+     * TokenCache gives it.
+     */
+    private static final class Passing { final String token; final long until; Passing(String token, long until) { this.token = token; this.until = until; } }
+    private static final HashMap<String, Passing> sPassing = new HashMap<>();
+    private String passing(Account account, String kind) { return account.type + '\n' + account.name + '\n' + kind + '\n' + callerPackage(); }
     public AccountManagerFuture<Bundle> addAccountAsUser(String accountType, String authTokenType, String[] requiredFeatures, Bundle addAccountOptions,
             Activity activity, AccountManagerCallback<Bundle> callback, Handler handler, UserHandle userHandle) {
         return addAccount(accountType, authTokenType, requiredFeatures, addAccountOptions, activity, callback, handler);
@@ -474,8 +527,13 @@ public class AccountManager {
         if (authTokenType == null) throw new IllegalArgumentException("authTokenType is null");
         megler.Accounts.Authenticator auth = megler.Accounts.authenticator(account.type);
         boolean custom = auth != null && auth.description.customTokens;
-        if (!custom) {
-            String kept = megler.Accounts.token(account, authTokenType);
+        {
+            String kept = custom ? null : megler.Accounts.token(account, authTokenType);
+            if (custom) synchronized (sPassing) {
+                final Passing p = sPassing.get(passing(account, authTokenType));
+                if (p != null && p.until > System.currentTimeMillis() && megler.Accounts.exists(account)) kept = p.token;
+                else if (p != null) sPassing.remove(passing(account, authTokenType));
+            }
             if (kept != null) {
                 Bundle b = new Bundle();
                 b.putString(KEY_AUTHTOKEN, kept);
@@ -489,6 +547,8 @@ public class AccountManager {
         return session(account.type, activity, callback, handler, (a, r) -> a.getAuthToken(r, account, authTokenType, o), result -> {
             String token = result.getString(KEY_AUTHTOKEN);
             if (token != null && !custom) megler.Accounts.setToken(account, authTokenType, token);
+            final long until = result.getLong(AbstractAccountAuthenticator.KEY_CUSTOM_TOKEN_EXPIRY, 0);
+            if (token != null && custom && until > System.currentTimeMillis()) synchronized (sPassing) { sPassing.put(passing(account, authTokenType), new Passing(token, until)); }
         });
     }
     public AccountManagerFuture<Bundle> getAuthToken(Account account, String authTokenType, Bundle options, Activity activity,
@@ -514,7 +574,8 @@ public class AccountManager {
             Handler handler) {
         check(account);
         final Bundle o = options(options);
-        return session(account.type, activity, callback, handler, (a, r) -> a.confirmCredentials(r, account, o), null);
+        return session(account.type, activity, callback, handler, (a, r) -> a.confirmCredentials(r, account, o),
+            result -> { signedIn(account, result.getBoolean(KEY_BOOLEAN_RESULT, false), result); result.remove(KEY_AUTHTOKEN); });
     }
     public AccountManagerFuture<Bundle> confirmCredentialsAsUser(Account account, Bundle options, Activity activity, AccountManagerCallback<Bundle> callback,
             Handler handler, UserHandle userHandle) {
@@ -524,11 +585,14 @@ public class AccountManager {
             AccountManagerCallback<Bundle> callback, Handler handler) {
         check(account);
         final Bundle o = options(options);
-        return session(account.type, activity, callback, handler, (a, r) -> a.updateCredentials(r, account, authTokenType, o), null);
+        return session(account.type, activity, callback, handler, (a, r) -> a.updateCredentials(r, account, authTokenType, o), result -> {
+            if (result.containsKey(KEY_ACCOUNT_NAME) && result.containsKey(KEY_ACCOUNT_TYPE)) megler.Accounts.signedInNow(account);
+            result.remove(KEY_AUTHTOKEN);
+        });
     }
     public AccountManagerFuture<Bundle> editProperties(String accountType, Activity activity, AccountManagerCallback<Bundle> callback, Handler handler) {
         if (accountType == null) throw new IllegalArgumentException("accountType is null");
-        return session(accountType, activity, callback, handler, (a, r) -> a.editProperties(r, accountType), null);
+        return session(accountType, activity, callback, handler, (a, r) -> a.editProperties(r, accountType), result -> result.remove(KEY_AUTHTOKEN));
     }
 
     /** A request whose answer is one value of the authenticator's bundle (or of the request), as a Future2Task's. */
@@ -557,6 +621,7 @@ public class AccountManager {
     public AccountManagerFuture<Boolean> isCredentialsUpdateSuggested(Account account, String statusToken, AccountManagerCallback<Boolean> callback,
             Handler handler) {
         check(account);
+        if (statusToken == null || statusToken.isEmpty()) throw new IllegalArgumentException("status token is empty");
         Result<Bundle> inner = session(account.type, null, null, null, (a, r) -> a.isCredentialsUpdateSuggested(r, account, statusToken), null);
         return map(inner, callback, handler, b -> b.getBoolean(KEY_BOOLEAN_RESULT));
     }
@@ -585,7 +650,7 @@ public class AccountManager {
 
     /**
      * An account of the type with the features, and a token for it (getAuthTokenByFeatures): the one there is, the first of
-     * several (Android asks the user to choose; there is no chooser here), or one added first when there is none.
+     * several where there is no page to ask the user from, or one added first when there is none and there is a page.
      */
     public AccountManagerFuture<Bundle> getAuthTokenByFeatures(String accountType, String authTokenType, String[] features, Activity activity,
             Bundle addAccountOptions, Bundle getAuthTokenOptions, AccountManagerCallback<Bundle> callback, Handler handler) {
@@ -607,6 +672,14 @@ public class AccountManager {
             }
             if (accounts != null && accounts.length > 0) {
                 next = (Result<Bundle>) getAuthToken(accounts[0], authTokenType, getAuthTokenOptions, activity, null, null);
+            } else if (activity == null) {
+                // (None, and no page to add one from: that is the answer.)
+                final Bundle none = new Bundle();
+                none.putString(KEY_ACCOUNT_NAME, null);
+                none.putString(KEY_ACCOUNT_TYPE, null);
+                none.putString(KEY_AUTHTOKEN, null);
+                out.set(none);
+                return;
             } else {
                 Result<Bundle> added = (Result<Bundle>) addAccount(accountType, authTokenType, features, addAccountOptions, activity, null, null);
                 added.then(() -> {
@@ -633,7 +706,8 @@ public class AccountManager {
             return done(b, callback, handler);
         }
         return session(account.type, activity, callback, handler, (a, r) -> a.getAccountRemovalAllowed(r, account), result -> {
-            if (result.getBoolean(KEY_BOOLEAN_RESULT, false)) result.putBoolean(KEY_BOOLEAN_RESULT, megler.Accounts.remove(account));
+            // (True where it may go, as Android's: one that was not there is gone too.)
+            if (result.getBoolean(KEY_BOOLEAN_RESULT, false)) megler.Accounts.remove(account);
         });
     }
     public AccountManagerFuture<Bundle> removeAccount(Account account, Activity activity, AccountManagerCallback<Bundle> callback, Handler handler) {

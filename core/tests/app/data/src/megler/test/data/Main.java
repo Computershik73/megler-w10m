@@ -3471,6 +3471,27 @@ public class Main extends Activity {
                      + " other " + otherWere + " -> " + otherNow + " mark gone " + markGone + " in " + accounts.getParent();
             return added && unmarked && moved && googleNow == 0 && otherNow == otherWere + 1 && markGone;
         });
+        // What an account's authenticator says of who sees it, kept and told (setAccountVisibility), each type's accounts together, and when one was last signed in.
+        step("accounts-seen", () -> {
+            final android.accounts.AccountManager am = android.accounts.AccountManager.get(this);
+            final String type = "megler.test.seen", friend = "com.example.friend", stranger = "com.example.stranger";
+            final android.accounts.Account one = new android.accounts.Account("one", type), two = new android.accounts.Account("two", type + "2"), three = new android.accounts.Account("three", type);
+            final java.util.HashMap<String, Integer> to = new java.util.HashMap<>();
+            to.put(friend, android.accounts.AccountManager.VISIBILITY_VISIBLE);
+            try {
+                final StringBuilder b = new StringBuilder().append(am.addAccountExplicitly(one, "p", null, to)).append(am.addAccountExplicitly(two, null, null)).append(am.addAccountExplicitly(three, null, null));
+                b.append(' ').append(am.setAccountVisibility(one, stranger, android.accounts.AccountManager.VISIBILITY_NOT_VISIBLE)).append(' ').append(am.getAccountVisibility(one, friend))
+                    .append(am.getAccountVisibility(one, stranger)).append(am.getAccountVisibility(three, stranger)).append(am.getAccountVisibility(one, getPackageName()))
+                    .append(' ').append(new java.util.TreeMap<>(am.getPackagesAndVisibilityForAccount(one)));
+                b.append(' ').append(am.getAccountsByTypeForPackage(type, stranger).length).append(am.getAccountsByTypeForPackage(type, friend).length).append(' ');
+                for (android.accounts.Account a : am.getAccounts()) if (a.type.startsWith(type)) b.append(a.name).append(',');
+                b.append(' ').append(am.notifyAccountAuthenticated(one)).append(am.notifyAccountAuthenticated(new android.accounts.Account("nobody", type)));
+                detail = b.toString();
+                return detail.equals("truetruetrue true 1341 {com.example.friend=1, com.example.stranger=3} 12 one,three,two, truefalse");
+            } finally {
+                for (android.accounts.Account a : new android.accounts.Account[] { one, two, three }) am.removeAccountExplicitly(a);
+            }
+        });
         step("package-installer", () -> {
             android.content.pm.PackageInstaller installer = getPackageManager().getPackageInstaller();
             if (installer == null || installer != getPackageManager().getPackageInstaller() || installer.getMySessions() == null) return false;
