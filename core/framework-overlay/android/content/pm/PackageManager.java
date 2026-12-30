@@ -226,7 +226,8 @@ public class PackageManager {
             if (megler.Resolver.WINDOWS_PACKAGE.equals(pkg)) return windowsBrowser();
             throw new NameNotFoundException(pkg);
         }
-        return ApplicationInfo.self();
+        final ApplicationInfo self = ApplicationInfo.self();
+        return (flags & GET_META_DATA) != 0 ? android.webkit.WebViewFactory.meglerAskedBy(dalvik.system.VMStack.getCallingClassLoader(), self) : self;
     }
     /** Windows' browser as an app (megler.Resolver.WINDOWS_PACKAGE): Android's own Settings lists the browsers to choose the
      *  default from by their ApplicationInfo, and every app that queryIntentActivities answered with it may ask for it. */

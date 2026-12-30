@@ -11315,6 +11315,9 @@ static int run_webview(void)
         CHECK(first >= 0 && find_line("org.chromium.content.app.SandboxedProcessService", first + 1) > first);
         CHECK(find_line("Render process's crash wasn't handled", 0) < 0);
     }
+    line = wait_line("I/WebViewTest: barcode: ", 0, 60);
+    CHECK(line >= 0 && !strstr(line_at(line), "undefined\"") == !strstr(line_at(line), "\"none\""));
+    if (line >= 0) say("  %s", line_at(line));
     expect_line("I/WebViewTest: done", &at, 120);
     for (i = 0; i < g_nlines; i++)
         if (strstr(g_lines[i], "/WebViewTest: ") && strstr(g_lines[i], " FAILED")) say("  %s", g_lines[i]);
