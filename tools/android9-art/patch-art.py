@@ -9855,5 +9855,43 @@ void MeglerNoteShorty(ArtMethod* method, const char* shorty, uint32_t length) RE
 ])
 
 
+# java.lang.Object's methods called through an interface that does not declare them: `future.toString()`, which Java's compilers since 18 write as a call of the interface's (invoke-interface), and R8 leaves so for newer Androids. ART 9
+# sends it through the class' table of interface methods, 43 places by the methods' names, where no such method has a place of its own: where a method of an interface's is in that place it was run without a look (Map.toString() ran
+# Map.containsValue(), Runnable.hashCode() AutoCloseable.close()), and where none is, or several are, the first class' method was kept in the place's record, which other classes share, and given to them: Play Store ended in the toString()
+# of another future's class (a BlackBerry Leap, 2026-12-30). It has 157 such calls. Now they are what they are where the class is known, virtual calls, as later Androids' compiler makes them (objectcall); the interpreter does not take what is
+# in the place (objectfound), and nothing is kept of them (objectcalled). The data test app's step later-objects.
+patch('compiler/optimizing/instruction_builder.cc', [
+    ('objectcall', '''  // Potential class initialization check, in the case of a static method call.
+  HClinitCheck* clinit_check = nullptr;
+  HInvoke* invoke = nullptr;
+''', '''  if (invoke_type == kInterface) {  // MEGLER: objectcall
+    ScopedObjectAccess soa(Thread::Current());
+    if (resolved_method->GetDeclaringClass()->IsObjectClass()) {
+      invoke_type = kVirtual;
+    }
+  }
+
+''', 'before'),
+])
+patch('runtime/entrypoints/entrypoint_utils-inl.h', [
+    ('objectfound', '''      ArtMethod* imt_method = klass->GetImt(pointer_size)->Get(imt_index, pointer_size);
+      if (!imt_method->IsRuntimeMethod()) {
+''', '''      ArtMethod* imt_method = klass->GetImt(pointer_size)->Get(imt_index, pointer_size);
+      if (!imt_method->IsRuntimeMethod() && !resolved_method->GetDeclaringClass()->IsObjectClass()) {  // MEGLER: objectfound
+''', 'replace'),
+])
+patch('runtime/entrypoints/quick/quick_trampoline_entrypoints.cc', [
+    ('objectcalled', '''  DCHECK(!interface_method->IsRuntimeMethod());
+  // Look whether we have a match in the ImtConflictTable.
+''', '''  if (UNLIKELY(interface_method->GetDeclaringClass()->IsObjectClass())) {  // MEGLER: objectcalled
+    method = cls->FindVirtualMethodForVirtual(interface_method, kRuntimePointerSize);
+    return GetTwoWordSuccessValue(reinterpret_cast<uintptr_t>(method->GetEntryPointFromQuickCompiledCode()),
+                                  reinterpret_cast<uintptr_t>(method));
+  }
+
+''', 'before'),
+])
+
+
 write_patched()
 write_rules()
