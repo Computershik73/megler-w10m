@@ -159,13 +159,14 @@ void MGOpenAfterEnd(NSString *url)
 {
     pid_t pid;
     posix_spawnattr_t attr;
-    NSString *line = [NSString stringWithFormat:@"sleep 1; /usr/bin/uiopen '%@'", url];
-    char *argv[] = { "/bin/sh", "-c", (char *)[line UTF8String], NULL };
+    static char *env[] = { "PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL };     /* (as MGHelper's) */
+    NSString *helper = [MGMeglerFolder() stringByAppendingPathComponent:@"megler-helper"];
+    char *argv[] = { (char *)[helper fileSystemRepresentation], "open", (char *)[url UTF8String], NULL };
     int r;
     posix_spawnattr_init(&attr);
     posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
     posix_spawnattr_setpgroup(&attr, 0);
-    r = posix_spawn(&pid, "/bin/sh", NULL, &attr, argv, environ);
+    r = posix_spawn(&pid, argv[0], NULL, &attr, argv, env);
     posix_spawnattr_destroy(&attr);
     if (r) MGLog(@"system: %@ cannot be opened after this process's end: %s", url, strerror(r));
 }
