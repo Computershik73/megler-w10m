@@ -1414,9 +1414,15 @@ static void chromium_arg(const char *rest, void *user)
     if (at + strlen(rest) + 4 < 600) snprintf(said + at, 600 - at, " --%s", rest);
 }
 
-/* The memory Chrome may take for its pages' pictures (above), in MB: four screens of them, 8 at the least and 64 at the most; 8, its own limit, where no size is known. */
+/*
+ * The memory Chrome may take for its pages' pictures (above), in MB: four screens of them, 8 at the least and 64 at the most; 8, its own limit, where no size is known.
+ * On a PC the window is made larger after the start, over the whole screen, and the line is read once: 64 there. (It is a limit: what is not shown is not kept.)
+ */
 static int page_pictures_mb(void)
 {
+#if MG_HOST_WINDOWS && !defined(__arm__) && !defined(_M_ARM)
+    return 64;
+#else
     mg_surface s;
     i64 mb;
     memset(&s, 0, sizeof(s));
@@ -1424,6 +1430,7 @@ static int page_pictures_mb(void)
     if (s.width <= 0 || s.height <= 0) return 8;
     mb = ((i64)s.width * s.height * 4 * 4 + (1 << 20) - 1) >> 20;
     return mb < 8 ? 8 : mb > 64 ? 64 : (int)mb;
+#endif
 }
 
 /* What the file says to the app of this package; for the caller to free. */

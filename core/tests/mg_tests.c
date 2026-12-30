@@ -18052,7 +18052,11 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
                 mg_run_surface_start(screens[i].w, screens[i].h, 320, 0);
                 line = mg_chromium_command_line("com.android.chrome");
                 other = mg_chromium_command_line("com.example.browser");
+#if MG_HOST_WINDOWS && !defined(__arm__) && !defined(_M_ARM)       /* (a PC's window grows after the start) */
+                CHECK(strstr(line, " --force-gpu-mem-available-mb=64 ") != NULL && !strstr(other, "gpu-mem"));
+#else
                 CHECK(strstr(line, screens[i].says) != NULL && !strstr(other, "gpu-mem"));
+#endif
                 free(line);
                 free(other);
             }
