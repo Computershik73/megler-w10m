@@ -3874,6 +3874,8 @@ void testNetwork() {
     {
         static Profile internet, carrier;
         static std::atomic<int> slow;
+        static std::string kept;
+        kept.clear();
         internet = profile(3, false, true, 2), carrier = profile(3, true, false, 1), slow = 400;
         const networkState::Sources late{[](Profile& i, Profile&) {
                                              i = internet;
@@ -3883,7 +3885,8 @@ void testNetwork() {
                                              const Profile c = i.vpn ? Profile{} : carrier;
                                              Sleep(DWORD(slow));
                                              return c;
-                                         }};
+                                         },
+                                         [] { return kept; }, [](const std::string& line) { kept = line; }};
         const auto all = [] {
             std::lock_guard<std::mutex> lock(gNetworkMutex);
             std::string out;
@@ -3915,6 +3918,19 @@ void testNetwork() {
         networkState::current(n);
         told = all();
         check(told == cable && networkState::line(n) == cable, "an answer that comes after a later question's is not told: " + told);
+        // The next process of the package: told at once what the answer was, and nothing more where it still is that; and what has changed since when Windows has said so.
+        internet = profile(3, false, true, 2), kept = "wlan 1 0 0";
+        networkState::setSources(&late);
+        networkState::tell();
+        networkState::current(n);
+        told = all();
+        check(told == wifi && kept == "wlan 1 0 0", "at the next start it is told that one from the first on, once: " + told);
+        internet.vpn = true;
+        networkState::setSources(&late);
+        networkState::tell();
+        networkState::current(n);
+        told = all();
+        check(told == wifi + " | " + cellular && kept == "none 0 0 0", "and another once Windows says so, which is kept in its place: " + told + " (" + kept + ")");
         networkState::setSources(nullptr);
         (void)all();
     }

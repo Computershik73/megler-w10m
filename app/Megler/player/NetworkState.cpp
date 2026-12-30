@@ -6,6 +6,7 @@
 #include "shell/Strings.h"
 
 #include <winrt/Windows.Networking.Connectivity.h>
+#include <winrt/Windows.Storage.h>
 
 #include <winsock2.h>
 #include <iphlpapi.h>
@@ -155,19 +156,51 @@ Profile carrying(const Profile& internet) {
     return {};
 }
 
-Sources gSources{named, carrying};
+/// That answer as the package's last process had it, kept in Windows' settings for the package; empty for none.
+constexpr const wchar_t* kKept = L"network.carrying";
+std::string remembered() {
+    try {
+        const auto v = winrt::Windows::Storage::ApplicationData::Current().LocalSettings().Values().TryLookup(kKept);
+        return v ? narrow(std::wstring(winrt::unbox_value_or<winrt::hstring>(v, L""))) : std::string();
+    } catch (const winrt::hresult_error&) {
+        return {}; // (no package, as in the tests)
+    }
+}
+void remember(const std::string& carrier) {
+    try {
+        winrt::Windows::Storage::ApplicationData::Current().LocalSettings().Values().Insert(kKept, winrt::box_value(winrt::hstring(widen(carrier))));
+    } catch (const winrt::hresult_error&) {
+    }
+}
+/// A profile in a line to keep, and back; it reaches as far as the one Windows names now.
+std::string words(const Profile& p) {
+    return format("%s %d %d %d", !p.present ? "none" : p.wlan ? "wlan" : "wwan", p.cost, int(p.roaming), int(p.overDataLimit));
+}
+Profile fromWords(const std::string& line, const Profile& internet) {
+    char kind[8] = {};
+    int cost = 0, roaming = 0, over = 0;
+    Profile p;
+    if (sscanf_s(line.c_str(), "%7s %d %d %d", kind, unsigned(sizeof(kind)), &cost, &roaming, &over) != 4) return p;
+    p.wlan = !strcmp(kind, "wlan"), p.wwan = !strcmp(kind, "wwan");
+    p.present = p.wlan || p.wwan;
+    p.level = internet.level, p.cost = cost, p.roaming = roaming != 0, p.overDataLimit = over != 0;
+    return p;
+}
 
-/// The core told of it when it is another than it was told of (under gTellMutex). `last`: nothing more is on its way.
-void say(const megler_network& n, bool last) {
+constexpr Sources kWindows{named, carrying, remembered, remember};
+Sources gSources = kWindows;
+
+/// The core told of it when it is another than it was told of (under gTellMutex). `until`: what it is that is told until the answer on its way is there, null for the answer.
+void say(const megler_network& n, const char* until = nullptr) {
     gCurrent = n;
     gHaveProfile = true;
     const std::string said = line(n);
     if (said != gSaid) {
         gSaid = said;
         megler_set_network(&n);
-        shellLog::write("network: " + said + (last ? "" : " (as Windows names it; which way out is taken first is being asked)"));
+        shellLog::write("network: " + said + (until ? format(" (%s; which way out is taken first is being asked)", until) : std::string()));
     }
-    if (last && n.access != MEGLER_NETWORK_NONE && n.transport != MEGLER_NETWORK_WIFI) sayConnected();
+    if (!until && n.access != MEGLER_NETWORK_NONE && n.transport != MEGLER_NETWORK_WIFI) sayConnected();
 }
 
 } // namespace
@@ -247,15 +280,20 @@ void tell() {
         std::lock_guard<std::mutex> lock(gTellMutex);
         if (!gSources.named(internet, local)) return;
         mine = ++gTold;
-        if (!other(internet)) return say(describe(internet, local), true);
-        // An app that has been told of a network keeps that one until the answer is there; at its start it is told what Windows names.
-        if (!gHaveProfile) say(describe(internet, local), false);
+        if (!other(internet)) return say(describe(internet, local));
+        // An app that has been told of a network keeps that one until the answer is there. At its start it is told what the answer was at the last one, or else what Windows
+        // names: with a VPN on that is the cellular network by turns, and an app told of Wi-Fi half a second later takes up its connections anew.
+        if (!gHaveProfile) {
+            const Profile kept = fromWords(gSources.remembered(), internet);
+            say(describe(internet, local, kept), kept.present ? "as at the last start" : "as Windows names it");
+        }
         gAnswering++;
     }
     const auto rest = [internet, local, mine] {
         const Profile carrier = gSources.carrying(internet);
+        if (const std::string line = words(carrier); line != gSources.remembered()) gSources.remember(line);
         std::lock_guard<std::mutex> lock(gTellMutex);
-        if (mine == gTold) say(describe(internet, local, carrier), true);
+        if (mine == gTold) say(describe(internet, local, carrier));
         gAnswering--;
         gAnswered.notify_all();
     };
@@ -275,7 +313,7 @@ void tell() {
 void setSources(const Sources* sources) {
     std::unique_lock<std::mutex> lock(gTellMutex);
     gAnswered.wait(lock, [] { return !gAnswering; });
-    gSources = sources ? *sources : Sources{named, carrying};
+    gSources = sources ? *sources : kWindows;
     gSaid.clear();
     gHaveProfile = false;
 }
