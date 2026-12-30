@@ -23,8 +23,8 @@ extern "C" {
  * 26 photos taken in an app (megler_camera_host.photo_sizes, photo, megler_camera_caps.flash), PDF files
  * (megler_gfx_host.pdf_open to pdf_close), and files saved, shared and opened with the phone's own apps, a vibration's
  * strength, the browser's tabs, the way to the back and the wallpaper (megler_system_host.open_saved to add_event),
- * 27 a WebView's own window and canvases that go on (megler_gfx_host's last functions), and how the app had ended when it
- * last ran (megler_run_config.ended_unseen). */
+ * 27 a WebView's own window and canvases that go on (megler_gfx_host's last functions), how the app had ended when it
+ * last ran (megler_run_config.ended_unseen), and a sound kept among the phone's tones (megler_system_host.save_tone). */
 #define MEGLER_ARM64_LAUNCH_ABI 27
 
 /* Export the launch entry point under its ABI so stale runtime DLLs are rejected before launch. */

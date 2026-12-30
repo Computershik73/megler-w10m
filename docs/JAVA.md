@@ -5406,6 +5406,16 @@ rotation, the screen's timeout --, for all of them, and nothing of Windows' own;
 one that has the permission with its install changes none of it, as before. The
 test app `stack` goes both ways (`may-modify-settings`, `over-everything`).
 
+A ringtone is what such an app sets most (`RingtoneManager.
+setActualDefaultRingtoneUri`), and no app may on Windows. The sound is the
+default in that app, and `megler.Tones` offers it to the phone's own page that
+keeps one among its tones (`megler_system_host.save_tone`; Windows 10 Mobile's
+tone picker, `ms-tonepicker:` with "SaveRingtone"), as it is where it is an MP3
+or WMA of a megabyte and forty seconds at the most, else as a WMA of its first
+forty seconds. The user is told where to choose it then, or that the phone's own
+stays as it is: on a PC, which has no such page, always. The test app `pickers`
+has a step for it (`ringtone`).
+
 **Google Play services' own use of the location.** Their features in the app's
 process (location accuracy, personal safety, semantic location: PersonalSafety
 and the like in the log) ask for the location as Google Play services itself,

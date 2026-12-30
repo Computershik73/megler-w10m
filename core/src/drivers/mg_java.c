@@ -2412,6 +2412,17 @@ N(Native_wallpaper)
     free(host);
 }
 
+/* saveTone(path, name): a sound of the app's files for the phone's own page that keeps one among its tones (megler_system_host.save_tone, megler.Tones): what came of it,
+   once the user is back; of null, whether there is such a page. */
+N(Native_saveTone)
+{
+    const megler_system_host *s = &J.config->system;
+    char *host = c->args[0].l ? mg_fs_host_path(text_of(c->args[0].l)) : NULL, *name = c->args[1].l ? mg_strdup(text_of(c->args[1].l)) : NULL;
+    c->ret.i = s->save_tone && (host || !c->args[0].l) ? s->save_tone(s->user, host, name) : MEGLER_TONE_NONE;
+    free(host);
+    free(name);
+}
+
 /* webTabs(): whether a browser's Custom Tab is to be a screen of the app's own (megler_system_host.web_tabs, megler.BrowserTab). */
 N(Native_webTabs) { c->ret.z = J.config->system.web_tabs; }
 
@@ -3464,6 +3475,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "addEvent", NULL, Native_addEvent },
     { "megler/Native", "openFile", NULL, Native_openFile },
     { "megler/Native", "wallpaper", NULL, Native_wallpaper },
+    { "megler/Native", "saveTone", NULL, Native_saveTone },
     { "megler/Native", "webTabs", NULL, Native_webTabs },
     { "megler/Native", "exit", NULL, Native_exit },
     { "megler/Native", "backDone", NULL, Native_backDone },

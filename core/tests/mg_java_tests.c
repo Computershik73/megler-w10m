@@ -1867,6 +1867,24 @@ static MEGLER_CB int system_set_wallpaper(void *user, const char *host_path, int
     return which;
 }
 
+/* And a sound for the phone's tones (megler_system_host.save_tone): its file, its name and its size. The phone of the test keeps an MP3, and no other. */
+static char g_tone_heard[256];
+static MEGLER_CB int system_save_tone(void *user, const char *host_path, const char *name)
+{
+    const size_t n = strlen(g_tone_heard);
+    const char *base = host_path, *p;
+    size_t len = 0;
+    char *data;
+    (void)user;
+    if (!host_path) return MEGLER_TONE_KEPT;
+    for (p = host_path; *p; p++)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    data = mg_file_read_all(host_path, &len);
+    snprintf(g_tone_heard + n, sizeof(g_tone_heard) - n, "%s \"%s\" %u;", base, name ? name : "-", data ? (unsigned)len : 0);
+    free(data);
+    return strstr(host_path, ".mp3") ? MEGLER_TONE_KEPT : MEGLER_TONE_UNFIT;
+}
+
 static MG_HOSTCB void pick_answer(void *arg)
 {
     pick_job *job = (pick_job *)arg;
@@ -2807,6 +2825,7 @@ static bool start(const char *apk, const char *android_root)
         cfg.system.share = system_share;
         cfg.system.open_file = system_open_file;
         cfg.system.set_wallpaper = system_set_wallpaper;
+        cfg.system.save_tone = system_save_tone;
     }
     g_pick_heard[0] = g_share_heard[0] = 0;
     g_system_heard[0] = 0;
@@ -9233,7 +9252,7 @@ static int run_pickers(void)
     static const char *const steps[] = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
                                          "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
                                          "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
-                                         "open-alone", "open-chosen", "open-shared", "open-gone", "print", "wallpaper", "set-as",
+                                         "open-alone", "open-chosen", "open-shared", "open-gone", "print", "wallpaper", "ringtone", "set-as",
                                          "event-file", "contact-file", "downloads" };
     static const char heard[] = "0 image/* o0 s1 d0 q-1;0 image/*,application/pdf m0 s0 d0 q-1;0 image/* m5 s1 d0 q-1;0 image/* o0 s1 d0 q-1;"
                                 "0 */* o0 s0 d0 q-1;0 application/pdf o0 s0 d0 q-1;1 image/jpeg o0 s1 d0 q-1;1 image/jpeg o0 s1 d0 q-1;"
@@ -9269,6 +9288,11 @@ static int run_pickers(void)
        (The stand-in's encoder writes a PNG whatever it is asked for, and the app's photo is one.) */
     say("  and for the background: %s", g_paper_heard);
     CHECK(!strcmp(g_paper_heard, "3 png;2 png;1 png;2 png;"));
+    /* A sound the app makes the phone's: given to the phone's page for it, once, and the user told where to choose it; or that this one is of no use there. */
+    say("  and for the phone's tones: %s", g_tone_heard);
+    CHECK(!strcmp(g_tone_heard, "Song 1.mp3 \"Song 1\" 4100;Other.ogg \"Other\" 100;"));
+    CHECK(find_line("I/Toast: Saved among the phone's ringtones. Choose it in the phone's Settings, under Personalization > Sounds.", 0) >= 0);
+    CHECK(find_line("I/Toast: Windows can't use this sound as a ringtone. The phone's own stays as it is.", 0) >= 0);
     CHECK(find_line("I/PickersTest: which screen: Home screen|Lock screen|Home and lock screens|", 0) >= 0);
     /* An event for the calendar and a contact, where the phone has no page of its own for either: a calendar's file and a card, each line of it (folded where it is long, a
        letter never cut; a comma and a semicolon of the text written out). */

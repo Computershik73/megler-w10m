@@ -2153,7 +2153,13 @@ typedef struct megler_display_host {
  *   look_at_battery  An app asks what goes into the battery, or what is in it: the shell reads it and calls megler_set_battery before it
  *                returns. Any thread of the app's, often its main one, once a second at the most: some milliseconds, no more. Left NULL: an app
  *                has what the shell said last.
+ *   save_tone    A sound an app makes the phone's ringtone, its notifications' or its alarms' (RingtoneManager.setActualDefaultRingtoneUri), which no
+ *                app may on Windows: the phone's own page that keeps a sound among its tones is opened with it, where the user says yes; they choose
+ *                it in the phone's settings then. `host_path` is a copy of the sound in the app's data, its end its kind's (.mp3, .ogg), `name` what
+ *                it is called. It answers what came of it, once the user is back (MEGLER_TONE_*); with no path (NULL) at once whether there is such a
+ *                page: MEGLER_TONE_KEPT, or MEGLER_TONE_NONE. A thread of the app's that may wait for minutes. Left NULL: there is none.
  */
+enum { MEGLER_TONE_NONE = -1, MEGLER_TONE_KEPT = 0, MEGLER_TONE_NOT_KEPT = 1, MEGLER_TONE_UNFIT = 2 }; /* the user said no; a sound that Windows does not keep: of another kind, or protected */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
 enum { MEGLER_BACKGROUND_FAILED = -1, MEGLER_BACKGROUND_NONE = 0, MEGLER_BACKGROUND_OPENING = 1, MEGLER_BACKGROUND_OPEN = 2 };
@@ -2263,6 +2269,7 @@ typedef struct megler_system_host {
     bool (MEGLER_CB *can_open)(void *user, const char *uri);
     bool (MEGLER_CB *add_event)(void *user, const megler_event *event);
     void (MEGLER_CB *look_at_battery)(void *user);
+    int (MEGLER_CB *save_tone)(void *user, const char *host_path, const char *name);
 } megler_system_host;
 
 /*
