@@ -491,6 +491,19 @@ static void after(double seconds, dispatch_block_t block)
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(seconds * NSEC_PER_SEC)), dispatch_get_main_queue(), block);
 }
 
+/* The finger's next place of eighteen, a sixtieth of a second after the one before. (Each was a timer of its own, which may come
+   in another order where the processor is busy: a list on an iPhone 4 went the other way at times, and has not since.) */
+static void draw_on(int x, int from, int to, int step)
+{
+    after(1 / 60.0, ^{
+        enum { STEPS = 18 };
+        const float at = from + (to - from) * (float)step / STEPS;
+        MGCALL4(megler_touch, 1, 0, MGFloatBits((float)x), MGFloatBits(at));
+        if (step < STEPS) draw_on(x, from, to, step + 1);
+        else MGCALL4(megler_touch, 2, 0, MGFloatBits((float)x), MGFloatBits(at));
+    });
+}
+
 static void schedule_script(void)
 {
     NSString *folder = [MGDataFolder() stringByAppendingPathComponent:@"flags"];
@@ -511,18 +524,9 @@ static void schedule_script(void)
         } else if (sscanf(n, "swipe-%d-%d-%d-%d", &s, &x, &y, &to) == 4) {
             wait = s - (CFAbsoluteTimeGetCurrent() - g_started);
             after(wait, ^{
-                enum { STEPS = 18 };
-                int i;
                 MGLog(@"script: %d s, a finger drawn from %d,%d to %d,%d", s, x, y, x, to);
                 MGCALL4(megler_touch, 0, 0, MGFloatBits((float)x), MGFloatBits((float)y));
-                for (i = 1; i <= STEPS; i++) {
-                    const float at = y + (to - y) * (float)i / STEPS;
-                    const int last = i == STEPS;
-                    after(i / 60.0, ^{
-                        MGCALL4(megler_touch, 1, 0, MGFloatBits((float)x), MGFloatBits(at));
-                        if (last) MGCALL4(megler_touch, 2, 0, MGFloatBits((float)x), MGFloatBits(at));
-                    });
-                }
+                draw_on(x, y, to, 1);
                 after(2, ^{ ask_shot([NSString stringWithFormat:@"shot-swipe-%02d.png", s]); });
             });
         } else if (sscanf(n, "key-%d-%d", &s, &code) == 2) {
