@@ -10374,9 +10374,10 @@ static int run_push(void)
     CHECK(find_line("google.ttl=2419200:Integer n=1:String rawData=00ff10:byte[]", at) == at);
     expect_line("I/PushTest: message to megler.test.push ordered=true importance=400 does=work:String", &at, 30);
     CHECK(find_line(" n=2:String", at) == at);
-    expect_line("I/PushTest: work begins", &at, 30);
+    /* (The third as soon as the second is handed over: what a message has the app do takes nobody else's turn.) */
     expect_line("I/PushTest: message to megler.test.push ordered=true importance=", &at, 30);
     CHECK(find_line(" n=3:String", at) == at);
+    CHECK(wait_line("I/PushTest: work begins", 0, 30) >= 0);
     CHECK(wait_line("I/PushTest: done with 3", 0, 30) >= 0 && count_lines("I/PushTest: done with ") == 3);
     CHECK(find_line("I/MeglerPush: 3 messages of Google's for the app, the oldest sent ", 0) >= 0);
     CHECK(find_line("W/MeglerPush: a message that is none", 0) < 0 && !push_left("1767225600-0001") && !push_left("1767225600-0002") && !push_left("1767225600-0003")
