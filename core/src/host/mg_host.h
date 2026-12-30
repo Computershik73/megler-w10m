@@ -236,7 +236,7 @@ MG_HOSTAPI void *mg_section_map(mg_section *s, u64 offset, size_t size, bool wri
  * `writable`, else read-only. All three whole pages. Given back by mg_section_unmap(at, size) where it is a view of its `own`, else with the view it was put into. False where the host has no
  * such thing, which MG_SECTION_MAPS_OVER says beforehand: on Windows a view is made in free addresses alone and begins on 64 KB.
  */
-#if defined(_WIN32) || defined(__APPLE__)
+#if MG_HOST_WINDOWS || defined(__APPLE__)
 #define MG_SECTION_MAPS_OVER 0
 #else
 #define MG_SECTION_MAPS_OVER 1

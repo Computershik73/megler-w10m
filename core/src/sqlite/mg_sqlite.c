@@ -309,7 +309,7 @@ static void node_put(sq_node *n)
  */
 bool mg_sqlite_journals_stay(void)
 {
-#if defined(__QNXNTO__) || defined(__linux__)
+#if (defined(__QNXNTO__) || defined(__linux__)) && !MG_HOST_WINDOWS
     static volatile i32 is;             /* 1 yes, 2 no */
     if (!is) is = mg_flag("sqlite-journals-removed") ? 2 : 1;
     return is == 1;
