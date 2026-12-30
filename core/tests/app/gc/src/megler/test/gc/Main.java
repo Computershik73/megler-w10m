@@ -337,7 +337,8 @@ public class Main extends Activity {
             }
             collect();        // (what the steps before left would have it hold more than it does)
             Log.i(T, "lowered ready");
-            for (int i = 0; i < 200 && r.maxMemory() > 64L << 20; i++) Thread.sleep(50);
+            // (It is looked at every five seconds, and left for the next look where the heap has just grown to half its limit: two looks in a row met it so, once, with the computer busy.)
+            for (int i = 0; i < 600 && r.maxMemory() > 64L << 20; i++) Thread.sleep(50);
             long now = r.maxMemory();
             over[0] = true;
             for (Thread t : busy) t.join();
