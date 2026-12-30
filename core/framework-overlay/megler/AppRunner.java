@@ -2119,7 +2119,7 @@ public final class AppRunner {
         int frames = ViewRoot.frameRequests();
         sBackLeaves = false;
         try {
-            ViewRoot r = ViewRoot.top();
+            ViewRoot r = ViewRoot.keyWindow();
             Activity a = top();
             if (r != null && a != null && r.getView() == a.getWindow().peekDecorView()) { a.meglerBack(); return; }
             long t = SystemClock.uptimeMillis();
@@ -2438,7 +2438,7 @@ public final class AppRunner {
         ViewRoot.imeKeysNow();
         if (e instanceof KeyEvent) {
             final KeyEvent k = (KeyEvent) e;
-            final ViewRoot r = ViewRoot.top();
+            final ViewRoot r = ViewRoot.keyWindow();
             final Activity a = top();
             /* (Back in the activity's own window as the shell's: to whom the window's dispatcher knows, else as both of the key's events.) */
             if (k.getKeyCode() == KeyEvent.KEYCODE_BACK && r != null && a != null && r.getView() == a.getWindow().peekDecorView()) {

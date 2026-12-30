@@ -185,6 +185,8 @@ public final class ViewRoot implements ViewParent {
             android.app.Activity o = activityOf(sRoots.get(i).mView.getContext());
             if (o == owner || (o != null && AppRunner.isAbove(o, owner))) { at = i; break; }
         }
+        final int layer = r.layer();
+        for (int i = 0; i < at; i++) if (sRoots.get(i).layer() > layer) { at = i; break; }
         boolean under = at < sRoots.size();
         // A dialog of an activity that is stopped comes up hidden, and shows when the activity is on the screen again.
         android.app.Activity of = r.ofToken() ? activityOf(v.getContext()) : null;
@@ -219,6 +221,24 @@ public final class ViewRoot implements ViewParent {
         if (r.mHasFocus) for (ViewRoot o : new ArrayList<>(sRoots)) if (o != r && o.mHasFocus && r.focusable()) { o.mHasFocus = false; o.tellFocus(); }
         scheduleFrame();
         return r;
+    }
+    /*
+     * Which windows lie over which whatever came first, by their types, as Android has it (WindowManagerPolicy.getWindowLayerFromTypeLw): an app's pages with their dialogs and what hangs on those, and over them what an app
+     * puts over everything -- a call's window, a toast, an alert, a floating menu (megler.SpecialAccess). A page opened under such a window covered it, and so did a dialog. One that hangs on another is in that one's layer.
+     */
+    private int layer() {
+        final int type = mLp.type;
+        if (type >= WindowManager.LayoutParams.FIRST_SUB_WINDOW && type <= WindowManager.LayoutParams.LAST_SUB_WINDOW && mLp.token != null)
+            for (ViewRoot r : sRoots) if (r != this && r.mLp.type >= WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW && r.mView.getWindowToken() == mLp.token) return r.layer();
+        switch (type) {
+            case WindowManager.LayoutParams.TYPE_PHONE: return 3;
+            case WindowManager.LayoutParams.TYPE_TOAST: return 7;
+            case WindowManager.LayoutParams.TYPE_PRIORITY_PHONE: return 8;
+            case WindowManager.LayoutParams.TYPE_SYSTEM_ALERT: case WindowManager.LayoutParams.TYPE_SYSTEM_ERROR: return 9;
+            case WindowManager.LayoutParams.TYPE_SYSTEM_OVERLAY: return 10;
+            case WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY: return 11;
+            default: return 2;
+        }
     }
     /* A window whose views were not told to go one way goes the way of the language: from the right to the left in Arabic, Hebrew, Persian, Urdu (where the app's manifest has supportsRtl). */
     private boolean mOwnDirection;
@@ -2390,13 +2410,18 @@ public final class ViewRoot implements ViewParent {
         for (int i = sRoots.size() - 1; i >= 0; i--) if (!sRoots.get(i).mOwnerStopped) return sRoots.get(i);
         return null;
     }
-    /** The focused view of the window keys go to (dispatchKey's), or null: what megler.InputMethods names in the log. */
-    public static View keyFocus() {
+    /** The window keys go to (dispatchKey's): not a toast nor a floating button over it, which take none. */
+    static ViewRoot keyWindow() {
         for (int i = sRoots.size() - 1; i >= 0; i--) {
             ViewRoot r = sRoots.get(i);
-            if (r.focusable() && !r.mOwnerStopped && r.mView.getVisibility() == View.VISIBLE) return r.mFocused;
+            if (r.focusable() && !r.mOwnerStopped && r.mView.getVisibility() == View.VISIBLE) return r;
         }
         return null;
+    }
+    /** The focused view of that window, or null: what megler.InputMethods names in the log. */
+    public static View keyFocus() {
+        final ViewRoot r = keyWindow();
+        return r == null ? null : r.mFocused;
     }
 
     // ---- ViewParent (the root of a window has no parent view)
