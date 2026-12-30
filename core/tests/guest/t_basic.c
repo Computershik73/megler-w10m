@@ -2295,7 +2295,7 @@ int t_fonts(void)
 /*
  * The command line a Chromium-based app reads at its start: /data/local/chrome-command-line exists (stat gives its size,
  * as File.exists and File.length ask), and it says the renderer in a process of its own, one at most, and the GPU in the
- * browser's (mg_libc_io.c, chromium_processes). 3, or the negated step.
+ * browser's (mg_libc_io.c, mg_chromium_command_line). 3, or the negated step.
  */
 int t_chrome_cmdline(void)
 {

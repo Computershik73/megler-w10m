@@ -6966,7 +6966,9 @@ process is a scope inside the app's (`megler.Processes`), and the pieces were:
    0.1.0.817 on ARM64). A 32-bit Megler kept all but Chrome in a single
    process up to 0.1.0.1029, for its 2 GB of addresses, and there Edge 159
    ended at the same check (a Lumia 950 XL, 0.1.0.989). The flag
-   `chromium-single-process` keeps such an app in one process.
+   `chromium-single-process` keeps such an app in one process, and Chrome
+   itself too since the version after 0.1.0.1046. (None of these processes
+   is one of Windows': see 3.)
 
 On the phone (0.1.0.759, the Elite x3): Chrome binds its renderer as
 `SandboxedProcessService0` instance "0", which is made in

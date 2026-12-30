@@ -694,6 +694,8 @@ typedef struct mg_fs_link {
     bool read_only;                    /* access(W_OK) says no; the writes themselves are refused by whoever owns the root */
 } mg_fs_link;
 void mg_fs_configure(const char *package, const char *internal_dir, const char *external_dir);
+/* What /data/local/chrome-command-line says to an app of this package, to be freed by the caller (mg_libc_io.c). */
+char *mg_chromium_command_line(const char *package);
 /* Asked before that: where the app's compiled code is, if not beside its data (megler_run_config.code_dir); its folder dalvik-cache is ART's. */
 void mg_fs_set_code_dir(const char *dir);
 void mg_fs_shared_storage(const char *shared_dir, const mg_fs_link *links, int count);

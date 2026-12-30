@@ -1371,13 +1371,14 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * 2026-11-24).
  *
  * And every other browser made of Chromium (Edge, Brave, Vivaldi, ...) has its renderer in a process of its own so
- * (chromium_processes), with Chrome's --in-process-gpu, --renderer-process-limit=1 and --disable-site-isolation-for-policy but
+ * (mg_chromium_command_line), with Chrome's --in-process-gpu, --renderer-process-limit=1 and --disable-site-isolation-for-policy but
  * not its low-end mode: a single process fails Chromium's own checks. Microsoft Edge's renderer, on a thread of the browser's,
  * added an observer to a registry of the browser's as its first navigation committed (RenderFrameImpl::DidCommitNavigation, a
  * function-local static's first use), and Chromium's ObserverList::AddObserver checked that it was the registry's own
  * sequence: brk at libchrome.so+0x6d5b5f8 (a Lumia 950 XL's ARM64, 0.1.0.817). A 32-bit Megler kept all but Chrome in one
  * process up to 0.1.0.1029, for its 2 GB of addresses, and Edge 159 ended there at the same check (libchrome.so+0x397aeca, a
- * Lumia 950 XL, 0.1.0.989). The flag chromium-single-process keeps such an app in one process.
+ * Lumia 950 XL, 0.1.0.989). The flag chromium-single-process keeps such an app in one process, and Chrome itself too (which it was not heard for up to
+ * 0.1.0.1046). None of these is a process of Windows' (megler.Processes): it is asked for no second one, which a console or a phone might refuse.
  *
  * And its GPU's rasterization draws no paths multisampled (--gpu-rasterization-msaa-sample-count=0: Skia's coverage
  * antialiasing instead, as Chrome has where the GPU does no MSAA). Speedometer's charts had it make renderbuffers of four
@@ -1393,14 +1394,24 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
 #define CHROME_COMMAND_LINE "/data/local/chrome-command-line"
 #define NO_DEPTH_TEXTURES " --disable-gl-extensions=GL_ANGLE_depth_texture,GL_OES_depth_texture"
 
-static bool chrome_itself(void)
+static bool chrome_itself(const char *package)
 {
-    return !strcmp(g_package, "com.android.chrome") || !strcmp(g_package, "com.chrome.beta") || !strcmp(g_package, "com.chrome.dev")
-        || !strcmp(g_package, "com.chrome.canary");
+    return !strcmp(package, "com.android.chrome") || !strcmp(package, "com.chrome.beta") || !strcmp(package, "com.chrome.dev")
+        || !strcmp(package, "com.chrome.canary");
 }
 
-/* Whether the app's Chromium has its renderer in a process of its own (above): every one's, but where the flag says otherwise. */
-static bool chromium_processes(void) { return chrome_itself() || !mg_flag("chromium-single-process"); }
+/* What the file says to the app of this package; for the caller to free. */
+char *mg_chromium_command_line(const char *package)
+{
+    const int level = mg_egl_angle_level_ahead();
+    const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
+    /* (The flag no-ref-guard, to try: megler.WebViewFlags says what it leaves out.) */
+    const char *guard = sizeof(void *) == 4 && mg_flag("no-ref-guard") ? " --disable-features=PartitionAllocBackupRefPtr" : "";
+    /* The renderer in a process of its own (above): every app's, but where the flag says otherwise. */
+    const char *own = mg_flag("chromium-single-process") ? "--single-process --in-process-gpu" : "--in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy";
+    if (!chrome_itself(package)) return mg_sprintf("chrome %s%s%s\n", own, depth, guard);
+    return mg_sprintf("chrome %s --enable-low-end-device-mode%s%s%s\n", own, mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth, guard);
+}
 
 /*
  * The kernel's UUIDs, as text: /proc/sys/kernel/random/boot_id, one for as long as the phone has been up (made from the
@@ -1991,15 +2002,9 @@ static char *synthetic(const char *g, size_t *size)
         else if (!strcmp(leaf, "physical_package_id")) tb_add(&t, "0\n");
         else return NULL;
     } else if (!strcmp(g, CHROME_COMMAND_LINE)) {
-        const int level = mg_egl_angle_level_ahead();
-        const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
-        /* (The flag no-ref-guard, to try: megler.WebViewFlags says what it leaves out.) */
-        const char *guard = sizeof(void *) == 4 && mg_flag("no-ref-guard") ? " --disable-features=PartitionAllocBackupRefPtr" : "";
-        if (chrome_itself())
-            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy --enable-low-end-device-mode%s%s%s\n",
-                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth, guard);
-        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy%s%s\n", depth, guard);
-        else tb_add(&t, "chrome --single-process --in-process-gpu%s%s\n", depth, guard);
+        char *said = mg_chromium_command_line(g_package);
+        tb_add(&t, "%s", said);
+        free(said);
     } else {
         return NULL;
     }

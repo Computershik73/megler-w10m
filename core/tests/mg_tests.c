@@ -17750,6 +17750,28 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
 #endif
     CHECK_INT(FN(lib, int (*)(void), "t_ifunc")(), 205);
     CHECK_INT(FN(lib, int (*)(void), "t_chrome_cmdline")(), 3);
+    {
+        /* And by the flag chromium-single-process in one process, which Chrome itself hears too; without it neither. */
+        const char *data = megler_data_dir();
+        static const char *const apps[] = { "com.example.browser", "com.android.chrome", "com.chrome.canary" };
+        for (int on = data && *data ? 1 : 0; on >= 0; on--) {
+            char *flags = mg_sprintf("%s/flags", data && *data ? data : "."), *flag = mg_sprintf("%s/chromium-single-process", flags);
+            if (on) {
+                mg_path_mkdirs(flags);
+                mg_file_write_all(flag, "", 0);
+            }
+            for (int i = 0; i < 3; i++) {
+                char *line = mg_chromium_command_line(apps[i]);
+                CHECK(!strncmp(line, "chrome --", 9) && strstr(line, "--in-process-gpu") && line[strlen(line) - 1] == '\n');
+                CHECK((strstr(line, "--single-process") != NULL) == (on == 1) && (strstr(line, "--renderer-process-limit=1") != NULL) == (on == 0));
+                CHECK((strstr(line, "--enable-low-end-device-mode") != NULL) == (i > 0));
+                free(line);
+            }
+            if (on) mg_path_remove(flag, NULL);
+            free(flags);
+            free(flag);
+        }
+    }
     CHECK_INT(FN(lib, int (*)(const char *), "t_flock")(buf), 3);
     /* Named pipes as Realm makes and uses them (mkfifo by mknod, O_RDWR, poll, edge-triggered epoll), and as Linux has them. */
     CHECK_INT(FN(lib, int (*)(const char *), "t_fifo")(buf), 31);
