@@ -76,6 +76,7 @@ public final class Screen {
         screen.smallestScreenWidthDp = device.smallestScreenWidthDp;
         screen.densityDpi = device.densityDpi;
         screen.screenLayout = device.screenLayout & ~Configuration.SCREENLAYOUT_LAYOUTDIR_MASK;
+        screen.windowConfiguration.updateFrom(device.windowConfiguration);
         return screen;
     }
 

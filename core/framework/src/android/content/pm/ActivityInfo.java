@@ -133,8 +133,15 @@ public class ActivityInfo extends ComponentInfo implements android.os.Parcelable
     public int resizeMode;
     public boolean supportsSizeChanges;
     public android.content.pm.ActivityInfo.WindowLayout windowLayout;
-    public static int activityInfoConfigJavaToNative(int p0) { return 0; }
-    public static int activityInfoConfigNativeToJava(int p0) { return 0; }
+    /** CONFIG_* as a resource table's flags (Configuration.NATIVE_CONFIG_*) and back; the first eight are the same in both. */
+    public static int activityInfoConfigJavaToNative(int c) {
+        return c & 0xff | (c & CONFIG_DENSITY) >> 4 | (c & CONFIG_SCREEN_SIZE) >> 1 | (c & CONFIG_SCREEN_LAYOUT) << 3 | (c & CONFIG_UI_MODE) << 3 | (c & CONFIG_SMALLEST_SCREEN_SIZE) << 2
+            | (c & CONFIG_LAYOUT_DIRECTION) << 1 | (c & CONFIG_COLOR_MODE) << 2 | (c & CONFIG_GRAMMATICAL_GENDER) << 2;
+    }
+    public static int activityInfoConfigNativeToJava(int n) {
+        if ((n & 0x3ffff) == 0) return 0;
+        return n & 0xff | (n & 0x100) << 4 | (n & 0x200) << 1 | (n & 0x800) >> 3 | (n & 0x1000) >> 3 | (n & 0x2000) >> 2 | (n & 0x4000) >> 1 | (n & 0x10000) >> 2 | (n & 0x20000) >> 2;
+    }
     public static java.lang.String colorModeToString(int p0) { return null; }
     public static boolean isFixedOrientation(int p0) { return false; }
     public static boolean isFixedOrientationLandscape(int p0) { return false; }
