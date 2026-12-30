@@ -205,8 +205,10 @@ public class SmsMessage {
     public static android.telephony.SmsMessage.SubmitPdu getSubmitPdu(java.lang.String p0, java.lang.String p1, java.lang.String p2, boolean p3, int p4) { return null; }
     public static android.telephony.SmsMessage.SubmitPdu getSubmitPdu(java.lang.String p0, java.lang.String p1, short p2, byte[] p3, boolean p4) { return null; }
     public static byte[] getSubmitPduEncodedMessage(boolean p0, java.lang.String p1, java.lang.String p2, int p3, int p4, int p5, int p6, int p7, int p8) { return null; }
-    public static int getTPLayerLengthForPDU(java.lang.String p0) { return 0; }
-    public static boolean hasEmsSupport() { return false; }
+    /** How long a PDU, written in hexadecimal, is without the service centre's address before it. */
+    public static int getTPLayerLengthForPDU(java.lang.String pdu) { return pdu.length() / 2 - java.lang.Integer.parseInt(pdu.substring(0, 2), 16) - 1; }
+    /** Whether a long text goes as one message of several parts, by which the parts above are counted. */
+    public static boolean hasEmsSupport() { return true; }
     public static boolean shouldAppendPageNumberAsPrefix() { return false; }
     public java.lang.String getEmailBody() { return (java.lang.String) meglerProps.get("EmailBody"); }
     public java.lang.String getEmailFrom() { return (java.lang.String) meglerProps.get("EmailFrom"); }
