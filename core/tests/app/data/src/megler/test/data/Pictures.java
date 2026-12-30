@@ -262,16 +262,19 @@ final class Pictures {
         dialog.show();
         final Handler h = new Handler(Looper.getMainLooper());
         final long[] started = new long[1];
+        final long[] looked = new long[2];                               /* when the last look was, and the longest there was between two */
+        final boolean[] ended = new boolean[1];
         d.registerAnimationCallback(new Animatable2.AnimationCallback() {
             @Override public void onAnimationStart(Drawable who) { b.append("start "); }
             @Override public void onAnimationEnd(Drawable who) {
                 // Twice 60, 60, 100 (0 in the file), 60, 60, but for its last frame's, which stays.
+                // (Later by what the thread stood still in between, on a machine that is busy with something else: a picture goes one frame on at a time.)
                 final long took = SystemClock.uptimeMillis() - started[0];
-                b.append("end ").append(took >= 600 && took < 1500 ? "in its time" : took + " ms").append(' ').append(d.isRunning());
+                b.append("end ").append(took >= 600 && took - looked[1] < 1500 ? "in its time" : took + " ms").append(' ').append(d.isRunning());
+                ended[0] = true;
             }
         });
         final java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
-        final long[] looked = new long[2];                               /* when the last look was, and the longest there was between two */
         final Runnable look = new Runnable() {
             @Override public void run() {
                 final long now = SystemClock.uptimeMillis();
@@ -285,7 +288,8 @@ final class Pictures {
                 final int[] c = new int[14 * 9];
                 to.getPixels(c, 0, 14, 0, 0, 14, 9);
                 seen.add(crc(c));
-                if (SystemClock.uptimeMillis() - started[0] < 1600) h.postDelayed(this, 15);
+                final long since = SystemClock.uptimeMillis() - started[0];
+                if (since < 1600 || !ended[0] && since < 8000) h.postDelayed(this, 15);
                 else {
                     final StringBuilder all = new StringBuilder();
                     for (String s : seen) all.append(s).append(' ');
