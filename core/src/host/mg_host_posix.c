@@ -1646,6 +1646,12 @@ void mg_mem_set_probe(u64 (*limit)(void), u64 (*usage)(void)) { g_limit = limit;
  * owner asked whether Megler uses all the Leap's 2 GB, 2026-12-16). The process's limit is the phone's memory: BB10 gives
  * an app no smaller one; its 32-bit address space (1.7 GB) is the loader's to mind.
  */
+static u64 qnx_available(void)
+{
+    struct stat st;
+    return stat("/proc", &st) == 0 ? (u64)st.st_size : 0;
+}
+
 static u64 qnx_physical(void)
 {
     static u64 total;
@@ -5399,6 +5405,7 @@ static MG_HOSTCB void bring_main(void *arg)
 }
 
 bool mg_flag(const char *name);           /* (mg_core.h) */
+void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user), void *user);
 
 void mg_file_bring(const char *path, u64 offset, u64 size, bool wait)
 {
@@ -6149,10 +6156,18 @@ bool mg_file_truncate(mg_file *f, u64 size, int *err)
  * What was written, made lasting (fsync). BlackBerry 10's file system is QNX's Power-Safe one (qnx6): when the power goes, every file is as it was at one moment, the last snapshot's, and it
  * takes one by itself every ten seconds. An fsync takes one at once, of all there is: 30 to 130 ms, in which nobody's read or write goes on. An app's databases, and Google Play services'
  * beside it, ask for sixteen a second as it starts and while it plays (TikTok Lite: 361 in 20 s, 28 s of its threads' waiting, its video and its sound late behind them). What they ask it for,
- * that nothing later is on the disk without what was earlier, a snapshot keeps anyway. So all that are asked for within SYNC_GAP are one, which a thread takes, and nobody waits for: with the
- * power go the last three seconds at most. Not so on a card (FAT) or for a file from elsewhere. The flag fsync-now: each as it is asked for.
+ * that nothing later is on the disk without what was earlier, a snapshot keeps anyway. So all that are asked for within g_sync_gap are one, which a thread takes, and nobody waits for: with the
+ * power go the last ten seconds at most, as of whatever else is written there. (Until 0.1.0.86 three seconds: an app in front, the Play Store behind it and the library had the phone take a
+ * snapshot a second between them, each with all that any of them had written, and everybody's files and every page of code not in memory yet waited for it.) Not so on a card (FAT) or for a
+ * file from elsewhere. The flags fsync-now: each as it is asked for; fsync-gap-<seconds>: another gap.
  */
-#define SYNC_GAP 3000000000ull
+static u64 g_sync_gap = 10000000000ull;
+static void sync_gap_flag(const char *rest, void *user)
+{
+    const long s = strtol(rest, NULL, 10);
+    (void)user;
+    if (s >= 0 && s <= 600) g_sync_gap = (u64)s * 1000000000ull;
+}
 static pthread_mutex_t g_sync_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_sync_wake = PTHREAD_COND_INITIALIZER;
 static int g_sync_fd = -1;                     /* a file of those whose bytes are to be made lasting: any of them stands for all */
@@ -6168,9 +6183,9 @@ static MG_HOSTCB void sync_main(void *arg)
         int fd;
         while (g_sync_fd < 0) pthread_cond_wait(&g_sync_wake, &g_sync_lock);
         now = mg_time_monotonic_ns();
-        if (last && now - last < SYNC_GAP) {
+        if (last && now - last < g_sync_gap) {
             pthread_mutex_unlock(&g_sync_lock);
-            mg_sleep_ns(SYNC_GAP - (now - last));
+            mg_sleep_ns(g_sync_gap - (now - last));
             pthread_mutex_lock(&g_sync_lock);
         }
         fd = g_sync_fd;
@@ -6188,7 +6203,10 @@ static bool sync_later(mg_file *f)
     static int now = -1;
     bool taken;
     if (!f->snapped) return false;
-    if (now < 0) now = mg_flag("fsync-now");
+    if (now < 0) {
+        mg_flags_each("fsync-gap-", sync_gap_flag, NULL);
+        now = mg_flag("fsync-now");
+    }
     if (now) return false;
     pthread_mutex_lock(&g_sync_lock);
     if (!g_sync_thread) {
