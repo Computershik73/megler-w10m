@@ -8303,6 +8303,27 @@ never drawn, the next answered -1 at once, and the functor drawn again once
 the render thread is back (`mg_tests --gl-only <scratch dir> <android root |
 ->` runs those tests alone).
 
+An app that is told of an Android before 10 has Chromium's older way: where
+`Build.VERSION.SDK_INT` is below 29 the WebView never asks for the draw
+functor's table and makes a `DrawGLFunctor`, Android 9's, drawn through
+`WebViewDelegate.callDrawGlFunction`. So it is in every Flutter app where ANGLE
+draws at Direct3D 9_x (a Lumia 930, a 650: `mg_java_compat.c` tells those API
+28), and with the flag `sdk-28`. Chromium gives one function for it, called with
+the WebView's own word and what is wanted: the frame taken over, drawn, what it
+made with the context let go of. The driver makes a functor of its usual kind
+for each, whose callbacks call that function (`GL_create`), so the page is drawn,
+kept and shown as any other. Two things differ. What Chromium made with the
+context goes when the WebView asks for it (`invokeDrawGlFunctor`), and the UI
+thread waits for that, as Android 9's does, since the WebView deletes what the
+functor calls right after. And the picture lets the functor go at once, told by
+the thread's looper: a list here holds the picture, never the functor. Up to
+0.1.0.1046 there was no such functor, every frame threw "requestDrawGL on
+already destroyed DrawGLFunctor", and the page was black: an advertisement's in
+a reader, with no way on but to start the app again (report 411, a Lumia 930).
+`mg_gl_tests.c` (`test_android9_functor`) checks the calls and their order; the
+test app `webview` with the flags `sdk-28` and `egl-level-9_3` and the PC's own
+ANGLE (`MG_JAVA_ANGLE`) shows Chromium's pages drawn so.
+
 **Drawing in software.** A canvas that is not hardware-accelerated -- a
 `Bitmap`'s, the window's with `no-view-lists`, or any canvas where the draw
 functor is not there -- has the WebView draw in software, as it does on Android

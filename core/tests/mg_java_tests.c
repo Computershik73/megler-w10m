@@ -10889,7 +10889,8 @@ static int run_webview(void)
     line = wait_line("I/WebViewTest: mouse-text-at ", 0, 120);
     x = y = 0;
     CHECK(line >= 0 && sscanf(strstr(line_at(line), "mouse-text-at ") + 14, "%d,%d", &x, &y) == 2);
-    if (x > 0) {
+    /* (Not where the app is told of an older Android, by the flag sdk-28: that Chromium has none.) */
+    if (x > 0 && find_line("java: the app is told it runs on API ", 0) < 0) {
         int focus = find_line("I/WebViewTest: window-focus false", 0);
         megler_mouse(MEGLER_MOUSE_HOVER, (float)x, (float)y, 0.0f);
         mg_sleep_ns(100000000ull);
