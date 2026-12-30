@@ -14524,7 +14524,7 @@ static void test_compat_profiles(void)
     static megler_codec_host host;
     char model[64];
     const char *from, *to, *why;
-    int i;
+    int i, swaps = 0;
     bool swapped = false;
     say("compatibility profiles: TikTok Lite's where the phone decodes no H.265 on its graphics processor, and nowhere else");
     host = *mg_codec_standin();
@@ -14540,7 +14540,11 @@ static void test_compat_profiles(void)
     CHECK(!strcmp(model, "Redmi Note 7S"));
     for (i = 0; mg_dvm_string_swap_at(i, &from, &to, &why); i++)
         if (!strcmp(from, "x-tt-lite-enable-h265")) swapped = !strcmp(to, "x-tt-lite-enable-h26x") && strstr(why, "TikTok Lite") != NULL;
+        else if (!strcmp(from, "force_first_video_soft_decode") || !strcmp(from, "cold_start_force_soft_decode_num"))
+            /* (A name of the same length that no setting has.) */
+            swaps += strcmp(from, to) != 0 && strlen(from) == strlen(to) && strstr(why, "TikTok Lite") != NULL;
     CHECK(swapped);
+    CHECK(swaps == 2);
     /* Another app, a phone that decodes H.265 there, one whose shell cannot say: nothing. */
     mg_java_compat_decide("com.zhiliaoapp.musically", false, 21);
     CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());

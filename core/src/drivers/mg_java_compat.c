@@ -82,12 +82,24 @@ static const char *const k_tiktok_lite_props[] = {
  * it for a chip's: it waits for its first picture for seconds as it starts, gives it up, and begins again with its own
  * (BlackBerry Leap: 9 samples taken, no picture shown). So none is said to be there (no_h265), which is so, and the app
  * decodes H.265 itself from the first video on: 25 to 30 frames a second there, of 576x1024.
+ *
+ * The other two are settings its server gives it (its experiments, which change from day to day), the names of which its code asks for: "force_first_video_soft_decode", 1 on that
+ * Leap since the evening of 2026-12-30, and beside the settings of its live streams "cold_start_force_soft_decode_num", 4 there: the first video after a start, and the first streams, not to
+ * go to the phone's decoder. A forced video is played from its H.264 file by the FFmpeg the app brings (built for size, two to four threads): both of the Leap's cores, and 3 to 9 frames a
+ * second for as long as that video is looked at, five starts of five. Under names nobody set, both are what the app's code has by default, not forced: 18 to 30 a second in the first video of
+ * two starts of three, 29 in the video after it, at the same 42 degrees.
  */
-static const char *const k_tiktok_lite_swaps[] = { "x-tt-lite-enable-h265=x-tt-lite-enable-h26x", NULL };
+static const char *const k_tiktok_lite_swaps[] = {
+    "x-tt-lite-enable-h265=x-tt-lite-enable-h26x",
+    "force_first_video_soft_decode=force_first_video_soft_decodx",
+    "cold_start_force_soft_decode_num=cold_start_force_soft_decode_nux",
+    NULL
+};
 
 static const compat_profile k_profiles[] = {
     { "com.zhiliaoapp.musically.go", "TikTok Lite", NEEDS_NO_GPU_H265, 31, k_tiktok_lite_props, k_tiktok_lite_swaps, true,
-      "of a Redmi Note 7S (xiaomi lavender) on API 31, its request header x-tt-lite-enable-h265 under another name, no decoder of H.265 in MediaCodecList",
+      "of a Redmi Note 7S (xiaomi lavender) on API 31, its request header x-tt-lite-enable-h265 under another name, "
+      "its server's settings that force its first videos into software as well, no decoder of H.265 in MediaCodecList",
       "this phone decodes no H.265 on its graphics processor: its videos come as H.264 where its server lets them, which Megler's MediaCodec "
       "decodes there, and those of H.265 are its own decoder's" },
 };
