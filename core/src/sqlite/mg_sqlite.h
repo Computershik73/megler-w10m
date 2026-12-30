@@ -94,6 +94,11 @@ typedef struct mg_sqlite_cost {
 void mg_sqlite_costs(mg_sqlite_cost out[MG_SQLITE_KINDS]);
 /* Whether the database at this path of the host's may have a write-ahead log. */
 bool mg_sqlite_wal_place(const char *host);
+/*
+ * Whether a rollback journal is cut to nothing at the end of a transaction and stays, as Android has it (journal_mode TRUNCATE), open for the next one where no other
+ * process can have the database open: SQLiteGlobal's default asks (mg_sqlite.c, "Journals that stay"). False: it is removed each time (DELETE), as SQLite has it itself.
+ */
+bool mg_sqlite_journals_stay(void);
 
 #ifdef __cplusplus
 }

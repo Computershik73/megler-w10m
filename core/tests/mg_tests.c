@@ -22429,6 +22429,100 @@ static void test_sqlite_text(void)
     sqlite3_close(db);
 }
 
+/* A file as it is, under another name: what a crash at this moment would leave. */
+static bool sq_copied(const char *from, const char *to)
+{
+    size_t n = 0;
+    u8 *all = mg_file_read_all(from, &n);
+    mg_file *f = mg_file_open(to, MG_O_READ | MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, NULL);
+    const bool ok = all && f && mg_file_pwrite(f, all, n, 0, NULL) == (i64)n;
+    if (f) mg_file_close(f);
+    free(all);
+    return ok;
+}
+
+/*
+ * Journals that stay (mg_sqlite.c): once an own database's journal is there a transaction makes, opens and removes no file; a connection that removes its journals does not take one from a connection that has
+ * it open; and what a crash leaves in the middle of a transaction is undone from it. Of a database that other processes may have open the journal is opened each time, and cut.
+ */
+static void test_sqlite_journals(const char *scratch)
+{
+    static const char *const fill = "WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 400) INSERT INTO t(name) SELECT printf('%0300d', i) FROM k";
+    char *own = mg_sprintf("%s/sqlite-own", scratch), *path, *journal, *left, *left_journal;
+    mg_call_cost before[MG_CALLS], after[MG_CALLS];
+    const bool stay = mg_sqlite_journals_stay();
+    sqlite3 *a, *b, *c;
+    u8 *was, *is;
+    size_t n, m;
+    mg_stat fs;
+    int i, round;
+    say("SQLite: journals that %s", stay ? "stay" : "are removed (this host's flushes are dear)");
+    mg_path_mkdirs(own);
+    mg_fs_mount(mg_fs_internal_dir(), own);
+    for (round = 0; round < 2; round++) {
+        path = mg_sprintf("%s/stay.db", round ? own : scratch);
+        journal = mg_sprintf("%s-journal", path);
+        left = mg_sprintf("%s/left.db", scratch);
+        left_journal = mg_sprintf("%s-journal", left);
+        mg_path_remove(path, NULL);
+        mg_path_remove(journal, NULL);
+        a = b = c = NULL;
+        CHECK_INT(sqlite3_open_v2(path, &a, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL), SQLITE_OK);
+        CHECK(sq_says(a, "PRAGMA journal_mode=TRUNCATE", "truncate"));
+        CHECK_INT(sqlite3_exec(a, "CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO t(name) VALUES('first')", NULL, NULL, NULL), SQLITE_OK);
+        mg_host_call_costs(before);
+        for (i = 0; i < 100; i++) CHECK_INT(sqlite3_exec(a, "INSERT INTO t(name) VALUES('a row')", NULL, NULL, NULL), SQLITE_OK);
+        CHECK_INT(sq_int(a, "SELECT count(*) FROM t"), 101);
+        mg_host_call_costs(after);
+        CHECK_INT(after[MG_CALL_MOVE].n - before[MG_CALL_MOVE].n, 0);
+        CHECK_INT(after[MG_CALL_OPEN].n - before[MG_CALL_OPEN].n, stay && round ? 0 : 100);
+        CHECK(mg_path_stat(journal, &fs, NULL) && fs.size == 0);
+        /* A second connection, which removes its journal each time: it reads and writes, and the first one's stays where it is. */
+        CHECK_INT(sqlite3_open_v2(path, &b, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+        CHECK(sq_says(b, "PRAGMA journal_mode", "delete"));
+        CHECK_INT(sqlite3_exec(b, "INSERT INTO t(name) VALUES('of the second')", NULL, NULL, NULL), SQLITE_OK);
+        CHECK(mg_path_stat(journal, &fs, NULL) == (stay && round) && (!(stay && round) || fs.size == 0));
+        CHECK_INT(sq_int(a, "SELECT count(*) FROM t"), 102);
+        CHECK_INT(sqlite3_exec(a, fill, NULL, NULL, NULL), SQLITE_OK);
+        CHECK_INT(sq_int(b, "SELECT count(*) FROM t"), 502);
+        /* A crash in the middle of the first one's transaction, some of its pages in the file already: undone from the journal, by whoever opens it next. */
+        was = mg_file_read_all(path, &n);
+        CHECK_INT(sqlite3_exec(a, "PRAGMA cache_size=4; BEGIN; UPDATE t SET name = 'lost' || name", NULL, NULL, NULL), SQLITE_OK);
+        CHECK(mg_path_stat(journal, &fs, NULL) && fs.size > 100000);
+        CHECK(sq_copied(path, left) && sq_copied(journal, left_journal));
+        is = mg_file_read_all(left, &m);
+        CHECK(was && is && (n != m || memcmp(was, is, n)));
+        free(is);
+        CHECK_INT(sqlite3_open_v2(left, &c, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+        CHECK(sq_int(c, "SELECT count(*) FROM t") == 502 && sq_int(c, "SELECT count(*) FROM t WHERE name LIKE 'lost%'") == 0 && sq_says(c, "PRAGMA integrity_check", "ok"));
+        sqlite3_close(c);
+        /* Given up by itself: the file is byte for byte what it was, but for the header's counters. */
+        CHECK_INT(sqlite3_exec(a, "ROLLBACK", NULL, NULL, NULL), SQLITE_OK);
+        CHECK(sq_int(b, "SELECT count(*) FROM t WHERE name LIKE 'lost%'") == 0 && sq_int(a, "SELECT count(*) FROM t") == 502);
+        free(was);
+        CHECK(mg_path_stat(journal, &fs, NULL) && fs.size == 0);
+        /* Another mode, and the log and back: no journal is left in the way. */
+        CHECK(sq_says(b, "PRAGMA journal_mode=PERSIST", "persist") && sqlite3_exec(b, "DELETE FROM t WHERE id > 400", NULL, NULL, NULL) == SQLITE_OK && sq_int(a, "SELECT count(*) FROM t") == 400);
+        sqlite3_close(b);
+        CHECK(sqlite3_exec(a, "INSERT INTO t(name) VALUES('after')", NULL, NULL, NULL) == SQLITE_OK && sq_int(a, "SELECT count(*) FROM t") == 401);
+        CHECK(sq_says(a, "PRAGMA journal_mode=WAL", "wal") && sqlite3_exec(a, "INSERT INTO t(name) VALUES('in the log')", NULL, NULL, NULL) == SQLITE_OK);
+        CHECK(sq_says(a, "PRAGMA journal_mode=TRUNCATE", "truncate") && sqlite3_exec(a, "INSERT INTO t(name) VALUES('out of it')", NULL, NULL, NULL) == SQLITE_OK);
+        CHECK(sq_int(a, "SELECT count(*) FROM t") == 403 && sq_says(a, "PRAGMA integrity_check", "ok"));
+        CHECK_INT(sqlite3_close(a), SQLITE_OK);
+        /* Opened anew beside its empty journal. */
+        CHECK_INT(sqlite3_open_v2(path, &a, SQLITE_OPEN_READONLY, NULL), SQLITE_OK);
+        CHECK_INT(sq_int(a, "SELECT count(*) FROM t"), 403);
+        sqlite3_close(a);
+        mg_path_remove(left, NULL);
+        mg_path_remove(left_journal, NULL);
+        free(path);
+        free(journal);
+        free(left);
+        free(left_journal);
+    }
+    free(own);
+}
+
 static void test_sqlite(const char *scratch)
 {
     char *path = mg_sprintf("%s/sqlite-test.db", scratch), *journal = mg_sprintf("%s/sqlite-test.db-journal", scratch);
@@ -22688,6 +22782,7 @@ static void test_sqlite(const char *scratch)
     free(path);
     free(journal);
     test_sqlite_log(scratch);
+    test_sqlite_journals(scratch);
     test_sqlite_text();
     test_sqlite_room();
 }
