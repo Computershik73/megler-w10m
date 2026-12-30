@@ -113,6 +113,52 @@ final class Choices {
         return b.toString();
     }
 
+    /** The languages an app's manifest says it has (LocaleConfig, Android 13), of a manifest made here, and of this app's own, which says none. */
+    static String named(Context c) throws Exception {
+        final java.io.ByteArrayOutputStream whole = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(c.getPackageCodePath()); java.io.InputStream in = z.getInputStream(z.getEntry("res/xml/manifest_of_tongues.xml"))) {
+            final byte[] some = new byte[4096];
+            for (int n; (n = in.read(some)) > 0;) whole.write(some, 0, n);
+        }
+        // (The name in the file's strings, of UTF-8 or UTF-16 as the tool wrote them: a shorter one in the place of a longer.)
+        final byte[] file = whole.toByteArray();
+        final String was = "restrictedAccountType", name = "localeConfig";
+        int named = 0;
+        for (String of : new String[] { "UTF-8", "UTF-16LE" }) {
+            final byte[] w = was.getBytes(of), n = name.getBytes(of);
+            for (int i = 2; i + w.length < file.length; i++) {
+                if (!Arrays.equals(Arrays.copyOfRange(file, i, i + w.length), w)) continue;
+                Arrays.fill(file, i, i + w.length, (byte) 0);
+                System.arraycopy(n, 0, file, i, n.length);
+                file[i - 2] = (byte) name.length();
+                if (of.equals("UTF-8")) file[i - 1] = (byte) n.length;
+                named++;
+            }
+        }
+        final java.io.File apk = new java.io.File(c.getCacheDir(), "named.apk");
+        try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(apk))) {
+            z.putNextEntry(new java.util.zip.ZipEntry("AndroidManifest.xml"));
+            z.write(file);
+            z.closeEntry();
+        }
+        final AssetManager am = AssetManager.class.getDeclaredConstructor().newInstance();
+        AssetManager.class.getMethod("addAssetPath", String.class).invoke(am, apk.getPath());
+        final android.content.pm.ApplicationInfo info = new android.content.pm.ApplicationInfo(c.getApplicationInfo());
+        final Context of = new android.content.ContextWrapper(c) {
+            @Override public AssetManager getAssets() { return am; }
+            @Override public android.content.pm.ApplicationInfo getApplicationInfo() { return info; }
+        };
+        return named + " " + config(of) + "; " + config(c);
+    }
+    private static String config(Context c) throws Exception {
+        final Class<?> type = Class.forName("android.app.LocaleConfig");
+        final Object config = type.getConstructor(Context.class).newInstance(c);
+        final LocaleList l = (LocaleList) type.getMethod("getSupportedLocales").invoke(config);
+        final String[] tags = l == null ? new String[0] : l.toLanguageTags().split(",");
+        Arrays.sort(tags);
+        return type.getMethod("getStatus").invoke(config) + " " + Arrays.toString(tags);
+    }
+
     /** A colour of a given lightness (ColorStateList.withLStar): its luminance, L* again. */
     static String light(Context c) throws Exception {
         final StringBuilder b = new StringBuilder();

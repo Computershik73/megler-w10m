@@ -811,11 +811,13 @@ public class PackageManager {
     public void setComponentEnabledSetting(ComponentName c, int state, int flags) {
         if (c != null) keepState(c.flattenToString(), state);
     }
-    private static void keepState(String k, int state) {
+    private static void keepState(String k, int state) { meglerKeep(k, state == COMPONENT_ENABLED_STATE_DEFAULT ? null : Integer.toString(state)); }
+    /** Megler: what the system keeps for the app's package besides its components' states -- the languages it chose for itself (megler.Look) --, in the same file; null where it is not set. */
+    public static String meglerKept(String k) { synchronized (PackageManager.class) { return states().getProperty(k); } }
+    public static void meglerKeep(String k, String v) {
         synchronized (PackageManager.class) {
             java.util.Properties p = states();
-            String v = Integer.toString(state);
-            if (state == COMPONENT_ENABLED_STATE_DEFAULT ? p.remove(k) == null : v.equals(p.setProperty(k, v))) return;    /* unchanged */
+            if (v == null ? p.remove(k) == null : v.equals(p.setProperty(k, v))) return;    /* unchanged */
             /* written once, shortly after a burst of changes (apps set hundreds at start-up) */
             if (sSavePending) return;
             sSavePending = true;

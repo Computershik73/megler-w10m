@@ -1552,6 +1552,7 @@ public class Main extends Activity {
         step("choice-by-density", () -> (detail = Choices.densities(this)).equals("1.0 0: 160 10 10, 160: 160 10 10, 320: 320 20 20, 480: 640 30 30, 640: 640 40 40, 10"));
         step("choice-when-turned", () -> (detail = Choices.turned(this)).equals("port port land land port port 80"));
         step("resources-of-others", () -> (detail = Choices.others(this)).equals("[text, null, null, house, null] [0, 5, 0, 0, -15654349], null, no font, ColorStateListDrawable, 0 2 1, true 0"));
+        step("languages-named", () -> (detail = Choices.named(this)).equals("1 0 [en, ru, zh-Hant-TW]; 1 []"));
         step("colour-of-lightness", () -> (detail = Choices.light(this)).equals("10 50 90 same 10 50 90 same 10 50 90 same"));
         step("attribute-by-number", () -> (detail = Attributes.byNumber(this)).equals("7 8 5 true 00 0; true threw -1 threw 16842960; -1 true; at its end -1 3; broken 1: TextView -1 null"));
         /*

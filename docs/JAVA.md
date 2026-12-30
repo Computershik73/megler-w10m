@@ -1415,6 +1415,13 @@ the app has is taken, and is then what `Locale.getDefault()` says
 `choice-by-number`, `choice-of-several`, `choice-by-density` and
 `choice-when-turned` hold it.
 
+**An app's own language** (Android 13: `LocaleManager.setApplicationLocales`,
+to which AppCompat's in-app choice of a language goes on such an Android) comes
+before the phone's (`megler.Look`): kept with the app's data, in
+`.megler-component-states`, there from its next start's first moment, and met
+while it runs as a change of Android's Settings' is, the activities made again.
+The screen app's two runs hold it.
+
 **Dates in the locale's words.** `android.text.format.DateFormat` and
 `DateUtils` are Android's (10 and later), on the ICU of Android 9's
 core-libart: a pattern for a skeleton is ICU's `DateTimePatternGenerator`'s
