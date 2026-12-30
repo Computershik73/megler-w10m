@@ -148,6 +148,9 @@ public final class AppResults {
         synchronized (sRequested) { sRequested.add(cls); }
     }
 
+    /** Whether another app asked for `a` and is still to hear its result: kept with the page while the system may end this app (megler.KeptTask). */
+    static boolean isRequested(Activity a) { synchronized (sRequested) { return sRequested.contains(a.getClass().getName()); } }
+
     /** `a` finishes: when another app asked for it and waits for it, its result is written and that app comes to the front. */
     static void finished(Activity a) {
         String cls = a.getClass().getName();

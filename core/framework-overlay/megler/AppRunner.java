@@ -547,7 +547,7 @@ public final class AppRunner {
             KeptTask.done();
         } else if (asked != null) {
             final int launched = sLaunched;
-            sAnotherTask = kept == null && (asked.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) == 0;
+            sAnotherTask = kept == null && !sAskedInNewTask;
             AppResults.requested(asked.getComponent().getClassName());
             try { startActivity(app, asked, -1, null); }
             catch (RuntimeException e) { android.util.Log.w("Megler", "the activity another app asked for was not started; the app starts as from its launcher", e); }
@@ -1003,6 +1003,16 @@ public final class AppRunner {
         if (sLaunched == 0) Native.startStep(4);
         seenUnder(ensureConfiguration(top(), TO_RESUMED));
     }
+    /* The one on top to the front, made first where it is not, with those it leaves to be seen. */
+    private static void forward(Activity n) {
+        n = ensureConfiguration(n, TO_STARTED);
+        if (n.isFinishing()) return;
+        if (!n.isResumedMegler()) {
+            if (!n.meglerVisible()) { n.meglerRestart(); n.meglerStart(); }
+            n.meglerResume();
+        }
+        seenUnder(n);
+    }
     /* Those of the pages under `n` that it leaves to be seen, made, started and not in front. */
     private static void seenUnder(Activity n) {
         while (!n.isFinishing() && (n.getWindow().isFloating() || n.getWindow().meglerIsTranslucent())) {
@@ -1185,6 +1195,7 @@ public final class AppRunner {
             android.util.Log.w("Megler", "another app asked for " + cls + ", which this app " + (c == null ? "does not have" : "does not export"));
             return null;
         }
+        sAskedInNewTask = (((Intent) asked[1]).getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0;
         Intent i = ((Intent) asked[1]).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         // (what the intent is like, not what it says: its data and extras are the user's)
         Bundle extras = i.getExtras();
@@ -1513,9 +1524,11 @@ public final class AppRunner {
                         sStack.remove(there);
                         sStack.add(there);
                         there = ensureConfiguration(there, TO_STARTED);
+                        if (there.isFinishing()) { updateOrientation(); return; }      // (made just now, it finished in its onCreate: its own finish is next)
                         if (!there.meglerVisible()) { there.meglerRestart(); there.meglerStart(); }
                         there.meglerNewIntent(intent);
                         there.meglerResume();
+                        seenUnder(there);
                         // (the one that was in front stops once this one covers it, as in launch)
                         if (!there.getWindow().isFloating() && !there.getWindow().meglerIsTranslucent()) covered(was);
                         updateOrientation();
@@ -1651,14 +1664,18 @@ public final class AppRunner {
         final boolean up = existing.isResumedMegler();
         // (meeting the screen as it is now first: made again, the intent goes to the new one)
         if (!up) existing = ensureConfiguration(existing, TO_STARTED);
+        // (Made just now from its state, it finished in its onCreate, as a first page does that finds its process new and opens the splash screen: its own finish is next.)
+        if (existing.isFinishing()) { updateOrientation(); return; }
         if (!up && !existing.meglerVisible()) { existing.meglerRestart(); existing.meglerStart(); }
         if (!up) existing.meglerGiveAwaited();
         existing.meglerNewIntent(intent);
-        if (!up) existing.meglerResume();
+        if (!up) { existing.meglerResume(); seenUnder(existing); }
         updateOrientation();
     }
     /* The task the app's stack stands for is another app's, which opened a page of this one in it: a start of that app's without FLAG_ACTIVITY_NEW_TASK (run). */
     private static boolean sAnotherTask;
+    /* Whether the intent another app asked with (requested) had FLAG_ACTIVITY_NEW_TASK of its own, before it is given one here. */
+    private static boolean sAskedInNewTask;
     /** Activity.shouldUpRecreateTask: whether `a` is in another task than one of `affinity` (Task.shouldUpRecreateTaskLocked). */
     public static boolean inAnotherTask(Activity a, String affinity) { return sAnotherTask || sStack.isEmpty() || !affinity.equals(affinity(sStack.get(0))); }
 
@@ -1696,17 +1713,20 @@ public final class AppRunner {
                                                                                        : Processes.forLoader(data, asked.getClass().getClassLoader()));
         }
         // (One that is not made has nothing to be told: Android takes such a one off its task's list and starts no process for it.)
+        Activity below = top();
         if (a instanceof KeptTask.Page) {
+            // (The last of several that go together: the one below them comes to the front, where one that was seen went before it and left that to it.)
+            if (wasTop && resumeBelow && !sPausedByHost && below != null && !below.isFinishing() && !below.isResumedMegler()) forward(below);
             updateOrientation();
             exitWhenLast();
             return;
         }
         AppResults.finished(a);
-        Activity below = top();
         // (one below that is finishing too stays down: it goes when its own finish comes)
         boolean back = wasTop && below != null && resumeBelow && !below.isFinishing();
-        // (One below that is not made yet, megler.KeptTask, is made once the app is seen again.)
-        if (back && sPausedByHost && below instanceof KeptTask.Page) back = false;
+        // (Out of sight nothing comes to the front: the one below is made, started and resumed once the app is seen again, hostPaused. It was resumed there, unseen, and what it had saved as it stopped was gone from the task that
+        // is kept.)
+        if (back && sPausedByHost) back = false;
         if (back) {
             a.meglerHideFinished();
             // It meets the screen as it is now as it comes back (the screen may have been turned meanwhile): made again first when
@@ -1719,6 +1739,7 @@ public final class AppRunner {
             } else if (!below.isFinishing()) {
                 if (!below.meglerVisible()) { below.meglerRestart(); below.meglerStart(); }
                 below.meglerResume();
+                seenUnder(below);
             }
             endWhenShown(a);
             return;
@@ -1777,6 +1798,8 @@ public final class AppRunner {
     /** The finished activities not stopped yet, stopped and destroyed now: before the app ends. */
     private static void endPending() { for (Runnable r : new ArrayList<>(sEnding)) r.run(); }
     public static void finishAll() {
+        // (All are finishing at once, as in finishAffinity: the app may end its process right after, and Restarts looks at what is not.)
+        if (Looper.myLooper() == Looper.getMainLooper()) for (Activity a : new ArrayList<>(sStack)) a.meglerMarkFinished();
         sHandler.post(() -> {
             // (a process started in the background for another app's request has no activity to end with: it ends now)
             final boolean none = sStack.isEmpty();
@@ -1797,16 +1820,21 @@ public final class AppRunner {
      * ended.
      */
     public static void finishAffinity(Activity a) {
-        a.meglerMarkFinished();     /* isFinishing at once, as Activity.finishAffinity has it once the system took it */
+        /* (At once, as the system has them all when the call returns: an app's "Exit" ends its process in the next line, finishAffinity(); System.exit(0), and the app came up again on the page that was not finishing yet.) */
+        a.meglerMarkFinished();
+        if (Looper.myLooper() == Looper.getMainLooper()) for (Activity g : ofAffinity(a)) g.meglerMarkFinished();
         sHandler.post(() -> {
-            int i = sStack.indexOf(a);
-            if (i < 0) return;
-            String affinity = affinity(a);
-            ArrayList<Activity> going = new ArrayList<>();
-            for (int k = i; k >= 0 && java.util.Objects.equals(affinity(sStack.get(k)), affinity); k--) going.add(sStack.get(k));
+            final ArrayList<Activity> going = ofAffinity(a);
             for (Activity g : going) g.meglerMarkFinished();
             for (Activity g : going) finishNow(g, true);
         });
+    }
+    /* `a` and those right under it of its task affinity, the upper first; none where it is not in the stack. */
+    private static ArrayList<Activity> ofAffinity(Activity a) {
+        final ArrayList<Activity> going = new ArrayList<>();
+        final String affinity = affinity(a);
+        for (int k = sStack.indexOf(a); k >= 0 && java.util.Objects.equals(affinity(sStack.get(k)), affinity); k--) going.add(sStack.get(k));
+        return going;
     }
     /** An activity's task affinity: its manifest's (megler.Manifest.Component.taskAffinity); the package's for one with none. */
     static String affinity(Activity a) {
@@ -2350,7 +2378,11 @@ public final class AppRunner {
         if (a == null || a.isFinishing()) return;
         if (!a.isResumedMegler()) {
             Activity made = ensureConfiguration(a, TO_RESUMED);
-            if (made != a) return;
+            if (made != a) {
+                seenUnder(made);
+                Notifications.resumed();
+                return;
+            }
         }
         if (!a.meglerStarted()) { a.meglerRestart(); a.meglerStart(); }
         if (!a.isResumedMegler()) a.meglerResume();

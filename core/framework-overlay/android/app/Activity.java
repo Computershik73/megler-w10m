@@ -218,7 +218,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         return mOtherProcess ? ActivityThread.meglerPlatformInstrumentation() : ActivityThread.meglerInstrumentation();
     }
     public final void meglerCreate(Bundle state) {
-        mSavedState = state;
+        /* (What it is made from is not what it saves when it next stops: androidx takes its fragments, its view models and Compose's state out of that very Bundle as it restores them, and a page made again while it was stopped,
+           made again once more or kept, gave the emptied one back. Android drops it as the activity is resumed on its way to the stop.) */
+        mSavedState = null;
         instrumentation().callActivityOnCreate(this, state);
         recordState(1);
     }

@@ -10,11 +10,16 @@ public class Page extends Activity {
     boolean resumed;
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        Scenes.made(this);
         final android.widget.TextView t = new android.widget.TextView(this);
         t.setText(name);
         setContentView(t);
-        Scenes.said(name, "onCreate" + (state != null ? " with a state" : ""));
+        // (What it takes out of its state is gone from it, as androidx takes a page's fragments: the next one is to have it again.)
+        final boolean had = state != null && state.getBoolean("kept");
+        if (state != null) state.remove("kept");
+        Scenes.said(name, "onCreate" + (state == null ? "" : had ? " with a state" : " with an EMPTIED state"));
     }
+    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putBoolean("kept", true); }
     @Override protected void onRestart() { super.onRestart(); Scenes.said(name, "onRestart"); }
     @Override protected void onStart() { super.onStart(); Scenes.said(name, "onStart"); }
     @Override protected void onActivityResult(int request, int code, Intent data) { Scenes.said(name, "result " + request + "/" + code + "/" + (data == null ? null : data.getStringExtra("word"))); }

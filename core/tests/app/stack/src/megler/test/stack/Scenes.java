@@ -198,6 +198,27 @@ final class Scenes {
             .on(List.class, p -> p.finish())
             .wants(found.class, "false true")
             .wants(Home.class, "onPause, onStop, onRestart, onStart, result 9/0/null, onResume");
+        // Made again twice while another covers it, as every page is when the theme changes: each time from a state of its own. (Android goes by way of onResume and onPause to its stop; here it stops right after it started.)
+        scene("made-again-twice")
+            .on(Home.class, p -> p.open(List.class))
+            .on(List.class, p -> sHome.recreate())
+            .on(List.class, p -> sLast2().recreate())
+            .on(List.class, p -> p.finish())
+            .wants(Home.class, "onPause, onStop, onDestroy, onCreate with a state, onStart, onStop, onDestroy, onCreate with a state, onStart, onStop, onRestart, onStart, onResume");
+        // finishAffinity: all that go are finishing when it returns, for an app may end its process in the next line.
+        scene("all-at-once")
+            .on(Home.class, p -> p.open(Apart.class))
+            .on(Apart.class, p -> { sPlain = p; p.open(Apart.class); })
+            .on(Apart.class, p -> { p.finishAffinity(); sFound = "finishing: " + p.isFinishing() + " " + sPlain.isFinishing() + " " + sHome.isFinishing(); })
+            .wants(found.class, "finishing: true true false")
+            .wants(Home.class, "onPause, onStop, onRestart, onStart, onResume");
+        // One that finishes out of sight (run_stack hides the window): the one under it stays as it is until the app is seen again.
+        scene("finishes-unseen")
+            .on(Home.class, p -> p.open(List.class))
+            .on(List.class, p -> p.open(Deep.class))
+            .on(Deep.class, p -> { Log.i("StackTest", "to be hidden"); sHandler.postDelayed(p::finish, 3000); })
+            .on(List.class, p -> p.finish())
+            .wants(List.class, "onCreate, onStart, onResume, onPause, onStop, onRestart, onStart, onResume, onPause, onStop, onDestroy");
         // "Modify system settings": no until its user allows it on the page of Android's Settings for it, and what the apps share refused as Android refuses it; written then.
         scene("may-modify-settings")
             .on(Home.class, p -> {
@@ -238,6 +259,9 @@ final class Scenes {
         }
     }
     private static Page sHome, sPlain;
+    private static Page sNewest;
+    static void made(Page p) { if (p instanceof Home) sNewest = p; }
+    private static Page sLast2() { return sNewest; }
     private static volatile String sHeard;
     private static AlertDialog sDialog;
     /** The window over everything was tapped. */

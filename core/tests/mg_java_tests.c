@@ -10043,13 +10043,26 @@ static int run_kept(void)
  */
 static int run_stack(void)
 {
-    static const char *const scenes[] = { "answers", "answers-from-under", "cleared", "finished-by-its-asker", "up-over-two", "up-to-a-new-one", "up-to-none", "several", "with-its-parents", "if-needed", "may-modify-settings" };
+    static const char *const scenes[] = { "answers", "answers-from-under", "cleared", "finished-by-its-asker", "up-over-two", "up-to-a-new-one", "up-to-none", "several", "with-its-parents", "if-needed", "made-again-twice", "all-at-once" };
     char line[80];
     int at = -1;
     size_t i;
     for (i = 0; i < MG_COUNT(scenes); i++) {
         snprintf(line, sizeof(line), "I/StackTest: %s ok", scenes[i]);
         CHECK(wait_line(line, 0, 90) >= 0);
+    }
+    /* A page that finishes while the app is out of sight: the one under it is not brought to the front there, unseen, and is once the app is seen again. */
+    {
+        int hidden = wait_line("I/StackTest: to be hidden", 0, 60), gone;
+        CHECK(hidden >= 0);
+        megler_set_paused(true);
+        gone = wait_line("I/StackTest:   Deep.onDestroy", hidden, 30);
+        CHECK(gone >= 0);
+        mg_sleep_ns(700000000ull);
+        CHECK(find_line("I/StackTest:   List.onRestart", hidden) < 0 && find_line("I/StackTest:   List.onResume", hidden) < 0);
+        megler_set_paused(false);
+        CHECK(wait_line("I/StackTest: finishes-unseen ok", 0, 60) >= 0);
+        CHECK(wait_line("I/StackTest: may-modify-settings ok", 0, 60) >= 0);
     }
     /* The service's window came first; a page and a dialog of its own came after, and lie under it. A touch there is its, and Back the page's. */
     CHECK(wait_line("I/StackTest: the page: Modify system settings: Allow modifying system settings, on false", 0, 60) >= 0);

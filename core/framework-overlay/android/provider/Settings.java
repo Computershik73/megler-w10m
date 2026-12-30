@@ -2362,6 +2362,11 @@ public final class Settings {
     }
     private static boolean meglerPutShared(String[] shared, String value) {
         String name = shared[1];
+        /* (An app for Android 5.1 has the permission with its install, and hears no exception; what every app shares stays as it is until its user says otherwise, as the brightness does.) */
+        if (!megler.Native.platformApp() && "system".equals(shared[0]) && megler.SpecialAccess.SETTINGS.allowed() && megler.SpecialAccess.SETTINGS.mode() != android.app.AppOpsManager.MODE_ALLOWED) {
+            android.util.Log.w("Megler", "Settings.System." + name + " by an app: every app's, and it stays as it is");
+            return false;
+        }
         if (!megler.Native.platformApp() && !("system".equals(shared[0]) && megler.SpecialAccess.SETTINGS.mode() == android.app.AppOpsManager.MODE_ALLOWED))
             throw new SecurityException("Permission denial: writing to settings requires:android.permission."
                 + ("system".equals(shared[0]) ? "WRITE_SETTINGS" : "WRITE_SECURE_SETTINGS"));

@@ -55,7 +55,7 @@ import java.util.ArrayList;
 public final class KeptTask {
     private KeptTask() {}
     private static final String TAG = "Megler";
-    private static final int MAGIC = 0x4D67546B, VERSION = 1;
+    private static final int MAGIC = 0x4D67546B, VERSION = 2;
     /* What the task waits for (the file's byte after those two): the system's end of the app out of sight; the start that comes at once (keepForRestart); any, the app having ended itself, or for an exception. */
     private static final int BY_SYSTEM = 0, AT_ONCE = 1, BY_ITSELF = 2, BY_EXCEPTION = 3, MARK_AT = 8;
     /* The most a page's state may take. (Android carries all of an app's in calls of a megabyte at most, and ends an app whose state is larger.) */
@@ -103,6 +103,7 @@ public final class KeptTask {
             a.meglerSetFragmentRequests(mKept.requests, mKept.whos);
             for (Result r : mKept.results) a.meglerActivityResult(r.request, r.code, r.data == null ? null : Flat.intent(r.data, a.getClass().getClassLoader()));
             if (!mKept.awaitedFile.isEmpty()) AppResults.awaitAgain(a, mKept.awaited, mKept.awaitedFile, mKept.awaitedWhat);
+            if (mKept.asked) AppResults.requested(real());
         }
         /* (None of it runs: nothing the app or the system tells its activities is for it.) */
         @Override public void onTrimMemory(int level) { }
@@ -268,6 +269,7 @@ public final class KeptTask {
         out.writeInt(page != null ? page.awaited : w != null ? w.request : -1);
         out.writeUTF(page != null ? page.awaitedFile : w != null ? w.file : "");
         out.writeUTF(page != null ? page.awaitedWhat : w != null ? w.what : "");
+        out.writeBoolean(page != null ? page.asked : AppResults.isRequested(a));
     }
     private static void put(DataOutputStream out, byte[] b) throws IOException {
         out.writeInt(b == null ? -1 : b.length);
@@ -303,6 +305,7 @@ public final class KeptTask {
         Manifest.Component component;
         int caller, request, awaited;
         String referrer, awaitedFile, awaitedWhat;
+        boolean asked;                  /* another app asked for it and waits for its result (megler.AppResults) */
         byte[] intent, state;
         final ArrayList<Result> results = new ArrayList<>();
         int[] requests;
@@ -328,6 +331,7 @@ public final class KeptTask {
         k.awaited = in.readInt();
         k.awaitedFile = in.readUTF();
         k.awaitedWhat = in.readUTF();
+        k.asked = in.readBoolean();
         return k;
     }
 
