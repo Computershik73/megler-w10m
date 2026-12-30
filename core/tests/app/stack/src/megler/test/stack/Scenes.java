@@ -289,10 +289,36 @@ final class Scenes {
             .wants(found.class, "a sheet 0,0 480x800 told 60/90; floating 0,60 480x650 told 0/0; as high as the screen 0,60 480x650 told 0/0; in the screen 0,0 480x710 told 60/0; without limits 0,0 480x800 told 60/90")
             .wants(Home.class, "onPause, onStop, onRestart, onStart, onResume")
             .wants(List.class, "onCreate, onStart, onResume, onPause, onStop, onDestroy");
+        // The Application the manifest names puts another into the package's LoadedApk, as packers do once they have made the app's own: a page started then has that one, and every context
+        // answers with it.
+        scene("another-application")
+            .on(Home.class, p -> {
+                sOther = android.app.Instrumentation.newApplication(android.app.Application.class, p.getApplication().getBaseContext());
+                sFirst = p.getApplication();
+                packageHolds(sOther);
+                p.open(List.class);
+            })
+            .on(List.class, p -> {
+                sFound = "the page's " + (p.getApplication() == sOther) + ", the contexts' " + (p.getApplicationContext() == sOther);
+                packageHolds(sFirst);
+                sFound += "; put back " + (p.getApplicationContext() == sFirst);
+                p.finish();
+            })
+            .on(Home.class, p -> {})
+            .wants(found.class, "the page's true, the contexts' true; put back true")
+            .wants(List.class, "onCreate, onStart, onResume, onPause, onStop, onDestroy");
         for (Scene s : sScenes) {
             final Step first = s.steps.get(0);
             s.steps.set(0, p -> { sHome = p; first.on(p); });
         }
+    }
+    private static android.app.Application sOther, sFirst;
+    /* As such code changes it: Application.mLoadedApk's field mApplication. */
+    private static void packageHolds(android.app.Application a) throws Exception {
+        final Object apk = android.app.Application.class.getField("mLoadedApk").get(sFirst);
+        final java.lang.reflect.Field f = apk.getClass().getDeclaredField("mApplication");
+        f.setAccessible(true);
+        f.set(apk, a);
     }
     private static Page sHome, sPlain;
     private static Page sNewest;

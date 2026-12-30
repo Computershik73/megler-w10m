@@ -575,7 +575,16 @@ public final class AppRunner {
     }
     /** The main thread's, for Megler's own. */
     static Handler handler() { return sHandler; }
-    public static Application application() { return sApp; }
+    /**
+     * The process's Application: once it is attached, what the package's LoadedApk holds, from which Android gives it to every activity (makeApplication) and answers
+     * getApplicationContext. A packer's own, which the manifest names, puts the app's there when it has made it -- 360's com.stub.StubApp from native code --: IT Home's first
+     * page was given the packer's, and ended as it took it for its own (ClassCastException).
+     */
+    public static Application application() {
+        final Application a = android.app.ActivityThread.meglerPackageApplication();
+        if (a != null && a != sApp && !sMakingApplication) processApplication(a);
+        return sApp;
+    }
     /* The Application's onCreate returned: what another app's call into this process waits for (awaitCreated). */
     private static final Object sCreatedLock = new Object();
     private static boolean sCreated;
@@ -907,7 +916,7 @@ public final class AppRunner {
         Context base = gms ? MicroG.activityBase() : screen ? ContextImpl.forActivity() : ContextImpl.forActivity(info);
         // (Started from another process of the app's, its intent's objects are made again by this one's classes too.)
         if (!gms && !screen) intent = Processes.forLoader(intent, a.getClass().getClassLoader());
-        a.meglerAttach(base, gms ? MicroG.activityApplication() : sApp, intent, info, caller, request);
+        a.meglerAttach(base, gms ? MicroG.activityApplication() : application(), intent, info, caller, request);
         return a;
     }
 
@@ -1108,7 +1117,7 @@ public final class AppRunner {
         android.util.Log.d("Megler", "child " + cls + " of " + parent.getClass().getName());
         Activity a = android.app.ActivityThread.meglerInstrumentation().newActivity(Splits.loaderOf(info), cls, intent);
         a.meglerSetParent(parent);
-        a.meglerAttach(ContextImpl.forActivity(info), sApp, intent, info, null, -1);
+        a.meglerAttach(ContextImpl.forActivity(info), application(), intent, info, null, -1);
         return a;
     }
     /** The component an activity was started as: its class, or the alias it was reached through. */
@@ -2259,7 +2268,7 @@ public final class AppRunner {
         ArrayList<ComponentCallbacks2> to = new ArrayList<>();
         for (Activity a : sStack) if (!(a instanceof KeptTask.Page)) to.add(a);
         to.addAll(Services.running());
-        if (sApp != null) to.add(sApp);
+        if (application() != null) to.add(application());
         to.addAll(Processes.applications());
         return to;
     }

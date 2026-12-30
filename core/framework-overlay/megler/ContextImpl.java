@@ -115,7 +115,8 @@ public final class ContextImpl extends Context {
      * installed, and that takes the application's context for its PackageManager ("ContextWrapper with no base context").
      */
     @Override public Context getApplicationContext() {
-        Context a = sApplication;
+        Context a = AppRunner.application();
+        if (a == null) a = sApplication;
         return a == null || a instanceof android.content.ContextWrapper && !((android.content.ContextWrapper) a).meglerAttached() ? this : a;
     }
     /* As Android's ContextImpl.setTheme (initializeTheme): a theme already made takes the new style on top -- the same
