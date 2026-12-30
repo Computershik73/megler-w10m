@@ -19075,7 +19075,8 @@ static void test_vfork_in_place(void)
     for (i = 0; i < MG_COUNT(fns); i++) {
         const int r = FN(lib, int (*)(void), fns[i])();
         if (r) say("  %s: step %d", fns[i], r);
-        CHECK_INT(r, 0);
+        /* (No copy of the process is made on iOS: those two are told EAGAIN, their second step.) */
+        CHECK_INT(r, TESTS_ON_IOS && (!strcmp(fns[i], "t_vfork_copy") || !strcmp(fns[i], "t_vfork_libc")) ? 2 : 0);
     }
     CHECK_INT(mg_vfork_children, 0);
 }
