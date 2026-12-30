@@ -205,11 +205,14 @@ public final class Broadcasts {
     }
     /** To the receivers that hold `permission`. */
     public static void send(Context from, Intent i, String permission) { send(from, i, permission, null, false, null); }
+    /** The same, each of them given a result to begin with (BroadcastReceiver.getResultCode), as PendingIntent.send(code) gives it. */
+    public static void send(Context from, Intent i, String permission, int code) { send(from, i, permission, null, false, null, code); }
     /** To the receivers that hold `permission`, with the sender's options (BroadcastOptions.toBundle, or null). */
     public static void send(Context from, Intent i, String permission, Bundle options) { send(from, i, permission, null, false, options); }
     /** To the receivers that hold `permission` and, with `also` not null, that hold it as well (`holdsAlso`) or do not. */
     public static void send(Context from, Intent i, String permission, String also, boolean holdsAlso) { send(from, i, permission, also, holdsAlso, null); }
-    private static void send(Context from, Intent i, String permission, String also, boolean holdsAlso, Bundle options) {
+    private static void send(Context from, Intent i, String permission, String also, boolean holdsAlso, Bundle options) { send(from, i, permission, also, holdsAlso, options, 0); }
+    private static void send(Context from, Intent i, String permission, String also, boolean holdsAlso, Bundle options, int code) {
         // The old way to have a saved file shown in the gallery (ACTION_MEDIA_SCANNER_SCAN_FILE, which Android's media
         // scanner hears): the media provider indexes it (megler.MediaProvider). The app's own receivers hear it too.
         MediaProvider.broadcast(i);
@@ -217,7 +220,7 @@ public final class Broadcasts {
         EqualizerPanel.broadcast(i);
         // A broadcast for microG's package goes to microG's receivers (megler.MicroG), as Android sends it to that app: its
         // manifest's, and those its code has registered here.
-        if (MicroG.send(from, i)) { deliver(from, i, targets(from, i, permission, also, holdsAlso, false), options); return; }
+        if (MicroG.send(from, i)) { deliver(from, i, targets(from, i, permission, also, holdsAlso, false), options, code); return; }
         // And one of the implicit broadcasts Google's system configuration lets through (CHECKIN_COMPLETE) to its receivers too.
         MicroG.sendImplicit(from, i);
         // The Play Store's word to another app of the feature modules that app asked it for goes to that app (megler.PlaySplits).
@@ -227,7 +230,7 @@ public final class Broadcasts {
         if (Ipc.deliverToClient(i)) return;
         // (and Google Play services' process, what it sends to all or to itself, to the apps it serves that listen for it)
         Ipc.toListeners(i);
-        deliver(from, i, targets(from, i, permission, also, holdsAlso, true), options);
+        deliver(from, i, targets(from, i, permission, also, holdsAlso, true), options, code);
     }
     /** A broadcast that Google Play services' own process sent to all, or to its own package, whose receivers may be here: their
      *  screens run in the app. The manifest's hear what Android 8 lets reach them. */
@@ -249,8 +252,9 @@ public final class Broadcasts {
         for (Manifest.Component c : Manifest.receivers) for (Manifest.Filter f : c.filters) for (String a : f.actions) if (which.test(a) && !l.contains(a)) l.add(a);
         return l;
     }
-    /** `i` to each of `targets` on its thread (the main thread for one that gave none), with the sender's options. */
-    private static void deliver(Context from, Intent i, ArrayList<Object[]> targets, Bundle options) {
+    private static void deliver(Context from, Intent i, ArrayList<Object[]> targets, Bundle options) { deliver(from, i, targets, options, 0); }
+    /** `i` to each of `targets` on its thread (the main thread for one that gave none), with the sender's options and the result it begins with. */
+    private static void deliver(Context from, Intent i, ArrayList<Object[]> targets, Bundle options, int code) {
         Handler main = new Handler(Looper.getMainLooper());
         final Object[] sender = sharedSender(from, options);
         // (Each receiver has the intent as a Parcel between processes would make it for it: the objects of another class scope
@@ -260,7 +264,7 @@ public final class Broadcasts {
             if (gone(target)) return;
             BroadcastReceiver r = receiver(target, i);
             if (r == null) return;
-            BroadcastReceiver.PendingResult p = r.meglerBegin(false, 0, null, null, null);
+            BroadcastReceiver.PendingResult p = r.meglerBegin(false, code, null, null, null);
             if (sender != null) p.meglerSentFrom((Integer) sender[0], (String) sender[1]);
             try { r.onReceive((Context) target[2], Processes.forLoader(i, r.getClass().getClassLoader())); } finally { r.meglerEnd(p); }
         });
