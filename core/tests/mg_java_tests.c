@@ -11304,22 +11304,25 @@ static int run_webview(void)
     if (x > 0 && pixel(x, y) != 0x20A040) write_picture("webview-beside");
     megler_key(140, true);     /* KEYCODE_F10 */
     megler_key(140, false);
-    /* A page in a row that a list has moved up by a window (Main.row): what came into the window is drawn, at its top and at its bottom. */
-    line = wait_line("I/WebViewTest: row-at ", 0, 180);
-    x = y = 0;
+    /* A page in a row that a list has moved up by a window, and one in a column that a ScrollView has scrolled by one (Main.row): what came into the window is drawn, at its top and at its bottom. */
     {
-        int bottom = 0;
-        int tries;
-        CHECK(line >= 0 && sscanf(strstr(line_at(line), "row-at ") + 7, "%d,%d,%d", &x, &y, &bottom) == 3);
-        /* (As above.) */
-        for (tries = 0; x > 0 && tries < 100 && (pixel(x, y) != 0x20A040 || pixel(x, bottom) != 0x20A040); tries++) mg_sleep_ns(100000000ull);
-        CHECK(x > 0 && pixel(x, y) == 0x20A040);
-        CHECK(x > 0 && pixel(x, bottom) == 0x20A040);
-        if (x > 0) say("  a page in a row that moved: %06x at %d,%d, %06x at %d,%d", (unsigned)pixel(x, y), x, y, (unsigned)pixel(x, bottom), x, bottom);
-        if (x > 0 && (pixel(x, y) != 0x20A040 || pixel(x, bottom) != 0x20A040)) write_picture("webview-row");
+        static const char *const ways[] = { "I/WebViewTest: row-at ", "I/WebViewTest: scrolled-at " };
+        int way;
+        for (way = 0; way < 2; way++) {
+            int bottom = 0, tries;
+            line = wait_line(ways[way], 0, 180);
+            x = y = 0;
+            CHECK(line >= 0 && sscanf(strstr(line_at(line), "-at ") + 4, "%d,%d,%d", &x, &y, &bottom) == 3);
+            /* (As above.) */
+            for (tries = 0; x > 0 && tries < 100 && (pixel(x, y) != 0x20A040 || pixel(x, bottom) != 0x20A040); tries++) mg_sleep_ns(100000000ull);
+            CHECK(x > 0 && pixel(x, y) == 0x20A040);
+            CHECK(x > 0 && pixel(x, bottom) == 0x20A040);
+            if (x > 0) say("  a page in a %s: %06x at %d,%d, %06x at %d,%d", way ? "column that scrolled" : "row that moved", (unsigned)pixel(x, y), x, y, (unsigned)pixel(x, bottom), x, bottom);
+            if (x > 0 && (pixel(x, y) != 0x20A040 || pixel(x, bottom) != 0x20A040)) write_picture(way ? "webview-scrolled" : "webview-row");
+            megler_key(140, true);     /* KEYCODE_F10 */
+            megler_key(140, false);
+        }
     }
-    megler_key(140, true);     /* KEYCODE_F10 */
-    megler_key(140, false);
     /*
      * The renderer in a process of its own is ended (WebViewRenderProcess.terminate): its process ends (its last binding goes),
      * the WebView the app watches is told onRenderProcessGone -- not a crash -- and the app goes on; a new WebView's page is
