@@ -6952,6 +6952,7 @@ static int run_data(void)
                                          /* And whether a view is shown, heard by its drawables (onVisibilityAggregated): said once the
                                             window is attached, checked below. */
                                          "visibility-aggregated",
+                                         "visibility-heard",
                                          /* And a list's rows taken out and put back as RecyclerView's scrap, heard as Android tells them
                                             whether they are shown: said once the window has the list, checked below. */
                                          "visibility-scrap",
@@ -7749,6 +7750,8 @@ static int run_data(void)
     /* The step "visibility-aggregated": an ImageView's picture and a view's background hidden with their parent made GONE and
        taken out of the window, shown with it again, as Android's onVisibilityAggregated tells them. */
     CHECK(wait_line("I/DataTest: visibility-aggregated attached true true, gone false false, visible true true, removed false false", 0, 30) >= 0);
+    /* And what a view hears of its own visibility and of that of those over it, in a window alone (the step "visibility-heard"). */
+    CHECK(wait_line("I/DataTest: visibility-heard in no window [], attached [top+ in+ hidden~ under~], changed [hidden+ under+of hidden top- in-of top hidden-of top under-of top], out of it again []", 0, 30) >= 0);
     /* The step "visibility-scrap", as Android's: a row out of its list not shown; each row put back tells the list's rows they
        are shown; a row taken out and removed hears its detach alone and keeps its background visible; a row out while its list
        was shown again hears it once back; a row's own visibility changed while it is out says nothing. */

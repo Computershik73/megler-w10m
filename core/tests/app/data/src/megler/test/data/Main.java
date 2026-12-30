@@ -3656,6 +3656,7 @@ public class Main extends Activity {
         roundRectShape();
         alpha8Mask();
         visibilityAggregated();
+        visibilityHeard();
         visibilityScrap();
         addViewParams();
         cleanupLayoutState();
@@ -14255,6 +14256,61 @@ public class Main extends Activity {
             ((android.view.ViewGroup) text.getParent()).addView(outer, new android.view.ViewGroup.LayoutParams(20, 20));
             detail = "in the window now " + outer.isAttachedToWindow();
             return true;
+        });
+    }
+
+    /** A group that writes down what it hears of a view's visibility: + shown, ~ invisible, - gone; "of" where it is another's. */
+    static class HearsVisibility extends android.widget.FrameLayout {
+        final String name;
+        final StringBuilder said;
+        HearsVisibility(Context c, String name, StringBuilder said) { super(c); this.name = name; this.said = said; }
+        @Override protected void onVisibilityChanged(android.view.View changed, int v) {
+            super.onVisibilityChanged(changed, v);
+            if (said == null) throw new NullPointerException("told of its visibility as it is made");
+            said.append(said.length() == 0 ? "" : " ").append(name).append(v == VISIBLE ? '+' : v == GONE ? '-' : '~');
+            if (changed != this) said.append("of ").append(((HearsVisibility) changed).name);
+        }
+    }
+
+    /**
+     * What a view hears of its visibility (View.onVisibilityChanged), as on Android: nothing while it is in no window, whatever is done to it; as it comes into one each view of the subtree its own, the
+     * least shown of itself and those over it; then a change of a view's, it and all under it. Excel's command palette hides itself in its onFinishInflate and asks after its parts, which it has not found
+     * yet, in its onVisibilityChanged: Megler told it at once, and Excel ended as the keyboard opened (a BlackBerry Passport's logs of 0.1.0.84). Said on its own line, once it has been in the window.
+     */
+    private void visibilityHeard() {
+        step("visibility-heard", () -> {
+            final StringBuilder said = new StringBuilder();
+            final HearsVisibility top = new HearsVisibility(this, "top", said), in = new HearsVisibility(this, "in", said), hidden = new HearsVisibility(this, "hidden", said), under = new HearsVisibility(this, "under", said);
+            top.setVisibility(android.view.View.GONE);
+            top.setVisibility(android.view.View.VISIBLE);
+            in.setVisibility(android.view.View.INVISIBLE);
+            in.setVisibility(android.view.View.VISIBLE);
+            hidden.setVisibility(android.view.View.INVISIBLE);
+            hidden.addView(under);
+            top.addView(in);
+            top.addView(hidden);
+            final String apart = said.toString();
+            top.addOnAttachStateChangeListener(new android.view.View.OnAttachStateChangeListener() {
+                @Override public void onViewAttachedToWindow(android.view.View v) {
+                    top.removeOnAttachStateChangeListener(this);
+                    said.setLength(0);
+                    top.post(() -> {
+                        String attached = said.toString();
+                        said.setLength(0);
+                        hidden.setVisibility(android.view.View.VISIBLE);
+                        top.setVisibility(android.view.View.GONE);
+                        String changed = said.toString();
+                        ((android.view.ViewGroup) top.getParent()).removeView(top);
+                        said.setLength(0);
+                        top.setVisibility(android.view.View.VISIBLE);
+                        Log.i("DataTest", "visibility-heard in no window [" + apart + "], attached [" + attached + "], changed [" + changed + "], out of it again [" + said + "]");
+                    });
+                }
+                @Override public void onViewDetachedFromWindow(android.view.View v) {}
+            });
+            ((android.view.ViewGroup) text.getParent()).addView(top, new android.view.ViewGroup.LayoutParams(20, 20));
+            detail = "heard in no window: [" + apart + "]";
+            return apart.isEmpty();
         });
     }
 
