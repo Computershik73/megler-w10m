@@ -1,7 +1,7 @@
 #!/bin/bash
 # Puts the Android root -- what an app written in Java runs on: Android 9's libcore, Megler's framework, the platform's
 # resources, ICU's data, the time zones, the fonts -- on the device, inside WSL:
-#   bash tools/ios-android-root.sh [--webview] [FROM]
+#   bash tools/ios-android-root.sh [--webview] [--no-art] [FROM]
 #
 # FROM is a root as tools/dvm-android-root.sh puts one together for the phones (build/android9/root when none is named:
 # Android 9's files out of Google's emulator image, libcore's natives built for ARMv7, the same 32-bit ARM code here),
@@ -9,11 +9,20 @@
 # built one since (build/framework/megler-framework*.dex), that is put in its place. Android's
 # WebView (app/webview, 83 MB, Chromium in several processes) is left out unless --webview asks for it: an iPad 2 has
 # 512 MB, and only Google's sign-in needs it (a web page in the WebView: Google Play services and Play Store, MGGoogle.h).
+# --no-art leaves out what only ART needs (its libraries, jars, boot image and compiled code, 80 MB of 182), for a device
+# with little room: apps run on Megler's own runtime there, as they do by default.
 # It goes to /var/mobile/Library/Megler/android, where the app looks for it (app/ios/MGPlayerViewController.m).
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WEBVIEW=0
-[ "${1:-}" = --webview ] && { WEBVIEW=1; shift; }
+ART=1
+while :; do
+  case "${1:-}" in
+    --webview) WEBVIEW=1; shift ;;
+    --no-art) ART=0; shift ;;
+    *) break ;;
+  esac
+done
 FROM="${1:-$ROOT/build/android9/root}"
 STAGE="${MEGLER_IOS_BUILD:-$HOME/megler-ios-build}/android-root"
 [ -f "$FROM/framework/megler-framework.dex" ] || [ -f "$ROOT/build/framework/megler-framework.dex" ] \
@@ -32,6 +41,12 @@ if ls "$ROOT"/build/framework/megler-framework*.dex > /dev/null 2>&1; then
   rm -f "$STAGE"/framework/megler-framework*.dex
   cp "$ROOT"/build/framework/megler-framework*.dex "$STAGE/framework/"
   echo "android root: the framework built by tools/build-framework.sh ($(ls "$ROOT"/build/framework/megler-framework*.dex | wc -l) DEX files)"
+fi
+# (An earlier name of the framework's file, where a build folder has kept it.)
+rm -f "$STAGE/framework/husk-framework.dex"
+if [ "$ART" = 0 ]; then
+  rm -rf "$STAGE/lib-art" "$STAGE/framework/art" "$STAGE/framework/arm" "$STAGE/framework/oat"
+  echo "android root: without what only ART needs"
 fi
 echo "android root: $(du -sh "$STAGE" | cut -f1) to the device"
 . "$ROOT/tools/ios-device.sh"
