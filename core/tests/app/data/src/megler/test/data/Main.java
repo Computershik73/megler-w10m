@@ -11220,17 +11220,28 @@ public class Main extends Activity {
             Plays.now.startForeground(1, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
             int kind = Plays.now.getForegroundServiceType();
             ok &= is(am, 125) & heard(2);
+            // Its service among the running ones, as an app asks whether it is there (getRunningServices).
+            String runs = plays(am);
             Plays.now.stopForeground(true);
             kind = kind * 10 + Plays.now.getForegroundServiceType();
             ok &= is(am, 300) & heard(3);
+            runs += ", " + plays(am);
             stopService(plays);
             ok &= is(am, 400);
+            runs += ", " + plays(am);
+            ok &= runs.equals("started foreground 3 megler.test.data, started 1 megler.test.data, none");
             Log.i("DataTest", "importance in front now");
             ok &= is(am, 100) & heard(4);
             remove.invoke(am, l);
             try { remove.invoke(am, l); } catch (java.lang.reflect.InvocationTargetException e) { gone = !(e.getCause() instanceof IllegalArgumentException); }
             ok &= "[400, 125, 300, 100]".equals(heard.toString()) && !twice && !gone && kind == 20;
-            Log.i("DataTest", "importance " + (ok ? "ok" : "FAILED") + ":" + said + "; heard " + heard + ", added twice " + twice + ", removed twice " + gone + ", types " + kind + ", the insets of the screen under it " + insets);
+            Log.i("DataTest", "importance " + (ok ? "ok" : "FAILED") + ":" + said + "; heard " + heard + ", added twice " + twice + ", removed twice " + gone + ", types " + kind + ", running " + runs + ", the insets of the screen under it " + insets);
+        }
+        private static String plays(android.app.ActivityManager am) {
+            for (android.app.ActivityManager.RunningServiceInfo i : am.getRunningServices(Integer.MAX_VALUE))
+                if (i.service.getClassName().equals(Plays.class.getName()))
+                    return (i.started ? "started " : "") + (i.foreground ? "foreground " : "") + i.flags + " " + i.process + (i.pid == android.os.Process.myPid() && i.activeSince > 0 ? "" : " not its own");
+            return "none";
         }
         private boolean heard(int n) throws InterruptedException {
             for (int i = 0; i < 2000; i++) {
@@ -19157,6 +19168,11 @@ public class Main extends Activity {
             android.app.ActivityManager.RecentTaskInfo t = tasks.isEmpty() ? null : tasks.get(0).getTaskInfo();
             if (t == null) return false;
             detail = "task " + t.taskId + " of " + t.numActivities + ", base " + t.baseActivity + ", top " + t.topActivity + ", running " + t.isRunning;
+            // And as getRunningTasks says it, whose first is asked for with no thought of an empty list.
+            final java.util.List<android.app.ActivityManager.RunningTaskInfo> running = am.getRunningTasks(1);
+            detail += "; running tasks " + running.size() + "/" + am.getRunningTasks(0).size();
+            if (running.size() != 1 || !am.getRunningTasks(0).isEmpty() || !t.baseActivity.equals(running.get(0).topActivity) || !t.baseActivity.equals(running.get(0).baseActivity)
+                || running.get(0).numActivities != 1 || running.get(0).numRunning != 1) return false;
             return t.taskId == getTaskId() && t.isRunning && t.numActivities == 1 && t.baseActivity != null
                 && t.baseActivity.getClassName().equals(Main.class.getName()) && t.baseActivity.equals(t.topActivity)
                 && t.baseIntent != null && t.baseIntent.getComponent() != null;

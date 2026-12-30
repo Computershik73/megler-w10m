@@ -70,8 +70,34 @@ public final class Services {
     /* The id of the latest start of each of the app's services (postStart). */
     private static final HashMap<String, Integer> sLastStart = new HashMap<>();
     private Services() {}
-    /** The app's services that are running now (main thread). */
-    public static java.util.List<Service> running() { return new java.util.ArrayList<>(sRunning.values()); }
+    /** The app's services that are running now. */
+    public static java.util.List<Service> running() { synchronized (sRunning) { return new java.util.ArrayList<>(sRunning.values()); } }
+    /* When each was made, by its name (under sRunning's lock). */
+    private static final HashMap<String, Long> sSince = new HashMap<>();
+    private static void runs(String name, Service s) { synchronized (sRunning) { sRunning.put(name, s); sSince.put(name, android.os.SystemClock.elapsedRealtime()); } }
+    /** What the activity manager says of them (ActivityManager.getRunningServices). */
+    public static java.util.List<android.app.ActivityManager.RunningServiceInfo> infos(int max) {
+        final java.util.ArrayList<android.app.ActivityManager.RunningServiceInfo> l = new java.util.ArrayList<>();
+        synchronized (sRunning) {
+            for (java.util.Map.Entry<String, Service> e : sRunning.entrySet()) {
+                if (l.size() >= max) break;
+                final android.app.ActivityManager.RunningServiceInfo i = new android.app.ActivityManager.RunningServiceInfo();
+                i.process = Native.packageName();
+                for (Manifest.Component c : Manifest.services)
+                    if (c.name.equals(e.getKey()) && c.process != null && !c.process.isEmpty()) i.process = c.process.startsWith(":") ? Native.packageName() + c.process : c.process;
+                i.service = new ComponentName(Native.packageName(), e.getKey());
+                i.pid = android.os.Process.myPid();
+                i.uid = android.os.Process.myUid();
+                i.foreground = e.getValue().meglerInForeground();
+                i.started = sStarted.contains(e.getKey());
+                i.flags = (i.started ? android.app.ActivityManager.RunningServiceInfo.FLAG_STARTED : 0) | (i.foreground ? android.app.ActivityManager.RunningServiceInfo.FLAG_FOREGROUND : 0);
+                final Long since = sSince.get(e.getKey());
+                i.activeSince = i.lastActivityTime = since == null ? 0 : since;
+                l.add(i);
+            }
+        }
+        return l;
+    }
     /** What the app's services make its process to the system while no window of the app's is seen (megler.Importance). */
     static int importance() {
         synchronized (sRunning) {
@@ -99,7 +125,7 @@ public final class Services {
                 try (Processes.InScope in = new Processes.InScope(process.classLoader())) {
                     s = (Service) process.classLoader().loadClass(c.name).getDeclaredConstructor().newInstance();
                     s.meglerAttach(process.application());
-                    synchronized (sRunning) { sRunning.put(c.name, s); }
+                    runs(c.name, s);
                     s.onCreate();
                 }
                 waited(s, c.name);
@@ -110,7 +136,7 @@ public final class Services {
                 s = AppRunner.componentFactory().instantiateService(Splits.loaderOf(c), c.name, null);
                 s.meglerAttach(Splits.contextOf(AppRunner.application() != null ? AppRunner.application() : ContextImpl.app(), c));
             }
-            synchronized (sRunning) { sRunning.put(c.name, s); }
+            runs(c.name, s);
             s.onCreate();
             waited(s, c.name);
         }
