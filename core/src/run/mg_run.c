@@ -38,14 +38,6 @@ static void budgets_flag(const char *rest, void *user)
         mg_thread_budgets(normal, below, above, period);
 }
 
-/* lent-budget-<ms> (mg_thread_budget_lent), 0 none */
-static void lent_budget_flag(const char *rest, void *user)
-{
-    const int ms = atoi(rest);
-    (void)user;
-    if (*rest >= '0' && *rest <= '9' && ms < 100) mg_thread_budget_lent(ms);
-}
-
 #if defined(__QNXNTO__)
 /* clock-ahead-<hours> (mg_time_ahead): the app sees a clock that many hours ahead, and does what it does once a day; the phone's own is left alone. For a diagnosis. */
 static void clock_flag(const char *rest, void *user)
@@ -1744,7 +1736,8 @@ bool mg_run_start(const megler_run_config *config)
     if (mg_compile_only()) mg_thread_base_here();
     else if (mg_flag("no-thread-budgets")) mg_thread_budgets(0, 0, 0, 0);
     else mg_flags_each("thread-budgets-", budgets_flag, NULL);
-    mg_flags_each("lent-budget-", lent_budget_flag, NULL);
+    /* (The flag no-lend-rests: a priority lent has no end, as before.) */
+    if (!mg_compile_only() && !mg_flag("no-lend-rests")) mg_thread_watch_loans();
 #if defined(__QNXNTO__)
     mg_flags_each("clock-ahead-", clock_flag, NULL);
 #endif
