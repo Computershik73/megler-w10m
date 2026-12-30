@@ -4444,6 +4444,12 @@ static void hot_say(u32 samples, u32 outside, u32 collecting)
  * while was said to stand, twice a run at times, and the one that stood for good later was not said any more.)
  */
 #define STUCK_AFTER_NS 5000000000ull
+/* (The flag stuck-ms-<N>: after so many ms, 100 to 60000, for a wait that is long and ends, as Play Store's before its first frame.) */
+static void stuck_ms_flag(const char *rest, void *user)
+{
+    const int n = atoi(rest);
+    if (n >= 100 && n <= 60000) *(u64 *)user = (u64)n * 1000000ull;
+}
 static bool main_waits(const mg_dvm_thread *t, const mg_dvm_method *m)
 {
     if (t->waiting_monitor) return true;
@@ -5050,7 +5056,7 @@ static MG_HOSTCB void hot_main(void *arg)
     u32 samples = 0, outside = 0, collecting = 0, stuck_said = 0;
     /* (With the flag stuck-all, a wait is said again every 2 s, 8 reports in all: what the other threads do meanwhile.) */
     int stuck_all = -1;
-    u64 stuck_said_at = 0;
+    u64 stuck_said_at = 0, stuck_after = STUCK_AFTER_NS;
     u64 since = mg_time_monotonic_ns(), wait_since = 0, wait_last = 0, looked_at = since;
     u64 said_at = 0, census_at = 0, census_took = 0;    /* the last ten seconds that were said; the memory's lines, and what they took */
     i32 idle_ms = 0;
@@ -5067,6 +5073,7 @@ static MG_HOSTCB void hot_main(void *arg)
     const bool art = mg_artvm_routed();
     bool started = !art;
     (void)arg;
+    mg_flags_each("stuck-ms-", stuck_ms_flag, &stuck_after);
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
     P.told = P.phone = 0;
     P.short_seen = false;
@@ -5099,7 +5106,7 @@ static MG_HOSTCB void hot_main(void *arg)
                 art_wait = kind;
                 wait_since = kind ? at : 0;
                 wait_said = false;
-            } else if (kind && !wait_said && stuck_said < 6 && at - wait_since >= STUCK_AFTER_NS) {      /* (Six times a run: the wait an app never leaves may come after some that it did.) */
+            } else if (kind && !wait_said && stuck_said < 6 && at - wait_since >= stuck_after) {      /* (Six times a run: the wait an app never leaves may come after some that it did.) */
                 wait_said = true;
                 stuck_said++;
                 mg_artvm_stuck_say((int)((at - wait_since) / 1000000000ull));
@@ -5156,7 +5163,7 @@ static MG_HOSTCB void hot_main(void *arg)
                     wait_last = at;
                     if (stuck_all < 0) stuck_all = mg_flag("stuck-all") ? 1 : 0;
                     if (wait_said && stuck_all && stuck_said < 8 && at - stuck_said_at >= 2000000000ull) wait_said = false;
-                    if (!wait_said && stuck_said < (stuck_all ? 8u : 3u) && at - wait_since >= STUCK_AFTER_NS) {
+                    if (!wait_said && stuck_said < (stuck_all ? 8u : 3u) && at - wait_since >= stuck_after) {
                         const void *idle = NULL;
                         wait_said = true;
                         stuck_said_at = at;
