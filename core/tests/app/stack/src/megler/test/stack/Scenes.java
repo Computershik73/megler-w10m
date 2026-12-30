@@ -276,6 +276,19 @@ final class Scenes {
             .wants(found.class, "over the first page shown; over the second shown, asked to go hidden, let be shown; back shown; over the page of the permission hidden; back from it shown")
             .wants(Home.class, "onPause, onStop, onRestart, onStart, onResume, onPause, onStop, onRestart, onStart, result 12/0/null, onResume")
             .wants(List.class, "onCreate, onStart, onResume, onPause, onStop, onDestroy");
+        // Where a dialog that fills the screen lies, with bars of 60 pixels at the top and 90 at the bottom (run_stack has them there): the whole of it where its theme does not float, and told of both;
+        // between them where it does, also at the size the app gives it, unless its flags say otherwise. And a sheet that paints what is behind it with SRC has the page dimmed under it, not taken away.
+        scene("fills-the-screen")
+            .on(Home.class, p -> {
+                p.findViewById(android.R.id.content).setBackgroundColor(0xFFFFFFFF);
+                Log.i("StackTest", "to have bars");
+                Sheets.begin(p, said -> { sFound = said; p.open(List.class); });
+            })
+            .on(List.class, p -> p.finish())
+            .on(Home.class, p -> {})
+            .wants(found.class, "a sheet 0,0 480x800 told 60/90; floating 0,60 480x650 told 0/0; as high as the screen 0,60 480x650 told 0/0; in the screen 0,0 480x710 told 60/0; without limits 0,0 480x800 told 60/90")
+            .wants(Home.class, "onPause, onStop, onRestart, onStart, onResume")
+            .wants(List.class, "onCreate, onStart, onResume, onPause, onStop, onDestroy");
         for (Scene s : sScenes) {
             final Step first = s.steps.get(0);
             s.steps.set(0, p -> { sHome = p; first.on(p); });

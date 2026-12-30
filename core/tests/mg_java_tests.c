@@ -10075,6 +10075,13 @@ static int run_stack(void)
     megler_back(400, 10000);
     CHECK(wait_line("I/StackTest: over-everything ok", 0, 60) >= 0);
     CHECK(wait_line("I/StackTest: nothing-over-it ok", 0, 60) >= 0);
+    /* Dialogs that fill the screen, between the phone's bars or under them. */
+    CHECK(wait_line("I/StackTest: to have bars", 0, 60) >= 0);
+    megler_set_insets(0, 60, 0, 90);
+    CHECK(wait_line("I/StackTest: a sheet over the page", 0, 60) >= 0);
+    write_picture("stack-a-sheet");
+    CHECK(wait_line("I/StackTest: fills-the-screen ok", 0, 60) >= 0);
+    megler_set_insets(0, 0, 0, 0);
     expect_line("I/StackTest: done failed=0", &at, 60);
     if (g_failed) say_app_lines("/StackTest: ");
     return g_failed;

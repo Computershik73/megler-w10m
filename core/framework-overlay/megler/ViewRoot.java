@@ -256,10 +256,15 @@ public final class ViewRoot implements ViewParent {
         boolean resize = mAdjust == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE, apart = false;
         /* A dialog lies above the keyboard when it is resized and is moved, not shrunk, when it is panned: no part of it is an inset. */
         WindowInsets i;
+        final Rect at = new Rect();
         if (floatingAppWindow()) i = WindowInsets.meglerOf(0, 0, 0, 0, 0, null);
         else if (full) {
-            /* (All of the keyboard whatever is done for it, as since Android 11; but no part of the system's insets where the window is not made smaller: WindowInsets.) */
-            i = WindowInsets.meglerOf(sInsets[0], sInsets[1], sInsets[2], sInsets[3], ime, cutout());
+            /* (All of the keyboard whatever is done for it, as since Android 11; but no part of the system's insets where the window is not made smaller: WindowInsets.)
+               What the window lies under: one between the bars is told of none (frameOf). */
+            final int sw = screenW(), sh = screenH();
+            frameOf(at, sw, sh, resize ? ime : 0);
+            i = WindowInsets.meglerOf(Math.max(0, sInsets[0] - at.left), Math.max(0, sInsets[1] - at.top), Math.max(0, sInsets[2] - (sw - at.right)), Math.max(0, sInsets[3] - (sh - at.bottom)),
+                                      Math.max(0, ime - (sh - at.bottom)), at.top > 0 ? null : cutout());
             apart = !resize;
         }
         else i = WindowInsets.meglerOf(0, 0, 0, 0, Math.max(0, ime - (screenH() - mY - mH)), null);
@@ -268,7 +273,37 @@ public final class ViewRoot implements ViewParent {
         i.meglerIme(ime > 0 || InputMethods.shown(), apart);
         /* The frame they are relative to (WindowInsets.getFrame): the screen for an activity's window, which fills it; another
            window's own size once it has been laid out, the screen's before. */
-        return full || mW <= 0 || mH <= 0 ? i.meglerFrame(screenW(), screenH()) : i.meglerFrame(mW, mH);
+        return full && !at.isEmpty() ? i.meglerFrame(at.width(), at.height()) : full || mW <= 0 || mH <= 0 ? i.meglerFrame(screenW(), screenH()) : i.meglerFrame(mW, mH);
+    }
+
+    private int mFitsWas;
+    /** A window of the app's besides an activity's own: a dialog's, or one the app puts there itself. */
+    private boolean dialogs() { return mLp.type > WindowManager.LayoutParams.TYPE_BASE_APPLICATION && mLp.type <= WindowManager.LayoutParams.LAST_APPLICATION_WINDOW; }
+    /*
+     * Which of the system's bars such a window stays clear of: 1 the status bar, 2 the navigation bar -- what it says itself (LayoutParams.setFitInsetsTypes; the window of a theme that does not float
+     * says none), or by its flags and its views' system UI flags (ViewRootImpl.adjustLayoutParamsForCompatibility).
+     */
+    private int fits() {
+        if ((mLp.flags & WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS) != 0) return 0;
+        int types = mLp.getFitInsetsTypes();
+        if ((mLp.privateFlags & WindowManager.LayoutParams.MEGLER_FITS_SAID) == 0) {
+            final int ui = mSystemUi | mLp.systemUiVisibility;
+            if ((ui & View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN) != 0 || (mLp.flags & (WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)) != 0)
+                types &= ~WindowInsets.Type.statusBars();
+            if ((ui & View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION) != 0 || (mLp.flags & WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION) != 0) types &= ~WindowInsets.Type.systemBars();
+        }
+        return ((types & WindowInsets.Type.statusBars()) != 0 ? 1 : 0) | ((types & WindowInsets.Type.navigationBars()) != 0 ? 2 : 0);
+    }
+    /*
+     * The space a window is given on a screen of sw x sh, the keyboard taking `ime` of it (WindowLayout.computeFrames' parent frame): an activity's all of it, a dialog that fills it what lies between
+     * the bars it stays clear of, every other one what lies between both. (A dialog that filled the screen was as high as the screen and began below the status bar: Telegram's menu of attachments lay
+     * with its lower end behind the phone's buttons.)
+     */
+    private void frameOf(Rect out, int sw, int sh, int ime) { between(out, sw, sh, ime, mLp.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION ? 0 : !dialogs() ? 3
+        : mLp.width == ViewGroup.LayoutParams.MATCH_PARENT && mLp.height == ViewGroup.LayoutParams.MATCH_PARENT ? fits() : (mLp.flags & WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS) != 0 ? 0 : 3); }
+    private static void between(Rect out, int sw, int sh, int ime, int bars) {
+        final boolean nav = (bars & 2) != 0;
+        out.set(nav ? sInsets[0] : 0, (bars & 1) != 0 ? sInsets[1] : 0, nav ? sw - sInsets[2] : sw, nav ? sh - Math.max(sInsets[3], ime) : sh);
     }
 
     /** An application's window that does not fill the screen: a dialog (Android lays these out in the space the keyboard leaves). */
@@ -1562,6 +1597,9 @@ public final class ViewRoot implements ViewParent {
         int sw = screenW(), sh = screenH();
         if (mSystemUiAsked) { mSystemUiAsked = false; systemUiChanged(); }
         tellSystemUi();
+        /* (What a dialog lies under has changed with its flags, its size or its views' system UI flags.) */
+        final int fits = !dialogs() ? 0 : floatingAppWindow() ? 4 : fits();
+        if (fits != mFitsWas) { mFitsWas = fits; mInsetsDirty = true; }
         if (mInsetsDirty || mFirst) {
             mInsetsDirty = false;
             mWindowInsets = computeInsets();
@@ -1587,8 +1625,11 @@ public final class ViewRoot implements ViewParent {
             int lw = mLp.width, lh = mLp.height;
             int maxW = sw, maxH = sh;
             boolean resize = sImeBottom > 0 && mAdjust == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
-            /* A dialog resized for the keyboard is laid out in the space above it, as Android's window manager fits its frame there. */
-            if (resize && floatingAppWindow()) maxH = Math.max(0, sh - sInsets[1] - Math.max(sInsets[3], sImeBottom));
+            /* (A dialog that is panned is placed as if there were no keyboard, and moved up afterwards: updatePan. One resized for it is laid out in the space above it.) */
+            final int ime = dialogs() && !resize ? 0 : sImeBottom;
+            final Rect area = new Rect();
+            frameOf(area, sw, sh, ime);
+            if (dialogs()) { maxW = Math.max(0, area.width()); maxH = Math.max(0, area.height()); }
             if (lw == ViewGroup.LayoutParams.MATCH_PARENT) ws = View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.EXACTLY);
             else if (lw == ViewGroup.LayoutParams.WRAP_CONTENT) ws = View.MeasureSpec.makeMeasureSpec(maxW, View.MeasureSpec.AT_MOST);
             else ws = View.MeasureSpec.makeMeasureSpec(lw, View.MeasureSpec.EXACTLY);
@@ -1601,25 +1642,21 @@ public final class ViewRoot implements ViewParent {
             int g = mLp.gravity;
             Rect out = new Rect();
             if (g == 0 && (lw != ViewGroup.LayoutParams.MATCH_PARENT || lh != ViewGroup.LayoutParams.MATCH_PARENT)) g = Gravity.TOP | Gravity.LEFT;
-            if (g == 0) out.set(0, 0, w, h);
+            if (g == 0) { out.set(0, 0, w, h); if (dialogs()) out.offset(area.left, area.top); }
             else {
-                Rect area = new Rect(0, 0, sw, sh);
-                /* (A dialog that is panned is placed as if there were no keyboard, and moved up afterwards: updatePan.) */
-                int ime = floatingAppWindow() && !resize ? 0 : sImeBottom;
-                if (mLp.type >= 1000 || (mLp.flags & WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS) == 0 && mLp.type != WindowManager.LayoutParams.TYPE_BASE_APPLICATION)
-                    area.set(sInsets[0], sInsets[1], sw - sInsets[2], sh - Math.max(sInsets[3], ime));
                 Gravity.apply(g, w, h, area, mLp.x, mLp.y, out);
                 /*
                  * And kept on the screen, as Android's window manager keeps a window that may not leave it (WindowState's
                  * computeFrameLw, Gravity.applyDisplay): moved back inside, or cut to the screen where it is larger -- a popup
                  * shown at the screen's bottom right corner, say. PopupWindow's setClippingEnabled(false) is
                  * FLAG_LAYOUT_NO_LIMITS, which leaves it where it was put (a drop-down is put on the screen by PopupWindow).
-                 * Sub-windows only (popups, panels): a dialog that fills the screen is measured at the screen's size and laid
-                 * from the insets' top, and is left as it was.
+                 * Dialogs too, by the bars they stay clear of: one given the screen's whole height by its app ends above the
+                 * phone's buttons.
                  */
                 if ((mLp.flags & WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS) == 0
-                    && mLp.type >= WindowManager.LayoutParams.FIRST_SUB_WINDOW && mLp.type <= WindowManager.LayoutParams.LAST_SUB_WINDOW) {
+                    && (dialogs() || mLp.type >= WindowManager.LayoutParams.FIRST_SUB_WINDOW && mLp.type <= WindowManager.LayoutParams.LAST_SUB_WINDOW)) {
                     int ow = out.width(), oh = out.height();
+                    if (dialogs()) between(area, sw, sh, ime, fits());
                     Gravity.applyDisplay(g, area, out);
                     /* (Cut: laid out again at the size the screen leaves it, as Android's relayout gives the window its frame.) */
                     if (out.width() != ow || out.height() != oh) {

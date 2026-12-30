@@ -92,6 +92,10 @@ public class Window {
         if (mFloating) {
             if (!mLayoutSet) { mAttrs.width = WindowManager.LayoutParams.WRAP_CONTENT; mAttrs.height = WindowManager.LayoutParams.WRAP_CONTENT; }
             if (!mGravitySet) mAttrs.gravity = Gravity.CENTER;
+        } else if ((mAttrs.privateFlags & WindowManager.LayoutParams.MEGLER_FITS_SAID) == 0) {
+            /* (It lies under the system's bars, and its decor keeps the content off them: PhoneWindow.generateLayout.) */
+            mAttrs.setFitInsetsSides(0);
+            mAttrs.setFitInsetsTypes(0);
         }
         /* What is behind is dimmed where the theme says so, and behind a floating window where it says nothing: a sheet from the
            bottom is a dialog that fills the screen (Material's BottomSheetDialog: windowIsFloating false, backgroundDimEnabled true). */
