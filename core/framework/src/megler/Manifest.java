@@ -17,6 +17,8 @@ public final class Manifest {
         /** An activity's android:taskAffinity (affinity() says how it is read); null when it has none. */
         public String taskAffinity;
         public int theme, label, icon, screenOrientation = -1, configChanges, launchMode, windowSoftInputMode, uiOptions, initOrder;
+        /** An activity's flags, as ActivityInfo has them (FLAG_NO_HISTORY and the others; activityFlags). */
+        public int flags;
         public boolean exported, enabled = true, grantUriPermissions;
         /** A service's android:isolatedProcess: it runs in a process of its own, isolated, one for each instance it is bound as
          *  (Context.bindIsolatedService; megler.Processes.instance). Chrome's renderers are such services. */
@@ -217,7 +219,7 @@ public final class Manifest {
                     cur.taskAffinity = affinity(p.getAttributeValue(NS, "taskAffinity"), appTaskAffinity, packageName);
                     if ("activity-alias".equals(tag)) {
                         String target = full(p.getAttributeValue(NS, "targetActivity"));
-                        for (Component a : activities) if (a.name.equals(target)) { cur.backCallbacks = a.backCallbacks; cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.taskAffinity = a.taskAffinity; cur.label = a.label; cur.labelText = a.labelText; cur.icon = a.icon; }
+                        for (Component a : activities) if (a.name.equals(target)) { cur.backCallbacks = a.backCallbacks; cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.flags = a.flags; cur.taskAffinity = a.taskAffinity; cur.label = a.label; cur.labelText = a.labelText; cur.icon = a.icon; }
                         cur.parentActivity = target;
                     }
                     cur.theme = p.getAttributeResourceValue(NS, "theme", cur.theme);
@@ -227,6 +229,7 @@ public final class Manifest {
                     cur.configChanges = p.getAttributeIntValue(NS, "configChanges", cur.configChanges);
                     if (p.getAttributeValue(NS, "enableOnBackInvokedCallback") != null) cur.backCallbacks = p.getAttributeBooleanValue(NS, "enableOnBackInvokedCallback", false);
                     cur.launchMode = p.getAttributeIntValue(NS, "launchMode", 0);
+                    if ("activity".equals(tag)) cur.flags = activityFlags(p, hardwareAccelerated);
                     cur.initOrder = p.getAttributeIntValue(NS, "initOrder", 0);
                     cur.windowSoftInputMode = p.getAttributeIntValue(NS, "windowSoftInputMode", 0);
                     cur.exported = p.getAttributeBooleanValue(NS, "exported", false);
@@ -394,6 +397,29 @@ public final class Manifest {
      * The activities (and their aliases) of another APK's manifest, package `pkg`: what megler.MicroG starts of Google Play
      * services in an app that hosts it. An activity that names no theme has its application's, as on Android.
      */
+    /* An activity's flags as its element's attributes say, in one walk over them. An alias has its activity's. */
+    private static int activityFlags(XmlBlock.Parser p, boolean accelerated) {
+        int f = accelerated ? android.content.pm.ActivityInfo.FLAG_HARDWARE_ACCELERATED : 0;
+        for (int i = p.getAttributeCount() - 1; i >= 0; i--) {
+            final int bit;
+            switch (p.getAttributeNameResource(i)) {
+            case android.R.attr.noHistory: bit = android.content.pm.ActivityInfo.FLAG_NO_HISTORY; break;
+            case android.R.attr.stateNotNeeded: bit = android.content.pm.ActivityInfo.FLAG_STATE_NOT_NEEDED; break;
+            case android.R.attr.finishOnTaskLaunch: bit = android.content.pm.ActivityInfo.FLAG_FINISH_ON_TASK_LAUNCH; break;
+            case android.R.attr.clearTaskOnLaunch: bit = android.content.pm.ActivityInfo.FLAG_CLEAR_TASK_ON_LAUNCH; break;
+            case android.R.attr.alwaysRetainTaskState: bit = android.content.pm.ActivityInfo.FLAG_ALWAYS_RETAIN_TASK_STATE; break;
+            case android.R.attr.excludeFromRecents: bit = android.content.pm.ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS; break;
+            case android.R.attr.allowTaskReparenting: bit = android.content.pm.ActivityInfo.FLAG_ALLOW_TASK_REPARENTING; break;
+            case android.R.attr.finishOnCloseSystemDialogs: bit = android.content.pm.ActivityInfo.FLAG_FINISH_ON_CLOSE_SYSTEM_DIALOGS; break;
+            case android.R.attr.immersive: bit = android.content.pm.ActivityInfo.FLAG_IMMERSIVE; break;
+            case android.R.attr.multiprocess: bit = android.content.pm.ActivityInfo.FLAG_MULTIPROCESS; break;
+            case android.R.attr.hardwareAccelerated: bit = android.content.pm.ActivityInfo.FLAG_HARDWARE_ACCELERATED; break;
+            default: continue;
+            }
+            if (p.getAttributeBooleanValue(i, false)) f |= bit; else f &= ~bit;
+        }
+        return f;
+    }
     /* Its label, a resource or a text; none of its own leaves what it has, which is an alias's activity's. */
     private static void label(Component c, XmlBlock.Parser p) {
         final int id = p.getAttributeResourceValue(NS, "label", 0);
@@ -437,7 +463,7 @@ public final class Manifest {
                     cur.taskAffinity = affinity(p.getAttributeValue(NS, "taskAffinity"), appAffinity, pkg);
                     if ("activity-alias".equals(tag)) {
                         String target = full(p.getAttributeValue(NS, "targetActivity"), pkg);
-                        for (Component a : out) if (a.name.equals(target)) { cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.taskAffinity = a.taskAffinity; cur.label = a.label; cur.labelText = a.labelText; cur.icon = a.icon; }
+                        for (Component a : out) if (a.name.equals(target)) { cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.flags = a.flags; cur.taskAffinity = a.taskAffinity; cur.label = a.label; cur.labelText = a.labelText; cur.icon = a.icon; }
                         cur.parentActivity = target;
                     }
                     cur.theme = p.getAttributeResourceValue(NS, "theme", cur.theme);
@@ -446,6 +472,7 @@ public final class Manifest {
                     cur.screenOrientation = p.getAttributeIntValue(NS, "screenOrientation", cur.screenOrientation);
                     cur.configChanges = p.getAttributeIntValue(NS, "configChanges", cur.configChanges);
                     cur.launchMode = p.getAttributeIntValue(NS, "launchMode", 0);
+                    if ("activity".equals(tag)) cur.flags = activityFlags(p, true);
                     cur.windowSoftInputMode = p.getAttributeIntValue(NS, "windowSoftInputMode", 0);
                     cur.exported = p.getAttributeBooleanValue(NS, "exported", false);
                     exportedGiven = p.getAttributeValue(NS, "exported") != null;

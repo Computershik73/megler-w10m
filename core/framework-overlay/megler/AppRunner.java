@@ -816,10 +816,24 @@ public final class AppRunner {
             // the one below stops once the new one covers it (a translucent or floating window leaves it visible, as Android's
             // ActivityInfo.isTranslucentOrFloating): TikTok Lite's consent, a translucent activity, took its feed's window away,
             // and the screen behind it was black, then all black once its own view had gone (package 619)
-            if (!a.getWindow().isFloating() && !a.getWindow().meglerIsTranslucent()) p.meglerStop();
+            if (!a.getWindow().isFloating() && !a.getWindow().meglerIsTranslucent()) covered(p);
         }
         updateOrientation();
         return a;
+    }
+    /*
+     * An activity another has covered: it stops, and one that keeps no history (its manifest's android:noHistory, or the intent
+     * it was started with, FLAG_ACTIVITY_NO_HISTORY) is finished with that, as Android's ActivityRecord.stopIfPossible does: Back
+     * never comes to it. A splash screen is often such a one, and says nothing itself. (Not as the window is hidden: Android
+     * keeps it while the phone sleeps, and the shell does not say which it was.)
+     */
+    private static void covered(Activity p) {
+        if (p.meglerNoHistory() && !p.isFinishing()) {
+            android.util.Log.i("Megler", p.getClass().getName() + " keeps no history: it is finished as another covers it");
+            finishNow(p, false);
+        } else {
+            p.meglerStop();
+        }
     }
     /** An activity made by whoever makes it, and attached; not created yet. */
     private static Activity make(String cls, Intent intent, Activity caller, int request, Manifest.Component info) throws Exception {
@@ -1398,7 +1412,7 @@ public final class AppRunner {
                         there.meglerNewIntent(intent);
                         there.meglerResume();
                         // (the one that was in front stops once this one covers it, as in launch)
-                        if (!there.getWindow().isFloating() && !there.getWindow().meglerIsTranslucent()) was.meglerStop();
+                        if (!there.getWindow().isFloating() && !there.getWindow().meglerIsTranslucent()) covered(was);
                         updateOrientation();
                         return;
                     }

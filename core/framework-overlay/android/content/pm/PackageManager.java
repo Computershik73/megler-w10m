@@ -127,6 +127,7 @@ public class PackageManager {
         a.configChanges = c.configChanges; a.launchMode = c.launchMode; a.exported = c.exported; a.enabled = c.enabled; a.metaData = c.metaData; a.parentActivityName = c.parentActivity;
         a.softInputMode = c.windowSoftInputMode; a.processName = process(c); a.taskAffinity = c.taskAffinity;
         a.splitName = c.split;
+        a.flags = c.flags;
         return a;
     }
     /** An activity of the app's own as this tells of it (megler.Resolver's too). */

@@ -164,6 +164,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mApplication = app;
         mIntent = intent != null ? intent : new Intent(Intent.ACTION_MAIN);
         mInfo = info;
+        mNoHistory = (info != null && (info.flags & android.content.pm.ActivityInfo.FLAG_NO_HISTORY) != 0) || (mIntent.getFlags() & Intent.FLAG_ACTIVITY_NO_HISTORY) != 0;
         mCaller = caller;
         mRequestCode = requestCode;
         mReferrer = megler.Native.packageName();
@@ -192,6 +193,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mTitle == null) mTitle = megler.AppRunner.appLabel(this);
         if (info != null && info.screenOrientation >= 0) mRequestedOrientation = info.screenOrientation;
     }
+    /* Whether it is gone once another covers it (megler.AppRunner.covered), as it was started: its manifest's, or its intent's. */
+    private boolean mNoHistory;
+    public final boolean meglerNoHistory() { return mNoHistory; }
     /* API 29's pre / post lifecycle callbacks around each step: androidx.lifecycle's ReportFragment moves every ComponentActivity's
      * Lifecycle on them (ON_CREATE after onCreate, ON_PAUSE before onPause...), and Compose sets its content once that is CREATED */
     private interface Step { void on(Application.ActivityLifecycleCallbacks c); }
