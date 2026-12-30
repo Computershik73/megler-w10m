@@ -1400,17 +1400,27 @@ static bool chrome_itself(const char *package)
         || !strcmp(package, "com.chrome.canary");
 }
 
+/* (The flags chromium-arg-<word>: a switch more for the browser each, to try what one of Chromium's own does: chromium-arg-show-fps-counter.) */
+static void chromium_arg(const char *rest, void *user)
+{
+    char *said = (char *)user;
+    const size_t at = strlen(said);
+    if (at + strlen(rest) + 4 < 600) snprintf(said + at, 600 - at, " --%s", rest);
+}
+
 /* What the file says to the app of this package; for the caller to free. */
 char *mg_chromium_command_line(const char *package)
 {
+    char more[600] = "";
     const int level = mg_egl_angle_level_ahead();
     const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
     /* (The flag no-ref-guard, to try: megler.WebViewFlags says what it leaves out.) */
     const char *guard = sizeof(void *) == 4 && mg_flag("no-ref-guard") ? " --disable-features=PartitionAllocBackupRefPtr" : "";
     /* The renderer in a process of its own (above): every app's, but where the flag says otherwise. */
     const char *own = mg_flag("chromium-single-process") ? "--single-process --in-process-gpu" : "--in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy";
-    if (!chrome_itself(package)) return mg_sprintf("chrome %s%s%s\n", own, depth, guard);
-    return mg_sprintf("chrome %s --enable-low-end-device-mode%s%s%s\n", own, mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth, guard);
+    mg_flags_each("chromium-arg-", chromium_arg, more);
+    if (!chrome_itself(package)) return mg_sprintf("chrome %s%s%s%s\n", own, depth, guard, more);
+    return mg_sprintf("chrome %s --enable-low-end-device-mode%s%s%s%s\n", own, mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth, guard, more);
 }
 
 /*
