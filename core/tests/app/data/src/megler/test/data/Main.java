@@ -14346,7 +14346,8 @@ public class Main extends Activity {
     /**
      * Whether the keyboard is there, as a window's insets say it (WindowInsets.isVisible of Type.ime()): the window says so, and it stays so whatever a view takes from them, as on Android. Facebook's
      * sign-in hides the keyboard and clears the focus where it hears that there is none, and it heard that from what the window's content had left of the keyboard: nothing. The insets of a window with a
-     * keyboard of 300 pixels are Megler's own to make (meglerOf); those of a Builder have none until it is said.
+     * keyboard of 300 pixels are Megler's own to make (meglerOf); those of a Builder have none until it is said. And how high it is, which a window that is moved for it hears too, apart from the system's
+     * window insets, as since Android 11: Facebook lays its page out by it. (A sign, the keyboard's height, and what the older getSystemWindowInsetBottom says.)
      */
     private void keyboardVisible() {
         step("keyboard-visible", () -> {
@@ -14358,14 +14359,16 @@ public class Main extends Activity {
             final java.lang.reflect.Constructor<?> with = builder.getConstructor(insets), empty = builder.getConstructor();
             final android.graphics.Insets keys = android.graphics.Insets.of(0, 0, 0, 300);
             android.view.WindowInsets up = (android.view.WindowInsets) of.invoke(null, 0, 20, 0, 30, 300, null), away = (android.view.WindowInsets) of.invoke(null, 0, 20, 0, 30, 0, null);
+            android.view.WindowInsets moved = (android.view.WindowInsets) insets.getMethod("meglerIme", boolean.class, boolean.class).invoke(of.invoke(null, 0, 20, 0, 30, 300, null), true, true);
             Object[] all = {
                 up, up.inset(0, 0, 0, 300), up.replaceSystemWindowInsets(0, 0, 0, 0), up.consumeSystemWindowInsets(), new android.view.WindowInsets(up), build.invoke(put.invoke(with.newInstance(up), ime, android.graphics.Insets.NONE)),
-                build.invoke(say.invoke(put.invoke(empty.newInstance(), ime, keys), ime, true)),
+                up.consumeSystemWindowInsets().replaceSystemWindowInsets(0, 1, 0, 1), build.invoke(say.invoke(put.invoke(empty.newInstance(), ime, keys), ime, true)), moved, moved.inset(0, 20, 0, 30),
                 away, away.inset(0, 0, 0, 30), build.invoke(put.invoke(empty.newInstance(), ime, keys)), build.invoke(say.invoke(with.newInstance(up), ime, false)), insets.getField("CONSUMED").get(null) };
             StringBuilder s = new StringBuilder();
-            for (Object w : all) s.append((Boolean) insets.getMethod("isVisible", int.class).invoke(w, ime) ? '+' : '-').append(((android.graphics.Insets) insets.getMethod("getInsets", int.class).invoke(w, ime)).bottom).append(' ');
+            for (Object w : all) s.append((Boolean) insets.getMethod("isVisible", int.class).invoke(w, ime) ? '+' : '-').append(((android.graphics.Insets) insets.getMethod("getInsets", int.class).invoke(w, ime)).bottom)
+                .append('/').append(((android.view.WindowInsets) w).getSystemWindowInsetBottom()).append(' ');
             detail = s + "the same " + up.inset(0, 0, 0, 300).equals(away.inset(0, 0, 0, 30));
-            return detail.equals("+300 +0 +0 +0 +300 +0 +300 -0 -0 -300 -300 -0 the same false");
+            return detail.equals("+300/300 +0/0 +300/0 +0/0 +300/300 +0/30 +0/0 +300/0 +300/30 +270/0 -0/30 -0/0 -300/0 -300/30 -0/0 the same false");
         });
     }
 

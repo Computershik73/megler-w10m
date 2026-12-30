@@ -25,7 +25,11 @@
 //
 // And whether the keyboard is there is the window's to say and stays with the insets whatever is taken from them, as Android's (its mTypeVisibilityMap): the content of a window that makes room for the
 // keyboard itself hears that it is there with nothing left of it. It was told from what was left, so that such content heard that there is none in the very moment it came. Facebook's sign-in puts the
-// keyboard away and takes the focus from the field when it hears that, and nothing could be typed there (a BlackBerry Passport's logs). Everything else is the original's, unchanged.
+// keyboard away and takes the focus from the field when it hears that, and nothing could be typed there (a BlackBerry Passport's logs).
+//
+// How high it is (getInsets(Type.ime())) every window that fills the screen is told, as since Android 11, also one that is moved for it and not made smaller: there the keyboard is no part of the
+// system's window insets (getSystemWindowInset...), by which older code lays out. Facebook's sign-in, such a window, puts its page above the keyboard by it. And what is taken from the insets is
+// taken from each kind (inset), and new ones in the system's place leave the keyboard as it is (replaceSystemWindowInsets). Everything else is the original's, unchanged.
 package android.view;
 
 import android.graphics.Insets;
@@ -62,10 +66,10 @@ public final class WindowInsets {
     private boolean mCutoutConsumed;
     /* the size of the window the insets are relative to (getFrame); 0 x 0 when nobody said */
     private android.util.Size mFrame = new android.util.Size(0, 0);
-    /* the keyboard is there, whether or not anything of it is left in these insets */
-    private boolean mImeVisible;
+    /* the keyboard is there, whether or not anything of it is left in these insets; and it is no part of the system's window insets */
+    private boolean mImeVisible, mImeApart;
     public WindowInsets(Insets system, Insets ime, boolean consumed) { mSystem = system; mIme = ime; mConsumed = consumed; }
-    public WindowInsets(WindowInsets o) { this(o.mSystem, o.mIme, o.mConsumed); mCutout = o.mCutout; mCutoutConsumed = o.mCutoutConsumed; mFrame = o.mFrame; mImeVisible = o.mImeVisible; }
+    public WindowInsets(WindowInsets o) { this(o.mSystem, o.mIme, o.mConsumed); mCutout = o.mCutout; mCutoutConsumed = o.mCutoutConsumed; mFrame = o.mFrame; mImeVisible = o.mImeVisible; mImeApart = o.mImeApart; }
     public WindowInsets(Rect r) { this(Insets.of(r), Insets.NONE, false); mCutoutConsumed = true; }
     /** Megler: the window's insets (the status bar and home indicator areas, the keyboard). */
     public static WindowInsets meglerOf(int l, int t, int r, int b, int imeBottom, DisplayCutout cutout) { WindowInsets i = new WindowInsets(Insets.of(l, t, r, b), Insets.of(0, 0, 0, imeBottom), false); i.mCutout = cutout; i.mCutoutConsumed = cutout == null; i.mImeVisible = imeBottom > 0; return i; }
@@ -73,27 +77,41 @@ public final class WindowInsets {
     public WindowInsets meglerToChildren() { WindowInsets i = new WindowInsets(this); i.mCutoutConsumed = false; return i; }
     /** Megler: the size of the window these insets are of, which getFrame() gives; set once, by megler.ViewRoot, on insets it has just made. */
     public WindowInsets meglerFrame(int width, int height) { mFrame = new android.util.Size(width, height); return this; }
-    /** Megler: whether the keyboard is there, over this window or not; set once, by megler.ViewRoot, on insets it has just made. */
-    public WindowInsets meglerIme(boolean visible) { mImeVisible = visible; return this; }
+    /** Megler: whether the keyboard is there, over this window or not, and whether it is apart from the system's window insets; set once, by megler.ViewRoot, on insets it has just made. */
+    public WindowInsets meglerIme(boolean visible, boolean apart) { mImeVisible = visible; mImeApart = apart; return this; }
+    /** Megler: the same insets with so much more at the top (megler.DecorView's, whose bar lies over the content). */
+    public WindowInsets meglerAbove(int more) { WindowInsets i = new WindowInsets(Insets.of(mSystem.left, mSystem.top + more, mSystem.right, mSystem.bottom), mIme, mConsumed); return i.with(this); }
+    /* All but the insets themselves as `o` has it. */
+    private WindowInsets with(WindowInsets o) { mCutout = o.mCutout; mCutoutConsumed = o.mCutoutConsumed; mFrame = o.mFrame; mImeVisible = o.mImeVisible; mImeApart = o.mImeApart; return this; }
+    private int imeInSystem() { return mImeApart ? 0 : mIme.bottom; }
     public int getSystemWindowInsetLeft() { return mConsumed ? 0 : mSystem.left; }
     public int getSystemWindowInsetTop() { return mConsumed ? 0 : mSystem.top; }
     public int getSystemWindowInsetRight() { return mConsumed ? 0 : mSystem.right; }
-    public int getSystemWindowInsetBottom() { return mConsumed ? 0 : Math.max(mSystem.bottom, mIme.bottom); }
+    public int getSystemWindowInsetBottom() { return mConsumed ? 0 : Math.max(mSystem.bottom, imeInSystem()); }
     public Insets getSystemWindowInsets() { return mConsumed ? Insets.NONE : Insets.of(mSystem.left, mSystem.top, mSystem.right, getSystemWindowInsetBottom()); }
     public int getStableInsetLeft() { return mSystem.left; } public int getStableInsetTop() { return mSystem.top; }
     public int getStableInsetRight() { return mSystem.right; } public int getStableInsetBottom() { return mSystem.bottom; }
     public Insets getStableInsets() { return mSystem; }
-    public boolean hasSystemWindowInsets() { return !mConsumed && (mSystem.left | mSystem.top | mSystem.right | mSystem.bottom | mIme.bottom) != 0; }
-    public boolean hasInsets() { return hasSystemWindowInsets(); }
+    public boolean hasSystemWindowInsets() { return !mConsumed && (mSystem.left | mSystem.top | mSystem.right | mSystem.bottom | imeInSystem()) != 0; }
+    public boolean hasInsets() { return hasSystemWindowInsets() || !mConsumed && mIme.bottom != 0; }
     public boolean hasStableInsets() { return (mSystem.left | mSystem.top | mSystem.right | mSystem.bottom) != 0; }
     public boolean isConsumed() { return mConsumed && mCutoutConsumed; }
     public boolean isRound() { return false; }
-    public WindowInsets consumeSystemWindowInsets() { WindowInsets i = new WindowInsets(mSystem, mIme, true); i.mCutout = mCutout; i.mCutoutConsumed = mCutoutConsumed; i.mFrame = mFrame; i.mImeVisible = mImeVisible; return i; }
+    public WindowInsets consumeSystemWindowInsets() { return new WindowInsets(mSystem, mIme, true).with(this); }
     public WindowInsets consumeStableInsets() { return this; }
     public WindowInsets consumeDisplayCutout() { WindowInsets i = new WindowInsets(this); i.mCutout = null; i.mCutoutConsumed = true; return i; }
-    public WindowInsets replaceSystemWindowInsets(int l, int t, int r, int b) { WindowInsets i = new WindowInsets(Insets.of(l, t, r, b), Insets.NONE, false); i.mCutout = mCutout; i.mCutoutConsumed = mCutoutConsumed; i.mFrame = mFrame; i.mImeVisible = mImeVisible; return i; }
+    /** (Of insets that were consumed nothing is replaced, and what is given is all there is of the system's: Android's builder makes them.) */
+    public WindowInsets replaceSystemWindowInsets(int l, int t, int r, int b) {
+        if (mConsumed) return this;
+        WindowInsets i = new WindowInsets(Insets.of(l, t, r, b), mIme, false).with(this);
+        i.mImeApart = true;
+        return i;
+    }
     public WindowInsets replaceSystemWindowInsets(Rect r) { return replaceSystemWindowInsets(r.left, r.top, r.right, r.bottom); }
-    public WindowInsets inset(int l, int t, int r, int b) { return replaceSystemWindowInsets(Math.max(0, getSystemWindowInsetLeft() - l), Math.max(0, getSystemWindowInsetTop() - t), Math.max(0, getSystemWindowInsetRight() - r), Math.max(0, getSystemWindowInsetBottom() - b)); }
+    public WindowInsets inset(int l, int t, int r, int b) {
+        return new WindowInsets(Insets.of(Math.max(0, mSystem.left - l), Math.max(0, mSystem.top - t), Math.max(0, mSystem.right - r), Math.max(0, mSystem.bottom - b)),
+                                Insets.of(0, 0, 0, Math.max(0, mIme.bottom - b)), mConsumed).with(this);
+    }
     public WindowInsets inset(Insets i) { return inset(i.left, i.top, i.right, i.bottom); }
     public Insets getInsets(int types) {
         if (mConsumed) return Insets.NONE;
@@ -117,10 +135,10 @@ public final class WindowInsets {
         if (this == x) return true;
         if (!(x instanceof WindowInsets)) return false;
         final WindowInsets o = (WindowInsets) x;
-        return mConsumed == o.mConsumed && mCutoutConsumed == o.mCutoutConsumed && mImeVisible == o.mImeVisible && mSystem.equals(o.mSystem) && mIme.equals(o.mIme) && java.util.Objects.equals(mCutout, o.mCutout) && mFrame.equals(o.mFrame);
+        return mConsumed == o.mConsumed && mCutoutConsumed == o.mCutoutConsumed && mImeVisible == o.mImeVisible && mImeApart == o.mImeApart && mSystem.equals(o.mSystem) && mIme.equals(o.mIme) && java.util.Objects.equals(mCutout, o.mCutout) && mFrame.equals(o.mFrame);
     }
-    @Override public int hashCode() { return java.util.Objects.hash(mSystem, mIme, mImeVisible, mConsumed, mCutout, mCutoutConsumed, mFrame); }
-    @Override public String toString() { return "WindowInsets{systemWindowInsets=" + mSystem + " ime=" + mIme + (mImeVisible ? " visible" : "") + (mConsumed ? " consumed" : "") + "}"; }
+    @Override public int hashCode() { return java.util.Objects.hash(mSystem, mIme, mImeVisible, mImeApart, mConsumed, mCutout, mCutoutConsumed, mFrame); }
+    @Override public String toString() { return "WindowInsets{systemWindowInsets=" + mSystem + " ime=" + mIme + (mImeVisible ? " visible" : "") + (mImeApart ? " apart" : "") + (mConsumed ? " consumed" : "") + "}"; }
     public static final class Builder {
         /* Each kind apart, as getInsets(types) tells them of insets: the status bar's top, the navigation bar's other edges. */
         private Insets status = Insets.NONE, navigation = Insets.NONE, caption = Insets.NONE, ime = Insets.NONE;
@@ -149,7 +167,7 @@ public final class WindowInsets {
         public Builder setTappableElementInsets(Insets i) { return this; }
         public WindowInsets build() {
             WindowInsets w = new WindowInsets(Insets.max(status, Insets.max(navigation, caption)), ime, false);
-            w.mCutout = cut; w.mCutoutConsumed = cutConsumed; w.mFrame = frame; w.mImeVisible = imeVisible;
+            w.mCutout = cut; w.mCutoutConsumed = cutConsumed; w.mFrame = frame; w.mImeVisible = imeVisible; w.mImeApart = true;
             return w;
         }
         // ---- generated by tools/compat/fillmembers.py (Builder): the platform's members this class does not write (signatures only)
