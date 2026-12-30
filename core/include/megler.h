@@ -3325,6 +3325,15 @@ MEGLER_API void megler_set_timezone(const char *id);
 MEGLER_API void megler_set_locale(const char *tag);
 
 /*
+ * The phone's modem firmware: what Build.getRadioVersion() and the property gsm.version.baseband say. BlackBerry 10's radio
+ * service gives it ("M8960A-AAAATCZM-6.1.02149  1  [Feb 04 2016 04:00:00]", /pps/services/radioctrl/modem0/status_public's
+ * radio_device_info.modem_fw_version). Before megler_run. NULL or "": "unknown". Play API clients require a device config's
+ * Build.RADIO to be non-empty (gplayapi's DeviceRegistry.parse); with "" Aurora Store threw this device's profile away and
+ * fell back to its bundled Pixel 9a's (arm64-v8a, 420 dpi), so Play served 64-bit ARM splits to a 32-bit phone.
+ */
+MEGLER_API void megler_set_radio_version(const char *version);
+
+/*
  * The phone's look, for a Java app. `accent_argb` is the phone's accent colour (Windows' UISettings Accent): Android's
  * DeviceDefault and Material themes give it as their colorAccent -- switches, check boxes, progress bars, a dialog's
  * buttons -- as do AppCompat's when the app names no accent of its own, and Material You's system colours

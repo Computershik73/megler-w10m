@@ -210,6 +210,9 @@ static const char *text_of(mg_jobj *s)
 /* The phone's look (megler_set_theme): its accent colour, 0 for none, and whether it is dark. */
 static volatile i32 g_theme_accent, g_theme_night;
 
+/* The phone's modem firmware (megler_set_radio_version): Build.getRadioVersion, the property gsm.version.baseband. */
+static char g_radio_version[128];
+
 /*
  * Who says a line of the log: with a file "log-where-<words>" in the flags folder each of the app's lines (and Google Play services') that has those words is followed by the
  * Java stack of the thread that logged it ("java.lang.Exception: Stack trace", System.err). Up to four such files.
@@ -2285,6 +2288,8 @@ N(Native_systemName)
     c->ret.l = mg_dvm_new_string("Windows");
 #endif
 }
+/* radioVersion(): the phone's modem firmware, "unknown" where the shell did not say it (megler_set_radio_version). */
+N(Native_radioVersion) { c->ret.l = mg_dvm_new_string(g_radio_version[0] ? g_radio_version : "unknown"); }
 N(Native_paletteTone) { c->ret.i = (i32)megler_palette_tone((uint32_t)c->args[0].i, (int)c->args[1].i, (int)c->args[2].i); }
 
 /* share(text), openUrl(uri): to the shell (megler_system_host); said in the log either way. */
@@ -3425,6 +3430,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "nightMode", NULL, Native_nightMode },
     { "megler/Native", "accentColor", NULL, Native_accentColor },
     { "megler/Native", "systemName", NULL, Native_systemName },
+    { "megler/Native", "radioVersion", NULL, Native_radioVersion },
     { "megler/Native", "paletteTone", NULL, Native_paletteTone },
     { "megler/Native", "dnsServers", NULL, Native_dnsServers },
     { "megler/Native", "traffic", NULL, Native_traffic },
@@ -6687,6 +6693,12 @@ void mg_java_set_theme(uint32_t accent_argb, bool night)
 {
     mg_atomic_xchg(&g_theme_accent, (i32)accent_argb);
     mg_atomic_xchg(&g_theme_night, night ? 1 : 0);
+}
+
+void mg_java_set_radio_version(const char *version)
+{
+    snprintf(g_radio_version, sizeof(g_radio_version), "%s", version && version[0] ? version : "");
+    if (g_radio_version[0]) mg_sysprop_set("gsm.version.baseband", g_radio_version);
 }
 
 void mg_java_set_insets(int left, int top, int right, int bottom)

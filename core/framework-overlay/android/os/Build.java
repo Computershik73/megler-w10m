@@ -45,10 +45,10 @@ public class Build {
                                MODEL_FOR_ATTESTATION = MODEL, PRODUCT_FOR_ATTESTATION = PRODUCT;
     public static final boolean IS_USER = true;
     /*
-     * "unknown", not "": the libraries that speak to Google Play want a value there. Aurora Store threw the device's whole description away for an empty one ("missing required key: Build.RADIO") and quietly
+     * What the phone says of its modem (megler_set_radio_version), or else "unknown", not "": the libraries that speak to Google Play want a value there. Aurora Store threw the device's whole description away for an empty one ("missing required key: Build.RADIO") and quietly
      * took its own of a Pixel 9a, by which Play gave it apps for arm64-v8a. (Alex Nguyen found it, by WhatsApp on a BlackBerry Classic.)
      */
-    public static String getRadioVersion() { return RADIO; }
+    public static String getRadioVersion() { return megler.Native.radioVersion(); }
     public static boolean is64BitAbi(String abi) { return abi != null && abi.contains("64"); }
     public static boolean isBuildConsistent() { return true; }
     public static final String FINGERPRINT = MIDRANGE ? "motorola/potter/potter:14/AP1A/1:user/release-keys"
