@@ -245,6 +245,20 @@ static void private_views_cut(u8 *p, size_t size, bool own)
     mg_lock_release(&g_private_views_lock);
 }
 
+/*
+ * The calling thread takes what it gives back again itself (mg_mem_hold_places: a library put into a range the app keeps for it): it
+ * stays mapped, with no access, and is mapped over. Given back for that moment, iOS put another thread's memory there, lowest free
+ * addresses first, and the library did not load.
+ */
+static MG_THREAD_LOCAL bool t_holds_places;
+void mg_mem_hold_places(bool on) { t_holds_places = on; }
+u64 mg_mem_places_waited(void) { return 0; }
+static void place_left(void *p, size_t size)
+{
+    if (t_holds_places) mm(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    else munmap(p, size);
+}
+
 /* A view of a file's section, no-access, at `at`: over what is there (`over`), or where nothing is. */
 static bool file_view_at(mg_section *s, u64 offset, size_t size, void *at, bool over)
 {
@@ -253,7 +267,7 @@ static bool file_view_at(mg_section *s, u64 offset, size_t size, void *at, bool 
     if (!over && mg_mem_reserve_at(at, size) != at) return false;
     v = mm(at, size, PROT_NONE, MAP_PRIVATE | MAP_FIXED, s->fd, offset);
     if (v == MAP_FAILED) {
-        if (!over) munmap(at, size);
+        if (!over) place_left(at, size);
         return false;
     }
     views_count(size, 1);
@@ -266,7 +280,7 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     if (!s || !size || !at) return NULL;
     size = MG_ALIGN_UP(size, MG_PAGE);
     if (s->fd >= 0) return file_view_at(s, offset, size, at, false) ? at : NULL;
-    v = mg_sys_mem_map_at(s->entry, (u32)offset, (u32)(offset >> 32), (u32)size, at, 0);
+    v = mg_sys_mem_map_at(s->entry, (u32)offset, (u32)(offset >> 32), (u32)size, at, 0, t_holds_places);
     if (!v) return NULL;
     views_count(size, 1);
     mg_lock_acquire(&g_private_views_lock);
@@ -350,7 +364,7 @@ void mg_section_unmap(void *base, size_t size)
     if (!base || !size) return;
     size = MG_ALIGN_UP(size, MG_PAGE);
     private_views_cut((u8 *)base, size, false);
-    munmap(base, size);
+    place_left(base, size);
     views_count(size, -1);
 }
 
@@ -372,9 +386,6 @@ void mg_section_close(mg_section *s)
     free(s);
 }
 
-/* (No library is placed in parts here: ld/mg_ld_text.c has no views to put there.) */
-void mg_mem_hold_places(bool on) { (void)on; }
-u64 mg_mem_places_waited(void) { return 0; }
 void mg_host_pages_said(const char *when) { (void)when; }
 void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]) { memset(out, 0, sizeof(*out) * MG_MEMORY_CALLS); }
 void mg_host_page_costs(const char *file, void (*line)(const char *text, void *user), void *user) { (void)file; line("not measured on this host", user); }
@@ -389,7 +400,7 @@ void *mg_mem_reserve_at(void *p, size_t size)
     vm_address_t at = (vm_address_t)(uintptr_t)p;
     if (!p) return NULL;
     mg_darwin_image_hold_give(p, (uint32_t)size);
-    return vm_map(mach_task_self(), &at, size, 0, VM_FLAGS_FIXED | VM_MAKE_TAG(CORE_TAG), MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_ALL,
+    return vm_map(mach_task_self(), &at, size, 0, VM_FLAGS_FIXED | (t_holds_places ? VM_FLAGS_OVERWRITE : 0) | VM_MAKE_TAG(CORE_TAG), MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_ALL,
                   VM_INHERIT_COPY) == KERN_SUCCESS ? p : NULL;
 }
 
@@ -751,7 +762,7 @@ void mg_mem_release(void *p, size_t size)
     private_views_cut((u8 *)p, size, false);
     if (g_nwatched) watch_forget(p);
     if (g_npaged) paged_forget(p);
-    munmap(p, size);
+    place_left(p, size);
 }
 
 void mg_icache_flush(void *p, size_t size) { sys_icache_invalidate(p, size); }
