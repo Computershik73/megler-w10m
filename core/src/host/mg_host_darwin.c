@@ -246,10 +246,12 @@ static void private_views_cut(u8 *p, size_t size, bool own)
 /* A view of a file's section, no-access, at `at`: over what is there (`over`), or where nothing is. */
 static bool file_view_at(mg_section *s, u64 offset, size_t size, void *at, bool over)
 {
-    void *v = mm(at, size, PROT_NONE, MAP_PRIVATE | (over ? MAP_FIXED : 0), s->fd, offset);
-    if (v == MAP_FAILED) return false;
-    if (v != at) {
-        munmap(v, size);
+    void *v;
+    /* (The place is had first: mg_mem_reserve_at says why it is not asked of mmap.) */
+    if (!over && mg_mem_reserve_at(at, size) != at) return false;
+    v = mm(at, size, PROT_NONE, MAP_PRIVATE | MAP_FIXED, s->fd, offset);
+    if (v == MAP_FAILED) {
+        if (!over) munmap(at, size);
         return false;
     }
     views_count(size, 1);
@@ -375,18 +377,18 @@ void mg_host_pages_said(const char *when) { (void)when; }
 void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]) { memset(out, 0, sizeof(*out) * MG_MEMORY_CALLS); }
 void mg_host_page_costs(const char *file, void (*line)(const char *text, void *user), void *user) { (void)file; line("not measured on this host", user); }
 
+/*
+ * There, or not at all: asked of Mach, which refuses a range that something has. mmap with the address as a hint does so on
+ * iOS 6; iOS 7 (an iPhone 4 with 7.1.2) takes no hint and places the mapping lowest every time, and nothing was ever had at
+ * an address asked for: ART's boot image, Go's arenas, whatever is lined up.
+ */
 void *mg_mem_reserve_at(void *p, size_t size)
 {
-    /* A hint, which the kernel follows when the range is free; anything else is given back. */
-    void *got;
-    if (p) mg_darwin_image_hold_give(p, (uint32_t)size);
-    got = p ? mm(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0) : MAP_FAILED;
-    if (got == MAP_FAILED) return NULL;
-    if (got != p) {
-        munmap(got, size);
-        return NULL;
-    }
-    return got;
+    vm_address_t at = (vm_address_t)(uintptr_t)p;
+    if (!p) return NULL;
+    mg_darwin_image_hold_give(p, (uint32_t)size);
+    return vm_map(mach_task_self(), &at, size, 0, VM_FLAGS_FIXED | VM_MAKE_TAG(CORE_TAG), MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_ALL,
+                  VM_INHERIT_COPY) == KERN_SUCCESS ? p : NULL;
 }
 
 /* (Write access to a part of a copy-on-write view of a section: the part made the process's own first, mg_section_map_private.) */
