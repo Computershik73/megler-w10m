@@ -215,6 +215,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         return mOtherProcess ? ActivityThread.meglerPlatformInstrumentation() : ActivityThread.meglerInstrumentation();
     }
     public final void meglerCreate(Bundle state) {
+        mSavedState = state;
         instrumentation().callActivityOnCreate(this, state);
         recordState(1);
     }
@@ -274,8 +275,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             decor.getViewTreeObserver().dispatchOnEnterAnimationComplete();
         }));
     }
-    public final void meglerRestart() { instrumentation().callActivityOnRestart(this); }
+    public final void meglerRestart() {
+        mFragments.noteStateNotSaved();    /* as Activity.performRestart */
+        instrumentation().callActivityOnRestart(this);
+    }
     public final void meglerResume() {
+        mSavedState = null;
         onStateNotSaved();                 /* as ActivityThread.performResumeActivity: what the fragments saved is not their last word any more */
         mFragments.noteStateNotSaved();
         each(c -> c.onActivityPreResumed(this));
@@ -316,12 +321,16 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
        hidden (megler.ViewRoot.hostHidden). It starts again as the window comes back (AppRunner.hostPause). */
     public final void meglerStop(boolean keepWindows) {
         if (mStarted) {                                  /* one that finished in onCreate never started, and does not stop */
+            final boolean saves = mSavedState == null && !mFinished && mParent == null && mInfo != null && megler.Manifest.activity(mInfo.name) == mInfo;
+            final boolean after = megler.Manifest.targetSdk >= 28;
+            if (saves && !after) saveAsItStops();
             mFragments.doLoaderStop(mChangingConfigurations);
             each(c -> c.onActivityPreStopped(this));
             mFragments.dispatchStop();
             mStarted = false; instrumentation().callActivityOnStop(this); mStopped = true;
             each(c -> c.onActivityPostStopped(this));
             recordState(5);
+            if (saves && after) saveAsItStops();
         }
         if (keepWindows) return;
         /*
@@ -333,6 +342,27 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
          */
         if (!mWindowsHidden) { mWindowsHidden = true; megler.ViewRoot.ownerStopped(this, true); }
     }
+    /*
+     * The state an activity of the app's own saves each time it stops, as Android's ActivityThread.callActivityOnStop has it: after onStop where the app is made for Android 9 or later, before it
+     * where it is older, and not again until it was resumed. The system keeps it for the day it ends the process (megler.KeptTask), and it is what the activity made again in its place is given
+     * (AppRunner.relaunch). Until 0.1.0.1046 it was asked for in that last case alone: an app that puts its user's text away there never was told to. An exception of the app's in it would end the
+     * app on Android; here the state is not had, and the log says so.
+     */
+    private Bundle mSavedState;
+    private void saveAsItStops() {
+        final Bundle b = new Bundle();
+        try {
+            instrumentation().callActivityOnSaveInstanceState(this, b);
+        } catch (megler.Processes.Exited e) {
+            throw e;
+        } catch (RuntimeException | StackOverflowError e) {
+            android.util.Log.w("Megler", getClass().getName() + " could not save its state as it stopped: should the system end the app now, this one is not brought back", e);
+            return;
+        }
+        mSavedState = b;
+    }
+    /* The state it saved as it stopped; null once it was resumed. */
+    public final Bundle meglerSavedState() { return mSavedState; }
     public final void meglerDestroy() {
         instrumentation().callActivityOnDestroy(this);
         if (mRecord != null) ActivityThread.meglerDestroyed(mRecord);
@@ -526,6 +556,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         i = megler.Processes.forLoader(i, getClass().getClassLoader());
         boolean up = isResumedMegler();
         if (up) meglerPause();
+        mFragments.noteStateNotSaved();    /* as ActivityThread.deliverNewIntents */
         onStateNotSaved();
         // The new intent's referrer while it hears it, as Instrumentation.callActivityOnNewIntent has it: the app's, which sent it.
         String was = mReferrer;
@@ -604,7 +635,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void recreate() { megler.AppRunner.recreate(this); }
     /* For AppRunner.recreate: the state the activity saves, as Android saves it before it is destroyed to be made again; that
        state given back after onStart; and that it is being made again (isChangingConfigurations). */
-    public final Bundle meglerSaveState() { Bundle b = new Bundle(); instrumentation().callActivityOnSaveInstanceState(this, b); return b; }
+    public final Bundle meglerSaveState() {
+        if (mSavedState != null) return mSavedState;     /* (saved as it stopped) */
+        Bundle b = new Bundle();
+        instrumentation().callActivityOnSaveInstanceState(this, b);
+        return b;
+    }
     public final void meglerRestoreState(Bundle b) { if (b != null) instrumentation().callActivityOnRestoreInstanceState(this, b); }
     public final void meglerChanging(boolean changing) { mChangingConfigurations = changing; }
     /* Made again for these configuration changes (0: recreate): isChangingConfigurations and getChangingConfigurations say so. */

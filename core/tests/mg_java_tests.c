@@ -3267,6 +3267,9 @@ static int run_screen(void)
        Main's changes below are the screen's alone, 0x480, not 0x484 with the locale's) */
     expect_line("I/ScreenTest: Handled.language fr", &at, 10);
     expect_line("I/ScreenTest: Handled.onResume", &at, 10);
+    /* (Main saves its state as it stops behind the other: the system might end the app from here on.) */
+    expect_line("I/ScreenTest: Main.onStop changing=false", &at, 10);
+    expect_line("I/ScreenTest: Main.onSaveInstanceState field=typed", &at, 10);
     CHECK(orientations_heard(",-1,7"));
     settle();
     CHECK(halves(600, 480, GREEN, YELLOW, false));
@@ -3287,11 +3290,12 @@ static int run_screen(void)
 
     /*
      * Back: Handled finishes, and Main comes back to a screen upright where it was made for one lying down: it is made again now,
-     * from where it was, stopped (no pause, no stop), with its state; the screen is again as Main wants it, which is nothing.
+     * from where it was, stopped (no pause, no stop), with the state it saved then and is not asked for again; the screen is again as Main wants it, which is nothing.
      */
+    mark = at;
     megler_back(400, 10000);
-    expect_line("I/ScreenTest: Main.onSaveInstanceState field=typed", &at, 30);
-    expect_line("I/ScreenTest: Main.onDestroy changing=true changes=0x480", &at, 10);
+    expect_line("I/ScreenTest: Main.onDestroy changing=true changes=0x480", &at, 30);
+    CHECK(find_line("I/ScreenTest: Main.onSaveInstanceState", mark + 1) < 0);
     expect_line("I/ScreenTest: Main.onCreate count=4 state=saved retained=kept3", &at, 10);
     expect_line("I/ScreenTest: Main.config w=480 h=800 sw=480 orientation=1 dpi=160 rotation=0 metrics=480x800 res=narrow", &at, 10);
     expect_line("I/ScreenTest: Main.onRestoreInstanceState field=typed", &at, 10);
