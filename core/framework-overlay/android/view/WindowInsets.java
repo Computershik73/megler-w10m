@@ -79,8 +79,11 @@ public final class WindowInsets {
     public WindowInsets meglerFrame(int width, int height) { mFrame = new android.util.Size(width, height); return this; }
     /** Megler: whether the keyboard is there, over this window or not, and whether it is apart from the system's window insets; set once, by megler.ViewRoot, on insets it has just made. */
     public WindowInsets meglerIme(boolean visible, boolean apart) { mImeVisible = visible; mImeApart = apart; return this; }
-    /** Megler: the same insets with so much more at the top (megler.DecorView's, whose bar lies over the content). */
-    public WindowInsets meglerAbove(int more) { WindowInsets i = new WindowInsets(Insets.of(mSystem.left, mSystem.top + more, mSystem.right, mSystem.bottom), mIme, mConsumed); return i.with(this); }
+    /** Megler: what is left of these insets with so much more at the top (megler.DecorView's, whose bar lies over the content), which is told also where nothing was left. */
+    public WindowInsets meglerAbove(int more) {
+        final Insets left = mConsumed ? Insets.NONE : mSystem;
+        return new WindowInsets(Insets.of(left.left, left.top + more, left.right, left.bottom), mConsumed ? Insets.NONE : mIme, false).with(this);
+    }
     /* All but the insets themselves as `o` has it. */
     private WindowInsets with(WindowInsets o) { mCutout = o.mCutout; mCutoutConsumed = o.mCutoutConsumed; mFrame = o.mFrame; mImeVisible = o.mImeVisible; mImeApart = o.mImeApart; return this; }
     private int imeInSystem() { return mImeApart ? 0 : mIme.bottom; }
