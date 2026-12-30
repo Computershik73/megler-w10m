@@ -42,16 +42,19 @@ public class ResourcesImpl {
     static LongSparseArray<Drawable.ConstantState>[] sPreloadedDrawables = new LongSparseArray[] { new LongSparseArray<>(), new LongSparseArray<>() };
     static LongSparseArray<Drawable.ConstantState> sPreloadedColorDrawables = new LongSparseArray<>();
 
-    final AssetManager mAssets;
-    /** The platform's resources alone, with no app package (Resources.meglerPlatform). */
-    final boolean mPlatformOnly;
+    /** (Not final: Tinker and its like put another in its place, and have the configuration given anew.) */
+    AssetManager mAssets;
+    /** The platform's resources alone, with no app package of the process's (Resources.meglerPlatform; an AssetManager an app made). */
+    boolean mPlatformOnly;
     final DisplayMetrics mMetrics = new DisplayMetrics();
     final Configuration mConfiguration = Configuration.meglerDevice();
     private final android.view.DisplayAdjustments mDisplayAdjustments;
     /** The configuration the resources are chosen for, made of mConfiguration and mMetrics (updateCfg). */
     ResTable.Config mCfg;
-    /** Another package's table, where the AssetManager is that package's (megler.MicroG, megler.Gsf), its splits' merged into it; null for the app's own. */
-    final ResTable mPackageTable;
+    /** Another package's table, where the AssetManager is that package's (megler.MicroG, megler.Gsf), its splits' merged into it, or that of the APKs an app put into one it made; null for the app's own. */
+    ResTable mPackageTable;
+    /** The AssetManager the two above were taken of (meglerAssets). */
+    private AssetManager mTablesOf;
     final HashMap<Integer, Drawable.ConstantState> mDrawableCache = new HashMap<>();
     final android.util.SparseArray<java.lang.ref.WeakReference<Drawable.Same>> mMeglerSame = new android.util.SparseArray<>();
     final HashMap<Integer, ColorStateList> mColorCache = new HashMap<>();
@@ -70,7 +73,6 @@ public class ResourcesImpl {
     /** As Android's: the implementation of an AssetManager's resources for a configuration and metrics (the device's where null). */
     public ResourcesImpl(AssetManager assets, DisplayMetrics metrics, Configuration config, android.view.DisplayAdjustments displayAdjustments) {
         mAssets = assets;
-        mPlatformOnly = assets.meglerPlatformOnly();
         mMetrics.meglerScreen();
         if (metrics != null) mMetrics.setTo(metrics);
         /* a configuration given here overrides the device's only where it says something (Android's updateFrom) */
@@ -79,12 +81,27 @@ public class ResourcesImpl {
         updateCfg();
         Resources.meglerLoadTables();
         if (mConfiguration.locale != null) Resources.meglerLanguage(mConfiguration.locale.getLanguage());
-        mPackageTable = assets.meglerPackageApk() != 0 ? Resources.meglerPackageTable(assets.meglerPackageApk(), assets.meglerPackageSplits()) : null;
+        meglerAssets();
         synchronized (sAll) {
             // (Those gone are dropped as the list grows: an app that makes a configuration context's Resources at every
             // getResources, as some apps' locale wrappers do, would have it grow without end.)
             if (sAll.size() >= 32 && (sAll.size() & 31) == 0) sAll.removeIf(r -> r.get() == null);
             sAll.add(new java.lang.ref.WeakReference<>(this));
+        }
+    }
+
+    /** What these resources are looked up in, of the AssetManager they have. */
+    private void meglerAssets() {
+        mTablesOf = mAssets;
+        mPlatformOnly = mAssets.meglerPlatformOnly();
+        mPackageTable = mAssets.meglerTable();
+    }
+    /** An APK was added to this AssetManager (null: to the app's own): what is made of it looks its resources up anew. */
+    static void meglerAssetsChanged(AssetManager a) {
+        for (ResourcesImpl r : live()) {
+            if (a != null && r.mAssets != a) continue;
+            if (a != null) r.meglerAssets();
+            r.meglerFlush();
         }
     }
 
@@ -98,6 +115,11 @@ public class ResourcesImpl {
     /** A new configuration and metrics (null: unchanged); what was made for the old ones is let go. */
     public void updateConfiguration(Configuration config, DisplayMetrics metrics) {
         ResTable.Config was = mCfg;
+        // (An app put another AssetManager in the place of the one there was.)
+        if (mTablesOf != mAssets) {
+            meglerAssets();
+            meglerFlush();
+        }
         if (config != null) mConfiguration.updateFrom(config);
         if (metrics != null) mMetrics.setTo(metrics);
         updateCfg();
@@ -162,6 +184,11 @@ public class ResourcesImpl {
      * updateConfiguration -- stay as they are.
      */
     static void meglerScreenChanged(Configuration screen, DisplayMetrics m) {
+        for (ResourcesImpl r : live()) r.updateConfiguration(screen, m);
+    }
+    /** Every implementation there is (android.app.ResourcesManager has them by their keys). */
+    public static java.util.ArrayList<ResourcesImpl> meglerLive() { return live(); }
+    private static java.util.ArrayList<ResourcesImpl> live() {
         java.util.ArrayList<ResourcesImpl> live = new java.util.ArrayList<>();
         synchronized (sAll) {
             for (java.util.Iterator<java.lang.ref.WeakReference<ResourcesImpl>> i = sAll.iterator(); i.hasNext();) {
@@ -170,6 +197,6 @@ public class ResourcesImpl {
                 else live.add(r);
             }
         }
-        for (ResourcesImpl r : live) r.updateConfiguration(screen, m);
+        return live;
     }
 }

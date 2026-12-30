@@ -8615,12 +8615,44 @@ class to it (its log: `packageId=2`). Its assets are found through the app's
 `AssetManager` too: Chromium maps `icudtl.dat`, its `.pak` files and V8's
 snapshot out of the APK with `openNonAssetFd`.
 
+**APKs an app adds, and AssetManagers it makes.** Plugins, skins and mended
+resources come into an app that is there by two hidden ways: the
+`AssetManager` constructor with `addAssetPath`, over which the app makes a
+`Resources`, and `addAssetPath` on the app's own. Each `AssetManager` an app
+makes has the platform's resources and the APKs added to it, in their order,
+and nothing of the app's (`AssetManager.mOwn`, `mAdded`): a skin's package has
+the app's id, 0x7f, and a name of its own, and its numbers mean the skin's
+colours. An APK added to the app's own, or to another package's, is looked up
+by the package id its table has, after what there was for that id
+(`ResTable.meglerJoined`, a table of tables): of what each has for a resource
+the one that suits the device best is taken, the first of two alike, as
+Android's `AssetManager2` does over the packages of one id. A shared library's
+(id 0) is given an id as above. A file asked for by its name alone is looked
+for in the last APK added first; one a value names, in the APK of that value
+(`TypedValue.assetCookie`, `Resources.apkOf`). Native code given such an
+`AssetManager` reads the same APKs (`meglerNativeApks`). What is made of an
+`AssetManager` looks its resources up anew when an APK is added to it, and when
+an app puts another in its place (`ResourcesImpl.mAssets`, then
+`updateConfiguration`: Tinker's way). `ResourcesManager.mResourceImpls` has
+every implementation by its `ResourcesKey`, and `getApkAssets` says what an
+`AssetManager` has.
+
+Up to 0.1.0.1046 there was one list of APKs for the process, and every APK
+added was a shared library under an id of ours: what was asked for by the number
+it has in its own table was looked for in the app's. Kuaishou has 0.3 MB of its
+table in its APK and fetches the other 7 MB as an APK, which it adds so; it had
+no `mResourceImpls` to go through, showed its page for missing resources at every
+start and ended its process (report 191). Its plugins have ids of their own
+(0x52, 0x55, 0x3b...). The data app's step `added-apks` makes small APKs with a
+table each -- a skin, a plugin, the rest of the app's own package -- and asks all
+of the above of them; the app `natives` has `asset-of-its-own` for native code.
+
 **An APK's compiled XML.** `AssetManager.openXmlResourceParser(cookie, name)`
 reads a compiled XML file of the cookie's APK (1 the platform's framework-res,
 2 the app's, 3 on a library's, as Android numbers them; 0 the first that has
 it) into an `XmlBlock` parser; it answered null.
 Google Play services 26 makes an `AssetManager` of its own for each of its
-modules' APKs, adds the APK (`addAssetPath`, which here adds it as a library)
+modules' APKs, adds the APK (`addAssetPath`)
 and reads the module's `AndroidManifest.xml` so; its Application ended in a
 NullPointerException before anything ran. The data app's step
 `asset-manager-manifest` does the same with its own APK. A value says the

@@ -77,7 +77,7 @@ public final class ContextImpl extends Context {
     final Context getOuterContext() { return mOuterContext; }
     public static synchronized ContextImpl app() {
         if (sApp == null) {
-            if (sAssets == null) sAssets = new AssetManager();
+            if (sAssets == null) sAssets = AssetManager.meglerForApp();
             if (sResources == null) sResources = new Resources(sAssets);
             sApp = new ContextImpl(sResources);
         }

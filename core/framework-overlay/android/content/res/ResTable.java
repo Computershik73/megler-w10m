@@ -27,6 +27,10 @@
 // is told (Config.REPORTED_SDK, Build.VERSION.SDK_INT's 34), whose structure its code reads; its other resources for the
 // platform resources' level, as android/content/res/Resources.java says why, and from up to the reported level where that
 // level has none, or where its colour or style there names Android 12's system colours (Material You's dynamic colours).
+//
+// And tables of several APKs one after another (meglerJoined), as an AssetManager has them whose app added more APKs to it
+// (AssetManager.addAssetPath): asked for an entry, the one that suits the device best of what any of them has for the id, the
+// first of two alike, as Android's AssetManager2 takes it from the packages of one id; for a name, the first's that has it.
 package android.content.res;
 
 import java.nio.ByteBuffer;
@@ -143,6 +147,36 @@ public final class ResTable {
     public final StringPool strings;
     public final ArrayList<Package> packages = new ArrayList<>();
     final Package[] byId = new Package[256];
+    /** Megler: the tables this one is made of (meglerJoined), which it only asks; null for an APK's own. */
+    private final ResTable[] of;
+    /** Megler: the core's number of the APK the table was added with (AssetManager.addAssetPath), in which the files it names are; -1 for the app's, the platform's and another package's. */
+    int meglerApk = -1;
+
+    /** Megler: these tables as one (see the top of the file); none of them is changed. */
+    static ResTable meglerJoined(java.util.List<ResTable> tables) {
+        return tables.size() == 1 ? tables.get(0) : new ResTable(tables.toArray(new ResTable[0]));
+    }
+    private ResTable(ResTable[] of) {
+        this.of = of;
+        b = null;
+        strings = null;
+        dynamicId = 0;
+        // (Of two tables with a package of one id, the first's is named: they are the same package's, as a rule.)
+        for (ResTable t : of) for (Package p : t.packages) {
+            if (byId[p.id & 255] == null) { byId[p.id & 255] = p; packages.add(p); }
+        }
+    }
+    /** Of the joined tables the first that has anything for this id, else the first with its package; null where none has. */
+    private ResTable having(int id) {
+        ResTable named = null;
+        for (ResTable t : of) {
+            Package p = t.byId[(id >>> 24) & 255];
+            Type y = p != null ? p.types[(id >>> 16) & 255] : null;
+            if (p != null && named == null) named = t;
+            if (y != null) for (int i = 0, n = y.configs.size(); i < n; i++) if (entryOffset(y.configs.get(i), id & 0xffff) >= 0) return t;
+        }
+        return named;
+    }
 
     public ResTable(byte[] data) { this(data, 0); }
     /** Megler: the package id a shared library's package (id 0 in the file) is given; 0 for any other table. */
@@ -151,6 +185,7 @@ public final class ResTable {
     public ResTable(byte[] data, int dynamicId) { this(ByteBuffer.wrap(data), dynamicId); }
     /** Megler: a table read where its bytes are, a buffer over the APK's file (megler.Native.mapApkFile) as well as an array. */
     public ResTable(ByteBuffer data, int dynamicId) {
+        of = null;
         this.dynamicId = dynamicId;
         b = data.order(ByteOrder.LITTLE_ENDIAN);
         int size = b.getInt(4), off = b.getShort(2) & 0xffff;
@@ -267,6 +302,11 @@ public final class ResTable {
 
     /** Megler debugging: what the table has for an id's package and type. */
     public String meglerDescribe(int id) {
+        if (of != null) {
+            StringBuilder each = new StringBuilder();
+            for (ResTable t : of) each.append(each.length() == 0 ? "" : "; ").append(t.meglerDescribe(id));
+            return each.toString();
+        }
         Package p = byId[(id >>> 24) & 255];
         if (p == null) return "no package " + (id >>> 24) + " (" + packages.size() + " packages)";
         Type t = p.types[(id >>> 16) & 255];
@@ -284,6 +324,14 @@ public final class ResTable {
 
     /** The entry for id best matching the device configuration, or null. */
     public Entry find(int id, Config cfg) {
+        if (of != null) {
+            Entry best = null;
+            for (ResTable t : of) {
+                Entry e = t.find(id, cfg);
+                if (e != null && (best == null || cfg.isBetter(e.cfg, best.cfg))) best = e;
+            }
+            return best;
+        }
         Package p = byId[(id >>> 24) & 255];
         if (p == null) return null;
         Type t = p.types[(id >>> 16) & 255];
@@ -455,7 +503,14 @@ public final class ResTable {
     public int[][] meglerSizeBuckets() {
         java.util.TreeSet<Integer> w = new java.util.TreeSet<>(), h = new java.util.TreeSet<>(), sw = new java.util.TreeSet<>();
         boolean size = false, lng = false;
-        for (Package p : packages) {
+        if (of != null) for (ResTable each : of) {
+            int[][] s = each.meglerSizeBuckets();
+            for (int v : s[0]) w.add(v);
+            for (int v : s[1]) h.add(v);
+            for (int v : s[2]) sw.add(v);
+            size |= s[3][0] != 0;
+            lng |= s[3][1] != 0;
+        } else for (Package p : packages) {
             for (Type t : p.types) {
                 if (t == null) continue;
                 for (TypeChunk tc : t.configs) {
@@ -471,9 +526,16 @@ public final class ResTable {
     }
     private static int[] ints(java.util.Set<Integer> s) { int[] r = new int[s.size()]; int i = 0; for (int v : s) r[i++] = v; return r; }
 
-    public Package pkg(int id) { return byId[(id >>> 24) & 255]; }
+    public Package pkg(int id) {
+        ResTable t = of != null ? having(id) : null;
+        return (t != null ? t : this).byId[(id >>> 24) & 255];
+    }
     public String typeName(int id) { Package p = pkg(id); if (p == null) return null; Type t = p.types[(id >>> 16) & 255]; return t == null ? null : t.name; }
     public String keyName(int id, Config cfg) {
+        if (of != null) {
+            ResTable t = having(id);
+            return t != null ? t.keyName(id, cfg) : null;
+        }
         Package p = pkg(id);
         if (p == null) return null;
         Type t = p.types[(id >>> 16) & 255];
@@ -491,6 +553,13 @@ public final class ResTable {
     /** The id of the resource of that type and name, or 0. Megler: rewritten, see the top of the file. */
     public int identifier(String pkgName, String type, String name) {
         if (type == null || name == null) return 0;
+        if (of != null) {
+            for (ResTable t : of) {
+                int id = t.identifier(pkgName, type, name);
+                if (id != 0) return id;
+            }
+            return 0;
+        }
         for (Package p : packages) {
             if (pkgName != null && !pkgName.equals(p.name) && !(p.id == 0x7f && pkgName.length() > 0 && !"android".equals(pkgName))) continue;
             for (Type t : p.types) {

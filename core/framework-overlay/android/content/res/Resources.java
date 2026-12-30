@@ -302,9 +302,22 @@ public class Resources {
     }
     /** The app's tables and the platform's, read once (ResourcesImpl). */
     static void meglerLoadTables() { loadTables(); }
+    /** The tables of APKs added to the app's own AssetManager whose package has the app's id, in the order they were (meglerAppHas): looked up after the app's. */
+    private static final java.util.ArrayList<ResTable> sAdded = new java.util.ArrayList<>();
+    /** The app's own table with its splits' in it, and nothing added. */
+    private static ResTable sAppAlone;
+    /* (sLock held) The app's table and those added to it, as one. */
+    private static ResTable withAdded(ResTable app) {
+        sAppAlone = app;
+        if (sAdded.isEmpty()) return app;
+        java.util.ArrayList<ResTable> all = new java.util.ArrayList<>();
+        all.add(app);
+        all.addAll(sAdded);
+        return ResTable.meglerJoined(all);
+    }
     private static void loadTables() {
         synchronized (sLock) {
-            if (sApp == null) sApp = readApp();
+            if (sApp == null) sApp = withAdded(readApp());
             if (sFramework == null) {
                 ResTable t = tableOf(1, 0);
                 sFramework = t != null ? t : new ResTable(emptyTable());
@@ -361,7 +374,7 @@ public class Resources {
             sCut = null;
             sCutsTables = 0;
             /* (Others look things up meanwhile, in the table there is.) */
-            sApp = readApp();
+            sApp = withAdded(readApp());
             sBuckets = null;
         }
         android.util.Log.i("Resources", "the app's resources are asked for in " + language + ", which its table was cut without: read whole");
@@ -383,8 +396,9 @@ public class Resources {
     private ResTable tableBeneath(int id) {
         ResourcesImpl i = mResourcesImpl;
         int p = id >>> 24;
-        if (p == 0x7f && i.mPackageTable != null) return i.mPackageTable;
         if (p == 1) return sFramework;
+        final ResTable own = i.mPackageTable;
+        if (own != null && (p == 0x7f || own.byId[p] != null)) return own;
         ResTable lib = sLibs[p];
         return lib != null ? lib : i.mPlatformOnly ? none() : sApp;
     }
@@ -494,27 +508,60 @@ public class Resources {
     private static final int[] sLibApks = new int[256];
     private static int sNextLibraryId = 0x02;
     /**
-     * Reads the resources.arsc of the APK the core has as number `apk` (megler.Native.addApk) as a shared library: its package
-     * (id 0 in the table, a dynamic one) is given the next free package id from 0x02 on, which is put in id[0], and its name in
-     * name[0]. id[0] stays 0 when the APK has no resources. AssetManager.addAssetPathAsSharedLibrary calls this.
+     * The table of the APK the core has as number `apk` (megler.Native.addApk; 0: the app's own), read for an AssetManager it is added to (AssetManager.opened); null where it has none. A
+     * shared library's -- its package has id 0 in it, a dynamic one, or it is added as a library (`library`) -- is given the next free package id from 0x02 on, under which every
+     * Resources of the process finds it; any other keeps the id it has. The id is put in id[0] and the package's name in name[0].
      */
-    static void meglerAddLibrary(int apk, int[] id, String[] name) {
-        int given;
-        synchronized (sLock) {
-            loadTables();
-            if (sNextLibraryId >= 0x7f) return;
-            given = sNextLibraryId++;
+    static ResTable meglerOpenTable(int apk, boolean library, int[] id, String[] name) {
+        loadTables();
+        if (apk == 0) {
+            id[0] = 0x7f;
+            name[0] = megler.Native.packageName();
+            synchronized (sLock) { return sAppAlone; }
         }
-        // (Read with the id it is given, outside sLock as another package's table is: an id of a library with no resources
-        // is left unused, which no table names.)
-        ResTable t = tableOf(apk, given);
-        if (t == null || t.packages.isEmpty()) return;
-        synchronized (sLock) {
-            sLibs[given] = t;
-            sLibApks[given] = apk;
+        // (Read outside sLock as another package's table is.)
+        ResTable t = tableOf(apk, 0);
+        if (t == null || t.packages.isEmpty()) return null;
+        int own = t.packages.get(0).id;
+        // (One with an id of its own names files of its own by it, a library or not.)
+        if (own != 0) sAnyAdded = true;
+        if (own == 0 || library) {
+            synchronized (sLock) {
+                while (sNextLibraryId < 0x7f && sLibs[sNextLibraryId] != null) sNextLibraryId++;
+                if (sNextLibraryId >= 0x7f) return null;
+                own = sNextLibraryId++;
+                t = new ResTable(t.b, own);
+                sLibs[own] = t;
+                sLibApks[own] = apk;
+            }
         }
-        id[0] = given;
+        t.meglerApk = apk;
+        id[0] = own;
         name[0] = t.packages.get(0).name;
+        return t;
+    }
+    /** Whether an APK was opened for an AssetManager under the ids it has: the files of its resources are its own (apkOf). */
+    private static volatile boolean sAnyAdded;
+    /** An APK whose package has the id `id` in it was added to the app's own AssetManager: its table is looked up after what there was for that id. */
+    static void meglerAppHas(ResTable t, int id) {
+        synchronized (sLock) {
+            if (id == 0x7f) {
+                sAdded.add(t);
+                sApp = withAdded(sAppAlone);
+                sBuckets = null;
+                return;
+            }
+            final ResTable was = sLibs[id];
+            if (was == null) {
+                sLibs[id] = t;
+                sLibApks[id] = t.meglerApk;
+            } else if (was != t) {
+                java.util.ArrayList<ResTable> both = new java.util.ArrayList<>();
+                both.add(was);
+                both.add(t);
+                sLibs[id] = ResTable.meglerJoined(both);
+            }
+        }
     }
     /** The core's number of the APK that holds the files of a resource id: the platform's (1), a library's, or the app's (0). */
     private int apkOf(int id) {
@@ -524,8 +571,14 @@ public class Resources {
             if (lp != null) return lp.meglerApk();
         }
         int p = id >>> 24;
+        if (p == 1) return 1;
+        // (Of an APK added to an AssetManager: that one's, whose entry was taken.)
+        if (sAnyAdded) {
+            final ResTable.Entry e = tableBeneath(id).find(id, impl.mCfg);
+            if (e != null && e.src.meglerApk >= 0) return e.src.meglerApk;
+        }
         if (p == 0x7f && impl.mPackageTable != null) return impl.mAssets.meglerPackageApk();
-        return p == 1 ? 1 : sLibs[p] != null ? sLibApks[p] : 0;
+        return sLibs[p] != null ? sLibApks[p] : 0;
     }
     /** The table of the shared library of that package name, or null. */
     private static ResTable library(String packageName) {
@@ -539,7 +592,7 @@ public class Resources {
     public static Resources getSystem() {
         Resources r = sSystem;
         if (r != null) return r;
-        synchronized (sLock) { if (sSystem == null) sSystem = new Resources(new AssetManager()); return sSystem; }
+        synchronized (sLock) { if (sSystem == null) sSystem = new Resources(AssetManager.meglerForApp()); return sSystem; }
     }
     public final AssetManager getAssets() { return mResourcesImpl.mAssets; }
     public DisplayMetrics getDisplayMetrics() { return mResourcesImpl.mMetrics; }
@@ -558,7 +611,7 @@ public class Resources {
             if (e == null) return false;
             out.resourceId = id;
             out.changingConfigurations = 0;
-            out.assetCookie = AssetManager.meglerCookie(id >>> 24);
+            out.assetCookie = mResourcesImpl.mAssets.meglerCookie(id >>> 24, e);
             out.sourceResourceId = id;
             if (e.complex()) { out.type = TypedValue.TYPE_NULL; out.data = 0; out.string = null; out.density = e.density; return true; }
             t.value(e, out);
@@ -794,6 +847,11 @@ public class Resources {
             int fromLoader = loaderIdentifier(pkg, type, n);
             if (fromLoader != 0) return fromLoader;
         }
+        // One an app made: what its APKs have, the platform's by its name alone (above) or where none is given.
+        if (mResourcesImpl.mAssets.meglerOwn()) {
+            int id = appTable().identifier(pkg, type, n);
+            return id == 0 && pkg == null ? sFramework.identifier("android", type, n) : id;
+        }
         // addAssetPath can also add a same-package resource archive (GMS's locale-filtered resources).
         // Its partial table must not hide styles and attributes still present in the base APK.
         if (pkg == null || pkg.equals(mResourcesImpl.mAssets.meglerPackageName())) {
@@ -802,6 +860,8 @@ public class Resources {
         }
         ResTable lib = library(pkg);
         if (lib != null) return lib.identifier(pkg, type, n);
+        // (A skin's, or a plugin's of the app's id, added to the app's own: by the name it has.)
+        synchronized (sLock) { for (ResTable t : sAdded) if (t.packages.get(0).name.equals(pkg)) { int of = t.identifier(pkg, type, n); if (of != 0) return of; } }
         int id = appTable().identifier(null, type, n);
         if (id == 0 && (pkg == null || "android".equals(pkg))) id = sFramework.identifier("android", type, n);
         return id;
