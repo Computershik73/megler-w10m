@@ -2025,14 +2025,34 @@ char *mg_proc_self_file(const char *leaf, size_t *size)
  * The folders that hold what synthetic() makes up, by their normalized paths, with the mode Linux has for each and what
  * opendir lists in it: the names, with "/" after a folder's and "@" after a link's (NULL: listed by code of its own there).
  */
+#define SELINUX_FS "/sys/fs/selinux"
 static const struct { const char *dir, *names; unsigned mode; } k_made_dirs[] = {
     { "/proc", NULL, 0555 },
     { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ limits maps mem mountinfo mounts mountstats smaps stat statm status", 0555 },
     { "/proc/self/task", NULL, 0555 }, { "/proc/self/fd", NULL, 0500 }, { MAP_FILES, NULL, 0500 },
     { "/proc/sys", "kernel/", 0555 }, { "/proc/sys/kernel", "random/", 0555 }, { "/proc/sys/kernel/random", "boot_id uuid", 0555 },
-    { "/sys", "devices/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
-    { "/sys/devices/system/cpu", NULL, 0755 },
+    { "/sys", "devices/ fs/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
+    { "/sys/devices/system/cpu", NULL, 0755 }, { "/sys/fs", "selinux/", 0755 }, { SELINUX_FS, "", 0755 },
 };
+
+/*
+ * SELinux's own files: there on every phone since Android 5, and no app's to read. Android's policy lets an app ask what they are (public/domain.te: search of selinuxfs' folder, getattr of its
+ * files), and neither open one (private/app_neverallows.te) nor list the folder: EACCES. That there is none, ENOENT, would be a phone without SELinux, which there is not; AppsFlyer's native library
+ * (libsdk_bc_lib.so) asks for the status by a system call of its own. The mode of such a file, 0 for any other path.
+ */
+static unsigned kept_from_apps(const char *g)
+{
+    static const struct { const char *name; unsigned mode; } k_files[] = {
+        { "access", 0666 }, { "checkreqprot", 0644 }, { "commit_pending_bools", 0200 }, { "context", 0666 }, { "create", 0666 }, { "deny_unknown", 0444 }, { "disable", 0200 },
+        { "enforce", 0644 }, { "load", 0600 }, { "member", 0666 }, { "mls", 0444 }, { "policy", 0444 }, { "policyvers", 0444 }, { "reject_unknown", 0444 }, { "relabel", 0666 },
+        { "status", 0444 }, { "user", 0666 }, { "validatetrans", 0200 },
+    };
+    int i;
+    if (strncmp(g, SELINUX_FS "/", sizeof(SELINUX_FS))) return 0;
+    for (i = 0; i < (int)MG_COUNT(k_files); i++)
+        if (!strcmp(g + sizeof(SELINUX_FS), k_files[i].name)) return k_files[i].mode;
+    return 0;
+}
 
 /*
  * The mode of such a folder, 0 for any other path; its names in *names, where that is not NULL. A thread's folder and that
@@ -2970,6 +2990,11 @@ static int g_open(const char *path, int flags, int mode)
             return -1;
         }
         o->type = OBJ_DIRFD;
+    } else if (kept_from_apps(g) || !strcmp(g, SELINUX_FS)) {
+        /* (Nor may an app list the folder.) */
+        obj_destroy(o);
+        mg_set_errno(GE_ACCES);
+        return -1;
     } else if (synthetic_dir(g, NULL)) {
         /* A folder of what is made up: opened to be listed (getdents64) and for the paths in it (openat), never to be written. */
         if (acc || (flags & G_O_CREAT)) {
@@ -5058,8 +5083,18 @@ static int g_stat_path_do(const char *path, g_stat *out)
         return -1;
     }
     /* The other folders of what is made up. */
+    if (!strcmp(g, SELINUX_FS)) {
+        free(g);
+        mg_set_errno(GE_ACCES);
+        return -1;
+    }
     if ((made = synthetic_dir(g, NULL)) != 0) {
         fill_special(out, G_S_IFDIR | made, 0, g);
+        free(g);
+        return 0;
+    }
+    if ((made = kept_from_apps(g)) != 0) {
+        fill_special(out, G_S_IFREG | made, 0, g);
         free(g);
         return 0;
     }
@@ -5279,6 +5314,17 @@ static int access_of(const char *path, int mode, int r, const g_stat *st)
     if (r == 0 && (mode & 1) && st && (st->st_mode & 0170000u) != G_S_IFDIR && !(st->st_mode & 0111u)) {
         mg_set_errno(GE_ACCES);
         return -1;
+    }
+    if (path && strstr(path, "selinux")) {
+        /* (That they are there is told to anybody, and the folder may be gone through.) */
+        char *g = normalize(path);
+        const bool file = kept_from_apps(g) != 0, folder = !strcmp(g, SELINUX_FS);
+        free(g);
+        if (file || folder) {
+            if (!(mode & (file ? 7 : 6))) return 0;
+            mg_set_errno(GE_ACCES);
+            return -1;
+        }
     }
     if (r == 0 && (mode & 2)) {
         char *g = normalize(path);
@@ -6177,6 +6223,11 @@ static g_dir *g_opendir_listed(const char *path)
         return NULL;
     }
     g = normalize(path);
+    if (!strcmp(g, SELINUX_FS)) {
+        free(g);
+        mg_set_errno(GE_ACCES);
+        return NULL;
+    }
     /* /proc/self/map_files: a link for each mapping of a file (map_files_what); a link of it is not followed (EPERM). */
     if ((k = map_files_what(g, NULL)) >= 0) {
         free(g);
