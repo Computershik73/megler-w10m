@@ -1449,7 +1449,7 @@ bool mg_patch_lib_pristine(const mg_lib *lib)
      */
     if (!strncmp(lib->name, "libsgmainso-", 12)) return true;
     /*
-     * AppsFlyer's, which many apps have: a call of it sums its own code, and with its system calls patched it wrote 8 and 0x1c over its own way back and "returned" to address 8 -- Magic Tiles 3
+     * AppsFlyer's native library (one app's of 118 users' reports so far): a call of it sums its own code, and with its system calls patched it wrote 8 and 0x1c over its own way back and "returned" to address 8 -- Magic Tiles 3
      * 13.124 ended so some seconds after its start (site report 412, a Lumia 930). Left as the file has it and run from a translation (it has far more system calls than there are breakpoints) it
      * gives the app its signature.
      */
