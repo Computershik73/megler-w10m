@@ -372,7 +372,7 @@ What iOS 7 has otherwise than iOS 6, each found by the core's tests or by an app
 - The functions a stream has (`FILE`) are given to an app's own copy of bionic through mg_host_entry: a host function may
   change r9, in which guest code keeps its values.
 
-AIDA64 on it, seconds:
+AIDA64 on it, seconds (Megler's runtime: Dalvik's work-alike, core/src/dvm):
 
 | | 147, Megler's runtime | 149, Megler's runtime | 151, ART with compiled code |
 |---|---|---|---|
@@ -382,6 +382,14 @@ AIDA64 on it, seconds:
 
 - Between 147 and 149: Theme.obtainStyledAttributes (values by number, themes that share them, found values and the last XML
   files kept), and on one processor the certificates read after the first frame.
+- **ART is what apps run on since package 154** (the owner's word), where the root has `lib-art/libart.so` and `framework/arm/boot.art`:
+  each app's code is compiled at its first start, Google Play services run in a process of their own, and the flag `dvm` puts it all
+  back. An app opened in Megler itself, before it has an icon of its own, stays on Megler's runtime. On the iPhone 4, no flag set: Cool
+  Reader compiled in 89 s and opened by itself; at a second start AIDA64's first frame after 4.0 s, Device Info's after 2.5. On the
+  iPad 2 this default is still to be tried.
+- **The core's tests run to their end there**: 28,088 checks, 4 failed on package 153, none of them the apps' concern but one, a
+  library put into a range an app reserved while another thread maps memory; the place is kept now (mg_mem_hold_places).
+- Known: on ARMv7 iOS has the smallest fractions taken for zero (FPSCR), Android not; eight answers of libm's differ by it.
 - The compile of AIDA64 took 225 s there (55 on the iPad 2), one thread, 43% of the memory left at the least seen.
 - A device with little room: `tools/ios-android-root.sh --no-art`, 97 MB instead of 182. Android Settings' APK is in the
   library by a hard link, 45 MB less. iOS says "storage almost full" on its own, over the app, which goes to the background.
