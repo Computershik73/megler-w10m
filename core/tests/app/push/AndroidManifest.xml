@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The test app of an app that is given Google's messages by the shell (megler.Push; tools/build-test-app.sh), its manifest as Firebase Cloud Messaging's library writes it: a receiver that only
+     Google Play services may send to, and a service. Run twice (core/tests/mg_java_tests.c, run_push): started out of sight for three messages that wait, it takes them, shows no page, and ends by itself;
+     and opened by its user, it is given one as it runs. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.push" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+    <uses-permission android:name="com.google.android.c2dm.permission.RECEIVE" />
+    <application android:name=".App" android:label="@string/app_name">
+        <activity android:name=".Main" android:label="@string/app_name" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <receiver android:name=".Messages" android:exported="true" android:permission="com.google.android.c2dm.permission.SEND">
+            <intent-filter>
+                <action android:name="com.google.android.c2dm.intent.RECEIVE" />
+            </intent-filter>
+        </receiver>
+        <service android:name=".Work" android:exported="false" />
+    </application>
+</manifest>

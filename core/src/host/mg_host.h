@@ -1865,7 +1865,8 @@ MG_HOSTAPI bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns);
  * (copy-on-write), each view of shared memory (mg_shared_alloc, sections, the views of files) the same pages; the handles
  * the host was asked to hand down (mg_file_set_inherit, mg_section_set_inherit) are the copy's too, by the same values.
  * The core's own locks are the caller's to hold across it. Returns 1 in the parent, the copy's handle in *child and its
- * host id in *host_id; 0 in the copy; -1 when the host refuses (`why` says what it said).
+ * host id in *host_id; 0 in the copy; -1 when the host refuses (`why` says what it said); -2 when it did not come to it
+ * this time and may the next: once the caller has let the other threads go on, which stand while it holds those locks.
  */
 MG_HOSTAPI int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size);
 /* Said by a copy once it runs as a process of its own: one killed before it said so hung in its fork, and the log says where. */

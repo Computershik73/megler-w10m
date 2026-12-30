@@ -616,6 +616,15 @@ if [ "$MODE" = arm ]; then
           java_run phoenix phoenix - 0 480x800@160 "$run"
         done
       fi
+      # Google's messages that the shell took in for an app (`push`, mg_java_tests.c: run_push): started for them, and opened.
+      if [ -f "$ROOT/build/guest/java/push.apk" ]; then
+        job push "java" "an app's messages of Google's"
+        for run in waiting opened; do
+          note "the Java test app push (build/guest/java/push.apk), through megler_run: $run"
+          step "rm -rf $WB/java-data-push"
+          java_run push push - 0 480x800@160 "$run"
+        done
+      fi
       # The ways through an app's pages, their results and what is called on them (`stack`, mg_java_tests.c: run_stack).
       if [ -f "$ROOT/build/guest/java/stack.apk" ]; then
         job stack "java" "the ways through an app's pages"

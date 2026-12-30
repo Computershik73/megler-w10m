@@ -6,6 +6,7 @@
 
 #include "artvm/mg_aot.h"
 #include "bionic/mg_bionic.h"
+#include "bionic/mg_net.h"
 #include "mg_core.h"
 #include "host/mg_host.h"
 #include "drivers/mg_java.h"
@@ -676,6 +677,8 @@ void megler_set_network(const megler_network *now)
     else mg_info("phone: a %s network (netId %d) that reaches %s, %s%s%s", over[n.transport], n.net_id, reach[n.access], n.metered ? "metered" : "not metered",
                  n.roaming ? ", roaming" : "", now ? "" : " (as before the shell said one)");
 }
+
+void megler_set_push_elsewhere(bool on) { mg_net_push_elsewhere(on); }
 
 void megler_set_audio_output(int type, const char *name)
 {

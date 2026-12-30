@@ -3475,6 +3475,18 @@ typedef struct megler_network {
 MEGLER_API void megler_set_network(const megler_network *now);
 
 /*
+ * Google's messages for apps (Firebase Cloud Messaging), where the shell has a process of its own that holds this phone's one
+ * connection to mtalk.google.com for all of them. push_elsewhere: whether it does now; Google Play services in the app then
+ * make none, which would end that one. A message for this app is a file in <storage_dir>/services/data/push/<package>/ (one
+ * whose name has a dot is being written): "s<key>\t<value>\n" for each string of the message, "i" for an int, "l" for a long,
+ * "b" for bytes in hex, with \\, \n, \r, \t and \0 escaped. The app is told that it has some by megler_start_activity with
+ * MEGLER_PUSH_REQUEST (again some seconds later where the files are still there: another request that waits goes before it); one that does not run is started with MEGLER_BACKGROUND_PREFIX before it, gives them to its receivers,
+ * and ends when it is done (the framework's megler.Push).
+ */
+#define MEGLER_PUSH_REQUEST "megler.Push:"
+MEGLER_API void megler_set_push_elsewhere(bool on);
+
+/*
  * The phone's text messages and calls, for a Java app as Android has them (the framework's megler.Phone). Any thread.
  *
  * megler_sms_received: a text message that came to the phone -- who it is from as the phone has it (a number, or a name

@@ -1123,6 +1123,8 @@ public final class MicroG {
             return;
         }
         // (Done today by another app, or by this one: the core says, when it is asked for this flag -- drivers/mg_java.c, gms_boot_messages.)
+        // (Nor for an app that is started for its messages alone, for a minute and out of sight: megler.Push.)
+        if (Push.alone()) return;
         if (Native.flag("gms-boot-messages")) { messages(); return; }
         registrationOn();
         for (Receiver r : receivers) {

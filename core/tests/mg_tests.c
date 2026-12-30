@@ -14524,7 +14524,8 @@ static void test_compat_profiles(void)
     static megler_codec_host host;
     char model[64];
     const char *from, *to, *why;
-    int i;
+    const mg_network paid = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false, 0 };
+    int i, swaps = 0, fields = 0;
     bool swapped = false;
     say("compatibility profiles: TikTok Lite's where the phone decodes no H.265 on its graphics processor, and nowhere else");
     host = *mg_codec_standin();
@@ -14532,6 +14533,8 @@ static void test_compat_profiles(void)
     mg_java_media_set_host(&host);
     g_compat_hevc_gpu = false;
     CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 0 && mg_mcodec_gpu_decodes(MEGLER_CODEC_H264) == 1);
+    /* Over a network that is paid for by the amount: its videos as they come. */
+    mg_network_set(&paid);
     mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
     model[0] = 0;
     mg_java_compat_props_each(compat_prop, model);
@@ -14540,7 +14543,18 @@ static void test_compat_profiles(void)
     CHECK(!strcmp(model, "Redmi Note 7S"));
     for (i = 0; mg_dvm_string_swap_at(i, &from, &to, &why); i++)
         if (!strcmp(from, "x-tt-lite-enable-h265")) swapped = !strcmp(to, "x-tt-lite-enable-h26x") && strstr(why, "TikTok Lite") != NULL;
+        else if (!strcmp(from, "force_first_video_soft_decode") || !strcmp(from, "cold_start_force_soft_decode_num"))
+            /* (A name of the same length that no setting has.) */
+            swaps += strcmp(from, to) != 0 && strlen(from) == strlen(to) && strstr(why, "TikTok Lite") != NULL;
+        else if (!strcmp(from, "play_addr_bytevc1") || !strcmp(from, "bit_rate")) fields++;
     CHECK(swapped);
+    CHECK(swaps == 2 && fields == 0);
+    /* Over one that is not: not told of the files of H.265 either. */
+    mg_network_set(NULL);
+    mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
+    for (i = 0; mg_dvm_string_swap_at(i, &from, &to, &why); i++)
+        if (!strcmp(from, "play_addr_bytevc1") || !strcmp(from, "bit_rate")) fields += strcmp(from, to) != 0 && strlen(from) == strlen(to) && strstr(why, "TikTok Lite") != NULL;
+    CHECK(fields == 2);
     /* Another app, a phone that decodes H.265 there, one whose shell cannot say: nothing. */
     mg_java_compat_decide("com.zhiliaoapp.musically", false, 21);
     CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
@@ -17965,6 +17979,20 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             r = FN(lib, int (*)(void), "t_fork_pipe")();
             say("  pipes made before the fork are the child's too, both ways, their end at the child's: %d", r);
             CHECK_INT(r, 0);
+            /* (The host did not come to a copy, twice: made at the third try, with the same handlers and pipes, the others let go on in between.) */
+            if (megler_data_dir() && *megler_data_dir()) {
+                char flags[600], flag[600];
+                const u64 from = mg_time_monotonic_ns();
+                snprintf(flags, sizeof(flags), "%s/flags", megler_data_dir());
+                snprintf(flag, sizeof(flag), "%s/flags/fork-fails", megler_data_dir());
+                mg_path_mkdirs(flags);
+                mg_file_write_all(flag, "", 0);
+                r = FN(lib, int (*)(void), "t_fork_pipe")();
+                mg_path_remove(flag, NULL);
+                say("  a copy that comes at the third try: %d, in %u ms", r, (unsigned)((mg_time_monotonic_ns() - from) / 1000000u));
+                CHECK_INT(r, 0);
+                CHECK(mg_time_monotonic_ns() - from >= 400000000ull);
+            }
             r = FN(lib, int (*)(void), "t_fork_eventfd")();
             say("  an eventfd made before the fork is one counter for both, and polls wake for the other's writes: %d", r);
             CHECK_INT(r, 0);

@@ -414,7 +414,7 @@ public final class LocationService {
                     saidNoFix = true;
                 } else if (interval > 0 && !saidNoFix && t - startedAt >= CURRENT_TIMEOUT_MS) {
                     saidNoFix = true;
-                    android.util.Log.i("MeglerLocation", "no fix yet, " + (t - startedAt) / 1000 + " s after the location was followed: Windows' Geolocator has"
+                    android.util.Log.i("MeglerLocation", "no fix yet, " + (t - startedAt) / 1000 + " s after the location was followed: the phone has"
                             + " found none (indoors with no Wi-Fi or cell network position, or the satellites not found yet); requests wait for one");
                 }
                 // (Looked at four times a second while the app has places found for it; else as something changes, or now and then.)
@@ -431,7 +431,7 @@ public final class LocationService {
 
     private static void expire(Request r, int access) {
         say("no fix within " + CURRENT_TIMEOUT_MS / 1000 + " s for " + whose(r)
-            + (access == LocationNative.ON ? ": Windows' Geolocator found none in that time" : ": " + why(access, mayAsk())) + "; it is handed null");
+            + (access == LocationNative.ON ? ": the phone found none in that time" : ": " + why(access, mayAsk())) + "; it is handed null");
         r.executor.execute(() -> r.consumer.accept(null));
     }
 
