@@ -1363,6 +1363,22 @@ public final class AppRunner {
                 Manifest.Component realInfo = real.equals(c.name) ? c : Manifest.activity(real);
                 int mode = realInfo != null ? realInfo.launchMode : c.launchMode;
                 /*
+                 * FLAG_ACTIVITY_CLEAR_TASK with FLAG_ACTIVITY_NEW_TASK: the task begins again with this one, and all that were in it go
+                 * (ActivityStarter.complyActivityFlags, Task.performClearTaskForReuse): what an app starts its main page with
+                 * once its user has signed in, and its first one once they have signed out. They stayed under it here until
+                 * 0.1.0.1046, and Back went back to them. (Those of the new one's affinity, which are one task on Android; each is
+                 * finishing before the new one is made, which is the root then.)
+                 */
+                final int anew = Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK;
+                if ((intent.getFlags() & anew) == anew) {
+                    final ArrayList<Activity> gone = new ArrayList<>();
+                    for (Activity a : sStack) if (!a.isFinishing() && java.util.Objects.equals(affinity(a), c.taskAffinity)) gone.add(a);
+                    for (Activity a : gone) a.meglerMarkFinished();
+                    launch(real, intent, caller, request, c);
+                    for (int k = gone.size() - 1; k >= 0; k--) finishNow(gone.get(k), false);
+                    return;
+                }
+                /*
                  * FLAG_ACTIVITY_CLEAR_TOP, or an activity of launch mode singleTask (2) or singleInstance (3): one of it
                  * already on the stack is brought back with the intent and the activities above it go, as Android does
                  * with an instance of it in its task -- the app's stack is its one task here, and taskAffinity is not
