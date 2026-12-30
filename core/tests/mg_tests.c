@@ -18766,8 +18766,8 @@ static void test_vfork_in_place(void)
  * (Two are told what they are to come to: a system call and a read of the thread pointer under a condition, in ARM code, which no compiler makes, are left as they
  * are in a patched library, and only the translation answers them.)
  */
-static const char *const g_shadow_shapes[] = { "sh_t_pcs", "sh_t_adds", "sh_t_its", "sh_t_tables", "sh_t_calls", "sh_t_vfp", "sh_t_svc", "sh_t_junk", "sh_t_lr", "sh_t_keeps", "sh_t_tp", "sh_t_wide",
-                                               "sh_a_pcs", "sh_a_conds", "sh_a_tables", "sh_a_vfp", "sh_a_svc", "sh_a_keeps", "sh_a_tp", "sh_a_lr" };
+static const char *const g_shadow_shapes[] = { "sh_t_pcs", "sh_t_adds", "sh_t_its", "sh_t_tables", "sh_t_calls", "sh_t_vfp", "sh_t_jumps", "sh_t_svc", "sh_t_junk", "sh_t_lr", "sh_t_keeps", "sh_t_tp", "sh_t_wide",
+                                               "sh_a_pcs", "sh_a_conds", "sh_a_tables", "sh_a_jumps", "sh_a_vfp", "sh_a_svc", "sh_a_keeps", "sh_a_tp", "sh_a_lr" };
 static const char *const g_shadow_works[] = { "work_t", "work_a" };
 enum { SHADOW_ARGS = 24, SHADOW_SEEDS = 6 };
 static bool shadow_tp(size_t i) { return strstr(g_shadow_shapes[i], "_tp") != NULL; }       /* (gives the thread's own pointer) */
@@ -18783,6 +18783,20 @@ static MG_HOSTCB void shadow_thread(void *unused)
     for (k = 0; k < SHADOW_ARGS; k++)
         for (i = 0; i < MG_COUNT(g_shadow_shapes); i++)
             if (FN(g_shadow_lib, u32 (*)(int), g_shadow_shapes[i])(k) != (shadow_tp(i) ? (u32)(mg_addr)mg_guest_tp_get() : g_shadow_shape[i][k])) mg_atomic_add(&g_shadow_wrong, 1);
+}
+
+/* What a jump through a table that is not there (sh_a_bad and the like) was told with: r0 to r12, sp, lr, pc and the flags. ART's place in the core's fault handler, and the thread on after the jump. */
+static u32 g_shadow_told[17];
+static int g_shadow_tells;
+static int shadow_told(int sig, void *info, void *context)
+{
+    u32 *r = (u32 *)context + 8;                       /* (bionic's ucontext: arm_r0 to arm_pc, arm_cpsr) */
+    (void)sig;
+    (void)info;
+    memcpy(g_shadow_told, r, sizeof(g_shadow_told));
+    r[15] = (r[15] & ~1u) + 4;
+    g_shadow_tells++;
+    return 1;
 }
 
 static void test_shadow(void)
@@ -18836,7 +18850,7 @@ static void test_shadow(void)
     /* A jump through a register and a return go on in the translation: what faults is the call from outside, one for each. */
     for (i = 0; i < MG_COUNT(g_shadow_shapes); i++) {
         u32 before;
-        if (!strstr(g_shadow_shapes[i], "_keeps")) continue;
+        if (!strstr(g_shadow_shapes[i], "_keeps") && !strstr(g_shadow_shapes[i], "_jumps")) continue;
         mg_shadow_get_stats(&st);
         before = st.fetches;
         for (k = 0; k < 100; k++) CHECK(FN(lib, u32 (*)(int), g_shadow_shapes[i])(k % SHADOW_ARGS) == g_shadow_shape[i][k % SHADOW_ARGS]);
@@ -18844,6 +18858,22 @@ static void test_shadow(void)
         say("  %s: %u fetches for a hundred calls", g_shadow_shapes[i], (unsigned)(st.fetches - before));
         CHECK(st.fetches - before <= 100 + (mg_flag("no-shadow-ways") ? 100000 : 60));
     }
+    /* A table that is not there: the fault with the library's registers, though the load stands with another in the pc's place and the stack moved. */
+    mg_signal_set_runtime_handler((mg_addr)shadow_told);
+    for (i = 0; i < 4; i++) {
+        static const char *const k_bad[4] = { "sh_a_bad", "sh_t_bad", "sh_t_bad_tbb", "sh_t_bad_index" };
+        static const u32 k_regs[13] = { 0, 3, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0, 0xcc };
+        const u32 at = (u32)(mg_addr)SYM(lib, k_bad[i]);
+        int r;
+        g_shadow_tells = 0;
+        FN(lib, void (*)(void), k_bad[i])();
+        CHECK_INT(g_shadow_tells, 1);
+        for (r = 0; r < 13; r++) CHECK(r == 11 || g_shadow_told[r] == k_regs[r]);
+        CHECK(g_shadow_told[13] == g_shadow_told[11]);                                  /* (it put sp there itself) */
+        CHECK((g_shadow_told[15] & ~1u) - (at & ~1u) < 80 && (g_shadow_told[16] >> 5 & 1) == (at & 1) && g_shadow_told[16] >> 29 == 3);
+        CHECK(((g_shadow_told[16] & 0x0600FC00u) != 0) == (i == 2));                    /* (one is in an IT block) */
+    }
+    mg_signal_set_runtime_handler(0);
     /* Code written over: what was made of the old, and the way to it, are forgotten with the page; and the calls from another page that were led to its block. */
     for (i = 0; i < 3; i++) {
         static const char *const k_value[3] = { "sh_a_value", "sh_a_value", "sh_t_value" }, *const k_asks[3] = { "sh_a_asks", "sh_a_links", "sh_t_links" };

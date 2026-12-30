@@ -21,7 +21,11 @@
  * dispatcher at the translation's beginning) and goes where it says if it is not there: outside the pages, or to a fault,
  * after which it is there. A fault is 8 us on a Leap (probe/xnfault.c), a trap 2.3 us. DroidGuard's interpreter makes each
  * system call through a register, from one function of the page to another and back, 31,832 reads of its APK for each check:
- * three such faults each were one, from outside. The flag no-shadow-ways: each to the library's address, as before.
+ * three such faults each were one, from outside. The flag no-shadow-ways: each to the library's address, as before. So is a
+ * jump to what one instruction gave, of a table's or a state machine's (a_goes, t_opened): AppsFlyer's libsdk_bc_lib.so is
+ * one machine of 3004 states, and its load, its JNI_OnLoad and three calls of it were two million faults, and fewer than
+ * 32,768 since. What still faults is a return from outside to a place that was not come to before, and one of two places
+ * that share an entry of the table.
  *
  * What an instruction becomes:
  *
@@ -33,8 +37,10 @@
  *                             its block is there
  *   svc #0                    a trap the fault handler makes the call at (mg_shadow_svc_target)
  *   mrc ..., c13, c0, 3       the guest's thread pointer, as at a patched site (mg_patch_tp_code)
- *   tbb, tbh, add pc, rX,     a trap, the instruction done by the fault handler (do_insn)
- *   ARM data processing with pc
+ *   tbb, tbh, add pc, rX,     the same with a register of the translation's own in the pc's place, and on by the dispatcher
+ *   ldr pc, [rX, ...]         (a_goes, t_opened)
+ *   the rest of ARM's data    a trap, the instruction done by the fault handler (do_insn)
+ *   processing with pc
  *   vldr dX, [pc, #n]         the same from a copy of the literal beside it
  *   bkpt, udf, anything else  a trap that is the library's own: the fault told at the library's address
  *   with the pc
@@ -53,10 +59,11 @@
 
 enum {
     RANGES = 32,               /* runs of pages, all libraries' */
-    CODE_SIZE = 512 * 1024,    /* the translation; never given back, as a thread may be in it */
-    BLOCKS = 4096,
-    HASH = 2048,               /* a power of two */
-    PLACES = 32768,
+    CODE_SIZE = 4096 * 1024,   /* the translation's addresses; never given back, as a thread may be in it */
+    BLOCKS = 48 * 1024,
+    HASH = 8192,               /* a power of two */
+    PLACES = 768 * 1024,
+    STEP = 128 * 1024,         /* the three are addresses alone at first: so much of one is made memory at a time, as it is needed */
     INSNS = 48,                /* of the library's instructions in one block, at most (more only to the end of an IT block) */
     MARGIN = 96                /* more than one instruction becomes */
 };
@@ -88,14 +95,17 @@ typedef struct sh_block {
 /* One instruction of the library's: where it is in its block's code and in the library's, from the block's start. */
 typedef struct sh_place {
     u16 code;
-    u8 from;                   /* in halfwords */
+    u8 from;                   /* in halfwords; with OPEN: a load that stands for one that wrote the pc (opened) */
     u8 it;                     /* the IT state the library's has there */
 } sh_place;
+enum { OPEN = 0x80 };
+typedef char sh_from_fits[2 * (INSNS + 4) < OPEN ? 1 : -1];
 
 static sh_range g_ranges[RANGES];
 static volatile i32 g_nranges;
 static u8 *g_code;
 static u32 g_used;
+static u32 g_there[3];                         /* how much of the code, the blocks and the places is memory (STEP) */
 static sh_block *g_blocks;
 static volatile i32 g_nblocks;
 static sh_place *g_places;
@@ -103,10 +113,10 @@ static u32 g_nplaces;
 static i32 *g_hash;
 static mg_lock g_lock = MG_LOCK_INIT;
 static mg_shadow_stats g_stats;
-static u32 g_links[CODE_SIZE / 128];           /* a bit for each word of the translation that is a jump to a block of it (exit_to, linked) */
+static u32 *g_links;                           /* a bit for each word of the translation that is a jump to a block of it (exit_to, linked) */
 /* Where the library's addresses that were come to by a fault are in the translation: the address in the low word, the place in the high one, both with their Thumb bit; 0: none. Read
    by the dispatcher in one (ldrexd), written in one, by the number of the address' halfword. */
-enum { WAYS = 4096 };                          /* (the dispatcher's ubfx has it) */
+enum { WAYS = 32768 };                         /* (the dispatcher's ubfx has it) */
 static volatile i64 *g_ways;
 static bool g_full_said, g_told;               /* (told: the flag shadow-stats) */
 
@@ -168,7 +178,8 @@ static const sh_block *block_at(mg_addr pc)
     return lo < g_nblocks && at >= g_blocks[lo].code ? &g_blocks[lo] : NULL;
 }
 
-/* The library's instruction at `pc` in the translation, the last that starts there or before; its IT state in *it. */
+/* The library's instruction at `pc` in the translation, the last that starts there or before; its IT state in *it, and OPENED where it is a load of `opened`'s. */
+enum { OPENED = 0x100 };
 static mg_addr place_of(mg_addr pc, u32 *it)
 {
     const sh_block *b = block_at(pc);
@@ -183,8 +194,8 @@ static mg_addr place_of(mg_addr pc, u32 *it)
         if (g_places[mid].code <= at) lo = mid;
         else hi = mid;
     }
-    *it = g_places[lo].it;
-    return (b->from & ~(mg_addr)1) + 2u * g_places[lo].from;
+    *it = g_places[lo].it | (g_places[lo].from & OPEN ? OPENED : 0);
+    return (b->from & ~(mg_addr)1) + 2u * (g_places[lo].from & ~(u32)OPEN);
 }
 
 /* ------------------------------------------------------------- the writer */
@@ -207,6 +218,13 @@ static void place(sh_state *s)
     p->code = (u16)(s->at - s->start);
     p->from = (u8)((s->pc - s->first) / 2);
     p->it = (u8)s->it;
+}
+
+static void place_open(sh_state *s)
+{
+    const u32 was = s->nplaces;
+    place(s);
+    if (s->nplaces != was) g_places[g_nplaces + was].from |= OPEN;
 }
 
 static void t_put(sh_state *s, u32 h)
@@ -349,7 +367,7 @@ static void dispatcher(void)
     put(&s, 0xE59D0014u);                              /* ldr r0, [sp, #20] */
     put(&s, 0xE10FC000u);                              /* mrs r12, cpsr */
     a_const(&s, 14, 1, (u32)(mg_addr)g_ways);
-    put(&s, 0xE7EB20D0u);                              /* ubfx r2, r0, #1, #12 */
+    put(&s, 0xE7EE20D0u);                              /* ubfx r2, r0, #1, #15 */
     put(&s, 0xE0811182u);                              /* add r1, r1, r2, lsl #3 */
     put(&s, 0xE1B12F9Fu);                              /* ldrexd r2, r3, [r1] */
     put(&s, 0xE1520000u);                              /* cmp r2, r0 */
@@ -358,6 +376,27 @@ static void dispatcher(void)
     put(&s, 0xE8BD900Fu);                              /* pop {r0-r3, r12, pc} */
     g_used = (u32)(s.at - s.start);
     mg_icache_flush(g_code, g_used);
+}
+
+/*
+ * A jump to what one instruction gave, which wrote it to the pc: `add pc, r1, r0` and `ldr pc, [r2, r3, lsl #2]` of a table's or of a state machine's, `tbb`. The instruction stands with a register
+ * of ours in the pc's place, one that it does not name, whose own value is on the stack meanwhile, and the dispatcher goes on from there (AppsFlyer's libsdk_bc_lib.so is one machine of 3004 states: a
+ * fault for each step of it before, a million and a half while it was loaded). Two words of the stack are taken: a load that faults is marked (place_open), and mg_shadow_fault gives both back.
+ */
+static u32 t_opened(sh_state *s, u32 a, u32 b)
+{
+    u32 t = 0;
+    while (t == a || t == b) t++;
+    t_put(s, 0xB082u);                                 /* sub sp, #8 */
+    t_put(s, 0x9000u | t << 8);                        /* str t, [sp] */
+    return t;
+}
+
+static void t_goes(sh_state *s, u32 t)
+{
+    t_put(s, 0x9001u | t << 8);                        /* str t, [sp, #4] */
+    t_put(s, 0xBC00u | 1u << t);                       /* pop {t} */
+    jump(s, 16);
 }
 
 /* A branch over what follows where `cond` fails; land() says where it goes. NULL: no condition. */
@@ -415,6 +454,18 @@ static bool t16(sh_state *s, u32 h)
         const u32 rm = h >> 3 & 15, rd = (h & 7) | (h >> 4 & 8);
         switch (h >> 8 & 3) {
         case 0:                                        /* add rd, rm */
+            if (rd == 15 && g_ways && rm != 13 && rm != 15) {
+                u32 t;
+                o = over(s, cond);
+                place(s);
+                t = t_opened(s, rm, rm);
+                t_const(s, t, (u32)pc + 4);
+                t_put(s, 0x4400u | rm << 3 | t);       /* add t, rm */
+                t_put2(s, 0xF040u | t, t << 8 | 1);    /* orr.w t, t, #1 */
+                t_goes(s, t);
+                land(s, o);
+                return always;
+            }
             if (rd == 15 || (rm == 15 && rd == 13)) {
                 o = over(s, cond);
                 trap(s, rd == 15 ? TRAP_DO : TRAP_GUEST);
@@ -436,6 +487,16 @@ static bool t16(sh_state *s, u32 h)
                 return always && (rd == 15 || rd == 13);
             }
             if (rd != 15) break;
+            if (g_ways && rm != 13) {                  /* a jump, in Thumb code whatever the lowest bit */
+                u32 t;
+                o = over(s, cond);
+                place(s);
+                t = t_opened(s, rm, rm);
+                t_put2(s, 0xF040u | rm, t << 8 | 1);   /* orr.w t, rm, #1 */
+                t_goes(s, t);
+                land(s, o);
+                return always;
+            }
             t_same(s, h, 0, false);                    /* a jump to the library's address */
             return always;
         case 3:                                        /* bx rm, blx rm */
@@ -583,6 +644,16 @@ static bool t32(sh_state *s, u32 h1, u32 h2)
                 land(s, o);
                 return always;
             }
+            if (g_ways && rn != 13 && ((h1 & 0x80) || (h2 & 0x800) || ((h2 & 15) != 13 && (h2 & 15) != 15))) {
+                u32 t;
+                o = over(s, cond);
+                t = t_opened(s, rn, (h1 & 0x80) || (h2 & 0x800) ? rn : h2 & 15);
+                place_open(s);
+                t_put2(s, h1, (h2 & 0x0FFF) | t << 12);
+                t_goes(s, t);
+                land(s, o);
+                return always;
+            }
             t_same(s, h1, h2, true);
             return always;
         }
@@ -600,7 +671,20 @@ static bool t32(sh_state *s, u32 h1, u32 h2)
     } else if ((h1 & 0xFE50) == 0xE810) {              /* ldm, pop: with pc, a jump */
         t_same(s, h1, h2, true);
         return always && (h2 & 0x8000) != 0;
-    } else if ((h1 & 0xFFF0) == 0xE8D0 && (h2 & 0xFFE0) == 0xF000) {                   /* tbb, tbh */
+    } else if (g_ways && (h1 & 0xFFF0) == 0xE8D0 && (h2 & 0xFFE0) == 0xF000 && rn != 13 && (h2 & 15) < 13) {     /* tbb, tbh */
+        const u32 rm = h2 & 15, wide = h2 >> 4 & 1;
+        u32 t;
+        o = over(s, cond);
+        t = t_opened(s, rn, rm);
+        if (rn == 15) t_const(s, t, (u32)pc + 4);
+        place_open(s);
+        t_put2(s, (wide ? 0xF830u : 0xF810u) | (rn == 15 ? t : rn), t << 12 | wide << 4 | rm);             /* ldrb.w t, [rn, rm]; ldrh.w t, [rn, rm, lsl #1] */
+        t_put2(s, 0xEB00u | t, t << 8 | t);            /* add.w t, t, t */
+        t_add(s, t, (u32)(pc + 4) | 1);
+        t_goes(s, t);
+        land(s, o);
+        return always;
+    } else if ((h1 & 0xFFF0) == 0xE8D0 && (h2 & 0xFFE0) == 0xF000) {
         o = over(s, cond);
         trap(s, TRAP_DO);
         land(s, o);
@@ -656,6 +740,27 @@ static bool a_jump(sh_state *s, u32 cond, u32 rm)
     jump(s, rm);
     land(s, o);
     return cond == 14;
+}
+
+/* A jump to what `w` gives, data processing or a load, which names sp nowhere (t_opened): pc_in is where it names the pc it reads, 16 or 0, and 32 where it does not. */
+static bool a_goes(sh_state *s, u32 cond, u32 w, u32 pc_in)
+{
+    u8 *o = over(s, cond);
+    u32 t = 0;
+    while (t == (w >> 16 & 15) || t == (w & 15)) t++;  /* (an immediate's bits may rule one out for nothing) */
+    put(s, 0xE24DD008u);                               /* sub sp, sp, #8 */
+    put(s, 0xE58D0000u | t << 12);                     /* str t, [sp] */
+    if (pc_in < 32) {
+        a_const(s, 14, t, (u32)s->pc + 8);
+        w = (w & ~(15u << pc_in)) | t << pc_in;
+    }
+    place_open(s);
+    put(s, (w & 0x0FFF0FFFu) | 0xE0000000u | t << 12);
+    put(s, 0xE58D0004u | t << 12);                     /* str t, [sp, #4] */
+    put(s, 0xE49D0004u | t << 12);                     /* pop {t} */
+    jump(s, 16);
+    land(s, o);
+    return cond >= 14;
 }
 
 /* One that a trap or a jump stands for, under its condition: `to` where it goes, 0 a trap of `kind`. */
@@ -745,6 +850,8 @@ static bool a32(sh_state *s, u32 w)
             const u32 op = w >> 21 & 15;
             const bool has_n = op != 13 && op != 15, has_d = op < 8 || op > 11;
             const bool pc_n = has_n && rn == 15, pc_m = rm == 15, pc_d = has_d && rd == 15, plain = !(w & 0xFF0) && !load;
+            if (g_ways && pc_d && !load && !(w & 0x10) && !(pc_n && pc_m) && rm != 13 && !(has_n && rn == 13) && !(plain && op == 13))
+                return a_goes(s, cond, w, pc_n ? 16 : pc_m ? 0 : 32);                 /* add pc, r1, r0 */
             if (!pc_n && !pc_m) {
                 if (g_ways && pc_d && plain && op == 13 && rm != 13) return a_jump(s, cond, rm);             /* mov pc, rm */
                 a_same(s, w);
@@ -769,6 +876,8 @@ static bool a32(sh_state *s, u32 w)
         {
             const u32 op = w >> 21 & 15, rot = w >> 7 & 30, imm = rot ? (w & 0xFF) >> rot | (w & 0xFF) << (32 - rot) : w & 0xFF;
             const bool pc_n = op != 13 && op != 15 && rn == 15, pc_d = (op < 8 || op > 11) && rd == 15;
+            if (pc_n && pc_d && !load && (op == 4 || op == 2)) return a_exit(s, cond, op == 4 ? base + imm : base - imm, false);
+            if (g_ways && pc_d && !load && op != 13 && op != 15 && rn != 13) return a_goes(s, cond, w, pc_n ? 16 : 32);
             if (!pc_n) {
                 a_same(s, w);
                 return pc_d && always;
@@ -800,6 +909,8 @@ static bool a32(sh_state *s, u32 w)
             a_const(s, cond, rd, v);
             return false;
         }
+        if (g_ways && load && rd == 15 && !(w >> 22 & 1) && rn != 13 && (!(w >> 25 & 1) || (rm != 13 && rm != 15)) && (rn != 15 || ((w >> 24 & 1) && !(w >> 21 & 1))))
+            return a_goes(s, cond, w, rn == 15 ? 16 : 32);                             /* ldr pc, [r2, r3, lsl #2] */
         if (rn == 15) {                                /* [pc, rm]; a store beside the code */
             if ((w >> 25 & 1) && load && rd != 15 && rm != 15 && !(w & 0xFF0) && up && (w >> 24 & 1) && !(w >> 21 & 1)) {
                 a_add(s, cond, rd, rm, (u32)base);     /* ldr rd, [pc, rm]: rd made the address first */
@@ -855,6 +966,19 @@ static bool a32(sh_state *s, u32 w)
 
 /* ------------------------------------------------------- making a block */
 
+/* The first `need` bytes of the code (0), the blocks (1), the places (2) made memory. False: that is more than there are addresses for, or there is none. */
+static bool memory(int which, u32 need)
+{
+    static const u32 all[3] = { CODE_SIZE, BLOCKS * sizeof(sh_block), PLACES * sizeof(sh_place) };
+    u8 *const base = which == 0 ? g_code : which == 1 ? (u8 *)g_blocks : (u8 *)g_places;
+    while (g_there[which] < need && g_there[which] < all[which]) {
+        u8 *at = base + g_there[which];
+        if (!mg_mem_commit(at, STEP, MG_PROT_RW) || (!which && !mg_mem_protect(at, STEP, MG_PROT_RWX))) break;
+        g_there[which] += STEP;
+    }
+    return g_there[which] >= need;
+}
+
 static void full(const char *what)
 {
     if (g_full_said) return;
@@ -877,9 +1001,11 @@ static sh_block *translate(mg_addr from, u32 it)
     s.thumb = mode != 0;
     s.first = s.pc = pc;
     s.it = it;
+    /* (Room for the longest there is: twice INSNS, as an IT block at its end may go on, of MARGIN each.) */
+    memory(0, g_used + (2 * INSNS + 2) * MARGIN);
     s.start = s.at = g_code + g_used;
-    s.end = g_code + CODE_SIZE;
-    if (g_nblocks >= BLOCKS || g_nplaces + 2 * INSNS >= PLACES) {
+    s.end = g_code + g_there[0];
+    if (!memory(1, (u32)(g_nblocks + 1) * sizeof(sh_block)) || !memory(2, (g_nplaces + 2 * INSNS) * sizeof(sh_place))) {
         full("its places");
         return NULL;
     }
@@ -1142,6 +1268,13 @@ bool mg_shadow_fault(mg_fault *f)
     }
     at = place_of(pc, &it);
     if (!at) return false;
+    if (it & OPENED) {
+        /* A load that stands for one that wrote the pc (t_opened): its register and the stack as the library has them. */
+        const u32 t = (thumb ? mg_rd16((const void *)(pc + 2)) : mg_rd32((const void *)pc)) >> 12 & 15;
+        f->regs[t] = mg_rd32((const void *)f->regs[13]);
+        f->regs[13] += 8;
+        it &= 0xFF;
+    }
     if (trap_ == (TRAP_DO & 15)) {
         mg_addr go = 0;
         if (thumb ? t_do(f->regs, at, &go) : a_do(f->regs, f->cpsr, at, mg_rd32((const void *)at), &go)) {
@@ -1174,7 +1307,7 @@ bool mg_shadow_svc_target(mg_addr pc, mg_addr *target)
 mg_addr mg_shadow_pc(mg_addr pc)
 {
     u32 it;
-    mg_addr at;
+    mg_addr at;                                        /* (The IT state, and OPENED, are nobody's here.) */
     if (!in_translation(pc & ~(mg_addr)1)) return pc;
     at = place_of(pc & ~(mg_addr)1, &it);
     return at ? at | (pc & 1) : pc;
@@ -1191,13 +1324,14 @@ static bool ready(void)
     tried = true;
     if (mg_flag("no-shadow-code") || !mg_mem_rwx()) return false;
     g_told = mg_flag("shadow-stats");
-    g_blocks = (sh_block *)calloc(BLOCKS, sizeof(*g_blocks));
-    g_places = (sh_place *)calloc(PLACES, sizeof(*g_places));
+    g_blocks = (sh_block *)mg_mem_reserve(BLOCKS * sizeof(*g_blocks));
+    g_places = (sh_place *)mg_mem_reserve(PLACES * sizeof(*g_places));
     g_hash = (i32 *)malloc(HASH * sizeof(*g_hash));
-    if (g_blocks && g_places && g_hash) {
-        u8 *p = (u8 *)mg_mem_reserve(CODE_SIZE);
+    g_links = (u32 *)calloc(CODE_SIZE / 128, sizeof(*g_links));
+    if (g_blocks && g_places && g_hash && g_links) {
         for (i = 0; i < HASH; i++) g_hash[i] = -1;
-        if (p && mg_mem_commit(p, CODE_SIZE, MG_PROT_RW) && mg_mem_protect(p, CODE_SIZE, MG_PROT_RWX)) g_code = p;
+        g_code = (u8 *)mg_mem_reserve(CODE_SIZE);
+        if (g_code && !(memory(0, 1) && memory(1, 1) && memory(2, 1))) g_code = NULL;
     }
     if (g_code && !mg_flag("no-shadow-ways")) {
         void *ways = calloc(WAYS + 1, sizeof(*g_ways));
@@ -1213,8 +1347,9 @@ bool mg_shadow_can(void) { return false; }             /* (not tried there) */
 #elif MG_HOST_WINDOWS
 /*
  * Only where the flag shadow-code asks for it. A phone whose hardware breakpoints stop no thread (the Lumia 930) patches such
- * a library as any other, as before, and it may end the process: whether a library that guards itself is to be run from a
- * translation here is the project owner's to decide, and it has not been tried on such a phone.
+ * a library as any other, as before, and it may end the process; so does any phone one with more system calls than there
+ * are breakpoints (AppsFlyer's, mg_patch.c): whether a library that guards itself is to be run from a translation here is
+ * the project owner's to decide, and it has not been tried on such a phone.
  */
 bool mg_shadow_can(void)
 {
@@ -1284,7 +1419,7 @@ static bool reaches(const sh_block *b, mg_addr lo, mg_addr hi) { return b->from 
 static void unlink_to(mg_addr lo, mg_addr hi)
 {
     u32 i, k;
-    for (i = 0; i <= g_used / 128 && i < MG_COUNT(g_links); i++) {
+    for (i = 0; i <= g_used / 128 && i < CODE_SIZE / 128; i++) {
         for (k = 0; g_links[i] >> k && k < 32; k++) {
             const mg_addr at = (mg_addr)g_code + 128 * i + 4 * k;
             const sh_block *b;
