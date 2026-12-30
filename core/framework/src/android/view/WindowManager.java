@@ -47,7 +47,7 @@ public interface WindowManager extends ViewManager {
         public final void setTitle(CharSequence t) { mTitle = t == null ? "" : t; }
         public final CharSequence getTitle() { return mTitle; }
         public final int copyFrom(LayoutParams o) {
-            width = o.width; height = o.height; x = o.x; y = o.y; type = o.type; flags = o.flags; softInputMode = o.softInputMode; gravity = o.gravity;
+            width = o.width; height = o.height; x = o.x; y = o.y; type = o.type; flags = o.flags; privateFlags = o.privateFlags; softInputMode = o.softInputMode; gravity = o.gravity;
             format = o.format; windowAnimations = o.windowAnimations; alpha = o.alpha; dimAmount = o.dimAmount; screenBrightness = o.screenBrightness;
             layoutInDisplayCutoutMode = o.layoutInDisplayCutoutMode; screenOrientation = o.screenOrientation; systemUiVisibility = o.systemUiVisibility;
             horizontalMargin = o.horizontalMargin; verticalMargin = o.verticalMargin; token = o.token; mTitle = o.mTitle;

@@ -253,6 +253,29 @@ final class Scenes {
             .wants(found.class, "may false 3, a page for it true; then true 0, heard android:system_alert_window of megler.test.stack; tapped")
             .wants(Home.class, "onPause, onStop, onRestart, onStart, result 11/0/null, onResume, onPause, onStop, onRestart, onStart, onResume")
             .wants(List.class, "onCreate, onStart, onResume, onPause, onStop, onDestroy");
+        // Such a window goes away under a page that wants none over it (Window.setHideOverlayWindows) and is there again when that has gone or changed its mind; and under the page of Android's
+        // Settings where something is allowed, whose switch it could cover.
+        scene("nothing-over-it")
+            .on(Home.class, p -> p.startService(new Intent(p, Floats.class)))
+            .on(Home.class, p -> { sFound = "over the first page " + Floats.state(); p.open(List.class); })
+            .on(List.class, p -> {
+                sFound += "; over the second " + Floats.state();
+                nothingOver(p, true);
+                sFound += ", asked to go " + Floats.state();
+                nothingOver(p, false);
+                sFound += ", let be " + Floats.state();
+                nothingOver(p, true);
+                p.finish();
+            })
+            .on(Home.class, p -> {
+                sFound += "; back " + Floats.state();
+                p.startActivityForResult(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + p.getPackageName())), 12);
+                sHandler.postDelayed(() -> overThePage(200), 300);
+            })
+            .on(Home.class, p -> { sFound += "; back from it " + Floats.state(); p.stopService(new Intent(p, Floats.class)); })
+            .wants(found.class, "over the first page shown; over the second shown, asked to go hidden, let be shown; back shown; over the page of the permission hidden; back from it shown")
+            .wants(Home.class, "onPause, onStop, onRestart, onStart, onResume, onPause, onStop, onRestart, onStart, result 12/0/null, onResume")
+            .wants(List.class, "onCreate, onStart, onResume, onPause, onStop, onDestroy");
         for (Scene s : sScenes) {
             final Step first = s.steps.get(0);
             s.steps.set(0, p -> { sHome = p; first.on(p); });
@@ -283,7 +306,30 @@ final class Scenes {
     }
     private static int mode(Page p) { return p.getSystemService(AppOpsManager.class).unsafeCheckOpNoThrow(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, Process.myUid(), p.getPackageName()); }
     /* The user on the page that comes: its switch, and back. (It is Android's Settings', of which the app hears nothing: found among the windows of the process, which it is in here.) */
+    /** (Window.setHideOverlayWindows, of Android 12: the tests are built with an older SDK.) */
+    private static void nothingOver(Activity p, boolean hide) throws Exception { android.view.Window.class.getMethod("setHideOverlayWindows", boolean.class).invoke(p.getWindow(), hide); }
+    /** What is over that page, and it is left as it is. */
+    private static void overThePage(int looks) {
+        final Switch s = switchShown();
+        if (s == null) {
+            if (looks > 0) sHandler.postDelayed(() -> overThePage(looks - 1), 100);
+            return;
+        }
+        sFound += "; over the page of the permission " + Floats.state();
+        ((Activity) s.getContext()).finish();
+    }
     private static void allowOnThePage(int looks) {
+        final Switch s = switchShown();
+        if (s == null) {
+            if (looks > 0) sHandler.postDelayed(() -> allowOnThePage(looks - 1), 100);
+            return;
+        }
+        final Activity page = (Activity) s.getContext();
+        Log.i("StackTest", "the page: " + page.getTitle() + ": " + s.getText() + ", on " + s.isChecked());
+        s.performClick();
+        page.finish();
+    }
+    private static Switch switchShown() {
         Switch s = null;
         try {
             final Class<?> c = Class.forName("android.view.WindowManagerGlobal");
@@ -292,14 +338,7 @@ final class Scenes {
         } catch (ReflectiveOperationException e) {
             Log.i("StackTest", "the windows: " + e);
         }
-        if (s == null || !s.isShown() || s.getWidth() == 0) {
-            if (looks > 0) sHandler.postDelayed(() -> allowOnThePage(looks - 1), 100);
-            return;
-        }
-        final Activity page = (Activity) s.getContext();
-        Log.i("StackTest", "the page: " + page.getTitle() + ": " + s.getText() + ", on " + s.isChecked());
-        s.performClick();
-        page.finish();
+        return s == null || !s.isShown() || s.getWidth() == 0 ? null : s;
     }
     private static Switch switchIn(View v) {
         if (v instanceof Switch) return (Switch) v;

@@ -147,7 +147,24 @@ public class Window {
     public void setColorMode(int m) {}
     public void setSustainedPerformanceMode(boolean e) {}
     public void setPreferMinimalPostProcessing(boolean b) {}
-    public void setHideOverlayWindows(boolean b) {}
+    /**
+     * Whether what lies over everything -- floating buttons, bubbles, menus ("Display over other apps") -- goes away while this window is shown
+     * (megler.ViewRoot.overlays): for a page where something is granted or paid, which a window over it could cover.
+     */
+    public final void setHideOverlayWindows(boolean hide) {
+        final Context c = getContext();
+        if (c.checkSelfPermission("android.permission.HIDE_NON_SYSTEM_OVERLAY_WINDOWS") != android.content.pm.PackageManager.PERMISSION_GRANTED
+                && c.checkSelfPermission("android.permission.HIDE_OVERLAY_WINDOWS") != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            throw new SecurityException("Permission denial: setHideOverlayWindows: HIDE_OVERLAY_WINDOWS");
+        meglerHideOverlayWindows(hide);
+    }
+    /** The same for Megler's own pages of permissions. (WindowManager.LayoutParams.SYSTEM_FLAG_HIDE_NON_SYSTEM_OVERLAY_WINDOWS.) */
+    public final void meglerHideOverlayWindows(boolean hide) {
+        final int flags = hide ? mAttrs.privateFlags | 0x80000 : mAttrs.privateFlags & ~0x80000;
+        if (flags == mAttrs.privateFlags) return;
+        mAttrs.privateFlags = flags;
+        dispatchAttrs();
+    }
     public void setFrameRateBoostOnTouchEnabled(boolean b) {}
     /*
      * A feature asked for, before the app sets its content; after that it is an exception, as on Android (which throws for

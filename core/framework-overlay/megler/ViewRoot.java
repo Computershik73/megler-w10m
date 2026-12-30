@@ -135,6 +135,8 @@ public final class ViewRoot implements ViewParent {
     /* A window of an activity that is stopped, its own or a dialog's or a popup's: hidden, as Android's window manager hides
        the windows of a token that is not visible (ownerStopped). */
     private boolean mOwnerStopped;
+    /* Hidden the same way, for as long as a window is shown that has what lies over everything go away (overlays). */
+    private boolean mOverlayAway;
     /** What of this window is to be drawn again, in its own coordinates; or all of it. */
     private final Rect mDirty = new Rect();
     private boolean mDirtyAll = true;
@@ -219,6 +221,7 @@ public final class ViewRoot implements ViewParent {
          * ended in a ConcurrentModificationException out of Dialog.show (World of Tanks Blitz's consent banner, OneTrust's).
          */
         if (r.mHasFocus) for (ViewRoot o : new ArrayList<>(sRoots)) if (o != r && o.mHasFocus && r.focusable()) { o.mHasFocus = false; o.tellFocus(); }
+        overlays();
         scheduleFrame();
         return r;
     }
@@ -361,6 +364,7 @@ public final class ViewRoot implements ViewParent {
         mAttachPending = false;
         InputMethods.windowGone(this);
         if (hadFocus) refocus();
+        overlays();
         scheduleFrame();
     }
     /*
@@ -369,7 +373,7 @@ public final class ViewRoot implements ViewParent {
      * nearly every frame, each a whole screen drawn again (package 530).
      */
     private static boolean same(WindowManager.LayoutParams a, WindowManager.LayoutParams b) {
-        return a.width == b.width && a.height == b.height && a.x == b.x && a.y == b.y && a.type == b.type && a.flags == b.flags
+        return a.width == b.width && a.height == b.height && a.x == b.x && a.y == b.y && a.type == b.type && a.flags == b.flags && a.privateFlags == b.privateFlags
             && a.softInputMode == b.softInputMode && a.gravity == b.gravity && a.format == b.format && a.windowAnimations == b.windowAnimations
             && a.alpha == b.alpha && a.dimAmount == b.dimAmount && a.screenBrightness == b.screenBrightness
             && a.layoutInDisplayCutoutMode == b.layoutInDisplayCutoutMode && a.screenOrientation == b.screenOrientation
@@ -388,8 +392,10 @@ public final class ViewRoot implements ViewParent {
         if (((lp.flags ^ mLp.flags) & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) PhoneSettings.windowsChanged();
         /* (One that is shown not to be focused and made focusable then has the focus, as full-screen games open their dialogs.) */
         boolean could = focusable();
+        final int hides = mLp.privateFlags & HIDES_OVERLAYS;
         mLp.copyFrom(lp);
         if (could != focusable()) refocus();
+        if (hides != (mLp.privateFlags & HIDES_OVERLAYS)) overlays();
         mView.setLayoutParams(mLp);
         mLayoutRequested = true;
         if (looks) fullRedraw("a window's parameters changed: " + windowName());
@@ -415,7 +421,32 @@ public final class ViewRoot implements ViewParent {
         refocus();
         fullRedraw("an activity's windows hidden or shown again");
         scheduleFrame();
+        overlays();
         if (!stopped) layoutComes();
+    }
+    /*
+     * An app's windows over everything -- a floating button, a bubble, a menu -- while one is shown that does not want them over it (Window.setHideOverlayWindows, and Megler's own pages where
+     * something is granted): not drawn and not touched until it has gone, and nobody is told, as Android has it (WindowState.setForceHideNonSystemOverlayWindowIfNeeded). A window over the switch
+     * of a permission could cover what is being allowed. (Its toasts stay: the system's own say things on such a page.)
+     */
+    private static final int HIDES_OVERLAYS = 0x80000;     /* (WindowManager.LayoutParams.SYSTEM_FLAG_HIDE_NON_SYSTEM_OVERLAY_WINDOWS) */
+    private static void overlays() {
+        boolean away = false, changed = false;
+        for (ViewRoot r : sRoots) if (!r.mRemoved && !r.mOwnerStopped && (r.mLp.privateFlags & HIDES_OVERLAYS) != 0) away = true;
+        for (ViewRoot r : new ArrayList<>(sRoots)) {
+            final int layer = r.layer();
+            if (r.mRemoved || r.mOverlayAway == away || layer <= 2 || layer == 7 || (away && r.mOwnerStopped)) continue;
+            r.mOverlayAway = away;
+            r.hide(away);
+            changed = true;
+        }
+        if (!changed) return;
+        if (sTouchTarget != null && sTouchTarget.mOwnerStopped) sTouchTarget = null;
+        PhoneSettings.windowsChanged();
+        refocus();
+        fullRedraw("the windows over everything hidden or shown again");
+        scheduleFrame();
+        if (!away) layoutComes();
     }
     private void hide(boolean hidden) {
         mOwnerStopped = hidden;
@@ -469,6 +500,7 @@ public final class ViewRoot implements ViewParent {
         if (sTouchTarget != null && sTouchTarget.mOwnerStopped) sTouchTarget = null;
         refocus();
         fullRedraw("a finished activity's windows hidden");
+        overlays();
         scheduleFrame();
     }
 
@@ -1396,7 +1428,7 @@ public final class ViewRoot implements ViewParent {
         b.append("window ").append(sRoots.indexOf(this)).append(" of ").append(sRoots.size()).append(' ').append(mW).append('x').append(mH)
          .append(" at ").append(mX).append(',').append(mY).append(" type ").append(mLp.type).append(" flags 0x").append(Integer.toHexString(mLp.flags))
          .append(" dim ").append(mLp.dimAmount).append(" alpha ").append(mLp.alpha).append(" format ").append(mLp.format);
-        if (mOwnerStopped) b.append(" HIDDEN (owner stopped)");
+        if (mOwnerStopped) b.append(mOverlayAway ? " HIDDEN (a window that wants none over it is shown)" : " HIDDEN (owner stopped)");
         if (mView.getVisibility() != View.VISIBLE) b.append(" NOT VISIBLE");
         if (mView instanceof DecorView) {
             DecorView d = (DecorView) mView;

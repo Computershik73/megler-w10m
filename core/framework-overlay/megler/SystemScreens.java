@@ -466,6 +466,7 @@ public final class SystemScreens {
             super.onCreate(state);
             final boolean settings = settings(getIntent().getAction());
             final SpecialAccess access = of(getIntent().getAction());
+            getWindow().meglerHideOverlayWindows(true);
             LinearLayout column = page(this, Words.of(TITLES[settings ? 1 : 0]));
             addApp(this, column);
             android.widget.Switch allow = new android.widget.Switch(this);
@@ -506,6 +507,7 @@ public final class SystemScreens {
             CharSequence label = pkg;
             try { label = getPackageManager().getApplicationLabel(getApplicationInfo()); } catch (RuntimeException e) {}
             final CharSequence name = label;
+            getWindow().meglerHideOverlayWindows(true);
             LinearLayout column = page(this, Words.of("Default browser app"));
             add(this, column, text(this, Words.of("Set %s as your default browser app?", name), 20, true, 1f), 0);
             add(this, column, text(this, Words.of("Web links open in it. Megler's Settings and Android's Default apps change it again."), 15, false, 0.7f), 8);
@@ -575,6 +577,7 @@ public final class SystemScreens {
         @Override
         protected void onCreate(Bundle state) {
             super.onCreate(state);
+            getWindow().meglerHideOverlayWindows(true);
             Intent i = getIntent();
             byte[] bytes = i.getByteArrayExtra(android.security.KeyChain.EXTRA_CERTIFICATE);
             if (bytes == null && i.getByteArrayExtra(android.security.KeyChain.EXTRA_PKCS12) != null) {
