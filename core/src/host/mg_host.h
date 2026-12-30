@@ -1380,7 +1380,7 @@ MG_HOSTAPI void mg_host_call_costs(mg_call_cost out[MG_CALLS]);
  */
 MG_HOSTAPI void mg_host_calls_keep(u32 most);
 MG_HOSTAPI bool mg_host_call_kept(u32 i, u32 *thread, char *out, size_t size);
-/* The files opened most since it was last asked, by folder and ending, `most` of them in words. */
+/* The files opened most since it was last asked, by folder and ending, `most` of them in words; those of the others that took the longest; and what was asked about in vain. */
 MG_HOSTAPI void mg_host_opened_most(char *out, size_t size, int most);
 /* And what the memory's calls cost, those of the host's own (Windows; zeros elsewhere): count and time alone. */
 enum {

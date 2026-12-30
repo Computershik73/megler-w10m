@@ -1311,7 +1311,7 @@ static void files_say(const char *what, struct files_seen *last)
 {
     static const char *const kinds[MG_CALLS] = { "paths asked about", "with nothing there", "files opened", "renamed or removed", "written out to the disk" };
     struct files_seen now;
-    char line[600], most[500];
+    char line[600], most[1300];
     size_t at = 0;
     u64 ns = 0;
     u32 n = 0;
