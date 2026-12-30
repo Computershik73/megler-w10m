@@ -773,7 +773,7 @@ This passes under qemu; the Instagram run on Windows still needs verification.
 | `wchar_t` | 32 bits, UTF-8 multibyte | all of `<wchar.h>` is this layer's own (Windows' is 16 bits) |
 | `errno` | Linux numbers, per thread | the guest's own; host errors are translated |
 | `struct stat`, `dirent`, `sigaction`, `tm` | bionic's layouts | filled in field by field |
-| `FILE` | `__sF[3]`, 84 bytes apart, fields old headers read inline | this layer's own, with that layout at its start |
+| `FILE` | `struct __sFILE`, 84 bytes (152 in 64-bit code), `__sF[3]`; old headers read its fields inline, and a library may bring functions of the C library's of its own that work on it | the same structure, field for field, with bionic's extension behind it: all of a stream's state stands there, under a lock of its own (`mg_libc_stdio.c`) |
 | `malloc`/`memalign`/`free` | one `free` for all; jemalloc's per-thread caches | every block has a header saying where the host's block starts; a thread that allocates fast keeps the small blocks it frees (4 KB and less, 32 KB of them at most) in a cache of its own, given back when it ends, and counts what it allocates there: threads that allocate at once wait neither for one word all of them add to nor for the host heap's lock (`bionic/mg_libc_mem.c`, "each thread's cache"; flag `no-malloc-cache`: none) |
 | file descriptors | pipes, eventfd, epoll, sockets | this layer's own table; pipes and eventfds are implemented here, sockets are the host's behind it (see "The network") |
 | paths | `/data/data/<pkg>`, `/sdcard`, `/proc/cpuinfo` | a mount table onto folders under `LocalState` (see "Files and the shared storage"); the `/proc` and `/sys` files code reads are made up |
