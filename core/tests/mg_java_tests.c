@@ -7145,7 +7145,7 @@ static int run_data(void)
                                             the controller, a remote session's volume through its VolumeProvider, a Rating. */
                                          "session-token", "session-controller", "session-controller-callback", "session-controller-command",
                                          "session-remote-volume", "rating",
-                                         "audio-track", "audio-track-notifications", "audio-track-heard", "audio-track-paused", "audio-track-stop", "playback-params", "media-player", "media-player-ogg", "media-player-closed-fd", "sound-pool", "sound-pool-streams", "sound-ahead", "sound-kept", "sound-least", "sound-shaped", "sound-now",
+                                         "audio-track", "audio-track-notifications", "audio-track-heard", "audio-track-paused", "audio-track-stop", "playback-params", "media-player", "media-player-ogg", "media-player-ready", "media-player-closed-fd", "sound-pool", "sound-pool-streams", "sound-ahead", "sound-kept", "sound-least", "sound-shaped", "sound-now",
                                          /* And TextToSpeech with Megler's engine on the stand-in's voices (mg_speech_standin.c): its
                                             package and service listed, its voices' check; the rest says "tts-done" (below). */
                                          "text-to-speech",
@@ -7855,6 +7855,7 @@ static int run_data(void)
     CHECK(wait_line("audio: a Java track closed: 11013 frames written, 11013 played", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: media-player-done ok", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: media-player-ogg-done ok", 0, 30) >= 0);
+    CHECK(wait_line("I/DataTest: media-player-ready-done ok", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: sound-pool-played ok", 0, 30) >= 0);
     /*
      * The step "text-to-speech": TextToSpeech bound Megler's engine on the stand-in's voices (mg_speech_standin.c), and all it

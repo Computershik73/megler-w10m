@@ -9558,6 +9558,34 @@ public class Main extends Activity {
             detail = "duration " + duration + " ms";
             return duration >= 450 && duration <= 550;
         });
+        // That a player is ready is told after a prepare() that waits for it too, once the thread comes to it and whatever the player is at by then, as Android's tells it: an app that makes
+        // its player by create() and starts it when it hears that was silent. One that was reset meanwhile is told nothing.
+        step("media-player-ready", () -> {
+            java.io.File wav = new java.io.File(getCacheDir(), "tone-ready.wav");
+            writeWav(wav, 22050, 11025);
+            final int[] told = new int[3];
+            final long t0 = System.nanoTime();
+            final android.media.MediaPlayer made = android.media.MediaPlayer.create(this, android.net.Uri.fromFile(wav)), goes = new android.media.MediaPlayer(), reset = new android.media.MediaPlayer();
+            made.setOnPreparedListener(p -> { told[0]++; p.start(); });
+            made.setOnCompletionListener(p -> {
+                long ms = (System.nanoTime() - t0) / 1000000;
+                Log.i("DataTest", "media-player-ready-done " + (ms >= 300 && told[0] == 1 && told[1] == 1 && told[2] == 0 ? "ok" : "FAILED") + " after " + ms + " ms, told " + told[0] + " " + told[1] + " " + told[2]);
+                p.release();
+                goes.release();
+                reset.release();
+            });
+            goes.setDataSource(wav.getPath());
+            goes.setOnPreparedListener(p -> told[1]++);
+            goes.setVolume(0, 0);
+            goes.prepare();
+            goes.start();
+            reset.setDataSource(wav.getPath());
+            reset.setOnPreparedListener(p -> told[2]++);
+            reset.prepare();
+            reset.reset();
+            detail = "playing " + made.isPlaying() + " " + goes.isPlaying() + ", told " + told[0] + " " + told[1] + " " + told[2];
+            return detail.equals("playing false true, told 0 0 0");
+        });
         // A MediaPlayer given a file's descriptor keeps its own copy of it, as Android's setDataSource dups it: cocos2d-x's
         // Cocos2dxMusic closes its FileInputStream right after, before prepare (Metal Slug 3's music: "unsupported or damaged
         // media source"). Prepared after the stream is closed, and released.

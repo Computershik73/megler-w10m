@@ -152,7 +152,13 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
             mState = PREPARING; gen = mGeneration;
         }
         open(gen);
+        ready(gen);
     }
+    /**
+     * It is ready: told by the app's queue, after a prepare() that waited for it as after a prepareAsync(), and whatever the player has been told to do since, as Android's tells it. An app
+     * makes its player by create() and says only then what is to be done once it is ready: to start it. (Until 2026-12-30 it was told after prepareAsync() alone, and such an app was silent.)
+     */
+    private void ready(final int gen) { mMain.post(() -> { if (gen == mGeneration && mOnPrepared != null) mOnPrepared.onPrepared(this); }); }
     /*
      * What the film's player says, on its threads: told to the app on its own, for as long as it is this source's. The player does not hold this object: one
      * its app has forgotten is released as it is collected, as Android's is -- but not while it plays (sPlay).
@@ -292,7 +298,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
             mState = PREPARING; gen = mGeneration;
         }
         new Thread(() -> {
-            try { open(gen); mMain.post(() -> { if (gen == mGeneration && mState == PREPARED && mOnPrepared != null) mOnPrepared.onPrepared(this); }); }
+            try { open(gen); ready(gen); }
             catch (java.io.IOException e) { mMain.post(() -> { if (gen == mGeneration && mState != END) fail(MEDIA_ERROR_UNKNOWN, MEDIA_ERROR_IO); }); }
         }, "MediaPlayer prepare").start();
     }
