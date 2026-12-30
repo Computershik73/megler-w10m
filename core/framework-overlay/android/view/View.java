@@ -662,6 +662,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     private ArrayList<Object[]> mRunQueue;
     private void runLater(Runnable r, long ms) { synchronized (this) { if (mRunQueue == null) mRunQueue = new ArrayList<>(4); mRunQueue.add(new Object[] { r, ms }); } }
     public boolean post(Runnable r) {
+        if (megler.ViewRoot.sWatchPosts) megler.ViewRoot.posted(r);
         final Handler h = getHandler();
         if (h != null) return h.post(r);
         runLater(r, 0);

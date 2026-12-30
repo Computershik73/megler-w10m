@@ -362,7 +362,7 @@ public final class ViewRoot implements ViewParent {
            it was made in), while here such a request stays for the next frame (View.requestLayout) -- and a window whose root
            view gives the window manager its parameters in every onLayout, as a popup of Compose does (PopupLayout), was laid
            out again in every frame, which gave them again: frames without end and none of them drawn (Reddit). */
-        if (mInLayout && same(mLp, lp)) return;
+        if ((mInLayout || mMeasures) && same(mLp, lp)) return;
         if (mWatchAsks) asked("its window's parameters given" + (same(mLp, lp) ? " as they were" : ""));
         boolean looks = lp.type != mLp.type || lp.flags != mLp.flags || lp.format != mLp.format || lp.alpha != mLp.alpha || lp.dimAmount != mLp.dimAmount;
         if (((lp.flags ^ mLp.flags) & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) PhoneSettings.windowsChanged();
@@ -635,7 +635,13 @@ public final class ViewRoot implements ViewParent {
         checkFocus();
     }
     public boolean hasWindowFocus() { return mHasFocus; }
+    /**
+     * Whether this window's views are being laid out: that alone, as Android has it, and not while they are measured before it. A view asks so in onMeasure what to do with a wish for another layout: YouTube's watch page (21.51,
+     * NextGenWatchLayout) hears there of its new places each time, and asks for its layout on the spot, which the layout that follows settles -- or, told that it is in a layout, by a task for after it: here the page was laid
+     * out anew at every frame for as long as it was open, 60 times a second, a sixth to a third of a BlackBerry Passport's main thread while a video played (0.1.0.84).
+     */
     public boolean isInLayout() { return mInLayout; }
+    private boolean mMeasures;
     public int width() { return mW; }
     public int height() { return mH; }
     public int windowX() { return mX; }
@@ -764,12 +770,19 @@ public final class ViewRoot implements ViewParent {
     /*
      * A window laid out at each of its last LAID_RUN frames, which nothing on the screen may show (ReVanced Extended's watch page
      * was laid out 57 times a second with nothing drawn): what asks for its next layout is said in the log, with the calls that
-     * asked, three times a run of the app at most.
+     * asked, three times a run of the app at most. YouTube's asks from a task that it posted during the layout before: so what is
+     * posted by way of a view during one such layout is said as well (posted).
      */
     private static final int LAID_RUN = 300;
     private static int sRunsSaid;
     private int mLaidRun;
     private boolean mWatchAsks;
+    public static boolean sWatchPosts;
+    /** View.post, while a window that is laid out at each frame is laid out once more. */
+    public static void posted(Runnable r) {
+        sWatchPosts = false;
+        android.util.Log.w("MeglerViews", "posted during the layout of such a window: " + r.getClass().getName(), new Throwable("what posted"));
+    }
     private void asked(String what) {
         mWatchAsks = false;
         sRunsSaid++;
@@ -1514,9 +1527,9 @@ public final class ViewRoot implements ViewParent {
             updatePan();
             return;
         }
-        if (++mLaidRun == LAID_RUN && sRunsSaid < 3) mWatchAsks = true;
+        if (++mLaidRun == LAID_RUN && sRunsSaid < 3) mWatchAsks = sWatchPosts = true;
         mLayoutRequested = false;
-        mInLayout = true;
+        mMeasures = true;
         try {
             int ws, hs;
             int lw = mLp.width, lh = mLp.height;
@@ -1572,10 +1585,12 @@ public final class ViewRoot implements ViewParent {
                                        + "x" + h + " at " + out.left + "," + out.top);
             }
             mX = out.left; mLaidY = out.top; mY = mLaidY - mPan; mW = w; mH = h;
+            mInLayout = true;
             mView.layout(0, 0, w, h);
             layoutRequestedDuringLayout(ws, hs, w, h);
-        } finally { mInLayout = false; mHandlingLayoutInLayoutRequest = false; }
+        } finally { mInLayout = mMeasures = false; mHandlingLayoutInLayoutRequest = false; }
         mObserver.dispatchOnGlobalLayout();
+        sWatchPosts = false;
         updatePan();
         /* (On the phone, the flag trace-views: a file of that name in the data folder's flags.) */
         if (sDump == null) sDump = System.getenv("TL_VIEW_DUMP") != null || Native.flag("trace-views");

@@ -3757,6 +3757,7 @@ public class Main extends Activity {
         focusFinder();
         systemUiSame();
         secondPass();
+        asksInMeasure();
         visibleRectTransformed();
         listHeaderViews();
         frameworkCreators();
@@ -22998,6 +22999,39 @@ public class Main extends Activity {
                 @Override public void onViewDetachedFromWindow(android.view.View v) {}
             });
             ((android.view.ViewGroup) text.getParent()).addView(group, new android.view.ViewGroup.LayoutParams(6, 6));
+            return true;
+        });
+    }
+
+    /*
+     * A view that asks for its layout each time it is measured, as YouTube's watch page does (NextGenWatchLayout): on the spot where it is told that no layout is being made, by a task for after it where it is told that one is.
+     * A window's views are measured before they are laid out, and Android says no then: the layout that follows settles it. Told yes, the page was laid out anew at every frame, for good. The line "asks-in-measure", after 30
+     * frames: how many times it was measured (laid out it is each time the views above it grow, too), and what it was told as it was measured and as it was laid out.
+     */
+    private static final class MeasureAsker extends android.view.View {
+        int measures;
+        boolean measuring, laying = true;
+        MeasureAsker(android.content.Context c) { super(c); }
+        @Override protected void onMeasure(int w, int h) {
+            super.onMeasure(w, h);
+            measures++;
+            if (isInLayout()) { measuring = true; post(this::requestLayout); } else requestLayout();
+        }
+        @Override protected void onLayout(boolean changed, int l, int t, int r, int b) { laying &= isInLayout(); }
+    }
+    private void asksInMeasure() {
+        step("asks-in-measure", () -> {
+            final MeasureAsker asker = new MeasureAsker(this);
+            final android.view.ViewGroup parent = (android.view.ViewGroup) text.getParent();
+            parent.addView(asker, new android.view.ViewGroup.LayoutParams(6, 6));
+            final int[] frames = new int[1];
+            android.view.Choreographer.getInstance().postFrameCallback(new android.view.Choreographer.FrameCallback() {
+                @Override public void doFrame(long time) {
+                    if (++frames[0] < 30) { android.view.Choreographer.getInstance().postFrameCallback(this); return; }
+                    parent.removeView(asker);
+                    Log.i("DataTest", "asks-in-measure measured=" + asker.measures + " in a layout as measured=" + asker.measuring + " as laid out=" + asker.laying);
+                }
+            });
             return true;
         });
     }

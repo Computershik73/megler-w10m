@@ -7366,6 +7366,8 @@ static int run_data(void)
                                          "system-ui-same",
                                          /* And a second layout pass that asks nothing more after it (the line second-pass below). */
                                          "second-pass",
+                                         /* And a view that asks for its layout as it is measured (the line asks-in-measure below). */
+                                         "asks-in-measure",
                                          /* And a view's visible rectangle under a transformed parent (the line visible-rect-transformed
                                             below). */
                                          "visible-rect-transformed",
@@ -7781,6 +7783,14 @@ static int run_data(void)
        the window asks for no layout after it, as Android's leaves the requests made for that pass (it was laid out once more
        at the next frame). */
     CHECK(wait_line("I/DataTest: second-pass layouts=2 pending=false", 0, 30) >= 0);
+    /* The step "asks-in-measure": a window's views are not in a layout while they are measured, as Android has it. YouTube's watch page, told that they are, asked for its next layout by a task after each: it was laid out
+     * at every frame for as long as it was open, a sixth to a third of a BlackBerry Passport's main thread (0.1.0.84). */
+    {
+        const int at = wait_line("I/DataTest: asks-in-measure measured=", 0, 60);
+        const char *n = at >= 0 ? strstr(line_at(at), " measured=") : NULL;
+        CHECK(n && atoi(n + 10) >= 1 && atoi(n + 10) <= 4 && strstr(n, " as measured=false as laid out=true"));
+        say("  %s", at >= 0 ? line_at(at) : "a view that asks for its layout as it is measured: nothing said");
+    }
     /* The step "visible-rect-transformed": a leaf of 40 x 40 at 10,10 of a group at 20,30 scaled by a half and moved down 5 is
        seen at 25,40 to 45,60 of the outer group, through the group's transformation, as Android's getChildVisibleRect has it;
        its offset there, its local rectangle (its own size scaled), and a leaf outside the group not seen. */
