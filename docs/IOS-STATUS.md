@@ -353,3 +353,35 @@ Found in the night's logs, tried on the PC only (the whole ARM suite, 36 jobs, w
 - **An app's own big resource table is viewed in its file** from its second start on, as another package's was, not read into
   the Java heap: Google Play services' is 9.4 MB, of the 22 MB of Java objects their own process began with.
 - To do, with ART built again: its allocation stack and live stack are 8 MB of addresses each, for a heap of 80 MB at most.
+
+## 2026-12-30: an iPhone 4 with iOS 7.1.2, packages 147 to 153, and the W10M core of the day
+
+The first run on iOS 7, on an A4 (one Cortex-A8, 512 MB, PowerVR SGX 535, 640x960). AIDA64, Android Settings, Cool Reader and
+Device Info open and work. The core is after-1046's as of 3393e2e7a; ART's libraries are those of the W10M package of the day
+(two builds of them were compared: the code is the same, the padding between mterp's handlers and the build id are not).
+
+What iOS 7 has otherwise than iOS 6, each found by the core's tests or by an app there:
+
+- **mmap follows no address** it is given as a hint, so mg_mem_reserve_at never had a place: vm_map with VM_FLAGS_FIXED now,
+  on both. Without it no boot image of ART's could be placed.
+- **Code runs from a file's view** there too (7.1.2, Pangu's jailbreak). It is tried once in a copy of the process, 7 to 25 ms,
+  and no longer told by the version.
+- **Cydia's uiopen opens nothing**: Megler opens itself again after a compile by `megler-helper open URL`. In scripts:
+  `activator send <bundle id>`.
+- A private view of a file keeps the bytes it had (Darwin, iOS 6 as well): one is given again only while the file is unchanged.
+- The functions a stream has (`FILE`) are given to an app's own copy of bionic through mg_host_entry: a host function may
+  change r9, in which guest code keeps its values.
+
+AIDA64 on it, seconds:
+
+| | 147, Megler's runtime | 149, Megler's runtime | 151, ART with compiled code |
+|---|---|---|---|
+| the first frame | 7.3 | 5.8 | 3.4 to 4.0 (10.2 at the first start after an update) |
+| the page CPU | 9.9 | 5.1 | 3.1 |
+| the page Display | 10.2 | 4.9 | 2.0 |
+
+- Between 147 and 149: Theme.obtainStyledAttributes (values by number, themes that share them, found values and the last XML
+  files kept), and on one processor the certificates read after the first frame.
+- The compile of AIDA64 took 225 s there (55 on the iPad 2), one thread, 43% of the memory left at the least seen.
+- A device with little room: `tools/ios-android-root.sh --no-art`, 97 MB instead of 182. Android Settings' APK is in the
+  library by a hard link, 45 MB less. iOS says "storage almost full" on its own, over the app, which goes to the background.
