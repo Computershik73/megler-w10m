@@ -66,6 +66,8 @@ public final class Tags {
             final long size = in.le32(at);
             at += 4;
             if (size > end - at) return;
+            /* (So long a one is a picture, written in letters.) */
+            if (in.words && size > 8192) { at += size; continue; }
             comment(new String(in.take(at, size), java.nio.charset.StandardCharsets.UTF_8));
             at += size;
         }

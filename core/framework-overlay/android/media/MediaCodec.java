@@ -523,6 +523,8 @@ public final class MediaCodec {
             }
             int i = mFreeInputs.poll();
             mInOwned[i] = true;
+            // (Empty, as Android hands it out: an app that took the array once and just puts its samples had the first again and again, eight on.)
+            if (mInputs != null && i < mInputs.length) mInputs[i].clear();
             return i;
         }
     }
@@ -1148,7 +1150,7 @@ public final class MediaCodec {
     }
     public String getName() { return mName; }
     /** (getName() is the name it was made by: Android's own names are taken too.) */
-    public String getCanonicalName() { final MediaCodecInfo i = MediaCodecList.getInfoFor(mName); return i != null ? i.getName() : mName; }
+    public String getCanonicalName() { final MediaCodecInfo i = MediaCodecList.getInfoFor(mName); return i != null ? i.getCanonicalName() : mName; }
     public MediaCodecInfo getCodecInfo() { return MediaCodecList.getInfoFor(mName); }
     public android.os.PersistableBundle getMetrics() {
         android.os.PersistableBundle b = new android.os.PersistableBundle();

@@ -1,0 +1,27 @@
+<<<
+    private static final HashMap<String, LocaleData> localeDataCache = new HashMap<String, LocaleData>();
+===
+    private static final HashMap<String, LocaleData> localeDataCache = new HashMap<String, LocaleData>();
+    // (Megler: before the initializer below asks for it.)
+    private static final String meglerFolder = meglerFolder();
+>>>
+<<<
+    private static LocaleData initLocaleData(Locale locale) {
+        LocaleData localeData = new LocaleData();
+===
+    private static LocaleData initLocaleData(Locale locale) {
+        final String meglerTag = locale.toLanguageTag();
+        final LocaleData kept = meglerKept(meglerTag);
+        if (kept != null) return kept;
+        LocaleData localeData = new LocaleData();
+>>>
+<<<
+            localeData.integerPattern = localeData.numberPattern.replaceAll("\\.[#,]*", "");
+        }
+        return localeData;
+===
+            localeData.integerPattern = localeData.numberPattern.replaceAll("\\.[#,]*", "");
+        }
+        meglerKeep(meglerTag, localeData);
+        return localeData;
+>>>

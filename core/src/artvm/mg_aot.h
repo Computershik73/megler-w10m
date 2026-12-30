@@ -56,6 +56,12 @@ void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out);
  * art-aot-threads-<n> (1 to 8) and art-aot-no-swap. Said in `said` (one clause, for the log).
  */
 void mg_aot_plan_here(mg_aot_plan *out, char *said, size_t cap);
+/*
+ * Whether the phone has memory for the code of a compile that has no swap file: `room` is what may be taken yet before the system ends an app for want of it (mg_mem_room; ~0
+ * where the host does not say, and then the file is what it was), `dex` the bytes of the DEX files, `whole` whether all their code is made or what a profile names of it. Asked with
+ * twice the DEX, whether it also has the memory for the file of that code, and for the last compile's, which are else read from its flash (--megler-in-memory).
+ */
+bool mg_aot_room_for_code(u64 room, u64 dex, bool whole);
 
 /* ------------------------------------------------------------------------------------- the cut-off compiles */
 
@@ -65,6 +71,13 @@ void mg_aot_plan_here(mg_aot_plan *out, char *said, size_t cap);
  * started"). An unfinished compile of another APK's counts as well.
  */
 bool mg_aot_stamp_cut(const char *text, size_t n);
+/* Whether it says that the app's base was compiled and its splits not all of them: "...; splits started", or as a start after it said so before ("...; the splits' compile ended unfinished"). */
+bool mg_aot_splits_left(const char *text, size_t n);
+/*
+ * A split's compile begins: how many times it began before and its process ended in it, noted in the file `path` with one more (which goes as the compile ends). One that
+ * ends every process it is compiled in is left out after two, and the splits after it are compiled.
+ */
+u32 mg_aot_split_begins(const char *path, u64 dex, const char *name);
 
 /* How heavy the app's compile is: as the app's DEX and profile say (full), quickened only (light), or none any more. */
 typedef enum { MG_AOT_FULL, MG_AOT_LIGHT, MG_AOT_NONE } mg_aot_level;
@@ -134,6 +147,11 @@ bool mg_aot_same_dex(const char *was, size_t n, const char *stamp, bool splits);
  * text `was` (`n` bytes) is what `stamp` says, where the splits' words alone are others; 0 where more is, or nothing.
  */
 size_t mg_aot_same_but_splits(const char *was, size_t n, const char *stamp);
+/*
+ * Light code (MG_AOT_LIGHT: quickened alone), whole, of the very things `stamp` is of -- the DEX files, the splits, the libraries, the framework --, which a shell may have made before the whole: it is there in
+ * half the time, and the verifier's finds in it are the whole compile's too. How much of the stamp file's text `was` (`n` bytes) says of what it is; 0 where it is no such code.
+ */
+size_t mg_aot_stamp_light(const char *was, size_t n, const char *stamp);
 /* The id of the framework that a file of notes is of, or a file of facts; 0 where the file is neither. */
 u64 mg_aot_framework_of(const char *path);
 /* Where the facts of the framework `id` are for every app, in `aot`. */

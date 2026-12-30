@@ -16,6 +16,10 @@
 //     Android grants them, unless the shell says the group is denied for good -- the user's Don't allow in the app's App
 //     Permissions, as Android's settings revoke an old app's permission (or Windows' own no). Windows still asks for the
 //     camera, the microphone and the location the first time they are used;
+//   - one the manifest does not name but that comes with another it names (megler.ImpliedPermissions), as if it named it: with
+//     its group, or, for the photos, videos and music of an app that asks for the storage, with the storage. Bluetooth's of
+//     Android 12 come with BLUETOOTH, which is granted with the install, and so do they; and to show notifications an app for
+//     Android 12 and older has as long as they are shown at all;
 //   - any other dangerous one: its group's (Android 14's groups, GROUPS below), as the shell keeps it
 //     (megler_system_host.permission): granted; denied, and may be asked again (shouldShowRequestPermissionRationale is true
 //     then); denied for good (Windows' own setting, a second no, as Android 11 and later take it, or the user's Don't allow
@@ -77,6 +81,9 @@ public final class Permissions {
         group("activity_recognition", "ACTIVITY_RECOGNITION");
     }
 
+    /** Every dangerous permission of Android 14's. */
+    static java.util.Set<String> dangerous() { return GROUPS.keySet(); }
+
     /** Whether `group` (in small letters, as groupOf says it) is one of Android's groups of dangerous permissions. */
     public static boolean isGroup(String group) { return group != null && GROUPS.containsValue(group); }
 
@@ -84,6 +91,8 @@ public final class Permissions {
      *  with the storage where the app asks for that (an app of Android 10 to 12), as it did there. */
     public static String groupOf(String permission) {
         if ("android.permission.ACCESS_MEDIA_LOCATION".equals(permission) && asks("android.permission.READ_EXTERNAL_STORAGE")) return "storage";
+        // (those of an app for Android 12 and older that asks for the storage: granted and taken away with it)
+        if (permission != null && permission.startsWith("android.permission.READ_MEDIA_") && implied(permission) && Manifest.targetSdk < 33) return "storage";
         return permission == null ? null : GROUPS.get(permission);
     }
 
@@ -91,6 +100,12 @@ public final class Permissions {
     public static boolean asks(String permission) {
         Manifest.read();
         return permission != null && Manifest.permissions.contains(permission);
+    }
+
+    /** Whether the app has the permission by another its manifest asks for, and does not name it itself (megler.ImpliedPermissions). */
+    static boolean implied(String permission) {
+        Manifest.read();
+        return Manifest.implied.contains(permission);
     }
 
     /** Whether the app's dangerous permissions come with its install: an app of before Android 6, and Google's own packages. */
@@ -136,10 +151,26 @@ public final class Permissions {
         if (!asks(permission)) return DENIED;
         String g = groupOf(permission);
         if (g == null) return GRANTED;
+        if (implied(permission) && "notifications".equals(g)) return notifications() ? GRANTED : DENIED;
         // Granted with the install, unless the user took it away (Android's settings revoke an old app's permission so).
-        if (grantedWithInstall()) return state(g) == REFUSED_FOR_GOOD ? DENIED : GRANTED;
+        if (grantedWithInstall() || implied(permission) && "nearby_devices".equals(g)) return state(g) == REFUSED_FOR_GOOD ? DENIED : GRANTED;
         return state(g) == ALLOWED ? GRANTED : DENIED;
     }
+
+    /** use()'s third answer: silence, a camera that does not open, and no word of why. */
+    public static final int IGNORED = 1;
+    /**
+     * What an app gets that uses the microphone or the camera (RECORD_AUDIO, CAMERA), whether it asked for the permission first or not, as
+     * Android's audio and camera services see to it: GRANTED; DENIED, an error for the app; IGNORED for one whose permissions came with its
+     * install and whose user has taken this one away, which could not know of a refusal. The code of Google Play services' in the app's process
+     * has them, as their package has on a phone. (What Windows asks the user before a package hears or sees anything comes on top of this.)
+     */
+    public static int use(String permission) {
+        if (check(permission) == GRANTED || MicroG.calledByHosted()) return GRANTED;
+        return grantedWithInstall() ? IGNORED : DENIED;
+    }
+    /** The same of the microphone for native code's recorders (OpenSL ES, core/src/drivers/mg_java.c). */
+    static int useMicrophone() { return use("android.permission.RECORD_AUDIO"); }
 
     /** megler_system_host.permission's name for Google Play services' own use of the location, one answer for every app. */
     public static final String GMS_LOCATION = "gms_location";
@@ -208,7 +239,7 @@ public final class Permissions {
         }
         say(permissions, results, ask);
         if (ask.isEmpty()) {
-            main().post(() -> activity.meglerPermissionsResult(code, permissions, results, fragment, false));
+            answer(activity, () -> activity.meglerPermissionsResult(code, permissions, results, fragment, false));
             return;
         }
         Thread t = new Thread(() -> {
@@ -224,10 +255,27 @@ public final class Permissions {
             // leaves the app as it was, and an app that asks again in onResume does not ask for ever.)
             final boolean answered = changed;
             if (changed) Peers.permissionsChanged(true);
-            main().post(() -> activity.meglerPermissionsResult(code, permissions, results, fragment, answered));
+            answer(activity, () -> activity.meglerPermissionsResult(code, permissions, results, fragment, answered));
         }, "megler-permissions");
         t.setDaemon(true);
         t.start();
+    }
+
+    /*
+     * The answer to the activity, once its window has been laid out. On a phone it comes from the permission dialog, another activity, also where there is nobody to
+     * ask: always after the one that asks -- from its onCreate, as a rule -- has started, resumed and been laid out. At once, on the main thread's next turn, it came
+     * before the pages of a ViewPager were made, which are made as it is measured, and GPS Data ended at each start on the first of none (IndexOutOfBoundsException
+     * out of onRequestPermissionsResult, site report 387). An activity that shows nothing hears it after two seconds.
+     */
+    private static void answer(final Activity activity, final Runnable tell) {
+        final long until = android.os.SystemClock.uptimeMillis() + 2000;
+        main().post(new Runnable() {
+            @Override public void run() {
+                final android.view.View page = activity.getWindow() == null ? null : activity.getWindow().peekDecorView();
+                if (page != null && page.isLaidOut() || activity.isFinishing() || activity.isDestroyed() || android.os.SystemClock.uptimeMillis() >= until) tell.run();
+                else main().postDelayed(this, 10);
+            }
+        });
     }
 
     /** In the log: what was asked for and how it stands; with `ask`, which groups the user is asked about. */

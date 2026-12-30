@@ -152,7 +152,7 @@ public final class PhoneSettings {
     /** AlarmManager.setTime or setTimeZone, which Windows keeps to itself: the user told, nothing changed. */
     public static void clockRefused(String what) {
         android.util.Log.w("Megler", "the phone's " + what + " is Windows' own, which an app may not set: not changed");
-        say(ContextImpl.app(), "Windows keeps the phone's " + what + "; an app can't change it.");
+        say(ContextImpl.app(), Words.here("Windows keeps the phone's " + what + "; an app can't change it."));
     }
 
     private static void say(android.content.Context c, String text) {
@@ -219,8 +219,8 @@ public final class PhoneSettings {
         if (!sAwake) awakeNow();
     }
 
-    /** A window's keep-screen-on changed (megler.ViewRoot): looked at again on the main thread's next turn. */
-    public static void windowsChanged() {
+    /** A window's keep-screen-on changed (megler.ViewRoot), or a wake lock of the screen's (android.os.PowerManager): looked at again on the main thread's next turn. */
+    public static synchronized void windowsChanged() {
         if (sAwakePosted) return;
         sAwakePosted = true;
         post(AWAKE);
@@ -248,7 +248,8 @@ public final class PhoneSettings {
         } catch (RuntimeException e) {
             stay = 0;
         }
-        boolean window = ViewRoot.keepsScreenOn(), charging = stay != 0 && Native.battery()[3] != 0, touched = now - sLastInput < timeout;
+        // (A wake lock of the screen's, too, while the app has a window to be seen.)
+        boolean window = ViewRoot.keepsScreenOn() || android.os.PowerManager.meglerScreenHeld() && AppRunner.top() != null, charging = stay != 0 && Native.battery()[3] != 0, touched = now - sLastInput < timeout;
         boolean awake = window || charging || touched;
         if (awake != sAwake) {
             sAwake = awake;

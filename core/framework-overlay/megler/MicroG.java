@@ -24,7 +24,7 @@ public final class MicroG {
     private final ArrayList<Receiver> receivers = new ArrayList<>();
     private final ArrayList<ProviderInfo> providers = new ArrayList<>();
     /* GmsCore's activities, which an app that hosts it starts here (activity, newActivity). */
-    private ArrayList<Manifest.Component> activities = new ArrayList<>();
+    private ArrayList<Manifest.Component> activities;   // (null: nobody has asked for them yet, theirs)
     private final HashMap<String, ContentProvider> runningProviders = new HashMap<>();
     private final HashMap<String, Running> running = new HashMap<>();
     /* The id of the latest start of each of GmsCore's services here (megler.Services.postStart). */
@@ -49,6 +49,7 @@ public final class MicroG {
         Service service;
         int starts, clients;
         boolean started;
+        long[] took;                    /* what it took to make it (ms): their application, its class, itself; until that was said */
         HashMap<String, IBinder> binders = new HashMap<>();
     }
     private static final class Binding {
@@ -57,11 +58,11 @@ public final class MicroG {
         Binding(Running r, Intent i) { running = r; intent = i; }
     }
     /*
-     * GmsCore read whole -- its resources, and its manifest's 395 services, 80 receivers and 41 providers with their filters, 1
-     * MB of binary XML -- the first time something of it is used here: 2.7 to 3.8 s of an app's start on a Lumia 650. Every
-     * app paid that as it started, AIDA64 and Apktool M too, before what is asked of GmsCore without its components
-     * (installed, hosts, activity's first checks, packageInfoBasic, isMicroG) stopped reading it: where it still is, the log
-     * says what asked for it first.
+     * GmsCore's manifest read whole -- 395 services, 80 receivers and 41 providers with their filters, 1 MB of binary XML -- the
+     * first time something of it is used here; its activities and its resources when one of those is asked for (Theirs). With all of
+     * them it was 2.7 to 3.8 s of an app's start on a Lumia 650. Every app paid that as it started, AIDA64 and Apktool M too, before
+     * what is asked of GmsCore without its components (installed, hosts, activity's first checks, packageInfoBasic, isMicroG)
+     * stopped reading it: where it still is, the log says what asked for it first.
      */
     private static synchronized MicroG get() {
         if (GooglePackages.GMS.equals(Native.packageName())) return null;
@@ -106,7 +107,7 @@ public final class MicroG {
         MicroG g = get();
         if (g == null) return null;
         java.util.ArrayList<Manifest.Component> on = new java.util.ArrayList<>();
-        for (Manifest.Component c : g.activities) if (enabled(c)) on.add(c);
+        for (Manifest.Component c : g.activities()) if (enabled(c)) on.add(c);
         return Manifest.resolveIn(on, i);
     }
     /* Whether one of GmsCore's components is enabled: as GmsCore set it while it ran (PackageManager.setComponentEnabledSetting,
@@ -120,7 +121,7 @@ public final class MicroG {
     }
     /** Whether a component is one of GmsCore's activities (activity), which run in its scope here: asked of every activity an
         app starts, and none is until GmsCore was read for one (activity), so it is not read for the answer. */
-    public static boolean hosts(Manifest.Component c) { MicroG g = loaded(); return g != null && c != null && g.activities.contains(c); }
+    public static boolean hosts(Manifest.Component c) { MicroG g = loaded(); return g != null && c != null && g.activities != null && g.activities().contains(c); }
     /** An activity of GmsCore's, made in its class scope, its Application made first as for anything of GmsCore's that runs here. */
     public static Activity newActivity(String cls) throws Exception {
         MicroG g = get();
@@ -302,7 +303,7 @@ public final class MicroG {
         if (!theirs) return null;
         asked("provider", authority, !calledByHosted());
         if (remote()) return Ipc.provider(GooglePackages.GMS, authority, own(from));
-        g.attachOnMain();
+        g.attachFirst();
         synchronized (g.runningProviders) {
             for (ProviderInfo info : g.providers) {
                 if (!info.exported || info.authority == null || !Arrays.asList(info.authority.split(";")).contains(authority)) continue;
@@ -351,6 +352,41 @@ public final class MicroG {
         android.util.Log.i("MicroG", "Google Play services' splits, whose resources and files join their base's: " + names
             + " (" + assets.getApkPaths().length + " APKs)");
     }
+    /*
+     * What an app asks of them as it starts is what their package is and which providers and services it has. Their resources and their activities are read when the first of them is asked for: the
+     * table looked through and cut took 70 ms of Play Store's main thread on the BlackBerry Leap, the manifest read a second time, for a thousand activities, 60.
+     */
+    private static final class Theirs {
+        final AssetManager assets;
+        private volatile Resources made;
+        Theirs(AssetManager assets) { this.assets = assets; }
+        Theirs(Resources made) { assets = made.getAssets(); this.made = made; }
+        Resources get() {
+            Resources r = made;
+            if (r == null) synchronized (this) { if ((r = made) == null) made = r = new Resources(assets); }
+            return r;
+        }
+    }
+    private final Theirs resources;
+    private synchronized ArrayList<Manifest.Component> activities() {
+        if (activities == null) try {
+            ArrayList<Manifest.Component> read = Manifest.activitiesIn(manifest(resources.assets), APK, GooglePackages.GMS);
+            // An activity of theirs that names no theme, of an application that names none (Google's own names none), has the
+            // platform's default for their target, as Android gives it (Theme.DeviceDefault.Light.DarkActionBar). Activity's own
+            // default is the app's theme, a style of the app's package, under whose number theirs has something else or nothing.
+            for (Manifest.Component c : read) if (c.theme == 0) c.theme = IR.style.Theme_DeviceDefault_Light_DarkActionBar;
+            activities = read;
+        } catch (java.io.IOException e) { throw new IllegalStateException("Google Play services' manifest", e); }
+        return activities;
+    }
+    private static byte[] manifest(AssetManager assets) throws java.io.IOException {
+        try (java.io.InputStream in = assets.openNonAsset("AndroidManifest.xml")) {
+            byte[] all = new byte[in.available()];   // (a file of the APK, inflated whole)
+            int n = 0, r;
+            while (n < all.length && (r = in.read(all, n, all.length - n)) > 0) n += r;
+            return all;
+        }
+    }
     private MicroG() throws Exception {
         // With their splits, where they came in several APKs (Native.gmsSplitPaths): Play Store installs Google's own as a base
         // and splits of the phone's density and languages, and a resource whose every value is a density's is in the
@@ -358,19 +394,14 @@ public final class MicroG {
         // Account" ended Play Store on Resources$NotFoundException (0.1.0.685).
         String[] splits = Native.gmsSplitPaths();
         AssetManager assets = AssetManager.meglerForPackage(APK, GooglePackages.GMS, splits);
-        Resources resources = new Resources(assets);
+        resources = new Theirs(assets);
         if (splits != null && splits.length > 0) saySplits(assets, splits);
-        byte[] manifest;
-        try (java.io.InputStream in = assets.openNonAsset("AndroidManifest.xml"); java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
-            byte[] buf = new byte[8192]; int n;
-            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-            manifest = out.toByteArray();
-        }
+        byte[] manifest = manifest(assets);
         ApplicationInfo a = newApplicationInfo();
         info.applicationInfo = a;
         XmlBlock.Parser p = new XmlBlock(manifest, APK).newParser();
         Entry current = null; Receiver receiver = null; IntentFilter filter = null; boolean inApp = false;
-        ArrayList<String> permissions = new ArrayList<>();
+        java.util.LinkedHashSet<String> permissions = new java.util.LinkedHashSet<>();
         int event;
         while ((event = p.next()) != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
             String tag = p.getName();
@@ -393,7 +424,7 @@ public final class MicroG {
             } else if (!inApp && ("uses-permission".equals(tag) || "uses-permission-sdk-23".equals(tag) || "uses-permission-sdk-m".equals(tag))) {
                 String name = p.getAttributeValue(NS, "name");
                 int max = p.getAttributeIntValue(NS, "maxSdkVersion", 0);
-                if (name != null && (max <= 0 || max >= Build.VERSION.SDK_INT) && !permissions.contains(name)) permissions.add(name);
+                if (name != null && (max <= 0 || max >= Build.VERSION.SDK_INT)) permissions.add(name);
             } else if ("application".equals(tag)) {
                 inApp = true; a.className = full(p.getAttributeValue(NS, "name"));
                 a.enabled = p.getAttributeBooleanValue(NS, "enabled", true);
@@ -447,11 +478,6 @@ public final class MicroG {
         // The existing Google compatibility identity is also used for the separately installed replacement.
         info.signatures = new Signature[] {GooglePackages.signature()};
         info.signingInfo = new SigningInfo(info.signatures);
-        activities = Manifest.activitiesIn(manifest, APK, GooglePackages.GMS);
-        // An activity of theirs that names no theme, of an application that names none (Google's own names none), has the
-        // platform's default for their target, as Android gives it (Theme.DeviceDefault.Light.DarkActionBar). Activity's own
-        // default is the app's theme, a style of the app's package, under whose number theirs has something else or nothing.
-        for (Manifest.Component c : activities) if (c.theme == 0) c.theme = IR.style.Theme_DeviceDefault_Light_DarkActionBar;
         /*
          * Google's own Play services run in this process, and their application is told so: its process name is the one
          * Application.getProcessName gives their code here, this process's. They take the process whose name is their
@@ -632,8 +658,8 @@ public final class MicroG {
     /**
      * A binding the system makes and keeps, as Android's location manager keeps Google Play services' geocode provider bound
      * (its GeocoderProxy): the binder of their service whose filter takes the intent, exported or not, made and bound on the
-     * main thread -- at once when this is the main thread, else waited for, `timeoutMs` at most -- and the same binder again
-     * after. Null where Google Play services are not here, none of their services takes it, or it failed. Nothing of theirs
+     * main thread -- at once when this is the main thread, else waited for, `timeoutMs` at most (on a thread of theirs where
+     * the main one stands in a wait itself: megler.Later) -- and the same binder again after. Null where Google Play services are not here, none of their services takes it, or it failed. Nothing of theirs
      * is read for an intent of another package.
      */
     public static IBinder bindAsSystemNow(Intent intent, long timeoutMs) {
@@ -647,19 +673,21 @@ public final class MicroG {
         }
         final Intent copy = new Intent(intent);
         java.util.concurrent.Callable<IBinder> bind = () -> {
-            Running r = g.create(e);
-            String key = bindKey(copy);
-            if (!r.binders.containsKey(key)) {
-                r.binders.put(key, r.service.onBind(copy));
-                android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key + ", as the system binds it");
+            synchronized (g.making) {
+                Running r = g.create(e);
+                String key = bindKey(copy);
+                if (!r.binders.containsKey(key)) {
+                    r.binders.put(key, r.service.onBind(copy));
+                    android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key + ", as the system binds it");
+                }
+                if (g.systemBindings.add(e.info.name + "\n" + key)) synchronized (g.bindings) { r.clients++; }
+                return r.binders.get(key);
             }
-            if (g.systemBindings.add(e.info.name + "\n" + key)) r.clients++;
-            return r.binders.get(key);
         };
         try {
             if (Looper.myLooper() == Looper.getMainLooper()) return bind.call();
             java.util.concurrent.FutureTask<IBinder> task = new java.util.concurrent.FutureTask<>(bind);
-            onMain(task);
+            Later.answerNow(elsewhere -> { task.run(); return true; });
             return task.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.TimeoutException t) {
             android.util.Log.w("MicroG", "binding " + e.info.name + " as the system binds it: the main thread did not get to it in " + timeoutMs + " ms");
@@ -731,7 +759,10 @@ public final class MicroG {
     }
     private synchronized ClassLoader loader() {
         if (loader == null) try {
-            loader = new ServiceClassLoader(APK);
+            final ServiceClassLoader theirs = new ServiceClassLoader(APK);
+            // (Google's own install their Conscrypt in the process they start in, which is the app's here.)
+            if (!microg()) GmsSecurity.own(theirs);
+            loader = theirs;
         } catch (Exception e) { throw new IllegalStateException("Loading GmsCore", e); }
         return loader;
     }
@@ -747,8 +778,11 @@ public final class MicroG {
     private static final class NotRestartedYet extends IllegalStateException {
         NotRestartedYet(String name) { super(name + " failed as it was made, and is not made again yet"); }
     }
-    /* (running is changed on the main thread and read by stop and stopSelf on any thread: they lock it.) */
-    private Running create(Entry e) throws Exception {
+    /* One of their services is made at a time: on the main thread, or on the one that answers for it while it stands (give). */
+    private final Object making = new Object();
+    /* (running is changed where they are made and read by stop and stopSelf on any thread: they lock it.) */
+    private Running create(Entry e) throws Exception { synchronized (making) { return made(e); } }
+    private Running made(Entry e) throws Exception {
         Running r;
         synchronized (running) { r = running.get(e.info.name); }
         if (r != null) return r;
@@ -756,10 +790,15 @@ public final class MicroG {
             Long at = failedAt.get(e.info.name);
             if (at != null && android.os.SystemClock.uptimeMillis() - at < RESTART_DELAY_MS) throw new NotRestartedYet(e.info.name);
         }
+        final long began = SystemClock.uptimeMillis();
         application();
         try {
-            r = new Running(); r.service = (Service) loader().loadClass(e.info.name).newInstance();
+            final long theirs = SystemClock.uptimeMillis();
+            final Class<?> c = loader().loadClass(e.info.name);
+            final long loaded = SystemClock.uptimeMillis();
+            r = new Running(); r.service = (Service) c.newInstance();
             r.service.meglerAttach(context); r.service.onCreate();
+            r.took = new long[] { theirs - began, loaded - theirs, SystemClock.uptimeMillis() - loaded };
         } catch (Exception | Error t) {
             synchronized (failedAt) { failedAt.put(e.info.name, android.os.SystemClock.uptimeMillis()); }
             throw t;
@@ -801,7 +840,7 @@ public final class MicroG {
         synchronized (attachLock) {
             if (attached != null) return attached;
             if (attaching != null) return attaching;
-            /* (Said before its class is loaded, which takes a while: the main thread's attachOnMain then leaves it to this one.) */
+            /* (Said before its class is loaded, which takes a while: attachFirst, on another thread, then leaves it to this one.) */
             attachingOn = Thread.currentThread();
             try {
                 Application a = info.applicationInfo.className == null ? new Application() :
@@ -817,11 +856,15 @@ public final class MicroG {
             }
         }
     }
-    /* What attachOnMain's waiters wait on: notified as an attaching ends, whichever thread and whatever made it. */
+    /* What attachFirst's waiters wait on: notified as an attaching ends, whichever thread and whatever made it. */
     private final Object attachEnded = new Object();
-    /* The thread that is attaching it, which is not always the main one (attachOnMain); null while none is. */
+    /* The thread that is attaching it, (attachFirst); null while none is. */
     private volatile Thread attachingOn;
     /*
+     * (What follows is of the time when the main thread was asked to attach it. A thread of theirs is asked now, the one that answers bindings (megler.Later): a main thread with nothing to do was one with the user's next
+     * touch to hear, and one with something to do had the asking thread wait a quarter of a second for nothing. So the two waits told of below, of a main thread that stands and of one that is busy, are over at once; and
+     * where their own thread is kept from it, the asking one does it still.)
+     *
      * GmsCore's Application attached before its first provider starts, on the main thread, as Android does it: Play Store asks
      * GmsCore's flags provider (Phenotype) at its start, on a thread of its own, before anything else of GmsCore's runs, and
      * without it every answer was an IllegalStateException. That thread waits for the main thread, though not for long: one the
@@ -866,14 +909,38 @@ public final class MicroG {
      * seconds. On Android the provider answers while the app's main thread is busy, and the binding comes before the check.
      */
     private boolean saidMainWaits, saidAttachedHere;
-    private void attachOnMain() {
+    /*
+     * Whether the main thread waits to enter a monitor that this thread holds. The core knows it of Dalvik's threads (Native.mainWaitsForMe); on ART its own account of a thread's stack says what the thread is blocked on.
+     */
+    private static boolean mainWaitsForMe() {
+        if (!Native.art()) return Native.mainWaitsForMe();
+        Object on = Stuck.mainEnters();
+        return on != null && Thread.holdsLock(on);
+    }
+    /** Whether nothing is left to prepare before Google Play services do something here: their Application is there, or they run elsewhere, or are not here. */
+    static boolean prepared() {
+        final MicroG g = loaded();
+        return g == null || g.created || remote();
+    }
+    /**
+     * Their Application attached and created on this thread (megler.Later: one of theirs, before anything of theirs comes onto the main thread); where another is attaching it, that is waited for. microG's, which is little, is only
+     * attached here. What fails is done again on the main thread as it is needed.
+     */
+    static void prepare() {
+        final MicroG g = loaded();
+        if (g == null || g.created) return;
+        final long began = SystemClock.uptimeMillis();
+        try { if (g.microg()) g.attached(); else g.application(); } catch (Throwable t) { android.util.Log.e("MicroG", "Preparing GmsCore's Application failed", t); }
+        android.util.Log.i("MicroG", "their application made ready before the main thread needs it, in " + (SystemClock.uptimeMillis() - began) + " ms");
+    }
+    private void attachFirst() {
         if (attached != null || attachingOn == Thread.currentThread()) return;
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        if (Looper.myLooper() == Looper.getMainLooper() || Later.isTheirs()) {
             try { attached(); } catch (Throwable t) { android.util.Log.e("MicroG", "Attaching GmsCore's Application failed", t); }
             return;
         }
         final boolean[] done = new boolean[1];
-        onMain(() -> {
+        Later.onTheirs(() -> {
             /*
              * (Not when another thread is attaching it by now -- the asking one, which stopped waiting for this: the main
              * thread then waited for that thread's attaching to end, Play Store's for 14 s with its first frame behind it on
@@ -884,7 +951,6 @@ public final class MicroG {
             try { attached(); } catch (Throwable t) { android.util.Log.e("MicroG", "Attaching GmsCore's Application failed", t); }
             finally { synchronized (attachEnded) { done[0] = true; attachEnded.notifyAll(); } }
         });
-        final Object queue = Looper.getMainLooper().getQueue();
         final long asked = SystemClock.uptimeMillis();
         long until = asked + 10000, left;
         String here = null;             /* why their Application is attached on this thread, when it is */
@@ -892,10 +958,10 @@ public final class MicroG {
             while (attached == null && !done[0]) {
                 long now = SystemClock.uptimeMillis();
                 if ((left = until - now) <= 0) {
-                    here = "the main thread has not attached their Application in ten seconds";
+                    here = "it was not attached in ten seconds";
                     break;
                 }
-                if (Native.mainWaitsForMe()) {
+                if (mainWaitsForMe()) {
                     if (!saidMainWaits) {
                         saidMainWaits = true;
                         android.util.Log.i("MicroG", "Google Play services' provider is asked by a thread (" + Thread.currentThread().getName()
@@ -903,10 +969,9 @@ public final class MicroG {
                     }
                     break;
                 }
-                // (One attaching it already, the main thread or another, is waited for: it is attached once.)
+                // (One attaching it already, whichever, is waited for: it is attached once.)
                 if (attachingOn == null && now - asked >= 250) {
-                    here = Native.mainStands(queue) != 0 ? "the main thread stands in a wait outside its message queue"
-                                                         : "the main thread, busy with the app's own work, has not begun attaching it in a quarter of a second";
+                    here = "the thread of theirs has not begun attaching it in a quarter of a second";
                     break;
                 }
                 try { attachEnded.wait(Math.min(left, 50)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
@@ -916,21 +981,29 @@ public final class MicroG {
         /* (Outside attachEnded's monitor: attached() takes attachLock and then that one.) */
         if (!saidAttachedHere) {
             saidAttachedHere = true;
-            android.util.Log.i("MicroG", "Google Play services' provider is asked by a thread (" + Thread.currentThread().getName() + ") and " + here
-                + ": their Application is attached on the asking thread");
+            android.util.Log.i("MicroG", "Google Play services' provider is asked by a thread (" + Thread.currentThread().getName() + "), and their Application is not there: " + here
+                + ": attached on the asking thread");
         }
         try { attached(); } catch (Throwable t) { android.util.Log.e("MicroG", "Attaching GmsCore's Application failed", t); }
     }
-    /** microG's Application, made and created once, on the first thing of microG's that runs here. */
+    /** microG's Application, made and created once, on the first thing of microG's that runs here: on the main thread, or before that on a thread of theirs (prepare), which the main one then waits for. */
+    private volatile boolean created;
     private Application application() throws Exception {
-        if (application == null) {
+        if (created) return application;
+        synchronized (making) {
+            if (created) return application;
+            final long began = SystemClock.uptimeMillis();
             Application a = attached();
+            final long there = SystemClock.uptimeMillis();
             a.onCreate(); application = a;
+            android.util.Log.i("MicroG", "their application created on " + Thread.currentThread().getName() + ": waited for or attached in " + (there - began) + " ms, created in "
+                + (SystemClock.uptimeMillis() - there));
             // (Over the app's own process's, which GmsCore's Application has set, whichever process of the app's asked first.)
             Processes.defaultHandler(0, new ServiceCrashes(Processes.defaultHandler(0)));
+            created = true;
             boot();
+            return application;
         }
-        return application;
     }
 
     /**
@@ -989,7 +1062,7 @@ public final class MicroG {
             else for (IntentFilter f : r.filters) if (f.hasAction(intent.getAction()) && f.matchCategories(intent.getCategories()) == null) takes = true;
             if (!takes) continue;
             final Intent copy = new Intent(intent);
-            new Handler(Looper.getMainLooper()).post(() -> {
+            Later.onMain(() -> {
                 try {
                     BroadcastReceiver b = (BroadcastReceiver) loader().loadClass(r.info.name).newInstance();
                     b.onReceive(application(), copy);
@@ -1217,28 +1290,49 @@ public final class MicroG {
             if (g.bindings.containsKey(conn)) return true;
             g.bindings.put(conn, pending);
         }
-        new Handler(Looper.getMainLooper()).post(() -> {
-            synchronized (g.bindings) { if (g.bindings.get(conn) != pending) return; }
-            ComponentName name = new ComponentName(GooglePackages.GMS, e.info.name);
-            try {
-                Running r = g.create(e);
-                String key = bindKey(copy);
-                if (!r.binders.containsKey(key)) {
-                    r.binders.put(key, r.service.onBind(copy));
-                    android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key);
+        Later.answer(elsewhere -> g.give(e, copy, conn, pending, elsewhere));
+        return true;
+    }
+    /*
+     * A binding made and its asker told: on the main thread or, `elsewhere`, on a thread of theirs while the main one stands in a wait (megler.Later). False there: it was not told, for it went wrong -- a connection that
+     * looks which thread it is told on (the measurement library's, "must be called on the main thread"), a service that will not be made there --, and the main thread is to do what is left of it.
+     */
+    private boolean give(Entry e, Intent intent, ServiceConnection conn, Binding pending, boolean elsewhere) {
+        final ComponentName name = new ComponentName(GooglePackages.GMS, e.info.name);
+        final String key = bindKey(intent);
+        synchronized (bindings) { if (bindings.get(conn) != pending) return true; }
+        try {
+            final IBinder binder;
+            synchronized (making) {
+                if (pending.running == null) {
+                    final long began = SystemClock.uptimeMillis();
+                    Running r = create(e);
+                    if (!r.binders.containsKey(key)) {
+                        final long made = SystemClock.uptimeMillis();
+                        r.binders.put(key, r.service.onBind(intent));
+                        final long bound = SystemClock.uptimeMillis();
+                        android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key + (bound - began < 20 ? "" : ", in " + (bound - began) + " ms on " + Thread.currentThread().getName()
+                            + (r.took == null ? "" : " (their application " + r.took[0] + ", its class " + r.took[1] + ", made " + r.took[2] + ", bound " + (bound - made) + ")")));
+                        r.took = null;
+                    }
+                    synchronized (bindings) {
+                        if (bindings.get(conn) != pending) { destroyIfUnused(r); return true; }
+                        r.clients++; pending.running = r;
+                    }
                 }
-                IBinder binder = r.binders.get(key);
-                synchronized (g.bindings) {
-                    if (g.bindings.get(conn) != pending) { g.destroyIfUnused(r); return; }
-                    r.clients++; pending.running = r;
-                }
-                if (binder == null) conn.onNullBinding(name); else conn.onServiceConnected(name, binder);
-            } catch (Throwable t) {
-                if (!(t instanceof NotRestartedYet)) android.util.Log.e("MicroG", "Binding " + e.info.name + " failed", t);
-                synchronized (g.bindings) { if (g.bindings.get(conn) != pending) return; }
-                conn.onNullBinding(name);
+                binder = pending.running.binders.get(key);
             }
-        });
+            if (binder == null) conn.onNullBinding(name); else conn.onServiceConnected(name, binder);
+        } catch (Throwable t) {
+            if (elsewhere) {
+                if (!(t instanceof NotRestartedYet)) synchronized (failedAt) { failedAt.remove(e.info.name); }
+                android.util.Log.i("MicroG", "Binding " + e.info.name + " on another thread than the main one: " + t + "; it is done there after all");
+                return false;
+            }
+            if (!(t instanceof NotRestartedYet)) android.util.Log.e("MicroG", "Binding " + e.info.name + " failed", t);
+            synchronized (bindings) { if (bindings.get(conn) != pending) return true; }
+            conn.onNullBinding(name);
+        }
         return true;
     }
     /*
@@ -1274,11 +1368,17 @@ public final class MicroG {
         Binding b;
         synchronized (g.bindings) { b = g.bindings.remove(conn); }
         if (b == null) return false;
+        // (Under `making`, as a stop below: an answer may be given on a thread of theirs meanwhile (give, `elsewhere`), which finds the service there and is not yet counted among its clients. The last one's
+        // going ended it then, and the new client had a dead service's binder.)
         new Handler(Looper.getMainLooper()).post(() -> {
-            if (b.running == null) return;
-            if (--b.running.clients == 0) {
-                b.running.service.onUnbind(b.intent); b.running.binders.clear();
-                g.destroyIfUnused(b.running);
+            synchronized (g.making) {
+                if (b.running == null) return;
+                final boolean last;
+                synchronized (g.bindings) { last = --b.running.clients == 0; }
+                if (last) {
+                    b.running.service.onUnbind(b.intent); b.running.binders.clear();
+                    g.destroyIfUnused(b.running);
+                }
             }
         });
         return true;
@@ -1320,7 +1420,7 @@ public final class MicroG {
             return new ComponentName(GooglePackages.GMS, e.info.name);
         }
         Intent copy = new Intent(intent);
-        Services.postStart(g.startIds, e.info.name, id -> {
+        Services.postStart(g.startIds, e.info.name, Later::onMain, id -> {
             try { Running r = g.create(e); r.started = true; r.starts++; r.service.onStartCommand(copy, 0, id); }
             catch (Throwable t) { if (!(t instanceof NotRestartedYet)) android.util.Log.e("MicroG", "Starting " + e.info.name + " failed", t); }
         });
@@ -1337,10 +1437,12 @@ public final class MicroG {
         if (e == null) return false;
         if (remote()) { Ipc.stop(GooglePackages.GMS, theirs(intent)); return true; }
         synchronized (g.running) { if (g.running.get(e.info.name) == null) return false; }
-        onMain(() -> {
-            Running r;
-            synchronized (g.running) { r = g.running.get(e.info.name); }
-            if (r != null) { r.started = false; g.destroyIfUnused(r); }
+        Later.onMain(() -> {
+            synchronized (g.making) {
+                Running r;
+                synchronized (g.running) { r = g.running.get(e.info.name); }
+                if (r != null) { r.started = false; g.destroyIfUnused(r); }
+            }
         });
         return true;
     }
@@ -1352,9 +1454,11 @@ public final class MicroG {
         if (found == null) return -1;
         final Running r = found;
         return Services.postStop(g.startIds, name, id, () -> {
-            boolean still;
-            synchronized (g.running) { still = g.running.containsValue(r); }
-            if (still) { r.started = false; g.destroyIfUnused(r); }
+            synchronized (g.making) {
+                boolean still;
+                synchronized (g.running) { still = g.running.containsValue(r); }
+                if (still) { r.started = false; g.destroyIfUnused(r); }
+            }
         }) ? 1 : 0;
     }
     /** The attribution tag of Google Play services' package context where none was asked for, given only where the user lets
@@ -1382,11 +1486,11 @@ public final class MicroG {
     private final HashMap<String, SharedPreferences> prefs = new HashMap<>(), devicePrefs = new HashMap<>();
     private volatile File credentialData, deviceData;
     private final class PackageContext extends ContextWrapper {
-        private final Resources resources;
+        private final Theirs resources;
         private final boolean deviceProtected;
         final boolean isLent;   /* the app's code has it (MicroG.lent) */
-        PackageContext(Resources r) { this(r, false, false); }
-        private PackageContext(Resources r, boolean deviceProtected, boolean isLent) {
+        PackageContext(Theirs r) { this(r, false, false); }
+        private PackageContext(Theirs r, boolean deviceProtected, boolean isLent) {
             super(ContextImpl.app());
             resources = r;
             this.deviceProtected = deviceProtected;
@@ -1411,9 +1515,10 @@ public final class MicroG {
          * there, its drawables and strings under their numbers, or none.
          */
         @Override public Context createConfigurationContext(Configuration c) {
-            Configuration config = new Configuration(resources.getConfiguration());
+            Resources r = resources.get();
+            Configuration config = new Configuration(r.getConfiguration());
             if (c != null) config.updateFrom(c);
-            return new PackageContext(new Resources(resources.getAssets(), resources.getDisplayMetrics(), config), deviceProtected, isLent);
+            return new PackageContext(new Theirs(new Resources(r.getAssets(), r.getDisplayMetrics(), config)), deviceProtected, isLent);
         }
         /*
          * A theme of their own, as Android's ContextImpl has: of their resources, the platform's default for their target
@@ -1428,7 +1533,7 @@ public final class MicroG {
         @Override public synchronized int getThemeResId() { return themeId; }
         @Override public synchronized Resources.Theme getTheme() {
             if (theme == null) {
-                theme = resources.newTheme();
+                theme = resources.get().newTheme();
                 theme.applyStyle(themeId != 0 ? themeId : IR.style.Theme_DeviceDefault_Light_DarkActionBar, true);
             }
             return theme;
@@ -1473,8 +1578,8 @@ public final class MicroG {
             if (isLent) return this;   // (their Application is theirs: none of it is in the app's process on a phone)
             Application a = application != null ? application : attached; return a == null ? this : a;
         }
-        @Override public Resources getResources() { return resources; }
-        @Override public AssetManager getAssets() { return resources.getAssets(); }
+        @Override public Resources getResources() { return resources.get(); }
+        @Override public AssetManager getAssets() { return resources.assets; }
         /* (Its folder is looked for once, not at every question of one in it.) */
         @Override public File getDataDir() {
             File data = deviceProtected ? deviceData : credentialData;
@@ -1487,7 +1592,7 @@ public final class MicroG {
             return data;
         }
         private File dir(String name) { File f = new File(getDataDir(), name); f.mkdirs(); return f; }
-        @Override public File getDatabasePath(String name) { return name.startsWith("/") ? new File(name) : new File(dir("databases"), name); }
+        @Override public File getDatabasePath(String name) { return name.startsWith("/") ? Context.meglerDatabaseAt(name) : new File(dir("databases"), name); }
         @Override public boolean isDeviceProtectedStorage() { return deviceProtected; }
         @Override public boolean isCredentialProtectedStorage() { return !deviceProtected; }
         @Override public Context createDeviceProtectedStorageContext() { return deviceProtected ? this : new PackageContext(resources, true, isLent); }

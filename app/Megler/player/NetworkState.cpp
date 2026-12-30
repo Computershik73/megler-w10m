@@ -8,7 +8,10 @@
 #include <winrt/Windows.Networking.Connectivity.h>
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
+#include <system_error>
+#include <thread>
 
 namespace megler::app::networkState {
 namespace {
@@ -36,6 +39,44 @@ Profile profileOf(const ConnectionProfile& p) {
         // (Its cost not said: unknown, which is metered for a cellular network alone.)
     }
     return out;
+}
+
+/// The profiles Windows has connected, for the log: each one's interface by its number at IANA (71 Wi-Fi, 243 and 244 cellular, 6 Ethernet, 23 and 131 a VPN's), what
+/// Windows takes it for, how far it reaches and what it costs; the Internet's first. No names.
+std::string connected() {
+    std::string out;
+    const auto one = [&out](const ConnectionProfile& p, const char* which) {
+        const Profile q = profileOf(p);
+        if (!q.present || q.level <= 0) return;
+        unsigned type = 0;
+        try {
+            if (const auto a = p.NetworkAdapter()) type = unsigned(a.IanaInterfaceType());
+        } catch (const winrt::hresult_error&) {
+        }
+        out += format("%s%s type %u%s%s, level %d, cost %d", out.empty() ? "" : "; ", which, type, q.wlan ? " wlan" : "", q.wwan ? " wwan" : "", q.level, q.cost);
+    };
+    try {
+        one(NetworkInformation::GetInternetConnectionProfile(), "the Internet's");
+        for (const ConnectionProfile& p : NetworkInformation::GetConnectionProfiles()) one(p, "one of");
+    } catch (const winrt::hresult_error&) {
+    }
+    return out.empty() ? "none" : out;
+}
+
+/// The line of them, ten seconds later and on a thread of its own: Windows took 0.4 s to answer for three of them on the HP Elite x3, and the app whose start this was
+/// waited for that (what the phone is, player/PhoneState.cpp; 0.1.0.1040).
+void sayConnected() {
+    try {
+        std::thread([] {
+            std::this_thread::sleep_for(std::chrono::seconds(10));
+            try {
+                winrt::init_apartment();
+            } catch (const winrt::hresult_error&) {
+            }
+            shellLog::write("network: the profiles Windows has connected: " + connected());
+        }).detach();
+    } catch (const std::system_error&) {
+    }
 }
 
 /// tell() one at a time: two of Windows' events at once would tell the core in either order.
@@ -114,6 +155,7 @@ void tell() {
     gSaid = said;
     megler_set_network(&n);
     shellLog::write("network: " + said);
+    if (n.access != MEGLER_NETWORK_NONE && n.transport != MEGLER_NETWORK_WIFI) sayConnected();
 }
 
 void watch() {

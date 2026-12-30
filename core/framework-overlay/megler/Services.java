@@ -70,13 +70,39 @@ public final class Services {
     /* The id of the latest start of each of the app's services (postStart). */
     private static final HashMap<String, Integer> sLastStart = new HashMap<>();
     private Services() {}
-    /** The app's services that are running now (main thread). */
-    public static java.util.List<Service> running() { return new java.util.ArrayList<>(sRunning.values()); }
+    /** The app's services that are running now. */
+    public static java.util.List<Service> running() { synchronized (sRunning) { return new java.util.ArrayList<>(sRunning.values()); } }
+    /* When each was made, by its name (under sRunning's lock). */
+    private static final HashMap<String, Long> sSince = new HashMap<>();
+    private static void runs(String name, Service s) { synchronized (sRunning) { sRunning.put(name, s); sSince.put(name, android.os.SystemClock.elapsedRealtime()); } }
+    /** What the activity manager says of them (ActivityManager.getRunningServices). */
+    public static java.util.List<android.app.ActivityManager.RunningServiceInfo> infos(int max) {
+        final java.util.ArrayList<android.app.ActivityManager.RunningServiceInfo> l = new java.util.ArrayList<>();
+        synchronized (sRunning) {
+            for (java.util.Map.Entry<String, Service> e : sRunning.entrySet()) {
+                if (l.size() >= max) break;
+                final android.app.ActivityManager.RunningServiceInfo i = new android.app.ActivityManager.RunningServiceInfo();
+                i.process = Native.packageName();
+                for (Manifest.Component c : Manifest.services)
+                    if (c.name.equals(e.getKey()) && c.process != null && !c.process.isEmpty()) i.process = c.process.startsWith(":") ? Native.packageName() + c.process : c.process;
+                i.service = new ComponentName(Native.packageName(), e.getKey());
+                i.pid = android.os.Process.myPid();
+                i.uid = android.os.Process.myUid();
+                i.foreground = e.getValue().meglerInForeground();
+                i.started = sStarted.contains(e.getKey());
+                i.flags = (i.started ? android.app.ActivityManager.RunningServiceInfo.FLAG_STARTED : 0) | (i.foreground ? android.app.ActivityManager.RunningServiceInfo.FLAG_FOREGROUND : 0);
+                final Long since = sSince.get(e.getKey());
+                i.activeSince = i.lastActivityTime = since == null ? 0 : since;
+                l.add(i);
+            }
+        }
+        return l;
+    }
     /** What the app's services make its process to the system while no window of the app's is seen (megler.Importance). */
     static int importance() {
         synchronized (sRunning) {
             for (Service s : sRunning.values()) if (s.meglerInForeground()) return RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE;
-            return sStarted.isEmpty() ? RunningAppProcessInfo.IMPORTANCE_CACHED : RunningAppProcessInfo.IMPORTANCE_SERVICE;
+            return sStarted.isEmpty() && sEnding == 0 ? RunningAppProcessInfo.IMPORTANCE_CACHED : RunningAppProcessInfo.IMPORTANCE_SERVICE;
         }
     }
     /** One was started or stopped, or went into the foreground or out of it. */
@@ -99,7 +125,7 @@ public final class Services {
                 try (Processes.InScope in = new Processes.InScope(process.classLoader())) {
                     s = (Service) process.classLoader().loadClass(c.name).getDeclaredConstructor().newInstance();
                     s.meglerAttach(process.application());
-                    synchronized (sRunning) { sRunning.put(c.name, s); }
+                    runs(c.name, s);
                     s.onCreate();
                 }
                 waited(s, c.name);
@@ -110,7 +136,7 @@ public final class Services {
                 s = AppRunner.componentFactory().instantiateService(Splits.loaderOf(c), c.name, null);
                 s.meglerAttach(Splits.contextOf(AppRunner.application() != null ? AppRunner.application() : ContextImpl.app(), c));
             }
-            synchronized (sRunning) { sRunning.put(c.name, s); }
+            runs(c.name, s);
             s.onCreate();
             waited(s, c.name);
         }
@@ -152,12 +178,14 @@ public final class Services {
      * setup twenty times over, with threads of its own each time, until its memory ran out. The ids go on from one instance
      * of the service to the next.
      */
-    static void postStart(HashMap<String, Integer> last, String name, java.util.function.IntConsumer start) {
+    static void postStart(HashMap<String, Integer> last, String name, java.util.function.IntConsumer start) { postStart(last, name, MicroG::onMain, start); }
+    /** The same, posted by `onto`: a service of Google Play services' in an app's process waits for the app's first frame (megler.Later). */
+    static void postStart(HashMap<String, Integer> last, String name, java.util.function.Consumer<Runnable> onto, java.util.function.IntConsumer start) {
         synchronized (last) {
             Integer was = last.get(name);
             int id = was == null ? 1 : was + 1;
             last.put(name, id);
-            MicroG.onMain(() -> start.accept(id));
+            onto.accept(() -> start.accept(id));
         }
     }
     /** Posts the stop when the id is the latest start's, or with none (-1); false when a later start keeps the service. */
@@ -175,33 +203,44 @@ public final class Services {
         Manifest.Component c = find(i);
         if (c == null) return HostedApps.stop(i);
         if (!sRunning.containsKey(c.name)) return false;
-        MicroG.onMain(() -> { synchronized (sRunning) { sStarted.remove(c.name); } changed(); destroyIfUnused(c.name); });
+        MicroG.onMain(() -> { if (!destroyIfUnused(c.name, true)) changed(); });
         return true;
     }
     /*
      * The service of that name destroyed when it is neither started nor bound, as Android's activity manager decides it (main
      * thread). Fennec's Gecko child service calls stopSelf in its own onBind, to go as soon as the browser lets go of it:
      * destroyed at once, it ended its process (System.exit in onDestroy) right after the browser had bound it (issue #32).
-     * What it is still bound for is unbound first, and the clients that did not keep it are told.
+     * What it is still bound for is unbound first, and the clients that did not keep it are told. `stopped`: it is no longer
+     * started from now on. From the same moment it is none of the services running (infos), and it keeps the process as
+     * important as a started one until its onDestroy is over, as Android counts a service that is at work. Whether it was.
      */
-    private static void destroyIfUnused(String name) {
+    private static boolean destroyIfUnused(String name, boolean stopped) {
         Service s;
         HashMap<Intent.FilterComparison, Binding> was;
         synchronized (sRunning) {
-            if (sStarted.contains(name) || !sRunning.containsKey(name)) return;
+            if (stopped) sStarted.remove(name);
+            if (sStarted.contains(name) || !sRunning.containsKey(name)) return false;
             was = sBindings.get(name);
-            if (was != null) for (Binding b : was.values()) for (Client k : b.clients) if (k.creates) return;
+            if (was != null) for (Binding b : was.values()) for (Client k : b.clients) if (k.creates) return false;
             s = sRunning.remove(name);
             sBindings.remove(name);
+            sEnding++;
         }
-        if (was != null) {
-            for (Binding b : was.values()) for (Client k : new java.util.ArrayList<>(b.clients)) if (drop(k)) disconnected(k, name, true);
-            for (Binding b : was.values()) if (b.bound) unbound(s, b);
+        try {
+            if (was != null) {
+                for (Binding b : was.values()) for (Client k : new java.util.ArrayList<>(b.clients)) if (drop(k)) disconnected(k, name, true);
+                for (Binding b : was.values()) if (b.bound) unbound(s, b);
+            }
+            s.onDestroy();
+            s.meglerEnded();
+        } finally {
+            synchronized (sRunning) { sEnding--; }
         }
-        s.onDestroy();
-        s.meglerEnded();
         changed();
+        return true;
     }
+    /* How many are being destroyed (destroyIfUnused), under sRunning's lock. */
+    private static int sEnding;
     /** Service.stopSelfResult: true when the service stops, false when a later start keeps it or it is not running. */
     public static boolean stopSelf(Service s, int id) {
         // (Another app's service hosted here is asked first: MicroG.stopSelf reads Google Play services to answer.)
@@ -214,8 +253,8 @@ public final class Services {
         final String name = k;
         return postStop(sLastStart, name, id, () -> {
             boolean still;
-            synchronized (sRunning) { still = sRunning.get(name) == s; if (still) sStarted.remove(name); }
-            if (still) { changed(); destroyIfUnused(name); }
+            synchronized (sRunning) { still = sRunning.get(name) == s; }
+            if (still && !destroyIfUnused(name, true)) changed();
         });
     }
     public static boolean bind(Context from, Intent i, ServiceConnection conn) { return bind(from, i, conn, Context.BIND_AUTO_CREATE); }
@@ -394,7 +433,7 @@ public final class Services {
             s = b.bound && b.clients.isEmpty() && of != null && of.containsValue(b) ? sRunning.get(b.service) : null;
         }
         if (s != null) unbound(s, b);
-        destroyIfUnused(b.service);
+        destroyIfUnused(b.service, false);
     }
 
     public static void unbind(ServiceConnection conn) {

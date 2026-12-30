@@ -6,4 +6,8 @@
         <item>L2TP/IPSec PSK</item>
         <item>IPSec Xauth PSK</item>
     </string-array>
+    <!-- A font provider's certificates (Base64), one set: no one's. -->
+    <string-array name="no_certificates">
+        <item>AAECAw==</item>
+    </string-array>
 </resources>

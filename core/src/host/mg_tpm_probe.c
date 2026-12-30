@@ -266,11 +266,11 @@ static void scrub(char *s)
             lower += c >= 'a' && c <= 'z';
         }
         if (hex >= 12) {
-            o += (size_t)snprintf(out + o, sizeof(out) - o, "<id left out>");
+            o += mg_put(out + o, sizeof(out) - o, "<id left out>");
             i += hex;
         } else if (b64 >= 16 && digits >= 2 && upper && lower) {
             int pad;
-            o += (size_t)snprintf(out + o, sizeof(out) - o, "<id left out>");
+            o += mg_put(out + o, sizeof(out) - o, "<id left out>");
             i += b64;
             for (pad = 0; pad < 2 && i < n && s[i] == '='; pad++) i++; /* its padding */
         } else {

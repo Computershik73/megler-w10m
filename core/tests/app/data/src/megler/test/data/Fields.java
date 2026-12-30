@@ -12,6 +12,7 @@ import android.text.method.PasswordTransformationMethod;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.inputmethod.EditorInfo;
@@ -76,6 +77,11 @@ final class Fields {
         is(bad, "no password", "1 line 1 no enter", kind(f));
         f.setInputType(InputType.TYPE_CLASS_NUMBER);
         is(bad, "a number", "2 line 1 no enter", kind(f));
+        // Its filters an array of one class, as those of WhatsApp's page of a phone number are: the digits' own filter goes with them (site report #403).
+        f.setFilters(new android.text.InputFilter.LengthFilter[] { new android.text.InputFilter.LengthFilter(4) });
+        f.setText("");
+        f.getText().append("1a2b3456").append("789");
+        is(bad, "a number's filters", "1278 1", f.getText() + " " + f.getFilters().length);
         // What the keyboard is told of it: Enter is a new line in a text of several, whatever else.
         EditorInfo told = new EditorInfo();
         f.setInputType(LINES);
@@ -152,9 +158,14 @@ final class Fields {
     }
     /** The words of an error that are shown now, and whether its icon is. */
     private static String shown(EditText f) throws ReflectiveOperationException {
-        java.lang.reflect.Field p = TextView.class.getDeclaredField("mErrorPopup");
+        f.forceLayout();        /* (its icon is beside the text once it has been measured) */
+        f.measure(View.MeasureSpec.makeMeasureSpec(f.getWidth(), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(f.getHeight(), View.MeasureSpec.EXACTLY));
+        java.lang.reflect.Field e = TextView.class.getDeclaredField("mEditor");
+        e.setAccessible(true);
+        final Object editor = e.get(f);
+        java.lang.reflect.Field p = editor.getClass().getDeclaredField("mErrorPopup");
         p.setAccessible(true);
-        PopupWindow w = (PopupWindow) p.get(f);
+        PopupWindow w = (PopupWindow) p.get(editor);
         return (w != null && w.isShowing() ? String.valueOf(((TextView) w.getContentView()).getText()) : "nothing") + (f.getCompoundDrawables()[2] != null ? " icon" : "");
     }
     private static void error(StringBuilder bad, EditText f, EditText other, InputConnection keyboard) throws ReflectiveOperationException {

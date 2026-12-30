@@ -9,6 +9,7 @@ public class DrawableWrapper extends Drawable implements Drawable.Callback {
     public Drawable getDrawable() { return mDrawable; }
     @Override public void draw(Canvas c) { if (mDrawable != null) mDrawable.draw(c); }
     @Override protected void onBoundsChange(Rect b) { if (mDrawable != null) mDrawable.setBounds(b); }
+    @Override public int getOpacity() { final Drawable d = getDrawable(); return d != null ? d.getOpacity() : PixelFormat.TRANSPARENT; }
     @Override public int getIntrinsicWidth() { return mDrawable == null ? -1 : mDrawable.getIntrinsicWidth(); }
     @Override public int getIntrinsicHeight() { return mDrawable == null ? -1 : mDrawable.getIntrinsicHeight(); }
     @Override public boolean getPadding(Rect p) { return mDrawable != null ? mDrawable.getPadding(p) : super.getPadding(p); }

@@ -36,7 +36,18 @@ public class ColorStateList implements android.os.Parcelable {
     public static ColorStateList createFromXml(Resources r, org.xmlpull.v1.XmlPullParser p) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException { return megler.ResInflate.colorStateList(r, p, null); }
     public static ColorStateList createFromXml(Resources r, org.xmlpull.v1.XmlPullParser p, Resources.Theme t) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException { return megler.ResInflate.colorStateList(r, p, t); }
     public ColorStateList withAlpha(int a) { int[] c = mColors.clone(); for (int i = 0; i < c.length; i++) c[i] = (c[i] & 0xFFFFFF) | (a << 24); return new ColorStateList(mStateSpecs, c); }
-    public ColorStateList withLStar(float l) { return this; }
+    /** These colours of that lightness (L* of CIELAB, 0 to 100; no other changes them), their hues and chromas kept: Material's tones of a colour. */
+    public ColorStateList withLStar(float l) {
+        final int[] c = mColors.clone();
+        for (int i = 0; i < c.length; i++) c[i] = meglerOfLStar(c[i], l);
+        return new ColorStateList(mStateSpecs, c);
+    }
+    /** A colour of that lightness, as Android's modulateColor makes it (an item's android:lStar). */
+    public static int meglerOfLStar(int color, float l) {
+        if (!(l >= 0f && l <= 100f)) return color;
+        final com.android.internal.graphics.cam.Cam cam = com.android.internal.graphics.ColorUtils.colorToCAM(color);
+        return com.android.internal.graphics.ColorUtils.CAMToColor(cam.getHue(), cam.getChroma(), l) & 0xFFFFFF | color & 0xFF000000;
+    }
     public boolean isStateful() { return mStateful; }
     public boolean hasFocusStateSpecified() { return android.util.StateSet.containsAttribute(mStateSpecs, android.R.attr.state_focused); }
     public boolean isOpaque() { for (int c : mColors) if ((c >>> 24) != 0xFF) return false; return true; }
@@ -47,7 +58,10 @@ public class ColorStateList implements android.os.Parcelable {
     public int getDefaultColor() { return mDefaultColor; }
     public int[][] getStates() { return mStateSpecs; }
     public int[] getColors() { return mColors; }
-    public int getChangingConfigurations() { return 0; }
+    private int mChangingConfigurations;
+    /** Megler: what of a configuration the resource it came of differs by (Resources.loadColorStateList). */
+    public void meglerChanges(int configurations) { mChangingConfigurations |= configurations; }
+    public int getChangingConfigurations() { return mChangingConfigurations; }
     public boolean canApplyTheme() { return false; }
     public int describeContents() { return 0; }
     @Override public String toString() { return "ColorStateList{mStateSpecs=" + java.util.Arrays.deepToString(mStateSpecs) + "mColors=" + java.util.Arrays.toString(mColors) + "mDefaultColor=" + mDefaultColor + '}'; }

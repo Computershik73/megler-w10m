@@ -81,6 +81,16 @@ public final class Broadcasts {
     private static final String[] STICKY = { Intent.ACTION_BATTERY_CHANGED, ConnectivityManager.CONNECTIVITY_ACTION, android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION,
                                              android.net.wifi.WifiManager.NETWORK_STATE_CHANGED_ACTION, android.media.AudioManager.ACTION_HEADSET_PLUG };
     private Broadcasts() {}
+    private static final ArrayList<Intent> sKept = new ArrayList<>();
+    private static ArrayList<Intent> kept() { synchronized (sKept) { return new ArrayList<>(sKept); } }
+    /** A sticky broadcast of the app's, the last of each (Intent.filterEquals), for who registers for it later. */
+    public static void keep(Intent i) {
+        final Intent own = new Intent(i);
+        synchronized (sKept) { forget(i); sKept.add(own); }
+    }
+    public static void forget(Intent i) {
+        synchronized (sKept) { for (int k = sKept.size() - 1; k >= 0; k--) if (sKept.get(k).filterEquals(i)) sKept.remove(k); }
+    }
     public static Intent register(Context context, BroadcastReceiver r, IntentFilter f) { return register(context, r, f, null); }
     /** A receiver that hears on the thread of `handler` (the main thread when it is null). */
     public static Intent register(Context context, BroadcastReceiver r, IntentFilter f, Handler handler) {
@@ -97,6 +107,13 @@ public final class Broadcasts {
                            : action.equals(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION) ? wifiState(context)
                            : action.equals(android.media.AudioManager.ACTION_HEADSET_PLUG) ? AudioOutput.headsetPlug() : wifiNetwork();
             /* A sticky broadcast reaches the receiver it was registered with as any broadcast does: later, on its thread, if it is still registered then. Each the filter takes; the first is the value. */
+            if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
+            if (first == null) first = b;
+        }
+        /* And what the app itself sent to stay (sendStickyBroadcast). */
+        if (f != null) for (Intent kept : kept()) {
+            if (f.match(null, kept, false, "Broadcasts") < 0) continue;
+            final Intent b = new Intent(kept);
             if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
             if (first == null) first = b;
         }
@@ -122,15 +139,21 @@ public final class Broadcasts {
     /**
      * The battery has become another: its charge, its status or what it is plugged into. The driver calls this on the main thread when the
      * core's has (mg_java.c, battery_news), and here are Android's broadcasts for it, in Android's order: ACTION_POWER_CONNECTED or
-     * ACTION_POWER_DISCONNECTED when the phone went on a charger or off it (power 1 or 2; 0 for neither), then ACTION_BATTERY_CHANGED --
-     * that one, as on Android, only to receivers registered while the app runs, never to one named in the manifest.
+     * ACTION_POWER_DISCONNECTED when the phone went on a charger or off it (power's bits 1 and 2), ACTION_BATTERY_LOW or _OKAY (16, 32), then
+     * ACTION_BATTERY_CHANGED -- that one, as on Android, only to receivers registered while the app runs, never to one named in the
+     * manifest --, and last ACTION_CHARGING or ACTION_DISCHARGING (4, 8), which another service of Android's sends.
      */
     public static void batteryChanged(int power) {
-        if (power != 0) send(AppRunner.application(), new Intent(power == 1 ? Intent.ACTION_POWER_CONNECTED : Intent.ACTION_POWER_DISCONNECTED));
+        if ((power & 1) != 0) send(AppRunner.application(), new Intent(Intent.ACTION_POWER_CONNECTED));
+        if ((power & 2) != 0) send(AppRunner.application(), new Intent(Intent.ACTION_POWER_DISCONNECTED));
+        if ((power & 16) != 0) send(AppRunner.application(), new Intent(Intent.ACTION_BATTERY_LOW));
+        if ((power & 32) != 0) send(AppRunner.application(), new Intent(Intent.ACTION_BATTERY_OKAY));
         final Intent b = battery();
         final ArrayList<Object[]> targets = new ArrayList<>();
         synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && ((IntentFilter) e[1]).hasAction(Intent.ACTION_BATTERY_CHANGED)) targets.add(e); }
         for (Object[] target : targets) ((Handler) target[3]).post(() -> { BroadcastReceiver r = (BroadcastReceiver) target[0]; if (registered(r)) r.onReceive((Context) target[2], b); });
+        if ((power & 4) != 0) send(AppRunner.application(), new Intent(android.os.BatteryManager.ACTION_CHARGING));
+        if ((power & 8) != 0) send(AppRunner.application(), new Intent(android.os.BatteryManager.ACTION_DISCHARGING));
         // (and the jobs that wait for a charger, or run on one)
         android.app.job.JobScheduler.Impl.conditionsChanged();
     }
@@ -141,6 +164,8 @@ public final class Broadcasts {
         b.putExtra("level", s[0]); b.putExtra("scale", s[1]); b.putExtra("status", s[2]); b.putExtra("plugged", s[3]); b.putExtra("health", s[4]);
         b.putExtra("voltage", s[5]); b.putExtra("temperature", s[6]); b.putExtra("present", s[7] != 0); b.putExtra("technology", Native.batteryTechnology());
         b.putExtra("battery_low", s[1] > 0 && s[0] * 100 / s[1] <= 15 && s[3] == 0); b.putExtra("invalid_charger", 0); b.putExtra("seq", 0);
+        if (s[10] > 0) b.putExtra("charge_counter", s[10]);
+        b.putExtra("max_charging_current", 0); b.putExtra("max_charging_voltage", 0);
         return b;
     }
     /** The network as Android's sticky CONNECTIVITY_ACTION says it: the one ConnectivityManager reports (with none, the one that went), with the same extras. */
@@ -180,17 +205,22 @@ public final class Broadcasts {
     }
     /** To the receivers that hold `permission`. */
     public static void send(Context from, Intent i, String permission) { send(from, i, permission, null, false, null); }
+    /** The same, each of them given a result to begin with (BroadcastReceiver.getResultCode), as PendingIntent.send(code) gives it. */
+    public static void send(Context from, Intent i, String permission, int code) { send(from, i, permission, null, false, null, code); }
     /** To the receivers that hold `permission`, with the sender's options (BroadcastOptions.toBundle, or null). */
     public static void send(Context from, Intent i, String permission, Bundle options) { send(from, i, permission, null, false, options); }
     /** To the receivers that hold `permission` and, with `also` not null, that hold it as well (`holdsAlso`) or do not. */
     public static void send(Context from, Intent i, String permission, String also, boolean holdsAlso) { send(from, i, permission, also, holdsAlso, null); }
-    private static void send(Context from, Intent i, String permission, String also, boolean holdsAlso, Bundle options) {
+    private static void send(Context from, Intent i, String permission, String also, boolean holdsAlso, Bundle options) { send(from, i, permission, also, holdsAlso, options, 0); }
+    private static void send(Context from, Intent i, String permission, String also, boolean holdsAlso, Bundle options, int code) {
         // The old way to have a saved file shown in the gallery (ACTION_MEDIA_SCANNER_SCAN_FILE, which Android's media
         // scanner hears): the media provider indexes it (megler.MediaProvider). The app's own receivers hear it too.
         MediaProvider.broadcast(i);
+        // A session a music player plays in, for the phone's equalizer (megler.EqualizerPanel).
+        EqualizerPanel.broadcast(i);
         // A broadcast for microG's package goes to microG's receivers (megler.MicroG), as Android sends it to that app: its
         // manifest's, and those its code has registered here.
-        if (MicroG.send(from, i)) { deliver(from, i, targets(from, i, permission, also, holdsAlso, false), options); return; }
+        if (MicroG.send(from, i)) { deliver(from, i, targets(from, i, permission, also, holdsAlso, false), options, code); return; }
         // And one of the implicit broadcasts Google's system configuration lets through (CHECKIN_COMPLETE) to its receivers too.
         MicroG.sendImplicit(from, i);
         // The Play Store's word to another app of the feature modules that app asked it for goes to that app (megler.PlaySplits).
@@ -200,7 +230,7 @@ public final class Broadcasts {
         if (Ipc.deliverToClient(i)) return;
         // (and Google Play services' process, what it sends to all or to itself, to the apps it serves that listen for it)
         Ipc.toListeners(i);
-        deliver(from, i, targets(from, i, permission, also, holdsAlso, true), options);
+        deliver(from, i, targets(from, i, permission, also, holdsAlso, true), options, code);
     }
     /** A broadcast that Google Play services' own process sent to all, or to its own package, whose receivers may be here: their
      *  screens run in the app. The manifest's hear what Android 8 lets reach them. */
@@ -222,8 +252,9 @@ public final class Broadcasts {
         for (Manifest.Component c : Manifest.receivers) for (Manifest.Filter f : c.filters) for (String a : f.actions) if (which.test(a) && !l.contains(a)) l.add(a);
         return l;
     }
-    /** `i` to each of `targets` on its thread (the main thread for one that gave none), with the sender's options. */
-    private static void deliver(Context from, Intent i, ArrayList<Object[]> targets, Bundle options) {
+    private static void deliver(Context from, Intent i, ArrayList<Object[]> targets, Bundle options) { deliver(from, i, targets, options, 0); }
+    /** `i` to each of `targets` on its thread (the main thread for one that gave none), with the sender's options and the result it begins with. */
+    private static void deliver(Context from, Intent i, ArrayList<Object[]> targets, Bundle options, int code) {
         Handler main = new Handler(Looper.getMainLooper());
         final Object[] sender = sharedSender(from, options);
         // (Each receiver has the intent as a Parcel between processes would make it for it: the objects of another class scope
@@ -231,11 +262,26 @@ public final class Broadcasts {
         // its own, as on Android: what goAsync takes, and who sent the broadcast (getSentFromUid) where the sender shared it.
         for (Object[] target : targets) (target[3] != null ? (Handler) target[3] : main).post(() -> {
             if (gone(target)) return;
-            BroadcastReceiver r = (BroadcastReceiver) target[0];
-            BroadcastReceiver.PendingResult p = r.meglerBegin(false, 0, null, null, null);
+            BroadcastReceiver r = receiver(target, i);
+            if (r == null) return;
+            BroadcastReceiver.PendingResult p = r.meglerBegin(false, code, null, null, null);
             if (sender != null) p.meglerSentFrom((Integer) sender[0], (String) sender[1]);
             try { r.onReceive((Context) target[2], Processes.forLoader(i, r.getClass().getClassLoader())); } finally { r.meglerEnd(p); }
         });
+    }
+
+    /*
+     * The receiver a broadcast is given to: the one registered, or the manifest's, made now, on the main thread, by the app's component factory, as Android's handleReceiver
+     * makes it. It was made as the broadcast was sent, on the sender's thread. Facebook Lite's factory holds a receiver back until its Application's onCreate has ended;
+     * where its server has the app start quickly, that onCreate runs on a thread of its own, which sends a receiver of the app's own a broadcast: the thread waited for itself and
+     * the main thread for it, and the app stood at its logo from its second start on (compatibility reports #136, #154 and #217; a BlackBerry Passport, 0.1.0.52).
+     * Null where it cannot be made, which is said: nobody hears it then.
+     */
+    private static BroadcastReceiver receiver(Object[] target, Intent i) {
+        if (target[0] instanceof BroadcastReceiver) return (BroadcastReceiver) target[0];
+        final Manifest.Component c = (Manifest.Component) target[0];
+        try { return AppRunner.componentFactory().instantiateReceiver(Splits.loaderOf(c), c.name, i); }
+        catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); return null; }
     }
 
     /*
@@ -297,8 +343,8 @@ public final class Broadcasts {
         final Object[] target = targets.get(at);
         (target[3] != null ? (Handler) target[3] : main).post(() -> {
             // (Unregistered since the broadcast was sent: it goes on to the next, with the result as it stands.)
-            if (gone(target)) { next(targets, at + 1, i, code, data, extras, last, scheduler, ctx, sender); return; }
-            final BroadcastReceiver r = (BroadcastReceiver) target[0];
+            final BroadcastReceiver r = gone(target) ? null : receiver(target, i);
+            if (r == null) { next(targets, at + 1, i, code, data, extras, last, scheduler, ctx, sender); return; }
             final BroadcastReceiver.PendingResult[] mine = new BroadcastReceiver.PendingResult[1];
             mine[0] = r.meglerBegin(true, code, data, extras, () -> {
                 BroadcastReceiver.PendingResult p = mine[0];
@@ -309,7 +355,8 @@ public final class Broadcasts {
         });
     }
 
-    /** The receivers a broadcast reaches, each as {receiver, filter or null, context, handler or null}: registered ones first, by their priority; the manifest's only with `manifest`. */
+    /** The receivers a broadcast reaches, each as {receiver, filter or null, context, handler or null}: registered ones first, by their priority; the manifest's only with `manifest`, as
+     *  their Manifest.Component, each made when the broadcast is given to it (receiver). */
     private static ArrayList<Object[]> targets(Context from, Intent i, String permission, String also, boolean holdsAlso, boolean manifest) {
         final Context ctx = AppRunner.application() != null ? AppRunner.application() : from;
         ArrayList<Object[]> targets = new ArrayList<>();
@@ -334,7 +381,7 @@ public final class Broadcasts {
                 continue;
             }
             // (one of an isolated split's: made by the split's class loader and given the split's context, as handleReceiver does)
-            try { targets.add(new Object[] { AppRunner.componentFactory().instantiateReceiver(Splits.loaderOf(c), c.name, i), null, Splits.contextOf(ctx, c), null }); } catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); }
+            try { targets.add(new Object[] { c, null, Splits.contextOf(ctx, c), null }); } catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); }
         }
         // (A stable sort: the registered ones by their filters' priority, higher first, ahead of the manifest's.)
         java.util.Collections.sort(targets, (a, b) -> Integer.compare(b[1] != null ? ((IntentFilter) b[1]).getPriority() : Integer.MIN_VALUE,

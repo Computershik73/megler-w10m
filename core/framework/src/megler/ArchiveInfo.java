@@ -16,7 +16,6 @@ import android.util.TypedValue;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import org.xmlpull.v1.XmlPullParser;
@@ -124,7 +123,7 @@ public final class ArchiveInfo {
                         ProviderInfo r = new ProviderInfo();
                         component = r;
                         String both = p.getAttributeValue(NS, "permission");
-                        r.authority = p.getAttributeValue(NS, "authorities");
+                        r.authority = authorities(p, path);
                         r.readPermission = p.getAttributeValue(NS, "readPermission");
                         r.writePermission = p.getAttributeValue(NS, "writePermission");
                         if (r.readPermission == null) r.readPermission = both;
@@ -152,10 +151,13 @@ public final class ArchiveInfo {
             }
             if (info.packageName == null) return null;
             info.applicationInfo = app;
+            // (with what comes with them, as an installed app's: megler.Manifest)
+            final ArrayList<String> implied = ImpliedPermissions.add(asked, Math.max(app.targetSdkVersion, 1));
             if ((flags & PackageManager.GET_PERMISSIONS) != 0 && !asked.isEmpty()) {
                 info.requestedPermissions = asked.toArray(new String[0]);
                 info.requestedPermissionsFlags = new int[asked.size()];
-                Arrays.fill(info.requestedPermissionsFlags, PackageInfo.REQUESTED_PERMISSION_REQUIRED);
+                for (int i = 0; i < info.requestedPermissionsFlags.length; i++)
+                    info.requestedPermissionsFlags[i] = PackageInfo.REQUESTED_PERMISSION_REQUIRED | (implied.contains(asked.get(i)) ? PackageInfo.REQUESTED_PERMISSION_IMPLICIT : 0);
             }
             if ((flags & PackageManager.GET_ACTIVITIES) != 0) info.activities = on(activities, flags, new ActivityInfo[0]);
             if ((flags & PackageManager.GET_RECEIVERS) != 0) info.receivers = on(receivers, flags, new ActivityInfo[0]);
@@ -180,6 +182,13 @@ public final class ArchiveInfo {
         i.icon = resource(p, "icon");
         i.logo = resource(p, "logo");
         i.banner = resource(p, "banner");
+    }
+
+    /** A provider's authorities, of the APK at `path`: a string of its resources is read there, as Android reads it with the manifest. */
+    public static String authorities(XmlBlock.Parser p, String path) {
+        final int named = resource(p, "authorities");
+        final String text = named == 0 ? null : Native.apkText(path, named);
+        return text != null ? text : p.getAttributeValue(NS, "authorities");
     }
 
     private static int resource(XmlBlock.Parser p, String name) {

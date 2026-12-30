@@ -507,6 +507,33 @@ static jmeth *known_method(mg_jclass *cls, const char *name, const char *sig, bo
     return m;
 }
 
+/*
+ * A method or a field native code asked a class for that has none such: in the log once each, the first 40 of a run. The exception names it, but who catches that says the exception's class alone as a rule
+ * (Microsoft's Office: "Logging pending exception : java.lang.NoSuchMethodError", issue #48), and the log did not tell what was missing.
+ */
+static void say_not_there(const char *what, const mg_jclass *cls, const char *name, const char *sig)
+{
+    static u32 seen[40];
+    static int count;
+    u32 h = 2166136261u;
+    const char *parts[3];
+    int i;
+    parts[0] = cls->name;
+    parts[1] = name;
+    parts[2] = sig;
+    for (i = 0; i < 3; i++) {
+        const char *p;
+        for (p = parts[i] ? parts[i] : ""; *p; p++) h = (h ^ (u8)*p) * 16777619u;
+        h = (h ^ 0xFFu) * 16777619u;
+    }
+    mg_lock_acquire(&g_jni_lock);
+    for (i = 0; i < count && seen[i] != h; i++) {}
+    if (i == count && count < (int)MG_COUNT(seen)) seen[count++] = h;
+    else i = -1;
+    mg_lock_release(&g_jni_lock);
+    if (i >= 0) mg_info("jni: native code asks for the %s %.200s.%.100s%s%.300s, which is not there", what, cls->name, name ? name : "?", sig && sig[0] == '(' ? "" : " ", sig ? sig : "?");
+}
+
 static jmeth *get_method(mg_jclass *cls, const char *name, const char *sig, bool is_static)
 {
     mg_dvm_method *dm = NULL;
@@ -517,6 +544,7 @@ static jmeth *get_method(mg_jclass *cls, const char *name, const char *sig, bool
         if (!mg_dvm_ensure_init(cls->dvm)) return NULL;
         dm = mg_dvm_find_method(cls->dvm, name, sig, is_static);
         if (!dm) {
+            say_not_there(is_static ? "static method" : "method", cls, name, sig);
             mg_dvm_throw("java/lang/NoSuchMethodError", "no %s method \"%s.%s%s\"", is_static ? "static" : "non-static", cls->name, name, sig);
             return NULL;
         }
@@ -674,6 +702,7 @@ static jfield *get_field(mg_jclass *cls, const char *name, const char *sig, bool
         if (!mg_dvm_ensure_init(cls->dvm)) return NULL;
         df = mg_dvm_find_field_typed(cls->dvm, name, sig, is_static);
         if (!df) {
+            say_not_there(is_static ? "static field" : "field", cls, name, sig);
             mg_dvm_throw("java/lang/NoSuchFieldError", "no \"%s\" field \"%s\" in class \"%s\" or its superclasses", sig, name, cls->name);
             return NULL;
         }
@@ -872,7 +901,7 @@ static size_t mangle(const char *p, char stop, char *out, size_t k, size_t cap)
                 unit = ((ch & 0x0Fu) << 12) | (((u8)p[1] & 0x3Fu) << 6) | ((u8)p[2] & 0x3Fu);
                 p += 2;
             }
-            k += (size_t)snprintf(out + k, cap - k, "_0%04x", unit);
+            k += mg_put(out + k, cap - k, "_0%04x", unit);
         }
     }
     out[k] = 0;
@@ -958,7 +987,7 @@ int mg_jni_natives_said(const char *cls, char *out, size_t size)
     if (size) out[0] = 0;
     mg_lock_acquire(&g_jni_lock);
     for (n = c->natives; n; n = n->next) {
-        if (at < size) at += (size_t)snprintf(out + at, size - at, "%s%s%s", count ? ", " : "", n->name, n->sig);
+        if (at < size) at += mg_put(out + at, size - at, "%s%s%s", count ? ", " : "", n->name, n->sig);
         count++;
     }
     mg_lock_release(&g_jni_lock);

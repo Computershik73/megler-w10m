@@ -225,7 +225,7 @@ mg_ahb *mg_ahb_new(u32 width, u32 height, u64 usage)
 u8 *mg_ahb_pixels(mg_ahb *b)
 {
     u8 *p;
-    mg_lock_acquire(&b->lock);
+    mg_egl_ahb_lock(b);
     if (!b->pixels) b->pixels = (u8 *)calloc((size_t)b->width * b->height, b->bpp);
     p = b->pixels;
     mg_lock_release(&b->lock);
@@ -234,7 +234,7 @@ u8 *mg_ahb_pixels(mg_ahb *b)
 
 void mg_ahb_written(mg_ahb *b)
 {
-    mg_lock_acquire(&b->lock);
+    mg_egl_ahb_lock(b);
     b->cpu_newer = true;
     b->shared_newest = false;
     if (b->texture && mg_egl_ahb_upload(b)) b->cpu_newer = false;
@@ -247,7 +247,7 @@ static bool newer_there(const mg_ahb *b) { return !b->cpu_newer && (b->shared_ne
 u8 *mg_ahb_read(mg_ahb *b)
 {
     u8 *p = mg_ahb_pixels(b);
-    mg_lock_acquire(&b->lock);
+    mg_egl_ahb_lock(b);
     if (p && newer_there(b) && !mg_egl_ahb_read(b)) p = NULL;
     mg_lock_release(&b->lock);
     return p;
@@ -277,7 +277,7 @@ static int lock_common(void *buffer, u64 usage, i32 fence, void **out)
     if (fence >= 0) mg_fd_close(fence);
     if (!b || !out) return E_BAD_VALUE;
     if (!(usage & (U_CPU_READ_MASK | U_CPU_WRITE_MASK))) return E_BAD_VALUE;
-    mg_lock_acquire(&b->lock);
+    mg_egl_ahb_lock(b);
     if (!b->pixels) {
         b->pixels = (u8 *)calloc((size_t)b->width * b->height, b->bpp);
         if (!b->pixels) {
@@ -342,7 +342,7 @@ static int g_unlock(void *buffer, i32 *fence)
     mg_ahb *b = find(buffer);
     if (fence) *fence = -1;
     if (!b) return E_BAD_VALUE;
-    mg_lock_acquire(&b->lock);
+    mg_egl_ahb_lock(b);
     if (!b->locks) {
         mg_lock_release(&b->lock);
         return E_INVALID_OPERATION;

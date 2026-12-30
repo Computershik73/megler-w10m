@@ -363,7 +363,7 @@ static void names_free(names *ns)
 
 static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-static void prop_name(const void *name, void *user) { names_add((names *)user, (const char *)name); }
+static void prop_name(const void *info, void *user) { names_add((names *)user, mg_sysprop_info_name(info)); }
 
 static int c_getprop(sh *S, int argc, char **argv)
 {
@@ -1115,6 +1115,33 @@ static int c_ip(sh *S, int argc, char **argv)
     return 1;
 }
 
+/* mount: the table of /proc/mounts (bionic/mg_libc_io.c, mounts_text) as toybox says it. Nothing is mounted, or mounted anew ("-o remount,rw /system"): an app may not. */
+static int c_mount(sh *S, int argc, char **argv)
+{
+    void *(*open_)(const char *, const char *) = (void *(*)(const char *, const char *))mg_bionic_find("setmntent");
+    char **(*next)(void *, char **, char *, int) = (char **(*)(void *, char **, char *, int))mg_bionic_find("getmntent_r");
+    int (*close_)(void *) = (int (*)(void *))mg_bionic_find("endmntent");
+    char *e[8], line[512];
+    const char *type = NULL;
+    void *f;
+    int i;
+    for (i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-t") && i + 1 < argc) type = argv[++i];
+        else {
+            ERR("mount: Operation not permitted\n");
+            return 1;
+        }
+    }
+    if (!open_ || !next || !close_ || !(f = open_("/proc/mounts", "r"))) {
+        ERR("mount: /proc/mounts: No such file or directory\n");
+        return 1;
+    }
+    while (next(f, e, line, sizeof(line)))
+        if (!type || !strcmp(type, e[2])) OUT("%s on %s type %s (%s)\n", e[0], e[1], e[2], e[3]);
+    close_(f);
+    return 0;
+}
+
 /* chmod: MODE is octal, or +x, u+w, go-r and the like; of a file's bits its write bits alone are kept here (the layer's chmod). */
 static int c_chmod(sh *S, int argc, char **argv)
 {
@@ -1392,7 +1419,7 @@ static const command k_commands[] = {
     { "date", c_date },       { "dumpsys", c_later }, { "echo", c_echo },       { "exit", c_exit },     { "false", c_false },
     { "file", c_file },       { "getprop", c_getprop }, { "grep", c_grep },     { "head", c_head_tail }, { "help", c_help },
     { "id", c_id },           { "input", c_later },   { "ip", c_ip },           { "kill", c_kill },     { "logcat", c_logcat },
-    { "ls", c_ls },           { "mkdir", c_mkdir },   { "mv", c_mv },           { "pidof", c_pidof },   { "ping", c_ping },
+    { "ls", c_ls },           { "mkdir", c_mkdir },   { "mount", c_mount },     { "mv", c_mv },         { "pidof", c_pidof },   { "ping", c_ping },
     { "ping6", c_ping },      { "pm", c_pm },         { "ps", c_ps },           { "pwd", c_pwd },       { "rm", c_rm },
     { "rmdir", c_rm },        { "toybox", c_toybox },
     { "run-as", c_later },    { "screencap", c_later }, { "setprop", c_setprop }, { "sleep", c_sleep }, { "tail", c_head_tail },

@@ -13,12 +13,12 @@ public final class VolumeShaper implements java.lang.AutoCloseable {
     public static final class Configuration implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.media.VolumeShaper.Configuration.class);
-        public static android.media.VolumeShaper.Configuration CUBIC_RAMP;
+        public static final android.media.VolumeShaper.Configuration LINEAR_RAMP = new VolumeShaper.Configuration.Builder() .setInterpolatorType(VolumeShaper.Configuration.INTERPOLATOR_TYPE_LINEAR) .setCurve(new float[] {0.f, 1.f} , new float[] {0.f, 1.f} ) .setDuration(1000) .build();
+        public static final android.media.VolumeShaper.Configuration CUBIC_RAMP = new VolumeShaper.Configuration.Builder() .setInterpolatorType(VolumeShaper.Configuration.INTERPOLATOR_TYPE_CUBIC) .setCurve(new float[] {0.f, 1.f} , new float[] {0.f, 1.f} ) .setDuration(1000) .build();
         public static final int INTERPOLATOR_TYPE_CUBIC = 2;
         public static final int INTERPOLATOR_TYPE_CUBIC_MONOTONIC = 3;
         public static final int INTERPOLATOR_TYPE_LINEAR = 1;
         public static final int INTERPOLATOR_TYPE_STEP = 0;
-        public static android.media.VolumeShaper.Configuration LINEAR_RAMP;
         public static final int OPTION_FLAG_CLOCK_TIME = 2;
         public static final int OPTION_FLAG_VOLUME_IN_DBFS = 1;
         public static android.media.VolumeShaper.Configuration SCURVE_RAMP;
@@ -56,8 +56,8 @@ public final class VolumeShaper implements java.lang.AutoCloseable {
     public static final class Operation implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.media.VolumeShaper.Operation.class);
-        public static android.media.VolumeShaper.Operation PLAY;
-        public static android.media.VolumeShaper.Operation REVERSE;
+        public static final android.media.VolumeShaper.Operation PLAY = new VolumeShaper.Operation.Builder() .build();
+        public static final android.media.VolumeShaper.Operation REVERSE = new VolumeShaper.Operation.Builder() .reverse() .build();
         public static android.media.VolumeShaper.Operation fromParcelable(android.media.VolumeShaperOperation p0) { return new Operation(); }
         public int describeContents() { return 0; }
         public android.media.VolumeShaperOperation toParcelable() { return null; }

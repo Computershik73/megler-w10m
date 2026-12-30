@@ -17,7 +17,16 @@
 // app again, a new process, which takes them (take) and starts them in place of its launcher activity, the first of them
 // naming the process the app runs as (megler.Processes.started). ProcessPhoenix's two steps are two such starts: the main
 // process ends with ProcessPhoenix to come, the app runs as ":phoenix" for it, and ":phoenix" ends with the main intent to
-// come, which the app's next start runs as its main process.
+// come, which the app's next start runs as its main process. ProcessPhoenix 3's activity ends the main process itself, by its
+// pid, before it starts the intents (megler.Processes.mainKilled): one start is enough there, for what it has started.
+//
+// And an app whose process ends by its own hand while it is on the screen, the activity on top over others of its own, is started
+// again for those: Android takes away only the one on top, whose state it has not ("app died, no saved state"), and starts the
+// process anew for the one below it, whose state it has since it stopped (ActivityRecord.handleAppDied). Kuaishou fetches the rest
+// of its resources on a page of its own over its main one, and ends its process there once it has them, to come up again with
+// them (report 191): the app closed on the user. Not where the app ends for an exception nothing caught, which the shell says,
+// nor out of sight, where Android leaves the task as it is until it is asked for. (Each with the state it saved as it stopped, by
+// megler.KeptTask; where the shell keeps no tasks, as it was first started.)
 //
 // An exit with nothing to come ends the app as before. A record older than a minute is not taken (the shell could not start
 // the app again then, and the user's next start is the launcher's), and an app that has asked so ten times in a row, each
@@ -79,7 +88,8 @@ public final class Restarts {
      * intents written and the core told; false when it simply ends. Any thread.
      */
     static boolean atExit(int status) {
-        String ending = Processes.own();
+        if (!AppRunner.dying()) KeptTask.ended(false);
+        String ending = Processes.own(), by = Processes.mainEndedBy();
         ArrayList<Intent> again = new ArrayList<>();
         ArrayList<String> classes = new ArrayList<>();
         // The activities of another process on the stack, from the bottom: that process lives on, on Android. The app's own
@@ -89,6 +99,8 @@ public final class Restarts {
                 android.app.Activity a = AppRunner.activityAt(k);
                 Manifest.Component c = a.meglerInfo();
                 if (c == null || Manifest.activity(c.name) != c || a.isFinishing() || ending.equals(Manifest.processOf(c)) || a.getIntent() == null) continue;
+                // (nor of the process that ended this one, and has ended itself or is ended with it)
+                if (by != null && by.equals(Manifest.processOf(c))) continue;
                 again.add(new Intent(a.getIntent()));
                 classes.add(c.name);
             }
@@ -102,7 +114,21 @@ public final class Restarts {
                 classes.add(p.component.name);
             }
         }
+        // And with nothing of these, the app's own that others cover, from the bottom.
+        final boolean covered = again.isEmpty() && !AppRunner.dying() && !ViewRoot.hostIsHidden();
+        if (covered) try {
+            for (int k = 0; k < AppRunner.stackSize() - 1; k++) {
+                android.app.Activity a = AppRunner.activityAt(k);
+                Manifest.Component c = a.meglerInfo();
+                if (c == null || Manifest.activity(c.name) != c || a.isFinishing() || a.meglerStarted() || a.getIntent() == null) continue;
+                again.add(new Intent(a.getIntent()));
+                classes.add(c.name);
+            }
+        } catch (RuntimeException e) {
+            // (as above)
+        }
         if (again.isEmpty()) return false;
+        if (covered) KeptTask.keepForRestart();
         boolean quick = System.currentTimeMillis() - STARTED < FRESH_MS;
         if (quick && sInARow >= (AppRunner.dying() ? 1 : IN_A_ROW)) {
             android.util.Log.w(TAG, "the app's process " + ending + " ends with " + classes.get(classes.size() - 1) + " to come, and it has been started"
@@ -138,7 +164,7 @@ public final class Restarts {
         }
         StringBuilder list = new StringBuilder();
         for (String c : classes) list.append(list.length() == 0 ? "" : ", ").append(c);
-        android.util.Log.i(TAG, "the app's process " + ending + " ends (exit " + status + ") with " + list + " to come: the app is started again for "
+        android.util.Log.i(TAG, "the app's process " + ending + " ends (exit " + status + ") with " + list + (covered ? " under the page on top" : " to come") + ": the app is started again for "
             + (classes.size() == 1 ? "it" : "them") + ", a new process, as Android starts one for the activities its task still has");
         Native.restartAsked(classes.get(0));
         return true;

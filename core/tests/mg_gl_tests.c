@@ -401,7 +401,7 @@ static void test_version(void)
     const char *(*query)(void *, int) = (const char *(*)(void *, int))mg_egl_resolve("eglQueryString");
     void *d;
     int major = 0, minor = 0;
-    const char *version;
+    const char *version, *ext;
     say("EGL: the version an app is told, of an EGL 1.5 without fence syncs");
     CHECK(get_display && init && query);
     if (!get_display || !init || !query) return;
@@ -411,6 +411,10 @@ static void test_version(void)
     say("  EGL %d.%d, \"%s\"", major, minor, version ? version : "(none)");
     CHECK(major == 1 && minor == 4);
     CHECK(version && !strncmp(version, "1.4", 3));
+    /* And the display's extensions: without the windows upside down of ANGLE's on Direct3D, which the stand-in names too and Chromium would draw a page the other way round for. */
+    ext = query(d, 0x3055);
+    say("  \"%s\"", ext ? ext : "(none)");
+    CHECK(ext && strstr(ext, "EGL_KHR_image_base") && !strstr(ext, "EGL_ANGLE_surface_orientation") && !strstr(ext, "  ") && ext[0] != ' ');
 }
 
 /*
@@ -551,6 +555,38 @@ static void test_error_last_call(void)
     CHECK(answered && visual == 1);
     CHECK_HEX(after_answer, 0x3000);
     CHECK_HEX(after_choose, 0x3000);
+}
+
+/*
+ * And a call that did what it was asked leaves no error, though one of the driver's own calls for it was refused something of no matter: Media3 asks eglGetError after
+ * eglCreateWindowSurface, was told EGL_BAD_ATTRIBUTE by Mesa's driver beside a surface that was there, and gave up the film (Animeko, issue #170). One that is refused has
+ * its error still.
+ */
+static void test_error_of_a_done_call(void)
+{
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    void *(*pbuffer)(void *, void *, const int *) = (void *(*)(void *, void *, const int *))mg_egl_resolve("eglCreatePbufferSurface");
+    unsigned (*destroy)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroySurface");
+    int (*get_error)(void) = (int (*)(void))mg_egl_resolve("eglGetError");
+    static const int size[] = { 0x3057, 24, 0x3056, 16, 0x3038 };
+    void *d, *s;
+    int after_done, after_refused;
+    say("EGL: a call that is done leaves none of the driver's errors, a refused one its own");
+    CHECK(get_display && pbuffer && destroy && get_error);
+    if (!get_display || !pbuffer || !destroy || !get_error) return;
+    d = get_display(NULL);
+    mg_gl_standin_leave_egl_error(0x3004);
+    s = pbuffer(d, NULL, size);
+    after_done = get_error();
+    CHECK(s != NULL);
+    CHECK_HEX(after_done, 0x3000);
+    if (s) destroy(d, s);
+    mg_gl_standin_refuse_surfaces(1, 24, 16);
+    s = pbuffer(d, NULL, size);
+    after_refused = get_error();
+    CHECK(s == NULL);
+    CHECK_HEX(after_refused, 0x3003);
+    say("  after a surface made 0x%x, after one refused 0x%x", (unsigned)after_done, (unsigned)after_refused);
 }
 
 /* The core's log while test_reset_said listens: its lines of contexts said to be reset, the first one kept, and of how many. */
@@ -1525,6 +1561,356 @@ out:
     if (ctx) destroy_ctx(d, ctx);
     if (other) destroy_ctx(d, other);
     mg_gl_standin_set_angle_images(false, false);
+}
+
+/* A context of its own current with no surface on another thread, while this one has its own so: whether it was, and what it was told of. */
+static struct { void *d, *ctx; bool made; void *surface; } g_aside;
+static MG_HOSTCB void aside_run(void *arg)
+{
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef void *(*current_fn)(int);
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    current_fn surface = (current_fn)mg_egl_resolve("eglGetCurrentSurface");
+    (void)arg;
+    g_aside.made = make(g_aside.d, NULL, NULL, g_aside.ctx) != 0;
+    g_aside.surface = surface(0x3059);
+    make(g_aside.d, NULL, NULL, NULL);
+}
+
+/*
+ * BlackBerry 10's EGL (mg_gl_standin_set_blackberry), which makes no context current without a surface and no EGL image of
+ * a texture it finds incomplete: Chromium's ANGLE asks for both all the same, and has both (mg_egl.c, stand_in_for_none and
+ * texture_image_complete). A pbuffer for each context, made once and gone with it; the app told of none; and the
+ * texture's filter and what was bound as the app left them.
+ */
+static void test_blackberry(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef unsigned (*choose_fn)(void *, const int *, void **, int, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef void *(*current_fn)(int);
+    typedef void *(*image_fn)(void *, void *, unsigned, void *, const int *);
+    typedef void (*names_fn)(i32, u32 *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef void (*tex_image_fn)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    typedef void (*param_fn)(u32, u32, i32 *);
+    typedef void (*get_fn)(u32, i32 *);
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    static const u8 rgba[64] = { 9 };
+    display_fn get_display;
+    init_fn initialize;
+    choose_fn choose;
+    create_fn create;
+    make_fn make;
+    destroy_fn destroy, destroy_image;
+    current_fn surface;
+    image_fn create_image;
+    names_fn gen;
+    bind_fn bind;
+    tex_image_fn tex_image;
+    param_fn param;
+    get_fn get;
+    mg_gl_standin_stats before, during, after;
+    mg_thread *t;
+    void *d, *config = NULL, *ctx, *told, *image;
+    u32 tex[2] = { 0, 0 };
+    int major = 0, minor = 0, n = 0;
+    i32 filter = 0, bound = 0;
+    say("BlackBerry 10's EGL: contexts current with no surface, and images of incomplete textures");
+    mg_gl_standin_set_blackberry(true);
+    mg_egl_set_provider(mg_gl_standin);
+    get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    choose = (choose_fn)mg_egl_resolve("eglChooseConfig");
+    create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    destroy_image = (destroy_fn)mg_egl_resolve("eglDestroyImageKHR");
+    surface = (current_fn)mg_egl_resolve("eglGetCurrentSurface");
+    create_image = (image_fn)mg_egl_resolve("eglCreateImageKHR");
+    gen = (names_fn)mg_egl_resolve("glGenTextures");
+    bind = (bind_fn)mg_egl_resolve("glBindTexture");
+    tex_image = (tex_image_fn)mg_egl_resolve("glTexImage2D");
+    param = (param_fn)mg_egl_resolve("glGetTexParameteriv");
+    get = (get_fn)mg_egl_resolve("glGetIntegerv");
+    CHECK(get_display && initialize && choose && create && make && destroy && destroy_image && surface && create_image && gen && bind && tex_image && param && get);
+    if (!get_display || !initialize || !choose || !create || !make || !destroy || !destroy_image || !surface || !create_image || !gen || !bind || !tex_image ||
+        !param || !get)
+        goto out;
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor) && choose(d, NULL, &config, 1, &n) && n == 1);
+    mg_gl_standin_stats_get(&before);
+    ctx = create(d, config, NULL, es2);
+    memset(&g_aside, 0, sizeof(g_aside));
+    g_aside.d = d;
+    g_aside.ctx = create(d, config, NULL, es2);
+    CHECK(ctx && g_aside.ctx);
+    if (!ctx || !g_aside.ctx) goto out;
+    CHECK(make(d, NULL, NULL, ctx));
+    told = surface(0x3059);
+    CHECK(!told && !surface(0x305A));
+    t = mg_thread_start(aside_run, NULL, 0, "aside");
+    CHECK(t != NULL);
+    if (t) mg_thread_join(t);
+    CHECK(g_aside.made && !g_aside.surface);
+    CHECK(make(d, NULL, NULL, NULL) && make(d, NULL, NULL, ctx));
+    mg_gl_standin_stats_get(&during);
+    CHECK(during.surfaces_alive - before.surfaces_alive == 2);
+    gen(2, tex);
+    bind(0x0DE1, tex[0]);
+    tex_image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x1401, rgba);
+    bind(0x0DE1, tex[1]);
+    image = create_image(d, ctx, 0x30B1, (void *)(mg_addr)tex[0], NULL);
+    get(0x8069, &bound);
+    CHECK(image != NULL && (u32)bound == tex[1]);
+    bind(0x0DE1, tex[0]);
+    param(0x0DE1, 0x2801, &filter);
+    CHECK_HEX((u32)filter, 0x2702);
+    if (image) CHECK(destroy_image(d, image));
+    CHECK(destroy(d, g_aside.ctx));
+    CHECK(destroy(d, ctx));
+    mg_gl_standin_stats_get(&after);
+    CHECK(after.surfaces_alive == before.surfaces_alive && after.contexts_alive == before.contexts_alive);
+    say("  two contexts current so at once, on two threads: %s; surfaces for them %d, left after them %d; an image of a texture without mipmaps %s, its filter 0x%x after it",
+        g_aside.made ? "yes" : "NO", (int)(during.surfaces_alive - before.surfaces_alive), (int)(after.surfaces_alive - before.surfaces_alive), image ? "made" : "NOT made",
+        (unsigned)filter);
+out:
+    mg_gl_standin_set_blackberry(false);
+    mg_egl_set_provider(mg_gl_standin);
+}
+
+/* A window on a view as mg_java_ndk.c's are to EGL: its surface made with the first of the configurations it is given. */
+static void *t_bw_config, *t_bw_surface;
+static void bw_size(const mg_nwindow *w, int *width, int *height) { (void)w; *width = 64; *height = 48; }
+static bool bw_valid(const mg_nwindow *w) { (void)w; return true; }
+static void *bw_egl_create(mg_nwindow *w, void *const *configs, int count)
+{
+    static const int size[] = { 0x3057, 64, 0x3056, 48, 0x3038 };
+    (void)w;
+    t_bw_config = count > 0 ? configs[0] : NULL;
+    return t_bw_surface = ((void *(MG_GLAPI *)(void *, void *, const int *))mg_gl_standin("eglCreatePbufferSurface"))(NULL, t_bw_config, size);
+}
+static void *bw_egl_handle(void *surface, int *width, int *height)
+{
+    if (width) *width = 64;
+    if (height) *height = 48;
+    return surface;
+}
+static void bw_egl_destroy(void *surface) { ((unsigned (MG_GLAPI *)(void *, void *))mg_gl_standin("eglDestroySurface"))(NULL, surface); }
+static const mg_nwindow_ops k_bb_window = { bw_size, bw_valid, NULL, NULL, bw_egl_create, bw_egl_handle, NULL, bw_egl_destroy, NULL, NULL };
+
+/*
+ * An app that draws with 565 throughout, as Chrome 101 does on a BlackBerry: it goes through the configurations for that very one, and makes its context, its offscreen surface and its window's with it. The
+ * window's is 8888 whatever was asked for, and a context of BlackBerry's EGL is current on surfaces of its own depth alone: Chrome 101 on a Z10 had every eglMakeCurrent on its window refused and ended itself. All of them
+ * are of one configuration now, and so is one of 8888 with a surface of 565.
+ */
+static void test_blackberry_565(void)
+{
+    typedef unsigned (*choose_fn)(void *, const int *, void **, int, int *);
+    typedef unsigned (*attrib_fn)(void *, void *, int, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef void *(*surface_fn)(void *, void *, const int *);
+    typedef void *(*window_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*query_fn)(void *, void *, int, int *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    static const int want[] = { 0x3020, 16, 0x3022, 5, 0x3023, 6, 0x3024, 5, 0x3033, 4, 0x3040, 4, 0x3038 }, es2[] = { 0x3098, 2, 0x3038 }, one[] = { 0x3057, 1, 0x3056, 1, 0x3038 };
+    static mg_nwindow window;
+    choose_fn choose;
+    attrib_fn attrib;
+    create_fn create;
+    surface_fn pbuffer;
+    window_fn on_window;
+    make_fn make;
+    query_fn query;
+    destroy_fn destroy, destroy_surface;
+    void *d, *configs[8] = { NULL }, *thin = NULL, *deep = NULL, *ctx = NULL, *ctx8 = NULL, *off = NULL, *off8 = NULL, *win = NULL;
+    int n = 0, i, id = 0, made[6] = { 0 };
+    mg_gl_standin_stats before, after;
+    say("BlackBerry 10's EGL: an app that draws with 565 throughout has a window all the same");
+    mg_gl_standin_set_blackberry(true);
+    mg_egl_set_provider(mg_gl_standin);
+    choose = (choose_fn)mg_egl_resolve("eglChooseConfig");
+    attrib = (attrib_fn)mg_egl_resolve("eglGetConfigAttrib");
+    create = (create_fn)mg_egl_resolve("eglCreateContext");
+    pbuffer = (surface_fn)mg_egl_resolve("eglCreatePbufferSurface");
+    on_window = (window_fn)mg_egl_resolve("eglCreateWindowSurface");
+    make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    query = (query_fn)mg_egl_resolve("eglQueryContext");
+    destroy = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    destroy_surface = (destroy_fn)mg_egl_resolve("eglDestroySurface");
+    CHECK(choose && attrib && create && pbuffer && on_window && make && query && destroy && destroy_surface);
+    if (!choose || !attrib || !create || !pbuffer || !on_window || !make || !query || !destroy || !destroy_surface) goto out;
+    d = ((void *(*)(void *))mg_egl_resolve("eglGetDisplay"))(NULL);
+    ((unsigned (*)(void *, int *, int *))mg_egl_resolve("eglInitialize"))(d, NULL, NULL);
+    mg_gl_standin_stats_get(&before);
+    CHECK(choose(d, want, configs, 8, &n) && n == 2);
+    for (i = 0; i < n; i++) {
+        int r = 0, a = 0;
+        attrib(d, configs[i], 0x3024, &r);
+        attrib(d, configs[i], 0x3021, &a);
+        if (r == 5 && !a) thin = configs[i];
+        if (r == 8) deep = configs[i];
+    }
+    CHECK(thin && deep);
+    if (!thin || !deep) goto out;
+    memset(&window, 0, sizeof(window));
+    window.width = 64;
+    window.height = 48;
+    window.refs = 1;
+    window.ops = &k_bb_window;
+    ctx = create(d, thin, NULL, es2);
+    ctx8 = create(d, deep, NULL, es2);
+    off = pbuffer(d, thin, one);
+    off8 = pbuffer(d, deep, one);
+    win = on_window(d, thin, &window, NULL);
+    CHECK(ctx && ctx8 && off && off8 && win && t_bw_config == deep);
+    if (ctx && ctx8 && off && off8 && win) {
+        made[0] = (int)make(d, off, off, ctx);
+        made[1] = (int)make(d, win, win, ctx);
+        made[2] = (int)make(d, NULL, NULL, ctx);
+        made[3] = (int)make(d, off8, off8, ctx);
+        made[4] = (int)make(d, off, off, ctx8);
+        made[5] = (int)make(d, win, win, ctx8);
+        for (i = 0; i < 6; i++) CHECK(made[i]);
+        /* (The app is told of the configuration it asked for.) */
+        CHECK(query(d, ctx, 0x3028, &id) && id == 2);
+    }
+    make(d, NULL, NULL, NULL);
+    if (win) destroy_surface(d, win);
+    if (off) destroy_surface(d, off);
+    if (off8) destroy_surface(d, off8);
+    if (ctx) destroy(d, ctx);
+    if (ctx8) destroy(d, ctx8);
+    mg_gl_standin_stats_get(&after);
+    CHECK(after.surfaces_alive == before.surfaces_alive && after.contexts_alive == before.contexts_alive);
+    say("  a context of 565 current on its own offscreen surface: %s, on its window: %s, on none: %s, on one of 8888: %s; one of 8888 on a surface of 565: %s, on the window: %s; surfaces left %d", made[0] ? "yes" : "NO",
+        made[1] ? "yes" : "NO", made[2] ? "yes" : "NO", made[3] ? "yes" : "NO", made[4] ? "yes" : "NO", made[5] ? "yes" : "NO", (int)(after.surfaces_alive - before.surfaces_alive));
+out:
+    mg_gl_standin_set_blackberry(false);
+    mg_egl_set_provider(mg_gl_standin);
+}
+
+/*
+ * A fence of BlackBerry's own waited for on one thread while the thread that made it has not given its commands yet, and
+ * needs the display's turn for the next call it makes (mg_egl.c, host_fence_wait): Chromium's GPU thread and the thread a
+ * page is drawn on. The wait ends with the other's flush, long before its time; with the turn held through the wait it
+ * lasted its whole time, which Chromium has none of.
+ */
+static struct {
+    void *d, *page, *tiles;
+    void *volatile fence;
+    volatile i32 waits, done, answer;
+    u64 waited_ns;
+} g_fenced;
+
+static MG_HOSTCB void fenced_page(void *arg)
+{
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef void *(MG_GLAPI *create_fn)(void *, unsigned, const int *);      /* (the stand-in's own, called as the host's) */
+    typedef void (*clear_fn)(u32);
+    typedef void (*flush_fn)(void);
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    create_fn create = (create_fn)mg_gl_standin("eglCreateSyncKHR");
+    clear_fn clear = (clear_fn)mg_egl_resolve("glClear");
+    flush_fn flush = (flush_fn)mg_egl_resolve("glFlush");
+    int i;
+    (void)arg;
+    if (!make(g_fenced.d, NULL, NULL, g_fenced.page)) return;
+    clear(0x4000);
+    g_fenced.fence = create(g_fenced.d, 0x30F9, NULL);
+    /* (The other waits now, and has for a while: this thread's next call is the one that wants the turn.) */
+    for (i = 0; i < 1000 && !g_fenced.waits; i++) mg_sleep_ns(1000000ull);
+    mg_sleep_ns(30000000ull);
+    clear(0x4000);
+    flush();
+    for (i = 0; i < 4000 && !g_fenced.done; i++) mg_sleep_ns(1000000ull);
+    make(g_fenced.d, NULL, NULL, NULL);
+}
+
+static MG_HOSTCB void fenced_tiles(void *arg)
+{
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef int (*wait_fn)(void *, void *, int, u64);
+    typedef void (*clear_fn)(u32);
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    wait_fn wait = (wait_fn)mg_egl_resolve("eglClientWaitSyncKHR");
+    clear_fn clear = (clear_fn)mg_egl_resolve("glClear");
+    u64 t0;
+    int i;
+    (void)arg;
+    if (!make(g_fenced.d, NULL, NULL, g_fenced.tiles)) return;
+    clear(0x4000);
+    for (i = 0; i < 1000 && !g_fenced.fence; i++) mg_sleep_ns(1000000ull);
+    t0 = mg_time_monotonic_ns();
+    mg_atomic_xchg(&g_fenced.waits, 1);
+    g_fenced.answer = g_fenced.fence ? wait(g_fenced.d, g_fenced.fence, 0, 2000000000ull) : 0;
+    g_fenced.waited_ns = mg_time_monotonic_ns() - t0;
+    /* (And its own context is current again after it: the next call is this thread's as before.) */
+    clear(0x4000);
+    make(g_fenced.d, NULL, NULL, NULL);
+    mg_atomic_xchg(&g_fenced.done, 1);
+}
+
+static void test_blackberry_fence(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef unsigned (*choose_fn)(void *, const int *, void **, int, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef int (*wait_fn)(void *, void *, int, u64);
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    display_fn get_display;
+    init_fn initialize;
+    choose_fn choose;
+    create_fn create;
+    destroy_fn destroy, destroy_sync;
+    mg_gl_standin_stats before, after;
+    mg_thread *a, *b;
+    void *config = NULL;
+    int major = 0, minor = 0, n = 0;
+    say("BlackBerry 10's EGL: a fence waited for while the thread that opens it wants the display's turn");
+    mg_gl_standin_set_blackberry(true);
+    mg_egl_set_provider(mg_gl_standin);
+    get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    choose = (choose_fn)mg_egl_resolve("eglChooseConfig");
+    create = (create_fn)mg_egl_resolve("eglCreateContext");
+    destroy = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    destroy_sync = (destroy_fn)mg_egl_resolve("eglDestroySyncKHR");
+    memset(&g_fenced, 0, sizeof(g_fenced));
+    g_fenced.d = get_display(NULL);
+    CHECK(g_fenced.d && initialize(g_fenced.d, &major, &minor) && choose(g_fenced.d, NULL, &config, 1, &n) && n == 1);
+    g_fenced.page = create(g_fenced.d, config, NULL, es2);
+    g_fenced.tiles = create(g_fenced.d, config, NULL, es2);
+    CHECK(g_fenced.page && g_fenced.tiles);
+    mg_gl_standin_stats_get(&before);
+    a = mg_thread_start(fenced_page, NULL, 1u << 20, "page");
+    b = mg_thread_start(fenced_tiles, NULL, 1u << 20, "tiles");
+    CHECK(a && b);
+    if (a) mg_thread_join(a);
+    if (b) mg_thread_join(b);
+    mg_gl_standin_stats_get(&after);
+    CHECK(g_fenced.fence != NULL && g_fenced.done);
+    CHECK_HEX((u32)g_fenced.answer, 0x30F6);
+    CHECK(g_fenced.waited_ns < 1000000000ull);
+#if MG_GUEST_CODE
+    /* (No thunks, no turns in a build whose convention is not Android's: test_turns.) */
+    CHECK(after.overlaps == before.overlaps && after.stale == before.stale);
+#endif
+    say("  the wait took %.1f ms and answered 0x%x", (double)g_fenced.waited_ns / 1e6, (unsigned)g_fenced.answer);
+    if (g_fenced.fence) {
+        /* (Open now: asked without waiting, it says so.) */
+        CHECK_HEX((u32)((wait_fn)mg_egl_resolve("eglClientWaitSyncKHR"))(g_fenced.d, g_fenced.fence, 0, 0), 0x30F6);
+        CHECK(destroy_sync(g_fenced.d, g_fenced.fence));
+    }
+    CHECK(destroy(g_fenced.d, g_fenced.page) && destroy(g_fenced.d, g_fenced.tiles));
+    mg_gl_standin_set_blackberry(false);
+    mg_egl_set_provider(mg_gl_standin);
 }
 
 /*
@@ -3385,6 +3771,102 @@ static MG_HOSTCB void turn_probing(void *p)
     mg_atomic_xchg(&s->done, 1);
 }
 
+/*
+ * A thread that makes and ends images of a hardware buffer, each in the display's turn, while another, which has no turn, has a buffer's picture read back again and
+ * again: both are jobs of the layer's one thread for buffers. The first waited for the second's job with the turn held, and the job for the turn: neither ended, nor any
+ * call of OpenGL ES's after them (Animeko, issue #171: a player's thread and its decoder's, a film left).
+ */
+typedef struct jobs_side {
+    void *d, *ctx, *buffer;
+    volatile i32 ready, done, rounds;
+} jobs_side;
+static volatile i32 g_jobs_go;
+static MG_HOSTCB void jobs_imaging(void *p)
+{
+    jobs_side *s = (jobs_side *)p;
+    unsigned (*make)(void *, void *, void *, void *) = (unsigned (*)(void *, void *, void *, void *))mg_egl_resolve("eglMakeCurrent");
+    void *(*client_of)(const void *) = (void *(*)(const void *))mg_egl_resolve("eglGetNativeClientBufferANDROID");
+    void *(*create_image)(void *, void *, unsigned, void *, const int *) = (void *(*)(void *, void *, unsigned, void *, const int *))mg_egl_resolve("eglCreateImageKHR");
+    unsigned (*destroy_image)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyImageKHR");
+    int i;
+    mg_atomic_xchg(&s->ready, make(s->d, NULL, NULL, s->ctx) ? 1 : -1);
+    while (!g_jobs_go) mg_sleep_ns(100000ull);
+    for (i = 0; i < 2000; i++) {
+        void *image = create_image(s->d, NULL, 0x3140, client_of(s->buffer), NULL);
+        if (image && destroy_image(s->d, image)) s->rounds++;
+    }
+    make(s->d, NULL, NULL, NULL);
+    mg_atomic_xchg(&s->done, 1);
+}
+static MG_HOSTCB void jobs_reading(void *p)
+{
+    jobs_side *s = (jobs_side *)p;
+    int (*lock)(void *, u64, i32, const void *, void **) = (int (*)(void *, u64, i32, const void *, void **))mg_bionic_find("AHardwareBuffer_lock");
+    int (*unlock)(void *, i32 *) = (int (*)(void *, i32 *))mg_bionic_find("AHardwareBuffer_unlock");
+    void *px;
+    mg_atomic_xchg(&s->ready, 1);
+    while (!g_jobs_go) mg_sleep_ns(100000ull);
+    while (!s->done) {
+        if (!lock(s->buffer, 0x3, -1, NULL, &px) && !unlock(s->buffer, NULL)) s->rounds++;
+    }
+    mg_atomic_xchg(&s->done, 2);
+}
+
+static void test_turns_jobs(void)
+{
+#if MG_GUEST_CODE
+    typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc_t;
+    int (*allocate)(const desc_t *, void **) = (int (*)(const desc_t *, void **))mg_bionic_find("AHardwareBuffer_allocate");
+    void (*release)(void *) = (void (*)(void *))mg_bionic_find("AHardwareBuffer_release");
+    void *(*get_display)(void *) = (void *(*)(void *))mg_egl_resolve("eglGetDisplay");
+    void *(*create)(void *, void *, void *, const int *) = (void *(*)(void *, void *, void *, const int *))mg_egl_resolve("eglCreateContext");
+    unsigned (*destroy)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyContext");
+    unsigned (*make)(void *, void *, void *, void *) = (unsigned (*)(void *, void *, void *, void *))mg_egl_resolve("eglMakeCurrent");
+    void *(*client_of)(const void *) = (void *(*)(const void *))mg_egl_resolve("eglGetNativeClientBufferANDROID");
+    void *(*create_image)(void *, void *, unsigned, void *, const int *) = (void *(*)(void *, void *, unsigned, void *, const int *))mg_egl_resolve("eglCreateImageKHR");
+    unsigned (*destroy_image)(void *, void *) = (unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyImageKHR");
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    desc_t want = { 64, 32, 1, 1, 0x333, 0, 0, 0 };
+    jobs_side a, b;
+    mg_thread *ta, *tb;
+    void *d, *other, *image;
+    int tries;
+    say("Turns: a thread makes images of a hardware buffer while another reads one back");
+    CHECK(allocate && release && get_display && create && destroy && make && client_of && create_image && destroy_image);
+    if (!allocate || !release || !get_display || !create || !destroy || !make || !client_of || !create_image || !destroy_image) return;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    d = a.d = b.d = get_display(NULL);
+    a.ctx = create(d, NULL, NULL, es2);
+    other = create(d, NULL, NULL, es2);
+    CHECK(a.ctx && other && allocate(&want, &a.buffer) == 0 && allocate(&want, &b.buffer) == 0);
+    image = create_image(d, NULL, 0x3140, client_of(b.buffer), NULL);     /* (with a texture, which each lock to read reads back) */
+    CHECK(image != NULL);
+    g_jobs_go = 0;
+    ta = mg_thread_start(jobs_imaging, &a, 1u << 20, "jobs-images");
+    for (tries = 0; tries < 500 && !a.ready; tries++) mg_sleep_ns(2000000ull);
+    CHECK(make(d, NULL, NULL, other));                                     /* a second thread with a context of the display current: its calls take turns from now on */
+    tb = mg_thread_start(jobs_reading, &b, 1u << 20, "jobs-reads");
+    for (tries = 0; tries < 500 && !b.ready; tries++) mg_sleep_ns(2000000ull);
+    CHECK(ta && tb && a.ready == 1 && b.ready == 1);
+    mg_atomic_xchg(&g_jobs_go, 1);
+    for (tries = 0; tries < 10000 && !a.done; tries++) mg_sleep_ns(2000000ull);
+    mg_atomic_xchg(&b.done, 1);
+    for (tries = 0; tries < 1000 && b.done != 2 && a.done; tries++) mg_sleep_ns(2000000ull);
+    say("  %d images made and ended while the other buffer was read back %d times", a.rounds, b.rounds);
+    CHECK(a.done == 1 && a.rounds == 2000 && b.done == 2 && b.rounds > 20);
+    if (!a.done) return;                                                    /* (Both stand: nothing of theirs can be let go of.) */
+    if (ta) mg_thread_join(ta);
+    if (tb) mg_thread_join(tb);
+    make(d, NULL, NULL, NULL);
+    if (image) destroy_image(d, image);
+    release(a.buffer);
+    release(b.buffer);
+    destroy(d, a.ctx);
+    destroy(d, other);
+#endif
+}
+
 static void test_turns_destroy(void)
 {
 #if MG_GUEST_CODE
@@ -3810,7 +4292,7 @@ static void test_draw_functor(void)
     CHECK(id > 0);
     if (id <= 0) goto end;
     /* The part of the view at (10, 20), 100 x 50: a surface of 128 x 64. */
-    drawn = mg_java_webview_draw_functor(id, 10, 20, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 10, 20, 100, 50, true);
     CHECK_HEX((u32)drawn, 0x40000000 + id);
     CHECK((drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64);
     CHECK(FT.syncs == 1 && FT.draws == 1 && FT.in_order && FT.data == &data);
@@ -3824,7 +4306,7 @@ static void test_draw_functor(void)
     CHECK_HEX(FT.corner, 0xFF0000FF);
     share = FT.share;
     /* A smaller part: the same surface, cleared before Chromium draws again. */
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 90, 40);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 90, 40, true);
     CHECK((u32)drawn == (u32)(0x40000000 + id) && (drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64);
     CHECK(FT.syncs == 2 && FT.draws == 2 && FT.in_order && FT.frames == 2 && FT.share == share);
     CHECK_HEX(FT.before, 0);
@@ -3836,24 +4318,171 @@ static void test_draw_functor(void)
     for (tries = 0; tries < 100 && FT.let_go != 0x40000000 + id; tries++) mg_sleep_ns(5000000ull);
     CHECK(FT.let_go == 0x40000000 + id);
     /* Gone, it draws nothing. */
-    CHECK(mg_java_webview_draw_functor(id, 0, 0, 90, 40) == 0 && FT.draws == 2);
+    CHECK(mg_java_webview_draw_functor(id, 0, 0, 90, 40, true) == 0 && FT.draws == 2);
 end:
     mg_java_webview_forget_egl();
     mg_java_gl_set_shell(was);
 }
 
 /*
+ * A page in a window of its own (megler_gfx_host.webview_window, BlackBerry 10's child window): asked for before each frame, in the surface's size; drawn into it and swapped, no
+ * texture handed over, and the shell told that it is the page's newest picture; a surface kept while the size is the same, and gone before a window of another size is asked for;
+ * a frame for which the shell has none goes into a texture, by its name; and the next into the window again. Released, the context's last callback comes although there never
+ * was a pbuffer, and the window is let go of after its surface.
+ */
+static struct {
+    char window[2];                    /* (two windows: their addresses) */
+    volatile i32 asked, shown, gone, textures, alive_as_asked;
+    int w, h, id, tex_w, tex_h;
+    bool none, before_shown;
+    i32 swaps_as_shown;
+} PW;
+
+static MEGLER_CB void *pw_window(void *user, int id, int width, int height)
+{
+    mg_gl_standin_stats s;
+    (void)user;
+    mg_gl_standin_stats_get(&s);
+    PW.alive_as_asked = s.surfaces_alive;
+    PW.asked++;
+    PW.id = id;
+    if (PW.none) return NULL;
+    PW.w = width;
+    PW.h = height;
+    mg_gl_standin_window_size(&PW.window[width > 200], width, height);
+    return &PW.window[width > 200];
+}
+static MEGLER_CB void pw_shown(void *user, int id)
+{
+    mg_gl_standin_stats s;
+    (void)user;
+    mg_gl_standin_stats_get(&s);
+    PW.swaps_as_shown = s.swaps;
+    PW.before_shown = FT.draws == PW.shown + PW.textures + 1;
+    if (id == PW.id) PW.shown++;
+}
+static MEGLER_CB void pw_gone(void *user, int id)
+{
+    mg_gl_standin_stats s;
+    (void)user;
+    mg_gl_standin_stats_get(&s);
+    PW.alive_as_asked = s.surfaces_alive;
+    if (id == PW.id) PW.gone++;
+}
+static MEGLER_CB bool pw_texture(void *user, int id, void *share, int width, int height)
+{
+    (void)user;
+    if (!share) return true;
+    if (id == PW.id) PW.textures++;
+    PW.tex_w = width;
+    PW.tex_h = height;
+    return true;
+}
+static MEGLER_CB void *pw_share_context(void *user) { (void)user; return NULL; }
+
+static void test_page_window(void)
+{
+    static t_fn_callbacks cb;
+    static megler_gfx_host host;
+    const t_fn_table *table = (const t_fn_table *)mg_java_webview_draw_fn_table();
+    const megler_gfx_host *was = mg_java_gl_shell();
+    mg_gl_standin_stats s0, s1;
+    static int data;
+    i64 drawn;
+    i32 id;
+    int tries;
+    say("A page in a window of its own: drawn into it and shown, no texture");
+    memset(&FT, 0, sizeof(FT));
+    memset(&PW, 0, sizeof(PW));
+    memset(&host, 0, sizeof(host));
+    host.texture_frame = pw_texture;
+    host.draw_texture = fn_draw_texture;
+    host.gl_share_context = pw_share_context;
+    host.webview_window = pw_window;
+    host.webview_window_shown = pw_shown;
+    host.webview_window_gone = pw_gone;
+    mg_java_gl_set_shell(&host);
+    if (!mg_java_gl_shares_textures() || !table) {
+        CHECK(!"the shell's textures by name");
+        goto end;
+    }
+    cb.on_sync = (void *)fn_on_sync;
+    cb.on_context_destroyed = (void *)fn_context_destroyed;
+    cb.on_destroyed = (void *)fn_destroyed;
+    cb.draw_gl = (void *)fn_draw_gl;
+    id = ((i32 (*)(void *, i32, const t_fn_callbacks *))table->create_functor_v3)(&data, 4, &cb);
+    CHECK(id > 0);
+    if (id <= 0) goto end;
+    mg_gl_standin_stats_get(&s0);
+    drawn = mg_java_webview_draw_functor(id, 10, 20, 100, 50, true);
+    mg_gl_standin_stats_get(&s1);
+    CHECK((u32)drawn == (u32)(0x40000000 + id) && (drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64);
+    CHECK(PW.asked == 1 && PW.id == 0x40000000 + id && PW.w == 128 && PW.h == 64 && PW.shown == 1 && PW.textures == 0 && PW.before_shown);
+    CHECK(FT.draws == 1 && FT.in_order && FT.p.width == 128 && FT.p.height == 64 && FT.p.clip_right == 100 && FT.p.transform[12] == -10);
+    CHECK(s1.swaps == s0.swaps + 1 && PW.swaps_as_shown == s1.swaps && s1.surfaces == s0.surfaces + 1);
+    /* A smaller part of the same size rounded: the same surface, cleared before Chromium draws again. */
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 90, 40, true);
+    mg_gl_standin_stats_get(&s1);
+    CHECK((drawn >> 32 & 0xFFFF) == 128 && PW.asked == 2 && PW.shown == 2 && s1.surfaces == s0.surfaces + 1 && s1.swaps == s0.swaps + 2);
+    CHECK_HEX(FT.before, 0);
+    /* Another size: the surface on the last window is gone as the new one is asked for. */
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 300, 200, true);
+    mg_gl_standin_stats_get(&s1);
+    CHECK((drawn >> 32 & 0xFFFF) == 320 && (drawn >> 48 & 0xFFFF) == 256 && PW.w == 320 && PW.h == 256 && PW.alive_as_asked == s0.surfaces_alive);
+    CHECK(PW.shown == 3 && PW.textures == 0 && s1.surfaces == s0.surfaces + 2 && s1.surfaces_alive == s0.surfaces_alive + 1);
+    /* No window for a frame: a texture of the surface's size, and nothing swapped. */
+    PW.none = true;
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
+    mg_gl_standin_stats_get(&s0);
+    CHECK((u32)drawn == (u32)(0x40000000 + id) && (drawn >> 32 & 0xFFFF) == 128 && PW.shown == 3 && PW.textures == 1 && PW.tex_w == 128 && PW.tex_h == 64 && s0.swaps == s1.swaps);
+    /* (A smaller part keeps the texture and its size, and the answer says that size.) */
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 70, 33, true);
+    CHECK((drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64 && PW.textures == 2 && FT.p.width == 128 && FT.p.clip_right == 70);
+    PW.none = false;
+    /* One that lets what is behind it be seen: a texture, and the shell is not asked for a window. */
+    tries = PW.asked;
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, false);
+    CHECK((u32)drawn == (u32)(0x40000000 + id) && PW.asked == tries && PW.shown == 3 && PW.textures == 3 && FT.p.width == 128);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
+    CHECK((u32)drawn == (u32)(0x40000000 + id) && PW.shown == 4 && PW.textures == 3 && PW.w == 128);
+    ((void (*)(i32))table->release_functor)(id);
+    for (tries = 0; tries < 400 && !PW.gone; tries++) mg_sleep_ns(5000000ull);
+    CHECK(FT.gone == 1 && FT.context_gone == 1 && FT.gone_in_order && PW.gone == 1);
+    /* One that never had a pbuffer is told that its context goes too. */
+    memset(&FT, 0, sizeof(FT));
+    PW.gone = 0;
+    id = ((i32 (*)(void *, i32, const t_fn_callbacks *))table->create_functor_v3)(&data, 4, &cb);
+    CHECK(id > 0 && mg_java_webview_draw_functor(id, 0, 0, 100, 50, true) != 0 && FT.draws == 1);
+    ((void (*)(i32))table->release_functor)(id);
+    for (tries = 0; tries < 400 && !PW.gone; tries++) mg_sleep_ns(5000000ull);
+    CHECK(FT.gone == 1 && FT.context_gone == 1 && PW.gone == 1);
+end:
+    mg_gl_standin_window_size(NULL, 0, 0);
+    mg_java_webview_forget_egl();
+    mg_java_gl_set_shell(was);
+}
+
+/*
  * The hand-over of a draw between the thread that asks for it and the render thread (mg_java_webview.c, wv_ask), with the
- * wait of four seconds made 300 ms. A draw the render thread has begun is waited for to its end, three times the wait
- * here, and answered with its picture: the asker is never back while Chromium is in the functor's callbacks. A request the
- * render thread does not take -- it is in the last callback of another functor, released, which does not return -- is
- * withdrawn at the wait's end: answered -1, as is the next at once, and when the render thread is let go it does not draw
- * what was withdrawn. It says it is back, and the next draw is drawn: the functors were not given up.
+ * wait made 300 ms. A draw the render thread has begun and not answered in the wait -- three times the wait
+ * here -- is withdrawn: answered -1, as is the next at once, and the UI thread goes on (Chromium's frame future is signaled
+ * on its loop). When the draw ends the render thread says it is back, and the next draw is drawn: the functors were not
+ * given up. A request the render thread does not take -- it is in the last callback of another functor, released, which
+ * does not return -- is withdrawn the same way, and when the render thread is let go it does not draw what was withdrawn.
  */
 static struct {
     volatile i32 slow_ms;              /* how long draw_gl takes */
+    volatile i32 slow_sync_ms, synced; /* and on_sync; it is over */
     volatile i32 hold, held, gone;     /* on_destroyed stays until `hold` is taken back; it is there; it has returned */
 } FH;
+
+static void fh_on_sync(i32 id, void *data, const i32 *params)
+{
+    FH.synced = 0;
+    if (FH.slow_sync_ms) mg_sleep_ns((u64)FH.slow_sync_ms * 1000000ull);
+    FH.synced = 1;
+    fn_on_sync(id, data, params);
+}
 
 static void fh_draw_gl(i32 id, void *data, const t_fn_params *p)
 {
@@ -3882,7 +4511,7 @@ static void test_draw_functor_handover(void)
     i32 id, held;
     u64 t0, first, second;
     int tries;
-    say("The draw functor's hand-over: a draw begun is waited for to its end, one not taken is withdrawn and never drawn");
+    say("The draw functor's hand-over: a draw not answered in the wait is withdrawn, and drawn again once the render thread answers");
     if (!table || !table->create_functor_v3 || !table->release_functor) return;
     memset(&FT, 0, sizeof(FT));
     memset(&FH, 0, sizeof(FH));
@@ -3890,7 +4519,7 @@ static void test_draw_functor_handover(void)
     host.texture_frame = fn_texture_frame;
     host.draw_texture = fn_draw_texture;
     mg_java_gl_set_shell(&host);
-    cb.on_sync = (void *)fn_on_sync;
+    cb.on_sync = (void *)fh_on_sync;
     cb.on_context_destroyed = (void *)fn_context_destroyed;
     cb.on_destroyed = (void *)fn_destroyed;
     cb.draw_gl = (void *)fh_draw_gl;
@@ -3901,17 +4530,25 @@ static void test_draw_functor_handover(void)
     CHECK(id > 0 && held > 0 && held != id);
     if (id <= 0 || held <= 0) goto end;
     mg_java_webview_wait_ms(WAIT_MS);
-    /* A draw that outlasts the wait three times: waited for, and its picture the answer. */
+    /* A draw that outlasts the wait three times: withdrawn at the wait's end, and the next at once is -1. */
     FH.slow_ms = 3 * WAIT_MS;
     t0 = mg_time_monotonic_ns();
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
     first = mg_time_monotonic_ns() - t0;
-    CHECK_HEX((u32)drawn, 0x40000000 + id);
-    CHECK(first >= 3ull * WAIT_MS * 1000000ull);
-    CHECK(FT.syncs == 1 && FT.draws == 1 && FT.frames == 1);
+    CHECK(drawn == -1);
+    CHECK(first >= (u64)WAIT_MS * 1000000ull && first < 2ull * WAIT_MS * 1000000ull);
+    /* Not asked again while the render thread is still drawing: -1 at once. */
+    t0 = mg_time_monotonic_ns();
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
+    second = mg_time_monotonic_ns() - t0;
+    CHECK(drawn == -1);
+    CHECK(second < (u64)WAIT_MS * 1000000ull / 2);
+    /* The draw ends, the render thread answers again, and the next draw is drawn: once. */
     FH.slow_ms = 0;
-    /* And the next is drawn as any: a long draw gives nothing up. */
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    for (tries = 0, drawn = -1; tries < 400 && drawn == -1; tries++) {
+        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
+        if (drawn == -1) mg_sleep_ns(5000000ull);
+    }
     CHECK_HEX((u32)drawn, 0x40000000 + id);
     CHECK(FT.syncs == 2 && FT.draws == 2 && FT.frames == 2);
     /* The render thread kept in the other functor's last callback: a draw asked for now is not taken. */
@@ -3920,13 +4557,13 @@ static void test_draw_functor_handover(void)
     for (tries = 0; tries < 1000 && !FH.held; tries++) mg_sleep_ns(2000000ull);
     CHECK(FH.held);
     t0 = mg_time_monotonic_ns();
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
     first = mg_time_monotonic_ns() - t0;
     CHECK(drawn == -1);
     CHECK(first >= (u64)WAIT_MS * 1000000ull);
     /* Not asked again while the render thread has not answered: -1 at once. */
     t0 = mg_time_monotonic_ns();
-    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
     second = mg_time_monotonic_ns() - t0;
     CHECK(drawn == -1);
     CHECK(second < (u64)WAIT_MS * 1000000ull / 2);
@@ -3939,15 +4576,134 @@ static void test_draw_functor_handover(void)
     CHECK(FT.syncs == 2 && FT.draws == 2 && FT.frames == 2);
     /* It answers again (a moment after its callback returned), and the functor is drawn: once. */
     for (tries = 0, drawn = -1; tries < 400 && drawn == -1; tries++) {
-        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50);
+        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
         if (drawn == -1) mg_sleep_ns(5000000ull);
     }
     CHECK_HEX((u32)drawn, 0x40000000 + id);
     CHECK(FT.syncs == 3 && FT.draws == 3 && FT.frames == 3 && FT.in_order);
+    /* Chromium in on_sync for twice the wait: the asker is not back before that is over, and withdraws the draw then. */
+    FH.slow_sync_ms = 2 * WAIT_MS;
+    FH.slow_ms = 2 * WAIT_MS;
+    t0 = mg_time_monotonic_ns();
+    drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
+    first = mg_time_monotonic_ns() - t0;
+    CHECK(drawn == -1 && FH.synced);
+    CHECK(first >= 2ull * WAIT_MS * 1000000ull && first < 4ull * WAIT_MS * 1000000ull);
+    FH.slow_sync_ms = FH.slow_ms = 0;
+    for (tries = 0, drawn = -1; tries < 400 && drawn == -1; tries++) {
+        drawn = mg_java_webview_draw_functor(id, 0, 0, 100, 50, true);
+        if (drawn == -1) mg_sleep_ns(5000000ull);
+    }
+    CHECK_HEX((u32)drawn, 0x40000000 + id);
+    CHECK(FT.syncs == 5 && FT.draws == 5);
     ((void (*)(i32))table->release_functor)(id);
     for (tries = 0; tries < 400 && !FT.gone; tries++) mg_sleep_ns(5000000ull);
     CHECK(FT.gone == 1);
 end:
+    mg_java_webview_wait_ms(0);
+    mg_java_webview_forget_egl();
+    mg_java_gl_set_shell(was);
+}
+
+/*
+ * Android 9's functor (DrawGLFunctor's natives), which Chromium draws a page by in an app that is told of an Android before 10. Made with the WebView's own word; drawn on the render
+ * thread by Chromium's one function, the frame taken over and then drawn, with the part of the page and where it goes; what it made with the context let go of when the WebView asks
+ * for it, which is waited for, and only once a draw that was withdrawn is over; drawn again after; and nothing called once it has been destroyed, as the WebView's word is no good then.
+ */
+typedef struct t_gl_info {
+    i32 version, mode, clip[4], width, height;
+    bool is_layer;
+    float transform[16];
+} t_gl_info;
+static struct {
+    volatile i32 slow_ms, over;
+    char order[24];                    /* what was asked for: s sync, d draw, p process */
+    void *view, *spare;
+    t_gl_info drawn;
+} FG;
+
+static void fg_draw_gl(mg_addr view, t_gl_info *i, void *spare)
+{
+    const size_t n = strlen(FG.order);
+    if (n + 1 < sizeof(FG.order)) FG.order[n] = i->mode == 3 ? 's' : i->mode == 0 ? 'd' : i->mode == 1 ? 'p' : '?';
+    FG.view = (void *)view;
+    FG.spare = spare;
+    if (i->mode == 0) {
+        FG.drawn = *i;
+        if (FG.slow_ms) mg_sleep_ns((u64)FG.slow_ms * 1000000ull);
+    }
+    FG.over++;
+}
+
+static i64 fg_native(const char *name, i64 argument)
+{
+    const mg_jhle *h = mg_java_webview_natives();
+    mg_jcall c;
+    mg_jvalue v;
+    while (h->cls && strcmp(h->name, name)) h++;
+    if (!h->cls) {
+        CHECK(!"a native of the WebView's by this name");
+        return 0;
+    }
+    memset(&c, 0, sizeof(c));
+    memset(&v, 0, sizeof(v));
+    v.j = argument;
+    c.args = &v;
+    h->fn(&c);
+    return c.ret.j;
+}
+
+static void test_android9_functor(void)
+{
+    enum { WAIT_MS = 300 };
+    static megler_gfx_host host;
+    const megler_gfx_host *was = mg_java_gl_shell();
+    static int view, other;
+    i64 drawn, id, never;
+    u64 t0;
+    say("Android 9's functor: Chromium's one function called to take the frame over, draw it and let it go, and not after its end");
+    memset(&FG, 0, sizeof(FG));
+    memset(&FT, 0, sizeof(FT));
+    memset(&host, 0, sizeof(host));
+    host.texture_frame = fn_texture_frame;
+    host.draw_texture = fn_draw_texture;
+    mg_java_gl_set_shell(&host);
+    CHECK(fg_native("nativeCreateGLFunctor", (i64)(mg_addr)&view) == 0);
+    fg_native("nativeSetChromiumAwDrawGLFunction", (i64)(mg_addr)fg_draw_gl);
+    id = fg_native("nativeCreateGLFunctor", (i64)(mg_addr)&view);
+    never = fg_native("nativeCreateGLFunctor", (i64)(mg_addr)&other);
+    CHECK(id > 0 && never > 0 && never != id);
+    if (id <= 0 || never <= 0) goto end;
+    drawn = mg_java_webview_draw_functor((i32)id, 10, 20, 100, 50, true);
+    CHECK((u32)drawn == (u32)(0x40000000 + id) && (drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64 && FT.frames == 1);
+    CHECK(!strcmp(FG.order, "sd") && FG.view == &view && !FG.spare);
+    CHECK(FG.drawn.version == 3 && FG.drawn.width == 128 && FG.drawn.height == 64 && !FG.drawn.is_layer);
+    CHECK(FG.drawn.clip[0] == 0 && FG.drawn.clip[1] == 0 && FG.drawn.clip[2] == 100 && FG.drawn.clip[3] == 50);
+    CHECK(FG.drawn.transform[0] == 1 && FG.drawn.transform[5] == 1 && FG.drawn.transform[15] == 1 && FG.drawn.transform[12] == -10 && FG.drawn.transform[13] == -20);
+    /* Its memory trimmed: what it made goes, and the next frame is drawn again. */
+    fg_native("process", id);
+    CHECK(!strcmp(FG.order, "sdp") && FG.over == 3);
+    CHECK((u32)mg_java_webview_draw_functor((i32)id, 0, 0, 100, 50, true) == (u32)(0x40000000 + id) && !strcmp(FG.order, "sdpsd"));
+    /* One that never was drawn has nothing to let go of. */
+    fg_native("process", never);
+    fg_native("nativeDestroyGLFunctor", never);
+    CHECK(!strcmp(FG.order, "sdpsd"));
+    /* A draw withdrawn that the render thread is still in: over before what it made goes. */
+    mg_java_webview_wait_ms(WAIT_MS);
+    FG.slow_ms = 3 * WAIT_MS;
+    t0 = mg_time_monotonic_ns();
+    CHECK(mg_java_webview_draw_functor((i32)id, 0, 0, 100, 50, true) == -1 && FG.over == 6);
+    fg_native("process", id);
+    CHECK(!strcmp(FG.order, "sdpsdsdp") && FG.over == 8 && mg_time_monotonic_ns() - t0 >= 3ull * WAIT_MS * 1000000ull);
+    /* Its end: nothing is called from then on, and it cannot be drawn. (Asked with the time a frame has of its own: the render thread of a busy machine did not answer in WAIT_MS.) */
+    FG.slow_ms = 0;
+    mg_java_webview_wait_ms(0);
+    fg_native("nativeDestroyGLFunctor", id);
+    mg_sleep_ns(100000000ull);
+    CHECK(mg_java_webview_draw_functor((i32)id, 0, 0, 100, 50, true) == 0);
+    CHECK(!strcmp(FG.order, "sdpsdsdp") && FG.over == 8);
+end:
+    fg_native("nativeSetChromiumAwDrawGLFunction", 0);
     mg_java_webview_wait_ms(0);
     mg_java_webview_forget_egl();
     mg_java_gl_set_shell(was);
@@ -3974,6 +4730,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_client_extensions();
     test_context_versions();
     test_error_last_call();
+    test_error_of_a_done_call();
     test_reset_said();
     test_out_of_memory_said();
     test_device_lost();
@@ -3984,6 +4741,9 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_buffer_images_hold();
     test_compressed_images();
     test_texture_images_kept();
+    test_blackberry();
+    test_blackberry_565();
+    test_blackberry_fence();
     test_texture_formats();
     test_astc_textures();
     test_dec_packed();
@@ -3993,11 +4753,14 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_webview_display();
     mg_egl_webview_own_display(false);
     test_draw_functor();
+    test_page_window();
     test_draw_functor_handover();
+    test_android9_functor();
     test_fence_syncs();
     test_doomed();
     test_turns();
     test_turns_destroy();
+    test_turns_jobs();
     test_turns_keyed_back();
     test_turns_fair();
     test_calls();

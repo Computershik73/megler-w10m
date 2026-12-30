@@ -87,6 +87,24 @@ public final class AppResults {
         return true;
     }
 
+    /** What activity `a` waits for of another app, for the activity made in its place once the system has ended the process (megler.KeptTask); null for nothing. */
+    static final class Awaiting {
+        final int request;
+        final String file, what;
+        private Awaiting(Awaited w) { request = w.request; file = w.result.getPath(); what = w.what; }
+    }
+    static Awaiting awaitedBy(Activity a) { return sAwaited != null && sAwaited.back == null && sAwaited.caller == a ? new Awaiting(sAwaited) : null; }
+    /** That activity, made again, waits for it as the one before did: the result comes once the other app has written it (resumed). */
+    static void awaitAgain(Activity caller, int request, String file, String what) {
+        final Awaited w = new Awaited();
+        w.caller = caller;
+        w.request = request;
+        w.result = new File(file);
+        w.what = what;
+        sAwaited = w;
+        resumed();
+    }
+
     /** That app was not started after all. */
     public static void forget() { sAwaited = null; }
 
@@ -129,6 +147,9 @@ public final class AppResults {
         if (c != null && "activity-alias".equals(c.kind) && c.parentActivity != null) cls = c.parentActivity;
         synchronized (sRequested) { sRequested.add(cls); }
     }
+
+    /** Whether another app asked for `a` and is still to hear its result: kept with the page while the system may end this app (megler.KeptTask). */
+    static boolean isRequested(Activity a) { synchronized (sRequested) { return sRequested.contains(a.getClass().getName()); } }
 
     /** `a` finishes: when another app asked for it and waits for it, its result is written and that app comes to the front. */
     static void finished(Activity a) {

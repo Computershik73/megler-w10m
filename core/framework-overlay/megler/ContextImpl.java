@@ -77,7 +77,7 @@ public final class ContextImpl extends Context {
     final Context getOuterContext() { return mOuterContext; }
     public static synchronized ContextImpl app() {
         if (sApp == null) {
-            if (sAssets == null) sAssets = new AssetManager();
+            if (sAssets == null) sAssets = AssetManager.meglerForApp();
             if (sResources == null) sResources = new Resources(sAssets);
             sApp = new ContextImpl(sResources);
         }
@@ -108,7 +108,16 @@ public final class ContextImpl extends Context {
     @Override public PackageManager getPackageManager() { return PackageManager.self(); }
     @Override public ContentResolver getContentResolver() { return ContentResolver.self(); }
     @Override public Looper getMainLooper() { return Looper.getMainLooper(); }
-    @Override public Context getApplicationContext() { return sApplication != null ? sApplication : this; }
+    /*
+     * The Application, once it has its base context; this context before. (Android has null there until the Application is
+     * attached, and its callers keep to the context they have then.) The Application as it was made, which answers nothing yet,
+     * ended Yandex Browser at its start: before super.attachBaseContext it asks Google's library of feature modules what is
+     * installed, and that takes the application's context for its PackageManager ("ContextWrapper with no base context").
+     */
+    @Override public Context getApplicationContext() {
+        Context a = sApplication;
+        return a == null || a instanceof android.content.ContextWrapper && !((android.content.ContextWrapper) a).meglerAttached() ? this : a;
+    }
     /* As Android's ContextImpl.setTheme (initializeTheme): a theme already made takes the new style on top -- the same
        object, which whoever asked for it before still holds. A new one made in its stead left them the old theme:
        YouTube in its dark theme drew its titles and buttons in the light theme's text colour on its dark pages. */
@@ -197,7 +206,14 @@ public final class ContextImpl extends Context {
         return new AttributionSource.Builder(android.os.Process.myUid()).setPid(android.os.Process.myPid())
                 .setPackageName(c.getOpPackageName()).setAttributionTag(c.getAttributionTag()).build();
     }
-    @Override public void startActivity(Intent i) { AppRunner.startActivity(this, i, -1, null); }
+    @Override public void startActivity(Intent i) { startActivity(i, null); }
+    /* (Through the process's Instrumentation, as Android's ContextImpl: android.app.Instrumentation.execStartActivity.) */
+    @Override public void startActivity(Intent i, android.os.Bundle options) {
+        android.app.ActivityThread.meglerInstrumentation().execStartActivity(this, null, null, (android.app.Activity) null, i, -1, options);
+    }
+    @Override public void startActivities(Intent[] i, android.os.Bundle options) {
+        android.app.ActivityThread.meglerInstrumentation().execStartActivities(this, null, null, (android.app.Activity) null, i, options);
+    }
     @Override public void sendBroadcast(Intent i) { Broadcasts.send(this, i); }
     @Override public Intent registerReceiver(BroadcastReceiver r, IntentFilter f) { return Broadcasts.register(this, r, f); }
     @Override public void unregisterReceiver(BroadcastReceiver r) { Broadcasts.unregister(r); }
@@ -223,12 +239,20 @@ public final class ContextImpl extends Context {
         return theirs != null ? theirs : Permissions.check(p);
     }
     @Override public Context createPackageContext(String pkg, int flags) throws PackageManager.NameNotFoundException {
-        if (pkg.equals(getPackageName()) || "android".equals(pkg)) return this;
+        if (pkg.equals(getPackageName()) || "android".equals(pkg)) {
+            if ((flags & CONTEXT_RESTRICTED) == 0) return this;
+            /* (One in which what its layouts name is not trusted: a text view there takes no font of theirs, a view no method of the activity for its clicks.) */
+            final ContextImpl made = new ContextImpl(getResources(), mDeviceProtected);
+            made.mRestricted = made.mInflaterOnSelf = true;
+            return withLoader(made);
+        }
         Context external = MicroG.context(pkg);
         if (external == null) external = Gsf.context(pkg);
         if (external != null) return external;
         throw new PackageManager.NameNotFoundException(pkg);
     }
+    private boolean mRestricted;
+    @Override public boolean isRestricted() { return mRestricted; }
     @Override public Context createConfigurationContext(Configuration c) {
         /* the override applies over this context's configuration, as on Android */
         Configuration base = new Configuration(getResources().getConfiguration());

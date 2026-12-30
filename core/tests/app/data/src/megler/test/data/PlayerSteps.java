@@ -27,7 +27,7 @@ final class PlayerSteps {
     private PlayerSteps() {}
 
     /** A player that tells of itself on a thread of its own, and what it told. */
-    private static final class Heard {
+    static final class Heard {
         final android.os.HandlerThread thread = new android.os.HandlerThread("player-told");
         final SurfaceTexture texture = new SurfaceTexture(false);
         final Surface surface = new Surface(texture);
@@ -171,7 +171,7 @@ final class PlayerSteps {
         }
     }
 
-    private static byte[] whole(Main a, String asset) throws IOException {
+    static byte[] whole(Main a, String asset) throws IOException {
         ByteArrayOutputStream all = new ByteArrayOutputStream();
         try (InputStream in = a.getAssets().open(asset)) { byte[] b = new byte[8192]; for (int n; (n = in.read(b)) > 0;) all.write(b, 0, n); }
         return all.toByteArray();

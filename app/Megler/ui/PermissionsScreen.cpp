@@ -5,12 +5,15 @@
 // of Megler's leaves them to Windows, whose answer is said where it is known (in the app's own package: Megler's process is
 // another package, whose consent is not the app's) with the way to Windows' privacy settings. Then Google Play services' own
 // use of the location (one answer for every app), and the other permissions the manifest asks for, read only, as Android's
-// "All permissions" lists what it grants with the install.
+// "All permissions" lists what it grants with the install. "Display over other apps" and "Modify system settings", which
+// Android keeps among its special app access, are in those lists too: the user's to say of each app that asks for them
+// (megler.SpecialAccess).
 //
 // Reached from the app's page in Megler (Permissions), from its App Settings, and in the app's own package from its
 // Settings (the player's menu), where it opens in place of them and Back goes back to them.
 #include "pch.h"
 
+#include "library/DefaultApps.h"
 #include "library/Library.h"
 #include "player/PermissionHost.h"
 #include "shell/AppPackage.h"
@@ -218,6 +221,35 @@ std::string labelOf(const std::string& permission, const std::string& package) {
     return permission;
 }
 
+/// A special app access that is its user's to give (megler.SpecialAccess): the permission, the key its answers are kept under
+/// in defaults.ini, which the app reads, the text of what it means here, and its picture.
+struct Special {
+    const char *permission, *key, *title, *explanation;
+    wchar_t icon;
+};
+const Special kSpecial[] = {
+    {"android.permission.SYSTEM_ALERT_WINDOW", "overlays.", "permission.normal.SYSTEM_ALERT_WINDOW", "permissions.overlays.explanation", L'\uE8A7'},
+    {"android.permission.WRITE_SETTINGS", "write_settings.", "permission.normal.WRITE_SETTINGS", "permissions.writeSettings.explanation", L'\uE713'},
+};
+bool isSpecial(const std::string& permission) {
+    for (const auto& s : kSpecial)
+        if (permission == s.permission) return true;
+    return false;
+}
+
+/// Whether the app has one as things stand, and whether its user has said so.
+struct SpecialStand {
+    bool allowed = false, said = false;
+};
+SpecialStand standOf(const Special& s, const ApkReport& r, const std::string& package) {
+    const auto all = defaultApps::read();
+    const auto it = all.find(s.key + package);
+    SpecialStand o;
+    o.said = it != all.end();
+    o.allowed = o.said ? it->second == "yes" : r.targetSdk < 23;
+    return o;
+}
+
 class PermissionsBody final : public SettingsView, public std::enable_shared_from_this<PermissionsBody> {
 public:
     PermissionsBody(AppShell& shell, SettingsScope scope) : shell_(shell), scope_(std::move(scope)) {}
@@ -314,6 +346,28 @@ private:
         });
     }
 
+    /// A special access: Allow, Don't allow. The app goes by it at once.
+    void changeSpecial(const Special& s) {
+        const auto entry = entryOf(scope_.package);
+        if (!entry) return;
+        AppShell::DialogSpec spec;
+        spec.title = t(s.title);
+        spec.message = t(s.explanation);
+        spec.choices = {{t("permissions.allow"), t("permissions.allow.megler")}, {t("permissions.deny"), t("permissions.notAllowed.mayAsk")}};
+        spec.chosen = standOf(s, entry->report, scope_.package).allowed ? 0 : 1;
+        spec.buttons = {t("common.cancel")};
+        const std::weak_ptr<PermissionsBody> weak = weak_from_this();
+        const std::string package = scope_.package, permission = s.permission, key = s.key + package;
+        shell_.dialog(std::move(spec), [weak, package, permission, key](int button, std::string) {
+            auto self = weak.lock();
+            if (!self || button < 1) return;
+            const bool allow = button == 1;
+            const bool kept = defaultApps::set(key, std::optional<std::string>(allow ? "yes" : "no"));
+            shellLog::write("permissions: " + package + "'s " + permission + " set in its App Permissions: " + (allow ? "allowed" : "not allowed") + (kept ? "" : ", which could not be kept"));
+            self->rebuild();
+        });
+    }
+
     /// Google Play services' own use of the location, one answer for every app (permissionHost::gmsLocation).
     void changeGmsLocation() {
         const int state = permissionHost::gmsLocation();
@@ -361,6 +415,12 @@ private:
             const Standing s = standing(g, r, scope_.package, scope_.own, windowsOf(g));
             (s.list == List::allowed ? allowed : s.list == List::everyTime ? everyTime : notAllowed).push_back(groupRow(g, s));
         }
+        for (const auto& s : kSpecial) {
+            if (!r.asks(s.permission)) continue;
+            const SpecialStand o = standOf(s, r, scope_.package);
+            const std::string said = t(o.allowed ? "permissions.allowed" : o.said ? "permissions.notAllowed" : "permissions.notAskedYet");
+            (o.allowed ? allowed : notAllowed).push_back(button(listItem(t(s.title), said, s.icon), [this, &s] { changeSpecial(s); }, ButtonKind::plain, t(s.title)));
+        }
         if (allowed.empty() && everyTime.empty() && notAllowed.empty()) {
             add(column, listSection(t("app.permissions"), {listItem(t("settings.always.none"), t("permissions.none.detail"))}));
         } else {
@@ -385,7 +445,7 @@ private:
         // Every other permission the manifest asks for: granted with the install, as Android grants them.
         std::vector<UIElement> others;
         for (const auto& permission : r.permissions) {
-            if (!r.asks(permission) || !permissionHost::groupOfPermission(permission).empty()) continue;
+            if (!r.asks(permission) || isSpecial(permission) || !permissionHost::groupOfPermission(permission).empty()) continue;
             others.push_back(listItem(labelOf(permission, r.package), permission));
         }
         if (!others.empty())
@@ -448,6 +508,11 @@ std::string permissionsSummary(const std::string& package, bool own) {
         const Standing s = standing(g, entry->report, package, own, w);
         std::string& to = s.list == List::allowed ? allowed : refused;
         to += (to.empty() ? "" : ", ") + g.title;
+    }
+    for (const auto& s : kSpecial) {
+        if (!entry->report.asks(s.permission)) continue;
+        std::string& to = standOf(s, entry->report, package).allowed ? allowed : refused;
+        to += (to.empty() ? "" : ", ") + t(s.title);
     }
     if (allowed.empty() && refused.empty()) return t("permissions.summary.none");
     return (allowed.empty() ? t("permissions.summary.noneAllowed") : t("permissions.summary.allowed", {{"groups", allowed}})) +

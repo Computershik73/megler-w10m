@@ -4,13 +4,13 @@ package android.app.admin;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class TargetUser {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public static android.app.admin.TargetUser GLOBAL;
+    public static final android.app.admin.TargetUser LOCAL_USER = new TargetUser(TargetUser.LOCAL_USER_ID);
+    public static final android.app.admin.TargetUser PARENT_USER = new TargetUser(TargetUser.PARENT_USER_ID);
+    public static final android.app.admin.TargetUser GLOBAL = new TargetUser(TargetUser.GLOBAL_USER_ID);
+    public static final android.app.admin.TargetUser UNKNOWN_USER = new TargetUser(TargetUser.UNKNOWN_USER_ID);
     public static final int GLOBAL_USER_ID = -3;
-    public static android.app.admin.TargetUser LOCAL_USER;
     public static final int LOCAL_USER_ID = -1;
-    public static android.app.admin.TargetUser PARENT_USER;
     public static final int PARENT_USER_ID = -2;
-    public static android.app.admin.TargetUser UNKNOWN_USER;
     public static final int UNKNOWN_USER_ID = -3;
     public TargetUser(int p0) {}
     TargetUser() { this((int) 0); }

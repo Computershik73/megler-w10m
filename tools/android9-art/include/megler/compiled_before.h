@@ -32,6 +32,7 @@
 #include "driver/compiler_driver.h"
 #include "framework_facts.h"
 #include "inline_memo.h"
+#include "jit/profile_compilation_info.h"
 
 namespace art {
 
@@ -48,6 +49,8 @@ class MeglerCompiledBefore {
     std::string framework;         // The facts of the framework this one is compiled against.
     bool all = false;              // To take all its code, whatever has changed (a test's).
     bool check = false;            // To take none, and compare.
+    bool in_memory = false;        // Whether there is the memory for both OAT files, the earlier one's and this one's.
+    const ProfileCompilationInfo* profile = nullptr;  // What this one goes by.
     std::string rules;             // The compiler's: another's code is not taken.
     uint64_t options = 0u;         // What dex2oat was asked that shows in the code.
   };
@@ -62,6 +65,7 @@ class MeglerCompiledBefore {
         compared_(0u), others_(0u) {
     for (size_t i = 0; i != dex_files.size(); ++i) {
       numbers_.emplace(dex_files[i], i);
+      seen_.push_back(asked.profile != nullptr ? asked.profile->MeglerWithInlineCaches(dex_files[i]) : std::vector<uint16_t>());
     }
     std::string why;
     if (!asked.framework.empty() && !ReadFramework(outside, &why)) {
@@ -127,6 +131,13 @@ class MeglerCompiledBefore {
     came_to_.emplace_back(method, methods);
   }
 
+  // The compiler went by what classes a profile had seen at a call, in the method or in what it tried to compile into it.
+  // What that says of the method is in no notes: the next compile makes it anew.
+  void ByCache(const MethodReference& method) {
+    std::lock_guard<std::mutex> hold(lock_);
+    by_cache_.push_back(method);
+  }
+
   // The compiler made `compiled` of the method.
   void Made(const MethodReference& method, const CompiledMethod* compiled) {
     if (compiled == nullptr) {
@@ -157,8 +168,23 @@ class MeglerCompiledBefore {
     }
   }
 
+  // What the calls came to is said by the classes' and the methods' names: before Keep, where an image's writer throws away
+  // most classes ahead of it.
+  void NameCameTo() {
+    if (KeepsNotes() && !named_) {
+      named_ = true;
+      notes_.files.resize(dex_files_.size());
+      NoteCameTo(&notes_);
+      if (code_ != nullptr) {
+        code_->LetGo();
+      }
+    }
+  }
+
   // The notes written down for the next compile, with the code as `oat` has it.
   void Keep(CompilerDriver* driver, File* oat, const Runner& runner) {
+    size_t size = 0u;
+    std::vector<std::unique_ptr<uint8_t[]>> kept = linker::MeglerWritten::Take(&size);
     if (!KeepsNotes()) {
       return;
     }
@@ -167,15 +193,17 @@ class MeglerCompiledBefore {
       return;
     }
     std::string why;
+    std::unique_ptr<MemMap> bytes = kept.empty() ? megler::CodeBefore::Bytes(oat, asked_.in_memory, &why)
+                                                 : megler::CodeBefore::Bytes(std::move(kept), size, &why);
     std::unique_ptr<megler::CodeBefore> written =
-        megler::CodeBefore::Open(oat, dex_files_, expected_, threads_, &why);
+        megler::CodeBefore::Open(std::move(bytes), dex_files_, expected_, threads_, &why);
     if (written == nullptr) {
       LOG(WARNING) << "No notes to keep: " << why;
       return;
     }
     // A method that does not come back from the file as it was made is compiled the next time.
-    megler::EarlierMethods notes;
-    notes.files.resize(dex_files_.size());
+    NameCameTo();
+    megler::EarlierMethods& notes = notes_;
     notes.states = states_;
     std::vector<std::pair<size_t, uint32_t>> pieces;
     for (size_t i = 0; i != dex_files_.size(); ++i) {
@@ -215,17 +243,28 @@ class MeglerCompiledBefore {
         notes.files[it->second].declined.push_back(method.index);
       }
     }
+    for (const MethodReference& method : by_cache_) {
+      const auto it = numbers_.find(method.dex_file);
+      if (it != numbers_.end()) {
+        notes.files[it->second].again.push_back(method.index);
+      }
+    }
+    if (!by_cache_.empty()) {
+      LOG(INFO) << "Methods that went by the classes a profile saw at their calls, for the next compile to make anew: "
+                << by_cache_.size();
+    }
     for (megler::EarlierMethods::Of& file : notes.files) {
       std::sort(file.declined.begin(), file.declined.end());
       std::sort(file.again.begin(), file.again.end());
+      file.again.erase(std::unique(file.again.begin(), file.again.end()), file.again.end());
     }
-    NoteCameTo(&notes);
     Write(*written, notes);
   }
 
  private:
   static constexpr uint32_t kPiece = 1024u;
   static constexpr char kMagic[] = "MGNOTES1";
+  static const char* OtherRules() { return "it was made by other rules"; }
   static constexpr size_t kRulesSize = 16u;
 
   // The notes: this, then in 32 bits each the checksums of the DEX files of the class loader context beside the
@@ -255,6 +294,7 @@ class MeglerCompiledBefore {
     }
     const megler::EarlierMethods::Of& lists = earlier_.files[*file];
     if ((affected_ != nullptr && affected_->Of(*file)[method.index] != 0u) ||
+        std::binary_search(seen_[*file].begin(), seen_[*file].end(), method.index) ||
         std::binary_search(lists.again.begin(), lists.again.end(), method.index)) {
       return false;
     }
@@ -304,12 +344,20 @@ class MeglerCompiledBefore {
   }
 
   bool ReadBefore(std::string* why) {
+    // (Asked first: after an update of Megler's that has another compiler no app's code is to be taken, and each is tens of megabytes to read.)
+    std::unique_ptr<File> first(asked_.all ? nullptr : OS::OpenFileForReading(asked_.notes_before.c_str()));
+    Header begun;
+    if (first != nullptr && first->ReadFully(&begun, sizeof(begun)) && !Fits(begun)) {
+      *why = OtherRules();
+      return false;
+    }
     std::unique_ptr<File> oat(OS::OpenFileForReading(asked_.oat_before.c_str()));
     if (oat == nullptr) {
       *why = "its OAT file cannot be opened";
       return false;
     }
-    code_ = megler::CodeBefore::Open(oat.get(), dex_files_, expected_, threads_, why);
+    code_ = megler::CodeBefore::Open(
+        megler::CodeBefore::Bytes(oat.get(), asked_.in_memory, why), dex_files_, expected_, threads_, why);
     if (code_ == nullptr) {
       return false;
     }
@@ -431,8 +479,8 @@ class MeglerCompiledBefore {
         header.sum != Sum(header, words)) {
       return false;
     }
-    if (memcmp(header.rules, expected.rules, sizeof(header.rules)) != 0 || header.options != expected.options) {
-      *why = "it was made by other rules";
+    if (!Fits(header)) {
+      *why = OtherRules();
       return false;
     }
     if (header.oat != expected.oat || header.files != expected.files) {
@@ -526,12 +574,24 @@ class MeglerCompiledBefore {
     return checksums;
   }
 
+  void SetRules(Header* header) const {
+    memcpy(header->magic, kMagic, sizeof(header->magic));
+    memcpy(header->rules, asked_.rules.data(), std::min(asked_.rules.size(), kRulesSize));
+    header->options = asked_.options;
+  }
+
+  // Whether the notes are of a compile by the same compiler, asked for the same.
+  bool Fits(const Header& header) const {
+    Header expected = {};
+    SetRules(&expected);
+    return memcmp(header.magic, expected.magic, sizeof(header.magic)) == 0 &&
+        memcmp(header.rules, expected.rules, sizeof(header.rules)) == 0 && header.options == expected.options;
+  }
+
   Header HeaderFor(const megler::CodeBefore& code) const {
     Header header = {};
-    memcpy(header.magic, kMagic, sizeof(header.magic));
+    SetRules(&header);
     header.framework = framework_->Id();
-    memcpy(header.rules, asked_.rules.data(), std::min(asked_.rules.size(), kRulesSize));
-    header.options = asked_.options;
     header.oat = code.Sum(threads_);
     header.files = dex_files_.size();
     header.beside = beside_.size();
@@ -549,6 +609,7 @@ class MeglerCompiledBefore {
   const megler::CodeBefore::Expected expected_;
   const size_t threads_;
   std::unordered_map<const DexFile*, size_t> numbers_;
+  std::vector<std::vector<uint16_t>> seen_;  // By DEX file, the methods at whose calls the profile has seen classes.
 
   std::unique_ptr<megler::FrameworkFacts> framework_;  // Null where nothing is known of it.
   std::vector<const DexFile*> beside_;                 // Of the class loader context, those that are not the framework's.
@@ -560,8 +621,11 @@ class MeglerCompiledBefore {
   megler::FrameworkFacts::Changes changes_;
   std::unique_ptr<megler::AffectedMethods> affected_;  // Null where nothing changed.
 
+  megler::EarlierMethods notes_;  // This compile's.
+  bool named_ = false;
+
   std::mutex lock_;
-  std::vector<MethodReference> declined_;
+  std::vector<MethodReference> declined_, by_cache_;
   std::vector<std::pair<MethodReference, MeglerInlineMemo::CameTo>> came_to_;
   std::atomic<uint32_t> taken_, left_, compared_, others_;
 

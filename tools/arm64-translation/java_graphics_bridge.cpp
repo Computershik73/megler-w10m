@@ -65,6 +65,9 @@ JavaGraphicsBridge::~JavaGraphicsBridge() {
     for (const auto& [token, shader] : shaders)
         if (host.shader_free)
             host.shader_free(host.user, shader);
+    for (const auto& [token, pdf] : pdfs)
+        if (host.pdf_close)
+            host.pdf_close(host.user, pdf);
 }
 
 JavaGraphicsBridge::JavaGraphicsBridge(GuestMemory& memory, GuestImports& imports, const megler_gfx_host& host,
@@ -281,6 +284,28 @@ JavaGraphicsBridge::JavaGraphicsBridge(GuestMemory& memory, GuestImports& import
         return this->host.image_decode_part(this->host.user, input(a[1], a[2]), a[2],
             static_cast<const int*>(input(a[3], 4 * sizeof(int))),
             output(a[4], pixelsBytes(width, height, stride)), width, height, stride);
+    });
+    GFX(pdf_open, [this](const auto& a, const auto&) -> Address {
+        std::string password;
+        if (a[3])
+            for (Address at = a[3]; const char c = *static_cast<const char*>(input(at, 1)); at++)
+                password += c;
+        return remember(pdfs, this->host.pdf_open(this->host.user, input(a[1], a[2]), a[2], a[3] ? password.c_str() : nullptr,
+                                                 static_cast<int*>(output(a[4], sizeof(int))), static_cast<int*>(output(a[5], sizeof(int)))));
+    });
+    GFX(pdf_page, [this](const auto& a, const auto&) {
+        return this->host.pdf_page(this->host.user, lookup(pdfs, a[1]), integer(a[2]), static_cast<float*>(output(a[3], sizeof(float))),
+                                   static_cast<float*>(output(a[4], sizeof(float))));
+    });
+    GFX(pdf_draw, [this, floats](const auto& a, const auto&) {
+        const int width = integer(a[5]), height = integer(a[6]), stride = integer(a[7]);
+        return this->host.pdf_draw(this->host.user, lookup(pdfs, a[1]), integer(a[2]), floats(a[3], 4), output(a[4], pixelsBytes(width, height, stride)), width, height,
+                                   stride);
+    });
+    GFX(pdf_close, [this](const auto& a, const auto&) {
+        this->host.pdf_close(this->host.user, lookup(pdfs, a[1]));
+        pdfs.erase(a[1]);
+        return 0;
     });
     GFX(present, [this, can_present](const auto& a, const auto&) {
         if (!can_present()) return false;

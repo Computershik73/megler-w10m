@@ -6,8 +6,9 @@ package megler;
  * {@link #on} (android.view.View.drawFromParent); Chromium then has the platform draw its functor
  * (android.webkit.WebViewDelegate.drawWebViewFunctor), which android.webkit.WebView does with {@link #draw} and records as a
  * picture the shell keeps (Canvas.meglerDrawTexture). Where drawing fails again and again, {@link #off} has pages drawn in
- * software from then on, as they were before. A draw that takes long is no failure: the UI thread waits for it to its end;
- * and while the render thread is busy with something else, a WebView shows its last picture ({@link #BUSY}).
+ * software from then on, as they were before. A draw that takes long is no failure: the UI thread waits for it a while, and
+ * a draw not answered in that time is withdrawn and the WebView shows its last picture ({@link #BUSY}) until the render
+ * thread answers again.
  */
 public final class WebFunctors {
     private WebFunctors() {}
@@ -41,10 +42,17 @@ public final class WebFunctors {
     /**
      * The functor drawn now on the WebView's render thread, the part of its view at (left, top), width x height in the view's
      * coordinates (with its scroll): the shell's id of its picture and the size of the surface it was drawn on
-     * (id | width << 32 | height << 48), the part at the surface's top left; 0 when it could not be drawn. A draw the
-     * render thread has begun is waited for to its end, however long Chromium takes; {@link #BUSY} when the render thread
-     * did not begin it in four seconds (the request is withdrawn, and the functor is not drawn then), and at once from
-     * then until the render thread answers again.
+     * (id | width << 32 | height << 48), the part at the surface's top left; 0 when it could not be drawn. A draw not
+     * answered in four seconds is withdrawn -- whether the render thread had begun it or not -- and {@link #BUSY} is
+     * answered, as it is at once from then until the render thread answers again; the UI thread goes on meanwhile, so that
+     * Chromium's frame future can be signaled on its loop. `solid`: the page hides what is behind it. One that lets it be seen
+     * (WebView.setBackgroundColor) is a picture among the views, never in a window of its own under them (wv_window).
      */
-    public static native long draw(int functor, int left, int top, int width, int height);
+    public static native long draw(int functor, int left, int top, int width, int height, boolean solid);
+
+    /**
+     * What Chromium made with the render thread's context for this functor let go of there, and waited for: an Android 9 functor's
+     * (WebViewDelegate.invokeDrawGlFunctor), whose WebView asks for it before it goes, and as its memory is trimmed.
+     */
+    public static native void process(int functor);
 }

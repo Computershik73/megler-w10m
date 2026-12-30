@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<!-- Something that never stands still, for WV Bench: boxes turned, moved and faded by the compositor, a line of text that is laid out anew twice a second, and how many frames the page has had. -->
+<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><title>anim</title><style>
+body { margin: 0; background: #f4f1ea; font: 16px sans-serif; overflow: hidden }
+#n { padding: 12px }
+.b { position: absolute; width: 22vw; height: 22vw; left: 6vw; border-radius: 12px; animation: go 2.6s ease-in-out infinite alternate }
+.b:nth-of-type(2n) { animation-duration: 3.4s } .b:nth-of-type(3n) { animation-duration: 1.9s }
+@keyframes go { from { transform: translateX(0) rotate(0) ; opacity: 1 } to { transform: translateX(64vw) rotate(180deg); opacity: .45 } }
+</style></head><body><div id="n"></div><script>
+const colours = ["#c0392b", "#2471a3", "#1e8449", "#b7950b", "#6c3483"], n = document.getElementById("n");
+for (let i = 0; i < 5; i++) { const b = document.createElement("div"); b.className = "b"; b.style.background = colours[i]; b.style.top = 12 + i * 17 + "vh"; document.body.appendChild(b) }
+let frames = 0, at = performance.now();
+(function frame(now) { frames++; if (now - at > 500) { n.textContent = Math.round(frames * 1000 / (now - at)) + " frames a second"; frames = 0; at = now } requestAnimationFrame(frame) })(at)
+</script></body></html>

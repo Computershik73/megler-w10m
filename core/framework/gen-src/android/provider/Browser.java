@@ -10,7 +10,9 @@ public class Browser {
     public static final java.lang.String EXTRA_HEADERS = "com.android.browser.headers";
     public static final java.lang.String EXTRA_SHARE_FAVICON = "share_favicon";
     public static final java.lang.String EXTRA_SHARE_SCREENSHOT = "share_screenshot";
-    public static java.lang.String[] HISTORY_PROJECTION;
+    public static final java.lang.String[] HISTORY_PROJECTION = new String[] { BookmarkColumns._ID, BookmarkColumns.URL, BookmarkColumns.VISITS, BookmarkColumns.DATE, BookmarkColumns.BOOKMARK, BookmarkColumns.TITLE, BookmarkColumns.FAVICON, BookmarkColumns.THUMBNAIL, BookmarkColumns.TOUCH_ICON, BookmarkColumns.USER_ENTERED, };
+    public static final java.lang.String[] TRUNCATE_HISTORY_PROJECTION = new String[] { BookmarkColumns._ID, BookmarkColumns.DATE, };
+    public static final java.lang.String[] SEARCHES_PROJECTION = new String[] { SearchColumns._ID, SearchColumns.SEARCH, SearchColumns.DATE, };
     public static final int HISTORY_PROJECTION_BOOKMARK_INDEX = 4;
     public static final int HISTORY_PROJECTION_DATE_INDEX = 3;
     public static final int HISTORY_PROJECTION_FAVICON_INDEX = 6;
@@ -21,11 +23,9 @@ public class Browser {
     public static final int HISTORY_PROJECTION_URL_INDEX = 1;
     public static final int HISTORY_PROJECTION_VISITS_INDEX = 2;
     public static final java.lang.String INITIAL_ZOOM_LEVEL = "browser.initialZoomLevel";
-    public static java.lang.String[] SEARCHES_PROJECTION;
     public static final int SEARCHES_PROJECTION_DATE_INDEX = 2;
     public static final int SEARCHES_PROJECTION_SEARCH_INDEX = 1;
     public static android.net.Uri SEARCHES_URI = android.net.Uri.parse("content://browser/searches");
-    public static java.lang.String[] TRUNCATE_HISTORY_PROJECTION;
     public static final int TRUNCATE_HISTORY_PROJECTION_ID_INDEX = 0;
     public static final int TRUNCATE_N_OLDEST = 5;
     public Browser() {}

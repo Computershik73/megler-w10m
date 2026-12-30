@@ -14,6 +14,6 @@ public class App extends Application {
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(base);
         try { Thread.sleep(2000); } catch (InterruptedException e) { }
-        Log.i("GmsOwnTest", "application attached");
+        Log.i("GmsOwnTest", "application attached on " + Thread.currentThread().getName());
     }
 }

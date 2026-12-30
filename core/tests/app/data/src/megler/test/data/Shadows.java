@@ -184,6 +184,39 @@ final class Shadows {
         under.setTranslationZ(-3);
         b = drawn(group(context, card(context, BLUE, 40, 40, 60, 50, 0), under));
         is(bad, "one below the ground is drawn first, without a shadow", "ff2040c0 ff20a040 ffffffff", hex(b, 90, 50) + " " + hex(b, 110, 50) + " " + hex(b, 110, 94));
+        // A group that ends the section around each raised child itself, as React Native's do (ReactViewGroup.drawChild): what comes after such a child lies on it, and
+        // each has its shadow. (A bar's background with an elevation came over the bar's own texts, issue #172.)
+        final FrameLayout ends = new FrameLayout(context) {
+            @Override protected boolean drawChild(Canvas c, View child, long time) {
+                final boolean high = child.getElevation() > 0;
+                if (high) c.enableZ();
+                final boolean more = super.drawChild(c, child, time);
+                if (high) c.disableZ();
+                return more;
+            }
+        };
+        ends.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+        ends.addView(card(context, BLUE, 40, 40, 60, 50, 8));
+        ends.addView(card(context, GREEN, 80, 40, 60, 50, 0));
+        ends.addView(card(context, Color.RED, 60, 60, 60, 50, 4));
+        ends.addView(card(context, BLUE, 110, 100, 20, 20, 0));
+        b = drawn(group(context, ends));
+        is(bad, "a group that ends the section after each: in their order, each with its shadow", "ff20a040 ffff0000 ff2040c0 true true",
+            hex(b, 90, 50) + " " + hex(b, 90, 70) + " " + hex(b, 115, 105) + " " + (dark(b, 50, 94) > 4) + " " + (dark(b, 70, 111) > 1));
+        // One drawn straight into its parent's canvas, whose section is open, begins and ends one of its own: the parent's raised child still waits for the parent's.
+        final View own = new View(context) {
+            @Override protected void onDraw(Canvas c) {
+                c.enableZ();
+                c.disableZ();
+            }
+        };
+        own.setLayoutParams(new FrameLayout.LayoutParams(20, 20));
+        own.setWillNotDraw(false);
+        b = drawn(group(context, card(context, BLUE, 40, 40, 60, 50, 8), own, card(context, GREEN, 80, 40, 60, 50, 0)));
+        is(bad, "a child's own section is none of its group's", "ff2040c0", hex(b, 90, 50));
+        // (And a list whose app forgot to end one.)
+        b = drawn(true, c -> { c.enableZ(); c.drawRenderNode(node(BLUE, 40, 40, 60, 50, 16)); });
+        is(bad, "a section nobody ends ends with the list", "ff2040c0 true", hex(b, 70, 60) + " " + (dark(b, 70, 94) > 4));
     }
 
     /* What a shadow is cut to: the group's padding, what clips the group, the view's own clip bounds. */

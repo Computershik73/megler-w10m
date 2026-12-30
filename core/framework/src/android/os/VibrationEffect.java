@@ -1,13 +1,13 @@
 package android.os;
 
-/** A vibration: its times, on and off by turns or by each one's strength (none: off), and from where it starts over. The strength itself is not to be set on a phone of Windows'. */
+/** A vibration: its times, each one's strength (none: off), and from where it starts over. (On a phone whose strength is not to be set, a Windows one, it is on or off.) */
 public abstract class VibrationEffect implements Parcelable {
     public static final int DEFAULT_AMPLITUDE = -1, EFFECT_CLICK = 0, EFFECT_DOUBLE_CLICK = 1, EFFECT_TICK = 2, EFFECT_HEAVY_CLICK = 5;
     private static final class Effect extends VibrationEffect {
         final long[] ms;
-        final boolean[] on;
+        final int[] on;
         final int repeat;
-        Effect(long[] ms, boolean[] on, int repeat) {
+        Effect(long[] ms, int[] on, int repeat) {
             this.ms = ms;
             this.on = on;
             this.repeat = repeat;
@@ -23,11 +23,11 @@ public abstract class VibrationEffect implements Parcelable {
         @Override public boolean equals(Object o) { return o instanceof Effect && java.util.Arrays.equals(ms, ((Effect) o).ms) && java.util.Arrays.equals(on, ((Effect) o).on) && repeat == ((Effect) o).repeat; }
         @Override public int hashCode() { return java.util.Arrays.hashCode(ms) * 31 + java.util.Arrays.hashCode(on) + repeat; }
         @Override public String toString() { return "VibrationEffect{times=" + java.util.Arrays.toString(ms) + ", on=" + java.util.Arrays.toString(on) + ", repeat=" + repeat + "}"; }
-        @Override public void writeToParcel(Parcel p, int f) { p.writeLongArray(ms); p.writeBooleanArray(on); p.writeInt(repeat); }
+        @Override public void writeToParcel(Parcel p, int f) { p.writeLongArray(ms); p.writeIntArray(on); p.writeInt(repeat); }
     }
     private static VibrationEffect turns(int repeat, long... ms) {
-        final boolean[] on = new boolean[ms.length];
-        for (int i = 1; i < on.length; i += 2) on[i] = true;
+        final int[] on = new int[ms.length];
+        for (int i = 1; i < on.length; i += 2) on[i] = DEFAULT_AMPLITUDE;
         return new Effect(ms.clone(), on, repeat);
     }
     VibrationEffect() {}
@@ -40,12 +40,9 @@ public abstract class VibrationEffect implements Parcelable {
     public static VibrationEffect createWaveform(long[] timings, int repeat) { return turns(repeat, timings); }
     public static VibrationEffect createWaveform(long[] timings, int[] amplitudes, int repeat) {
         if (timings.length != amplitudes.length) throw new IllegalArgumentException("timing and amplitude arrays must be of equal length (timings.length=" + timings.length + ", amplitudes.length=" + amplitudes.length + ")");
-        final boolean[] on = new boolean[timings.length];
-        for (int i = 0; i < on.length; i++) {
-            if (amplitudes[i] < DEFAULT_AMPLITUDE || amplitudes[i] > MAX_AMPLITUDE) throw new IllegalArgumentException("amplitude must either be DEFAULT_AMPLITUDE, or between 0 and 255 inclusive (amplitude=" + amplitudes[i] + ")");
-            on[i] = amplitudes[i] != 0;
-        }
-        return new Effect(timings.clone(), on, repeat);
+        for (int one : amplitudes)
+            if (one < DEFAULT_AMPLITUDE || one > MAX_AMPLITUDE) throw new IllegalArgumentException("amplitude must either be DEFAULT_AMPLITUDE, or between 0 and 255 inclusive (amplitude=" + one + ")");
+        return new Effect(timings.clone(), amplitudes.clone(), repeat);
     }
     /** What a phone without effects of its own plays in their place, long enough for its motor to be felt. */
     public static VibrationEffect createPredefined(int id) {
@@ -61,13 +58,14 @@ public abstract class VibrationEffect implements Parcelable {
     public int describeContents() { return 0; }
     public void writeToParcel(Parcel p, int f) {}
     public static final Creator<VibrationEffect> CREATOR = new Creator<VibrationEffect>() {
-        public VibrationEffect createFromParcel(Parcel p) { return new Effect(p.createLongArray(), p.createBooleanArray(), p.readInt()); }
+        public VibrationEffect createFromParcel(Parcel p) { return new Effect(p.createLongArray(), p.createIntArray(), p.readInt()); }
         public VibrationEffect[] newArray(int size) { return new VibrationEffect[size]; }
     };
     public static final class Composition {
         public static final int PRIMITIVE_CLICK = 1, PRIMITIVE_THUD = 2, PRIMITIVE_SPIN = 3, PRIMITIVE_QUICK_RISE = 4, PRIMITIVE_SLOW_RISE = 5, PRIMITIVE_QUICK_FALL = 6, PRIMITIVE_TICK = 7, PRIMITIVE_LOW_TICK = 8;
         /* Each primitive a buzz as long as it takes a motor to be felt, after the pause it is asked for. */
         private final java.util.ArrayList<Long> times = new java.util.ArrayList<>();
+        private final java.util.ArrayList<Integer> strengths = new java.util.ArrayList<>();
         private int repeat = -1;
         Composition() {}
         public Composition addPrimitive(int id) { return addPrimitive(id, 1f, 0); }
@@ -76,23 +74,28 @@ public abstract class VibrationEffect implements Parcelable {
             if (!(scale >= 0 && scale <= 1)) throw new IllegalArgumentException("scale is out of range of [0.000000, 1.000000]: " + scale);
             if (delay < 0) throw new IllegalArgumentException("Primitive delay time must be positive: " + delay);
             final long ms = scale == 0 || id == PRIMITIVE_NOOP ? 0 : id == PRIMITIVE_THUD ? 60 : id == PRIMITIVE_SPIN || id == PRIMITIVE_SLOW_RISE ? 100 : id == PRIMITIVE_QUICK_RISE || id == PRIMITIVE_QUICK_FALL ? 40 : id == PRIMITIVE_CLICK ? 20 : 10;
-            times.add((long) delay);
-            times.add(ms);
+            add(delay, 0);
+            add(ms, scale == 1 || scale == 0 ? DEFAULT_AMPLITUDE : Math.max(1, Math.round(scale * MAX_AMPLITUDE)));
             return this;
         }
-        public Composition addOffDuration(java.time.Duration d) { times.add(d.toMillis()); times.add(0L); return this; }
+        private void add(long ms, int strength) { times.add(ms); strengths.add(strength); }
+        public Composition addOffDuration(java.time.Duration d) { add(d.toMillis(), 0); return this; }
         public Composition addEffect(VibrationEffect e) { add(e); return this; }
         public Composition repeatEffectIndefinitely(VibrationEffect e) { repeat = times.size(); add(e); return this; }
         private void add(VibrationEffect e) {
             if (repeat >= 0 && repeat < times.size()) throw new UnreachableAfterRepeatingIndefinitelyException();
             final Effect one = (Effect) e;
-            for (int i = 0; i < one.ms.length; i++) { times.add(one.on[i] ? 0L : one.ms[i]); times.add(one.on[i] ? one.ms[i] : 0L); }
+            for (int i = 0; i < one.ms.length; i++) add(one.ms[i], one.on[i]);
         }
         public VibrationEffect compose() {
             if (times.isEmpty()) throw new IllegalStateException("Composition must have at least one element to compose.");
             final long[] all = new long[times.size()];
-            for (int i = 0; i < all.length; i++) all[i] = times.get(i);
-            return turns(repeat, all);
+            final int[] on = new int[all.length];
+            for (int i = 0; i < all.length; i++) {
+                all[i] = times.get(i);
+                on[i] = strengths.get(i);
+            }
+            return new Effect(all, on, repeat);
         }
         /** What is added after an effect that never ends. */
         public static final class UnreachableAfterRepeatingIndefinitelyException extends IllegalStateException {

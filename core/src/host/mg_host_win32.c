@@ -600,6 +600,8 @@ void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void
     return (u8 *)v + delta;
 }
 
+bool mg_section_map_fixed(mg_section *s, u64 offset, size_t size, void *at, bool writable, bool own) { (void)s; (void)offset; (void)size; (void)at; (void)writable; (void)own; return false; }
+
 void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base)
 {
     u64 aligned = offset & ~(u64)0xFFFF;
@@ -1034,13 +1036,25 @@ i64 mg_mem_touched_from(const void *lo, const void *hi)
     }
     if (!g_query_vm) return -1;
     while (a < end) {
-        size_t n = (size_t)((end - a) / page), i;
-        if (n > MG_COUNT(e)) n = MG_COUNT(e);
-        for (i = 0; i < n; i++) e[i].address = (PVOID)(a + i * page);
-        if (g_query_vm(GetCurrentProcess(), NULL, 4, e, n * sizeof(e[0]), NULL) < 0) return -1;
-        for (i = 0; i < n; i++)
-            if (e[i].flags & 1) return (i64)((uintptr_t)hi - (a + i * page));
-        a += n * page;
+        MEMORY_BASIC_INFORMATION info;
+        uintptr_t stop;
+        if (VirtualQuery((LPCVOID)a, &info, sizeof(info)) != sizeof(info) || !info.RegionSize) return -1;
+        stop = (uintptr_t)info.BaseAddress + (uintptr_t)info.RegionSize;
+        if (stop > end) stop = end;
+        /* (Skip uncommitted and guard regions: a lazy or resting 1 MB stack has 900+ KB reserved below its live top.) */
+        if (info.State != MEM_COMMIT || (info.Protect & PAGE_GUARD)) {
+            a = stop;
+            continue;
+        }
+        while (a < stop) {
+            size_t n = (size_t)((stop - a) / page), i;
+            if (n > MG_COUNT(e)) n = MG_COUNT(e);
+            for (i = 0; i < n; i++) e[i].address = (PVOID)(a + i * page);
+            if (g_query_vm(GetCurrentProcess(), NULL, 4, e, n * sizeof(e[0]), NULL) < 0) return -1;
+            for (i = 0; i < n; i++)
+                if (e[i].flags & 1) return (i64)((uintptr_t)hi - (a + i * page));
+            a += n * page;
+        }
     }
     return 0;
 }
@@ -1076,6 +1090,12 @@ size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *u
 static void (*g_before_system_write)(void *p, size_t size);
 void mg_mem_set_before_system_write(void (*fn)(void *p, size_t size)) { g_before_system_write = fn; }
 
+int mg_mem_there(const void *p)
+{
+    MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery(p, &info, sizeof(info)) != sizeof(info)) return 0;     /* (above what a process has) */
+    return info.State == MEM_COMMIT ? 1 : info.State == MEM_RESERVE ? 2 : 0;
+}
 bool mg_mem_page_state(const void *p, bool *committed, int *prot)
 {
     MEMORY_BASIC_INFORMATION info;
@@ -1347,6 +1367,11 @@ u64 mg_mem_available(void)
     return (u64)g_available_kb << 10;
 }
 
+/* (Windows ends an app by its own limit, or by a measure it does not say.) */
+static u64 (MG_HOSTCB *g_room_probe)(void);
+void mg_mem_set_room_probe(u64 (MG_HOSTCB *room)(void)) { g_room_probe = room; }
+u64 mg_mem_room(void) { return g_room_probe ? g_room_probe() : ~(u64)0; }
+
 u64 mg_mem_physical(void)
 {
     static volatile LONG asked;
@@ -1451,13 +1476,15 @@ struct mg_thread {
     DWORD id;
     /* Other threads using `self` right now (self_take): the thread, ending, closes it only once there are none. */
     volatile LONG users;
+    /* The handle it was stopped by last (mg_thread_suspend), one of those uses for as long as it is stopped: what mg_thread_resume lets it go by. */
+    HANDLE volatile stopped_by;
     /* An interruption under way (mg_thread_interrupt): what the thread was doing, to go back to. */
     volatile LONG interrupted;
     bool landed;                       /* it runs what it was sent to, `was` what it left: written and read by the thread alone */
     CONTEXT was;
 #if !defined(_M_ARM)
-    /* The alternate stack it was landed on, 0 where it was landed below where it was; and the TEB's words of its stack while
-       they say that one (interrupt_landing). */
+    /* The alternate stack it was landed on, 0 where it was landed below where it was (or the stack it is on there, where the TEB does not
+       name it); and the TEB's words of its stack while they say that one (interrupt_landing). */
     mg_addr landed_lo, landed_hi;
     mg_stack_told landed_was;
 #endif
@@ -2004,9 +2031,9 @@ static void fast_cores_ask(void)
                 if (cls > best) best = cls;
                 if (cls < worst) worst = cls;
                 if (used + 40 < sizeof(said))
-                    used += (size_t)snprintf(said + used, sizeof(said) - used, "%s%u class %u%s%s", used ? ", " : "",
-                                             (unsigned)buf[at + 14], (unsigned)cls, flags & 1 ? " parked" : "",
-                                             flags & 2 ? " allocated" : "");
+                    used += mg_put(said + used, sizeof(said) - used, "%s%u class %u%s%s", used ? ", " : "",
+                                   (unsigned)buf[at + 14], (unsigned)cls, flags & 1 ? " parked" : "",
+                                   flags & 2 ? " allocated" : "");
             }
             at += len;
         }
@@ -2177,15 +2204,15 @@ bool mg_host_core_clocks(char *out, size_t size)
             }
         }
         if (mhz)
-            at += (size_t)snprintf(out + at, size - at, "%score %lu %lu MHz (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
-                                   (unsigned long)cores[i].number, (unsigned long)mhz, (unsigned long)cores[i].current_mhz,
-                                   (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
-                                   (unsigned long)cores[i].current_idle_state);
+            at += mg_put(out + at, size - at, "%score %lu %lu MHz (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
+                         (unsigned long)cores[i].number, (unsigned long)mhz, (unsigned long)cores[i].current_mhz,
+                         (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
+                         (unsigned long)cores[i].current_idle_state);
         else
-            at += (size_t)snprintf(out + at, size - at, "%score %lu not measured (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
-                                   (unsigned long)cores[i].number, (unsigned long)cores[i].current_mhz,
-                                   (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
-                                   (unsigned long)cores[i].current_idle_state);
+            at += mg_put(out + at, size - at, "%score %lu not measured (Windows: %lu/%lu/%lu, idle %lu)", i ? ", " : "",
+                         (unsigned long)cores[i].number, (unsigned long)cores[i].current_mhz,
+                         (unsigned long)cores[i].mhz_limit, (unsigned long)cores[i].max_mhz,
+                         (unsigned long)cores[i].current_idle_state);
     }
     return true;
 }
@@ -2219,8 +2246,8 @@ static void fast_mask_ask(void)
     for (i = 0; i < n; i++)
         if (cores[i].max_mhz == best && cores[i].number < n) {
             g_fast_mask |= (DWORD_PTR)1 << cores[i].number;
-            used += (size_t)snprintf(said + used, used < sizeof(said) ? sizeof(said) - used : 0, "%s%lu", used ? ", " : "",
-                                     (unsigned long)cores[i].number);
+            used += mg_put(said + used, used < sizeof(said) ? sizeof(said) - used : 0, "%s%lu", used ? ", " : "",
+                           (unsigned long)cores[i].number);
         }
     g_any_mask = n >= sizeof(DWORD_PTR) * 8 ? ~(DWORD_PTR)0 : (((DWORD_PTR)1 << n) - 1);
     if (!g_fast_logical) g_fast_logical = g_fast_mask;
@@ -2409,9 +2436,9 @@ static void mask_text(DWORD_PTR mask, char *out, size_t size)
             continue;
         }
         for (j = i; j + 1 < sizeof(DWORD_PTR) * 8 && (mask >> (j + 1) & 1); j++) { }
-        if (j >= i + 2) at += (size_t)snprintf(out + at, size - at, "%s%lu-%lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
-        else if (j == i + 1) at += (size_t)snprintf(out + at, size - at, "%s%lu, %lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
-        else at += (size_t)snprintf(out + at, size - at, "%s%lu", at ? ", " : "", (unsigned long)i);
+        if (j >= i + 2) at += mg_put(out + at, size - at, "%s%lu-%lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
+        else if (j == i + 1) at += mg_put(out + at, size - at, "%s%lu, %lu", at ? ", " : "", (unsigned long)i, (unsigned long)j);
+        else at += mg_put(out + at, size - at, "%s%lu", at ? ", " : "", (unsigned long)i);
         i = j + 1;
     }
 }
@@ -2522,18 +2549,18 @@ bool mg_host_power_state(char *out, size_t size)
     memset(&ps, 0, sizeof(ps));
     if (status && status(&ps)) {
         /* (BatteryFlag: 8 charging, 128 no battery, 255 not known.) */
-        if (ps.flag != 255 && (ps.flag & 128)) at += (size_t)snprintf(out + at, size - at, "no battery");
-        else if (ps.percent <= 100) at += (size_t)snprintf(out + at, size - at, "battery %u %%", (unsigned)ps.percent);
-        else at += (size_t)snprintf(out + at, size - at, "battery not known");
-        if (ps.flag != 255 && (ps.flag & 8)) at += (size_t)snprintf(out + at, size - at, ", charging");
-        if (ps.ac == 1) at += (size_t)snprintf(out + at, size - at, ", on the charger");
-        else if (ps.ac == 0) at += (size_t)snprintf(out + at, size - at, ", not on the charger");
-        at += (size_t)snprintf(out + at, size - at, ", battery saver %s", ps.saver & 1 ? "on" : "off");
+        if (ps.flag != 255 && (ps.flag & 128)) at += mg_put(out + at, size - at, "no battery");
+        else if (ps.percent <= 100) at += mg_put(out + at, size - at, "battery %u %%", (unsigned)ps.percent);
+        else at += mg_put(out + at, size - at, "battery not known");
+        if (ps.flag != 255 && (ps.flag & 8)) at += mg_put(out + at, size - at, ", charging");
+        if (ps.ac == 1) at += mg_put(out + at, size - at, ", on the charger");
+        else if (ps.ac == 0) at += mg_put(out + at, size - at, ", not on the charger");
+        at += mg_put(out + at, size - at, ", battery saver %s", ps.saver & 1 ? "on" : "off");
     }
     if (at < size && parked_now(&parked)) {
         char which[96];
         mask_text(parked, which, sizeof(which));
-        at += (size_t)snprintf(out + at, size - at, "%sparked now: %s", at ? "; " : "", parked ? which : "none");
+        at += mg_put(out + at, size - at, "%sparked now: %s", at ? "; " : "", parked ? which : "none");
     }
     return at > 0;
 }
@@ -2573,7 +2600,7 @@ bool mg_host_core_busy(char *out, size_t size)
             const LONGLONG idle = now[i].idle.QuadPart - before[i].idle.QuadPart;
             const LONGLONG all = (now[i].kernel.QuadPart - before[i].kernel.QuadPart) + (now[i].user.QuadPart - before[i].user.QuadPart);
             const double busy = all > 0 ? 100.0 * (double)(all - idle) / (double)all : 0.0;
-            at += (size_t)snprintf(out + at, size - at, "%score %lu %.0f %%", i ? ", " : "", (unsigned long)i, busy < 0 ? 0.0 : busy);
+            at += mg_put(out + at, size - at, "%score %lu %.0f %%", i ? ", " : "", (unsigned long)i, busy < 0 ? 0.0 : busy);
         }
     }
     memcpy(before, now, sizeof(now[0]) * n);
@@ -2685,6 +2712,63 @@ bool mg_thread_cpu_parts(mg_thread *t, u64 *user_ns, u64 *kernel_ns)
     *user_ns = ok ? filetime_100ns(&user) * 100ull : 0;
     *kernel_ns = ok ? filetime_100ns(&kernel) * 100ull : 0;
     return ok != 0;
+}
+
+u32 mg_thread_number(const mg_thread *t) { return t ? (u32)t->id : 0; }
+
+/* A thread of the layer's by its number, kept from ending until self_give: NULL for none. */
+static mg_thread *thread_of(u32 id, HANDLE *h)
+{
+    mg_thread *t;
+    if (t_current && t_current->id == id) return (*h = self_take(t_current)) != NULL ? t_current : NULL;
+    AcquireSRWLockShared(&g_list_lock);
+    for (t = g_list; t && t->id != id; t = t->list_next) {}
+    if (t && !(*h = self_take(t))) t = NULL;
+    ReleaseSRWLockShared(&g_list_lock);
+    return t;
+}
+
+bool mg_thread_doing(u32 id, char *out, size_t size)
+{
+    static const char *const kinds[] = { "a wait", "a lock", "a condition", "a futex", "a sleep", "a thread's end" };
+    HANDLE h = NULL;
+    mg_thread *t = thread_of(id, &h);
+    out[0] = 0;
+    if (!t) return false;
+    if (t->waits > 0) {
+        const LONG kind = read_long(&t->wait_kind);
+        const char *what = t->wait_what;
+        const mg_thread *holder = t->wait_holder;
+        char who[24] = "";
+        if (holder) mg_thread_name_if_live(holder, who, sizeof(who));
+        snprintf(out, size, "in %s%s%s%s%s", kinds[kind > 0 && kind < (LONG)MG_COUNT(kinds) ? kind : 0], what ? ": " : "", what ? what : "", who[0] ? ", held by " : "", who);
+    } else {
+        snprintf(out, size, "in no wait of the layer's (it runs, waits for a processor, or is in a call of Windows')");
+    }
+    {
+        const size_t at = strlen(out);
+        if (at < size) snprintf(out + at, size - at, ", priority %d%s", prio_effective(t), read_long(&t->prio_lifted) ? " (lifted: it was kept from the processors)" : "");
+    }
+    self_give(t);
+    return true;
+}
+
+bool mg_thread_spent(u32 id, u64 *ran_ns, u64 *waited_ns)
+{
+    FILETIME created, ended, kernel, user;
+    HANDLE h = NULL;
+    mg_thread *t = thread_of(id, &h);
+    bool ok;
+    *ran_ns = *waited_ns = 0;
+    if (!t) return false;
+    ok = GetThreadTimes(h, &created, &ended, &kernel, &user) != 0;
+    if (ok) {
+        const LONGLONG since = t->waits > 0 ? qpc_now() - t->wait_from : 0;
+        *ran_ns = (filetime_100ns(&kernel) + filetime_100ns(&user)) * 100ull;
+        *waited_ns = qpc_ns(t->waited + (since > 0 ? since : 0));
+    }
+    self_give(t);
+    return ok;
 }
 
 /* (Found by name, as QueryThreadCycleTime.) */
@@ -3199,9 +3283,34 @@ bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags)
     return true;
 }
 
+#if !defined(_M_ARM)
+/* The stretch of accessible memory around an address of the calling thread's stack, no more than STACK_AROUND of it below. */
+#define STACK_AROUND ((mg_addr)1 << 20)
+static void stack_around(mg_addr at, mg_addr *lo, mg_addr *hi)
+{
+    MEMORY_BASIC_INFORMATION m;
+    mg_addr p, from = 0;
+    *lo = *hi = 0;
+    if (!VirtualQuery((void *)at, &m, sizeof(m)) || m.State != MEM_COMMIT) return;
+    *hi = (mg_addr)m.BaseAddress + m.RegionSize;
+    p = (mg_addr)m.AllocationBase;
+    if (at - p > STACK_AROUND) p = (at - STACK_AROUND) & ~(mg_addr)4095;
+    while (p <= at && VirtualQuery((void *)p, &m, sizeof(m)) && m.RegionSize) {
+        const bool ours = m.State == MEM_COMMIT && !(m.Protect & (PAGE_GUARD | PAGE_NOACCESS));
+        if (!ours) from = 0;
+        else if (!from) from = p;
+        p = (mg_addr)m.BaseAddress + m.RegionSize;
+    }
+    *lo = from ? from : at & ~(mg_addr)4095;
+}
+#endif
+
 static void interrupt_landing(mg_thread *t)
 {
     ULONG_PTR arg = (ULONG_PTR)t;
+#if !defined(_M_ARM)
+    const NT_TIB *const tib = (const NT_TIB *)NtCurrentTeb();
+#endif
     /* The patcher's word for a register (mg_guest_scratch_where): the thread may have been stopped in the middle of a piece
        of island that keeps one there, and what it runs here may use the word too. */
     void *scratch = scratch_word();
@@ -3220,6 +3329,14 @@ static void interrupt_landing(mg_thread *t)
      * the handler of the exception tells it the thread's own again. (Not on a phone, whose RtlRaiseException has its room
      * in its frame.)
      */
+    /*
+     * And where it was landed below where it was, on a stack the TEB does not name: in a signal's handler run inside a system call
+     * that a library makes by itself (Go's, on a goroutine's stack), the TEB says the stack the core makes such calls on
+     * (x86/mg_patch_x86.c), and the handler is on the thread's alternate one. The probe went down from the first's end, into its
+     * guard page: WhatsApp on a PC, in one start of some.
+     */
+    if (!t->landed_hi && ((mg_addr)&arg < (mg_addr)tib->StackLimit || (mg_addr)&arg >= (mg_addr)tib->StackBase))
+        stack_around((mg_addr)&arg, &t->landed_lo, &t->landed_hi);
     if (t->landed_hi) mg_thread_stack_tell((void *)t->landed_lo, (void *)t->landed_lo, (void *)t->landed_hi, &t->landed_was);
 #endif
     RaiseException(EXCEPTION_MEGLER_RESUME, 0, 1, &arg);
@@ -3817,7 +3934,10 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     LONGLONG from;
     memset(out, 0, sizeof(*out));
     if (!t || t->id == GetCurrentThreadId()) return false;
-    /* Given back once it has stopped (or not): stopped, it cannot end, and its handle stays until mg_thread_resume. */
+    /*
+     * Given back by mg_thread_resume, or here where it could not be stopped. (It was here in either case until 2026-12-29, for a thread that is stopped does not end, and
+     * mg_thread_resume took it again: of one stopped on its way out, `self` already gone and close_own_handle waiting for this very use, it got none, and the thread stood for good.)
+     */
     h = self_take(t);
     if (!h) return false;
     /* (Held up from here, its stop asked, to mg_thread_resume: mg_thread_held_up.) */
@@ -3874,7 +3994,8 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
         InterlockedExchangeAdd(&g_stop_retries, tries);
         while (tries > most && InterlockedCompareExchange(&g_stop_most, tries, most) != most) most = g_stop_most;
     }
-    self_give(t);
+    /* (The same for each that has it stopped at once: `self` is one handle as long as the thread runs, and is not closed while there is a use of it.) */
+    t->stopped_by = h;
     /* (Where Windows was asked where it stopped the thread, and said: stopped_context on x64 and ARM64.) */
     out->kernel = -1;
 #if (defined(_M_X64) || defined(_M_ARM64)) && ASK_WHERE_STOPPED
@@ -3898,6 +4019,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     out->flags = ctx.EFlags;
 #else
     ResumeThread(h);
+    self_give(t);
     return false;
 #endif
     out->n = context_regs(&ctx, out->r);
@@ -3927,7 +4049,7 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 
 void mg_thread_resume(mg_thread *t)
 {
-    HANDLE h = t ? self_take(t) : NULL;
+    HANDLE h = t ? t->stopped_by : NULL;
     if (h) {
         const LONGLONG from = t->stop_from;
         ResumeThread(h);
@@ -4144,6 +4266,14 @@ bool mg_lock_try(mg_lock *l)
     if (!TryAcquireSRWLockExclusive((PSRWLOCK)&l->srw)) return false;
     l->owner = me;
     if (me) me->locks_held++;
+    return true;
+}
+bool mg_lock_acquire_by(mg_lock *l, u64 deadline)
+{
+    while (!mg_lock_try(l)) {
+        if (mg_time_monotonic_ns() >= deadline) return false;
+        mg_sleep_ns(50000ull);
+    }
     return true;
 }
 
@@ -4913,7 +5043,9 @@ static void note_exception(const EXCEPTION_POINTERS *ep, const char *what)
 
 /*
  * Who was on the way to here, by what the stack holds that looks like a way
- * back into a module: not an unwinding, but it names the callers. One line.
+ * back into a module: not an unwinding, but it names the callers. The app's
+ * own code, which Windows knows no module for, as addresses, by which the
+ * lines "ld: <library> at <address>" name it. One line.
  */
 static void note_callers(mg_addr sp, const char *what)
 {
@@ -4923,20 +5055,26 @@ static void note_callers(mg_addr sp, const char *what)
     size_t n;
     int found = 0;
     mg_thread_stack_bounds(&lo, &hi);
-    sp &= ~(mg_addr)3;
+    sp &= ~(mg_addr)(sizeof(mg_addr) - 1);
     if (sp < (mg_addr)lo || sp >= (mg_addr)hi) return;
     snprintf(line, sizeof(line), "host: %s, on the stack:", what);
     n = strlen(line);
-    for (at = sp; at + 4 <= (mg_addr)hi && at < sp + 16384 && found < 24 && n + 60 < sizeof(line); at += 4) {
-        mg_addr word = *(const u32 *)at;
+    for (at = sp; at + sizeof(mg_addr) <= (mg_addr)hi && at < sp + 16384 && found < 24 && n + 60 < sizeof(line); at += sizeof(mg_addr)) {
+        mg_addr word = *(const mg_addr *)at;
 #if defined(_M_ARM)
         /* A way back into Thumb code is odd. */
         if (!(word & 1)) continue;
         word &= ~(mg_addr)1;
 #endif
         if (word < 0x10000 || word == last) continue;
-        if (!mg_host_module_at(word, module, sizeof(module), &base) || word == base) continue;
-        snprintf(line + n, sizeof(line) - n, " %s+0x%x", module, (unsigned)(word - base));
+        if (mg_host_module_at(word, module, sizeof(module), &base)) {
+            if (word == base) continue;
+            snprintf(line + n, sizeof(line) - n, " %s+0x%x", module, (unsigned)(word - base));
+        } else if (g_interrupt_in_guest && g_interrupt_in_guest(word)) {
+            snprintf(line + n, sizeof(line) - n, " %p", (void *)word);
+        } else {
+            continue;
+        }
         n = strlen(line);
         last = word;
         found++;
@@ -5119,11 +5257,23 @@ void mg_host_exception_counts(u32 out[MG_EXC_KINDS])
 /* Set in a copy the fork probe makes (mg_host_fork_win32.c): no guest code runs there, and its exceptions are its own. */
 extern volatile LONG mg_host_probe_copy;
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+/* The core's tests under AddressSanitizer: what it notes of each eight bytes lies in 16 TB from here, given room by its own handler, after this one, as it is touched. */
+extern uintptr_t __asan_shadow_memory_dynamic_address;
+#define ASAN_OWN(er) ((er)->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && (er)->NumberParameters >= 2 && \
+                      (er)->ExceptionInformation[1] - __asan_shadow_memory_dynamic_address < ((ULONG_PTR)1 << 44))
+#endif
+#endif
+#if !defined(ASAN_OWN)
+#define ASAN_OWN(er) 0
+#endif
+
 static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
 {
     mg_fault f;
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    if (mg_host_probe_copy) return EXCEPTION_CONTINUE_SEARCH;
+    if (mg_host_probe_copy || ASAN_OWN(er)) return EXCEPTION_CONTINUE_SEARCH;
     {
         const DWORD c = er->ExceptionCode;
         InterlockedIncrement(&g_exceptions[c == EXCEPTION_ACCESS_VIOLATION || c == EXCEPTION_IN_PAGE_ERROR ? MG_EXC_ACCESS
@@ -5304,6 +5454,16 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
         if (!g_interrupt_in_guest || !g_interrupt_in_guest(MG_ARCH_ARM32 ? (mg_addr)(DWORD_PTR)er->ExceptionAddress & ~(mg_addr)1
                                                                              : (mg_addr)(DWORD_PTR)er->ExceptionAddress)) {
             note_exception(ep, "passed on");
+            /* (The heap found corrupt, STATUS_HEAP_CORRUPTION: Windows ends the process next, and whose code gave it the block is
+               all that is left to say. Issue #160 took a test app of its own to find it.) */
+            if (er->ExceptionCode == 0xC0000374u)
+#if defined(_M_ARM) || defined(_M_ARM64)
+                note_callers((mg_addr)ep->ContextRecord->Sp, "the heap was found corrupt");
+#elif defined(_M_X64)
+                note_callers((mg_addr)ep->ContextRecord->Rsp, "the heap was found corrupt");
+#else
+                note_callers((mg_addr)ep->ContextRecord->Esp, "the heap was found corrupt");
+#endif
             return EXCEPTION_CONTINUE_SEARCH;
         }
         break;
@@ -5693,6 +5853,75 @@ void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_
     *base = v;
     *mapped = size + delta;
     return (u8 *)v + delta;
+}
+
+/* A file's section to be written or read through, by its handle or, where that was opened to be written alone, by one of its own. */
+static HANDLE shared_section(mg_file *f, bool writable)
+{
+    HANDLE h = f->h, m = NULL;
+    wchar_t *w = NULL;
+    int k;
+    for (k = 0; k < 2 && !m; k++) {
+        if (k) {
+            DWORD n;
+            w = (wchar_t *)mg_alloc(32768 * sizeof(wchar_t));
+            n = GetFinalPathNameByHandleW(f->h, w, 32768, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            h = n && n < 32768 ? CreateFile2(w, GENERIC_READ | (writable ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, NULL)
+                               : INVALID_HANDLE_VALUE;
+            free(w);
+            if (h == INVALID_HANDLE_VALUE) return NULL;
+        }
+#if MG_UWP
+        m = CreateFileMappingFromApp(h, NULL, writable ? PAGE_READWRITE : PAGE_READONLY, 0, NULL);
+#else
+        m = CreateFileMappingW(h, NULL, writable ? PAGE_READWRITE : PAGE_READONLY, 0, 0, NULL);
+#endif
+        if (k) CloseHandle(h);
+    }
+    return m;
+}
+
+/* (As mg_section_map_over: the reservation given back and the view and the rest of it made at once in its place, the host's own allocations waiting meanwhile.) */
+bool mg_file_map_shared_at(mg_file *f, u64 offset, size_t size, void *at, size_t whole, bool writable, void **tail, size_t *tail_size)
+{
+    const size_t room = (size + 0xFFFF) & ~(size_t)0xFFFF;
+    PVOID base = at;
+    SIZE_T view_size = size;
+    LARGE_INTEGER off;
+    HANDLE m;
+    bool made;
+    int how;
+    m = f && nt_map_view() ? shared_section(f, writable) : NULL;
+    if (!at) {
+        /* (An empty file has no section, and will once it is longer.) */
+        LARGE_INTEGER bytes;
+        if (m) CloseHandle(m);
+        return m != NULL || (f && nt_map_view() && GetFileSizeEx(f->h, &bytes) && !bytes.QuadPart);
+    }
+    *tail = at;
+    *tail_size = whole;
+    if (!m) return false;
+    if (!size || size > whole || ((mg_addr)at & 0xFFFF) || (offset & 0xFFFF)) {
+        CloseHandle(m);
+        return false;
+    }
+    off.QuadPart = (LONGLONG)offset;
+    how = places_take(true);
+    VirtualFree(at, 0, MEM_RELEASE);
+    made = g_nt_map_view(m, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 1, 0, writable ? PAGE_READWRITE : PAGE_READONLY) >= 0;
+    if (made && base != at) {
+        UnmapViewOfFile(base);
+        made = false;
+    }
+    if (!made) *tail = valloc(at, whole, MEM_RESERVE, PAGE_READWRITE);
+    else *tail = room < whole ? valloc((u8 *)at + room, whole - room, MEM_RESERVE, PAGE_READWRITE) : NULL;
+    *tail_size = !*tail ? 0 : made ? whole - room : whole;
+    places_give(true, how);
+    CloseHandle(m);                    /* the view keeps the mapping */
+    if (!made) return false;
+    view_hold_dup(at, f->h);
+    views_count(size, 1);
+    return true;
 }
 
 /*
@@ -6442,17 +6671,28 @@ static bool mapped_cut(mg_file *f, u64 size)
     return ok;
 }
 
-bool mg_file_truncate(mg_file *f, u64 size, int *err)
+static bool file_truncate(mg_file *f, u64 size, bool *mapped, int *err)
 {
     LARGE_INTEGER saved, at;
     BOOL ok;
     if (!tell(f, &saved)) { SET_ERR(); return false; }
     at.QuadPart = (LONGLONG)size;
     ok = SetFilePointerEx(f->h, at, NULL, FILE_BEGIN) && SetEndOfFile(f->h);
-    if (!ok && GetLastError() == ERROR_USER_MAPPED_FILE) ok = mapped_cut(f, size);
+    if (!ok && GetLastError() == ERROR_USER_MAPPED_FILE) {
+        if (mapped) *mapped = true;
+        else ok = mapped_cut(f, size);
+    }
     if (!ok) SET_ERR();
     SetFilePointerEx(f->h, saved, NULL, FILE_BEGIN);
     return ok != 0;
+}
+
+bool mg_file_truncate(mg_file *f, u64 size, int *err) { return file_truncate(f, size, NULL, err); }
+
+bool mg_file_truncate_unseen(mg_file *f, u64 size, bool *mapped, int *err)
+{
+    *mapped = false;
+    return file_truncate(f, size, mapped, err);
 }
 
 bool mg_raw_file_sync(mg_file *f) { return FlushFileBuffers(f->h) != 0; }
@@ -6645,6 +6885,19 @@ static bool stat_handle(HANDLE h, mg_stat *st)
 }
 
 bool mg_file_stat(mg_file *f, mg_stat *st) { return stat_handle(f->h, st); }
+
+/* (Of NTFS and ReFS alone, whose numbers stay a file's own: FAT's is the place of its entry in its folder, which the next file of the name takes.) */
+bool mg_file_id(mg_file *f, u64 id[2])
+{
+    FILE_ID_INFO i;
+    u64 low, high;
+    if (!GetFileInformationByHandleEx(f->h, FileIdInfo, &i, sizeof(i))) return false;
+    memcpy(&low, &i.FileId, sizeof(low));
+    memcpy(&high, (const u8 *)&i.FileId + sizeof(low), sizeof(high));
+    id[0] = i.VolumeSerialNumber ^ high * 0x9E3779B97F4A7C15ull;
+    id[1] = low;
+    return (low | high) != 0;
+}
 
 /*
  * chmod's write bits as Windows' read-only attribute: what an app makes read-only stays so across its starts, and Windows
@@ -8663,7 +8916,7 @@ static int interfaces_now(mg_netif *out, int max)
     int n = 0, tries;
     for (tries = 0; tries < 4 && r == ERROR_BUFFER_OVERFLOW; tries++) {
         list = (IP_ADAPTER_ADDRESSES *)mg_realloc(list, size);
-        r = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME, NULL, list, &size);
+        r = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME | GAA_FLAG_INCLUDE_GATEWAYS, NULL, list, &size);
     }
     if (r != NO_ERROR) {
         free(list);
@@ -8671,6 +8924,7 @@ static int interfaces_now(mg_netif *out, int max)
     }
     for (ad = list; ad; ad = ad->Next) {
         IP_ADAPTER_UNICAST_ADDRESS *u;
+        IP_ADAPTER_GATEWAY_ADDRESS *g;
         mg_netif *f;
         if (n >= max) {
             n++;
@@ -8697,6 +8951,13 @@ static int interfaces_now(mg_netif *out, int max)
             memcpy(f->hw, ad->PhysicalAddress, ad->PhysicalAddressLength);
             f->hw_len = (int)ad->PhysicalAddressLength;
         }
+        for (g = ad->FirstGatewayAddress; g; g = g->Next) {
+            if (!g->Address.lpSockaddr) continue;
+            if (g->Address.lpSockaddr->sa_family == AF_INET) f->gateway4 = true;
+            else if (g->Address.lpSockaddr->sa_family == AF_INET6) f->gateway6 = true;
+        }
+        f->metric4 = ad->Ipv4Metric;
+        f->metric6 = ad->Ipv6Metric;
         for (u = ad->FirstUnicastAddress; u && f->naddrs < MG_NETIF_ADDRS; u = u->Next) {
             mg_sockaddr a;
             addr_from_native(u->Address.lpSockaddr, u->Address.iSockaddrLength, &a);
@@ -8934,7 +9195,7 @@ static void dl_missing_imports(const wchar_t *name, char *out, size_t cap)
         if (!m) {
             DWORD e = GetLastError();
             if (listed++ < 8 && o < cap)
-                o += (size_t)snprintf(out + o, cap - o, "%s%s (error %lu)", o ? ", " : "; this process cannot have ", dll, (unsigned long)e);
+                o += mg_put(out + o, cap - o, "%s%s (error %lu)", o ? ", " : "; this process cannot have ", dll, (unsigned long)e);
             continue;
         }
         /* Its functions asked for by name (OriginalFirstThunk's list, else FirstThunk's), each looked for in what loaded. */
@@ -8950,7 +9211,7 @@ static void dl_missing_imports(const wchar_t *name, char *out, size_t cap)
             if (im->pe64 ? (hi & 0x80000000u) : (lo & 0x80000000u)) continue;          /* asked for by ordinal */
             dl_read_string(f, dl_file_at(im, lo + 2), fn, sizeof(fn));
             if (fn[0] && !GetProcAddress(m, fn) && listed++ < 8 && o < cap)
-                o += (size_t)snprintf(out + o, cap - o, "%s%s!%s", o ? ", " : "; this process cannot have ", dll, fn);
+                o += mg_put(out + o, cap - o, "%s%s!%s", o ? ", " : "; this process cannot have ", dll, fn);
         }
         FreeLibrary(m);
     }
@@ -9501,7 +9762,7 @@ bool mg_host_probe_breakpoints(char *out, size_t size)
                 one[1] = 0;
                 RaiseException(EXCEPTION_MEGLER_SET_BREAKPOINT, 0, 3, one);
             } else if (used + 4 < sizeof(list)) {
-                used += (size_t)snprintf(list + used, sizeof(list) - used, "%s%d", used ? " " : "", k);
+                used += mg_put(list + used, sizeof(list) - used, "%s%d", used ? " " : "", k);
             }
         }
         snprintf(out + n, size - n, "The slots that stop a thread: %s (of %d in the context; the loader uses %d).", used ? list : "none",
@@ -9555,7 +9816,7 @@ static LONG bp_check(void)
         }
         if (!code) code = g_bp_code;
         if (!gap) lead++;
-        if (used + 4 < sizeof(list)) used += (size_t)snprintf(list + used, sizeof(list) - used, "%s%ld", used ? " " : "", (long)k);
+        if (used + 4 < sizeof(list)) used += mg_put(list + used, sizeof(list) - used, "%s%ld", used ? " " : "", (long)k);
     }
     RemoveVectoredExceptionHandler(handler);
     if (lead) {
@@ -9651,9 +9912,16 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
 #define RESERVES 4
 static struct {
     void *at;
-    u32 mb;
+    u32 mb;                                        /* (its whole megabytes) */
+    size_t size;
 } g_reserves[RESERVES];
 static u32 g_reserve_count, g_reserve_mb;          /* wanted: how many, of what size */
+/* The places of those given to an allocation: a reserve again as soon as they are free, whatever is free elsewhere. What was put there may have been wanted for a moment
+   alone (ART looked into Edge's compiled code so, 93 MB, 0.1.0.1041), and by the rule of a stretch three times as big there was none again for the rest of the run. */
+static struct {
+    void *at;
+    size_t size;
+} g_reserves_given[RESERVES];
 static SRWLOCK g_reserve_lock = SRWLOCK_INIT;
 
 /* The largest free stretch, where it is. */
@@ -9678,31 +9946,70 @@ static SIZE_T largest_free(mg_addr *where)
 }
 
 /* One more reserve of `mb`, with the lock held: false where there is no slot or no free stretch three times its size. */
-static bool reserve_take_locked(u32 mb, bool again)
+static bool reserve_take_locked(u32 mb, bool again, mg_addr *hint_lo, SIZE_T *hint_size)
 {
     const size_t size = (size_t)mb << 20;
-    mg_addr best = 0;
-    SIZE_T best_size;
-    void *p;
+    mg_addr best = 0, at;
+    SIZE_T best_size = 0;
+    void *p = NULL;
     int i;
     if (!mb || mb >= 1024) return false;
     for (i = 0; i < RESERVES && g_reserves[i].at; i++) { }
     if (i == RESERVES) return false;
-    best_size = largest_free(&best);
-    if (best_size < (SIZE_T)size * 3) return false;
-    p = mg_mem_reserve_at((void *)((best + best_size - size) & ~(mg_addr)0xFFFF), size);
-    if (!p) return false;
+    if (hint_lo && hint_size && *hint_size >= (SIZE_T)size * 3) {
+        best = *hint_lo;
+        best_size = *hint_size;
+        at = (best + best_size - size) & ~(mg_addr)0xFFFF;
+        if (at >= best) p = mg_mem_reserve_at((void *)at, size);
+        if (p) *hint_size = (SIZE_T)(at - best);
+        else *hint_size = 0;
+    }
+    if (!p) {
+        best_size = largest_free(&best);
+        if (best_size < (SIZE_T)size * 3) return false;
+        at = (best + best_size - size) & ~(mg_addr)0xFFFF;
+        /* (Right below one that is held, or above it, where there is room: together they hold what neither does, reserves_together.) */
+        for (int k = 0; k < RESERVES && !p; k++) {
+            if (!g_reserves[k].at || (mg_addr)g_reserves[k].at < size) continue;
+            if (!(p = mg_mem_reserve_at((u8 *)g_reserves[k].at - size, size))) p = mg_mem_reserve_at((u8 *)g_reserves[k].at + MG_ALIGN_UP(g_reserves[k].size, (size_t)0x10000), size);
+        }
+        if (!p) p = mg_mem_reserve_at((void *)at, size);
+        if (!p) return false;
+        if (hint_lo && hint_size) {
+            *hint_lo = best;
+            *hint_size = at > best ? (SIZE_T)(at - best) : 0;
+        }
+    }
     g_reserves[i].at = p;
     g_reserves[i].mb = mb;
-    mg_info("host: %u MB of addresses kept in reserve%s at %p, at the top of the largest free stretch (%u MB): given to an allocation that "
+    g_reserves[i].size = size;
+    mg_info("host: %u MB of addresses kept in reserve%s at %p, the largest free stretch %u MB: given to an allocation that "
             "finds no room, and it is tried again there (the flag no-address-reserve keeps none)", (unsigned)mb, again ? " again" : "", p,
             (unsigned)(best_size >> 20));
     return true;
 }
 
+/* The place of one that was given, of `least` bytes and more, taken again: false where none of them is free. */
+static bool reserve_retake_locked(u64 least)
+{
+    int i, k;
+    for (k = 0; k < RESERVES && g_reserves[k].at; k++) { }
+    for (i = 0; i < RESERVES && k < RESERVES; i++) {
+        if (!g_reserves_given[i].at || g_reserves_given[i].size < least || !mg_mem_reserve_at(g_reserves_given[i].at, g_reserves_given[i].size)) continue;
+        g_reserves[k].at = g_reserves_given[i].at;
+        g_reserves[k].size = g_reserves_given[i].size;
+        g_reserves[k].mb = (u32)(g_reserves[k].size >> 20);
+        memset(&g_reserves_given[i], 0, sizeof(g_reserves_given[i]));
+        mg_info("host: %u MB of addresses kept in reserve again at %p: what was put there is gone", (unsigned)g_reserves[k].mb, g_reserves[k].at);
+        return true;
+    }
+    return false;
+}
+
 void mg_host_reserve_want(u32 count, u32 mb)
 {
     AcquireSRWLockExclusive(&g_reserve_lock);
+    if (!count) memset(g_reserves_given, 0, sizeof(g_reserves_given));
     g_reserve_count = count > RESERVES ? RESERVES : count;
     g_reserve_mb = mb;
     ReleaseSRWLockExclusive(&g_reserve_lock);
@@ -9712,10 +10019,13 @@ u32 mg_host_reserve_refill(void)
 {
     static bool given_once;
     u32 held = 0, taken = 0;
+    mg_addr hint_lo = 0;
+    SIZE_T hint_size = 0;
     int i;
     AcquireSRWLockExclusive(&g_reserve_lock);
     for (i = 0; i < RESERVES; i++) held += g_reserves[i].at != NULL;
-    while (held + taken < g_reserve_count && reserve_take_locked(g_reserve_mb, given_once)) taken++;
+    /* (The place of a given one that is smaller than they are to be by now: where there is nothing better.) */
+    while (held + taken < g_reserve_count && (reserve_retake_locked((u64)g_reserve_mb << 20) || reserve_take_locked(g_reserve_mb, given_once, &hint_lo, &hint_size) || reserve_retake_locked(1))) taken++;
     given_once = true;
     ReleaseSRWLockExclusive(&g_reserve_lock);
     return taken;
@@ -9725,42 +10035,184 @@ bool mg_host_reserve_take(u32 mb)
 {
     bool ok;
     AcquireSRWLockExclusive(&g_reserve_lock);
-    ok = reserve_take_locked(mb, false);
+    ok = reserve_take_locked(mb, false, NULL, NULL);
     ReleaseSRWLockExclusive(&g_reserve_lock);
     return ok;
+}
+
+/* Which of the reserves a region is, or -1. */
+static int reserve_of(const MEMORY_BASIC_INFORMATION *info)
+{
+    int i;
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at && info->State != MEM_FREE && info->AllocationBase == g_reserves[i].at) return i;
+    return -1;
+}
+
+/* For the tests: as though the process had the addresses from `lo` to `hi` alone (NULL: all it has), where reserves are looked at together. */
+static mg_addr g_reserve_test_lo, g_reserve_test_hi;
+void mg_host_reserve_test_range(void *lo, void *hi)
+{
+    g_reserve_test_lo = (mg_addr)lo;
+    g_reserve_test_hi = (mg_addr)hi;
+}
+
+/*
+ * The reserves whose places, with what is free before, between and after them, hold `bytes` in one piece where none does by itself: a bit for each of the
+ * fewest megabytes that do. None (0) where they do not either, or where a free stretch holds it as it is: then it is not addresses that it wants. They are
+ * taken one below the other, and so mostly lie side by side: two of 48 MB were kept, 96 in one piece, as the 96 MB of a renderer's libchrome.so found no
+ * room, and it got neither (Edge on the HP Elite x3, 0.1.0.1040: its eighth page stayed black).
+ */
+static unsigned reserves_together(u64 bytes)
+{
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    /* The stretch being walked, free but for these: which reserve, from where, to where. */
+    struct { int which; mg_addr lo, hi; } in[RESERVES];
+    mg_addr at, end, lo;
+    int n = 0;
+    unsigned best = 0;
+    u64 best_size = ~(u64)0;
+    GetNativeSystemInfo(&si);
+    at = g_reserve_test_lo ? g_reserve_test_lo : (mg_addr)si.lpMinimumApplicationAddress;
+    end = g_reserve_test_hi ? g_reserve_test_hi : (mg_addr)si.lpMaximumApplicationAddress;
+    lo = at;
+    for (;;) {
+        const bool more = at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize;
+        const int which = more ? reserve_of(&info) : -1;
+        const mg_addr next = !more ? end : (mg_addr)info.BaseAddress + info.RegionSize > end ? end : (mg_addr)info.BaseAddress + info.RegionSize;
+        if (!more || (info.State != MEM_FREE && which < 0)) {
+            /* (The stretch ends at `at`: each run of the reserves in it, from what is free before the first to what is free after the last.) */
+            int i, k;
+            for (i = 0; i < n; i++) {
+                const mg_addr from = MG_ALIGN_UP(i ? in[i - 1].hi : lo, (mg_addr)0x10000);
+                unsigned bits = 0;
+                u64 size = 0;
+                for (k = i; k < n; k++) {
+                    const mg_addr to = MG_ALIGN_DOWN(k + 1 < n ? in[k + 1].lo : at, (mg_addr)0x10000);
+                    size += in[k].hi - in[k].lo;
+                    bits |= 1u << in[k].which;
+                    if (to <= from || (u64)(to - from) < bytes) continue;
+                    if (size < best_size) {
+                        best_size = size;
+                        best = bits;
+                    }
+                    break;
+                }
+            }
+            if (!more) return best;
+            n = 0;
+            lo = next;
+        } else if (which < 0) {
+            const mg_addr from = MG_ALIGN_UP(at, (mg_addr)0x10000), to = MG_ALIGN_DOWN(next, (mg_addr)0x10000);
+            if (to > from && (u64)(to - from) >= bytes) return 0;
+        } else if (n < RESERVES) {
+            in[n].which = which;
+            in[n].lo = at;
+            in[n].hi = next;
+            n++;
+        }
+        at = next;
+    }
+}
+
+/* How big the reserves are to be for an allocation of `bytes` and 8 MB, in steps of 8 MB: two of them together from 64 MB on, as they are given (reserves_together). */
+static u32 reserve_size_for(u64 bytes)
+{
+    const u32 mb = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;
+    return mb > 64 ? (mb / 2 + 7) / 8 * 8 : mb;
 }
 
 bool mg_host_reserve_free_for(u64 bytes, const char *why)
 {
     u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, left = 0, mb = 0;
-    const u32 want = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;   /* its size and 8 MB, in 8 MB steps */
-    int i, pick = -1;
-    void *p = NULL;
+    const u32 want = reserve_size_for(bytes);
+    int i, pick = -1, n = 0;
+    unsigned give = 0;
     AcquireSRWLockExclusive(&g_reserve_lock);
-    for (i = 0; i < RESERVES; i++)
-        if (g_reserves[i].at && ((u64)g_reserves[i].mb << 20) >= bytes && (pick < 0 || g_reserves[i].mb < g_reserves[pick].mb)) pick = i;
+    for (i = 0; i < RESERVES; i++) {
+        n += g_reserves[i].at != NULL;
+        if (g_reserves[i].at && g_reserves[i].size >= bytes && (pick < 0 || g_reserves[i].size < g_reserves[pick].size)) pick = i;
+    }
+    give = pick >= 0 ? 1u << pick : n ? reserves_together(bytes) : 0;
     /* (The reserves taken from now on hold an allocation of that size, whether one was given or not.) */
     if (g_reserve_count && want > g_reserve_mb && want < 1024) g_reserve_mb = want;
-    if (pick >= 0) {
-        p = g_reserves[pick].at;
-        mb = g_reserves[pick].mb;
-        VirtualFree(p, 0, MEM_RELEASE);
-        g_reserves[pick].at = NULL;
-        g_reserves[pick].mb = 0;
-    }
+    n = 0;
+    for (i = 0; i < RESERVES; i++)
+        if (give & 1u << i) {
+            mb += g_reserves[i].mb;
+            n++;
+            VirtualFree(g_reserves[i].at, 0, MEM_RELEASE);
+            g_reserves_given[i].at = g_reserves[i].at;
+            g_reserves_given[i].size = g_reserves[i].size;
+            memset(&g_reserves[i], 0, sizeof(g_reserves[i]));
+        }
     for (i = 0; i < RESERVES; i++) left += g_reserves[i].mb;
     ReleaseSRWLockExclusive(&g_reserve_lock);
-    if (!p) return false;
+    if (!give) return false;
     mg_host_address_space(&free_mb, &largest, &reserved, &committed);
-    mg_info("host: %u MB of addresses kept in reserve given back for %s (%llu KB): %u MB free now, the largest stretch %u MB; %u MB still kept",
-            (unsigned)mb, why ? why : "an allocation", (unsigned long long)(bytes >> 10), (unsigned)free_mb, (unsigned)largest, (unsigned)left);
+    mg_info("host: %u MB of addresses kept in reserve%s given back for %s (%llu KB): %u MB free now, the largest stretch %u MB; %u MB still kept",
+            (unsigned)mb, n > 1 ? ", in several that lie side by side," : "", why ? why : "an allocation", (unsigned long long)(bytes >> 10),
+            (unsigned)free_mb, (unsigned)largest, (unsigned)left);
     return true;
+}
+
+void mg_host_reserve_hold(u64 bytes)
+{
+    u32 each, was = 0, taken = 0;
+    mg_addr at = 0;
+    int i;
+    AcquireSRWLockExclusive(&g_reserve_lock);
+    each = g_reserve_count ? (u32)((bytes + ((u64)g_reserve_count << 20) - 1) / ((u64)g_reserve_count << 20)) : 0;
+    if (each > g_reserve_mb && each < 1024 && largest_free(&at) >= ((SIZE_T)each << 20) * g_reserve_count * 3) {
+        was = g_reserve_mb;
+        memset(g_reserves_given, 0, sizeof(g_reserves_given));
+        for (i = 0; i < RESERVES; i++) {
+            if (g_reserves[i].at) VirtualFree(g_reserves[i].at, 0, MEM_RELEASE);
+            memset(&g_reserves[i], 0, sizeof(g_reserves[i]));
+        }
+        g_reserve_mb = each;
+        while (taken < g_reserve_count && reserve_take_locked(each, true, NULL, NULL)) taken++;
+    }
+    ReleaseSRWLockExclusive(&g_reserve_lock);
+    if (was)
+        mg_info("host: %u reserves of addresses of %u MB, not %u: together they hold an allocation of %u MB", (unsigned)taken, (unsigned)each, (unsigned)was,
+                (unsigned)(bytes >> 20));
+}
+
+bool mg_host_reserve_keep(void *at, size_t size)
+{
+    int i, held = 0, slot = -1;
+    u64 all = size, most;
+    void *p = NULL;
+    AcquireSRWLockExclusive(&g_reserve_lock);
+    for (i = 0; i < RESERVES; i++) {
+        held += g_reserves[i].at != NULL;
+        all += g_reserves[i].size;
+        if (slot < 0 && !g_reserves[i].at) slot = i;
+    }
+    /* No more of them in all than there are to be, but for the 8 MB each is bigger by for its next allocation: two ended renderers' places would be 192 MB, of the last there are.
+       A place bigger than all that are held is kept instead of them. */
+    most = (u64)g_reserve_count * ((u64)g_reserve_mb + 8) << 20;
+    if (slot >= 0 && held < (int)g_reserve_count && size >= (size_t)1 << 20 && size <= most && (all <= most || size > all - size)) p = mg_mem_reserve_at(at, size);
+    for (i = 0; i < RESERVES && p && all > most; i++) {
+        if (!g_reserves[i].at) continue;
+        VirtualFree(g_reserves[i].at, 0, MEM_RELEASE);
+        memset(&g_reserves[i], 0, sizeof(g_reserves[i]));
+    }
+    if (p) {
+        g_reserves[slot].at = p;
+        g_reserves[slot].mb = (u32)(size >> 20);
+        g_reserves[slot].size = size;
+    }
+    ReleaseSRWLockExclusive(&g_reserve_lock);
+    return p != NULL;
 }
 
 void *mg_host_reserve_carve(u64 bytes, const char *why)
 {
     const u64 size = (bytes + 0xFFFF) & ~(u64)0xFFFF;
-    const u32 want = (u32)((bytes + ((u64)8 << 20) + ((u64)8 << 20) - 1) >> 23) * 8;
+    const u32 want = reserve_size_for(bytes);
     u32 mb = 0, rest_mb = 0, left = 0;
     int i, pick = -1;
     u8 *at = NULL, *p = NULL;
@@ -9773,14 +10225,14 @@ void *mg_host_reserve_carve(u64 bytes, const char *why)
         at = (u8 *)g_reserves[pick].at;
         mb = g_reserves[pick].mb;
         VirtualFree(at, 0, MEM_RELEASE);
-        g_reserves[pick].at = NULL;
-        g_reserves[pick].mb = 0;
+        memset(&g_reserves[pick], 0, sizeof(g_reserves[pick]));
         /* The block at its top, the whole megabytes below it a reserve again; another thread may take the place between. */
         p = (u8 *)valloc(at + ((size_t)mb << 20) - (size_t)size, (size_t)size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
         rest_mb = (u32)((((u64)mb << 20) - size) >> 20);
         if (p && rest_mb && valloc(at, (size_t)rest_mb << 20, MEM_RESERVE, PAGE_READWRITE)) {
             g_reserves[pick].at = at;
             g_reserves[pick].mb = rest_mb;
+            g_reserves[pick].size = (size_t)rest_mb << 20;
         } else {
             rest_mb = 0;
         }
@@ -9863,6 +10315,7 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
     MEMORY_BASIC_INFORMATION info;
     SYSTEM_INFO si;
     u64 images = 0, views = 0, priv = 0, priv_reserved = 0, current = 0, current_reserved = 0, others_1mb_reserved = 0;
+    u64 free_bytes = 0, largest = 0, reserved_all = 0, committed_all = 0;
     void *base = NULL;
     bool guarded = false, combined = false;
     const SIZE_T program_stack = program_stack_size();
@@ -9911,6 +10364,14 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             combined = false;
         }
         if (!more) break;
+        if (info.State == MEM_FREE) {
+            free_bytes += info.RegionSize;
+            if (info.RegionSize > largest) largest = info.RegionSize;
+        } else if (info.State == MEM_RESERVE) {
+            reserved_all += info.RegionSize;
+        } else {
+            committed_all += info.RegionSize;
+        }
         if (info.State == MEM_COMMIT) {
             if (info.Type == MEM_IMAGE) images += info.RegionSize;
             else if (info.Type == MEM_MAPPED) views += info.RegionSize;
@@ -9931,6 +10392,11 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
     k->views_mb = (u32)(views >> 20);
     k->private_mb = (u32)(priv >> 20);
     k->private_reserved_mb = (u32)(priv_reserved >> 20);
+    k->has_space = true;
+    k->free_mb = (u32)(free_bytes >> 20);
+    k->largest_free_mb = (u32)(largest >> 20);
+    k->reserved_mb = (u32)(reserved_all >> 20);
+    k->committed_mb = (u32)(committed_all >> 20);
     k->others_1mb_reserved_mb = (u32)(others_1mb_reserved >> 20);
     k->program_stack_kb = (u32)(program_stack >> 10);
     /* The four sizes that hold the most, and of each the owners with the most of them (none named: NULL, said as "others"). */

@@ -46,19 +46,22 @@ public final class Brightness {
 
     /** Settings.System.putInt(SCREEN_BRIGHTNESS): by an app of the platform's own; the level holds from now on. */
     public static boolean setLevel(int level) {
-        if (!Native.platformApp()) return refused("SCREEN_BRIGHTNESS");
+        if (!may()) return refused("SCREEN_BRIGHTNESS");
         return store(clamp(level), true);
     }
 
     /** Settings.System.putInt(SCREEN_BRIGHTNESS_MODE): manual (0), the level holds; automatic (1), the phone's own brightness. */
     public static boolean setMode(int mode) {
-        if (!Native.platformApp()) return refused("SCREEN_BRIGHTNESS_MODE");
+        if (!may()) return refused("SCREEN_BRIGHTNESS_MODE");
         boolean ok = Defaults.set(MODE, mode == 0 ? "manual" : null);
         android.util.Log.i("Megler", "the screen's brightness of every app: " + (mode == 0 ? "the level, " + level() : "the phone's own (adaptive)"));
         changed();
         return ok;
     }
 
+    /* Android's own Settings, and an app whose user has said it may modify system settings (megler.SpecialAccess): not one that has the permission with its install, as an app for Android 5.1 does, which changed every app's here
+       and no one would know which. */
+    private static boolean may() { return Native.platformApp() || SpecialAccess.SETTINGS.mode() == android.app.AppOpsManager.MODE_ALLOWED; }
     private static boolean refused(String what) {
         android.util.Log.w("Megler", "Settings.System." + what + " by an app: the system's, and it stays as it is");
         return false;

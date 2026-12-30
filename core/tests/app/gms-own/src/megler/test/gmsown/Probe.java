@@ -24,7 +24,9 @@ import com.google.android.gms.libs.identity.ClientIdentity;
  * on its way); then until the answer has come, ten seconds at most. An attribution context keeps its own tag whatever was
  * answered.
  *
- * And, after that, who a provider of the hosting app's is told asks it when their code does (askTheApp).
+ * And, after that, who a provider of the hosting app's is told asks it when their code does (askTheApp); then what their daily
+ * sync of keys asks of Android (keyStore), an Error of a background task of theirs handed to the main thread (rethrown), and
+ * their process ended by themselves (reaped).
  */
 public class Probe extends Service {
     @Override
@@ -50,6 +52,9 @@ public class Probe extends Service {
             }
             Log.i("GmsOwnTest", "attribution tag later=" + tag + " again=" + ClientIdentity.c(base) + " attributed=" + (attributed == null ? null : tagOf(attributed)));
             askTheApp();
+            keyStore();
+            rethrown();
+            reaped();
         }, "gms-own-probe");
         later.start();
         stopSelf(id);
@@ -70,6 +75,65 @@ public class Probe extends Service {
             said = "FAILED " + t;
         }
         Log.i("GmsOwnTest", "the app's provider asked by Google Play services: " + said + "; after the call uid " + Binder.getCallingUid());
+    }
+
+    /*
+     * The recoverable key store, which their daily sync of keys asks (auth_folsom): each method of it is there, and fails as it
+     * is declared to where there is none. A method that was not there ended every app that hosted them (initRecoveryService).
+     */
+    private void keyStore() {
+        java.util.TreeMap<String, java.util.TreeSet<String>> said = new java.util.TreeMap<>();
+        int methods = 0;
+        try {
+            Class<?> c = Class.forName("android.security.keystore.recovery.RecoveryController");
+            Object store = c.getMethod("getInstance", Context.class).invoke(null, this);
+            c.getMethod("initRecoveryService", String.class, byte[].class, byte[].class);
+            for (java.lang.reflect.Method m : c.getMethods()) {
+                if (m.getDeclaringClass() != c || java.lang.reflect.Modifier.isStatic(m.getModifiers())) continue;
+                Class<?>[] p = m.getParameterTypes();
+                Object[] a = new Object[p.length];
+                for (int i = 0; i < p.length; i++) if (p[i] == int.class) a[i] = 0;
+                String what;
+                try { m.invoke(store, a); what = "answers"; }
+                catch (java.lang.reflect.InvocationTargetException e) { what = e.getCause().getClass().getSimpleName(); }
+                methods++;
+                java.util.TreeSet<String> of = said.get(what);
+                if (of == null) said.put(what, of = new java.util.TreeSet<>());
+                of.add(m.getName());
+            }
+        } catch (Throwable t) {
+            Log.i("GmsOwnTest", "key store FAILED " + t);
+            return;
+        }
+        Log.i("GmsOwnTest", "key store: SecurityException " + said.remove("SecurityException") + ", answers " + said.remove("answers") + ", InternalRecoveryServiceException "
+            + said.remove("InternalRecoveryServiceException") + ", anything else " + said + "; " + methods + " methods");
+    }
+
+    /* What GmsCore's own threads do with an Error of a task: their main thread is handed it, for their process to end of it. */
+    private void rethrown() {
+        final Error of = new NoSuchMethodError("an Error of a task of theirs");
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        main.post(new Runnable() {
+            @Override public void run() { throw new Error("rethrowing error from gms-own-probe", of); }
+        });
+        main.post(() -> Log.i("GmsOwnTest", "the main thread goes on after an Error of theirs"));
+    }
+
+    /*
+     * What their PhenotypeProcessReaper does when new experiment settings have come: their process ends itself, to be started
+     * again with them -- killProcess, and exit should that not have done it. The thread goes no further, and the app goes on.
+     */
+    private void reaped() {
+        final boolean[] on = new boolean[1];
+        Thread reaper = new Thread(() -> {
+            android.os.Process.killProcess(android.os.Process.myPid());
+            System.exit(0);
+            on[0] = true;
+        }, "gms-own-reaper");
+        reaper.start();
+        try { reaper.join(20000); } catch (InterruptedException e) { }
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> Log.i("GmsOwnTest", "the app goes on after their process ended itself; the thread that did "
+            + (reaper.isAlive() ? "still runs" : on[0] ? "went on" : "ended there")));
     }
 
     /** Whether the user has been asked in this process (Megler's framework, megler.Permissions.gmsAsked). */

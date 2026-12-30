@@ -87,10 +87,19 @@ static bool MeglerIsPlatform(ObjPtr<mirror::ClassLoader> l) REQUIRES_SHARED(Lock
   return system != nullptr && l.Ptr() == Thread::Current()->DecodeJObject(system).Ptr();
 }
 
+// (While dex2oat writes an app's image: a class of members found for a name in a DEX file would be made anew in tables that were just pruned, and with it the DEX cache of the framework's, which the image must not have.)
+static bool g_megler_no_members = false;
+void MeglerNoMembers(bool none) {
+  g_megler_no_members = none;
+}
+
 static ObjPtr<mirror::Class> MeglerMembersOf(ClassLinker* linker,
                                              ObjPtr<mirror::Class> k,
                                              ObjPtr<mirror::ClassLoader> class_loader)
     REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (g_megler_no_members) {
+    return nullptr;
+  }
   std::string storage;
   std::string members = std::string("Lmegler/members/") + (k->GetDescriptor(&storage) + 1);
   Thread* self = Thread::Current();
@@ -437,6 +446,22 @@ __attribute__((visibility("default"))) int MeglerStringSwapAdd(const char* from,
   g_megler_string_swap_count.store(n + 1, std::memory_order_release);
   return n;
 }
+}
+
+// (What is kept of a start's lookups is of these swaps: a string found by it is not asked for again, "resolvedkept".)
+static uint32_t MeglerSwapsSum() {
+  uint32_t sum = 0u;
+  for (int i = 0, n = g_megler_string_swap_count.load(std::memory_order_acquire); i < n; ++i) {
+    for (const char* text : { g_megler_string_swaps[i].from, g_megler_string_swaps[i].to }) {
+      for (const char* p = text; ; ++p) {
+        sum = (sum ^ static_cast<unsigned char>(*p)) * 0x01000193u + 1u;
+        if (*p == '\0') {  // (a raw string of Python's: one backslash)
+          break;
+        }
+      }
+    }
+  }
+  return sum;
 }
 
 // The text the code of `dex_file` is given for its string `*utf8` (modified UTF-8, `*utf16_length` units).
@@ -2010,6 +2035,7 @@ extern "C" __attribute__((visibility("default"))) int MeglerDex2oat(int argc, ch
 # fixed). MeglerDex2oatVdexInOat(1), core/src/artvm/mg_artvm.c's flag art-vdex-in-oat, brings the room back.
 patch('dex2oat/dex2oat.cc', [
     ('vdexinoatflag', 'class Dex2Oat FINAL {', '''static bool g_megler_vdex_in_oat = false;  // MEGLER: vdexinoatflag
+void MeglerNoMembers(bool none);  // (runtime/class_linker.cc)
 
 class Dex2Oat FINAL {''', 'replace'),
     ('novdexroom', '''                                          oat_writer->GetVdexSize());
@@ -2356,6 +2382,93 @@ patch('runtime/oat_file_manager.cc', [
     ('svcaccept', '''    bool accept_oat_file =
         !HasCollisions(oat_file.get(), context.get(), /*out*/ &error_msg);''', '''    bool accept_oat_file = MeglerThroughServiceLoader(class_loader) ||  // MEGLER: svcaccept
         !HasCollisions(oat_file.get(), context.get(), /*out*/ &error_msg);''', 'replace'),
+])
+
+# An app's compiled code is of the framework it was compiled with: the vtable indexes and the field offsets of its classes are
+# in it. Android's framework is in the boot image, whose checksum every oat file has, so a new framework makes each of them out
+# of date; Megler's is on the class path, ahead of the app, and there ART held an oat file compiled with other files on it for
+# good as long as the app had no class of a name of theirs. So an app started after an update of Megler and before Megler had
+# compiled it again (which it does out of sight, within minutes) ran the code of the framework before: its calls of the
+# framework's virtual methods went to whatever had their places now. Clover 3.0.2, compiled under 0.1.0.1029 and opened under
+# 0.1.0.1035, called ContextWrapper.bindService for another method and ended at every start (report #395); the same under the
+# emulator. Now such a file is not taken, and the app runs from its DEX files and by the JIT until it is compiled.
+#   - "othersneeds", "othersdeclare", "othersdefine": whether the class path an oat file was compiled with names a file that is
+#     on this one too with another checksum. (Other files, more or fewer of them, are the check of duplicate classes' as before:
+#     Google Play services' modules are compiled against the framework alone.)
+#   - "othersrefused": asked of every oat file with a class loader, before that check, and for the loaders that pass it by. For
+#     a loader whose chain ART does not know the framework is what the system class loader has.
+patch('runtime/class_loader_context.h', [
+    ('othersdeclare', '''  // Creates the class loader context from the given string.
+  // The format: ClassLoaderType1[ClasspathElem1:ClasspathElem2...];ClassLoaderType2[...]...
+''', '''  // MEGLER: othersdeclare (tools/android9-art/patch-art.py)
+  // Whether `context_spec`, the class path an oat file was compiled with, names a DEX file that this context has too, but with
+  // another checksum: another version of it. `which` says the file. Files that only one of the two has do not count.
+  bool MeglerCompiledWithOthers(const std::string& context_spec, std::string* which) const;
+
+''', 'before'),
+])
+patch('runtime/class_loader_context.cc', [
+    ('othersneeds', '#include "art_field-inl.h"\n', '#include "android-base/stringprintf.h"  // MEGLER: othersneeds\n\n', 'before'),
+    ('othersdefine', '''bool ClassLoaderContext::VerifyClassLoaderContextMatch(const std::string& context_spec,
+''', '''// MEGLER: othersdefine (tools/android9-art/patch-art.py)
+bool ClassLoaderContext::MeglerCompiledWithOthers(const std::string& context_spec, std::string* which) const {
+  ClassLoaderContext compiled;
+  if (special_shared_library_ || !compiled.Parse(context_spec, /* parse_checksums */ true) ||
+      compiled.special_shared_library_) {
+    return false;
+  }
+  for (const ClassLoaderInfo& was : compiled.class_loader_chain_) {
+    for (size_t k = 0; k < was.classpath.size() && k < was.checksums.size(); ++k) {
+      const std::string& name = was.classpath[k];
+      // (A split's says the files of its own package without their folder: "base.apk".)
+      const std::string end = IsAbsoluteLocation(name) ? "" : "/" + name;
+      bool there = false;
+      bool same = false;
+      uint32_t now = 0;
+      for (const ClassLoaderInfo& is : class_loader_chain_) {
+        for (size_t i = 0; i < is.classpath.size() && i < is.checksums.size(); ++i) {
+          const std::string& here = is.classpath[i];
+          if (here == name || (!end.empty() && here.size() > end.size() &&
+                               here.compare(here.size() - end.size(), std::string::npos, end) == 0)) {
+            there = true;
+            now = is.checksums[i];
+            same = same || now == was.checksums[k];
+          }
+        }
+      }
+      if (there && !same) {
+        *which = android::base::StringPrintf("%s (%08x, now %08x)", name.c_str(), was.checksums[k], now);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+''', 'before'),
+])
+patch('runtime/oat_file_manager.cc', [
+    ('othersrefused', '''  if ((class_loader != nullptr || dex_elements != nullptr) && oat_file != nullptr) {
+    // Prevent oat files from being loaded if no class_loader or dex_elements are provided.
+''', '''  // MEGLER: othersrefused (tools/android9-art/patch-art.py) -- code compiled with another version of a file that is on the class
+  // path, Megler's framework before an update: its vtable indexes and field offsets are that one's. The app's DEX files, then.
+  if (oat_file != nullptr && class_loader != nullptr) {
+    std::unique_ptr<ClassLoaderContext> system;
+    const ClassLoaderContext* with = context.get();
+    if (with == nullptr && runtime->GetSystemClassLoader() != nullptr) {
+      system = ClassLoaderContext::CreateContextForClassLoader(runtime->GetSystemClassLoader(), nullptr);
+      with = system.get();
+    }
+    std::string which;
+    if (with != nullptr && with->MeglerCompiledWithOthers(oat_file->GetClassLoaderContext(), &which) &&
+        oat_file_assistant.HasOriginalDexFiles()) {
+      LOG(WARNING) << oat_file->GetLocation() << ": compiled with another " << which
+                   << ": not taken, its DEX files are run as they are";
+      oat_file.reset();
+    }
+  }
+
+''', 'before'),
 ])
 
 # An app of the platform's own (Android's Settings: sharedUserId android.uid.system) has Android 9's framework on its class
@@ -4001,7 +4114,7 @@ patch('dex2oat/dex2oat.cc', [
                << times.GetExclusiveTime(i) / MsToNs(100) / 10.0;
       }
     }
-    LOG(INFO) << "dex2oat's stages, in seconds: " << stages.str();
+    LOG(INFO) << "dex2oat's stages, in seconds: " << stages.str() << "; " << timings_->GetTotalNs() / MsToNs(100) / 10.0 << " in all";
 ''', 'after'),
 ])
 
@@ -4723,6 +4836,91 @@ patch('compiler/linker/file_output_stream.cc', [
 }
 ''', 'replace'),
 ])
+# What dex2oat wrote as an app's OAT file it reads back whole, to say of each method whether the file gives its code as it was made (include/megler/compiled_before.h): Play
+# Store's 48 MB were not in a BlackBerry Leap's memory any more by then, and took 3 to 12 s to come from its flash. Where there is the room (--megler-in-memory) they are kept.
+patch('compiler/linker/file_output_stream.h', [
+    ('streamkeeper', '''}  // namespace linker
+''', '''// MEGLER: streamkeeper -- what is written of one file, kept in memory as well for who is to read it back.
+class MeglerWritten {
+ public:
+  static constexpr size_t kPiece = 1024u * 1024u;
+
+  // From now on, of this file alone.
+  static void Keep(const File* file);
+  // What was written of it, `size` bytes in pieces of kPiece, null where nothing was. Nothing more is kept.
+  static std::vector<std::unique_ptr<uint8_t[]>> Take(size_t* size);
+
+ private:
+  static void Wrote(size_t at, const void* buffer, size_t byte_count);
+
+  static const File* file_;
+  static std::vector<std::unique_ptr<uint8_t[]>> pieces_;
+  static size_t size_;
+  friend class FileOutputStream;
+};
+
+''', 'before'),
+    ('streamkeeperneeds', '''#include "base/os.h"
+''', '''#include <memory>  // MEGLER: streamkeeperneeds
+#include <vector>
+
+''', 'before'),
+])
+patch('compiler/linker/file_output_stream.cc', [
+    ('streamkept', '''bool FileOutputStream::WriteFully(const void* buffer, size_t byte_count) {
+''', '''const File* MeglerWritten::file_ = nullptr;  // MEGLER: streamkept
+std::vector<std::unique_ptr<uint8_t[]>> MeglerWritten::pieces_;
+size_t MeglerWritten::size_ = 0u;
+
+void MeglerWritten::Keep(const File* file) {
+  pieces_.clear();
+  size_ = 0u;
+  file_ = file;
+}
+
+std::vector<std::unique_ptr<uint8_t[]>> MeglerWritten::Take(size_t* size) {
+  std::vector<std::unique_ptr<uint8_t[]>> pieces = std::move(pieces_);
+  *size = size_;
+  Keep(nullptr);
+  return pieces;
+}
+
+void MeglerWritten::Wrote(size_t at, const void* buffer, size_t byte_count) {
+  const uint8_t* from = static_cast<const uint8_t*>(buffer);
+  size_ = std::max(size_, at + byte_count);
+  while (byte_count != 0u) {
+    const size_t piece = at / kPiece, begin = at % kPiece, count = std::min(kPiece - begin, byte_count);
+    if (piece >= pieces_.size()) {
+      pieces_.resize(piece + 1u);
+    }
+    if (pieces_[piece] == nullptr) {
+      pieces_[piece].reset(new uint8_t[kPiece]());
+    }
+    memcpy(pieces_[piece].get() + begin, from, count);
+    at += count;
+    from += count;
+    byte_count -= count;
+  }
+}
+
+''', 'before'),
+    ('streamcopied', '''  return file_->WriteFully(buffer, byte_count);
+''', '''  if (file_ == MeglerWritten::file_) {  // MEGLER: streamcopied
+    MeglerWritten::Wrote(lseek(file_->Fd(), 0, SEEK_CUR), buffer, byte_count);
+  }
+''', 'before'),
+    ('streamkeptneeds', '''#include <sys/types.h>
+''', '''#include <string.h>  // MEGLER: streamkeptneeds
+#include <algorithm>
+''', 'before'),
+])
+patch('dex2oat/dex2oat.cc', [
+    ('outputkept', '''    for (const std::unique_ptr<File>& oat_file : oat_files_) {
+      elf_writers_.emplace_back(linker::CreateElfWriterQuick(instruction_set_,
+''', '''    linker::MeglerWritten::Keep(g_megler_compiled.in_memory && !g_megler_compiled.notes.empty() && !IsBootImage() &&  // MEGLER: outputkept
+                                        oat_files_.size() == 1u ? oat_files_[0].get() : nullptr);
+''', 'before'),
+])
 # Where dex2oat compiles nothing it goes over an app's DEX files one by one, each with class loaders of its own, let go before
 # the next ones are made. Of the ones it makes for the class path, the parents, it let go none: a global reference to each
 # stayed. An Android app's have no DEX files of theirs; here Megler's framework is in one, and stayed registered with the first:
@@ -5092,7 +5290,7 @@ patch('runtime/mirror/dex_cache.h', [
     ('dexcachewhole', '''  // Size of type dex cache. Needs to be a power of 2 for entrypoint assumptions to hold.
 ''', '''  // MEGLER: dexcachewhole -- whether the tables of DEX files opened from now on have an entry for every type, field and
   // method the file has: for dex2oat, in whose process no code of theirs runs (the entrypoints know the usual size).
-  static void MeglerKeepWhole();
+  static void MeglerKeepWhole(bool whole = true);
   static bool MeglerWhole() { return megler_whole_; }
   static bool megler_whole_;
 
@@ -5102,8 +5300,8 @@ patch('runtime/mirror/dex_cache.cc', [
     ('dexcachewholeset', '''void DexCache::InitializeDexCache(Thread* self,
 ''', '''bool DexCache::megler_whole_ = false;  // MEGLER: dexcachewholeset
 
-void DexCache::MeglerKeepWhole() {
-  megler_whole_ = true;
+void DexCache::MeglerKeepWhole(bool whole) {
+  megler_whole_ = whole;
 }
 
 ''', 'before'),
@@ -5162,7 +5360,25 @@ patch('dex2oat/dex2oat.cc', [
       // When compiling an app, create the runtime early to retrieve
 ''', '''    if (!IsBootImage()) {
       mirror::DexCache::MeglerKeepWhole();  // MEGLER: keepdexcacheswhole
+      MeglerNoMembers(false);
     }
+
+''', 'before'),
+    # An app image has them as a running app looks into them. Whole, they were 7.4 of the 11.4 MB of Play Store's and 14.6 of the 26 of Google Play services', read at each start and held by each app, and
+    # art_quick_imt_conflict_trampoline, which knows the usual size alone, never found a method of a higher number: each call of an interface's by it went the long way round (artLookupResolvedMethod).
+    ('dexcachesusual', '''      image_writer_.reset(new linker::ImageWriter(*driver_,
+''', '''      if (IsAppImage()) {
+        mirror::DexCache::MeglerKeepWhole(false);  // MEGLER: dexcachesusual
+        MeglerNoMembers(true);
+        ScopedObjectAccess soa(Thread::Current());
+        ClassLinker* const class_linker = Runtime::Current()->GetClassLinker();
+        for (const DexFile* dex_file : dex_files_) {
+          ObjPtr<mirror::DexCache> dex_cache = class_linker->FindDexCache(soa.Self(), *dex_file);
+          WriterMutexLock mu(soa.Self(), *Locks::dex_lock_);
+          mirror::DexCache::InitializeDexCache(soa.Self(), dex_cache, dex_cache->GetLocation(), dex_file, Runtime::Current()->GetLinearAlloc(),
+                                               class_linker->GetImagePointerSize());
+        }
+      }
 
 ''', 'before'),
 ])
@@ -5967,7 +6183,7 @@ static std::string g_megler_verified;
 
   void MeglerKeepVerified(jobject class_loader) {
     // (Nothing is quickened by the filter verify: the vdex says it all then too.)
-    if (g_megler_verified.empty() || IsImage() || class_loader == nullptr || driver_->MeglerDexStays() ||
+    if (g_megler_verified.empty() || IsBootImage() || class_loader == nullptr || driver_->MeglerDexStays() ||
         !compiler_options_->IsQuickeningCompilationEnabled()) {
       return;
     }
@@ -6039,6 +6255,123 @@ static bool g_megler_dex_files_together = false;
   }) - argv;
 
 ''', 'before'),
+])
+
+
+# Another of the app's processes -- a browser's renderer, a sandboxed service -- is a class scope of the one process here, with a class loader of its own (megler.Processes),
+# and ART opened the app's compiled code anew for each: the whole file mapped once more, 90 MB of addresses for Edge 139. The process has 2 GB; four such were 361 MB of them,
+# those of processes that had ended among them, and the next renderer found no room for its libchrome.so: a black page, for good (site reports #399 and #400). Android's
+# processes have 4 GB each.
+# Asked to (MeglerShareCode, which megler.Processes has core/src/artvm/mg_artvm.c call round the making of such a loader), ART gives the loader the DEX files of the file
+# another loader has open already: DexFile objects of its own over the same bytes, and nothing is mapped. The compiled code there is the other loader's -- it keeps the
+# classes, strings and methods it has resolved in its .bss --, so these files' methods are interpreted and compiled by the JIT, and nothing of theirs is written there. That
+# their classes were verified as the file was made counts for them as well; and it has to: what the compiler left quickened cannot be verified again.
+#   - "withoutcode": such a DexFile says so. "sharing", "scopesharesfirst": the thread asked for, and the files taken.
+#   - "nooatclass": no compiled code is found for its classes. "nobssinit", "nobssdone", "nobssroots": its registration has nothing to do with the .bss. "nobsstype",
+#     "nobssstring", "nobssmethod": what JIT-compiled code of theirs resolves is not written into it.
+WITHOUT_CODE = [r"""
+  // MEGLER: withoutcode (tools/android9-art/patch-art.py)
+  // Opened for a class loader that is not to have the compiled code: the OatDexFile is another loader's, which has the same DEX file.
+  mutable bool megler_without_code_ = false;
+
+ public:
+  bool MeglerWithoutCode() const { return megler_without_code_; }
+  void MeglerSetWithoutCode() const { megler_without_code_ = true; }
+
+ private:
+""", r"""  if (dex_file.MeglerWithoutCode()) {  // MEGLER: nobssinit
+    oat_file = nullptr;
+  }
+""", r"""          !it->dex_file->MeglerWithoutCode() &&  // MEGLER: nobssdone
+"""]
+RUNNING_ONLY += WITHOUT_CODE
+patch('libdexfile/dex/dex_file.h', [
+    ('withoutcode', """  // If the dex file is located in /system/framework/.
+  bool is_platform_dex_;
+""", WITHOUT_CODE[0], 'after'),
+])
+patch('runtime/class_linker.cc', [
+    ('nobssinit', """      (dex_file.GetOatDexFile() != nullptr) ? dex_file.GetOatDexFile()->GetOatFile() : nullptr;
+""", WITHOUT_CODE[1], 'after'),
+    ('nobssdone', """          it->dex_file->GetOatDexFile() != nullptr &&
+          it->dex_file->GetOatDexFile()->GetOatFile() == oat_file) {
+""", WITHOUT_CODE[2], 'before'),
+])
+patch('runtime/class_table.cc', [
+    ('nobssroots', """    if (dex_file != nullptr && dex_file->GetOatDexFile() != nullptr) {
+""", """    if (dex_file != nullptr && dex_file->GetOatDexFile() != nullptr &&
+        !dex_file->MeglerWithoutCode()) {  // MEGLER: nobssroots
+""", 'replace'),
+])
+patch('runtime/entrypoints/quick/quick_dexcache_entrypoints.cc', [
+    ('nobsstype', """  if (oat_dex_file != nullptr) {
+    size_t bss_offset = IndexBssMappingLookup::GetBssOffset(oat_dex_file->GetTypeBssMapping(),
+""", """  if (oat_dex_file != nullptr && !dex_file->MeglerWithoutCode()) {  // MEGLER: nobsstype
+    size_t bss_offset = IndexBssMappingLookup::GetBssOffset(oat_dex_file->GetTypeBssMapping(),
+""", 'replace'),
+    ('nobssstring', """  if (oat_dex_file != nullptr) {
+    size_t bss_offset = IndexBssMappingLookup::GetBssOffset(oat_dex_file->GetStringBssMapping(),
+""", """  if (oat_dex_file != nullptr && !dex_file->MeglerWithoutCode()) {  // MEGLER: nobssstring
+    size_t bss_offset = IndexBssMappingLookup::GetBssOffset(oat_dex_file->GetStringBssMapping(),
+""", 'replace'),
+])
+patch('runtime/entrypoints/quick/quick_trampoline_entrypoints.cc', [
+    ('nobssmethod', """    if (called != nullptr && called_method.dex_file->GetOatDexFile() != nullptr) {
+""", """    if (called != nullptr && called_method.dex_file->GetOatDexFile() != nullptr &&
+        !called_method.dex_file->MeglerWithoutCode()) {  // MEGLER: nobssmethod
+""", 'replace'),
+])
+patch('runtime/oat_file.cc', [
+    ('nooatclass', """  if (oat_dex_file == nullptr || oat_dex_file->GetOatFile() == nullptr) {
+    *found = false;
+    return OatFile::OatClass::Invalid();
+""", """  if (oat_dex_file == nullptr || oat_dex_file->GetOatFile() == nullptr ||
+      dex_file.MeglerWithoutCode()) {  // MEGLER: nooatclass
+    *found = false;
+    return OatFile::OatClass::Invalid();
+""", 'replace'),
+])
+patch('runtime/oat_file_manager.cc', [
+    ('sharing', """std::vector<std::unique_ptr<const DexFile>> OatFileManager::OpenDexFilesFromOat(
+    const char* dex_location,
+""", """// MEGLER: sharing (tools/android9-art/patch-art.py) -- the thread whose next class loaders are to share another's DEX files.
+static std::atomic<Thread*> g_megler_share_for(nullptr);
+extern "C" __attribute__((visibility("default"))) void MeglerShareCode(int on) {
+  g_megler_share_for.store(on != 0 ? Thread::Current() : nullptr);
+}
+
+""", 'before'),
+    # (First of all: the assistant opens the file to say whether it is up to date, 93 MB of addresses for Edge 139 -- all that was kept for the renderer's library, for a moment.)
+    ('scopesharesfirst', """  std::unique_ptr<ClassLoaderContext> context;
+  // If the class_loader is null there's not much we can do. This happens if a dex files is loaded
+""", """  // MEGLER: scopesharesfirst (tools/android9-art/patch-art.py)
+  if (class_loader != nullptr && g_megler_share_for.load() == self) {
+    const OatFile* there = nullptr;
+    {
+      ReaderMutexLock mu(self, *Locks::oat_file_manager_lock_);
+      for (const std::unique_ptr<const OatFile>& open : oat_files_) {
+        std::string none;
+        if (open->GetOatDexFile(dex_location, nullptr, &none) != nullptr) {
+          there = open.get();
+          break;
+        }
+      }
+    }
+    if (there != nullptr) {
+      std::vector<std::unique_ptr<const DexFile>> shared = OatFileAssistant::LoadDexFiles(*there, dex_location);
+      for (const std::unique_ptr<const DexFile>& dex_file : shared) {
+        dex_file->MeglerSetWithoutCode();
+        dex::tracking::RegisterDexFile(dex_file.get());
+      }
+      if (!shared.empty()) {
+        LOG(INFO) << dex_location << ": its DEX files as another class loader has them open, without the compiled code, "
+                  << (there->Size() >> 10) << " KB that are not mapped again";
+        return shared;
+      }
+    }
+  }
+
+""", 'before'),
 ])
 
 
@@ -6449,18 +6782,20 @@ static void MeglerNoteCameTo(HGraph* outermost_graph, ArtMethod* method) REQUIRE
 ''', 'replace'),
 ])
 patch('runtime/jit/profile_compilation_info.h', [
-    ('anyinlinecaches', '''  // Return the number of methods that were profiled.
+    ('withinlinecaches', '''  // Return the number of methods that were profiled.
   uint32_t GetNumberOfMethods() const;
-''', '''  // MEGLER: anyinlinecaches -- whether it says of any call what classes were called.
-  bool MeglerHasInlineCaches() const {
-    for (const DexFileData* data : info_) {
+''', '''  // MEGLER: withinlinecaches -- the methods of the DEX file of which it says at a call what classes were called there, in order.
+  std::vector<uint16_t> MeglerWithInlineCaches(const DexFile* dex_file) const {
+    std::vector<uint16_t> methods;
+    const DexFileData* const data = FindDexData(dex_file);
+    if (data != nullptr) {
       for (const auto& method : data->method_map) {
         if (!method.second.empty()) {
-          return true;
+          methods.push_back(method.first);
         }
       }
     }
-    return false;
+    return methods;
   }
 
 ''', 'before'),
@@ -6483,7 +6818,7 @@ static std::string g_megler_describe_framework;
 static bool MeglerSaysNothingOfCode(const char* argument) {
   for (const char* start : { "--megler-", "--dex-file=", "--dex-fd=", "--dex-location=", "--oat-", "--output-vdex", "--input-vdex",
                              "--swap-", "--profile-file", "--boot-image=", "--class-loader-context=", "--dump-", "-j",
-                             "--avoid-storing-invocation" }) {
+                             "--avoid-storing-invocation", "--app-image-", "--compiler-filter=speed" }) {
     if (strncmp(argument, start, strlen(start)) == 0) {
       return true;
     }
@@ -6518,9 +6853,11 @@ static void MeglerTakeCompiledArguments(int* argc, char** argv) {
       }
     }
     const bool all = strcmp(argument, "--megler-take-all") == 0, check = strcmp(argument, "--megler-check-taken") == 0;
+    const bool memory = strcmp(argument, "--megler-in-memory") == 0;
     g_megler_compiled.all |= all;
     g_megler_compiled.check |= check;
-    return all || check;
+    g_megler_compiled.in_memory |= memory;
+    return all || check || memory;
   }) - argv;
 }
 
@@ -6536,23 +6873,20 @@ static void MeglerTakeCompiledArguments(int* argc, char** argv) {
     ('compiledreader', '''  // MEGLER: beforereader
 ''', '''  // MEGLER: compiledreader
   void MeglerReadCompiled() {
-    if ((g_megler_compiled.oat_before.empty() && g_megler_compiled.notes.empty()) || IsImage() ||
+    if ((g_megler_compiled.oat_before.empty() && g_megler_compiled.notes.empty()) || IsBootImage() ||
         !compiler_options_->IsAotCompilationEnabled() || oat_filenames_.size() != 1u) {
       return;
     }
-    if (profile_compilation_info_ != nullptr && profile_compilation_info_->MeglerHasInlineCaches()) {
-      LOG(INFO) << "No earlier code: the profile has inline caches";  // (Those of an APK have none; no notes are of them.)
-      return;
-    }
-    if (UseProfile()) {  // (The DEX files are laid out by it.)
-      std::unique_ptr<File> file(profile_file_.empty() ? nullptr : OS::OpenFileForReading(profile_file_.c_str()));
-      std::vector<uint8_t> profile(file == nullptr ? 0u : std::max<int64_t>(file->GetLength(), 0));
-      if (file == nullptr || !file->ReadFully(profile.data(), profile.size())) {
-        return;
+    for (const DexFile* dex_file : dex_files_) {  // (A profile may lay them out.)
+      std::vector<uint16_t> order(dex_file->NumClassDefs());
+      for (size_t i = 0; i != order.size(); ++i) {
+        order[i] = dex_file->GetClassDef(i).class_idx_.index_;
       }
       g_megler_compiled.options =
-          megler::Mix(g_megler_compiled.options, megler::OfBytes(profile.data(), profile.size()));
+          megler::Mix(g_megler_compiled.options, megler::OfBytes(order.data(), order.size() * sizeof(order[0])));
     }
+    // (Of a method's code it says one thing alone, what was called at a call: such a method is made anew. An app's own profile grows with each of its starts.)
+    g_megler_compiled.profile = profile_compilation_info_.get();
     driver_->MeglerSetCompiledBefore(std::make_unique<MeglerCompiledBefore>(
         g_megler_compiled,
         dex_files_,
@@ -6596,6 +6930,114 @@ static void MeglerTakeCompiledArguments(int* argc, char** argv) {
 ''', '''  dex2oat.MeglerKeepVerified(class_loader.get());  // MEGLER: verifiedkept
 
 ''', 'before'),
+])
+
+# And beside an app image (--app-image-file), and by another profile than the earlier compile's, or by one where that had none. What the compiler makes of a method is the same with an
+# image and without: it takes a class for loaded only where the boot image has it (CompilerDriver::CanAssumeClassIsLoaded), and the image's writer leaves an app's OAT file as it is. A
+# profile says which methods are compiled -- one that the earlier compile was not asked for is compiled now --, which classes the image has, and how the DEX files of a vdex are laid out:
+# of that the order of their classes shows in the OAT file's tables, by which its code is found (code_before.h). So that order is among what has to be as it was, and not the profile.
+# Nor does "speed" make other code of a method than "speed-profile".
+#
+# But for the profile that ART's own saver writes of what an app ran on this phone: it has inline caches, which classes were seen at a call, and by those the inliner compiles their methods
+# into the caller. A method that a cache was looked at for, in it or in what was tried to be compiled into it, is compiled anew each time (MeglerCompiledBefore::ByCache), and of the
+# others nothing is taken unless the profile is the very one: another says of other methods what they called.
+# (BlackBerry 10 makes an image for each app, by such a profile: Play Store's compile was 110 s of a Leap after every update of Megler's, all of its code made anew.)
+patch('dex2oat/dex2oat.cc', [
+    # An image is made in a way of its own (CompileImage): the OAT file is written and closed, then the classes that are none of the image's are thrown away and what is left is
+    # written down. What the notes say by the classes is said before that, and the code compared with the file's after.
+    ('compiledclosed', '''    driver_->MeglerKeepCompiled(oat_files_[0].get());
+''', '''    // MEGLER: compiledclosed
+    std::unique_ptr<File> closed(IsAppImage() ? OS::OpenFileForReading(oat_filenames_[0]) : nullptr);
+    if (!IsAppImage() || closed != nullptr) {
+      driver_->MeglerKeepCompiled(IsAppImage() ? closed.get() : oat_files_[0].get());
+    }
+''', 'replace'),
+    ('keptaheadofimage', '''  dex2oat.LoadClassProfileDescriptors();
+  // Keep the class loader that was used for compilation live for the rest of the compilation
+  // process.
+  ScopedGlobalRef class_loader(dex2oat.Compile());
+
+''', '''  if (dex2oat.IsAppImage()) {  // MEGLER: keptaheadofimage
+    dex2oat.MeglerKeepVerified(class_loader.get());
+    dex2oat.MeglerNameCompiled();
+  }
+
+''', 'after'),
+    ('keptbehindimage', '''  // Creates the boot.art and patches the oat files.
+  if (!dex2oat.HandleImage()) {
+    return dex2oat::ReturnCode::kOther;
+  }
+
+''', '''  if (dex2oat.IsAppImage() && !dex2oat.MeglerKeepCompiled(class_loader.get())) {  // MEGLER: keptbehindimage
+    return dex2oat::ReturnCode::kOther;
+  }
+
+''', 'after'),
+    ('compiledname', '''  bool MeglerKeepCompiled(jobject class_loader) {
+''', '''  void MeglerNameCompiled() {  // MEGLER: compiledname
+    TimingLogger::ScopedTiming t("Name Calls", timings_);
+    driver_->MeglerNameCompiled();
+  }
+
+''', 'before'),
+])
+patch('compiler/driver/compiler_driver.h', [
+    ('compilednametold', '''  // Once `oat` is written.
+  void MeglerKeepCompiled(unix_file::FdFile* oat);
+''', '''  // Before that, where the classes are gone by then.
+  void MeglerNameCompiled();  // MEGLER: compilednametold
+''', 'after'),
+])
+patch('compiler/driver/compiler_driver.cc', [
+    ('compilednametell', '''void CompilerDriver::MeglerKeepCompiled(unix_file::FdFile* oat) {
+''', '''void CompilerDriver::MeglerNameCompiled() {  // MEGLER: compilednametell
+  if (megler_compiled_before_ != nullptr) {
+    megler_compiled_before_->NameCameTo();
+  }
+}
+
+''', 'before'),
+])
+patch('compiler/optimizing/nodes.h', [
+    ('bycacheof', '''  void MeglerSetCameTo(MeglerInlineMemo::CameTo* came_to) { megler_came_to_ = came_to; }
+''', '''  // MEGLER: bycacheof -- whether a call in it, or in what was tried to be compiled into it, was looked at by the classes a profile has seen there.
+  bool MeglerByCache() const { return megler_by_cache_; }
+  void MeglerSetByCache() { megler_by_cache_ = true; }
+''', 'after'),
+    ('bycachefield', '''  MeglerInlineMemo::CameTo* megler_came_to_ = nullptr;
+''', '''  bool megler_by_cache_ = false;  // MEGLER: bycachefield
+''', 'after'),
+])
+patch('compiler/optimizing/inliner.cc', [
+    ('bycacheseen', '''      ? GetInlineCacheAOT(caller_dex_file, invoke_instruction, &hs, &inline_cache)
+      : GetInlineCacheJIT(invoke_instruction, &hs, &inline_cache);
+''', '''  if (inline_cache_type == kInlineCacheMonomorphic || inline_cache_type == kInlineCachePolymorphic ||
+      inline_cache_type == kInlineCacheMissingTypes) {  // MEGLER: bycacheseen
+    outermost_graph_->MeglerSetByCache();
+  }
+''', 'after'),
+])
+patch('compiler/driver/compiler_driver.h', [
+    ('bycachetold', '''  void MeglerCameTo(const MethodReference& method, MeglerInlineMemo::CameTo* methods);
+''', '''  void MeglerByCache(const MethodReference& method);  // MEGLER: bycachetold
+''', 'after'),
+])
+patch('compiler/driver/compiler_driver.cc', [
+    ('bycachetell', '''void CompilerDriver::MeglerCompiledMade(const MethodReference& method, const CompiledMethod* compiled) {
+''', '''void CompilerDriver::MeglerByCache(const MethodReference& method) {  // MEGLER: bycachetell
+  if (MeglerNotesCameTo()) {
+    megler_compiled_before_->ByCache(method);
+  }
+}
+
+''', 'before'),
+])
+patch('compiler/optimizing/optimizing_compiler.cc', [
+    ('bycachekept', '''  compiler_driver->MeglerCameTo(MethodReference(&dex_file, method_idx), &came_to);
+''', '''  if (graph->MeglerByCache()) {  // MEGLER: bycachekept
+    compiler_driver->MeglerByCache(MethodReference(&dex_file, method_idx));
+  }
+''', 'after'),
 ])
 
 # What tells the classes of two fields apart in the analysis of loads and stores: the fields themselves. Android goes by the
@@ -7233,6 +7675,2221 @@ patch('runtime/class_linker.cc', [
     ('svcimage', ''') {
       *error_msg = StringPrintf("Unknown class loader type %s",
 ''', SERVICE_IMAGE, 'before'),
+])
+
+
+# A monitor another thread holds: Megler is told of the wait as it begins and as it ends, with the holder's tid (MeglerLend, set by core/src/artvm/mg_artvm.c on BlackBerry 10
+# alone, null elsewhere). Priorities are strict there and the processors two: what holds a monitor the app's main thread waits for stood behind every thread above it, 5.7 s of
+# ten in TikTok Lite's first half minute, and has the waiter's priority meanwhile. Each turn of Lock's loop tells of its own wait: the holder may be another by then, or none.
+# (monitor_lock_ is held at both calls: Megler's side takes locks of its own that nothing holds while it waits for one of ART's.)
+# And a task another thread runs: FutureTask.get parks with the task as the thread's parkBlocker, whose `runner` is the thread that runs it, null before it is run. ART's park is
+# Object.wait here (libcore's Thread.parkFor$), so it comes by Monitor::Wait. Asked only for a thread that has something to lend (MeglerLend's 2).
+# A task still in its executor's queue has no runner to lend to (-1). The executor is found by its threads -- a java.lang.Thread whose target is a ThreadPoolExecutor's
+# Worker, and in whose LinkedBlockingQueue the task is --, and all of them have the waiter's priority till it goes on (MeglerLend's 6): what stands before the task goes
+# quicker too. Where there is none such the wait ends after 4 ms as if for no reason, which Object.wait and LockSupport.park may, and FutureTask.get parks again, for
+# whoever runs the task by then.
+# And a thread that is waited for itself: Thread.join, and Android's HandlerThread.getLooper, wait on the java.lang.Thread. One that has not run yet has no tid to lend to
+# (-1 as well: both ask again in a loop).
+MONITOR_LEND = r'''// MEGLER: lend
+extern "C" {
+__attribute__((visibility("default"))) int (*MeglerLend)(int owner_tid, int begins) = nullptr;
+}
+
+'''
+MONITOR_RUNNER = r'''// MEGLER: lendrunner
+// The tid of the thread that runs the java.util.concurrent.FutureTask the calling thread is about to park for, or of the thread whose peer `on` is, the object it is
+// about to wait on; 0 for none, -1 for a task no thread runs yet and for a thread that has not run yet.
+static pid_t MeglerRunnerWaitedFor(Thread* self, ObjPtr<mirror::Object> on) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (MeglerLend == nullptr || self->GetPeer() == nullptr || MeglerLend(0, 2) == 0) {
+    return 0;
+  }
+  static ArtField* blocker_field = nullptr;
+  static ArtField* runner_field = nullptr;
+  if (blocker_field == nullptr) {
+    blocker_field = self->DecodeJObject(WellKnownClasses::java_lang_Thread)->AsClass()->FindDeclaredInstanceField("parkBlocker", "Ljava/lang/Object;");
+    if (blocker_field == nullptr) {
+      return 0;
+    }
+  }
+  ObjPtr<mirror::Object> task = blocker_field->GetObject(self->GetPeer());
+  ObjPtr<mirror::Object> runner = nullptr;
+  if (task == nullptr) {
+    // MEGLER: lendthread
+    if (on == nullptr || !self->DecodeJObject(WellKnownClasses::java_lang_Thread)->AsClass()->IsAssignableFrom(on->GetClass())) {
+      return 0;
+    }
+    runner = on;
+  } else {
+    ObjPtr<mirror::Class> k = task->GetClass();
+    while (k != nullptr && !k->DescriptorEquals("Ljava/util/concurrent/FutureTask;")) {
+      k = k->GetSuperClass();
+    }
+    if (k == nullptr || (runner_field == nullptr && (runner_field = k->FindDeclaredInstanceField("runner", "Ljava/lang/Thread;")) == nullptr)) {
+      return 0;
+    }
+    runner = runner_field->GetObject(task);
+    if (runner == nullptr) {
+      return -1;
+    }
+  }
+  // (Under the lock a thread's end needs, its native half is there where its peer says so.)
+  MutexLock mu(self, *Locks::thread_list_lock_);
+  Thread* t = reinterpret_cast<Thread*>(static_cast<uintptr_t>(jni::DecodeArtField(WellKnownClasses::java_lang_Thread_nativePeer)->GetLong(runner)));
+  if (t == nullptr || t == self) {
+    return 0;
+  }
+  return t->GetTid() != 0 ? t->GetTid() : -1;
+}
+
+// The threads of the executor in whose queue the FutureTask is that the calling thread is about to park for: their tids, how many.
+static int MeglerPoolWaitedFor(Thread* self, pid_t* tids, int most) REQUIRES_SHARED(Locks::mutator_lock_) {
+  static ArtField* blocker_field = nullptr;
+  static ArtField* target_field = nullptr;
+  static ArtField* pool_field = nullptr;
+  static ArtField* queue_field = nullptr;
+  static ArtField* head_field = nullptr;
+  static ArtField* next_field = nullptr;
+  static ArtField* item_field = nullptr;
+  ObjPtr<mirror::Class> thread_class = self->DecodeJObject(WellKnownClasses::java_lang_Thread)->AsClass();
+  if (blocker_field == nullptr) {
+    blocker_field = thread_class->FindDeclaredInstanceField("parkBlocker", "Ljava/lang/Object;");
+    target_field = thread_class->FindDeclaredInstanceField("target", "Ljava/lang/Runnable;");
+    if (blocker_field == nullptr || target_field == nullptr) {
+      return 0;
+    }
+  }
+  ObjPtr<mirror::Object> task = blocker_field->GetObject(self->GetPeer());
+  ObjPtr<mirror::Object> pools[16];
+  bool has[16];
+  int n = 0, npools = 0;
+  if (task == nullptr) {
+    return 0;
+  }
+  MutexLock mu(self, *Locks::thread_list_lock_);
+  for (Thread* t : Runtime::Current()->GetThreadList()->GetList()) {
+    ObjPtr<mirror::Object> peer = t != self ? t->GetPeerFromOtherThread() : nullptr;
+    ObjPtr<mirror::Object> worker = peer != nullptr ? target_field->GetObject(peer) : nullptr;
+    if (worker == nullptr || !worker->GetClass()->DescriptorEquals("Ljava/util/concurrent/ThreadPoolExecutor$Worker;")) {
+      continue;
+    }
+    if (pool_field == nullptr) {
+      pool_field = worker->GetClass()->FindDeclaredInstanceField("this$0", "Ljava/util/concurrent/ThreadPoolExecutor;");
+      if (pool_field == nullptr) {
+        return 0;
+      }
+    }
+    ObjPtr<mirror::Object> pool = pool_field->GetObject(worker);
+    int k = 0;
+    while (k < npools && pools[k] != pool) {
+      k++;
+    }
+    if (k == npools) {
+      if (pool == nullptr || npools == static_cast<int>(arraysize(pools))) {
+        continue;
+      }
+      if (queue_field == nullptr) {
+        ObjPtr<mirror::Class> c = pool->GetClass();
+        while (c != nullptr && !c->DescriptorEquals("Ljava/util/concurrent/ThreadPoolExecutor;")) {
+          c = c->GetSuperClass();
+        }
+        queue_field = c != nullptr ? c->FindDeclaredInstanceField("workQueue", "Ljava/util/concurrent/BlockingQueue;") : nullptr;
+        if (queue_field == nullptr) {
+          return 0;
+        }
+      }
+      ObjPtr<mirror::Object> queue = queue_field->GetObject(pool);
+      pools[npools] = pool;
+      has[npools] = false;
+      if (queue != nullptr && queue->GetClass()->DescriptorEquals("Ljava/util/concurrent/LinkedBlockingQueue;")) {
+        if (head_field == nullptr) {
+          head_field = queue->GetClass()->FindDeclaredInstanceField("head", "Ljava/util/concurrent/LinkedBlockingQueue$Node;");
+        }
+        ObjPtr<mirror::Object> node = head_field != nullptr ? head_field->GetObject(queue) : nullptr;
+        if (node != nullptr && next_field == nullptr) {
+          item_field = node->GetClass()->FindDeclaredInstanceField("item", "Ljava/lang/Object;");
+          next_field = node->GetClass()->FindDeclaredInstanceField("next", "Ljava/util/concurrent/LinkedBlockingQueue$Node;");
+        }
+        // (Its locks are not taken: one taken out meanwhile names itself as the next.)
+        for (int steps = 0; node != nullptr && next_field != nullptr && item_field != nullptr && steps < 3000 && !has[npools]; steps++) {
+          ObjPtr<mirror::Object> next = next_field->GetObject(node);
+          if (next == node) {
+            break;
+          }
+          has[npools] = item_field->GetObject(node) == task;
+          node = next;
+        }
+      }
+      npools++;
+    }
+    if (has[k] && n < most) {
+      tids[n++] = t->GetTid();
+    }
+  }
+  return n;
+}
+
+'''
+# A wait of one thread left from outside (megler.Native.mayLeave and leaveWait, for megler.Processes): the main thread runs the code of every process of the app's here, and starts
+# each; where one ends meanwhile, by a thread the main one waits for there, that wait would last for ever (WeChat's ":tools", site report #402). ART's tools interface stops a thread
+# with an exception of the caller's so (openjdkjvmti/ti_thread.cc, StopThread); this one only while the thread says it may be, and only out of a wait of Java's: Object.wait and
+# Thread.sleep, which park, locks and latches are made of, throw it as they come back. Not out of the runtime's own, for another thread to have a class ready: thrown there it would mark
+# that class, which may be everybody's, as one that failed (ClassLinker::WaitForInitializeClass).
+LEAVE_WAIT = r'''// MEGLER: leavewait
+static Atomic<Thread*> megler_may_leave(nullptr);
+static Atomic<bool> megler_waits(false);     // that thread is in a wait of Java's
+
+extern "C" __attribute__((visibility("default"))) void MeglerMayLeave(JNIEnv* env, int on) {
+  ScopedObjectAccess soa(env);
+  Thread* const self = soa.Self();
+  // What it was to leave with is over with that code, or it is in another's now. (Runnable here, so that no other thread is just setting one: that is done with this one stopped.)
+  if (megler_may_leave.LoadSequentiallyConsistent() == self && self->IsAsyncExceptionPending()) {
+    self->ObserveAsyncException();
+    self->ClearException();
+  }
+  if (on != 0) {
+    megler_may_leave.StoreSequentiallyConsistent(self);
+  } else if (megler_may_leave.LoadSequentiallyConsistent() == self) {
+    megler_may_leave.StoreSequentiallyConsistent(nullptr);
+  }
+}
+
+extern "C" __attribute__((visibility("default"))) int MeglerLeaveWait(JNIEnv* env, jobject throwable) {
+  ScopedObjectAccess soa(env);
+  Thread* const self = soa.Self();
+  StackHandleScope<1> hs(self);
+  struct Leave : public Closure {
+    explicit Leave(Handle<mirror::Throwable> e) : exception(e), left(false) {}
+    void Run(Thread* me) OVERRIDE REQUIRES_SHARED(Locks::mutator_lock_) {
+      const ThreadState state = me->GetState();
+      if (megler_may_leave.LoadSequentiallyConsistent() == me && megler_waits.LoadSequentiallyConsistent() &&
+          (state == kWaiting || state == kTimedWaiting || state == kSleeping)) {
+        me->SetAsyncException(exception.Get());
+        me->Notify();
+        left = true;
+      }
+    }
+    Handle<mirror::Throwable> exception;
+    bool left;
+  };
+  Leave leave(hs.NewHandle(soa.Decode<mirror::Throwable>(throwable)));
+  Locks::thread_list_lock_->ExclusiveLock(self);
+  Thread* const target = megler_may_leave.LoadSequentiallyConsistent();
+  if (target == nullptr || target == self) {
+    Locks::thread_list_lock_->ExclusiveUnlock(self);
+    return 0;
+  }
+  return target->RequestSynchronousCheckpoint(&leave) && leave.left ? 1 : 0;
+}
+
+'''
+# A thread of a process that has ended goes, with what it has of Java's on its stack (megler: artvm/mg_artvm.c, mg_artvm_leave). Each of the app's processes is threads of the one here, and
+# the main thread of each of Chromium's -- "ChildProcessMain", a Java thread -- ends its process by _exit, called of its native code, called of Java's run(): ART had it in its list with
+# frames its collections read, and so it stood there for good with its stack of 5 MB. Edge unpacks each component it fetches in a process of its own: eleven of them in the three minutes
+# after it was opened, 55 MB, and the next page that needed a renderer of its own had no 96 MB left for its libchrome.so and stayed black (HP Elite x3, 0.1.0.1040). On Android the whole Java
+# machine goes with the process. Not so a thread one of whose methods holds a lock: that would be held for good, by a thread ART knows nothing of any more.
+# Nor one that waits in a native method of libcore's own (Linux.readBytes, accept, poll): the AsynchronousCloseMonitor on its stack is in a list each later one is put before.
+FORGET_FRAMES = r'''// MEGLER: forgetframes
+extern "C" __attribute__((visibility("default"))) int MeglerForgetFrames(JNIEnv* env) {
+  struct HeldLocks : public StackVisitor {
+    explicit HeldLocks(Thread* t) REQUIRES_SHARED(Locks::mutator_lock_)
+        : StackVisitor(t, nullptr, StackVisitor::StackWalkKind::kIncludeInlinedFrames), any(false), waits(false) {}
+    bool VisitFrame() OVERRIDE REQUIRES_SHARED(Locks::mutator_lock_) {
+      ArtMethod* const m = GetMethod();
+      if (m == nullptr || m->IsRuntimeMethod() || m->IsProxyMethod()) {
+        return true;
+      }
+      if (m->IsNative()) {
+        // (Where it waits in one of libcore's own, an AsynchronousCloseMonitor of that stack is in a list of the whole process's: the next thread to read would write into it.)
+        const char* const of = m->GetDeclaringClassDescriptor();
+        any = m->IsSynchronized() || (!waits && (strncmp(of, "Llibcore/", 9) == 0 || strncmp(of, "Ljava/", 6) == 0 || strncmp(of, "Lsun/", 5) == 0));
+        waits = true;
+        return !any;
+      }
+      // (As VisitLocks has it: no "tries", no lock taken.)
+      CodeItemDataAccessor accessor(m->DexInstructionData());
+      if (!accessor.HasCodeItem() || accessor.TriesSize() == 0) {
+        return true;
+      }
+      const uint32_t dex_pc = GetDexPc(/* abort_on_failure */ false);
+      if (dex_pc == dex::kDexNoIndex) {
+        any = true;  // (where it is cannot be said)
+        return false;
+      }
+      std::vector<verifier::MethodVerifier::DexLockInfo> taken;
+      verifier::MethodVerifier::FindLocksAtDexPc(m, dex_pc, &taken);
+      any = !taken.empty();
+      return !any;
+    }
+    bool any;
+    bool waits;  // the native method it waits in has been seen, the first of them
+  };
+  ScopedObjectAccess soa(env);
+  Thread* const self = soa.Self();
+  HeldLocks held(self);
+  held.WalkStack();
+  if (held.any) {
+    return 0;
+  }
+  // (Runnable here: no collection reads them as they go.)
+  const ManagedStack none;
+  self->PopManagedStackFragment(none);
+  *reinterpret_cast<BaseHandleScope**>(reinterpret_cast<uint8_t*>(self) + Thread::TopHandleScopeOffset<kRuntimePointerSize>().Int32Value()) = nullptr;
+  return 1;
+}
+
+'''
+patch('runtime/monitor.cc', [
+    ('leavewait', 'void Monitor::Wait(Thread* self, mirror::Object *obj, int64_t ms, int32_t ns,\n                   bool interruptShouldThrow, ThreadState why) {\n', LEAVE_WAIT, 'before'),
+    ('forgetframes', 'bool Monitor::IsValidLockWord(LockWord lock_word) {\n', FORGET_FRAMES, 'before'),
+    ('leavewaitinclude', '#include "well_known_classes.h"\n', '#include "mirror/throwable.h"  // MEGLER: leavewaitinclude\n#include "thread_pool.h"  // (Closure)\n', 'before'),
+    ('leavewaitthrows', '''  Monitor* mon = lock_word.FatLockMonitor();
+  mon->Wait(self, ms, ns, interruptShouldThrow, why);
+}
+''', '''  Monitor* mon = lock_word.FatLockMonitor();
+  const bool leaves = interruptShouldThrow && megler_may_leave.LoadSequentiallyConsistent() == self;  // MEGLER: leavewaitthrows
+  if (UNLIKELY(leaves)) {
+    megler_waits.StoreSequentiallyConsistent(true);
+  }
+  mon->Wait(self, ms, ns, interruptShouldThrow, why);
+  if (UNLIKELY(leaves)) {
+    megler_waits.StoreSequentiallyConsistent(false);
+    if (self->IsAsyncExceptionPending()) {
+      self->ObserveAsyncException();
+    }
+  }
+}
+''', 'replace'),
+    ('lendinclude', '#include "lock_word-inl.h"\n', '#include "art_field-inl.h"  // MEGLER: lendinclude\n#include "jni_internal.h"\n#include "thread_list.h"\n', 'before'),
+    ('lend', 'namespace art {\n\nusing android::base::StringPrintf;\n', MONITOR_LEND, 'before'),
+    ('lendwait', '''          monitor_contenders_.Wait(self);  // Still contended so wait.
+''', '''          const int megler_owner = MeglerLend != nullptr ? owner_->GetTid() : 0;  // MEGLER: lendwait
+          if (megler_owner != 0) {
+            MeglerLend(megler_owner, 1);
+          }
+          monitor_contenders_.Wait(self);  // Still contended so wait.
+          if (megler_owner != 0) {
+            MeglerLend(megler_owner, 0);
+          }
+''', 'replace'),
+    ('lendrunner', 'void Monitor::Wait(Thread* self, int64_t ms, int32_t ns,\n                   bool interruptShouldThrow, ThreadState why) {\n', MONITOR_RUNNER, 'before'),
+    ('lendpark', '''  DCHECK(self != nullptr);
+  DCHECK(why == kTimedWaiting || why == kWaiting || why == kSleeping);
+
+  monitor_lock_.Lock(self);
+''', '''  DCHECK(self != nullptr);
+  DCHECK(why == kTimedWaiting || why == kWaiting || why == kSleeping);
+
+  const int megler_runner = why == kSleeping ? 0 : MeglerRunnerWaitedFor(self, GetObject());  // MEGLER: lendpark
+  pid_t megler_pool[12];
+  const int megler_npool = megler_runner == -1 ? MeglerPoolWaitedFor(self, megler_pool, arraysize(megler_pool)) : 0;
+  monitor_lock_.Lock(self);
+''', 'replace'),
+    ('lendpoll', '''      if (why == kWaiting) {
+        self->GetWaitConditionVariable()->Wait(self);
+      } else {
+''', '''      if (why == kWaiting && megler_runner == -1 && megler_npool == 0) {  // MEGLER: lendpoll
+        self->GetWaitConditionVariable()->TimedWait(self, 4, 0);
+      } else if (why == kWaiting) {
+        self->GetWaitConditionVariable()->Wait(self);
+      } else {
+''', 'replace'),
+    ('lendparkbegins', '''  AppendToWaitSet(self);
+  ++num_waiters_;
+  int prev_lock_count = lock_count_;
+''', '''  if (megler_runner != 0) {  // MEGLER: lendparkbegins
+    MeglerLend(megler_runner, 1);
+    for (int k = 0; k < megler_npool; k++) {
+      MeglerLend(megler_pool[k], 6);
+    }
+  }
+''', 'before'),
+    ('lendparkends', '''  {
+    // We reset the thread's wait_monitor_ field after transitioning back to runnable so
+''', '''  if (megler_runner != 0) {  // MEGLER: lendparkends
+    MeglerLend(megler_runner, 0);
+  }
+
+''', 'before'),
+])
+
+
+# And a stop of all threads: the one that makes it -- the collector's, at a background thread's priority -- is above the app's for as long (MeglerLend's 3 and 4). What does
+# not wait for it, a player's decoders, kept the processors from it meanwhile: a pause of TikTok Lite's took 572 ms on a BlackBerry Leap, and its sound broke off for 507.
+# And so is each thread that runs yet and is to stop (5, with its tid), till it does: 1.3 s of a pause was the wait for one that had no processor to come to its next check on.
+patch('runtime/thread_list.cc', [
+    ('lendstopdecl', 'namespace art {\n\nusing android::base::StringPrintf;\n', 'extern "C" int (*MeglerLend)(int owner_tid, int begins);  // MEGLER: lendstopdecl (runtime/monitor.cc)\n\n', 'before'),
+    ('lendstop', '''  {
+    ScopedTrace trace("Suspending mutator threads");
+''', '''  if (MeglerLend != nullptr) {  // MEGLER: lendstop
+    MeglerLend(0, 3);
+  }
+''', 'before'),
+    ('lendstophurry', '''        thread->ClearSuspendBarrier(&pending_threads);
+        pending_threads.FetchAndSubSequentiallyConsistent(1);
+      }
+    }
+  }
+
+  // Wait for the barrier to be passed by all runnable threads. This wait
+''', '''        thread->ClearSuspendBarrier(&pending_threads);
+        pending_threads.FetchAndSubSequentiallyConsistent(1);
+      } else if (MeglerLend != nullptr) {  // MEGLER: lendstophurry
+        MeglerLend(thread->GetTid(), 5);
+      }
+    }
+  }
+
+  // Wait for the barrier to be passed by all runnable threads. This wait
+''', 'replace'),
+    ('lendstopover', '''  if (self != nullptr) {
+    VLOG(threads) << *self << " ResumeAll complete";
+''', '''  if (MeglerLend != nullptr) {  // MEGLER: lendstopover
+    MeglerLend(0, 4);
+  }
+
+''', 'before'),
+])
+
+
+# Who made each global reference and who let go of it, the last of each a slot: "accessed deleted Global" ends the app where such a reference is used next, by whoever has
+# it, and says nothing of who deleted it (Play Store on a BlackBerry Leap, one start in some twenty: a thread's peer, in Thread.nativeCreate). 32 bytes a slot, of those used.
+patch('runtime/java_vm_ext.cc', [
+    ('refhistory', '''jobject JavaVMExt::AddGlobalRef(Thread* self, ObjPtr<mirror::Object> obj) {
+''', '''// MEGLER: refhistory (tools/android9-art/patch-art.py)
+struct MeglerRefNote {
+  uint32_t made, gone;
+  void* made_from;
+  void* gone_from;
+  uint32_t made_ms, gone_ms;
+  int32_t made_by, gone_by;
+};
+static MeglerRefNote g_megler_refs[51200];
+
+static MeglerRefNote* MeglerRefSlot(const void* ref) {
+  const uint32_t at = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref)) >> 4;  // (the kind's two bits and the serial's)
+  return ref != nullptr && at < arraysize(g_megler_refs) ? &g_megler_refs[at] : nullptr;
+}
+
+void MeglerRefMade(const void* ref, void* from) {
+  MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  if (n == nullptr) {
+    return;
+  }
+  n->made = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref));
+  n->made_from = from;
+  n->made_ms = static_cast<uint32_t>(MilliTime());
+  n->made_by = self != nullptr ? self->GetTid() : 0;
+}
+
+void MeglerRefGone(const void* ref, void* from) {
+  MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  if (n == nullptr) {
+    return;
+  }
+  n->gone = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref));
+  n->gone_from = from;
+  n->gone_ms = static_cast<uint32_t>(MilliTime());
+  n->gone_by = self != nullptr ? self->GetTid() : 0;
+}
+
+static std::string MeglerRefPlace(void* from) {
+  Dl_info info;
+  if (from != nullptr && dladdr(from, &info) != 0 && info.dli_fname != nullptr) {
+    return android::base::StringPrintf("%s+0x%zx", info.dli_fname,
+                                       reinterpret_cast<size_t>(from) - reinterpret_cast<size_t>(info.dli_fbase));
+  }
+  return android::base::StringPrintf("%p", from);
+}
+
+void MeglerRefSay(const void* ref, const void* page, uint32_t first, uint32_t count, uint32_t there) {
+  const MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  const uint32_t now = static_cast<uint32_t>(MilliTime());
+  uint32_t live = 0;
+  if (n == nullptr) {
+    return;
+  }
+  for (uint32_t i = first; i < first + count && i < arraysize(g_megler_refs); i++) {
+    live += g_megler_refs[i].made != 0 && g_megler_refs[i].made != g_megler_refs[i].gone ? 1 : 0;
+  }
+  LOG(ERROR) << android::base::StringPrintf(
+      "MEGLER: the reference %p, asked for by thread %d: its slot's last was %#x, made %u ms ago by thread %d from ", ref,
+      self != nullptr ? self->GetTid() : 0, n->made, now - n->made_ms, n->made_by) << MeglerRefPlace(n->made_from)
+      << android::base::StringPrintf("; and the last deleted there %#x, %u ms ago by thread %d from ", n->gone,
+                                     now - n->gone_ms, n->gone_by) << MeglerRefPlace(n->gone_from)
+      << android::base::StringPrintf("; of the %u slots of its page of the table, %p, %u hold one and %u should", count,
+                                     page, there, live);
+}
+
+''', 'before'),
+    ('refhistorymade', '''    ref = globals_.Add(kIRTFirstSegment, obj, &error_msg);
+  }
+''', '''  MeglerRefMade(ref, __builtin_return_address(0));  // MEGLER: refhistorymade
+''', 'after'),
+    ('refhistorygone', '''  {
+    WriterMutexLock mu(self, *Locks::jni_globals_lock_);
+    if (!globals_.Remove(kIRTFirstSegment, obj)) {
+''', '''  MeglerRefGone(obj, __builtin_return_address(0));  // MEGLER: refhistorygone
+''', 'before'),
+])
+patch('runtime/indirect_reference_table-inl.h', [
+    ('refsaydecl', '''namespace art {
+''', '''
+// MEGLER: refsaydecl (runtime/java_vm_ext.cc)
+void MeglerRefSay(const void* ref, const void* page, uint32_t first, uint32_t count, uint32_t there);
+''', 'after'),
+    ('refsay', '''    AbortIfNoCheckJNI(android::base::StringPrintf("JNI ERROR (app bug): accessed deleted %s %p",
+''', '''    if (kind_ == kGlobal) {
+      // MEGLER: refsay (and how many of its page's are there: none, where the page was lost and not the reference deleted)
+      const uint32_t megler_page = kPageSize / sizeof(IrtEntry), megler_first = idx / megler_page * megler_page;
+      const uint32_t megler_end = std::min(megler_first + megler_page, static_cast<uint32_t>(top_index));
+      uint32_t megler_there = 0;
+      for (uint32_t i = megler_first; i < megler_end; i++) {
+        megler_there += table_[i].GetReference()->IsNull() ? 0 : 1;
+      }
+      MeglerRefSay(iref, &table_[megler_first], megler_first, megler_end - megler_first, megler_there);
+    }
+''', 'before'),
+])
+patch('runtime/jni_internal.cc', [
+    ('refhistoryjni', '''namespace art {
+''', '''
+void MeglerRefMade(const void* ref, void* from);  // MEGLER: refhistoryjni (runtime/java_vm_ext.cc)
+void MeglerRefGone(const void* ref, void* from);
+''', 'after'),
+    ('refhistorynew', '''    ObjPtr<mirror::Object> decoded_obj = soa.Decode<mirror::Object>(obj);
+    return soa.Vm()->AddGlobalRef(soa.Self(), decoded_obj);
+''', '''    ObjPtr<mirror::Object> decoded_obj = soa.Decode<mirror::Object>(obj);
+    jobject megler_ref = soa.Vm()->AddGlobalRef(soa.Self(), decoded_obj);  // MEGLER: refhistorynew
+    MeglerRefMade(megler_ref, __builtin_return_address(0));
+    return megler_ref;
+''', 'replace'),
+    ('refhistorydelete', '''    vm->DeleteGlobalRef(self, obj);
+''', '''    MeglerRefGone(obj, __builtin_return_address(0));  // MEGLER: refhistorydelete
+''', 'after'),
+])
+
+
+# What a start runs of an app's compiled code is noted too. ART's profile saver takes the methods whose count is not 0, that is what the interpreter ran and what the JIT compiled: of a method that had its
+# code nothing was known, and the compile by an app's own profile (core/src/artvm/mg_artvm.c, own_profile) laid the code of a start's methods here and there in 40 MB of it, in the order of the classes: a start read
+# a page of the flash for each one or two of them.
+#
+# While a start is noted (MeglerNoteFirstCalls says of which DEX files) a method that has compiled code has art_megler_first_call for its entry, which counts it once and puts its code there: some microseconds a method, at its
+# first call alone. dex2oat lays a profile's methods beside each other by itself (OatWriter::LayoutCodeMethodVisitor).
+patch('runtime/arch/arm/quick_entrypoints_arm.S', [
+    ('firstcallstub', '''    /*
+     * Called to resolve an imt conflict.
+''', '''    /*
+     * MEGLER: firstcallstub (tools/android9-art/patch-art.py). The entry of a compiled method until its first call, while what a start runs is noted: artMeglerFirstCall(method) answers its code, its entry from then
+     * on. No frame of ART's own: nothing there waits, allocates or walks a stack. The words before it are an OatQuickMethodHeader without code, for those who look for one before an entry.
+     */
+    .extern artMeglerFirstCall
+    .balign 16
+    .word 0, 0, 0, 0
+ENTRY art_megler_first_call
+    push    {r0-r3, r12, lr}
+    .cfi_adjust_cfa_offset 24
+    .cfi_rel_offset lr, 20
+    vpush   {d0-d7}
+    .cfi_adjust_cfa_offset 64
+    blx     artMeglerFirstCall             @ (ArtMethod*)
+    str     r0, [sp, #(64+16)]             @ (its code, where r12 lies)
+    vpop    {d0-d7}
+    .cfi_adjust_cfa_offset -64
+    pop     {r0-r3, r12, lr}
+    .cfi_adjust_cfa_offset -24
+    .cfi_restore lr
+    bx      r12
+END art_megler_first_call
+
+''', 'before'),
+])
+patch('runtime/class_linker.cc', [
+    ('firstcalls', '''class SetInterpreterEntrypointArtMethodVisitor : public ArtMethodVisitor {
+''', '''// MEGLER: firstcalls (tools/android9-art/patch-art.py)
+#if defined(__arm__)
+extern "C" void art_megler_first_call(ArtMethod*);
+static const void* const kMeglerFirstCall = reinterpret_cast<const void*>(art_megler_first_call);
+#else  // (The other processors' assembly has none: nothing is noted there.)
+static const void* const kMeglerFirstCall = nullptr;
+#endif
+static char g_megler_first_calls_of[1024];
+static std::atomic<uint32_t> g_megler_first_calls(0);
+static std::atomic<const DexFile*> g_megler_first_calls_yes(nullptr), g_megler_first_calls_no(nullptr);
+static std::atomic<uint32_t> g_megler_first_called(0);
+
+extern "C" {
+// The methods of the DEX files whose name begins so, or so (a line each), are noted as they are called the first time; nullptr: those of none any more.
+__attribute__((visibility("default"))) void MeglerNoteFirstCalls(const char* of) {
+  if (of != nullptr) {
+    snprintf(g_megler_first_calls_of, sizeof(g_megler_first_calls_of), "%s", of);
+  }
+  g_megler_first_calls.store(of != nullptr && kMeglerFirstCall != nullptr ? 1u : 0u);
+}
+
+// How many were so far.
+__attribute__((visibility("default"))) uint32_t MeglerFirstCalls() {
+  return g_megler_first_called.load();
+}
+}
+
+static bool MeglerFirstCallsOf(const DexFile* dex) {
+  if (dex == g_megler_first_calls_yes.load(std::memory_order_relaxed)) {
+    return true;
+  }
+  if (dex == g_megler_first_calls_no.load(std::memory_order_relaxed)) {
+    return false;
+  }
+  bool is = false;
+  for (const char* of = g_megler_first_calls_of; *of != '\\0' && !is;) {
+    const size_t n = strcspn(of, "\\n");
+    is = n != 0u && dex->GetLocation().compare(0, n, of, n) == 0;
+    of += of[n] == '\\0' ? n : n + 1u;
+  }
+  (is ? g_megler_first_calls_yes : g_megler_first_calls_no).store(dex, std::memory_order_relaxed);
+  return is;
+}
+
+// The method was called.
+void MeglerCalled(ArtMethod* method) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (UNLIKELY(g_megler_first_calls.load(std::memory_order_relaxed) != 0) && method->GetCounter() == 0 && !method->IsNative()) {
+    method->SetCounter(1);
+    g_megler_first_called.fetch_add(1, std::memory_order_relaxed);
+  }
+}
+
+// MEGLER: randefined -- the classes made while a start is noted, by those DEX files' code or for it, but for the ones that were made as a class was verified: a start that finds its code verified ahead does without these.
+static std::mutex g_megler_defined_lock;
+static std::vector<std::pair<const DexFile*, dex::TypeIndex>> g_megler_defined;
+static std::atomic<int32_t> g_megler_verifying[32];  // the threads that verify one now
+
+class MeglerVerifying {
+ public:
+  explicit MeglerVerifying(Thread* self) : slot_(nullptr) {
+    const int32_t tid = self->GetTid();
+    for (std::atomic<int32_t>& slot : g_megler_verifying) {
+      int32_t none = 0;
+      if (UNLIKELY(g_megler_first_calls.load(std::memory_order_relaxed) != 0) && slot.compare_exchange_strong(none, tid)) {
+        slot_ = &slot;
+        break;
+      }
+    }
+  }
+  ~MeglerVerifying() {
+    if (slot_ != nullptr) {
+      slot_->store(0);
+    }
+  }
+
+ private:
+  std::atomic<int32_t>* slot_;
+};
+
+static void MeglerDefined(Thread* self, ObjPtr<mirror::Class> klass) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (LIKELY(g_megler_first_calls.load(std::memory_order_relaxed) == 0) || !self->CanCallIntoJava() || klass->IsProxyClass() || !MeglerFirstCallsOf(&klass->GetDexFile())) {
+    return;
+  }
+  for (const std::atomic<int32_t>& slot : g_megler_verifying) {
+    if (slot.load(std::memory_order_relaxed) == self->GetTid()) {
+      return;
+    }
+  }
+  std::lock_guard<std::mutex> lock(g_megler_defined_lock);
+  g_megler_defined.emplace_back(&klass->GetDexFile(), klass->GetDexTypeIndex());
+}
+
+// The profile saver's (runtime/jit/profile_saver.cc).
+std::vector<std::pair<const DexFile*, dex::TypeIndex>> MeglerDefinedClasses() {
+  std::vector<std::pair<const DexFile*, dex::TypeIndex>> all;
+  {
+    std::lock_guard<std::mutex> lock(g_megler_defined_lock);
+    all = g_megler_defined;
+  }
+  // (One whose class loader is gone may be gone itself: known by its address alone.)
+  ScopedObjectAccess soa(Thread::Current());
+  std::map<const DexFile*, bool> there;
+  for (const std::pair<const DexFile*, dex::TypeIndex>& one : all) {
+    if (there.find(one.first) == there.end()) {
+      there[one.first] = Runtime::Current()->GetClassLinker()->IsDexFileRegistered(soa.Self(), *one.first);
+    }
+  }
+  all.erase(std::remove_if(all.begin(), all.end(), [&there](const std::pair<const DexFile*, dex::TypeIndex>& one) { return !there[one.first]; }), all.end());
+  return all;
+}
+
+// art_megler_first_call's: the method's code, its entry now.
+extern "C" const void* artMeglerFirstCall(ArtMethod* method) REQUIRES_SHARED(Locks::mutator_lock_) {
+  MeglerCalled(method);
+  const void* code = method->GetOatMethodQuickCode(kRuntimePointerSize);
+  if (code == nullptr) {
+    code = GetQuickToInterpreterBridge();
+  }
+  if (method->GetEntryPointFromQuickCompiledCode() == kMeglerFirstCall) {
+    method->SetEntryPointFromQuickCompiledCode(code);
+  }
+  return code;
+}
+
+// A method whose entry has just become its compiled code: the stub, until it is called.
+static void MeglerAwaitFirstCall(ClassLinker* linker, ArtMethod* method) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (LIKELY(g_megler_first_calls.load(std::memory_order_relaxed) == 0) || method->IsRuntimeMethod() || method->IsNative() ||
+      !method->IsInvokable() || method->GetCounter() != 0) {
+    return;
+  }
+  const void* const code = method->GetEntryPointFromQuickCompiledCode();
+  if (code == nullptr || linker->IsQuickToInterpreterBridge(code) || linker->IsQuickResolutionStub(code) ||
+      linker->IsQuickGenericJniStub(code) || method->IsProxyMethod() || !MeglerFirstCallsOf(method->GetDexFile())) {
+    return;
+  }
+  // (The constructor of each proxy class is a copy of this one, its entry too, and has no code of its own to be found.)
+  ObjPtr<mirror::Class> klass = method->GetDeclaringClass();
+  if (method->IsConstructor() && klass->IsBootStrapClassLoaded() && klass->DescriptorEquals("Ljava/lang/reflect/Proxy;")) {
+    return;
+  }
+  method->SetEntryPointFromQuickCompiledCode(kMeglerFirstCall);
+}
+
+class MeglerAwaitFirstCallsVisitor : public ArtMethodVisitor {
+ public:
+  explicit MeglerAwaitFirstCallsVisitor(ClassLinker* linker) : linker_(linker) {}
+  void Visit(ArtMethod* method) OVERRIDE REQUIRES_SHARED(Locks::mutator_lock_) {
+    if (!method->IsRuntimeMethod() && method->GetDeclaringClass() != nullptr) {
+      MeglerAwaitFirstCall(linker_, method);
+    }
+  }
+
+ private:
+  ClassLinker* const linker_;
+};
+
+''', 'before'),
+    ('firstcallsfixed', '''    runtime->GetInstrumentation()->UpdateMethodsCode(method, quick_code);
+  }
+  // Ignore virtual methods on the iterator.
+''', '''    runtime->GetInstrumentation()->UpdateMethodsCode(method, quick_code);
+    MeglerAwaitFirstCall(this, method);  // MEGLER: firstcallsfixed
+  }
+  // Ignore virtual methods on the iterator.
+''', 'replace'),
+    ('firstcallslinked', '''  if (method->IsNative()) {
+    // Unregistering restores the dlsym lookup stub.
+''', '''  MeglerAwaitFirstCall(class_linker, method);  // MEGLER: firstcallslinked
+''', 'before'),
+    ('firstcallsimage', '''  // Set entry point to interpreter if in InterpretOnly mode.
+''', '''  // MEGLER: firstcallsimage (the classes made ready beside an app's code, or the boot image's)
+  if (!runtime->IsAotCompiler() && g_megler_first_calls.load() != 0 && !out_dex_files->empty() &&
+      MeglerFirstCallsOf(out_dex_files->front().get())) {
+    MeglerAwaitFirstCallsVisitor visitor(this);
+    header.VisitPackedArtMethods(&visitor, space->Begin(), image_pointer_size_);
+  }
+
+''', 'before'),
+])
+patch('runtime/entrypoints/quick/quick_trampoline_entrypoints.cc', [
+    ('firstcallsdecl', '''// Lazily resolve a method for quick. Called by stub code.
+''', '''void MeglerCalled(ArtMethod* method) REQUIRES_SHARED(Locks::mutator_lock_);  // MEGLER: firstcallsdecl (runtime/class_linker.cc)
+
+''', 'before'),
+    ('firstcallsstatic', '''        code = linker->GetQuickOatCodeFor(called);
+''', '''        MeglerCalled(called);  // MEGLER: firstcallsstatic (a class that is being initialized calls its own)
+''', 'after'),
+])
+
+
+# The methods an app ran at its starts on this phone, laid beside each other in its code file. dex2oat bins a profile's methods by how they are marked, but the profile most APKs bring marks tens of thousands
+# "startup", all alike (Play Store's: 57,000 of its 67,000 marked ones), and what an app ran here was a few among them: its start read 791 pieces of the 38 MB. So what ran here is known apart as well, in a profile
+# that has nothing of the APK's (--megler-ran=, core/src/artvm/mg_artvm.c): those methods come first of all, before the others by their bins, and code that several methods share lies where the first of them is.
+# So with what ART knows of their frames (the vmap tables), which it reads as it walks a stack. Where in the file the two lie is said to the core (gMeglerRanLaid), which has them brought into memory as the app starts,
+# and nothing of the rest.
+patch('dex2oat/linker/oat_writer.h', [
+    ('ranfirstdecl', '''class OatWriter {
+ public:
+''', '''extern const ProfileCompilationInfo* g_megler_ran;  // MEGLER: ranfirstdecl -- --megler-ran=, or nullptr
+
+''', 'before'),
+    ('ranfirstmembers', '''  // This pointer is only non-null after InitOatCodeDexFiles succeeds.
+  std::unique_ptr<OrderedMethodList> ordered_methods_;
+''', '''  // MEGLER: ranfirstmembers -- the compiled methods that g_megler_ran says ran (InitOatMaps).
+  bool MeglerRan(const MethodReference& method, const CompiledMethod* compiled);
+  std::unordered_set<const CompiledMethod*> megler_ran_;
+
+''', 'before'),
+    ('ranfirstset', '''#include <vector>
+''', '''#include <unordered_set>  // MEGLER: ranfirstset
+''', 'before'),
+])
+patch('dex2oat/linker/oat_writer.cc', [
+    ('ranfirst', '''// CompiledMethod + metadata required to do ordered method layout.
+''', '''// MEGLER: ranfirst (tools/android9-art/patch-art.py)
+const ProfileCompilationInfo* g_megler_ran = nullptr;
+// Where the vmap tables and the code of what ran here lie in the file: the begin and the end of each. 0: nothing is laid so.
+extern "C" __attribute__((visibility("default"))) uint32_t gMeglerRanLaid[4] = { 0u, 0u, 0u, 0u };
+
+bool OatWriter::MeglerRan(const MethodReference& method, const CompiledMethod* compiled) {
+  if (!g_megler_ran->GetMethodHotness(method).IsStartup()) {
+    return false;
+  }
+  megler_ran_.insert(compiled);
+  return true;
+}
+
+''', 'before'),
+    ('ranfirstfield', '''  size_t debug_info_idx;
+
+  bool HasDebugInfo() const {
+''', '''  size_t debug_info_idx;
+
+  // 0: it ran at a start here; 1: later; 2: not (MEGLER: ranfirstfield).
+  uint32_t megler_order;
+
+  bool HasDebugInfo() const {
+''', 'replace'),
+    ('ranfirstorder', '''    // Use the profile's method hotness to determine sort order.
+''', '''    if (megler_order != other.megler_order) {  // MEGLER: ranfirstorder
+      return megler_order < other.megler_order;
+    }
+
+''', 'before'),
+    ('ranfirstdata', '''          it.GetMethodCodeItem(),
+          debug_info_idx
+      };
+''', '''          it.GetMethodCodeItem(),
+          debug_info_idx,
+          writer_->megler_ran_.count(compiled_method) != 0u ? 0u :  // MEGLER: ranfirstdata
+              g_megler_ran != nullptr && g_megler_ran->GetMethodHotness(MethodReference(dex_file_, it.GetMemberIndex())).IsPostStartup() ? 1u : 2u
+      };
+''', 'replace'),
+    ('ranlaid', '''      offset_ += sizeof(*method_header);  // Method header is prepended before code.
+      offset_ += code_size;
+      // Record absolute patch locations.
+''', '''      // MEGLER: ranlaid
+      if (method_data.megler_order == 0u && g_megler_ran != nullptr) {
+        gMeglerRanLaid[2] = gMeglerRanLaid[2] != 0u ? gMeglerRanLaid[2] : writer_->oat_data_offset_ + offset_;
+        gMeglerRanLaid[3] = writer_->oat_data_offset_ + offset_ + sizeof(*method_header) + code_size;
+      }
+''', 'before'),
+    ('ranfirstmap', '''      DCHECK_LT(method_offsets_index_, oat_class->method_offsets_.size());
+      DCHECK_EQ(oat_class->method_headers_[method_offsets_index_].GetVmapTableOffset(), 0u);
+
+      ArrayRef<const uint8_t> map = compiled_method->GetVmapTable();
+''', '''      if (megler_ran_alone_ &&  // MEGLER: ranfirstmap
+          !writer_->MeglerRan(MethodReference(dex_file_, it.GetMemberIndex()), compiled_method)) {
+        ++method_offsets_index_;
+        return true;
+      }
+''', 'before'),
+    ('ranfirstmapagain', '''  // Deduplication is already done on a pointer basis by the compiler driver,
+  // so we can simply compare the pointers to find out if things are duplicated.
+  SafeMap<const uint8_t*, uint32_t> dedupe_map_;
+};
+
+class OatWriter::InitMethodInfoVisitor : public OatDexMethodVisitor {
+''', '''  // Deduplication is already done on a pointer basis by the compiler driver,
+  // so we can simply compare the pointers to find out if things are duplicated.
+  SafeMap<const uint8_t*, uint32_t> dedupe_map_;
+
+ public:  // MEGLER: ranfirstmapagain
+  void MeglerAgain() {
+    megler_ran_alone_ = false;
+    oat_class_index_ = 0u;
+  }
+  bool megler_ran_alone_ = false;
+};
+
+class OatWriter::InitMethodInfoVisitor : public OatDexMethodVisitor {
+''', 'replace'),
+    ('ranfirstmaps', '''    InitMapMethodVisitor visitor(this, offset);
+    bool success = VisitDexMethods(&visitor);
+''', '''    InitMapMethodVisitor visitor(this, offset);
+    memset(gMeglerRanLaid, 0, sizeof(gMeglerRanLaid));
+    if (g_megler_ran != nullptr) {  // MEGLER: ranfirstmaps -- (their maps first; the second time all, whose maps are there already or come behind them)
+      visitor.megler_ran_alone_ = true;
+      CHECK(VisitDexMethods(&visitor));
+      visitor.MeglerAgain();
+      gMeglerRanLaid[0] = oat_data_offset_ + offset;
+      gMeglerRanLaid[1] = oat_data_offset_ + visitor.GetOffset();
+      LOG(INFO) << "MEGLER: " << megler_ran_.size() << " of the compiled methods ran at a start here, their maps "
+                << (visitor.GetOffset() - offset) / KB << " KB: they lie first";
+    }
+    bool success = VisitDexMethods(&visitor);
+''', 'replace'),
+    ('ranfirstwrite', '''      size_t file_offset = file_offset_;
+      OutputStream* out = out_;
+
+      uint32_t map_offset = oat_class->method_headers_[method_offsets_index_].GetVmapTableOffset();
+''', '''      if (megler_ran_alone_ && writer_->megler_ran_.count(compiled_method) == 0u) {  // MEGLER: ranfirstwrite
+        ++method_offsets_index_;
+        return true;
+      }
+''', 'before'),
+    ('ranfirstwriteagain', '''  }
+};
+
+class OatWriter::WriteMethodInfoVisitor : public OatDexMethodVisitor {
+''', '''  }
+
+ public:  // MEGLER: ranfirstwriteagain
+  void MeglerAgain() {
+    megler_ran_alone_ = false;
+    oat_class_index_ = 0u;
+  }
+  bool megler_ran_alone_ = false;
+};
+
+class OatWriter::WriteMethodInfoVisitor : public OatDexMethodVisitor {
+''', 'replace'),
+    ('ranfirstwrites', '''    WriteMapMethodVisitor visitor(this, out, file_offset, relative_offset);
+    if (UNLIKELY(!VisitDexMethods(&visitor))) {
+''', '''    WriteMapMethodVisitor visitor(this, out, file_offset, relative_offset);
+    if (g_megler_ran != nullptr) {  // MEGLER: ranfirstwrites
+      visitor.megler_ran_alone_ = true;
+      if (UNLIKELY(!VisitDexMethods(&visitor))) {
+        return 0;
+      }
+      visitor.MeglerAgain();
+    }
+    if (UNLIKELY(!VisitDexMethods(&visitor))) {
+''', 'replace'),
+])
+patch('dex2oat/dex2oat.cc', [
+    ('ranfile', '''static void MeglerTakeCompiledArguments(int* argc, char** argv) {
+''', '''// MEGLER: ranfile -- a profile of what the app ran at its starts here, and nothing of its APK's (--megler-ran=): linker/oat_writer.cc, ranfirst.
+extern "C" __attribute__((visibility("default"))) const uint32_t gMeglerDex2oatTakesRan = 1u;  // (The core gives none to another.)
+static std::string g_megler_ran_file;
+static std::unique_ptr<ProfileCompilationInfo> g_megler_ran_info;
+static void MeglerLoadRan() {
+  linker::g_megler_ran = nullptr;
+  g_megler_ran_info.reset();
+  if (g_megler_ran_file.empty()) {
+    return;
+  }
+  std::string error;
+  ScopedFlock file = LockedFile::Open(g_megler_ran_file.c_str(), O_RDONLY, /* block */ true, &error);
+  std::unique_ptr<ProfileCompilationInfo> info(new ProfileCompilationInfo());
+  if (file.get() == nullptr || !info->Load(file->Fd()) || info->IsEmpty()) {
+    LOG(WARNING) << "MEGLER: nothing of what the app ran is in " << g_megler_ran_file << " " << error;
+    return;
+  }
+  g_megler_ran_info = std::move(info);
+  linker::g_megler_ran = g_megler_ran_info.get();
+}
+
+''', 'before'),
+    ('ranargument', '''  g_megler_verified_before.clear();  // MEGLER: beforeargument -- one run may follow another in a process.
+''', '''  g_megler_ran_file.clear();  // MEGLER: ranargument
+  argc = std::remove_if(argv, argv + argc, [](const char* argument) {
+    static constexpr char kRan[] = "--megler-ran=";
+    if (strncmp(argument, kRan, sizeof(kRan) - 1u) != 0) {
+      return false;
+    }
+    g_megler_ran_file = argument + sizeof(kRan) - 1u;
+    return true;
+  }) - argv;
+
+''', 'before'),
+    ('ranimage', '''              profile_compilation_info_->GetClassDescriptors(dex_files_)));
+''', '''              // MEGLER: ranimage -- (An APK's profile names classes by the ten thousand too, few of which its start makes: each of an image's is written to as it is opened.)
+              (IsAppImage() && g_megler_ran_info != nullptr && !g_megler_ran_info->GetClassDescriptors(dex_files_).empty()
+                  ? g_megler_ran_info.get() : profile_compilation_info_.get())->GetClassDescriptors(dex_files_)));
+''', 'replace'),
+    ('ranfirstkeys', '''    // If we need to downgrade the compiler-filter for size reasons.
+''', '''    if (g_megler_ran_info != nullptr && !g_megler_ran_info->UpdateProfileKeys(opened_dex_files_)) {  // MEGLER: ranfirstkeys (as "profilekeys")
+      LOG(WARNING) << "MEGLER: the DEX files of what ran here could not be named as the files opened";
+    }
+
+''', 'before'),
+    ('runover', '''  // Allocate `dex2oat` on the heap instead of on the stack, as Clang
+''', '''  // MEGLER: runover: what one run says of DEX caches and of members Megler adds is not for the app's own runtime, which may begin in this process after it. (Its destructor is the last.)
+  struct MeglerRunOver {
+    ~MeglerRunOver() {
+      mirror::DexCache::MeglerKeepWhole(false);
+      MeglerNoMembers(false);
+    }
+  } megler_run_over;
+
+''', 'before'),
+    ('ranload', '''  art::MemMap::Init();  // For ZipEntry::ExtractToMemMap, and vdex.
+''', '''  MeglerLoadRan();  // MEGLER: ranload
+
+''', 'before'),
+])
+
+
+# What is in an image, told by one word: of all of it behind its header, as it lies in memory, and of where its parts lie. The checksum an image has is its oat file's, and two images beside the same code may be of other classes
+# (an app's, by what its last starts used: a lambda's class in place of another moves nothing but which is where). Such a header is of this ART alone, and says so in its version.
+patch('runtime/image.h', [
+    ('imagesum', '''  // Data size for the image data excluding the bitmap and the header. For compressed images, this
+  // is the compressed size in the file.
+  uint32_t data_size_;
+''', '''
+  // MEGLER: imagesum (tools/android9-art/patch-art.py)
+  uint32_t megler_sum_ = 0u;
+''', 'after'),
+    ('imagesumasked', '''  uint64_t GetDataSize() const {
+    return data_size_;
+  }
+''', '''
+  // MEGLER: imagesumasked
+  uint32_t MeglerSum() const {
+    return megler_sum_;
+  }
+''', 'after'),
+])
+patch('runtime/image.cc', [
+    ('imagesumversion', '''const uint8_t ImageHeader::kImageVersion[] = { '0', '5', '6', '\\0' };  // ReachabilityFence.
+''', '''const uint8_t ImageHeader::kImageVersion[] = { 'M', '5', '6', '\\0' };  // MEGLER: imagesumversion -- a word longer (megler_sum_)
+''', 'replace'),
+])
+patch('dex2oat/linker/image_writer.cc', [
+    ('imagesumwritten', '''    CHECK_EQ(image_header->storage_mode_, image_storage_mode_);
+''', '''    {
+      uint32_t sum = 0x811c9dc5u;  // MEGLER: imagesumwritten
+      for (size_t i = 0; i < ImageHeader::kSectionCount; ++i) {
+        const ImageSection& section = image_header->GetImageSection(static_cast<ImageHeader::ImageSections>(i));
+        sum = ((sum ^ section.Offset()) * 0x01000193u ^ section.Size()) * 0x01000193u;
+        sum ^= sum >> 15;
+      }
+      for (size_t i = 0; i + sizeof(uint32_t) <= image_data_size; i += sizeof(uint32_t)) {
+        uint32_t word;
+        memcpy(&word, image_data + i, sizeof(word));
+        sum = (sum ^ word) * 0x01000193u;
+        sum ^= sum >> 15;
+      }
+      image_header->megler_sum_ = sum != 0u ? sum : 1u;
+    }
+''', 'before'),
+])
+
+# What compiled code has looked up at an app's start is kept for its next one. Such code finds each method, class and string of another place by a word of its oat file's .bss, which is empty as the file is opened: the first
+# to come to it has ART look the thing up -- the caller's stack map, the method's entry in the DEX file, its class, its name against the class's methods --, some twenty thousand times in Play Store's first seconds, and that is
+# what nearly all of the DEX files' tables were read for. Where the classes are ready made in images (the boot image, the framework's, the app's own, Google Play services'), and each of them lies where it was made to
+# be, the answers are the same words at each start: they are written down when a start is over ("startover": twelve seconds after it began, and no sooner than four after the app's first frame, which the core tells of), and once more
+# half a minute later, by a thread that lives for that alone, and put into the .bss as the image is opened the next time. An image that is opened later (Google Play services', at their first use) has two such looks of its own.
+# Only what lies in an image is, and only where that image is the same, at the same place.
+#
+# A start that takes such a file gives it another name ("....resolved.1", then ".2", ".3"), and by living to keep it anew gives it its own back: what three starts after each other took and did not live so long with, whoever's
+# fault that was, the fourth does without. MeglerCompareResolved: nothing is put in place; what a start looks up is held against what was kept, and the log says of each that is another.
+patch('runtime/class_linker.cc', [
+    ('resolvedkept', '''bool ClassLinker::AddImageSpace(
+''', '''// MEGLER: resolvedkept (tools/android9-art/patch-art.py)
+struct MeglerKeptHead {
+  uint32_t magic, sum, oat_checksum, images, methods, roots, verdicts, numbers;  // magic: and which strings are given as others; sum: of all behind it; verdicts, numbers: words of them
+};
+static uint32_t MeglerSwapsSum();
+struct MeglerKeptImage {
+  uint32_t begin, size, sum, verdicts;  // verdicts: what the verifier found is of this one too, wherever it lies
+};
+static constexpr uint32_t kMeglerKeptMagic = 0x3556474du;
+static constexpr size_t kMeglerKeptHeadWords = sizeof(MeglerKeptHead) / sizeof(uint32_t);
+static constexpr size_t kMeglerKeptImageWords = sizeof(MeglerKeptImage) / sizeof(uint32_t);
+static constexpr size_t kMeglerKeptImages = 16u;
+static constexpr int kMeglerTries = 3;
+static char g_megler_kept_in[512];
+static std::atomic<uint32_t> g_megler_kept(0);  // 1: the folder is said; 2: and what is kept is compared alone
+static std::atomic<uint32_t> g_megler_kept_taken(0);
+
+// MEGLER: startover
+static std::atomic<uint64_t> g_megler_frame(0);           // when the app's first frame came
+static std::atomic<uint32_t> g_megler_start_ms(12000);
+
+// Whether a start that began then is over now, for what is noted of it; `more`: and so many milliseconds. Where no frame comes it is after 45 seconds.
+bool MeglerStartOver(uint64_t began, uint32_t more) {
+  const uint32_t ms = g_megler_start_ms.load();
+  const uint64_t frame = g_megler_frame.load(), least = began + MsToNs(ms);
+  const uint64_t over = frame != 0 ? std::max<uint64_t>(least, frame + MsToNs(std::min(ms, 4000u))) : std::max<uint64_t>(least, began + MsToNs(45000));
+  return NanoTime() >= over + MsToNs(more);
+}
+
+uint32_t MeglerStartMs() {
+  return g_megler_start_ms.load();
+}
+
+extern "C" {
+// The app's first frame has come.
+__attribute__((visibility("default"))) void MeglerFirstFrame() {
+  uint64_t none = 0;
+  g_megler_frame.compare_exchange_strong(none, NanoTime());
+}
+
+// How long a start is said to take at the least (12000).
+__attribute__((visibility("default"))) void MeglerStartTakes(uint32_t ms) {
+  g_megler_start_ms.store(ms);
+}
+
+// The folder they are kept in; nullptr: none are, nor taken.
+__attribute__((visibility("default"))) void MeglerKeepResolvedIn(const char* folder) {
+  if (folder != nullptr) {
+    snprintf(g_megler_kept_in, sizeof(g_megler_kept_in), "%s", folder);
+  }
+  g_megler_kept.store(folder != nullptr ? 1u : 0u);
+}
+
+// What is kept there is compared with what this run looks up, and neither used nor written.
+__attribute__((visibility("default"))) void MeglerCompareResolved() {
+  if (g_megler_kept.load() != 0) {
+    g_megler_kept.store(2u);
+  }
+}
+
+// How many words were put in so far.
+__attribute__((visibility("default"))) uint32_t MeglerResolvedTaken() {
+  return g_megler_kept_taken.load();
+}
+}
+
+static uint32_t MeglerWord(const void* p) {
+  return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p));
+}
+
+static std::string MeglerKeptPath(const OatFile* oat_file) {
+  const std::string& location = oat_file->GetLocation();
+  return std::string(g_megler_kept_in) + "/" + location.substr(location.rfind('/') + 1) + ".resolved";
+}
+
+static std::string MeglerTriedPath(const std::string& path, int tries) {
+  return tries == 0 ? path : path + "." + static_cast<char>('0' + tries);
+}
+
+static uint32_t MeglerKeptSum(const std::vector<uint32_t>& data) {
+  uint32_t sum = 0x811c9dc5u;
+  for (size_t i = 2; i < data.size(); ++i) {
+    sum = (sum ^ data[i]) * 0x01000193u;
+    sum ^= sum >> 15;
+  }
+  return sum;
+}
+
+// What the verifier found of a class at run time (MEGLER: verdictkept). A compile leaves a class to be verified again as the app runs where anything it names is not there, or will throw: a few classes, but Play Store's
+// largest among them, and with the same images, the same code and the same class path it finds the same each time. Kept are how it ended (never a refusal) and what it marked the methods with.
+struct MeglerVerdict {
+  uint32_t kind;                  // 0: nothing found; 1: a soft failure
+  std::vector<uint32_t> methods;  // the marked ones, by their number in the DEX file, times eight: 1 to count its locks, 2 not to be compiled, 4 (of a class with a soft failure) the interpreter checks its accesses
+};
+// By the checksums of the oat file and of the DEX file's place in it, then by the class' number there: another of the app's processes that is hosted in this one (megler.Processes) opens the same code for a loader of its own, and
+// has what was found for the first.
+using MeglerVerdicts = std::map<std::pair<uint32_t, uint32_t>, std::map<uint32_t, MeglerVerdict>>;
+struct MeglerKeptFile {
+  uint32_t sum;
+  std::string name;
+};
+static std::mutex g_megler_kept_lock;  // of the four below
+static MeglerVerdicts g_megler_verdicts, g_megler_verdicts_before;                    // (the latter to compare with)
+static std::map<std::string, MeglerKeptFile> g_megler_kept_files;                     // by their own names: what each has, and the name it has now
+static std::map<const OatFile*, std::vector<uint32_t>> g_megler_kept_before;          // to compare with
+
+static std::pair<uint32_t, uint32_t> MeglerDexKey(const OatDexFile* dex_file) {
+  return std::make_pair(dex_file->GetOatFile()->GetOatHeader().GetChecksum(), dex_file->GetDexFileLocationChecksum());
+}
+
+static bool MeglerVerdictsOf(ObjPtr<mirror::Class> klass) REQUIRES_SHARED(Locks::mutator_lock_) {
+  return g_megler_kept.load() != 0 && !Runtime::Current()->IsAotCompiler() && klass->GetDexFile().GetOatDexFile() != nullptr &&
+         !klass->GetDexFile().MeglerWithoutCode();
+}
+
+static bool MeglerVerdictIn(const MeglerVerdicts& verdicts, ObjPtr<mirror::Class> klass, MeglerVerdict* verdict) REQUIRES_SHARED(Locks::mutator_lock_) {
+  std::lock_guard<std::mutex> lock(g_megler_kept_lock);
+  auto of = verdicts.find(MeglerDexKey(klass->GetDexFile().GetOatDexFile()));
+  if (of == verdicts.end()) {
+    return false;
+  }
+  auto it = of->second.find(klass->GetDexClassDefIndex());
+  if (it == of->second.end()) {
+    return false;
+  }
+  *verdict = it->second;
+  return true;
+}
+
+static bool MeglerKnownVerdict(ObjPtr<mirror::Class> klass, verifier::FailureKind* kind) REQUIRES_SHARED(Locks::mutator_lock_) {
+  MeglerVerdict verdict;
+  if (!MeglerVerdictsOf(klass) || !MeglerVerdictIn(g_megler_verdicts, klass, &verdict)) {
+    return false;
+  }
+  if (!verdict.methods.empty() || verdict.kind != 0u) {
+    for (ArtMethod& method : klass->GetDeclaredMethods(kRuntimePointerSize)) {
+      auto it = std::lower_bound(verdict.methods.begin(), verdict.methods.end(), method.GetDexMethodIndex() << 3);
+      const uint32_t marked = it != verdict.methods.end() && *it >> 3 == method.GetDexMethodIndex() ? *it & 7u : 0u;
+      if ((marked & 1u) != 0u) {
+        method.SetMustCountLocks();
+      }
+      if ((marked & 2u) != 0u) {
+        method.SetDontCompile();
+      }
+      // (As the verifier leaves the others: MEGLER: permethod. Without a failure the class linker does it for all of them.)
+      if (verdict.kind != 0u && (marked & 4u) == 0u && !method.IsNative()) {
+        method.SetSkipAccessChecks();
+      }
+    }
+  }
+  *kind = verdict.kind == 0u ? verifier::FailureKind::kNoFailure : verifier::FailureKind::kSoftFailure;
+  return true;
+}
+
+static void MeglerNoteVerdict(ObjPtr<mirror::Class> klass, verifier::FailureKind kind, uint64_t ns) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (!MeglerVerdictsOf(klass)) {
+    return;
+  }
+  MeglerVerdict verdict = { kind == verifier::FailureKind::kNoFailure ? 0u : 1u, std::vector<uint32_t>() };
+  for (ArtMethod& method : klass->GetDeclaredMethods(kRuntimePointerSize)) {
+    const uint32_t marked = (method.MustCountLocks() ? 1u : 0u) | (method.IsInvokable() && !method.IsCompilable() ? 2u : 0u) |
+        (verdict.kind != 0u && !method.IsNative() && !method.SkipAccessChecks() ? 4u : 0u);
+    if (marked != 0u) {
+      verdict.methods.push_back(method.GetDexMethodIndex() << 3 | marked);
+    }
+  }
+  std::sort(verdict.methods.begin(), verdict.methods.end());
+  if (g_megler_kept.load() == 2u) {
+    MeglerVerdict before;
+    if (MeglerVerdictIn(g_megler_verdicts_before, klass, &before) &&
+        (kind == verifier::FailureKind::kHardFailure || before.kind != verdict.kind || before.methods != verdict.methods)) {
+      LOG(ERROR) << "MEGLER: another finding of the verifier's than what was kept: " << klass->PrettyDescriptor() << ": " << verdict.kind << " (" << verdict.methods.size() << " methods marked), before "
+                 << before.kind << " (" << before.methods.size() << ")";
+    }
+  }
+  if (kind == verifier::FailureKind::kHardFailure) {
+    return;
+  }
+  if (ns > MsToNs(20)) {
+    LOG(INFO) << "MEGLER: " << klass->PrettyDescriptor() << " verified at run time in " << PrettyDuration(ns) << ": what was found is kept (" << klass->GetDexFile().GetLocation() << ")";
+  }
+  std::lock_guard<std::mutex> lock(g_megler_kept_lock);
+  g_megler_verdicts[MeglerDexKey(klass->GetDexFile().GetOatDexFile())][klass->GetDexClassDefIndex()] = std::move(verdict);
+}
+
+static std::vector<gc::space::ImageSpace*> MeglerImages() REQUIRES_SHARED(Locks::mutator_lock_) {
+  std::vector<gc::space::ImageSpace*> images;
+  for (gc::space::ContinuousSpace* space : Runtime::Current()->GetHeap()->GetContinuousSpaces()) {
+    if (space->IsImageSpace() && images.size() < kMeglerKeptImages) {
+      images.push_back(space->AsImageSpace());
+    }
+  }
+  return images;
+}
+
+static int MeglerImageOf(const std::vector<gc::space::ImageSpace*>& images, const void* p) {
+  for (size_t i = 0; i < images.size(); ++i) {
+    const ImageHeader& header = images[i]->GetImageHeader();
+    const uint8_t* const begin = header.GetImageBegin();
+    if (reinterpret_cast<const uint8_t*>(p) >= begin && reinterpret_cast<const uint8_t*>(p) < begin + header.GetImageSize()) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+// What the numbers of a DEX file stand for, as an earlier start found it (MEGLER: numbered). The words of compiled code are not all that is looked up by name: ART asks for types, methods, fields and strings itself, as it resolves a
+// call, makes a class or runs an initializer, and a running app's DEX caches have 1024 of each, by the number's last ten bits. What was not there was looked up by its name: three pages of the DEX file for the name, three more for
+// each class it is held against. Kept are the answers that lie in an image, of the DEX caches that lie in one: such a DEX cache is of one class loader, for which a number stands for the same thing each time.
+enum MeglerNumberKind : uint32_t { kMeglerType = 0u, kMeglerString = 1u, kMeglerMethod = 2u, kMeglerMethodOf = 3u, kMeglerField = 4u, kMeglerShorty = 5u, kMeglerShortyMore = 6u };
+static constexpr uint32_t kMeglerNumberBits = 29u;
+struct MeglerNumbers {                                 // of one DEX cache
+  const mirror::DexCache* of;
+  const OatFile* oat_file;                             // the image it lies in is beside this one's code,
+  uint32_t at;                                         // and it is this one of its DEX caches
+  std::atomic<const std::vector<uint32_t>*> known;     // kinds and numbers in order, then as many words, what they stand for
+};
+static constexpr uint32_t kMeglerCachesMost = 128u;
+static MeglerNumbers g_megler_caches[kMeglerCachesMost];
+static std::atomic<uint32_t> g_megler_caches_count(0);
+struct MeglerNoted {
+  uint32_t cache, key, word;
+};
+static constexpr size_t kMeglerNotedMost = 200000u;
+static std::atomic<bool> g_megler_noting(false);       // a start's answers are written down
+static std::mutex g_megler_noted_lock;
+static std::vector<MeglerNoted> g_megler_noted;        // under it
+
+static int MeglerCacheOf(ObjPtr<mirror::DexCache> dex_cache) REQUIRES_SHARED(Locks::mutator_lock_) {
+  for (uint32_t i = 0, n = g_megler_caches_count.load(std::memory_order_acquire); i < n; ++i) {
+    if (g_megler_caches[i].of == dex_cache.Ptr()) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+static uint32_t MeglerNumberIn(const std::vector<uint32_t>& known, uint32_t key) {
+  const size_t n = known.size() / 2u;
+  const auto end = known.begin() + n, it = std::lower_bound(known.begin(), end, key);
+  return it != end && *it == key ? known[n + (it - known.begin())] : 0u;
+}
+
+// 0: not known.
+static uint32_t MeglerNumbered(ObjPtr<mirror::DexCache> dex_cache, MeglerNumberKind kind, uint32_t number) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (g_megler_kept.load(std::memory_order_relaxed) != 1u) {
+    return 0u;
+  }
+  const int cache = MeglerCacheOf(dex_cache);
+  const std::vector<uint32_t>* const known = cache >= 0 ? g_megler_caches[cache].known.load(std::memory_order_acquire) : nullptr;
+  return known != nullptr ? MeglerNumberIn(*known, kind << kMeglerNumberBits | number) : 0u;
+}
+
+static void MeglerNumber(ObjPtr<mirror::DexCache> dex_cache, MeglerNumberKind kind, uint32_t number, uint32_t word) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (word == 0u || !g_megler_noting.load(std::memory_order_relaxed)) {
+    return;
+  }
+  const int cache = MeglerCacheOf(dex_cache);
+  if (cache >= 0) {
+    std::lock_guard<std::mutex> lock(g_megler_noted_lock);
+    if (g_megler_noted.size() < kMeglerNotedMost) {
+      g_megler_noted.push_back(MeglerNoted{ static_cast<uint32_t>(cache), kind << kMeglerNumberBits | number, word });
+    }
+  }
+}
+
+// The types of a static method's arguments ("shorty"), which are read in its DEX file, three pages, as it is called before its class is initialized: `text`, room for nine.
+const char* MeglerShortyOf(ArtMethod* method, char* text, uint32_t* length) REQUIRES_SHARED(Locks::mutator_lock_) {
+  const uint32_t words[3] = { MeglerNumbered(method->GetDexCache(), kMeglerShorty, method->GetDexMethodIndex()),
+                              MeglerNumbered(method->GetDexCache(), kMeglerShortyMore, method->GetDexMethodIndex()), 0u };
+  if (words[0] == 0u) {
+    return nullptr;
+  }
+  memcpy(text, words, 9u);
+  *length = strlen(text);
+  return text;
+}
+
+void MeglerNoteShorty(ArtMethod* method, const char* shorty, uint32_t length) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (length != 0u && length <= 8u && g_megler_noting.load(std::memory_order_relaxed)) {
+    uint32_t words[2] = { 0u, 0u };
+    memcpy(words, shorty, length);
+    MeglerNumber(method->GetDexCache(), kMeglerShorty, method->GetDexMethodIndex(), words[0]);
+    MeglerNumber(method->GetDexCache(), kMeglerShortyMore, method->GetDexMethodIndex(), words[1]);
+  }
+}
+
+// What is known of each DEX cache of this oat file's image by now: its place among them, how many, their keys, their words.
+static std::vector<uint32_t> MeglerNumbersOf(const OatFile* oat_file, const std::vector<gc::space::ImageSpace*>& images, uint32_t* used) REQUIRES_SHARED(Locks::mutator_lock_) {
+  std::vector<uint32_t> all;
+  std::vector<MeglerNoted> noted;
+  {
+    std::lock_guard<std::mutex> lock(g_megler_noted_lock);
+    noted = g_megler_noted;
+  }
+  for (uint32_t i = 0, n = g_megler_caches_count.load(std::memory_order_acquire); i < n; ++i) {
+    if (g_megler_caches[i].oat_file != oat_file) {
+      continue;
+    }
+    std::map<uint32_t, uint32_t> words;
+    const std::vector<uint32_t>* const known = g_megler_caches[i].known.load(std::memory_order_acquire);
+    for (size_t k = 0, count = known != nullptr ? known->size() / 2u : 0u; k < count; ++k) {
+      words[(*known)[k]] = (*known)[count + k];
+    }
+    for (const MeglerNoted& one : noted) {
+      if (one.cache == i) {
+        words[one.key] = one.word;
+      }
+    }
+    for (auto it = words.begin(); it != words.end();) {
+      const uint32_t kind = it->first >> kMeglerNumberBits;
+      const int in = kind == kMeglerShorty || kind == kMeglerShortyMore ? 0 : MeglerImageOf(images, reinterpret_cast<const void*>(static_cast<uintptr_t>(it->second)));
+      if (in < 0) {
+        it = words.erase(it);
+        continue;
+      }
+      if (kind != kMeglerShorty && kind != kMeglerShortyMore) {
+        *used |= 1u << in;
+      }
+      ++it;
+    }
+    if (words.empty()) {
+      continue;
+    }
+    all.push_back(g_megler_caches[i].at);
+    all.push_back(static_cast<uint32_t>(words.size()));
+    for (const auto& one : words) {
+      all.push_back(one.first);
+    }
+    for (const auto& one : words) {
+      all.push_back(one.second);
+    }
+  }
+  return all;
+}
+
+// What the code of this oat file has looked up by now, as the file it is kept in has it; empty: nothing.
+static std::vector<uint32_t> MeglerResolvedOf(const OatFile* oat_file, const std::vector<gc::space::ImageSpace*>& images) REQUIRES_SHARED(Locks::mutator_lock_) {
+  ArtMethod* const unresolved = Runtime::Current()->GetResolutionMethod();
+  std::vector<uint32_t> methods, roots, verdicts, data;
+  uint32_t used = 0, used_by_verifier = 0;
+  ArrayRef<ArtMethod*> bss_methods = oat_file->GetBssMethods();
+  for (size_t i = 0; i < bss_methods.size(); ++i) {
+    ArtMethod* const method = bss_methods[i];
+    const int in = method != nullptr && method != unresolved ? MeglerImageOf(images, method) : -1;
+    if (in >= 0) {
+      used |= 1u << in;
+      methods.push_back(i);
+      methods.push_back(MeglerWord(method));
+    }
+  }
+  ArrayRef<GcRoot<mirror::Object>> bss_roots = oat_file->GetBssGcRoots();
+  for (size_t i = 0; i < bss_roots.size(); ++i) {
+    mirror::Object* const object = bss_roots[i].Read<kWithoutReadBarrier>();
+    const int in = object != nullptr ? MeglerImageOf(images, object) : -1;
+    if (in >= 0) {
+      used |= 1u << in;
+      roots.push_back(i);
+      roots.push_back(MeglerWord(object));
+    }
+  }
+  // (By the DEX files' order in the oat file. What was found holds for the boot image, the framework's and this one.)
+  {
+    std::lock_guard<std::mutex> lock(g_megler_kept_lock);
+    const std::vector<const OatDexFile*>& dex_files = oat_file->GetOatDexFiles();
+    for (size_t i = 0; i < dex_files.size(); ++i) {
+      auto of = g_megler_verdicts.find(MeglerDexKey(dex_files[i]));
+      if (of == g_megler_verdicts.end()) {
+        continue;
+      }
+      for (const auto& one : of->second) {
+        verdicts.push_back(i);
+        verdicts.push_back(one.first);
+        verdicts.push_back(one.second.kind | static_cast<uint32_t>(one.second.methods.size()) << 1);
+        verdicts.insert(verdicts.end(), one.second.methods.begin(), one.second.methods.end());
+      }
+    }
+  }
+  for (size_t i = 0; i < images.size() && !verdicts.empty(); ++i) {
+    const OatFile* const of = images[i]->GetOatFile();
+    if (!images[i]->GetImageHeader().IsAppImage() || of == oat_file || (of != nullptr && of->GetLocation().find("/megler-art/") != std::string::npos)) {
+      used |= 1u << i;
+      used_by_verifier |= 1u << i;
+    }
+  }
+  const std::vector<uint32_t> numbers = MeglerNumbersOf(oat_file, images, &used);
+  if (methods.empty() && roots.empty() && verdicts.empty() && numbers.empty()) {
+    return data;
+  }
+  const MeglerKeptHead head = { kMeglerKeptMagic ^ MeglerSwapsSum(), 0u, oat_file->GetOatHeader().GetChecksum(), static_cast<uint32_t>(POPCOUNT(used)), static_cast<uint32_t>(methods.size() / 2u),
+                                static_cast<uint32_t>(roots.size() / 2u), static_cast<uint32_t>(verdicts.size()), static_cast<uint32_t>(numbers.size()) };
+  data.resize(kMeglerKeptHeadWords);
+  memcpy(data.data(), &head, sizeof(head));
+  for (size_t i = 0; i < images.size(); ++i) {
+    if ((used >> i & 1u) != 0u) {
+      const ImageHeader& header = images[i]->GetImageHeader();
+      const MeglerKeptImage kept = { MeglerWord(header.GetImageBegin()), static_cast<uint32_t>(header.GetImageSize()), header.MeglerSum(), used_by_verifier >> i & 1u };
+      data.resize(data.size() + kMeglerKeptImageWords);
+      memcpy(data.data() + data.size() - kMeglerKeptImageWords, &kept, sizeof(kept));
+    }
+  }
+  data.insert(data.end(), methods.begin(), methods.end());
+  data.insert(data.end(), roots.begin(), roots.end());
+  data.insert(data.end(), verdicts.begin(), verdicts.end());
+  data.insert(data.end(), numbers.begin(), numbers.end());
+  data[1] = MeglerKeptSum(data);
+  return data;
+}
+
+// MeglerCompareResolved's: what the code has looked up by now, against what an earlier start had.
+static void MeglerCompare(const OatFile* oat_file) REQUIRES_SHARED(Locks::mutator_lock_) {
+  std::vector<uint32_t> data;
+  {
+    std::lock_guard<std::mutex> lock(g_megler_kept_lock);
+    auto it = g_megler_kept_before.find(oat_file);
+    if (it == g_megler_kept_before.end()) {
+      return;
+    }
+    data = it->second;
+  }
+  MeglerKeptHead head;
+  memcpy(&head, data.data(), sizeof(head));
+  const uint32_t* at = data.data() + kMeglerKeptHeadWords + head.images * kMeglerKeptImageWords;
+  ArtMethod* const unresolved = Runtime::Current()->GetResolutionMethod();
+  ArrayRef<ArtMethod*> bss_methods = oat_file->GetBssMethods();
+  ArrayRef<GcRoot<mirror::Object>> bss_roots = oat_file->GetBssGcRoots();
+  uint32_t same = 0, not_yet = 0, other = 0;
+  for (uint32_t i = 0; i < head.methods; ++i, at += 2) {
+    ArtMethod* const method = bss_methods[at[0]];
+    if (method == nullptr || method == unresolved) {
+      ++not_yet;
+    } else if (MeglerWord(method) == at[1]) {
+      ++same;
+    } else if (++other <= 20u) {
+      LOG(ERROR) << "MEGLER: another method than what was kept, at " << at[0] << ": " << method->PrettyMethod() << " " << method << ", before "
+                 << reinterpret_cast<ArtMethod*>(static_cast<uintptr_t>(at[1]))->PrettyMethod() << " " << std::hex << at[1];
+    }
+  }
+  for (uint32_t i = 0; i < head.roots; ++i, at += 2) {
+    mirror::Object* const object = bss_roots[at[0]].Read<kWithoutReadBarrier>();
+    if (object == nullptr) {
+      ++not_yet;
+    } else if (MeglerWord(object) == at[1]) {
+      ++same;
+    } else if (++other <= 20u) {
+      LOG(ERROR) << "MEGLER: another class or string than what was kept, at " << at[0] << ": " << object->PrettyTypeOf() << " " << object << ", before " << std::hex << at[1];
+    }
+  }
+  // (And by number: what this start found of them, one after another.)
+  std::vector<MeglerNoted> noted;
+  {
+    std::lock_guard<std::mutex> lock(g_megler_noted_lock);
+    noted = g_megler_noted;
+  }
+  uint32_t numbers_same = 0, numbers_new = 0;
+  for (const MeglerNoted& one : noted) {
+    if (g_megler_caches[one.cache].oat_file != oat_file) {
+      continue;
+    }
+    const std::vector<uint32_t>* const known = g_megler_caches[one.cache].known.load(std::memory_order_acquire);
+    const uint32_t word = known != nullptr ? MeglerNumberIn(*known, one.key) : 0u;
+    if (word == 0u) {
+      ++numbers_new;
+    } else if (word == one.word) {
+      ++numbers_same;
+    } else if (++other <= 20u) {
+      LOG(ERROR) << "MEGLER: another answer than what was kept for number " << (one.key & ((1u << kMeglerNumberBits) - 1u)) << " of kind " << (one.key >> kMeglerNumberBits) << " in "
+                 << const_cast<mirror::DexCache*>(g_megler_caches[one.cache].of)->GetDexFile()->GetLocation() << ": " << std::hex << one.word << ", before " << word;
+    }
+  }
+  LOG(INFO) << "MEGLER: compared with what the code looked up at an earlier start: " << same << " the same, " << other << " others, " << not_yet << " not looked up by now; by number " << numbers_same
+            << " the same, " << numbers_new << " new or in no image (" << oat_file->GetLocation() << ")";
+}
+
+// The app has run for a while: what the code of each oat file with an image beside it has looked up by now.
+void MeglerKeepResolved() {
+  const uint32_t mode = g_megler_kept.load();
+  if (mode == 0) {
+    return;
+  }
+  std::vector<std::pair<std::string, std::vector<uint32_t>>> all;
+  {
+    ScopedObjectAccess soa(Thread::Current());
+    const std::vector<gc::space::ImageSpace*> images = MeglerImages();
+    for (gc::space::ImageSpace* image : images) {
+      const OatFile* const oat_file = image->GetImageHeader().IsAppImage() ? image->GetOatFile() : nullptr;
+      if (oat_file == nullptr) {
+        continue;
+      }
+      if (mode == 2u) {
+        MeglerCompare(oat_file);
+        continue;
+      }
+      std::vector<uint32_t> data = MeglerResolvedOf(oat_file, images);
+      if (!data.empty()) {
+        all.emplace_back(MeglerKeptPath(oat_file), std::move(data));
+      }
+      soa.Self()->AllowThreadSuspension();
+    }
+  }
+  for (const auto& one : all) {
+    MeglerKeptFile had = { 0u, "" };
+    {
+      std::lock_guard<std::mutex> lock(g_megler_kept_lock);
+      auto it = g_megler_kept_files.find(one.first);
+      if (it != g_megler_kept_files.end()) {
+        had = it->second;
+      }
+    }
+    // (Nothing new: its own name back, if it has another.)
+    if (had.sum == one.second[1] && !had.name.empty() && (had.name == one.first || rename(had.name.c_str(), one.first.c_str()) == 0)) {
+      std::lock_guard<std::mutex> lock(g_megler_kept_lock);
+      g_megler_kept_files[one.first].name = one.first;
+      continue;
+    }
+    const std::string next = one.first + ".next";
+    std::unique_ptr<File> file(OS::CreateEmptyFile(next.c_str()));
+    const bool ok = file != nullptr && file->WriteFully(one.second.data(), one.second.size() * sizeof(uint32_t)) && file->FlushClose() == 0;
+    if (!ok || rename(next.c_str(), one.first.c_str()) != 0) {
+      if (file != nullptr) {
+        file->Erase();
+      }
+      unlink(next.c_str());
+      LOG(WARNING) << "MEGLER: what the code looked up is not kept: " << one.first;
+      continue;
+    }
+    for (int tries = 1; tries <= kMeglerTries; ++tries) {
+      unlink(MeglerTriedPath(one.first, tries).c_str());
+    }
+    {
+      std::lock_guard<std::mutex> lock(g_megler_kept_lock);
+      g_megler_kept_files[one.first] = MeglerKeptFile{ one.second[1], one.first };
+    }
+    LOG(INFO) << "MEGLER: what the code looked up is kept for the next start: " << one.second[4] << " methods, " << one.second[5] << " classes and strings, " << one.second[6] << " words of the verifier's, "
+              << one.second[7] / 2u << " answers by number (" << one.first << ")";
+  }
+}
+
+static std::mutex g_megler_keeper_lock;
+static bool g_megler_keeper = false;           // it lives. Under that lock, as
+static uint64_t g_megler_last_opened = 0;      // when the last such image was
+
+static void* MeglerKeeper(void*) {
+  const uint64_t began = NanoTime();
+  const uint32_t ms = MeglerStartMs();
+  for (;;) {
+    uint64_t opened;
+    {
+      std::lock_guard<std::mutex> lock(g_megler_keeper_lock);
+      opened = g_megler_last_opened;
+    }
+    for (uint32_t more : { 0u, ms * 11u / 4u }) {
+      while (!MeglerStartOver(began, more) || NanoTime() < opened + MsToNs(std::min(ms, 4000u) + more)) {
+        usleep(500000);
+      }
+      Runtime* const runtime = Runtime::Current();
+      if (runtime == nullptr || !runtime->AttachCurrentThread("megler-keeper", /* as_daemon */ true, /* thread_group */ nullptr, /* create_peer */ false)) {
+        return nullptr;  // (the runtime ends)
+      }
+      MeglerKeepResolved();
+      runtime->DetachCurrentThread();
+    }
+    std::lock_guard<std::mutex> lock(g_megler_keeper_lock);
+    if (g_megler_last_opened == opened) {
+      g_megler_keeper = false;
+      // (Nor are answers written down any more: nobody will look.)
+      g_megler_noting.store(false);
+      std::lock_guard<std::mutex> noted(g_megler_noted_lock);
+      std::vector<MeglerNoted>().swap(g_megler_noted);
+      return nullptr;
+    }
+  }
+}
+
+static void MeglerOpened() {
+  bool begin;
+  {
+    std::lock_guard<std::mutex> lock(g_megler_keeper_lock);
+    g_megler_last_opened = NanoTime();
+    g_megler_noting.store(true);
+    begin = !g_megler_keeper;
+    g_megler_keeper = true;
+  }
+  pthread_t keeper;
+  if (begin && pthread_create(&keeper, nullptr, &MeglerKeeper, nullptr) == 0) {
+    pthread_detach(keeper);
+  }
+}
+
+// An image is opened, its oat file's .bss still empty.
+static void MeglerTakeResolved(const OatFile* oat_file, ObjPtr<mirror::ObjectArray<mirror::DexCache>> dex_caches) REQUIRES_SHARED(Locks::mutator_lock_) {
+  const uint32_t mode = g_megler_kept.load();
+  if (mode == 0) {
+    return;
+  }
+  // (Images are opened one at a time, but not all by one thread.)
+  static std::mutex caches_lock;
+  uint32_t first_cache;
+  {
+    std::lock_guard<std::mutex> lock(caches_lock);
+    first_cache = g_megler_caches_count.load();
+    uint32_t n = first_cache;
+    for (int32_t i = 0; i < dex_caches->GetLength() && n < kMeglerCachesMost; ++i, ++n) {
+      g_megler_caches[n].of = dex_caches->Get(i);
+      g_megler_caches[n].oat_file = oat_file;
+      g_megler_caches[n].at = static_cast<uint32_t>(i);
+      g_megler_caches[n].known.store(nullptr);
+    }
+    g_megler_caches_count.store(n, std::memory_order_release);
+  }
+  MeglerOpened();
+  const uint64_t start_time = NanoTime();
+  const std::string path = MeglerKeptPath(oat_file);
+  std::string name;
+  for (int tries = 0; tries < kMeglerTries && name.empty(); ++tries) {
+    const std::string now = MeglerTriedPath(path, tries), then = MeglerTriedPath(path, tries + 1);
+    if (mode == 2u ? access(now.c_str(), R_OK) == 0 : rename(now.c_str(), then.c_str()) == 0) {
+      name = mode == 2u ? now : then;
+    }
+  }
+  if (name.empty()) {
+    if (mode != 2u && unlink(MeglerTriedPath(path, kMeglerTries).c_str()) == 0) {
+      LOG(WARNING) << "MEGLER: what the code looked up at an earlier start is not taken: the last " << kMeglerTries << " starts that took it did not live to keep it anew (" << path << ")";
+    }
+    return;
+  }
+  std::unique_ptr<File> file(OS::OpenFileForReading(name.c_str()));
+  const int64_t length = file != nullptr ? file->GetLength() : 0;
+  if (length < static_cast<int64_t>(sizeof(MeglerKeptHead)) || length % 4 != 0 || length > 64 * static_cast<int64_t>(MB)) {
+    return;
+  }
+  std::vector<uint32_t> data(length / 4);
+  MeglerKeptHead head;
+  if (!file->ReadFully(data.data(), length)) {
+    return;
+  }
+  memcpy(&head, data.data(), sizeof(head));
+  const uint64_t words = kMeglerKeptHeadWords + static_cast<uint64_t>(kMeglerKeptImageWords) * head.images + 2ull * head.methods + 2ull * head.roots + head.verdicts + head.numbers;
+  if (head.magic != (kMeglerKeptMagic ^ MeglerSwapsSum()) || head.oat_checksum != oat_file->GetOatHeader().GetChecksum() || words != data.size() ||
+      head.sum != MeglerKeptSum(data)) {
+    return;
+  }
+  const std::vector<gc::space::ImageSpace*> images = MeglerImages();
+  const uint32_t* at = data.data() + kMeglerKeptHeadWords;
+  // (One that is not open yet, or lies elsewhere, has nothing of its own taken: of the framework's two the first is opened without the second.)
+  std::vector<std::pair<uint32_t, uint32_t>> there;
+  bool verifier_same = true;
+  for (uint32_t i = 0; i < head.images; ++i, at += kMeglerKeptImageWords) {
+    MeglerKeptImage kept;
+    memcpy(&kept, at, sizeof(kept));
+    bool known = false;
+    for (gc::space::ImageSpace* image : images) {
+      const ImageHeader& header = image->GetImageHeader();
+      if (header.GetImageSize() == kept.size && header.MeglerSum() == kept.sum) {
+        known = true;
+        if (MeglerWord(header.GetImageBegin()) == kept.begin) {
+          there.emplace_back(kept.begin, kept.size);
+        }
+      }
+    }
+    verifier_same = verifier_same && (known || kept.verdicts == 0u);
+  }
+  auto is_there = [&there](uint32_t word) {
+    for (const std::pair<uint32_t, uint32_t>& image : there) {
+      if (word - image.first < image.second) {
+        return true;
+      }
+    }
+    return false;
+  };
+  ArtMethod* const unresolved = Runtime::Current()->GetResolutionMethod();
+  ArrayRef<ArtMethod*> bss_methods = oat_file->GetBssMethods();
+  ArrayRef<GcRoot<mirror::Object>> bss_roots = oat_file->GetBssGcRoots();
+  std::vector<uint32_t> before_methods, before_roots;  // (to compare with)
+  uint32_t taken = 0;
+  for (uint32_t i = 0; i < head.methods; ++i, at += 2) {
+    if (at[0] < bss_methods.size() && bss_methods[at[0]] == unresolved && is_there(at[1])) {
+      if (mode == 2u) {
+        before_methods.insert(before_methods.end(), at, at + 2);
+      } else {
+        bss_methods[at[0]] = reinterpret_cast<ArtMethod*>(static_cast<uintptr_t>(at[1]));
+      }
+      ++taken;
+    }
+  }
+  for (uint32_t i = 0; i < head.roots; ++i, at += 2) {
+    if (at[0] < bss_roots.size() && bss_roots[at[0]].IsNull() && is_there(at[1])) {
+      if (mode == 2u) {
+        before_roots.insert(before_roots.end(), at, at + 2);
+      } else {
+        bss_roots[at[0]] = GcRoot<mirror::Object>(reinterpret_cast<mirror::Object*>(static_cast<uintptr_t>(at[1])));
+      }
+      ++taken;
+    }
+  }
+  uint32_t verdicts = 0;
+  {
+    const std::vector<const OatDexFile*>& dex_files = oat_file->GetOatDexFiles();
+    const uint32_t* const end = data.data() + data.size() - head.numbers;
+    std::lock_guard<std::mutex> lock(g_megler_kept_lock);
+    MeglerVerdicts& into = mode == 2u ? g_megler_verdicts_before : g_megler_verdicts;
+    while (verifier_same && at + 3 <= end) {
+      const uint32_t count = at[2] >> 1;
+      if (count > static_cast<size_t>(end - at - 3)) {
+        break;
+      }
+      if (at[0] < dex_files.size()) {
+        into[MeglerDexKey(dex_files[at[0]])][at[1]] = MeglerVerdict{ at[2] & 1u, std::vector<uint32_t>(at + 3, at + 3 + count) };
+        ++verdicts;
+      }
+      at += 3 + count;
+    }
+    if (mode == 2u) {
+      std::vector<uint32_t>& before = g_megler_kept_before[oat_file];
+      head.images = 0;
+      head.methods = before_methods.size() / 2u;
+      head.roots = before_roots.size() / 2u;
+      before.resize(kMeglerKeptHeadWords);
+      memcpy(before.data(), &head, sizeof(head));
+      before.insert(before.end(), before_methods.begin(), before_methods.end());
+      before.insert(before.end(), before_roots.begin(), before_roots.end());
+    } else {
+      g_megler_kept_files[path] = MeglerKeptFile{ head.sum, name };
+    }
+  }
+  uint32_t numbers = 0;
+  {
+    const uint32_t* const end = data.data() + data.size();
+    const uint32_t caches = g_megler_caches_count.load();
+    at = end - head.numbers;
+    while (end - at >= 2 && at[1] <= static_cast<size_t>(end - at - 2) / 2u) {
+      const uint32_t cache = at[0], count = at[1];
+      const uint32_t* const keys = at + 2;
+      const uint32_t* const words_of = keys + count;
+      at = words_of + count;
+      if (cache >= caches - first_cache || g_megler_caches[first_cache + cache].oat_file != oat_file) {
+        continue;
+      }
+      std::unique_ptr<std::vector<uint32_t>> known(new std::vector<uint32_t>());
+      std::vector<uint32_t> answers;
+      known->reserve(2u * count);
+      for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t kind = keys[i] >> kMeglerNumberBits;
+        if (kind == kMeglerShorty || kind == kMeglerShortyMore || is_there(words_of[i])) {
+          known->push_back(keys[i]);
+          answers.push_back(words_of[i]);
+        }
+      }
+      known->insert(known->end(), answers.begin(), answers.end());
+      numbers += answers.size();
+      // (It lives as long as the process: others look into it without a lock.)
+      g_megler_caches[first_cache + cache].known.store(known.release(), std::memory_order_release);
+    }
+  }
+  g_megler_kept_taken.fetch_add(mode == 2u ? 0u : taken);
+  LOG(INFO) << "MEGLER: " << taken << " of what the code looked up at an earlier start " << (mode == 2u ? "to be compared" : "put in place") << ", " << numbers << " answers by number, and " << verdicts
+            << " classes known to the verifier, in " << PrettyDuration(NanoTime() - start_time) << " (" << name << ")";
+}
+
+''', 'before'),
+    ('resolvedtaken', '''  if (kIsDebugBuild && app_image) {
+    // This verification needs to happen after the classes have been added to the class loader.
+''', '''  if (app_image && !runtime->IsAotCompiler()) {
+    MeglerTakeResolved(oat_file, dex_caches.Get());  // MEGLER: resolvedtaken
+  }
+
+''', 'before'),
+])
+# (And the profile saver's own look at a start waits for the same.)
+patch('runtime/jit/profile_saver.cc', [
+    ('startoversaver', '''      const uint64_t current_time = NanoTime();
+      if (current_time >= end_time) {
+        break;
+      }
+      period_condition_.TimedWait(self, NsToMs(end_time - current_time), 0);
+''', '''      if (MeglerStartOver(end_time - MsToNs(options_.GetSaveResolvedClassesDelayMs()), 0)) {  // MEGLER: startoversaver (runtime/class_linker.cc)
+        break;
+      }
+      period_condition_.TimedWait(self, 500, 0);
+''', 'replace'),
+    ('startoverdeclared', '''void ProfileSaver::Run() {
+''', '''bool MeglerStartOver(uint64_t began, uint32_t more);  // MEGLER: startoverdeclared
+''', 'before'),
+])
+
+
+patch('runtime/class_linker.cc', [
+    ('verdictkeptuse', '''  if (!preverified) {
+    verifier_failure = PerformClassVerification(self, klass, log_level, &error_msg);
+  }
+''', '''  if (!preverified && !MeglerKnownVerdict(klass.Get(), &verifier_failure)) {  // MEGLER: verdictkeptuse
+    const uint64_t megler_began = NanoTime();
+    MeglerVerifying megler_verifying(self);
+    verifier_failure = PerformClassVerification(self, klass, log_level, &error_msg);
+    MeglerNoteVerdict(klass.Get(), verifier_failure, NanoTime() - megler_began);
+  }
+''', 'replace'),
+    ('verdictkeptincludes', '''#include <map>
+''', '''#include <mutex>  // MEGLER: verdictkeptincludes
+''', 'after'),
+])
+
+patch('runtime/jit/profile_saver.cc', [
+    ('ranlater', '''  // When we save without waiting for JIT notifications we use a simple
+  // exponential back off policy bounded by max_wait_without_jit.
+''', '''  // MEGLER: ranlater -- what the app has run by half a minute later is noted too, as run after its start: it is laid behind that (linker/oat_writer.cc, ranfirst).
+  for (const uint64_t end_time = NanoTime() + MsToNs(33000); !ShuttingDown(self);) {
+    const uint64_t now = NanoTime();
+    if (now >= end_time) {
+      ProcessProfilingInfo(/*force_save*/true, /*number_of_new_methods*/nullptr);
+      break;
+    }
+    MutexLock mu(self, wait_lock_);
+    period_condition_.TimedWait(self, std::min<uint64_t>(NsToMs(end_time - now) + 1, 5000u), 0);
+  }
+
+''', 'before'),
+])
+# (A class initializer is run by ART itself, and its call is counted by nobody.)
+patch('runtime/class_linker.cc', [
+    ('randefinednoted', '''  jit::Jit::NewTypeLoadedIfUsingJit(h_new_class.Get());
+''', '''  MeglerDefined(self, h_new_class.Get());  // MEGLER: randefinednoted
+''', 'before'),
+    ('ranclinitcalled', '''      clinit->Invoke(self, nullptr, 0, &result, "V");
+''', '''      MeglerCalled(clinit);  // MEGLER: ranclinitcalled
+''', 'before'),
+])
+
+# The classes that a verified class' catch blocks name were all looked up as it was first used, for which the beginning of each of its methods' code was read, with the pages of the DEX file they lie in: some 150 pages of Play
+# Store's first seconds. They are looked up as an exception comes to such a block, by the very code that finds it (ArtMethod::FindCatchBlock, which resolves each and bears with one that is not there): so they are left to that where the class
+# was verified ahead or before. Most of them not even then ("catchnames"): a block whose type nobody has looked up takes the exception only if that, or a class it is made of, has the type's name, and one of java's own is the boot class
+# path's for every loader. So nothing has to be loaded to find it, which a StackOverflowError, on the last of its thread's stack, has no room for.
+patch('runtime/class_linker.cc', [
+    ('catchtypes', '''    // Make sure all classes referenced by catch blocks are resolved.
+    ResolveClassExceptionHandlerTypes(klass);
+''', '''    // Make sure all classes referenced by catch blocks are resolved.
+    if (Runtime::Current()->IsAotCompiler() || g_megler_kept.load() == 0) {  // MEGLER: catchtypes
+      ResolveClassExceptionHandlerTypes(klass);
+    }
+''', 'replace'),
+])
+
+patch('runtime/art_method.cc', [
+    ('catchnames', '''uint32_t ArtMethod::FindCatchBlock(Handle<mirror::Class> exception_type,
+''', '''// MEGLER: catchnames -- 0: the exception is not of this type, which nobody has looked up; 1: it is; 2: that is to be asked of the type itself.
+static int MeglerCatches(ArtMethod* method, dex::TypeIndex type_idx, ObjPtr<mirror::Class> exception_type) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (method->LookupResolvedClassFromTypeIndex(type_idx) != nullptr) {
+    return 2;
+  }
+  const char* const descriptor = method->GetTypeDescriptorFromTypeIdx(type_idx);
+  for (ObjPtr<mirror::Class> k = exception_type; k != nullptr; k = k->GetSuperClass()) {
+    if (k->DescriptorEquals(descriptor)) {
+      return k->IsBootStrapClassLoaded() && strncmp(descriptor, "Ljava/", 6) == 0 ? 1 : 2;
+    }
+  }
+  return 0;
+}
+
+''', 'before'),
+    ('catchnamesasked', '''    // Does this catch exception type apply?
+''', '''    const int megler_catches = MeglerCatches(this, iter_type_idx, exception_type.Get());  // MEGLER: catchnamesasked
+    if (megler_catches == 1) {
+      found_dex_pc = it.GetHandlerAddress();
+      break;
+    }
+    if (megler_catches == 0) {
+      continue;
+    }
+''', 'before'),
+])
+
+# Class initializers are compiled where one is known to have run at a start here (ranfirst): dex2oat leaves them all to the interpreter, which reads each from its place in the DEX files, 500 pages of Play Store's first seconds.
+patch('compiler/dex/verification_results.cc', [
+    ('ranclinit', '''bool VerificationResults::IsCandidateForCompilation(MethodReference&,
+                                                    const uint32_t access_flags) {
+''', '''bool (*MeglerRanHere)(const MethodReference& method) = nullptr;  // MEGLER: ranclinit (dex2oat/dex2oat.cc)
+
+bool VerificationResults::IsCandidateForCompilation(MethodReference& megler_method,
+                                                    const uint32_t access_flags) {
+''', 'replace'),
+    ('ranclinituse', '''     ((access_flags & kAccConstructor) != 0) && ((access_flags & kAccStatic) != 0)) {
+''', '''     ((access_flags & kAccConstructor) != 0) && ((access_flags & kAccStatic) != 0) &&
+      !(MeglerRanHere != nullptr && MeglerRanHere(megler_method))) {  // MEGLER: ranclinituse
+''', 'replace'),
+])
+patch('dex2oat/dex2oat.cc', [
+    ('ranclinitset', '''static void MeglerLoadRan() {
+  linker::g_megler_ran = nullptr;
+''', '''extern bool (*MeglerRanHere)(const MethodReference& method);  // MEGLER: ranclinitset (compiler/dex/verification_results.cc)
+static bool MeglerRan(const MethodReference& method) {
+  return linker::g_megler_ran->GetMethodHotness(method).IsInProfile();
+}
+static void MeglerLoadRan() {
+  linker::g_megler_ran = nullptr;
+  MeglerRanHere = nullptr;
+''', 'replace'),
+    ('ranclinitloaded', '''  linker::g_megler_ran = g_megler_ran_info.get();
+''', '''  MeglerRanHere = MeglerRan;  // MEGLER: ranclinitloaded
+''', 'after'),
+])
+
+
+# The profile of what ran here alone ("....ran", ranfirst) names the classes a start used: those a method of was called, with the classes and interfaces they are made of, and those that were made for another reason than to verify
+# one that names them ("randefined"): an object's cast, a class's name in the code, a constant. ART's saver takes every class that was loaded, and
+# that is each the verifier came to as the app ran without compiled code, and later each in the app's image, used or not: of 27,000 classes Play Store's first seconds loaded it used a fourth, and its image was three times as long as it had to be.
+patch('runtime/jit/profile_saver.cc', [
+    ('ranused', '''static void SampleClassesAndExecutedMethods(pthread_t profiler_pthread,
+''', '''// MEGLER: ranused
+std::vector<std::pair<const DexFile*, dex::TypeIndex>> MeglerDefinedClasses();  // (runtime/class_linker.cc)
+static void MeglerUsed(ObjPtr<mirror::Class> klass, TypeReferenceCollection* used) REQUIRES_SHARED(Locks::mutator_lock_) {
+  for (ObjPtr<mirror::Class> k = klass; k != nullptr && k->GetClassLoader() != nullptr; k = k->GetSuperClass()) {
+    if (!k->IsProxyClass() && !k->IsArrayClass()) {
+      used->AddReference(&k->GetDexFile(), k->GetDexTypeIndex());
+    }
+  }
+  for (int32_t i = 0; i < klass->GetIfTableCount(); ++i) {
+    ObjPtr<mirror::Class> k = klass->GetIfTable()->GetInterface(i);
+    if (k->GetClassLoader() != nullptr) {
+      used->AddReference(&k->GetDexFile(), k->GetDexTypeIndex());
+    }
+  }
+}
+static TypeReferenceCollection* g_megler_used = nullptr;
+
+''', 'before'),
+    ('ranusedsampled', '''      // Visit all of the methods in the class to see which ones were executed.
+      for (ArtMethod& method : klass->GetMethods(kRuntimePointerSize)) {
+        if (!method.IsNative()) {
+          DCHECK(!method.IsProxyMethod());
+          const uint16_t counter = method.GetCounter();
+''', '''      // Visit all of the methods in the class to see which ones were executed.
+      bool megler_used = false;  // MEGLER: ranusedsampled
+      for (ArtMethod& method : klass->GetMethods(kRuntimePointerSize)) {
+        if (!method.IsNative()) {
+          DCHECK(!method.IsProxyMethod());
+          const uint16_t counter = method.GetCounter();
+          if (!megler_used && counter != 0 && g_megler_used != nullptr && startup) {
+            megler_used = true;
+            MeglerUsed(klass, g_megler_used);
+          }
+''', 'replace'),
+    ('ranusedmade', '''  SampleClassesAndExecutedMethods(profiler_pthread,
+                                  options_.GetProfileBootClassPath(),
+''', '''  TypeReferenceCollection megler_used(allocator.Adapter(), allocator.Adapter());  // MEGLER: ranusedmade
+  g_megler_used = startup ? &megler_used : nullptr;
+''', 'before'),
+    ('ranusedmore', '''  MutexLock mu(self, *Locks::profiler_lock_);
+  uint64_t total_number_of_profile_entries_cached = 0;
+''', '''  if (g_megler_used != nullptr) {  // MEGLER: ranusedmore
+    for (const std::pair<const DexFile*, dex::TypeIndex>& made : MeglerDefinedClasses()) {
+      g_megler_used->AddReference(made.first, made.second);
+    }
+    g_megler_used = nullptr;
+  }
+''', 'before'),
+    ('ranusedtaken', '''    for (const auto& pair : resolved_classes.GetMap()) {
+''', '''    const bool megler_ran = filename.size() > 4u && filename.compare(filename.size() - 4u, 4u, ".ran") == 0;  // MEGLER: ranusedtaken
+    for (const auto& pair : megler_ran ? megler_used.GetMap() : resolved_classes.GetMap()) {  // (none but at the start's look)
+''', 'replace'),
+])
+
+# Where a type, a method, a field or a string is asked for by its number in a DEX file and that DEX cache has it not (any more): what an earlier start found, if that is known (numbered); and what is found now is written down.
+patch('runtime/class_linker.cc', [
+    ('numberedtype', '''  Thread* self = Thread::Current();
+  const char* descriptor = dex_cache->GetDexFile()->StringByTypeIdx(type_idx);
+  ObjPtr<mirror::Class> resolved = FindClass(self, descriptor, class_loader);
+''', '''  if (const uint32_t known = MeglerNumbered(dex_cache.Get(), kMeglerType, type_idx.index_)) {  // MEGLER: numberedtype
+    ObjPtr<mirror::Class> type = reinterpret_cast<mirror::Class*>(static_cast<uintptr_t>(known));
+    dex_cache->SetResolvedType(type_idx, type);
+    return type;
+  }
+''', 'before'),
+    ('numberedtypenoted', '''    //       same name to be loaded simultaneously by different loaders
+    dex_cache->SetResolvedType(type_idx, resolved);
+''', '''    MeglerNumber(dex_cache.Get(), kMeglerType, type_idx.index_, MeglerWord(resolved.Ptr()));  // MEGLER: numberedtypenoted
+''', 'after'),
+    ('numberedtypelook', '''  const DexFile& dex_file = *dex_cache->GetDexFile();
+  const char* descriptor = dex_file.StringByTypeIdx(type_idx);
+  DCHECK_NE(*descriptor, '\\0') << "descriptor is empty string";
+''', '''  if (const uint32_t known = MeglerNumbered(dex_cache, kMeglerType, type_idx.index_)) {  // MEGLER: numberedtypelook
+    ObjPtr<mirror::Class> known_type = reinterpret_cast<mirror::Class*>(static_cast<uintptr_t>(known));
+    dex_cache->SetResolvedType(type_idx, known_type);
+    return known_type;
+  }
+''', 'before'),
+    ('numberedtypelooknoted', '''    if (type->IsResolved()) {
+      dex_cache->SetResolvedType(type_idx, type);
+''', '''      MeglerNumber(dex_cache, kMeglerType, type_idx.index_, MeglerWord(type.Ptr()));  // MEGLER: numberedtypelooknoted
+''', 'after'),
+    ('numberedstring', '''  const DexFile& dex_file = *dex_cache->GetDexFile();
+  uint32_t utf16_length;
+  const char* utf8_data = dex_file.StringDataAndUtf16LengthByIdx(string_idx, &utf16_length);
+  MeglerSwapString(dex_file, &utf8_data, &utf16_length);  // MEGLER: swapresolve
+''', '''  if (const uint32_t known = MeglerNumbered(dex_cache.Get(), kMeglerString, string_idx.index_)) {  // MEGLER: numberedstring
+    ObjPtr<mirror::String> text = reinterpret_cast<mirror::String*>(static_cast<uintptr_t>(known));
+    dex_cache->SetResolvedString(string_idx, text);
+    return text;
+  }
+''', 'before'),
+    ('numberedstringnoted', '''  ObjPtr<mirror::String> string = intern_table_->InternStrong(utf16_length, utf8_data);
+  if (string != nullptr) {
+''', '''    MeglerNumber(dex_cache.Get(), kMeglerString, string_idx.index_, MeglerWord(string.Ptr()));  // MEGLER: numberedstringnoted
+''', 'after'),
+    ('numberedstringlook', '''  const DexFile& dex_file = *dex_cache->GetDexFile();
+  uint32_t utf16_length;
+  const char* utf8_data = dex_file.StringDataAndUtf16LengthByIdx(string_idx, &utf16_length);
+  MeglerSwapString(dex_file, &utf8_data, &utf16_length);  // MEGLER: swaplookup
+''', '''  if (const uint32_t known = MeglerNumbered(dex_cache, kMeglerString, string_idx.index_)) {  // MEGLER: numberedstringlook
+    ObjPtr<mirror::String> text = reinterpret_cast<mirror::String*>(static_cast<uintptr_t>(known));
+    dex_cache->SetResolvedString(string_idx, text);
+    return text;
+  }
+''', 'before'),
+    ('numberedfield', '''                                    bool is_static) {
+  DCHECK(dex_cache != nullptr);
+  ArtField* resolved = dex_cache->GetResolvedField(field_idx, image_pointer_size_);
+''', '''  if (resolved == nullptr && (resolved = reinterpret_cast<ArtField*>(static_cast<uintptr_t>(MeglerNumbered(dex_cache.Get(), kMeglerField, field_idx)))) != nullptr) {  // MEGLER: numberedfield
+    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+  }
+''', 'after'),
+    ('numberedfieldjls', '''                                       Handle<mirror::ClassLoader> class_loader) {
+  DCHECK(dex_cache != nullptr);
+  ArtField* resolved = dex_cache->GetResolvedField(field_idx, image_pointer_size_);
+''', '''  if (resolved == nullptr && (resolved = reinterpret_cast<ArtField*>(static_cast<uintptr_t>(MeglerNumbered(dex_cache.Get(), kMeglerField, field_idx)))) != nullptr) {  // MEGLER: numberedfieldjls
+    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+  }
+''', 'after'),
+    ('numberedfieldlook', '''                                           bool is_static) {
+  const DexFile& dex_file = *dex_cache->GetDexFile();
+  const DexFile::FieldId& field_id = dex_file.GetFieldId(field_idx);
+  ObjPtr<mirror::Class> klass = dex_cache->GetResolvedType(field_id.class_idx_);
+''', '''                                           bool is_static) {
+  if (const uint32_t known = MeglerNumbered(dex_cache, kMeglerField, field_idx)) {  // MEGLER: numberedfieldlook
+    ArtField* const known_field = reinterpret_cast<ArtField*>(static_cast<uintptr_t>(known));
+    dex_cache->SetResolvedField(field_idx, known_field, image_pointer_size_);
+    return known_field;
+  }
+  const DexFile& dex_file = *dex_cache->GetDexFile();
+  const DexFile::FieldId& field_id = dex_file.GetFieldId(field_idx);
+  ObjPtr<mirror::Class> klass = dex_cache->GetResolvedType(field_id.class_idx_);
+''', 'replace'),
+    ('numberedfieldnoted', '''    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+  }
+
+  return resolved;
+}
+
+ArtField* ClassLinker::FindResolvedFieldJLS(ObjPtr<mirror::Class> klass,
+''', '''    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+    MeglerNumber(dex_cache, kMeglerField, field_idx, MeglerWord(resolved));  // MEGLER: numberedfieldnoted
+  }
+
+  return resolved;
+}
+
+ArtField* ClassLinker::FindResolvedFieldJLS(ObjPtr<mirror::Class> klass,
+''', 'replace'),
+    ('numberedfieldjlsnoted', '''    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+  }
+
+  return resolved;
+}
+
+ObjPtr<mirror::MethodType> ClassLinker::ResolveMethodType(
+''', '''    dex_cache->SetResolvedField(field_idx, resolved, image_pointer_size_);
+    MeglerNumber(dex_cache, kMeglerField, field_idx, MeglerWord(resolved));  // MEGLER: numberedfieldjlsnoted
+  }
+
+  return resolved;
+}
+
+ObjPtr<mirror::MethodType> ClassLinker::ResolveMethodType(
+''', 'replace'),
+    ('numberedmethod', '''  bool valid_dex_cache_method = resolved != nullptr;
+''', '''  if (resolved == nullptr && (resolved = reinterpret_cast<ArtMethod*>(static_cast<uintptr_t>(MeglerNumbered(dex_cache.Get(), kMeglerMethod, method_idx)))) != nullptr) {  // MEGLER: numberedmethod
+    dex_cache->SetResolvedMethod(method_idx, resolved, pointer_size);
+  }
+''', 'before'),
+    ('numberedmethodof', '''    klass = LookupResolvedType(method_id.class_idx_, dex_cache.Get(), class_loader.Get());
+    if (UNLIKELY(klass == nullptr)) {
+      // We normaly should not end up here. However the verifier currently doesn't guarantee
+''', '''    // MEGLER: numberedmethodof (the class it is named with: its number alone is in the DEX file's table)
+    klass = reinterpret_cast<mirror::Class*>(static_cast<uintptr_t>(MeglerNumbered(dex_cache.Get(), kMeglerMethodOf, method_idx)));
+    if (klass == nullptr) {
+      klass = LookupResolvedType(method_id.class_idx_, dex_cache.Get(), class_loader.Get());
+    }
+    if (UNLIKELY(klass == nullptr)) {
+      // We normaly should not end up here. However the verifier currently doesn't guarantee
+''', 'replace'),
+    ('numberedmethodnoted', '''    // Be a good citizen and update the dex cache to speed subsequent calls.
+    dex_cache->SetResolvedMethod(method_idx, resolved, image_pointer_size_);
+''', '''    MeglerNumber(dex_cache, kMeglerMethod, method_idx, MeglerWord(resolved));  // MEGLER: numberedmethodnoted
+    MeglerNumber(dex_cache, kMeglerMethodOf, method_idx, MeglerWord(klass.Ptr()));
+''', 'after'),
+    # An initialized class's static methods get their code: its class data was read to count them, and is again for its static fields' values, though most classes have none said there.
+    ('fixupcounted', '''  const DexFile& dex_file = klass->GetDexFile();
+  const DexFile::ClassDef* dex_class_def = klass->GetClassDef();
+  CHECK(dex_class_def != nullptr);
+  const uint8_t* class_data = dex_file.GetClassData(*dex_class_def);
+  // There should always be class data if there were direct methods.
+  CHECK(class_data != nullptr) << klass->PrettyDescriptor();
+  ClassDataItemIterator it(dex_file, class_data);
+  it.SkipAllFields();
+  bool has_oat_class;
+  OatFile::OatClass oat_class = OatFile::FindOatClass(dex_file,
+                                                      klass->GetDexClassDefIndex(),
+                                                      &has_oat_class);
+  // Link the code of methods skipped by LinkCode.
+  for (size_t method_index = 0; it.HasNextDirectMethod(); ++method_index, it.Next()) {
+''', '''  // MEGLER: fixupcounted (they are here in the order they have there)
+  const DexFile& dex_file = klass->GetDexFile();
+  bool has_oat_class;
+  OatFile::OatClass oat_class = OatFile::FindOatClass(dex_file,
+                                                      klass->GetDexClassDefIndex(),
+                                                      &has_oat_class);
+  // Link the code of methods skipped by LinkCode.
+  for (size_t method_index = 0, direct = klass->NumDirectMethods(); method_index < direct; ++method_index) {
+''', 'replace'),
+    ('staticvaluesalone', '''    const DexFile& dex_file = *dex_cache->GetDexFile();
+    const uint8_t* class_data = dex_file.GetClassData(*dex_class_def);
+    ClassDataItemIterator field_it(dex_file, class_data);
+    if (value_it.HasNext()) {
+''', '''    if (value_it.HasNext()) {  // MEGLER: staticvaluesalone
+      const DexFile& dex_file = *dex_cache->GetDexFile();
+      const uint8_t* class_data = dex_file.GetClassData(*dex_class_def);
+      ClassDataItemIterator field_it(dex_file, class_data);
+''', 'replace'),
+])
+# A call "super.m()" is compiled for the method it comes to, and takes that one's word of the .bss; where the superclass does not have it itself the call names another number, the superclass' own. The trampoline knows the call by the
+# number it names (no stack map of ours says the other: kEnableDexLayoutOptimizations), found no word for it, and filled none: each such call came through it again for ever, one with each frame that any app draws, from one line of the
+# framework's (DecorView.draw). Bound now at its first (superbound).
+# And while a class is initialized its static methods keep the trampoline, for other threads to wait there: the initializer's own calls come through it each time, 1,600 of them in one of Play Store's classes (staticatonce).
+patch('runtime/entrypoints/quick/quick_trampoline_entrypoints.cc', [
+    ('shortyknowndecl', '''// Lazily resolve a method for quick. Called by stub code.
+''', '''const char* MeglerShortyOf(ArtMethod* method, char* text, uint32_t* length) REQUIRES_SHARED(Locks::mutator_lock_);  // MEGLER: shortyknowndecl (runtime/class_linker.cc)
+void MeglerNoteShorty(ArtMethod* method, const char* shorty, uint32_t length) REQUIRES_SHARED(Locks::mutator_lock_);
+''', 'before'),
+    ('staticatonce', '''  ArtMethod* caller = nullptr;
+  if (!called_method_known_on_entry) {
+    caller = QuickArgumentVisitor::GetCallingMethod(sp);
+    called_method.dex_file = caller->GetDexFile();
+''', '''  if (called_method_known_on_entry) {  // MEGLER: staticatonce
+    ObjPtr<mirror::Class> initialized = called->GetDeclaringClass();
+    if (initialized->GetStatus() == ClassStatus::kInitializing && initialized->GetClinitThreadId() == self->GetTid() && !Dbg::IsDebuggerActive()) {
+      const void* const own = linker->GetQuickOatCodeFor(called);
+      MeglerCalled(called);
+      self->EndAssertNoThreadSuspension(old_cause);
+      *sp = called;
+      return own;
+    }
+  }
+''', 'before'),
+    ('shortyknown', '''  uint32_t shorty_len;
+  const char* shorty =
+      called_method.dex_file->GetMethodShorty(called_method.GetMethodId(), &shorty_len);
+  RememberForGcArgumentVisitor visitor(sp, invoke_type == kStatic, shorty, shorty_len, &soa);
+''', '''  uint32_t shorty_len;
+  char megler_shorty[9];  // MEGLER: shortyknown
+  const char* shorty = called_method_known_on_entry ? MeglerShortyOf(called, megler_shorty, &shorty_len) : nullptr;
+  if (shorty == nullptr) {
+    shorty = called_method.dex_file->GetMethodShorty(called_method.GetMethodId(), &shorty_len);
+    if (called_method_known_on_entry) {
+      MeglerNoteShorty(called, shorty, shorty_len);
+    }
+  }
+  RememberForGcArgumentVisitor visitor(sp, invoke_type == kStatic, shorty, shorty_len, &soa);
+''', 'replace'),
+    ('superbound', '''          called = caller->GetDeclaringClass()->GetSuperClass()->GetVTableEntry(
+              called->GetMethodIndex(), kRuntimePointerSize);
+        }
+''', '''        // MEGLER: superbound
+        const OatDexFile* const megler_oat = called != nullptr && called->GetDexFile() == called_method.dex_file && !called_method.dex_file->MeglerWithoutCode() ? called_method.dex_file->GetOatDexFile() : nullptr;
+        if (megler_oat != nullptr && called->GetDexMethodIndex() != called_method.index) {
+          const size_t offset = IndexBssMappingLookup::GetBssOffset(megler_oat->GetMethodBssMapping(), called->GetDexMethodIndex(), called_method.dex_file->NumMethodIds(), static_cast<size_t>(kRuntimePointerSize));
+          if (offset != IndexBssMappingLookup::npos) {
+            *reinterpret_cast<ArtMethod**>(const_cast<uint8_t*>(megler_oat->GetOatFile()->BssBegin() + offset)) = called;
+          }
+        }
+''', 'after'),
+])
+
+
+# java.lang.Object's methods called through an interface that does not declare them: `future.toString()`, which Java's compilers since 18 write as a call of the interface's (invoke-interface), and R8 leaves so for newer Androids. ART 9
+# sends it through the class' table of interface methods, 43 places by the methods' names, where no such method has a place of its own: where a method of an interface's is in that place it was run without a look (Map.toString() ran
+# Map.containsValue(), Runnable.hashCode() AutoCloseable.close()), and where none is, or several are, the first class' method was kept in the place's record, which other classes share, and given to them: Play Store ended in the toString()
+# of another future's class (a BlackBerry Leap, 2026-12-30). It has 157 such calls. Now they are what they are where the class is known, virtual calls, as later Androids' compiler makes them (objectcall); the interpreter does not take what is
+# in the place (objectfound), and nothing is kept of them (objectcalled). The data test app's step later-objects.
+patch('compiler/optimizing/instruction_builder.cc', [
+    ('objectcall', '''  // Potential class initialization check, in the case of a static method call.
+  HClinitCheck* clinit_check = nullptr;
+  HInvoke* invoke = nullptr;
+''', '''  if (invoke_type == kInterface) {  // MEGLER: objectcall
+    ScopedObjectAccess soa(Thread::Current());
+    if (resolved_method->GetDeclaringClass()->IsObjectClass()) {
+      invoke_type = kVirtual;
+    }
+  }
+
+''', 'before'),
+])
+patch('runtime/entrypoints/entrypoint_utils-inl.h', [
+    ('objectfound', '''      ArtMethod* imt_method = klass->GetImt(pointer_size)->Get(imt_index, pointer_size);
+      if (!imt_method->IsRuntimeMethod()) {
+''', '''      ArtMethod* imt_method = klass->GetImt(pointer_size)->Get(imt_index, pointer_size);
+      if (!imt_method->IsRuntimeMethod() && !resolved_method->GetDeclaringClass()->IsObjectClass()) {  // MEGLER: objectfound
+''', 'replace'),
+])
+patch('runtime/entrypoints/quick/quick_trampoline_entrypoints.cc', [
+    ('objectcalled', '''  DCHECK(!interface_method->IsRuntimeMethod());
+  // Look whether we have a match in the ImtConflictTable.
+''', '''  if (UNLIKELY(interface_method->GetDeclaringClass()->IsObjectClass())) {  // MEGLER: objectcalled
+    method = cls->FindVirtualMethodForVirtual(interface_method, kRuntimePointerSize);
+    return GetTwoWordSuccessValue(reinterpret_cast<uintptr_t>(method->GetEntryPointFromQuickCompiledCode()),
+                                  reinterpret_cast<uintptr_t>(method));
+  }
+
+''', 'before'),
 ])
 
 

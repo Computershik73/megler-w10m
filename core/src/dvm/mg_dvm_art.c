@@ -86,7 +86,7 @@ static mg_jvalue get(mg_jobj *o, const char *name)
  * its renderer, a spare one and each utility process, and ends them as it goes -- ten in its first two and a half minutes on
  * 0.1.0.769, where 15 were all there was.
  */
-#define SERVICE_SCOPES 32
+#define SERVICE_SCOPES MG_LD_PROCESS_SCOPES
 #define MAX_SCOPES MG_LD_MAX_SCOPES
 static mg_jobj *g_service_loaders[MAX_SCOPES];
 static char *g_service_apks[SERVICE_SCOPES]; /* the APK each one opened, by the name the app knows it under */
@@ -378,7 +378,7 @@ static u8 *g_legacy_dex;
 static size_t g_legacy_size;
 
 /*
- * A service loader's scope, made over its APK: one of scopes 1 to 15, the APK's DEX files in it and its native libraries the
+ * A service loader's scope, made over its APK: one of scopes 1 to 191, the APK's DEX files in it and its native libraries the
  * linker's for that scope. megler.ServiceClassLoader is a PathClassLoader, as Android's loader of a package's process is,
  * and its path list's DexFile opens the APK in its constructor (DexFile_openDexFileNative, below), which is where the scope
  * is made; openApk, which the loader calls next, makes it where that did not (a path libcore's File does not see). The scope,
@@ -813,12 +813,12 @@ static void starts_priority_text(const start_steps *w, char *out, size_t size)
     if (!w->ran_known || at >= size) return;
     for (i = 0; i < MG_PRIO_RAN; i++) cycles += w->ran[i];
     if (w->all)
-        at += (size_t)snprintf(out + at, size - at, "; meanwhile the cores %.0f%% idle, the process %.0f%% of them", 100.0 * (double)w->idle / (double)w->all,
-                               100.0 * (double)w->proc / (double)w->all);
+        at += mg_put(out + at, size - at, "; meanwhile the cores %.0f%% idle, the process %.0f%% of them", 100.0 * (double)w->idle / (double)w->all,
+                     100.0 * (double)w->proc / (double)w->all);
     if (!cycles || at >= size) return;
-    at += (size_t)snprintf(out + at, size - at, "; the layer's threads' cycles");
+    at += mg_put(out + at, size - at, "; the layer's threads' cycles");
     for (i = MG_PRIO_RAN - 1; i >= 0 && at < size; i--)
-        if (w->ran[i] * 200 >= cycles) at += (size_t)snprintf(out + at, size - at, " %s %.0f%%", names[i], 100.0 * (double)w->ran[i] / (double)cycles);
+        if (w->ran[i] * 200 >= cycles) at += mg_put(out + at, size - at, " %s %.0f%%", names[i], 100.0 * (double)w->ran[i] / (double)cycles);
 }
 
 void mg_dvm_thread_starts_say(void)
@@ -1072,8 +1072,16 @@ N(Thread_nativeHoldsLock)
     }
 }
 
-/* An index into Thread.State: NEW, RUNNABLE once started, and TERMINATED once it has ended (its nativePeer gone, end_peer). */
-N(Thread_nativeGetStatus) { c->ret.i = !c->args[0].z ? 0 : thread_of(c->self) ? 1 : 5; }
+/*
+ * An index into Thread.State: NEW before it is started, TERMINATED once it has ended (its nativePeer gone, end_peer), WAITING or TIMED_WAITING in Object.wait, by which
+ * Thread.sleep and java.util.concurrent wait too, and RUNNABLE otherwise, in native code as well, as Android's. A thread Java did not start -- the app's main one -- runs like
+ * any other: it was NEW for good, to who watches it for standing still.
+ */
+N(Thread_nativeGetStatus)
+{
+    const mg_dvm_thread *t = thread_of(c->self);
+    c->ret.i = !t ? (c->args[0].z ? 5 : 0) : (mg_addr)t > 1 && t->waiting_on ? (t->waiting_timed ? 4 : 3) : 1;
+}
 N(Thread_nothing) { (void)c; }
 /* setName() on a thread that runs: its name for native code too (mg_gthread_name_java). */
 N(Thread_nativeSetName)
@@ -1102,10 +1110,7 @@ N(Thread_sleep)
     mg_dvm_thread *t = mg_dvm_self();
     i64 ms = c->args[1].j + (c->args[2].i ? 1 : 0);
     if (!c->args[0].l || !mg_dvm_monitor_wait(c->args[0].l, ms > 0 ? ms : 1)) mg_sleep_ns((u64)(ms > 0 ? ms : 1) * 1000000ull);
-    if (t->interrupted) {
-        t->interrupted = false;
-        mg_dvm_throw("java/lang/InterruptedException", NULL);
-    }
+    if (t->interrupted) mg_dvm_wait_cut(t);
 }
 
 /* ------------------------------------------------------------------- Object */
@@ -1138,10 +1143,7 @@ static void wait_on(mg_jcall *c, i64 ms)
         not_owner("wait");
         return;
     }
-    if (t->interrupted) {
-        t->interrupted = false;
-        mg_dvm_throw("java/lang/InterruptedException", NULL);
-    }
+    if (t->interrupted) mg_dvm_wait_cut(t);
 }
 
 N(Object_wait) { wait_on(c, 0); }
@@ -2169,7 +2171,7 @@ N(VMRuntime_bootClassPath)
     size_t k = 0;
     int n = boot_jars(jars, 8), i;
     text[0] = 0;
-    for (i = 0; i < n; i++) k += (size_t)snprintf(text + k, sizeof(text) - k, "%s%s", i ? ":" : "", jars[i]);
+    for (i = 0; i < n; i++) k += mg_put(text + k, sizeof(text) - k, "%s%s", i ? ":" : "", jars[i]);
     c->ret.l = mg_dvm_new_string(text);
 }
 
@@ -2781,7 +2783,8 @@ int mg_dvm_art_scope_of_loader(mg_jobj *loader)
 
 /*
  * code_scope under ART: there are no frames of Megler's to read, so the innermost loader of an app's code or a service's on
- * the stack is ART's own VMStack.getClosestUserClassLoader, and the scope that of it or of a loader it is under.
+ * the stack is ART's own VMStack.getClosestUserClassLoader, and the scope that of it or of a loader it is under. The app's own loader, which it nearly always is, is under none: each
+ * MessageDigest and Cipher an app with Google Play services in it asks for comes here.
  */
 N(code_scope_art)
 {
@@ -2791,7 +2794,7 @@ N(code_scope_art)
         mg_dvm_clear_pending();
         r.l = NULL;
     }
-    c->ret.i = mg_dvm_art_scope_of_loader(r.l);
+    c->ret.i = mg_artvm_is_app_loader(r.l) ? 0 : mg_dvm_art_scope_of_loader(r.l);
 }
 
 /*
@@ -2839,14 +2842,22 @@ static int code_process_dvm(void)
 
 static int code_process_art(void)
 {
+    mg_artvm_call call;
     mg_jvalue r;
+    int scope = 0;
     r.l = NULL;
     if (!mg_artvm_in_platform_native() || mg_dvm_pending()) return 0;
-    if (!mg_dvm_call_static("dalvik/system/VMStack", "getClosestUserClassLoader", "()Ljava/lang/ClassLoader;", NULL, &r)) {
-        mg_dvm_clear_pending();
-        return 0;
-    }
-    return mg_dvm_library_scope(mg_dvm_art_scope_of_loader(r.l));
+    /*
+     * As a native of Megler's is called: what it is given is held till its end. ART is in a native of its own here -- Thread.nativeCreate, as it makes the thread --, where
+     * the loader's handle was nobody's, and another thread's native that had it too let go of its reference as it ended, between its finding here and its use: "accessed
+     * deleted Global", and the app's end. Two threads that made threads at the same time were enough, in an app with Google Play services in it: the Play Store ended so
+     * on a BlackBerry Leap, one start in some forty.
+     */
+    mg_artvm_call_begin(&call);
+    if (mg_dvm_call_static("dalvik/system/VMStack", "getClosestUserClassLoader", "()Ljava/lang/ClassLoader;", NULL, &r)) scope = mg_dvm_library_scope(mg_dvm_art_scope_of_loader(r.l));
+    else mg_dvm_clear_pending();
+    mg_artvm_call_end(&call);
+    return scope;
 }
 
 /* libcore.io.Linux.getpid (android.system.Os.getpid): the pid of the process whose code asks, as Process.myPid says it. */

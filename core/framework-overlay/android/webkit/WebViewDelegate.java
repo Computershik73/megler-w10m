@@ -27,8 +27,10 @@
 //  - drawWebViewFunctor draws the functor at once, on the WebView's render thread, and records the shell's picture of it
 //    (WebView.meglerDrawFunctor, drivers/mg_java_webview.c): a WebView's canvas says it is hardware-accelerated only where
 //    the platform's draw functor is there (megler.WebFunctors.on). On any other canvas it refuses, as AOSP's does for one
-//    that is not a RecordingCanvas. The GL functor calls (Android 9's and before) refuse: Chromium makes no GL functor
-//    where it has the draw functor's table.
+//    that is not a RecordingCanvas.
+//  - the GL functor's calls are Android 9's, where AOSP's of Android 10 and later refuse: Chromium makes one of those where
+//    Build.VERSION.SDK_INT is below 29, as it is in an app that is told of an older Android than the others (a Flutter app
+//    where ANGLE draws at Direct3D 9_x: drivers/mg_java_compat.c). It is drawn as the draw functor is, under a number of the same kind.
 //  - addWebViewAssetPath adds the WebView APK to the app's AssetManager as a shared library (AssetManager's overlay), where
 //    AOSP's goes through LoadedApk and ResourcesManager, which this framework does not have.
 //  - tracing is never on (no atrace here).
@@ -75,42 +77,70 @@ public final class WebViewDelegate {
     }
 
     /**
-     * Throws {@link UnsupportedOperationException}
+     * Returns true if the draw GL functor can be invoked (see {@link #invokeDrawGlFunctor})
+     * and false otherwise.
      * @deprecated Use {@link #drawWebViewFunctor(Canvas, int)}
      */
     @Deprecated
     public boolean canInvokeDrawGlFunctor(View containerView) {
-        throw new UnsupportedOperationException();
+        return containerView.isAttachedToWindow();
     }
 
     /**
-     * Throws {@link UnsupportedOperationException}
+     * Invokes the draw GL functor. If waitForCompletion is false the functor
+     * may be invoked asynchronously.
+     *
+     * @param nativeDrawGLFunctor the pointer to the native functor that implements
+     *        system/core/include/utils/Functor.h
      * @deprecated Use {@link #drawWebViewFunctor(Canvas, int)}
      */
     @Deprecated
     public void invokeDrawGlFunctor(View containerView, long nativeDrawGLFunctor,
             boolean waitForCompletion) {
-        throw new UnsupportedOperationException();
+        megler.WebFunctors.process((int) nativeDrawGLFunctor);
     }
 
     /**
-     * Throws {@link UnsupportedOperationException}
+     * Calls the function specified with the nativeDrawGLFunctor functor pointer. This
+     * functionality is used by the WebView for calling into their renderer from the
+     * framework display lists.
+     *
+     * @param canvas a hardware accelerated canvas (see {@link Canvas#isHardwareAccelerated()})
+     * @param nativeDrawGLFunctor the pointer to the native functor that implements
+     *        system/core/include/utils/Functor.h
+     * @throws IllegalArgumentException if the canvas is not hardware accelerated
      * @deprecated Use {@link #drawWebViewFunctor(Canvas, int)}
      */
     @Deprecated
     public void callDrawGlFunction(Canvas canvas, long nativeDrawGLFunctor) {
-        throw new UnsupportedOperationException();
+        callDrawGlFunction(canvas, nativeDrawGLFunctor, null);
     }
 
     /**
-     * Throws {@link UnsupportedOperationException}
+     * Calls the function specified with the nativeDrawGLFunctor functor pointer. This
+     * functionality is used by the WebView for calling into their renderer from the
+     * framework display lists.
+     *
+     * @param canvas a hardware accelerated canvas (see {@link Canvas#isHardwareAccelerated()})
+     * @param nativeDrawGLFunctor the pointer to the native functor that implements
+     *        system/core/include/utils/Functor.h
+     * @param releasedRunnable Called when this nativeDrawGLFunctor is no longer referenced by this
+     *        canvas, so is safe to be destroyed.
+     * @throws IllegalArgumentException if the canvas is not hardware accelerated
      * @deprecated Use {@link #drawWebViewFunctor(Canvas, int)}
      */
     @Deprecated
     public void callDrawGlFunction(Canvas canvas, long nativeDrawGLFunctor,
             Runnable releasedRunnable) {
-        throw new UnsupportedOperationException();
+        drawWebViewFunctor(canvas, (int) nativeDrawGLFunctor);
+        // Megler: the canvas keeps the functor's picture and never calls the functor, so it is let go of at once -- but by the
+        // thread's looper, as Android 9 says it: Chromium counts this draw only once it is back from here.
+        if (releasedRunnable == null) return;
+        final android.os.Looper here = android.os.Looper.myLooper();
+        if (mReleases == null || mReleases.getLooper() != here) mReleases = new android.os.Handler(here);
+        mReleases.post(releasedRunnable);
     }
+    private android.os.Handler mReleases;
 
     /**
      * Call webview draw functor. See API in draw_fn.h.
@@ -133,7 +163,7 @@ public final class WebViewDelegate {
      */
     @Deprecated
     public void detachDrawGlFunctor(View containerView, long nativeDrawGLFunctor) {
-        throw new UnsupportedOperationException();
+        // Megler: no list of the window's holds it (callDrawGlFunction).
     }
 
     /**

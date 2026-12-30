@@ -325,6 +325,7 @@ void mg_ld_text_test_take_spans(int times);
 void mg_ld_text_test_record_from(size_t size);
 void mg_ld_text_test_records_checked(bool on);
 void mg_ld_text_test_records_counted(int *agreed, int *differed);
+void mg_ld_text_test_records_clean(void);
 /*
  * The libraries the records of an earlier build of Megler's name, the i-th of them (an APK's entry, or a file of its own); false past the
  * last. Gathered by mg_ld_records_note_before, as the folder is named in a process that only compiles (mg_compile_only). And whether
@@ -380,6 +381,8 @@ void mg_x18_free(mg_x18_pass *c);
  * executable, walked now.
  */
 void mg_patch_unpacked(mg_lib *lib, u8 *p, size_t size);
+/* 32-bit ARM: the same of what a library wrote into its data and makes executable (arm/mg_patch.c). */
+void mg_patch_data_run(mg_lib *lib, u8 *p, size_t size);
 #endif
 #if MG_ARCH_ARM32
 /*
@@ -423,6 +426,8 @@ void mg_patch_record_tp_at_use(mg_lib *lib, u8 *site, bool thumb, int reg, mg_ad
 #endif
 /* How many thread-pointer reads a file's executable bytes hold, to size the islands before mapping. */
 u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size);
+/* Tests: where the patcher's walks look next (mg_patch.c): `what` 0 site_next, a walk of halfwords; 1 word_next, of words; 2 plt_next, of a PLT's entries. */
+size_t mg_patch_test_next(const u8 *b, size_t i, size_t size, int what);
 /* A stub for an import nothing provides: logs the name when called, returns 0. In the library's island. */
 mg_addr mg_patch_unresolved_stub(mg_lib *lib, const char *name);
 

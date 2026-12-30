@@ -1,52 +1,116 @@
-// Overlay of core/framework/gen-src/android/net/LocalServerSocket.java (tools/build-framework.sh).
-// It differs in listening, as Android's does: a socket of AF_UNIX bound to a name of the abstract namespace, whose accept
-// gives a connected android.net.LocalSocket (an overlay too, which says how). The generated stub's accept gave null.
+/*
+ * Copyright (C) 2007 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package android.net;
 
+import java.io.Closeable;
 import java.io.FileDescriptor;
 import java.io.IOException;
 
-public class LocalServerSocket implements java.io.Closeable {
+/**
+ * Non-standard class for creating an inbound UNIX-domain socket
+ * in the Linux abstract namespace.
+ */
+public class LocalServerSocket implements Closeable {
+    private final LocalSocketImpl impl;
+    private final LocalSocketAddress localAddress;
+
+    /** 50 seems a bit much, but it's what was here */
     private static final int LISTEN_BACKLOG = 50;
 
-    private final FileDescriptor fd;
-    private final LocalSocketAddress localAddress;
-    private boolean closed;
+    /**
+     * Creates a new server socket listening at specified name.
+     * On the Android platform, the name is created in the Linux
+     * abstract namespace (instead of on the filesystem).
+     *
+     * @param name address for socket
+     * @throws IOException
+     */
+    public LocalServerSocket(String name) throws IOException
+    {
+        impl = new LocalSocketImpl();
 
-    public LocalServerSocket(String name) throws IOException {
+        impl.create(LocalSocket.SOCKET_STREAM);
+
         localAddress = new LocalSocketAddress(name);
-        fd = LocalSocket.newSocket(LocalSocket.SOCKET_STREAM);
-        try {
-            LocalSocket.os("bind", new Class<?>[] { FileDescriptor.class, java.net.SocketAddress.class }, fd, LocalSocket.unixAddress(localAddress));
-            LocalSocket.os("listen", new Class<?>[] { FileDescriptor.class, int.class }, fd, LISTEN_BACKLOG);
-        } catch (IOException e) {
-            LocalSocket.os("close", new Class<?>[] { FileDescriptor.class }, fd);
-            throw e;
-        }
+        impl.bind(localAddress);
+
+        impl.listen(LISTEN_BACKLOG);
     }
 
-    /** A socket made and bound already: it listens from now on. */
-    public LocalServerSocket(FileDescriptor fd) throws IOException {
-        this.fd = fd;
-        localAddress = null;
-        LocalSocket.os("listen", new Class<?>[] { FileDescriptor.class, int.class }, fd, LISTEN_BACKLOG);
+    /**
+     * Create a LocalServerSocket from a file descriptor that's already
+     * been created and bound. listen() will be called immediately on it.
+     * Used for cases where file descriptors are passed in via environment
+     * variables. The passed-in FileDescriptor is not managed by this class
+     * and must be closed by the caller. Calling {@link #close()} on a socket
+     * created by this method has no effect.
+     *
+     * @param fd bound file descriptor
+     * @throws IOException
+     */
+    public LocalServerSocket(FileDescriptor fd) throws IOException
+    {
+        impl = new LocalSocketImpl(fd);
+        impl.listen(LISTEN_BACKLOG);
+        localAddress = impl.getSockAddress();
     }
 
-    public LocalSocketAddress getLocalSocketAddress() { return localAddress; }
-
-    public LocalSocket accept() throws IOException {
-        FileDescriptor peer = (FileDescriptor) LocalSocket.os("accept", new Class<?>[] { FileDescriptor.class, java.net.SocketAddress.class }, fd, null);
-        return new LocalSocket(peer);
+    /**
+     * Obtains the socket's local address
+     *
+     * @return local address
+     */
+    public LocalSocketAddress getLocalSocketAddress()
+    {
+        return localAddress;
     }
 
-    public FileDescriptor getFileDescriptor() { return fd; }
+    /**
+     * Accepts a new connection to the socket. Blocks until a new
+     * connection arrives.
+     *
+     * @return a socket representing the new connection.
+     * @throws IOException
+     */
+    public LocalSocket accept() throws IOException
+    {
+        LocalSocketImpl acceptedImpl = new LocalSocketImpl();
 
-    @Override
-    public void close() throws IOException {
-        synchronized (this) {
-            if (closed) return;
-            closed = true;
-        }
-        LocalSocket.os("close", new Class<?>[] { FileDescriptor.class }, fd);
+        impl.accept(acceptedImpl);
+
+        return LocalSocket.createLocalSocketForAccept(acceptedImpl);
+    }
+
+    /**
+     * Returns file descriptor or null if not yet open/already closed
+     *
+     * @return fd or null
+     */
+    public FileDescriptor getFileDescriptor() {
+        return impl.getFileDescriptor();
+    }
+
+    /**
+     * Closes server socket.
+     *
+     * @throws IOException
+     */
+    @Override public void close() throws IOException
+    {
+        impl.close();
     }
 }

@@ -2,6 +2,10 @@
 // It differs in the app-specific SMS tokens, createAppSpecificSmsToken and createAppSpecificSmsTokenWithPackageInfo, which
 // gave null: now a token of eleven characters that, in a text message that comes while the app runs, sends the given
 // PendingIntent with the message (megler.Phone), as Android's telephony does -- once. Google Play services asks for one.
+// And in dividing a text into the messages it takes (divideMessage gave none), and in what an app hears of a message it sends: Megler
+// sends none by itself (an app that hands one to the phone's messages app, sms:, gets Windows' own with the text in it), and an app that
+// waited for the word of it waited for ever. Now its PendingIntent says that the message was not sent, as Android's does where the phone
+// cannot (RESULT_ERROR_GENERIC_FAILURE); a message without an address or a text is refused as Android refuses it.
 // Everything else is the stub's, unchanged.
 package android.telephony;
 
@@ -196,7 +200,26 @@ public final class SmsManager {
     public android.telephony.SmsManager createForSubscriptionId(int p0) { return this; }
     public boolean deleteMessageFromIcc(int p0) { return false; }
     public boolean disableCellBroadcastRange(int p0, int p1, int p2) { return false; }
-    public java.util.ArrayList divideMessage(java.lang.String p0) { return new java.util.ArrayList(); }
+    public java.util.ArrayList<String> divideMessage(java.lang.String text) {
+        if (text == null) throw new IllegalArgumentException("text is null");
+        return SmsMessage.fragmentText(text);
+    }
+    private static void addressed(java.lang.String to) { if (android.text.TextUtils.isEmpty(to)) throw new IllegalArgumentException("Invalid destinationAddress"); }
+    private static void notSent(java.lang.String to, java.lang.String text, android.app.PendingIntent sent) {
+        addressed(to);
+        if (android.text.TextUtils.isEmpty(text)) throw new IllegalArgumentException("Invalid message body");
+        notSent(sent);
+    }
+    private static void notSent(java.lang.String to, java.util.List<String> parts, java.util.List<android.app.PendingIntent> sent) {
+        addressed(to);
+        if (parts == null || parts.size() < 1) throw new IllegalArgumentException("Invalid message body");
+        for (int i = 0; i < parts.size(); i++) notSent(sent != null && i < sent.size() ? sent.get(i) : null);
+    }
+    private static void notSent(android.app.PendingIntent sent) {
+        android.util.Log.i("Megler", "phone: a text message of the app's is not sent: Megler sends none by itself" + (sent != null ? "; its PendingIntent is told" : ""));
+        if (sent == null) return;
+        try { sent.send(RESULT_ERROR_GENERIC_FAILURE); } catch (android.app.PendingIntent.CanceledException e) { android.util.Log.i("Megler", "phone: that PendingIntent was cancelled"); }
+    }
     public void downloadMultimediaMessage(android.content.Context p0, java.lang.String p1, android.net.Uri p2, android.os.Bundle p3, android.app.PendingIntent p4) {}
     public void downloadMultimediaMessage(android.content.Context p0, java.lang.String p1, android.net.Uri p2, android.os.Bundle p3, android.app.PendingIntent p4, long p5) {}
     public boolean enableCellBroadcastRange(int p0, int p1, int p2) { return false; }
@@ -215,18 +238,25 @@ public final class SmsManager {
     public boolean isImsSmsSupported() { return (meglerProps.get("ImsSmsSupported") instanceof Boolean ? (Boolean) meglerProps.get("ImsSmsSupported") : false); }
     public boolean isSMSPromptEnabled() { return (meglerProps.get("SMSPromptEnabled") instanceof Boolean ? (Boolean) meglerProps.get("SMSPromptEnabled") : false); }
     public void resetAllCellBroadcastRanges() {}
-    public void sendDataMessage(java.lang.String p0, java.lang.String p1, short p2, byte[] p3, android.app.PendingIntent p4, android.app.PendingIntent p5) {}
-    public void sendMultimediaMessage(android.content.Context p0, android.net.Uri p1, java.lang.String p2, android.os.Bundle p3, android.app.PendingIntent p4) {}
-    public void sendMultimediaMessage(android.content.Context p0, android.net.Uri p1, java.lang.String p2, android.os.Bundle p3, android.app.PendingIntent p4, long p5) {}
-    public void sendMultipartTextMessage(java.lang.String p0, java.lang.String p1, java.util.ArrayList p2, java.util.ArrayList p3, java.util.ArrayList p4) {}
-    public void sendMultipartTextMessage(java.lang.String p0, java.lang.String p1, java.util.ArrayList p2, java.util.ArrayList p3, java.util.ArrayList p4, int p5, boolean p6, int p7) {}
-    public void sendMultipartTextMessage(java.lang.String p0, java.lang.String p1, java.util.List p2, java.util.List p3, java.util.List p4, long p5) {}
-    public void sendMultipartTextMessage(java.lang.String p0, java.lang.String p1, java.util.List p2, java.util.List p3, java.util.List p4, java.lang.String p5, java.lang.String p6) {}
-    public void sendMultipartTextMessageWithoutPersisting(java.lang.String p0, java.lang.String p1, java.util.List p2, java.util.List p3, java.util.List p4) {}
-    public void sendTextMessage(java.lang.String p0, java.lang.String p1, java.lang.String p2, android.app.PendingIntent p3, android.app.PendingIntent p4) {}
-    public void sendTextMessage(java.lang.String p0, java.lang.String p1, java.lang.String p2, android.app.PendingIntent p3, android.app.PendingIntent p4, int p5, boolean p6, int p7) {}
-    public void sendTextMessage(java.lang.String p0, java.lang.String p1, java.lang.String p2, android.app.PendingIntent p3, android.app.PendingIntent p4, long p5) {}
-    public void sendTextMessageWithoutPersisting(java.lang.String p0, java.lang.String p1, java.lang.String p2, android.app.PendingIntent p3, android.app.PendingIntent p4) {}
+    public void sendDataMessage(java.lang.String to, java.lang.String center, short port, byte[] data, android.app.PendingIntent sent, android.app.PendingIntent delivered) {
+        addressed(to);
+        if (data == null || data.length == 0) throw new IllegalArgumentException("Invalid message data");
+        notSent(sent);
+    }
+    public void sendMultimediaMessage(android.content.Context c, android.net.Uri content, java.lang.String place, android.os.Bundle config, android.app.PendingIntent sent) {
+        if (content == null) throw new IllegalArgumentException("Uri contentUri null");
+        notSent(sent);
+    }
+    public void sendMultimediaMessage(android.content.Context c, android.net.Uri content, java.lang.String place, android.os.Bundle config, android.app.PendingIntent sent, long id) { sendMultimediaMessage(c, content, place, config, sent); }
+    public void sendMultipartTextMessage(java.lang.String to, java.lang.String center, java.util.ArrayList<String> parts, java.util.ArrayList<android.app.PendingIntent> sent, java.util.ArrayList<android.app.PendingIntent> delivered) { notSent(to, parts, sent); }
+    public void sendMultipartTextMessage(java.lang.String to, java.lang.String center, java.util.ArrayList<String> parts, java.util.ArrayList<android.app.PendingIntent> sent, java.util.ArrayList<android.app.PendingIntent> delivered, int priority, boolean more, int period) { notSent(to, parts, sent); }
+    public void sendMultipartTextMessage(java.lang.String to, java.lang.String center, java.util.List<String> parts, java.util.List<android.app.PendingIntent> sent, java.util.List<android.app.PendingIntent> delivered, long id) { notSent(to, parts, sent); }
+    public void sendMultipartTextMessage(java.lang.String to, java.lang.String center, java.util.List<String> parts, java.util.List<android.app.PendingIntent> sent, java.util.List<android.app.PendingIntent> delivered, java.lang.String pkg, java.lang.String tag) { notSent(to, parts, sent); }
+    public void sendMultipartTextMessageWithoutPersisting(java.lang.String to, java.lang.String center, java.util.List<String> parts, java.util.List<android.app.PendingIntent> sent, java.util.List<android.app.PendingIntent> delivered) { notSent(to, parts, sent); }
+    public void sendTextMessage(java.lang.String to, java.lang.String center, java.lang.String text, android.app.PendingIntent sent, android.app.PendingIntent delivered) { notSent(to, text, sent); }
+    public void sendTextMessage(java.lang.String to, java.lang.String center, java.lang.String text, android.app.PendingIntent sent, android.app.PendingIntent delivered, int priority, boolean more, int period) { notSent(to, text, sent); }
+    public void sendTextMessage(java.lang.String to, java.lang.String center, java.lang.String text, android.app.PendingIntent sent, android.app.PendingIntent delivered, long id) { notSent(to, text, sent); }
+    public void sendTextMessageWithoutPersisting(java.lang.String to, java.lang.String center, java.lang.String text, android.app.PendingIntent sent, android.app.PendingIntent delivered) { notSent(to, text, sent); }
     public void setPremiumSmsConsent(java.lang.String p0, int p1) {}
     public boolean setSmscAddress(java.lang.String p0) { return false; }
     public void setStorageMonitorMemoryStatusOverride(boolean p0) { meglerProps.put("StorageMonitorMemoryStatusOverride", Boolean.valueOf(p0)); }

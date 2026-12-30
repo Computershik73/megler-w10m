@@ -599,9 +599,32 @@ public final class WebViewFactory {
      */
     private static ClassLoader makeClassLoader(Application app) throws MissingWebViewPackageException {
         try {
-            return new megler.ServiceClassLoader(WEBVIEW_APK);
+            return sMeglerLoader = new megler.ServiceClassLoader(WEBVIEW_APK);
         } catch (java.io.IOException e) {
             throw new MissingWebViewPackageException(e);
+        }
+    }
+    private static volatile ClassLoader sMeglerLoader;
+
+    /**
+     * Megler: what the package manager says of the app itself with its meta-data (GET_META_DATA) to a caller whose class loader is `by`. The client library of Google Play services that is built into the WebView asks
+     * for the app's com.google.android.gms.version, and throws where that is not its own number or not there: a page that only looked whether it may read bar codes (the shape detection of the web) had the app ended by
+     * it ("The meta-data tag in your app's AndroidManifest.xml does not have the right value", the browser Via, 0.1.0.86). It is told the WebView's own.
+     */
+    public static ApplicationInfo meglerAskedBy(ClassLoader by, ApplicationInfo self) {
+        if (by == null || by != sMeglerLoader || sPackageInfo == null) return self;
+        final String name = "com.google.android.gms.version";
+        try {
+            final android.content.res.Resources r = AppGlobals.getInitialApplication().getResources();
+            final int id = r.getIdentifier("google_play_services_version", "integer", sPackageInfo.packageName);
+            if (id == 0) return self;
+            final ApplicationInfo a = new ApplicationInfo(self);
+            a.metaData = self.metaData == null ? new Bundle() : new Bundle(self.metaData);
+            a.metaData.putInt(name, r.getInteger(id));
+            return a;
+        } catch (RuntimeException e) {
+            Log.w(LOGTAG, "the WebView's version of Google Play services could not be read", e);
+            return self;
         }
     }
 

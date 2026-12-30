@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The test app of the ways through an app's pages (megler.AppRunner's stack; tools/build-test-app.sh; core/tests/mg_java_tests.c, run_stack): it goes them itself, one scene after another
+     (Scenes), and holds what each page was called with against what Android 14 calls on it. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.stack" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="29" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <application android:label="@string/app_name">
+        <activity android:name=".Home" android:launchMode="singleTop" android:label="@string/app_name" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".List" />
+        <activity android:name=".Item" android:parentActivityName=".Home" />
+        <activity android:name=".Plain" android:parentActivityName=".Home" />
+        <activity android:name=".Deep" android:parentActivityName=".Plain" />
+        <activity android:name=".Clear" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".Apart" android:taskAffinity="megler.test.stack.apart" />
+        <service android:name=".Floats" />
+    </application>
+</manifest>

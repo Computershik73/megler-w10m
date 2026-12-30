@@ -181,7 +181,18 @@ public abstract class Drawable {
     public static Drawable createFromResourceStream(Resources res, android.util.TypedValue v, java.io.InputStream in, String src) { return createFromResourceStream(res, v, in, src, null); }
     public static Drawable createFromResourceStream(Resources res, android.util.TypedValue v, java.io.InputStream in, String src, BitmapFactory.Options o) {
         if (in == null) return null;
-        if (o == null) o = new BitmapFactory.Options();
+        if (o == null) {
+            // (A picture that moves, as since Android 9: it stands at its first frame till it is started.)
+            final byte[] all;
+            try { all = android.graphics.ImageDecoder.meglerReadAll(in); } catch (java.io.IOException e) { return null; }
+            final megler.AnimatedPicture moving = megler.AnimatedPicture.of(all, false);
+            if (moving != null)
+                return new AnimatedImageDrawable(moving, moving.width, moving.height, v == null ? android.util.DisplayMetrics.DENSITY_DEVICE_STABLE
+                    : v.density == android.util.TypedValue.DENSITY_NONE ? 0 : v.density == android.util.TypedValue.DENSITY_DEFAULT ? android.util.DisplayMetrics.DENSITY_DEFAULT : v.density,
+                    res != null ? res.getDisplayMetrics().densityDpi : android.util.DisplayMetrics.DENSITY_DEVICE_STABLE, null, null);
+            in = new java.io.ByteArrayInputStream(all);
+            o = new BitmapFactory.Options();
+        }
         o.inScreenDensity = resolveDensity(res, 0);
         Rect pad = new Rect();
         Bitmap b = BitmapFactory.decodeResourceStream(res, v, in, pad, o);

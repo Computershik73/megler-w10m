@@ -12,10 +12,10 @@ public final class ContentCaptureManager {
     public static final long DEFAULT_CONTENT_PROTECTION_ALLOWLIST_TIMEOUT_MS = 250L;
     public static final long DEFAULT_CONTENT_PROTECTION_AUTO_DISCONNECT_TIMEOUT_MS = 3000L;
     public static final int DEFAULT_CONTENT_PROTECTION_BUFFER_SIZE = 150;
-    public static java.util.List DEFAULT_CONTENT_PROTECTION_OPTIONAL_GROUPS;
+    public static final java.util.List DEFAULT_CONTENT_PROTECTION_REQUIRED_GROUPS = java.util.Collections.emptyList();
+    public static final java.util.List DEFAULT_CONTENT_PROTECTION_OPTIONAL_GROUPS = java.util.Collections.emptyList();
     public static final java.lang.String DEFAULT_CONTENT_PROTECTION_OPTIONAL_GROUPS_CONFIG = "";
     public static final int DEFAULT_CONTENT_PROTECTION_OPTIONAL_GROUPS_THRESHOLD = 0;
-    public static java.util.List DEFAULT_CONTENT_PROTECTION_REQUIRED_GROUPS;
     public static final java.lang.String DEFAULT_CONTENT_PROTECTION_REQUIRED_GROUPS_CONFIG = "";
     public static final boolean DEFAULT_DISABLE_FLUSH_FOR_VIEW_TREE_APPEARING = false;
     public static final boolean DEFAULT_ENABLE_CONTENT_CAPTURE_RECEIVER = true;

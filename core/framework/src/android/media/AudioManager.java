@@ -38,7 +38,7 @@ public class AudioManager {
     public static final String ACTION_AUDIO_BECOMING_NOISY = "android.media.AUDIO_BECOMING_NOISY", ACTION_HEADSET_PLUG = "android.intent.action.HEADSET_PLUG";
     public static final String PROPERTY_OUTPUT_SAMPLE_RATE = "android.media.property.OUTPUT_SAMPLE_RATE", PROPERTY_OUTPUT_FRAMES_PER_BUFFER = "android.media.property.OUTPUT_FRAMES_PER_BUFFER", PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED = "android.media.property.SUPPORT_AUDIO_SOURCE_UNPROCESSED";
     public interface OnAudioFocusChangeListener { void onAudioFocusChange(int focusChange); }
-    public static abstract class AudioPlaybackCallback { public void onPlaybackConfigChanged(java.util.List<?> configs) {} }
+    public static abstract class AudioPlaybackCallback { public void onPlaybackConfigChanged(java.util.List<AudioPlaybackConfiguration> configs) {} }
     /* Settings.System's names of the streams' volumes, by stream (VOLUME_SETTINGS_INT); the steps of each, 0 to MAX_VOLUME. */
     private static final String[] VOLUME_KEYS = { "volume_voice", "volume_system", "volume_ring", "volume_music", "volume_alarm",
         "volume_notification", "volume_bluetooth_sco", "volume_system_enforced", "volume_dtmf", "volume_tts", "volume_accessibility" };
@@ -185,14 +185,9 @@ public class AudioManager {
     /** Android's stream of what plays with these attributes (AudioAttributes' usage), as Android maps it. */
     public static int meglerStreamOf(AudioAttributes a) {
         if (a == null) return STREAM_MUSIC;
-        switch (a.getUsage()) {
-            case 2: return STREAM_VOICE_CALL;                                   /* USAGE_VOICE_COMMUNICATION */
-            case 4: return STREAM_ALARM;                                        /* USAGE_ALARM */
-            case 6: return STREAM_RING;                                         /* USAGE_NOTIFICATION_RINGTONE */
-            case 5: case 7: case 8: case 9: case 10: return STREAM_NOTIFICATION; /* USAGE_NOTIFICATION and its kinds */
-            case 13: return STREAM_SYSTEM;                                      /* USAGE_ASSISTANCE_SONIFICATION */
-            default: return STREAM_MUSIC;
-        }
+        /* (Android's own table; of its streams the last ones are heard here as those a phone has a volume for: calls over Bluetooth, sounds the law wants heard, key tones, speech.) */
+        final int stream = AudioAttributes.toLegacyStreamType(a);
+        return stream == 6 ? STREAM_VOICE_CALL : stream == 7 ? STREAM_SYSTEM : stream == 9 || stream > 10 ? STREAM_MUSIC : stream;
     }
     private static int sMode = MODE_NORMAL, sSession = 1;
     private static boolean sSpeakerphone, sCommunicationSet;
@@ -366,10 +361,18 @@ public class AudioManager {
     @Deprecated public void setStreamMute(int s, boolean m) {}
     @Deprecated public void setStreamSolo(int s, boolean m) {}
     public boolean isVolumeFixed() { return false; }
-    public int requestAudioFocus(OnAudioFocusChangeListener l, int s, int d) { return AUDIOFOCUS_REQUEST_GRANTED; }
-    public int requestAudioFocus(AudioFocusRequest r) { return AUDIOFOCUS_REQUEST_GRANTED; }
-    public int abandonAudioFocus(OnAudioFocusChangeListener l) { return AUDIOFOCUS_REQUEST_GRANTED; }
-    public int abandonAudioFocusRequest(AudioFocusRequest r) { return AUDIOFOCUS_REQUEST_GRANTED; }
+    /* Among the app's own players (megler.AudioFocus). A listener hears on the thread this manager was made on, or the main one, unless the request says where. */
+    private final android.os.Handler mFocusHandler = new android.os.Handler(android.os.Looper.myLooper() != null ? android.os.Looper.myLooper() : android.os.Looper.getMainLooper());
+    public int requestAudioFocus(OnAudioFocusChangeListener l, int s, int d) { return megler.AudioFocus.request(l, mFocusHandler, d); }
+    public int requestAudioFocus(AudioFocusRequest r) {
+        if (r == null) throw new NullPointerException("Illegal null AudioFocusRequest");
+        return megler.AudioFocus.request(r.getOnAudioFocusChangeListener(), r.getOnAudioFocusChangeListenerHandler() != null ? r.getOnAudioFocusChangeListenerHandler() : mFocusHandler, r.getFocusGain());
+    }
+    public int abandonAudioFocus(OnAudioFocusChangeListener l) { return megler.AudioFocus.abandon(l); }
+    public int abandonAudioFocusRequest(AudioFocusRequest r) {
+        if (r == null) throw new IllegalArgumentException("Illegal null AudioFocusRequest");
+        return megler.AudioFocus.abandon(r.getOnAudioFocusChangeListener());
+    }
     public int getRingerMode() { return RINGER_MODE_NORMAL; }
     public void setRingerMode(int m) {}
     /* Android's hidden ringer mode as the system's own screens read it: the phone's, normal, as getRingerMode says. It said
@@ -378,25 +381,66 @@ public class AudioManager {
     public void setRingerModeInternal(int m) { setRingerMode(m); }
     public int getMode() { return sMode; }
     public void setMode(int m) { sMode = m; meglerRoute(); }
-    public boolean isMusicActive() { return false; }
+    /** Whether something of this app's plays in the music stream now, its native players' sound too. (Android says it of every app; Windows tells nobody.) It was never so until 2026-12-29. */
+    public boolean isMusicActive() { return megler.Audio.streamSounds(STREAM_MUSIC); }
     public boolean isSpeakerphoneOn() { return sSpeakerphone; }
     public void setSpeakerphoneOn(boolean on) { sSpeakerphone = on; meglerRoute(); }
-    public boolean isMicrophoneMute() { return false; }
-    public void setMicrophoneMute(boolean on) {}
+    public boolean isMicrophoneMute() { return megler.Sounding.microphoneMuted(); }
+    public void setMicrophoneMute(boolean on) { megler.Sounding.muteMicrophone(on); }
     public boolean isBluetoothScoOn() { return false; }
     public boolean isBluetoothA2dpOn() { return megler.AudioOutput.type() == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP; }
     public boolean isWiredHeadsetOn() { return megler.AudioOutput.wired(megler.AudioOutput.type()); }
     public void startBluetoothSco() {} public void stopBluetoothSco() {} public void setBluetoothScoOn(boolean o) {}
-    public int generateAudioSessionId() { return ++sSession; }
+    public int generateAudioSessionId() { return meglerNewSession(); }
+    /** A session's number for whoever plays without having been given one: a track, a player, a generator of tones. */
+    public static synchronized int meglerNewSession() { return ++sSession; }
     public void playSoundEffect(int effect) {}
     public void playSoundEffect(int effect, float volume) {}
     public void loadSoundEffects() {} public void unloadSoundEffects() {}
     public AudioDeviceInfo[] getDevices(int flags) { return megler.AudioOutput.devices(flags); }
     public void registerAudioDeviceCallback(AudioDeviceCallback cb, android.os.Handler h) { megler.AudioOutput.register(cb, h); }
     public void unregisterAudioDeviceCallback(AudioDeviceCallback cb) { megler.AudioOutput.unregister(cb); }
-    public void registerAudioPlaybackCallback(AudioPlaybackCallback cb, android.os.Handler h) {}
-    public void unregisterAudioPlaybackCallback(AudioPlaybackCallback cb) {}
-    public void dispatchMediaKeyEvent(android.view.KeyEvent e) {}
+    public void registerAudioPlaybackCallback(AudioPlaybackCallback cb, android.os.Handler h) { megler.Sounding.listen(cb, h); }
+    public void unregisterAudioPlaybackCallback(AudioPlaybackCallback cb) { megler.Sounding.leave(cb); }
+    public java.util.List<AudioPlaybackConfiguration> getActivePlaybackConfigurations() { return megler.Sounding.players(); }
+    public void registerAudioRecordingCallback(AudioRecordingCallback cb, android.os.Handler h) { megler.Sounding.listen(cb, h); }
+    public void unregisterAudioRecordingCallback(AudioRecordingCallback cb) { megler.Sounding.leave(cb); }
+    public java.util.List<AudioRecordingConfiguration> getActiveRecordingConfigurations() { return megler.Sounding.recordings(); }
+    public void dispatchMediaKeyEvent(android.view.KeyEvent e) { players().sendMediaButtonEvent(e, false); }
+    /*
+     * What a player of before Android 5 has for a headset's buttons and the lock screen, a receiver and a RemoteControlClient: Android makes a media
+     * session of them (MediaSessionLegacyHelper), whose state, song and picture the phone's own controls show, and whose keys go to the receiver.
+     * All of it did nothing, and RemoteControlClient.editMetadata gave null: Google's sample for it, which many players took as it is
+     * (RemoteControlClientCompat), throws at that, and Pandora 5.0 ended with its first song (a user's log of 0.1.0.1029).
+     */
+    private static android.media.session.MediaSessionLegacyHelper players() { return android.media.session.MediaSessionLegacyHelper.getHelper(android.app.ActivityThread.currentApplication()); }
+    /** The broadcast a receiver named by its class gets its keys with. (Without FLAG_IMMUTABLE, which Android 12 and later put here: an immutable one takes no extras, so no key.) */
+    private static android.app.PendingIntent buttonsOf(android.content.ComponentName receiver) {
+        if (receiver == null) return null;
+        final android.content.Context c = android.app.ActivityThread.currentApplication();
+        if (!receiver.getPackageName().equals(c.getPackageName())) {
+            android.util.Log.e("AudioManager", "registerMediaButtonEventReceiver() error: receiver and context package names don't match");
+            return null;
+        }
+        return android.app.PendingIntent.getBroadcast(c, 0, new android.content.Intent(android.content.Intent.ACTION_MEDIA_BUTTON).setComponent(receiver), 0);
+    }
+    @Deprecated public void registerMediaButtonEventReceiver(android.content.ComponentName receiver) {
+        final android.app.PendingIntent pi = buttonsOf(receiver);
+        if (pi != null) registerMediaButtonIntent(pi, receiver);
+    }
+    @Deprecated public void registerMediaButtonEventReceiver(android.app.PendingIntent receiver) { if (receiver != null) registerMediaButtonIntent(receiver, null); }
+    public void registerMediaButtonIntent(android.app.PendingIntent pi, android.content.ComponentName receiver) {
+        if (pi == null) android.util.Log.e("AudioManager", "Cannot call registerMediaButtonIntent() with a null parameter");
+        else players().addMediaButtonListener(pi, receiver, android.app.ActivityThread.currentApplication());
+    }
+    @Deprecated public void unregisterMediaButtonEventReceiver(android.content.ComponentName receiver) {
+        final android.app.PendingIntent pi = buttonsOf(receiver);
+        if (pi != null) unregisterMediaButtonIntent(pi);
+    }
+    @Deprecated public void unregisterMediaButtonEventReceiver(android.app.PendingIntent receiver) { if (receiver != null) unregisterMediaButtonIntent(receiver); }
+    public void unregisterMediaButtonIntent(android.app.PendingIntent pi) { players().removeMediaButtonListener(pi); }
+    @Deprecated public void registerRemoteControlClient(RemoteControlClient client) { if (client != null && client.getRcMediaIntent() != null) client.registerWithSession(players()); }
+    @Deprecated public void unregisterRemoteControlClient(RemoteControlClient client) { if (client != null && client.getRcMediaIntent() != null) client.unregisterWithSession(players()); }
     public String getParameters(String keys) { return ""; }
     public void setParameters(String kv) {}
     public String getProperty(String k) { return PROPERTY_OUTPUT_SAMPLE_RATE.equals(k) ? "44100" : PROPERTY_OUTPUT_FRAMES_PER_BUFFER.equals(k) ? "512" : null; }
@@ -406,7 +450,7 @@ public class AudioManager {
     public static abstract class AudioRecordingCallback {
         public AudioRecordingCallback() {}
         // ---- generated by tools/compat/fillmembers.py (AudioRecordingCallback): the platform's members this class does not write (signatures only)
-        public void onRecordingConfigChanged(java.util.List p0) {}
+        public void onRecordingConfigChanged(java.util.List<AudioRecordingConfiguration> p0) {}
         // ---- end of generated members (AudioRecordingCallback)
     }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
@@ -628,7 +672,7 @@ public class AudioManager {
     public static int releaseAudioPatch(android.media.AudioPatch p0) { return 0; }
     public static void setPortIdForMicrophones(java.util.ArrayList p0) {}
     public static void setRttEnabled(boolean p0) {}
-    public int abandonAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, android.media.AudioAttributes p1) { return 0; }
+    public int abandonAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, android.media.AudioAttributes p1) { return abandonAudioFocus(p0); }
     public void abandonAudioFocusForCall() {}
     public int abandonAudioFocusForTest(android.media.AudioFocusRequest p0, java.lang.String p1) { return 0; }
     public void addAssistantServicesUids(int[] p0) {}
@@ -657,8 +701,6 @@ public class AudioManager {
     public void forceUseFrameworkMel(boolean p0) {}
     public void forceVolumeControlStream(int p0) {}
     public int[] getActiveAssistantServicesUids() { return new int[0]; }
-    public java.util.List getActivePlaybackConfigurations() { return new java.util.ArrayList(); }
-    public java.util.List getActiveRecordingConfigurations() { return new java.util.ArrayList(); }
     public long getAdditionalOutputDeviceDelay(android.media.AudioDeviceInfo p0) { return 0L; }
     public int getAllowedCapturePolicy() { return (megler.Fill.get(meglerFill, "AllowedCapturePolicy") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "AllowedCapturePolicy") : 0); }
     public int[] getAssistantServicesUids() { return new int[0]; }
@@ -703,7 +745,18 @@ public class AudioManager {
     public int getLastAudibleVolumeForVolumeGroup(int p0) { return 0; }
     public long getMaxAdditionalOutputDeviceDelay(android.media.AudioDeviceInfo p0) { return 0L; }
     public int getMaxVolumeIndexForAttributes(android.media.AudioAttributes p0) { return 0; }
-    public java.util.List getMicrophones() { return new java.util.ArrayList(); }
+    /** The phone's own microphone, with as much as is known of it here: that it is there. */
+    public java.util.List<MicrophoneInfo> getMicrophones() { return meglerMicrophones(false); }
+    static java.util.List<MicrophoneInfo> meglerMicrophones(boolean recording) {
+        final java.util.ArrayList<MicrophoneInfo> all = new java.util.ArrayList<>();
+        final java.util.ArrayList<android.util.Pair<Integer, Integer>> channels = new java.util.ArrayList<>();
+        if (recording) channels.add(new android.util.Pair<>(0, MicrophoneInfo.CHANNEL_MAPPING_DIRECT));
+        for (AudioDeviceInfo d : megler.AudioOutput.devices(GET_DEVICES_INPUTS))
+            all.add(new MicrophoneInfo(String.valueOf(d.getId()), d.getType(), d.getAddress(), MicrophoneInfo.LOCATION_MAINBODY, MicrophoneInfo.GROUP_UNKNOWN, MicrophoneInfo.INDEX_IN_THE_GROUP_UNKNOWN,
+                MicrophoneInfo.POSITION_UNKNOWN, MicrophoneInfo.ORIENTATION_UNKNOWN, new java.util.ArrayList<>(), channels, MicrophoneInfo.SENSITIVITY_UNKNOWN, MicrophoneInfo.SPL_UNKNOWN,
+                MicrophoneInfo.SPL_UNKNOWN, MicrophoneInfo.DIRECTIONALITY_UNKNOWN));
+        return all;
+    }
     public int getMinVolumeIndexForAttributes(android.media.AudioAttributes p0) { return 0; }
     public android.media.AudioDeviceAttributes getMutingExpectedDevice() { return null; }
     public java.util.List getNonDefaultDevicesForStrategy(android.media.audiopolicy.AudioProductStrategy p0) { return new java.util.ArrayList(); }
@@ -769,12 +822,7 @@ public class AudioManager {
     public void registerAudioFocusRequest(android.media.AudioFocusRequest p0) {}
     public int registerAudioPolicy(android.media.audiopolicy.AudioPolicy p0) { return 0; }
     public void registerAudioPortUpdateListener(android.media.AudioManager.OnAudioPortUpdateListener p0) {}
-    public void registerAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0, android.os.Handler p1) {}
-    public void registerMediaButtonEventReceiver(android.app.PendingIntent p0) {}
-    public void registerMediaButtonEventReceiver(android.content.ComponentName p0) {}
-    public void registerMediaButtonIntent(android.app.PendingIntent p0, android.content.ComponentName p1) {}
     public void registerMuteAwaitConnectionCallback(java.util.concurrent.Executor p0, android.media.AudioManager.MuteAwaitConnectionCallback p1) {}
-    public void registerRemoteControlClient(android.media.RemoteControlClient p0) {}
     public boolean registerRemoteController(android.media.RemoteController p0) { return false; }
     public void registerVolumeGroupCallback(java.util.concurrent.Executor p0, android.media.AudioManager.VolumeGroupCallback p1) {}
     public void reloadAudioSettings() {}
@@ -791,7 +839,7 @@ public class AudioManager {
     public void removeOnStreamAliasingChangedListener(java.lang.Runnable p0) {}
     public boolean removePreferredDeviceForStrategy(android.media.audiopolicy.AudioProductStrategy p0) { return false; }
     public int requestAudioFocus(android.media.AudioFocusRequest p0, android.media.audiopolicy.AudioPolicy p1) { return 0; }
-    public int requestAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, android.media.AudioAttributes p1, int p2, int p3) { return 0; }
+    public int requestAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, android.media.AudioAttributes p1, int p2, int p3) { return requestAudioFocus(p0, STREAM_MUSIC, p2); }
     public int requestAudioFocus(android.media.AudioManager.OnAudioFocusChangeListener p0, android.media.AudioAttributes p1, int p2, int p3, android.media.audiopolicy.AudioPolicy p4) { return 0; }
     public void requestAudioFocusForCall(int p0, int p1) {}
     public int requestAudioFocusForTest(android.media.AudioFocusRequest p0, java.lang.String p1, int p2, int p3) { return 0; }
@@ -855,12 +903,7 @@ public class AudioManager {
     public void unregisterAudioPolicy(android.media.audiopolicy.AudioPolicy p0) {}
     public void unregisterAudioPolicyAsync(android.media.audiopolicy.AudioPolicy p0) {}
     public void unregisterAudioPortUpdateListener(android.media.AudioManager.OnAudioPortUpdateListener p0) {}
-    public void unregisterAudioRecordingCallback(android.media.AudioManager.AudioRecordingCallback p0) {}
-    public void unregisterMediaButtonEventReceiver(android.app.PendingIntent p0) {}
-    public void unregisterMediaButtonEventReceiver(android.content.ComponentName p0) {}
-    public void unregisterMediaButtonIntent(android.app.PendingIntent p0) {}
     public void unregisterMuteAwaitConnectionCallback(android.media.AudioManager.MuteAwaitConnectionCallback p0) {}
-    public void unregisterRemoteControlClient(android.media.RemoteControlClient p0) {}
     public void unregisterRemoteController(android.media.RemoteController p0) {}
     public void unregisterVolumeGroupCallback(android.media.AudioManager.VolumeGroupCallback p0) {}
     public void waitForAudioHandlerBarrier() {}

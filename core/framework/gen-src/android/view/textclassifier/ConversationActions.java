@@ -14,8 +14,8 @@ public final class ConversationActions implements android.os.Parcelable {
     public static final class Message implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.textclassifier.ConversationActions.Message.class);
-        public static android.app.Person PERSON_USER_OTHERS;
-        public static android.app.Person PERSON_USER_SELF;
+        public static final android.app.Person PERSON_USER_SELF = new android.app.Person.Builder() .setKey("text-classifier-conversation-actions-user-self") .build();
+        public static final android.app.Person PERSON_USER_OTHERS = new android.app.Person.Builder() .setKey("text-classifier-conversation-actions-user-others") .build();
         public int describeContents() { return 0; }
         public android.app.Person getAuthor() { return (android.app.Person) meglerProps.get("Author"); }
         public android.os.Bundle getExtras() { return (android.os.Bundle) meglerProps.get("Extras"); }

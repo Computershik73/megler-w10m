@@ -239,6 +239,9 @@ public final class ContactsProvider extends ContentProvider {
 
     /* A query of a view: the app's projection with the columns not kept here as nulls, its selection after ours. */
     private Cursor select(String view, String[] proj, String where, String sel, String[] args, String order, String limit) {
+        return select(view, proj, where, sel, args, null, order, limit);
+    }
+    private Cursor select(String view, String[] proj, String where, String sel, String[] args, String group, String order, String limit) {
         HashSet<String> have = mColumns.get(view);
         StringBuilder b = new StringBuilder("SELECT ");
         if (proj == null || proj.length == 0) {
@@ -255,6 +258,7 @@ public final class ContactsProvider extends ContentProvider {
         b.append(" FROM ").append(view);
         String w = and(where, sel);
         if (w != null && !w.trim().isEmpty()) b.append(" WHERE ").append(w);
+        if (group != null) b.append(" GROUP BY ").append(group);
         if (order != null && !order.trim().isEmpty()) b.append(" ORDER BY ").append(order);
         if (limit != null && isNumber(limit)) b.append(" LIMIT ").append(limit);
         try {
@@ -432,7 +436,9 @@ public final class ContactsProvider extends ContentProvider {
         default: return select("view_data", proj, "0", sel, args, sort, limit);
         }
         w = and(w, mime);
-        if (n == 2) return select("view_data", proj, w, sel, args, sort, limit);
+        // (ContactsContract.REMOVE_DUPLICATE_ENTRIES: a number a contact has twice, from two accounts, is given once.)
+        String once = u.getBooleanQueryParameter("remove_duplicate_entries", false) ? "contact_id, data1" : null;
+        if (n == 2) return select("view_data", proj, w, sel, args, once, sort, limit);
         String how = seg.get(2), q = n > 3 ? seg.get(3) : null;
         if (isNumber(how)) return select("view_data", proj, and(mime, "_id = " + how), sel, args, sort, limit);
         if ("lookup".equals(how) && "emails".equals(kind))
@@ -443,7 +449,7 @@ public final class ContactsProvider extends ContentProvider {
             String dg = digits(q);
             if (!"emails".equals(kind) && !dg.isEmpty()) f += " OR _id IN (SELECT _id FROM data WHERE megler_digits LIKE " + quote("%" + dg + "%") + ")";
             if (!"phones".equals(kind) && !"callables".equals(kind)) f += " OR data1 LIKE " + quote(q.trim() + "%");
-            return select("view_data", proj, and(w, f), sel, args, sort, limit);
+            return select("view_data", proj, and(w, f), sel, args, once, sort, limit);
         }
         return select("view_data", proj, "0", sel, args, sort, limit);
     }

@@ -25,6 +25,10 @@ void mg_wifi_standin_set_state(int state);
 int mg_wifi_standin_scans(void);
 /* The networks it was asked to join since the last reset. */
 int mg_wifi_standin_joins(void);
+/* The phone off the network it was on (`away`), its Wi-Fi on all the same; or back on the first of the four. */
+void mg_wifi_standin_leave(bool away);
+/* Whether the last question for the connection was an app's that may know where the phone is; -1: none since the last reset. */
+int mg_wifi_standin_located(void);
 void mg_wifi_standin_reset(void);
 
 #ifdef __cplusplus

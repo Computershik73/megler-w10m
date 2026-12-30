@@ -7,8 +7,8 @@
 // The touch layer always measures y down from the top of the picture.
 //
 // The surface the app draws to is the panel's size in pixels, capped so the
-// longer side is at most the Render Size setting (1280 by default): a phone
-// panel of 2560x1440 is four times the pixels of 1280x720, for a GPU of the
+// longer side is at most the Render Size setting (by default 1280, Native on a
+// PC): a phone panel of 2560x1440 is four times the pixels of 1280x720, for a GPU of the
 // games' own day. The swap chain is scaled back up to the panel.
 //
 // Which way up: the app says how it wants the screen held -- its manifest's
@@ -41,6 +41,7 @@
 #include "player/PhoneState.h"
 #include "player/Session.h"
 #include "player/StorageHost.h"
+#include "player/SystemHost.h"
 #include "player/WindowHost.h"
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
@@ -51,6 +52,7 @@
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "shell/Text.h"
+#include "shell/WindowShape.h"
 #include "ui/AppShell.h"
 #include "ui/Components.h"
 #include "ui/ReportScreen.h"
@@ -214,8 +216,17 @@ public:
         cover_[0] = left;
         cover_[1] = top;
         cover_[2] = right;
+        const bool bottomMoved = cover_[3] != bottom;
         cover_[3] = bottom;
         tellInsets();
+        // (An app that had the navigation bar hidden has it back while the keyboard is up, and more is covered then.)
+        if (bottomMoved && keyboardUp_ && keyboardWanted_) {
+            try {
+                const auto pane = winrt::Windows::UI::ViewManagement::InputPane::GetForCurrentView().OccludedRect();
+                if (pane.Height > 0) tellKeyboard(pane);
+            } catch (const hresult_error&) {
+            }
+        }
     }
 
     bool backIsTheSystems() override { return backLeaves_; }
@@ -482,7 +493,10 @@ public:
         if (ended && menuShown_) showMenu(false);
         if (settingsShown_ && settings_) settings_->refresh();
         if (ended && exitWhenEnded_) {
-            closeMegler();
+            // (Not before an APK the app handed over last is with Megler's installer; half a minute at most.)
+            const auto now = std::chrono::steady_clock::now();
+            if (endedAt_ == std::chrono::steady_clock::time_point{}) endedAt_ = now;
+            if (!systemHost::handingOver() || now - endedAt_ > std::chrono::seconds(30)) closeMegler();
             return;
         }
         if (ended && !endShown_) showEnd(snap);
@@ -725,23 +739,28 @@ private:
         turnWindow();
     }
 
-    /// A window that does not turn by itself (a PC's) and is not of the shape the app asks for is turned: as wide as it was
-    /// tall and as tall as it was wide (ApplicationView::TryResizeView), as Chrome OS opens and turns an Android app's window
-    /// to the orientation it asks for. Once for each wish, and never a window in full-screen mode or an Xbox's, which has
-    /// the television; where Windows will not, the app's surface is a strip of its shape in the window (areaFor).
+    /// A PC's window of the wrong shape is resized as Chrome OS does it, to the size it last had of the shape asked for. Once
+    /// for each wish, never in full-screen mode; where Windows will not, the app's surface is a strip in it (areaFor).
     void turnWindow() {
         if (platform::isMobile() || platform::isXbox() || !host_ || turnedFor_ == wish_) return;
         const double width = host_.ActualWidth(), height = host_.ActualHeight();
         if (width <= 0 || height <= 0) return; // (not laid out yet: asked again at the next poll)
         turnedFor_ = wish_;
         if (shapeFits(width, height)) return;
+        const bool wide = landscapeOnly(orientations());
         try {
             auto view = winrt::Windows::UI::ViewManagement::ApplicationView::GetForCurrentView();
             if (view.IsFullScreenMode()) return;
             const auto bounds = view.VisibleBounds();
-            const bool turned = view.TryResizeView(winrt::Windows::Foundation::Size(bounds.Height, bounds.Width));
-            shellLog::write(format("player: the window, %.0fx%.0f DIPs, is turned for the app's wish (%d): %s", double(bounds.Width), double(bounds.Height), wish_,
-                                   turned ? "done" : "Windows would not; the app's surface is a strip of its shape in it"));
+            auto kept = winrt::Windows::Storage::ApplicationData::Current().LocalSettings().Values();
+            kept.Insert(bounds.Width > bounds.Height ? L"windowWide" : L"windowTall",
+                        winrt::box_value(winrt::Windows::Foundation::Size(bounds.Width, bounds.Height)));
+            // (It may have been kept maximized, or on a larger screen.)
+            const auto size = windowShape::fitted(winrt::unbox_value_or<winrt::Windows::Foundation::Size>(
+                kept.TryLookup(wide ? L"windowWide" : L"windowTall"), wide ? windowShape::landscape() : windowShape::portrait()));
+            const bool turned = view.TryResizeView(size);
+            shellLog::write(format("player: the window, %.0fx%.0f DIPs, is made %.0fx%.0f for the app's wish (%d): %s", double(bounds.Width), double(bounds.Height),
+                                   double(size.Width), double(size.Height), wish_, turned ? "done" : "Windows would not; the app's surface is a strip of its shape in it"));
         } catch (const hresult_error& e) {
             shellLog::write("player: the window could not be turned: " + narrow(e.message()));
         }
@@ -858,7 +877,7 @@ private:
         if (keyboardRefocus_) shellLog::write("player: the flag keyboard-refocus: the text service's focus is left and taken again whenever the app asks for the keyboard");
         if (files::exists(flags + L"trace-keyboard")) openKeyboardTrace("the flag trace-keyboard");
         const int cap = measure && files::exists(flags + L"render-960")
-            ? 960 : settings::getInt(settings::renderCap, settings::renderCapDefault);
+            ? 960 : settings::getInt(settings::renderCap, settings::renderCapDefaultFor(platform::isPc()));
         const double longer = std::max(pixelWidth, pixelHeight);
         const double shrink = cap > 0 && longer > cap ? cap / longer : 1.0;
         // (Even sizes: some engines halve their buffers.)
@@ -1351,6 +1370,10 @@ private:
         keyboardAttached_ = true;
         KeyboardHost::shared().attach([this](int kind, int flags, int enter) { showKeyboard(kind, flags, enter); }, [this] { putKeyboardAway(false); });
         BarsHost::shared().attach([this](int bars) { barsWanted(bars); });
+        inputDevices::showPointerBy([this](int shape) {
+            pointerShape_ = shape;
+            showPointer();
+        });
         DisplayHost::shared().attach([this](int requested) { orientationWanted(requested); });
         makeEditContext();
         try {
@@ -1367,7 +1390,7 @@ private:
                     putKeyboardAwayLater();
                     return;
                 }
-                tellKeyboardHeight(e.OccludedRect().Height);
+                tellKeyboard(e.OccludedRect());
                 showNavigationBar(true);
             });
             paneHiding_ = pane.Hiding([this](auto&&, winrt::Windows::UI::ViewManagement::InputPaneVisibilityEventArgs const& e) {
@@ -1519,6 +1542,9 @@ private:
         keyboardAttached_ = false;
         KeyboardHost::shared().detach();
         BarsHost::shared().detach();
+        inputDevices::showPointerBy(nullptr);
+        pointerShape_ = inputDevices::pointerArrow;
+        showPointer();
         DisplayHost::shared().detach();
         try {
             auto pane = winrt::Windows::UI::ViewManagement::InputPane::GetForCurrentView();
@@ -1902,6 +1928,20 @@ private:
         return common < keyboardStartLength || keyboardText_.size() > 200;
     }
 
+    /// The keyboard as it stands in the window. The rectangle is the pane's alone. An app here has the whole screen: where the phone's navigation bar lies below the pane,
+    /// the app is covered by both, and what of the bar is below the pane counts as well. (Edge puts its address bar right above the height it is told of; on an Elite x3
+    /// that bar was almost hidden under the keyboard, site report #400.) The log says the rectangle and what came of it.
+    void tellKeyboard(const winrt::Windows::Foundation::Rect& pane) {
+        const float height = Window::Current().Bounds().Height, below = height - (pane.Y + pane.Height);
+        const float covered = pane.Height + (pane.Height > 0 && pane.Y > 0 ? std::min(std::max(below, 0.0f), float(cover_[3])) : 0.0f);
+        if (paneSaid_ != pane.Height + covered) {
+            paneSaid_ = pane.Height + covered;
+            shellLog::write(format("player: the keyboard's pane is %.0f DIPs high, from %.0f on in a window of %.0f, the navigation bar %.0f: %.0f are covered", double(pane.Height),
+                                   double(pane.Y), double(height), cover_[3], double(covered)));
+        }
+        tellKeyboardHeight(covered);
+    }
+
     /// How much of the app's picture the keyboard covers, in the pixels of the surface the app was last told of.
     void tellKeyboardHeight(float occludedDips) {
         occludedDips_ = occludedDips;
@@ -2074,6 +2114,7 @@ private:
                         inputDevices::mouseUsed();
                         session::mouse(MEGLER_MOUSE_HOVER, x, y, 0);
                         hovering_ = true;
+                        showPointer();
                     }
                 }
                 return;
@@ -2418,6 +2459,20 @@ private:
         if (!hovering_ || mouseButtons_) return;
         hovering_ = false;
         session::mouse(MEGLER_MOUSE_LEAVE, 0, 0, 0);
+        showPointer();
+    }
+
+    /// The mouse's pointer as the app wants it (inputDevices::showPointerBy) while the mouse is over the app, the arrow anywhere else.
+    void showPointer() {
+        if (cursorHidden_) return;   // (an Xbox's, away while the controller is the app's)
+        const int shape = hovering_ || mouseButtons_ ? pointerShape_ : inputDevices::pointerArrow;
+        if (shape == pointerShown_) return;
+        try {
+            Window::Current().CoreWindow().PointerCursor(inputDevices::cursorOf(shape));
+            pointerShown_ = shape;
+        } catch (const hresult_error&) {
+            // (No window any more.)
+        }
     }
 
     /// The mouse's buttons held in `point`, as Android's MotionEvent.BUTTON_* (MEGLER_BUTTON_*).
@@ -2453,6 +2508,7 @@ private:
         surfacePoint(position, x, y);
         mouseButtons_ = 0;
         session::mouse(MEGLER_MOUSE_BUTTONS, x, y, 0.0f);
+        showPointer();
     }
 
     /*
@@ -2643,10 +2699,13 @@ private:
     bool mediaControlsFailed_ = false; // Windows' media controls refused something (said once)
     bool inputDevices_ = false;   // the keyboard, the mouse and the controllers are said and read (inputDevices::start)
     int mouseButtons_ = 0;        // the mouse's buttons held over the app (MEGLER_BUTTON_*), sent with MEGLER_MOUSE_BUTTONS
+    // The pointer's shape the app wants under the mouse (Android's TYPE_*), and the one the window has now.
+    int pointerShape_ = inputDevices::pointerArrow, pointerShown_ = inputDevices::pointerArrow;
     bool menuShown_ = false;
     bool settingsShown_ = false; // an app's own package: its settings are over the menu
     bool endShown_ = false;
     bool exitWhenEnded_ = false; // the app ended its last activity with Back in its own package, or the flag ui-quit stopped it
+    std::chrono::steady_clock::time_point endedAt_{}; // when it was seen to have ended so
     bool backLeaves_ = false;    // the app went to the back with the last Back: it is the system's
     double lastWidth_ = 0, lastHeight_ = 0;                     // the panel's size as last looked at (waitForShape)
     std::chrono::steady_clock::time_point shapeSince_{}, waitingSince_{}; // since when it is that; since when it is looked at
@@ -2673,6 +2732,7 @@ private:
     double windowW_ = 0, windowH_ = 0;     // the window that surface was made of, in DIPs
     double seenWidth_ = 0, seenHeight_ = 0; // the window at the last poll: a size that held for a poll is followed
     float occludedDips_ = 0;               // what the keyboard covers of the window now (0: it is not up)
+    float paneSaid_ = 0;                   // (its rectangle and what that covers, as last put in the log)
     std::chrono::steady_clock::time_point stopAsked_{};
     std::chrono::steady_clock::time_point rateAnchorTime_ = std::chrono::steady_clock::now();
     uint32_t rateAnchorFrames_ = 0;

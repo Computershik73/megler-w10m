@@ -16,6 +16,9 @@
  *
  * Focusing once ends 30 ms later, in focus; continuous focus says so at the next picture. The torch's state and every
  * count are there to be read.
+ *
+ * The back camera says it takes photos of 2592 x 1944 and 64 x 48: the small one is a JPEG file of one colour
+ * (MG_CAMERA_STANDIN_PHOTO, red, green, blue), the large one it fails to take, so that what is made of the stream is seen.
  */
 #ifndef MG_CAMERA_STANDIN_H
 #define MG_CAMERA_STANDIN_H
@@ -30,6 +33,7 @@ extern "C" {
 #define MG_CAMERA_STANDIN_GREEN 145, 54, 34
 #define MG_CAMERA_STANDIN_BLUE 41, 240, 110
 #define MG_CAMERA_STANDIN_WHITE 235, 128, 128
+#define MG_CAMERA_STANDIN_PHOTO 222, 33, 127
 
 const megler_camera_host *mg_camera_standin(void);
 /* Every open refused (MEGLER_CAMERA_DENIED) from now on, or no longer. */
@@ -40,6 +44,7 @@ typedef struct mg_camera_standin_counts {
     int asked;                         /* opens asked of the stand-in, refused or not */
     bool torch;                        /* on, now */
     int width, height, fps;            /* as last started */
+    int photos, photo_quality, photo_flash; /* photos asked for, and the last one's quality and flash */
 } mg_camera_standin_counts;
 void mg_camera_standin_counts_get(mg_camera_standin_counts *out);
 

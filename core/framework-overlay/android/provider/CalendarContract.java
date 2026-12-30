@@ -167,7 +167,7 @@ public final class CalendarContract {
         public static final java.lang.String DEFAULT_SORT_ORDER = "calendar_displayName";
         public static android.net.Uri ENTERPRISE_CONTENT_URI = android.net.Uri.parse("content://com.android.calendar/enterprise/calendars");
         public static final java.lang.String NAME = "name";
-        public static java.lang.String[] SYNC_WRITABLE_COLUMNS;
+        public static final java.lang.String[] SYNC_WRITABLE_COLUMNS = new String[] { ACCOUNT_NAME, ACCOUNT_TYPE, _SYNC_ID, DIRTY, MUTATORS, OWNER_ACCOUNT, MAX_REMINDERS, ALLOWED_REMINDERS, CAN_MODIFY_TIME_ZONE, CAN_ORGANIZER_RESPOND, CAN_PARTIALLY_UPDATE, CALENDAR_LOCATION, CALENDAR_TIME_ZONE, CALENDAR_ACCESS_LEVEL, DELETED, CAL_SYNC1, CAL_SYNC2, CAL_SYNC3, CAL_SYNC4, CAL_SYNC5, CAL_SYNC6, CAL_SYNC7, CAL_SYNC8, CAL_SYNC9, CAL_SYNC10, };
         protected Calendars() {}
     }
     public static final class Colors implements android.provider.CalendarContract.ColorsColumns {
@@ -205,8 +205,8 @@ public final class CalendarContract {
         public static android.net.Uri CONTENT_EXCEPTION_URI = android.net.Uri.parse("content://com.android.calendar/exception");
         public static android.net.Uri CONTENT_URI = android.net.Uri.parse("content://com.android.calendar/events");
         public static android.net.Uri ENTERPRISE_CONTENT_URI = android.net.Uri.parse("content://com.android.calendar/enterprise/events");
-        public static java.lang.String[] PROVIDER_WRITABLE_COLUMNS;
-        public static java.lang.String[] SYNC_WRITABLE_COLUMNS;
+        public static final java.lang.String[] PROVIDER_WRITABLE_COLUMNS = new String[] { ACCOUNT_NAME, ACCOUNT_TYPE, CAL_SYNC1, CAL_SYNC2, CAL_SYNC3, CAL_SYNC4, CAL_SYNC5, CAL_SYNC6, CAL_SYNC7, CAL_SYNC8, CAL_SYNC9, CAL_SYNC10, ALLOWED_REMINDERS, ALLOWED_ATTENDEE_TYPES, ALLOWED_AVAILABILITY, CALENDAR_ACCESS_LEVEL, CALENDAR_COLOR, CALENDAR_TIME_ZONE, CAN_MODIFY_TIME_ZONE, CAN_ORGANIZER_RESPOND, CALENDAR_DISPLAY_NAME, CAN_PARTIALLY_UPDATE, SYNC_EVENTS, VISIBLE, };
+        public static final java.lang.String[] SYNC_WRITABLE_COLUMNS = new String[] { _SYNC_ID, DIRTY, MUTATORS, SYNC_DATA1, SYNC_DATA2, SYNC_DATA3, SYNC_DATA4, SYNC_DATA5, SYNC_DATA6, SYNC_DATA7, SYNC_DATA8, SYNC_DATA9, SYNC_DATA10, };
         protected Events() {}
     }
     public interface EventsColumns {

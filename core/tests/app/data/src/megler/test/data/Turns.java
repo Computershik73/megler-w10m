@@ -113,7 +113,8 @@ final class Turns {
         g.setLayoutAnimation(new LayoutAnimationController(fade(200)));
         final long[] at = new long[2];
         g.setLayoutAnimationListener(new Animation.AnimationListener() {
-            @Override public void onAnimationStart(Animation x) { heard.append("start "); at[0] = SystemClock.uptimeMillis(); }
+            // (By the frame's own time, which the animations begin at: on a busy computer the drawing comes some 20 ms after it, and the turns seemed too short.)
+            @Override public void onAnimationStart(Animation x) { heard.append("start "); at[0] = android.view.animation.AnimationUtils.currentAnimationTimeMillis(); }
             @Override public void onAnimationEnd(Animation x) { heard.append("end "); at[1] = SystemClock.uptimeMillis(); }
             @Override public void onAnimationRepeat(Animation x) {}
         });
@@ -137,28 +138,60 @@ final class Turns {
                 @Override public void onScroll(AbsListView v, int first, int count, int all) { been.add(first); }
             });
             list.smoothScrollToPosition(12);
-            new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            settled(list, 2000, () -> {
                 /* (A row just gone above may still be there, its bottom at the list's top, as on Android.) */
                 /* (And a little of the next one, a fading edge's length.) */
-                is(bad, "a row two screens on: seen whole, at the bottom", "88", String.valueOf(list.getChildAt(12 - list.getFirstVisiblePosition()).getBottom()));
+                final View twelfth = list.getChildAt(12 - list.getFirstVisiblePosition());
+                is(bad, "a row two screens on: seen whole, at the bottom", "88", twelfth == null ? "not there: " + been : String.valueOf(twelfth.getBottom()));
                 final Integer between = been.higher(0);
-                is(bad, "by way of others", "true", between != null && between < 7 ? "true" : String.valueOf(been));
+                /* (Of frames that take a tenth of a second each there are too few on the way to say by what rows it led.) */
+                if (sFrame < 60) is(bad, "by way of others", "true", between != null && between < 7 ? "true" : String.valueOf(been));
                 been.clear();
                 list.smoothScrollToPositionFromTop(150, 10);
-                new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                    is(bad, "one far off, its top so far down", "149 -10 10", list.getFirstVisiblePosition() + " " + list.getChildAt(0).getTop() + " " + list.getChildAt(150 - list.getFirstVisiblePosition()).getTop());
-                    is(bad, "not by way of all", "true", String.valueOf(been.size() > 3 && been.size() < 60));
+                settled(list, 2500, () -> {
+                    is(bad, "one far off, its top so far down", "149 -10 10", list.getFirstVisiblePosition() + " " + list.getChildAt(0).getTop() + " " + top(list, 150));
+                    is(bad, "not by way of all", "true", String.valueOf(been.size() > (sFrame < 60 ? 3 : 0) && been.size() < 60));
                     list.smoothScrollToPosition(170, 152);
-                    new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                        is(bad, "no further than another stays in sight", "12", String.valueOf(list.getChildAt(152 - list.getFirstVisiblePosition()).getTop()));
+                    settled(list, 1500, () -> {
+                        is(bad, "no further than another stays in sight", "12", top(list, 152));
                         is(bad, "the children's turns heard", "start end ", heard);
-                        is(bad, "to the end of the last", "true", String.valueOf(at[1] - at[0] >= 390));
+                        is(bad, "to the end of the last, after " + (at[1] - at[0]) + " ms", "true", String.valueOf(at[1] - at[0] >= 390));
                         d.dismiss();
                         Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
                         Bars.start(a);
-                    }, 1500);
-                }, 2500);
-            }, 2000);
+                    });
+                });
+            });
         });
+    }
+
+    private static String top(ListView list, int row) {
+        final View v = list.getChildAt(row - list.getFirstVisiblePosition());
+        return v == null ? "not there: " + list.getFirstVisiblePosition() : String.valueOf(v.getTop());
+    }
+    private static long sFrame;     /* how long a frame took while the list travelled, in ms */
+    /* Once the list has stood still for half a second, and not before `least` ms: a computer that runs the suites side by side draws a frame in 180 ms at times, and the list was still on its way
+       when a time that is enough for it as a rule was over. */
+    private static void settled(final ListView list, final long least, final Runnable then) {
+        final Handler main = new Handler(Looper.getMainLooper());
+        final long since = SystemClock.uptimeMillis();
+        final int[] seen = { 0, 0, 0, 0 };                                /* the first row, its top, how often they were the same; frames */
+        final android.view.Choreographer.FrameCallback[] frame = new android.view.Choreographer.FrameCallback[1];
+        final boolean[] over = new boolean[1];
+        frame[0] = now -> { seen[3]++; if (!over[0]) android.view.Choreographer.getInstance().postFrameCallback(frame[0]); };
+        android.view.Choreographer.getInstance().postFrameCallback(frame[0]);
+        main.postDelayed(new Runnable() {
+            @Override public void run() {
+                final int row = list.getFirstVisiblePosition(), top = list.getChildCount() > 0 ? list.getChildAt(0).getTop() : 0;
+                seen[2] = row == seen[0] && top == seen[1] ? seen[2] + 1 : 0;
+                seen[0] = row;
+                seen[1] = top;
+                final long took = SystemClock.uptimeMillis() - since;
+                if ((seen[2] < 5 || took < least) && took < 30000) { main.postDelayed(this, 100); return; }
+                over[0] = true;
+                sFrame = took / Math.max(1, seen[3]);
+                then.run();
+            }
+        }, 100);
     }
 }

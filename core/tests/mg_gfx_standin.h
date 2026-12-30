@@ -37,6 +37,36 @@ typedef struct mg_gfx_standin_shader {
  */
 void mg_gfx_standin_defer_fills(bool on);
 
+/*
+ * For a shell that draws its canvases' shapes by code of its own, smooth at their edges, on the stand-in's canvases (the BB10 player: app/bb10/smooth.c). None of
+ * it changes what the host's functions below draw, but for the first where a shell asks for it.
+ *
+ * Clips by a path, or by a rectangle that is turned, are their boxes here; with `cover` they are what they should be, their edges smooth. `cover` puts how much of
+ * each pixel of `box` the path covers through the matrix into `out`, rows `stride` apart, all 0 before; or, with `out` NULL, the path's bounds in pixels into
+ * `bounds`. False where it cannot. One for all canvases; NULL: boxes, as at first. A canvas whose clips the shell sees to itself has boxes all the same once
+ * mg_gfx_standin_box_clips has been called for it, and nothing is cut out of them there. What is drawn through such a clip is whole at the clip's restore, at a flush and as the canvas goes.
+ */
+typedef bool (*mg_gfx_standin_cover)(const float *path, int count, int fill, const float *m, const int *box, uint8_t *out, int stride, float *bounds);
+void mg_gfx_standin_smooth_clips(mg_gfx_standin_cover cover);
+void mg_gfx_standin_box_clips(void *canvas);
+/* The clip in force `reach` pixels wider each way, within the canvas, and a box: for a layer that is blurred before the clip cuts it (megler.h, save_layer_blur). Until the restore of the save it is in. */
+void mg_gfx_standin_widen(void *canvas, int reach);
+/* The canvas's matrix, and the box of its clip in pixels; false where that box is empty. */
+bool mg_gfx_standin_matrix(void *canvas, float *m);
+bool mg_gfx_standin_clip(void *canvas, int *box);
+/* A mask of how much of each pixel is covered, `mw` x `mh`, drawn with its top left at (x, y) in the paint's colour or the shader's: glyphs. */
+void mg_gfx_standin_coverage(void *canvas, const uint8_t *mask, int mw, int mh, int pitch, int x, int y, const megler_gfx_paint *paint, void *shader);
+/* The same a row's pixels of one coverage at a time, for a shape: the pen once, then its spans, the canvas left as it is meanwhile. */
+typedef struct mg_gfx_standin_pen {
+    void *canvas, *shader;
+    const megler_gfx_paint *paint;
+    uint32_t color;
+} mg_gfx_standin_pen;
+void mg_gfx_standin_pen_begin(mg_gfx_standin_pen *p, void *canvas, const megler_gfx_paint *paint, void *shader);
+void mg_gfx_standin_pen_span(const mg_gfx_standin_pen *p, int y, int x, int len, uint8_t coverage);
+/* `n` pixels of a picture (premultiplied B, G, R, A) from pixel (x, y) on, by the paint's alpha, colour filter and blend, as draw_bitmap puts its own. */
+void mg_gfx_standin_row(void *canvas, int y, int x, int n, const uint32_t *px, const megler_gfx_paint *paint);
+
 /* The host, every function of it filled in but `present`; `user` is not used. */
 const megler_gfx_host *mg_gfx_standin(void);
 

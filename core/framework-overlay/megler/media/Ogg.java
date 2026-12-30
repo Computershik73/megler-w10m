@@ -75,7 +75,7 @@ final class Ogg extends Container {
             if (first == null || said == null) return false;
             final byte[] head = bytes(first), words = bytes(said);
             final int from = mOpus ? 8 : 7;
-            if (words.length > from + 8) try { tags.comments(Bytes.of(words), from, words.length); } catch (IOException e) {}
+            if (words.length > from + 8) try { final Bytes w = Bytes.of(words); w.words = in.words; tags.comments(w, from, words.length); } catch (IOException e) {}
             if (mOpus) {
                 format.setString(MediaFormat.KEY_MIME, "audio/opus");
                 Units.opus(head, this);

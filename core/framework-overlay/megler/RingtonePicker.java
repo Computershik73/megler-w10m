@@ -9,11 +9,11 @@
 //
 // What it lists, as RingtonePickerActivity does: "Default ..." (EXTRA_RINGTONE_SHOW_DEFAULT, true unless the app says
 // otherwise) whose address is EXTRA_RINGTONE_DEFAULT_URI or Settings.System's default of the type; "None"
-// (EXTRA_RINGTONE_SHOW_SILENT, likewise), whose address is null; then the sounds of the shared storage that MediaStore
-// marks as of the type (is_ringtone, is_notification, is_alarm: files under /sdcard/Ringtones, Notifications, Alarms,
-// megler.MediaProvider), as far as the app may see them. The one checked at first is EXTRA_RINGTONE_EXISTING_URI's. The
-// title is EXTRA_RINGTONE_TITLE, else the type's. A tap on one of the storage's sounds plays it, as Android's does; the
-// default plays nothing, there being no sound of the phone's behind it here (RingtoneManager.getActualDefaultRingtoneUri).
+// (EXTRA_RINGTONE_SHOW_SILENT, likewise), whose address is null; then the phone's own sound of the type (megler.Sounds) and
+// the sounds of the shared storage that MediaStore marks as of it (is_ringtone, is_notification, is_alarm: files under
+// /sdcard/Ringtones, Notifications, Alarms, megler.MediaProvider), as far as the app may see them. The one checked at first
+// is EXTRA_RINGTONE_EXISTING_URI's. The title is EXTRA_RINGTONE_TITLE, else the type's. A tap on a sound plays it, as
+// Android's does.
 // Not here: Android 9's "Add ringtone", which copies a file the user picks into the storage's Ringtones.
 package megler;
 
@@ -54,19 +54,19 @@ final class RingtonePicker {
         if (defaultUri == null) defaultUri = RingtoneManager.getDefaultUri(type == -1 ? RingtoneManager.TYPE_RINGTONE : type);
         Uri existing = i.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI);
         CharSequence title = i.getCharSequenceExtra(RingtoneManager.EXTRA_RINGTONE_TITLE);
-        if (title == null) title = type == RingtoneManager.TYPE_ALARM ? "Alarm sounds" : type == RingtoneManager.TYPE_NOTIFICATION ? "Notification sounds" : "Ringtones";
+        if (title == null) title = Words.of(type == RingtoneManager.TYPE_ALARM ? "Alarm sounds" : type == RingtoneManager.TYPE_NOTIFICATION ? "Notification sounds" : "Ringtones");
 
         final ArrayList<CharSequence> labels = new ArrayList<>();
         final ArrayList<Uri> uris = new ArrayList<>();
         int defaultAt = -1, silentAt = -1;
         if (i.getBooleanExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)) {
             defaultAt = labels.size();
-            labels.add(type == RingtoneManager.TYPE_ALARM ? "Default alarm sound" : type == RingtoneManager.TYPE_NOTIFICATION ? "Default notification sound" : "Default ringtone");
+            labels.add(Words.of(type == RingtoneManager.TYPE_ALARM ? "Default alarm sound" : type == RingtoneManager.TYPE_NOTIFICATION ? "Default notification sound" : "Default ringtone"));
             uris.add(defaultUri);
         }
         if (i.getBooleanExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)) {
             silentAt = labels.size();
-            labels.add("None");
+            labels.add(Words.of("None"));
             uris.add(null);
         }
         int stored = sounds(over, type, labels, uris);
@@ -79,7 +79,6 @@ final class RingtonePicker {
         final int[] picked = { checked };
         final boolean[] done = { false };
         final MediaPlayer[] playing = { null };
-        final int fDefaultAt = defaultAt;
         boolean night = (over.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                         == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         int theme = night ? android.R.style.Theme_DeviceDefault_Dialog_Alert : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
@@ -88,7 +87,7 @@ final class RingtonePicker {
                 picked[0] = which;
                 stop(playing);
                 Uri u = uris.get(which);
-                if (u != null && which != fDefaultAt) playing[0] = play(over, u);
+                if (u != null) playing[0] = play(over, u);
             })
             .setPositiveButton(android.R.string.ok, (d, which) -> {
                 if (done[0]) return;
@@ -108,7 +107,7 @@ final class RingtonePicker {
             if (sShown == dialog) sShown = null;
         });
         sShown = dialog;
-        android.util.Log.i("Megler", "sound picker: \"" + title + "\", " + labels.size() + " choice(s), " + stored + " of them the storage's sounds"
+        android.util.Log.i("Megler", "sound picker: \"" + title + "\", " + labels.size() + " choice(s), " + stored + " of them sounds"
                            + (checked >= 0 ? ", \"" + labels.get(checked) + "\" checked" : ""));
         dialog.show();
     }
@@ -132,7 +131,10 @@ final class RingtonePicker {
         if ((type & RingtoneManager.TYPE_NOTIFICATION) != 0) where.append(where.length() > 0 ? " OR " : "").append("is_notification=1");
         if ((type & RingtoneManager.TYPE_ALARM) != 0) where.append(where.length() > 0 ? " OR " : "").append("is_alarm=1");
         if (where.length() == 0) return 0;
-        Uri collection = android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+        return sounds(c, android.provider.MediaStore.Audio.Media.INTERNAL_CONTENT_URI, where, labels, uris)
+             + sounds(c, android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, where, labels, uris);
+    }
+    private static int sounds(Context c, Uri collection, CharSequence where, ArrayList<CharSequence> labels, ArrayList<Uri> uris) {
         int n = 0;
         try (Cursor cur = c.getContentResolver().query(collection, new String[] { "_id", "title" }, where.toString(), null, "title")) {
             while (cur != null && cur.moveToNext()) {

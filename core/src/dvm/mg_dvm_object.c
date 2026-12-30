@@ -153,8 +153,8 @@ void mg_dvm_fault_frames(char *out, size_t cap)
         if (!mg_dvm_in_frames(t, f, sizeof(*f))) break;
         m = f->m;
         if (!m || !m->cls || !m->cls->name || !m->name) break;
-        n += (size_t)snprintf(out + n, cap - n, "%s%s.%s%s at %u", depth ? ", " : "\n  its Java frames: ", m->cls->name, m->name,
-                              (m->flags & DVM_ACC_NATIVE) ? " (native)" : "", (unsigned)f->pc);
+        n += mg_put(out + n, cap - n, "%s%s.%s%s at %u", depth ? ", " : "\n  its Java frames: ", m->cls->name, m->name,
+                    (m->flags & DVM_ACC_NATIVE) ? " (native)" : "", (unsigned)f->pc);
         if (n >= cap) { out[cap - 1] = 0; return; }
     }
 }
@@ -348,11 +348,11 @@ void mg_dvm_made_say(void)
                 at_best = i;
             }
         if (!best || best * 100 < all) break;
-        at += (size_t)snprintf(line + at, sizeof(line) - at, ", %u%% %s%s%s%s %s", (unsigned)(best * 100 / all), g_made[at_best].m ? g_made[at_best].m->cls->name : "(no method)",
-                               g_made[at_best].m ? "." : "", g_made[at_best].m ? g_made[at_best].m->name : "",
-                               g_made[at_best].m && (g_made[at_best].m->flags & DVM_ACC_NATIVE) ? " (native)" : "", g_made[at_best].c->name);
+        at += mg_put(line + at, sizeof(line) - at, ", %u%% %s%s%s%s %s", (unsigned)(best * 100 / all), g_made[at_best].m ? g_made[at_best].m->cls->name : "(no method)",
+                     g_made[at_best].m ? "." : "", g_made[at_best].m ? g_made[at_best].m->name : "",
+                     g_made[at_best].m && (g_made[at_best].m->flags & DVM_ACC_NATIVE) ? " (native)" : "", g_made[at_best].c->name);
         if (g_made[at_best].by)
-            at += (size_t)snprintf(line + at, sizeof(line) - at, " for %s.%s", g_made[at_best].by->cls->name, g_made[at_best].by->name);
+            at += mg_put(line + at, sizeof(line) - at, " for %s.%s", g_made[at_best].by->cls->name, g_made[at_best].by->name);
         g_made[at_best].n = 0;
     }
     memset(g_made, 0, sizeof(g_made));
@@ -1334,7 +1334,7 @@ static MG_HOSTCB void stacks_observer(void *unused)
         }
         missing[0] = 0;
         for (i = 0, k = 0; i < nmissed && k < (int)sizeof(missing) - 16; ++i)
-            k += snprintf(missing + k, sizeof(missing) - (size_t)k, "%s%u", i ? ", " : "; not stopped: ", (unsigned)missed[i]);
+            k += (int)mg_put(missing + k, sizeof(missing) - (size_t)k, "%s%u", i ? ", " : "; not stopped: ", (unsigned)missed[i]);
         if (!stacks_line_left()) break;
         mg_info("stacks: round %d, %d Java threads, %d as two seconds before%s%s", round, count + nmissed + more, same, more ? " (and more not said)" : "",
                 missing);
@@ -1541,6 +1541,11 @@ bool mg_dvm_stuck_say(mg_dvm_thread *main_thread, double seconds, const void **i
     if (main_copied && looper_idle(&s[0]) && seconds > 0) {
         mg_dvm_unlock();
         if (idle_on) *idle_on = on;
+        return false;
+    }
+    /* (It has left its wait since the sampler saw it there: it does not stand.) */
+    if (main_copied && seconds > 0 && !on && !s[0].object) {
+        mg_dvm_unlock();
         return false;
     }
     for (t = g_threads; t; t = t->next) {
@@ -1862,6 +1867,7 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
          */
         self->waiting_cls = wait_class(o);
         self->waiting_caller = wait_caller(self);
+        self->waiting_timed = ms > 0;
         self->waiting_on = o;
         mg_atomic_xchg(&self->wait_sync, 1);
         for (;;) {
@@ -1934,6 +1940,47 @@ void mg_dvm_monitor_interrupt(mg_dvm_thread *t)
         }
         mg_sleep_ns(100000);
     }
+}
+
+static mg_dvm_thread *g_may_leave;
+static mg_lock g_leave_lock = MG_LOCK_NAMED("a wait left from outside");
+
+void mg_dvm_may_leave(bool on)
+{
+    mg_dvm_thread *t = mg_dvm_self();
+    mg_lock_acquire(&g_leave_lock);
+    if (g_may_leave == t && t->leave_with) {
+        /* (What it was to leave with is over with that code, or it is in another's now.) */
+        t->leave_with = NULL;
+        t->interrupted = false;
+    }
+    if (on) g_may_leave = t;
+    else if (g_may_leave == t) g_may_leave = NULL;
+    mg_lock_release(&g_leave_lock);
+}
+
+bool mg_dvm_leave_wait(mg_jobj *e)
+{
+    mg_dvm_thread *t;
+    mg_lock_acquire(&g_leave_lock);
+    t = g_may_leave;
+    if (t && (t == mg_dvm_self() || !t->waiting_on)) t = NULL;
+    if (t) {
+        t->leave_with = e;
+        t->interrupted = true;
+        mg_dvm_monitor_interrupt(t);
+    }
+    mg_lock_release(&g_leave_lock);
+    return t != NULL;
+}
+
+void mg_dvm_wait_cut(mg_dvm_thread *t)
+{
+    mg_jobj *e = t->leave_with;
+    t->interrupted = false;
+    t->leave_with = NULL;
+    if (e) mg_dvm_throw_object(e);
+    else mg_dvm_throw("java/lang/InterruptedException", NULL);
 }
 
 bool mg_dvm_monitor_notify(mg_jobj *o, bool all)

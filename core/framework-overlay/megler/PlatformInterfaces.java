@@ -69,6 +69,9 @@ public final class PlatformInterfaces {
     /** The binder the service manager gives an app of the platform's own for a service of that descriptor (or name). */
     public static Binder binder(String descriptor) { return new Local(descriptor); }
 
+    /** Whether a binder is one of those, whose local interface is made as it is asked for. */
+    public static boolean stands(IBinder b) { return b instanceof Local; }
+
     /**
      * A service's binder whose local interface is made for whatever interface the platform's code asks it for
      * (queryLocalInterface, which the interface's Stub.asInterface calls with its descriptor): the object that answers for it
@@ -272,6 +275,10 @@ public final class PlatformInterfaces {
         public String[] getAppOpPermissionPackages(String permission) {
             ArrayList<String> out = new ArrayList<>();
             for (PackageInfo p : getPackagesHoldingPermissions(new String[] { permission }, 0, 0)) out.add(p.packageName);
+            // (On a phone some package of the system's always asks for each of these. With none, Android's Settings looks into a list it has
+            // not got -- AppStateAppOpsBridge, "Attempt to invoke virtual method SparseArray.get(int)" -- and its pages of special access
+            // go on loading for good. The system itself is one it leaves out of those pages.)
+            if (out.isEmpty()) out.add("android");
             return out.toArray(new String[0]);
         }
         public boolean isPackageAvailable(String pkg, int user) { return getPackageInfo(pkg, 0, user) != null; }
@@ -522,7 +529,7 @@ public final class PlatformInterfaces {
             Defaults.set(HASH, hash(credential, null));
             Defaults.set(TYPE, Integer.toString(type));
             android.util.Log.i("Megler", "Android's screen lock: a " + (type == 1 ? "pattern" : "password") + ", kept for Android's apps; the phone is locked by Windows");
-            String text = "Megler keeps this screen lock for Android's apps and asks for it before it is changed. It doesn't lock the phone: Windows does, with its own PIN.";
+            String text = Words.here("Megler keeps this screen lock for Android's apps and asks for it before it is changed. It doesn't lock the phone: Windows does, with its own PIN.");
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> android.widget.Toast.makeText(ContextImpl.app(), text, android.widget.Toast.LENGTH_LONG).show());
         }
         public Object checkCredential(String credential, int type, int user, Object progress) { return verify(credential); }

@@ -22,8 +22,8 @@ public final class ServiceClassLoader extends dalvik.system.PathClassLoader {
     private final String libraries;
     /* The parent it was made with; another one there is the app's doing (loadClass). */
     private final ClassLoader madeUnder;
-    /* The loaders by their scopes (1 to 31), for the log to say whose a thread is (megler.Processes.threadsOf). */
-    private static final ServiceClassLoader[] sByScope = new ServiceClassLoader[32];
+    /* The loaders by their scopes (1 to 191), for the log to say whose a thread is (megler.Processes.threadsOf). */
+    private static final ServiceClassLoader[] sByScope = new ServiceClassLoader[192];
     /* Under ART (the flag art) the classes are this loader's own as any PathClassLoader's are: the platform's first (its
        parent's), then the APK's on its path list. */
     private static final boolean ART = Native.art();
@@ -65,7 +65,7 @@ public final class ServiceClassLoader extends dalvik.system.PathClassLoader {
     }
     /** The APK it is over, by the name it was given. */
     String apk() { return apk; }
-    /** The number the runtime gave its class scope (1 to 31), 0 for none. */
+    /** The number the runtime gave its class scope (1 to 191), 0 for none. */
     int scope() { return scope; }
     /* Where findLibrary looks, for the path list to say the same. */
     private static String libraryPath(String apk, String libraries) {
@@ -90,6 +90,11 @@ public final class ServiceClassLoader extends dalvik.system.PathClassLoader {
     }
     @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
         ClassNotFoundException none;
+        // (Google Play services' installer of their security provider, which an app's client library loads from here and calls.)
+        if (name.endsWith(".ProviderInstallerImpl")) {
+            final Class<?> ours = GmsSecurity.installer(this, name);
+            if (ours != null) return ours;
+        }
         if (ART) {
             // (No monitor, as Android's ClassLoader.loadClass takes none: two threads defining one class get the one the class
             // linker took first. Under the loader's monitor Google Play services' threads waited on each other's lookups.)

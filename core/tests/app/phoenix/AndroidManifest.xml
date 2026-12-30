@@ -15,6 +15,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The page over Main that ends the process both are of (the run "covers"). -->
+        <activity android:name=".Cover" android:exported="false" />
         <!-- As ProcessPhoenix declares its activity: in a process of its own, not exported. -->
         <activity android:name=".Rebirth" android:process=":phoenix" android:exported="false" />
     </application>

@@ -104,6 +104,40 @@ static int mutex_notheld(sqlite3_mutex *m) { return m == NULL || m->owner != mg_
 
 static const sqlite3_mutex_methods k_mutexes = { mutex_init, mutex_end, mutex_alloc, mutex_free, mutex_enter, mutex_try, mutex_leave, mutex_held, mutex_notheld };
 
+/* ------------------------------------------------------------------ memory */
+
+/*
+ * SQLite's memory: its own way of it (mem1.c, a block of the C library's with the size before it), but for a block that finds no room. The
+ * other parts of an app are given a reserve of addresses then and asked once more (mg_make_room); SQLite asked the C library itself and told
+ * the app SQLITE_NOMEM: Subway Surfers' queries failed so for 314 KB, half a second before the reserves were given for a mapping of the
+ * game's (0.1.0.1027, HP Elite x3).
+ */
+static volatile i32 g_mem_out;                      /* (for the tests: how many of the next blocks find no room at first) */
+void mg_sqlite_mem_out(int n) { mg_atomic_xchg(&g_mem_out, n); }
+
+static void *mem_asked(u64 *was, int n)
+{
+    const size_t bytes = (size_t)n + sizeof(u64);
+    u64 *p = g_mem_out > 0 && mg_atomic_add(&g_mem_out, -1) >= 0 ? NULL : (u64 *)realloc(was, bytes);
+    if (!p && mg_make_room(bytes, "an allocation of SQLite's that found no room")) p = (u64 *)realloc(was, bytes);
+    if (!p) {
+        sqlite3_log(SQLITE_NOMEM, "failed to allocate %u bytes of memory", (unsigned)n);
+        return NULL;
+    }
+    *p = (u64)n;
+    return p + 1;
+}
+
+static void *mem_alloc(int n) { return mem_asked(NULL, n); }
+static void *mem_realloc(void *p, int n) { return mem_asked((u64 *)p - 1, n); }
+static void mem_free(void *p) { free((u64 *)p - 1); }
+static int mem_size(void *p) { return p ? (int)((const u64 *)p)[-1] : 0; }
+static int mem_round(int n) { return (n + 7) & ~7; }
+static int mem_init(void *unused) { (void)unused; return SQLITE_OK; }
+static void mem_end(void *unused) { (void)unused; }
+
+static const sqlite3_mem_methods k_memory = { mem_alloc, mem_free, mem_realloc, mem_size, mem_round, mem_init, mem_end, NULL };
+
 /* ------------------------------------------------------------------ files */
 
 /*
@@ -133,6 +167,23 @@ static const sqlite3_mutex_methods k_mutexes = { mutex_init, mutex_end, mutex_al
  * only lock, and what the last look found stays true until a connection of
  * this process writes.
  */
+/* Pieces of a database's file read ahead ("Read ahead", below): under g_ahead_lock. */
+enum { AHEAD_PIECES = 12 };
+typedef struct sq_ahead {
+    struct {
+        u8 *data;
+        u64 at, file;                  /* where in the file, and which file it was (mg_stat.id) */
+        u32 size;
+    } p[AHEAD_PIECES];
+    int next;                          /* the one whose place the next takes */
+    u32 written;                       /* how often the file was written or cut: a piece that was being read meanwhile is not kept */
+    u32 pieces, taken;                 /* pieces read, and how often one was asked for more than what it was read for */
+    u32 run;                           /* so many of them each began where the one before ended, */
+    u64 end;                           /* which was here */
+    u64 since;                         /* when the newest was read */
+    bool loading, off;                 /* one is being read; they do not pay for this database */
+} sq_ahead;
+
 typedef struct sq_node {
     char *path;
     int refs;                          /* open files of this path */
@@ -140,9 +191,11 @@ typedef struct sq_node {
     void *reserved, *pending, *exclusive;  /* the open file that holds each, or NULL */
     bool own;                          /* nobody but this process opens it, and what follows is known: */
     bool no_journal;                   /* its rollback journal is not there, or empty; */
+    int journals;                      /* how many connections have the file of that journal open */
     bool no_log;                       /* its write-ahead log is not there; */
     bool counted;                      /* the header's bytes 24 to 39, the file's change counter among them, are these */
     u8 counter[16];
+    sq_ahead ahead, log_ahead;         /* pieces of it and of its write-ahead log */
     struct sq_node *next;
 } sq_node;
 
@@ -161,6 +214,10 @@ typedef struct sq_file {
     struct sq_file *held_next;         /* in g_held, while SHARED or more is held */
     bool no_lock;                      /* a read-only connection to a database in the write-ahead log's format (mg_sqlite_read_wal) */
     sq_node *journal_of;               /* this is the rollback journal of an own database */
+    sq_node *log_of;                   /* or its write-ahead log */
+    sq_ahead *ahead;                   /* pieces of a database that other apps have open too, good while the connection holds its lock */
+    u64 id;                            /* which file it is (mg_stat.id), once asked for */
+    bool id_known;
     struct sq_shm *shm;                /* the write-ahead log's shared memory, once the connection has asked for it */
     u8 shm_shared, shm_alone;          /* the locks of it the connection holds, a bit each */
 } sq_file;
@@ -246,6 +303,8 @@ static void beside_is(const char *name, bool gone)
     mg_lock_release(&g_nodes_lock);
 }
 
+static void ahead_free(sq_ahead *a);
+
 static void node_put(sq_node *n)
 {
     sq_node **at;
@@ -253,26 +312,240 @@ static void node_put(sq_node *n)
     if (--n->refs == 0) {
         for (at = &g_nodes; *at && *at != n; at = &(*at)->next) { }
         if (*at) *at = n->next;
+        ahead_free(&n->ahead);
+        ahead_free(&n->log_ahead);
         free(n->path);
         free(n);
     }
     mg_lock_release(&g_nodes_lock);
 }
 
+/*
+ * Journals that stay. A transaction writes the pages it is about to change into a file beside the database first, and when it is over that file is as if it were not: SQLite removes it, where nobody says
+ * otherwise (DELETE), or it is cut to nothing (TRUNCATE), which is Android's default. Removed, each transaction makes a file and removes it: two changes of a folder. Cut, it needs one flush more, and a flush is what is dear on
+ * Windows, 9 ms on an HP Elite x3: there it is removed. BlackBerry 10 has a flush done later, many at once (host/mg_host_posix.c), and there it is the folder that is dear, the more so while other threads read:
+ * in the first 45 s of TikTok Lite on a Leap (0.1.0.84) the journals of its 25 databases were made in 34 ms each, some 200 of them, and 408 files removed or renamed in 38 ms each.
+ *
+ * And it stays open. SQLite keeps a journal that is cut open from one transaction to the next where the file system says that nobody can remove an open file (SQLITE_IOCAP_UNDELETABLE_WHEN_OPEN, its
+ * own Windows layer's word), for a journal removed by a connection in the mode DELETE would be written on by this one with nobody to find it after a crash. So it is said of an own database, whose
+ * connections are all of this process, and one of those that removes a journal another has open cuts it (vfs_delete). Then a transaction is what it writes, and no folder is touched. Of a
+ * database that other apps have open too the journal is opened for each transaction, and cut.
+ *
+ * An empty journal is none (vfs_access), as SQLite's own layers have it. The flag sqlite-journals-removed: each removed.
+ */
+bool mg_sqlite_journals_stay(void)
+{
+#if (defined(__QNXNTO__) || defined(__linux__)) && !MG_HOST_WINDOWS
+    static volatile i32 is;             /* 1 yes, 2 no */
+    if (!is) is = mg_flag("sqlite-journals-removed") ? 2 : 1;
+    return is == 1;
+#else
+    return false;
+#endif
+}
+
 /* What the databases have cost so far (mg_sqlite.h). */
 static struct {
-    volatile i32 reads, writes, syncs;
-    volatile i64 us;
+    volatile i32 reads, writes, syncs, ahead;
+    volatile i64 us, read_us;
 } g_costs[MG_SQLITE_KINDS];
+
+static void cost_add(volatile i64 *sum, i64 us)
+{
+    i64 was;
+    do was = mg_atomic_cas64(sum, 0, 0); while (mg_atomic_cas64(sum, was, was + us) != was);
+}
+
+/*
+ * Read ahead. SQLite asks for a page at a time, 4 KB, and the flash of a phone answers one question after another: at rest each in a third of a millisecond, and in tens and hundreds of them while an app starts and everything
+ * is read at once. Google's settings, a database of forty pages, took 1.3 to 11 s to read as TikTok Lite started on a BlackBerry Leap (logs of 0.1.0.84), one page after the other; Play Store asks for a thousand pieces in its
+ * first twenty seconds. A question for more costs the same wait, and what is read next lies beside it as a rule. So a small database, or a write-ahead log, is read whole as its first page is asked for (AHEAD_WHOLE), and of a
+ * larger one so much at a time (AHEAD_PIECE, up to four times as much where it is read from one end to the other) for as long as that pays: where a dozen pieces were good for less than two pages each beside the one they were
+ * read for, the rest of that database is read as before.
+ *
+ * What came with a page is kept for the next ones for some seconds (ahead_rest), and never past a change. Nobody but this process writes an own database: a write, or the file cut, lets go of what it concerns, whatever was
+ * being read meanwhile is not kept, and a file that another has taken the place of under the same name has nothing of the one before (`file`). Those pieces are for all of its connections. Of a database that other apps have
+ * open too they are the connection's alone, from the lock under which nobody writes until that is let go.
+ *
+ * (Not on Windows, whose own cache reads ahead.) The flag no-sqlite-ahead; for the tests mg_sqlite_ahead_want.
+ */
+enum { AHEAD_WHOLE = 256 << 10, AHEAD_PIECE = 32 << 10, AHEAD_TRIED = 12, AHEAD_FEWEST = 512 };
+#define AHEAD_KEPT_NS 8000000000ull
+static mg_lock g_ahead_lock = MG_LOCK_NAMED("SQLite's pieces' lock");
+static int g_ahead_want = -1;           /* -1 as the host has it, 0 off, 1 on */
+
+void mg_sqlite_ahead_want(int want) { g_ahead_want = want; }
+
+static bool ahead_on(void)
+{
+#if (defined(__QNXNTO__) || defined(__linux__)) && !MG_HOST_WINDOWS
+    static volatile i32 is;             /* 1 yes, 2 no */
+    if (g_ahead_want >= 0) return g_ahead_want == 1;
+    if (!is) is = mg_flag("no-sqlite-ahead") ? 2 : 1;
+    return is == 1;
+#else
+    return g_ahead_want == 1;
+#endif
+}
+
+/* The pieces that have some of [at, at + n) let go. Under g_ahead_lock. */
+static void ahead_drop(sq_ahead *a, u64 at, u64 n)
+{
+    int i;
+    for (i = 0; i < AHEAD_PIECES; i++) {
+        if (!a->p[i].data || a->p[i].at >= at + n || at >= a->p[i].at + a->p[i].size) continue;
+        free(a->p[i].data);
+        a->p[i].data = NULL;
+    }
+}
+
+static void ahead_free(sq_ahead *a)
+{
+    mg_lock_acquire(&g_ahead_lock);
+    ahead_drop(a, 0, (u64)1 << 62);
+    mg_lock_release(&g_ahead_lock);
+}
+
+/* Whose pieces a connection's file has: NULL where none may be kept now. */
+static sq_ahead *ahead_of(sq_file *s, bool make)
+{
+    if (s->log_of) return &s->log_of->log_ahead;
+    if (!s->node || s->no_lock) return NULL;
+    if (s->node->own) return &s->node->ahead;
+    /* (With a log other processes have too, one of them may write the log into the database under a lock of the log's own.) */
+    if (s->held < SQLITE_LOCK_SHARED || s->shm) return NULL;
+    if (!s->ahead && make) s->ahead = (sq_ahead *)calloc(1, sizeof(*s->ahead));
+    return s->ahead;
+}
+
+/* The file has just been written there, or cut. */
+static void ahead_written(sq_file *s, u64 at, u64 n)
+{
+    sq_ahead *a = s->log_of ? &s->log_of->log_ahead : !s->node ? NULL : s->node->own ? &s->node->ahead : s->ahead;
+    if (!a) return;
+    mg_lock_acquire(&g_ahead_lock);
+    a->written++;
+    ahead_drop(a, at, n);
+    mg_lock_release(&g_ahead_lock);
+}
+
+/* What nobody has asked for more of in the last seconds is let go: called every some seconds, as the log's lines are made. */
+static void ahead_rest(void)
+{
+    const u64 now = mg_time_monotonic_ns();
+    sq_node *n;
+    mg_lock_acquire(&g_nodes_lock);
+    mg_lock_acquire(&g_ahead_lock);
+    for (n = g_nodes; n; n = n->next) {
+        if (n->ahead.since && now - n->ahead.since > AHEAD_KEPT_NS) ahead_drop(&n->ahead, 0, (u64)1 << 62), n->ahead.since = 0;
+        if (n->log_ahead.since && now - n->log_ahead.since > AHEAD_KEPT_NS) ahead_drop(&n->log_ahead, 0, (u64)1 << 62), n->log_ahead.since = 0;
+    }
+    mg_lock_release(&g_ahead_lock);
+    mg_lock_release(&g_nodes_lock);
+}
+
+/* What the file has at `offset`, counted and timed. */
+static i64 read_file(sq_file *s, void *buf, size_t amount, u64 offset)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const i64 got = mg_file_pread(s->f, buf, amount, offset, NULL);
+    mg_atomic_add(&g_costs[s->whose].reads, 1);
+    cost_add(&g_costs[s->whose].read_us, (i64)((mg_time_monotonic_ns() - began) / 1000u));
+    return got;
+}
+
+/* A page out of what is there of the file already, or (`more`) read with what lies about it. False: it is to be read by itself. */
+static bool read_ahead(sq_file *s, sq_ahead *a, void *buf, u32 amount, u64 offset, bool more)
+{
+    mg_stat st;
+    u8 *data;
+    u64 at = 0;
+    u32 written, size;
+    int i;
+    if (!s->id_known) {
+        u64 id[2];
+        if (!mg_file_stat(s->f, &st)) return false;
+        /* (Windows says which file it is only where that is asked by itself. With nothing to tell one from another of the same name, what came of the one was given for the other.) */
+        s->id = st.id ? st.id : mg_file_id(s->f, id) ? (id[0] ^ id[1] * 0x9E3779B97F4A7C15ull) | 1u : 0;
+        s->id_known = true;
+    }
+    if (!s->id) return false;
+    mg_lock_acquire(&g_ahead_lock);
+    for (i = 0; i < AHEAD_PIECES; i++) {
+        if (!a->p[i].data || a->p[i].file != s->id || offset < a->p[i].at || offset + amount > a->p[i].at + a->p[i].size) continue;
+        memcpy(buf, a->p[i].data + (offset - a->p[i].at), amount);
+        a->taken++;
+        mg_lock_release(&g_ahead_lock);
+        mg_atomic_add(&g_costs[s->whose].ahead, 1);
+        return true;
+    }
+    if (!a->off && a->pieces >= AHEAD_TRIED && a->taken < 2 * a->pieces) {
+        a->off = true;
+        ahead_drop(a, 0, (u64)1 << 62);
+    }
+    if (a->off || a->loading || !more) {
+        mg_lock_release(&g_ahead_lock);
+        return false;
+    }
+    a->loading = true;
+    written = a->written;
+    mg_lock_release(&g_ahead_lock);
+
+    data = NULL;
+    if (mg_file_stat(s->f, &st) && (!st.id || st.id == s->id) && st.size >= offset + amount) {
+        if (st.size <= AHEAD_WHOLE) size = (u32)st.size;
+        else {
+            const u32 run = offset / AHEAD_PIECE * AHEAD_PIECE == a->end && a->end ? a->run + 1 : 0, most = (u32)AHEAD_PIECE << (run > 2 ? 2 : run);
+            at = offset / AHEAD_PIECE * AHEAD_PIECE;
+            size = (u32)(st.size - at < most ? st.size - at : most);
+            a->run = run;              /* (these two are the one's that is loading) */
+            a->end = at + size;
+        }
+        if (offset + amount <= at + size && size > amount) data = (u8 *)malloc(size);
+        if (data && read_file(s, data, size, at) != (i64)size) free(data), data = NULL;
+    }
+    if (data) memcpy(buf, data + (offset - at), amount);
+
+    mg_lock_acquire(&g_ahead_lock);
+    a->loading = false;
+    if (!data) {
+        mg_lock_release(&g_ahead_lock);
+        return false;
+    }
+    if (a->pieces >= 64) a->pieces /= 2, a->taken /= 2;     /* (what they were good for lately) */
+    a->pieces++;
+    if (a->written == written) {
+        for (i = 0; i < AHEAD_PIECES; i++)                    /* (a shorter one of the same, from before the file grew) */
+            if (a->p[i].data && a->p[i].at >= at && a->p[i].at + a->p[i].size <= at + size) free(a->p[i].data), a->p[i].data = NULL;
+        for (i = 0; i < AHEAD_PIECES && a->p[i].data; i++) { }
+        if (i == AHEAD_PIECES) {
+            i = a->next;
+            a->next = (a->next + 1) % AHEAD_PIECES;
+            free(a->p[i].data);
+        }
+        a->p[i].data = data;
+        a->p[i].at = at;
+        a->p[i].file = s->id;
+        a->p[i].size = size;
+        a->since = mg_time_monotonic_ns();
+        data = NULL;
+    }
+    mg_lock_release(&g_ahead_lock);
+    free(data);
+    return true;
+}
 
 void mg_sqlite_costs(mg_sqlite_cost out[MG_SQLITE_KINDS])
 {
     int k;
+    ahead_rest();
     for (k = 0; k < MG_SQLITE_KINDS; k++) {
         out[k].reads = (u32)g_costs[k].reads;
         out[k].writes = (u32)g_costs[k].writes;
         out[k].syncs = (u32)g_costs[k].syncs;
+        out[k].ahead = (u32)g_costs[k].ahead;
         out[k].sync_us = (u64)mg_atomic_cas64(&g_costs[k].us, 0, 0);
+        out[k].read_us = (u64)mg_atomic_cas64(&g_costs[k].read_us, 0, 0);
     }
 }
 
@@ -287,8 +560,17 @@ static int sq_close(sqlite3_file *file)
     if (s->f) mg_file_close(s->f);
     if (s->delete_on_close && s->path) mg_path_remove(s->path, NULL);
     if (s->node) node_put(s->node);
-    if (s->journal_of) node_put(s->journal_of);
-    s->journal_of = NULL;
+    if (s->journal_of) {
+        mg_lock_acquire(&g_nodes_lock);
+        s->journal_of->journals--;
+        mg_lock_release(&g_nodes_lock);
+        node_put(s->journal_of);
+    }
+    if (s->log_of) node_put(s->log_of);
+    if (s->ahead) ahead_free(s->ahead);
+    free(s->ahead);
+    s->ahead = NULL;
+    s->journal_of = s->log_of = NULL;
     free(s->path);
     s->f = NULL;
     s->node = NULL;
@@ -311,8 +593,19 @@ static int sq_read(sqlite3_file *file, void *buf, int amount, sqlite3_int64 offs
     }
     /* (An empty journal: SQLite looks whether its first byte is there before each read of the database.) */
     if (!s->journal_of || !s->journal_of->no_journal) {
-        mg_atomic_add(&g_costs[s->whose].reads, 1);
-        got = mg_file_pread(s->f, buf, (size_t)amount, (u64)offset, NULL);
+        /* (A page, or a file's own first bytes, by which it is known.) */
+        const bool more = amount >= AHEAD_FEWEST || (offset == 0 && amount >= 32);
+        sq_ahead *a = ahead_on() ? ahead_of(s, more) : NULL;
+        if (a && read_ahead(s, a, buf, (u32)amount, (u64)offset, more)) {
+            if (counter) {
+                mg_lock_acquire(&g_nodes_lock);
+                memcpy(s->node->counter, buf, 16);
+                s->node->counted = true;
+                mg_lock_release(&g_nodes_lock);
+            }
+            return SQLITE_OK;
+        }
+        got = read_file(s, buf, (size_t)amount, (u64)offset);
     }
     if (got < 0) return SQLITE_IOERR_READ;
     if (got == amount) {
@@ -349,6 +642,7 @@ static int sq_write(sqlite3_file *file, const void *buf, int amount, sqlite3_int
     while (amount > 0) {
         int err = 0;
         i64 put = mg_file_pwrite(s->f, p, (size_t)amount, (u64)offset, &err);
+        ahead_written(s, (u64)offset, (u64)amount);
         if (put <= 0) return err == MG_E_NOSPC ? SQLITE_FULL : SQLITE_IOERR_WRITE;
         p += put;
         offset += put;
@@ -361,7 +655,9 @@ static int sq_write(sqlite3_file *file, const void *buf, int amount, sqlite3_int
 static int sq_truncate(sqlite3_file *file, sqlite3_int64 size)
 {
     sq_file *s = (sq_file *)file;
-    if (!mg_file_truncate(s->f, (u64)size, NULL)) return SQLITE_IOERR_TRUNCATE;
+    const bool cut = mg_file_truncate(s->f, (u64)size, NULL);
+    ahead_written(s, 0, (u64)1 << 62);
+    if (!cut) return SQLITE_IOERR_TRUNCATE;
     if (s->journal_of && size == 0) s->journal_of->no_journal = true;
     if (size < 40) uncounted(s);
     return SQLITE_OK;
@@ -373,10 +669,9 @@ static int sq_sync(sqlite3_file *file, int flags)
     const u64 began = mg_time_monotonic_ns();
     const bool right = mg_file_sync(s->f);
     const i64 us = (i64)((mg_time_monotonic_ns() - began) / 1000u);
-    i64 was;
     (void)flags;
     mg_atomic_add(&g_costs[s->whose].syncs, 1);
-    do was = mg_atomic_cas64(&g_costs[s->whose].us, 0, 0); while (mg_atomic_cas64(&g_costs[s->whose].us, was, was + us) != was);
+    cost_add(&g_costs[s->whose].us, us);
     return right ? SQLITE_OK : SQLITE_IOERR_FSYNC;
 }
 
@@ -535,6 +830,8 @@ static int sq_unlock(sqlite3_file *file, int level)
         s->held = level;
         return SQLITE_OK;
     }
+    /* (What was read ahead under the lock goes with it: another app may write from here on.) */
+    if (level == SQLITE_LOCK_NONE && s->ahead) ahead_written(s, 0, (u64)1 << 62);
     mg_lock_acquire(&g_nodes_lock);
     /* (What is held is read under the lock: the settling may have taken a PENDING away from another thread meanwhile.) */
     held = s->held;
@@ -580,7 +877,12 @@ static int sq_check_reserved(sqlite3_file *file, int *out)
 static int sq_control(sqlite3_file *file, int op, void *arg) { (void)file; (void)op; (void)arg; return SQLITE_NOTFOUND; }
 static int sq_sector(sqlite3_file *file) { (void)file; return 4096; }
 /* A write leaves what lies beside it in its sector as it was, whatever happens in the middle of it: what SQLite's own Unix and Windows layers say. */
-static int sq_characteristics(sqlite3_file *file) { (void)file; return SQLITE_IOCAP_POWERSAFE_OVERWRITE; }
+static int sq_characteristics(sqlite3_file *file)
+{
+    const sq_file *s = (const sq_file *)file;
+    /* (And that an open journal of an own database is removed by nobody: "Journals that stay".) */
+    return SQLITE_IOCAP_POWERSAFE_OVERWRITE | (((s->node && s->node->own) || s->journal_of) && mg_sqlite_journals_stay() ? SQLITE_IOCAP_UNDELETABLE_WHEN_OPEN : 0);
+}
 
 /* ------------------------------------------- the write-ahead log's shared memory */
 
@@ -944,7 +1246,12 @@ static int vfs_open(sqlite3_vfs *vfs, const char *name, sqlite3_file *file, int 
         if (flags & SQLITE_OPEN_MAIN_JOURNAL) {
             mg_lock_acquire(&g_nodes_lock);
             s->journal_of = node_beside(name, "-journal");
-            if (s->journal_of) s->journal_of->refs++;
+            if (s->journal_of) s->journal_of->refs++, s->journal_of->journals++;
+            mg_lock_release(&g_nodes_lock);
+        } else {
+            mg_lock_acquire(&g_nodes_lock);
+            s->log_of = node_beside(name, "-wal");
+            if (s->log_of) s->log_of->refs++;
             mg_lock_release(&g_nodes_lock);
         }
     }
@@ -952,10 +1259,30 @@ static int vfs_open(sqlite3_vfs *vfs, const char *name, sqlite3_file *file, int 
     return SQLITE_OK;
 }
 
+/* A journal that another connection of this process has open, to be removed: cut to nothing ("Journals that stay"). False: nobody has, or it could not be. */
+static bool journal_cut(const char *name)
+{
+    const sq_node *n;
+    mg_file *f;
+    bool open, cut;
+    mg_lock_acquire(&g_nodes_lock);
+    n = node_beside(name, "-journal");
+    open = n && n->journals > 0;
+    mg_lock_release(&g_nodes_lock);
+    if (!open || !(f = mg_file_open(name, MG_O_READ | MG_O_WRITE, NULL))) return false;
+    cut = mg_file_truncate(f, 0, NULL);
+    mg_file_close(f);
+    return cut;
+}
+
 static int vfs_delete(sqlite3_vfs *vfs, const char *name, int sync_dir)
 {
     int err = 0;
     (void)vfs; (void)sync_dir;
+    if (journal_cut(name)) {
+        beside_is(name, true);
+        return SQLITE_OK;
+    }
     if (mg_path_remove(name, &err)) {
         beside_is(name, true);
         return SQLITE_OK;
@@ -968,8 +1295,10 @@ static int vfs_access(sqlite3_vfs *vfs, const char *name, int flags, int *out)
 {
     mg_stat st;
     const sq_node *n;
+    const size_t len = strlen(name);
+    const bool journal = len > 8 && !strcmp(name + len - 8, "-journal");
     bool gone = false;
-    (void)vfs; (void)flags;
+    (void)vfs;
     /* (Before each read of a database: is there a journal, is there a log?) */
     mg_lock_acquire(&g_nodes_lock);
     if ((n = node_beside(name, "-journal")) != NULL) gone = n->no_journal;
@@ -979,7 +1308,7 @@ static int vfs_access(sqlite3_vfs *vfs, const char *name, int flags, int *out)
         *out = 0;
         return SQLITE_OK;
     }
-    *out = mg_path_stat(name, &st, NULL) && !st.is_dir;
+    *out = mg_path_stat(name, &st, NULL) && !st.is_dir && (!journal || flags != SQLITE_ACCESS_EXISTS || st.size > 0);
     if (n && !*out) beside_is(name, true);
     return SQLITE_OK;
 }
@@ -1130,6 +1459,7 @@ bool mg_sqlite_start(void)
     if (!state) {
         /* The mutexes must be named before SQLite makes its first one. */
         int rc = sqlite3_config(SQLITE_CONFIG_MUTEX, &k_mutexes);
+        if (rc == SQLITE_OK) rc = sqlite3_config(SQLITE_CONFIG_MALLOC, &k_memory);
         if (rc == SQLITE_OK) rc = sqlite3_config(SQLITE_CONFIG_LOG, sqlite_said, NULL);
         /* (Android's limit: four times the largest cursor window.) */
         sqlite3_soft_heap_limit64(8 << 20);

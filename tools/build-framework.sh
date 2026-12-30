@@ -48,6 +48,7 @@
 #   MEGLER_ANDROID_SDK  an Android SDK with build-tools 29.0.3 and
 #                          platforms/android-29 (the user's Documents folder)
 #   MEGLER_INTEGRITY_TOOLS  1: the integrity tools in the framework; unset (or 0): not
+#   MEGLER_TEST_TOOLS       1: megler.Monkey in the framework, for the tests; unset (or 0): not
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FW="$ROOT/core/framework"
@@ -73,23 +74,26 @@ if [ "$INTEGRITY" = 0 ]; then
   for f in megler/IntegrityProfile.java megler/KeyboxAttestation.java; do LEAVE_OUT+=(--leave-out "$f"); done
   INTEGRITY_SAID="without the integrity tools (MEGLER_INTEGRITY_TOOLS=1 has them)"
 fi
+# megler.Monkey, which tries an app's buttons for the tests (the flag monkey): MEGLER_TEST_TOOLS=1 has it, a package never.
+TEST_TOOLS=${MEGLER_TEST_TOOLS:-0}
+[ "$TEST_TOOLS" = 1 ] || LEAVE_OUT+=(--leave-out megler/Monkey.java)
 [ -x "$JDK/bin/javac" ] || [ -f "$JDK/bin/javac.exe" ] || { echo "no javac in $JDK (MEGLER_JDK)" >&2; exit 1; }
 [ -f "$D8" ] && [ -f "$LIB" ] || { echo "no build-tools/$BUILD_TOOLS/lib/d8.jar or platforms/$PLATFORM/android.jar in $SDK (MEGLER_ANDROID_SDK)" >&2; exit 1; }
 
-if [ "$FORCE" = 0 ] && [ -f "$DEX" ] && [ "$(cat "$OUT/integrity-tools" 2> /dev/null)" = "$INTEGRITY" ] \
+if [ "$FORCE" = 0 ] && [ -f "$DEX" ] && [ "$(cat "$OUT/integrity-tools" 2> /dev/null)" = "$INTEGRITY" ] && [ "$(cat "$OUT/test-tools" 2> /dev/null || echo 0)" = "$TEST_TOOLS" ] \
    && [ -z "$(find "$FW/src" "$FW/gen-src" "$FW/stubs" "$OVERLAY" "$0" "$ROOT/tools/framework-sources.py" -newer "$DEX" -type f -print -quit)" ]; then
-  echo "build/framework/megler-framework.dex is newer than its sources ($(( $(stat -c%s "$DEX") / 1024 )) KB), $INTEGRITY_SAID"
+  echo "build/framework/megler-framework.dex is newer than its sources ($(( $(wc -c < "$DEX" | tr -d " ") / 1024 )) KB), $INTEGRITY_SAID"
   exit 0
 fi
 
 mkdir -p "$OUT"
 # (Until this build has made its DEX files, none here says which way it was built.)
-rm -f "$OUT/integrity-tools"
+rm -f "$OUT/integrity-tools" "$OUT/test-tools"
 rm -rf "$OUT/stubs" "$OUT/classes" "$OUT/dex"
 mkdir -p "$OUT/stubs" "$OUT/classes" "$OUT/dex"
 # javac is a Windows program: it is given the lists as files, with drive letters and forward slashes.
 win() { sed -E 's|^/([a-zA-Z])/|\1:/|; s|.*|"&"|'; }
-m() { cygpath -m "$1"; }
+if command -v cygpath >/dev/null 2>&1; then m() { cygpath -m "$1"; }; else m() { printf "%s" "$1"; }; fi
 
 python "$ROOT/tools/framework-sources.py" "$(m "$FW")" "$(m "$OVERLAY")" "$(m "$OUT")" ${LEAVE_OUT[@]+"${LEAVE_OUT[@]}"}
 
@@ -126,11 +130,11 @@ rm -rf "$OUT/dex" "$OUT/classes" "$OUT/stubs" "$OUT/classes.jar"
   $(for n in $(seq 2 "$PARTS"); do m "$OUT/megler-framework-classes$n.dex"; done) || { echo "tools/framework-stub-bits.py failed" >&2; exit 1; }
 MORE=""
 if [ "$PARTS" = 2 ]; then
-  MORE=" and a second DEX file of it (megler-framework-classes2.dex, $(( $(stat -c%s "$OUT/megler-framework-classes2.dex") / 1024 )) KB)"
+  MORE=" and a second DEX file of it (megler-framework-classes2.dex, $(( $(wc -c < "$OUT/megler-framework-classes2.dex" | tr -d " ") / 1024 )) KB)"
 elif [ "$PARTS" -gt 2 ]; then
   MORE=" and $((PARTS - 1)) more DEX files of it (megler-framework-classes2.dex to classes$PARTS.dex, $(( $(cat "$OUT"/megler-framework-classes*.dex | wc -c) / 1024 )) KB)"
 fi
-echo "built build/framework/megler-framework.dex ($(( $(stat -c%s "$DEX") / 1024 )) KB)$MORE, $INTEGRITY_SAID"
+echo "built build/framework/megler-framework.dex ($(( $(wc -c < "$DEX" | tr -d " ") / 1024 )) KB)$MORE, $INTEGRITY_SAID"
 # Nothing final that Android leaves open: ART refuses an app's class that overrides it (tools/framework-finals.py).
 DEXDUMP="$SDK/build-tools/${MEGLER_BUILD_TOOLS_VERSION:-29.0.3}/dexdump.exe"; [ -x "$DEXDUMP" ] || DEXDUMP="${DEXDUMP%.exe}"
 SDKJAR="$SDK/platforms/android-35/android.jar"; [ -f "$SDKJAR" ] || SDKJAR="$SDK/platforms/android-29/android.jar"
@@ -146,3 +150,4 @@ if [ -x "$DEXDUMP" ] && [ -f "$SDKJAR" ]; then
       rm -f "$OUT"/megler-framework*.dex; exit 1; }
 fi
 echo "$INTEGRITY" > "$OUT/integrity-tools"
+echo "$TEST_TOOLS" > "$OUT/test-tools"

@@ -13,6 +13,7 @@
 #include "../adb/mg_adbd.h"
 #include "../apk/mg_apk.h"
 #include "../apk/mg_bundle.h"
+#include "../artvm/mg_artvm.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../drivers/mg_driver.h"
@@ -36,6 +37,26 @@ static void budgets_flag(const char *rest, void *user)
     if (sscanf(rest, "%d-%d-%d-%d", &normal, &below, &period, &above) >= 3 && normal >= 0 && below >= 0 && above >= 0 && period > normal && period > below && period > above)
         mg_thread_budgets(normal, below, above, period);
 }
+
+#if defined(__QNXNTO__)
+/* clock-ahead-<hours> (mg_time_ahead): the app sees a clock that many hours ahead, and does what it does once a day; the phone's own is left alone. For a diagnosis. */
+static void clock_flag(const char *rest, void *user)
+{
+    const long hours = strtol(rest, NULL, 10);
+    (void)user;
+    if (hours <= 0 || hours > 24 * 60) return;
+    mg_time_ahead((i64)hours * 3600 * 1000000000);
+    mg_info("run: the app's clock is %ld hours ahead of the phone's (the flag clock-ahead-%ld)", hours, hours);
+}
+
+/* known-folders-at-<n> (mg_path_known_at): a folder of Megler's own is read whole at the nth question about it, 0 and 1 the first. */
+static void known_at_flag(const char *rest, void *user)
+{
+    const long n = strtol(rest, NULL, 10);
+    (void)user;
+    if (n >= 0 && n <= 100000) mg_path_known_at((u32)n);
+}
+#endif
 
 static megler_run_config g_config;
 static char *g_apk_path;
@@ -154,11 +175,17 @@ void mg_run_ended(int status, const char *reason)
     mg_info("run: the app has ended (status %d%s%s)", status, reason ? ", " : "", reason ? reason : "");
     /* (A fault of a thread that runs on as the process ends after a clean exit is then no crash of the app's: mg_core.h.) */
     if (status == 0 && !reason) mg_core_app_ended_cleanly();
+    if (status && reason) mg_apart_faulted();
     /* An app that ended for want of addresses is started again at once, its next run another than this one was: mg_apart.h. */
     if (status && reason && !mg_run_restart_wanted() && mg_apart_starts_again()) mg_run_restart_asked("Google Play services to be in a process of their own");
+    if (!status && mg_proc_slot() <= 0) mg_artvm_ended(false);
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
     /* (Last: a thread that faulted holding a lock this needs stops here, its end told.) */
-    if (status) mg_ld_records_doubted();
+    /* (Nor a copy of the process: one TikTok Lite made ended so on the BlackBerry Leap, out of the first's sight, and the next start looked through the WebView's library anew, 12 s.) */
+    if (status && mg_proc_slot() <= 0) {
+        mg_ld_records_doubted();
+        mg_artvm_ended(true);
+    }
 }
 
 /* ------------------------------------------------------ the battery (mg_run.h) */
@@ -192,7 +219,7 @@ void mg_battery_set(const mg_battery *now)
     }
     is = g_battery_set ? &g_battery : &k_battery_default;
     /* What an app is told of when it changes (mg_run.h). Being set to what it is already is no change, however often. */
-    if (is->level != was.level || is->scale != was.scale || is->status != was.status || is->plugged != was.plugged) mg_atomic_add(&g_battery_changes, 1);
+    if (is->level != was.level || is->scale != was.scale || is->status != was.status || is->plugged != was.plugged || is->charge_uah != was.charge_uah) mg_atomic_add(&g_battery_changes, 1);
     mg_lock_release(&g_battery_lock);
 }
 
@@ -388,9 +415,15 @@ static void MG_HOSTCB probe_pages_line(const char *text, void *user)
     mg_info("pages: %s", text);
 }
 
+/* The app is being brought back on the page it was on (megler.KeptTask), or was a moment ago. */
+static volatile i32 g_comes_back;
+void mg_run_comes_back(bool on) { mg_atomic_xchg(&g_comes_back, on ? 1 : 0); }
+
 static void on_crash(const char *report)
 {
     mg_atomic_xchg(&g_crashing, 1);
+    /* (A fault as it comes back so: started again, from its first page, which is what it did before there was anything to come back to.) */
+    if (mg_atomic_xchg(&g_comes_back, 0)) mg_run_restart_asked("its first page: it failed as it came back on the page it was on");
     mg_run_ended(-1, report);
     /* (The next process waits for this one to be gone; else the thread that faulted stands here and the shell shows what happened.) */
     if (g_restart) mg_host_exit_now(1);
@@ -434,10 +467,22 @@ static int link_refuses(int link, bool has_function)
     return link_writable(link) && has_function ? 0 : MG_E_ACCESS;
 }
 
+/*
+ * One root more than the links: the files the user chose a place for that is in none of them (MEGLER_PICK_SAVE), which the shell opens by the
+ * word it gave (megler_system_host.open_saved): "<word>/<name>", for the app under SAVED_GUEST (megler.Pickers).
+ */
+#define SAVED_ROOT MEGLER_STORAGE_MAX_LINKS
+#define SAVED_GUEST "/storage/megler-saved"
+static megler_system_host g_saved;
+
 static MG_HOSTCB void *storage_open(void *user, int link, const char *path, int flags, int kind, int *err)
 {
     bool changes = kind == MG_FOREIGN_FILE && (flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND));
     (void)user;
+    if (link == SAVED_ROOT) {
+        *err = MG_E_NOENT;
+        return g_saved.open_saved && strchr(path, '/') ? g_saved.open_saved(g_saved.user, path, flags, kind, err) : NULL;
+    }
     *err = changes ? link_refuses(link, true) : link_there(link) ? 0 : MG_E_NOENT;
     return *err ? NULL : g_storage.open(g_storage.user, link, path, flags, kind, err);
 }
@@ -452,6 +497,10 @@ static MG_HOSTCB bool storage_mkdir(void *user, int link, const char *path, int 
 static MG_HOSTCB bool storage_remove(void *user, int link, const char *path, bool dir, int *err)
 {
     (void)user;
+    if (link == SAVED_ROOT) {
+        *err = MG_E_NOENT;
+        return !dir && g_saved.remove_saved && strchr(path, '/') && g_saved.remove_saved(g_saved.user, path, err);
+    }
     *err = link_refuses(link, g_storage.remove != NULL);
     return !*err && g_storage.remove(g_storage.user, link, path, dir, err);
 }
@@ -572,6 +621,12 @@ static bool link_name_ok(const char *name)
     return !is_android;
 }
 
+void mg_run_saved_files(const megler_system_host *system)
+{
+    if (system) g_saved = *system;
+    else memset(&g_saved, 0, sizeof(g_saved));
+}
+
 void mg_run_storage(const char *data_dir, const megler_storage_host *storage)
 {
     static const mg_foreign foreign = { NULL, storage_open, storage_mkdir, storage_remove, storage_rename };
@@ -619,9 +674,14 @@ void mg_run_storage(const char *data_dir, const megler_storage_host *storage)
             links[n].read_only = !g_links[i].writable;
             n++;
         }
-        if (n) mg_foreign_set(&foreign);
     }
+    if (n || g_saved.open_saved) mg_foreign_set(&foreign);
     mg_fs_shared_storage(shared, links, n);
+    if (g_saved.open_saved) {
+        char *saved = mg_sprintf(MG_FOREIGN_PREFIX "%d", SAVED_ROOT);
+        mg_fs_mount(SAVED_GUEST, saved);
+        free(saved);
+    }
     for (i = 0; i < n; i++) mg_info("storage: /sdcard/%s is a folder of the phone's own (link %d%s)", links[i].name, links[i].root, links[i].read_only ? ", to read only" : "");
     free(shared);
 }
@@ -807,16 +867,21 @@ static bool said_in(const char *path, const char *text)
     return is;
 }
 
+/* One of Google's own apps, where a Google account is signed in to: the Play Store, Gmail. */
+static bool googles_own(const char *package) { return package && (!strncmp(package, "com.google.", 11) || !strcmp(package, "com.android.vending")); }
+
 /*
  * Whether Google's own Play services have registered this device already (their check-in's answer, the Android ID, is in their
  * Checkin preferences) and a Google account is signed in: then nothing at an app's start waits for their boot work (mg_java.c,
- * gms_boot_hold). A first sign-in waits for the check-in.
+ * gms_boot_hold). A first sign-in waits for the check-in. It is made in one of Google's own apps, as a rule: any other needs the
+ * registration alone. (Without an account every app had all of that work beside its own first seconds, at each of its starts: TikTok Lite's first
+ * film came 3 s later on a BlackBerry Leap.)
  */
-bool mg_run_services_settled(const char *storage_dir)
+bool mg_run_services_settled(const char *storage_dir, const char *package)
 {
     char *checkin = mg_sprintf("%s/services/data/com.google.android.gms/shared_prefs/Checkin.xml", storage_dir);
     char *accounts = mg_sprintf("%s/services/data/accounts/accounts.json", storage_dir);
-    const bool is = !g_services_microg && said_in(checkin, "android_id") && said_in(accounts, "\"com.google\"");
+    const bool is = !g_services_microg && said_in(checkin, "android_id") && (!googles_own(package) || said_in(accounts, "\"com.google\""));
     free(checkin);
     free(accounts);
     return is;
@@ -857,7 +922,7 @@ bool mg_run_services_boot_due(const char *storage_dir, const char *gms_apk, cons
     last = strtoll(text, &end, 10);
     /* (A clock set back since: due, as one that was never told.) */
     if (last > 0 && end && *end == ' ' && now >= last && note && !strcmp(end + 1, note))
-        due = now - last >= (!strncmp(package, "com.google.", 11) || !strcmp(package, "com.android.vending") ? BOOT_EVERY_S : BOOT_ANY_S);
+        due = now - last >= (googles_own(package) ? BOOT_EVERY_S : BOOT_ANY_S);
     free(said);
     free(note);
     free(path);
@@ -1021,6 +1086,83 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     return true;
 }
 
+/*
+ * An app's private files that came in a ZIP (apk/mg_bundle.c, data_zip_target), put in their place before anything of the app
+ * is open: folder by folder, what is there of the same name written over. SQLite plays back a journal it finds beside a
+ * database, whosever it was, so the ones beside a file that is replaced go first; the ZIP's own come with it.
+ */
+struct put {
+    const char *from, *to;
+    int files, failed;
+};
+
+static MG_HOSTCB void put_makes_room(const char *name, bool is_dir, void *user)
+{
+    static const char *const journals[] = { "-journal", "-wal", "-shm" };
+    const struct put *t = (const struct put *)user;
+    size_t i;
+    for (i = 0; !is_dir && i < MG_COUNT(journals); i++) {
+        char *path = mg_sprintf("%s/%s%s", t->to, name, journals[i]);
+        mg_path_remove(path, NULL);
+        free(path);
+    }
+}
+
+static void put_tree(struct put *t);
+
+static MG_HOSTCB void put_entry(const char *name, bool is_dir, void *user)
+{
+    struct put *t = (struct put *)user;
+    char *from = mg_sprintf("%s/%s", t->from, name), *to = mg_sprintf("%s/%s", t->to, name);
+    if (is_dir) {
+        struct put in;
+        in.from = from;
+        in.to = to;
+        in.files = in.failed = 0;
+        put_tree(&in);
+        t->files += in.files;
+        t->failed += in.failed;
+    } else if (mg_path_rename(from, to, NULL) || (mg_file_copy(from, to) && mg_path_remove(from, NULL))) {
+        t->files++;
+    } else {
+        t->failed++;
+    }
+    free(from);
+    free(to);
+}
+
+static void put_tree(struct put *t)
+{
+    if (!mg_path_mkdirs(t->to)) {
+        t->failed++;
+        return;
+    }
+    mg_path_list(t->from, put_makes_room, t, NULL);
+    mg_path_list(t->from, put_entry, t, NULL);
+    mg_path_rmdir(t->from, NULL);
+}
+
+bool mg_run_put_data_if_there(const char *data_dir, const char *storage_dir, const char *package)
+{
+    char *from = mg_sprintf("%s/" MG_RUN_PUT_DATA "/%s", storage_dir, package), *to;
+    struct put t;
+    mg_stat st;
+    if (!mg_path_stat(from, &st, NULL) || !st.is_dir) {
+        free(from);
+        return false;
+    }
+    to = mg_run_internal_dir(data_dir, storage_dir, package);
+    t.from = from;
+    t.to = to;
+    t.files = t.failed = 0;
+    put_tree(&t);
+    if (t.failed) mg_warn("run: %d of the app's private files that came in a ZIP are in their place in %s, %d could not be put there", t.files, to, t.failed);
+    else mg_info("run: %d of the app's private files that came in a ZIP are in their place, in %s", t.files, to);
+    free(from);
+    free(to);
+    return true;
+}
+
 #if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
 /*
  * The Integrity device profile (megler.IntegrityProfile): opt-in, per app or a global default, chosen in Megler's Settings.
@@ -1118,6 +1260,7 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
     left_behind left;
     mg_run_clear_data_if_asked(data_dir, storage_dir, package);
     mg_run_clear_cache_if_asked(data_dir, storage_dir, package);
+    mg_run_put_data_if_there(data_dir, storage_dir, package);
     mg_run_services_key_store(storage_dir);
     internal = mg_run_internal_dir(data_dir, storage_dir, package);
 #if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
@@ -1224,6 +1367,14 @@ static void stack_cap_flag(const char *rest, void *user)
     if (end != rest && n >= 64 && n <= 1024) *(int *)user = (int)n;
 }
 
+/* The flag many-threads-<N>: from how many threads alive on a new one's stack is made smaller (0: never). */
+static void many_threads_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 0 && n <= 32760) *(int *)user = (int)n;
+}
+
 static void reserve_count_flag(const char *rest, void *user)
 {
     char *end = NULL;
@@ -1275,6 +1426,9 @@ static void files_begin(const megler_run_config *config)
     mg_path_lasting(config->apk_path);
     if (config->splits_dir) mg_path_lasting(config->splits_dir);
     if (mg_flag("no-known-folders")) return;
+#if defined(__QNXNTO__)
+    mg_flags_each("known-folders-at-", known_at_flag, NULL);
+#endif
     if (slash > config->apk_path) {
         /* (ART looks for code beside each APK. Megler puts another app there while this one runs.) */
         char *folder = mg_sprintf("%.*s", (int)(slash - config->apk_path), config->apk_path);
@@ -1367,7 +1521,7 @@ static bool app_read(const megler_run_config *config, mg_apk_info *info)
 static struct {
     mg_lock lock;
     mg_cond over;
-    bool made, waits;
+    bool made, waits, held;            /* held: the app's main thread is waiting now */
 } g_shell_wait = { MG_LOCK_NAMED("the app's wait for its shell") };
 
 void megler_app_waits(bool waits)
@@ -1393,14 +1547,31 @@ u32 mg_run_wait_for_shell(void)
     const u64 began = mg_time_monotonic_ns();
     u64 waited = 0;
     mg_lock_acquire(&g_shell_wait.lock);
+    g_shell_wait.held = g_shell_wait.waits;
     while (g_shell_wait.waits && waited < SHELL_WAIT_NS) {
         mg_cond_wait_ns(&g_shell_wait.over, &g_shell_wait.lock, SHELL_WAIT_NS - waited);
         waited = mg_time_monotonic_ns() - began;
     }
     if (g_shell_wait.waits) mg_warn("run: the shell has not said that the app may go on for a minute: it does");
-    g_shell_wait.waits = false;
+    g_shell_wait.waits = g_shell_wait.held = false;
     mg_lock_release(&g_shell_wait.lock);
     return (u32)(waited / 1000000u);
+}
+
+bool mg_run_waits_for_shell(void)
+{
+    bool held;
+    mg_lock_acquire(&g_shell_wait.lock);
+    held = g_shell_wait.held;
+    mg_lock_release(&g_shell_wait.lock);
+    return held;
+}
+
+/* (On a thread of its own: it waits there for the process's end.) */
+static MG_HOSTCB void nothing_to_compile(void *unused)
+{
+    (void)unused;
+    mg_compile_only_done(MEGLER_COMPILE_NONE, "the app's code is all in its libraries, or its engine's: nothing to compile ahead of time");
 }
 
 bool mg_run_start(const megler_run_config *config)
@@ -1444,6 +1615,7 @@ bool mg_run_start(const megler_run_config *config)
     g_config.apk_path = g_apk_path;
     g_config.gms_apk_path = config->gms_apk_path ? mg_strdup(config->gms_apk_path) : NULL;
     g_config.code_dir = config->code_dir && config->code_dir[0] ? mg_strdup(config->code_dir) : NULL;
+    g_config.package_version = config->package_version && config->package_version[0] ? mg_strdup(config->package_version) : NULL;
     g_config.gms_splits_dir = config->gms_apk_path && config->gms_splits_dir && config->gms_splits_dir[0] ? mg_strdup(config->gms_splits_dir) : NULL;
     g_config.gms_package = config->gms_package && config->gms_package[0] ? mg_strdup(config->gms_package) : NULL;
     /*
@@ -1520,7 +1692,7 @@ bool mg_run_start(const megler_run_config *config)
         char names[3000];      /* (an app may have scores of splits: TikTok Lite 48 has some forty) */
         size_t at = 0;
         names[0] = 0;
-        for (i = 0; i < info.nsplits && at + 4 < sizeof(names); i++) at += (size_t)snprintf(names + at, sizeof(names) - at, "%s%s", i ? ", " : "", info.splits[i]);
+        for (i = 0; i < info.nsplits && at + 4 < sizeof(names); i++) at += mg_put(names + at, sizeof(names) - at, "%s%s", i ? ", " : "", info.splits[i]);
         mg_info("run: the app is in %d APKs, its base and the split%s %s", g_config.split_count + 1, g_config.split_count == 1 ? "" : "s", names);
     }
 
@@ -1532,6 +1704,7 @@ bool mg_run_start(const megler_run_config *config)
     mg_nfc_set_host(&g_config.nfc);
     mg_fs_set_code_dir(config->code_dir);
     /* Each app gets its own Android data directories under ours, and all of them one shared storage. */
+    mg_run_saved_files(&g_config.system);
     mg_run_files(megler_data_dir(), megler_storage_dir(), info.package, &g_config.storage);
     /* What the app takes of the storage, measured by itself for Android's Storage page (run/mg_storage_use.h). */
     mg_storage_use_watch(info.package, config->apk_path);
@@ -1569,6 +1742,11 @@ bool mg_run_start(const megler_run_config *config)
     if (mg_compile_only()) mg_thread_base_here();
     else if (mg_flag("no-thread-budgets")) mg_thread_budgets(0, 0, 0, 0);
     else mg_flags_each("thread-budgets-", budgets_flag, NULL);
+    /* (The flag no-lend-rests: a priority lent has no end, as before.) */
+    if (!mg_compile_only() && !mg_flag("no-lend-rests")) mg_thread_watch_loans();
+#if defined(__QNXNTO__)
+    mg_flags_each("clock-ahead-", clock_flag, NULL);
+#endif
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
     /*
      * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB
@@ -1626,6 +1804,12 @@ bool mg_run_start(const megler_run_config *config)
         if (mg_flag("no-stack-cap")) kb = 0;
         mg_pthread_set_stack_cap((u32)kb);
     }
+    /* And the smaller ones of an app with many threads (stack_of_many): many-threads-<N>, from N alive on (128 in a 32-bit process; 0: never). */
+    {
+        int n = (int)mg_pthread_many();
+        mg_flags_each("many-threads-", many_threads_flag, &n);
+        mg_pthread_set_many((u32)n);
+    }
     /*
      * And ART's threads' stacks committed as they grow (bionic/mg_pthread.c, stack_lazy_kb): stack-commit-kb-<N>, their top N
      * KB committed at first (64 to 1024; 256 on Windows), stack-commit-whole every stack committed whole as before.
@@ -1650,6 +1834,16 @@ bool mg_run_start(const megler_run_config *config)
             mg_host_reserve_want((u32)count, (u32)mb);
             mg_host_reserve_refill();
         }
+    }
+    /*
+     * Started for the app's code to be compiled and nothing of it to be run (megler_compile_ahead_only): only the Java driver's apps have such code. The other drivers
+     * ran the app all the same, a game with no window and out of sight, and every app after it waited for its turn (Hexcellence, HP Elite x3, 0.1.0.1042).
+     */
+    if (mg_compile_only() && g_driver != &mg_driver_java) {
+        mg_thread *const t = mg_thread_start(nothing_to_compile, NULL, 512u * 1024u, "nothing to compile");
+        if (t) mg_thread_detach(t);
+        mg_apk_info_free(&info);
+        return t != NULL;
     }
     if (!g_driver->start(&g_config, &info)) {
         mg_atomic_xchg(&g_active, 0);
@@ -1848,11 +2042,12 @@ bool mg_run_gamepad_axes_now(int device_id, float *axes)
     return known;
 }
 
-int mg_run_back(unsigned quiet_ms, unsigned max_ms)
+int mg_run_back(unsigned quiet_ms, unsigned max_ms, unsigned by_ms, void (*answered)(int verdict, void *user), void *user)
 {
-    if (g_active && g_driver && g_driver->back) return g_driver->back(quiet_ms, max_ms);
+    if (g_active && g_driver && g_driver->back) return g_driver->back(quiet_ms, max_ms, by_ms, answered, user);
     mg_run_key(4, true);
     mg_run_key(4, false);
+    if (answered) answered(MEGLER_BACK_TAKEN, user);
     return MEGLER_BACK_TAKEN;
 }
 
@@ -1874,7 +2069,7 @@ void mg_run_set_paused(bool paused)
     /* Android hands an app in the background no sensor events: the phone's are stopped meanwhile. */
     mg_sensors_set_paused(paused);
     mg_atomic_xchg(&g_paused, paused ? 1 : 0);
-    if (paused) mg_storage_use_paused();
+    mg_storage_use_paused(paused);
     mg_run_timer_check();
     if (g_active && g_driver && g_driver->set_paused) g_driver->set_paused(paused);
 }

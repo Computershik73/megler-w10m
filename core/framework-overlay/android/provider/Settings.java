@@ -6,7 +6,10 @@
 // setup is done: Play Store ran no install without it (its DeviceProvisionedConstraint: "Waiting for download"). And in
 // the phone's own settings -- USB debugging and Developer options, airplane mode, the screen's timeout, auto-rotate, the
 // clock's settings, text-to-speech output and the like -- which are one for every app's process (kept in the store all of Megler's packages share,
-// written by Android's own Settings alone; "the phone's own settings" below says why). The rest is the original's,
+// written by Android's own Settings alone; "the phone's own settings" below says why). And the hidden members with a user
+// are the ones without (they answered 0, null and false, to Android's own Settings and to Google's libraries, which ask
+// that way), a value of null is none (it was the word "null"), NameValueTable's own two do as Android's, a table is read
+// whole (meglerAll, megler.SettingsProvider), and an app's own change is told to its observers. The rest is the original's,
 // unchanged.
 //
 // Why. ANDROID_ID has been Secure's since Android 1.5, and System.ANDROID_ID is kept, deprecated, as the same name; an
@@ -301,10 +304,10 @@ public final class Settings {
     public static boolean checkAndNoteWriteSettingsOperation(android.content.Context p0, int p1, java.lang.String p2, java.lang.String p3, boolean p4) { return false; }
     public static boolean checkAndNoteWriteSettingsOperation(android.content.Context p0, int p1, java.lang.String p2, boolean p3) { return false; }
     public static java.lang.String getPackageNameForUid(android.content.Context p0, int p1) { return null; }
-    public static boolean isCallingPackageAllowedToDrawOverlays(android.content.Context p0, int p1, java.lang.String p2, boolean p3) { return false; }
+    public static boolean isCallingPackageAllowedToDrawOverlays(android.content.Context p0, int p1, java.lang.String p2, boolean p3) { return megler.SpecialAccess.OVERLAYS.allowed(p2, p3); }
     public static boolean isCallingPackageAllowedToPerformAppOpsProtectedOperation(android.content.Context p0, int p1, java.lang.String p2, java.lang.String p3, boolean p4, int p5, java.lang.String[] p6, boolean p7) { return false; }
     public static boolean isCallingPackageAllowedToPerformAppOpsProtectedOperation(android.content.Context p0, int p1, java.lang.String p2, boolean p3, int p4, java.lang.String[] p5, boolean p6) { return false; }
-    public static boolean isCallingPackageAllowedToWriteSettings(android.content.Context p0, int p1, java.lang.String p2, boolean p3) { return false; }
+    public static boolean isCallingPackageAllowedToWriteSettings(android.content.Context p0, int p1, java.lang.String p2, boolean p3) { return megler.SpecialAccess.SETTINGS.allowed(p2, p3); }
     public static boolean isInSystemServer() { return false; }
     public static void setInSystemServer() {}
     public static final class Bookmarks implements android.provider.BaseColumns {
@@ -630,7 +633,9 @@ public final class Settings {
         public static final java.lang.String INSTALL_CARRIER_APP_NOTIFICATION_SLEEP_MILLIS = "install_carrier_app_notification_sleep_millis";
         public static final java.lang.String INSTALL_NON_MARKET_APPS = "install_non_market_apps";
         public static final java.lang.String INSTANT_APP_DEXOPT_ENABLED = "instant_app_dexopt_enabled";
-        public static java.util.Set INSTANT_APP_SETTINGS;
+        public static final java.lang.String[] TRANSIENT_SETTINGS = { CLOCKWORK_HOME_READY, };
+        public static final java.lang.String[] LEGACY_RESTORE_SETTINGS = { };
+        public static final java.util.Set INSTANT_APP_SETTINGS = new android.util.ArraySet<>();
         public static final java.lang.String INTEGRITY_CHECK_INCLUDES_RULE_PROVIDER = "verify_integrity_for_rule_provider";
         public static final java.lang.String INTENT_FIREWALL_UPDATE_CONTENT_URL = "intent_firewall_content_url";
         public static final java.lang.String INTENT_FIREWALL_UPDATE_METADATA_URL = "intent_firewall_metadata_url";
@@ -639,7 +644,6 @@ public final class Settings {
         public static final java.lang.String KEY_CHORD_POWER_VOLUME_UP = "key_chord_power_volume_up";
         public static final java.lang.String LANG_ID_UPDATE_CONTENT_URL = "lang_id_content_url";
         public static final java.lang.String LANG_ID_UPDATE_METADATA_URL = "lang_id_metadata_url";
-        public static java.lang.String[] LEGACY_RESTORE_SETTINGS;
         public static final java.lang.String LID_BEHAVIOR = "lid_behavior";
         public static final java.lang.String LOCATION_BACKGROUND_THROTTLE_INTERVAL_MS = "location_background_throttle_interval_ms";
         public static final java.lang.String LOCATION_BACKGROUND_THROTTLE_PACKAGE_WHITELIST = "location_background_throttle_package_whitelist";
@@ -859,7 +863,6 @@ public final class Settings {
         public static final java.lang.String TIME_REMAINING_ESTIMATE_BASED_ON_USAGE = "time_remaining_estimate_based_on_usage";
         public static final java.lang.String TIME_REMAINING_ESTIMATE_MILLIS = "time_remaining_estimate_millis";
         public static final java.lang.String TIME_ZONE_NOTIFICATIONS = "time_zone_notifications";
-        public static java.lang.String[] TRANSIENT_SETTINGS;
         public static final java.lang.String TRANSITION_ANIMATION_SCALE = "transition_animation_scale";
         public static final java.lang.String TRUSTED_SOUND = "trusted_sound";
         public static final java.lang.String TZINFO_UPDATE_CONTENT_URL = "tzinfo_content_url";
@@ -967,17 +970,17 @@ public final class Settings {
         public static void getMovedToSystemSettings(java.util.Set p0) {}
         public static void getPublicSettings(java.util.Set p0, java.util.Set p1, android.util.ArrayMap p2) {}
         public static java.lang.String getString(android.content.ContentResolver p0, java.lang.String p1) { return meglerGet("global", p1); }
-        public static java.lang.String getStringForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return null; }
+        public static java.lang.String getStringForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return getString(p0, p1); }
         public static android.net.Uri getUriFor(java.lang.String p0) { return android.net.Uri.parse("content://settings/" + "global" + "/" + p0); }
         public static boolean isValidZenMode(int p0) { return false; }
         public static boolean putFloat(android.content.ContentResolver p0, java.lang.String p1, float p2) { return meglerPut("global", p1, String.valueOf(p2)); }
         public static boolean putInt(android.content.ContentResolver p0, java.lang.String p1, int p2) { return meglerPut("global", p1, String.valueOf(p2)); }
         public static boolean putLong(android.content.ContentResolver p0, java.lang.String p1, long p2) { return meglerPut("global", p1, String.valueOf(p2)); }
-        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2) { return meglerPut("global", p1, String.valueOf(p2)); }
-        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, boolean p4) { return false; }
-        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, boolean p4, boolean p5) { return false; }
-        public static boolean putStringForUser(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, int p3) { return false; }
-        public static boolean putStringForUser(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, boolean p4, int p5, boolean p6) { return false; }
+        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2) { return meglerPut("global", p1, p2); }
+        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, boolean p4) { return putString(p0, p1, p2); }
+        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, boolean p4, boolean p5) { return putString(p0, p1, p2); }
+        public static boolean putStringForUser(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, int p3) { return putString(p0, p1, p2); }
+        public static boolean putStringForUser(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, boolean p4, int p5, boolean p6) { return putString(p0, p1, p2); }
         public static void resetToDefaults(android.content.ContentResolver p0, java.lang.String p1) {}
         public static void resetToDefaultsAsUser(android.content.ContentResolver p0, java.lang.String p1, int p2, int p3) {}
         public static java.lang.String zenModeToString(int p0) { return null; }
@@ -1171,8 +1174,20 @@ public final class Settings {
         public static final java.lang.String NAME = "name";
         public static final java.lang.String VALUE = "value";
         public NameValueTable() {}
-        public static android.net.Uri getUriFor(android.net.Uri p0, java.lang.String p1) { return null; }
-        protected static boolean putString(android.content.ContentResolver p0, android.net.Uri p1, java.lang.String p2, java.lang.String p3) { return false; }
+        public static android.net.Uri getUriFor(android.net.Uri p0, java.lang.String p1) { return android.net.Uri.withAppendedPath(p0, p1); }
+        protected static boolean putString(android.content.ContentResolver p0, android.net.Uri p1, java.lang.String p2, java.lang.String p3) {
+            // (Android's: put in by the provider; the database would take care of a duplicate.)
+            try {
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(NAME, p2);
+                values.put(VALUE, p3);
+                p0.insert(p1, values);
+                return true;
+            } catch (android.database.SQLException e) {
+                android.util.Log.w("Settings", "Can't set key " + p2 + " in " + p1, e);
+                return false;
+            }
+        }
     }
     public static final class Panel {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
@@ -1529,7 +1544,8 @@ public final class Settings {
         public static final java.lang.String INPUT_METHOD_SELECTOR_VISIBILITY = "input_method_selector_visibility";
         public static final java.lang.String INSTALL_NON_MARKET_APPS = "install_non_market_apps";
         public static final java.lang.String INSTANT_APPS_ENABLED = "instant_apps_enabled";
-        public static java.util.Set INSTANT_APP_SETTINGS;
+        public static final java.lang.String[] LEGACY_RESTORE_SETTINGS = { ENABLED_NOTIFICATION_LISTENERS, ENABLED_NOTIFICATION_ASSISTANT, ENABLED_NOTIFICATION_POLICY_ACCESS_PACKAGES };
+        public static final java.util.Set INSTANT_APP_SETTINGS = new android.util.ArraySet<>();
         public static final java.lang.String IN_CALL_NOTIFICATION_ENABLED = "in_call_notification_enabled";
         public static final java.lang.String KEYGUARD_SLICE_URI = "keyguard_slice_uri";
         public static final java.lang.String KEY_REPEAT_DELAY_MS = "key_repeat_delay";
@@ -1538,7 +1554,6 @@ public final class Settings {
         public static final java.lang.String KNOWN_TRUST_AGENTS_INITIALIZED = "known_trust_agents_initialized";
         public static final java.lang.String LAST_SETUP_SHOWN = "last_setup_shown";
         public static final java.lang.String LAUNCHER_TASKBAR_EDUCATION_SHOWING = "launcher_taskbar_education_showing";
-        public static java.lang.String[] LEGACY_RESTORE_SETTINGS;
         public static final java.lang.String LOCATION_ACCESS_CHECK_DELAY_MILLIS = "location_access_check_delay_millis";
         public static final java.lang.String LOCATION_ACCESS_CHECK_INTERVAL_MILLIS = "location_access_check_interval_millis";
         public static final java.lang.String LOCATION_CHANGER = "location_changer";
@@ -1831,34 +1846,34 @@ public final class Settings {
         public static void getCloneToManagedProfileSettings(java.util.Set p0) {}
         public static float getFloat(android.content.ContentResolver p0, java.lang.String p1) throws android.provider.Settings.SettingNotFoundException { String v = meglerGet("secure", p1); if (v == null) throw new SettingNotFoundException(p1); try { return Float.parseFloat(v); } catch (NumberFormatException e) { throw new SettingNotFoundException(p1); } }
         public static float getFloat(android.content.ContentResolver p0, java.lang.String p1, float p2) { String v = meglerGet("secure", p1); try { return v == null ? p2 : Float.parseFloat(v); } catch (NumberFormatException e) { return p2; } }
-        public static float getFloatForUser(android.content.ContentResolver p0, java.lang.String p1, float p2, int p3) { return 0f; }
-        public static float getFloatForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return 0f; }
+        public static float getFloatForUser(android.content.ContentResolver p0, java.lang.String p1, float p2, int p3) { return getFloat(p0, p1, p2); }
+        public static float getFloatForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) throws android.provider.Settings.SettingNotFoundException { return getFloat(p0, p1); }
         public static int getInt(android.content.ContentResolver p0, java.lang.String p1) throws android.provider.Settings.SettingNotFoundException { String v = meglerGet("secure", p1); if (v == null) throw new SettingNotFoundException(p1); try { return Integer.parseInt(v); } catch (NumberFormatException e) { throw new SettingNotFoundException(p1); } }
         public static int getInt(android.content.ContentResolver p0, java.lang.String p1, int p2) { String v = meglerGet("secure", p1); try { return v == null ? p2 : Integer.parseInt(v); } catch (NumberFormatException e) { return p2; } }
-        public static int getIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return 0; }
-        public static int getIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2, int p3) { return 0; }
+        public static int getIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) throws android.provider.Settings.SettingNotFoundException { return getInt(p0, p1); }
+        public static int getIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2, int p3) { return getInt(p0, p1, p2); }
         public static long getLong(android.content.ContentResolver p0, java.lang.String p1) throws android.provider.Settings.SettingNotFoundException { String v = meglerGet("secure", p1); if (v == null) throw new SettingNotFoundException(p1); try { return Long.parseLong(v); } catch (NumberFormatException e) { throw new SettingNotFoundException(p1); } }
         public static long getLong(android.content.ContentResolver p0, java.lang.String p1, long p2) { String v = meglerGet("secure", p1); try { return v == null ? p2 : Long.parseLong(v); } catch (NumberFormatException e) { return p2; } }
-        public static long getLongForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return 0L; }
-        public static long getLongForUser(android.content.ContentResolver p0, java.lang.String p1, long p2, int p3) { return 0L; }
+        public static long getLongForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) throws android.provider.Settings.SettingNotFoundException { return getLong(p0, p1); }
+        public static long getLongForUser(android.content.ContentResolver p0, java.lang.String p1, long p2, int p3) { return getLong(p0, p1, p2); }
         public static void getMovedToGlobalSettings(java.util.Set p0) {}
         public static void getMovedToSystemSettings(java.util.Set p0) {}
         public static void getPublicSettings(java.util.Set p0, java.util.Set p1, android.util.ArrayMap p2) {}
         public static java.lang.String getString(android.content.ContentResolver p0, java.lang.String p1) { return meglerGet("secure", p1); }
-        public static java.lang.String getStringForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return null; }
+        public static java.lang.String getStringForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return getString(p0, p1); }
         public static android.net.Uri getUriFor(java.lang.String p0) { return android.net.Uri.parse("content://settings/" + "secure" + "/" + p0); }
         public static boolean isLocationProviderEnabled(android.content.ContentResolver p0, java.lang.String p1) { return false; }
         public static boolean putFloat(android.content.ContentResolver p0, java.lang.String p1, float p2) { return meglerPut("secure", p1, String.valueOf(p2)); }
-        public static boolean putFloatForUser(android.content.ContentResolver p0, java.lang.String p1, float p2, int p3) { return false; }
+        public static boolean putFloatForUser(android.content.ContentResolver p0, java.lang.String p1, float p2, int p3) { return putFloat(p0, p1, p2); }
         public static boolean putInt(android.content.ContentResolver p0, java.lang.String p1, int p2) { return meglerPut("secure", p1, String.valueOf(p2)); }
-        public static boolean putIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2, int p3) { return false; }
+        public static boolean putIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2, int p3) { return putInt(p0, p1, p2); }
         public static boolean putLong(android.content.ContentResolver p0, java.lang.String p1, long p2) { return meglerPut("secure", p1, String.valueOf(p2)); }
-        public static boolean putLongForUser(android.content.ContentResolver p0, java.lang.String p1, long p2, int p3) { return false; }
-        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2) { return meglerPut("secure", p1, String.valueOf(p2)); }
-        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, boolean p4) { return false; }
-        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, boolean p3) { return false; }
-        public static boolean putStringForUser(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, int p3) { return false; }
-        public static boolean putStringForUser(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, boolean p4, int p5, boolean p6) { return false; }
+        public static boolean putLongForUser(android.content.ContentResolver p0, java.lang.String p1, long p2, int p3) { return putLong(p0, p1, p2); }
+        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2) { return meglerPut("secure", p1, p2); }
+        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, boolean p4) { return putString(p0, p1, p2); }
+        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, boolean p3) { return putString(p0, p1, p2); }
+        public static boolean putStringForUser(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, int p3) { return putString(p0, p1, p2); }
+        public static boolean putStringForUser(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, boolean p4, int p5, boolean p6) { return putString(p0, p1, p2); }
         public static void resetToDefaults(android.content.ContentResolver p0, java.lang.String p1) {}
         public static void resetToDefaultsAsUser(android.content.ContentResolver p0, java.lang.String p1, int p2, int p3) {}
         public static void setLocationProviderEnabled(android.content.ContentResolver p0, java.lang.String p1, boolean p2) {}
@@ -1882,7 +1897,14 @@ public final class Settings {
         public static final java.lang.String AIRPLANE_MODE_TOGGLEABLE_RADIOS = "airplane_mode_toggleable_radios";
         public static final java.lang.String ALARM_ALERT = "alarm_alert";
         public static final java.lang.String ALARM_ALERT_CACHE = "alarm_alert_cache";
-        public static android.net.Uri ALARM_ALERT_CACHE_URI;
+        public static final android.net.Uri RINGTONE_CACHE_URI = getUriFor("ringtone_cache");
+        public static final android.net.Uri NOTIFICATION_SOUND_CACHE_URI = getUriFor("notification_sound_cache");
+        public static final android.net.Uri ALARM_ALERT_CACHE_URI = getUriFor(ALARM_ALERT_CACHE);
+        public static final java.lang.String[] LEGACY_RESTORE_SETTINGS = { };
+        public static final java.util.Set PUBLIC_SETTINGS = new android.util.ArraySet<>();
+        public static final java.util.Set PRIVATE_SETTINGS = new android.util.ArraySet<>();
+        public static final java.util.Map CLONE_FROM_PARENT_ON_VALUE = new android.util.ArrayMap<>();
+        public static final java.util.Set INSTANT_APP_SETTINGS = new android.util.ArraySet<>();
         public static final java.lang.String ALARM_VIBRATION_INTENSITY = "alarm_vibration_intensity";
         public static final java.lang.String ALWAYS_FINISH_ACTIVITIES = "always_finish_activities";
         public static final java.lang.String ANDROID_ID = "android_id";
@@ -1899,7 +1921,6 @@ public final class Settings {
         public static final java.lang.String CAR_DOCK_SOUND = "car_dock_sound";
         public static final java.lang.String CAR_UNDOCK_SOUND = "car_undock_sound";
         public static final java.lang.String CLOCKWORK_BLUETOOTH_SETTINGS_PREF = "cw_bt_settings_pref";
-        public static java.util.Map CLONE_FROM_PARENT_ON_VALUE;
         public static android.net.Uri CONTENT_URI = android.net.Uri.parse("content://settings/system");
         public static final java.lang.String CV_DYNAMIC_ENABLED = "cv_dynamic_enabled";
         public static final java.lang.String CV_ENABLED = "cv_enabled";
@@ -1937,9 +1958,7 @@ public final class Settings {
         public static final java.lang.String HTTP_PROXY = "http_proxy";
         public static final java.lang.String INPUT_GAIN_INDEX_SETTINGS = "input_gain_index_settings";
         public static final java.lang.String INSTALL_NON_MARKET_APPS = "install_non_market_apps";
-        public static java.util.Set INSTANT_APP_SETTINGS;
         public static final java.lang.String KEYBOARD_VIBRATION_ENABLED = "keyboard_vibration_enabled";
-        public static java.lang.String[] LEGACY_RESTORE_SETTINGS;
         public static final java.lang.String LOCALE_PREFERENCES = "locale_preferences";
         public static final java.lang.String LOCATION_PROVIDERS_ALLOWED = "location_providers_allowed";
         public static final java.lang.String LOCKSCREEN_DISABLED = "lockscreen.disabled";
@@ -1974,7 +1993,6 @@ public final class Settings {
         public static final java.lang.String NOTIFICATION_LIGHT_PULSE = "notification_light_pulse";
         public static final java.lang.String NOTIFICATION_SOUND = "notification_sound";
         public static final java.lang.String NOTIFICATION_SOUND_CACHE = "notification_sound_cache";
-        public static android.net.Uri NOTIFICATION_SOUND_CACHE_URI;
         public static final java.lang.String NOTIFICATION_VIBRATION_INTENSITY = "notification_vibration_intensity";
         public static final java.lang.String PARENTAL_CONTROL_ENABLED = "parental_control_enabled";
         public static final java.lang.String PARENTAL_CONTROL_LAST_UPDATE = "parental_control_last_update";
@@ -1987,8 +2005,6 @@ public final class Settings {
         public static final java.lang.String POINTER_STROKE_STYLE = "pointer_stroke_style";
         public static final java.lang.String POWER_SOUNDS_ENABLED = "power_sounds_enabled";
         public static final java.lang.String PREFERRED_REGION = "preferred_region";
-        public static java.util.Set PRIVATE_SETTINGS;
-        public static java.util.Set PUBLIC_SETTINGS;
         public static final java.lang.String RADIO_BLUETOOTH = "bluetooth";
         public static final java.lang.String RADIO_CELL = "cell";
         public static final java.lang.String RADIO_NFC = "nfc";
@@ -1996,7 +2012,6 @@ public final class Settings {
         public static final java.lang.String RADIO_WIMAX = "wimax";
         public static final java.lang.String RINGTONE = "ringtone";
         public static final java.lang.String RINGTONE_CACHE = "ringtone_cache";
-        public static android.net.Uri RINGTONE_CACHE_URI;
         public static final java.lang.String RING_VIBRATION_INTENSITY = "ring_vibration_intensity";
         public static final java.lang.String SCREEN_AUTO_BRIGHTNESS_ADJ = "screen_auto_brightness_adj";
         public static final java.lang.String SCREEN_BRIGHTNESS = "screen_brightness";
@@ -2106,25 +2121,34 @@ public final class Settings {
         public static final java.lang.String WINDOW_ANIMATION_SCALE = "window_animation_scale";
         public static final java.lang.String WINDOW_ORIENTATION_LISTENER_LOG = "window_orientation_listener_log";
         public System() { super(); }
-        public static void adjustConfigurationForUser(android.content.ContentResolver p0, android.content.res.Configuration p1, int p2, boolean p3) {}
-        public static boolean canWrite(android.content.Context p0) { return false; }
-        public static void clearConfiguration(android.content.res.Configuration p0) {}
+        public static void adjustConfigurationForUser(android.content.ContentResolver p0, android.content.res.Configuration p1, int p2, boolean p3) {
+            p1.fontScale = getFloat(p0, FONT_SCALE, 1f);
+            if (p1.fontScale < 0) p1.fontScale = 1f;
+            String locales = getString(p0, SYSTEM_LOCALES);
+            if (locales != null) p1.setLocales(android.os.LocaleList.forLanguageTags(locales));
+        }
+        /** Whether the app may write this table's settings: its user's to say, on the page of ACTION_MANAGE_WRITE_SETTINGS (megler.SpecialAccess). */
+        public static boolean canWrite(android.content.Context p0) { return megler.SpecialAccess.SETTINGS.allowed(p0); }
+        public static void clearConfiguration(android.content.res.Configuration p0) {
+            p0.fontScale = 0;
+            if (!p0.userSetLocale && !p0.getLocales().isEmpty()) p0.clearLocales();
+        }
         public static void clearProviderForTest() {}
         public static void getCloneFromParentOnValueSettings(java.util.Map p0) {}
         public static void getCloneToManagedProfileSettings(java.util.Set p0) {}
-        public static void getConfiguration(android.content.ContentResolver p0, android.content.res.Configuration p1) {}
+        public static void getConfiguration(android.content.ContentResolver p0, android.content.res.Configuration p1) { adjustConfigurationForUser(p0, p1, 0, false); }
         public static float getFloat(android.content.ContentResolver p0, java.lang.String p1) throws android.provider.Settings.SettingNotFoundException { String v = meglerGet("system", p1); if (v == null) throw new SettingNotFoundException(p1); try { return Float.parseFloat(v); } catch (NumberFormatException e) { throw new SettingNotFoundException(p1); } }
         public static float getFloat(android.content.ContentResolver p0, java.lang.String p1, float p2) { String v = meglerGet("system", p1); try { return v == null ? p2 : Float.parseFloat(v); } catch (NumberFormatException e) { return p2; } }
-        public static float getFloatForUser(android.content.ContentResolver p0, java.lang.String p1, float p2, int p3) { return 0f; }
-        public static float getFloatForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return 0f; }
+        public static float getFloatForUser(android.content.ContentResolver p0, java.lang.String p1, float p2, int p3) { return getFloat(p0, p1, p2); }
+        public static float getFloatForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) throws android.provider.Settings.SettingNotFoundException { return getFloat(p0, p1); }
         public static int getInt(android.content.ContentResolver p0, java.lang.String p1) throws android.provider.Settings.SettingNotFoundException { String v = meglerGet("system", p1); if (v == null) throw new SettingNotFoundException(p1); try { return Integer.parseInt(v); } catch (NumberFormatException e) { throw new SettingNotFoundException(p1); } }
         public static int getInt(android.content.ContentResolver p0, java.lang.String p1, int p2) { String v = meglerGet("system", p1); try { return v == null ? p2 : Integer.parseInt(v); } catch (NumberFormatException e) { return p2; } }
-        public static int getIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return 0; }
-        public static int getIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2, int p3) { return 0; }
+        public static int getIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) throws android.provider.Settings.SettingNotFoundException { return getInt(p0, p1); }
+        public static int getIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2, int p3) { return getInt(p0, p1, p2); }
         public static long getLong(android.content.ContentResolver p0, java.lang.String p1) throws android.provider.Settings.SettingNotFoundException { String v = meglerGet("system", p1); if (v == null) throw new SettingNotFoundException(p1); try { return Long.parseLong(v); } catch (NumberFormatException e) { throw new SettingNotFoundException(p1); } }
         public static long getLong(android.content.ContentResolver p0, java.lang.String p1, long p2) { String v = meglerGet("system", p1); try { return v == null ? p2 : Long.parseLong(v); } catch (NumberFormatException e) { return p2; } }
-        public static long getLongForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return 0L; }
-        public static long getLongForUser(android.content.ContentResolver p0, java.lang.String p1, long p2, int p3) { return 0L; }
+        public static long getLongForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) throws android.provider.Settings.SettingNotFoundException { return getLong(p0, p1); }
+        public static long getLongForUser(android.content.ContentResolver p0, java.lang.String p1, long p2, int p3) { return getLong(p0, p1, p2); }
         public static void getMovedToGlobalSettings(java.util.Set p0) {}
         public static void getMovedToSecureSettings(java.util.Set p0) {}
         public static void getNonLegacyMovedKeys(java.util.HashSet p0) {}
@@ -2132,21 +2156,24 @@ public final class Settings {
         public static boolean getShowGTalkServiceStatus(android.content.ContentResolver p0) { return false; }
         public static boolean getShowGTalkServiceStatusForUser(android.content.ContentResolver p0, int p1) { return false; }
         public static java.lang.String getString(android.content.ContentResolver p0, java.lang.String p1) { return meglerGet("system", p1); }
-        public static java.lang.String getStringForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return null; }
+        public static java.lang.String getStringForUser(android.content.ContentResolver p0, java.lang.String p1, int p2) { return getString(p0, p1); }
         public static android.net.Uri getUriFor(java.lang.String p0) { return android.net.Uri.parse("content://settings/" + "system" + "/" + p0); }
-        public static boolean hasInterestingConfigurationChanges(int p0) { return false; }
-        public static boolean putConfiguration(android.content.ContentResolver p0, android.content.res.Configuration p1) { return false; }
-        public static boolean putConfigurationForUser(android.content.ContentResolver p0, android.content.res.Configuration p1, int p2) { return false; }
+        public static boolean hasInterestingConfigurationChanges(int p0) {
+            return (p0 & (android.content.pm.ActivityInfo.CONFIG_FONT_SCALE | android.content.pm.ActivityInfo.CONFIG_LOCALE)) != 0;
+        }
+        public static boolean putConfiguration(android.content.ContentResolver p0, android.content.res.Configuration p1) { return putConfigurationForUser(p0, p1, 0); }
+        // (The languages are Megler's own setting, megler.Look: an app's configuration does not change them.)
+        public static boolean putConfigurationForUser(android.content.ContentResolver p0, android.content.res.Configuration p1, int p2) { return putFloat(p0, FONT_SCALE, p1.fontScale); }
         public static boolean putFloat(android.content.ContentResolver p0, java.lang.String p1, float p2) { return meglerPut("system", p1, String.valueOf(p2)); }
-        public static boolean putFloatForUser(android.content.ContentResolver p0, java.lang.String p1, float p2, int p3) { return false; }
+        public static boolean putFloatForUser(android.content.ContentResolver p0, java.lang.String p1, float p2, int p3) { return putFloat(p0, p1, p2); }
         public static boolean putInt(android.content.ContentResolver p0, java.lang.String p1, int p2) { return meglerPut("system", p1, String.valueOf(p2)); }
-        public static boolean putIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2, int p3) { return false; }
+        public static boolean putIntForUser(android.content.ContentResolver p0, java.lang.String p1, int p2, int p3) { return putInt(p0, p1, p2); }
         public static boolean putLong(android.content.ContentResolver p0, java.lang.String p1, long p2) { return meglerPut("system", p1, String.valueOf(p2)); }
-        public static boolean putLongForUser(android.content.ContentResolver p0, java.lang.String p1, long p2, int p3) { return false; }
-        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2) { return meglerPut("system", p1, String.valueOf(p2)); }
-        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, boolean p3) { return false; }
-        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, boolean p3, boolean p4) { return false; }
-        public static boolean putStringForUser(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, int p3) { return false; }
+        public static boolean putLongForUser(android.content.ContentResolver p0, java.lang.String p1, long p2, int p3) { return putLong(p0, p1, p2); }
+        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2) { return meglerPut("system", p1, p2); }
+        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, boolean p3) { return putString(p0, p1, p2); }
+        public static boolean putString(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, boolean p3, boolean p4) { return putString(p0, p1, p2); }
+        public static boolean putStringForUser(android.content.ContentResolver p0, java.lang.String p1, java.lang.String p2, int p3) { return putString(p0, p1, p2); }
         public static void resetToDefaults(android.content.ContentResolver p0, java.lang.String p1) {}
         public static void resetToDefaultsAsUser(android.content.ContentResolver p0, java.lang.String p1, int p2, int p3) {}
         public static void setShowGTalkServiceStatus(android.content.ContentResolver p0, boolean p1) {}
@@ -2230,7 +2257,7 @@ public final class Settings {
             if ("system".equals(table) && !"system".equals(shared[0])) { android.util.Log.w("Megler", "settings: " + name + " is Global's, not System's: not written"); return false; }
             return meglerPutShared(shared, value);
         }
-        /* the screen's brightness and its mode, every app's (megler.Brightness): Android's Settings alone writes them */
+        /* the screen's brightness and its mode, every app's (megler.Brightness): Android's Settings writes them, and an app whose user lets it */
         if ("system".equals(table) && ("screen_brightness".equals(name) || "screen_brightness_mode".equals(name))) {
             try {
                 int v = Integer.parseInt(value);
@@ -2251,11 +2278,32 @@ public final class Settings {
             meglerNotify(android.net.Uri.parse("content://settings/secure/" + THEME_MODE));
             return true;
         }
+        boolean changed;
         synchronized (Settings.class) {
             if (!sLoaded) { sLoaded = true; meglerDefaults(); }
-            sValues.put(table + "/" + name, value);
+            String was = value == null ? sValues.remove(table + "/" + name) : sValues.put(table + "/" + name, value);
+            changed = !java.util.Objects.equals(was, value);
         }
+        // (As Android's provider: a setting's observers are told of each change of it, by whom ever.)
+        if (changed && name != null) meglerNotify(android.net.Uri.parse("content://settings/" + table).buildUpon().appendPath(name).build());
         return true;
+    }
+    /** Every setting of the table ("system", "secure", "global") that has a value, by its name: a query of the whole table. */
+    public static java.util.TreeMap<String, String> meglerAll(String table) {
+        java.util.TreeSet<String> names = new java.util.TreeSet<>();
+        synchronized (Settings.class) {
+            if (!sLoaded) { sLoaded = true; meglerDefaults(); }
+            for (String key : sValues.keySet()) if (key.startsWith(table + "/")) names.add(key.substring(table.length() + 1));
+        }
+        for (String[] e : SHARED) if (e[0].equals(table)) names.add(e[1]);
+        for (String[] e : WATCHED) if (e[0].equals(table)) names.add(e[1]);
+        if ("secure".equals(table)) names.add(THEME_MODE);
+        java.util.TreeMap<String, String> all = new java.util.TreeMap<>();
+        for (String name : names) {
+            String value = meglerGet(table, name);
+            if (value != null) all.put(name, value);
+        }
+        return all;
     }
 
     // ---- the phone's own settings, one store for every app's process (docs/JAVA.md, "The phone's settings")
@@ -2266,8 +2314,9 @@ public final class Settings {
     // look (megler.Look: the night mode, the font size, the languages, the animation scales), the brightness
     // (megler.Brightness), the location switch (megler.LocationService) and the default apps: USB debugging and Developer
     // options (adb_enabled, which the adb daemon of every app's process reads in that file itself: core/src/adb), airplane
-    // mode, the screen's timeout and stay awake, auto-rotate, the clock's settings and Developer options' switches. Only an
-    // app of the platform's own writes them; any other gets Android's SecurityException. A change is told at once to this
+    // mode, the screen's timeout and stay awake, auto-rotate, the clock's settings and Developer options' switches. An app
+    // of the platform's own writes them, and System's an app whose user lets it modify system settings
+    // (megler.SpecialAccess); any other gets Android's SecurityException. A change is told at once to this
     // process's observers (and its daemon, and what acts on it: megler.PhoneSettings), and to the observers of the other
     // processes within half a second, by one watcher of the store, started by the first observer of a setting it keeps
     // (meglerObserving), which tells each changed setting's URI.
@@ -2292,6 +2341,12 @@ public final class Settings {
            which every app's TextToSpeech speaks with unless it asks otherwise */
         { "secure", "tts_default_synth", null }, { "secure", "tts_default_rate", "100" }, { "secure", "tts_default_pitch", "100" },
         { "secure", "tts_default_locale", null },
+        /* captions: whether they are on, their language, size and style (android.view.accessibility.CaptioningManager) */
+        { "secure", "accessibility_captioning_enabled", null }, { "secure", "accessibility_captioning_locale", null },
+        { "secure", "accessibility_captioning_font_scale", null }, { "secure", "accessibility_captioning_preset", null },
+        { "secure", "accessibility_captioning_foreground_color", null }, { "secure", "accessibility_captioning_background_color", null },
+        { "secure", "accessibility_captioning_window_color", null }, { "secure", "accessibility_captioning_edge_type", null },
+        { "secure", "accessibility_captioning_edge_color", null }, { "secure", "accessibility_captioning_typeface", null },
     };
     /* What the watcher tells of besides: the settings kept in the store by their own classes (table, name, the store's key). */
     private static final String[][] WATCHED = {
@@ -2307,7 +2362,12 @@ public final class Settings {
     }
     private static boolean meglerPutShared(String[] shared, String value) {
         String name = shared[1];
-        if (!megler.Native.platformApp())
+        /* (An app for Android 5.1 has the permission with its install, and hears no exception; what every app shares stays as it is until its user says otherwise, as the brightness does.) */
+        if (!megler.Native.platformApp() && "system".equals(shared[0]) && megler.SpecialAccess.SETTINGS.allowed() && megler.SpecialAccess.SETTINGS.mode() != android.app.AppOpsManager.MODE_ALLOWED) {
+            android.util.Log.w("Megler", "Settings.System." + name + " by an app: every app's, and it stays as it is");
+            return false;
+        }
+        if (!megler.Native.platformApp() && !("system".equals(shared[0]) && megler.SpecialAccess.SETTINGS.mode() == android.app.AppOpsManager.MODE_ALLOWED))
             throw new SecurityException("Permission denial: writing to settings requires:android.permission."
                 + ("system".equals(shared[0]) ? "WRITE_SETTINGS" : "WRITE_SECURE_SETTINGS"));
         // (none written over a default is kept as an empty value, so that the default does not come back)
@@ -2373,5 +2433,6 @@ public final class Settings {
         for (String[] s : WATCHED) if (s[1].equals(name)) return s[2];
         return null;
     }
-    public static boolean canDrawOverlays(android.content.Context context) { return false; }
+    /** Whether the app may put windows of its own over everything: its user's to say, on the page of ACTION_MANAGE_OVERLAY_PERMISSION (megler.SpecialAccess). */
+    public static boolean canDrawOverlays(android.content.Context context) { return megler.SpecialAccess.OVERLAYS.allowed(context); }
 }

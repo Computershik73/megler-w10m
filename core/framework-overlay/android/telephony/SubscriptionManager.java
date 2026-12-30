@@ -13,7 +13,16 @@ public class SubscriptionManager {
     public static final java.lang.String ACTION_MANAGE_SUBSCRIPTION_PLANS = "android.telephony.action.MANAGE_SUBSCRIPTION_PLANS";
     public static final java.lang.String ACTION_REFRESH_SUBSCRIPTION_PLANS = "android.telephony.action.REFRESH_SUBSCRIPTION_PLANS";
     public static final java.lang.String ACTION_SUBSCRIPTION_PLANS_CHANGED = "android.telephony.action.SUBSCRIPTION_PLANS_CHANGED";
-    public static android.net.Uri ADVANCED_CALLING_ENABLED_CONTENT_URI;
+    public static final android.net.Uri CONTENT_URI = android.provider.Telephony.SimInfo.CONTENT_URI;
+    public static final android.net.Uri WFC_ENABLED_CONTENT_URI = android.net.Uri.withAppendedPath(CONTENT_URI, "wfc");
+    public static final android.net.Uri ADVANCED_CALLING_ENABLED_CONTENT_URI = android.net.Uri.withAppendedPath( CONTENT_URI, "advanced_calling");
+    public static final android.net.Uri WFC_MODE_CONTENT_URI = android.net.Uri.withAppendedPath(CONTENT_URI, "wfc_mode");
+    public static final android.net.Uri WFC_ROAMING_MODE_CONTENT_URI = android.net.Uri.withAppendedPath( CONTENT_URI, "wfc_roaming_mode");
+    public static final android.net.Uri VT_ENABLED_CONTENT_URI = android.net.Uri.withAppendedPath( CONTENT_URI, "vt_enabled");
+    public static final android.net.Uri WFC_ROAMING_ENABLED_CONTENT_URI = android.net.Uri.withAppendedPath( CONTENT_URI, "wfc_roaming_enabled");
+    public static final android.net.Uri SIM_INFO_BACKUP_AND_RESTORE_CONTENT_URI = android.net.Uri.withAppendedPath( CONTENT_URI, "backup_and_restore");
+    public static final android.net.Uri SIM_INFO_SUW_RESTORE_CONTENT_URI = android.net.Uri.withAppendedPath( SIM_INFO_BACKUP_AND_RESTORE_CONTENT_URI, "suw_restore");
+    public static final android.net.Uri CROSS_SIM_ENABLED_CONTENT_URI = android.net.Uri.withAppendedPath(CONTENT_URI, android.provider.Telephony.SimInfo.COLUMN_CROSS_SIM_CALLING_ENABLED);
     public static final java.lang.String ALLOWED_NETWORK_TYPES = "allowed_network_types_for_reasons";
     public static final java.lang.String CARD_ID = "card_id";
     public static final java.lang.String CARRIER_ID = "carrier_id";
@@ -30,9 +39,7 @@ public class SubscriptionManager {
     public static final java.lang.String CB_EXTREME_THREAT_ALERT = "enable_cmas_extreme_threat_alerts";
     public static final java.lang.String CB_OPT_OUT_DIALOG = "show_cmas_opt_out_dialog";
     public static final java.lang.String CB_SEVERE_THREAT_ALERT = "enable_cmas_severe_threat_alerts";
-    public static android.net.Uri CONTENT_URI;
     public static final java.lang.String CROSS_SIM_CALLING_ENABLED = "cross_sim_calling_enabled";
-    public static android.net.Uri CROSS_SIM_ENABLED_CONTENT_URI;
     public static final int D2D_SHARING_ALL = 3;
     public static final int D2D_SHARING_ALL_CONTACTS = 1;
     public static final int D2D_SHARING_DISABLED = 0;
@@ -116,8 +123,6 @@ public class SubscriptionManager {
     public static final int SERVICE_CAPABILITY_SMS_BITMASK = 0;
     public static final int SERVICE_CAPABILITY_VOICE = 1;
     public static final int SERVICE_CAPABILITY_VOICE_BITMASK = 0;
-    public static android.net.Uri SIM_INFO_BACKUP_AND_RESTORE_CONTENT_URI;
-    public static android.net.Uri SIM_INFO_SUW_RESTORE_CONTENT_URI;
     public static final int SIM_NOT_INSERTED = -1;
     public static final java.lang.String SIM_SLOT_INDEX = "sim_id";
     public static final int SLOT_INDEX_FOR_REMOTE_SIM_SUB = -1;
@@ -139,16 +144,11 @@ public class SubscriptionManager {
     public static final int USAGE_SETTING_VOICE_CENTRIC = 1;
     public static final java.lang.String USER_HANDLE = "user_handle";
     public static final java.lang.String VOIMS_OPT_IN_STATUS = "voims_opt_in_status";
-    public static android.net.Uri VT_ENABLED_CONTENT_URI;
     public static final java.lang.String VT_IMS_ENABLED = "vt_ims_enabled";
-    public static android.net.Uri WFC_ENABLED_CONTENT_URI;
     public static final java.lang.String WFC_IMS_ENABLED = "wfc_ims_enabled";
     public static final java.lang.String WFC_IMS_MODE = "wfc_ims_mode";
     public static final java.lang.String WFC_IMS_ROAMING_ENABLED = "wfc_ims_roaming_enabled";
     public static final java.lang.String WFC_IMS_ROAMING_MODE = "wfc_ims_roaming_mode";
-    public static android.net.Uri WFC_MODE_CONTENT_URI;
-    public static android.net.Uri WFC_ROAMING_ENABLED_CONTENT_URI;
-    public static android.net.Uri WFC_ROAMING_MODE_CONTENT_URI;
     public SubscriptionManager(android.content.Context p0) {}
     public static void clearCaches() {}
     public static void disableCaching() {}

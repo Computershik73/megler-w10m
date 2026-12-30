@@ -78,7 +78,7 @@ public final class MediaFiles {
         mime("audio/x-matroska", "mka");
         mime("audio/x-mpegurl", "m3u", "m3u8");
         mime("audio/x-scpls", "pls");
-        mime("application/vnd.ms-wpl", "wpl");
+        mime("application/vnd.ms-wpl", "wpl", "zpl");
         mime("application/x-subrip", "srt");
         mime("text/vtt", "vtt");
         mime("application/pdf", "pdf");
@@ -136,6 +136,8 @@ public final class MediaFiles {
         public int width, height, orientation;
         /* DATE_TAKEN in milliseconds since 1970, -1 where the file does not say; duration in milliseconds, 0 where not. */
         public long dateTaken = -1, duration;
+        /* A sound's: what it says of itself (megler.media.Songs); null for what is none. */
+        public megler.media.Songs.Song song;
     }
 
     /**
@@ -146,6 +148,11 @@ public final class MediaFiles {
     public static Meta read(File file, String mime, long lastModified) {
         Meta m = new Meta();
         if (mime == null) return m;
+        if (mime.regionMatches(true, 0, "audio/", 0, 6)) {
+            m.song = megler.media.Songs.read(file);
+            m.duration = m.song.duration;
+            if (m.duration > 0) return m;
+        }
         try (RandomAccessFile f = new RandomAccessFile(file, "r")) {
             String t = mime.toLowerCase(Locale.ROOT);
             switch (t) {

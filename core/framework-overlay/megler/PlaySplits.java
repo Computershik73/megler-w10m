@@ -99,10 +99,21 @@ public final class PlaySplits {
      *  call it refuses. */
     private static final int SILENT_MS = 40000;
 
-    private static Handler sMain;
+    private static Handler sMain, sReader;
     private static Handler main() {
         if (sMain == null) sMain = new Handler(Looper.getMainLooper());
         return sMain;
+    }
+    /** Where the events are read from, four times a second while a request is open: a file is opened in no time, and in seconds where another app has the
+     *  flash busy, as the Play Store has that is just being started for the request. Facebook Lite's main thread stood in it for 12 of 20 seconds
+     *  (a BlackBerry Passport, 2026-12-28). */
+    private static synchronized Handler reader() {
+        if (sReader == null) {
+            android.os.HandlerThread t = new android.os.HandlerThread("Megler Play splits");
+            t.start();
+            sReader = new Handler(t.getLooper());
+        }
+        return sReader;
     }
 
     // ---- the files both sides share (and megler.PlayLicensing's, in a folder `licensing` of each app's)
@@ -686,7 +697,7 @@ public final class PlaySplits {
             }
             sFollowed.put(m, f);
         }
-        main().post(f);
+        reader().post(f);
     }
 
     /** Whether a request was written for a Play Store started in the background (its "background"). */
@@ -901,7 +912,8 @@ public final class PlaySplits {
         final long started = android.os.SystemClock.uptimeMillis();
         final ArrayList<IBinder> callbacks = new ArrayList<>();
         int at, quiet;
-        boolean taken, over;
+        boolean taken;
+        volatile boolean over;
         /** `asked`: what a startInstall asked for; null for a cancel. */
         Follow(String pkg, String asked, File events, int id, boolean kept, boolean background) {
             this.pkg = pkg; this.asked = asked; this.events = events; this.id = id; this.kept = kept; this.background = background && !kept;
@@ -915,10 +927,16 @@ public final class PlaySplits {
             Log.i(TAG, "request " + id + " asked again while it is open: the second callback hears it too");
         }
 
+        /** The events read (reader), and told on the main thread. */
         @Override
         public void run() {
             if (over) return;
-            ArrayList<JSONObject> all = events(events);
+            final ArrayList<JSONObject> all = events(events);
+            main().post(() -> told(all));
+        }
+
+        private void told(ArrayList<JSONObject> all) {
+            if (over) return;
             boolean news = at < all.size();
             JSONObject end = null;
             for (; at < all.size() && !over; at++) {
@@ -966,7 +984,7 @@ public final class PlaySplits {
                         error(callback, SERVICE_DIED, taken ? "the Play Store said nothing more of request " + id : "the Play Store did not take request " + id);
                 return;
             }
-            main().postDelayed(this, TICK_MS);
+            reader().postDelayed(this, TICK_MS);
         }
 
         /** One event to one callback: its call, or -- once, for all of them -- the broadcast Play Core's receiver hears. */
@@ -1016,7 +1034,7 @@ public final class PlaySplits {
                 Follow c = new Follow(pkg, null, new File(dir, n + ".events"), n, false, background);
                 c.callbacks.add(callback);
                 sFollowed.put(n, c);
-                main().post(c);
+                reader().post(c);
                 return;
             } catch (JSONException e) {
                 break;
@@ -1358,7 +1376,7 @@ public final class PlaySplits {
             f.at = events(done.events).size();
             sFollowed.put(id, f);
             Log.i(TAG, "the app shows the Play Store's confirmation " + name + ", the Play Store in front with it: request " + id + " is followed again");
-            main().post(f);
+            reader().post(f);
         }
         return true;
     }

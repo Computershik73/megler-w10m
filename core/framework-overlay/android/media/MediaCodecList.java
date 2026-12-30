@@ -18,7 +18,12 @@
 // and a video that comes in the quality asked for in VP9 alone never began where it had none of those: its server found no
 // picture to send (sabr.no_video_selected), and the player asked anew, without end. The sounds every phone decodes whatever its chips are
 // -- plain sound, the telephone's, FLAC (megler.media.Sounds) -- are in it too, and a decoder of Android's own asked for by its
-// name (c2.android.aac.decoder, OMX.google.h264.decoder) is the one for that type here. Everything else is the original's.
+// name (c2.android.aac.decoder, OMX.google.h264.decoder) is the one for that type here.
+//
+// And each is listed twice, as every phone since Android 10 lists its own: by its name, and by one of the kind from before, an
+// alias (a phone's media_codecs.xml: c2.android.avc.decoder is OMX.google.h264.decoder too). ijkplayer goes by the name: a
+// codec whose name does not begin with "OMX." is no standard one to it ("unaccetable codec: c2.megler.avc.decoder"), and
+// Bilibili's films were decoded on the processor (issue #165). ExoPlayer passes aliases by. Everything else is the original's.
 package android.media;
 
 import java.util.ArrayList;
@@ -55,9 +60,17 @@ public final class MediaCodecList {
             pictures(l, "c2.megler.avc.encoder", MediaFormat.MIMETYPE_VIDEO_AVC, new int[] { MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline,
                 MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline, MediaCodecInfo.CodecProfileLevel.AVCProfileMain });
             pictures(l, "c2.megler.hevc.encoder", MediaFormat.MIMETYPE_VIDEO_HEVC, new int[] { MediaCodecInfo.CodecProfileLevel.HEVCProfileMain });
-            sInfos = l.toArray(new MediaCodecInfo[0]);
+            sInfos = new MediaCodecInfo[2 * l.size()];
+            for (int i = 0; i < l.size(); i++) {
+                sInfos[2 * i] = l.get(i);
+                sInfos[2 * i + 1] = new MediaCodecInfo(l.get(i), before(l.get(i).getName()));
+            }
         }
         return sInfos;
+    }
+    /** A codec's name as Android named its like before Android 10. */
+    private static String before(String name) {
+        return name.startsWith("c2.android.") ? "OMX.google." + name.substring(11).replace("avc.", "h264.") : "OMX." + name.substring(3);
     }
     /** The shell's encoder of pictures of a kind, where it has one (megler.media.PictureEncoder). */
     private static void pictures(ArrayList<MediaCodecInfo> l, String name, String mime, int[] profiles) {

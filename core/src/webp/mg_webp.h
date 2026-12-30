@@ -53,6 +53,8 @@ bool mg_webp_decode(const void *data, size_t size, void *pixels, int width, int 
  * is the whole first frame only.
  */
 bool mg_webp_decode_part(const void *data, size_t size, const int part[4], void *pixels, int width, int height, int stride);
+/* The tests': pictures by libwebp's C alone from now on (true), or by what this build has for its processor again (false). Whether it has anything. */
+bool mg_webp_plain(bool plain);
 
 #ifdef __cplusplus
 }

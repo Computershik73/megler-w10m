@@ -1326,6 +1326,9 @@ winrt::fire_and_forget installFrom(std::weak_ptr<AppShell> weakShell, std::share
     if (!error.empty()) {
         shellLog::write("import: failed: " + error);
         if (!folder.empty()) files::removeTree(shared + L"\\" + folder);
+        // A broker exception can skip the normal return from the worker.
+        // Both the progress state and the completion dialog belong to the UI.
+        co_await ui;
     }
     *progress = ImportProgress();
     done(std::move(id), std::move(error));
@@ -1595,6 +1598,8 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
             return;
         }
         if (!playStoreCanStart(found->report.package)) return;
+        // (The activity the asking app wants, a picture's receiver say, is the first one of the run, in place of its launcher's.)
+        if (const std::string activity = value(L"activity"); !activity.empty()) megler_start_activity(activity.c_str());
         if (selectedTab_ != 0) selectTab(0);
         push(makePlayerScreen(*this, found->id));
     } else if (what == L"library") {

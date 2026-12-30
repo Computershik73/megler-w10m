@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 #include "../ld/mg_ld_internal.h"
+#include "../mg_core.h"
 #include "mg_fd.h"
 #include "../ndk/mg_egl.h"
 #include "../zip/mg_zip.h"
@@ -407,6 +408,23 @@ static void *g_android_dlopen_ext(const char *name, int flags, const void *info)
     return lib;
 }
 
+/*
+ * The flag trace-dlsym: each symbol a library of the app's asks for by name, in which library, whether it is there and who asked. An app's packer that finds something
+ * missing gives up without a word (360's libjiagu.so: "JNI_ERR returned from JNI_OnLoad"), and what it looked for last is what to look at.
+ */
+const char *megler_data_dir(void);
+static void trace_dlsym(void *handle, const char *name, const void *found, const void *caller)
+{
+    static volatile i32 on = -1;
+    const char *who = NULL, *in;
+    const void *at = NULL, *base = NULL;
+    if (on < 0 && megler_data_dir()[0]) on = mg_flag("trace-dlsym") ? 1 : 0;
+    if (on <= 0) return;
+    mg_ld_symbol_at(caller, &who, &at, &base);
+    in = !handle || handle == G_RTLD_DEFAULT ? "any library" : handle == G_RTLD_NEXT || handle == G_RTLD_NEXT64 ? "the next library" : handle == SYSTEM_HANDLE ? "the system's" : mg_ld_lib_path((mg_lib *)handle);
+    mg_info("dlsym: %s in %s: %p, asked at %s+0x%x", name, in, found, who ? who : "?", (unsigned)((mg_addr)caller - (mg_addr)base));
+}
+
 static void *g_dlsym(void *handle, const char *name)
 {
     void *p;
@@ -427,6 +445,7 @@ static void *g_dlsym(void *handle, const char *name)
          */
         if (handle == SYSTEM_HANDLE || !handle || handle == G_RTLD_DEFAULT) mg_note_once("dl: dlsym(%s) found nothing, in the system's libraries or the app's", name);
     }
+    trace_dlsym(handle, name, p, DL_CALLER());
     return p;
 }
 
@@ -461,7 +480,11 @@ static int g_dladdr(const void *addr, g_dl_info *info)
        file it was loaded from -- Facebook's libdexload.so finds lib-compressed by the folder of its own.) */
     if (lib && mg_ld_lib_of(addr)) lib = mg_ld_lib_path(mg_ld_lib_of(addr));
     /* (A system function: libc.so's, as Android's dladdr names it -- ld/mg_ld_debug.c.) */
-    if (!lib && !mg_ld_system_symbol_at(addr, &lib, &sym, &sym_addr, &base)) return 0;
+    if (!lib && !mg_ld_system_symbol_at(addr, &lib, &sym, &sym_addr, &base)) {
+        mg_trace("dladdr(%p): none's", addr);
+        return 0;
+    }
+    mg_trace("dladdr(%p): %s at %p, %s", addr, lib, base, sym ? sym : "no symbol");
     info->dli_fname = lib;
     info->dli_fbase = base;
     info->dli_sname = sym;

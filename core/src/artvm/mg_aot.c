@@ -100,6 +100,17 @@ void mg_aot_plan_here(mg_aot_plan *out, char *said, size_t cap)
                         : "a swap file for its code");
 }
 
+/*
+ * The swap file is written to the phone's flash as the code is made, and once more as it goes: of Play Store's compile on a BlackBerry Leap that was 13 s of 115, and of 47
+ * where the code of its last compile was taken. Without, it took 268 MB at the most for 215 (60 MB of DEX by a profile, an image of its classes). A whole compile makes up to four
+ * times its DEX (Telegram's 96 MB of 26, Play Store 53.7's 187 of 49).
+ */
+#define BESIDE_CODE_MB 240u
+bool mg_aot_room_for_code(u64 room, u64 dex, bool whole)
+{
+    return room != ~(u64)0 && room >= ((u64)BESIDE_CODE_MB << 20) + (whole ? 4 * dex : dex);
+}
+
 /* ------------------------------------------------------------------------------------- the cut-off compiles */
 
 static bool ends_with(const char *text, size_t n, const char *tail)
@@ -114,6 +125,30 @@ bool mg_aot_stamp_cut(const char *text, size_t n)
     while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) n--;
     return ends_with(text, n, ": started") || ends_with(text, n, ": started out of sight") || ends_with(text, n, ": started out of sight again") ||
            ends_with(text, n, "; splits started");
+}
+
+bool mg_aot_splits_left(const char *text, size_t n)
+{
+    if (!text) return false;
+    while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) n--;
+    return ends_with(text, n, "; splits started") || ends_with(text, n, "; the splits' compile ended unfinished");
+}
+
+u32 mg_aot_split_begins(const char *path, u64 dex, const char *name)
+{
+    char *mine = mg_sprintf(" %016llx %s\n", (unsigned long long)dex, name), *line;
+    size_t size = 0;
+    char *was = (char *)mg_file_read_all(path, &size);
+    const char *at = was ? (const char *)memchr(was, ' ', size) : NULL;
+    u32 begun = 0;
+    if (at && (size_t)(was + size - at) == strlen(mine) && !memcmp(at, mine, strlen(mine)))
+        for (line = was; line < at; line++) begun = begun < 1000 && *line >= '0' && *line <= '9' ? begun * 10 + (u32)(*line - '0') : begun;
+    line = mg_sprintf("%u%s", (unsigned)begun + 1, mine);
+    if (!mg_file_write_all(path, line, strlen(line))) mg_warn("art: %s could not be written", path);
+    free(line);
+    free(was);
+    free(mine);
+    return begun;
 }
 
 mg_aot_level mg_aot_level_for(u32 cutoffs, bool full, bool light, const char **why)
@@ -165,6 +200,17 @@ size_t mg_aot_same_but_splits(const char *was, size_t n, const char *stamp)
         return n - i > left && !memcmp(was + i, stamp + whole, left) ? i + left : 0;
     }
     return 0;
+}
+
+size_t mg_aot_stamp_light(const char *was, size_t n, const char *stamp)
+{
+    static const char filter[] = " filter ", light[] = "quicken: compiled in ";
+    const char *at = stamp ? strstr(stamp, filter) : NULL;
+    size_t same;
+    if (!was || !at) return 0;
+    same = (size_t)(at - stamp) + sizeof(filter) - 1;
+    if (n < same + sizeof(light) - 1 || memcmp(was, stamp, same) || memcmp(was + same, light, sizeof(light) - 1)) return 0;
+    return mg_aot_stamp_cut(was, n) || mg_aot_splits_left(was, n) ? 0 : same + sizeof("quicken") - 1;
 }
 
 bool mg_aot_verifier_same(const char *was, size_t n, const char *stamp, const char *rules, bool splits, u64 *sum)

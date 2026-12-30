@@ -99,28 +99,51 @@ public final class ServiceManager {
      */
     private static final String PACKAGE = "android.content.pm.IPackageManager";
 
-    /** The binders given so far, one a name. */
-    private static final java.util.HashMap<String, IBinder> sGiven = new java.util.HashMap<>();
+    /** The binders given so far, one a name: Android's hidden field of that name, whose binder of a service is the one everybody is given -- an app may put its own there. */
+    private static final java.util.Map<String, IBinder> sCache = new java.util.HashMap<>();
+    /** Android's: the service manager's interface once somebody asked for it (getIServiceManager). */
+    private static IServiceManager sServiceManager;
+
+    /** Android's, which apps call by reflection. */
+    private static IServiceManager getIServiceManager() {
+        if (sServiceManager == null) sServiceManager = ServiceManagerNative.asInterface(com.android.internal.os.BinderInternal.getContextObject());
+        return sServiceManager;
+    }
+
+    /* The service manager itself, whose binder com.android.internal.os.BinderInternal gives: what it answers is what this class does. */
+    private static final class Itself extends IServiceManager.Stub {
+        static final Itself ONE = new Itself();
+        @Override public IBinder getService(String name) { return find(name); }
+        @Override public IBinder checkService(String name) { return find(name); }
+        @Override public void addService(String name, IBinder service, boolean allowIsolated, int dumpPriority) {}
+        @Override public String[] listServices(int dumpPriority) { return ServiceManager.listServices(); }
+        @Override public boolean isDeclared(String name) { return ServiceManager.isDeclared(name); }
+        @Override public String[] getDeclaredInstances(String iface) { return ServiceManager.getDeclaredInstances(iface); }
+        @Override public String updatableViaApex(String name) { return null; }
+        @Override public String[] getUpdatableNames(String apexName) { return new String[0]; }
+    }
+    /** Megler: the service manager's binder (com.android.internal.os.BinderInternal.getContextObject). */
+    public static IBinder meglerContextObject() { return Itself.ONE; }
 
     /** The binder that stands for the platform's service of that name (the same one each time), or null for any other name. */
     private static IBinder find(String name) {
         if (name == null) return null;
-        synchronized (sGiven) {
-            IBinder b = sGiven.get(name);
+        synchronized (sCache) {
+            IBinder b = sCache.get(name);
             if (b != null) return b;
             for (String[] s : SERVICES) {
                 if (s[0].equals(name)) {
                     // (For an app of the platform's own, the interface answered in the process: megler.PlatformInterfaces. And the
                     // package service's for every app, as Android gives it: PACKAGE.)
                     b = megler.Native.platformApp() || PACKAGE.equals(s[1]) ? megler.PlatformInterfaces.binder(s[1]) : new Binder(s[1]);
-                    sGiven.put(name, b);
+                    sCache.put(name, b);
                     return b;
                 }
             }
             // An app of the platform's own counts on every service of the platform's being there: any name is one.
             if (megler.Native.platformApp()) {
                 b = megler.PlatformInterfaces.binder(name);
-                sGiven.put(name, b);
+                sCache.put(name, b);
                 return b;
             }
         }

@@ -52,22 +52,30 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     private volatile int mSeekTo = -1;
     private long mPosBase; private int mPosBaseMs;
     private float mL = 1, mR = 1;
-    private int mSession;
+    private int mSession = AudioManager.meglerNewSession();
     private OnCompletionListener mOnCompletion; private OnPreparedListener mOnPrepared; private OnErrorListener mOnError; private OnSeekCompleteListener mOnSeek; private OnInfoListener mOnInfo; private MediaPlayer mNext;
     public MediaPlayer() { Looper l = Looper.myLooper(); mMain = new Handler(l != null ? l : Looper.getMainLooper()); }
     public MediaPlayer(Context c) { this(); }
     public static MediaPlayer create(Context c, int resId) { return create(c, resId, null, 0); }
     public static MediaPlayer create(Context c, int resId, AudioAttributes a, int session) {
-        try { MediaPlayer mp = new MediaPlayer(); try (java.io.InputStream in = c.getResources().openRawResource(resId)) { mp.mBytes = megler.Audio.readAll(in); } mp.mState = INITIALIZED; mp.prepare(); return mp; }
+        try { MediaPlayer mp = made(a, session); try (java.io.InputStream in = c.getResources().openRawResource(resId)) { mp.mBytes = megler.Audio.readAll(in); } mp.mState = INITIALIZED; mp.prepare(); return mp; }
         catch (Exception e) { android.util.Log.w("MediaPlayer", "create failed for resource " + resId + ": " + e); return null; }
     }
     public static MediaPlayer create(Context c, Uri u) { return create(c, u, null); }
     public static MediaPlayer create(Context c, Uri u, android.view.SurfaceHolder h) { return create(c, u, h, null, 0); }
     public static MediaPlayer create(Context c, Uri u, android.view.SurfaceHolder h, AudioAttributes a, int session) {
-        try { MediaPlayer mp = new MediaPlayer(); mp.setDataSource(c, u); mp.setDisplay(h); mp.prepare(); return mp; }
+        try { MediaPlayer mp = made(a, session); mp.setDataSource(c, u); mp.setDisplay(h); mp.prepare(); return mp; }
         catch (Exception e) { android.util.Log.w("MediaPlayer", "create failed for " + u + ": " + e); return null; }
     }
-    private void checkIdle() { if (mState != IDLE) throw new IllegalStateException("setDataSource called in state " + mState); }
+    /* (For what it plays, and in which session, as the app has said: neither was looked at until 2026-12-29.) */
+    private static MediaPlayer made(AudioAttributes a, int session) {
+        final MediaPlayer mp = new MediaPlayer();
+        mp.setAudioAttributes(a != null ? a : new AudioAttributes.Builder().build());
+        if (session > 0) mp.setAudioSessionId(session);
+        return mp;
+    }
+    /* (Or in error, as Android has it: a player that has failed may be given another source.) */
+    private void checkIdle() { if (mState != IDLE && mState != ERROR) throw new IllegalStateException("setDataSource called in state " + mState); }
     public void setDataSource(String path) throws java.io.IOException { setDataSource(path, null); }
     public void setDataSource(String path, Map<String, String> headers) throws java.io.IOException {
         checkIdle();
@@ -144,7 +152,13 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
             mState = PREPARING; gen = mGeneration;
         }
         open(gen);
+        ready(gen);
     }
+    /**
+     * It is ready: told by the app's queue, after a prepare() that waited for it as after a prepareAsync(), and whatever the player has been told to do since, as Android's tells it. An app
+     * makes its player by create() and says only then what is to be done once it is ready: to start it. (Until 2026-12-30 it was told after prepareAsync() alone, and such an app was silent.)
+     */
+    private void ready(final int gen) { mMain.post(() -> { if (gen == mGeneration && mOnPrepared != null) mOnPrepared.onPrepared(this); }); }
     /*
      * What the film's player says, on its threads: told to the app on its own, for as long as it is this source's. The player does not hold this object: one
      * its app has forgotten is released as it is collected, as Android's is -- but not while it plays (sPlay).
@@ -162,18 +176,30 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
             @Override public void ended() {
                 final MediaPlayer it = who.get();
                 if (it == null) return;
-                synchronized (it.mLock) { if (gen != it.mGeneration || it.mState != STARTED) return; it.mState = COMPLETED; }
-                say(mp -> {
-                    playing(mp, mp.mState == STARTED);
-                    if (mp.mNext != null) mp.mNext.start();
-                    if (mp.mOnCompletion != null) mp.mOnCompletion.onCompletion(mp);
-                });
+                synchronized (it.mLock) { if (gen != it.mGeneration || it.mState != STARTED) return; it.mState = COMPLETED; it.told(); }
+                it.over(gen);
             }
             @Override public void failed(Exception e) { final int extra = e instanceof java.io.IOException ? MEDIA_ERROR_IO : MEDIA_ERROR_UNKNOWN; say(mp -> mp.fail(MEDIA_ERROR_UNKNOWN, extra)); }
             @Override public void shown() { info(MEDIA_INFO_VIDEO_RENDERING_START); }
             @Override public void waits(boolean waits) { info(waits ? MEDIA_INFO_BUFFERING_START : MEDIA_INFO_BUFFERING_END); }
             @Override public void read(final int percent) { say(mp -> { if (mp.mOnBuffering != null) mp.mOnBuffering.onBufferingUpdate(mp, percent); }); }
         };
+    }
+    /**
+     * It has come to its end, on the thread that has seen it: the player set to go on after it does so at once, whatever the app's main thread is at, as Android's media server has
+     * it (an album without gaps); then the app is told. (Until 2026-12-29 the next was started by the main thread, when it came to it, and was not told that it was.)
+     */
+    private void over(final int gen) {
+        final MediaPlayer next = mNext;
+        if (next != null) try {
+            next.start();
+            if (next.mState == STARTED) next.mMain.post(() -> { if (next.mState != END && next.mOnInfo != null) next.mOnInfo.onInfo(next, MEDIA_INFO_STARTED_AS_NEXT, 0); });
+        } catch (IllegalStateException e) { android.util.Log.w("MediaPlayer", "the next player did not start: " + e.getMessage()); }
+        mMain.post(() -> {
+            if (gen != mGeneration) return;
+            playing(this, mState == STARTED);
+            if (mOnCompletion != null) mOnCompletion.onCompletion(this);
+        });
     }
     private static final java.util.HashSet<MediaPlayer> sPlay = new java.util.HashSet<>();
     private static void playing(MediaPlayer mp, boolean plays) { synchronized (sPlay) { if (plays) sPlay.add(mp); else sPlay.remove(mp); } mp.screen(plays); }
@@ -209,8 +235,9 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
                 mDuration = film.durationUs() < 0 ? -1 : (int) Math.min(Integer.MAX_VALUE, film.durationUs() / 1000);
                 mWidth = film.width();
                 mHeight = film.height();
-                film.volume(mL, mR);
+                film.volume(mL * mShaped, mR * mShaped);
                 film.stream(mStream);
+                film.session(mSession);
                 film.speed(mSpeed, mPitch);
                 film.looping(mLooping);
                 film.scaling(mScaling);
@@ -271,33 +298,83 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
             mState = PREPARING; gen = mGeneration;
         }
         new Thread(() -> {
-            try { open(gen); mMain.post(() -> { if (gen == mGeneration && mState == PREPARED && mOnPrepared != null) mOnPrepared.onPrepared(this); }); }
+            try { open(gen); ready(gen); }
             catch (java.io.IOException e) { mMain.post(() -> { if (gen == mGeneration && mState != END) fail(MEDIA_ERROR_UNKNOWN, MEDIA_ERROR_IO); }); }
         }, "MediaPlayer prepare").start();
+    }
+    /*
+     * What Android's audio service hears of a player (megler.Sounding: AudioManager.getActivePlaybackConfigurations), said wherever its state may have changed; and the shapes of its
+     * volume, once it has one (createVolumeShaper), which go by the time it has played.
+     */
+    private AudioPlaybackConfiguration mPlayer;
+    private AudioAttributes mAttributes;
+    private void told() {
+        final int state = mState;
+        if (mPlayer == null) {
+            if (state != STARTED) return;
+            mPlayer = megler.Sounding.player(AudioPlaybackConfiguration.PLAYER_TYPE_JAM_MEDIAPLAYER, mSession, mAttributes != null ? mAttributes : new AudioAttributes.Builder().setLegacyStreamType(mStream).build());
+        }
+        final MeglerShapes shapes = mShapes;
+        synchronized (mPlayed) {
+            final boolean plays = state == STARTED;
+            if (plays != mPlayedFrom >= 0) { if (plays) mPlayedFrom = System.nanoTime(); else { mPlayedNs += System.nanoTime() - mPlayedFrom; mPlayedFrom = -1; } }
+        }
+        megler.Sounding.state(mPlayer, state == STARTED ? AudioPlaybackConfiguration.PLAYER_STATE_STARTED : state == PAUSED ? AudioPlaybackConfiguration.PLAYER_STATE_PAUSED
+            : state == END ? AudioPlaybackConfiguration.PLAYER_STATE_RELEASED : AudioPlaybackConfiguration.PLAYER_STATE_STOPPED);
+        if (shapes != null) { if (state == STARTED) shapes.go(); else if (state == END) shapes.close(); }
+    }
+    private final Object mPlayed = new Object();
+    private long mPlayedNs, mPlayedFrom = -1;
+    private MeglerShapes mShapes;
+    private volatile float mShaped = 1;
+    /** A curve its volume goes along while it plays (VolumeShaper), beside the volume the app sets. */
+    public VolumeShaper createVolumeShaper(VolumeShaper.Configuration configuration) {
+        synchronized (mPlayed) {
+            if (mShapes == null) mShapes = new MeglerShapes(new MeglerShapes.Sound() {
+                @Override public boolean playing() { return mState == STARTED; }
+                @Override public long played() { synchronized (mPlayed) { return (mPlayedNs + (mPlayedFrom >= 0 ? System.nanoTime() - mPlayedFrom : 0)) / 1000000; } }
+                @Override public double rate() { return 1000; }
+                @Override public void shaped(float volume) { mShaped = volume; synchronized (mLock) { applyVolume(); } }
+            });
+        }
+        return new VolumeShaper(configuration, mShapes);
     }
     private void fail(int what, int extra) {
         mState = ERROR;
         playing(this, false);
+        told();
         boolean handled = mOnError != null && mOnError.onError(this, what, extra);
         if (!handled && mOnCompletion != null) mOnCompletion.onCompletion(this);
     }
+    /**
+     * What Android answers to a call that its state does not allow: no exception, for that is a released player's alone, but an error told a little later (-38, INVALID_OPERATION),
+     * and the player is in error until it is reset. (start() and seekTo() threw here until 2026-12-29, and an app ended that goes on on a phone.) With mLock held.
+     */
+    private void notNow(String what) {
+        if (mState == END) throw new IllegalStateException(what + " called on a released player");
+        android.util.Log.e("MediaPlayerNative", what + " called in state " + mState);
+        final int gen = mGeneration;
+        mState = ERROR;
+        told();
+        mMain.post(() -> { if (gen == mGeneration && mState == ERROR) fail(-38, 0); });
+    }
     public void start() {
         synchronized (mLock) {
+            if (mState != PREPARED && mState != PAUSED && mState != COMPLETED && mState != STARTED) { notNow("start"); return; }
             if (mFilm != null) {
-                if (mState != PREPARED && mState != PAUSED && mState != COMPLETED && mState != STARTED) throw new IllegalStateException("start called in state " + mState);
                 if (mState == COMPLETED) mFilm.seek(0, SEEK_PREVIOUS_SYNC);
                 mState = STARTED;
                 playing(this, true);
                 mFilm.start();
+                told();
                 return;
             }
             if (mState == COMPLETED) { megler.Audio.decSeek(mDec, 0); resetPosition(0); }
-            if (mState != PREPARED && mState != PAUSED && mState != COMPLETED && mState != STARTED) throw new IllegalStateException("start called in state " + mState);
             if (mTrack < 0 && mRate > 0 && mChannels > 0) {
                 mTrack = megler.Audio.trackOpen(mRate, mChannels);
-                megler.Audio.trackVolume(mTrack, mL, mR);
+                applyVolume();
                 // (in its stream, at that stream's volume, the phone's: AudioManager)
-                if (mTrack >= 0) { megler.Audio.trackStream(mTrack, mStream); AudioManager.meglerSounding(); }
+                if (mTrack >= 0) { megler.Audio.trackStream(mTrack, mStream); megler.Audio.trackSession(mTrack, mSession); AudioManager.meglerSounding(); }
                 if (mTrack >= 0 && (mSpeed != 1 || mPitch != 1)) megler.Audio.trackSpeed(mTrack, mRate, mSpeed, mPitch);
                 resetPosition(mPosBaseMs);
             }
@@ -305,6 +382,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
             if (mState != STARTED) mClockNs = System.nanoTime();
             if (mTrack >= 0) megler.Audio.trackPlay(mTrack, true);
             mState = STARTED;
+            told();
             if (mThread == null) {
                 mStopThread = false;
                 final int gen = mGeneration;
@@ -322,10 +400,10 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         android.graphics.Bitmap picture = null;
         long[] pts = new long[1];
         int pending = 0, off = 0;
-        boolean audioEnd = mChannels <= 0, videoEnd = mWidth <= 0 || mHeight <= 0, frame = false, shown = false;
+        boolean audioEnd = mChannels <= 0, videoEnd = mWidth <= 0 || mHeight <= 0, frame = false, shown = false, over = false;
         try {
             if (!videoEnd) picture = android.graphics.Bitmap.createBitmap(mWidth, mHeight, android.graphics.Bitmap.Config.ARGB_8888);
-            for (;;) {
+            while (!over) {
                 synchronized (mLock) {
                     if (gen != mGeneration || mStopThread) return;
                     if (mSeekTo >= 0) {
@@ -364,17 +442,13 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
                     if (audioEnd && videoEnd && !frame && off >= pending && drained && (picture == null || mDuration <= 0 || now >= mDuration)) {
                         if (mLooping) { mSeekTo = 0; continue; }
                         mState = COMPLETED; mThread = null;
+                        told();
                         if (mTrack >= 0) megler.Audio.trackPlay(mTrack, false);
-                        mMain.post(() -> {
-                            if (gen != mGeneration) return;
-                            if (mNext != null) mNext.start();
-                            if (mOnCompletion != null) mOnCompletion.onCompletion(this);
-                        });
-                        return;
-                    }
-                    mLock.wait(5);
+                        over = true;
+                    } else mLock.wait(5);
                 }
             }
+            over(gen);
         } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         catch (RuntimeException e) {
             mMain.post(() -> { if (gen == mGeneration) fail(MEDIA_ERROR_UNKNOWN, MEDIA_ERROR_IO); });
@@ -409,11 +483,12 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     }
     public void pause() {
         synchronized (mLock) {
-            if (mFilm != null) { if (mState == STARTED) { mState = PAUSED; playing(this, false); mFilm.pause(); } return; }
+            if (mFilm != null) { if (mState == STARTED) { mState = PAUSED; playing(this, false); mFilm.pause(); told(); } return; }
             if (mState == STARTED) {
                 int now = position();
                 if (mTrack >= 0) megler.Audio.trackPlay(mTrack, false);
                 mState = PAUSED; resetPosition(now);
+                told();
             }
         }
     }
@@ -421,6 +496,8 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         final megler.media.Player film;
         synchronized (mLock) {
             if (mState == END) return;
+            /* (Of one that was never prepared there is nothing to stop: Android tells of that as of the others.) */
+            if (mState == IDLE || mState == INITIALIZED || mState == ERROR) { notNow("stop"); return; }
             film = stopped();
         }
         if (film != null) film.close();
@@ -434,16 +511,23 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         if (mTrack >= 0) { megler.Audio.trackPlay(mTrack, false); megler.Audio.trackClose(mTrack); mTrack = -1; }
         if (mDec != 0) { megler.Audio.decClose(mDec); mDec = 0; }
         mState = STOPPED;
+        told();
         return film;
     }
     public void reset() {
         final megler.media.Player film;
-        synchronized (mLock) { if (mState == END) return; film = emptied(); }
+        final MediaDataSource source;
+        synchronized (mLock) { if (mState == END) return; source = mSource; film = emptied(); }
         if (film != null) film.close();
+        closed(source);
+    }
+    /* (The app's own source, once nothing reads from it any more: Android's player closes it so.) */
+    private static void closed(MediaDataSource source) {
+        if (source != null) try { source.close(); } catch (java.io.IOException | RuntimeException e) { android.util.Log.w("MediaPlayer", "the app's source did not close: " + e); }
     }
     private megler.media.Player emptied() {
         final megler.media.Player film = stopped();
-        mSpeed = mPitch = 1; mBytes = null; mSource = null; mUrl = null; mHeaders = null; mFd = -1; closeOwnFd(mOwnFd); mOwnFd = null; mWidth = mHeight = 0; mState = IDLE; mSeekTo = -1;
+        mSpeed = mPitch = 1; mNext = null; mBytes = null; mSource = null; mUrl = null; mHeaders = null; mFd = -1; closeOwnFd(mOwnFd); mOwnFd = null; mWidth = mHeight = 0; mState = IDLE; mSeekTo = -1;
         return film;
     }
     private static void closeOwnFd(FileDescriptor fd) {
@@ -451,18 +535,33 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     }
     public void release() {
         final megler.media.Player film;
-        synchronized (mLock) { if (mState == END) return; film = emptied(); mState = END; mSurface = null; mOnCompletion = null; mOnPrepared = null; mOnError = null; mOnSeek = null; mOnInfo = null; mOnVideoSize = null; mOnBuffering = null; }
+        final MediaDataSource source;
+        synchronized (mLock) { if (mState == END) return; source = mSource; film = emptied(); mState = END; told(); mSurface = null; mOnCompletion = null; mOnPrepared = null; mOnError = null; mOnSeek = null; mOnInfo = null; mOnVideoSize = null; mOnBuffering = null; }
         if (film != null) film.close();
+        closed(source);
     }
     public boolean isPlaying() { return mState == STARTED; }
     public boolean isLooping() { return mLooping; }
     public void setLooping(boolean l) { synchronized (mLock) { mLooping = l; if (mFilm != null) mFilm.looping(l); } }
-    public void setNextMediaPlayer(MediaPlayer next) { mNext = next; }
+    /** The one that goes on when this has come to its end, prepared already; null: none. What Android refuses is refused. */
+    public void setNextMediaPlayer(MediaPlayer next) {
+        if (mState == END) throw new IllegalStateException("This player not initialized");
+        if (next != null && next.mState == END) throw new IllegalStateException("That player not initialized");
+        if (next == this) throw new IllegalArgumentException("Next player can't be self");
+        if (mState == IDLE) throw new IllegalArgumentException("setNextMediaPlayer failed.: status=0xFFFFFFED");
+        if (next != null && next.mState != PREPARED && next.mState != PAUSED && next.mState != COMPLETED) throw new IllegalStateException("next player is not prepared");
+        mNext = next;
+    }
     public void setVolume(float l, float r) {
         synchronized (mLock) {
             mL = Math.max(0, Math.min(1, l)); mR = Math.max(0, Math.min(1, r));
-            if (mFilm != null) mFilm.volume(mL, mR); else if (mTrack >= 0) megler.Audio.trackVolume(mTrack, mL, mR);
+            applyVolume();
         }
+    }
+    /* With mLock held. */
+    private void applyVolume() {
+        final float l = mL * mShaped, r = mR * mShaped;
+        if (mFilm != null) mFilm.volume(l, r); else if (mTrack >= 0) megler.Audio.trackVolume(mTrack, l, r);
     }
     public void setVolume(float v) { setVolume(v, v); }
     public void seekTo(int ms) { seekTo((long) ms, SEEK_PREVIOUS_SYNC); }
@@ -483,7 +582,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         if (mode < SEEK_PREVIOUS_SYNC || mode > SEEK_CLOSEST) throw new IllegalArgumentException("Illegal seek mode: " + mode);
         synchronized (mLock) {
             if (mFilm != null) {
-                if (mState != PREPARED && mState != STARTED && mState != PAUSED && mState != COMPLETED) throw new IllegalStateException("seekTo called in state " + mState);
+                if (mState != PREPARED && mState != STARTED && mState != PAUSED && mState != COMPLETED) { notNow("seekTo"); return; }
                 mFilm.seek(Math.max(0, mDuration > 0 ? Math.min(ms, mDuration) : ms) * 1000, mode);
                 if (mState == COMPLETED) mState = PAUSED;
                 return;
@@ -518,11 +617,20 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     /* Android's stream it plays in (setAudioStreamType, setAudioAttributes' usage), music unless said: the volume it plays at. */
     private volatile int mStream = AudioManager.STREAM_MUSIC;
     @Deprecated public void setAudioStreamType(int t) { synchronized (mLock) { mStream = t; if (mFilm != null) mFilm.stream(t); else if (mTrack >= 0) megler.Audio.trackStream(mTrack, t); } }
-    public void setAudioAttributes(AudioAttributes a) { setAudioStreamType(AudioManager.meglerStreamOf(a)); }
-    public void setAudioSessionId(int id) { mSession = id; }
+    public void setAudioAttributes(AudioAttributes a) {
+        if (a == null) throw new IllegalArgumentException("Cannot set AudioAttributes to null");
+        setAudioStreamType(AudioManager.meglerStreamOf(a));
+        mAttributes = a;
+        megler.Sounding.attributes(mPlayer, a);
+    }
+    public void setAudioSessionId(int id) {
+        if (mState != IDLE) throw new IllegalStateException();
+        if (id > 0) mSession = id;
+    }
     public int getAudioSessionId() { return mSession; }
-    public void setAuxEffectSendLevel(float l) {}
-    public void attachAuxEffect(int id) {}
+    /** The reverb of that number (AudioEffect.getId) is heard of this player, as much as it is sent; 0: none. */
+    public void attachAuxEffect(int id) { megler.SoundEffects.attach(mSession, id); }
+    public void setAuxEffectSendLevel(float l) { megler.SoundEffects.send(mSession, l); }
     /*
      * PlaybackParams' speed and pitch (AudioTrack's words on them). Once it is prepared, as Android has it: a speed of 0 pauses, and any other
      * starts it; before that it is kept for the start. (Nothing was done with them until 2026-12-26.)
@@ -530,7 +638,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     private float mSpeed = 1, mPitch = 1;
     public void setPlaybackParams(PlaybackParams p) {
         if (p == null) throw new IllegalArgumentException("params is null");
-        final float speed = p.getSpeed(), pitch = p.getPitch();
+        final float speed = p.meglerSpeed(1), pitch = p.meglerPitch(1);
         if (speed != 0 && !(speed >= 0.01f && speed <= 20f) || !(pitch >= 0.25f && pitch <= 4f)) throw new IllegalArgumentException("speed " + speed + ", pitch " + pitch);
         synchronized (mLock) {
             if (mState == IDLE || mState == ERROR || mState == END) throw new IllegalStateException("setPlaybackParams called in state " + mState);
@@ -548,7 +656,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
             if (prepared && mState != STARTED) start();
         }
     }
-    public PlaybackParams getPlaybackParams() { return new PlaybackParams().setSpeed(mSpeed).setPitch(mPitch); }
+    public PlaybackParams getPlaybackParams() { return new PlaybackParams().allowDefaults().setSpeed(mSpeed).setPitch(mPitch); }
     public MediaTimestamp getTimestamp() { return new MediaTimestamp(getCurrentPosition() * 1000L, System.nanoTime(), isPlaying() ? mSpeed : 0f); }
     public TrackInfo[] getTrackInfo() {
         final java.util.ArrayList<TrackInfo> all = new java.util.ArrayList<>();
@@ -628,7 +736,6 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     public void addTimedTextSource(java.io.FileDescriptor p0, java.lang.String p1) {}
     public void clearOnMediaTimeDiscontinuityListener() {}
     public void clearOnSubtitleDataListener() {}
-    public android.media.VolumeShaper createVolumeShaper(android.media.VolumeShaper.Configuration p0) { return null; }
     public android.media.PlaybackParams easyPlaybackParams(float p0, int p1) { return null; }
     public android.media.MediaPlayer.DrmInfo getDrmInfo() { return null; }
     public java.lang.String getDrmPropertyString(java.lang.String p0) { return null; }

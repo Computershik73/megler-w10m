@@ -6,6 +6,7 @@
 #include "../arm/mg_shadow.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
+#include "../bionic/mg_keva.h"
 #include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ndk/mg_egl.h"
@@ -45,6 +46,8 @@ int mg_ld_set_scope(int scope)
 }
 volatile int *mg_ld_scope_ptr(void) { return scope_cell(); }
 #define g_service_scope (mg_ld_scope())
+/* From what size on a library's place in the addresses of a 32-bit process is one to see to that the next process's copy has it (place_kept, mg_host_reserve_hold). */
+#define PLACE_KEPT_FROM ((size_t)32 << 20)
 bool mg_ld_add_service_apk(const char *path, int scope) {
     char why[160];
     if (scope <= 0 || scope >= MG_LD_MAX_SCOPES) return false;
@@ -795,7 +798,7 @@ static void names_line(const char *const *names, u32 count, char *out, size_t ca
     for (i = 0; i < count; i++) {
         size_t len = strlen(names[i]);
         if (n + 2 + len + MORE >= cap) break;
-        n += (size_t)snprintf(out + n, cap - n, "%s%s", i ? ", " : "", names[i]);
+        n += mg_put(out + n, cap - n, "%s%s", i ? ", " : "", names[i]);
         said++;
     }
     if (!said && count) {
@@ -1680,6 +1683,8 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
             }
             goto bad;
         }
+        /* (A copy for another process of the app: there will be others, and one of them when the addresses have run short, whose room the reserves are to be then.) */
+        if (sizeof(void *) == 4 && g_service_scope && lib->map_size >= PLACE_KEPT_FROM) mg_host_reserve_hold((u64)lib->map_size + 2 * 65536);
         lib->base = lib->map + below - vmin;
         if (below) {
             lib->island[0] = lib->map;
@@ -1935,7 +1940,7 @@ static void say_slow_steps(const char *name, const u64 *t, int n)
     int i;
     if (t[n - 1] - t[0] < 500000000ull) return;
     for (i = 1; i < n && at < sizeof(line); i++)
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s %u", i > 1 ? ", " : "", k[i - 1], (unsigned)((t[i] - t[i - 1]) / 1000000u));
+        at += mg_put(line + at, sizeof(line) - at, "%s%s %u", i > 1 ? ", " : "", k[i - 1], (unsigned)((t[i] - t[i - 1]) / 1000000u));
     mg_info("ld: %s: %u ms to load before its constructors: %s (ms); mapping: code sections read %u, reserved %u, segments %u, its text made %u; "
             "waited for others' places %u",
             name, (unsigned)((t[n - 1] - t[0]) / 1000000u), line, (unsigned)((t_map_steps[1] - t_map_steps[0]) / 1000000u),
@@ -2068,6 +2073,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
     }
     /* (For the tests: listed, and so in maps, and not linked yet -- mg_ld_wait_linked's case.) */
     if (g_linking_hook) g_linking_hook(lib, g_linking_user);
+    if (!strcmp(lib->name, "libkeva.so")) mg_keva_meets(lib);
     /*
      * Relocate, patch, relocate again: the IFUNC resolvers (relocate's second pass) run on text that seal_text has just
      * made executable, which a device enforcing W^X needs (see relocate). seal_protect is last, once the resolvers have
@@ -2204,6 +2210,8 @@ static void file_symbols(const mg_lib *lib, const char *file, const char *const 
     free(f);
 }
 
+#define SYSTEM_LINKER (MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker")
+
 /* A library of Megler's own beside libc.so in its folder, mounted at `guest` and loaded as the runtime's; its file in *file. */
 static mg_lib *beside_libc(const char *libc_path, const char *name, const char *guest, char **file)
 {
@@ -2253,6 +2261,13 @@ static mg_lib *system_libc(void)
     if (path) {
         u32 funcs = 0, missing = 0, k;
         char *guest = mg_fs_lib_path("libc.so", true);
+        /*
+         * The linker above libc.so, as Android has them, where the kernel maps it before anything it loads itself: first here where places are handed out from the
+         * top down (a 32-bit Windows: mg_mem_reserve_lasting). TapTap's crash reporter (libthemis-v7.so) read libc.so's names at the linker's beginning, which lay right before libc.so, and ended the app
+         * by that ten seconds after it began (HP Elite x3, 0.1.0.1040). The flag linker-below: the other way about.
+         */
+        const bool linker_first = (MG_HOST_WINDOWS && sizeof(void *) == 4) != mg_flag("linker-below");
+        if (linker_first) g_linker = beside_libc(path, "linker", SYSTEM_LINKER, NULL);
         mg_fs_mount_host_file(guest, path);
         g_libc = load_lib_as("libc.so", true, NULL);
         for (k = 1; g_libc && k < g_libc->nsyms; k++) {
@@ -2275,7 +2290,7 @@ static mg_lib *system_libc(void)
          * maps for want of the line, and went on with no file.
          */
         if (g_libc) {
-            g_linker = beside_libc(path, "linker", MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker", NULL);
+            if (!linker_first) g_linker = beside_libc(path, "linker", SYSTEM_LINKER, NULL);
             /*
              * And libart.so (tools/build-libc.sh, `libart.so`): the runtime's library, mapped where maps says, its JNI functions'
              * stubs and tables, ART's entry points (art::DexFileLoader::OpenCommon...) and Runtime::instance_. AppGuard looks up
@@ -2743,6 +2758,16 @@ void *mg_ld_reserve_lasting(size_t size)
     return p;
 }
 
+/*
+ * What a big library of an ended process of the app's lay in, kept for the next one's copy where the addresses had run so short that a reserve of them was given
+ * (mg_host.h): what came next went into the place otherwise, a megabyte here and there, and no copy found one again.
+ */
+static void place_kept(u8 *at, size_t size)
+{
+    if (sizeof(void *) == 4 && size >= PLACE_KEPT_FROM && mg_host_reserve_keep(at, size))
+        mg_info("ld: %u MB of addresses where a library of an ended process was are kept in reserve, for the next one's", (unsigned)(size >> 20));
+}
+
 /* Whether `a` is in what library `lib` occupies: its reservation, or what it was placed in, and its island below. */
 bool mg_ld_lib_holds(const mg_lib *lib, mg_addr a)
 {
@@ -2779,10 +2804,18 @@ u64 mg_ld_release_unloaded(mg_lib **libs, int n)
             if (l->parts) mg_ld_text_release(l);
         } else if (l->parts) {
             /* (Its addresses in parts round its text's views: mg_ld_text.c gives them back, and the text with its last copy.) */
+            u8 *lo = l->map, *hi = l->map + l->map_size;
+            int k;
+            for (k = 0; k < l->nparts; k++) {              /* (in no order: a text made after its reservation has its views at the end) */
+                if (l->parts[k].at < lo) lo = l->parts[k].at;
+                if (l->parts[k].at + l->parts[k].size > hi) hi = l->parts[k].at + l->parts[k].size;
+            }
             mg_ld_text_release(l);
+            place_kept(lo, (size_t)(hi - lo));
             bytes += l->map_size;
         } else if (l->map) {
             mg_mem_release(l->map, l->map_size);
+            place_kept(l->map, l->map_size);
             bytes += l->map_size;
         }
     }
@@ -2921,6 +2954,9 @@ void mg_ld_code_unpacked(void *p, size_t size)
 #if MG_ARCH_X86_64 || MG_ARCH_X86 || MG_ARCH_ARM32
     mg_lib *lib = mg_ld_lib_of(p);
     if (lib && lib->packed) mg_patch_unpacked(lib, (u8 *)p, size);
+#if MG_ARCH_ARM32
+    if (lib) mg_patch_data_run(lib, (u8 *)p, size);
+#endif
 #else
     (void)p;
     (void)size;
@@ -2965,7 +3001,7 @@ const char *mg_ld_lib_path(mg_lib *lib)
     if (!lib->android_path) {
         /* (The linker's is its own: /system/bin/linker, linker64 on the 64-bit ABIs.) */
         char *path = !lib->runtime ? mg_fs_lib_path(lib->name, false)
-                     : mg_ld_is_system_linker(lib) ? mg_strdup(MG_GUEST_LP64 ? "/system/bin/linker64" : "/system/bin/linker")
+                     : mg_ld_is_system_linker(lib) ? mg_strdup(SYSTEM_LINKER)
                                                    : mg_fs_lib_path(lib->name, true);
         if (mg_atomic_cas_ptr((void *volatile *)&lib->android_path, NULL, path) != NULL) free(path);
     }
@@ -3190,17 +3226,22 @@ int mg_ld_after_call(mg_addr lr)
     return 0;
 }
 
-/* The locks of the linker a fork's child must not find held (bionic/mg_proc.c): loading's, the list's, the code ranges', TLS's. */
+/* The locks of the linker a fork's child must not find held (bionic/mg_proc.c): loading's, the list's, the code ranges', TLS's; and of code that is run from a translation, which waits at its next page else, and of system calls in
+   code written at run time (arm/). */
 int mg_ld_fork_locks(mg_lock **out, int max)
 {
-    mg_lock *mine[5];
-    int n = 0, i;
+    mg_lock *mine[7];
+    int n = 0, k = 5, i;
     mine[0] = &g_load_lock;
     mine[1] = &g_lock;
     mine[2] = &g_code_range_lock;
     mine[3] = mg_tls_fork_lock();
     mine[4] = mg_zip_fork_lock();
-    for (i = 0; i < 5 && n < max; i++) out[n++] = mine[i];
+#if MG_ARCH_ARM32
+    mine[k++] = mg_shadow_fork_lock();
+    mine[k++] = mg_patch_fork_lock();
+#endif
+    for (i = 0; i < k && n < max; i++) out[n++] = mine[i];
     /* (And the texts' lists: a page of a library filled as touched in the child looks there.) */
     return n + mg_ld_text_fork_locks(out + n, max - n);
 }

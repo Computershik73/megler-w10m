@@ -67,7 +67,7 @@ What there is now:
   head holds what each side can read (`megler.Ipc.LEVEL`): the two packages are updated each by itself. The mg_tests group
   `ipc`;
 - Binder over it (`megler.Ipc`): a Parcel's bytes and its objects written out (`megler.Flat`), a Binder as a number of the
-  channel's, a proxy on the other side (`Ipc.RemoteBinder`) and the same object again on the way back, calls back on the
+  channel's, a proxy on the other side (`android.os.BinderProxy`) and the same object again on the way back, calls back on the
   waiting thread, one-way calls in order, the caller's uid, death recipients and `onServiceDisconnected`; a client binds a
   service of the other process through its root. Turned on per package by the flag `ipc-bind-<package>`; the test apps
   `ipchost` and `ipcclient` (`tools/ipc-apps.sh`) run as two processes under qemu, on Megler's VM and on ART. A one-way
@@ -131,11 +131,14 @@ What there is now:
   process says. That path is in their own data folder, `/data/data/com.google.android.gms`, which an app's process knows only
   as a part of the shared folder: so the modules' (`device_protected/app_chimera`) has its name there as well
   (`mg_run_files` in `core/src/run/mg_run.c`);
-- Google's settings (GServices, `content://com.google.android.gsf.gservices`) are not asked for over the channel. Every process has
-  a provider of Google Services Framework's own over one database, which keeps them in memory; before each query the database
-  is asked whether another process changed it, and the provider made anew if so (`megler.Gsf`). So an app has the Android ID as
-  soon as their check-in, in their process, has it. That they changed is told as any other change of rows, and, where nobody
-  could tell it, as the app comes back in front or opens a channel;
+- Google's settings (GServices, `content://com.google.android.gsf.gservices`) are not asked for over the channel. Every process
+  answers for itself what is asked of them, out of the one database of Google Services Framework's: its names and values are read
+  into one text (`databaseRead`), and before each query the database is asked whether anybody changed it, and read anew if so
+  (`megler.Gsf`). So an app has the Android ID as soon as their check-in, in their process, has it. The framework's own provider is
+  made for what is written, and where the text cannot be had (before the first start of all, or with settings put over the server's):
+  as it is made it reads each name and value by itself and digests them, which every app waited for as it started. That the settings
+  changed is told as any other change of rows, and, where nobody could tell it, as the app comes back in front or opens a channel.
+  The test app `gsettings` asks some hundreds of questions and holds the answers against what was written;
 - an account request (`android.accounts.AccountManager`) reaches the authenticator in their process as Android's service
   reaches one: by a one-way transaction with a response, to which the answer or the error comes back
   (`AbstractAccountAuthenticator`, `IAccountAuthenticatorResponse.Proxy`). There it runs on a thread of its own, as it takes as
@@ -261,8 +264,12 @@ that starts the screen itself for a result (Play Store calls `addAccount` with
 no activity and starts the intent it gets with `startActivityForResult`) gets
 the result the sign-in sets as it finishes (`RESULT_OK`): `megler.AppResults`
 passes it through `/data/megler-services/results/`, and microG's app brings the
-caller to the front again. There is no account chooser, no visibility, and no
-session API.
+caller to the front again. Android's account chooser
+(`AccountManager.newChooseAccountIntent`) is a dialog over the app
+(`megler.AccountPicker`): the accounts of the types it may have and "Add
+account", or the sign-in at once where there is none; `getAuthTokenByFeatures`
+asks with it which account, where there are several. There is no visibility,
+and no session API.
 
 A content provider's caller (`ContentProvider.getCallingPackage`) is the app:
 every caller is in the app's one process, whose uid and pid are the app's, and
@@ -328,6 +335,35 @@ that class lock, while a thread of the measurement library's, the lock held,
 asks the provider for its own: the app stood ten seconds at every start
 (0.1.0.690). On Android the provider is their process's and answers whatever
 the app's main thread does.
+
+## Their work and the app's main thread
+
+On a phone Google Play services are a process of their own. Here their services
+are made and bound on the main thread of the app that hosts them
+(`MicroG.create`), and their receivers told there; `megler.Later` keeps that out
+of the app's way:
+
+- Nothing of it comes before the app's first frame -- one that was drawn, or that
+  the app holds back itself --, unless the main thread has nothing else to do; it
+  waits a second at the most. The flag `no-later` leaves this out.
+- Their Application, a second and more of flags and module configuration on a
+  phone, is made on a thread of theirs (`megler-gms-main`, `MicroG.prepare`)
+  before the first of that work comes onto the main thread, also where an app asks
+  for the first thing of theirs only once it is used. In Chrome on an HP Elite x3
+  the first of their services was bound 1.7 s after the frame that Chrome holds
+  back, and its first picture came after that (0.1.0.1046). The flag
+  `no-gms-prepare`: the main thread makes it, as before.
+- The answer to a binding is given on that thread where the main thread stands in
+  a wait of its own with such answers behind it (`Later.look`): first those whose
+  askers wait for them, after a quarter of a second, then all. Google Maps, signed
+  in to Google, has a thread that waits for their GetToken service and a main
+  thread that waits for that thread, and stood white at its start. A connection
+  that will be told on the main thread alone is told there after all. The flag
+  `no-answers-elsewhere`: as before.
+
+The log says what each took: "their application created on ...", "bound ..., in N
+ms on ...". The test app `gms-host` has two runs for it, `busy` and `after`: their
+stand-in's Application takes two seconds to attach.
 
 ## Google's own Play services: their process, and their module scans
 

@@ -90,6 +90,13 @@ FORCE=0
 m() { cygpath -m "$1"; }
 mkdir -p "$OUT"
 
+# A font for the data app's resources, large enough to be kept inflated (step font-of-apk): the SDK's Roboto, not kept in this repository.
+ROBOTO="$ROOT/core/tests/app/data/res/font/roboto.ttf"
+if [ ! -f "$ROBOTO" ]; then
+  mkdir -p "$(dirname "$ROBOTO")"
+  cp "$SDK/platforms/android-29/data/fonts/Roboto-Regular.ttf" "$ROBOTO"
+fi
+
 MARK="$ROOT/core/tests/app/hello/res/drawable/mark.png"
 if [ ! -f "$MARK" ]; then
   python - "$(m "$MARK")" <<'EOF'
@@ -173,7 +180,9 @@ build_app() {
   fi
   ASSETS=()
   [ -d "$app/assets" ] && ASSETS=(-A "$(m "$app/assets")")
-  "$BT/aapt2.exe" compile --dir "$(m "$app/res")" -o "$(m "$W/res.zip")"
+  # (An app without resources has no such folder: git keeps no empty one.)
+  res=$app/res; [ -d "$res" ] || { res=$W/res; mkdir -p "$res"; }
+  "$BT/aapt2.exe" compile --dir "$(m "$res")" -o "$(m "$W/res.zip")"
   # (aapt2 leaves PNGs as they are with --no-crunch-like care only when asked; a 16 x 16 one comes out a valid PNG either way.)
   "$BT/aapt2.exe" link -o "$(m "$W/base.apk")" -I "$(m "$JAR")" --manifest "$(m "$app/AndroidManifest.xml")" --java "$(m "$W/gen")" \
     --min-sdk-version 21 --target-sdk-version 28 "${ASSETS[@]}" "$(m "$W/res.zip")" 2>&1 | { grep -v "is compressed" || true; }

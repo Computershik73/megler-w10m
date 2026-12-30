@@ -8,11 +8,13 @@ import android.database.Cursor;
 import android.database.CursorWindow;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteException;
+import android.database.sqlite.SQLiteOpenHelper;
 import android.database.sqlite.SQLiteStatement;
 import android.os.CancellationSignal;
 import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import java.io.File;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -129,6 +131,34 @@ final class Databases {
     }
 
     /** A write-ahead log: a transaction under way on one thread keeps no other from reading, and a commit does not wait for the disk. */
+    /**
+     * A database an SQLiteOpenHelper names by its whole path, in a folder nobody has made: Android makes that folder as the helper asks for the path (ContextImpl.getDatabasePath), and
+     * none above it, so that a path of two such folders cannot be opened.
+     */
+    static String folder(Context context) {
+        final File one = new File(context.getCacheDir(), "never-made"), two = new File(context.getCacheDir(), "nor-this/nor-that");
+        final StringBuilder said = new StringBuilder();
+        final SQLiteOpenHelper h = helper(context, new File(one, "pages.db"));
+        final SQLiteDatabase db = h.getWritableDatabase();
+        db.execSQL("INSERT INTO page (body) VALUES ('one')");
+        said.append(one.isDirectory()).append(' ').append(new File(one, "pages.db").isFile()).append(' ');
+        try (Cursor c = db.rawQuery("SELECT body FROM page", null)) { said.append(c.moveToFirst() ? c.getString(0) : "none"); }
+        h.close();
+        SQLiteDatabase.deleteDatabase(new File(one, "pages.db"));
+        one.delete();
+        final SQLiteOpenHelper far = helper(context, new File(two, "pages.db"));
+        String failed = "opened";
+        try { far.getWritableDatabase(); } catch (RuntimeException e) { failed = e.getClass().getSimpleName(); }
+        far.close();
+        return said.append("; ").append(two.isDirectory()).append(' ').append(two.getParentFile().isDirectory()).append(' ').append(failed).toString();
+    }
+    private static SQLiteOpenHelper helper(Context context, File at) {
+        return new SQLiteOpenHelper(context, at.getPath(), null, 1) {
+            @Override public void onCreate(SQLiteDatabase db) { db.execSQL("CREATE TABLE page (body TEXT)"); }
+            @Override public void onUpgrade(SQLiteDatabase db, int was, int now) {}
+        };
+    }
+
     static String log(Context context) throws Exception {
         context.deleteDatabase("log.db");
         final StringBuilder said = new StringBuilder();

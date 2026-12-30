@@ -131,16 +131,16 @@ static int hexval(char c)
     return -1;
 }
 
-/* inet_pton's IPv4: exactly four decimal parts, none with a leading zero (as bionic's). */
+/* inet_pton's IPv4: exactly four decimal parts, zeros before them or not (as bionic's: "010" is ten). */
 static bool parse_v4(const char *s, u8 out[4])
 {
     int part = 0, digits = 0;
     u32 v = 0;
     for (;; s++) {
         if (*s >= '0' && *s <= '9') {
-            if (digits && !v) return false;
             v = v * 10 + (u32)(*s - '0');
-            if (v > 255 || ++digits > 3) return false;
+            digits = 1;
+            if (v > 255) return false;
         } else if (*s == '.' || !*s) {
             if (!digits || part > 3) return false;
             out[part++] = (u8)v;
@@ -327,7 +327,7 @@ static int g_inet_aton(const char *s, u32 *out)
             s++;
             continue;
         }
-        if (*s && *s != ' ' && *s != '\t' && *s != '\n') return 0;
+        if (*s) return 0;       /* (a space after it too, in bionic) */
         break;
     }
     switch (n) {
@@ -467,6 +467,13 @@ static bool is_loopback_v6(const u8 *a)
     return !memcmp(a, one, 16);
 }
 
+/* What is listed first among those that are up: what goes out by it, the least cost first (as Windows sends it), then what has no way beyond its link. */
+static u64 interface_rank(const mg_netif *f)
+{
+    if (f->gateway4) return f->metric4;
+    return f->gateway6 ? (1ull << 32) + f->metric6 : 1ull << 40;
+}
+
 int mg_net_interfaces_android(mg_gif **out)
 {
     enum { MAX = 32 };
@@ -494,7 +501,20 @@ int mg_net_interfaces_android(mg_gif **out)
     }
     if (n > MAX) n = MAX;
     list = (mg_gif *)mg_alloc(sizeof(mg_gif) * (size_t)(n + 1));
-    /* The loopback first, as Linux lists it; then those that are up, but the host's own tunnels. */
+    /*
+     * The loopback first, as Linux lists it; then those that are up, but the host's own tunnels: the one the network is by before the others, so that it is
+     * eth0 or wlan0, which apps take for the machine's (and the framework, megler.Connectivity). A PC has adapters of WSL's, Hyper-V's and VirtualBox's too.
+     */
+    for (i = 1; i < n; i++) {
+        mg_netif f = host[i];
+        u64 rank = interface_rank(&f);
+        int at = i;
+        while (at > 0 && interface_rank(&host[at - 1]) > rank) {
+            host[at] = host[at - 1];
+            at--;
+        }
+        host[at] = f;
+    }
     for (pass = 0; pass < 2; pass++) {
         for (i = 0; i < n; i++) {
             mg_netif *f = &host[i];
@@ -1029,11 +1049,23 @@ static int usable_addr(const mg_gif *f, bool v6)
     return -1;
 }
 
-/* The default interface of the family, as Windows' metrics would mostly choose it: Ethernet, then Wi-Fi, then the cellular network, then any other. -1: none. */
+/*
+ * The default interface of the family: of those with a gateway the one whose way costs least, as Windows sends what goes out. Where none says it has one, as its
+ * metrics would mostly choose it: Ethernet, then Wi-Fi, then the cellular network, then any other. -1: none. (A PC has Ethernet adapters that are none of the
+ * network's: WSL's, Hyper-V's, VirtualBox's; an app was told the address of the first of them for the machine's.)
+ */
 static int default_interface(const mg_gif *list, int count, bool v6, int *addr)
 {
     static const int order[] = { MG_IF_ETHERNET, MG_IF_WIFI, MG_IF_CELLULAR, -1 };
-    int o, i, k;
+    int o, i, k, best = -1;
+    for (i = 0; i < count; i++) {
+        const mg_netif *f = &list[i].host;
+        if (!(v6 ? f->gateway6 : f->gateway4) || (k = usable_addr(&list[i], v6)) < 0) continue;
+        if (best >= 0 && (v6 ? f->metric6 >= list[best].host.metric6 : f->metric4 >= list[best].host.metric4)) continue;
+        best = i;
+        *addr = k;
+    }
+    if (best >= 0) return best;
     for (o = 0; o < (int)MG_COUNT(order); o++) {
         for (i = 0; i < count; i++) {
             if (order[o] >= 0 ? list[i].host.kind != order[o] : (list[i].host.kind == MG_IF_ETHERNET || list[i].host.kind == MG_IF_WIFI || list[i].host.kind == MG_IF_CELLULAR)) continue;
@@ -1337,8 +1369,8 @@ static const char *eai_text(int code)
     static const char *const text[] = {
         "Success", "Address family for hostname not supported", "Temporary failure in name resolution", "Invalid value for ai_flags",
         "Non-recoverable failure in name resolution", "ai_family not supported", "Memory allocation failure", "No address associated with hostname",
-        "Name or service not known", "Servname not supported for ai_socktype", "ai_socktype not supported", "System error",
-        "Invalid value for hints", "Resolved protocol is unknown", "Argument buffer overflow",
+        "hostname nor servname provided, or not known", "servname not supported for ai_socktype", "ai_socktype not supported",
+        "System error returned in errno", "Invalid value for hints", "Resolved protocol is unknown", "Argument buffer overflow",
     };
     return code >= 0 && code < (int)MG_COUNT(text) ? text[code] : "Unknown error";
 }
@@ -1771,7 +1803,8 @@ static int g_gethostbyaddr_r(const void *addr, u32 len, int af, g_hostent *ent, 
 static const char *g_hstrerror(int code)
 {
     switch (code) {
-    case 0: return "No error";
+    case -1: return "Resolver internal error";
+    case 0: return "Resolver Error 0 (no error)";
     case G_HOST_NOT_FOUND: return "Unknown host";
     case G_TRY_AGAIN: return "Host name lookup failure";
     case G_NO_RECOVERY: return "Unknown server error";

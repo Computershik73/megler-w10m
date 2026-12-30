@@ -4,12 +4,17 @@
 #   python -I class-profile.py <classes> <out> <key>=<DEX file>...
 #       <classes>: their names, one a line (java.lang.Object or Ljava/lang/Object;), # a comment; <key>: the DEX file's name in the profile, the
 #       last part of its location (megler-framework.dex)
-#   python -I class-profile.py --apk <classes> <out> <APK>
+#   python -I class-profile.py --apk <classes> <out> <APK> [<profile>]
 #       of an APK that brings a profile (assets/dexopt/baseline.prof): its methods as they are there, and those classes in place of the ones it names.
 #       <classes> may be logs of ART's with the flag art-verbose-class too ("Loaded class L...; from <file>"), apart by commas; of <log>@<part of a path>
 #       those from such a file alone (another APK's obfuscated classes have the same names). And they may be profiles ART noted (*.prof; the flag art-note-gms,
 #       core/src/artvm/mg_artvm.c): of those the classes, and, beside the APK's, the methods that two of them have run, or the one there is.
+#       Of notes that name only what was called (*.ran) one is enough. <profile>: one made so before, in place of the APK's own.
 #       <out>: a file, or a folder: <apk_dex_id>.prof there, as the core looks for it (core/src/artvm/mg_artvm.c, brought_profile)
+#   python -I class-profile.py --ran <notes> <out> <APK, jar or DEX file>...
+#       what ran of an APK's code in apps' processes, of the notes of several (*.ran, apart by commas; the flag art-note-gms): each method and class that one of them has. <out>
+#       as above, <apk_dex_id>.ran there. By this one dex2oat lays the code and takes the classes of the image (patch-art.py, ranfirst); by the other it says what is compiled.
+#       Of the framework's files (the flag art-note-framework) the methods alone: which of its classes an image has is said by a list of its own (framework-classes.txt).
 #   python -I class-profile.py --places <below> <image.art>...
 #       the addresses of each image and of the code it belongs to; fails where two of them meet or one reaches <below> (hexadecimal)
 import os
@@ -70,7 +75,7 @@ def names(paths):
     want = set()
     for path in paths.split(','):
         path, _, whose = path.partition('@')
-        if path.endswith('.prof'):
+        if path.endswith(('.prof', '.ran')):
             continue
         for line in open(path, encoding='utf-8', errors='replace'):
             loaded = re.search(r'Loaded class (L\S+;) from (.*)', line)
@@ -89,10 +94,13 @@ def noted(paths):
     """{a DEX file's checksum: ({method: how many of the profiles have it hot}, {type indices of classes})} of the profiles among them, and how many those are."""
     had, n = {}, 0
     for path in paths.split(','):
-        if not path.endswith('.prof'):
+        if not path.endswith(('.prof', '.ran')):
+            continue
+        b = open(path, 'rb').read()
+        if len(b) < 17:
+            print('%s: empty, its app ended before it was noted' % path)
             continue
         n += 1
-        b = open(path, 'rb').read()
         count, size, packed = struct.unpack_from('<BII', b, 8)
         d = zlib.decompress(b[17:17 + packed])
         heads, p = [], 0
@@ -129,11 +137,71 @@ def methods_of(b):
         yield m, (caches, b[start:p])
 
 
-def of_apk(classes, out, apk):
+def dex_id(z):
+    """apk_dex_id: FNV-1a over the DEX files' names and CRC-32s, as the APK's directory has them."""
+    h = 0xCBF29CE484222325
+    for e in z.infolist():
+        if re.fullmatch(r'classes[^/]*\.dex', e.filename):
+            for c in e.filename.encode() + struct.pack('<I', e.CRC):
+                h = (h ^ c) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def dex_files(path):
+    """(name in a profile, checksum, the file) of each DEX file of an APK or a jar, or the one it is."""
+    name = os.path.basename(path)
+    if open(path, 'rb').read(4) == b'dex\n':
+        b = open(path, 'rb').read()
+        yield name, struct.unpack_from('<I', b, 8)[0], b
+        return
+    z = zipfile.ZipFile(path)
+    for e in z.infolist():
+        if re.fullmatch(r'classes[^/]*\.dex', e.filename):
+            yield name + ('' if e.filename == 'classes.dex' else '!' + e.filename), e.CRC, z.read(e)
+
+
+def of_ran(notes, out, *paths):
+    ran, count = noted(notes)
+    heads = body = b''
+    files = methods_now = types_now = 0
+    for key, checksum, dex in (d for path in paths for d in dex_files(path)):
+        if checksum not in ran:
+            continue
+        hot, types = ran[checksum]
+        if len(paths) > 1:
+            types = ()
+        methods = struct.unpack_from('<I', dex, 88)[0]
+        key = key.encode()
+        packed, last, bits = b'', 0, bytearray((2 * methods + 7) // 8)
+        for m in sorted(hot):
+            packed += struct.pack('<HH', m - last, 0)
+            last = m
+            bits[m >> 3] |= 1 << (m & 7)    # (kFlagStartup's half of them)
+        heads += struct.pack('<HHIII', len(key), len(types), len(packed), checksum, methods) + key
+        last = 0
+        for t in sorted(types):
+            packed += struct.pack('<H', t - last)
+            last = t
+        body += packed + bytes(bits)
+        files += 1
+        methods_now += len(hot)
+        types_now += len(types)
+    if not files:
+        sys.exit('nothing of %s is in %s' % (', '.join(paths), notes))
+    if os.path.isdir(out):
+        out = os.path.join(out, '%016x.ran' % dex_id(zipfile.ZipFile(paths[0])))
+    d = heads + body
+    packed = zlib.compress(d, 9)
+    open(out, 'wb').write(b'pro\x00010\x00' + struct.pack('<BII', files, len(d), len(packed)) + packed)
+    print('%s: of %d notes, %d classes, %d methods, %d bytes' % (out, count, types_now, methods_now, 17 + len(packed)))
+
+
+def of_apk(classes, out, apk, before=None):
     want = names(classes)
     ran, profiles = noted(classes)
+    enough = 1 if '.prof' not in classes else min(2, profiles)
     z = zipfile.ZipFile(apk)
-    b = z.read('assets/dexopt/baseline.prof')
+    b = open(before, 'rb').read() if before else z.read('assets/dexopt/baseline.prof')
     if b[:8] != b'pro\x00010\x00':
         sys.exit("%s: its profile is not in Android 9's format" % apk)
     count, size, packed = struct.unpack_from('<BII', b, 8)
@@ -161,7 +229,7 @@ def of_apk(classes, out, apk):
         # (Its methods, and those that ran: with no inline caches, which name DEX files by their places in their own profile.)
         hot = dict(methods_of(hot))
         methods_had += len(hot)
-        ran_too = {m for m, times in more.items() if times >= min(2, profiles) and m not in hot}
+        ran_too = {m for m, times in more.items() if times >= enough and m not in hot}
         hot.update((m, (0, b'')) for m in ran_too)
         methods_now += len(hot)
         packed_hot, last = b'', 0
@@ -186,13 +254,7 @@ def of_apk(classes, out, apk):
     d = head + body
     packed = zlib.compress(d, 9)
     if os.path.isdir(out):
-        # (apk_dex_id: FNV-1a over the DEX files' names and CRC-32s, as the APK's directory has them.)
-        h = 0xCBF29CE484222325
-        for e in z.infolist():
-            if re.fullmatch(r'classes[^/]*\.dex', e.filename):
-                for c in e.filename.encode() + struct.pack('<I', e.CRC):
-                    h = (h ^ c) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
-        out = os.path.join(out, '%016x.prof' % h)
+        out = os.path.join(out, '%016x.prof' % dex_id(z))
     open(out, 'wb').write(b'pro\x00010\x00' + struct.pack('<BII', count, len(d), len(packed)) + packed)
     print('%s: %d classes named (%d by the APK), %d methods (%d), %d bytes' % (out, now, had, methods_now, methods_had, 17 + len(packed)))
 
@@ -214,6 +276,8 @@ def places(below, images):
 if sys.argv[1] == '--places':
     places(int(sys.argv[2], 16), sys.argv[3:])
 elif sys.argv[1] == '--apk':
-    of_apk(*sys.argv[2:5])
+    of_apk(*sys.argv[2:6])
+elif sys.argv[1] == '--ran':
+    of_ran(*sys.argv[2:])
 else:
     profile(sys.argv[1], sys.argv[2], sys.argv[3:])

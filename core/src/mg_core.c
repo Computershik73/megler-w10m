@@ -76,8 +76,8 @@ static void objects_said(const mg_addr *regs, char *out, size_t size)
                 text[len] = 0;
             }
         }
-        n += (size_t)snprintf(out + n, size - n, "%sr%d %s%s (its class at %08x, of %u bytes, %u virtual methods, status %x)", found++ ? ", " : "\n  Java's objects: ", i,
-                              k == c ? "the class " : "", text, (unsigned)(mg_addr)k, (unsigned)k[18], (unsigned)k[30], (unsigned)k[28]);
+        n += mg_put(out + n, size - n, "%sr%d %s%s (its class at %08x, of %u bytes, %u virtual methods, status %x)", found++ ? ", " : "\n  Java's objects: ", i,
+                    k == c ? "the class " : "", text, (unsigned)(mg_addr)k, (unsigned)k[18], (unsigned)k[30], (unsigned)k[28]);
     }
 }
 #endif
@@ -182,8 +182,8 @@ static void registers_line(const mg_fault *f, char *out, size_t cap)
     out[0] = 0;
     for (i = 0; i < MG_REG_COUNT && n + 32 < cap; i++) {
         if (i == MG_REG_PC) continue;
-        n += (size_t)snprintf(out + n, cap - n, "%s%s %0*llx", i % 8 ? " " : "\n  ", names[i], (int)(sizeof(mg_addr) * 2),
-                              (unsigned long long)f->regs[i]);
+        n += mg_put(out + n, cap - n, "%s%s %0*llx", i % 8 ? " " : "\n  ", names[i], (int)(sizeof(mg_addr) * 2),
+                    (unsigned long long)f->regs[i]);
     }
     if (n + 24 < cap) snprintf(out + n, cap - n, " %s %08x", MG_ARCH_ARM32 ? "cpsr" : MG_ARCH_ARM64 ? "pstate" : "flags", f->cpsr ? *f->cpsr : 0);
 }
@@ -227,7 +227,7 @@ static void refused_code(const mg_fault *f, mg_addr pc, char *out, size_t cap)
         snprintf(out + n, cap - n, " (not readable)");
         return;
     }
-    for (; at < end && n + 6 < cap; at++) n += (size_t)snprintf(out + n, cap - n, "%s %02x", at == pc ? " |" : "", (unsigned)*(const u8 *)at);
+    for (; at < end && n + 6 < cap; at++) n += mg_put(out + n, cap - n, "%s %02x", at == pc ? " |" : "", (unsigned)*(const u8 *)at);
 }
 
 #if MG_ARCH_ARM32
@@ -368,6 +368,16 @@ static MG_HOSTCB void x18_said(mg_addr pc, mg_addr x18, mg_addr teb, u32 thread,
 }
 #endif
 
+/* A thread sent elsewhere from a fault in an IT block of Thumb's leaves the block: what it goes on at is under no condition. */
+static void out_of_it(mg_fault *f)
+{
+#if MG_ARCH_ARM32
+    if (f->cpsr) *f->cpsr &= ~0x0600FC00u;
+#else
+    (void)f;
+#endif
+}
+
 /*
  * The thread of fault `f` sent to longjmp(jb, 1), its arguments as the processor's convention passes them -- in registers,
  * or on x86 on the stack -- with the stub longjmp (32-bit ARM) or the core's own of the guest's convention: back to a
@@ -400,6 +410,7 @@ static bool resume_at_guard(mg_fault *f, mg_addr *jb)
     f->regs[0] = (mg_addr)jb;
     f->regs[1] = 1;
 #endif
+    out_of_it(f);
     mg_fault_resume_at(f, (mg_addr)longjmp_stub);
     return true;
 }
@@ -427,6 +438,7 @@ static bool resume_at_call(mg_fault *f, void (*fn)(int), int arg)
     f->regs[0] = (mg_addr)(unsigned)arg;
     f->regs[MG_REG_SP] = (f->regs[MG_REG_SP] - 256) & ~(mg_addr)15;
 #endif
+    out_of_it(f);
     mg_fault_resume_at(f, (mg_addr)fn);
     return true;
 }
@@ -472,6 +484,10 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
      * First, before anything here that takes a lock or says something: the thread may hold anything.
      */
     if (f->kind == MG_FAULT_ACCESS && !f->unread && mg_ld_text_fault(f->address, f->write, f->exec)) return true;
+#if MG_ARCH_ARM32 && !MG_HOST_WINDOWS
+    /* (The flag first-touch-<name>: bionic/mg_libc_mem.c.) */
+    if (mg_touch_on > 0 && f->kind == MG_FAULT_ACCESS && mg_mem_first_touch(f->address, f->regs)) return true;
+#endif
 #if MG_ARCH_ARM32
     /*
      * A page of a library that sums its own code, run from a translation of it (arm/mg_shadow.c): a thread that comes to
@@ -512,6 +528,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                             : !f->write && mg_kuser_read(f->address, (const u8 *)pc, thumb, f->regs, &resume);
         if (done) {
             static volatile i32 said;
+            if (!f->exec) mg_kuser_it_step(f->cpsr);
             if (!said && !mg_atomic_xchg(&said, 1))
                 mg_info("the kernel's user helpers at 0xffff0000 are called (old ARM code's atomics, barrier, TLS): each call is a fault, done in its place");
             mg_fault_resume_at(f, resume);
@@ -559,10 +576,24 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         mg_addr target = 0;
 #if MG_ARCH_ARM32
         int reg;
-        /* A patched svc's UDF, or an svc left as the file has it, stopped at its hardware breakpoint. */
-        if (mg_patch_svc_target(pc, &target)) {
+        const bool else_numbered = f->kind == MG_FAULT_ILLEGAL && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc))
+                                   && mg_patch_svc_immediate(pc, (f->regs[15] & 1u) || (f->cpsr && (*f->cpsr & 0x20u)), &target);
+        if (else_numbered) {
+            static volatile i32 said;
+            const mg_lib *of = mg_ld_lib_of((const void *)pc);
+            if (!said && !mg_atomic_xchg(&said, 1))
+                mg_info("a system call with a number of its own in its svc, which Linux passes by, in %s at %p: made as Linux makes it, by r7 (each is a fault here)",
+                        of ? mg_ld_lib_name(of) : "the app's code", (void *)pc);
+        }
+        /* A patched svc's UDF, or an svc left as the file has it, stopped at its hardware breakpoint, or refused for the number in it. */
+        if (else_numbered || mg_patch_svc_target(pc, &target)) {
             u32 nr = f->regs[7], args[4];
             pc = mg_shadow_pc(pc);                     /* (one in a translation: the library's place, in what is said) */
+            /* (One in an IT block: made if its condition holds, and the thread on after it in the block.) */
+            if (!mg_kuser_it_step(f->cpsr)) {
+                mg_fault_resume_at(f, target);
+                return true;
+            }
             /* A vfork, and what its child does, in this very thread (bionic/mg_proc.c). */
             if ((nr == 190 || mg_vfork_children) && mg_proc_vfork_svc((u32 *)f->regs, f->cpsr, pc, &target)) {
                 mg_atomic_add(&g_trap_svc_calls, 1);
@@ -584,7 +615,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
            trap (udf #0xa8): the guest's thread pointer. */
         if (mg_patch_tp_target(pc, &reg, &target)) {
             mg_atomic_add(&g_bp_tp_reads, 1);
-            f->regs[reg] = (u32)(mg_addr)mg_guest_tp_get();
+            if (mg_kuser_it_step(f->cpsr)) f->regs[reg] = (u32)(mg_addr)mg_guest_tp_get();
             mg_fault_resume_at(f, target);
             return true;
         }
@@ -870,8 +901,8 @@ static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
             if (mg_mem_can_read((const void *)f->regs[MG_REG_SP], 160)) {
                 int i;
                 n = strlen(report);
-                n += (size_t)snprintf(report + n, sizeof(report) - n, "\n  the stack:");
-                for (i = 0; i < 40 && n + 12 < sizeof(report); i++) n += (size_t)snprintf(report + n, sizeof(report) - n, " %x", (unsigned)((const u32 *)f->regs[MG_REG_SP])[i]);
+                n += mg_put(report + n, sizeof(report) - n, "\n  the stack:");
+                for (i = 0; i < 40 && n + 12 < sizeof(report); i++) n += mg_put(report + n, sizeof(report) - n, " %x", (unsigned)((const u32 *)f->regs[MG_REG_SP])[i]);
             }
         }
 #endif
@@ -1048,7 +1079,7 @@ static void where_name(mg_addr a, char *out, size_t size)
  * ways back into code, as a fault's report says them. 2GIS ended in abort() right after its updater had fetched a file
  * (HP Elite x3, 0.1.0.803), and the log said "guest: abort()" and nothing of who had asked.
  */
-void mg_core_stack_said(mg_addr caller, char *out, size_t size)
+MG_READS_STACKS void mg_core_stack_said(mg_addr caller, char *out, size_t size)
 {
     void *lo = NULL, *hi = NULL;
     volatile mg_addr here = 0;
@@ -1065,7 +1096,7 @@ void mg_core_stack_said(mg_addr caller, char *out, size_t size)
     }
     mg_thread_stack_bounds(&lo, &hi);
     if (sp < (mg_addr)lo || sp >= (mg_addr)hi) return;
-    for (at = sp; at + sizeof(mg_addr) <= (mg_addr)hi && at < sp + 65536 && found < 30; at += sizeof(mg_addr)) {
+    for (at = sp; at + sizeof(mg_addr) <= (mg_addr)hi && at < sp + 65536 && found < (int)(size / 30); at += sizeof(mg_addr)) {
         const mg_addr word = MG_CODE_ADDR(*(const mg_addr *)at);
         const char *lib = NULL;
         const void *sym = NULL, *lib_base = NULL;

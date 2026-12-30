@@ -39,6 +39,115 @@ final class Units {
         t.format.setInteger("profile", profile == 1 ? 1 : profile == 2 ? 2 : profile == 3 ? 4 : profile);
         return (b[21] & 3) + 1;
     }
+    /** What a stream of units led by start codes says of itself, as its first picture has it: the parameter sets as csd, the pictures' size. False: not all is there. */
+    static boolean avc(byte[] b, MediaFormat f) {
+        final ByteArrayOutputStream sps = new ByteArrayOutputStream(), pps = new ByteArrayOutputStream();
+        byte[] first = null;
+        for (int at = next(b, 0); at >= 0;) {
+            final int then = next(b, at), n = (then < 0 ? b.length : then - 3) - at, kind = n > 0 ? b[at] & 31 : 0;
+            if (kind == 7) { if (first == null) first = plain(b, at, n); unit(sps, b, at, bare(b, at, n)); } else if (kind == 8) unit(pps, b, at, bare(b, at, n));
+            at = then;
+        }
+        if (first == null || pps.size() == 0) return false;
+        f.setString(MediaFormat.KEY_MIME, "video/avc");
+        f.setByteBuffer("csd-0", ByteBuffer.wrap(sps.toByteArray()));
+        f.setByteBuffer("csd-1", ByteBuffer.wrap(pps.toByteArray()));
+        final Bits s = new Bits(first, 8);
+        final int profile = s.u(8);
+        s.u(16);
+        s.ue();
+        int chroma = 1;
+        if (profile == 100 || profile == 110 || profile == 122 || profile == 244 || profile == 44 || profile == 83 || profile == 86 || profile == 118 || profile == 128) {
+            chroma = s.ue();
+            if (chroma == 3) s.u(1);
+            s.ue();
+            s.ue();
+            s.u(1);
+            if (s.u(1) == 1) for (int i = 0; i < (chroma != 3 ? 8 : 12); i++) if (s.u(1) == 1) for (int k = 0, last = 8, then = 8; k < (i < 6 ? 16 : 64); k++) { if (then != 0) then = last + s.se() + 256 & 255; if (then != 0) last = then; }
+        }
+        s.ue();
+        final int order = s.ue();
+        if (order == 0) s.ue();
+        else if (order == 1) { s.u(1); s.se(); s.se(); for (int n = s.ue(); n > 0 && n < 256; n--) s.se(); }
+        s.ue();
+        s.u(1);
+        final int across = s.ue() + 1, down = s.ue() + 1, frames = s.u(1);
+        if (frames == 0) s.u(1);
+        s.u(1);
+        int w = across * 16, h = (2 - frames) * down * 16;
+        if (s.u(1) == 1) {
+            final int l = s.ue(), r = s.ue(), t = s.ue(), o = s.ue(), x = chroma == 1 || chroma == 2 ? 2 : 1, y = (chroma == 1 ? 2 : 1) * (2 - frames);
+            w -= (l + r) * x;
+            h -= (t + o) * y;
+        }
+        return size(f, w, h);
+    }
+    static boolean hevc(byte[] b, MediaFormat f) {
+        final ByteArrayOutputStream sets = new ByteArrayOutputStream();
+        byte[] first = null;
+        boolean pps = false;
+        for (int at = next(b, 0); at >= 0;) {
+            final int then = next(b, at), n = (then < 0 ? b.length : then - 3) - at, kind = n > 0 ? b[at] >> 1 & 63 : 0;
+            if (kind >= 32 && kind <= 34) unit(sets, b, at, bare(b, at, n));
+            if (kind == 33 && first == null) first = plain(b, at, n);
+            if (kind == 34) pps = true;
+            at = then;
+        }
+        if (first == null || !pps) return false;
+        f.setString(MediaFormat.KEY_MIME, "video/hevc");
+        f.setByteBuffer("csd-0", ByteBuffer.wrap(sets.toByteArray()));
+        final Bits s = new Bits(first, 16);
+        s.u(4);
+        final int layers = s.u(3);
+        s.u(1);
+        s.skip(96);
+        int more = 0;
+        for (int i = 0; i < layers; i++) more = more << 2 | s.u(2);
+        if (layers > 0) s.skip(2 * (8 - layers));
+        for (int i = layers - 1; i >= 0; i--) { if ((more >> 2 * i & 2) != 0) s.skip(88); if ((more >> 2 * i & 1) != 0) s.skip(8); }
+        s.ue();
+        final int chroma = s.ue();
+        if (chroma == 3) s.u(1);
+        int w = s.ue(), h = s.ue();
+        if (s.u(1) == 1) {
+            final int l = s.ue(), r = s.ue(), t = s.ue(), o = s.ue();
+            w -= (l + r) * (chroma == 1 || chroma == 2 ? 2 : 1);
+            h -= (t + o) * (chroma == 1 ? 2 : 1);
+        }
+        return size(f, w, h);
+    }
+    private static boolean size(MediaFormat f, int w, int h) {
+        if (w < 16 || h < 16 || w > 16384 || h > 16384) return false;
+        f.setInteger(MediaFormat.KEY_WIDTH, w);
+        f.setInteger(MediaFormat.KEY_HEIGHT, h);
+        f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, Math.max(65536, w * h * 3 / 4));
+        return true;
+    }
+    /** Where the unit after the next start code begins; -1 for none. */
+    private static int next(byte[] b, int from) {
+        for (int i = from; i + 3 < b.length; i++) if (b[i] == 0 && b[i + 1] == 0 && b[i + 2] == 1) return i + 3;
+        return -1;
+    }
+    /** (The zeros after a unit are the next one's.) */
+    private static int bare(byte[] b, int at, int n) { while (n > 0 && b[at + n - 1] == 0) n--; return n; }
+    /** A unit without the bytes put in so that no start code is in it. */
+    private static byte[] plain(byte[] b, int at, int n) {
+        final byte[] o = new byte[n];
+        int k = 0;
+        for (int i = 0; i < n; i++) if (!(i >= 2 && b[at + i] == 3 && b[at + i - 1] == 0 && b[at + i - 2] == 0)) o[k++] = b[at + i];
+        return java.util.Arrays.copyOf(o, k);
+    }
+    /** Whether an H.264 slice, whose head begins there, is one of a picture whole in itself (I). */
+    static boolean whole(byte[] b, int at) { final Bits s = new Bits(java.util.Arrays.copyOfRange(b, at, Math.min(b.length, at + 16)), 0); s.ue(); final int kind = s.ue(); return kind % 5 == 2 || kind % 5 == 4; }
+    private static final class Bits {
+        private final byte[] mB;
+        private int mAt;
+        Bits(byte[] b, int at) { mB = b; mAt = at; }
+        int u(int n) { int v = 0; while (n-- > 0) { v = v << 1 | (mAt >> 3 < mB.length ? mB[mAt >> 3] >> 7 - (mAt & 7) & 1 : 0); mAt++; } return v; }
+        void skip(int n) { mAt += n; }
+        int ue() { int n = 0; while (n < 32 && mAt >> 3 < mB.length && u(1) == 0) n++; return n == 0 || n >= 32 ? 0 : (1 << n) - 1 + u(n); }
+        int se() { final int v = ue(); return (v & 1) != 0 ? v + 1 >> 1 : -(v >> 1); }
+    }
     private static final int[] RATES = { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350 };
     static int rate(int i) { return i < RATES.length ? RATES[i] : 0; }
     /** AAC's configuration: what it is, how many samples a second, how many channels. */

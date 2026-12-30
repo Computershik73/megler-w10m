@@ -50,7 +50,7 @@ public class PackageManager {
         return a;
     }
     private static ServiceInfo service(megler.Manifest.Component c) { ServiceInfo s = new ServiceInfo(); s.name = c.name; s.packageName = megler.Native.packageName(); s.exported = c.exported; s.enabled = c.enabled; s.metaData = c.metaData; s.permission = c.permission; s.processName = process(c); return s; }
-    private static ProviderInfo provider(megler.Manifest.Component c) { ProviderInfo p = new ProviderInfo(); p.name = c.name; p.packageName = megler.Native.packageName(); p.authority = c.authorities; p.exported = c.exported; p.metaData = c.metaData; p.processName = process(c); return p; }
+    private static ProviderInfo provider(megler.Manifest.Component c) { ProviderInfo p = new ProviderInfo(); p.name = c.name; p.packageName = megler.Native.packageName(); p.authority = megler.Manifest.authorities(c); p.exported = c.exported; p.metaData = c.metaData; p.processName = process(c); return p; }
     public PackageInfo getPackageInfo(String pkg, int flags) throws NameNotFoundException {
         if ("android".equals(pkg)) {
             // the platform itself (okhttp, Play libraries and WebView checks read its version)
@@ -100,7 +100,7 @@ public class PackageManager {
     public ServiceInfo getServiceInfo(ComponentName c, int flags) throws NameNotFoundException { for (megler.Manifest.Component s : megler.Manifest.services) if (s.name.equals(c.getClassName())) return service(s); throw new NameNotFoundException(c.toString()); }
     public ServiceInfo getServiceInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException { return getServiceInfo(c, 0); }
     public ProviderInfo getProviderInfo(ComponentName c, int flags) throws NameNotFoundException { for (megler.Manifest.Component p : megler.Manifest.providers) if (p.name.equals(c.getClassName())) return provider(p); throw new NameNotFoundException(c.toString()); }
-    public ProviderInfo resolveContentProvider(String authority, int flags) { for (megler.Manifest.Component p : megler.Manifest.providers) if (p.authorities != null && java.util.Arrays.asList(p.authorities.split(";")).contains(authority)) return provider(p); return null; }
+    public ProviderInfo resolveContentProvider(String authority, int flags) { for (megler.Manifest.Component p : megler.Manifest.providers) { String a = megler.Manifest.authorities(p); if (a != null && java.util.Arrays.asList(a.split(";")).contains(authority)) return provider(p); } return null; }
     public List<ProviderInfo> queryContentProviders(String process, int uid, int flags) { ArrayList<ProviderInfo> l = new ArrayList<>(); for (megler.Manifest.Component p : megler.Manifest.providers) l.add(provider(p)); return l; }
     public boolean hasSystemFeature(String name) { return hasSystemFeature(name, 0); }
     public boolean hasSystemFeature(String name, int version) {

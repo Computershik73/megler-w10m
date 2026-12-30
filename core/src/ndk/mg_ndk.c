@@ -52,15 +52,21 @@ bool mg_nwindow_valid(const mg_nwindow *w) { return w && (!w->ops || !w->ops->va
 #define NW_GONE (-19)
 #define NW_BAD_VALUE (-22)             /* status_t BAD_VALUE */
 
-static int g_nw_width(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_buffer_size(w, &a, &b); return a; }
-static int g_nw_height(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_buffer_size(w, &a, &b); return b; }
+/*
+ * The surface's own size, whatever ANativeWindow_setBuffersGeometry asked for, as Android's answers it (NATIVE_WINDOW_WIDTH is
+ * the consumer's default size: Surface::query leaves it to BufferQueueProducer::query). ijkplayer draws its first picture, a
+ * black one, into buffers of 16x16 and then asks the window for its size to have buffers of that: told 16x16, it drew every
+ * picture of a film it decoded itself into 16x16 points, blown up to the video's place, in Bilibili (issue #165).
+ */
+static int g_nw_width(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_surface_size(w, &a, &b); return a; }
+static int g_nw_height(mg_nwindow *w) { int a, b; if (!w) return -1; if (!mg_nwindow_valid(w)) return NW_GONE; mg_nwindow_surface_size(w, &a, &b); return b; }
 static int g_nw_format(mg_nwindow *w) { return !w ? -1 : !mg_nwindow_valid(w) ? NW_GONE : w->format; }
 
 /*
  * The flag raise-buffers-<N>: a size the app's native code asks its window's buffers for whose longer side is under N pixels
  * is raised to N there, the same shape (its other side even), where the window is that large: what an engine that picks its
- * rendering size by the phone it is told of renders at, if it draws at the size its window says. The size it is asked about
- * after (ANativeWindow_getWidth, the EGL surface's) is the raised one. Asphalt 9 does not: told of a Moto G5 Plus (the flag
+ * rendering size by the phone it is told of renders at, if it draws at the size its window says. The size its EGL surface
+ * is said to have after is the raised one. Asphalt 9 does not: told of a Moto G5 Plus (the flag
  * device-midrange) it asks for 888x499 on the HP Elite x3's 2560x1440, and given 1280x720 it drew its 888x499 into the
  * lower left two thirds of it (its resolution is its GPU profile's render_targetDpi; the flag memory-<MB> chooses its
  * textures instead).
@@ -149,7 +155,7 @@ static void posts_count(const mg_nwindow *win)
         for (i = 0; i < 6; i++) {
             if (!g_posts[i].window) continue;
             if (g_posts[i].n && k < sizeof(line) - 60)
-                k += (size_t)snprintf(line + k, sizeof(line) - k, "%s%dx%d %.1f a second", k ? ", " : "", g_posts[i].w, g_posts[i].h, g_posts[i].n / secs);
+                k += mg_put(line + k, sizeof(line) - k, "%s%dx%d %.1f a second", k ? ", " : "", g_posts[i].w, g_posts[i].h, g_posts[i].n / secs);
             if (!g_posts[i].n) g_posts[i].window = NULL;
             g_posts[i].n = 0;
         }
@@ -988,7 +994,7 @@ static void trace_input_taken(const g_input_event *e)
                          motion_action_name(e->action), (e->action >> 8) & 0xff, e->full ? e->source : 0x1002, e->full ? e->device : 1,
                          (int)((now - e->event_time) / 1000000));
     for (i = 0; i < e->pointer_count && n < sizeof(text) - 40; i++)
-        n += (size_t)snprintf(text + n, sizeof(text) - n, " id %d at %.1f,%.1f", e->ids[i], (double)e->xs[i], (double)e->ys[i]);
+        n += mg_put(text + n, sizeof(text) - n, " id %d at %.1f,%.1f", e->ids[i], (double)e->xs[i], (double)e->ys[i]);
     mg_info("%s", text);
 }
 
@@ -1021,6 +1027,8 @@ static void g_iq_finish(mg_input_queue *q, g_input_event *e, int handled)
 static int g_ev_type(const g_input_event *e) { return e->type; }
 static int g_ev_device(const g_input_event *e) { return e->full ? e->device : 1; }
 static int g_ev_source(const g_input_event *e) { return e->full ? e->source : e->type == EV_MOTION ? 0x1002 : 0x101; }   /* TOUCHSCREEN, KEYBOARD */
+/* (Megler's events are its own structs, not heap allocations: nothing to free.) */
+static void g_ev_release(const g_input_event *e) { (void)e; }
 static int g_mo_action(const g_input_event *e) { return e->action; }
 static int g_mo_flags(const g_input_event *e) { return e->flags; }
 static int g_mo_meta(const g_input_event *e) { return e->meta; }
@@ -1204,7 +1212,7 @@ static int g_asset_read(g_asset *a, void *buf, size_t n)
 static i64 g_asset_seek64(g_asset *a, i64 offset, int whence)
 {
     i64 at;
-    if (!a) return -1;
+    if (!a || whence < 0 || whence > 2) return -1;
     at = whence == 0 ? offset : whence == 1 ? (i64)a->pos + offset : (i64)a->size + offset;
     if (at < 0 || (u64)at > a->size) return -1;
     a->pos = (u64)at;
@@ -2400,6 +2408,7 @@ const mg_sym mg_tab_ndk[] = {
     N("AInputQueue_attachLooper", g_iq_attach), N("AInputQueue_detachLooper", g_iq_detach), N("AInputQueue_hasEvents", g_iq_has_events),
     N("AInputQueue_getEvent", g_iq_get_event), N("AInputQueue_preDispatchEvent", g_iq_pre_dispatch), N("AInputQueue_finishEvent", g_iq_finish),
     N("AInputEvent_getType", g_ev_type), N("AInputEvent_getDeviceId", g_ev_device), N("AInputEvent_getSource", g_ev_source),
+    N("AInputEvent_release", g_ev_release),
     N("AMotionEvent_getAction", g_mo_action), N("AMotionEvent_getFlags", g_mo_flags), N("AMotionEvent_getMetaState", g_mo_meta),
     N("AMotionEvent_getButtonState", g_mo_buttons), N("AMotionEvent_getEdgeFlags", g_mo_edges), N("AMotionEvent_getActionButton", g_mo_action_button),
     N("AMotionEvent_getClassification", g_mo_zero), N("AMotionEvent_getDownTime", g_mo_down_time),

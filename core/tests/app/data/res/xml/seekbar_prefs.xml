@@ -7,7 +7,7 @@
         <SeekBarPreference
             android:max="100"
             android:key="seekbar_quality"
-            android:summary="not shown"
+            android:summary="Said below"
             android:defaultValue="60"/>
     </PreferenceCategory>
     <SeekBarPreference

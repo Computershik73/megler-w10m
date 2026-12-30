@@ -82,7 +82,10 @@ public class Main extends Activity {
     @Override protected void onDestroy() { super.onDestroy(); Log.i(T, "onDestroy"); }
 
     private static final String[] STEPS = { "resolve", "get-content", "open-multiple", "pick-images", "pick-media", "cancel", "chooser",
-                                            "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree" };
+                                            "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
+                                            "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
+                                            "open-alone", "open-chosen", "open-shared", "open-gone",
+                                            "print", "wallpaper", "ringtone", "set-as", "event-file", "contact-file", "downloads" };
 
     private void report(boolean good) {
         if (good) ok++;
@@ -159,6 +162,118 @@ public class Main extends Activity {
                 // A folder, as Material Files' "Add storage > External storage" asks for one, opening in Documents.
                 startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).putExtra(DocumentsContract.EXTRA_INITIAL_URI,
                                        DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents")), 21);
+                return;
+            case "save-cancel":
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "note"), 22);
+                return;
+            case "save-linked":
+                // (No extension of its own that says the type: Android puts the type's behind it.)
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "note 1.5"), 23);
+                return;
+            case "save-apart":
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/json").addCategory(Intent.CATEGORY_OPENABLE)
+                                       .putExtra(Intent.EXTRA_TITLE, "backup: all.json"), 24);
+                return;
+            case "share-text":
+                // (A link, as an app shares one: styled text, which is no String.)
+                startActivityForResult(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, "About it")
+                                       .putExtra(Intent.EXTRA_TEXT, new android.text.SpannableString("https://example.org/post")), "Share it"), 25);
+                return;
+            case "share-files": {
+                // Two of the app's own, from its provider: one whose name its provider knows, one it says nothing of.
+                java.util.ArrayList<Uri> all = new java.util.ArrayList<>();
+                all.add(new Uri.Builder().scheme("content").authority(Files.AUTHORITY).appendPath("photo-out.jpg").build());
+                File note = new File(getCacheDir(), "with: a note");
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(note)) { o.write("noted".getBytes("UTF-8")); }
+                all.add(Uri.fromFile(note));
+                startActivityForResult(new Intent(Intent.ACTION_SEND_MULTIPLE).setType("text/plain").putParcelableArrayListExtra(Intent.EXTRA_STREAM, all), 26);
+                return;
+            }
+            case "share-chosen": {
+                // A type a screen of this app's takes as well: asked about, and that one chosen here as a tap on its line would.
+                Intent send = new Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, firstPicked);
+                ResolveInfo sheet = getPackageManager().resolveActivity(send, PackageManager.MATCH_DEFAULT_ONLY);
+                int takers = getPackageManager().queryIntentActivities(send, PackageManager.MATCH_DEFAULT_ONLY).size();
+                if (sheet == null || !"android".equals(sheet.activityInfo.packageName) || takers != 2) {
+                    detail = "resolved to " + (sheet == null ? null : sheet.activityInfo.packageName + "/" + sheet.activityInfo.name) + ", " + takers + " take it";
+                    report(false);
+                    next();
+                    return;
+                }
+                startActivityForResult(Intent.createChooser(send, "Share it"), 27);
+                getWindow().getDecorView().postDelayed(() -> choose(0), 300);
+                return;
+            }
+            case "open-alone": {
+                // A picture of the app's own provider, which no screen of any app here shows: Windows' apps do, and the package manager names them.
+                Intent see = new Intent(Intent.ACTION_VIEW).setDataAndType(mine("photo-out.jpg"), "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                ResolveInfo who = getPackageManager().resolveActivity(see, PackageManager.MATCH_DEFAULT_ONLY);
+                int takers = getPackageManager().queryIntentActivities(see, 0).size();
+                if (who == null || !"android".equals(who.activityInfo.packageName) || takers != 1) {
+                    detail = "resolved to " + (who == null ? null : who.activityInfo.packageName + "/" + who.activityInfo.name) + ", " + takers + " take it";
+                    report(false);
+                    next();
+                    return;
+                }
+                // (Started by its name, as an app does that shows a list of the takers of its own.)
+                startActivityForResult(see.setClassName(who.activityInfo.packageName, who.activityInfo.name), 28);
+                return;
+            }
+            case "open-chosen":
+                // A type a screen of this app's shows as well: asked about, and Windows' apps chosen.
+                startActivityForResult(new Intent(Intent.ACTION_VIEW).setDataAndType(firstPicked, "application/pdf"), 29);
+                getWindow().getDecorView().postDelayed(() -> choose(1), 300);
+                return;
+            case "open-shared": {
+                File kept = new File(android.os.Environment.getExternalStorageDirectory(), "Download/kept.txt");
+                kept.getParentFile().mkdirs();
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(kept)) { o.write("noted".getBytes("UTF-8")); }
+                startActivityForResult(new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.fromFile(kept), "text/plain"), 30);
+                return;
+            }
+            case "open-gone":
+                startActivityForResult(new Intent(Intent.ACTION_VIEW).setDataAndType(mine("gone.jpg"), "image/jpeg"), 31);
+                return;
+            case "wallpaper": report(wallpaper()); next(); return;
+            case "ringtone": ringtone(); return;
+            /* An event and a contact where the phone has no page for either: each goes on as a file of its kind (the test's shell reads it). */
+            case "event-file":
+                startActivityForResult(new Intent(Intent.ACTION_INSERT, android.net.Uri.parse("content://com.android.calendar/events")).putExtra("title", "Tea, and more; \u0447\u0430\u0439")
+                    .putExtra("description", "one\ntwo " + new String(new char[40]).replace('\0', '\u0436'))
+                    .putExtra("beginTime", 1800000000000L).putExtra("endTime", 1800003600000L).putExtra("rrule", "FREQ=MONTHLY;BYDAY=2TU"), 33);
+                return;
+            case "contact-file":
+                startActivityForResult(new Intent(Intent.ACTION_INSERT).setType("vnd.android.cursor.dir/contact").putExtra("name", "Ann, B").putExtra("phone", "+123").putExtra("email", "a@megler.example"), 34);
+                return;
+            case "set-as": {
+                // A gallery's "Set as": of this app's screens none takes it, so the phone's own window asks for which screen.
+                Intent set = new Intent(Intent.ACTION_ATTACH_DATA).setDataAndType(mine("photo-out.jpg"), "image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (getPackageManager().queryIntentActivities(set, 0).size() != 1) { detail = "not one takes it"; report(false); next(); return; }
+                startActivityForResult(Intent.createChooser(set, "Set as"), 32);
+                getWindow().getDecorView().postDelayed(this::lockScreen, 500);
+                return;
+            }
+            /* The phone's downloads, as a browser shows them: a list of ours, the last one first; one of them opens, and Back leaves. And a folder, by its path. */
+            case "downloads": {
+                final File old = new File(android.os.Environment.getExternalStorageDirectory(), "Download/a-before.txt");
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(old)) { o.write("old".getBytes("UTF-8")); }
+                old.setLastModified(1700000000000L);
+                final StringBuilder by = new StringBuilder();
+                for (Intent i : new Intent[] { new Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS), new Intent(Intent.ACTION_MAIN).addCategory("android.intent.category.APP_FILES"),
+                        new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.fromFile(old.getParentFile()), "resource/folder"), new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.fromFile(old), "resource/folder") }) {
+                    final ResolveInfo who = getPackageManager().resolveActivity(i, 0);
+                    by.append(who == null ? "nobody" : who.activityInfo.packageName).append(' ');
+                }
+                if (!by.toString().equals("com.android.documentsui com.android.documentsui com.android.documentsui nobody ")) { detail = by.toString(); report(false); next(); return; }
+                startActivityForResult(new Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS), 35);
+                getWindow().getDecorView().postDelayed(this::downloads, 1500);
+                return;
+            }
+            case "print":
+                Prints.run(this, got -> {
+                    report(Prints.WANTED.equals(got) || fail(got));
+                    next();
+                });
                 return;
             default: next();
             }
@@ -273,9 +388,170 @@ public class Main extends Activity {
         case 21:
             if (code != RESULT_OK || data == null || data.getData() == null) return fail("no result");
             return tree(data);
+        case 22: return code == RESULT_CANCELED && data == null || fail("code " + code);
+        case 23: return saved(code, data, "content://com.android.externalstorage.documents/document/primary%3ADocuments%2Fnote%201.5.txt", "note 1.5.txt", "text/plain");
+        case 24: return saved(code, data, "content://megler.picked/saved/%7Bword-1%7D/backup_%20all.json", "backup_ all.json", "application/json");
+        case 25: case 26: case 28: case 29: case 30: case 31: case 33: case 34: case 35: return code == RESULT_CANCELED && data == null || fail("code " + code);
+        case 32: return code == RESULT_OK || fail("code " + code);
+        case 27: return code == 5 && data != null && String.valueOf(firstPicked).equals(data.getStringExtra("got")) || fail("code " + code + " " + data);
         default:
             return fail("request " + request);
         }
+    }
+
+    /*
+     * A place for a file the app makes (ACTION_CREATE_DOCUMENT): the file is there, empty; written, read back, written over by less, added to and cut
+     * short through a descriptor; what its provider says of it; the grants, kept; and deleted, as after an export that failed.
+     */
+    private boolean saved(int code, Intent data, String uri, String name, String type) throws Exception {
+        if (code != RESULT_OK || data == null || data.getData() == null) return fail("no result");
+        final Uri u = data.getData();
+        final int rw = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+        if (!uri.equals(u.toString())) return fail("made " + u);
+        if ((data.getFlags() & (rw | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)) != (rw | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)) return fail("flags 0x" + Integer.toHexString(data.getFlags()));
+        final ContentResolver r = getContentResolver();
+        r.takePersistableUriPermission(u, rw);
+        final StringBuilder said = new StringBuilder(row(u));
+        try (java.io.OutputStream o = r.openOutputStream(u)) { o.write("a longer text".getBytes("UTF-8")); }
+        said.append("; ").append(new String(head(r.openInputStream(u), 100), "UTF-8"));
+        try (java.io.OutputStream o = r.openOutputStream(u, "wt")) { o.write("short".getBytes("UTF-8")); }
+        try (java.io.OutputStream o = r.openOutputStream(u, "wa")) { o.write("er".getBytes("UTF-8")); }
+        said.append("; ").append(new String(head(r.openInputStream(u), 100), "UTF-8"));
+        try (android.os.ParcelFileDescriptor d = r.openFileDescriptor(u, "rw")) {
+            android.system.Os.pwrite(d.getFileDescriptor(), new byte[] { 'S' }, 0, 1, 0);
+            android.system.Os.ftruncate(d.getFileDescriptor(), 3);
+        }
+        said.append("; ").append(new String(head(r.openInputStream(u), 100), "UTF-8")).append("; ").append(row(u));
+        said.append("; ").append(DocumentsContract.deleteDocument(r, u) ? "deleted" : "not deleted");
+        try { r.openInputStream(u).close(); said.append(", still there"); } catch (FileNotFoundException e) { said.append(", gone"); }
+        final String want = name + " 0 " + type + " may be written and deleted; a longer text; shorter; Sho; " + name + " 3 " + type + " may be written and deleted; deleted, gone";
+        return want.equals(said.toString()) || fail(said.toString());
+    }
+    private String row(Uri u) {
+        try (Cursor c = getContentResolver().query(u, new String[] { "_display_name", "_size", "mime_type", "flags" }, null, null, null)) {
+            if (c == null || !c.moveToFirst()) return "no row";
+            final int can = DocumentsContract.Document.FLAG_SUPPORTS_WRITE | DocumentsContract.Document.FLAG_SUPPORTS_DELETE;
+            return c.getString(0) + " " + c.getLong(1) + " " + c.getString(2) + ((c.getInt(3) & can) == can ? " may be written and deleted" : " flags " + c.getInt(3));
+        }
+    }
+
+    /** The screen of this app's that takes a PDF shared (Main$Taker): it answers with what it got. */
+    public static final class Taker extends Activity {
+        @Override protected void onCreate(Bundle state) {
+            super.onCreate(state);
+            setResult(5, new Intent().putExtra("got", String.valueOf(getIntent().<Uri>getParcelableExtra(Intent.EXTRA_STREAM))));
+            finish();
+        }
+    }
+    /* "Share with" and "Open with" as they are on the screen (megler.Chooser), a line of them tapped: this app's own screen, or Windows' apps after it. */
+    /* Set as apps set it: a picture, a part of one, a file; and what an app asks before. */
+    private boolean wallpaper() throws Exception {
+        final android.app.WallpaperManager m = android.app.WallpaperManager.getInstance(this);
+        final StringBuilder b = new StringBuilder().append(m.isWallpaperSupported()).append(m.isSetWallpaperAllowed()).append(' ').append(m.getDesiredMinimumWidth()).append('x').append(m.getDesiredMinimumHeight());
+        b.append(' ').append(((android.graphics.drawable.BitmapDrawable) m.getDrawable()).getBitmap().getWidth() > 0);
+        final Bitmap p = Bitmap.createBitmap(40, 60, Bitmap.Config.ARGB_8888);
+        p.eraseColor(0xff336699);
+        final int was = m.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM);
+        m.setBitmap(p);
+        b.append(' ').append(m.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM) > was);
+        b.append(' ').append(m.setBitmap(p, new android.graphics.Rect(10, 20, 30, 50), true, android.app.WallpaperManager.FLAG_LOCK) > 0);
+        try (java.io.InputStream in = new FileInputStream(new File(getCacheDir(), "photo-out.jpg"))) { b.append(m.setStream(in, null, true, android.app.WallpaperManager.FLAG_SYSTEM) > 0); }
+        try { m.setBitmap(p, new android.graphics.Rect(), true); b.append(" set"); } catch (IllegalArgumentException e) { b.append(" refused"); }
+        final android.util.DisplayMetrics d = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(d);
+        return ("truetrue " + d.widthPixels + "x" + d.heightPixels + " true true truetrue refused").equals(b.toString()) || fail(b.toString());
+    }
+    /* A sound made the phone's ringtone, as an app of ringtones does it: given to the phone's own page that keeps one (the test's shell keeps an MP3 and has no use for an Ogg), and its user told what came of it. The same one
+       again asks nobody. It is this app's default whatever comes of it. */
+    private void ringtone() throws Exception {
+        final File song = new File(getFilesDir(), "Song 1.mp3"), other = new File(getFilesDir(), "Other.ogg"), copies = new File(getFilesDir().getParentFile(), "megler-tones");
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(song)) { o.write("ID3".getBytes("UTF-8")); o.write(new byte[4097]); }
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(other)) { o.write("OggS".getBytes("UTF-8")); o.write(new byte[96]); }
+        final int ring = android.media.RingtoneManager.TYPE_RINGTONE, note = android.media.RingtoneManager.TYPE_NOTIFICATION;
+        android.media.RingtoneManager.setActualDefaultRingtoneUri(this, ring, Uri.fromFile(song));
+        getWindow().getDecorView().postDelayed(() -> {
+            android.media.RingtoneManager.setActualDefaultRingtoneUri(this, ring, Uri.fromFile(song));
+            android.media.RingtoneManager.setActualDefaultRingtoneUri(this, note, Uri.fromFile(other));
+        }, 1500);
+        getWindow().getDecorView().postDelayed(() -> {
+            final String got = android.media.RingtoneManager.getActualDefaultRingtoneUri(this, ring) + " " + android.media.RingtoneManager.getActualDefaultRingtoneUri(this, note) + " " + (copies.list() == null ? -1 : copies.list().length);
+            report((Uri.fromFile(song) + " " + Uri.fromFile(other) + " 0").equals(got) || fail(got));
+            next();
+        }, 3000);
+    }
+    /* "Set wallpaper" as it is on the screen, its second line tapped: the lock screen. */
+    private void downloads() {
+        try {
+            final Class<?> root = Class.forName("megler.ViewRoot");
+            final java.lang.reflect.Method all = root.getDeclaredMethod("windows"), view = root.getMethod("getView");
+            all.setAccessible(true);
+            android.widget.ListView list = null;
+            for (Object r : (List<?>) all.invoke(null)) { final android.widget.ListView l = list((android.view.View) view.invoke(r)); if (l != null) list = l; }
+            if (list == null) throw new IllegalStateException("no list of them");
+            final StringBuilder lines = new StringBuilder();
+            for (int k = 0; k < list.getChildCount(); k++) lines.append(((android.widget.TextView) list.getChildAt(k)).getText()).append('|');
+            final android.app.Activity shown = (android.app.Activity) list.getContext();
+            Log.i(T, "downloads: " + shown.getTitle() + ": " + lines);
+            list.performItemClick(list.getChildAt(0), 0, 0);
+            getWindow().getDecorView().postDelayed(shown::onBackPressed, 1500);
+        } catch (Throwable e) {
+            detail = e.toString();
+            report(false);
+            next();
+        }
+    }
+    private void lockScreen() {
+        try {
+            final Class<?> root = Class.forName("megler.ViewRoot");
+            final java.lang.reflect.Method all = root.getDeclaredMethod("windows"), view = root.getMethod("getView");
+            all.setAccessible(true);
+            android.widget.ListView list = null;
+            for (Object r : (List<?>) all.invoke(null)) if (list == null) list = list((android.view.View) view.invoke(r));
+            if (list == null) throw new IllegalStateException("nothing asks");
+            final StringBuilder lines = new StringBuilder();
+            for (int k = 0; k < list.getCount(); k++) lines.append(list.getItemAtPosition(k)).append('|');
+            Log.i(T, "which screen: " + lines);
+            list.performItemClick(list.getChildAt(1), 1, 1);
+        } catch (Throwable e) {
+            detail = e.toString();
+            report(false);
+            next();
+        }
+    }
+    private static android.widget.ListView list(android.view.View v) {
+        if (v instanceof android.widget.ListView && v.isShown()) return (android.widget.ListView) v;
+        if (v instanceof android.view.ViewGroup) for (int k = 0; k < ((android.view.ViewGroup) v).getChildCount(); k++) { final android.widget.ListView l = list(((android.view.ViewGroup) v).getChildAt(k)); if (l != null) return l; }
+        return null;
+    }
+    private static Uri mine(String name) { return new Uri.Builder().scheme("content").authority(Files.AUTHORITY).appendPath(name).build(); }
+    private void choose(int row) {
+        try {
+            java.lang.reflect.Field shown = Class.forName("megler.Chooser").getDeclaredField("sShown");
+            shown.setAccessible(true);
+            android.app.AlertDialog d = (android.app.AlertDialog) shown.get(null);
+            if (d == null || !d.isShowing()) throw new IllegalStateException("nothing asks");
+            java.util.ArrayList<android.view.View> found = new java.util.ArrayList<>();
+            rows(d.getWindow().getDecorView(), found);
+            StringBuilder lines = new StringBuilder();
+            for (android.view.View v : found) for (String s : texts(v, new java.util.ArrayList<>())) lines.append(s).append('|');
+            Log.i(T, "asked with: " + lines);
+            found.get(row).performClick();
+            // ("Open with", which asks for how long as well: a second tap on the same line opens.)
+            if (d.isShowing()) found.get(row).performClick();
+        } catch (Throwable e) {
+            detail = e.toString();
+            report(false);
+            next();
+        }
+    }
+    private static void rows(android.view.View v, List<android.view.View> out) {
+        if (v instanceof android.widget.LinearLayout && v.hasOnClickListeners()) { out.add(v); return; }
+        if (v instanceof android.view.ViewGroup) for (int k = 0; k < ((android.view.ViewGroup) v).getChildCount(); k++) rows(((android.view.ViewGroup) v).getChildAt(k), out);
+    }
+    private static List<String> texts(android.view.View v, List<String> out) {
+        if (v instanceof TextView) out.add(((TextView) v).getText().toString());
+        if (v instanceof android.view.ViewGroup) for (int k = 0; k < ((android.view.ViewGroup) v).getChildCount(); k++) texts(((android.view.ViewGroup) v).getChildAt(k), out);
+        return out;
     }
 
     /*

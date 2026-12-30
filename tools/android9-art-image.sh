@@ -23,6 +23,8 @@
 #   MEGLER_ART_VARIANT  the processor its code is for (cortex-a7, which divides: iOS's A4 and A5 do not, cortex-a9)
 #   MEGLER_BOOT_CLASSES the classes the boot image holds ready made, a file of names (tools/android9-art/boot-classes.txt, which says
 #                       what they are for); none: those the runtime itself is made of alone, as before 2026-12-27
+#   MEGLER_FRAMEWORK_RAN      what apps' starts run of the boot class path and of Megler's framework (a profile of notes made with the core's flag art-note-framework, joined by
+#                             tools/android9-art/class-profile.py --ran): laid first in boot.oat and the odex, the class initializers among it compiled too (patch-art.py, ranfirst)
 #   MEGLER_FRAMEWORK_CLASSES  the classes of Megler's framework that an image beside its odex holds ready made (Android's app image, oat/arm/<name>.art),
 #                       a file of names: tools/android9-art/framework-classes.txt. Not made unless it is given: for the root of BlackBerry 10 so far
 set -euo pipefail
@@ -79,17 +81,24 @@ FARGS="$FARGS --instruction-set-variant=$VARIANT --instruction-set-features=defa
 FARGS="$FARGS --no-generate-debug-info --no-generate-mini-debug-info --avoid-storing-invocation"
 FARGS="$FARGS --runtime-arg -Xbootclasspath:$BOOTCP --runtime-arg -Xbootclasspath-locations:$BOOTCP"
 FARGS="$FARGS --runtime-arg -Xnorelocate --runtime-arg -Xms64m --runtime-arg -Xmx512m ${MEGLER_DEX2OAT_EXTRA:-}"
+RAN="${MEGLER_FRAMEWORK_RAN:-}" RAN_COPY=true
+if [ -n "$RAN" ]; then
+  [ -f "$RAN" ] || die "no $RAN (MEGLER_FRAMEWORK_RAN)"
+  RAN="$(cd "$(dirname "$RAN")" && pwd)/$(basename "$RAN")"
+  RAN_COPY="cp '$(w "$RAN")' $OUT/framework.ran"
+  ARGS="$ARGS --megler-ran=/data/framework.ran" FARGS="$FARGS --megler-ran=/data/framework.ran"
+fi
 
 # Made again only when what it is made from changed: the boot image from ART's libraries, the boot class path and the
 # arguments (image/arm/.inputs); the framework's odex from those and the framework's DEX (image/oat/arm/.inputs). An
 # image made again from the same files is another file all the same (its times, its layout), and every app compiled
 # against the old one would be compiled again at the next update of Megler's (artvm/mg_artvm.c, boot.id).
-BOOT_INPUTS=$( (cat "$A9/lib-art/"*.so "$A9/root-art/framework/"*.jar "$A9/root/framework/megler-libcore.dex" "$CLASSES"; echo "$ARGS $CPU") | sha256sum | cut -c1-64)
+BOOT_INPUTS=$( (cat "$A9/lib-art/"*.so "$A9/root-art/framework/"*.jar "$A9/root/framework/megler-libcore.dex" "$CLASSES" ${RAN:+"$RAN"}; echo "$ARGS $CPU") | sha256sum | cut -c1-64)
 # (Where the framework's images are to be, right below the boot image: an app's own is made for 0x40000000, its code after it -- artvm/mg_artvm.c, APP_IMAGE_AT --, and the
 # Java heap comes after the boot image. An image that is elsewhere has every address in it written anew as ART opens it.)
 FW_CLASSES="${MEGLER_FRAMEWORK_CLASSES:-}"
 [ -z "$FW_CLASSES" ] || [ -f "$FW_CLASSES" ] || die "no $FW_CLASSES (MEGLER_FRAMEWORK_CLASSES)"
-image_at() { case "$1" in megler-framework) echo 0x4f000000 ;; megler-framework-classes2) echo 0x4fb00000 ;; esac; }
+image_at() { case "$1" in megler-framework) echo 0x4e000000 ;; megler-framework-classes2) echo 0x4f000000 ;; esac; }
 FRAMEWORK_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex; [ -z "$FW_CLASSES" ] || cat "$FW_CLASSES" "$ROOT/tools/android9-art/class-profile.py"; echo "$FARGS $FRAMEWORK") | sha256sum | cut -c1-64)
 BOOT_SAME=0
 if [ -f "$A9/image/arm/boot.oat" ] && [ "$(cat "$A9/image/arm/.inputs" 2>/dev/null)" = "$BOOT_INPUTS" ]; then
@@ -107,6 +116,7 @@ MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
   cp -u '$R/$A9/root/framework/'megler-framework*.dex $WB/android-root/framework/
   rm -rf $OUT && mkdir -p $OUT/arm
   $CLASSES_COPY
+  $RAN_COPY
   cd $WB && time qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --dex2oat $WB/android-root/lib-art $WB/android-root/lib \
       $WB/android-root $OUT $ARGS
   ls -la $OUT/arm
@@ -150,6 +160,7 @@ for f in $PARTS; do
   fi
   MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
     $IMAGE_IN
+    $RAN_COPY
     echo '=== $f, against the boot image ==='
     cd $WB && time qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --dex2oat $WB/android-root/lib-art $WB/android-root/lib \
         $WB/android-root $OUT --dex-file=/system/megler-art/$f.dex --dex-location=/system/megler-art/$f.dex \

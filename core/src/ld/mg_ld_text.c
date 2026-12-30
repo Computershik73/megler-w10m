@@ -831,6 +831,12 @@ u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below
         u8 *all = (u8 *)mg_ld_reserve_lasting(whole), *map, *span, *rest;
         u8 *base;
         bool made;
+        /* (No room: what is kept in reserve of the addresses, as for a private copy, which would take the app 90 MB of memory for a browser's library besides.) */
+        if (!all) {
+            char why[160];
+            snprintf(why, sizeof(why), "%s, whose image found no room", lib->name);
+            if (mg_make_room(whole, why)) all = (u8 *)mg_mem_reserve_lasting(whole);
+        }
         if (!all) break;
         /* (Given back, and taken again at once in parts: what is before the span, the span, the rest with the island above. The app's other threads
            take none of it meanwhile.) */
@@ -1340,6 +1346,47 @@ static mg_lock g_spans_lock = MG_LOCK_INIT;
 static span_job *g_spans;
 static bool g_spans_written_now;
 
+/*
+ * With a new one there those of the same library that nobody shows any more go: a patch names places in the player, so each Megler has spans of its own, 8 MB of libart.so's and dex2oat's, and an
+ * evening of thirty of them had left 200 MB. The newest of the others stays, for an app that still has the Megler before.
+ */
+enum { SPAN_NAME = 8 + 1 + 16 + 1 };           /* where the library's name begins in a span's file's */
+typedef struct span_others { const char *own; i64 newest_ns; bool remove; char newest[200]; } span_others;
+
+static MG_HOSTCB void span_other(const char *name, bool is_dir, void *user)
+{
+    span_others *o = (span_others *)user;
+    const char *own = strrchr(o->own, '/') + 1;
+    const size_t n = strlen(own + SPAN_NAME);
+    bool part;
+    char *path;
+    mg_stat st;
+    if (is_dir || strlen(name) <= SPAN_NAME || name[8] != '-' || name[SPAN_NAME - 1] != '-' || !strcmp(name, own) || strncmp(name + SPAN_NAME, own + SPAN_NAME, n) != 0) return;
+    part = !strcmp(name + SPAN_NAME + n, ".part");
+    if (name[SPAN_NAME + n] && !part) return;
+    path = mg_sprintf("%s/%s", g_record_dir, name);
+    if (part) {
+        /* (Left unfinished: none is written for ten minutes.) */
+        if (o->remove && mg_path_stat(path, &st, NULL) && mg_time_realtime_ns() - st.mtime_ns > 600000000000ll) mg_path_remove(path, NULL);
+    } else if (o->remove) {
+        if (strcmp(name, o->newest) != 0) mg_path_remove(path, NULL);
+    } else if (mg_path_stat(path, &st, NULL) && st.mtime_ns > o->newest_ns) {
+        o->newest_ns = st.mtime_ns;
+        snprintf(o->newest, sizeof(o->newest), "%s", name);
+    }
+    free(path);
+}
+
+static void spans_of_before(const char *own)
+{
+    span_others o;
+    memset(&o, 0, sizeof(o));
+    o.own = own;
+    mg_path_list(g_record_dir, span_other, &o, NULL);
+    o.remove = true;
+    if (o.newest[0]) mg_path_list(g_record_dir, span_other, &o, NULL);
+}
+
 /* A span's file made: under another name until it is whole. Another app's process may be at it: whoever made that name first. */
 static void span_file_write(const span_job *j)
 {
@@ -1365,6 +1412,7 @@ static void span_file_write(const span_job *j)
         if (at == j->size && mg_path_rename(part, j->path, &err)) {
             mg_info("ld: %s, %u KB: a library's code as its patch leaves it, shown from this file at the next starts", strrchr(j->path, '/') + 1, (unsigned)(j->size >> 10));
             mg_file_code_keep(j->path, 0, j->size);
+            spans_of_before(j->path);
         } else {
             mg_path_remove(part, NULL);
         }
@@ -1581,8 +1629,11 @@ static bool record_edits(mg_ld_text *t, const mg_lib *lib, const lib_source *src
             while (k < n) {
                 size_t start, end, gap;
                 if (mem[k] == buf[k]) {
-                    k++;
-                    continue;
+                    /* Fast-skip unchanged pages and 64-byte blocks (almost all of a large .so is untouched by the patcher). */
+                    while (n - k >= MG_PAGE && !memcmp(mem + k, buf + k, MG_PAGE)) k += MG_PAGE;
+                    while (n - k >= 64 && !memcmp(mem + k, buf + k, 64)) k += 64;
+                    while (k < n && mem[k] == buf[k]) k++;
+                    if (k >= n) break;
                 }
                 start = k;
                 end = k + 1;
@@ -2235,9 +2286,20 @@ static u64 fnv(u64 h, const void *p, size_t n)
 }
 static const u64 FNV = 14695981039346656037ull;
 
-/* This build's patcher: the program's own identity, and when the patcher's files were compiled for one that has none. */
+/*
+ * This build's patcher: the program's own identity, and when the patcher's files were compiled for one that has none. A build may say instead what its patcher's sources are, core/src/ld
+ * and core/src/arm (MG_PATCHER_SUM: tools/build-player-qnx.sh of megler-bb10): most updates of Megler's leave them as they were, and what one found is good for the next then. On
+ * BlackBerry 10 the look through the WebView's 69 MB was 14 s of the first app's compile after each update. RECORD_FORM is to be raised where a library would be patched
+ * otherwise for a reason outside of the two folders.
+ */
+#define RECORD_FORM 1u
 static u32 record_build(void)
 {
+#if defined(MG_PATCHER_SUM)
+    static u32 build;
+    if (!build) build = (u32)fnv(FNV, &(u32[2]){ MG_PATCHER_SUM, RECORD_FORM }, 2 * sizeof(u32)) | 1u;
+    return build;
+#else
     static const char when[] = __DATE__ " " __TIME__;
     static u32 build;
     if (!build) {
@@ -2247,6 +2309,7 @@ static u32 record_build(void)
         build = (u32)(h ^ h >> 32) | 1u;
     }
     return build;
+#endif
 }
 
 static void record_tp(u32 tp[8])
@@ -2276,10 +2339,33 @@ static u64 record_size(const record_head *h)
            h->island_len[0] + h->island_len[1] + ((u64)h->nisland_abs[0] + h->nisland_abs[1]) * sizeof(u32);
 }
 
+/*
+ * On BlackBerry 10 the records are one folder for every app (megler_run_config.ld_records_dir), and an app keeps the Megler it was made with until it is updated. With
+ * two Meglers on the phone each start of one took the other's records away, and the next start of the other looked through the WebView's 69 MB again, 15 s and more: so
+ * those of the other build used last stay beside this one's.
+ */
+static char g_record_other[12];
+#if defined(__QNXNTO__)
+static MG_HOSTCB void record_newest(const char *name, bool is_dir, void *newest)
+{
+    char ours[12], *path;
+    mg_stat st;
+    snprintf(ours, sizeof(ours), "%08x-", (unsigned)record_build());
+    if (is_dir || strlen(name) < 10 || name[8] != '-' || !strncmp(name, ours, 9)) return;
+    path = mg_sprintf("%s/%s", g_record_dir, name);
+    if (mg_path_stat(path, &st, NULL) && st.mtime_ns > *(i64 *)newest) {
+        *(i64 *)newest = st.mtime_ns;
+        snprintf(g_record_other, sizeof(g_record_other), "%.9s", name);
+    }
+    free(path);
+}
+#endif
+
 /* A file of the records' folder goes: of another build than this, or, with `all`, any. */
 static MG_HOSTCB void record_old(const char *name, bool is_dir, void *all)
 {
     char ours[12];
+    if (!all && g_record_other[0] && !strncmp(name, g_record_other, 9)) return;
     snprintf(ours, sizeof(ours), "%08x-", (unsigned)record_build());
     if (!is_dir && (all || strncmp(name, ours, strlen(ours)))) {
         char *path = mg_sprintf("%s/%s", g_record_dir, name);
@@ -2289,12 +2375,32 @@ static MG_HOSTCB void record_old(const char *name, bool is_dir, void *all)
 }
 
 /* (An app that unpacks a library under a new name at each start would leave a record each time that nothing reads again.) */
+#if defined(__QNXNTO__)
+enum { RECORDS_MOST = 1500 };       /* (of all the apps, and of two builds) */
+#else
 enum { RECORDS_MOST = 256 };
+#endif
 static MG_HOSTCB void record_count(const char *name, bool is_dir, void *n)
 {
     (void)name;
     if (!is_dir) ++*(int *)n;
 }
+
+/* Once a process, as it is to write its first: the records of other builds go, and all of them where they are too many. */
+static void records_clean(void)
+{
+    static bool all = true;
+    int kept = 0;
+#if defined(__QNXNTO__)
+    i64 newest = 0;
+    g_record_other[0] = 0;
+    mg_path_list(g_record_dir, record_newest, &newest, NULL);
+#endif
+    mg_path_list(g_record_dir, record_old, NULL, NULL);
+    mg_path_list(g_record_dir, record_count, &kept, NULL);
+    if (kept > RECORDS_MOST) mg_path_list(g_record_dir, record_old, &all, NULL);
+}
+void mg_ld_text_test_records_clean(void) { if (g_record_dir) records_clean(); }
 
 static u8 *put(u8 *to, const void *from, size_t n)
 {
@@ -2366,13 +2472,7 @@ static void record_save(mg_ld_text *t)
     memcpy(b, &h, sizeof(h));
     t->sum = h.sum;
     mg_path_mkdirs(g_record_dir);
-    if (!mg_atomic_xchg(&cleaned, 1)) {
-        static bool all = true;
-        int kept = 0;
-        mg_path_list(g_record_dir, record_old, NULL, NULL);
-        mg_path_list(g_record_dir, record_count, &kept, NULL);
-        if (kept > RECORDS_MOST) mg_path_list(g_record_dir, record_old, &all, NULL);
-    }
+    if (!mg_atomic_xchg(&cleaned, 1)) records_clean();
     path = record_path(t->name, t->keyed, t->crc);
     part = mg_sprintf("%s.part", path);
     if (!mg_file_write_all(part, b, h.size) || !mg_path_rename(part, path, &err)) {
@@ -2465,6 +2565,20 @@ void mg_ld_records_doubted(void)
     static bool all = true;
     const int taken = mg_atomic_xchg(&g_records_taken, 0);
     if (!taken || !g_record_dir) return;
+#if defined(__QNXNTO__)
+    /*
+     * (One folder for every app here: an app that ends so for a reason of its own took all the others' records with it, and each looked through the WebView's 69 MB again. The first
+     * such end is noted, and the records go at a second within ten minutes.)
+     */
+    {
+        char *noted = mg_sprintf("%s/doubted.txt", g_record_dir);
+        mg_stat st;
+        const bool again = mg_path_stat(noted, &st, NULL) && (i64)mg_time_realtime_ns() - st.mtime_ns < 600ll * 1000000000ll;
+        if (!again) mg_file_write_all(noted, "", 0);
+        free(noted);
+        if (!again) return;
+    }
+#endif
     mg_path_list(g_record_dir, record_old, &all, NULL);
     mg_info("ld: the app's end came in a start that took %d libraries' patches from records: they go, and its next start patches anew", taken);
 }
@@ -2544,6 +2658,7 @@ void mg_ld_records_doubted(void) { }
 void mg_ld_text_test_record_from(size_t size) { (void)size; }
 void mg_ld_text_test_records_checked(bool on) { (void)on; }
 void mg_ld_text_test_records_counted(int *agreed, int *differed) { *agreed = *differed = 0; }
+void mg_ld_text_test_records_clean(void) { }
 #endif
 
 void mg_ld_text_let_go(mg_ld_text *t)
@@ -2681,12 +2796,12 @@ bool mg_ld_text_describe(char *out, size_t cap)
     for (i = 0; i < n && used + 80 < cap; i++) {
         const mg_ld_text *b = best[i];
         u64 span = b->thi - b->tlo;
-        used += (size_t)snprintf(out + used, cap - used, "%s%s %u KB of %u KB %s%s, %d cop%s", i ? "; " : "", b->name,
-                                 (unsigned)(text_filled(b) >> 10), (unsigned)(span >> 10), b->shown ? "its own, the rest its file's" : "filled",
-                                 b->demand && !b->shown ? " as touched" : "", b->users, b->users == 1 ? "y" : "ies");
+        used += mg_put(out + used, cap - used, "%s%s %u KB of %u KB %s%s, %d cop%s", i ? "; " : "", b->name,
+                       (unsigned)(text_filled(b) >> 10), (unsigned)(span >> 10), b->shown ? "its own, the rest its file's" : "filled",
+                       b->demand && !b->shown ? " as touched" : "", b->users, b->users == 1 ? "y" : "ies");
         /* (What it would have taken, where a name was too long for the room: the end of that is what there is.) */
         if (used >= cap) used = cap - 1;
-        if (b->failures) used += (size_t)snprintf(out + used, cap - used, " (%d pages could not be read)", (int)b->failures);
+        if (b->failures) used += mg_put(out + used, cap - used, " (%d pages could not be read)", (int)b->failures);
         if (used >= cap) used = cap - 1;
     }
     mg_lock_release(&g_texts_lock);
@@ -2720,7 +2835,7 @@ static size_t explain_one(const char *what, mg_addr a, char *out, size_t cap)
             hi = g_ranges[i].hi;
         }
     if (!l && !listed) return 0;
-#define SAY(...) (used += (size_t)snprintf(out + used, used < cap ? cap - used : 0, __VA_ARGS__), used = used < cap ? used : cap)
+#define SAY(...) (used += mg_put(out + used, used < cap ? cap - used : 0, __VA_ARGS__), used = used < cap ? used : cap)
     if (l) {
         const mg_ld_text *t = l->text;
         size_t pi = (size_t)((a - (mg_addr)(l->base + t->tlo)) / MG_PAGE);
@@ -2763,7 +2878,7 @@ size_t mg_ld_text_explain(mg_addr address, mg_addr pc, bool write, bool exec, ch
     n = explain_one("the address", address, out, cap);
     if (pc && MG_ALIGN_DOWN(pc, (mg_addr)MG_PAGE) != MG_ALIGN_DOWN(address, (mg_addr)MG_PAGE)) n += explain_one("the pc", pc, out + n, cap - n);
     if (n && n + 80 < cap)
-        n += (size_t)snprintf(out + n, cap - n, "; the host said a %s, the address %s the pc", write ? "write" : exec ? "fetch" : "read",
-                              address == pc ? "is" : "is not");
+        n += mg_put(out + n, cap - n, "; the host said a %s, the address %s the pc", write ? "write" : exec ? "fetch" : "read",
+                    address == pc ? "is" : "is not");
     return n < cap ? n : cap - 1;
 }

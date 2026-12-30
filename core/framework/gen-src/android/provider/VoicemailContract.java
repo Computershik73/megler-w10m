@@ -25,7 +25,7 @@ public class VoicemailContract {
         public static final int CONFIGURATION_STATE_FAILED = 4;
         public static final int CONFIGURATION_STATE_NOT_CONFIGURED = 1;
         public static final int CONFIGURATION_STATE_OK = 0;
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://" + AUTHORITY + "/status");
         public static final java.lang.String DATA_CHANNEL_STATE = "data_channel_state";
         public static final int DATA_CHANNEL_STATE_BAD_CONFIGURATION = 3;
         public static final int DATA_CHANNEL_STATE_COMMUNICATION_ERROR = 4;
@@ -56,7 +56,7 @@ public class VoicemailContract {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final java.lang.String ARCHIVED = "archived";
         public static final java.lang.String BACKED_UP = "backed_up";
-        public static android.net.Uri CONTENT_URI;
+        public static final android.net.Uri CONTENT_URI = android.net.Uri.parse("content://" + AUTHORITY + "/voicemail");
         public static final java.lang.String DATE = "date";
         public static final java.lang.String DELETED = "deleted";
         public static final java.lang.String DIRTY = "dirty";

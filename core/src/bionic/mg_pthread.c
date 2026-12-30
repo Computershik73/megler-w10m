@@ -41,6 +41,9 @@ static u64 until(const g_timespec *abs, bool monotonic)
     return at > now ? at - now : 0;
 }
 
+/* A time's nanoseconds are within a second: EINVAL for another, as Linux's futex has it. */
+static bool ns_ok(const g_timespec *t) { return !t || (t->tv_nsec >= 0 && t->tv_nsec < 1000000000); }
+
 /* ------------------------------------------------------------------ mutex */
 
 #define M_STATE 0x0003
@@ -236,6 +239,7 @@ static int g_cond_wait(volatile i32 *c, volatile i32 *m) { return cond_wait(c, m
 static int g_cond_timedwait(volatile i32 *c, volatile i32 *m, const g_timespec *abs)
 {
     if (!abs) return cond_wait(c, m, 0, false);
+    if (!ns_ok(abs)) return G_EINVAL;
     return cond_wait(c, m, until(abs, (*c & C_MONOTONIC) != 0), true);
 }
 static int g_cond_timedwait_monotonic(volatile i32 *c, volatile i32 *m, const g_timespec *abs)
@@ -861,6 +865,35 @@ static size_t stack_capped(size_t asked, const mg_lib *in)
     return cap;
 }
 
+/*
+ * And less for ART's that come once a 32-bit process has 128 threads alive: 384 KB for one that would have 576 (or 448), as the cap gives
+ * native code's. An app with that many has pools of them, which wait: Bilibili on a user's phone had 505 alive, whose stacks were 255 MB of
+ * its 2 GB of addresses, 454 of 467 of them never deeper than 32 KB and none deeper than 80, and its sign-in page found no 2 MB in one
+ * piece (issue #150): some 45 MB less for it. In 715 logs of some sixty apps (the stacks' census names each app's deepest threads) one of
+ * ART's went 828 KB, all of the 832 it then had, and the next 244, an interpreter of WebAssembly. But the census counts pages touched, and
+ * a frame may be larger than what of it is touched: 320 KB, and 256 for native code's, left no room for one of 300 KB (guest/t_basic.c,
+ * t_big_frame: Unity's texture decoder), and the core's tests ended there. A thread that asked for a size of its own keeps it.
+ */
+#define MANY_ART_KB 384
+static volatile u32 g_many = sizeof(void *) == 4 ? 128 : 0;
+static u32 g_many_made;
+static u64 g_many_bytes;
+
+void mg_pthread_set_many(u32 n) { g_many = n; }
+u32 mg_pthread_many(void) { return g_many; }
+
+static size_t stack_of_many(size_t stack, const mg_lib *in)
+{
+    const char *name = in ? mg_ld_lib_name(in) : NULL;
+    const size_t less = (size_t)MANY_ART_KB << 10;
+    if (!g_many || mg_gthreads_alive() < (i32)g_many || stack <= less || stack > ((size_t)640 << 10) || !name || strcmp(name, "libart.so")) return stack;
+    mg_lock_acquire(&g_cap_lock);
+    g_many_made++;
+    g_many_bytes += stack - less;
+    mg_lock_release(&g_cap_lock);
+    return less;
+}
+
 size_t mg_pthread_stack_cap_said(char *out, size_t cap)
 {
     size_t at = 0;
@@ -871,8 +904,11 @@ size_t mg_pthread_stack_cap_said(char *out, size_t cap)
     at += (size_t)snprintf(out, cap, "%u threads' stacks made %u KB of the up to 1 MB they asked for, %u MB less in all",
                            (unsigned)g_capped, (unsigned)g_stack_cap_kb, (unsigned)(g_capped_bytes >> 20));
     for (i = 0; i < CAP_LIBS && g_cap_by[i].n && at < cap; i++)
-        at += (size_t)snprintf(out + at, cap - at, "%s %s %u", i ? "," : " (by", g_cap_by[i].name, (unsigned)g_cap_by[i].n);
-    if (i && at < cap) at += (size_t)snprintf(out + at, cap - at, ")");
+        at += mg_put(out + at, cap - at, "%s %s %u", i ? "," : " (by", g_cap_by[i].name, (unsigned)g_cap_by[i].n);
+    if (i && at < cap) at += mg_put(out + at, cap - at, ")");
+    if (g_many_made && at < cap)
+        at += mg_put(out + at, cap - at, "; past the first %u threads alive ART's made %u KB, %u so far, %u MB less (the flag many-threads-<N>)",
+                     (unsigned)g_many, MANY_ART_KB, (unsigned)g_many_made, (unsigned)(g_many_bytes >> 20));
     mg_lock_release(&g_cap_lock);
     return at < cap ? at : cap - 1;
 }
@@ -888,9 +924,9 @@ static size_t default_stack(void)
 {
     static volatile size_t chosen;
     if (!chosen) {
-        u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+        u32 all = 0;
         size_t size = 1024 * 1024;
-        if (sizeof(void *) == 4 && mg_host_address_space(&free_mb, &largest, &reserved, &committed) && free_mb + reserved + committed <= 1100)
+        if (sizeof(void *) == 4 && mg_host_address_space(NULL, NULL, NULL, &all) && all <= 1100)
             size = 512 * 1024;
         chosen = size;
     }
@@ -913,7 +949,7 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         /* (A Java thread, made by ART in Thread.nativeCreate: the process's whose Java code starts it, as Megler's own runtime has it. Its native
            code's own threads are that by their scope.) */
         if (in && mg_artvm_is_code(start)) t->java_home = mg_bionic_code_process();
-        stack = stack_capped(stack, in);
+        stack = stack_of_many(stack_capped(stack, in), in);
         if (stack != asked) t->stack_asked_kb = (u32)(asked >> 10);
         t->stack_lazy_kb = stack_lazy_kb(in);
     }
@@ -1047,7 +1083,7 @@ static int g_attr_init(g_attr *a)
     return 0;
 }
 static int g_attr_destroy(g_attr *a) { (void)a; return 0; }
-static int g_attr_setdetachstate(g_attr *a, int state) { a->flags = state ? (a->flags | 1) : (a->flags & ~1u); return 0; }
+static int g_attr_setdetachstate(g_attr *a, int state) { if (state != 0 && state != 1) return G_EINVAL; a->flags = state ? (a->flags | 1) : (a->flags & ~1u); return 0; }
 static int g_attr_getdetachstate(const g_attr *a, int *state) { *state = a->flags & 1; return 0; }
 static int g_attr_setstacksize(g_attr *a, size_t size)
 {
@@ -1096,6 +1132,13 @@ static int g_setname_np(mg_gthread *t, const char *name)
     if (t && name) {
         mg_strlcpy(t->name, name, sizeof(t->name));
         if (t->host || t == mg_gthread_self()) mg_thread_told(t == mg_gthread_self() ? NULL : t->host, t->name);
+#if defined(__QNXNTO__)
+        /*
+         * (ART's helpers of the collector have work in its pauses alone, which every thread waits for: mg_thread_stops_others. And its sampler of the threads' stacks, the flag art-trace-<from>-<to>'s,
+         * at the priority of those it samples came to a processor once in 170 ms while an app started: what ran meanwhile was put down to whatever had stood on the stacks before.)
+         */
+        if ((!strncmp(name, "Heap thread poo", 15) || !strncmp(name, "Sampling Profil", 15)) && (t->host || t == mg_gthread_self())) mg_thread_set_priority(t == mg_gthread_self() ? NULL : t->host, 3);
+#endif
     }
     return 0;
 }

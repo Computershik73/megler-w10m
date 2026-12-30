@@ -253,3 +253,30 @@ the handler's last one had been made, in a frame that others had used since.
 it for x86_64 and ARM64 as well now: the handler on its alternate stack, and a
 block of words of its own for its calls. `t_go_altstack` (`core/tests/guest/
 t_go.c`) is the test, on all three.
+
+## On a PC: a signal that came late (2026-12-28)
+
+WhatsApp ended at one start of some fifteen on a PC (x64, 0.1.0.1033): an access
+violation in Windows' stack probe (`ntdll.dll`, called by `RaiseException` for
+its room), at the guard page of the stack the core makes a library's own system
+calls on. The last the log's trace has of the thread: another one sent it
+SIGURG, it took the signal, and a third sent one more, "which blocks it: it
+waits".
+
+A thread took the signal by itself inside such a call, made on a goroutine's
+stack, and was running Go's handler. The one that had sent it stopped it for the
+same signal all the same, having looked a moment before. The thread found
+nothing to do and went back by an exception (`interrupt_landing`), which Windows
+raises by the thread's record of its stack. While such a call is made, that
+record names the core's stack for it (`x86/mg_patch_x86.c`), not the alternate
+stack the handler is on. The probe went from the end of the first down towards
+the second.
+
+Now what a thread has to look at is looked at once more with the thread stopped
+(`sig_in_guest_code`), and one that has taken the signal, or blocks it, goes on.
+And an interruption that lands on a stack the record does not name tells Windows
+that stack for its way back. `t_signal_in_call` and `t_small_stack_calls`
+(`core/tests/guest/t_basic.c`) are the tests: the first ended the test program
+without the second change. ARM64 makes such calls the same way; a phone's
+exception needs no probe. A PC's log says how often a thread was stopped for a
+signal it no longer had ("had taken it themselves by then").

@@ -255,6 +255,19 @@ elif [ ! -f "$OUT/libt_sqlite.so" ] || [ "$SRC/t_sqlite.c" -nt "$OUT/libt_sqlite
   "$NDKCC" "${NDKT[@]}" -O2 -fPIC -shared -Wl,-soname,libt_sqlite.so -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DUSE_PREAD64 -DHAVE_USLEEP=1 -DHAVE_FDATASYNC=1 "-I$(w "$SQLITE")" -o "$(w "$OUT/libt_sqlite.so")" "$(w "$SRC/t_sqlite.c")" "$(w "$SQLITE/sqlite3.c")"
 fi
 
+# The time zones, for the C library's local times (test_time_zones).
+cp -u "$ROOT/core/timezones/tzdata" "$OUT/tzdata"
+
+# What several hundred calls of an app's native code answer at their edges (t_calls.c), and what the C library makes of texts, numbers, times and
+# mathematics (t_texts.c), asked through bionic's own headers. Android 9's: some of the calls are not in 5's. (No built-ins: each is asked for.)
+for t in calls texts; do
+  if [ ! -f "$NDKCC" ]; then
+    echo "(libt_$t.so is not built: it takes the NDK at $NDK (MEGLER_NDK))"
+  elif [ ! -f "$OUT/libt_$t.so" ] || [ "$SRC/t_$t.c" -nt "$OUT/libt_$t.so" ]; then
+    "$NDKCC" "${NDKT[@]/%21/28}" -O2 -w -fno-builtin -fPIC -shared -Wl,-soname,libt_$t.so -o "$(w "$OUT/libt_$t.so")" "$(w "$SRC/t_$t.c")" -lm
+  fi
+done
+
 # C++ exceptions from one library caught in another through libc.so's unwinder (t_cxx.cpp, bionic/mg_unwind.c): the NDK's
 # libc++abi and libc++ linked into libt_cxx.so and exported, as libc++_shared.so has them, with no unwinder of its own --
 # its _Unwind_* are imports, as Microsoft Office's libraries' are -- and libt_cxx_user.so, which needs it. Not armeabi-v7a,

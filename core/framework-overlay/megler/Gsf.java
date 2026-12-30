@@ -25,7 +25,8 @@ public final class Gsf {
     private static Gsf instance;
     private static boolean checked;
     private final PackageInfo info;
-    private final Resources resources;
+    private final AssetManager assets;
+    private Resources resources;   // (made when one of them is asked for: resources())
     private final ArrayList<ProviderInfo> providers = new ArrayList<>();
     private final HashMap<String, ContentProvider> running = new HashMap<>();
     private final Context context = new PackageContext();
@@ -34,8 +35,7 @@ public final class Gsf {
     private Gsf() throws Exception {
         info = ArchiveInfo.read(APK);
         if (info == null || !GooglePackages.GSF.equals(info.packageName)) throw new IllegalArgumentException("Not GSF");
-        AssetManager assets = AssetManager.meglerForPackage(APK, GooglePackages.GSF);
-        resources = new Resources(assets);
+        assets = AssetManager.meglerForPackage(APK, GooglePackages.GSF);
         ApplicationInfo a = info.applicationInfo;
         File shared = new File(MicroG.SHARED);
         a.dataDir = new File(shared.isDirectory() ? shared : new File(Native.dataDir(), "megler-services"), GooglePackages.GSF).getPath();
@@ -72,6 +72,10 @@ public final class Gsf {
         android.util.Log.i("Gsf", "Google Services Framework " + info.versionName + ": " + providers.size() + " providers");
     }
 
+    private synchronized Resources resources() {
+        if (resources == null) resources = new Resources(assets);
+        return resources;
+    }
     private static synchronized Gsf get() {
         if (GooglePackages.GSF.equals(Native.packageName())) return null;
         if (!checked) {
@@ -149,8 +153,13 @@ public final class Gsf {
      * memory. What another process wrote since it did not have: Google Play services in a process of their own check the
      * device in there, and Play Store, which had asked before, had no Android ID for as long as it ran ("Unexpected
      * android-id = 0"), and Google's server refused what it asked. So before each query the database is asked whether it was
-     * changed (PRAGMA data_version, over a connection of this class's own), and if so the provider is made anew, as one whose
-     * process starts then.
+     * changed (PRAGMA data_version, over a connection of this class's own), and if so its values are read anew, as by a provider
+     * whose process starts then.
+     *
+     * What is asked is answered here, out of the values as one text (databaseRead), and GSF's own provider is made only for
+     * what is written, and where that text cannot be had. As it is made it reads some 1600 names and values one by one into a
+     * tree and digests them: 160 ms of a processor on the BlackBerry Leap at every start of every app that uses Google Play
+     * services, and Play Store's main thread waited for it.
      */
     private static final java.util.Set<String> HIDDEN = new java.util.HashSet<>(java.util.Arrays.asList(
         "update_url", "update_token", "update_title", "update_description", "update_size", "update_size_value",
@@ -159,20 +168,76 @@ public final class Gsf {
     /* A connection that asks a database which version it is, and waits for nobody (core/src/drivers/mg_java_sqlite.c): 0 where it cannot be opened; -1 while somebody writes. */
     private static native long databaseAsked(String path);
     private static native long databaseVersion(long asked);
+    /* Its names and values, each with a 0 after it, in the names' order; null where GSF's own provider has to look. */
+    private static native char[] databaseRead(long asked);
+    /** The database's names and values as they were at one moment. */
+    private static final class Values {
+        private final char[] text;
+        private final int[] at;   // (where each name begins, and each name's value; and the end)
+        private final int count;
+        Values(char[] text) {
+            this.text = text;
+            int n = 0;
+            for (char c : text) if (c == 0) n++;
+            at = new int[n + 1];
+            n = 0;
+            for (int i = 0; i < text.length; i++) if (text[i] == 0) at[++n] = i + 1;
+            count = n / 2;
+        }
+        private String string(int i) { return new String(text, at[i], at[i + 1] - 1 - at[i]); }
+        String name(int row) { return string(2 * row); }
+        String value(int row) { return string(2 * row + 1); }
+        boolean begins(int row, String prefix) {
+            int from = at[2 * row], n = prefix.length();
+            if (at[2 * row + 1] - 1 - from < n) return false;
+            for (int i = 0; i < n; i++) if (text[from + i] != prefix.charAt(i)) return false;
+            return true;
+        }
+        /* The first row whose name is not before that one. */
+        int first(String name) {
+            int low = 0, high = count, n = name.length();
+            while (low < high) {
+                int mid = (low + high) >>> 1, from = at[2 * mid], len = at[2 * mid + 1] - 1 - from, i = 0;
+                while (i < n && i < len && text[from + i] == name.charAt(i)) i++;
+                if (i < n && (i == len || text[from + i] < name.charAt(i))) low = mid + 1; else high = mid;
+            }
+            return low;
+        }
+        String get(String name) {
+            int row = first(name);
+            return row < count && at[2 * row + 1] - 1 - at[2 * row] == name.length() && begins(row, name) ? value(row) : null;
+        }
+    }
     private static final class Gservices extends ContentProvider {
         private final Gsf gsf;
         private final ProviderInfo info;
-        private volatile ContentProvider real;
+        private ContentProvider real;   // (GSF's own, where it was needed)
+        private Values values;   // (null: GSF's own provider answers)
         private long ask;   // (that connection: databaseAsked)
-        /* The database's version the provider was made at, and the last one told of (changedMeanwhile); -1: not known. */
+        /* The database's version the values were read at, and the last one told of (changedMeanwhile); -1: not known. */
         private long madeAt, toldOf = -1;
         private long notBefore;
         Gservices(Gsf gsf, ProviderInfo info) throws ReflectiveOperationException {
             this.gsf = gsf;
             this.info = info;
-            // (Asked before the provider reads it. There is none before the first start of all, and it is made anew once then.)
+            // (Asked before it is read. There is none before the first start of all, and it is read anew once then.)
             madeAt = version();
-            real = gsf.make(info);
+            values = read();
+            if (values == null) real = gsf.make(info);
+        }
+        private Values read() {
+            long t0 = android.os.SystemClock.uptimeMillis();
+            char[] text = ask == 0 || Native.flag("no-gservices-read") ? null : databaseRead(ask);
+            if (text == null) return null;
+            Values read = new Values(text);
+            if (values == null) android.util.Log.i("MeglerGservices", read.count + " values read in " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
+            return read;
+        }
+        private synchronized ContentProvider real() {
+            try {
+                if (real == null) real = gsf.make(info);
+                return real;
+            } catch (ReflectiveOperationException e) { throw new IllegalStateException("GServices' own provider", e); }
         }
         /* Another number each time somebody else has changed the database, this process's provider among them; -1 where it cannot
            be said now: somebody writes. That is not waited for: Windows may have suspended a process that does. */
@@ -183,19 +248,22 @@ public final class Gsf {
             }
             return ask == 0 ? -1 : databaseVersion(ask);
         }
-        /* The provider, made anew where its database was changed since. */
-        private synchronized ContentProvider current() {
+        /* The values, read anew where the database was changed since; null: GSF's own provider has them. */
+        private synchronized Values current() {
             long now = version(), t0 = android.os.SystemClock.uptimeMillis();
-            if (now == -1 || now == madeAt || t0 < notBefore) return real;
+            if (now == -1 || now == madeAt || t0 < notBefore) return values;
             try {
-                real = gsf.make(info);
+                Values read = read();
+                if (read == null && values != null && version() == -1) return values;   // (somebody writes just now: read at the next query)
+                if (read == null) real = gsf.make(info);
+                values = read;
                 madeAt = now;
-                android.util.Log.i("MeglerGservices", "changed: read again in " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
+                android.util.Log.i("MeglerGservices", "changed: read again in " + (android.os.SystemClock.uptimeMillis() - t0) + " ms" + (read == null ? ", by its own provider" : ""));
             } catch (Throwable t) {
                 notBefore = android.os.SystemClock.uptimeMillis() + 5000;
                 android.util.Log.w("MeglerGservices", "changed, and could not be read again: as they were, for five seconds", t);
             }
-            return real;
+            return values;
         }
         synchronized boolean changedMeanwhile() {
             long now = version();
@@ -238,33 +306,42 @@ public final class Gsf {
             return c;
         }
         private android.database.Cursor timedQuery(android.net.Uri u, String[] proj, String sel, String[] args, String sort) {
-            android.database.Cursor c = current().query(u, proj, sel, args, sort);
+            Values v = current();
             String path = u.getLastPathSegment();
             boolean prefix = "prefix".equals(path);
-            if (c == null || args == null || (path != null && !prefix)) return c;
-            android.database.MatrixCursor out = new android.database.MatrixCursor(c.getColumnNames());
             java.util.HashSet<String> seen = new java.util.HashSet<>();
-            try {
-                while (c.moveToNext()) {
-                    String key = c.getString(0), value = c.getString(1);
-                    if (HIDDEN.contains(key)) { if (prefix) continue; value = null; }
-                    if (GIVEN.containsKey(key)) value = GIVEN.get(key);
-                    seen.add(key);
-                    out.addRow(new Object[] { key, value });
+            android.database.MatrixCursor out;
+            if (v != null) {
+                out = new android.database.MatrixCursor(new String[] { "key", "value" });
+                if (args == null || (path != null && !prefix)) return out;
+                for (String asked : args) {
+                    if (!prefix) row(out, seen, false, asked, v.get(asked));
+                    else for (int i = v.first(asked); i < v.count && v.begins(i, asked); i++) row(out, seen, true, v.name(i), v.value(i));
                 }
-            } finally { c.close(); }
+            } else {
+                android.database.Cursor c = real().query(u, proj, sel, args, sort);
+                if (c == null || args == null || (path != null && !prefix)) return c;
+                out = new android.database.MatrixCursor(c.getColumnNames());
+                try { while (c.moveToNext()) row(out, seen, prefix, c.getString(0), c.getString(1)); } finally { c.close(); }
+            }
             if (prefix) for (java.util.Map.Entry<String, String> e : GIVEN.entrySet()) {
                 if (seen.contains(e.getKey())) continue;
                 for (String a : args) if (a != null && e.getKey().startsWith(a)) { out.addRow(new Object[] { e.getKey(), e.getValue() }); break; }
             }
             return out;
         }
-        @Override public String getType(android.net.Uri u) { return real.getType(u); }
-        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return real.insert(u, v); }
-        @Override public int bulkInsert(android.net.Uri u, android.content.ContentValues[] v) { return real.bulkInsert(u, v); }
-        @Override public int delete(android.net.Uri u, String sel, String[] args) { return real.delete(u, sel, args); }
-        @Override public int update(android.net.Uri u, android.content.ContentValues v, String sel, String[] args) { return real.update(u, v, sel, args); }
-        @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) { return real.call(method, arg, extras); }
+        private static void row(android.database.MatrixCursor out, java.util.HashSet<String> seen, boolean prefix, String key, String value) {
+            if (HIDDEN.contains(key)) { if (prefix) return; value = null; }
+            if (GIVEN.containsKey(key)) value = GIVEN.get(key);
+            seen.add(key);
+            out.addRow(new Object[] { key, value });
+        }
+        @Override public String getType(android.net.Uri u) { return real().getType(u); }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return real().insert(u, v); }
+        @Override public int bulkInsert(android.net.Uri u, android.content.ContentValues[] v) { return real().bulkInsert(u, v); }
+        @Override public int delete(android.net.Uri u, String sel, String[] args) { return real().delete(u, sel, args); }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String sel, String[] args) { return real().update(u, v, sel, args); }
+        @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) { return real().call(method, arg, extras); }
     }
     /* One loader whichever thread asks first (megler.MicroG.loader). */
     private synchronized ClassLoader loader() {
@@ -283,11 +360,11 @@ public final class Gsf {
         @Override public String getPackageResourcePath() { return APK; }
         @Override public ClassLoader getClassLoader() { return loader(); }
         @Override public Context getApplicationContext() { return this; }
-        @Override public Resources getResources() { return resources; }
-        @Override public AssetManager getAssets() { return resources.getAssets(); }
+        @Override public Resources getResources() { return resources(); }
+        @Override public AssetManager getAssets() { return assets; }
         @Override public File getDataDir() { return new File(info.applicationInfo.dataDir); }
         private File dir(String name) { File f = new File(getDataDir(), name); f.mkdirs(); return f; }
-        @Override public File getDatabasePath(String name) { return name.startsWith("/") ? new File(name) : new File(dir("databases"), name); }
+        @Override public File getDatabasePath(String name) { return name.startsWith("/") ? Context.meglerDatabaseAt(name) : new File(dir("databases"), name); }
         @Override public File getFilesDir() { return dir("files"); }
         @Override public File getCacheDir() { return dir("cache"); }
         @Override public File getDir(String name, int mode) { return dir("app_" + name); }

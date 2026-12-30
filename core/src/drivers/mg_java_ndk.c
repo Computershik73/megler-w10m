@@ -298,9 +298,9 @@ static bool vw_valid(const mg_nwindow *b)
     return w->valid != 0 && (!w->texture || !field_at(fields_of(w->texture), ST.released, "mReleased").z);
 }
 
-/* A frame for a texture: w x h, R, G, B, A, rows bottom first when `flip` (as OpenGL reads them), handed to it, with the time its app gave it (0: none). */
+/* A frame for a texture: w x h, R, G, B, A, rows bottom first when `flip` (as OpenGL reads them), handed to it, with the time its app gave it (NULL: none). */
 /* A frame posted to a texture: false when the texture's Java threw, which is said once for each `said` (nothing else would). */
-static bool post_rgba(mg_jobj *texture, const void *rgba, int width, int height, bool flip, i64 when, bool *said)
+static bool post_rgba(mg_jobj *texture, const void *rgba, int width, int height, bool flip, const i64 *when, bool *said)
 {
     mg_jvalue args[5];
     memset(args, 0, sizeof(args));
@@ -308,7 +308,7 @@ static bool post_rgba(mg_jobj *texture, const void *rgba, int width, int height,
     args[1].i = width;
     args[2].i = height;
     args[3].z = flip;
-    args[4].j = when;
+    args[4].j = when ? *when : 0;
     if (mg_dvm_call_virtual(texture, "meglerPostRgba", when ? "(JIIZJ)V" : "(JIIZ)V", args, NULL)) return true;
     if (said && !*said) {
         char why[300];
@@ -380,8 +380,8 @@ static bool vw_egl_swap(void *p)
 {
     view_surface *s = (view_surface *)p;
     int width, height;
-    const i64 when = s->w->base.time_ns;
-    s->w->base.time_ns = 0;
+    const i64 given = s->w->base.time_ns, *when = s->w->base.timed ? &given : NULL;
+    s->w->base.timed = false;
     if (!vw_valid(&s->w->base)) {
         mg_note_once("java: native code swapped an EGL surface whose window has gone (its SurfaceView's surface destroyed, or its SurfaceTexture released): "
                      "EGL_BAD_NATIVE_WINDOW, as on Android");
@@ -392,8 +392,8 @@ static i32 vw_egl_swap(void *p)
     enum { EGL_BAD_NATIVE_WINDOW = 0x300B, EGL_BAD_SURFACE = 0x300D };
     view_surface *s = (view_surface *)p;
     int width, height;
-    const i64 when = s->w->base.time_ns;
-    s->w->base.time_ns = 0;
+    const i64 given = s->w->base.time_ns, *when = s->w->base.timed ? &given : NULL;
+    s->w->base.timed = false;
     if (!vw_valid(&s->w->base)) {
         mg_note_once("java: native code swapped an EGL surface whose window has gone (its SurfaceView's surface destroyed, or its SurfaceTexture released): "
                      "EGL_BAD_NATIVE_WINDOW, as on Android");
@@ -638,7 +638,7 @@ static void post_texture(view_window *w)
         rgba = w->rgba;
     }
     mg_java_gfx_raw_opaque(rgbx);
-    if (post_rgba(w->texture, rgba, w->bw, w->bh, false, 0, &w->failed_said)) {
+    if (post_rgba(w->texture, rgba, w->bw, w->bh, false, NULL, &w->failed_said)) {
         w->posts++;
         w->posted++;
     }
@@ -1064,8 +1064,8 @@ mg_jobj *mg_java_window_surface(mg_nwindow *w) { return surface_of(w); }
  * app's own, whose native manager is the app's (ndk/mg_ndk.c: the assets of the app's APKs), as is a driver's stand-in for
  * one and the platform's; and another package's (meglerForPackage: Google Play services' or microG's inside an app that
  * hosts them, what createPackageContext gives), whose native manager reads that package's APK and then its splits, the ones
- * its open() reads from Java (meglerPackageApk, meglerPackageSplits: the core's numbers of them). Android's is the native
- * half of the very object, so native code reads what Java reads.
+ * its open() reads from Java (meglerNativeApks: the core's numbers of them). And one an app made, or added APKs to: those APKs, the last added first, as
+ * open() looks in them. Android's is the native half of the very object, so native code reads what Java reads.
  *
  * It was the app's manager for every AssetManager. The map of microG's Google Maps is MapLibre's, whose native library is
  * given the AssetManager of microG's context and opens the style's sprites and glyphs with it ("asset://sprites.json",
@@ -1080,21 +1080,17 @@ static void *g_am_from_java(void *env, mg_jobj *am)
     const mg_zip *apks[MAX_PACKAGE_APKS];
     mg_jvalue v;
     void *mgr;
-    int n = 0, base;
+    int n = 0;
     u32 i;
     (void)env;
     if (!MG_RUNTIME_OBJ(am) || !mg_dvm_instance_of(am, "android/content/res/AssetManager")) return mg_asset_manager();
     v.j = 0;
-    if (!mg_dvm_call_virtual(am, "meglerPackageApk", "()I", NULL, &v)) {
+    if (!mg_dvm_call_virtual(am, "meglerNativeApks", "()[I", NULL, &v)) {
         mg_dvm_clear_pending();
         return mg_asset_manager();
     }
-    base = v.i;
-    if (base <= 0) return mg_asset_manager();          /* the app's own (0); a package whose APK could not be opened has none */
-    if (mg_java_apk(base)) apks[n++] = mg_java_apk(base);
-    v.j = 0;
-    if (!mg_dvm_call_virtual(am, "meglerPackageSplits", "()[I", NULL, &v)) mg_dvm_clear_pending();
-    else if (v.l && v.l->kind == MG_J_PRIM_ARRAY) {
+    if (!v.l || v.l->kind != MG_J_PRIM_ARRAY) return mg_asset_manager();          /* the app's own */
+    {
         const i32 *numbers = (const i32 *)v.l->u.arr.data;
         for (i = 0; i < v.l->u.arr.len && n < MAX_PACKAGE_APKS; i++)
             if (mg_java_apk(numbers[i])) apks[n++] = mg_java_apk(numbers[i]);
@@ -1103,7 +1099,7 @@ static void *g_am_from_java(void *env, mg_jobj *am)
     {
         static volatile i32 said;
         if (mg_atomic_add(&said, 1) <= 8)
-            mg_info("java: AAssetManager_fromJava: another package's AssetManager -- native code reads the assets of its %d APK(s), the first %s", n,
+            mg_info("java: AAssetManager_fromJava: an AssetManager of other APKs than the app's own -- native code reads the assets of its %d APK(s), the first %s", n,
                     n ? apks[0]->path : "none");
     }
     return mgr;

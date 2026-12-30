@@ -1,43 +1,66 @@
-// A class the original (core/framework/src/android/preference) did not have: Android's preference whose value is a
-// number chosen on a bar in its row. Android hides the class from apps' code and still makes it for a preferences file that
-// names it, as any other of the package:
-//     <SeekBarPreference android:key="quality" android:max="100" android:defaultValue="60"/>
-// spacedesk's compression settings are such a file; on a Lumia 950 (0.1.0.679) opening them ended the app with
-// "InflateException: preferences 7f150003: java.lang.ClassNotFoundException: android.preference.SeekBarPreference".
-//
-// It is Android 9's class on this package's Preference: the value is an int from 0 to android:max (0 where the file gives
-// no maximum, as Android's), kept in the preferences under the key; a default is written there when the preference joins
-// a screen that has no value yet. A finger's drag is one change, told to the change listener when the finger lifts (a
-// refusal puts the bar back); a change without a drag (a key) is told at once. The row is Preference's own, with the bar
-// under the title and the summary -- or the bar of the app's android:layout, if that has one. A summary is not shown
-// (getSummary is null, as Android's). Not done: the value kept across a recreated activity for a preference that is not
-// persistent (this package saves no hierarchy state).
+/*
+ * Copyright (C) 2011 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package android.preference;
 
 import android.content.Context;
 import android.content.res.TypedArray;
+import android.os.Build;
+import android.os.Parcel;
+import android.os.Parcelable;
 import android.util.AttributeSet;
 import android.view.KeyEvent;
 import android.view.View;
-import android.view.ViewGroup;
-import android.view.ViewParent;
-import android.widget.LinearLayout;
 import android.widget.SeekBar;
+import android.widget.SeekBar.OnSeekBarChangeListener;
 
-/** A preference that is a number, chosen on a bar in its row. */
+/**
+ * @hide
+ *
+ * @deprecated Use the <a href="{@docRoot}jetpack/androidx.html">AndroidX</a>
+ *      <a href="{@docRoot}reference/androidx/preference/package-summary.html">
+ *      Preference Library</a> for consistent behavior across all devices. For more information on
+ *      using the AndroidX Preference Library see
+ *      <a href="{@docRoot}guide/topics/ui/settings.html">Settings</a>.
+ */
 @Deprecated
-public class SeekBarPreference extends Preference implements SeekBar.OnSeekBarChangeListener {
+public class SeekBarPreference extends Preference
+        implements OnSeekBarChangeListener {
+
     private int mProgress;
     private int mMax;
     private boolean mTrackingTouch;
 
-    public SeekBarPreference(Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
+    public SeekBarPreference(
+            Context context, AttributeSet attrs, int defStyleAttr, int defStyleRes) {
         super(context, attrs, defStyleAttr, defStyleRes);
-        if (attrs != null) {
-            TypedArray a = context.obtainStyledAttributes(attrs, new int[] { android.R.attr.max }, defStyleAttr, defStyleRes);
-            setMax(a.getInt(0, mMax));
-            a.recycle();
-        }
+
+        TypedArray a = context.obtainStyledAttributes(
+                attrs, com.android.internal.R.styleable.ProgressBar, defStyleAttr, defStyleRes);
+        setMax(a.getInt(com.android.internal.R.styleable.ProgressBar_max, mMax));
+        a.recycle();
+
+        a = context.obtainStyledAttributes(attrs,
+                com.android.internal.R.styleable.SeekBarPreference, defStyleAttr, defStyleRes);
+        final int layoutResId = a.getResourceId(
+                com.android.internal.R.styleable.SeekBarPreference_layout,
+                com.android.internal.R.layout.preference_widget_seekbar);
+        a.recycle();
+
+        setLayoutResource(layoutResId);
     }
 
     public SeekBarPreference(Context context, AttributeSet attrs, int defStyleAttr) {
@@ -45,59 +68,28 @@ public class SeekBarPreference extends Preference implements SeekBar.OnSeekBarCh
     }
 
     public SeekBarPreference(Context context, AttributeSet attrs) {
-        this(context, attrs, 0, 0);
+        this(context, attrs, com.android.internal.R.attr.seekBarPreferenceStyle);
     }
 
     public SeekBarPreference(Context context) {
-        this(context, null, 0, 0);
-    }
-
-    /** The first bar of a row, wherever its layout has it. */
-    private static SeekBar bar(View v) {
-        if (v instanceof SeekBar) return (SeekBar) v;
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                SeekBar b = bar(g.getChildAt(i));
-                if (b != null) return b;
-            }
-        }
-        return null;
-    }
-
-    @Override
-    protected View onCreateView(ViewGroup parent) {
-        View row = super.onCreateView(parent);
-        if (bar(row) == null) {
-            View title = row.findViewById(android.R.id.title);
-            ViewParent texts = title != null ? title.getParent() : null;
-            if (texts instanceof LinearLayout && ((LinearLayout) texts).getOrientation() == LinearLayout.VERTICAL) {
-                ((LinearLayout) texts).addView(new SeekBar(getContext()),
-                        new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            }
-        }
-        return row;
+        this(context, null);
     }
 
     @Override
     protected void onBindView(View view) {
         super.onBindView(view);
-        SeekBar bar = bar(view);
-        if (bar == null) return;
-        bar.setOnSeekBarChangeListener(this);
-        bar.setMax(mMax);
-        bar.setProgress(mProgress);
-        bar.setEnabled(isEnabled());
-    }
-
-    @Override
-    public CharSequence getSummary() {
-        return null;
+        SeekBar seekBar = (SeekBar) view.findViewById(
+                com.android.internal.R.id.seekbar);
+        seekBar.setOnSeekBarChangeListener(this);
+        seekBar.setMax(mMax);
+        seekBar.setProgress(mProgress);
+        seekBar.setEnabled(isEnabled());
     }
 
     @Override
     protected void onSetInitialValue(boolean restoreValue, Object defaultValue) {
-        setProgress(restoreValue ? getPersistedInt(mProgress) : (Integer) defaultValue);
+        setProgress(restoreValue ? getPersistedInt(mProgress)
+                : (Integer) defaultValue);
     }
 
     @Override
@@ -107,9 +99,15 @@ public class SeekBarPreference extends Preference implements SeekBar.OnSeekBarCh
 
     @Override
     public boolean onKey(View v, int keyCode, KeyEvent event) {
-        if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-        SeekBar bar = bar(v);
-        return bar != null && bar.onKeyDown(keyCode, event);
+        if (event.getAction() != KeyEvent.ACTION_DOWN) {
+            return false;
+        }
+
+        SeekBar seekBar = (SeekBar) v.findViewById(com.android.internal.R.id.seekbar);
+        if (seekBar == null) {
+            return false;
+        }
+        return seekBar.onKeyDown(keyCode, event);
     }
 
     public void setMax(int max) {
@@ -124,12 +122,18 @@ public class SeekBarPreference extends Preference implements SeekBar.OnSeekBarCh
     }
 
     private void setProgress(int progress, boolean notifyChanged) {
-        if (progress > mMax) progress = mMax;
-        if (progress < 0) progress = 0;
+        if (progress > mMax) {
+            progress = mMax;
+        }
+        if (progress < 0) {
+            progress = 0;
+        }
         if (progress != mProgress) {
             mProgress = progress;
             persistInt(progress);
-            if (notifyChanged) notifyChanged();
+            if (notifyChanged) {
+                notifyChanged();
+            }
         }
     }
 
@@ -137,18 +141,27 @@ public class SeekBarPreference extends Preference implements SeekBar.OnSeekBarCh
         return mProgress;
     }
 
-    /** The bar's value becomes the preference's if the change listener takes it; if not, the bar goes back. */
+    /**
+     * Persist the seekBar's progress value if callChangeListener
+     * returns true, otherwise set the seekBar's progress to the stored value
+     */
     void syncProgress(SeekBar seekBar) {
         int progress = seekBar.getProgress();
         if (progress != mProgress) {
-            if (callChangeListener(progress)) setProgress(progress, false);
-            else seekBar.setProgress(mProgress);
+            if (callChangeListener(progress)) {
+                setProgress(progress, false);
+            } else {
+                seekBar.setProgress(mProgress);
+            }
         }
     }
 
     @Override
-    public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-        if (fromUser && !mTrackingTouch) syncProgress(seekBar);
+    public void onProgressChanged(
+            SeekBar seekBar, int progress, boolean fromUser) {
+        if (fromUser && !mTrackingTouch) {
+            syncProgress(seekBar);
+        }
     }
 
     @Override
@@ -159,6 +172,89 @@ public class SeekBarPreference extends Preference implements SeekBar.OnSeekBarCh
     @Override
     public void onStopTrackingTouch(SeekBar seekBar) {
         mTrackingTouch = false;
-        if (seekBar.getProgress() != mProgress) syncProgress(seekBar);
+        if (seekBar.getProgress() != mProgress) {
+            syncProgress(seekBar);
+        }
+    }
+
+    @Override
+    protected Parcelable onSaveInstanceState() {
+        /*
+         * Suppose a client uses this preference type without persisting. We
+         * must save the instance state so it is able to, for example, survive
+         * orientation changes.
+         */
+
+        final Parcelable superState = super.onSaveInstanceState();
+        if (isPersistent()) {
+            // No need to save instance state since it's persistent
+            return superState;
+        }
+
+        // Save the instance state
+        final SavedState myState = new SavedState(superState);
+        myState.progress = mProgress;
+        myState.max = mMax;
+        return myState;
+    }
+
+    @Override
+    protected void onRestoreInstanceState(Parcelable state) {
+        if (!state.getClass().equals(SavedState.class)) {
+            // Didn't save state for us in onSaveInstanceState
+            super.onRestoreInstanceState(state);
+            return;
+        }
+
+        // Restore the instance state
+        SavedState myState = (SavedState) state;
+        super.onRestoreInstanceState(myState.getSuperState());
+        mProgress = myState.progress;
+        mMax = myState.max;
+        notifyChanged();
+    }
+
+    /**
+     * SavedState, a subclass of {@link BaseSavedState}, will store the state
+     * of MyPreference, a subclass of Preference.
+     * <p>
+     * It is important to always call through to super methods.
+     */
+    private static class SavedState extends BaseSavedState {
+        int progress;
+        int max;
+
+        public SavedState(Parcel source) {
+            super(source);
+
+            // Restore the click counter
+            progress = source.readInt();
+            max = source.readInt();
+        }
+
+        @Override
+        public void writeToParcel(Parcel dest, int flags) {
+            super.writeToParcel(dest, flags);
+
+            // Save the click counter
+            dest.writeInt(progress);
+            dest.writeInt(max);
+        }
+
+        public SavedState(Parcelable superState) {
+            super(superState);
+        }
+
+        @SuppressWarnings("unused")
+        public static final Parcelable.Creator<SavedState> CREATOR =
+                new Parcelable.Creator<SavedState>() {
+            public SavedState createFromParcel(Parcel in) {
+                return new SavedState(in);
+            }
+
+            public SavedState[] newArray(int size) {
+                return new SavedState[size];
+            }
+        };
     }
 }

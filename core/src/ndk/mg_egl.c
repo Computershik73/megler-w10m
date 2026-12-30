@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 
+#include "../artvm/mg_artvm.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../mg_core.h"
@@ -312,6 +313,26 @@ void mg_egl_mesa_cache_bound(const char *dir, u64 limit)
 int mg_egl_mesa_reserve_for(unsigned long long bytes)
 {
     return mg_make_room((u64)bytes, "a buffer of Mesa's core that found no room") ? 1 : 0;
+}
+
+/*
+ * And what ANGLE calls, on the thread that draws, where Direct3D had no memory for a texture, a buffer or a view of so many bytes (angle/0016-room-asked-for.patch): room made for it as for a mapping
+ * of the app's, and 1 where there is some, upon which ANGLE asks Direct3D once more. Chrome was told GL_OUT_OF_MEMORY on the HP Elite x3, and ended of it, with both of the reserves of addresses still
+ * kept, 96 MB, and the largest free stretch 14 (0.1.0.1044, github.com's front page).
+ */
+int MG_HOSTCB mg_egl_angle_no_room(unsigned long long bytes)
+{
+    static const char why[] = "what OpenGL asked Direct3D for, which had no memory for it";
+    mg_artvm_heap_out(why, (u64)bytes);
+    return mg_make_room((u64)bytes, why) || mg_artvm_heap_await() ? 1 : 0;
+}
+
+static void angle_told_whom_to_ask(void *gles)
+{
+    typedef int (MG_HOSTCB *fn_no_room)(unsigned long long);
+    typedef void (MG_HOSTAPI *fn_set)(fn_no_room);
+    const fn_set set = gles ? (fn_set)mg_dl_sym(gles, "angle_megler_set_no_room") : NULL;
+    if (set) set(mg_egl_angle_no_room);
 }
 
 static bool mesa_load(char *why, size_t size)
@@ -633,6 +654,7 @@ static void *angle(const char *name)
                     mg_info("egl: the flag angle-uniform-ring: ANGLE writes the programs' uniforms into one ring of constants on any driver that can");
                 g_lib_gles = mg_dl_open("libGLESv2.dll");
                 g_lib_egl = mg_dl_open("libEGL.dll");
+                angle_told_whom_to_ask(g_lib_gles);
                 if (!g_lib_egl || !g_lib_gles)
                     mg_err("egl: ANGLE did not load (libEGL.dll %s, libGLESv2.dll %s): the host's lines before say why",
                            g_lib_egl ? "loaded" : "not loaded", g_lib_gles ? "loaded" : "not loaded");
@@ -886,7 +908,7 @@ static void features_off_text(char *out, size_t n)
     while (k_app_features_off[count]) count++;
     out[0] = 0;
     for (i = 0; i < count && at < n; i++)
-        at += (size_t)snprintf(out + at, n - at, "%s%s", i == 0 ? "" : i + 1 == count ? " and " : ", ", k_app_features_off[i]);
+        at += mg_put(out + at, n - at, "%s%s", i == 0 ? "" : i + 1 == count ? " and " : ", ", k_app_features_off[i]);
 }
 
 /*
@@ -1090,6 +1112,7 @@ static MG_HOSTCB void service_main(void *p)
     }
 }
 
+static bool turn_is_held(void);
 static void run_on(service *s, void (*fn)(void *), void *arg)
 {
     u32 mine;
@@ -1100,8 +1123,26 @@ static void run_on(service *s, void (*fn)(void *), void *arg)
         fn(arg);
         return;
     }
-    /* One job at a time, in the order asked. */
-    while (s->fn) mg_cond_wait(&s->done, &s->lock);
+    /*
+     * One job at a time, in the order asked. A thread that holds the display's turn ("turns", below) lets go of it while it waits for the jobs before its own: one of
+     * those is another thread's, which does not hold the turn, and may be waiting for it. The two waited for each other for good, and with them every call of OpenGL
+     * ES's in the app: a player's thread that ended its surface, and its decoder's that put a picture into a hardware buffer. The film's page did not close for two
+     * seconds, nothing was drawn with OpenGL ES after that, and the next page of the web stood still (Animeko, issue #171).
+     */
+    while (s->fn) {
+        if (turn_is_held()) {
+            void *paused;
+            mg_lock_release(&s->lock);
+            paused = mg_egl_turn_pause();
+            mg_lock_acquire(&s->lock);
+            while (s->fn) mg_cond_wait(&s->done, &s->lock);
+            mg_lock_release(&s->lock);
+            mg_egl_turn_resume(paused);
+            mg_lock_acquire(&s->lock);
+        } else {
+            mg_cond_wait(&s->done, &s->lock);
+        }
+    }
     s->fn = fn;
     s->arg = arg;
     mine = ++s->posted;
@@ -1600,7 +1641,8 @@ typedef struct surface {
     int current;                       /* a window's own: the threads it is current on, as draw and as read, each counted */
     bool doomed;                       /* eglDestroySurface came while it was current: it ends once the last thread lets it go */
 } surface;
-static surface g_surfaces[16];
+/* (As many as an app can have before the graphics' memory ends: an app that never ends its surfaces -- a player that fails and begins anew -- had sixteen, issue #170.) */
+static surface g_surfaces[64];
 static mg_lock g_surfaces_lock = MG_LOCK_INIT;
 #if !MG_MOBILE_GRAPHICS
 /* Serializes the ANGLE surface that owns the shell's single window target. */
@@ -1639,7 +1681,8 @@ static surface *window_surface(EGLSurface h)
 void mg_egl_presentation_time(void *handle, i64 ns)
 {
     surface *s = window_surface((EGLSurface)handle);
-    if (s && s->window) s->window->time_ns = ns;
+    /* (NATIVE_WINDOW_TIMESTAMP_AUTO, INT64_MIN: the time it is swapped at, as with none given.) */
+    if (s && s->window) s->window->time_ns = ns, s->window->timed = ns != (-9223372036854775807ll - 1);
 }
 
 /* The surface of EGL's that a window's own stands for now, and its size. */
@@ -1668,10 +1711,10 @@ static void state_text(char *text, size_t size)
     if (gone) at = (size_t)snprintf(text, size, "the Direct3D device has been removed (0x%x)", (unsigned)gone);
     else at = (size_t)snprintf(text, size, "the Direct3D device %s", g_d3d_device ? "is there" : "is not known");
     if (at < size)
-        at += (size_t)snprintf(text + at, size - at, "; memory: %u MB in use of %u", (unsigned)(mg_mem_usage() >> 20), (unsigned)(mg_mem_limit() >> 20));
+        at += mg_put(text + at, size - at, "; memory: %u MB in use of %u", (unsigned)(mg_mem_usage() >> 20), (unsigned)(mg_mem_limit() >> 20));
     if (mg_host_address_space(&free_mb, &largest, &reserved, &committed) && at < size)
-        at += (size_t)snprintf(text + at, size - at, ", addresses %u MB free (the largest stretch %u), %u committed", (unsigned)free_mb, (unsigned)largest,
-                               (unsigned)committed);
+        at += mg_put(text + at, size - at, ", addresses %u MB free (the largest stretch %u), %u committed", (unsigned)free_mb, (unsigned)largest,
+                     (unsigned)committed);
     if (mg_egl_gpu_memory(&used, &budget) && at < size) snprintf(text + at, size - at, ", graphics memory %u of %u MB", (unsigned)used, (unsigned)budget);
 }
 
@@ -2071,7 +2114,7 @@ static void context_asked(const EGLint *attribs, int *major, int *minor, char *r
         case EGL_CONTEXT_PRIORITY_LEVEL_IMG: snprintf(one, sizeof(one), ", priority 0x%x", (unsigned)v); break;
         default: snprintf(one, sizeof(one), ", 0x%x = 0x%x", (unsigned)k, (unsigned)v); break;
         }
-        if (one[0] && at < n) at += (size_t)snprintf(rest + at, n - at, "%s", one);
+        if (one[0] && at < n) at += mg_put(rest + at, n - at, "%s", one);
     }
     if (at >= n && n) rest[n - 1] = 0;
 }
@@ -2264,6 +2307,7 @@ static EGLBoolean g_eglGetConfigAttrib(EGLDisplay d, EGLConfig c, EGLint attrib,
  */
 static int surface_configs(EGLDisplay d, EGLConfig wanted, EGLConfig *out, int max)
 {
+    static volatile i32 said;
     fn_get_config_attrib get = A(fn_get_config_attrib, "eglGetConfigAttrib");
     fn_choose_config choose = A(fn_choose_config, "eglChooseConfig");
     EGLint r = 0, g = 0, b = 0, a = 0, samples = 0, depth = 0, stencil = 0, renderable = EGL_OPENGL_ES2_BIT, n = 0, i;
@@ -2280,7 +2324,8 @@ static int surface_configs(EGLDisplay d, EGLConfig wanted, EGLConfig *out, int m
     get(d, wanted, 0x3021, &a);
     get(d, wanted, 0x3031, &samples);
     if (r == 8 && g == 8 && b == 8 && a == 8 && samples <= 1) out[count++] = wanted;
-    else mg_info("egl: the app's configuration is %d%d%d%d%s; its window uses an 8888 one", r, g, b, a, samples > 1 ? " multisampled" : "");
+    else if (mg_atomic_add(&said, 1) <= 6)
+        mg_info("egl: the app's configuration is %d%d%d%d%s; its window uses an 8888 one", r, g, b, a, samples > 1 ? " multisampled" : "");
     get(d, wanted, 0x3025, &depth);
     get(d, wanted, 0x3026, &stencil);
     get(d, wanted, EGL_RENDERABLE_TYPE, &renderable);
@@ -2299,6 +2344,29 @@ static int surface_configs(EGLDisplay d, EGLConfig wanted, EGLConfig *out, int m
     /* Nothing fits: the app's own, which ANGLE will say no to in its own words. */
     if (!count) out[count++] = wanted;
     return count;
+}
+
+/* Whether this EGL makes contexts without a configuration, which are then current on a surface of any (g_no_config). */
+static bool no_config_here(EGLDisplay d)
+{
+    if (g_no_config < 0) {
+        fn_query_string qs = A(fn_query_string, "eglQueryString");
+        const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
+        g_no_config = ext && strstr(ext, "EGL_KHR_no_config_context") ? 1 : 0;
+    }
+    return g_no_config != 0;
+}
+
+/*
+ * What an app's configuration stands for where a context has to have one (BlackBerry 10's EGL): the 8888 one its windows are made with (surface_configs), in its contexts and its pbuffers as well. A context is current there on
+ * surfaces of its own depth of colour alone. Chrome 101 asks for 565 throughout on a BlackBerry (what for is not known: it is told of 2048 MB of memory): its contexts were made with that and its window with 8888, every eglMakeCurrent of the two was refused
+ * (EGL_BAD_MATCH), and after a few new windows Chrome ended itself, "Fatal surface initialization failure" (a BlackBerry Z10, 0.1.0.86).
+ */
+static EGLConfig one_config(EGLDisplay d, EGLConfig config)
+{
+    EGLConfig candidates[8];
+    if (!config || no_config_here(d)) return config;
+    return surface_configs(d, config, candidates, (int)MG_COUNT(candidates)) > 0 ? candidates[0] : config;
 }
 
 /* ------------------------------------------------------- pbuffers' keyed mutexes
@@ -2468,8 +2536,10 @@ static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, cons
 {
     static volatile i32 said, refused_mutex, refused_made, single_said;
     fn_pbuffer real = A(fn_pbuffer, "eglCreatePbufferSurface");
-    EGLSurface h = real ? real(d, config, attribs) : NULL;
+    EGLSurface h;
     void *mutex;
+    config = one_config(d, config);
+    h = real ? real(d, config, attribs) : NULL;
     if (!h && real) {
         EGLConfig single = pbuffer_single_sampled(d, config);
         if (single) {
@@ -2516,9 +2586,10 @@ static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, cons
  * And by the textures they share (`textures`, for the images of textures ANGLE cannot copy, below): their share group's,
  * or, for a context made with EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE, the display's, whose textures every such context of
  * it has -- as Chromium's command decoders' contexts are made. And by when they were made, and how-manieth (live_said).
+ * `none` is the pbuffer that stands for no surface where the EGL underneath wants one (stand_in_for_none).
  */
 #define EGL_DISPLAY_TEXTURE_SHARE_GROUP_ANGLE 0x33AF
-static struct { EGLDisplay d; EGLContext ctx; EGLConfig config; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[64];
+static struct { EGLDisplay d; EGLContext ctx; EGLConfig config; EGLSurface none; u32 group, textures, serial; bool display_textures; u64 made_ns; } g_live[64];
 static u32 g_live_groups, g_live_made;
 static mg_lock g_live_lock = MG_LOCK_INIT;
 
@@ -2545,6 +2616,7 @@ static void live_add(EGLDisplay d, EGLContext ctx, EGLConfig config, EGLContext 
             g_live[i].d = d;
             g_live[i].ctx = ctx;
             g_live[i].config = config;
+            g_live[i].none = NULL;
             g_live[i].group = group;
             g_live[i].textures = textures;
             g_live[i].display_textures = display_textures;
@@ -2628,13 +2700,20 @@ static bool live_group_has(u32 textures)
     return has;
 }
 
-static void live_remove(EGLContext ctx)
+/* A context of the app's destroyed: none of these any more. What stood for its surface, to be ended by the caller. */
+static EGLSurface live_remove(EGLContext ctx)
 {
+    EGLSurface none = NULL;
     size_t i;
     mg_lock_acquire(&g_live_lock);
     for (i = 0; i < MG_COUNT(g_live); i++)
-        if (g_live[i].ctx == ctx) g_live[i].ctx = NULL;
+        if (g_live[i].ctx == ctx) {
+            g_live[i].ctx = NULL;
+            none = g_live[i].none;
+            g_live[i].none = NULL;
+        }
     mg_lock_release(&g_live_lock);
+    return none;
 }
 
 bool mg_egl_objects_memory(u32 *mb)
@@ -2677,6 +2756,7 @@ bool mg_egl_objects_memory(u32 *mb)
 /*
  * The configuration a context is made with. Where the display makes contexts without one (EGL_KHR_no_config_context), they
  * are made so, and go with a surface of any configuration: the app's, or the 8888 one its window takes (surface_configs).
+ * Where it does not, with that 8888 one (one_config).
  * OpenGL ES 1 ANGLE makes only with one: its validation refuses a version-1 context of no configuration with EGL_BAD_MATCH
  * ("Invalid config"), though every configuration of its displays has EGL_OPENGL_ES_BIT -- version 1 is its front end's own,
  * drawn with OpenGL ES 3 shaders of its making (Display::initialize, GLES1Renderer). So a version-1 context (asked for with
@@ -2692,7 +2772,7 @@ static EGLConfig context_config(EGLDisplay d, EGLConfig config, const EGLint *at
     EGLint major = 1;
     for (; attribs && attribs[0] != EGL_NONE; attribs += 2)
         if (attribs[0] == EGL_CONTEXT_CLIENT_VERSION) major = attribs[1];
-    if (major != 1) return no_config ? NULL : config;
+    if (major != 1 && no_config) return NULL;
     if (!config) return NULL;
     return surface_configs(d, config, candidates, (int)MG_COUNT(candidates)) > 0 ? candidates[0] : config;
 }
@@ -2758,15 +2838,10 @@ static EGLContext g_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext 
         mg_egl_lost_refused("eglCreateContext: EGL_BAD_ALLOC, no device to draw into");
         return NULL;
     }
-    if (g_no_config < 0) {
-        fn_query_string qs = A(fn_query_string, "eglQueryString");
-        const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
-        g_no_config = ext && strstr(ext, "EGL_KHR_no_config_context") ? 1 : 0;
-    }
     if (!g_blob_started) blob_cache_offer(d);
     /* (After the program cache is offered: the try's program is kept with the app's.) */
     attribs = es1_on_es2(d, attribs, es2, MG_COUNT(es2));
-    with = context_config(d, config, attribs, g_no_config != 0);
+    with = context_config(d, config, attribs, no_config_here(d));
     made = real(d, with, share, attribs);
     if (made && with && g_no_config)
         mg_note_once("egl: OpenGL ES 1: its contexts are made with the configuration of their window surface, as ANGLE makes version 1 only "
@@ -3169,13 +3244,15 @@ static EGLBoolean g_eglDestroyContext(EGLDisplay d, EGLContext ctx)
 {
     fn_destroy_context real = A(fn_destroy_context, "eglDestroyContext");
     u32 textures = live_textures(ctx);
+    EGLSurface none;
     mg_trace("eglDestroyContext(%p)%s", ctx, ctx && turn_own_ctx() == ctx ? ", current here" : "");
     if (ctx && turn_own_ctx() == ctx) {
         static volatile i32 said;
         if (mg_atomic_add(&said, 1) < 5) mg_info("egl: a thread destroyed the context it has current: let go of on that thread, and ended");
         g_eglMakeCurrent(d, NULL, NULL, NULL);
     }
-    live_remove(ctx);
+    none = live_remove(ctx);
+    if (none && !doom(d, none, false)) surface_end_now(d, none);
     /* (Kept while EGL images of its textures live, and destroyed with the last of them: "images of textures ANGLE cannot copy".) */
     if (kept_context_ends(d, ctx, textures)) return 1;
     if (doom(d, ctx, true)) return 1;
@@ -3469,7 +3546,8 @@ static void w_link_program(u32 program)
  * each context made current again -- stays a few hundred times a second. And a thread that holds the display's turn
  * through a wait that makes no call of EGL's or OpenGL ES's -- a swap's pacing, the shell taking its frame, which may wait
  * for the screen -- lets go of it meanwhile (mg_egl_turn_pause): a swap held every other thread of the display out for
- * the sixtieth of a second it slept, and for the shell's Present.
+ * the sixtieth of a second it slept, and for the shell's Present. So does a wait for a fence of the host's own, which
+ * another thread's next call may have to open (host_fence_wait).
  */
 #define TURN_SLICE 4000000ull
 #define TURN_YIELD 4000000ull
@@ -3508,6 +3586,7 @@ static MG_THREAD_LOCAL turn_thread t_turn;
 
 static gl_turn *turn_of(EGLDisplay d) { return d && d == g_webview_display ? &g_turn_web : &g_turn_app; }
 static EGLContext turn_own_ctx(void) { return t_turn.ctx; }
+static bool turn_is_held(void) { return t_turn.held != NULL; }
 
 /* The calling thread's context made current again for its turn: none, then its own, and ANGLE sets its whole state again. */
 static void turn_refresh(turn_thread *t, gl_turn *g)
@@ -3983,8 +4062,8 @@ static void census_frame(void)
             if (!said[i] && g_census_calls[i] && (b < 0 || g_census_calls[i] > g_census_calls[b])) b = (int)i;
         if (b < 0 || (double)g_census_calls[b] / f < 0.5) break;
         said[b] = true;
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s%s %.1f", k ? "," : "", g_census_name[b] ? g_census_name[b] : "?",
-                               b >= TURN_GUEST ? " (the layer's)" : "", (double)g_census_calls[b] / f);
+        at += mg_put(line + at, sizeof(line) - at, "%s %s%s %.1f", k ? "," : "", g_census_name[b] ? g_census_name[b] : "?",
+                     b >= TURN_GUEST ? " (the layer's)" : "", (double)g_census_calls[b] / f);
     }
     mg_info("%s", line);
     mg_info("gl census: a frame's draws: %.1f of elements (%.1f of 16-bit indices, %.1f of bytes, %.1f of 32-bit; %.1f with the indices in the app's "
@@ -4004,13 +4083,13 @@ static void census_frame(void)
         if (b < 0) break;
         {
             const u32 key = CN.formats[b].key, kind = (key >> 10) & 3;
-            at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s x%u%s s%u o%u%s %.1f", k ? "," : "", census_type(key >> 16), (key >> 12) & 7,
-                                   kind == 1 ? " normalized" : kind == 2 ? " integer" : "", (key >> 8) & 3, (key >> 6) & 3, (key & 32) ? " app's memory" : "",
-                                   (double)CN.formats[b].n / f);
+            at += mg_put(line + at, sizeof(line) - at, "%s %s x%u%s s%u o%u%s %.1f", k ? "," : "", census_type(key >> 16), (key >> 12) & 7,
+                         kind == 1 ? " normalized" : kind == 2 ? " integer" : "", (key >> 8) & 3, (key >> 6) & 3, (key & 32) ? " app's memory" : "",
+                         (double)CN.formats[b].n / f);
         }
         CN.formats[b].n = 0;
     }
-    if (CN.formats_other) at += (size_t)snprintf(line + at, sizeof(line) - at, ", others %.1f", (double)CN.formats_other / f);
+    if (CN.formats_other) at += mg_put(line + at, sizeof(line) - at, ", others %.1f", (double)CN.formats_other / f);
     mg_info("%s", line);
     memset(g_census_calls, 0, sizeof(g_census_calls));
     memset(&CN, 0, sizeof(CN));
@@ -4512,6 +4591,50 @@ static void note_mesa_d3d12_renderer(void)
 }
 
 #endif
+/*
+ * A context current with no surface (EGL_KHR_surfaceless_context) where the EGL underneath has none: BlackBerry 10's
+ * refuses it, EGL_BAD_MATCH, and does not name the extension. The ANGLE in Chromium has its GPU thread's context current so
+ * whatever the system's EGL names, and refused there it was never current: every EGL image of its textures was refused after
+ * it, and a WebView's page stayed white (Alex Nguyen, on a BlackBerry Classic). A pbuffer of one pixel, of the configuration
+ * the context was made with, stands for the surface: one for each context, as a surface is current on one thread alone. The
+ * app is told that there is none, as it asked (g_eglGetCurrentSurface). It goes with its context (live_remove).
+ */
+static MG_THREAD_LOCAL bool t_surfaceless;
+
+static bool surfaceless_here(EGLDisplay d)
+{
+    static const char *volatile looked;
+    static volatile bool has;
+    fn_query_string qs = A(fn_query_string, "eglQueryString");
+    const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
+    /* (The list is looked through once for each it gives: a display's is the same string every time.) */
+    if (ext && ext != looked) {
+        has = has_ext(ext, "EGL_KHR_surfaceless_context");
+        looked = ext;
+    }
+    return !ext || has;
+}
+
+static EGLSurface stand_in_for_none(EGLDisplay d, EGLContext ctx)
+{
+    static const EGLint one[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    fn_pbuffer make = A(fn_pbuffer, "eglCreatePbufferSurface");
+    EGLSurface s = NULL;
+    size_t i;
+    if (!make) return NULL;
+    /* (Made under the lock: the context is this thread's to make current, and no other makes one for it meanwhile.) */
+    mg_lock_acquire(&g_live_lock);
+    for (i = 0; i < MG_COUNT(g_live); i++) {
+        if (g_live[i].ctx != ctx || g_live[i].d != d) continue;
+        if (!g_live[i].none) g_live[i].none = make(d, one_config(d, g_live[i].config), one);
+        s = g_live[i].none;
+        break;
+    }
+    mg_lock_release(&g_live_lock);
+    mg_note_once("egl: contexts with no surface: this EGL makes none current so, and a pbuffer of one pixel stands for the surface");
+    return s;
+}
+
 static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext ctx)
 {
     static volatile i32 said;
@@ -4519,11 +4642,16 @@ static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface rea
     surface *wd = window_surface(draw), *wr = window_surface(read);
     EGLSurface real_draw, real_read;
     EGLBoolean ok;
+    bool surfaceless = false;
     if (!wd && ctx) wd = stood_for(t_draw, draw);
     if (!wr && ctx) wr = stood_for(t_read, read);
     real_draw = wd ? window_real(wd, NULL, NULL) : draw;
     real_read = wr ? window_real(wr, NULL, NULL) : read;
     if (!real) return 0;
+    if (ctx && !real_draw && !real_read && !surfaceless_here(d)) {
+        real_draw = real_read = stand_in_for_none(d, ctx);
+        surfaceless = real_draw != NULL;
+    }
     if (g_lost && ctx) {
         /* Every context is lost with Mesa's device: as Android's EGL after a reset, EGL_CONTEXT_LOST ("a lost device"). */
         mg_egl_lost_take_current();
@@ -4539,6 +4667,7 @@ static EGLBoolean g_eglMakeCurrent(EGLDisplay d, EGLSurface draw, EGLSurface rea
         surface *was_draw = t_draw, *was_read = t_read;
         t_draw = ctx ? wd : NULL;
         t_read = ctx ? wr : NULL;
+        t_surfaceless = surfaceless;
         surface_hold(t_draw);
         surface_hold(t_read);
         surface_let_go(was_draw);
@@ -4565,6 +4694,7 @@ static EGLSurface g_eglGetCurrentSurface(EGLint which)
     fn_current_surface real = A(fn_current_surface, "eglGetCurrentSurface");
     EGLSurface h = real ? real(which) : NULL;
     surface *w = which == EGL_READ ? t_read : which == EGL_DRAW ? t_draw : NULL;
+    if (t_surfaceless) return NULL;
     if (h && w && window_surface(w->handle) == w && window_real(w, NULL, NULL) == h) return w->handle;
     return h;
 }
@@ -4619,7 +4749,7 @@ static void swaps_count(const surface *w)
         for (i = 0; i < 6; i++) {
             if (!g_swaps[i].window) continue;
             if (g_swaps[i].n && k < sizeof(line) - 60)
-                k += (size_t)snprintf(line + k, sizeof(line) - k, "%s%dx%d %.1f a second", k ? ", " : "", g_swaps[i].w, g_swaps[i].h, g_swaps[i].n / secs);
+                k += mg_put(line + k, sizeof(line) - k, "%s%dx%d %.1f a second", k ? ", " : "", g_swaps[i].w, g_swaps[i].h, g_swaps[i].n / secs);
             if (!g_swaps[i].n) g_swaps[i].window = NULL;
             g_swaps[i].n = 0;
         }
@@ -5378,9 +5508,28 @@ static bool has_ext(const char *list, const char *name)
     return false;
 }
 
+/* A name taken out of a list of extensions, in its place. */
+static void without_ext(char *list, const char *name)
+{
+    const size_t n = strlen(name);
+    char *at = list;
+    while ((at = strstr(at, name)) != NULL) {
+        if ((at == list || at[-1] == ' ') && (at[n] == ' ' || at[n] == 0)) {
+            memmove(at, at + n + (at[n] == ' '), strlen(at + n + (at[n] == ' ')) + 1);
+            return;
+        }
+        at += n;
+    }
+}
+
 /*
  * ANGLE's extensions and the layer's own: fence syncs (below), and the two of hardware buffers where ANGLE has what they
  * are made of.
+ *
+ * And one of ANGLE's on Direct3D that no Android device names and the layer's windows do not do: EGL_ANGLE_surface_orientation,
+ * a window whose first row is the lowest. Chromium asks for one wherever it is named, and draws all of a page the other way
+ * round for it: Microsoft Edge 139 showed its first page upside down, which it draws into a TextureView (an HP Elite x3,
+ * 0.1.0.1034). Its web pages, and Chrome's, go by surface control, which has no window of EGL's.
  */
 static const char *layer_extensions(const char *angle)
 {
@@ -5394,6 +5543,7 @@ static const char *layer_extensions(const char *angle)
     if (g_ext_from != angle || !g_ext) {
         char *ext = (char *)mg_alloc(strlen(angle) + sizeof(fences) + sizeof(buffers));
         strcpy(ext, angle);
+        without_ext(ext, "EGL_ANGLE_surface_orientation");
         if (!has_ext(angle, "EGL_KHR_fence_sync")) strcat(ext, fences);
         if (images) strcat(ext, buffers);
         /* (One made before may still be read by whoever asked for it then: it is kept.) */
@@ -5891,11 +6041,21 @@ static bool buffer_job_do(mg_ahb *b, int what, void **image)
     return j.ok;
 }
 
+/* A buffer's lock, which its holder may keep through a job (run_on) that wants the display's turn: not waited for with the turn held, as run_on's jobs are not. */
+void mg_egl_ahb_lock(mg_ahb *b)
+{
+    void *paused;
+    if (mg_lock_try(&b->lock)) return;
+    paused = mg_egl_turn_pause();
+    mg_lock_acquire(&b->lock);
+    mg_egl_turn_resume(paused);
+}
+
 void *mg_egl_ahb_image(mg_ahb *b, void *d)
 {
     void *image = NULL;
     int which = which_display(d);
-    mg_lock_acquire(&b->lock);
+    mg_egl_ahb_lock(b);
     if ((b->texture || b->shared) && b->display != which) {
         mg_note_once("egl: an image of a hardware buffer was asked for on one of the layer's displays while its texture is on the other: refused");
     } else {
@@ -5912,7 +6072,7 @@ bool mg_egl_ahb_picture(mg_ahb *b, int which, bool (*copy)(void *, void *), void
     static volatile i32 said;
     bool ok = false;
     if (g_no_shared_pictures || mg_egl_is_mesa() || g_provider) return false;
-    mg_lock_acquire(&b->lock);
+    mg_egl_ahb_lock(b);
     if ((!b->texture && !b->shared) || b->display == which) {
         b->display = (u8)which;
         ok = buffer_job_do(b, J_SHARE, NULL) && copy(b->shared_handle, user) && buffer_job_do(b, J_SHARED, NULL);
@@ -6808,6 +6968,48 @@ static void texture_image_refused(EGLContext ctx, u32 texture, const EGLint *att
             kept, later);
 }
 
+/*
+ * An image of a texture the driver finds incomplete. The Adreno 225's (a BlackBerry Classic, a Leap, a Z10) makes one only
+ * of a texture it could draw from, and for one with its first level alone and the filter OpenGL gives a new texture, which
+ * wants mipmaps (GL_NEAREST_MIPMAP_LINEAR), gives none, and no error either: with GL_LINEAR, or with mipmaps, it does
+ * (Alex Nguyen's probe on a Classic). EGL_KHR_gl_texture_2D_image asks for no more than that the level is there, Chromium
+ * makes its shared images of just such textures, and every one was refused. So the filter is GL_LINEAR for the call, and
+ * the app's own again after it: the image keeps the level's memory, and how the texture is sampled stays the app's.
+ */
+static void *texture_image_complete(EGLDisplay d, EGLContext ctx, void *buffer, const EGLint *attribs)
+{
+    enum { TEXTURE_2D = 0x0DE1, TEXTURE_BINDING_2D = 0x8069, TEXTURE_MIN_FILTER = 0x2801, LINEAR = 0x2601 };
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_tex_param_i)(u32, u32, i32);
+    typedef void (*fn_tex_param_iv)(u32, u32, i32 *);
+    typedef u8 (*fn_is_texture)(u32);
+    fn_create_image real = A(fn_create_image, "eglCreateImageKHR");
+    fn_gl_get_integerv get = A(fn_gl_get_integerv, "glGetIntegerv");
+    fn_bind bind = A(fn_bind, "glBindTexture");
+    fn_tex_param_i param_i = A(fn_tex_param_i, "glTexParameteri");
+    fn_tex_param_iv param_iv = A(fn_tex_param_iv, "glGetTexParameteriv");
+    fn_is_texture is_texture = A(fn_is_texture, "glIsTexture");
+    const u32 texture = (u32)(mg_addr)buffer;
+    void *image;
+    int was = 0, filter = 0;
+    if (!real || !get || !bind || !param_i || !param_iv || !is_texture || !texture) return NULL;
+    /* (The driver takes the context current on the calling thread, and the texture must be one of its share group's.) */
+    if (!ctx || !live_textures(ctx) || live_textures(ctx) != live_textures(t_turn.ctx)) return NULL;
+    if (!is_texture(texture)) return NULL;
+    get(TEXTURE_BINDING_2D, &was);
+    bind(TEXTURE_2D, texture);
+    param_iv(TEXTURE_2D, TEXTURE_MIN_FILTER, &filter);
+    if (filter == LINEAR) {
+        bind(TEXTURE_2D, (u32)was);
+        return NULL;
+    }
+    param_i(TEXTURE_2D, TEXTURE_MIN_FILTER, LINEAR);
+    image = real(d, ctx, EGL_GL_TEXTURE_2D_KHR, buffer, attribs);
+    param_i(TEXTURE_2D, TEXTURE_MIN_FILTER, filter);
+    bind(TEXTURE_2D, (u32)was);
+    return image;
+}
+
 static void *g_eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target, void *buffer, const EGLint *attribs)
 {
     fn_create_image real = A(fn_create_image, "eglCreateImageKHR");
@@ -6829,6 +7031,7 @@ static void *g_eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target, v
     if (real && target == EGL_GL_TEXTURE_2D_KHR && ctx && t_turn.ctx && d && d == t_turn.dpy)
         mg_gltex_prepare_image(live_textures(ctx), (u32)(mg_addr)buffer);
     image = real ? real(d, ctx, target, buffer, attribs) : NULL;
+    if (!image && target == EGL_GL_TEXTURE_2D_KHR) image = texture_image_complete(d, ctx, buffer, attribs);
     if (image && target == EGL_GL_TEXTURE_2D_KHR) kept_image_made(d, ctx, (u32)(mg_addr)buffer, attribs, image);
     if (!image && target == EGL_GL_TEXTURE_2D_KHR) texture_image_refused(ctx, (u32)(mg_addr)buffer, attribs);
     return image;
@@ -6972,10 +7175,31 @@ static EGLBoolean g_eglDestroySyncKHR(EGLDisplay d, void *sync)
     return real ? real(d, sync) : 0;
 }
 
+/*
+ * A fence of the host's own, waited for outside the display's turn. It opens once the context it was made in has given its
+ * commands to the graphics processor, and that context's thread wants the turn for the call that gives them: Chromium's GPU
+ * thread, about to draw a page's tile anew, waited for the fence of the last frame that showed the tile -- here, and for
+ * ever, as BlackBerry 10's EGL has no eglWaitSyncKHR -- with the turn in its hands, while the thread that had drawn that
+ * frame waited for the turn. Google's sign-in page stood still so half a minute after it came: what was typed into it was
+ * in the page and never on the screen (a BlackBerry Leap, 0.1.0.78). Asked in the turn first, without waiting, which gives
+ * the calling thread's own commands where the caller says so.
+ */
+static EGLint host_fence_wait(fn_client_wait_sync real, EGLDisplay d, void *sync, EGLint flags, u64 timeout)
+{
+    enum { TIMEOUT_EXPIRED = 0x30F5, FLUSH_COMMANDS_BIT = 1 };
+    EGLint r = real(d, sync, flags, 0);
+    void *paused;
+    if (r != TIMEOUT_EXPIRED || !timeout) return r;
+    paused = mg_egl_turn_pause();
+    r = real(d, sync, flags & ~FLUSH_COMMANDS_BIT, timeout);
+    mg_egl_turn_resume(paused);
+    return r;
+}
+
 static EGLint g_eglClientWaitSyncKHR(EGLDisplay d, void *sync, EGLint flags, u64 timeout)
 {
     fn_client_wait_sync real = A(fn_client_wait_sync, "eglClientWaitSyncKHR");
-    if (!is_fence(sync)) return real ? real(d, sync, flags, timeout) : 0;
+    if (!is_fence(sync)) return real ? host_fence_wait(real, d, sync, flags, timeout) : 0;
     fence_gl("glFinish");
     return EGL_CONDITION_SATISFIED_KHR;
 }
@@ -7214,13 +7438,33 @@ static const adapter g_adapters[] = { GL_FLOAT_FUNCTIONS(X) };
  * app's until its next one, as on Android. The layer's own calls of the g_ functions leave the error to the caller.
  * (eglGetDisplay, which looks at whose code called it, starts its own; eglGetError and eglGetProcAddress are no calls that
  * change it.)
+ *
+ * And one that did what it was asked leaves none of the driver's either: this layer makes several calls of the driver's for one
+ * of the app's. Once a surface is made it asks for its keyed mutex, which Mesa's have not (EGL_BAD_ATTRIBUTE), and that stayed
+ * the thread's error: Media3 asks eglGetError after every eglCreateWindowSurface, read the refusal beside a surface that was
+ * there, left it and gave up the film (Animeko, issue #170: 55 films, and sixteen surfaces nobody ended).
  */
-#define FRESH(ret, name, params, args)  \
-    static ret e_##name params            \
-    {                                     \
-        g_error = EGL_SUCCESS;            \
-        return g_##name args;             \
+static void driver_error_done(void)
+{
+    fn_get_error real = A(fn_get_error, "eglGetError");
+    EGLint e = real ? real() : EGL_SUCCESS;
+#if MG_MOBILE_GRAPHICS
+    (void)e;
+#else
+    mesa_d3d12_note_egl_loss(e, "Mesa D3D12 reported EGL_CONTEXT_LOST");
+#endif
+}
+#define FRESH_IF(ret, name, params, args, done) \
+    static ret e_##name params                  \
+    {                                           \
+        ret r;                                  \
+        g_error = EGL_SUCCESS;                  \
+        r = g_##name args;                      \
+        if ((done) && g_error == EGL_SUCCESS)   \
+            driver_error_done();                \
+        return r;                               \
     }
+#define FRESH(ret, name, params, args) FRESH_IF(ret, name, params, args, r != 0)
 FRESH(EGLBoolean, eglInitialize, (EGLDisplay d, EGLint *major, EGLint *minor), (d, major, minor))
 /* (And EGL_VENDOR as Android's EGL says it on every device, "Android", for everyone's code but Chromium's: mg_gpuname.c.) */
 static const char *e_eglQueryString(EGLDisplay d, EGLint name)
@@ -7229,6 +7473,7 @@ static const char *e_eglQueryString(EGLDisplay d, EGLint name)
     const char *s;
     g_error = EGL_SUCCESS;
     s = g_eglQueryString(d, name);
+    if (s && g_error == EGL_SUCCESS) driver_error_done();
     return name == EGL_VENDOR && s && ours(d) && gpu_named_for(guest_return(pc)) ? mg_gpu_told_egl_vendor(s) : s;
 }
 FRESH(void *, eglGetNativeClientBufferANDROID, (const void *buffer), (buffer))
@@ -7239,7 +7484,7 @@ FRESH(EGLBoolean, eglDestroySyncKHR, (EGLDisplay d, void *sync), (d, sync))
 FRESH(EGLint, eglClientWaitSyncKHR, (EGLDisplay d, void *sync, EGLint flags, u64 timeout), (d, sync, flags, timeout))
 FRESH(EGLBoolean, eglGetSyncAttribKHR, (EGLDisplay d, void *sync, EGLint attribute, EGLint *value), (d, sync, attribute, value))
 FRESH(EGLint, eglWaitSyncKHR, (EGLDisplay d, void *sync, EGLint flags), (d, sync, flags))
-FRESH(EGLint, eglDupNativeFenceFDANDROID, (EGLDisplay d, void *sync), (d, sync))
+FRESH_IF(EGLint, eglDupNativeFenceFDANDROID, (EGLDisplay d, void *sync), (d, sync), r >= 0)
 FRESH(EGLBoolean, eglTerminate, (EGLDisplay d), (d))
 FRESH(EGLBoolean, eglChooseConfig, (EGLDisplay d, const EGLint *attribs, EGLConfig *configs, EGLint size, EGLint *num), (d, attribs, configs, size, num))
 FRESH(EGLBoolean, eglGetConfigAttrib, (EGLDisplay d, EGLConfig c, EGLint attrib, EGLint *value), (d, c, attrib, value))
@@ -7256,6 +7501,7 @@ FRESH(EGLBoolean, eglSurfaceAttrib, (EGLDisplay d, EGLSurface handle, EGLint att
 FRESH(EGLBoolean, eglSwapInterval, (EGLDisplay d, EGLint interval), (d, interval))
 FRESH(EGLBoolean, eglQueryContext, (EGLDisplay d, EGLContext ctx, EGLint attrib, EGLint *value), (d, ctx, attrib, value))
 #undef FRESH
+#undef FRESH_IF
 
 static const mg_sym g_egl_overrides[] = {
     MG_WRAP("eglGetError", g_eglGetError),
@@ -7637,19 +7883,19 @@ static void td_program(u32 program, const char *call, int nth)
                 if (td_say()) mg_info("%s ...", line);
                 used = (size_t)snprintf(line, sizeof(line), "gl: draw: program %u %s (%s), on:", (unsigned)program, name, tname);
             }
-            used += (size_t)snprintf(line + used, sizeof(line) - used, " (");
+            used += mg_put(line + used, sizeof(line) - used, " (");
             if (ints) {
                 i32 v[16];
                 memset(v, 0, sizeof(v));
                 uniform_iv(program, loc, v);
-                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += (size_t)snprintf(line + used, sizeof(line) - used, "%s%d", k ? " " : "", (int)v[k]);
+                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += mg_put(line + used, sizeof(line) - used, "%s%d", k ? " " : "", (int)v[k]);
             } else {
                 float v[16];
                 memset(v, 0, sizeof(v));
                 uniform_fv(program, loc, v);
-                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += (size_t)snprintf(line + used, sizeof(line) - used, "%s%g", k ? " " : "", (double)v[k]);
+                for (k = 0; k < numbers && used + 16 < sizeof(line); k++) used += mg_put(line + used, sizeof(line) - used, "%s%g", k ? " " : "", (double)v[k]);
             }
-            used += (size_t)snprintf(line + used, sizeof(line) - used, ")");
+            used += mg_put(line + used, sizeof(line) - used, ")");
         }
         if (!target && td_say()) mg_info("%s", line);
     }
@@ -7752,13 +7998,13 @@ static void td_state(u32 program, const td_call *c)
             if (!type) continue;
             fb_param(0x8CA9, k_at[k].at, 0x8CD1, &obj);
             if (type == 0x1702) fb_param(0x8CA9, k_at[k].at, 0x8CD2, &level);
-            used += (size_t)snprintf(line + used, sizeof(line) - used, "; %s: %s #%d%s", k_at[k].name, type == 0x1702 ? "texture" : type == 0x8D41 ? "renderbuffer" : "?",
-                                     (int)obj, type == 0x1702 ? (level ? " (not level 0)" : "") : "");
+            used += mg_put(line + used, sizeof(line) - used, "; %s: %s #%d%s", k_at[k].name, type == 0x1702 ? "texture" : type == 0x8D41 ? "renderbuffer" : "?",
+                           (int)obj, type == 0x1702 ? (level ? " (not level 0)" : "") : "");
         }
         {
             i32 db = 0;
             get(0x8825, &db);
-            used += (size_t)snprintf(line + used, sizeof(line) - used, "; draw buffer 0: 0x%x", (unsigned)db);
+            used += mg_put(line + used, sizeof(line) - used, "; draw buffer 0: 0x%x", (unsigned)db);
         }
     }
     {
@@ -7772,7 +8018,7 @@ static void td_state(u32 program, const td_call *c)
         fb_param(0x8CA9, sat, 0x8CD0, &dtype);
         if (dtype) fb_param(0x8CA9, sat, 0x2217, &sbits);
         get_floatv(0x0B73, &clear);
-        used += (size_t)snprintf(line + used, sizeof(line) - used, "; %d bits of depth, %d of stencil, depth cleared to %g", (int)dbits, (int)sbits, (double)clear);
+        used += mg_put(line + used, sizeof(line) - used, "; %d bits of depth, %d of stencil, depth cleared to %g", (int)dbits, (int)sbits, (double)clear);
     }
     get(0x0BA2, vp);
     get(0x0C10, sc);
@@ -8276,8 +8522,8 @@ static bool binary_key(u8 key[16])
             return false;
         }
         at = strlen(text);
-        for (i = 0; on && on[i] && at < sizeof(text); i++) at += (size_t)snprintf(text + at, sizeof(text) - at, " +%s", on[i]);
-        for (i = 0; k_app_features_off[i] && at < sizeof(text); i++) at += (size_t)snprintf(text + at, sizeof(text) - at, " -%s", k_app_features_off[i]);
+        for (i = 0; on && on[i] && at < sizeof(text); i++) at += mg_put(text + at, sizeof(text) - at, " +%s", on[i]);
+        for (i = 0; k_app_features_off[i] && at < sizeof(text); i++) at += mg_put(text + at, sizeof(text) - at, " -%s", k_app_features_off[i]);
         if (at > sizeof(text) - 1) at = sizeof(text) - 1;
         for (round = 0; round < 4; round++) {
             u32 hash = 2166136261u ^ (0x9E3779B9u * (u32)(round + 1));
@@ -8689,9 +8935,20 @@ void *mg_egl_host(const char *name)
     if (name[0] == 'e') return turn_thunk(name, resolve(name), true);
     if (!mg_gltex_hosted()) mg_gltex_set_host(angle);
     return turn_thunk(name, mg_gltex_wrap(name, image_target_wrap(name, angle(name))), true);
-#if !MG_MOBILE_GRAPHICS
 }
 
+/*
+ * The host's own EGL function, without the core's overrides for Android's calls: eglCreateWindowSurface of the host takes
+ * the host's own window (a Screen window on BlackBerry 10), not an Android window (mg_nwindow). For the shell's own
+ * surfaces (drivers/mg_java_webview.c, the WebView's direct window).
+ */
+void *mg_egl_host_native(const char *name)
+{
+    if (!mg_egl_is_gl_name(name)) return NULL;
+    return turn_thunk(name, angle(name), true);
+}
+
+#if !MG_MOBILE_GRAPHICS
 bool mg_egl_get_native_fences(void *display, mg_egl_native_fences *fences)
 {
     fn_query_string query = A(fn_query_string, "eglQueryString");
@@ -8702,8 +8959,8 @@ bool mg_egl_get_native_fences(void *display, mg_egl_native_fences *fences)
     fences->wait = (fn_client_wait)turn_thunk("eglClientWaitSyncKHR", angle("eglClientWaitSyncKHR"), true);
     fences->destroy = (fn_destroy_sync)turn_thunk("eglDestroySyncKHR", angle("eglDestroySyncKHR"), true);
     return fences->create && fences->wait && fences->destroy;
-#endif
 }
+#endif
 
 static u32 g_removed_set;   /* tests: a device removed for this reason (mg_egl_set_device_removed) */
 
@@ -8735,6 +8992,63 @@ bool mg_egl_angle_lost(void)
 bool mg_egl_gpu_memory(u32 *used_mb, u32 *budget_mb) { return g_d3d_device && mg_host_gpu_memory(g_d3d_device, budget_mb, used_mb); }
 
 /* ------------------------------------------------------ external textures */
+
+/*
+ * What the OpenGL ES that is current has of how pixels are taken from memory: 2 all of 3.0's (a buffer to take them from, rows longer than the picture, what is skipped),
+ * 1 the rows and what is skipped alone (2.0 with GL_EXT_unpack_subimage), 0 neither. To ask for what is not there, or to set it, is an error (GL_INVALID_ENUM) that whoever asks
+ * for errors next is told: with a BlackBerry's 2.0 every film's frame was said not to have come, though it had, and the app was left an error of the layer's to find.
+ */
+static int unpack_kinds(void)
+{
+    typedef const char *(*fn_get_string)(u32);
+    fn_get_string string = A(fn_get_string, "glGetString");
+    const char *version = string ? string(0x1F02) : NULL;                 /* GL_VERSION */
+    if (!version || strncmp(version, "OpenGL ES 2", 11)) return 2;
+    return has_ext(string(0x1F03), "GL_EXT_unpack_subimage") ? 1 : 0;     /* GL_EXTENSIONS */
+}
+
+/*
+ * The errors the app's own calls left to be asked for go before a picture is put on its texture, as Android's GLConsumer has it (bindTextureImageLocked): they are not the
+ * picture's. An app that makes one with each picture it draws, and asks for none, saw no film at all (the data app's codec-gl on an HP Elite x3: the first picture alone).
+ */
+static void errors_gone(void)
+{
+    typedef u32 (*fn_error)(void);
+    fn_error error = A(fn_error, "glGetError");
+    u32 e;
+    int n;
+    for (n = 0; n < 16 && error && (e = error()) != 0; n++)
+        if (!n) mg_note_once("egl: OpenGL error 0x%x was left by the app's own calls as a picture for its texture came: let go of, as on Android", (unsigned)e);
+}
+
+/*
+ * A picture with a side under 32 for a driver that loses it: a BlackBerry's (Adreno 225) keeps so small a texture where it keeps the small levels of others, and an EGL image of it reads
+ * nothing, or what lies there of another (probe/extimage.c of megler-bb10: 8x8, 16x16, 33x5 empty, 32x32 right). Each of its pixels is there so many times over, then, that no side is
+ * under 32: whoever draws the texture, by coordinates from 0 to 1, sees the same. NULL where the picture is right as it is; *w and *h the size of what is answered.
+ */
+static u8 *external_widened(const u8 *rgba, int *w, int *h)
+{
+    typedef const char *(*fn_get_string)(u32);
+    fn_get_string string = A(fn_get_string, "glGetString");
+    const char *renderer;
+    const int kx = *w < 32 ? (31 + *w) / *w : 1, ky = *h < 32 ? (31 + *h) / *h : 1, wide = *w * kx;
+    u8 *big, *row;
+    int x, y;
+    if (kx == 1 && ky == 1) return NULL;
+    renderer = string ? string(0x1F01) : NULL;                            /* GL_RENDERER */
+    if (!renderer || strncmp(renderer, "Adreno (TM) 2", 13)) return NULL;
+    big = (u8 *)malloc((size_t)wide * (size_t)(*h * ky) * 4);
+    if (!big) return NULL;
+    for (y = 0, row = big; y < *h * ky; y++, row += wide * 4) {
+        const u8 *from = rgba + (size_t)(y / ky) * (size_t)*w * 4;
+        if (y % ky) memcpy(row, row - wide * 4, (size_t)wide * 4);
+        else
+            for (x = 0; x < wide; x++) memcpy(row + x * 4, from + (x / kx) * 4, 4);
+    }
+    *w = wide;
+    *h *= ky;
+    return big;
+}
 
 static bool external_upload(u32 external, u32 *helper, void **image, int *helper_w, int *helper_h, const u8 *rgba, int w, int h)
 {
@@ -8773,17 +9087,26 @@ static bool external_upload(u32 external, u32 *helper, void **image, int *helper
     fn_error error = A(fn_error, "glGetError");
     i32 was_2d = 0, was_external = 0, was_buffer = 0, was_row = 0, was_skip_rows = 0, was_skip_pixels = 0, was_alignment = 4;
     bool ok = true;
+    int kinds;
+    u8 *big;
     if (!get || !gen || !bind || !param || !storei || !tex_image || !sub_image || !create_image || !target || !current || !rgba || w <= 0 || h <= 0) return false;
+    if ((big = external_widened(rgba, &w, &h)) != NULL) rgba = big;
+    errors_gone();
+    kinds = unpack_kinds();
     get(BINDING_2D, &was_2d);
-    get(UNPACK_BUFFER_BINDING, &was_buffer);
-    get(UNPACK_ROW_LENGTH, &was_row);
-    get(UNPACK_SKIP_ROWS, &was_skip_rows);
-    get(UNPACK_SKIP_PIXELS, &was_skip_pixels);
+    if (kinds > 1) get(UNPACK_BUFFER_BINDING, &was_buffer);
+    if (kinds > 0) {
+        get(UNPACK_ROW_LENGTH, &was_row);
+        get(UNPACK_SKIP_ROWS, &was_skip_rows);
+        get(UNPACK_SKIP_PIXELS, &was_skip_pixels);
+    }
     get(UNPACK_ALIGNMENT, &was_alignment);
     if (was_buffer && bind_buffer) bind_buffer(UNPACK_BUFFER, 0);
-    storei(UNPACK_ROW_LENGTH, 0);
-    storei(UNPACK_SKIP_ROWS, 0);
-    storei(UNPACK_SKIP_PIXELS, 0);
+    if (kinds > 0) {
+        storei(UNPACK_ROW_LENGTH, 0);
+        storei(UNPACK_SKIP_ROWS, 0);
+        storei(UNPACK_SKIP_PIXELS, 0);
+    }
     storei(UNPACK_ALIGNMENT, 4);
     if (!*helper || *helper_w != w || *helper_h != h) {
         static const EGLint none[] = { NONE };
@@ -8823,11 +9146,14 @@ static bool external_upload(u32 external, u32 *helper, void **image, int *helper
         }
     }
     bind(TEXTURE_2D, (u32)was_2d);
-    storei(UNPACK_ROW_LENGTH, was_row);
-    storei(UNPACK_SKIP_ROWS, was_skip_rows);
-    storei(UNPACK_SKIP_PIXELS, was_skip_pixels);
+    if (kinds > 0) {
+        storei(UNPACK_ROW_LENGTH, was_row);
+        storei(UNPACK_SKIP_ROWS, was_skip_rows);
+        storei(UNPACK_SKIP_PIXELS, was_skip_pixels);
+    }
     storei(UNPACK_ALIGNMENT, was_alignment);
     if (was_buffer && bind_buffer) bind_buffer(UNPACK_BUFFER, (u32)was_buffer);
+    free(big);
     return ok;
 }
 
@@ -8884,6 +9210,7 @@ bool mg_egl_external_picture(u32 external, mg_ahb *b)
     d = current_display && current_display() ? current_display() : g_display;
     image = mg_egl_ahb_image(b, d);
     if (image) {
+        errors_gone();
         get(BINDING_EXTERNAL, &was);
         bind(TEXTURE_EXTERNAL, external);
         target(TEXTURE_EXTERNAL, image);
@@ -9879,7 +10206,7 @@ static int vtf_attr_checks(const dc_gl *g, void (*say)(void *user, const char *l
                 int c;
                 for (c = 0; c < 3; c++)
                     if (px[l * 4 + c] + 2 < want[c] || px[l * 4 + c] > want[c] + 2) bad = true;
-                used += (size_t)snprintf(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px[l * 4], px[l * 4 + 1], px[l * 4 + 2], px[l * 4 + 3]);
+                used += mg_put(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px[l * 4], px[l * 4 + 1], px[l * 4 + 2], px[l * 4 + 3]);
             }
             if (e) bad = true;
             if (bad) wrong++;
@@ -9965,7 +10292,7 @@ static int vtf_lod_check(const dc_gl *g, void (*say)(void *user, const char *lin
             for (c = 0; c < 3; c++)
                 if (px4[c] + 2 < want[c] || px4[c] > want[c] + 2) bad = true;
         }
-        used += (size_t)snprintf(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px4[0], px4[1], px4[2], px4[3]);
+        used += mg_put(text + used, sizeof(text) - used, " %02x%02x%02x%02x", px4[0], px4[1], px4[2], px4[3]);
     }
     {
         char line[700];
@@ -10271,9 +10598,9 @@ static int land_state(const dc_gl *g, void (*say)(void *user, const char *line),
         }
         used = (size_t)snprintf(line, sizeof(line), "gles-landscape-state-depth-%s: no depth test, the depth by LOD:", way ? "frag" : "vs");
         for (lod = 0; lod < 4; lod++)
-            used += (size_t)snprintf(line + used, sizeof(line) - used, " LOD %d %.1f%% of the picture, depth %.5f to %.5f (mean %.5f), at 0 %.0f;", lod,
-                                     count[lod] * 100.0 / ((double)W * H), count[lod] ? lo[lod] : 0.0, count[lod] ? hi[lod] : 0.0,
-                                     count[lod] ? sum[lod] / count[lod] : 0.0, zero[lod]);
+            used += mg_put(line + used, sizeof(line) - used, " LOD %d %.1f%% of the picture, depth %.5f to %.5f (mean %.5f), at 0 %.0f;", lod,
+                           count[lod] * 100.0 / ((double)W * H), count[lod] ? lo[lod] : 0.0, count[lod] ? hi[lod] : 0.0,
+                           count[lod] ? sum[lod] / count[lod] : 0.0, zero[lod]);
         snprintf(line + used, sizeof(line) - used, " glGetError 0x%x", (unsigned)g->GetError());
         say(user, line);
     }

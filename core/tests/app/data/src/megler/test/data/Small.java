@@ -236,8 +236,13 @@ final class Small {
     /* How many of the process's descriptors are open on the file. */
     private static int openOn(java.io.File f) {
         int n = 0;
-        for (int i = 0; i < 1024; i++) try { if (android.system.Os.readlink("/proc/self/fd/" + i).endsWith("/" + f.getName())) n++; } catch (android.system.ErrnoException e) { }
+        for (String i : new java.io.File("/proc/self/fd").list()) try { if (android.system.Os.readlink("/proc/self/fd/" + i).endsWith("/" + f.getName())) n++; } catch (android.system.ErrnoException e) { }
         return n;
+    }
+    /* The same, once they are `so` many: the finalizers' thread closes what nobody read, and on a loaded machine the collections are over before it has. */
+    private static int openOn(java.io.File f, int so) throws InterruptedException {
+        for (int i = 0; i < 60 && openOn(f) != so; i++) collected();
+        return openOn(f);
     }
     private static void collected() throws InterruptedException { for (int i = 0; i < 4; i++) { System.gc(); System.runFinalization(); Thread.sleep(20); } }
     private interface Into { void write(android.os.Parcel p) throws Exception; }
@@ -293,7 +298,7 @@ final class Small {
             } catch (Exception e) { is = e.toString(); }
             if (!"0123456789".equals(is)) said.append(i).append(": ").append(is).append("; ");
         }
-        said.append(got.size()).append(' ').append(numbers.size()).append(' ').append(openOn(f));
+        said.append(got.size()).append(' ').append(numbers.size()).append(' ').append(openOn(f, 9));
         for (ParcelFileDescriptor d : got) if (d != null) d.close();
         said.append(' ').append(openOn(f));
         // Nobody read them: gone with the parcel, and with one that was only dropped.
@@ -304,7 +309,7 @@ final class Small {
             t.join();   // (and nothing of its stack is left to hold the last)
         }
         collected();
-        said.append(' ').append(openOn(f));
+        said.append(' ').append(openOn(f, 0));
         f.delete();
         return said.toString();
     }
@@ -363,6 +368,60 @@ final class Small {
         said.append(' ').append(files.getMethod("isApkVeritySupported").invoke(a.getSystemService(files)));
         return said.toString();
     }
+    /**
+     * A FrameLayout whose foreground has a padding of its own: a child is set in by the larger of that and the layout's own, not by both (it is measured by the layout's own alone, as one child is
+     * on Android: 94 high); and what an app says of a view to a screen reader, kept.
+     */
+    static String foreground(Activity a) throws Exception {
+        android.widget.FrameLayout f = new android.widget.FrameLayout(a);
+        f.setPadding(10, 3, 10, 3);
+        f.setForeground(new android.graphics.drawable.ColorDrawable(0) {
+            @Override public boolean getPadding(android.graphics.Rect r) { r.set(4, 8, 4, 8); return true; }
+        });
+        f.setForegroundGravity(android.view.Gravity.CENTER);
+        f.setForegroundGravity(android.view.Gravity.FILL);
+        android.view.View v = new android.view.View(a);
+        f.addView(v, new android.widget.FrameLayout.LayoutParams(-1, -1));
+        final int hundred = android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY);
+        f.measure(hundred, hundred);
+        f.layout(0, 0, 100, 100);
+        StringBuilder said = new StringBuilder().append(v.getLeft()).append(' ').append(v.getTop()).append(' ').append(v.getRight()).append(' ').append(v.getBottom());
+        for (String what : new String[] { "AccessibilityHeading", "ScreenReaderFocusable" }) {
+            java.lang.reflect.Method is = android.view.View.class.getMethod("is" + what);
+            said.append(' ').append(is.invoke(v));
+            android.view.View.class.getMethod("set" + what, boolean.class).invoke(v, true);
+            said.append(' ').append(is.invoke(v));
+        }
+        return said.toString();
+    }
+    /**
+     * The earth's magnetic field: how far a compass' north is from the map's, at three places, against the World Magnetic Model's own values for the start of 2020 (its report, table of test values, at sea
+     * level). It was 0 everywhere, and an app's compass showed the magnetic north for the true one: by 11 degrees in Moscow, 13 in San Francisco.
+     */
+    static String magnetic() {
+        final StringBuilder bad = new StringBuilder();
+        final java.util.GregorianCalendar day = new java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC"));
+        day.clear();
+        day.set(2020, 0, 1);
+        for (double[] p : new double[][] { { 80, 0, -1.28, 83.14, 55000.1 }, { 0, 120, 0.16, -15.42, 41104.9 }, { -80, 240, 69.36, -72.20, 55120.6 } }) {
+            final android.hardware.GeomagneticField f = new android.hardware.GeomagneticField((float) p[0], (float) p[1], 0, day.getTimeInMillis());
+            if (Math.abs(f.getDeclination() - p[2]) > 0.02 || Math.abs(f.getInclination() - p[3]) > 0.02 || Math.abs(f.getFieldStrength() - p[4]) > 5)
+                bad.append(p[0]).append(' ').append(p[1]).append(": ").append(f.getDeclination()).append(' ').append(f.getInclination()).append(' ').append(f.getFieldStrength()).append("; ");
+        }
+        return bad.toString();
+    }
+    /** One modem and one SIM, by every way to ask; and what this process has in memory: some megabytes, by whichever of Debug's words, and nothing of another's. */
+    static String phoneAndMemory(Activity a) throws Exception {
+        final android.telephony.TelephonyManager t = (android.telephony.TelephonyManager) a.getSystemService(Activity.TELEPHONY_SERVICE);
+        final StringBuilder said = new StringBuilder();
+        for (String what : new String[] { "getPhoneCount", "getSimCount", "getActiveModemCount", "getSupportedModemCount", "getMaxNumberOfSimultaneouslyActiveSims", "isMultiSimSupported" })
+            said.append(android.telephony.TelephonyManager.class.getMethod(what).invoke(t)).append(' ');
+        final android.os.Debug.MemoryInfo m = new android.os.Debug.MemoryInfo();
+        final java.lang.reflect.Method of = android.os.Debug.class.getMethod("getMemoryInfo", int.class, android.os.Debug.MemoryInfo.class);
+        final long pss = android.os.Debug.getPss();
+        said.append(of.invoke(null, android.os.Process.myPid(), m)).append(' ').append(of.invoke(null, 1, new android.os.Debug.MemoryInfo())).append(' ');
+        return said.append(pss > 3000 && pss < 4000000).append(' ').append(Math.abs(m.getTotalPss() - pss) < 60000).toString();
+    }
     /** What the phone's motor is asked for: the test beside reads "shell: vibrate <ms>" (mg_java_tests.c, vibrations). */
     static String vibration(Activity a) throws Exception {
         final StringBuilder said = new StringBuilder();
@@ -394,6 +453,16 @@ final class Small {
         said.append("; ").append(view.isHapticFeedbackEnabled()).append(' ').append(view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS));
         view.setHapticFeedbackEnabled(false);
         said.append(' ').append(view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS));
+        // As strongly as asked, where the phone can.
+        said.append("; ").append(v.hasAmplitudeControl());
+        Thread.sleep(60);
+        v.vibrate(android.os.VibrationEffect.createWaveform(new long[] { 41, 42, 43 }, new int[] { 100, 0, 255 }, -1));
+        Thread.sleep(300);
+        // (A click at half its strength: Android 11's, which the SDK this is made with has not.)
+        final Object half = android.os.VibrationEffect.class.getMethod("startComposition").invoke(null);
+        half.getClass().getMethod("addPrimitive", int.class, float.class).invoke(half, 1, 0.5f);
+        v.vibrate((android.os.VibrationEffect) half.getClass().getMethod("compose").invoke(half));
+        Thread.sleep(100);
         return said.toString();
     }
 }

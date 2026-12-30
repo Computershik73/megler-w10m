@@ -1,0 +1,4 @@
+package libcore.icu;
+
+/** A stand-in for javac, for the stand-in of ICU: the class itself is of this overlay. */
+public final class LocaleData {}

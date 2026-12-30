@@ -10,9 +10,15 @@ import org.xmlpull.v1.XmlPullParser;
 public final class Manifest {
     public static final class Component {
         public String name, kind, authorities, process, permission, readPermission, writePermission, parentActivity;
+        /** Its label where the manifest has it as a text, no resource (`label`, 0 then). */
+        public String labelText;
+        /** android:authorities when it is a string resource of the app's (resolved by authorities()); 0 for a literal. */
+        public int authoritiesResource;
         /** An activity's android:taskAffinity (affinity() says how it is read); null when it has none. */
         public String taskAffinity;
         public int theme, label, icon, screenOrientation = -1, configChanges, launchMode, windowSoftInputMode, uiOptions, initOrder;
+        /** An activity's flags, as ActivityInfo has them (FLAG_NO_HISTORY and the others; activityFlags). */
+        public int flags;
         public boolean exported, enabled = true, grantUriPermissions;
         /** A service's android:isolatedProcess: it runs in a process of its own, isolated, one for each instance it is bound as
          *  (Context.bindIsolatedService; megler.Processes.instance). Chrome's renderers are such services. */
@@ -39,6 +45,8 @@ public final class Manifest {
     }
     public static String packageName, applicationClass, versionName, appComponentFactory, appTaskAffinity;
     public static int versionCode, minSdk = 21, targetSdk = 34, appTheme, appLabel, appIcon, appFlags;
+    /** The app's label where the manifest has it as a text (appLabel, 0 then). */
+    public static String appLabelText;
     /** android:supportsRtl, false where it does not say: without it an app has no layout from the right to the left. */
     public static boolean supportsRtl;
     public static boolean debuggable, largeHeap, hardwareAccelerated = true, extractNativeLibs = true, isGame;
@@ -53,6 +61,10 @@ public final class Manifest {
     public static Bundle appMetaData = new Bundle();
     public static final ArrayList<Component> activities = new ArrayList<>(), services = new ArrayList<>(), receivers = new ArrayList<>(), providers = new ArrayList<>();
     public static final ArrayList<String> permissions = new ArrayList<>(), libraries = new ArrayList<>();
+    /** Those of them that the manifest does not name and that come with others it names (megler.ImpliedPermissions). */
+    public static final ArrayList<String> implied = new ArrayList<>();
+    /** The permissions the app defines itself (megler.PermissionList; PackageInfo.permissions). */
+    public static final ArrayList<android.content.pm.PermissionInfo> defined = new ArrayList<>();
     /**
      * The base's android:isolatedSplits: each feature split has a class loader of its own (megler.Splits). The feature splits
      * (android:isFeatureSplit), by name, and the split each uses (<uses-split>; null for the base).
@@ -64,6 +76,15 @@ public final class Manifest {
     private static String sSplit;
 
     private static final String NS = "http://schemas.android.com/apk/res/android";
+    /** A component's android:authorities, with a string resource reference resolved from the app's resources. */
+    public static String authorities(Component c) {
+        if (c == null) return null;
+        if (c.authoritiesResource != 0) {
+            try { return ContextImpl.app().getResources().getString(c.authoritiesResource); }
+            catch (RuntimeException e) { }
+        }
+        return c.authorities;
+    }
     private static String full(String n) {
         if (n == null) return null;
         if (n.startsWith(".")) return packageName + n;
@@ -72,6 +93,21 @@ public final class Manifest {
     }
     /** The first of the app's split APKs among Native's APKs (mg_java.c FIRST_SPLIT_APK): the base is 0, framework-res 1. */
     private static final int FIRST_SPLIT_APK = 2;
+
+    /**
+     * The base manifest's android:isolatedSplits alone, of its first element: for the app's class loader, which a thread of its own makes while read() is at the rest
+     * (megler.AppRunner). It waits for no lock of read()'s.
+     */
+    static boolean isolatedAtOnce() {
+        if (sDone) return isolatedSplits;
+        try {
+            XmlBlock.Parser p = new XmlBlock(Native.readApkFile(0, "AndroidManifest.xml"), "AndroidManifest.xml").newParser();
+            int t;
+            while ((t = p.next()) != XmlPullParser.END_DOCUMENT) if (t == XmlPullParser.START_TAG) return p.getAttributeBooleanValue(NS, "isolatedSplits", false);
+        } catch (Exception e) { /* (one that cannot be read: read() says so) */ }
+        return false;
+    }
+    private static volatile boolean sDone;
 
     public static synchronized void read() {
         if (sRead) return;
@@ -90,7 +126,10 @@ public final class Manifest {
             byte[] m = Native.readApkFile(FIRST_SPLIT_APK + k, "AndroidManifest.xml");
             if (m != null) parse(m, true);
         }
+        /* (An app that names no target is one of Android 1's.) */
+        implied.addAll(ImpliedPermissions.add(permissions, usesSdk ? targetSdk : 1));
         sSplit = null;
+        sDone = true;
     }
 
     private static void parse(byte[] d, boolean split) {
@@ -151,12 +190,14 @@ public final class Manifest {
                     if (name != null && (max <= 0 || max >= android.os.Build.VERSION.SDK_INT) && !permissions.contains(name)) permissions.add(name);
                     break;
                 }
+                case "permission": if (!inApp && !split) { android.content.pm.PermissionInfo own = PermissionList.permission(p, packageName); if (own.name != null) defined.add(own); } break;
                 case "uses-library": libraries.add(p.getAttributeValue(NS, "name")); break;
                 case "application":
                     inApp = true;
                     applicationClass = full(p.getAttributeValue(NS, "name"));
                     appTheme = p.getAttributeResourceValue(NS, "theme", 0);
                     appLabel = p.getAttributeResourceValue(NS, "label", 0);
+                    appLabelText = appLabel == 0 ? p.getAttributeValue(NS, "label") : null;
                     appIcon = p.getAttributeResourceValue(NS, "icon", 0);
                     debuggable = p.getAttributeBooleanValue(NS, "debuggable", false);
                     largeHeap = p.getAttributeBooleanValue(NS, "largeHeap", false);
@@ -178,22 +219,24 @@ public final class Manifest {
                     cur.taskAffinity = affinity(p.getAttributeValue(NS, "taskAffinity"), appTaskAffinity, packageName);
                     if ("activity-alias".equals(tag)) {
                         String target = full(p.getAttributeValue(NS, "targetActivity"));
-                        for (Component a : activities) if (a.name.equals(target)) { cur.backCallbacks = a.backCallbacks; cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.taskAffinity = a.taskAffinity; }
+                        for (Component a : activities) if (a.name.equals(target)) { cur.backCallbacks = a.backCallbacks; cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.flags = a.flags; cur.taskAffinity = a.taskAffinity; cur.label = a.label; cur.labelText = a.labelText; cur.icon = a.icon; }
                         cur.parentActivity = target;
                     }
                     cur.theme = p.getAttributeResourceValue(NS, "theme", cur.theme);
-                    cur.label = p.getAttributeResourceValue(NS, "label", 0);
-                    cur.icon = p.getAttributeResourceValue(NS, "icon", 0);
+                    label(cur, p);
+                    cur.icon = p.getAttributeResourceValue(NS, "icon", cur.icon);
                     cur.screenOrientation = p.getAttributeIntValue(NS, "screenOrientation", cur.screenOrientation);
                     cur.configChanges = p.getAttributeIntValue(NS, "configChanges", cur.configChanges);
                     if (p.getAttributeValue(NS, "enableOnBackInvokedCallback") != null) cur.backCallbacks = p.getAttributeBooleanValue(NS, "enableOnBackInvokedCallback", false);
                     cur.launchMode = p.getAttributeIntValue(NS, "launchMode", 0);
+                    if ("activity".equals(tag)) cur.flags = activityFlags(p, hardwareAccelerated);
                     cur.initOrder = p.getAttributeIntValue(NS, "initOrder", 0);
                     cur.windowSoftInputMode = p.getAttributeIntValue(NS, "windowSoftInputMode", 0);
                     cur.exported = p.getAttributeBooleanValue(NS, "exported", false);
                     exportedGiven = p.getAttributeValue(NS, "exported") != null;
                     cur.enabled = p.getAttributeBooleanValue(NS, "enabled", true);
                     cur.enabledResource = p.getAttributeResourceValue(NS, "enabled", 0);
+                    cur.authoritiesResource = p.getAttributeResourceValue(NS, "authorities", 0);
                     cur.authorities = p.getAttributeValue(NS, "authorities");
                     cur.grantUriPermissions = p.getAttributeBooleanValue(NS, "grantUriPermissions", false);
                     cur.process = p.getAttributeValue(NS, "process");
@@ -354,6 +397,37 @@ public final class Manifest {
      * The activities (and their aliases) of another APK's manifest, package `pkg`: what megler.MicroG starts of Google Play
      * services in an app that hosts it. An activity that names no theme has its application's, as on Android.
      */
+    /* An activity's flags as its element's attributes say, in one walk over them. An alias has its activity's. */
+    private static int activityFlags(XmlBlock.Parser p, boolean accelerated) {
+        int f = accelerated ? android.content.pm.ActivityInfo.FLAG_HARDWARE_ACCELERATED : 0;
+        for (int i = p.getAttributeCount() - 1; i >= 0; i--) {
+            final int bit;
+            switch (p.getAttributeNameResource(i)) {
+            case android.R.attr.noHistory: bit = android.content.pm.ActivityInfo.FLAG_NO_HISTORY; break;
+            case android.R.attr.stateNotNeeded: bit = android.content.pm.ActivityInfo.FLAG_STATE_NOT_NEEDED; break;
+            case android.R.attr.finishOnTaskLaunch: bit = android.content.pm.ActivityInfo.FLAG_FINISH_ON_TASK_LAUNCH; break;
+            case android.R.attr.clearTaskOnLaunch: bit = android.content.pm.ActivityInfo.FLAG_CLEAR_TASK_ON_LAUNCH; break;
+            case android.R.attr.alwaysRetainTaskState: bit = android.content.pm.ActivityInfo.FLAG_ALWAYS_RETAIN_TASK_STATE; break;
+            case android.R.attr.excludeFromRecents: bit = android.content.pm.ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS; break;
+            case android.R.attr.allowTaskReparenting: bit = android.content.pm.ActivityInfo.FLAG_ALLOW_TASK_REPARENTING; break;
+            case android.R.attr.finishOnCloseSystemDialogs: bit = android.content.pm.ActivityInfo.FLAG_FINISH_ON_CLOSE_SYSTEM_DIALOGS; break;
+            case android.R.attr.immersive: bit = android.content.pm.ActivityInfo.FLAG_IMMERSIVE; break;
+            case android.R.attr.multiprocess: bit = android.content.pm.ActivityInfo.FLAG_MULTIPROCESS; break;
+            case android.R.attr.hardwareAccelerated: bit = android.content.pm.ActivityInfo.FLAG_HARDWARE_ACCELERATED; break;
+            default: continue;
+            }
+            if (p.getAttributeBooleanValue(i, false)) f |= bit; else f &= ~bit;
+        }
+        return f;
+    }
+    /* Its label, a resource or a text; none of its own leaves what it has, which is an alias's activity's. */
+    private static void label(Component c, XmlBlock.Parser p) {
+        final int id = p.getAttributeResourceValue(NS, "label", 0);
+        final String text = id == 0 ? p.getAttributeValue(NS, "label") : null;
+        if (id == 0 && text == null) return;
+        c.label = id;
+        c.labelText = text;
+    }
     public static ArrayList<Component> activitiesIn(byte[] manifest, String label, String pkg) {
         ArrayList<Component> out = new ArrayList<>();
         try {
@@ -389,15 +463,16 @@ public final class Manifest {
                     cur.taskAffinity = affinity(p.getAttributeValue(NS, "taskAffinity"), appAffinity, pkg);
                     if ("activity-alias".equals(tag)) {
                         String target = full(p.getAttributeValue(NS, "targetActivity"), pkg);
-                        for (Component a : out) if (a.name.equals(target)) { cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.taskAffinity = a.taskAffinity; }
+                        for (Component a : out) if (a.name.equals(target)) { cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.flags = a.flags; cur.taskAffinity = a.taskAffinity; cur.label = a.label; cur.labelText = a.labelText; cur.icon = a.icon; }
                         cur.parentActivity = target;
                     }
                     cur.theme = p.getAttributeResourceValue(NS, "theme", cur.theme);
-                    cur.label = p.getAttributeResourceValue(NS, "label", 0);
-                    cur.icon = p.getAttributeResourceValue(NS, "icon", 0);
+                    label(cur, p);
+                    cur.icon = p.getAttributeResourceValue(NS, "icon", cur.icon);
                     cur.screenOrientation = p.getAttributeIntValue(NS, "screenOrientation", cur.screenOrientation);
                     cur.configChanges = p.getAttributeIntValue(NS, "configChanges", cur.configChanges);
                     cur.launchMode = p.getAttributeIntValue(NS, "launchMode", 0);
+                    if ("activity".equals(tag)) cur.flags = activityFlags(p, true);
                     cur.windowSoftInputMode = p.getAttributeIntValue(NS, "windowSoftInputMode", 0);
                     cur.exported = p.getAttributeBooleanValue(NS, "exported", false);
                     exportedGiven = p.getAttributeValue(NS, "exported") != null;

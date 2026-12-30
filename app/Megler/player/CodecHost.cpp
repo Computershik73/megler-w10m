@@ -5,6 +5,7 @@
 #include "player/CodecWorker.h"
 #include "player/GfxHost.h"
 #include "player/PictureEncoder.h"
+#include "player/Room.h"
 #include "shell/Files.h"
 #include "shell/Platform.h"
 #include "shell/ShellLog.h"
@@ -558,12 +559,12 @@ struct Uploads {
         desc.SampleDesc.Count = 1;
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = decoders ? D3D11_BIND_DECODER : D3D11_BIND_RENDER_TARGET;
-        HRESULT hr = device->CreateTexture2D(&desc, nullptr, read.put());
+        HRESULT hr = withRoom([&] { return device->CreateTexture2D(&desc, nullptr, read.put()); });
         if (FAILED(hr) && !decoders) {
             decoders = true;
             desc.BindFlags = D3D11_BIND_DECODER;
             read = nullptr;
-            hr = device->CreateTexture2D(&desc, nullptr, read.put());
+            hr = withRoom([&] { return device->CreateTexture2D(&desc, nullptr, read.put()); });
         }
         if (FAILED(hr)) {
             empty(decoders);
@@ -642,7 +643,7 @@ struct GpuPool {
         desc.SampleDesc.Count = 1;
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = D3D11_BIND_RENDER_TARGET;
-        s.made = device->CreateTexture2D(&desc, nullptr, s.texture.put());
+        s.made = withRoom([&] { return device->CreateTexture2D(&desc, nullptr, s.texture.put()); });
         if (FAILED(s.made)) s.texture = nullptr;
         else gPictureBytes += bytes(w, h);
         return s;
@@ -814,12 +815,18 @@ struct CodecHost::Codec {
 
     /// The decoder given the graphics processor's device (gpuVideo()), where it takes one: it then decodes there (DXVA).
     /// Before its types are set, as Media Foundation asks. Else it decodes in software, as before, and `gpuWhy` says why.
-    void useGpu() {
+    void useGpu(const megler_codec_format& f) {
         gpu = gpuOff = softForLoss = false;
         video = nullptr;
         gpuWhy.clear();
         dropProcessor();
         if (!isVideo(kind) || !transform) return;
+        // (The Adreno 530 of an HP Elite x3 decodes nothing less than 64 wide or high: Media Foundation goes over to its software by itself, but only at a later
+        // key frame, and the pictures until then -- 8 of 20, and a thumbnail's only one -- were gone. In software from the first they all come.)
+        if (f.width > 0 && f.height > 0 && (f.width < 64 || f.height < 64)) {
+            gpuWhy = "pictures less than 64 across";
+            return;
+        }
         std::shared_ptr<GpuVideo> got = gpuVideo();
         if (!got) {
             // (GfxHost's device lost, a new one not made yet; or no drawing yet.)
@@ -1161,7 +1168,7 @@ struct CodecHost::Codec {
         winrt::com_ptr<ID3D11Texture2D> back;
         D3D11_MAPPED_SUBRESOURCE at = {};
         int points = 0, wrong = 0;
-        if (SUCCEEDED(g.device->CreateTexture2D(&desc, nullptr, back.put()))) {
+        if (SUCCEEDED(withRoom([&] { return g.device->CreateTexture2D(&desc, nullptr, back.put()); }))) {
             g.immediate->CopyResource(back.get(), out.texture.get());
             if (SUCCEEDED(g.immediate->Map(back.get(), 0, D3D11_MAP_READ, 0, &at))) {
                 for (int y = EDGE; y < visibleHeight - EDGE; y += 2) {
@@ -1704,7 +1711,7 @@ struct CodecHost::Codec {
             transform = nullptr;
             return false;
         }
-        if (toGpu) useGpu();
+        if (toGpu) useGpu(initialFormat);
         bool ok = configure(initialFormat);
         if (!ok && gpu) {
             // (Set up for the graphics processor it would not be: in software, as at its opening.)
@@ -1920,6 +1927,39 @@ CodecHost::HungMark CodecHost::hungAgain(const HungMark* was, const std::string&
     return m;
 }
 
+void codec::workThrew() noexcept {
+    try {
+        try {
+            throw;
+        } catch (const winrt::hresult_error& e) {
+            shellLog::write(format("codec: a piece of the work ended on an error of Windows' (0x%08X), and is as if it had done nothing", unsigned(e.code())));
+        } catch (const std::bad_alloc&) {
+            shellLog::write("codec: a piece of the work found no memory, and is as if it had done nothing");
+        } catch (const std::exception& e) {
+            shellLog::write(std::string("codec: a piece of the work ended on an exception, and is as if it had done nothing: ") + e.what());
+        } catch (...) {
+            shellLog::write("codec: a piece of the work ended on an exception, and is as if it had done nothing");
+        }
+    } catch (...) {
+        // (No memory for the line either.)
+    }
+}
+
+bool CodecHost::checkThrown() {
+    Worker worker;
+    int runs = 0;
+    const bool error = worker.run([&runs] {
+        runs++;
+        throw winrt::hresult_error(E_OUTOFMEMORY);
+    });
+    const bool none = worker.run([&runs] {
+        runs++;
+        throw std::bad_alloc();
+    });
+    const bool after = worker.run([&runs] { runs++; });
+    return error && none && after && runs == 3 && !worker.stuck();
+}
+
 bool CodecHost::checkCallLimit() {
     // Left as a stuck decoder's worker is: never destroyed.
     auto* worker = new Worker();
@@ -2090,7 +2130,7 @@ void* CodecHost::openThunk(void*, int kind, const megler_codec_format* asked) {
             }
             c->transform = transform;
             c->failures = 0;
-            c->useGpu();
+            c->useGpu(wanted);
             *ok = c->configure(wanted);
             if (!*ok && c->gpu) {
                 // (Set up for the graphics processor it would not be: in software, as before.)
@@ -2197,7 +2237,7 @@ bool CodecHost::readPictureThunk(void*, void* picture, megler_codec_picture* out
             desc.SampleDesc.Count = 1;
             desc.Usage = D3D11_USAGE_STAGING;
             desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            const HRESULT hr = g.device->CreateTexture2D(&desc, nullptr, s.put());
+            const HRESULT hr = withRoom([&] { return g.device->CreateTexture2D(&desc, nullptr, s.put()); });
             if (FAILED(hr)) {
                 s = nullptr;
                 videoFailed(&g, "allocating a decoded frame readback texture", hr);

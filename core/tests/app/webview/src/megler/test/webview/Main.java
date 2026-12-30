@@ -52,6 +52,7 @@ import java.nio.charset.StandardCharsets;
  *    phone's picker -- the test's stand-in, which picks a picture of its own -- and the page reads the file it was handed.
  *  - render-process: whether the renderer is in a process of its own; if so it is ended, the WebView is told so
  *    (onRenderProcessGone) and the app goes on, and a new WebView's page is drawn by a new renderer (renderer-again).
+ * And in the run "tab", alone, a browser's Custom Tab where the phone's own browser brings nobody back (megler.BrowserTab): tab, tab-closed, tab-auth (tab()).
  * The test (core/tests/mg_java_tests.c, run_webview) reads the lines, taps, types, and looks at the picture.
  */
 public class Main extends Activity {
@@ -85,19 +86,66 @@ public class Main extends Activity {
         }
         base = "http://127.0.0.1:" + server.port;
         started = SystemClock.uptimeMillis();
+        if (flag("test-browser-tab")) {
+            tab(TAB);
+            return;
+        }
         // The default User-Agent asked before any WebView is made: answered without loading Chromium, and the same string
         // the WebView itself gives once it is loaded (checked at "user-agent" below).
         defaultAgent = android.webkit.WebSettings.getDefaultUserAgent(this);
         Log.i(T, "default user-agent " + defaultAgent + " ms=" + (SystemClock.uptimeMillis() - started));
         // (The run "sandbox": the WebView's library loaded for the cookies alone, as RVX has it, and then the WebView package's
         // JavaScript sandbox, a process of its own, before the app's first WebView.)
-        boolean sandbox = false;
-        try { sandbox = Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, "test-js-sandbox")); }
-        catch (ReflectiveOperationException e) { Log.w(T, "which run this is: " + e); }
-        if (sandbox) {
+        if (flag("test-js-sandbox")) {
             CookieManager.getInstance();
             Sandbox.run(this, this::begin);
         } else begin();
+    }
+
+    private static boolean flag(String name) {
+        try { return Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, name)); }
+        catch (ReflectiveOperationException e) {
+            Log.w(T, "which run this is: " + e);
+            return false;
+        }
+    }
+
+    private static final int TAB = 77, CLOSED = 78, AUTH = 79;
+
+    /**
+     * A page opened in a browser's tab, as androidx.browser opens one: ACTION_VIEW with the tab's extras (no session among them, and yet its key). TAB: a sign-in page the test
+     * taps, whose server sends it to an address of the app's scheme, which Back takes. CLOSED: the same page, which the test leaves with Back. AUTH: an Auth Tab, whose result is
+     * the address of the scheme it names.
+     */
+    private void tab(int which) {
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(base + (which == AUTH ? "/auth" : "/signin")));
+        Bundle session = new Bundle();
+        session.putBinder("android.support.customtabs.extra.SESSION", null);
+        i.putExtras(session);
+        i.putExtra("android.support.customtabs.extra.TOOLBAR_COLOR", 0xff1db954);
+        if (which == AUTH) i.putExtra("androidx.browser.auth.extra.LAUNCH_AUTH_TAB", true).putExtra("androidx.browser.auth.extra.REDIRECT_SCHEME", "meglerauth");
+        startActivityForResult(i, which);
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent i) {
+        super.onNewIntent(i);
+        String url = i.getStringExtra("url"), code = url == null ? null : android.net.Uri.parse(url).getQueryParameter("code");
+        Log.i(T, "tab " + ("xyz42".equals(code) ? "ok" : "FAILED") + " url=" + url);
+        main.postDelayed(() -> tab(CLOSED), 300);
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, android.content.Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == CLOSED) {
+            Log.i(T, "tab-closed " + (result == RESULT_CANCELED && data == null ? "ok" : "FAILED result=" + result + " " + data));
+            main.postDelayed(() -> tab(AUTH), 300);
+        } else if (request == AUTH) {
+            String url = data == null ? null : data.getDataString();
+            Log.i(T, "tab-auth " + (result == RESULT_OK && "meglerauth://done?state=7".equals(url) ? "ok" : "FAILED result=" + result) + " url=" + url);
+            main.postDelayed(() -> Log.i(T, "tab-away " + (moveTaskToBack(true) ? "ok" : "FAILED")), 300);
+        }
     }
 
     private void begin() {
@@ -558,6 +606,14 @@ public class Main extends Activity {
             }
             return true;
         }
+        if (besideIn != null && e.getKeyCode() == android.view.KeyEvent.KEYCODE_F10) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_UP) besideOver();
+            return true;
+        }
+        if (rowIn != null && e.getKeyCode() == android.view.KeyEvent.KEYCODE_F10) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_UP) rowOver();
+            return true;
+        }
         // (The mouse's steps: F10 the wheel over the list, F9 the page taller than its WebView.)
         if (mouseWeb != null && (e.getKeyCode() == android.view.KeyEvent.KEYCODE_F10 || e.getKeyCode() == android.view.KeyEvent.KEYCODE_F9)) {
             if (e.getAction() == android.view.KeyEvent.ACTION_UP) {
@@ -687,7 +743,7 @@ public class Main extends Activity {
                 // The page's CSS pixel is the app's density in the WebView's pixels, as on Android: Chromium's scale is the display's.
                 popupWeb.evaluateJavascript("window.devicePixelRatio", dpr -> {
                     Log.i(T, "popup-scale " + (Math.abs(Float.parseFloat(dpr) - density) < 0.01f ? "ok" : "FAILED") + " dpr=" + dpr + " density=" + density);
-                    Log.i(T, "popup-at " + Math.round(at[0] + r[0] + r[3] / 2) + "," + Math.round(at[1] + r[1] + r[2] / 2));
+                    painted(popupWeb, () -> Log.i(T, "popup-at " + Math.round(at[0] + r[0] + r[3] / 2) + "," + Math.round(at[1] + r[1] + r[2] / 2)));
                 });
             });
         }
@@ -800,7 +856,7 @@ public class Main extends Activity {
             public void onPageFinished(WebView view, String url) {
                 if (once) return;
                 once = true;
-                main.postDelayed(() -> at(mouseWeb, "b", "mouse-at"), 800);
+                painted(mouseWeb, () -> at(mouseWeb, "b", "mouse-at"));
                 // (No click in a minute: said, and the steps after it go on.)
                 main.postDelayed(() -> {
                     if (mouseClicked) return;
@@ -813,6 +869,16 @@ public class Main extends Activity {
         });
         root.addView(mouseWeb, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
         mouseWeb.loadUrl(base + "/mouse");
+    }
+
+    /**
+     * Run a moment after the page's first picture. Chromium takes no touch of a page before that (DropInputEventsBeforeFirstPaint), and on a busy
+     * machine it comes well after onPageFinished: the test's tap on the file input was lost there, one run in some. (The renderer lets touches in once it is
+     * told that the picture was shown, later than the visual state's word that it is ready to be, and nothing says when: the page's own first-contentful-paint
+     * has its time only with a later picture, a minute on for a page that stands still. So the test taps again where nothing came of a tap: tap_until.)
+     */
+    private void painted(WebView view, Runnable then) {
+        view.postVisualStateCallback(1, new WebView.VisualStateCallback() { @Override public void onComplete(long id) { main.postDelayed(then, 800); } });
     }
 
     /** Where the element `id` of the page of `view` is on the screen, its middle: logged as "<what> x,y". */
@@ -872,11 +938,11 @@ public class Main extends Activity {
             public void onPageFinished(WebView view, String url) {
                 if (once) return;
                 once = true;
-                main.postDelayed(() -> {
+                painted(mouseWeb, () -> {
                     int[] on = new int[2];
                     mouseWeb.getLocationOnScreen(on);
                     Log.i(T, "mouse-wheel-at " + (on[0] + mouseWeb.getWidth() / 2) + "," + Math.max(on[1] + 200, 200) + " list-y=" + mouseList.getScrollY());
-                }, 800);
+                });
             }
         });
         column.addView(mouseWeb, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, tall));
@@ -889,8 +955,15 @@ public class Main extends Activity {
     }
 
     /** Called by the test's key F9 (after the wheel): what the list did, and a WebView whose page is taller than it. */
-    private void mouseScroll() {
-        Log.i(T, "mouse-wheel-list y=" + mouseList.getScrollY() + " web-y=" + mouseWeb.getScrollY());
+    private void mouseScroll() { mouseScroll(0); }
+    /** The three turns of the wheel over the page as tall as its WebView: the page has no use for them, and the list it is in moves by them (issue #97). */
+    private void mouseScroll(final int tries) {
+        final int want = 3 * Math.round(android.view.ViewConfiguration.get(this).getScaledVerticalScrollFactor()), y = mouseList.getScrollY();
+        if (y != want && tries < 100) {
+            main.postDelayed(() -> mouseScroll(tries + 1), 100);
+            return;
+        }
+        Log.i(T, "mouse-wheel-list " + (y == want ? "ok" : "FAILED") + " y=" + y + " of " + want + " web-y=" + mouseWeb.getScrollY());
         final android.view.ViewGroup root = (android.view.ViewGroup) mouseList.getParent();
         root.removeView(mouseList);
         mouseWeb.destroy();
@@ -902,12 +975,12 @@ public class Main extends Activity {
             public void onPageFinished(WebView view, String url) {
                 if (once) return;
                 once = true;
-                main.postDelayed(() -> {
+                painted(page, () -> {
                     int[] on = new int[2];
                     page.getLocationOnScreen(on);
                     Log.i(T, "mouse-scroll-at " + (on[0] + page.getWidth() / 2) + "," + (on[1] + page.getHeight() / 2) + " y=" + page.getScrollY());
                     watchScroll(page, 0);
-                }, 800);
+                });
             }
         });
         root.addView(page, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
@@ -923,10 +996,117 @@ public class Main extends Activity {
             for (android.view.View v : mouseHidden) v.setVisibility(android.view.View.VISIBLE);
             mouseHidden.clear();
             mouseWeb = null;
-            main.post(Main.this::renderer);
+            main.post(Main.this::beside);
             return;
         }
         main.postDelayed(() -> watchScroll(page, tries + 1), 300);
+    }
+
+    /** A WebView that keeps to itself, while `mute`, that its page has changed. */
+    private final class Mute extends WebView {
+        boolean mute;
+        Mute() { super(Main.this); }
+        @Override public void invalidate() { if (!mute) super.invalidate(); }
+        @Override public void invalidate(android.graphics.Rect r) { if (!mute) super.invalidate(r); }
+        @Override public void invalidate(int l, int t, int r, int b) { if (!mute) super.invalidate(l, t, r, b); }
+    }
+    /**
+     * A page with a view beside it, as a browser's bar of the page's progress is: one list draws both, and whatever has that list
+     * recorded again has Chromium give the page's newest picture, which it takes for shown. The page changes its colour here and
+     * its WebView says nothing of it, as where a page has come in the moment the bar grows; then the view beside it moves, and the
+     * page is to be seen as it is now (beside-at). It was drawn anew and not shown: the frame drew the bar's strip of the screen.
+     * F10 takes both away, and the renderer's step follows.
+     */
+    private android.widget.FrameLayout besideIn;
+    private void beside() {
+        besideIn = new android.widget.FrameLayout(this);
+        final Mute page = new Mute();
+        page.getSettings().setJavaScriptEnabled(true);
+        final android.view.View bar = new android.view.View(this);
+        bar.setBackgroundColor(0xFFE02040);
+        besideIn.addView(page, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        besideIn.addView(bar, new android.widget.FrameLayout.LayoutParams(60, 6));
+        ((android.view.ViewGroup) web.getParent()).addView(besideIn, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        page.setWebViewClient(new WebViewClient() {
+            boolean once;
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (once) return;
+                once = true;
+                painted(page, () -> {
+                    page.mute = true;
+                    page.evaluateJavascript("document.body.style.background = '#20A040'", null);
+                    // (A page that looks whether it may read bar codes asks Google Play services through the library built into the WebView, which looks at the app's manifest for its version, and ended the app.)
+                    page.evaluateJavascript("'BarcodeDetector' in self ? (BarcodeDetector.getSupportedFormats().then(f => self.codes = 'answered ' + f.length, e => self.codes = 'refused ' + e), 'there') : 'none'",
+                            there -> main.postDelayed(() -> page.evaluateJavascript("'' + self.codes", codes -> Log.i(T, "barcode: " + there + ", " + codes)), 2000));
+                    main.postDelayed(() -> {
+                        bar.setTranslationX(30);
+                        main.postDelayed(() -> {
+                            int[] on = new int[2];
+                            page.getLocationOnScreen(on);
+                            // (Its lower left corner: the popup's window of a step before lies over its middle.)
+                            Log.i(T, "beside-at " + (on[0] + 10) + "," + (on[1] + page.getHeight() - 20));
+                        }, 1000);
+                    }, 1500);
+                });
+            }
+        });
+        page.loadDataWithBaseURL("https://beside.test/", "<html><body style='margin:0;background:#2040A0'></body></html>", "text/html", "utf-8", null);
+    }
+    private void besideOver() {
+        ((android.view.ViewGroup) besideIn.getParent()).removeView(besideIn);
+        ((WebView) besideIn.getChildAt(0)).destroy();
+        besideIn = null;
+        row();
+    }
+
+    /**
+     * A page as tall as two windows in a row of a list that moves its rows, as RecyclerView does (offsetTopAndBottom): blue above, green below. The row's own list draws the page and stays as it is
+     * while the row moves, and the page was not asked to draw what came into the window: blank (GitHub's README, issue #184). The row goes up by a window, and the green half is to be seen (row-at).
+     * F10 takes it away, and the same page comes in a column of a ScrollView, as an article with a heading above it, which scrolls to it (scrolled-at); F10 again, and the renderer's step follows.
+     */
+    private android.widget.FrameLayout rowIn;
+    private boolean rowScrolls;
+    private void row() {
+        final android.widget.ScrollView scroll = rowScrolls ? new android.widget.ScrollView(this) : null;
+        rowIn = scroll != null ? scroll : new android.widget.FrameLayout(this);
+        final android.widget.LinearLayout row = new android.widget.LinearLayout(this);
+        row.setOrientation(android.widget.LinearLayout.VERTICAL);
+        final WebView page = new WebView(this);
+        final int tall = web.getHeight();
+        row.addView(page, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 2 * tall));
+        rowIn.addView(row, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 2 * tall));
+        ((android.view.ViewGroup) web.getParent()).addView(rowIn, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, tall));
+        page.setWebViewClient(new WebViewClient() {
+            boolean once;
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (once) return;
+                once = true;
+                painted(page, () -> main.postDelayed(() -> {
+                    if (scroll != null) scroll.scrollTo(0, tall);
+                    else row.offsetTopAndBottom(-tall);
+                    main.postDelayed(() -> {
+                        int[] on = new int[2];
+                        rowIn.getLocationOnScreen(on);
+                        Log.i(T, (scroll != null ? "scrolled-at " : "row-at ") + (on[0] + 10) + "," + (on[1] + 40) + "," + (on[1] + rowIn.getHeight() - 20) + " top " + row.getTop() + " by " + rowIn.getScrollY());
+                    }, 1000);
+                }, 1000));
+            }
+        });
+        page.loadDataWithBaseURL("https://row.test/", "<html style='height:100%'><body style='margin:0;height:100%'><div style='height:50%;background:#2040A0'></div>"
+                + "<div style='height:50%;background:#20A040'></div></body></html>", "text/html", "utf-8", null);
+    }
+    private void rowOver() {
+        ((android.view.ViewGroup) rowIn.getParent()).removeView(rowIn);
+        ((WebView) ((android.view.ViewGroup) rowIn.getChildAt(0)).getChildAt(0)).destroy();
+        rowIn = null;
+        rowScrolls = !rowScrolls;
+        if (rowScrolls) row();
+        else renderer();
     }
 
     private WebView popupWeb;
@@ -1075,11 +1255,11 @@ public class Main extends Activity {
             public void onPageFinished(WebView view, String url) {
                 if (once) return;
                 once = true;
-                main.postDelayed(() -> {
+                painted(form, () -> {
                     int[] at = new int[2];
                     form.getLocationOnScreen(at);
                     Log.i(T, "file-at " + (at[0] + form.getWidth() / 2) + "," + (at[1] + form.getHeight() / 2) + " chrome-client=" + form.getWebChromeClient());
-                }, 800);
+                });
             }
         });
         root.addView(form, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1149,11 +1329,13 @@ public class Main extends Activity {
                 BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.ISO_8859_1));
                 String line = in.readLine();
                 if (line == null) { s.close(); return; }
-                String cookie = "", range = "";
+                String cookie = "", range = "", agent = "", from = "";
                 String h;
                 while ((h = in.readLine()) != null && !h.isEmpty()) {
                     if (h.regionMatches(true, 0, "Cookie:", 0, 7)) cookie = h.substring(7).trim();
                     if (h.regionMatches(true, 0, "Range:", 0, 6)) range = h.substring(6).trim();
+                    if (h.regionMatches(true, 0, "User-Agent:", 0, 11)) agent = h.substring(11).trim();
+                    if (h.regionMatches(true, 0, "X-Requested-With:", 0, 17)) from = h.substring(17).trim();
                 }
                 String[] parts = line.split(" ");
                 String path = parts.length > 1 ? parts[1] : "/";
@@ -1175,6 +1357,14 @@ public class Main extends Activity {
                     clip(out, range);
                 } else if (path.equals("/layers")) {
                     send(out, "200 OK", "text/html; charset=utf-8", LAYERS, "");
+                } else if (path.equals("/signin")) {
+                    boolean browser = agent.startsWith("Mozilla/5.0 (Linux; Android ") && agent.contains(" Chrome/") && !agent.contains("; wv") && !agent.contains(" Version/");
+                    Log.i(T, "tab-agent " + (browser ? "ok " : "FAILED ") + agent + " x-requested-with=" + from);
+                    send(out, "200 OK", "text/html; charset=utf-8", SIGN_IN, "");
+                } else if (path.equals("/leave")) {
+                    send(out, "302 Found", "text/html", "", "Location: meglertest://tab?code=xyz42\r\n");
+                } else if (path.equals("/auth")) {
+                    send(out, "302 Found", "text/html", "", "Location: meglerauth://done?state=7\r\n");
                 } else if (path.equals("/login")) {
                     send(out, "302 Found", "text/html", "<html><body>redirecting</body></html>", "Location: meglertest://callback?code=abc123\r\n");
                 } else {
@@ -1235,6 +1425,12 @@ public class Main extends Activity {
             + " #full { position: absolute; left: 240px; top: 120px; width: 100px; height: 100px; will-change: transform; background: #1fd07a; }</style>"
             + "</head><body><div id=\"check\"><input type=\"checkbox\"><div id=\"box\"></div></div>"
             + "<div id=\"plain\"><div id=\"inner\"></div></div><div id=\"full\"></div></body></html>";
+
+    /** A sign-in page: blue, and a tap anywhere on it signs in (the run "tab"). */
+    private static final String SIGN_IN = "<!DOCTYPE html><html><head>"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Sign in here</title>"
+            + "<style>html, body { margin: 0; height: 100%; background: #1e78c8; }</style></head>"
+            + "<body onclick=\"location.href = '/leave'\"></body></html>";
 
     private static final String VIDEO = "<!DOCTYPE html><html><head>"
             + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>video</title>"

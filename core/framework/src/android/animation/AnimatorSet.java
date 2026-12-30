@@ -141,6 +141,7 @@ public final class AnimatorSet extends Animator implements AnimationHandler.Anim
     @Override public long getStartDelay() { return mStartDelay; }
     @Override public void setStartDelay(long d) {
         if (d < 0) { Log.w("AnimatorSet", "Start delay should always be non-negative"); d = 0; }
+        if (mStartDelay != d) mEnds = null;
         mStartDelay = d;
     }
     /** For the children, given to each of them as the set starts. */
@@ -314,8 +315,15 @@ public final class AnimatorSet extends Animator implements AnimationHandler.Anim
         mCommitted = false;
         for (Node n : mNodes) { n.ended = false; n.animator.removeListener(n); n.animator.addListener(n); }
         if (mSelfPulse) AnimationHandler.get().add(this);
-        // An app made for Android 8 or later finds every property where its animation begins, a later child's too.
-        if (mRewinds || megler.Manifest.targetSdk >= 26) skipTo(mReversing);
+        /*
+         * An app made for Android 8 or later finds every property where its animation begins, a later child's too -- of the children that have run
+         * before. The rest are left alone till their time comes, when they read what they start from: all of them were put at their ends first, and
+         * then at their beginnings, at a set's first start too (a view's scroll listener heard 150,300 and then 0,0 before anything moved).
+         */
+        if (mRewinds || megler.Manifest.targetSdk >= 26) {
+            if (mRewinds || mReversing || isInitialized()) skipTo(mReversing);
+            else for (int i = mEvents.length - 1; i >= 0; i--) if (mEvents[i].what == DELAY_ENDED && mEvents[i].node.animator.isInitialized()) mEvents[i].node.animator.skipTo(false);
+        }
         mDone = mReversing ? mEvents.length : 0;
         if (run == mRun && mStarted && (mReversing || mStartDelay == 0 || mSeek >= 0)) play(mSeek < 0 ? 0 : mReversing ? mLength - mSeek : mSeek);
     }
@@ -485,10 +493,11 @@ public final class AnimatorSet extends Animator implements AnimationHandler.Anim
         long before = mSeek;
         if (before < 0) skipTo(false);
         mSeek = time;
+        // (The set's own start delay is a part of that time here, as Android has it -- seekSequentially of its tests -- though its documentation says otherwise.)
         // Step by step over every beginning and end of a child: of two that move the same thing the later one has it.
         if (mEnds == null) {
             ArrayList<Long> ends = new ArrayList<>();
-            for (Node n : mNodes) if (n.start >= 0) n.animator.addEnds(ends, n.start);
+            for (Node n : mNodes) if (n.start >= 0) n.animator.addEnds(ends, mStartDelay + n.start);
             mEnds = new long[ends.size()];
             for (int i = 0; i < mEnds.length; i++) mEnds[i] = ends.get(i);
             Arrays.sort(mEnds);
@@ -499,8 +508,8 @@ public final class AnimatorSet extends Animator implements AnimationHandler.Anim
         if (time != before) step(time, before);
     }
     private void step(long now, long before) {
-        passEnds(now, before, now <= 0, mLength >= 0 && now >= mLength);
-        passValues(now, before);
+        seekEnds(now, before);
+        passValues(now - mStartDelay, before - mStartDelay);
     }
     @Override void seekEnds(long now, long before) {
         prepare();

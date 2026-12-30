@@ -17,8 +17,13 @@
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- (Let have in an earlier run; Main's step "recording-refused" takes it away and gives it back.) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- (Its own, as an app with Google's old messages has one: Main's step "permission-definers".) -->
+    <permission android:name="megler.test.data.permission.C2D_MESSAGE" android:protectionLevel="signature" android:label="@string/app_name" android:description="@string/app_name" />
     <!-- The network security configuration: the test authority trusted for localhost and some names (Main's steps
          "network-trust", "network-trust-domains", "network-trust-pins"), and cleartext as it says ("cleartext"). -->
     <!-- Its Application asks for the process's Application on a thread of its own while it is created, as Tuya Smart's library
@@ -48,6 +53,8 @@
             </intent-filter>
         </receiver>
         <receiver android:name=".Main$Target" android:exported="false" />
+        <receiver android:name=".Main$Made" android:exported="false" />
+        <receiver android:name=".Players$Buttons" android:exported="false" />
         <!-- Links and addresses (Main's steps "intent-filter-data" and "link-..."), as megler.Resolver matches them: a filter for a
              site's links that is not verified, as Komi Store's for github.com (its sign-in page, /login/device, matches
              "/.*/.*" too); the app's own scheme, of one path prefix; geo:, as a maps app's; a port; and one without
@@ -87,6 +94,10 @@
         <!-- One screen over another (Covers.java). -->
         <activity android:name=".Covers$Below" android:exported="false" />
         <activity android:name=".Covers$Above" android:exported="false" />
+        <activity android:name=".Heed$Stages" android:exported="false" />
+        <activity android:name=".ActionBars$Full" android:exported="false" android:theme="@android:style/Theme.Material.Light.DarkActionBar" />
+        <activity android:name=".ActionBars$Over" android:exported="false" android:theme="@android:style/Theme.Material.Light.DarkActionBar" />
+        <activity android:name=".ActionBars$Bare" android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <!-- How important the app is to the system, seen, out of sight and with a service (started so by the test's C side too). -->
         <activity android:name=".Main$Sight" android:exported="true" />
         <!-- Jobs that wait for a phone nobody uses. -->
@@ -165,10 +176,18 @@
         <!-- A provider of another process (Main's step "provider-process"), as Yandex Passport's InternalProvider is in ":passport". -->
         <provider android:name=".Main$Faraway" android:authorities="megler.test.data.faraway" android:exported="false"
             android:process=":faraway" />
+        <!-- And one whose process ends by a thread of its own, for which the provider waits as it is made (the step process-ends-as-it-starts), as WeChat's ":tools" did. -->
+        <provider android:name=".Main$Ends" android:authorities="megler.test.data.ends" android:exported="false"
+            android:process=":ends" />
+        <!-- And one asked for on a thread while the main one is busy (the step process-for-a-busy-app). -->
+        <provider android:name=".Main$Late" android:authorities="megler.test.data.late" android:exported="false"
+            android:process=":late" />
+        <!-- The same in a service's onCreate (the step process-ends-in-its-service). -->
+        <service android:name=".Main$EndsService" android:exported="false" android:process=":endsserve" />
         <!-- A sync adapter and the provider it syncs (Main's step "sync"), as Gmail has them. -->
         <provider android:name=".Main$Synced" android:authorities="megler.test.sync" android:exported="false" />
-        <!-- One that gives a pipe, and a file by openAssetFile alone (the step provider-streams). -->
-        <provider android:name=".Main$Streams" android:authorities="megler.test.streams" android:exported="false" />
+        <!-- One that gives a pipe, and a file by openAssetFile alone (the step provider-streams); its authority a string of the resources', as some apps have theirs. -->
+        <provider android:name=".Main$Streams" android:authorities="@string/streams_authority" android:exported="false" />
         <!-- A documents provider of the app's own (the step documents-provider), declared as Android asks one to be. -->
         <provider android:name=".Docs" android:authorities="megler.test.data.docs" android:exported="true" android:grantUriPermissions="true"
             android:permission="android.permission.MANAGE_DOCUMENTS">

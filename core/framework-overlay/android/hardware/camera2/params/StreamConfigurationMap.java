@@ -8,19 +8,22 @@ package android.hardware.camera2.params;
 public final class StreamConfigurationMap {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     // ---- Megler: the camera's sizes, the largest first, the same for every format it gives; and its fastest picture.
-    /** YUV_420_888, PRIVATE (a SurfaceTexture's or a SurfaceView's), JPEG (said, so that a size is there to choose; not taken) and NV21. */
+    /** YUV_420_888, PRIVATE (a SurfaceTexture's or a SurfaceView's), JPEG (a photo) and NV21. */
     private static final int[] MEGLER_FORMATS = { 35, 34, 256, 17 };
     private android.util.Size[] mMeglerSizes = new android.util.Size[0];
     private long mMeglerMinFrameNs;
-    /** This layer's: a map of these sizes in every format it gives, each at most 1e9 / `maxFps` ns a picture. */
-    public static StreamConfigurationMap meglerOf(android.util.Size[] sizes, int maxFps) {
+    private android.util.Size[] mMeglerPhotos = new android.util.Size[0];
+    /** This layer's: a map of these sizes in every format it gives but JPEG, whose are `photos`, each at most 1e9 / `maxFps` ns a picture. */
+    public static StreamConfigurationMap meglerOf(android.util.Size[] sizes, android.util.Size[] photos, int maxFps) {
         StreamConfigurationMap m = new StreamConfigurationMap();
         m.mMeglerSizes = sizes.clone();
+        m.mMeglerPhotos = photos.clone();
         m.mMeglerMinFrameNs = 1000000000L / (maxFps > 0 ? maxFps : 30);
         return m;
     }
-    private boolean meglerHas(android.util.Size s) {
-        for (android.util.Size x : mMeglerSizes) if (x.equals(s)) return true;
+    private boolean meglerHas(android.util.Size s) { return meglerHas(35, s); }
+    private boolean meglerHas(int format, android.util.Size s) {
+        for (android.util.Size x : format == 256 ? mMeglerPhotos : mMeglerSizes) if (x.equals(s)) return true;
         return false;
     }
     public static final int HAL_DATASPACE_ARBITRARY = 1;
@@ -47,15 +50,15 @@ public final class StreamConfigurationMap {
     public int[] getInputFormats() { return new int[0]; }
     public android.util.Size[] getInputSizes(int p0) { return null; }
     public int[] getOutputFormats() { return MEGLER_FORMATS.clone(); }
-    public long getOutputMinFrameDuration(int p0, android.util.Size p1) { return meglerHas(p1) ? mMeglerMinFrameNs : 0L; }
+    public long getOutputMinFrameDuration(int p0, android.util.Size p1) { return meglerHas(p0, p1) ? mMeglerMinFrameNs : 0L; }
     public long getOutputMinFrameDuration(java.lang.Class p0, android.util.Size p1) { return meglerHas(p1) ? mMeglerMinFrameNs : 0L; }
-    public android.util.Size[] getOutputSizes(int p0) { return isOutputSupportedFor(p0) ? mMeglerSizes.clone() : null; }
+    public android.util.Size[] getOutputSizes(int p0) { return isOutputSupportedFor(p0) ? (p0 == 256 ? mMeglerPhotos : mMeglerSizes).clone() : null; }
     public android.util.Size[] getOutputSizes(java.lang.Class p0) { return isOutputSupportedFor(p0) ? mMeglerSizes.clone() : null; }
-    public long getOutputStallDuration(int p0, android.util.Size p1) { return 0L; }
+    public long getOutputStallDuration(int p0, android.util.Size p1) { return p0 == 256 && meglerHas(p0, p1) ? 300000000L : 0L; }
     public long getOutputStallDuration(java.lang.Class p0, android.util.Size p1) { return 0L; }
     public int[] getValidOutputFormatsForInput(int p0) { return new int[0]; }
     public boolean isOutputSupportedFor(int p0) { for (int f : MEGLER_FORMATS) if (f == p0) return true; return false; }
-    public boolean isOutputSupportedFor(android.util.Size p0, int p1) { return isOutputSupportedFor(p1) && meglerHas(p0); }
+    public boolean isOutputSupportedFor(android.util.Size p0, int p1) { return isOutputSupportedFor(p1) && meglerHas(p1, p0); }
     public boolean isOutputSupportedFor(android.view.Surface p0) { return p0 != null; }
     StreamConfigurationMap() { this((android.hardware.camera2.params.StreamConfiguration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.StreamConfiguration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.StreamConfiguration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.StreamConfiguration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.StreamConfiguration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.StreamConfiguration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.StreamConfigurationDuration[]) null, (android.hardware.camera2.params.HighSpeedVideoConfiguration[]) null, (android.hardware.camera2.params.ReprocessFormatsMap) null, (boolean) false); }
 }

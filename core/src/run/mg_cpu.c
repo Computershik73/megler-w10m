@@ -104,6 +104,7 @@ static mg_lock g_work = MG_LOCK_INIT;
 static struct {
     volatile i32 state;                /* 0 not started, 1 running, 2 off */
     bool dense;
+    bool starting;                     /* the flag trace-start: the busiest threads up to the first frame, and the files' calls one by one */
     u64 period_ns, window_ns;
     mg_thread *self;
     bool seeding;                      /* the first pass: what threads used before the profile began is not counted */
@@ -871,8 +872,8 @@ static void methods_text(char *out, size_t cap, const meth_count *t, const u32 *
     out[0] = 0;
     for (k = 0; k < n && at + 200 < cap; k++) {
         const meth_count *c = &t[at_slots[k]];
-        at += (size_t)snprintf(out + at, cap - at, "%s%.1f%% %s.%s", k ? ", " : "", share(which ? c->compiled : c->interp, all), c->m->cls->name,
-                               c->m->name);
+        at += mg_put(out + at, cap - at, "%s%.1f%% %s.%s", k ? ", " : "", share(which ? c->compiled : c->interp, all), c->m->cls->name,
+                     c->m->name);
     }
 }
 
@@ -931,7 +932,7 @@ static void say_modules(void)
             if (!said[i] && g_mods[i].n && (best < 0 || g_mods[i].n > g_mods[best].n)) best = i;
         if (best < 0 || g_mods[best].n * 100 < all) break;
         said[best] = true;
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.0f%%", k ? "," : "", g_mods[best].name, share(g_mods[best].n, all));
+        at += mg_put(line + at, sizeof(line) - at, "%s %s %.0f%%", k ? "," : "", g_mods[best].name, share(g_mods[best].n, all));
     }
     mg_info("%s", line);
     for (i = 0; i < g_nmods; i++) g_mods[i].n = 0;
@@ -996,10 +997,10 @@ static void say_places(void)
         for (i = 0; i < nn; i++)
             if (named[i].n && (b < 0 || named[i].n > named[b].n)) b = i;
         if (b < 0 || named[b].n * 100 < all) break;
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.0f%%", k ? "," : "", named[b].name, share(named[b].n, all));
+        at += mg_put(line + at, sizeof(line) - at, "%s %s %.0f%%", k ? "," : "", named[b].name, share(named[b].n, all));
         named[b].n = 0;
     }
-    if (!k) at += (size_t)snprintf(line + at, sizeof(line) - at, " none above 1%%");
+    if (!k) at += mg_put(line + at, sizeof(line) - at, " none above 1%%");
     mg_info("%s", line);
     memset(g_place, 0, sizeof(g_place));
     g_places_lost = 0;
@@ -1045,7 +1046,7 @@ static void say_exceptions(u64 wall)
     if (d[MG_EXC_RESUME]) {
         char report[640];
         mg_thread_interrupt_report(report, sizeof(report));
-        mg_info("cpu: threads interrupted for a signal, since the start: %s", report);
+        mg_info("cpu: threads interrupted for a signal, since the start: %s; %u of them had taken it themselves by then", report, (unsigned)mg_signals_late());
     }
     was_wx = wx;
     was_back = back;
@@ -1079,7 +1080,7 @@ static void memory_calls_say(const char *what, mg_call_cost last[MG_MEMORY_CALLS
     if (n < 200 && ns < 50000000ull) return;
     line[0] = 0;
     for (k = 0; k < MG_MEMORY_CALLS && at + 70 < sizeof(line); k++)
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%u %s in %.3f s", at ? "; " : "", (unsigned)(now[k].n - last[k].n), kinds[k], (double)(now[k].ns - last[k].ns) / 1e9);
+        at += mg_put(line + at, sizeof(line) - at, "%s%u %s in %.3f s", at ? "; " : "", (unsigned)(now[k].n - last[k].n), kinds[k], (double)(now[k].ns - last[k].ns) / 1e9);
     mg_info("cpu: the memory's calls%s: %s", what, line);
     memcpy(last, now, sizeof(now));
 }
@@ -1183,17 +1184,17 @@ static void say_threads(u64 wall)
         for (i = 0; i < CAT_COUNT; i++)
             if (i != b1 && t->n[i] && (b2 == CAT_COUNT || t->n[i] > t->n[b2])) b2 = i;
         what[0] = 0;
-        if (b1 < CAT_COUNT) w += (size_t)snprintf(what + w, sizeof(what) - w, "; %s %.0f%%", cats[b1], share(t->n[b1], all));
-        if (b2 < CAT_COUNT && t->n[b2] * 10 >= all) w += (size_t)snprintf(what + w, sizeof(what) - w, ", %s %.0f%%", cats[b2], share(t->n[b2], all));
-        if (t->mod >= 0 && t->mod < g_nmods) w += (size_t)snprintf(what + w, sizeof(what) - w, " (%s)", g_mods[t->mod].name);
+        if (b1 < CAT_COUNT) w += mg_put(what + w, sizeof(what) - w, "; %s %.0f%%", cats[b1], share(t->n[b1], all));
+        if (b2 < CAT_COUNT && t->n[b2] * 10 >= all) w += mg_put(what + w, sizeof(what) - w, ", %s %.0f%%", cats[b2], share(t->n[b2], all));
+        if (t->mod >= 0 && t->mod < g_nmods) w += mg_put(what + w, sizeof(what) - w, " (%s)", g_mods[t->mod].name);
         top_name(t, name, sizeof(name));
         if (at + strlen(name) + strlen(what) + 80 > sizeof(line)) {
             mg_info("%s", line);
             if (++part == 2) break;
             at = (size_t)snprintf(line, sizeof(line), "cpu: the busiest threads, on:");
         }
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.1f%% of a core (kernel %.1f), %.0f wakes/s%s", k ? " |" : "", name,
-                               share(t->user + t->kernel, wall), share(t->kernel, wall), (double)t->wakes / secs, what);
+        at += mg_put(line + at, sizeof(line) - at, "%s %s %.1f%% of a core (kernel %.1f), %.0f wakes/s%s", k ? " |" : "", name,
+                     share(t->user + t->kernel, wall), share(t->kernel, wall), (double)t->wakes / secs, what);
     }
     if (part < 2 && k) mg_info("%s", line);
     at = (size_t)snprintf(line, sizeof(line), "cpu: wakes, %.0f a second on all threads; the threads that woke most:", (double)g_wakes_all / secs);
@@ -1214,14 +1215,14 @@ static void say_threads(u64 wall)
                 char mod[48];
                 mg_addr base = 0;
                 size_t q = (size_t)snprintf(waits, sizeof(waits), ", now in %s", w.kind >= 0 && w.kind <= MG_WAIT_JOIN ? kinds[w.kind] : "a wait");
-                if (w.what) q += (size_t)snprintf(waits + q, sizeof(waits) - q, " (%s)", w.what);
+                if (w.what) q += mg_put(waits + q, sizeof(waits) - q, " (%s)", w.what);
                 if (w.from && mg_host_module_at((mg_addr)w.from, mod, sizeof(mod), &base))
                     snprintf(waits + q, sizeof(waits) - q, " from %s+0x%x", mod, (unsigned)((mg_addr)w.from - base));
             }
         }
         if (at + strlen(name) + strlen(waits) + 60 > sizeof(line)) break;
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.0f/s (%.1f%% of a core)%s", k ? " |" : "", name, (double)t->wakes / secs,
-                               share(t->user + t->kernel, wall), waits);
+        at += mg_put(line + at, sizeof(line) - at, "%s %s %.0f/s (%.1f%% of a core)%s", k ? " |" : "", name, (double)t->wakes / secs,
+                     share(t->user + t->kernel, wall), waits);
     }
     mg_info("%s", line);
 }
@@ -1246,11 +1247,11 @@ static void say_main(void)
             if (!said[i] && g_main.mod[i] && (best < 0 || g_main.mod[i] > g_main.mod[best])) best = i;
         if (best < 0 || g_main.mod[best] * 100 < all) break;
         said[best] = true;
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s %.0f%%", k ? "," : "", g_mods[best].name, share(g_main.mod[best], all));
+        at += mg_put(line + at, sizeof(line) - at, "%s %s %.0f%%", k ? "," : "", g_mods[best].name, share(g_main.mod[best], all));
     }
-    if (g_main.kernel) at += (size_t)snprintf(line + at, sizeof(line) - at, ", in the kernel %.0f%%", share(g_main.kernel, all));
-    if (g_main.no_module) at += (size_t)snprintf(line + at, sizeof(line) - at, ", no module %.0f%%", share(g_main.no_module, all));
-    at += (size_t)snprintf(line + at, sizeof(line) - at, "; the places sampled most (128 bytes each):");
+    if (g_main.kernel) at += mg_put(line + at, sizeof(line) - at, ", in the kernel %.0f%%", share(g_main.kernel, all));
+    if (g_main.no_module) at += mg_put(line + at, sizeof(line) - at, ", no module %.0f%%", share(g_main.no_module, all));
+    at += mg_put(line + at, sizeof(line) - at, "; the places sampled most (128 bytes each):");
     for (k = 0; k < 10 && at + 90 < sizeof(line); k++) {
         u32 best = 0;
         int b = -1, mod;
@@ -1262,14 +1263,14 @@ static void say_main(void)
         if (b < 0 || best * 100 < all) break;
         mod = mod_of(g_main.place[b].at - 1);
         if (mod >= 0)
-            at += (size_t)snprintf(line + at, sizeof(line) - at, "%s %s+0x%x %.0f%%", k ? "," : "", g_mods[mod].name,
-                                   (unsigned)(g_main.place[b].at - 1 - g_mods[mod].base), share(best, all));
+            at += mg_put(line + at, sizeof(line) - at, "%s %s+0x%x %.0f%%", k ? "," : "", g_mods[mod].name,
+                         (unsigned)(g_main.place[b].at - 1 - g_mods[mod].base), share(best, all));
         else
-            at += (size_t)snprintf(line + at, sizeof(line) - at, "%s 0x%llx %.0f%%", k ? "," : "", (unsigned long long)(g_main.place[b].at - 1),
-                                   share(best, all));
+            at += mg_put(line + at, sizeof(line) - at, "%s 0x%llx %.0f%%", k ? "," : "", (unsigned long long)(g_main.place[b].at - 1),
+                         share(best, all));
         g_main.place[b].n = 0;
     }
-    if (!k) at += (size_t)snprintf(line + at, sizeof(line) - at, " none above 1%%");
+    if (!k) at += mg_put(line + at, sizeof(line) - at, " none above 1%%");
     mg_info("%s", line);
     memset(&g_main, 0, sizeof(g_main));
 }
@@ -1289,16 +1290,16 @@ static void dense_file(const char *name, double seconds)
         pcs += g_pcs[i].n;
         mains += g_pcs[i].main;
     }
-    at += (size_t)snprintf(file + at, cap - at, "# Megler cpu-profile, %.0f s after it began: bytecode sampled by method (\"method interpreted "
-                                                "interpreted-with-its-code compiled class.name signature\"), native code by address (module, offset in it, count) as tools/profile-names.py "
-                                                "reads them\n", seconds);
+    at += mg_put(file + at, cap - at, "# Megler cpu-profile, %.0f s after it began: bytecode sampled by method (\"method interpreted "
+                                      "interpreted-with-its-code compiled class.name signature\"), native code by address (module, offset in it, count) as tools/profile-names.py "
+                                      "reads them\n", seconds);
     for (i = 0; i < DENSE_METHODS && at + 400 < cap; i++)
         if (g_meth_all[i].m)
-            at += (size_t)snprintf(file + at, cap - at, "method %u %u %u %s.%s %s\n", (unsigned)g_meth_all[i].interp, (unsigned)g_meth_all[i].interp_coded,
-                                   (unsigned)g_meth_all[i].compiled, g_meth_all[i].m->cls->name, g_meth_all[i].m->name, g_meth_all[i].m->sig);
+            at += mg_put(file + at, cap - at, "method %u %u %u %s.%s %s\n", (unsigned)g_meth_all[i].interp, (unsigned)g_meth_all[i].interp_coded,
+                         (unsigned)g_meth_all[i].compiled, g_meth_all[i].m->cls->name, g_meth_all[i].m->name, g_meth_all[i].m->sig);
     for (of_main = 0; of_main < 2; of_main++) {
-        if (of_main) at += (size_t)snprintf(file + at, cap - at, "thread 1 \"the main thread\" samples %u waits 0 unknown 0\n", (unsigned)mains);
-        else at += (size_t)snprintf(file + at, cap - at, "thread 0 \"all threads\" samples %u waits 0 unknown 0\n", (unsigned)(pcs + g_pcs_lost));
+        if (of_main) at += mg_put(file + at, cap - at, "thread 1 \"the main thread\" samples %u waits 0 unknown 0\n", (unsigned)mains);
+        else at += mg_put(file + at, cap - at, "thread 0 \"all threads\" samples %u waits 0 unknown 0\n", (unsigned)(pcs + g_pcs_lost));
         for (i = 0; i < DENSE_PCS && at + 128 < cap; i++) {
             const u32 n = of_main ? g_pcs[i].main : g_pcs[i].n;
             int mod;
@@ -1309,18 +1310,18 @@ static void dense_file(const char *name, double seconds)
                 char named[160];
                 u64 off = 0;
                 if (mg_mmap_named_at((const void *)g_pcs[i].pc, named, sizeof(named), &off))
-                    at += (size_t)snprintf(file + at, cap - at, "run %s 0x%llx %u\n", named, (unsigned long long)off, (unsigned)n);
-                else at += (size_t)snprintf(file + at, cap - at, "run ? 0x%llx %u\n", (unsigned long long)g_pcs[i].pc, (unsigned)n);
+                    at += mg_put(file + at, cap - at, "run %s 0x%llx %u\n", named, (unsigned long long)off, (unsigned)n);
+                else at += mg_put(file + at, cap - at, "run ? 0x%llx %u\n", (unsigned long long)g_pcs[i].pc, (unsigned)n);
             }
-            else at += (size_t)snprintf(file + at, cap - at, "run %s 0x%x %u\n", g_mods[mod].name, (unsigned)(g_pcs[i].pc - g_mods[mod].base), (unsigned)n);
+            else at += mg_put(file + at, cap - at, "run %s 0x%x %u\n", g_mods[mod].name, (unsigned)(g_pcs[i].pc - g_mods[mod].base), (unsigned)n);
         }
     }
     for (i = 0; g_pairs && i < DENSE_PAIRS && at + 200 < cap; i++) {
         const int by = g_pairs[i].n ? mod_of(g_pairs[i].by[0]) : -1, in = by >= 0 ? mod_of(g_pairs[i].pc) : -1;
         if (in < 0) continue;
-        at += (size_t)snprintf(file + at, cap - at, "under %s", g_mods[by].name);
-        for (k = 0; k < BY; k++) at += (size_t)snprintf(file + at, cap - at, "%s0x%x", k ? "," : " ", (unsigned)(g_pairs[i].by[k] ? g_pairs[i].by[k] - g_mods[by].base : 0));
-        at += (size_t)snprintf(file + at, cap - at, " %s 0x%x %u\n", g_mods[in].name, (unsigned)(g_pairs[i].pc - g_mods[in].base), (unsigned)g_pairs[i].n);
+        at += mg_put(file + at, cap - at, "under %s", g_mods[by].name);
+        for (k = 0; k < BY; k++) at += mg_put(file + at, cap - at, "%s0x%x", k ? "," : " ", (unsigned)(g_pairs[i].by[k] ? g_pairs[i].by[k] - g_mods[by].base : 0));
+        at += mg_put(file + at, cap - at, " %s 0x%x %u\n", g_mods[in].name, (unsigned)(g_pairs[i].pc - g_mods[in].base), (unsigned)g_pairs[i].n);
     }
     snprintf(path, sizeof(path), "%s/%s", megler_data_dir(), name);
     if (!mg_file_write_all(path, file, at)) mg_info("cpu: %s could not be written", path);
@@ -1353,7 +1354,7 @@ static void files_say(const char *what, struct files_seen *last)
 {
     static const char *const kinds[MG_CALLS] = { "paths asked about", "with nothing there", "files opened", "renamed or removed", "written out to the disk" };
     struct files_seen now;
-    char line[600];
+    char line[600], most[1300];
     size_t at = 0;
     u64 ns = 0;
     u32 n = 0;
@@ -1370,12 +1371,37 @@ static void files_say(const char *what, struct files_seen *last)
         u32 so_far = 0;
         if (!of) continue;
         for (i = 0; i < 15 && (so_far += now.call[k].under[i] - last->call[k].under[i]) * 2 < of; i++) {}
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%u %s in %.2f s, half of them %s %.2f ms", at ? "; " : "", (unsigned)of, kinds[k],
-                               (double)(now.call[k].ns - last->call[k].ns) / 1e9, i < 15 ? "under" : "over", 0.008 * (double)(1u << (i < 15 ? i : 14)));
+        at += mg_put(line + at, sizeof(line) - at, "%s%u %s in %.2f s, half of them %s %.2f ms", at ? "; " : "", (unsigned)of, kinds[k],
+                     (double)(now.call[k].ns - last->call[k].ns) / 1e9, i < 15 ? "under" : "over", 0.008 * (double)(1u << (i < 15 ? i : 14)));
     }
-    mg_info("cpu: the files' calls%s: %s; %u of the first three from a folder kept open (the flag whole-paths: none)", what, line,
-            (unsigned)(now.from_roots - last->from_roots));
+    mg_host_opened_most(most, sizeof(most), 5);
+    mg_info("cpu: the files' calls%s: %s; %u of the first three from a folder kept open (the flag whole-paths: none); opened most: %s", what, line,
+            (unsigned)(now.from_roots - last->from_roots), most);
     *last = now;
+}
+
+/* The files' calls one by one, with their threads (the flag trace-start). */
+typedef struct named { u32 id, n; char name[24]; } named;
+static void MG_HOSTCB thread_named(mg_thread *t, void *user)
+{
+    named *all = (named *)user;
+    if (all->n >= 200) return;
+    all[++all->n].id = mg_thread_number(t);
+    snprintf(all[all->n].name, sizeof(all->name), "%s", mg_thread_name(t));
+}
+
+static void calls_say(void)
+{
+    named *all;
+    char line[200];
+    u32 i, k, id;
+    if (!mg_host_call_kept(0, &id, line, sizeof(line)) || !(all = (named *)calloc(201, sizeof(*all)))) return;
+    mg_thread_each(thread_named, all);
+    for (i = 0; mg_host_call_kept(i, &id, line, sizeof(line)); i++) {
+        for (k = 1; k <= all->n && all[k].id != id; k++) {}
+        mg_info("files: thread %u (%s) %s", (unsigned)id, k <= all->n ? all[k].name : "one that is no more, or not started here", line);
+    }
+    free(all);
 }
 
 /* What the app's databases read, wrote and waited for the disk for since they were last said. */
@@ -1383,7 +1409,7 @@ static void databases_say(void)
 {
     static const char *const kinds[MG_SQLITE_KINDS] = { "the app's own", "their logs", "shared ones" };
     mg_sqlite_cost now[MG_SQLITE_KINDS];
-    char line[400];
+    char line[600];
     size_t at = 0;
     u32 n = 0;
     int k;
@@ -1391,11 +1417,12 @@ static void databases_say(void)
     for (k = 0; k < MG_SQLITE_KINDS; k++) n += now[k].reads - C.databases[k].reads + now[k].writes - C.databases[k].writes;
     if (n < 50) return;
     line[0] = 0;
-    for (k = 0; k < MG_SQLITE_KINDS && at + 120 < sizeof(line); k++) {
+    for (k = 0; k < MG_SQLITE_KINDS && at + 190 < sizeof(line); k++) {
         const mg_sqlite_cost *a = &C.databases[k], *b = &now[k];
         if (b->reads == a->reads && b->writes == a->writes && b->syncs == a->syncs) continue;
-        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s: %u read, %u written, waited for the disk %u times, %.2f s", at ? "; " : "", kinds[k],
-                               (unsigned)(b->reads - a->reads), (unsigned)(b->writes - a->writes), (unsigned)(b->syncs - a->syncs), (double)(b->sync_us - a->sync_us) / 1e6);
+        at += mg_put(line + at, sizeof(line) - at, "%s%s: %u read in %.2f s and %u pages that came with them, %u written, waited for the disk %u times, %.2f s", at ? "; " : "", kinds[k],
+                     (unsigned)(b->reads - a->reads), (double)(b->read_us - a->read_us) / 1e6, (unsigned)(b->ahead - a->ahead), (unsigned)(b->writes - a->writes),
+                     (unsigned)(b->syncs - a->syncs), (double)(b->sync_us - a->sync_us) / 1e6);
     }
     mg_info("cpu: the databases: %s", line);
     memcpy(C.databases, now, sizeof(now));
@@ -1443,6 +1470,16 @@ static void close_window(void)
         memory_calls_say("", C.memory);
         files_say("", &C.files);
         databases_say();
+        {
+            char heap[260];
+            mg_heap_look_after(mg_run_paused(), heap, sizeof(heap));
+            if (heap[0]) mg_info("cpu: the heap: %s", heap);
+            {
+                char held[420];
+                mg_mem_lock_most(held, sizeof(held), 4);
+                if (held[0]) mg_info("cpu: the mappings' lock was held: %s", held);
+            }
+        }
         {
             /*
              * The cores' clocks as the window ends, measured on each (what a running thread gets there), and Windows' own
@@ -1498,14 +1535,14 @@ void mg_cpu_mark(int step)
      * The first frame: the time to it, its steps, the main thread's processor time from AppRunner.run on, and the process's
      * time split as the windows' are, from the session's start.
      */
-    account_all(false);
+    account_all(C.starting);
     mg_lock_acquire(&g_lock);
     C.start = C.run;
     mg_lock_release(&g_lock);
     steps[0] = 0;
     for (i = 0; i < MG_CPU_FIRST_FRAME; i++)
         if (C.marked[i] && at + 40 < sizeof(steps))
-            at += (size_t)snprintf(steps + at, sizeof(steps) - at, "%s%s %.2f", at ? ", " : "", names[i], (double)C.mark_at[i] / 1e9);
+            at += mg_put(steps + at, sizeof(steps) - at, "%s%s %.2f", at ? ", " : "", names[i], (double)C.mark_at[i] / 1e9);
     split_text(text, sizeof(text), &C.start, mg_process_cpu_ns() - C.proc_began);
     {
         u64 ns[DVM_DOING_COUNT];
@@ -1525,6 +1562,10 @@ void mg_cpu_mark(int step)
         mg_info("cpu: startup's time, the process %.2f s of processor time to the first frame: %s", (double)proc / 1e9, text);
     }
     files_say(" up to the first frame", &C.files_began);
+    if (C.starting) {
+        say_threads(C.mark_at[step]);
+        calls_say();
+    }
     faults_say(" up to the first frame", &C.faults_began, C.mark_at[step]);
     memory_calls_say(" up to the first frame", C.memory_began);
 #if defined(__QNXNTO__)
@@ -1651,6 +1692,7 @@ void mg_cpu_start(void)
     C.began = mg_time_monotonic_ns();
     C.proc_began = mg_process_cpu_ns();
     files_seen(&C.files_began);
+    if ((C.starting = mg_flag("trace-start")) != false) mg_host_calls_keep(6000);
     C.files = C.files_began;
     C.faults = C.faults_began = mg_mem_page_faults();
     mg_host_memory_costs(C.memory_began);

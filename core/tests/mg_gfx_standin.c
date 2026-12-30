@@ -93,6 +93,17 @@ static inline void standin_wr32(void *p, u32 v) { *(standin_word *)p = v; }
 #define MAX_CUTS 8
 #define CURVE_PIECES 24
 
+/*
+ * A clip that is less than its box, for a shell that asked for such (mg_gfx_standin_smooth_clips): how much of each pixel of `box` it lets through, and the
+ * pixels as they were when it came. What is drawn meanwhile is drawn as if the box were the clip; where the clip ends, or the memory is to be read, each pixel
+ * becomes so much of what it is and the rest of what it was (clip_settle). That holds for every blend mode, as each drawing by itself through the clip would.
+ */
+typedef struct sclip {
+    i32 box[4];
+    u8 *cover;
+    u32 *before;
+} sclip;
+
 typedef struct sstate {
     float m[6];
     i32 clip[4];                       /* left, top, right, bottom, in pixels, inside the bitmap */
@@ -104,9 +115,11 @@ typedef struct sstate {
     bool clamp;                        /* ... whether its edge is carried on beyond it, */
     u32 layer_alpha;                   /* ... and its own alpha */
     u8 *own;                           /* a layer's own pixels as allocated (NULL: none) */
+    i32 extent[4];                     /* ... and what it covers: the clip as it was opened, which one made in it since may be less than */
     int layer_blend;                   /* how it is put on (not blurred) */
     bool blurred;
     megler_gfx_paint *filter;          /* a layer's colour filter, a paint of its own with the matrix behind it (NULL: none) */
+    sclip *shape;                      /* this state's own clip where it is less than `clip` (NULL: none of its own) */
 } sstate;
 
 typedef struct scanvas {
@@ -126,6 +139,7 @@ typedef struct scanvas {
      */
     bool pend;
     u32 pend_c;
+    bool boxes;                        /* its clips are their boxes, whatever the shell asked for (mg_gfx_standin_box_clips) */
 } scanvas;
 
 static void pend_out(scanvas *v);
@@ -315,6 +329,119 @@ static bool cut_out(const sstate *s, i32 x, i32 y)
     return false;
 }
 
+/* ------------------------------------------------------------------------------------------------ clips by a shape */
+
+static mg_gfx_standin_cover g_cover;
+
+void mg_gfx_standin_smooth_clips(mg_gfx_standin_cover cover) { g_cover = cover; }
+
+static void clip_free(sstate *s)
+{
+    if (!s->shape) return;
+    free(s->shape->cover);
+    free(s->shape->before);
+    free(s->shape);
+    s->shape = NULL;
+}
+
+/* The pixels of `px` within the clip's box taken for those from before it (false), or put back by it, and then taken (true). */
+static void clip_settle(const scanvas *v, sclip *c, u8 *px, bool put)
+{
+    const i32 w = c->box[2] - c->box[0];
+    i32 x, y;
+    for (y = c->box[1]; y < c->box[3]; y++) {
+        u8 *row = px + (size_t)y * (size_t)v->stride + 4 * (size_t)c->box[0];
+        const u8 *cover = c->cover + (size_t)(y - c->box[1]) * (size_t)w;
+        u32 *before = c->before + (size_t)(y - c->box[1]) * (size_t)w;
+        for (x = 0; put && x < w; x++) {
+            const u32 k = cover[x], was = before[x], is = k == 255 ? was : mg_rd32(row + 4 * (size_t)x);
+            if (is != was) mg_wr32(row + 4 * (size_t)x, faded(is, k) + faded(was, 255 - k));
+        }
+        memcpy(before, row, 4 * (size_t)w);
+    }
+}
+
+/* Every clip by a shape there is, the innermost first, each on the pixels its state draws into. */
+static void clips_settle(scanvas *v, bool put)
+{
+    u8 *px = v->px;
+    i32 d;
+    for (d = v->depth; d >= 0; d--) {
+        if (v->st[d].shape) clip_settle(v, v->st[d].shape, px, put);
+        if (v->st[d].under) px = v->st[d].under;
+    }
+    /* (An outer one has put back what an inner one had taken: the inner one's are taken again.) */
+    for (px = v->px, d = v->depth; put && d >= 0; d--) {
+        if (v->st[d].shape) clip_settle(v, v->st[d].shape, px, false);
+        if (v->st[d].under) px = v->st[d].under;
+    }
+}
+
+/*
+ * The clip becomes what of it is within the path (or what is not, for a DIFFERENCE), pixel by pixel by how much of each that is. False where it could not be
+ * done: the caller takes the box then.
+ */
+static bool clip_by(scanvas *v, const float *path, int count, int fill, int op)
+{
+    sstate *s = state(v);
+    sclip *c;
+    i32 w, h, i, n;
+    bool all = true;
+    if (!g_cover || v->boxes) return false;
+    pend_out(v);
+    if (!(c = (sclip *)calloc(1, sizeof(*c)))) return false;
+    memcpy(c->box, s->clip, sizeof(c->box));
+    if (op == MEGLER_GFX_CLIP_INTERSECT) {
+        /* (Its bounds first: a picture's round corners need no more than the picture's pixels.) */
+        float b[4];
+        i32 out[4];
+        g_cover(path, count, fill, s->m, NULL, NULL, 0, b);
+        out[0] = pixel_at(floor(b[0])), out[1] = pixel_at(floor(b[1])), out[2] = pixel_at(ceil(b[2])), out[3] = pixel_at(ceil(b[3]));
+        clip_to(s, out);
+        memcpy(c->box, s->clip, sizeof(c->box));
+    }
+    w = c->box[2] - c->box[0];
+    h = c->box[3] - c->box[1];
+    if (w <= 0 || h <= 0) {
+        free(c);
+        return true;
+    }
+    n = w * h;
+    c->cover = (u8 *)calloc((size_t)w, (size_t)h);
+    c->before = (u32 *)malloc(sizeof(u32) * (size_t)n);
+    if (!c->cover || !c->before || !g_cover(path, count, fill, s->m, c->box, c->cover, w, NULL)) {
+        free(c->cover);
+        free(c->before);
+        free(c);
+        return false;
+    }
+    if (op != MEGLER_GFX_CLIP_INTERSECT) for (i = 0; i < n; i++) c->cover[i] = (u8)(255 - c->cover[i]);
+    if (s->shape) {
+        /* (A second one in the same state: what was drawn through the first is put back by it, and the two are one from here on.) */
+        const sclip *o = s->shape;
+        const i32 ow = o->box[2] - o->box[0];
+        i32 x, y;
+        clip_settle(v, s->shape, v->px, true);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                const i32 ox = x + c->box[0] - o->box[0], oy = y + c->box[1] - o->box[1];
+                u8 *k = &c->cover[(size_t)y * (size_t)w + (size_t)x];
+                if (*k) *k = (u8)mul255(*k, o->cover[(size_t)oy * (size_t)ow + (size_t)ox]);
+            }
+        clip_free(s);
+    }
+    for (i = 0; all && i < n; i++) all = c->cover[i] == 255;
+    if (all) {
+        free(c->cover);
+        free(c->before);
+        free(c);
+        return true;
+    }
+    s->shape = c;
+    clip_settle(v, c, v->px, false);
+    return true;
+}
+
 static MEGLER_CB void *s_canvas_new(void *user, void *pixels, int width, int height, int stride)
 {
     scanvas *v;
@@ -340,12 +467,16 @@ static MEGLER_CB void s_canvas_free(void *user, void *canvas)
     (void)user;
     if (!v) return;
     pend_out(v);
+    clips_settle(v, true);
     /* (A blurred layer left open: its own pixels go.) */
-    for (; v->depth > 0; v->depth--)
+    for (; v->depth > 0; v->depth--) {
+        clip_free(state(v));
         if (state(v)->under) {
             free(state(v)->own);
             v->px = state(v)->under;
         }
+    }
+    clip_free(state(v));
     free(v->mask);
     free(v->st);
     free(v);
@@ -355,14 +486,18 @@ static MEGLER_CB void s_canvas_free(void *user, void *canvas)
 static MEGLER_CB void s_flush(void *user, void *canvas)
 {
     (void)user;
-    if (canvas) pend_out((scanvas *)canvas);
+    if (!canvas) return;
+    pend_out((scanvas *)canvas);
+    clips_settle((scanvas *)canvas, true);
 }
 
 /* touched: the memory is the picture now, someone else's writing over any fill not written yet. */
 static MEGLER_CB void s_touched(void *user, void *canvas)
 {
     (void)user;
-    if (canvas) ((scanvas *)canvas)->pend = false;
+    if (!canvas) return;
+    ((scanvas *)canvas)->pend = false;
+    clips_settle((scanvas *)canvas, false);
 }
 
 static MEGLER_CB void s_save(void *user, void *canvas)
@@ -379,6 +514,7 @@ static MEGLER_CB void s_save(void *user, void *canvas)
     v->st[v->depth].own = NULL;
     v->st[v->depth].blurred = false;
     v->st[v->depth].filter = NULL;
+    v->st[v->depth].shape = NULL;
 }
 
 /*
@@ -411,6 +547,7 @@ static MEGLER_CB void s_save_layer(void *user, void *canvas, const float *bounds
     }
     for (y = 0; y < h; y++) memset(own + (size_t)y * (size_t)v->stride + 4 * (size_t)s->clip[0], 0, 4 * (size_t)w);
     s->own = own;
+    memcpy(s->extent, s->clip, sizeof(s->extent));
     s->under = v->px;
     s->layer_alpha = mul255(s->alpha, (u32)alpha);
     s->layer_blend = blend;
@@ -422,7 +559,7 @@ static MEGLER_CB void s_save_layer(void *user, void *canvas, const float *bounds
 static void layer_put(scanvas *v, sstate *s)
 {
     const sstate *outer = &v->st[v->depth - 1];
-    i32 x0 = s->clip[0], y0 = s->clip[1], x1 = s->clip[2], y1 = s->clip[3], x, y;
+    i32 x0 = s->extent[0], y0 = s->extent[1], x1 = s->extent[2], y1 = s->extent[3], x, y;
     const u8 *own = v->px;
     const int blend = s->layer_blend;
     v->px = s->under;
@@ -463,7 +600,8 @@ static MEGLER_CB void s_save_layer_paint(void *user, void *canvas, const float *
 
 /*
  * A layer blurred as it is put on: its own pixels, transparent to begin with, the size of the canvas's, in which what follows
- * is drawn until the restore (s_restore, blur_put). Without memory for it, a plain layer.
+ * is drawn until the restore (s_restore, blur_put), outside the clip too as far as the blur carries it in. Without memory for
+ * it, a plain layer.
  */
 static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *bounds, int alpha, float radius_x, float radius_y, bool clamp)
 {
@@ -472,9 +610,22 @@ static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *b
     sstate *s;
     u8 *own;
     double det, radius = ((radius_x > 0 ? radius_x : 0) + (radius_y > 0 ? radius_y : 0)) / 2;
-    i32 box[4];
+    i32 box[4], reach;
     s_save(user, canvas);
     s = state(v);
+    det = fabs((double)s->m[0] * s->m[4] - (double)s->m[1] * s->m[3]);
+    s->sigma = radius > 0 && radius < 1e6 ? (0.57735 * radius + 0.5) * (det > 0 ? sqrt(det) : 1) : 0;
+    if (s->sigma > 250) s->sigma = 250;
+    /* (Another's app looked at in the emulator, MG_GFX_NO_BLUR: this kernel over a whole screen takes minutes there, and its main thread waits for the frame.) */
+    if (getenv("MG_GFX_NO_BLUR")) s->sigma = 0;
+    if (s->clip[2] > s->clip[0] && s->clip[3] > s->clip[1]) {
+        reach = (i32)ceil(3 * s->sigma) + 1;
+        s->clip[0] = s->clip[0] > reach ? s->clip[0] - reach : 0;
+        s->clip[1] = s->clip[1] > reach ? s->clip[1] - reach : 0;
+        s->clip[2] = s->clip[2] + reach < v->w ? s->clip[2] + reach : v->w;
+        s->clip[3] = s->clip[3] + reach < v->h ? s->clip[3] + reach : v->h;
+        s->cuts = 0;
+    }
     if (bounds) {
         pixel_box(s->m, bounds[0], bounds[1], bounds[2], bounds[3], box);
         clip_to(s, box);
@@ -486,13 +637,11 @@ static MEGLER_CB void s_save_layer_blur(void *user, void *canvas, const float *b
         s->alpha = mul255(s->alpha, (u32)alpha);
         return;
     }
-    det = fabs((double)s->m[0] * s->m[4] - (double)s->m[1] * s->m[3]);
-    s->sigma = radius > 0 && radius < 1e6 ? (0.57735 * radius + 0.5) * (det > 0 ? sqrt(det) : 1) : 0;
-    if (s->sigma > 250) s->sigma = 250;
     s->clamp = clamp;
     s->layer_alpha = (u32)alpha;
     s->under = v->px;
     s->own = own;
+    memcpy(s->extent, s->clip, sizeof(s->extent));
     s->blurred = true;
     v->px = own;
 }
@@ -529,14 +678,14 @@ static u32 blur_pixel(const double *c)
 }
 
 /*
- * A blurred layer's restore: its pixels within its box (the clip at its save) blurred, across and then down, what lies beyond
+ * A blurred layer's restore: its pixels within its box (s_save_layer_blur) blurred, across and then down, what lies beyond
  * the box transparent or, with `clamp`, the box's edge; then laid over the pixels under it by its alpha, as far as the clip
  * outside it lets them be drawn.
  */
 static void blur_put(scanvas *v, sstate *s)
 {
     const sstate *outer = &v->st[v->depth - 1];
-    i32 x0 = s->clip[0], y0 = s->clip[1], x1 = s->clip[2], y1 = s->clip[3], w = x1 - x0, h = y1 - y0, x, y, i, reach;
+    i32 x0 = s->extent[0], y0 = s->extent[1], x1 = s->extent[2], y1 = s->extent[3], w = x1 - x0, h = y1 - y0, x, y, i, reach;
     u8 *own = v->px;
     v->px = s->under;
     s->under = NULL;
@@ -581,6 +730,10 @@ static MEGLER_CB void s_restore(void *user, void *canvas)
     float m[6];
     (void)user;
     if (v->depth <= 0) return;
+    if (state(v)->shape) {
+        clip_settle(v, state(v)->shape, v->px, true);
+        clip_free(state(v));
+    }
     if (state(v)->under) {
         if (state(v)->blurred) blur_put(v, state(v));
         else layer_put(v, state(v));
@@ -603,6 +756,13 @@ static MEGLER_CB void s_clip_rect(void *user, void *canvas, float left, float to
     sstate *s = state(v);
     i32 box[4];
     (void)user;
+    if (s->m[1] != 0 || s->m[3] != 0) {
+        /* (A turned one is a path's.) */
+        const float path[13] = { MEGLER_GFX_PATH_MOVE, left, top, MEGLER_GFX_PATH_LINE, right, top, MEGLER_GFX_PATH_LINE, right, bottom, MEGLER_GFX_PATH_LINE, left, bottom, MEGLER_GFX_PATH_CLOSE };
+        if (clip_by(v, path, 13, MEGLER_GFX_WINDING, op)) return;
+    }
+    /* (What a shell sees to itself is not to be cut out by its box here.) */
+    if (v->boxes && op != MEGLER_GFX_CLIP_INTERSECT) return;
     pixel_box(s->m, left, top, right, bottom, box);
     if (op == MEGLER_GFX_CLIP_INTERSECT) {
         clip_to(s, box);
@@ -1293,8 +1453,8 @@ static MEGLER_CB void s_clip_path(void *user, void *canvas, const float *path, i
     double x, y, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     i32 i, box[4];
     (void)user;
-    (void)fill;
-    if (op != MEGLER_GFX_CLIP_INTERSECT && (s->m[1] != 0 || s->m[3] != 0 || s->cuts >= MAX_CUTS)) return;
+    if (clip_by(v, path, count, fill, op)) return;
+    if (op != MEGLER_GFX_CLIP_INTERSECT && (v->boxes || s->m[1] != 0 || s->m[3] != 0 || s->cuts >= MAX_CUTS)) return;
     memset(&p, 0, sizeof(p));
     points_path(&p, path, count);
     for (i = 0; i < p.n; i++) {
@@ -1499,16 +1659,38 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
 
 /* ------------------------------------------------------------------- text */
 
-static float advance_of(const megler_gfx_paint *p) { return (0.6f + p->letter_spacing) * p->text_size * p->text_scale_x; }
+/*
+ * A face: `own`, how wide a letter of its font file is, in sizes of the text (0: a face of no file, whose letters are 0.6). So a
+ * text's width says which of an app's files it is drawn with; one made bolder than its file is a twentieth wider.
+ */
+typedef struct sface {
+    int weight;
+    bool italic;
+    float own;
+} sface;
+
+static float advance_of(const megler_gfx_paint *p, const void *typeface)
+{
+    const sface *f = (const sface *)typeface;
+    return ((f && f->own > 0 ? f->own : 0.6f) + p->letter_spacing) * p->text_size * p->text_scale_x;
+}
 static float box_width(const megler_gfx_paint *p) { return 0.5f * p->text_size * p->text_scale_x; }
-static bool inked(u16 unit) { return unit > 0x20 && unit != 0xA0; }
+/* (A soft hyphen within a word is nothing, as in every font, and so is a space without width that does not end a line: Android fills the place of what an ellipsis stands for with those.) */
+static bool nothing(u16 unit) { return unit == 0xAD || unit == 0xFEFF; }
+static bool inked(u16 unit) { return unit > 0x20 && unit != 0xA0 && !nothing(unit); }
+/* How many of the units take room. */
+static int taking(const uint16_t *text, int count)
+{
+    int i, n = 0;
+    for (i = 0; i < count; i++) n += !text || !nothing(text[i]);
+    return n;
+}
 
 static MEGLER_CB float s_text_measure(void *user, const uint16_t *text, int count, const megler_gfx_paint *paint, void *typeface)
 {
     (void)user;
-    (void)text;
     (void)typeface;
-    return count > 0 ? (float)count * advance_of(paint) : 0;
+    return count > 0 ? (float)taking(text, count) * advance_of(paint, typeface) : 0;
 }
 
 /* (No font here has the last characters of the first private area.) */
@@ -1547,16 +1729,16 @@ static MEGLER_CB void s_text_bounds(void *user, const uint16_t *text, int count,
         }
     out[0] = out[1] = out[2] = out[3] = 0;
     if (first < 0) return;
-    out[0] = (float)first * advance_of(paint);
+    out[0] = (float)taking(text, first) * advance_of(paint, typeface);
     out[1] = -0.7f * paint->text_size;
-    out[2] = (float)last * advance_of(paint) + box_width(paint);
+    out[2] = (float)taking(text, last) * advance_of(paint, typeface) + box_width(paint);
 }
 
 static bool spacing(u16 unit) { return unit == ' ' || unit == '\t' || unit == '\n'; }
 
 static MEGLER_CB int s_text_break(void *user, const uint16_t *text, int count, float max_width, const megler_gfx_paint *paint, void *typeface, bool words)
 {
-    float advance = advance_of(paint);
+    float advance = advance_of(paint, typeface);
     int line = count, fit = 0, i, kept, best = -1;
     (void)user;
     (void)typeface;
@@ -1582,9 +1764,8 @@ static MEGLER_CB void s_text_widths(void *user, const uint16_t *text, int count,
 {
     int i;
     (void)user;
-    (void)text;
     (void)typeface;
-    for (i = 0; i < count; i++) out[i] = advance_of(paint);
+    for (i = 0; i < count; i++) out[i] = text && nothing(text[i]) ? 0 : advance_of(paint, typeface);
 }
 
 static MEGLER_CB void s_draw_text(void *user, void *canvas, const uint16_t *text, int count, float x, float y, const megler_gfx_paint *paint, void *typeface,
@@ -1592,16 +1773,18 @@ static MEGLER_CB void s_draw_text(void *user, void *canvas, const uint16_t *text
 {
     if (canvas) pend_out((scanvas *)canvas);
     scanvas *v = (scanvas *)canvas;
-    float advance = advance_of(paint), width = (float)count * advance;
+    float advance = advance_of(paint, typeface), width = (float)taking(text, count) * advance;
     spoints p;
-    int i;
+    int i, k = 0;
     (void)user;
     (void)typeface;
     if (paint->text_align == MEGLER_GFX_ALIGN_CENTER) x -= width / 2;
     else if (paint->text_align == MEGLER_GFX_ALIGN_RIGHT) x -= width;
     memset(&p, 0, sizeof(p));
-    for (i = 0; i < count; i++)
-        if (inked(text[i])) points_rect(&p, x + (float)i * advance, y - 0.7f * paint->text_size, x + (float)i * advance + box_width(paint), y);
+    for (i = 0; i < count; i++) {
+        if (inked(text[i])) points_rect(&p, x + (float)k * advance, y - 0.7f * paint->text_size, x + (float)k * advance + box_width(paint), y);
+        k += !nothing(text[i]);
+    }
     mask_fill(v, &p, MEGLER_GFX_WINDING);
     if (shaded(shader)) mask_shade(v, paint, (const sshader *)shader);
     else mask_paint(v, source_of(v, paint, (const sshader *)shader), paint->blend);
@@ -1612,28 +1795,24 @@ static MEGLER_CB void s_draw_text(void *user, void *canvas, const uint16_t *text
 static MEGLER_CB bool s_text_path(void *user, const uint16_t *text, int count, float x, float y, const megler_gfx_paint *paint, void *typeface,
                                   megler_gfx_write write, void *sink)
 {
-    float advance = advance_of(paint), width = (float)count * advance;
-    int i;
+    float advance = advance_of(paint, typeface), width = (float)taking(text, count) * advance;
+    int i, k = 0;
     (void)user;
     (void)typeface;
     if (paint->text_align == MEGLER_GFX_ALIGN_CENTER) x -= width / 2;
     else if (paint->text_align == MEGLER_GFX_ALIGN_RIGHT) x -= width;
     for (i = 0; i < count; i++) {
-        float l = x + (float)i * advance, r = l + box_width(paint), t = y - 0.7f * paint->text_size;
+        float l = x + (float)k * advance, r = l + box_width(paint), t = y - 0.7f * paint->text_size;
         float figure[] = { MEGLER_GFX_PATH_MOVE, l, t, MEGLER_GFX_PATH_LINE, r, t, MEGLER_GFX_PATH_LINE, r, y, MEGLER_GFX_PATH_LINE, l, y, MEGLER_GFX_PATH_CLOSE };
         if (inked(text[i]) && !write(sink, figure, sizeof(figure))) return false;
+        k += !nothing(text[i]);
     }
     return true;
 }
 
 /* ---------------------------------------------------- typefaces, shaders */
 
-typedef struct sface {
-    int weight;
-    bool italic;
-} sface;
-
-static void *face_new(int weight, bool italic)
+static sface *face_new(int weight, bool italic)
 {
     sface *f = (sface *)mg_alloc(sizeof(*f));
     f->weight = weight;
@@ -1651,9 +1830,36 @@ static MEGLER_CB void *s_typeface_create(void *user, const char *family, int gen
 
 static MEGLER_CB void *s_typeface_derive(void *user, void *typeface, int weight, bool italic)
 {
+    const sface *from = (const sface *)typeface;
+    sface *f = face_new(weight, italic);
     (void)user;
-    (void)typeface;
-    return face_new(weight, italic);
+    if (from && from->own > 0) f->own = from->own + (weight >= 600 && from->weight < 600 ? 0.05f : 0);
+    return f;
+}
+
+/* The face of a font file: its weight and slant (OS/2) and its second glyph's width, a letter in the tests' own fonts (tools/make-test-fonts.py). */
+static void *face_of_file(const u8 *d, size_t n)
+{
+#define AT16(at) ((size_t)(at) + 2 <= n ? (u32)d[at] << 8 | d[(size_t)(at) + 1] : 0u)
+#define AT32(at) (AT16(at) << 16 | AT16((size_t)(at) + 2))
+    const size_t dir = memcmp(d, "ttcf", 4) ? 0 : AT32(12);
+    u32 i, em = 0, widths = 0;
+    size_t hmtx = 0;
+    sface *f = face_new(400, false);
+    for (i = 0; i < AT16(dir + 4); i++) {
+        const size_t rec = dir + 12 + 16 * (size_t)i, at = AT32(rec + 8);
+        switch (AT32(rec)) {
+        case 0x68656164: em = AT16(at + 18); break;                                                 /* head */
+        case 0x68686561: widths = AT16(at + 34); break;                                             /* hhea */
+        case 0x686d7478: hmtx = at; break;                                                           /* hmtx */
+        case 0x4f532f32: f->weight = (int)AT16(at + 4), f->italic = (AT16(at + 62) & 1) != 0; break; /* OS/2 */
+        default: break;
+        }
+    }
+    if (em && hmtx) f->own = (float)AT16(hmtx + (widths > 1 ? 4 : 0)) / (float)em;
+    return f;
+#undef AT32
+#undef AT16
 }
 
 /* A font file is known by how it begins: TrueType, OpenType with CFF, a collection. */
@@ -1664,7 +1870,7 @@ static MEGLER_CB void *s_typeface_from_data(void *user, const void *data, size_t
     (void)user;
     if (!data || size < 12) return NULL;
     for (i = 0; i < MG_COUNT(magic); i++)
-        if (memcmp(data, magic[i], 4) == 0) return face_new(400, false);
+        if (memcmp(data, magic[i], 4) == 0) return face_of_file((const u8 *)data, size);
     return NULL;
 }
 
@@ -2041,6 +2247,75 @@ static MEGLER_CB void s_bitmap_gone(void *user, uint32_t id)
     (void)id;
 }
 
+/* ------------------------------------------------------------------- PDF */
+
+/*
+ * A file of the tests' own: "%PDF", how many pages it has ("pages=3") and "locked" where it wants the password "open sesame". A page is 300.5 x 200.25 points,
+ * every second one turned; it is empty but for what is more than ten points from its edges, whose colour says where one is: the page's number and one times 40,
+ * then the point's x and y, both by 256 at most.
+ */
+typedef struct stand_pdf { int pages; } stand_pdf;
+
+static bool pdf_says(const void *data, size_t size, const char *word, const char **at)
+{
+    const char *d = (const char *)data;
+    const size_t n = strlen(word);
+    size_t i;
+    for (i = 0; i + n <= size; i++)
+        if (!memcmp(d + i, word, n)) {
+            if (at) *at = d + i + n;
+            return true;
+        }
+    return false;
+}
+
+static MEGLER_CB void *s_pdf_open(void *user, const void *data, size_t size, const char *password, int *pages, int *why)
+{
+    const char *at = NULL;
+    stand_pdf *p;
+    (void)user;
+    *why = MEGLER_PDF_BROKEN;
+    if (size < 8 || memcmp(data, "%PDF", 4) || !pdf_says(data, size, "pages=", &at)) return NULL;
+    if (pdf_says(data, size, "locked", NULL) && (!password || strcmp(password, "open sesame"))) {
+        *why = MEGLER_PDF_PASSWORD;
+        return NULL;
+    }
+    p = (stand_pdf *)calloc(1, sizeof(*p));
+    if (p) *pages = p->pages = *at - '0';
+    return p;
+}
+
+static MEGLER_CB bool s_pdf_page(void *user, void *pdf, int page, float *width, float *height)
+{
+    (void)user;
+    if (page < 0 || page >= ((stand_pdf *)pdf)->pages) return false;
+    *width = page & 1 ? 200.25f : 300.5f;
+    *height = page & 1 ? 300.5f : 200.25f;
+    return true;
+}
+
+static MEGLER_CB bool s_pdf_draw(void *user, void *pdf, int page, const float *part, void *pixels, int width, int height, int stride)
+{
+    float w, h;
+    int x, y;
+    if (!s_pdf_page(user, pdf, page, &w, &h)) return false;
+    for (y = 0; y < height; y++) {
+        u32 *row = (u32 *)(void *)((u8 *)pixels + (size_t)y * (size_t)stride);
+        const float py = part[1] + ((float)y + 0.5f) * (part[3] - part[1]) / (float)height;
+        for (x = 0; x < width; x++) {
+            const float px = part[0] + ((float)x + 0.5f) * (part[2] - part[0]) / (float)width;
+            row[x] = px < 10 || py < 10 || px > w - 10 || py > h - 10 ? 0 : 0xFF000000u | (u32)(40 * (page + 1)) << 16 | ((u32)px & 255) << 8 | ((u32)py & 255);
+        }
+    }
+    return true;
+}
+
+static MEGLER_CB void s_pdf_close(void *user, void *pdf)
+{
+    (void)user;
+    free(pdf);
+}
+
 /* ------------------------------------------------------------------- BMP */
 
 static void put16le(u8 *p, u32 v)
@@ -2121,6 +2396,14 @@ bool mg_gfx_standin_matrix(void *canvas, float *m)
  * paint's colour (or the shader's), by the paint's blend, through the clip, the cut-out rectangles and the layers' alpha:
  * a shell's glyphs, rendered smooth (app/bb10/gfx.c).
  */
+/* What a drawing through so much of a pixel leaves: by SRC_OVER so much of the colour laid on, by any other mode so much of what the whole would leave and the rest as it was. */
+static u32 part_blended(int blend, u32 c, u32 d, u32 cover)
+{
+    if (cover == 255) return blended(blend, c, d);
+    if (blend == MEGLER_GFX_BLEND_SRC_OVER) return blended(blend, faded(c, cover), d);
+    return faded(blended(blend, c, d), cover) + faded(d, 255 - cover);
+}
+
 void mg_gfx_standin_coverage(void *canvas, const uint8_t *mask, int mw, int mh, int pitch, int x, int y, const megler_gfx_paint *paint, void *shader)
 {
     if (canvas) pend_out((scanvas *)canvas);
@@ -2143,8 +2426,100 @@ void mg_gfx_standin_coverage(void *canvas, const uint8_t *mask, int mw, int mh, 
             if (!cov) continue;
             if (s->cuts && cut_out(s, i, j)) continue;
             if (shaded(shader)) c = shade_of(v, paint, (const sshader *)shader, i + 0.5, j + 0.5);
-            mg_wr32(row + 4 * (size_t)i, blended(paint->blend, cov == 255 ? c : faded(c, cov), mg_rd32(row + 4 * (size_t)i)));
+            mg_wr32(row + 4 * (size_t)i, part_blended(paint->blend, c, mg_rd32(row + 4 * (size_t)i), cov));
         }
+    }
+}
+
+bool mg_gfx_standin_clip(void *canvas, int *box)
+{
+    const sstate *s = canvas ? state((scanvas *)canvas) : NULL;
+    if (!s) return false;
+    memcpy(box, s->clip, sizeof(int) * 4);
+    return box[2] > box[0] && box[3] > box[1];
+}
+
+void mg_gfx_standin_box_clips(void *canvas)
+{
+    if (canvas) ((scanvas *)canvas)->boxes = true;
+}
+
+void mg_gfx_standin_widen(void *canvas, int reach)
+{
+    scanvas *v = (scanvas *)canvas;
+    sstate *s = v ? state(v) : NULL;
+    if (!s || s->clip[2] <= s->clip[0] || s->clip[3] <= s->clip[1]) return;
+    s->clip[0] = s->clip[0] > reach ? s->clip[0] - reach : 0;
+    s->clip[1] = s->clip[1] > reach ? s->clip[1] - reach : 0;
+    s->clip[2] = s->clip[2] + reach < v->w ? s->clip[2] + reach : v->w;
+    s->clip[3] = s->clip[3] + reach < v->h ? s->clip[3] + reach : v->h;
+    s->cuts = 0;
+}
+
+void mg_gfx_standin_pen_begin(mg_gfx_standin_pen *p, void *canvas, const megler_gfx_paint *paint, void *shader)
+{
+    pend_out((scanvas *)canvas);
+    p->canvas = canvas;
+    p->paint = paint;
+    p->shader = shader;
+    p->color = source_of((scanvas *)canvas, paint, (const sshader *)shader);
+}
+
+void mg_gfx_standin_pen_span(const mg_gfx_standin_pen *p, int y, int x, int len, uint8_t coverage)
+{
+    scanvas *v = (scanvas *)p->canvas;
+    const sstate *s = state(v);
+    const int blend = p->paint->blend;
+    i32 x0 = x < s->clip[0] ? s->clip[0] : x, x1 = x + len > s->clip[2] ? s->clip[2] : x + len, i;
+    u8 *row;
+    u32 buf[256];
+    if (x0 >= x1 || y < s->clip[1] || y >= s->clip[3] || !coverage) return;
+    row = v->px + (size_t)y * (size_t)v->stride;
+    if (!shaded(p->shader)) {
+        if (coverage == 255 && x1 - x0 > 3) {
+            blend_rows(v, s, x0, y, x1, y + 1, p->color, blend);
+            return;
+        }
+        for (i = x0; i < x1; i++) {
+            if (s->cuts && cut_out(s, i, y)) continue;
+            mg_wr32(row + 4 * (size_t)i, part_blended(blend, p->color, mg_rd32(row + 4 * (size_t)i), coverage));
+        }
+        return;
+    }
+    for (; x0 < x1; x0 += 256) {
+        const i32 n = x1 - x0 < 256 ? x1 - x0 : 256;
+        shade_span(v, p->paint, (const sshader *)p->shader, x0, y, n, buf);
+        if (coverage == 255 && !s->cuts && blend == MEGLER_GFX_BLEND_SRC_OVER) {
+            over_span(row, x0, n, buf);
+            continue;
+        }
+        for (i = 0; i < n; i++) {
+            if (s->cuts && cut_out(s, x0 + i, y)) continue;
+            mg_wr32(row + 4 * (size_t)(x0 + i), part_blended(blend, buf[i], mg_rd32(row + 4 * (size_t)(x0 + i)), coverage));
+        }
+    }
+}
+
+void mg_gfx_standin_row(void *canvas, int y, int x, int n, const uint32_t *px, const megler_gfx_paint *paint)
+{
+    scanvas *v = (scanvas *)canvas;
+    const sstate *s = state(v);
+    const u32 alpha = paint->color >> 24;
+    const bool plain = alpha == 255 && !has_filter(paint) && s->alpha >= 255;
+    i32 x0 = x < s->clip[0] ? s->clip[0] : x, x1 = x + n > s->clip[2] ? s->clip[2] : x + n, i;
+    u8 *row;
+    if (x0 >= x1 || y < s->clip[1] || y >= s->clip[3]) return;
+    pend_out(v);
+    row = v->px + (size_t)y * (size_t)v->stride;
+    if (plain && !s->cuts && paint->blend == MEGLER_GFX_BLEND_SRC_OVER) {
+        over_span(row, x0, x1 - x0, px + (x0 - x));
+        return;
+    }
+    for (i = x0; i < x1; i++) {
+        u32 c = px[i - x];
+        if (s->cuts && cut_out(s, i, y)) continue;
+        if (!plain) c = faded(tinted(paint, faded(c, alpha)), s->alpha);
+        mg_wr32(row + 4 * (size_t)i, blended(paint->blend, c, mg_rd32(row + 4 * (size_t)i)));
     }
 }
 
@@ -2190,6 +2565,10 @@ const megler_gfx_host *mg_gfx_standin(void)
         .bitmap_gone = s_bitmap_gone,
         .save_layer_paint = s_save_layer_paint,
         .text_missing = s_text_missing,
+        .pdf_open = s_pdf_open,
+        .pdf_page = s_pdf_page,
+        .pdf_draw = s_pdf_draw,
+        .pdf_close = s_pdf_close,
     };
     return &host;
 }

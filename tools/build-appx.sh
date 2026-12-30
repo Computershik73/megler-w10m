@@ -808,14 +808,20 @@ cp "$BUILD/link/Megler.map" "$ROOT/build/maps/Megler_${VERSION}_${ARCHNAME}.map"
 echo "arch=$PKGARCH xbox=$XBOX auto=${AUTO_MODES:-none} java=$JAVA libcore=$LIBCORE$([ "$RT" = 1 ] && echo " rt=1")" > "$ROOT/build/maps/Megler_${VERSION}_${ARCHNAME}.txt"
 echo "    map: build/maps/Megler_${VERSION}_${ARCHNAME}.map"
 
+# The core's ELF goes into the package without its static symbols and DWARF, which are three quarters of it (44 MB: 11) and of its copy in every app's own package. What the loader reads, the dynamic
+# symbols, stays. The whole one is kept beside the map, packed: Megler_<version>_<ARCH>.<name>.gz.
+stage_core() {
+  local whole="$1" name="$2" llvm="${MEGLER_LLVM:-/c/Program Files/LLVM/bin}" kept="$ROOT/build/maps/Megler_${VERSION}_${ARCHNAME}.$2.gz"
+  gzip -1 -c "$whole" > "$kept" || return 1
+  "$llvm/llvm-objcopy.exe" --strip-all "$(w "$whole")" "$(w "$STAGE/$name")" || return 1
+  echo "    $name: $(stat -c %s "$STAGE/$name") bytes of its $(stat -c %s "$whole"), the core of Android's $3 ABI; the whole one: build/maps/${kept##*/}"
+}
+
 cp "$BUILD/link/Megler.exe" "$STAGE/"
-if [ "$DESKTOP" = 1 ]; then
-  cp "$DESKTOP_OUT/app/megler-core.so" "$STAGE/"
-  echo "    megler-core.so: $(stat -c %s "$STAGE/megler-core.so") bytes, the core of Android's $ABI ABI"
-fi
+if [ "$DESKTOP" = 1 ]; then stage_core "$DESKTOP_OUT/app/megler-core.so" megler-core.so "$ABI" || exit 1; fi
 if [ -n "$ARM64_RUNTIME_DLL" ]; then
   cp "$ARM64_RUNTIME_DLL" "$STAGE/megler-arm64-runtime.dll"
-  cp "$ARM64_CORE_OUT/app/megler-core.so" "$STAGE/megler-core-arm64.so"
+  stage_core "$ARM64_CORE_OUT/app/megler-core.so" megler-core-arm64.so arm64-v8a || exit 1
   echo "    ARM64 translation preview: runtime DLL and ARM64 core staged"
 fi
 # The Android root of the package's ABI (tools/dvm-android-root.sh --abi).

@@ -932,11 +932,13 @@ static void test_clear_services_data(const char *data)
     CHECK(mg_path_mkdirs(p) && mg_path_mkdirs(dir));
     free(p);
     p = mg_sprintf("%s/accounts.json", dir);
-    CHECK(!mg_run_services_settled(data));
-    CHECK(mg_file_write_all(mark, "s android_id 123\n", 17) && !mg_run_services_settled(data));
-    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.example\"}]}", 39) && !mg_run_services_settled(data));
-    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.google\"}]}", 38) && mg_run_services_settled(data));
-    CHECK(mg_file_write_all(mark, "s digest x\n", 11) && !mg_run_services_settled(data));
+    CHECK(!mg_run_services_settled(data, "com.android.vending") && !mg_run_services_settled(data, "com.example.app"));
+    /* (Registered, and no account yet: Google's own apps wait for them, where one signs in; the others do not.) */
+    CHECK(mg_file_write_all(mark, "s android_id 123\n", 17) && !mg_run_services_settled(data, "com.android.vending") && !mg_run_services_settled(data, "com.google.android.gm"));
+    CHECK(mg_run_services_settled(data, "com.example.app"));
+    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.example\"}]}", 39) && !mg_run_services_settled(data, "com.android.vending") && mg_run_services_settled(data, "com.example.app"));
+    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.google\"}]}", 38) && mg_run_services_settled(data, "com.android.vending") && mg_run_services_settled(data, "com.example.app"));
+    CHECK(mg_file_write_all(mark, "s digest x\n", 11) && !mg_run_services_settled(data, "com.android.vending") && !mg_run_services_settled(data, "com.example.app"));
     CHECK(mg_path_remove(p, NULL) && mg_path_remove(mark, NULL));
     free(p);
     free(dir);
@@ -1084,6 +1086,57 @@ static void test_clear_cache(const char *base)
     free(data);
 }
 
+/*
+ * An app's private files that came in a ZIP (megler_data_zip_install leaves them in <storage>/put-data/<package>): as the app
+ * starts they are in its private folder, over what was there; the journals of the database they take the place of are gone,
+ * and the ZIP's own is there; other files and other apps' stay as they are, and nothing waits any more.
+ */
+static void test_put_data(const char *base)
+{
+    static const struct { const char *path, *text; } made[] = {
+        { "apps/org.megler.test.put/data/databases/main.db", "old" }, { "apps/org.megler.test.put/data/databases/main.db-wal", "old's" },
+        { "apps/org.megler.test.put/data/databases/main.db-journal", "old's" }, { "apps/org.megler.test.put/data/databases/other.db", "other" },
+        { "apps/org.megler.test.put/data/databases/other.db-wal", "other's" }, { "apps/org.megler.test.put/data/files/save.dat", "saved" },
+        { "put-data/org.megler.test.put/databases/main.db", "new" }, { "put-data/org.megler.test.put/databases/main.db-wal", "new's" },
+        { "put-data/org.megler.test.put/shared_prefs/settings.xml", "set" }, { "put-data/org.megler.test.unput/files/a", "a" },
+    };
+    static const struct { const char *path, *text; } after[] = {
+        { "apps/org.megler.test.put/data/databases/main.db", "new" }, { "apps/org.megler.test.put/data/databases/main.db-wal", "new's" },
+        { "apps/org.megler.test.put/data/databases/main.db-journal", NULL }, { "apps/org.megler.test.put/data/databases/other.db", "other" },
+        { "apps/org.megler.test.put/data/databases/other.db-wal", "other's" }, { "apps/org.megler.test.put/data/files/save.dat", "saved" },
+        { "apps/org.megler.test.put/data/shared_prefs/settings.xml", "set" }, { "put-data/org.megler.test.put", NULL },
+        { "put-data/org.megler.test.unput/files/a", "a" }, { "apps/org.megler.test.unput", NULL },
+    };
+    char *data = mg_sprintf("%s/put", base), *p, *dir;
+    mg_stat st;
+    size_t i, n;
+    say("an app's private files that came in a ZIP: in their place as it starts, no journal of the database before beside them");
+    for (i = 0; i < MG_COUNT(made); i++) {
+        p = mg_sprintf("%s/%s", data, made[i].path);
+        dir = mg_sprintf("%s", p);
+        *strrchr(dir, '/') = 0;
+        CHECK(mg_path_mkdirs(dir) && mg_file_write_all(p, made[i].text, strlen(made[i].text)));
+        free(dir);
+        free(p);
+    }
+    CHECK(mg_run_put_data_if_there(data, data, "org.megler.test.put"));
+    CHECK(!mg_run_put_data_if_there(data, data, "org.megler.test.put"));
+    for (i = 0; i < MG_COUNT(after); i++) {
+        bool there;
+        u8 *b;
+        p = mg_sprintf("%s/%s", data, after[i].path);
+        there = mg_path_stat(p, &st, NULL);
+        CHECK(there == (after[i].text != NULL));
+        if (there && after[i].text) {
+            b = mg_file_read_all(p, &n);
+            CHECK(b && n == strlen(after[i].text) && !memcmp(b, after[i].text, n));
+            free(b);
+        }
+        free(p);
+    }
+    free(data);
+}
+
 /* A file of `size` bytes at <base>/<name>, its folders made. */
 static bool make_sized(const char *base, const char *name, size_t size)
 {
@@ -1106,6 +1159,24 @@ static bool make_sized(const char *base, const char *name, size_t size)
  * record's; an app that never measured itself said so, its APK and shared files alone counted; and Clear cache and Clear
  * data carried out at once, the figures falling with them, an app that runs keeping its data until it does not.
  */
+/* And when an app that runs is measured (mg_storage_use_due): at once as Windows is about to suspend it; where it runs on behind others, not in its start nor in front of the user, and once in an hour. */
+static void test_storage_use_due(void)
+{
+#define S(n) ((u64)(n) * 1000000000ull)
+#define DUE(on, now, paused, measured) mg_storage_use_due(on, S(now), S(1000), S(paused), S(measured))
+    say("when an app is measured");
+    CHECK(DUE(false, 1000, 0, 0) == S(25) && DUE(false, 1020, 0, 0) == S(5) && DUE(false, 1025, 0, 0) == 0 && DUE(false, 1001, 1001, 0) == 0);
+    CHECK(DUE(false, 1100, 0, 1030) == MG_STORAGE_USE_NOT_YET && DUE(false, 1080, 1080, 1030) == MG_STORAGE_USE_NOT_YET && DUE(false, 1100, 1100, 1030) == 0);
+    /* Never measured: 90 s after its start in sight, or out of it for 30 s, then, too, not before. */
+    CHECK(DUE(true, 1000, 0, 0) == S(90) && DUE(true, 1090, 0, 0) == 0 && DUE(true, 1001, 1001, 0) == S(89) && DUE(true, 1085, 1085, 0) == S(30) && DUE(true, 1115, 1085, 0) == 0);
+    CHECK(DUE(true, 5000, 4995, 0) == S(25) && DUE(true, 5025, 4995, 0) == 0);
+    /* Measured within the hour, by this run or one before; longer ago, but in sight; and out of it. */
+    CHECK(DUE(true, 1200, 1100, 900) == MG_STORAGE_USE_NOT_YET && DUE(true, 5000, 1100, 1500) == MG_STORAGE_USE_NOT_YET && DUE(true, 5000, 0, 1) == MG_STORAGE_USE_NOT_YET);
+    CHECK(DUE(true, 5000, 4000, 1) == 0 && DUE(true, 5000, 4992, 1399) == S(22) && DUE(true, 5000, 4992, 1401) == MG_STORAGE_USE_NOT_YET);
+#undef DUE
+#undef S
+}
+
 static void test_storage_use(const char *base)
 {
 #define USE_PKG "org.megler.test.sized"
@@ -1428,7 +1499,7 @@ static void test_layout(const char *data)
     CHECK(C.unlink("/sdcard/Music") == -1 && last_errno() == GE_BUSY);
     CHECK(C.rename("/sdcard/Music", "/sdcard/Music2") == -1 && last_errno() == GE_BUSY);
     CHECK(C.rename("/sdcard/Documents", "/sdcard/Pictures") == -1 && last_errno() == GE_BUSY);
-    CHECK(C.rename("/sdcard/Pictures/z.txt", "/sdcard/Music") == -1 && last_errno() == GE_BUSY);
+    CHECK(C.rename("/sdcard/Pictures/z.txt", "/sdcard/Music") == -1 && last_errno() == GE_ISDIR);
     CHECK(is_dir("/sdcard/Music") && is_dir("/sdcard/Documents") && C.access("/sdcard/Music", 2) == 0);
     CHECK_INT(open_errno("/sdcard/Music", T_WRONLY), GE_ISDIR);
     CHECK(C.unlink("/sdcard/Pictures/z.txt") == 0 && C.unlink("/sdcard/Documents/d.txt") == 0);
@@ -1524,7 +1595,10 @@ static void test_layout(const char *data)
         memset(&a, 0, sizeof(a));
         memset(&b, 0, sizeof(b));
         memset(&v, 0, sizeof(v));
+        CHECK(C.statfs("/sdcard/Music/y.txt", &a) == -1 && last_errno() == GE_NOENT && C.statvfs("/sdcard/Music/y.txt", &v) == -1 && last_errno() == GE_NOENT);
+        CHECK(put("/sdcard/Music/y.txt", "y"));
         CHECK(C.statfs("/sdcard/Music/y.txt", &a) == 0 && C.statfs("/data/data/" PKG, &b) == 0 && C.statvfs("/sdcard/Books", &v) == 0);
+        CHECK(C.unlink("/sdcard/Music/y.txt") == 0);
         CHECK(a.f_bsize == 4096 && a.f_blocks > 0 && a.f_bfree > 0 && a.f_bfree <= a.f_blocks && a.f_bavail == a.f_bfree && a.f_namelen == 255);
         CHECK(a.f_blocks == b.f_blocks && v.f_bsize == 4096 && v.f_frsize == 4096 && v.f_blocks > 0 && v.f_bavail <= v.f_blocks && v.f_namemax == 255);
         CHECK(mg_path_space(shared, &total, &available) && total / 4096 == a.f_blocks && available <= total);
@@ -1940,6 +2014,8 @@ static void test_shared_mapping(void)
 /*
  * A file made shorter while it is mapped shared and writable stays so as its mapping is written back: Linux writes a mapping
  * back no further than the file's end (a page past it is a SIGBUS), and the layer's copy would have made the file whole again.
+ * (Of a mapping that is a copy, as one that goes past its file's end is, or each with the flag mmap-shared-copies. One that is
+ * the file itself: mg_tests.c, test_mmap_one_file.)
  */
 static void test_shared_mapping_shortened(void)
 {
@@ -1956,7 +2032,9 @@ static void test_shared_mapping_shortened(void)
     if (!map || !unmap || !trunc || !pread_) return;
     fd = C.open(path, T_RDWR | T_CREAT | T_TRUNC, 0600);
     CHECK(fd >= 0 && C.write(fd, zeros, sizeof(zeros)) == (i32)sizeof(zeros));
+    mg_mmap_set_shared_views_any(-1);
     p = (char *)map(NULL, sizeof(zeros), 3 /* PROT_READ | PROT_WRITE */, 1 /* MAP_SHARED */, fd, 0);
+    mg_mmap_set_shared_views_any(0);
     CHECK(p && p != (char *)-1);
     if (!p || p == (char *)-1) {
         C.close(fd);
@@ -2488,7 +2566,9 @@ static int run_in(const char *base, mg_storage_host_maker make, mg_test_sink sin
         if (libc_found()) {
             test_clear_data(data);
             test_clear_cache(data);
+            test_put_data(data);
             test_storage_use(data);
+            test_storage_use_due();
             test_layout(data);
             test_thumbnails(make != NULL);
             test_threads();

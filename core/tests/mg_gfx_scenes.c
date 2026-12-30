@@ -1897,6 +1897,131 @@ static void check_replacing_rects(void)
     pic_done(&p);
 }
 
+/*
+ * Every mode where pixels are covered in part, and a layer as it is: what a pixel becomes is that much the mode's colour and for the rest what it was. A rectangle
+ * with smoothed edges within pixels, in a colour and in a shader's; a bitmap laid so; a colour, and a layer at an alpha, under a clip with such edges; and a layer
+ * whose edges are pixels'.
+ */
+static void check_modes_in_part(void)
+{
+    static const u32 pairs[3][2] = { { 0xA0F08020u, 0xC02060E0u }, { 0xFF3090F0u, 0x80C04010u }, { 0x40FFFFFFu, 0xFF102030u } };
+    static const float ends[2] = { 0, 1 }, r[4] = { 2.5f, 3.25f, 12.5f, 11.5f };
+    static const float edge[] = { MEGLER_GFX_PATH_MOVE, 2.5f, 3.25f, MEGLER_GFX_PATH_LINE, 12.5f, 3.25f, MEGLER_GFX_PATH_LINE, 12.5f, 11.5f, MEGLER_GFX_PATH_LINE, 2.5f, 11.5f, MEGLER_GFX_PATH_CLOSE };
+    pic p, s;
+    int mode, k, how, x, y, wrong = 0, worst = 0;
+    say("  the nineteen modes where pixels are covered in part, and by a layer as it is, six ways each on three pairs of colours");
+    pic_make(&p, H, 16, 16);
+    pic_make(&s, H, 2, 2);
+    for (mode = 0; mode <= MEGLER_GFX_BLEND_MULTIPLY; mode++)
+        for (k = 0; k < 3; k++)
+            for (how = 0; how < 6; how++) {
+                const u32 src = pairs[k][0], dst = pairs[k][1], under = premultiplied(dst), made = mode == MEGLER_GFX_BLEND_DST ? under : table_pixel(mode, premultiplied(src), under);
+                megler_gfx_paint paint = paint_of(src);
+                float bounds[4] = { 3, 4, 12, 11 };
+                paint.blend = mode;
+                paint.flags |= MEGLER_GFX_ANTI_ALIAS;
+                color(&p, dst, MEGLER_GFX_BLEND_SRC);
+                if (how == 0) {
+                    rect(&p, r[0], r[1], r[2], r[3], &paint, NULL);
+                } else if (how == 1) {
+                    u32 two[2];
+                    void *sh;
+                    two[0] = two[1] = src | 0xFF000000u;
+                    sh = linear(H, 0, 0, 16, 0, two, ends, 2, MEGLER_GFX_TILE_CLAMP);
+                    rect(&p, r[0], r[1], r[2], r[3], &paint, sh);
+                    H->shader_free(H->user, sh);
+                } else if (how == 2) {
+                    s.px[0] = s.px[1] = s.px[2] = s.px[3] = premultiplied(src);
+                    wrote(&s);
+                    paint.color = 0xFF000000u;
+                    bitmap(&p, &s, 0, 0, 2, 2, r[0], r[1], r[2], r[3], &paint);
+                } else if (how < 5) {
+                    saved clip = save(&p);
+                    clip_path(&p, edge, (int)MG_COUNT(edge), MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+                    if (how == 3) {
+                        color(&p, src, mode);
+                    } else {
+                        saved layer = save_layer(&p, NULL, (int)(src >> 24), mode);
+                        color(&p, src | 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+                        restore(&p, layer);
+                    }
+                    restore(&p, clip);
+                } else {
+                    saved layer = save_layer(&p, bounds, 255, mode);
+                    color(&p, src, MEGLER_GFX_BLEND_SRC);
+                    restore(&p, layer);
+                }
+                settle(&p);
+                for (y = 0; y < 16; y++)
+                    for (x = 0; x < 16; x++) {
+                        const float *const at_ = how == 5 ? bounds : r;
+                        double w = (at_[2] < x + 1 ? at_[2] : x + 1) - (at_[0] > x ? at_[0] : x), h = (at_[3] < y + 1 ? at_[3] : y + 1) - (at_[1] > y ? at_[1] : y), c;
+                        u32 want = 0, got = at(&p, x, y);
+                        int d, b;
+                        c = w > 0 && h > 0 ? w * h : 0;
+                        for (b = 0; b < 32; b += 8) {
+                            const double was = under >> b & 255, now = made >> b & 255, sum = was + (premultiplied(src) >> b & 255) * c;
+                            /* (PLUS adds as much of the source as is covered, and the sum is cut at full: Skia's, too.) */
+                            want |= (u32)((mode == MEGLER_GFX_BLEND_PLUS ? sum > 255 ? 255 : sum : was + (now - was) * c) + 0.5) << b;
+                        }
+                        d = apart(got, want);
+                        /* (An edge's coverage is counted in some steps by each way of drawing: an eighth of a pixel at the most.) */
+                        if (d > (c > 0 && c < 1 ? 34 : 2)) {
+                            if (++wrong <= 6) say("    mode %d, way %d, %08x on %08x, at %d,%d (%.2f of it covered): %08x, it should be %08x", mode, how, src, dst, x, y, c, got, want);
+                        } else if ((c == 0 || c == 1) && d > worst) {
+                            worst = d;
+                        }
+                    }
+            }
+    CHECK(wrong == 0);
+    CHECK(worst <= 2);
+    pic_done(&s);
+    pic_done(&p);
+}
+
+/*
+ * A layer nothing has been drawn into yet: what only takes away leaves it so, what puts something there is seen; and such a layer, put on by a mode that takes away
+ * where a layer is nothing, takes all that is under it.
+ */
+static void check_empty_layers(void)
+{
+    static const int take[7] = { MEGLER_GFX_BLEND_CLEAR, MEGLER_GFX_BLEND_DST, MEGLER_GFX_BLEND_SRC_IN, MEGLER_GFX_BLEND_DST_IN, MEGLER_GFX_BLEND_DST_OUT, MEGLER_GFX_BLEND_SRC_ATOP,
+                                 MEGLER_GFX_BLEND_MODULATE };
+    const u32 ground = 0xFF406080u, ink = 0xFFF0A040u;
+    float bounds[4] = { 2, 2, 14, 14 };
+    pic p, s;
+    int i, how, wrong = 0;
+    say("  what only takes away, drawn into a layer that nothing is in yet");
+    pic_make(&p, H, 16, 16);
+    pic_make(&s, H, 2, 2);
+    s.px[0] = s.px[1] = s.px[2] = s.px[3] = ink;
+    wrote(&s);
+    for (i = 0; i < 7; i++)
+        for (how = 0; how < 8; how++) {
+            const int kind = how & 3;
+            const bool takes = how >= 4;
+            megler_gfx_paint paint = paint_of(ink), plain = paint_of(ink);
+            saved layer;
+            paint.blend = take[i];
+            color(&p, ground, MEGLER_GFX_BLEND_SRC);
+            layer = save_layer(&p, bounds, 255, takes ? MEGLER_GFX_BLEND_DST_IN : MEGLER_GFX_BLEND_SRC_OVER);
+            if (kind == 0) rect(&p, 1, 1, 15, 15, &paint, NULL);
+            else if (kind == 1) color(&p, ink, take[i]);
+            else if (kind == 2) bitmap(&p, &s, 0, 0, 2, 2, 3, 3, 9, 9, &paint);
+            else oval(&p, 3, 3, 13, 13, &paint, NULL);
+            rect(&p, 4, 4, 8, 8, &plain, NULL);
+            restore(&p, layer);
+            settle(&p);
+            /* In the second rectangle, elsewhere in the layer, and outside it. */
+            if (at(&p, 5, 5) != (takes ? ground : ink) || at(&p, 11, 6) != (takes ? 0 : ground) || at(&p, 0, 0) != ground) {
+                if (++wrong <= 6) say("    mode %d, way %d: %08x, %08x and %08x", take[i], how, at(&p, 5, 5), at(&p, 11, 6), at(&p, 0, 0));
+            }
+        }
+    CHECK(wrong == 0);
+    pic_done(&s);
+    pic_done(&p);
+}
+
 /* ---------------------------------------------------------------------- text */
 
 static const u16 k_latin[] = { 'H', 'a', 'm', 'b', 'u', 'r', 'g', 'e', 'f', 'o', 'n', 's', 't', 'i', 'v', ' ', '0', '1', '2', '3' };
@@ -2948,6 +3073,73 @@ static void check_layer_blur(pic *p)
     CHECK(channel(at(p, 201, 90), 8) <= 0x50 && channel(at(p, 341, 90), 8) >= 0x60);
 }
 
+/*
+ * A part of a blurred layer drawn again by itself, the clip cutting through the layer, is the whole's part: the blur carries in what lies
+ * beyond the clip (save_layer_blur, megler.h). It was blurred as if nothing lay there, and a screen drawn again in part showed where the part
+ * ended. Under a rectangle and under a shape, the layer straight and turned, its edge transparent and carried on.
+ */
+static void blur_part_drawn(pic *p, const float *part, bool shape, bool turned, bool clamp)
+{
+    static const float bounds[4] = { 30, 20, 130, 110 };
+    saved a, l;
+    color(p, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+    a = save(p);
+    if (part && shape) {
+        const float v[] = { MEGLER_GFX_PATH_MOVE, part[0], part[1], MEGLER_GFX_PATH_LINE, part[2], part[1], MEGLER_GFX_PATH_LINE, (part[0] + part[2]) / 2, part[3], MEGLER_GFX_PATH_CLOSE };
+        clip_path(p, v, MG_COUNT(v), MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+    } else if (part) {
+        clip_rect(p, part[0], part[1], part[2], part[3], MEGLER_GFX_CLIP_INTERSECT);
+    }
+    if (turned) {
+        translate(p, 80, 65);
+        rotate(p, 20);
+        translate(p, -80, -65);
+    }
+    l = save_layer_blur(p, bounds, 9, clamp);
+    fill(p, 40, 30, 80, 100, 0xFFE02020u);
+    fill(p, 80, 30, 120, 100, 0xFF2040E0u);
+    fill(p, 60, 50, 100, 70, 0x8020C040u);
+    restore(p, l);
+    restore(p, a);
+    settle(p);
+}
+
+static void check_blur_parts(void)
+{
+    static const float parts[][4] = { { 0, 0, 75, 140 }, { 62, 40, 100, 90 }, { 104, 0, 160, 140 }, { 44, 52, 47, 60 }, { 0, 96, 160, 140 } };
+    pic whole, part;
+    int k, i, x, y;
+    if (!H->save_layer_blur) return;
+    for (k = 0; k < 8; k++) {
+        const bool shape = (k & 1) != 0, turned = (k & 2) != 0, clamp = (k & 4) != 0;
+        pic_make(&whole, H, 160, 140);
+        blur_part_drawn(&whole, NULL, false, turned, clamp);
+        for (i = 0; i < (int)MG_COUNT(parts); i++) {
+            const float *r = parts[i];
+            int worst = 0, wx = 0, wy = 0;
+            pic_make(&part, H, 160, 140);
+            blur_part_drawn(&part, r, shape, turned, clamp);
+            for (y = (int)r[1]; y < (int)r[3]; y++)
+                for (x = (int)r[0]; x < (int)r[2]; x++) {
+                    /* (Of the shape, a triangle standing on its point, what is well inside it.) */
+                    const float reach = (r[2] - r[0]) / 2 * (r[3] - 2 - (float)y) / (r[3] - r[1]);
+                    int d;
+                    if (shape && !(fabs((double)x + 0.5 - (r[0] + r[2]) / 2) < reach - 2)) continue;
+                    d = apart(at(&whole, x, y), at(&part, x, y));
+                    if (d > worst) {
+                        worst = d;
+                        wx = x;
+                        wy = y;
+                    }
+                }
+            if (worst > 3) say("  a part %g,%g-%g,%g of a blurred layer%s%s%s: %d off at %d,%d", r[0], r[1], r[2], r[3], shape ? " under a shape" : "", turned ? ", turned" : "", clamp ? ", its edge carried on" : "", worst, wx, wy);
+            CHECK(worst <= 3);
+            pic_done(&part);
+        }
+        pic_done(&whole);
+    }
+}
+
 static void check_shadows(pic *p)
 {
     /* Under the cards the ground is darker than beside them, and darker close to the card than further down. */
@@ -3782,6 +3974,8 @@ int mg_gfx_scenes_run(const mg_gfx_scenes_config *config, mg_test_sink sink, voi
     check_memory();
     check_blend_table();
     check_replacing_rects();
+    check_modes_in_part();
+    check_empty_layers();
 
     say("  scenes of the host's alone, with pixels checked where the answer is known:");
     alone("12-strokes", scene_strokes, check_strokes, 480, 360);
@@ -3804,6 +3998,7 @@ int mg_gfx_scenes_run(const mg_gfx_scenes_config *config, mg_test_sink sink, voi
     check_image_parts();
     alone("24-shadows-filters", scene_shadows_filters, check_shadows, 480, 360);
     alone("25-layer-blur", scene_layer_blur, check_layer_blur, 480, 240);
+    check_blur_parts();
     alone("26-clips-round", scene_clips_round, check_clips_round, 480, 240);
     alone("28-matrix-filters", scene_matrices_filters, check_matrices_filters, MATRICES * MATRIX_CELL, MATRIX_ROWS * MATRIX_CELL);
     alone("29-matrix-photos", scene_matrix_photos, NULL, 480, 340);

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A family another app is to give, which there is not here: the usual font. -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android" android:fontProviderAuthority="nobody.fonts" android:fontProviderPackage="nobody"
+    android:fontProviderQuery="Open Sans" android:fontProviderCerts="@array/no_certificates" />

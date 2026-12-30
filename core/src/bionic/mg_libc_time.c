@@ -9,8 +9,7 @@ typedef struct g_tm {
     const char *tm_zone;
 } g_tm;
 
-static const char g_utc_name[] = "UTC";
-static char g_local_name[16] = "LOC";
+static const char g_utc_name[] = "GMT";
 
 /* ------------------------------------------------------------- the clocks */
 
@@ -198,10 +197,16 @@ static long g_times(g_tms *t)
 static bool leap(int y) { return (y % 4 == 0 && y % 100 != 0) || y % 400 == 0; }
 static const int g_mdays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
 
-static void civil(i64 t, g_tm *tm)
+/* False for a time whose year a struct tm has no room for (EOVERFLOW): gmtime and localtime give nothing for it. */
+static bool civil(i64 t, g_tm *tm)
 {
     i64 days = t / 86400, rem = t % 86400;
-    int y = 1970, m;
+    const i64 y = mg_year_of(t);
+    int m;
+    if (y - 1900 != (int)(y - 1900)) {
+        mg_set_errno(75);
+        return false;
+    }
     if (rem < 0) {
         rem += 86400;
         days--;
@@ -210,145 +215,98 @@ static void civil(i64 t, g_tm *tm)
     tm->tm_min = (int)(rem % 3600 / 60);
     tm->tm_sec = (int)(rem % 60);
     tm->tm_wday = (int)((days % 7 + 11) % 7);       /* 1 January 1970 was a Thursday */
-    while (days < 0) {
-        y--;
-        days += leap(y) ? 366 : 365;
-    }
-    for (;;) {
-        int len = leap(y) ? 366 : 365;
-        if (days < len) break;
-        days -= len;
-        y++;
-    }
-    tm->tm_year = y - 1900;
+    days -= mg_days_to_year(y);
+    tm->tm_year = (int)(y - 1900);
     tm->tm_yday = (int)days;
     for (m = 0; m < 12; m++) {
-        int len = g_mdays[m] + (m == 1 && leap(y) ? 1 : 0);
+        int len = g_mdays[m] + (m == 1 && leap((int)y) ? 1 : 0);
         if (days < len) break;
         days -= len;
     }
     tm->tm_mon = m;
     tm->tm_mday = (int)days + 1;
+    return true;
 }
 
 /* Seconds since the epoch of a broken-down UTC time, normalising out-of-range fields as mktime must. */
-static i64 from_civil(g_tm *tm)
+static i64 from_civil(const g_tm *tm)
 {
-    i64 y = (i64)tm->tm_year + 1900 + tm->tm_mon / 12, days = 0;
+    i64 y = (i64)tm->tm_year + 1900 + tm->tm_mon / 12, days;
     int m = tm->tm_mon % 12, i;
-    i64 k;
     if (m < 0) {
         m += 12;
         y--;
     }
-    for (k = 1970; k < y; k++) days += leap((int)k) ? 366 : 365;
-    for (k = y; k < 1970; k++) days -= leap((int)k) ? 366 : 365;
+    days = mg_days_to_year(y);
     for (i = 0; i < m; i++) days += g_mdays[i] + (i == 1 && leap((int)y) ? 1 : 0);
-    days += tm->tm_mday - 1;
+    days += (i64)tm->tm_mday - 1;
     return days * 86400 + (i64)tm->tm_hour * 3600 + (i64)tm->tm_min * 60 + tm->tm_sec;
 }
 
-static g_tm *g_gmtime_r(const gtime *t, g_tm *tm)
+static g_tm *utc_tm(i64 t, g_tm *tm)
 {
-    civil(*t, tm);
+    if (!civil(t, tm)) return NULL;
     tm->tm_isdst = 0;
     tm->tm_gmtoff = 0;
     tm->tm_zone = g_utc_name;
     return tm;
 }
 
-static g_tm *g_localtime_r(const gtime *t, g_tm *tm)
+static g_tm *local_tm(i64 t, g_tm *tm, bool again)
 {
-    bool dst = false;
-    i32 off = mg_time_utc_offset(*t, &dst);
-    civil((i64)*t + off, tm);
+    bool dst;
+    const char *name;
+    const i32 off = mg_tz_at(t, again, &dst, &name);
+    if (!civil(t + off, tm)) return NULL;
     tm->tm_isdst = dst ? 1 : 0;
     tm->tm_gmtoff = off;
-    tm->tm_zone = g_local_name;
+    tm->tm_zone = name;
     return tm;
 }
+
+static g_tm *g_gmtime_r(const gtime *t, g_tm *tm) { return utc_tm(*t, tm); }
+static g_tm *g_localtime_r(const gtime *t, g_tm *tm) { return local_tm(*t, tm, false); }
 
 static g_tm *g_gmtime(const gtime *t)
 {
     static MG_THREAD_LOCAL g_tm tm;
-    return g_gmtime_r(t, &tm);
+    return utc_tm(*t, &tm);
 }
 
 static g_tm *g_localtime(const gtime *t)
 {
     static MG_THREAD_LOCAL g_tm tm;
-    return g_localtime_r(t, &tm);
-}
-
-static gtime g_timegm(g_tm *tm)
-{
-    i64 t = from_civil(tm);
-    civil(t, tm);
-    tm->tm_isdst = 0;
-    return (gtime)t;
-}
-
-static gtime g_mktime(g_tm *tm)
-{
-    /* Local time to UTC: the offset at the moment itself, found in two steps (it differs across a DST change). */
-    i64 local = from_civil(tm), t;
-    bool dst = false;
-    i32 off = mg_time_utc_offset(local, &dst);
-    t = local - off;
-    off = mg_time_utc_offset(t, &dst);
-    t = local - off;
-    civil(t + off, tm);
-    tm->tm_isdst = dst ? 1 : 0;
-    tm->tm_gmtoff = off;
-    tm->tm_zone = g_local_name;
-    return (gtime)t;
-}
-
-/*
- * bionic's time64.h, which 32-bit code calls for times past 2038 (Chromium's base::Time does): the same with a 64-bit time.
- */
-static g_tm *g_gmtime64_r(const i64 *t, g_tm *tm)
-{
-    civil(*t, tm);
-    tm->tm_isdst = 0;
-    tm->tm_gmtoff = 0;
-    tm->tm_zone = g_utc_name;
-    return tm;
-}
-
-static g_tm *g_localtime64_r(const i64 *t, g_tm *tm)
-{
-    bool dst = false;
-    i32 off = mg_time_utc_offset(*t, &dst);
-    civil(*t + off, tm);
-    tm->tm_isdst = dst ? 1 : 0;
-    tm->tm_gmtoff = off;
-    tm->tm_zone = g_local_name;
-    return tm;
+    return local_tm(*t, &tm, true);
 }
 
 static i64 g_timegm64(g_tm *tm)
 {
-    i64 t = from_civil(tm);
-    civil(t, tm);
-    tm->tm_isdst = 0;
-    return t;
+    const i64 t = from_civil(tm);
+    return utc_tm(t, tm) ? t : -1;
 }
+static gtime g_timegm(g_tm *tm) { return (gtime)g_timegm64(tm); }
 
-static i64 g_mktime64(g_tm *tm)
+/*
+ * Local time to an instant (mg_tz_from_local). Seconds that are none of a minute's are put on the instant, not on the
+ * clock's time, as bionic does: tm_sec += 7200 is two hours later even over a change of the clocks.
+ */
+static i64 local_to_utc(g_tm *tm, int word)
 {
-    i64 local = from_civil(tm), t;
-    bool dst = false;
-    i32 off = mg_time_utc_offset(local, &dst);
-    t = local - off;
-    off = mg_time_utc_offset(t, &dst);
-    t = local - off;
-    civil(t + off, tm);
-    tm->tm_isdst = dst ? 1 : 0;
-    tm->tm_gmtoff = off;
-    tm->tm_zone = g_local_name;
+    g_tm at = *tm;
+    const int more = at.tm_sec >= 0 && at.tm_sec < 60 ? 0 : at.tm_sec;
+    i64 t;
+    if (more) at.tm_sec = 0;
+    if (!mg_tz_from_local(from_civil(&at), tm->tm_isdst > 1 ? 1 : tm->tm_isdst, tm->tm_gmtoff, word, &t)) return -1;
+    t += more;
+    if ((word == 4 && t != (i32)t) || !local_tm(t, tm, false)) return -1;
     return t;
 }
+static gtime g_mktime(g_tm *tm) { return (gtime)local_to_utc(tm, (int)sizeof(gtime)); }
+
+/* bionic's time64.h, which 32-bit code calls for times past 2038 (Chromium's base::Time does): the same with a 64-bit time. */
+static g_tm *g_gmtime64_r(const i64 *t, g_tm *tm) { return utc_tm(*t, tm); }
+static g_tm *g_localtime64_r(const i64 *t, g_tm *tm) { return local_tm(*t, tm, false); }
+static i64 g_mktime64(g_tm *tm) { return local_to_utc(tm, 8); }
 
 /*
  * And the rest of time64.h, with a buffer of their own as localtime's and ctime's: GameMaker's libyoyo.so (Hotline Miami,
@@ -371,73 +329,152 @@ static gdouble g_difftime(gtime a, gtime b) { return mg_gdb((double)a - (double)
 static const char *const g_wd[] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
 static const char *const g_mn[] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
 
+/* What strftime has written: `n` of `cap` characters, or more than there is room for. */
+typedef struct { char *out; size_t cap, n; } sf_out;
+
+/* A text; upper case for '^', the case of each letter turned for '#', and lower case for 'P'. */
+static void sf_text(sf_out *o, const char *s, char how)
+{
+    for (; *s; s++) {
+        char c = *s;
+        const bool up = c >= 'A' && c <= 'Z', low = c >= 'a' && c <= 'z';
+        if ((low && (how == '^' || how == '#')) || (up && (how == '#' || how == 'P'))) c = (char)(c ^ 0x20);
+        if (o->n < o->cap) o->out[o->n] = c;
+        o->n++;
+    }
+}
+/* A number of so many places, filled up with `fill`; '_' has them filled with spaces, '0' with zeros and '-' not at all. */
+static void sf_num(sf_out *o, int v, int places, char fill, char how)
+{
+    char t[24];
+    if (how == '_') fill = ' ';
+    else if (how == '0') fill = '0';
+    if (how == '-') snprintf(t, sizeof(t), "%d", v);
+    else snprintf(t, sizeof(t), fill == '0' ? "%0*d" : "%*d", places, v);
+    sf_text(o, t, 0);
+}
+/* A year's century, its two digits, or both: the parts of one before the year 0 negative together. */
+static void sf_year(sf_out *o, i64 year, bool century, bool two, char how)
+{
+    int lead = (int)(year / 100), trail = (int)(year % 100);
+    if (century) {
+        if (!lead && trail < 0) sf_text(o, "-0", how);
+        else sf_num(o, lead, 2, '0', how);
+    }
+    if (two) sf_num(o, trail < 0 ? -trail : trail, 2, '0', how);
+}
+/* The week of the year by ISO 8601, and the year it is of. */
+static int iso_week(const g_tm *tm, i64 *year)
+{
+    i64 y = (i64)tm->tm_year + 1900;
+    int day = tm->tm_yday, wday = (tm->tm_wday + 6) % 7, week = (day - wday + 10) / 7;
+    if (week < 1) {
+        y--;
+        day += leap((int)y) ? 366 : 365;
+        week = (day - wday + 10) / 7;
+    } else if (week == 53 && day - wday + 3 >= (leap((int)y) ? 366 : 365)) {
+        week = 1;
+        y++;
+    }
+    *year = y;
+    return week;
+}
+
+static void sf(sf_out *o, const char *fmt, const g_tm *tm)
+{
+    const char *const wday = tm->tm_wday >= 0 && tm->tm_wday < 7 ? g_wd[tm->tm_wday] : "?", *const mon = tm->tm_mon >= 0 && tm->tm_mon < 12 ? g_mn[tm->tm_mon] : "?";
+    const int hour12 = tm->tm_hour % 12 ? tm->tm_hour % 12 : 12;
+    const i64 year = (i64)tm->tm_year + 1900;
+    char t[32];
+    i64 y;
+    int week;
+    for (; *fmt; fmt++) {
+        char how = 0;
+        if (*fmt != '%') {
+            t[0] = *fmt;
+            t[1] = 0;
+            sf_text(o, t, 0);
+            continue;
+        }
+        while (fmt[1] && strchr("EO_-0^#", fmt[1])) {
+            fmt++;
+            if (*fmt != 'E' && *fmt != 'O') how = *fmt;
+        }
+        switch (*++fmt) {
+        case 0: return;
+        case 'A': sf_text(o, wday, how); break;
+        case 'a': snprintf(t, sizeof(t), "%.3s", wday); sf_text(o, t, how); break;
+        case 'B': sf_text(o, mon, how); break;
+        case 'b': case 'h': snprintf(t, sizeof(t), "%.3s", mon); sf_text(o, t, how); break;
+        case 'C': sf_year(o, year, true, false, how); break;
+        case 'c': sf(o, "%a %b %e %H:%M:%S %Y", tm); break;
+        case 'D': case 'x': sf(o, "%m/%d/%y", tm); break;
+        case 'd': sf_num(o, tm->tm_mday, 2, '0', how); break;
+        case 'e': sf_num(o, tm->tm_mday, 2, ' ', how); break;
+        case 'F': sf(o, "%Y-%m-%d", tm); break;
+        case 'H': sf_num(o, tm->tm_hour, 2, '0', how); break;
+        case 'I': sf_num(o, hour12, 2, '0', how); break;
+        case 'j': sf_num(o, tm->tm_yday + 1, 3, '0', how); break;
+        case 'k': sf_num(o, tm->tm_hour, 2, ' ', how); break;
+        case 'l': sf_num(o, hour12, 2, ' ', how); break;
+        case 'M': sf_num(o, tm->tm_min, 2, '0', how); break;
+        case 'm': sf_num(o, tm->tm_mon + 1, 2, '0', how); break;
+        case 'n': sf_text(o, "\n", 0); break;
+        case 'p': sf_text(o, tm->tm_hour >= 12 ? "PM" : "AM", how); break;
+        case 'P': sf_text(o, tm->tm_hour >= 12 ? "PM" : "AM", 'P'); break;
+        case 'R': sf(o, "%H:%M", tm); break;
+        case 'r': sf(o, "%I:%M:%S %p", tm); break;
+        case 'S': sf_num(o, tm->tm_sec, 2, '0', how); break;
+        case 's': {
+            /* (The instant these fields are as a local time, whatever offset they were made with.) */
+            g_tm copy = *tm;
+            snprintf(t, sizeof(t), "%lld", (long long)g_mktime(&copy));
+            sf_text(o, t, how);
+            break;
+        }
+        case 'T': case 'X': sf(o, "%H:%M:%S", tm); break;
+        case 't': sf_text(o, "\t", 0); break;
+        case 'U': sf_num(o, (tm->tm_yday + 7 - tm->tm_wday) / 7, 2, '0', how); break;
+        case 'u': sf_num(o, tm->tm_wday ? tm->tm_wday : 7, 1, '0', '-'); break;
+        case 'V': sf_num(o, iso_week(tm, &y), 2, '0', how); break;
+        case 'v': sf(o, "%e-%b-%Y", tm); break;
+        case 'W': week = (tm->tm_yday + 7 - (tm->tm_wday ? tm->tm_wday - 1 : 6)) / 7; sf_num(o, week, 2, '0', how); break;
+        case 'w': sf_num(o, tm->tm_wday, 1, '0', '-'); break;
+        case 'G': iso_week(tm, &y); sf_year(o, y, true, true, how); break;
+        case 'g': iso_week(tm, &y); sf_year(o, y, false, true, how); break;
+        case 'Y': sf_year(o, year, true, true, how); break;
+        case 'y': sf_year(o, year, false, true, how); break;
+        case 'Z': sf_text(o, tm->tm_zone ? tm->tm_zone : "", how); break;
+        case 'z': {
+            int off = (int)(tm->tm_gmtoff / 60);
+            if (tm->tm_isdst < 0) break;
+            sf_text(o, off < 0 ? "-" : "+", how);
+            if (off < 0) off = -off;
+            sf_num(o, off / 60 * 100 + off % 60, 4, '0', how);
+            break;
+        }
+        case '+': sf(o, "%a %b %e %H:%M:%S %Z %Y", tm); break;
+        default:
+            /* ('%' among them; what is no conversion is its letter.) */
+            t[0] = *fmt;
+            t[1] = 0;
+            sf_text(o, t, 0);
+            break;
+        }
+    }
+}
+
+/*
+ * strftime, as Android's (tzcode's): GNU's flags among its conversions. It lacked nine of them -- %k %l %P %U %W %V %G %g %v,
+ * and %+ --, which came out as they stood in the format, and "%-d" had its zero.
+ */
 static size_t g_strftime(char *out, size_t cap, const char *fmt, const g_tm *tm)
 {
-    size_t n = 0;
-    char tmp[64];
-    if (!cap) return 0;
-    for (; *fmt; fmt++) {
-        const char *piece = tmp;
-        size_t len;
-        if (*fmt != '%') {
-            tmp[0] = *fmt;
-            tmp[1] = 0;
-        } else {
-            fmt++;
-            if (*fmt == 'E' || *fmt == 'O' || *fmt == '-' || *fmt == '_' || *fmt == '0') fmt++;
-            switch (*fmt) {
-            case 'Y': snprintf(tmp, sizeof(tmp), "%d", tm->tm_year + 1900); break;
-            case 'C': snprintf(tmp, sizeof(tmp), "%02d", (tm->tm_year + 1900) / 100); break;
-            case 'y': snprintf(tmp, sizeof(tmp), "%02d", (tm->tm_year + 1900) % 100); break;
-            case 'm': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mon + 1); break;
-            case 'd': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_mday); break;
-            case 'e': snprintf(tmp, sizeof(tmp), "%2d", tm->tm_mday); break;
-            case 'H': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_hour); break;
-            case 'I': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_hour % 12 ? tm->tm_hour % 12 : 12); break;
-            case 'M': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_min); break;
-            case 'S': snprintf(tmp, sizeof(tmp), "%02d", tm->tm_sec); break;
-            case 'j': snprintf(tmp, sizeof(tmp), "%03d", tm->tm_yday + 1); break;
-            case 'p': piece = tm->tm_hour < 12 ? "AM" : "PM"; break;
-            case 'a': snprintf(tmp, sizeof(tmp), "%.3s", g_wd[(unsigned)tm->tm_wday % 7]); break;
-            case 'A': piece = g_wd[(unsigned)tm->tm_wday % 7]; break;
-            case 'b': case 'h': snprintf(tmp, sizeof(tmp), "%.3s", g_mn[(unsigned)tm->tm_mon % 12]); break;
-            case 'B': piece = g_mn[(unsigned)tm->tm_mon % 12]; break;
-            case 'u': snprintf(tmp, sizeof(tmp), "%d", tm->tm_wday ? tm->tm_wday : 7); break;
-            case 'w': snprintf(tmp, sizeof(tmp), "%d", tm->tm_wday); break;
-            case 'Z': piece = tm->tm_zone ? tm->tm_zone : ""; break;
-            case 'z': {
-                int off = (int)tm->tm_gmtoff;
-                snprintf(tmp, sizeof(tmp), "%c%02d%02d", off < 0 ? '-' : '+', abs(off) / 3600, abs(off) % 3600 / 60);
-                break;
-            }
-            case 'F': snprintf(tmp, sizeof(tmp), "%d-%02d-%02d", tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday); break;
-            case 'D': case 'x': snprintf(tmp, sizeof(tmp), "%02d/%02d/%02d", tm->tm_mon + 1, tm->tm_mday, (tm->tm_year + 1900) % 100); break;
-            case 'T': case 'X': snprintf(tmp, sizeof(tmp), "%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec); break;
-            case 'R': snprintf(tmp, sizeof(tmp), "%02d:%02d", tm->tm_hour, tm->tm_min); break;
-            case 'r': snprintf(tmp, sizeof(tmp), "%02d:%02d:%02d %s", tm->tm_hour % 12 ? tm->tm_hour % 12 : 12, tm->tm_min, tm->tm_sec, tm->tm_hour < 12 ? "AM" : "PM"); break;
-            case 'c':
-                snprintf(tmp, sizeof(tmp), "%.3s %.3s %2d %02d:%02d:%02d %d", g_wd[(unsigned)tm->tm_wday % 7], g_mn[(unsigned)tm->tm_mon % 12],
-                         tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec, tm->tm_year + 1900);
-                break;
-            case 's': {
-                g_tm copy = *tm;
-                snprintf(tmp, sizeof(tmp), "%lld", (long long)(from_civil(&copy) - tm->tm_gmtoff));
-                break;
-            }
-            case 'n': piece = "\n"; break;
-            case 't': piece = "\t"; break;
-            case '%': piece = "%"; break;
-            case 0: fmt--; piece = ""; break;
-            default: tmp[0] = '%'; tmp[1] = *fmt; tmp[2] = 0; break;
-            }
-        }
-        len = strlen(piece);
-        if (n + len >= cap) return 0;
-        memcpy(out + n, piece, len);
-        n += len;
-    }
-    out[n] = 0;
-    return n;
+    sf_out o = { out, cap, 0 };
+    sf(&o, fmt, tm);
+    if (o.n >= cap) return 0;
+    out[o.n] = 0;
+    return o.n;
 }
 
 static size_t g_strftime_l(char *out, size_t cap, const char *fmt, const g_tm *tm, void *loc) { (void)loc; return g_strftime(out, cap, fmt, tm); }
@@ -585,7 +622,7 @@ static const char *sp_parse(const char *s, const char *fmt, g_tm *tm, sp_seen *s
             if (*s < '0' || *s > '9') return NULL;
             while (*s >= '0' && *s <= '9') t = t * 10 + (*s++ - '0');
             moment = (gtime)(neg ? -t : t);
-            g_localtime_r(&moment, tm);
+            local_tm(moment, tm, false);
             memset(seen, 0, sizeof(*seen));
             break;
         }
@@ -621,7 +658,7 @@ static const char *sp_parse(const char *s, const char *fmt, g_tm *tm, sp_seen *s
             if ((k == 3 && (!strncmp(s, "GMT", 3) || !strncmp(s, "UTC", 3))) || (k == 2 && !strncmp(s, "UT", 2)) || (k == 1 && *s == 'Z')) {
                 tm->tm_isdst = 0;
                 tm->tm_gmtoff = 0;
-                tm->tm_zone = g_utc_name;
+                tm->tm_zone = "UTC";
             }
             s += k;
             break;
@@ -634,7 +671,7 @@ static const char *sp_parse(const char *s, const char *fmt, g_tm *tm, sp_seen *s
                 s++;
                 tm->tm_isdst = 0;
                 tm->tm_gmtoff = 0;
-                tm->tm_zone = g_utc_name;
+                tm->tm_zone = "UTC";
                 break;
             }
             if (*s != '+' && *s != '-') return NULL;
@@ -726,36 +763,23 @@ static char *g_asctime(const g_tm *tm)
 static char *g_ctime_r(const gtime *t, char *buf)
 {
     g_tm tm;
-    return g_asctime_r(g_localtime_r(t, &tm), buf);
+    return local_tm(*t, &tm, false) ? g_asctime_r(&tm, buf) : NULL;
 }
 static char *g_ctime(const gtime *t)
 {
     static MG_THREAD_LOCAL char buf[32];
-    return g_ctime_r(t, buf);
+    g_tm tm;
+    return local_tm(*t, &tm, true) ? g_asctime_r(&tm, buf) : NULL;
 }
 static char *g_ctime64_r(const i64 *t, char *buf)
 {
     g_tm tm;
-    return g_asctime_r(g_localtime64_r(t, &tm), buf);
+    return local_tm(*t, &tm, false) ? g_asctime_r(&tm, buf) : NULL;
 }
 static char *g_ctime64(const i64 *t)
 {
     static MG_THREAD_LOCAL char buf[32];
     return g_ctime64_r(t, buf);
-}
-
-static glong g_timezone;
-static int g_daylight;
-static char *g_tzname[2];
-
-static void g_tzset(void)
-{
-    bool dst = false;
-    i32 off = mg_time_utc_offset((i64)(mg_time_realtime_ns() / 1000000000ull), &dst);
-    g_timezone = -off;
-    g_daylight = dst ? 1 : 0;
-    snprintf(g_local_name, sizeof(g_local_name), "GMT%c%d", off < 0 ? '-' : '+', abs(off) / 3600);
-    g_tzname[0] = g_tzname[1] = g_local_name;
 }
 
 static int g_settimeofday(const void *tv, const void *tz)
@@ -768,7 +792,6 @@ static int g_settimeofday(const void *tv, const void *tz)
 void mg_time_init(void)
 {
     g_process_start = mg_time_monotonic_ns();
-    g_tzset();
 }
 
 u64 mg_time_process_start_ns(void) { return g_process_start; }
@@ -784,7 +807,7 @@ const mg_sym mg_tab_time[] = {
     MG_WRAP("asctime64", g_asctime), MG_WRAP("asctime64_r", g_asctime_r), MG_WRAP("ctime64", g_ctime64), MG_WRAP("ctime64_r", g_ctime64_r),
     MG_WRAP("strftime", g_strftime), MG_WRAP("strftime_l", g_strftime_l), MG_WRAP("strptime", g_strptime), MG_WRAP("strptime_l", g_strptime_l),
     MG_WRAP("asctime", g_asctime), MG_WRAP("asctime_r", g_asctime_r),
-    MG_WRAP("ctime", g_ctime), MG_WRAP("ctime_r", g_ctime_r), MG_WRAP("tzset", g_tzset), MG_WRAP("settimeofday", g_settimeofday),
-    MG_DATA("timezone", &g_timezone), MG_DATA("daylight", &g_daylight), MG_DATA("tzname", g_tzname),
+    MG_WRAP("ctime", g_ctime), MG_WRAP("ctime_r", g_ctime_r), MG_WRAP("tzset", mg_tz_set), MG_WRAP("settimeofday", g_settimeofday),
+    MG_DATA("timezone", &mg_tz_timezone), MG_DATA("daylight", &mg_tz_daylight), MG_DATA("tzname", mg_tz_names),
     MG_END
 };

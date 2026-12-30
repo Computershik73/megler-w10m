@@ -36,6 +36,9 @@ void mg_codec_windows_ten_bits(int prefer) { megler::app::CodecHost::shared().pr
 /// A decoder's call that does not return in time is given up on (CodecHost::checkCallLimit): 1 when it is.
 int mg_codec_windows_call_limit(void) { return megler::app::CodecHost::checkCallLimit() ? 1 : 0; }
 
+/// What a decoder's work throws ends neither its thread nor the app (CodecHost::checkThrown): 1 when it does not.
+int mg_codec_windows_thrown(void) { return megler::app::CodecHost::checkThrown() ? 1 : 0; }
+
 /// How much of a picture whose decoder said no size is shown, the app having configured a size (CodecHost::shownSize).
 void mg_codec_windows_shown_size(int asked_width, int asked_height, int width, int height, int* shown_width, int* shown_height) {
     megler::app::CodecHost::shownSize(asked_width, asked_height, width, height, shown_width, shown_height);

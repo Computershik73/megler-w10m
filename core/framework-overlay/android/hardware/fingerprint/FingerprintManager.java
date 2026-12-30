@@ -37,7 +37,7 @@ public class FingerprintManager implements android.hardware.biometrics.Biometric
         final android.os.Handler h = handler != null ? handler : new android.os.Handler(android.os.Looper.getMainLooper());
         if (cancel != null && cancel.isCanceled()) return;
         if (megler.Biometrics.available() != megler.Biometrics.READY) {
-            h.post(() -> callback.onAuthenticationError(FINGERPRINT_ERROR_HW_UNAVAILABLE, "Windows Hello is not available"));
+            h.post(() -> callback.onAuthenticationError(FINGERPRINT_ERROR_HW_UNAVAILABLE, megler.Words.onWindows() ? "Windows Hello is not available" : "This device does not have a fingerprint sensor"));
             return;
         }
         megler.Biometrics.verify(megler.Biometrics.message(null, null, null), cancel, result -> {

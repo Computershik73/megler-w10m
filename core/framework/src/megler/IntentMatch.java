@@ -53,6 +53,8 @@ public final class IntentMatch {
      */
     public static boolean matches(Manifest.Filter f, Intent i, String type, boolean defaultOnly) {
         String action = i.getAction();
+        /* (An intent that says nothing -- no action, no type, no data -- is nobody's, as Android's IntentResolver has it: it looks a filter up by one of them.) */
+        if (action == null && type == null && i.getScheme() == null) return false;
         if (action != null && !f.actions.contains(action)) return false;
         if (!matchData(f, type, i.getData())) return false;
         Set<String> categories = i.getCategories();
