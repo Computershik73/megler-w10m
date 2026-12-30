@@ -40,6 +40,7 @@
 #include "../dvm/mg_dvm.h"
 #include "../mg_core.h"
 #include "../ndk/mg_egl.h"
+#include "../run/mg_run.h"
 #include "mg_java.h"
 
 #include <stdio.h>
@@ -54,7 +55,8 @@ typedef struct {
     int needs;
     int sdk;                   /* Build.VERSION.SDK_INT, or 0 */
     const char *const *props;  /* "name=value" system properties, the Build fields among them; NULL-ended */
-    const char *const *swaps;  /* "old=new" string constants of its code (mg_dvm_string_swap_add); NULL-ended */
+    const char *const *swaps;  /* "old=new" string constants of its code (mg_dvm_string_swap_add), four at most; NULL-ended */
+    const char *const *swaps_unmetered; /* those in their place where what the network brings is not paid for by the amount; NULL: the same */
     bool no_h265;              /* and MediaCodecList names no decoder of H.265 */
     const char *gives;         /* what it is told, for the log */
     const char *because;       /* why, for the log */
@@ -84,8 +86,7 @@ static const char *const k_tiktok_lite_props[] = {
  * decodes H.265 itself from the first video on: 25 to 30 frames a second there, of 576x1024.
  *
  * The other two are settings its server gives it (its experiments, which change from day to day), the names of which its code asks for: "force_first_video_soft_decode", 1 on that
- * Leap since the evening of 2026-12-30, and beside the settings of its live streams "cold_start_force_soft_decode_num", 4 there: the first video after a start, and the first streams, not to
- * go to the phone's decoder. A forced video is played from its H.264 file by the FFmpeg the app brings (built for size, two to four threads): both of the Leap's cores, and 3 to 9 frames a
+ * Leap since the evening of 2026-12-30, and "cold_start_force_soft_decode_num", 4 there: the first video after a start, and the first four, not to go to the phone's decoder. A forced video is played from its H.264 file by the FFmpeg the app brings (built for size, two to four threads): both of the Leap's cores, and 3 to 9 frames a
  * second for as long as that video is looked at, five starts of five. Under names nobody set, both are what the app's code has by default, not forced: 18 to 30 a second in the first video of
  * two starts of three, 29 in the video after it, at the same 42 degrees.
  */
@@ -96,17 +97,33 @@ static const char *const k_tiktok_lite_swaps[] = {
     NULL
 };
 
+/*
+ * And H.264 alone, for the phone's decoder. The server's answer (JSON) has of each video a file of H.264, "play_addr", and beside it "play_addr_bytevc1", one of H.265, and "bit_rate", the
+ * sizes to choose from, most of them H.265 or all; the app takes H.265 wherever it is told of some (no setting of its keeps it from that). Not told of the two -- it finds a field by its
+ * name -- it has H.264 left, and the phone's decoder plays it.
+ *
+ * The files of H.264 are larger: of seventeen videos' 1.6 times the largest one of H.265 as high, 3.9 times the smallest (the medians; 1.2 million bits a second on average). So not where that
+ * costs money: over a phone's own network its videos come as they did.
+ * The header of the small app has no place among the four; that app finds the two fields by the same names.
+ */
+static const char *const k_tiktok_lite_swaps_unmetered[] = {
+    "play_addr_bytevc1=play_addr_bytevcx",
+    "bit_rate=bit_ratx",
+    "force_first_video_soft_decode=force_first_video_soft_decodx",
+    "cold_start_force_soft_decode_num=cold_start_force_soft_decode_nux",
+    NULL
+};
+
 static const compat_profile k_profiles[] = {
-    { "com.zhiliaoapp.musically.go", "TikTok Lite", NEEDS_NO_GPU_H265, 31, k_tiktok_lite_props, k_tiktok_lite_swaps, true,
-      "of a Redmi Note 7S (xiaomi lavender) on API 31, its request header x-tt-lite-enable-h265 under another name, "
-      "its server's settings that force its first videos into software as well, no decoder of H.265 in MediaCodecList",
-      "this phone decodes no H.265 on its graphics processor: its videos come as H.264 where its server lets them, which Megler's MediaCodec "
-      "decodes there, and those of H.265 are its own decoder's" },
+    { "com.zhiliaoapp.musically.go", "TikTok Lite", NEEDS_NO_GPU_H265, 31, k_tiktok_lite_props, k_tiktok_lite_swaps, k_tiktok_lite_swaps_unmetered, true,
+      "of a Redmi Note 7S (xiaomi lavender) on API 31, its server's settings that force its first videos into software under other names, "
+      "no decoder of H.265 in MediaCodecList",
+      "this phone decodes no H.265 on its graphics processor, and H.264 there" },
 };
 
 /* (Any app's: by what it is built with, not by its package.) */
 static const compat_profile k_flutter_9_x = {
-    NULL, "Flutter", 0, 28, NULL, NULL, false, "of API 28, Android 9 (Megler's runtime's own), where Flutter's engine draws with Skia",
+    NULL, "Flutter", 0, 28, NULL, NULL, NULL, false, "of API 28, Android 9 (Megler's runtime's own), where Flutter's engine draws with Skia",
     "ANGLE draws at Direct3D feature level 9_x here, whose shaders hold none of Impeller's gradients, blurs and filters"
 };
 
@@ -141,9 +158,18 @@ void mg_java_compat_decide(const char *package, bool flutter, int min_sdk)
     if (p->sdk && p->sdk < min_sdk)
         mg_info("compat: the app's minSdkVersion is %d: API %d is told to its Java alone, its native code what every app's is", min_sdk, p->sdk);
     if (p->swaps) {
+        const char *const *swaps = p->swaps;
         char why[160];
+        mg_network net;
+        mg_network_read(&net);
+        if (p->swaps_unmetered && !net.metered) {
+            swaps = p->swaps_unmetered;
+            mg_info("compat: its videos are to come as H.264 alone, larger files that the phone's own decoder plays: this network is not paid for by the amount");
+        } else if (p->swaps_unmetered) {
+            mg_info("compat: its videos come as its server sends them, of H.265 for the most part, which are smaller: this network is paid for by the amount");
+        }
         snprintf(why, sizeof(why), "%s's compatibility profile", p->name);
-        for (i = 0; p->swaps[i]; i++) mg_dvm_string_swap_add(p->swaps[i], why);
+        for (i = 0; swaps[i]; i++) mg_dvm_string_swap_add(swaps[i], why);
     }
 }
 

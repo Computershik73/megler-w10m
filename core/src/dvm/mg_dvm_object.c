@@ -833,7 +833,7 @@ void mg_dvm_interned_release(void)
 static struct {
     char from[96], to[96], why[128];
     volatile i32 said;
-} g_swaps[4];
+} g_swaps[8];  /* (Of these ART takes the first four: tools/android9-art/patch-art.py, MeglerStringSwapAdd.) */
 static volatile i32 g_nswaps;
 
 static bool swap_text_ok(const char *s, size_t n)
