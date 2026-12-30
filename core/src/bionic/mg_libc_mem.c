@@ -539,7 +539,6 @@ static MG_NOINLINE tcache *cache_warm(void)
 /* The calling thread's cache, or NULL: none while malloc-guard is on. */
 static tcache *thread_cache(void)
 {
-    tcache *tc;
     if (guarding()) return NULL;
     tc = t_cache;
     return tc ? tc : cache_warm();
@@ -1632,7 +1631,7 @@ typedef struct region {
      * all of them as "libart.so 242 MB (anonymous)" (Facebook, 0.1.0.950).
      */
     char *shm_name;
-    struct region *next;
+    struct region *next, **link;    /* the list, and whatever points at this one in it (region_link) */
 } region;
 
 /*
@@ -2423,12 +2422,69 @@ bool mg_mmap_has_ino(u32 ino)
     return r != NULL;
 }
 
-/* `r`, if it is still in the list with its `serial`: a region looked at under the lock before, which may have gone since. Under the lock. */
+/*
+ * The regions by their addresses: the list's, in the order of their bases, for whoever asks whose an address is: the fault handler, mprotect, madvise, munmap, each chunk of a write-back. They walked the list from its
+ * start with the mappings' lock held: 0.26 to 0.39 ms a question in TikTok Lite on a BlackBerry Leap where the answer lay far down or nowhere, 2,900 of them in half a minute for faults alone, and who else wanted
+ * the lock waited for up to 84 ms (0.1.0.84).
+ *
+ * Regions do not overlap, but for the mappings that share a view, which have all of it (view_again, cow_again): one base, one size. Of those the one mapped last is the answer, as it was: the list has the newest
+ * first, its `serial` the highest, and so have they their order here. Under the mappings' lock. The flag check-regions: each answer compared with the list's (mg_mmap_check_regions).
+ */
+static struct by_base { u8 *base; region *r; } *g_by_base;
+static u32 g_by_base_n, g_by_base_cap;
+static volatile i32 g_regions_checked, g_regions_wrong;
+
+/* How many of them begin below `p`, or `at` it too. */
+static u32 bases_below(const u8 *p, bool at)
+{
+    u32 lo = 0, hi = g_by_base_n;
+    while (lo < hi) {
+        const u32 mid = lo + (hi - lo) / 2;
+        if (g_by_base[mid].base < p || (at && g_by_base[mid].base == p)) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+/* Where `r` is among them, which has `base` there; g_by_base_n: nowhere. */
+static u32 by_base_at(const region *r, const u8 *base)
+{
+    u32 i;
+    for (i = bases_below(base, false); i < g_by_base_n && g_by_base[i].base == base; i++)
+        if (g_by_base[i].r == r) return i;
+    return g_by_base_n;
+}
+
+static void by_base_put(region *r)
+{
+    const u32 i = bases_below(r->base, false);
+    if (g_by_base_n == g_by_base_cap) {
+        g_by_base_cap = g_by_base_cap ? g_by_base_cap * 2 : 1024;
+        g_by_base = (struct by_base *)mg_realloc(g_by_base, sizeof(*g_by_base) * g_by_base_cap);
+    }
+    memmove(g_by_base + i + 1, g_by_base + i, sizeof(*g_by_base) * (g_by_base_n - i));
+    g_by_base[i].base = r->base;
+    g_by_base[i].r = r;
+    g_by_base_n++;
+}
+
+static void by_base_drop(const region *r)
+{
+    const u32 i = by_base_at(r, r->base);
+    if (i == g_by_base_n) {
+        mg_atomic_add(&g_regions_wrong, 1);
+        return;
+    }
+    g_by_base_n--;
+    memmove(g_by_base + i, g_by_base + i + 1, sizeof(*g_by_base) * (g_by_base_n - i));
+}
+
+/* `r`, if it is still in the list with its `serial`: a region looked at under the lock before, which may have gone since (nothing of it is read before it is found). Under the lock. */
 static region *region_still(const region *r, u32 serial)
 {
-    region *x;
-    for (x = g_regions; x; x = x->next)
-        if (x == r && x->serial == serial) return x;
+    u32 i;
+    for (i = 0; i < g_by_base_n; i++)
+        if (g_by_base[i].r == r) return g_by_base[i].r->serial == serial ? g_by_base[i].r : NULL;
     return NULL;
 }
 
@@ -2645,7 +2701,10 @@ static void region_link(region *r)
 /* A writable shared file mapping as it was when the list was made: one write-back's worth of mg_mem_write_back_all. */
 typedef struct write_back_item {
     region *r;
+    r->link = &g_regions;
+    if (r->next) r->next->link = &r->next;
     u32 serial;
+    by_base_put(r);
     size_t bytes;
     /* Its bytes as they were at one moment (items_still), a byte for each page (STILL_...), and its file_writes by then; NULL: none made. */
     u8 *still, *still_have;
@@ -3199,10 +3258,54 @@ static void write_back_start(void)
 
 static region *region_of(const void *p)
 {
-    region *r;
-    for (r = g_regions; r; r = r->next)
-        if ((const u8 *)p >= r->base && (const u8 *)p < r->base + r->size) return r;
-    return NULL;
+    const u8 *const at = (const u8 *)p;
+    u32 i = bases_below(at, true);
+    region *r = NULL;
+    if (i) {
+        u32 k = i - 1;
+        while (k && g_by_base[k - 1].base == g_by_base[i - 1].base) k--;
+        for (; k < i && !r; k++)
+            if (at < g_by_base[k].base + g_by_base[k].r->size) r = g_by_base[k].r;
+    }
+    if (g_regions_checked) {
+        const region *x;
+        for (x = g_regions; x && !(at >= x->base && at < x->base + x->size); x = x->next) {}
+        if (x != r && mg_atomic_add(&g_regions_wrong, 1) <= 10)
+            mg_err("mmap: whose %p is: by the addresses %p (%p, %u KB), by the list %p (%p, %u KB)", p, (const void *)r, r ? (void *)r->base : NULL, r ? (unsigned)(r->size >> 10) : 0u, (const void *)x,
+                   x ? (void *)x->base : NULL, x ? (unsigned)(x->size >> 10) : 0u);
+    }
+    return r;
+}
+
+/* The base of the first region that begins above `p` and below `end`; `end` where none does. Under the lock. */
+static u8 *region_above(const u8 *p, u8 *end)
+{
+    const u32 i = bases_below(p, true);
+    return i < g_by_base_n && g_by_base[i].base < end ? g_by_base[i].base : end;
+}
+
+/* (For the tests, and the flag check-regions.) `on`: from now on; how many answers were wrong so far. The list and the addresses are compared whole as well. */
+u32 mg_mmap_check_regions(bool on)
+{
+    const region *r;
+    u32 n = 0, i, wrong;
+    if (on) g_regions_checked = 1;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        n++;
+        if (by_base_at(r, r->base) == g_by_base_n || *r->link != r) mg_atomic_add(&g_regions_wrong, 1);
+    }
+    if (n != g_by_base_n) mg_atomic_add(&g_regions_wrong, 1);
+    for (i = 1; i < g_by_base_n; i++) {
+        const struct by_base *a = &g_by_base[i - 1], *b = &g_by_base[i];
+        if (a->base == b->base ? a->r->size != b->r->size || a->r->serial <= b->r->serial : a->base + a->r->size > b->base) {
+            if (mg_atomic_add(&g_regions_wrong, 1) <= 10)
+                mg_err("mmap: two mappings out of order or over each other: %p, %u KB, and %p, %u KB", (void *)a->base, (unsigned)(a->r->size >> 10), (void *)b->base, (unsigned)(b->r->size >> 10));
+        }
+    }
+    wrong = (u32)g_regions_wrong;
+    mg_lock_release(&g_region_lock);
+    return wrong;
 }
 
 /* Where [p, p + size) leaves the region `p` is in; NULL: nowhere, it lies in that one alone (or `p` in none). */
@@ -4527,7 +4630,10 @@ void mg_mmap_oat_views(u32 *count, u64 *bytes, u32 *made)
 
 static bool oat_on(void)
 {
-    if (g_oat_on < 0) g_oat_on = mg_flag("oat-copies") ? 0 : 1;
+    if (g_oat_on < 0) {
+        g_oat_on = mg_flag("oat-copies") ? 0 : 1;
+        if (mg_flag("check-regions")) mg_mmap_check_regions(true);
+    }
     return g_oat_on > 0;
 }
 
@@ -4622,11 +4728,17 @@ static void region_free(region *r)
 /* Region `r` out of the list and let go of, its addresses not the app's any more. Under the lock. */
 static void region_drop(region *r)
 {
-    region **link;
-    for (link = &g_regions; *link && *link != r; link = &(*link)->next) {}
-    if (*link) *link = r->next;
+    region_unlink(r);
     if (r->file) with_file_drop(r);
     viewed_drop(r);
+/* Region `r` out of the list, and of the addresses'. Under the lock. */
+static void region_unlink(region *r)
+{
+    *r->link = r->next;
+    if (r->next) r->next->link = r->link;
+    by_base_drop(r);
+}
+
     region_free(r);
 }
 
@@ -4887,16 +4999,20 @@ static u8 *oat_cut(u8 *p, size_t size)
     region *r;
     u8 *cut = NULL, *const end = p + size;
     mg_lock_acquire(&g_region_lock);
-    for (r = g_regions; r; r = r->next) {
+    /* (The one `p` lies in, and those that begin before the end: no other has a boundary there.) */
+    i = bases_below(p, true);
+    for (i -= i != 0; i < g_by_base_n && g_by_base[i].base < end; i++) {
         u8 *b;
         if (!r->oat) continue;
         b = r->base;
         if (b > p && b < end && (!cut || b < cut)) cut = b;
         b = r->base + r->size;
+    u32 i;
         if (b > p && b < end && (!cut || b < cut)) cut = b;
     }
     mg_lock_release(&g_region_lock);
     return cut;
+        r = g_by_base[i].r;
 }
 
 /*
@@ -5755,7 +5871,14 @@ static size_t region_cut(region *r, size_t offset, size_t size, bool hold)
             r->gone_pages -= t->gone_pages;
             r->zero_pages -= t->zero_pages;
             region_link(t);
+            t->link = r->link;
         }
+            /* (Among the addresses it stays where it is: it begins later, and ends where it did.) */
+            {
+                const u32 i = by_base_at(r, base);
+                if (i < g_by_base_n) g_by_base[i].base = t->base;
+                else mg_atomic_add(&g_regions_wrong, 1);
+            }
     }
     if (lo) r->size = cut_lo;
     if (hold) mg_mem_hold_places(true);
@@ -5773,11 +5896,11 @@ static size_t region_cut(region *r, size_t offset, size_t size, bool hold)
  */
 bool mg_mmap_lend(void *at, size_t size, const void *need_lo, const void *need_hi, u8 **lo, u8 **hi)
 {
-    region *r, **link;
+    region *r;
     size_t n, first, last, offset, end, from, to;
     bool ok = false;
     mg_lock_acquire(&g_region_lock);
-    for (link = &g_regions; (r = *link) != NULL && !((u8 *)at >= r->base && (u8 *)at < r->base + r->size); link = &r->next) { }
+    r = region_of(at);
     if (!r || !r->pieced || r->view || r->file || size > r->size - (size_t)((u8 *)at - r->base)) goto out;
     offset = (size_t)((u8 *)at - r->base);
     end = offset + size;
@@ -5799,7 +5922,7 @@ bool mg_mmap_lend(void *at, size_t size, const void *need_lo, const void *need_h
     if (r->live_pages) {
         ok = region_cut(r, from, to - from, true) != 0;
     } else {
-        *link = r->next;
+        region_unlink(r);
         if (r->file) with_file_drop(r);
         viewed_drop(r);
         mg_mem_hold_places(true);
@@ -5897,7 +6020,7 @@ static void touched_unmap(u8 *base, size_t span) { g_munmap(base, span); }
 
 static int g_munmap(void *addr, size_t len)
 {
-    region *r, **link;
+    region *r;
     size_t size = MG_ALIGN_UP(len, MG_PAGE);
     u8 *keep_lo, *keep_hi, *at, *end;
     mg_trace("munmap(%p, %u)", addr, (unsigned)len);
@@ -5933,16 +6056,12 @@ static int g_munmap(void *addr, size_t len)
      * be several regions here, cut where it lost pieces in its middle: region_cut.)
      */
     while (at < end) {
-        u8 *next = end, *whole_from;
+        u8 *whole_from;
         size_t offset, n, whole;
         mg_lock_acquire(&g_region_lock);
-        for (link = &g_regions; (r = *link) != NULL; link = &r->next) {
-            if (at >= r->base && at < r->base + r->size) break;
-            if (r->base > at && r->base < next) next = r->base;
-        }
-        if (!r) {
+        if (!(r = region_of(at))) {
+            at = region_above(at, end);
             mg_lock_release(&g_region_lock);
-            at = next;
             continue;
         }
         offset = (size_t)(at - r->base);
@@ -5959,7 +6078,7 @@ static int g_munmap(void *addr, size_t len)
                 t_refused_size = r->size;
                 t_refused[t_refused_at++ % REFUSED_KEPT] = r->base;
             }
-            *link = r->next;
+            region_unlink(r);
             if (r->file) with_file_drop(r);
             viewed_drop(r);
             if (r->file && r->write_back) mg_atomic_add(&g_write_backs, -1);
@@ -7123,10 +7242,9 @@ static const char *owner_name(const mg_lib *lib, bool go)
 
 bool mg_mmap_holds(const void *p)
 {
-    region *r;
-    bool held = false;
+    bool held;
     mg_lock_acquire(&g_region_lock);
-    for (r = g_regions; r && !held; r = r->next) held = (const u8 *)p >= r->base && (const u8 *)p < r->base + r->size;
+    held = region_of(p) != NULL;
     mg_lock_release(&g_region_lock);
     return held;
 }
@@ -7527,13 +7645,11 @@ static int g_madvise(void *addr, size_t len, int advice)
     end = p + MG_ALIGN_UP(len, MG_PAGE);
     mg_lock_acquire(&g_region_lock);
     while (p < end) {
-        region *r = region_of(p), *n;
+        region *r = region_of(p);
         u8 *stop = end;
         if (!r) {
             /* Not the app's mapping: on to the next region that is, if any is in the range. */
-            for (n = g_regions; n; n = n->next)
-                if (n->base > p && n->base < stop) stop = n->base;
-            p = stop;
+            p = region_above(p, end);
             continue;
         }
         if (r->base + r->size < stop) stop = r->base + r->size;
@@ -7597,7 +7713,13 @@ static bool range_has_hole(const u8 *addr, size_t size)
         bool there = false;
         mg_lock_acquire(&g_region_lock);
         r = region_of((u8 *)(uintptr_t)p);
-        if (r) there = !r->live || live_has(r, (size_t)(p - r->base) / MG_PAGE);
+        if (r) {
+            /* (All of the range that is this mapping's at once.) */
+            const u8 *const stop = r->base + r->size < end ? r->base + r->size : end;
+            there = true;
+            for (; p < stop && there; p += MG_PAGE) there = !r->live || live_has(r, (size_t)(p - r->base) / MG_PAGE);
+            next = p;
+        }
         mg_lock_release(&g_region_lock);
         if (!r) {
             const int what = mg_mem_there(p);

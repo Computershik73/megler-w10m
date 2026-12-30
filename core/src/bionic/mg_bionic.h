@@ -778,6 +778,8 @@ void mg_mmap_fault_kinds(u32 *back, u32 *race, u32 *heal, u32 *wx, u32 *lazy);
 u32 mg_g_malloc_freed_reads(void);
 /* For the tests: how many places of the app's changed code were looked up among its library's symbols for the log so far. */
 u32 mg_mmap_code_change_lookups(void);
+/* The mappings by their addresses compared with the list of them (mg_libc_mem.c, "by their addresses"): from now on each answer, with `on`, and both whole now. How often they were not the same. */
+u32 mg_mmap_check_regions(bool on);
 /* A library's addresses are given back: what mprotect kept of the app's patches in it is forgotten (ld/mg_ld.c). */
 void mg_mmap_code_gone(const void *at, size_t size);
 u32 mg_mmap_code_kept(void);           /* how many ranges of the app's code are kept so (the tests) */

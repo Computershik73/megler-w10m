@@ -24172,12 +24172,15 @@ static bool group_begin(const char *name)
     const char *only = getenv("MG_TESTS_ONLY");
     if (only && only[0] && !group_listed(only, name)) return false;
     g_group_start = mg_time_monotonic_ns();
+    mg_mmap_check_regions(true);
     return true;
 }
 
 static void group_end(const char *name)
 {
+    /* (Whose each address was, in all of these tests: by the mappings' addresses as by their list, and both whole.) */
     const char *times = getenv("MG_TESTS_TIMES");
+    CHECK_INT(mg_mmap_check_regions(true), 0);
     if (times && times[0] == '1')
         say("(group %s: %u ms, %d checks so far)", name, (unsigned)((mg_time_monotonic_ns() - g_group_start) / 1000000u), g_checks);
 }
