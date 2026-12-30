@@ -11,10 +11,25 @@
 #include "../mg_core.h"
 #include "mg_run.h"
 
-/* A measuring's first start after the app's: past the start itself, whose files and processor it would share. */
+/*
+ * When. A measuring's first start is after the app's (FIRST_AFTER_NS): past the start itself, whose files and processor it would share. Another is worth it AGAIN_AFTER_NS after one, as the app goes to the
+ * background, and then at once: Windows suspends it, and may end it.
+ *
+ * Where an app runs on behind others (BlackBerry 10) nothing is urgent about that, and there is a price: the phone's storage is one queue, in which a folder's listing holds up whoever asks for a file
+ * meanwhile. TikTok Lite's 800 folders took 144 s of the first three minutes of its run on a Leap; and 10 s out of the middle of its start, where that was behind the lock screen, which is out of sight as well
+ * (2026-12-30). So there an app is measured once it has been out of sight for LEFT_FOR_NS and its start is long past, no more than once in KEPT_FOR_NS, which its record says to the next run too; and in sight only
+ * one that never was, for its size to be known at all.
+ */
 #define FIRST_AFTER_NS (25 * 1000000000ull)
-/* And how long after one it is worth another as the app goes to the background. */
 #define AGAIN_AFTER_NS (60 * 1000000000ull)
+#define LEFT_FOR_NS (30 * 1000000000ull)      /* (the app the user went to starts first) */
+#define START_PAST_NS (90 * 1000000000ull)
+#define KEPT_FOR_NS (3600 * 1000000000ull)
+#if defined(__QNXNTO__)
+#define RUNS_ON true
+#else
+#define RUNS_ON false
+#endif
 /* Deeper than any app's folders go: a folder that holds itself (a junction) ends there. */
 #define DEEPEST 64
 
@@ -348,7 +363,8 @@ bool mg_storage_use_settle(const char *data_dir, const char *storage_dir, const 
 static char *g_package, *g_apk;
 static mg_lock g_lock = MG_LOCK_NAMED("the storage measuring's lock");
 static mg_cond g_wake;
-static bool g_paused, g_watching;
+static bool g_watching;
+static u64 g_started, g_paused;           /* when the app started; since when it is out of sight, 0: it is not */
 /* One measuring at a time: the thread's, and mg_storage_use_now's. */
 static mg_lock g_measuring = MG_LOCK_NAMED("the storage measuring");
 
@@ -360,23 +376,45 @@ void mg_storage_use_now(void)
     mg_lock_release(&g_measuring);
 }
 
+u64 mg_storage_use_due(bool runs_on, u64 now, u64 started, u64 paused, u64 measured)
+{
+    u64 at = started + (runs_on ? START_PAST_NS : FIRST_AFTER_NS);
+    if (measured && (!paused || now - measured < (runs_on ? KEPT_FOR_NS : AGAIN_AFTER_NS))) return MG_STORAGE_USE_NOT_YET;
+    if (paused && !runs_on) return 0;
+    if (paused && paused + LEFT_FOR_NS > at) at = paused + LEFT_FOR_NS;
+    return now >= at ? 0 : at - now;
+}
+
+/* When the app's record was written, as the monotonic clock would have it; 0 where there is none. */
+static u64 measured_before(u64 now)
+{
+    record r;
+    i64 ago;
+    record_read(megler_storage_dir(), g_package, &r);
+    if (!r.there) return 0;
+    ago = now_ms() - r.time_ms;
+    if (ago < 0) ago = 0;                  /* (The clock was set back.) */
+    return (u64)ago < now / 1000000ull ? now - (u64)ago * 1000000ull : 1;
+}
+
 static MG_HOSTCB void watch_main(void *arg)
 {
-    u64 last = 0;
+    u64 measured = RUNS_ON ? measured_before(mg_time_monotonic_ns()) : 0, wait;
     (void)arg;
     mg_thread_set_priority(NULL, -2);
     mg_lock_acquire(&g_lock);
-    /* (The app gone to the background within the first seconds is measured then: Windows suspends it, and may end it.) */
-    if (!g_paused) mg_cond_wait_ns(&g_wake, &g_lock, FIRST_AFTER_NS);
     for (;;) {
-        g_paused = false;
-        mg_lock_release(&g_lock);
-        if (!last || mg_time_monotonic_ns() - last > AGAIN_AFTER_NS) {
+        wait = mg_storage_use_due(RUNS_ON, mg_time_monotonic_ns(), g_started, g_paused, measured);
+        if (wait == MG_STORAGE_USE_NOT_YET) {
+            mg_cond_wait(&g_wake, &g_lock);
+        } else if (wait) {
+            mg_cond_wait_ns(&g_wake, &g_lock, wait);
+        } else {
+            mg_lock_release(&g_lock);
             mg_storage_use_now();
-            last = mg_time_monotonic_ns();
+            measured = mg_time_monotonic_ns();
+            mg_lock_acquire(&g_lock);
         }
-        mg_lock_acquire(&g_lock);
-        while (!g_paused) mg_cond_wait(&g_wake, &g_lock);
     }
 }
 
@@ -389,17 +427,19 @@ void mg_storage_use_watch(const char *package, const char *apk)
     /* (A process that only compiles the app's code measures it once, at its end: mg_storage_use_now.) */
     if (mg_compile_only() || mg_flag("no-storage-measure")) return;
     mg_cond_init(&g_wake);
+    g_started = mg_time_monotonic_ns();
     g_watching = true;
     t = mg_thread_start(watch_main, NULL, 256u << 10, "storage-use");
     if (t) mg_thread_detach(t);
     else g_watching = false;
 }
 
-void mg_storage_use_paused(void)
+void mg_storage_use_paused(bool paused)
 {
     if (!g_watching) return;
     mg_lock_acquire(&g_lock);
-    g_paused = true;
+    if (!paused) g_paused = 0;
+    else if (!g_paused) g_paused = mg_time_monotonic_ns();
     mg_cond_signal(&g_wake);
     mg_lock_release(&g_lock);
 }
