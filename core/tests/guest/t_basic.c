@@ -5064,6 +5064,26 @@ long t_gcr_finish(void)
     return g_gcr_handled;
 }
 
+int pthread_getattr_np(pthread_t, pthread_attr_t *);
+int pthread_attr_getstack(const pthread_attr_t *, void **, size_t *);
+/* The calling thread's own stack; and, with `alt`, an alternate one for its signals from now on. (One such thread at a time.) */
+typedef struct { void *sp; int flags; t_word size; } t_gc_altstack;
+int gc_sigaltstack(const t_gc_altstack *set, t_gc_altstack *old) __asm__("sigaltstack");
+
+static void gc_stacks(int alt, void *volatile *bounds)
+{
+    static char altstack[65536] __attribute__((aligned(16)));
+    t_gc_altstack s = { altstack, 0, sizeof(altstack) };
+    pthread_attr_t a;
+    void *base = 0;
+    size_t size = 0;
+    if (alt) gc_sigaltstack(&s, 0);
+    if (!pthread_getattr_np(pthread_self(), &a) && !pthread_attr_getstack(&a, &base, &size) && base && size) {
+        bounds[0] = base;
+        bounds[1] = (char *)base + size;
+    }
+}
+
 #if defined(__x86_64__) || defined(__i386__)
 /*
  * The same, the handler on the thread's alternate signal stack (`alt`) or on its own, and the bounds of its own in stack[0]
@@ -5123,24 +5143,6 @@ static void on_gcw_wait(int sig, void *info, void *context)
 }
 
 static void on_gcw_go(int sig, void *info, void *context) { (void)sig; (void)info; (void)context; }
-
-/* The calling thread's own stack; and, with `alt`, an alternate one for its signals from now on. (One such thread at a time.) */
-typedef struct { void *sp; int flags; t_word size; } t_gc_altstack;
-int gc_sigaltstack(const t_gc_altstack *set, t_gc_altstack *old) __asm__("sigaltstack");
-
-static void gc_stacks(int alt, void *volatile *bounds)
-{
-    static char altstack[65536] __attribute__((aligned(16)));
-    t_gc_altstack s = { altstack, 0, sizeof(altstack) };
-    pthread_attr_t a;
-    void *base = 0;
-    size_t size = 0;
-    if (alt) gc_sigaltstack(&s, 0);
-    if (!pthread_getattr_np(pthread_self(), &a) && !pthread_attr_getstack(&a, &base, &size) && base && size) {
-        bounds[0] = base;
-        bounds[1] = (char *)base + size;
-    }
-}
 
 static void *gcw_spinner(void *arg)
 {
