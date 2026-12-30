@@ -1,13 +1,21 @@
 package megler.test.stack;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.AppOpsManager;
 import android.app.PendingIntent;
 import android.app.TaskStackBuilder;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Switch;
 import java.util.ArrayList;
 
 /**
@@ -190,12 +198,93 @@ final class Scenes {
             .on(List.class, p -> p.finish())
             .wants(found.class, "false true")
             .wants(Home.class, "onPause, onStop, onRestart, onStart, result 9/0/null, onResume");
+        // "Modify system settings": no until its user allows it on the page of Android's Settings for it, and what the apps share refused as Android refuses it; written then.
+        scene("may-modify-settings")
+            .on(Home.class, p -> {
+                sFound = "may " + Settings.System.canWrite(p) + ", " + writes(p);
+                p.startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + p.getPackageName())));
+                sHandler.postDelayed(() -> allowOnThePage(200), 300);
+            })
+            .on(Home.class, p -> sFound += "; then " + Settings.System.canWrite(p) + ", " + writes(p))
+            .wants(found.class, "may false, rotation refused, brightness false; then true, rotation 0, brightness true 77")
+            .wants(Home.class, "onPause, onStop, onRestart, onStart, onResume");
+        // "Display over other apps": no until its user allows it on the page of Android's Settings for it, of which a listener hears; then a service's window lies over a page that came after it and over that one's dialog, and
+        // takes what is touched there, while Back is the page's (run_stack looks, taps and goes back).
+        scene("over-everything")
+            .on(Home.class, p -> {
+                final Intent page = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + p.getPackageName()));
+                sFound = "may " + Settings.canDrawOverlays(p) + " " + mode(p) + ", a page for it " + (p.getPackageManager().resolveActivity(page, 0) != null);
+                p.getSystemService(AppOpsManager.class).startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, null,
+                    (op, pkg) -> sHeard = op + " of " + pkg + (Looper.myLooper() == Looper.getMainLooper() ? " on the main thread" : ""));
+                p.startActivityForResult(page, 11);
+                sHandler.postDelayed(() -> allowOnThePage(200), 300);
+            })
+            .on(Home.class, p -> {
+                sFound += "; then " + Settings.canDrawOverlays(p) + " " + mode(p) + ", heard " + sHeard;
+                p.startService(new Intent(p, Floats.class));
+            })
+            .on(Home.class, p -> p.open(List.class))
+            .on(List.class, p -> {
+                sDialog = new AlertDialog.Builder(p).setMessage("A dialog of the page's, under the window over everything as the page is.").show();
+                sHandler.postDelayed(() -> Log.i("StackTest", "over a page and its dialog"), 300);
+            })
+            .on(Home.class, p -> p.stopService(new Intent(p, Floats.class)))
+            .wants(found.class, "may false 3, a page for it true; then true 0, heard android:system_alert_window of megler.test.stack; tapped")
+            .wants(Home.class, "onPause, onStop, onRestart, onStart, result 11/0/null, onResume, onPause, onStop, onRestart, onStart, onResume")
+            .wants(List.class, "onCreate, onStart, onResume, onPause, onStop, onDestroy");
         for (Scene s : sScenes) {
             final Step first = s.steps.get(0);
             s.steps.set(0, p -> { sHome = p; first.on(p); });
         }
     }
     private static Page sHome, sPlain;
+    private static volatile String sHeard;
+    private static AlertDialog sDialog;
+    /** The window over everything was tapped. */
+    static void tapped() {
+        sFound += "; tapped";
+        sDialog.dismiss();
+        Log.i("StackTest", "the window over everything was tapped");
+    }
+    private static String writes(Page p) {
+        String rotation;
+        try {
+            Settings.System.putInt(p.getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 0);
+            rotation = "" + Settings.System.getInt(p.getContentResolver(), Settings.System.ACCELEROMETER_ROTATION, 1);
+        } catch (SecurityException e) {
+            rotation = "refused";
+        }
+        final boolean bright = Settings.System.putInt(p.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 77);
+        return "rotation " + rotation + ", brightness " + bright + (bright ? " " + Settings.System.getInt(p.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 0) : "");
+    }
+    private static int mode(Page p) { return p.getSystemService(AppOpsManager.class).unsafeCheckOpNoThrow(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, Process.myUid(), p.getPackageName()); }
+    /* The user on the page that comes: its switch, and back. (It is Android's Settings', of which the app hears nothing: found among the windows of the process, which it is in here.) */
+    private static void allowOnThePage(int looks) {
+        Switch s = null;
+        try {
+            final Class<?> c = Class.forName("android.view.WindowManagerGlobal");
+            final Object all = c.getMethod("getInstance").invoke(null);
+            for (String name : (String[]) c.getMethod("getViewRootNames").invoke(all)) if (s == null) s = switchIn((View) c.getMethod("getRootView", String.class).invoke(all, name));
+        } catch (ReflectiveOperationException e) {
+            Log.i("StackTest", "the windows: " + e);
+        }
+        if (s == null || !s.isShown() || s.getWidth() == 0) {
+            if (looks > 0) sHandler.postDelayed(() -> allowOnThePage(looks - 1), 100);
+            return;
+        }
+        final Activity page = (Activity) s.getContext();
+        Log.i("StackTest", "the page: " + page.getTitle() + ": " + s.getText() + ", on " + s.isChecked());
+        s.performClick();
+        page.finish();
+    }
+    private static Switch switchIn(View v) {
+        if (v instanceof Switch) return (Switch) v;
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) {
+            final Switch s = switchIn(((ViewGroup) v).getChildAt(i));
+            if (s != null) return s;
+        }
+        return null;
+    }
     private static String calls(String page) {
         final StringBuilder b = new StringBuilder();
         for (String[] c : sSaid) if (c[0].equals(page)) b.append(page).append('.').append(c[1]).append(' ');

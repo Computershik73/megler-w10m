@@ -10001,12 +10001,12 @@ static int run_kept(void)
 
 /*
  * `stack` (core/tests/app/stack): the ways through an app's pages, which it goes itself (its Scenes), holding what each page was called with against what Android 14 calls: a result, right away and from
- * one that finished under another, one cleared from above another or finished by its asker; up to the page the manifest names; several started at once, of which the last alone is made; and a
- * notification's with those that lead to it.
+ * one that finished under another, one cleared from above another or finished by its asker; up to the page the manifest names; several started at once, of which the last alone is made; a
+ * notification's with those that lead to it; and what its user must allow it on a page of Android's Settings: to modify those, and to put a service's window over everything.
  */
 static int run_stack(void)
 {
-    static const char *const scenes[] = { "answers", "answers-from-under", "cleared", "finished-by-its-asker", "up-over-two", "up-to-a-new-one", "up-to-none", "several", "with-its-parents", "if-needed" };
+    static const char *const scenes[] = { "answers", "answers-from-under", "cleared", "finished-by-its-asker", "up-over-two", "up-to-a-new-one", "up-to-none", "several", "with-its-parents", "if-needed", "may-modify-settings" };
     char line[80];
     int at = -1;
     size_t i;
@@ -10014,6 +10014,16 @@ static int run_stack(void)
         snprintf(line, sizeof(line), "I/StackTest: %s ok", scenes[i]);
         CHECK(wait_line(line, 0, 90) >= 0);
     }
+    /* The service's window came first; a page and a dialog of its own came after, and lie under it. A touch there is its, and Back the page's. */
+    CHECK(wait_line("I/StackTest: the page: Modify system settings: Allow modifying system settings, on false", 0, 60) >= 0);
+    CHECK(wait_line("I/StackTest: the page: Display over other apps: Allow display over other apps, on false", 0, 60) >= 0);
+    CHECK(wait_line("I/StackTest: over a page and its dialog", 0, 60) >= 0);
+    CHECK(pixel_shown(240, 400, 0x00c040, 20));
+    tap(240, 400);
+    CHECK(wait_line("I/StackTest: the window over everything was tapped", 0, 20) >= 0);
+    CHECK(pixel_shown(240, 400, 0x00c040, 5));
+    megler_back(400, 10000);
+    CHECK(wait_line("I/StackTest: over-everything ok", 0, 60) >= 0);
     expect_line("I/StackTest: done failed=0", &at, 60);
     if (g_failed) say_app_lines("/StackTest: ");
     return g_failed;

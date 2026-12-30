@@ -1017,6 +1017,8 @@
   "permissions.allow": "Autoriser",
   "permissions.deny": "Ne pas autoriser",
   "permissions.deny.detail": "L'application reçoit un refus et n'est pas interrogée",
+  "permissions.overlays.explanation": "L'application peut ainsi afficher un bouton, une bulle ou un menu par-dessus ce qui est ouvert. Windows ne laisse aucune application dessiner par-dessus une autre : ici, on les voit donc par-dessus les pages de l'application elle-même, tant qu'elle est ouverte.",
+  "permissions.writeSettings.explanation": "L'application peut ainsi modifier ce que toutes les applications de Megler ont en commun : la luminosité, la rotation, le délai d'extinction de l'écran et la taille du texte. Les paramètres de Windows lui-même ne changent pas.",
   "permissions.windowsSettings": "Paramètres de Windows",
   "permissions.gms.message": "Précision de la localisation, sécurité personnelle, suggestions de lieux : les fonctions propres aux services Google Play suivent la position du téléphone, dans toute application à laquelle Windows donne accès à la position, en plus de ce que l'application elle-même demande. Une seule réponse pour toutes les applications ; elle s'applique au prochain démarrage d'une application.",
   "permissions.gms.ask.detail": "Megler demande la prochaine fois qu'ils la veulent",

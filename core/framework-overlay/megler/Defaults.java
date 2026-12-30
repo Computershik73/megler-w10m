@@ -5,6 +5,9 @@
 //                                        SCREEN_BRIGHTNESS, by Android's own Settings); no mode said: the phone's own
 //   links.<package>=all | off            which web links that app opens, as Android's "Open supported links": "all", every
 //                                        one its filters name; "off", none; none said: those verified for it (AssetLinks)
+//   overlays.<package>=, write_settings.<package>=yes | no
+//                                        whether that app may display over other apps, and modify system settings, as its
+//                                        user has it (megler.SpecialAccess); none said: no, but for an app of before Android 6
 //   location=off                         Android's location switch, every app's (megler.LocationService.switchedOn, by
 //                                        Android's own Settings); none said: on
 //   always.<kind>=<package>/<activity>   the answer "Always" of "Open with" for that kind of intent (Resolver.kind), or

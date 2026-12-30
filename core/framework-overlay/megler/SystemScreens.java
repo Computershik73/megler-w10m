@@ -12,6 +12,10 @@
 //    web links it opens (megler.Defaults, links.<package>): those verified for it, every one its filters name, or none; its
 //    sites, each verified or not as last found (megler.AssetLinks); and Clear defaults, its "Always" answers gone. An app
 //    whose links are not verified sends the user there to allow them.
+//  - whether the app may display over other apps, and modify system settings (android.settings.action.MANAGE_OVERLAY_PERMISSION
+//    and MANAGE_WRITE_SETTINGS, for its own package or for none): Android's page of each, a switch (megler.SpecialAccess), with
+//    what it comes to on Windows. The result is RESULT_CANCELED whatever is chosen, as Android's Settings has it: the app asks
+//    Settings.canDrawOverlays, or System.canWrite, again.
 //  - the default apps (android.settings.MANAGE_DEFAULT_APPS_SETTINGS): the browser web links open in -- Windows' own, or a
 //    browser app -- and every "Always" answer of "Open with", each to be forgotten (megler.Resolver, megler.Defaults).
 //  - Android's own Settings' search (com.android.settings.action.SETTINGS_SEARCH, Settings Intelligence's on Android 9), for
@@ -63,7 +67,7 @@ public final class SystemScreens {
     static final String ACCOUNTS = Accounts.class.getName(), APP_INFO = AppInfo.class.getName(), OPEN_BY_DEFAULT = OpenByDefault.class.getName(),
                         DEFAULT_APPS = DefaultApps.class.getName(), SETTINGS_SEARCH = SettingsSearch.class.getName(),
                         REQUEST_ROLE = RequestRole.class.getName(), INSTALL_CERTIFICATE = InstallCertificate.class.getName(),
-                        BLUETOOTH_FILES = BluetoothFiles.class.getName();
+                        BLUETOOTH_FILES = BluetoothFiles.class.getName(), APP_ACCESS = AppAccess.class.getName();
     public static final String ADD_ACCOUNT = AddAccount.class.getName();
 
     /** The screen of these that `i` asks for, by class, or null. */
@@ -79,6 +83,9 @@ public final class SystemScreens {
                 return own(i) ? APP_INFO : null;
             case "android.settings.APP_OPEN_BY_DEFAULT_SETTINGS":
                 return own(i) ? OPEN_BY_DEFAULT : null;
+            case android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION:
+            case android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS:
+                return own(i) || unnamed(i) ? APP_ACCESS : null;
             case "android.settings.MANAGE_DEFAULT_APPS_SETTINGS":
                 return DEFAULT_APPS;
             case SettingsSearch.ACTION:
@@ -100,10 +107,16 @@ public final class SystemScreens {
         return u != null && "package".equals(u.getScheme()) && Native.packageName().equals(u.getSchemeSpecificPart());
     }
 
+    /* And one for no package: "package:" with nothing after it, or no data at all, for which Android shows the list of the apps. */
+    private static boolean unnamed(Intent i) {
+        android.net.Uri u = i.getData();
+        return u == null || "package".equals(u.getScheme()) && (u.getSchemeSpecificPart() == null || u.getSchemeSpecificPart().isEmpty());
+    }
+
     static boolean isScreen(String cls) {
         if (DocumentPicker.class.getName().equals(cls) || BrowserTab.NAME.equals(cls)) return true;
         return ACCOUNTS.equals(cls) || APP_INFO.equals(cls) || OPEN_BY_DEFAULT.equals(cls) || DEFAULT_APPS.equals(cls) || SETTINGS_SEARCH.equals(cls)
-            || REQUEST_ROLE.equals(cls) || INSTALL_CERTIFICATE.equals(cls) || BLUETOOTH_FILES.equals(cls) || ADD_ACCOUNT.equals(cls);
+            || REQUEST_ROLE.equals(cls) || INSTALL_CERTIFICATE.equals(cls) || BLUETOOTH_FILES.equals(cls) || ADD_ACCOUNT.equals(cls) || APP_ACCESS.equals(cls);
     }
 
     /** What the manifest would say of such an activity: the platform's theme (Settings' own for what only Settings opens), no more. */
@@ -193,6 +206,31 @@ public final class SystemScreens {
         b.setText(label);
         b.setOnClickListener(click);
         return b;
+    }
+
+    /* The app a page is about: its icon, name, package and version. */
+    private static void addApp(Activity a, LinearLayout column) {
+        PackageManager pm = a.getPackageManager();
+        String pkg = a.getPackageName(), version = "";
+        try {
+            PackageInfo p = pm.getPackageInfo(pkg, 0);
+            version = p.versionName != null ? p.versionName : String.valueOf(p.versionCode);
+        } catch (Exception e) {
+            // no version to say
+        }
+        LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView icon = new ImageView(a);
+        try { icon.setImageDrawable(a.getApplicationInfo().loadIcon(pm)); } catch (Exception e) { /* no icon */ }
+        head.addView(icon, new LinearLayout.LayoutParams(dp(a, 56), dp(a, 56)));
+        LinearLayout names = new LinearLayout(a);
+        names.setOrientation(LinearLayout.VERTICAL);
+        names.setPadding(dp(a, 16), 0, 0, 0);
+        names.addView(text(a, a.getApplicationInfo().loadLabel(pm), 22, true, 1f));
+        names.addView(text(a, pkg, 14, false, 0.7f));
+        if (!version.isEmpty()) names.addView(text(a, Words.of("Version %s", version), 14, false, 0.7f));
+        head.addView(names);
+        add(a, column, head, 0);
     }
 
     // ---- the accounts
@@ -286,27 +324,7 @@ public final class SystemScreens {
         protected void onCreate(Bundle state) {
             super.onCreate(state);
             LinearLayout column = page(this, Words.of("App info"));
-            PackageManager pm = getPackageManager();
-            String pkg = getPackageName(), version = "";
-            try {
-                PackageInfo p = pm.getPackageInfo(pkg, 0);
-                version = p.versionName != null ? p.versionName : String.valueOf(p.versionCode);
-            } catch (Exception e) {
-                // no version to say
-            }
-            LinearLayout head = new LinearLayout(this);
-            head.setGravity(Gravity.CENTER_VERTICAL);
-            ImageView icon = new ImageView(this);
-            try { icon.setImageDrawable(getApplicationInfo().loadIcon(pm)); } catch (Exception e) { /* no icon */ }
-            head.addView(icon, new LinearLayout.LayoutParams(dp(this, 56), dp(this, 56)));
-            LinearLayout names = new LinearLayout(this);
-            names.setOrientation(LinearLayout.VERTICAL);
-            names.setPadding(dp(this, 16), 0, 0, 0);
-            names.addView(text(this, getApplicationInfo().loadLabel(pm), 22, true, 1f));
-            names.addView(text(this, pkg, 14, false, 0.7f));
-            if (!version.isEmpty()) names.addView(text(this, Words.of("Version %s", version), 14, false, 0.7f));
-            head.addView(names);
-            add(this, column, head, 0);
+            addApp(this, column);
 
             add(this, column, button(this, Words.of("Force stop"), v -> new AlertDialog.Builder(this)
                     .setTitle(Words.of("Force stop?"))
@@ -335,6 +353,9 @@ public final class SystemScreens {
             add(this, column, picker, 16);
             add(this, column, button(this, Words.of("Open by default"), v -> startActivity(new Intent("android.settings.APP_OPEN_BY_DEFAULT_SETTINGS",
                     android.net.Uri.fromParts("package", getPackageName(), null)))), 8);
+            for (String page : new String[] { android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS })
+                if (AppAccess.of(page).asked()) add(this, column, button(this, Words.of(AppAccess.TITLES[AppAccess.settings(page) ? 1 : 0]), v -> startActivity(new Intent(page,
+                        android.net.Uri.fromParts("package", getPackageName(), null)))), 8);
             add(this, column, text(this, Words.of("Clear storage deletes the app's private files and its Android/data folder; "
                     + "its Android/obb files stay, as on Android. Clear cache deletes what is in its cache folders; "
                     + "its files, settings and accounts stay."), 13, false, 0.7f), 16);
@@ -430,6 +451,35 @@ public final class SystemScreens {
             });
             clear.setEnabled(always > 0);
             add(this, column, clear, 8);
+        }
+    }
+
+    // ---- to display over other apps, to modify system settings
+
+    public static final class AppAccess extends Activity {
+        static final String[] TITLES = { "Display over other apps", "Modify system settings" };
+        static boolean settings(String action) { return android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS.equals(action); }
+        static SpecialAccess of(String action) { return settings(action) ? SpecialAccess.SETTINGS : SpecialAccess.OVERLAYS; }
+
+        @Override
+        protected void onCreate(Bundle state) {
+            super.onCreate(state);
+            final boolean settings = settings(getIntent().getAction());
+            final SpecialAccess access = of(getIntent().getAction());
+            LinearLayout column = page(this, Words.of(TITLES[settings ? 1 : 0]));
+            addApp(this, column);
+            android.widget.Switch allow = new android.widget.Switch(this);
+            allow.setText(settings ? Words.of("Allow modifying system settings") : Words.of("Allow display over other apps"));
+            allow.setTextSize(17);
+            allow.setMinHeight(dp(this, 48));
+            allow.setChecked(access.allowed());
+            allow.setEnabled(access.asked());
+            allow.setOnCheckedChangeListener((v, on) -> access.allow(on));
+            add(this, column, allow, 24);
+            add(this, column, text(this, !access.asked() ? Words.of("This app does not ask for this permission.")
+                : settings ? Words.of("With this, the app may change what all apps in Megler share: the brightness, the rotation, when the screen turns off and the text size. Windows' own settings stay as they are.")
+                : Words.of("With this, the app may show a button, a bubble or a menu of its own over whatever is open. Windows lets no app draw over another, so here you see it over this app's own pages, while the app is open."),
+                14, false, 0.7f), 12);
         }
     }
 

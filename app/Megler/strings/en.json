@@ -1017,6 +1017,8 @@
   "permissions.allow": "Allow",
   "permissions.deny": "Don't allow",
   "permissions.deny.detail": "The app is told no and isn't asked",
+  "permissions.overlays.explanation": "With this, the app may show a button, a bubble or a menu of its own over whatever is open. Windows lets no app draw over another, so here they are seen over the app's own pages, while it is open.",
+  "permissions.writeSettings.explanation": "With this, the app may change what all apps in Megler share: the brightness, the rotation, when the screen turns off and the text size. Windows' own settings stay as they are.",
   "permissions.windowsSettings": "Windows' Settings",
   "permissions.gms.message": "Location accuracy, personal safety, place suggestions: Google Play services' own features follow where the phone is, in every app Windows lets have the location, apart from what the app itself asks for. One answer for every app; it applies when an app next starts.",
   "permissions.gms.ask.detail": "Megler asks the next time they want it",

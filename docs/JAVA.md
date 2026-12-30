@@ -5360,7 +5360,7 @@ on a PC (`mg_shell_tests`), and the data app is refused its contacts so. What
 Megler says is the app's to hear: what an app does without asking (opening the
 camera Windows lets it have) is as it was. Below, read only, every other
 permission the manifest asks for, as Android names them ("Have full network
-access", "Display over other apps (special app access)"), granted with the
+access", "Install unknown apps (special app access)"), granted with the
 install. Clearing an app's data (Clear Data on its page in Megler, or Clear
 storage on Android's app info screen in the app) forgets Megler's answers too,
 as Android's Clear storage resets an app's permissions: the shell does it as
@@ -5369,6 +5369,38 @@ the clear is asked and as the app next starts with one waiting
 `megler_ask_clear_cache`, the app's cache, code_cache and
 Android/data/<package>/cache emptied as it next starts) keeps them. Windows'
 own answers stay; they are changed in its privacy settings.
+
+**Special app access** (`megler.SpecialAccess`): what an app has only once its
+user has allowed it on a page of Android's Settings that the app opens itself.
+Two of those said no for ever, and nothing opened: *Display over other apps*
+(`SYSTEM_ALERT_WINDOW`: a floating button, a chat's bubble, a menu over a game;
+`Settings.canDrawOverlays`, `ACTION_MANAGE_OVERLAY_PERMISSION`) and *Modify
+system settings* (`WRITE_SETTINGS`; `Settings.System.canWrite`,
+`ACTION_MANAGE_WRITE_SETTINGS`). An app that insists could not be used: a
+changed Subway Surfers, whose menu asks for the first, ends the game five
+seconds after the no (report #413). The page is `SystemScreens.AppAccess`, a
+switch; the answer is kept in the apps folder's `defaults.ini`
+(`overlays.<package>`, `write_settings.<package>`, `yes` or `no`), and Megler's
+App Permissions show and change it too. An app for Android 5.1 and older has
+both with its install. An app may ask `AppOpsManager` for them as well
+(`android:system_alert_window`, 24; `android:write_settings`, 23):
+`MODE_DEFAULT` while nothing is said, `MODE_ALLOWED`, `MODE_ERRORED`, and
+`startWatchingMode` hears of a change. The page's result is `RESULT_CANCELED`,
+as Android's. The other special accesses (all files, exact alarms, installing
+apps, no battery optimization) are never refused here.
+
+What they come to: a window over other apps is seen over the app's own pages,
+whenever each came, and while the app is seen, for Windows lets no app draw over
+another. The windows of an app lie in Android's layers by their types
+(`ViewRoot.layer`): pages, dialogs and what hangs on them, then `TYPE_PHONE`,
+toasts, alerts, `TYPE_APPLICATION_OVERLAY`; a page or a dialog opened later
+covered them all before. Keys, Back among them, go to the highest window that
+takes any (`ViewRoot.keyWindow`). Adding such a window without the permission is
+let be, where Android throws. And an app its user lets modify system settings
+writes what the apps of Megler share of `Settings.System` -- the brightness, the
+rotation, the screen's timeout --, for all of them, and nothing of Windows' own;
+one that has the permission with its install changes none of it, as before. The
+test app `stack` goes both ways (`may-modify-settings`, `over-everything`).
 
 **Google Play services' own use of the location.** Their features in the app's
 process (location accuracy, personal safety, semantic location: PersonalSafety

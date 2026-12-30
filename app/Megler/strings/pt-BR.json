@@ -1017,6 +1017,8 @@
   "permissions.allow": "Permitir",
   "permissions.deny": "Não permitir",
   "permissions.deny.detail": "O app recebe um não e não pergunta",
+  "permissions.overlays.explanation": "Com isso, o app pode mostrar um botão, uma bolha ou um menu próprio sobre o que estiver aberto. O Windows não deixa um app desenhar sobre outro; por isso, aqui eles aparecem sobre as páginas do próprio app, enquanto ele está aberto.",
+  "permissions.writeSettings.explanation": "Com isso, o app pode mudar o que todos os apps do Megler compartilham: o brilho, a rotação, quando a tela se apaga e o tamanho do texto. As configurações do próprio Windows não mudam.",
   "permissions.windowsSettings": "Configurações do Windows",
   "permissions.gms.message": "Precisão da localização, segurança pessoal, sugestões de lugares: os recursos do próprio Google Play Services acompanham onde o telefone está, em todo app ao qual o Windows deixa ter a localização, além do que o próprio app pede. Uma resposta para todos os apps; vale quando um app abrir da próxima vez.",
   "permissions.gms.ask.detail": "O Megler pergunta na próxima vez que ele quiser",

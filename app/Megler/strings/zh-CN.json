@@ -987,6 +987,8 @@
   "permissions.allow": "允许",
   "permissions.deny": "不允许",
   "permissions.deny.detail": "应用会被告知拒绝，且不会被询问",
+  "permissions.overlays.explanation": "开启后，该应用可以在已打开的内容上方显示自己的按钮、气泡或菜单。Windows 不允许应用绘制在其他应用之上，因此在这里，它们会在该应用打开时显示在它自己的页面上方。",
+  "permissions.writeSettings.explanation": "开启后，该应用可以更改 Megler 中所有应用共用的设置：亮度、旋转、屏幕关闭时间和文字大小。Windows 自身的设置保持不变。",
   "permissions.windowsSettings": "Windows 设置",
   "permissions.gms.message": "位置精确度、个人安全、地点建议：在 Windows 允许获取位置的每个应用中，Google Play 服务自身的功能都会追踪手机所在的位置，而不仅限于应用本身的请求。所有应用共用一个选择；在应用下次启动时生效。",
   "permissions.gms.ask.detail": "它们下次需要时，Megler 会询问",
