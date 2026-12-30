@@ -1192,6 +1192,7 @@ public final class ViewRoot implements ViewParent {
         if (sFramePast) return;
         sFramePast = true;
         Later.framePassed();
+        Preload.framePassed();
     }
     /** Whether a frame is to come that has something to draw. */
     static boolean awaitsFrame() { return sScheduled && !sHostHidden && !sRoots.isEmpty(); }
