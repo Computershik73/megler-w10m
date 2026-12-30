@@ -381,7 +381,10 @@ public class SurfaceView extends View {
         // nothing has drawn yet -- a GLSurfaceView whose renderer never started, a software one before its first frame -- is no
         // hole, as on Android: the views behind it are seen. One on top of the window makes no hole: its frame is over the views.
         if (mGLHole) {
-            if (mSubLayer < 0) c.drawRect(0, 0, getWidth(), getHeight(), mClear);
+            if (mSubLayer < 0) {
+                Canvas.sMeglerHole = true;
+                try { c.drawRect(0, 0, getWidth(), getHeight(), mClear); } finally { Canvas.sMeglerHole = false; }
+            }
             // And the core is told where it is, as this picture of the views has it, and how: the frame goes there.
             getLocationOnScreen(mPlace);
             megler.EGLNative.place(this, mPlace[0], mPlace[1], getWidth(), getHeight(), meglerPlaceFlags());

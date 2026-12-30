@@ -146,7 +146,18 @@ public class Canvas {
     private DrawFilter mDrawFilter;
     public DrawFilter getDrawFilter() { return mDrawFilter; }
     public void setDrawFilter(DrawFilter f) { mDrawFilter = f; }
-    private int[] packetOf(Paint p) { return mDrawFilter instanceof PaintFlagsDrawFilter ? ((PaintFlagsDrawFilter) mDrawFilter).meglerOver(p.mP) : p.mP; }
+    /*
+     * Megler: whether anything was drawn that takes away or replaces what is under it (PorterDuff's CLEAR, SRC, the IN, OUT and ATOP ones, XOR, MODULATE), into no layer and no bitmap, since somebody
+     * set this to false: megler.ViewRoot, for a window over others, which has a surface of its own on Android. Telegram's sheets paint what is behind them black at a fifth with SRC: under them it is
+     * dimmed there, and was black here, where all windows are drawn into one picture. (Not a surface's hole, which is meant to go through: sMeglerHole.)
+     */
+    public static boolean sMeglerReplaced, sMeglerHole;
+    private static final int REPLACES = 1 | 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 1 << 13;
+    private void replaces(int mode) { if (mBitmap == null && mLayerAt == 0 && !sMeglerHole && mode >= 0 && mode < 32 && (REPLACES >> mode & 1) != 0) sMeglerReplaced = true; }
+    /* The save count at which the outermost layer was opened, 0 where none is open. */
+    private int mLayerAt;
+    private int layer(int count) { if (mLayerAt == 0) mLayerAt = Math.max(1, count); return count; }
+    private int[] packetOf(Paint p) { if (p.meglerXfer() != 3) replaces(p.meglerXfer()); return mDrawFilter instanceof PaintFlagsDrawFilter ? ((PaintFlagsDrawFilter) mDrawFilter).meglerOver(p.mP) : p.mP; }
 
     private void touched() { if (mBitmap != null) mBitmap.meglerTouched(); }
 
@@ -158,17 +169,26 @@ public class Canvas {
     /* the layer is composited with the paint's alpha, blend mode (Lottie's mattes and masks restore with DST_IN / DST_OUT) and colour filter (a screen shown in grey) */
     public int saveLayer(float l, float t, float r, float b, Paint p, int flags) {
         if (mNative == 0) return 1;
-        if (p != null && p.getColorFilter() != null) return megler.Gfx.cvSaveLayerPaint(mNative, l, t, r, b, packetOf(p));
-        return megler.Gfx.cvSaveLayerMode(mNative, l, t, r, b, p == null ? 255 : p.getAlpha(), p == null ? 3 : p.meglerXfer());
+        if (p != null && p.meglerXfer() != 3) replaces(p.meglerXfer());
+        if (p != null && p.getColorFilter() != null) return layer(megler.Gfx.cvSaveLayerPaint(mNative, l, t, r, b, packetOf(p)));
+        return layer(megler.Gfx.cvSaveLayerMode(mNative, l, t, r, b, p == null ? 255 : p.getAlpha(), p == null ? 3 : p.meglerXfer()));
     }
     public int saveLayer(float l, float t, float r, float b, Paint p) { return saveLayer(l, t, r, b, p, ALL_SAVE_FLAG); }
     public int saveLayerAlpha(RectF b, int alpha, int flags) { return saveLayerAlpha(b, alpha); }
     public int saveLayerAlpha(RectF b, int alpha) { return b == null ? saveLayerAlpha(0, 0, 0, 0, alpha) : saveLayerAlpha(b.left, b.top, b.right, b.bottom, alpha); }
     public int saveLayerAlpha(float l, float t, float r, float b, int alpha, int flags) { return saveLayerAlpha(l, t, r, b, alpha); }
-    public int saveLayerAlpha(float l, float t, float r, float b, int alpha) { return mNative == 0 ? 1 : megler.Gfx.cvSaveLayer(mNative, l, t, r, b, Math.max(0, Math.min(255, alpha))); }
-    public void restore() { if (mNative != 0) megler.Gfx.cvRestore(mNative); }
+    public int saveLayerAlpha(float l, float t, float r, float b, int alpha) { return mNative == 0 ? 1 : layer(megler.Gfx.cvSaveLayer(mNative, l, t, r, b, Math.max(0, Math.min(255, alpha)))); }
+    public void restore() {
+        if (mNative == 0) return;
+        megler.Gfx.cvRestore(mNative);
+        if (mLayerAt != 0 && megler.Gfx.cvSaveCount(mNative) <= mLayerAt) mLayerAt = 0;
+    }
     public int getSaveCount() { return mNative == 0 ? 1 : megler.Gfx.cvSaveCount(mNative); }
-    public void restoreToCount(int n) { if (mNative != 0) megler.Gfx.cvRestoreTo(mNative, Math.max(1, n)); }
+    public void restoreToCount(int n) {
+        if (mNative == 0) return;
+        megler.Gfx.cvRestoreTo(mNative, Math.max(1, n));
+        if (n <= mLayerAt) mLayerAt = 0;
+    }
 
     // ---- matrix
     private void concat6(float a, float b, float c, float d, float e, float f) {
@@ -276,8 +296,8 @@ public class Canvas {
     // ---- drawing
     public void drawColor(int c) { meglerTraceColor(c, null, "drawColor"); if (mNative != 0) { megler.Gfx.cvDrawColor(mNative, c, 3); touched(); } }
     public void drawColor(long c) { drawColor(Color.toArgb(c)); }
-    public void drawColor(int c, PorterDuff.Mode m) { if (mNative != 0) { megler.Gfx.cvDrawColor(mNative, c, m.nativeInt); touched(); } }
-    public void drawColor(int c, BlendMode m) { if (mNative != 0) { megler.Gfx.cvDrawColor(mNative, c, m.n); touched(); } }
+    public void drawColor(int c, PorterDuff.Mode m) { if (mNative != 0) { replaces(m.nativeInt); megler.Gfx.cvDrawColor(mNative, c, m.nativeInt); touched(); } }
+    public void drawColor(int c, BlendMode m) { if (mNative != 0) { replaces(m.n); megler.Gfx.cvDrawColor(mNative, c, m.n); touched(); } }
     /* (Generated as a signature that drew nothing, here and in BaseRecordingCanvas: a long colour of any space, by the int it is in sRGB.) */
     public void drawColor(long c, BlendMode m) { drawColor(Color.toArgb(c), m); }
     public void drawRGB(int r, int g, int b) { drawColor(Color.rgb(r, g, b)); }

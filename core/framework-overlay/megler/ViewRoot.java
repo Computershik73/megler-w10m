@@ -137,6 +137,9 @@ public final class ViewRoot implements ViewParent {
     private boolean mOwnerStopped;
     /* Hidden the same way, for as long as a window is shown that has what lies over everything go away (overlays). */
     private boolean mOverlayAway;
+    /* Whether something in it takes away what is under it rather than lie over it (Canvas.sMeglerReplaced): drawn in a layer of its own then, where another window is under it. And how often it was drawn. */
+    private boolean mReplaces;
+    private int mDrawn;
     /** What of this window is to be drawn again, in its own coordinates; or all of it. */
     private final Rect mDirty = new Rect();
     private boolean mDirtyAll = true;
@@ -1408,7 +1411,7 @@ public final class ViewRoot implements ViewParent {
         c.translate(r.mX, r.mY);
         if (l.moved != null) c.concat(l.moved.getMatrix());
         final float alpha = r.mLp.alpha * (l.moved != null ? l.moved.getAlpha() : 1);
-        if (alpha < 1f) c.saveLayerAlpha(-out, -out, r.mW + out, r.mH + out, Math.round(Math.max(0, alpha) * 255));
+        if (alpha < 1f || r.mReplaces) c.saveLayerAlpha(-out, -out, r.mW + out, r.mH + out, Math.round(Math.max(0, Math.min(1, alpha)) * 255));
         c.drawRenderNode(l.picture);
         c.restoreToCount(save);
     }
@@ -2005,7 +2008,14 @@ public final class ViewRoot implements ViewParent {
             if (r.mMoved != null) c.concat(r.mMoved.getMatrix());
             c.clipRect(-out, -out, r.mW + out, r.mH + out);
             final float alpha = r.mLp.alpha * (r.mMoved != null ? r.mMoved.getAlpha() : 1);
-            if (alpha < 1f) c.saveLayerAlpha(-out, -out, r.mW + out, r.mH + out, Math.round(Math.max(0, alpha) * 255));
+            /*
+             * A window has a surface of its own on Android, and what it clears in that shows the windows under it. All are drawn into one picture here: one over others that clears or replaces has a layer
+             * for a surface. Its first two pictures have one in any case: what is in it is known once it was drawn. One that begins later is drawn again at the next frame.
+             */
+            final boolean over = drew, own = over && (r.mReplaces || r.mDrawn < 2);
+            if (alpha < 1f || own) c.saveLayerAlpha(-out, -out, r.mW + out, r.mH + out, Math.round(Math.max(0, Math.min(1, alpha)) * 255));
+            r.mDrawn = Math.min(2, r.mDrawn + 1);
+            Canvas.sMeglerReplaced = false;
             r.mView.meglerWindowShadow(c, 1);
             drew = true;
             ScreenCanvas screen = c instanceof ScreenCanvas ? (ScreenCanvas) c : null;
@@ -2016,6 +2026,11 @@ public final class ViewRoot implements ViewParent {
                 android.util.Log.e("ViewRoot", "drawing the window threw", e);
             } finally {
                 if (screen != null) screen.meglerViewSizeBack(was);
+            }
+            if (Canvas.sMeglerReplaced && !r.mReplaces) {
+                r.mReplaces = true;
+                if (over) android.util.Log.i("MeglerViews", r.windowName() + " takes away what is under it: drawn in a layer of its own, as on its own surface");
+                if (over && !own && alpha >= 1f) { fullRedraw("a window that takes away what is under it"); scheduleFrame(); }
             }
             c.restoreToCount(save);
         }
