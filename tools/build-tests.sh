@@ -616,6 +616,13 @@ if [ "$MODE" = arm ]; then
           java_run phoenix phoenix - 0 480x800@160 "$run"
         done
       fi
+      # The ways through an app's pages, their results and what is called on them (`stack`, mg_java_tests.c: run_stack).
+      if [ -f "$ROOT/build/guest/java/stack.apk" ]; then
+        job stack "java" "the ways through an app's pages"
+        step "rm -rf $WB/java-data-stack"
+        note "the Java test app stack (build/guest/java/stack.apk), through megler_run"
+        java_run stack stack - 0 480x800@160
+      fi
       # An app that the system ends out of the user's sight and that comes back on the page it was on (`kept`), runs over one data folder: each but
       # the one that fails ends with its app running, and the next is told how (mg_java_tests.c: run_kept).
       if [ -f "$ROOT/build/guest/java/kept.apk" ]; then

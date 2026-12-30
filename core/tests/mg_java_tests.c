@@ -9964,6 +9964,26 @@ static int run_kept(void)
     return g_failed;
 }
 
+/*
+ * `stack` (core/tests/app/stack): the ways through an app's pages, which it goes itself (its Scenes), holding what each page was called with against what Android 14 calls: a result, right away and from
+ * one that finished under another, one cleared from above another or finished by its asker; up to the page the manifest names; several started at once, of which the last alone is made; and a
+ * notification's with those that lead to it.
+ */
+static int run_stack(void)
+{
+    static const char *const scenes[] = { "answers", "answers-from-under", "cleared", "finished-by-its-asker", "up-over-two", "up-to-a-new-one", "up-to-none", "several", "with-its-parents", "if-needed" };
+    char line[80];
+    int at = -1;
+    size_t i;
+    for (i = 0; i < MG_COUNT(scenes); i++) {
+        snprintf(line, sizeof(line), "I/StackTest: %s ok", scenes[i]);
+        CHECK(wait_line(line, 0, 90) >= 0);
+    }
+    expect_line("I/StackTest: done failed=0", &at, 60);
+    if (g_failed) say_app_lines("/StackTest: ");
+    return g_failed;
+}
+
 /* `phoenix`'s run: 1, 2 or 3 (the script's first, second, third), 4 (`stale`), 5 or 6 (`kills`, `killed`), 7 or 8 (`covers`, `covered`). */
 static int g_phoenix_run;
 
@@ -11525,6 +11545,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "procs")) run_procs();
         else if (!strcmp(which, "phoenix")) run_phoenix();
         else if (!strcmp(which, "kept")) run_kept();
+        else if (!strcmp(which, "stack")) run_stack();
         else if (!strcmp(which, "isoproc")) run_isoproc();
         else if (!strcmp(which, "forks")) run_forks();
         else if (g_any_app) run_app();

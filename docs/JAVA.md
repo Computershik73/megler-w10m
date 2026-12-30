@@ -6908,6 +6908,21 @@ a splash screen as a rule, to which Back went back; and all of a task that
 main page is started once its user has signed in, where Back went back to the
 sign-in.
 
+**The ways through an app's pages** are Android 14's (`megler.AppRunner`; the test
+app `stack` goes them and compares). A result waits with the activity that asked
+(`Activity.meglerAwaited`) and is given once that one is in front, after onRestart
+and onStart, before a new intent and onResume: of one that finished under another
+page too, and as `RESULT_CANCELED` of one that was cleared from above it or that
+its asker finished (`finishActivity`). It had been given only where the asker was
+right below, so an app's sign-in that answered, opened the next page and finished
+was never heard of again. Up (`navigateUpTo`, which an action bar's arrow and
+AppCompat's toolbar call) goes to the page the manifest names, those between
+finishing; of launch mode standard that page is made anew, as on Android. Of
+several activities started at once (`Context.startActivities`: a notification with
+the pages that lead to its own, `TaskStackBuilder`) the last alone is made, and
+each of the others when its user comes back to it, a `KeptTask.Page` standing for it
+until then.
+
 Why Viber restarts. Its databases (`viber_messages`, `viber_data`,
 `viber_prefs`, `viber_app_prefs`) are opened through its own SQLite
 (`libsqliteX.so`, SQLite's Android bindings `org.sqlite.database`) with an

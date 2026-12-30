@@ -72,6 +72,9 @@ public final class KeptTask {
         /** The result of one it had started, which finished before it was made: given to its activity as that is made. */
         void result(int request, int code, Intent data) { mKept.results.add(new Result(request, code, data == null ? null : Flat.kept(data))); }
         @Override public String getPackageName() { return Native.packageName(); }
+        /** Started with others over it, and not come to the front since: made then as any is that was started (AppRunner.startActivities). */
+        boolean neverMade() { return mNew; }
+        private boolean mNew;
         /** The class of the activity it stands for: an alias's is its target's. */
         String real() {
             final Manifest.Component c = meglerInfo();
@@ -109,6 +112,20 @@ public final class KeptTask {
 
     /* megler.h's MEGLER_ENDED_*: what the shell says of the app's last end. */
     private static final int UNSEEN = 2, BY_USER = 3;
+    /** An activity of the app's own started with others over it (AppRunner.startActivities), in the stack until its user comes back to it. */
+    static Page page(Manifest.Component c, Intent i) {
+        final Kept k = new Kept();
+        k.component = c;
+        k.caller = k.request = k.awaited = -1;
+        k.referrer = k.awaitedFile = k.awaitedWhat = "";
+        k.intent = Flat.kept(i);
+        k.requests = new int[0];
+        k.whos = new String[0];
+        final Page p = new Page(k, null);
+        p.mAsked = i;
+        p.mNew = true;
+        return p;
+    }
     private static File file() { return new File(android.content.pm.ApplicationInfo.self().dataDir, ".megler-task"); }
     /* What this Megler and this app are: a task another one wrote is not taken up. */
     private static String made() {

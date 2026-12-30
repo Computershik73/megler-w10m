@@ -63,6 +63,8 @@ public class ContextWrapper extends Context {
     @Override public File getExternalFilesDir(String type) { return b().getExternalFilesDir(type); }
     @Override public void startActivity(Intent intent) { b().startActivity(intent); }
     @Override public void startActivity(Intent intent, android.os.Bundle o) { b().startActivity(intent, o); }
+    @Override public void startActivities(Intent[] intents) { b().startActivities(intents); }
+    @Override public void startActivities(Intent[] intents, android.os.Bundle o) { b().startActivities(intents, o); }
     @Override public void sendBroadcast(Intent intent) { b().sendBroadcast(intent); }
     @Override public Intent registerReceiver(BroadcastReceiver r, IntentFilter f) { return megler.Broadcasts.register(this, r, f); }
     @Override public void unregisterReceiver(BroadcastReceiver r) { b().unregisterReceiver(r); }
