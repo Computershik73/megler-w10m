@@ -48,6 +48,10 @@ static void kept_forget(void);
 static void reset_status_forget(void);
 static void lost_forget(void);
 
+static bool g_native_egl;            /* the phone's own EGL (BlackBerry 10's), not ANGLE: its contexts need no turns */
+
+void mg_egl_set_native(bool on) { g_native_egl = on; }
+
 void mg_egl_set_provider(void *(*resolve)(const char *name))
 {
     g_provider = resolve;
@@ -3532,7 +3536,9 @@ static void w_link_program(u32 program)
  * its own nest in its turn), and a call of a thread whose context is not the one ANGLE last had current first makes it
  * current again -- none, then its own --, which is what has ANGLE set its whole state again. The app's display and the
  * WebView's take turns each of their own. The flag no-gl-turns leaves the thunks out. On Mesa there are neither thunks
- * (turn_thunk) nor turns (turn_before): its contexts need none; the flag gl-turns has them there too.
+ * (turn_thunk) nor turns (turn_before): its contexts need none; the flag gl-turns has them there too. So on the phone's
+ * own OpenGL ES (BlackBerry 10's, mg_egl_set_native): each context is the driver's own, and a thread's context stays
+ * current on its thread while another thread's is on another -- the turns cost a frame there some 6 ms of a 19 ms draw.
  *
  * The layer's own code that calls ANGLE on an app's thread takes the turn too (mg_egl_external_upload), and so does a job of
  * a hardware buffers' thread (buffer_job_run); a job for a thread that holds the display's turn and waits for it runs in
@@ -3698,10 +3704,14 @@ static void turn_before(EGLDisplay d, EGLContext ctx)
      * every handover: Asphalt 9's race at 20.8 frames a second with the turns, 26.8 without. (On Mesa the thunks are left
      * out altogether as a rule, turn_thunk; the flag gl-turns has them, and the turns, there too.)
      */
-    if (others > 0 && mg_egl_is_mesa() && !mg_flag("gl-turns")) {
+    if (others > 0 && !mg_flag("gl-turns") && (mg_egl_is_mesa() || g_native_egl)) {
         static volatile i32 said;
-        if (!mg_atomic_xchg(&said, 1))
-            mg_info("egl: two threads have contexts of %s display current at once; on Mesa their calls take no turns", g->whose);
+        if (!mg_atomic_xchg(&said, 1)) {
+            if (mg_egl_is_mesa())
+                mg_info("egl: two threads have contexts of %s display current at once; on Mesa their calls take no turns", g->whose);
+            else
+                mg_info("egl: two threads have contexts of %s display current at once; the phone's own OpenGL ES needs no turns (the flag gl-turns would have them)", g->whose);
+        }
         return;
     }
     if (others > 0 && !mg_atomic_xchg(&g->on, 1)) {
@@ -4353,8 +4363,10 @@ static void *turn_thunk(const char *name, void *target, bool host)
      * them there too.
      */
     if (off < 0) {
-        off = mg_flag("no-gl-turns") || (mg_egl_is_mesa() && !mg_flag("gl-turns")) ? 1 : 0;
+        off = mg_flag("no-gl-turns") || ((mg_egl_is_mesa() || g_native_egl) && !mg_flag("gl-turns")) ? 1 : 0;
         if (off && mg_egl_is_mesa()) mg_info("egl: Mesa's contexts take no turns (the flag gl-turns would have them)");
+        else if (off && g_native_egl && !mg_flag("no-gl-turns"))
+            mg_info("egl: the phone's own OpenGL ES takes no turns (the flag gl-turns would have them)");
     }
     if (!target || off) return target;
     mg_lock_acquire(&g_turn_slots_lock);
