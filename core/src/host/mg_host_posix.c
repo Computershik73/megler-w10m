@@ -225,6 +225,66 @@ static int qnx_stat_in(const char *dir, const char *name, struct stat *s)
 
 /* ---------------------------------------------------------------- memory */
 
+/*
+ * The memory's calls, counted and timed as the Windows host has them (mg_host_memory_costs). On QNX each is a message to the process manager, which works on one process's memory at a time and may wait there for a page
+ * of a file that is read from the flash: a library's place took 60 to 320 ms of the start of an app, whatever its size (users' logs of 0.1.0.84), and what the rest of them cost nothing said. mmap, munmap, mprotect and
+ * posix_madvise go through these from here on by their own names. (Called by the handler of faults too: nothing here but the clock and two sums.)
+ */
+static struct { volatile i32 n; volatile i64 ns; } g_memory_calls[MG_MEMORY_CALLS];
+static void memory_called(int kind, u64 began)
+{
+    const int e = errno;
+    const i64 took = (i64)(mg_time_monotonic_ns() - began);
+    i64 was;
+    mg_atomic_add(&g_memory_calls[kind].n, 1);
+    do was = g_memory_calls[kind].ns;
+    while (mg_atomic_cas64(&g_memory_calls[kind].ns, was, was + took) != was);
+    errno = e;
+}
+void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS])
+{
+    int i;
+    memset(out, 0, sizeof(*out) * MG_MEMORY_CALLS);
+    for (i = 0; i < MG_MEMORY_CALLS; i++) {
+        out[i].n = (u32)g_memory_calls[i].n;
+        out[i].ns = (u64)mg_atomic_cas64(&g_memory_calls[i].ns, 0, 0);
+    }
+}
+static void *timed_mmap(void *at, size_t size, int prot, int flags, int fd, off_t offset)
+{
+    const u64 began = mg_time_monotonic_ns();
+    void *const p = mmap(at, size, prot, flags, fd, offset);
+    memory_called(fd < 0 ? MG_MEMORY_TAKEN : MG_MEMORY_VIEWED, began);
+    return p;
+}
+static int timed_munmap(void *p, size_t size)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const int r = munmap(p, size);
+    memory_called(MG_MEMORY_GIVEN, began);
+    return r;
+}
+static int timed_mprotect(void *p, size_t size, int prot)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const int r = mprotect(p, size, prot);
+    memory_called(MG_MEMORY_PROTECTED, began);
+    return r;
+}
+#define mmap timed_mmap
+#define munmap timed_munmap
+#define mprotect timed_mprotect
+#if defined(__QNXNTO__)
+static int timed_madvise(void *p, size_t size, int advice)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const int r = posix_madvise(p, size, advice);
+    memory_called(MG_MEMORY_GIVEN, began);
+    return r;
+}
+#define posix_madvise timed_madvise
+#endif
+
 static int prot_of(int prot)
 {
     switch (prot) {
@@ -933,7 +993,6 @@ void mg_section_close(mg_section *s)
 void mg_mem_hold_places(bool on) { t_holds_places = on; }
 u64 mg_mem_places_waited(void) { return 0; }
 void mg_host_pages_said(const char *when) { (void)when; }
-void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]) { memset(out, 0, sizeof(*out) * MG_MEMORY_CALLS); }
 void mg_host_page_costs(const char *file, void (*line)(const char *text, void *user), void *user) { (void)file; line("not measured on this host", user); }
 
 void *mg_mem_reserve_at(void *p, size_t size)
