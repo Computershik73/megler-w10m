@@ -3679,6 +3679,7 @@ public class Main extends Activity {
         intentMembers();
         intentUris();
         laterBuffers();
+        laterObjects();
         windowFeatures();
         tzdataVersion();
         memoryStats();
@@ -21451,6 +21452,38 @@ public class Main extends Activity {
         step("later-buffers", () -> {
             detail = LaterBuffers.all();
             return "8 4 4030201 3 4; 8 4 4030201 3 4; 5 8 5 true 6; 2 8 2 false 3; bc40".equals(detail);
+        });
+    }
+
+    /* toString(), hashCode() and equals(Object) called through an interface that does not declare them (LaterObjects, compiled apart): each class its own, by the interpreter and by
+       compiled code (which the JIT has made of the three calls by then: more classes in turn than it would call by name). */
+    private static final class Name0 implements Named { public String toString() { return "a"; } public int hashCode() { return 10; } public boolean equals(Object o) { return "a".equals(o); } }
+    private static final class Name1 implements Named { public String toString() { return "b"; } public int hashCode() { return 11; } public boolean equals(Object o) { return "b".equals(o); } }
+    private static final class Name2 implements Named { public String toString() { return "c"; } public int hashCode() { return 12; } public boolean equals(Object o) { return "c".equals(o); } }
+    private static final class Name3 implements Named { public String toString() { return "d"; } public int hashCode() { return 13; } public boolean equals(Object o) { return "d".equals(o); } }
+    private static final class Name4 implements Named { public String toString() { return "e"; } public int hashCode() { return 14; } public boolean equals(Object o) { return "e".equals(o); } }
+    private static final class Name5 implements Named { public String toString() { return "f"; } public int hashCode() { return 15; } public boolean equals(Object o) { return "f".equals(o); } }
+    private static final class Name6 implements Named { public String toString() { return "g"; } public int hashCode() { return 16; } public boolean equals(Object o) { return "g".equals(o); } }
+    private static final class Name7 implements Named { public String toString() { return "h"; } public int hashCode() { return 17; } public boolean equals(Object o) { return "h".equals(o); } }
+    private void laterObjects() {
+        step("later-objects", () -> {
+            final Named[] all = { new Name0(), new Name1(), new Name2(), new Name3(), new Name4(), new Name5(), new Name6(), new Name7() };
+            final java.util.Map<?, ?>[] maps = { new java.util.HashMap<>(java.util.Collections.singletonMap("a", "b")), new java.util.TreeMap<>(java.util.Collections.singletonMap("a", "b")), java.util.Collections.singletonMap("a", "b") };
+            final long ends = android.os.SystemClock.uptimeMillis() + 1500;
+            int calls = 0, wrong = 0;
+            String first = "";
+            do {
+                for (int i = 0; i < 4000; i++) {
+                    final int k = i & 7;
+                    final String mine = String.valueOf((char) ('a' + k)), text = LaterObjects.text(all[k]);
+                    final String map = LaterObjects.text(maps[i % 3]);
+                    if (mine.equals(text) && LaterObjects.hash(all[k]) == 10 + k && LaterObjects.same(all[k], mine) && !LaterObjects.same(all[k], "z") && "{a=b}".equals(map)) continue;
+                    if (wrong++ == 0) first = ", the first at call " + (calls + i) + ": " + mine + " says " + text + ", a map " + map;
+                }
+                calls += 4000;
+            } while (wrong == 0 && android.os.SystemClock.uptimeMillis() < ends);
+            detail = wrong == 0 ? "each class its own" : wrong + " of " + calls + " were another class'" + first;
+            return wrong == 0 && calls >= 8000;
         });
     }
 

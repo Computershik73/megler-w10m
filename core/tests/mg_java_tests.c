@@ -7285,7 +7285,7 @@ static int run_data(void)
                                          "intent-members",
                                          "intent-uris",
                                          /* java.nio's buffers by Android 14's signatures (Chrome's message reader). */
-                                         "later-buffers",
+                                         "later-buffers", "later-objects",
                                          /* And a window's features, asked for until its content is set (Qt 6 after androidx's splash screen). */
                                          "window-features",
                                          /* And the time zone data's version (Google's libraries as they start). */
