@@ -17440,6 +17440,64 @@ static void test_stop_signalled(mg_lib *lib)
 }
 
 #if MG_ARCH_X86_64 || (MG_ARCH_X86 && MG_HOST_WINDOWS)
+#if MG_ARCH_X86_64 && MG_HOST_WINDOWS
+/*
+ * And one stopped wherever it is while signals keep sending it to a handler and back, on its own stack and on its alternate
+ * one: at none of the stops, on the way there, in the handler or on the way back, is a
+ * register of the code it was interrupted in nowhere the collector looks.
+ */
+static void test_stop_anywhere(mg_lib *lib, int alt)
+{
+    void *stack[2] = { NULL, NULL };
+    const u32 all = (u32)((1ull << (MG_ARCH_X86_64 ? 15 : MG_ARCH_ARM64 ? 31 : MG_ARCH_ARM32 ? 14 : 7)) - 1) & ~GCR_SKIP;
+    mg_thread_regs regs;
+    mg_thread *h = NULL;
+    int tid, i, k, stopped = 0, short_of = 0, nowhere = 0, over = 0;
+    u32 missing = 0;
+    long handled;
+    tid = FN(lib, int (*)(int, void **), "t_gcr_start_on")(alt, stack);
+    CHECK(tid > 0 && stack[1]);
+    if (tid <= 0) return;
+    h = mg_gthread_host_of_tid(tid);
+    CHECK(h != NULL);
+    for (i = 0; h && i < 10000; i++) {
+        u32 found = 0;
+        mg_addr from;
+        u64 until;
+        if (!mg_thread_suspend(h, &regs)) continue;
+        stopped++;
+        over += regs.n_was != 0;
+        for (k = 0; k < regs.n; k++) if ((u64)regs.r[k] - GCR_MARK < 32) found |= 1u << (u32)((u64)regs.r[k] - GCR_MARK);
+        for (k = 0; k < regs.n_was; k++) if ((u64)regs.was[k] - GCR_MARK < 32) found |= 1u << (u32)((u64)regs.was[k] - GCR_MARK);
+        from = regs.sp >= (mg_addr)stack[0] && regs.sp < (mg_addr)stack[1] ? regs.sp
+             : regs.n_was && regs.was_sp >= (mg_addr)stack[0] && regs.was_sp < (mg_addr)stack[1] ? regs.was_sp : 0;
+        if (!from) nowhere++;
+        for (from = MG_ALIGN_UP(from, sizeof(mg_addr)); from && from + sizeof(mg_addr) <= (mg_addr)stack[1]; from += sizeof(mg_addr)) {
+            const u64 w = (u64)*(const mg_addr *)from - GCR_MARK;
+            if (w < 32) found |= 1u << (u32)w;
+        }
+        mg_thread_resume(h);
+        if ((found & all) != all) {
+            short_of++;
+            missing |= all & ~found;
+        }
+        until = mg_time_monotonic_ns() + (u64)(i % 11) * 5000ull;
+        while (mg_time_monotonic_ns() < until) {}
+        /* (And now and then for long enough to have a signal behind it, however slow the machine.) */
+        if (i % 40 == 39) mg_sleep_ns(1000000u);
+    }
+    handled = FN(lib, long (*)(void), "t_gcr_finish")();
+    say("  stopped %d times on a signal's way there and back, its handler on %s: %d with a register the collector would not have found (mask %x), its own stack not said at %d; "
+        "%d in an interruption; %ld signals handled",
+        stopped, alt ? "the alternate stack" : "its own", short_of, (unsigned)missing, nowhere, over, handled);
+    CHECK_INT(stopped, 10000);
+    CHECK_INT(short_of, 0);
+    CHECK_INT(nowhere, 0);
+    CHECK(handled > 100);
+    CHECK(over > 0);
+}
+#endif
+
 /*
  * A thread stopped as the collector stops one while the handler of a signal sent to it waits -- spinning in guest code
  * (how 0), or in sigsuspend (how 1), as Boehm's and Mono's collectors park a thread for a whole collection of theirs:
@@ -17684,6 +17742,11 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     /* And one stopped while a signal's handler waits on it, spinning and in sigsuspend: the interrupted code's registers too. */
     test_stop_in_handler(lib, 0);
     test_stop_in_handler(lib, 1);
+#endif
+#if MG_ARCH_X86_64 && MG_HOST_WINDOWS
+    /* And one stopped anywhere on a signal's way there and back, its handler on its own stack and on the alternate one. */
+    test_stop_anywhere(lib, 0);
+    test_stop_anywhere(lib, 1);
 #endif
     /* The registers a function keeps for its caller, as they were after each of 300 signals to a thread spinning with marks
        in them, each sent some microseconds after its handler ran for the one before: on Windows, on its way back from

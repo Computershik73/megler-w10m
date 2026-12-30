@@ -1482,10 +1482,10 @@ struct mg_thread {
     volatile LONG interrupted;
     bool landed;                       /* it runs what it was sent to, `was` what it left: written and read by the thread alone */
     CONTEXT was;
-#if !defined(_M_ARM)
     /* The alternate stack it was landed on, 0 where it was landed below where it was (or the stack it is on there, where the TEB does not
        name it); and the TEB's words of its stack while they say that one (interrupt_landing). */
     mg_addr landed_lo, landed_hi;
+#if !defined(_M_ARM)
     mg_stack_told landed_was;
 #endif
 #if defined(_M_X64)
@@ -3541,10 +3541,8 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
         /* On the alternate signal stack asked for, from its top, unless the thread is on it already (mg_host.h). */
         sp = (mg_addr)context_sp(&ctx);
         elsewhere = stack_hi > stack_lo && (sp < stack_lo || sp >= stack_hi);
-#if !defined(_M_ARM)
         t->landed_lo = elsewhere ? stack_lo : 0;
         t->landed_hi = elsewhere ? stack_hi : 0;
-#endif
 #if defined(_M_ARM)
         /* Android code keeps nothing below its stack pointer (a signal may land there at any time); the gap is for good measure. */
         ctx.Sp = elsewhere ? (DWORD)(stack_hi & ~(mg_addr)7) : (ctx.Sp - 512) & ~7u;
@@ -4037,8 +4035,12 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
      * on the stack, saved by the functions it ran in. Taken whenever `interrupted` is set, which is from before the
      * redirect: t->was may then be an earlier interruption's, or half written, which only keeps what its words point at
      * for a collection more (a word the collector finds can keep an object, never free one).
+     *
+     * And while it stands on the alternate stack it was landed on, `interrupted` or not: from where on_exception clears that until
+     * NtContinue has taken the context back it is there still, and neither its registers nor its stack pointer say anything of the
+     * code it goes back to. At 39 of 10,000 stops all of a thread's registers and its stack were missed so (test_stop_anywhere).
      */
-    if (InterlockedCompareExchange(&t->interrupted, 0, 0)) {
+    if (InterlockedCompareExchange(&t->interrupted, 0, 0) || (t->landed_hi && context_sp(&ctx) >= t->landed_lo && context_sp(&ctx) <= t->landed_hi)) {
         out->n_was = context_regs(&t->was, out->was);
         out->was_sp = context_sp(&t->was);
     }
