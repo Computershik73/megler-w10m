@@ -18038,6 +18038,36 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             free(flags);
             free(flag);
         }
+        /* Chrome's memory for its pages' pictures by the screen: a BlackBerry Passport's square one, a Leap's, a small one and a large one's; no other browser is told, and a flag's word comes last. */
+        {
+            static const struct { int w, h; const char *says; } screens[] = {
+                { 1440, 1440, " --force-gpu-mem-available-mb=32 " }, { 720, 1280, " --force-gpu-mem-available-mb=15 " },
+                { 480, 800, " --force-gpu-mem-available-mb=8 " }, { 2160, 3840, " --force-gpu-mem-available-mb=64 " },
+            };
+            char *flags = mg_sprintf("%s/flags", data && *data ? data : "."), *flag = mg_sprintf("%s/chromium-arg-force-gpu-mem-available-mb=3", flags);
+            mg_surface was;
+            mg_run_surface(&was);
+            for (size_t i = 0; i < MG_COUNT(screens); i++) {
+                char *line, *other;
+                mg_run_surface_start(screens[i].w, screens[i].h, 320, 0);
+                line = mg_chromium_command_line("com.android.chrome");
+                other = mg_chromium_command_line("com.example.browser");
+                CHECK(strstr(line, screens[i].says) != NULL && !strstr(other, "gpu-mem"));
+                free(line);
+                free(other);
+            }
+            if (data && *data) {
+                char *line;
+                mg_file_write_all(flag, "", 0);
+                line = mg_chromium_command_line("com.android.chrome");
+                CHECK(strstr(line, "=64 ") && strstr(line, " --force-gpu-mem-available-mb=3\n"));
+                free(line);
+                mg_path_remove(flag, NULL);
+            }
+            mg_run_surface_start(was.width, was.height, was.density_dpi, was.rotation);
+            free(flags);
+            free(flag);
+        }
     }
     CHECK_INT(FN(lib, int (*)(const char *), "t_flock")(buf), 3);
     /* Named pipes as Realm makes and uses them (mkfifo by mknod, O_RDWR, poll, edge-triggered epoll), and as Linux has them. */
