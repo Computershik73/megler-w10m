@@ -884,7 +884,11 @@ void mg_darwin_image_hold_give(const void *p, uint32_t size)
  */
 __attribute__((constructor)) static void pack_first(void)
 {
-    if (access("/var/mobile/Library/Megler/flags/art", F_OK) == 0) mg_darwin_image_hold();
+    /* (Where apps run on ART: artvm/mg_artvm.c, mg_artvm_set_root.) */
+#define MEGLER "/var/mobile/Library/Megler/"
+    if (access(MEGLER "flags/dvm", F_OK) != 0 && (access(MEGLER "flags/art", F_OK) == 0 ||
+        (access(MEGLER "android/lib-art/libart.so", F_OK) == 0 && access(MEGLER "android/framework/arm/boot.art", F_OK) == 0))) mg_darwin_image_hold();
+#undef MEGLER
     mg_darwin_malloc_pack(access("/var/mobile/Library/Megler/flags/malloc-sites", F_OK) == 0);
 }
 #endif

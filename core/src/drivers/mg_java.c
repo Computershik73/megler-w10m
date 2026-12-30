@@ -1161,6 +1161,14 @@ N(Native_flag)
         return;
     }
 #endif
+#if defined(__APPLE__)
+    /* (With ART Google Play services run in a process of their own on iOS, whose processes have 750 MB of addresses: Reddit and the Play
+       Store with them in theirs ended within a minute on an iPad 2. The flag no-gms-process: in the app's.) */
+    if (name && !strcmp(name, "gms-process") && mg_artvm_flagged() && !mg_flag("no-gms-process")) {
+        c->ret.z = true;
+        return;
+    }
+#endif
     c->ret.z = mg_flag_kept(name) || (name && !strcmp(name, "gms-no-boot") && gms_boot_hold()) || (name && !strcmp(name, "gms-boot-messages") && gms_boot_messages());
 }
 /* gmsApart(what): Google Play services in a process of their own for an app that needs its addresses (run/mg_apart.h): 0 whether this app is to have

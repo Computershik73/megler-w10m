@@ -19,6 +19,9 @@
 #include "../zip/mg_zip.h"
 #include "../apk/mg_apk.h"
 #include "mg_aot.h"
+#if defined(__APPLE__)
+#include "../host/darwin/mg_darwin_malloc.h"
+#endif
 
 /* mg_libc_mem.c: the boot image's addresses held again after dex2oat's runtime (compile_app). */
 void mg_mmap_hold_for_art_again(void);
@@ -3157,9 +3160,10 @@ bool mg_artvm_routed(void) { return P.routed; }
 
 /*
  * Megler runs apps on ART where its Android root has ART: on Windows (the phones and the RT package) when the root has
- * lib-art/libart.so (tools/dvm-android-root.sh puts it there where tools/android9-art.sh built it), and on BlackBerry 10. The
+ * lib-art/libart.so (tools/dvm-android-root.sh puts it there where tools/android9-art.sh built it), on BlackBerry 10, and on iOS
+ * when the root has the boot image too (tools/ios-android-root.sh without --no-art, tools/ios-art-image.sh). The
  * flag dvm puts an app on Megler's own VM, to tell the two apart when an app misbehaves; the flag art puts it on ART anywhere
- * else (the test runs under qemu, tools/android9-art-app.sh; Megler on Android and iOS, whose packages carry no ART yet).
+ * else (the test runs under qemu, tools/android9-art-app.sh; Megler on Android, whose packages carry no ART yet).
  * Decided when the Java driver knows its root (mg_artvm_set_root); before that only presumed (mg_artvm_presumed), for
  * the boot image's addresses held from megler_init, which are given back where ART is not chosen after all.
  */
@@ -3168,19 +3172,32 @@ static volatile i32 g_art_chosen = -1;
 #define ART_WHERE_IT_IS 1
 #define ART_UNVERIFIED 1
 #elif defined(__APPLE__)
-#define ART_WHERE_IT_IS 0            /* (with the flag art alone, so far) */
+#define ART_WHERE_IT_IS 1            /* (since 2026-12-30; app/ios/MGAot.m, MGArtRuns, and host/darwin/mg_darwin_malloc.c, pack_first, ask the same) */
 #define ART_UNVERIFIED 1             /* (Reddit's methods took 0.1 to 1.4 s each to verify on an iPad 2) */
 #else
 #define ART_WHERE_IT_IS MG_HOST_WINDOWS
 #define ART_UNVERIFIED 0
 #endif
 
+/*
+ * On iOS an app opened in Megler itself, before it has an app of its own on the home screen, stays on Megler's VM: its code is compiled ahead of time
+ * by its own app alone, and with none ART would run it by its interpreter and the JIT (the shell says so, app/ios/MGCore.m).
+ */
+static bool art_where_it_is(void)
+{
+#if defined(__APPLE__)
+    const char *asked = getenv("MEGLER_RUNTIME");
+    if (asked && !strcmp(asked, "dvm")) return false;
+#endif
+    return ART_WHERE_IT_IS != 0;
+}
+
 bool mg_artvm_presumed(void)
 {
     if (g_art_chosen >= 0) return g_art_chosen == 1;
     if (mg_flag("dvm")) return false;
     if (mg_flag("art")) return true;
-    return ART_WHERE_IT_IS != 0;
+    return art_where_it_is();
 }
 
 void mg_artvm_set_root(const char *root)
@@ -3189,15 +3206,28 @@ void mg_artvm_set_root(const char *root)
     if (g_art_chosen >= 0) return;
     if (mg_flag("dvm")) on = false;
     else if (mg_flag("art")) on = true;
-    else if (ART_WHERE_IT_IS && root && root[0]) {
+    else if (art_where_it_is() && root && root[0]) {
         char *lib = mg_sprintf("%s/lib-art/libart.so", root);
         mg_stat st;
         on = mg_path_stat(lib, &st, NULL) && st.size > 0;
         free(lib);
+#if defined(__APPLE__)
+        /* (Without its boot image ART there would run the platform's code by its interpreter.) */
+        if (on) {
+            lib = mg_sprintf("%s/framework/arm/boot.art", root);
+            on = mg_path_stat(lib, &st, NULL) && st.size > 0;
+            free(lib);
+        }
+#endif
     }
     g_art_chosen = on ? 1 : 0;
     if (on) mg_info("art: the app runs on Android's own runtime, ART (the flag dvm puts it on Megler's VM)");
-    else mg_mmap_hold_for_art_drop();
+    else {
+        mg_mmap_hold_for_art_drop();
+#if defined(__APPLE__)
+        mg_darwin_image_hold_give((void *)(uintptr_t)MG_ART_IMAGE_AT, 32u << 20);     /* (what libmgmalloc's constructor held for the image) */
+#endif
+    }
     if (on && root && !mg_flag("art-no-image")) mg_mmap_art_ahead(root);
     /* Started to compile the app's code alone (megler_compile_ahead_only): on Megler's own runtime there is none to compile. */
     if (!on && mg_compile_only()) mg_compile_only_done(MEGLER_COMPILE_NONE, "the app runs on Megler's own runtime: nothing to compile ahead of time");

@@ -35,12 +35,20 @@ static NSString *boot_id(void)
                                      encoding:NSUTF8StringEncoding error:NULL] ?: @"";
 }
 
+/* Whether apps run on ART here, as the core has it (artvm/mg_artvm.c, mg_artvm_set_root). */
+static BOOL MGArtRuns(void)
+{
+    NSString *root = [MGDataFolder() stringByAppendingPathComponent:@"android"];
+    if (flag(@"dvm")) return NO;
+    return flag(@"art") || (exists([root stringByAppendingPathComponent:@"lib-art/libart.so"]) && exists([root stringByAppendingPathComponent:@"framework/arm/boot.art"]));
+}
+
 BOOL MGAotWanted(NSString *package)
 {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *follows = file_of(package ?: @"", @"follows"), *stamp, *own;
     NSDate *at;
-    if (!package.length || !MGSeparateApk() || !flag(@"art") || flag(@"art-noaot") || flag(@"art-compile-only")) return NO;
+    if (!package.length || !MGSeparateApk() || !MGArtRuns() || flag(@"art-noaot") || flag(@"art-compile-only")) return NO;
     at = [[fm attributesOfItemAtPath:follows error:NULL] fileModificationDate];
     if (at) {
         [fm removeItemAtPath:follows error:NULL];
