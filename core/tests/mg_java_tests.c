@@ -11802,6 +11802,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
                 free(none);
             }
             megler_start_activity(MEGLER_BACKGROUND_PREFIX MEGLER_PUSH_REQUEST);
+            megler_start_activity(MEGLER_PUSH_REQUEST);     /* (and as the shell sees that some wait: nothing of what it was started for changes) */
         }
     }
     /* `phoenix`: which of its three runs this is; the app's own exit ends the run, not this process (mg_guest_exit_stays). */

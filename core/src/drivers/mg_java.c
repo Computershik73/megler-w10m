@@ -1434,6 +1434,11 @@ void mg_java_start_activity(const char *activity_class)
 {
     if (!activity_class || !activity_class[0]) return;
     mg_lock_acquire(&g_requested_lock);
+    /* (That there are messages for the app takes no other request's place: it would open its first page instead of the chat its user pressed, or of none at all. The shell says it again.) */
+    if (g_activity_requested && !strcmp(activity_class, MEGLER_PUSH_REQUEST)) {
+        mg_lock_release(&g_requested_lock);
+        return;
+    }
     mg_strlcpy(g_requested_activity, activity_class, sizeof(g_requested_activity));
     mg_lock_release(&g_requested_lock);
     mg_atomic_xchg(&g_activity_requested, 1);

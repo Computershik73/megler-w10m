@@ -3480,7 +3480,7 @@ MEGLER_API void megler_set_network(const megler_network *now);
  * make none, which would end that one. A message for this app is a file in <storage_dir>/services/data/push/<package>/ (one
  * whose name has a dot is being written): "s<key>\t<value>\n" for each string of the message, "i" for an int, "l" for a long,
  * "b" for bytes in hex, with \\, \n, \r, \t and \0 escaped. The app is told that it has some by megler_start_activity with
- * MEGLER_PUSH_REQUEST; one that does not run is started with MEGLER_BACKGROUND_PREFIX before it, gives them to its receivers,
+ * MEGLER_PUSH_REQUEST (again some seconds later where the files are still there: another request that waits goes before it); one that does not run is started with MEGLER_BACKGROUND_PREFIX before it, gives them to its receivers,
  * and ends when it is done (the framework's megler.Push).
  */
 #define MEGLER_PUSH_REQUEST "megler.Push:"
