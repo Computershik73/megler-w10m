@@ -336,10 +336,16 @@ typedef struct tcache {
     struct tcache *next, *prev;
 } tcache;
 
-static MG_THREAD_LOCAL tcache *t_cache;
-/* Towards a cache: the mallocs since `t_since` (milliseconds), and whether the thread's cache has gone with its end. */
-static MG_THREAD_LOCAL u32 t_mallocs, t_since;
-static MG_THREAD_LOCAL bool t_ended;
+/*
+ * What malloc keeps of a thread, in one variable: each is looked up by itself where the compiler has no thread pointer to go by (QNX, host/mg_emutls_qnx.c: ten words of as many lines of the cache), and a malloc
+ * looked up three of them, a free two.
+ */
+static MG_THREAD_LOCAL struct malloc_thread {
+    tcache *cache;
+    u32 mallocs, since;                /* towards a cache: the mallocs since `since` (milliseconds) */
+    bool ended;                        /* the thread's cache has gone with its end */
+    u32 made;                          /* bytes asked for since the thread's last mark (made) */
+} t_malloc;
 
 static tcache *g_caches;
 static u32 g_cache_count;
@@ -493,25 +499,25 @@ static MG_HOSTCB void cache_end(void *v)
     tcache *tc = (tcache *)v;
 #if !defined(MG_CORE_ELF)
     /* (The ELF core's thread-local variables are fiber-local data too, whose end may have come before this one: left alone there.) */
-    if (t_cache == tc) {
-        t_cache = NULL;
-        t_ended = true;
+    if (t_malloc.cache == tc) {
+        t_malloc.cache = NULL;
+        t_malloc.ended = true;
     }
 #endif
     cache_drop(tc);
 }
 
 /* A malloc on a thread with no cache: one made for it once it has allocated fast enough (TC_WARM in TC_WARM_MS), or NULL. */
-static MG_NOINLINE tcache *cache_warm(void)
+static MG_NOINLINE tcache *cache_warm(struct malloc_thread *m)
 {
     tcache *tc;
     u32 now;
     bool first = false;
-    if (++t_mallocs < TC_WARM) return NULL;
-    t_mallocs = 0;
+    if (++m->mallocs < TC_WARM) return NULL;
+    m->mallocs = 0;
     now = (u32)(mg_time_monotonic_ns() / 1000000u);
-    if (now - t_since > TC_WARM_MS || t_ended) {
-        t_since = now;
+    if (now - m->since > TC_WARM_MS || m->ended) {
+        m->since = now;
         return NULL;
     }
     if (g_caches_allowed < 0) g_caches_allowed = mg_flag("no-malloc-cache") ? 0 : 1;
@@ -529,7 +535,7 @@ static MG_NOINLINE tcache *cache_warm(void)
     g_cache_count++;
     mg_lock_release(&g_caches_lock);
     mg_tls_set_ending(g_cache_slot, tc);
-    t_cache = tc;
+    m->cache = tc;
     if (first)
         mg_info("malloc: thread %u allocates fast enough to keep a cache of the small blocks it frees, the first to (the host's malloc "
                 "takes its blocks from %s)", (unsigned)mg_thread_self_id(), mg_heap_kind());
@@ -537,17 +543,16 @@ static MG_NOINLINE tcache *cache_warm(void)
 }
 
 /* The calling thread's cache, or NULL: none while malloc-guard is on. */
-static tcache *thread_cache(void)
+static inline tcache *thread_cache(struct malloc_thread *m)
 {
     if (guarding()) return NULL;
-    tc = t_cache;
-    return tc ? tc : cache_warm();
+    return m->cache ? m->cache : cache_warm(m);
 }
 
 /* The thread's part of g_malloced: its cache's, or the word all threads without one add to. */
 static void counted(i32 delta)
 {
-    tcache *tc = t_cache;
+    tcache *tc = t_malloc.cache;
     if (tc) tc->malloced += delta;
     else mg_atomic_add(&g_malloced, delta);
 }
@@ -1073,7 +1078,6 @@ static void *plain_block(size_t n, bool zero, mg_addr caller)
  */
 #define MADE_SAMPLE ((u32)256 * 1024)
 #define MADE_LIBS 24
-static MG_THREAD_LOCAL u32 t_made;     /* bytes asked for since the thread's last mark */
 static struct {
     const mg_lib *lib, *via;            /* via: C++'s runtime it was asked for through, or NULL */
     u32 marks;
@@ -1081,13 +1085,13 @@ static struct {
 static u32 g_made_platform, g_made_more, g_made_size[5];
 static mg_lock g_made_lock = MG_LOCK_INIT;
 
-static MG_NOINLINE void made_marked(size_t n, mg_addr caller)
+static MG_NOINLINE void made_marked(struct malloc_thread *m, size_t n, mg_addr caller)
 {
-    const u32 marks = t_made / MADE_SAMPLE;
+    const u32 marks = m->made / MADE_SAMPLE;
     const mg_gthread *g = stack_of();
     const mg_lib *via, *lib;
     int i;
-    t_made %= MADE_SAMPLE;
+    m->made %= MADE_SAMPLE;
     lib = asker(caller, &via, STACK_LO(g), STACK_HI(g));
     mg_lock_acquire(&g_made_lock);
     g_made_size[n <= 16384 ? 0 : n <= 131072 ? 1 : n <= 520192 ? 2 : n <= ((size_t)4 << 20) ? 3 : 4] += marks;
@@ -1107,10 +1111,10 @@ static MG_NOINLINE void made_marked(size_t n, mg_addr caller)
 }
 
 /* `n` bytes asked for by the code at `caller`: a mark crossed is counted (made_marked). */
-static inline void made(size_t n, mg_addr caller)
+static inline void made(struct malloc_thread *m, size_t n, mg_addr caller)
 {
-    t_made += n > ((size_t)1 << 30) ? (u32)1 << 30 : (u32)n;
-    if (t_made >= MADE_SAMPLE) made_marked(n, caller);
+    m->made += n > ((size_t)1 << 30) ? (u32)1 << 30 : (u32)n;
+    if (m->made >= MADE_SAMPLE) made_marked(m, n, caller);
 }
 
 bool mg_g_malloc_made(char *out, size_t cap, u64 least)
@@ -1179,7 +1183,7 @@ bool mg_g_malloc_made(char *out, size_t cap, u64 least)
  */
 static mg_dvm_thread *malloc_in(bool freeing, u8 *was)
 {
-    mg_dvm_thread *t = mg_dvm_self_existing();
+    mg_dvm_thread *t = g_dvm.running ? mg_dvm_self_existing() : NULL;     /* (Under ART nobody asks, and nobody looks.) */
     *was = 0;
     if (!t) return NULL;
     *was = t->in_malloc;
@@ -1196,6 +1200,7 @@ static void malloc_out(mg_dvm_thread *t, u8 was)
 
 void *mg_g_malloc(size_t n)
 {
+    struct malloc_thread *m;
     tcache *tc;
     mg_dvm_thread *t;
     void *p = NULL;
@@ -1205,8 +1210,9 @@ void *mg_g_malloc(size_t n)
         return NULL;
     }
     t = malloc_in(false, &was);
-    made(n, (mg_addr)CALLER());
-    if ((tc = thread_cache()) != NULL) p = cache_take(tc, n);
+    m = &t_malloc;
+    made(m, n, (mg_addr)CALLER());
+    if ((tc = thread_cache(m)) != NULL) p = cache_take(tc, n);
     if (!p) p = plain_block(n, false, (mg_addr)CALLER());
     malloc_out(t, was);
     return p;
@@ -1215,6 +1221,7 @@ void *mg_g_malloc(size_t n)
 void *mg_g_calloc(size_t n, size_t m)
 {
     u64 total = (u64)n * (u64)m;
+    struct malloc_thread *mine;
     tcache *tc;
     mg_dvm_thread *t;
     void *p = NULL;
@@ -1224,8 +1231,9 @@ void *mg_g_calloc(size_t n, size_t m)
         return NULL;
     }
     t = malloc_in(false, &was);
-    made((size_t)total, (mg_addr)CALLER());
-    if ((tc = thread_cache()) != NULL && (p = cache_take(tc, (size_t)total)) != NULL) memset(p, 0, USABLE((size_t)total));
+    mine = &t_malloc;
+    made(mine, (size_t)total, (mg_addr)CALLER());
+    if ((tc = thread_cache(mine)) != NULL && (p = cache_take(tc, (size_t)total)) != NULL) memset(p, 0, USABLE((size_t)total));
     if (!p) p = plain_block((size_t)total, true, (mg_addr)CALLER());
     malloc_out(t, was);
     return p;
@@ -1255,7 +1263,7 @@ void mg_g_free(void *p)
         malloc_out(t, was);
         return;
     }
-    tc = t_cache;
+    tc = t_malloc.cache;
     if (tc) {
         if (cache_put(tc, p, size)) {
             malloc_out(t, was);
@@ -1278,7 +1286,7 @@ static void *g_memalign(size_t align, size_t n)
 {
     if (align <= G_ALIGN) return mg_g_malloc(n);
     if (align < block_align(n)) align = block_align(n);
-    made(n, (mg_addr)CALLER());
+    made(&t_malloc, n, (mg_addr)CALLER());
     return aligned_block(align, n, false, (mg_addr)CALLER());
 }
 
@@ -1310,7 +1318,7 @@ static void *g_realloc_marked(void *p, size_t n, mg_addr caller)
         return NULL;
     }
     /* (What it grows by is made: made_marked.) */
-    if (n > HDR(p)->size) made(n - HDR(p)->size, caller);
+    if (n > HDR(p)->size) made(&t_malloc, n - HDR(p)->size, caller);
     /* The host's bytes behind it the same, and its place what its new size asks for: it stays, the host not asked. */
     if (!guarding() && host_usable(USABLE(n)) == host_usable(USABLE(HDR(p)->size)) && !((mg_addr)p & (block_align(n) - 1))) {
         counted((i32)((u32)n - HDR(p)->size));
@@ -2693,7 +2701,10 @@ static void region_link(region *r)
 {
     r->serial = ++g_region_serial;
     r->next = g_regions;
+    r->link = &g_regions;
+    if (r->next) r->next->link = &r->next;
     g_regions = r;
+    by_base_put(r);
     viewed_add(r);
     touch_add(r);
 }
@@ -2701,10 +2712,7 @@ static void region_link(region *r)
 /* A writable shared file mapping as it was when the list was made: one write-back's worth of mg_mem_write_back_all. */
 typedef struct write_back_item {
     region *r;
-    r->link = &g_regions;
-    if (r->next) r->next->link = &r->next;
     u32 serial;
-    by_base_put(r);
     size_t bytes;
     /* Its bytes as they were at one moment (items_still), a byte for each page (STILL_...), and its file_writes by then; NULL: none made. */
     u8 *still, *still_have;
@@ -4725,12 +4733,6 @@ static void region_free(region *r)
     free(r);
 }
 
-/* Region `r` out of the list and let go of, its addresses not the app's any more. Under the lock. */
-static void region_drop(region *r)
-{
-    region_unlink(r);
-    if (r->file) with_file_drop(r);
-    viewed_drop(r);
 /* Region `r` out of the list, and of the addresses'. Under the lock. */
 static void region_unlink(region *r)
 {
@@ -4739,6 +4741,12 @@ static void region_unlink(region *r)
     by_base_drop(r);
 }
 
+/* Region `r` out of the list and let go of, its addresses not the app's any more. Under the lock. */
+static void region_drop(region *r)
+{
+    region_unlink(r);
+    if (r->file) with_file_drop(r);
+    viewed_drop(r);
     region_free(r);
 }
 
@@ -4997,22 +5005,22 @@ static void *oat_fixed(u8 *addr, size_t size, size_t len, int prot, int flags, i
 static u8 *oat_cut(u8 *p, size_t size)
 {
     region *r;
+    u32 i;
     u8 *cut = NULL, *const end = p + size;
     mg_lock_acquire(&g_region_lock);
     /* (The one `p` lies in, and those that begin before the end: no other has a boundary there.) */
     i = bases_below(p, true);
     for (i -= i != 0; i < g_by_base_n && g_by_base[i].base < end; i++) {
         u8 *b;
+        r = g_by_base[i].r;
         if (!r->oat) continue;
         b = r->base;
         if (b > p && b < end && (!cut || b < cut)) cut = b;
         b = r->base + r->size;
-    u32 i;
         if (b > p && b < end && (!cut || b < cut)) cut = b;
     }
     mg_lock_release(&g_region_lock);
     return cut;
-        r = g_by_base[i].r;
 }
 
 /*
@@ -5863,7 +5871,14 @@ static size_t region_cut(region *r, size_t offset, size_t size, bool hold)
             free(r->path);
             free(r->shm_name);
             t->next = r->next;
+            t->link = r->link;
             t->serial = r->serial;
+            /* (Among the addresses it stays where it is: it begins later, and ends where it did.) */
+            {
+                const u32 i = by_base_at(r, base);
+                if (i < g_by_base_n) g_by_base[i].base = t->base;
+                else mg_atomic_add(&g_regions_wrong, 1);
+            }
             *r = *t;
             free(t);
         } else {
@@ -5871,14 +5886,7 @@ static size_t region_cut(region *r, size_t offset, size_t size, bool hold)
             r->gone_pages -= t->gone_pages;
             r->zero_pages -= t->zero_pages;
             region_link(t);
-            t->link = r->link;
         }
-            /* (Among the addresses it stays where it is: it begins later, and ends where it did.) */
-            {
-                const u32 i = by_base_at(r, base);
-                if (i < g_by_base_n) g_by_base[i].base = t->base;
-                else mg_atomic_add(&g_regions_wrong, 1);
-            }
     }
     if (lo) r->size = cut_lo;
     if (hold) mg_mem_hold_places(true);
