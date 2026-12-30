@@ -137,9 +137,8 @@ public final class ViewRoot implements ViewParent {
     private boolean mOwnerStopped;
     /* Hidden the same way, for as long as a window is shown that has what lies over everything go away (overlays). */
     private boolean mOverlayAway;
-    /* Whether something in it takes away what is under it rather than lie over it (Canvas.sMeglerReplaced): drawn in a layer of its own then, where another window is under it. And how often it was drawn. */
+    /* Whether something in it takes away what is under it rather than lie over it (Canvas.sMeglerReplaced): drawn in a layer of its own then, where another window is under it. */
     private boolean mReplaces;
-    private int mDrawn;
     /** What of this window is to be drawn again, in its own coordinates; or all of it. */
     private final Rect mDirty = new Rect();
     private boolean mDirtyAll = true;
@@ -2010,11 +2009,10 @@ public final class ViewRoot implements ViewParent {
             final float alpha = r.mLp.alpha * (r.mMoved != null ? r.mMoved.getAlpha() : 1);
             /*
              * A window has a surface of its own on Android, and what it clears in that shows the windows under it. All are drawn into one picture here: one over others that clears or replaces has a layer
-             * for a surface. Its first two pictures have one in any case: what is in it is known once it was drawn. One that begins later is drawn again at the next frame.
+             * for a surface. That it does is known once it was drawn: then the picture is begun again.
              */
-            final boolean over = drew, own = over && (r.mReplaces || r.mDrawn < 2);
+            final boolean over = drew, own = over && r.mReplaces;
             if (alpha < 1f || own) c.saveLayerAlpha(-out, -out, r.mW + out, r.mH + out, Math.round(Math.max(0, Math.min(1, alpha)) * 255));
-            r.mDrawn = Math.min(2, r.mDrawn + 1);
             Canvas.sMeglerReplaced = false;
             r.mView.meglerWindowShadow(c, 1);
             drew = true;
@@ -2029,8 +2027,13 @@ public final class ViewRoot implements ViewParent {
             }
             if (Canvas.sMeglerReplaced && !r.mReplaces) {
                 r.mReplaces = true;
-                if (over) android.util.Log.i("MeglerViews", r.windowName() + " takes away what is under it: drawn in a layer of its own, as on its own surface");
-                if (over && !own && alpha >= 1f) { fullRedraw("a window that takes away what is under it"); scheduleFrame(); }
+                if (over) {
+                    android.util.Log.i("MeglerViews", r.windowName() + " takes away what is under it: drawn in a layer of its own, as on its own surface");
+                    c.restoreToCount(save);
+                    c.drawColor(0, PorterDuff.Mode.CLEAR);
+                    if (sDrawingPart) { fullRedraw("a window that takes away what is under it"); scheduleFrame(); }
+                    return drawWindows(c, roots, sw, sh);
+                }
             }
             c.restoreToCount(save);
         }
