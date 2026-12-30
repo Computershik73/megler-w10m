@@ -18161,7 +18161,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
                 if (r != 1) say("  a system call written into memory of the app's, shape %d, prot %d, with written-svc: %d", shape, prot, r);
                 CHECK_INT(r, 1);
                 mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
-#if defined(__QNXNTO__)
+#if defined(__QNXNTO__) || defined(__APPLE__)
+                /* (Nor on iOS, which ends the process with SIGSYS for one.) */
                 /* (Not on QNX, the shapes left as written: a Linux system call so is one of QNX's kernel calls there, with Linux's
                    registers -- the Leap's ran on into the next page, unmapped, now one and now another. Under qemu it is Linux's own.) */
                 if (!plain[shape]) continue;
@@ -18177,7 +18178,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             }
     }
     CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
-#if !defined(__QNXNTO__)
+#if !defined(__QNXNTO__) && !defined(__APPLE__)
     mg_patch_set_written_svc(MG_WRITTEN_SVC_NEVER);
     CHECK_INT(FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(0, 5), 0);
     CHECK_INT(FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(5, 5), 0);
