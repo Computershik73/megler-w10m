@@ -1688,6 +1688,15 @@ bool mg_lock_try(mg_lock *l)
     l->owner = t_current;
     return true;
 }
+/* (iOS has no pthread_mutex_timedlock.) */
+bool mg_lock_acquire_by(mg_lock *l, u64 deadline)
+{
+    while (!mg_lock_try(l)) {
+        if (mg_time_monotonic_ns() >= deadline) return false;
+        mg_sleep_ns(50000ull);
+    }
+    return true;
+}
 void mg_lock_release(mg_lock *l) { pthread_mutex_unlock(&l->m); }
 
 /* iOS has no monotonic clock for conditions (pthread_condattr_setclock); it has relative waits, which need none. */
