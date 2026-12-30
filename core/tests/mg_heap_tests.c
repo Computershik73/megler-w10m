@@ -39,7 +39,8 @@ static void say(const char *fmt, ...)
         say("  %s%s", ok_ ? "" : "FAIL ", said_);                   \
     } while (0)
 
-#if defined(__arm__) && !defined(_WIN32)
+/* (Not on iOS, whose allocator has functions of these names of its own, found first.) */
+#if defined(__arm__) && !defined(_WIN32) && !defined(__APPLE__)
 #define MG_HEAP_TEST 1
 /* (On BlackBerry 10 the program has the heap itself too, under these names.) */
 #define mg_heap_tidy tested_heap_tidy
