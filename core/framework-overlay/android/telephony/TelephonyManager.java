@@ -597,8 +597,8 @@ public class TelephonyManager {
     public android.telephony.CellLocation getCellLocation() { return null; }
     public java.util.List getCertsFromCarrierPrivilegeAccessRules() { return new java.util.ArrayList(); }
     public java.util.List getClientRequestStats(int p0) { return new java.util.ArrayList(); }
-    public int getCurrentPhoneType() { return 0; }
-    public int getCurrentPhoneType(int p0) { return 0; }
+    public int getCurrentPhoneType() { return getPhoneType(); }
+    public int getCurrentPhoneType(int subId) { return getPhoneType(); }
     public int getDataActivationState() { return (megler.Fill.get(meglerFill, "DataActivationState") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "DataActivationState") : 0); }
     public int getDataActivationState(int p0) { return 0; }
     public int getDataActivity() { return 0; }

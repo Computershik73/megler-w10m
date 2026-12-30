@@ -38,6 +38,7 @@ public final class PhoneStates {
         if (c instanceof TelephonyCallback.UserMobileDataStateListener) e |= PhoneStateListener.LISTEN_USER_MOBILE_DATA_STATE;
         if (c instanceof TelephonyCallback.DisplayInfoListener) e |= PhoneStateListener.LISTEN_DISPLAY_INFO_CHANGED;
         if (c instanceof TelephonyCallback.ActiveDataSubscriptionIdListener) e |= PhoneStateListener.LISTEN_ACTIVE_DATA_SUBSCRIPTION_ID_CHANGE;
+        if (c instanceof TelephonyCallback.CellLocationListener) e |= PhoneStateListener.LISTEN_CELL_LOCATION;
         return e;
     }
 
@@ -45,7 +46,7 @@ public final class PhoneStates {
     public static void listen(Object listener, int events, Executor on, TelephonyManager t) {
         synchronized (sEntries) {
             for (int i = sEntries.size() - 1; i >= 0; i--) if (sEntries.get(i).listener == listener) sEntries.remove(i);
-            if ((events & OF_THE_NETWORK) != 0) sEntries.add(new Entry(listener, events & OF_THE_NETWORK, on));
+            if ((events & (OF_THE_NETWORK | PhoneStateListener.LISTEN_CELL_LOCATION)) != 0) sEntries.add(new Entry(listener, events & (OF_THE_NETWORK | PhoneStateListener.LISTEN_CELL_LOCATION), on));
             if (sData < 0) { sData = t.getDataState(); sType = t.getDataNetworkType(); sService = t.getSimState(); }
         }
         if (events != 0) tell(listener, events, on, t);
@@ -67,6 +68,13 @@ public final class PhoneStates {
         for (Entry e : to) if ((e.events & changed) != 0) tell(e.listener, e.events & changed, e.on, t);
     }
 
+    /** Asked where the phone's cell is (CellLocation.requestLocationUpdate): who listens is told again, that it is not known. */
+    public static void cellAgain() {
+        final ArrayList<Entry> to;
+        synchronized (sEntries) { to = new ArrayList<>(sEntries); }
+        for (Entry e : to) if ((e.events & PhoneStateListener.LISTEN_CELL_LOCATION) != 0) tell(e.listener, PhoneStateListener.LISTEN_CELL_LOCATION, e.on, new TelephonyManager());
+    }
+
     private static void tell(Object l, int events, Executor on, TelephonyManager t) {
         final ServiceState service = (events & PhoneStateListener.LISTEN_SERVICE_STATE) != 0 ? service(t) : null;
         final int data = t.getDataState(), type = t.getDataNetworkType(), call = t.getCallState(), sub = SubscriptionManager.getDefaultDataSubscriptionId();
@@ -82,6 +90,7 @@ public final class PhoneStates {
             if ((events & PhoneStateListener.LISTEN_USER_MOBILE_DATA_STATE) != 0) p.onUserMobileDataStateChanged(true);
             if ((events & PhoneStateListener.LISTEN_DISPLAY_INFO_CHANGED) != 0) p.onDisplayInfoChanged(display);
             if ((events & PhoneStateListener.LISTEN_ACTIVE_DATA_SUBSCRIPTION_ID_CHANGE) != 0) p.onActiveDataSubscriptionIdChanged(sub);
+            if ((events & PhoneStateListener.LISTEN_CELL_LOCATION) != 0) p.onCellLocationChanged(android.telephony.CellLocation.getEmpty());
         } : () -> {
             if (service != null) ((TelephonyCallback.ServiceStateListener) l).onServiceStateChanged(service);
             if ((events & PhoneStateListener.LISTEN_MESSAGE_WAITING_INDICATOR) != 0) ((TelephonyCallback.MessageWaitingIndicatorListener) l).onMessageWaitingIndicatorChanged(false);
@@ -91,6 +100,7 @@ public final class PhoneStates {
             if ((events & PhoneStateListener.LISTEN_DATA_ACTIVITY) != 0) ((TelephonyCallback.DataActivityListener) l).onDataActivity(0);
             if ((events & PhoneStateListener.LISTEN_USER_MOBILE_DATA_STATE) != 0) ((TelephonyCallback.UserMobileDataStateListener) l).onUserMobileDataStateChanged(true);
             if ((events & PhoneStateListener.LISTEN_DISPLAY_INFO_CHANGED) != 0) ((TelephonyCallback.DisplayInfoListener) l).onDisplayInfoChanged(display);
+            if ((events & PhoneStateListener.LISTEN_CELL_LOCATION) != 0) ((TelephonyCallback.CellLocationListener) l).onCellLocationChanged(android.telephony.CellLocation.getEmpty());
             if ((events & PhoneStateListener.LISTEN_ACTIVE_DATA_SUBSCRIPTION_ID_CHANGE) != 0) ((TelephonyCallback.ActiveDataSubscriptionIdListener) l).onActiveDataSubscriptionIdChanged(sub);
         };
         if (on != null) on.execute(tells);
