@@ -18,11 +18,12 @@
  *
  * The platform support. libwebviewchromium_plat_support.so gives the WebView the tables of functions it draws through on a
  * canvas: GraphicsUtils.nativeGetDrawSWFunctionTable (Skia's canvas under an android.graphics.Canvas, which the WebView
- * draws into directly when it can), nativeGetDrawGLFunctionTable and DrawFunctor.nativeGetFunctionTable (the GL functor and
- * draw functor of a hardware-accelerated canvas), and DrawGLFunctor's functor. The draw functor's table is there where the
+ * draws into directly when it can), DrawFunctor.nativeGetFunctionTable (the draw functor of a hardware-accelerated canvas) and
+ * DrawGLFunctor's functor (the same before Android 10). The draw functor's table is there where the
  * shell keeps pictures on the graphics processor (the draw functor, below): a WebView's canvas in a view list then says it is
- * hardware-accelerated, and Chromium draws its page with OpenGL ES on the WebView's render thread here. The GL functor's
- * table (Android 9's and before) is null: Chromium asks for it only where the draw functor's is not there. The software
+ * hardware-accelerated, and Chromium draws its page with OpenGL ES on the WebView's render thread here. It does by Android 9's
+ * functor where the app is told of an Android before 10 (GL_create, below). nativeGetDrawGLFunctionTable's table, of
+ * GraphicBuffers for Android 5's, is null: Chromium takes no notice of it any more. The software
  * table is there too (sw_access_pixels, below), for a canvas that is not hardware-accelerated: a canvas of a Bitmap of the
  * core's hands Chromium its pixels, which it draws into directly; any other canvas has none, and Chromium draws a page into a
  * Bitmap of its own and draws that bitmap into the view's canvas (JavaBrowserViewRendererHelper, its "auxiliary bitmap").
@@ -406,6 +407,7 @@ static struct {
     bool asked, done;
     i32 ask_id, ask_l, ask_t, ask_w, ask_h;
     bool ask_solid;
+    bool ask_process;                  /* no draw: what the functor made with the context to be let go of (wv_process) */
     i64 answer;
     bool behind;                       /* a request was withdrawn: none is made until the render thread is back at its wait */
     u64 behind_since;
@@ -635,6 +637,52 @@ static const aw_draw_fn_table k_draw_fn_table = {
     AW_DRAW_FN_VERSION, (void *)wv_query_render_mode, (void *)wv_create_functor, (void *)wv_release_functor, (void *)wv_create_functor_v3,
     (void *)wv_report_threads,
 };
+
+/*
+ * Android 9's functor (Chromium's android_webview/public/browser/draw_gl.h), which Chromium draws a page through where Build.VERSION.SDK_INT is below 29: in an app told of an older
+ * Android than the others are -- every Flutter app where ANGLE draws at Direct3D 9_x (a Lumia 930, a 650: mg_java_compat.c), or one with the flag sdk-28. It never asks for the table
+ * above there. What is drawn is the same: Chromium has one function for every WebView (DrawGLFunctor.nativeSetChromiumAwDrawGLFunction), called with the WebView's own word (its
+ * AwGLFunctor) and what is wanted -- the frame taken over (sync), drawn (draw), what it made with the context let go of (process) -- so each is a functor of the table's kind here, and
+ * its callbacks are these. Up to 0.1.0.1046 none was made: DrawGLFunctor threw "requestDrawGL on already destroyed DrawGLFunctor" at every frame, and the page stayed black, an
+ * advertisement's in the middle of a book with it (report 411, a Lumia 930).
+ *
+ * The WebView's word is good until nativeDestroyGLFunctor returns: its AwGLFunctor is deleted then, and nothing calls it any more. What it made with the context goes before that,
+ * as Chromium asks for it (WebViewDelegate.invokeDrawGlFunctor, wv_process) and waits.
+ */
+typedef struct aw_gl_info {
+    i32 version, mode;
+    i32 clip_left, clip_top, clip_right, clip_bottom, width, height;
+    bool is_layer;
+    float transform[16];
+} aw_gl_info;
+enum { AW_GL_VERSION = 3, AW_GL_DRAW = 0, AW_GL_PROCESS = 1, AW_GL_PROCESS_NO_CONTEXT = 2, AW_GL_SYNC = 3 };
+_Static_assert(offsetof(aw_gl_info, is_layer) == 32 && offsetof(aw_gl_info, transform) == 36 && sizeof(aw_gl_info) == 100, "AwDrawGLInfo's layout");
+
+static void *g_aw_draw_gl;             /* Chromium's function */
+
+static void gl_call(void *view, i32 mode, const aw_draw_gl_params *p)
+{
+    aw_gl_info i;
+    memset(&i, 0, sizeof(i));
+    i.version = AW_GL_VERSION;
+    i.mode = mode;
+    if (p) {
+        i.clip_left = p->clip_left;
+        i.clip_top = p->clip_top;
+        i.clip_right = p->clip_right;
+        i.clip_bottom = p->clip_bottom;
+        i.width = p->width;
+        i.height = p->height;
+        memcpy(i.transform, p->transform, sizeof(i.transform));
+    }
+    MG_GFN(void (*)(mg_addr, aw_gl_info *, void *), g_aw_draw_gl)((mg_addr)view, &i, NULL);
+}
+
+static void gl_sync(i32 id, void *view, aw_sync_params *p) { (void)id; (void)p; gl_call(view, AW_GL_SYNC, NULL); }
+static void gl_draw(i32 id, void *view, aw_draw_gl_params *p) { (void)id; gl_call(view, AW_GL_DRAW, p); }
+static void gl_process(i32 id, void *view) { (void)id; gl_call(view, AW_GL_PROCESS, NULL); }
+
+static const aw_callbacks k_gl_callbacks = { .on_sync = (void *)gl_sync, .on_context_destroyed = (void *)gl_process, .draw_gl = (void *)gl_draw };
 
 /* draw_gl's get_surface_control and merge_transaction, for overlays, which are never asked for (overlays_mode 0). */
 static void *wv_no_surface_control(void) { return NULL; }
@@ -1068,6 +1116,18 @@ static i64 wv_draw(wv_functor *f, int l, int t, int w, int h, bool solid)
     return (i64)(u32)(WV_PICTURES + f->id) | ((i64)pw << 32) | ((i64)ph << 48);
 }
 
+/*
+ * What a functor that was drawn made with the context let go of by Chromium, the context current on what it was last drawn on: at its end, or as an Android 9 functor's WebView asks
+ * (wv_process), which may be drawn again after. One of those is told where there is nothing to have the context current on, too: it must not keep it.
+ */
+static void wv_context_goes(wv_functor *f)
+{
+    EGLSurface s = f->surface ? f->surface : f->win;
+    if (!f->drawn || !f->cb.on_context_destroyed) return;
+    if (W.egl == 1 && s && W.make_current(W.display, s, s, W.context)) MG_GFN(void (*)(i32, void *), f->cb.on_context_destroyed)(f->id, f->data);
+    else if (f->cb.on_context_destroyed == k_gl_callbacks.on_context_destroyed) gl_call(f->data, AW_GL_PROCESS_NO_CONTEXT, NULL);
+}
+
 /* Released functors' last callbacks, on the render thread; called with g_wv_lock held, which is let go around them. */
 static void wv_releases(void)
 {
@@ -1078,9 +1138,7 @@ static void wv_releases(void)
         if (!f->id || !f->released) continue;
         mg_lock_release(&g_wv_lock);
         t0 = mg_time_monotonic_ns();
-        if (f->drawn && f->cb.on_context_destroyed && W.egl == 1 && (f->surface || f->win) &&
-            W.make_current(W.display, f->surface ? f->surface : f->win, f->surface ? f->surface : f->win, W.context))
-            MG_GFN(void (*)(i32, void *), f->cb.on_context_destroyed)(f->id, f->data);
+        wv_context_goes(f);
         if (f->cb.on_destroyed) MG_GFN(void (*)(i32, void *), f->cb.on_destroyed)(f->id, f->data);
         /* (The shell lets its picture go first: the textures are deleted after.) */
         mg_java_gl_share_gone(WV_PICTURES + f->id);
@@ -1122,6 +1180,7 @@ static MG_HOSTCB void wv_main(void *arg)
         if (W.behind) {
             /* Back from what kept it while a request waited and was withdrawn (wv_ask): draws are asked for again. */
             W.behind = false;
+            mg_cond_broadcast(&g_wv_answered);
             mg_info("webview: the render thread answers again, %d ms after a draw was withdrawn: functors are drawn again",
                     (int)((mg_time_monotonic_ns() - W.behind_since) / 1000000ull));
         }
@@ -1129,12 +1188,13 @@ static MG_HOSTCB void wv_main(void *arg)
         if (W.asked) {
             wv_functor *f = wv_find(W.ask_id);
             i32 l = W.ask_l, t = W.ask_t, w = W.ask_w, h = W.ask_h;
-            const bool solid = W.ask_solid;
+            const bool solid = W.ask_solid, process = W.ask_process;
             i64 answer = 0;
-            W.asked = W.synced = false;
+            W.asked = W.synced = W.ask_process = false;
             mg_lock_release(&g_wv_lock);
             /* (Only this thread frees a slot: f stays this functor's while it draws.) */
-            if (f && !f->released) answer = wv_draw(f, l, t, w, h, solid);
+            if (f && !f->released && process) wv_context_goes(f);
+            else if (f && !f->released) answer = wv_draw(f, l, t, w, h, solid);
             if (mg_dvm_pending()) {
                 char what[300];
                 mg_dvm_describe_pending(what, sizeof(what));
@@ -1250,6 +1310,69 @@ static i64 wv_ask(i32 id, i32 l, i32 t, i32 w, i32 h, bool solid)
     return answer;
 }
 
+/*
+ * What an Android 9 functor made with the context let go of on the render thread, and waited for: Android 9's invokeFunctor, which holds the UI thread for as long as that takes, and
+ * after which the WebView deletes what the functor calls. A draw the render thread is still in after it was withdrawn (wv_ask) is over first. False: not in twenty seconds, which is said.
+ */
+static bool wv_process(i32 id)
+{
+    const u64 t0 = mg_time_monotonic_ns(), until = t0 + 20000000000ull;
+    u64 now;
+    bool done;
+    if (W.started != 1) return true;     /* (nothing was ever drawn) */
+    mg_lock_acquire(&g_wv_serial);
+    mg_lock_acquire(&g_wv_lock);
+    while (W.behind && (now = mg_time_monotonic_ns()) < until) mg_cond_wait_ns(&g_wv_answered, &g_wv_lock, until - now);
+    done = !W.behind;
+    if (done) {
+        W.ask_id = id;
+        W.ask_process = true;
+        W.done = false;
+        W.asked = true;
+        mg_cond_signal(&g_wv_wake);
+        while (!W.done && (now = mg_time_monotonic_ns()) < until) mg_cond_wait_ns(&g_wv_answered, &g_wv_lock, until - now);
+        done = W.done;
+        if (!done) {
+            /* (Withdrawn as a draw is.) */
+            W.asked = W.ask_process = false;
+            W.behind = true;
+            W.behind_since = mg_time_monotonic_ns();
+            mg_cond_signal(&g_wv_wake);
+        }
+    }
+    mg_lock_release(&g_wv_lock);
+    mg_lock_release(&g_wv_serial);
+    if (!done) mg_warn("webview: draw functor %d's page is to go, and the render thread did not come to it in %d ms", (int)id, (int)((mg_time_monotonic_ns() - t0) / 1000000ull));
+    return done;
+}
+
+/* megler.WebFunctors.process(int functor): an Android 9 functor's (WebViewDelegate.invokeDrawGlFunctor). */
+N(WF_process) { wv_process(c->args[0].i); }
+
+/* DrawGLFunctor.nativeSetChromiumAwDrawGLFunction(long function): Chromium's one function, given whether it is used or not. */
+N(GL_function) { g_aw_draw_gl = (void *)(mg_addr)c->args[0].j; }
+
+/* DrawGLFunctor.nativeCreateGLFunctor(long view): a WebView's functor of Android 9's kind; 0, which its draws throw for, where there is none to give. */
+N(GL_create)
+{
+    static volatile i32 said;
+    const i32 id = g_aw_draw_gl ? wv_create_functor_v3((void *)(mg_addr)c->args[0].j, AW_DRAW_FN_VERSION, &k_gl_callbacks) : 0;
+    if (id && !mg_atomic_xchg(&said, 1)) mg_info("webview: draw functor %d is of Android 9's kind: the app is told of an Android before 10, and Chromium with it", (int)id);
+    c->ret.j = id;
+}
+
+/* DrawGLFunctor.nativeDestroyGLFunctor(long functor): nothing of the WebView's is called from here on. Its picture and surface go on the render thread. */
+N(GL_destroy)
+{
+    const i32 id = (i32)c->args[0].j;
+    wv_functor *f;
+    mg_lock_acquire(&g_wv_lock);
+    f = wv_find(id);
+    if (f) memset(&f->cb, 0, sizeof(f->cb));
+    mg_lock_release(&g_wv_lock);
+    wv_release_functor(id);
+}
+
 /* megler.WebFunctors.draw(int functor, int left, int top, int width, int height, boolean solid): wv_ask. */
 N(WF_draw) { c->ret.j = wv_wanted() ? wv_ask(c->args[0].i, c->args[1].i, c->args[2].i, c->args[3].i, c->args[4].i, c->args[5].i != 0) : 0; }
 
@@ -1316,9 +1439,8 @@ N(DrawFn_table)
     if (c->ret.j) mg_info("webview: the platform's draw functor table is handed over (version %d)", AW_DRAW_FN_VERSION);
 }
 
-/* The platform support's other tables: none (see the top). */
+/* The platform support's other table: none (see the top). */
 N(Null_table) { c->ret.j = 0; }
-N(Nothing) { (void)c; }
 
 static const mg_jhle k_webview[] = {
     { "android/webkit/WebViewLibraryLoader", "nativeReserveAddressSpace", NULL, Loader_reserve },
@@ -1326,10 +1448,11 @@ static const mg_jhle k_webview[] = {
     { "com/android/webview/chromium/GraphicsUtils", "nativeGetDrawSWFunctionTable", NULL, SW_table },
     { "com/android/webview/chromium/GraphicsUtils", "nativeGetDrawGLFunctionTable", NULL, Null_table },
     { "com/android/webview/chromium/DrawFunctor", "nativeGetFunctionTable", NULL, DrawFn_table },
-    { "com/android/webview/chromium/DrawGLFunctor", "nativeCreateGLFunctor", NULL, Null_table },
-    { "com/android/webview/chromium/DrawGLFunctor", "nativeDestroyGLFunctor", NULL, Nothing },
-    { "com/android/webview/chromium/DrawGLFunctor", "nativeSetChromiumAwDrawGLFunction", NULL, Nothing },
+    { "com/android/webview/chromium/DrawGLFunctor", "nativeCreateGLFunctor", NULL, GL_create },
+    { "com/android/webview/chromium/DrawGLFunctor", "nativeDestroyGLFunctor", NULL, GL_destroy },
+    { "com/android/webview/chromium/DrawGLFunctor", "nativeSetChromiumAwDrawGLFunction", NULL, GL_function },
     { "megler/WebFunctors", "nativeOn", NULL, WF_on },
+    { "megler/WebFunctors", "process", NULL, WF_process },
     { "megler/WebFunctors", "draw", NULL, WF_draw },
     { NULL, NULL, NULL, NULL },
 };

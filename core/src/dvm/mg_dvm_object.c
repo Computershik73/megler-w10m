@@ -1867,6 +1867,7 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
          */
         self->waiting_cls = wait_class(o);
         self->waiting_caller = wait_caller(self);
+        self->waiting_timed = ms > 0;
         self->waiting_on = o;
         mg_atomic_xchg(&self->wait_sync, 1);
         for (;;) {

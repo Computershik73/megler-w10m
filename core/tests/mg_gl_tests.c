@@ -4493,6 +4493,109 @@ end:
     mg_java_gl_set_shell(was);
 }
 
+/*
+ * Android 9's functor (DrawGLFunctor's natives), which Chromium draws a page by in an app that is told of an Android before 10. Made with the WebView's own word; drawn on the render
+ * thread by Chromium's one function, the frame taken over and then drawn, with the part of the page and where it goes; what it made with the context let go of when the WebView asks
+ * for it, which is waited for, and only once a draw that was withdrawn is over; drawn again after; and nothing called once it has been destroyed, as the WebView's word is no good then.
+ */
+typedef struct t_gl_info {
+    i32 version, mode, clip[4], width, height;
+    bool is_layer;
+    float transform[16];
+} t_gl_info;
+static struct {
+    volatile i32 slow_ms, over;
+    char order[24];                    /* what was asked for: s sync, d draw, p process */
+    void *view, *spare;
+    t_gl_info drawn;
+} FG;
+
+static void fg_draw_gl(mg_addr view, t_gl_info *i, void *spare)
+{
+    const size_t n = strlen(FG.order);
+    if (n + 1 < sizeof(FG.order)) FG.order[n] = i->mode == 3 ? 's' : i->mode == 0 ? 'd' : i->mode == 1 ? 'p' : '?';
+    FG.view = (void *)view;
+    FG.spare = spare;
+    if (i->mode == 0) {
+        FG.drawn = *i;
+        if (FG.slow_ms) mg_sleep_ns((u64)FG.slow_ms * 1000000ull);
+    }
+    FG.over++;
+}
+
+static i64 fg_native(const char *name, i64 argument)
+{
+    const mg_jhle *h = mg_java_webview_natives();
+    mg_jcall c;
+    mg_jvalue v;
+    while (h->cls && strcmp(h->name, name)) h++;
+    if (!h->cls) {
+        CHECK(!"a native of the WebView's by this name");
+        return 0;
+    }
+    memset(&c, 0, sizeof(c));
+    memset(&v, 0, sizeof(v));
+    v.j = argument;
+    c.args = &v;
+    h->fn(&c);
+    return c.ret.j;
+}
+
+static void test_android9_functor(void)
+{
+    enum { WAIT_MS = 300 };
+    static megler_gfx_host host;
+    const megler_gfx_host *was = mg_java_gl_shell();
+    static int view, other;
+    i64 drawn, id, never;
+    u64 t0;
+    say("Android 9's functor: Chromium's one function called to take the frame over, draw it and let it go, and not after its end");
+    memset(&FG, 0, sizeof(FG));
+    memset(&FT, 0, sizeof(FT));
+    memset(&host, 0, sizeof(host));
+    host.texture_frame = fn_texture_frame;
+    host.draw_texture = fn_draw_texture;
+    mg_java_gl_set_shell(&host);
+    CHECK(fg_native("nativeCreateGLFunctor", (i64)(mg_addr)&view) == 0);
+    fg_native("nativeSetChromiumAwDrawGLFunction", (i64)(mg_addr)fg_draw_gl);
+    id = fg_native("nativeCreateGLFunctor", (i64)(mg_addr)&view);
+    never = fg_native("nativeCreateGLFunctor", (i64)(mg_addr)&other);
+    CHECK(id > 0 && never > 0 && never != id);
+    if (id <= 0 || never <= 0) goto end;
+    drawn = mg_java_webview_draw_functor((i32)id, 10, 20, 100, 50, true);
+    CHECK((u32)drawn == (u32)(0x40000000 + id) && (drawn >> 32 & 0xFFFF) == 128 && (drawn >> 48 & 0xFFFF) == 64 && FT.frames == 1);
+    CHECK(!strcmp(FG.order, "sd") && FG.view == &view && !FG.spare);
+    CHECK(FG.drawn.version == 3 && FG.drawn.width == 128 && FG.drawn.height == 64 && !FG.drawn.is_layer);
+    CHECK(FG.drawn.clip[0] == 0 && FG.drawn.clip[1] == 0 && FG.drawn.clip[2] == 100 && FG.drawn.clip[3] == 50);
+    CHECK(FG.drawn.transform[0] == 1 && FG.drawn.transform[5] == 1 && FG.drawn.transform[15] == 1 && FG.drawn.transform[12] == -10 && FG.drawn.transform[13] == -20);
+    /* Its memory trimmed: what it made goes, and the next frame is drawn again. */
+    fg_native("process", id);
+    CHECK(!strcmp(FG.order, "sdp") && FG.over == 3);
+    CHECK((u32)mg_java_webview_draw_functor((i32)id, 0, 0, 100, 50, true) == (u32)(0x40000000 + id) && !strcmp(FG.order, "sdpsd"));
+    /* One that never was drawn has nothing to let go of. */
+    fg_native("process", never);
+    fg_native("nativeDestroyGLFunctor", never);
+    CHECK(!strcmp(FG.order, "sdpsd"));
+    /* A draw withdrawn that the render thread is still in: over before what it made goes. */
+    mg_java_webview_wait_ms(WAIT_MS);
+    FG.slow_ms = 3 * WAIT_MS;
+    t0 = mg_time_monotonic_ns();
+    CHECK(mg_java_webview_draw_functor((i32)id, 0, 0, 100, 50, true) == -1 && FG.over == 6);
+    fg_native("process", id);
+    CHECK(!strcmp(FG.order, "sdpsdsdp") && FG.over == 8 && mg_time_monotonic_ns() - t0 >= 3ull * WAIT_MS * 1000000ull);
+    /* Its end: nothing is called from then on, and it cannot be drawn. */
+    FG.slow_ms = 0;
+    fg_native("nativeDestroyGLFunctor", id);
+    mg_sleep_ns(100000000ull);
+    CHECK(mg_java_webview_draw_functor((i32)id, 0, 0, 100, 50, true) == 0);
+    CHECK(!strcmp(FG.order, "sdpsdsdp") && FG.over == 8);
+end:
+    fg_native("nativeSetChromiumAwDrawGLFunction", 0);
+    mg_java_webview_wait_ms(0);
+    mg_java_webview_forget_egl();
+    mg_java_gl_set_shell(was);
+}
+
 int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
 {
     t_sink = sink;
@@ -4538,6 +4641,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_draw_functor();
     test_page_window();
     test_draw_functor_handover();
+    test_android9_functor();
     test_fence_syncs();
     test_doomed();
     test_turns();

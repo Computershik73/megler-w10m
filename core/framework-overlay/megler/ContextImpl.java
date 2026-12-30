@@ -77,7 +77,7 @@ public final class ContextImpl extends Context {
     final Context getOuterContext() { return mOuterContext; }
     public static synchronized ContextImpl app() {
         if (sApp == null) {
-            if (sAssets == null) sAssets = new AssetManager();
+            if (sAssets == null) sAssets = AssetManager.meglerForApp();
             if (sResources == null) sResources = new Resources(sAssets);
             sApp = new ContextImpl(sResources);
         }
@@ -206,7 +206,11 @@ public final class ContextImpl extends Context {
         return new AttributionSource.Builder(android.os.Process.myUid()).setPid(android.os.Process.myPid())
                 .setPackageName(c.getOpPackageName()).setAttributionTag(c.getAttributionTag()).build();
     }
-    @Override public void startActivity(Intent i) { AppRunner.startActivity(this, i, -1, null); }
+    @Override public void startActivity(Intent i) { startActivity(i, null); }
+    /* (Through the process's Instrumentation, as Android's ContextImpl: android.app.Instrumentation.execStartActivity.) */
+    @Override public void startActivity(Intent i, android.os.Bundle options) {
+        android.app.ActivityThread.meglerInstrumentation().execStartActivity(this, null, null, (android.app.Activity) null, i, -1, options);
+    }
     @Override public void sendBroadcast(Intent i) { Broadcasts.send(this, i); }
     @Override public Intent registerReceiver(BroadcastReceiver r, IntentFilter f) { return Broadcasts.register(this, r, f); }
     @Override public void unregisterReceiver(BroadcastReceiver r) { Broadcasts.unregister(r); }

@@ -394,6 +394,22 @@ final class Small {
         }
         return said.toString();
     }
+    /**
+     * The earth's magnetic field: how far a compass' north is from the map's, at three places, against the World Magnetic Model's own values for the start of 2020 (its report, table of test values, at sea
+     * level). It was 0 everywhere, and an app's compass showed the magnetic north for the true one: by 11 degrees in Moscow, 13 in San Francisco.
+     */
+    static String magnetic() {
+        final StringBuilder bad = new StringBuilder();
+        final java.util.GregorianCalendar day = new java.util.GregorianCalendar(java.util.TimeZone.getTimeZone("UTC"));
+        day.clear();
+        day.set(2020, 0, 1);
+        for (double[] p : new double[][] { { 80, 0, -1.28, 83.14, 55000.1 }, { 0, 120, 0.16, -15.42, 41104.9 }, { -80, 240, 69.36, -72.20, 55120.6 } }) {
+            final android.hardware.GeomagneticField f = new android.hardware.GeomagneticField((float) p[0], (float) p[1], 0, day.getTimeInMillis());
+            if (Math.abs(f.getDeclination() - p[2]) > 0.02 || Math.abs(f.getInclination() - p[3]) > 0.02 || Math.abs(f.getFieldStrength() - p[4]) > 5)
+                bad.append(p[0]).append(' ').append(p[1]).append(": ").append(f.getDeclination()).append(' ').append(f.getInclination()).append(' ').append(f.getFieldStrength()).append("; ");
+        }
+        return bad.toString();
+    }
     /** One modem and one SIM, by every way to ask; and what this process has in memory: some megabytes, by whichever of Debug's words, and nothing of another's. */
     static String phoneAndMemory(Activity a) throws Exception {
         final android.telephony.TelephonyManager t = (android.telephony.TelephonyManager) a.getSystemService(Activity.TELEPHONY_SERVICE);

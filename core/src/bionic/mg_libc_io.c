@@ -1371,13 +1371,14 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * 2026-11-24).
  *
  * And every other browser made of Chromium (Edge, Brave, Vivaldi, ...) has its renderer in a process of its own so
- * (chromium_processes), with Chrome's --in-process-gpu, --renderer-process-limit=1 and --disable-site-isolation-for-policy but
+ * (mg_chromium_command_line), with Chrome's --in-process-gpu, --renderer-process-limit=1 and --disable-site-isolation-for-policy but
  * not its low-end mode: a single process fails Chromium's own checks. Microsoft Edge's renderer, on a thread of the browser's,
  * added an observer to a registry of the browser's as its first navigation committed (RenderFrameImpl::DidCommitNavigation, a
  * function-local static's first use), and Chromium's ObserverList::AddObserver checked that it was the registry's own
  * sequence: brk at libchrome.so+0x6d5b5f8 (a Lumia 950 XL's ARM64, 0.1.0.817). A 32-bit Megler kept all but Chrome in one
  * process up to 0.1.0.1029, for its 2 GB of addresses, and Edge 159 ended there at the same check (libchrome.so+0x397aeca, a
- * Lumia 950 XL, 0.1.0.989). The flag chromium-single-process keeps such an app in one process.
+ * Lumia 950 XL, 0.1.0.989). The flag chromium-single-process keeps such an app in one process, and Chrome itself too (which it was not heard for up to
+ * 0.1.0.1046). None of these is a process of Windows' (megler.Processes): it is asked for no second one, which a console or a phone might refuse.
  *
  * And its GPU's rasterization draws no paths multisampled (--gpu-rasterization-msaa-sample-count=0: Skia's coverage
  * antialiasing instead, as Chrome has where the GPU does no MSAA). Speedometer's charts had it make renderbuffers of four
@@ -1393,14 +1394,24 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
 #define CHROME_COMMAND_LINE "/data/local/chrome-command-line"
 #define NO_DEPTH_TEXTURES " --disable-gl-extensions=GL_ANGLE_depth_texture,GL_OES_depth_texture"
 
-static bool chrome_itself(void)
+static bool chrome_itself(const char *package)
 {
-    return !strcmp(g_package, "com.android.chrome") || !strcmp(g_package, "com.chrome.beta") || !strcmp(g_package, "com.chrome.dev")
-        || !strcmp(g_package, "com.chrome.canary");
+    return !strcmp(package, "com.android.chrome") || !strcmp(package, "com.chrome.beta") || !strcmp(package, "com.chrome.dev")
+        || !strcmp(package, "com.chrome.canary");
 }
 
-/* Whether the app's Chromium has its renderer in a process of its own (above): every one's, but where the flag says otherwise. */
-static bool chromium_processes(void) { return chrome_itself() || !mg_flag("chromium-single-process"); }
+/* What the file says to the app of this package; for the caller to free. */
+char *mg_chromium_command_line(const char *package)
+{
+    const int level = mg_egl_angle_level_ahead();
+    const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
+    /* (The flag no-ref-guard, to try: megler.WebViewFlags says what it leaves out.) */
+    const char *guard = sizeof(void *) == 4 && mg_flag("no-ref-guard") ? " --disable-features=PartitionAllocBackupRefPtr" : "";
+    /* The renderer in a process of its own (above): every app's, but where the flag says otherwise. */
+    const char *own = mg_flag("chromium-single-process") ? "--single-process --in-process-gpu" : "--in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy";
+    if (!chrome_itself(package)) return mg_sprintf("chrome %s%s%s\n", own, depth, guard);
+    return mg_sprintf("chrome %s --enable-low-end-device-mode%s%s%s\n", own, mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth, guard);
+}
 
 /*
  * The kernel's UUIDs, as text: /proc/sys/kernel/random/boot_id, one for as long as the phone has been up (made from the
@@ -1435,7 +1446,8 @@ static void kernel_uuid(textbuf *t, bool boot)
 }
 
 /* A made-up file's mode: the executable's as Android's (-rwxr-xr-x), the others' read-only. */
-static unsigned synthetic_mode(const char *g) { return !strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe") ? 0755u : 0444u; }
+#define OWN_MEMORY "/proc/self/mem"
+static unsigned synthetic_mode(const char *g) { return !strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe") ? 0755u : !strcmp(g, OWN_MEMORY) ? 0600u : 0444u; }
 
 /*
  * The process's threads as /proc/self/task lists them: each guest thread of the process asked about (t_proc_scope; the app's
@@ -1728,6 +1740,11 @@ static char *synthetic(const char *g, size_t *size)
     char task_name[16], leaf[40];
     task_name[0] = 0;
     memset(&t, 0, sizeof(t));
+    /* (The process's memory: opened it is read as it is, OBJ_OWN_MEMORY; asked about it is a file of no length.) */
+    if (!strcmp(g, OWN_MEMORY)) {
+        *size = 0;
+        return mg_strdup("");
+    }
     /* (The list only for the files that say the threads: walking them is not for every read of maps.) */
     if (!strncmp(g, "/proc/self/task/", 16) || !strcmp(g, "/proc/self/status") || !strcmp(g, "/proc/self/stat")) {
         task_list *l = process_tasks();
@@ -1985,15 +2002,9 @@ static char *synthetic(const char *g, size_t *size)
         else if (!strcmp(leaf, "physical_package_id")) tb_add(&t, "0\n");
         else return NULL;
     } else if (!strcmp(g, CHROME_COMMAND_LINE)) {
-        const int level = mg_egl_angle_level_ahead();
-        const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
-        /* (The flag no-ref-guard, to try: megler.WebViewFlags says what it leaves out.) */
-        const char *guard = sizeof(void *) == 4 && mg_flag("no-ref-guard") ? " --disable-features=PartitionAllocBackupRefPtr" : "";
-        if (chrome_itself())
-            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy --enable-low-end-device-mode%s%s%s\n",
-                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth, guard);
-        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy%s%s\n", depth, guard);
-        else tb_add(&t, "chrome --single-process --in-process-gpu%s%s\n", depth, guard);
+        char *said = mg_chromium_command_line(g_package);
+        tb_add(&t, "%s", said);
+        free(said);
     } else {
         return NULL;
     }
@@ -2016,7 +2027,7 @@ char *mg_proc_self_file(const char *leaf, size_t *size)
  */
 static const struct { const char *dir, *names; unsigned mode; } k_made_dirs[] = {
     { "/proc", NULL, 0555 },
-    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ limits maps mountinfo mounts mountstats smaps stat statm status", 0555 },
+    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ limits maps mem mountinfo mounts mountstats smaps stat statm status", 0555 },
     { "/proc/self/task", NULL, 0555 }, { "/proc/self/fd", NULL, 0500 }, { MAP_FILES, NULL, 0500 },
     { "/proc/sys", "kernel/", 0555 }, { "/proc/sys/kernel", "random/", 0555 }, { "/proc/sys/kernel/random", "boot_id uuid", 0555 },
     { "/sys", "devices/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
@@ -2065,7 +2076,7 @@ static unsigned synthetic_dir(const char *g, const char **names)
 /* ----------------------------------------------------- open descriptions */
 
 enum { OBJ_FILE = 1, OBJ_MEM, OBJ_NULL, OBJ_RANDOM, OBJ_PIPE_R, OBJ_PIPE_W, OBJ_EVENT, OBJ_LOG, OBJ_EPOLL, OBJ_DIRFD, OBJ_EXT, OBJ_TIMER, OBJ_INOTIFY,
-       OBJ_SIGNAL, OBJ_FIFO };
+       OBJ_SIGNAL, OBJ_FIFO, OBJ_OWN_MEMORY };
 
 #define PIPE_CAP 65536u
 
@@ -2118,6 +2129,8 @@ static void pipe_unlock(pipe_buf *p)
     if (p->shared) mg_atomic_xchg(&p->lock, 0);
 }
 
+/* (Asked before the lock is let go under which the pipe was looked at -- as everywhere whether another process has a thing is asked before what that one may have done to it last (changed_elsewhere): asked
+   after, a process that closed its end, or wrote, and ended in between was waited for for good. A fork's child that had said its word and was gone left its parent reading so, one run of the tests in many.) */
 #define PIPE_WAIT_NS(p) (pipe_elsewhere(p) ? 2000000ull : 0)
 
 /*
@@ -2965,6 +2978,8 @@ static int g_open(const char *path, int flags, int mode)
             return -1;
         }
         o->type = OBJ_DIRFD;
+    } else if (!strcmp(g, OWN_MEMORY)) {
+        o->type = OBJ_OWN_MEMORY;
     } else if (is_synthetic(g)) {
         size_t n = 0;
         o->mem = (u8 *)synthetic(g, &n);
@@ -3585,6 +3600,13 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
         if (!positioned) o->pos += n;
         return (i32)n;
     }
+    case OBJ_OWN_MEMORY:
+        /* (The place in it is the address: what is there up to where nothing is.) */
+        if ((o->flags & G_O_ACCMODE) == 1) break;
+        r = mg_own_memory((mg_addr)(positioned ? offset : o->pos), buf, n, false);
+        if (r < 0) mg_set_errno(GE_IO);
+        else if (!positioned) o->pos += (u64)r;
+        return (i32)r;
     case OBJ_NULL:
         if (o->path && !strcmp(o->path, "/dev/zero")) {
             memset(buf, 0, n);
@@ -3598,6 +3620,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
     case OBJ_FIFO: {
         pipe_buf *p = o->pipe;
         u32 got = 0;
+        u64 look;
         if (!pipe_reads(o)) break;     /* (a named pipe opened write-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
         pipe_lock(p);
@@ -3613,8 +3636,9 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
                 mg_set_errno(GE_AGAIN);
                 return -1;
             }
+            look = PIPE_WAIT_NS(p);
             pipe_unlock(p);
-            io_wait_for(o, PIPE_WAIT_NS(p));
+            io_wait_for(o, look);
             pipe_lock(p);
         }
         while (got < n && p->count) {
@@ -3637,6 +3661,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
         if (o->ev) {
             /* Shared since a fork: taken under its own lock, and waited for by looking again every 2 ms. */
             for (;;) {
+                const bool elsewhere = changed_elsewhere(o);     /* (before the counter: PIPE_WAIT_NS) */
                 event_lock(o->ev);
                 v = o->ev->counter;
                 if (v) {
@@ -3650,7 +3675,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
                     mg_set_errno(GE_AGAIN);
                     return -1;
                 }
-                io_wait_for(o, changed_elsewhere(o) ? 2000000ull : 0);
+                io_wait_for(o, elsewhere ? 2000000ull : 0);
             }
             wake_for(o);
             mg_lock_release(&g_io_lock);
@@ -3722,6 +3747,13 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
     int err = 0;
     i64 r;
     switch (o->type) {
+    case OBJ_OWN_MEMORY:
+        /* (Where the process may write. Linux writes over what it may only read too, its code among it: that is mprotect's here.) */
+        if (!(o->flags & G_O_ACCMODE)) break;
+        r = mg_own_memory((mg_addr)(positioned ? offset : o->pos), (void *)buf, n, true);
+        if (r < 0) mg_set_errno(GE_IO);
+        else if (!positioned) o->pos += (u64)r;
+        return (i32)r;
     case OBJ_MEM: {
         /* Shared memory only: a memfd, a file, is as long as what is written to it, as its seals let it be; a region stays its size. */
         u64 at = positioned ? offset : o->pos;
@@ -3806,6 +3838,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
     case OBJ_FIFO: {
         pipe_buf *p = o->pipe;
         u32 put = 0;
+        u64 look;
         if (!pipe_writes(o)) break;    /* (a named pipe opened read-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
         pipe_lock(p);
@@ -3824,9 +3857,10 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
                     mg_set_errno(GE_AGAIN);
                     return -1;
                 }
+                look = PIPE_WAIT_NS(p);
                 pipe_unlock(p);
                 wake_for(o);
-                io_wait_for(o, PIPE_WAIT_NS(p));
+                io_wait_for(o, look);
                 pipe_lock(p);
                 continue;
             }
@@ -4264,6 +4298,10 @@ i64 mg_fd_seek(int fd, i64 offset, int whence)
             o->pos = (u64)at;
             r = at;
         }
+    } else if (o->type == OBJ_OWN_MEMORY) {
+        /* (An address, from the beginning or from where it is: a memory has no end to count from.) */
+        if (whence > 1) mg_set_errno(GE_INVAL);
+        else r = (i64)(o->pos = (mg_addr)((whence ? o->pos : 0) + (u64)offset));
     } else if (o->type == OBJ_NULL || o->type == OBJ_RANDOM) {
         r = 0;
     } else if (o->type == OBJ_DIRFD) {
@@ -5171,6 +5209,7 @@ static int g_fstat(int fd, g_stat *out)
         if (o->shm) fill_ashmem(out, o->mem_size, o->path);
         else fill_special(out, G_S_IFREG | (o->path ? synthetic_mode(o->path) : 0444), o->mem_size, o->path);
         break;
+    case OBJ_OWN_MEMORY: fill_special(out, G_S_IFREG | synthetic_mode(OWN_MEMORY), 0, o->path); break;
     case OBJ_DIRFD:
         made = synthetic_dir(o->path, NULL);
         fill_special(out, G_S_IFDIR | (made ? made : 0771), made ? 0 : 4096, o->path);
@@ -5668,7 +5707,7 @@ static gssize fd_link(int fd, char *buf, size_t n)
         return -1;
     }
     switch (o->type) {
-    case OBJ_FILE: case OBJ_DIRFD: case OBJ_MEM: case OBJ_FIFO: text = o->path; break;
+    case OBJ_FILE: case OBJ_DIRFD: case OBJ_MEM: case OBJ_FIFO: case OBJ_OWN_MEMORY: text = o->path; break;
     case OBJ_RANDOM: text = "/dev/urandom"; break;
     case OBJ_PIPE_R: case OBJ_PIPE_W:
         snprintf(made, sizeof(made), "pipe:[%u]", (unsigned)(((mg_addr)o->pipe >> 4) & 0x7fffffff));
@@ -8148,8 +8187,9 @@ static int poll_check(void *ctx, bool *looks_itself)
         if (!o) {
             p->revents = G_POLLNVAL;
         } else {
-            p->revents = (i16)ready_locked(o, (u16)p->events);
+            /* (Whether to look again before what there is to see: PIPE_WAIT_NS.) */
             if ((o->type == OBJ_EXT && !o->ops->announces) || changed_elsewhere(o)) *looks_itself = true;
+            p->revents = (i16)ready_locked(o, (u16)p->events);
         }
         if (p->revents) hits++;
     }

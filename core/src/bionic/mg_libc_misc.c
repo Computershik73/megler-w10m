@@ -102,6 +102,7 @@ static void run_exit_fns(void)
         mg_lock_acquire(&g_exit_lock);
         if (!g_nexit) {
             mg_lock_release(&g_exit_lock);
+            mg_stdio_flush_all();
             return;
         }
         e = g_exit_fns[--g_nexit];
@@ -596,41 +597,31 @@ static int g_gethostname(char *buf, size_t n)
     return 0;
 }
 
-static int g_property_get(const char *name, char *value)
-{
-    const char *v = mg_sysprop(name);
-    if (!v) {
-        value[0] = 0;
-        return 0;
-    }
-    mg_strlcpy(value, v, 92);                      /* PROP_VALUE_MAX */
-    return (int)strlen(value);
-}
-
-/* A "prop_info" is the property's name here, as it is kept: one for each, for good. */
+static int g_property_get(const char *name, char *value) { return mg_sysprop_read(name, value); }
 static const void *g_property_find(const char *name) { return mg_sysprop_info(name); }
 static int g_property_read(const void *pi, char *name, char *value)
 {
-    if (name) mg_strlcpy(name, (const char *)pi, 32);
-    return g_property_get((const char *)pi, value);
+    if (name) mg_strlcpy(name, mg_sysprop_info_name(pi), 32);
+    return mg_sysprop_read(mg_sysprop_info_name(pi), value);
 }
 static void g_property_read_callback(const void *pi, mg_addr cb, void *cookie)
 {
-    const u32 serial = mg_sysprop_serial((const char *)pi);
-    const char *v = mg_sysprop((const char *)pi);
-    MG_GFN(void (*)(void *, const char *, const char *, u32), cb)(cookie, (const char *)pi, v ? v : "", serial);
+    const char *name = mg_sysprop_info_name(pi);
+    const u32 serial = mg_sysprop_serial(name);
+    const char *v = mg_sysprop(name);
+    MG_GFN(void (*)(void *, const char *, const char *, u32), cb)(cookie, name, v ? v : "", serial);
 }
 /*
  * How often a property, or any (NULL), has been set, as a number that is another after each time, and waiting for that: until it is not `old`, or `rel` is over
  * (false). (These were stubs: a wait that said at once that nothing had changed, in a loop on it.)
  */
-static u32 g_property_serial(const void *pi) { return mg_sysprop_serial((const char *)pi); }
+static u32 g_property_serial(const void *pi) { return mg_sysprop_serial(mg_sysprop_info_name(pi)); }
 static u32 g_property_area_serial(void) { return mg_sysprop_serial(NULL); }
 static u32 g_property_wait(const void *pi, u32 old, u32 *now, const g_timespec *rel)
 {
     const u64 end = rel ? mg_time_monotonic_ns() + (u64)rel->tv_sec * 1000000000ull + (u64)rel->tv_nsec : 0;
     for (;;) {
-        const u32 any = mg_sysprop_serial(NULL), s = pi ? mg_sysprop_serial((const char *)pi) : any;
+        const u32 any = mg_sysprop_serial(NULL), s = pi ? g_property_serial(pi) : any;
         const u64 at = rel ? mg_time_monotonic_ns() : 0;
         if (s != old) {
             if (now) *now = s;
@@ -652,6 +643,10 @@ static int g_property_foreach(mg_addr callback, void *cookie)
 }
 static int g_property_set(const char *name, const char *value)
 {
+    if (!name) return -1;
+    if (!value) value = "";
+    /* (As on Android: only a property nobody changes again has a value this long.) */
+    if (strlen(value) >= 92 && strncmp(name, "ro.", 3)) return -1;
     mg_sysprop_set(name, value);
     return 0;
 }
@@ -2837,6 +2832,18 @@ bool mg_signal_take(u64 mask, i32 info[4])
 }
 
 /* What raise did before it looked at the mask, and kill still does where no signalfd waits: the handler, run at once. */
+/*
+ * A signal that ends a process on Linux where it has no handler, sent by the app to itself -- kill(getpid(), SIGKILL), SIGTERM -- and let be here: said once
+ * for each, for a log that goes on past it. (An abort's and the faults' do end it, raise_now.)
+ */
+static void say_let_be(int sig)
+{
+    static volatile i32 said[32];
+    /* (Those Linux lets be too, SIGCHLD, SIGCONT, SIGURG and SIGWINCH, and those that stop a process.) */
+    if (sig > 31 || sig == 17 || sig == 23 || sig == 28 || (sig >= 18 && sig <= 22) || said[sig] || mg_atomic_add(&said[sig], 1) != 1) return;
+    mg_info("signal: the app's own code sent it signal %d, which has no handler: on Android the process ends there, here it goes on", sig);
+}
+
 static int raise_now(int sig)
 {
     g_sigaction a;
@@ -2847,6 +2854,7 @@ static int raise_now(int sig)
     if (a.handler == 1) return 0;                  /* SIG_IGN */
     if (a.handler == 0) {                          /* SIG_DFL */
         if (sig == 6 || sig == 11 || sig == 4 || sig == 7 || sig == 8) mg_guest_fatal("guest: raise(%d) with no handler", sig);
+        say_let_be(sig);
         return 0;
     }
     call_handler(&a, sig, false);
@@ -5121,6 +5129,22 @@ static gssize vm_copy(int pid, const g_vm_iovec *local, gulong nlocal, const g_v
         if (roff == remote[ri].len) { ri++; roff = 0; }
     }
     return done;
+}
+/* /proc/self/mem (mg_libc_io.c): this process's memory from `at`, into `buf` or out of it, as far as it can be read (or written); -1 where it begins with what cannot. */
+i32 mg_own_memory(mg_addr at, void *buf, u32 n, bool write)
+{
+    u32 done = 0;
+    while (done < n) {
+        u8 *p = (u8 *)(at + done);
+        u32 piece = (u32)(MG_PAGE - ((mg_addr)p & (MG_PAGE - 1)));
+        if (piece > n - done) piece = n - done;
+        /* (No process has its first pages, whether the host says what a page allows or not.) */
+        if ((mg_addr)p < 0x10000 || !vm_piece_ok(p, piece, write)) break;
+        if (write) memcpy(p, (const u8 *)buf + done, piece);
+        else memcpy((u8 *)buf + done, p, piece);
+        done += piece;
+    }
+    return done || !n ? (i32)done : -1;
 }
 static gssize g_process_vm_readv(int pid, const g_vm_iovec *local, gulong nl, const g_vm_iovec *remote, gulong nr, gulong flags)
 {

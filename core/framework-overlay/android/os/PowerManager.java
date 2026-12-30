@@ -20,10 +20,27 @@ public class PowerManager {
      * always, and Google Play services, which checks it as it lets one go, said "<tag> should be held!" at each (64 lines in
      * two and a half minutes of Transit's, its network location's among them). A release of one not held is let be, where
      * Android throws ("WakeLock under-locked").
+     *
+     * One of a level that keeps the screen on (SCREEN_DIM, SCREEN_BRIGHT, FULL: how games, players and readers did it before
+     * windows had a flag for it) does so while the app is in front, as a window with FLAG_KEEP_SCREEN_ON (megler.PhoneSettings).
      */
+    private static int sScreenHeld;
+    /** Megler: whether a wake lock keeps the screen on. */
+    public static boolean meglerScreenHeld() { synchronized (WakeLock.class) { return sScreenHeld > 0; } }
     public final class WakeLock {
         private int mCount;
         private boolean mRefCounted = true;
+        private final boolean mScreen;
+        WakeLock(int level, String tag) {
+            mScreen = level == SCREEN_DIM_WAKE_LOCK || level == SCREEN_BRIGHT_WAKE_LOCK || level == FULL_WAKE_LOCK;
+            setTag(tag);
+        }
+        /* Held now where it was not, or let go. */
+        private void changed(boolean held) {
+            if (!mScreen) return;
+            synchronized (WakeLock.class) { sScreenHeld += held ? 1 : -1; }
+            megler.PhoneSettings.windowsChanged();
+        }
         private final Runnable mReleaser = () -> release(0);
         public void acquire() { synchronized (this) { acquireLocked(); } }
         public void acquire(long timeout) {
@@ -34,13 +51,17 @@ public class PowerManager {
         }
         private void acquireLocked() {
             if (!mRefCounted || mCount == 0) timer().removeCallbacks(mReleaser);
+            final boolean was = mCount > 0;
             mCount = mRefCounted ? mCount + 1 : 1;
+            if (!was) changed(true);
         }
         public void release() { release(0); }
         public void release(int flags) {
             synchronized (this) {
+                final boolean was = mCount > 0;
                 mCount = mRefCounted ? Math.max(0, mCount - 1) : 0;
                 if (mCount == 0) timer().removeCallbacks(mReleaser);
+                if (was && mCount == 0) changed(false);
             }
         }
         public boolean isHeld() { synchronized (this) { return mCount > 0; } }
@@ -62,7 +83,7 @@ public class PowerManager {
         public void updateUids(int[] p0) {}
         // ---- end of generated members (WakeLock)
     }
-    public WakeLock newWakeLock(int flags, String tag) { return new WakeLock(); }
+    public WakeLock newWakeLock(int flags, String tag) { return new WakeLock(flags & WAKE_LOCK_LEVEL_MASK, tag); }
     /* The thread a wake lock's timeout is counted on: the main thread's looper, as Android's PowerManager has it. */
     private static Handler sTimer;
     private static synchronized Handler timer() {
@@ -272,7 +293,7 @@ public class PowerManager {
     public boolean isLowPowerStandbySupported() { return false; }
     public boolean isRebootingUserspaceSupported() { return false; }
     public boolean isSustainedPerformanceModeSupported() { return false; }
-    public boolean isWakeLockLevelSupported(int p0) { return false; }
+    public boolean isWakeLockLevelSupported(int level) { return level == PARTIAL_WAKE_LOCK || level == SCREEN_DIM_WAKE_LOCK || level == SCREEN_BRIGHT_WAKE_LOCK || level == FULL_WAKE_LOCK; }
     public void nap(long p0) {}
     public android.os.PowerManager.LowPowerStandbyPortsLock newLowPowerStandbyPortsLock(java.util.List p0) { return null; }
     public android.os.PowerManager.SleepLock newSleepLock(int p0, java.lang.String p1) { return null; }

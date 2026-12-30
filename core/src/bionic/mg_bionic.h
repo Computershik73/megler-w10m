@@ -173,6 +173,9 @@ int mg_guest_snprintf(char *out, size_t cap, const char *fmt, ...);
 /* scanf as bionic answers it (mg_scanf.c): of a text, and of a stream by its getc and ungetc. */
 int mg_vsscanf(const char *text, const char *fmt, va_list ap);
 int mg_vfscanf(void *stream, int (*get)(void *), int (*unget)(int, void *), const char *fmt, va_list ap);
+/* The streams (mg_libc_stdio.c): the three standard ones as an app finds them in memory; and what is still in any stream's buffer written, as the process ends by exit. */
+void mg_stdio_init(void);
+void mg_stdio_flush_all(void);
 /* argv as the kernel lays it out for a process, envp (empty) and the auxiliary vector after it: what a library's init
    functions are given (mg_libc_misc.c). */
 char **mg_bionic_initial_argv(void);
@@ -439,6 +442,8 @@ void mg_signal_action_rt(int sig, const u32 *set, u32 *old);
 MG_HOSTCB void mg_signals_check(void);
 /* Whether the app may write [p, p + n), as a system call finds out before it writes its answer there: false for EFAULT. */
 bool mg_mmap_writable(void *p, size_t n);
+/* /proc/self/mem's reads and writes: this process's memory from `at` (mg_libc_misc.c). */
+i32 mg_own_memory(mg_addr at, void *buf, u32 n, bool write);
 /* Whether the app may read [p, p + n), as a system call finds out before it reads its argument there: false for EFAULT. */
 bool mg_mmap_readable(const void *p, size_t n);
 /* What mmap refuses a descriptor for (bionic/mg_libc_io.c), an errno; 0: nothing. `shared_write`: a shared mapping that is written. */
@@ -689,6 +694,8 @@ typedef struct mg_fs_link {
     bool read_only;                    /* access(W_OK) says no; the writes themselves are refused by whoever owns the root */
 } mg_fs_link;
 void mg_fs_configure(const char *package, const char *internal_dir, const char *external_dir);
+/* What /data/local/chrome-command-line says to an app of this package, to be freed by the caller (mg_libc_io.c). */
+char *mg_chromium_command_line(const char *package);
 /* Asked before that: where the app's compiled code is, if not beside its data (megler_run_config.code_dir); its folder dalvik-cache is ART's. */
 void mg_fs_set_code_dir(const char *dir);
 void mg_fs_shared_storage(const char *shared_dir, const mg_fs_link *links, int count);
@@ -856,11 +863,17 @@ mg_mmap_file *mg_mmap_files(u32 *count);
 void mg_mmap_files_free(mg_mmap_file *files, u32 count);
 
 /* Android system properties, for __system_property_get. */
+const char *mg_sysprop(const char *name);
+/*
+ * Android's record of a property (its C library's prop_info, laid out as there: mg_bionic.c), there for good; NULL for none. mg_sysprop_foreach visits each one's,
+ * mg_sysprop_find_nth gives them by number. mg_sysprop_info_name: whose it is.
+ */
+const void *mg_sysprop_info(const char *name);
+const char *mg_sysprop_info_name(const void *info);
 int mg_sysprop_foreach(void (*visit)(const void *, void *), void *cookie);
 const void *mg_sysprop_find_nth(unsigned index);
-const char *mg_sysprop(const char *name);
-/* The name of the property as it is kept, for good: the app's prop_info; NULL for none. */
-const char *mg_sysprop_info(const char *name);
+/* __system_property_get's: the value into `value` and its length, "" for a property there is none of; for a long one Android's words, that it is read another way. */
+int mg_sysprop_read(const char *name, char value[92]);
 /* A number that is another each time the property (NULL: any) is set; and a wait until that of any is not `any`, or the time (0: none) is over. */
 u32 mg_sysprop_serial(const char *name);
 void mg_sysprop_wait(u32 any, u64 timeout_ns);

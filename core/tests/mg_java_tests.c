@@ -3153,9 +3153,43 @@ static bool orientations_heard(const char *want)
 #define GREEN 0x00C000u
 #define YELLOW 0xFFFF00u
 
+/* A key of the app's Main that sets the app's own languages, and what Main, made again in them for the `count`th time, says of them. */
+static void screen_language(int key, const char *set, int count, const char *said, int *at)
+{
+    char line[200];
+    megler_key(key, true);
+    megler_key(key, false);
+    snprintf(line, sizeof(line), "I/ScreenTest: Main.own [%s] phone=en-US", set);
+    expect_line(line, at, 30);
+    expect_line("I/ScreenTest: Main.onDestroy changing=true changes=0x4", at, 30);
+    snprintf(line, sizeof(line), "I/ScreenTest: Main.onCreate count=%d state=saved retained=kept%d", count, count - 1);
+    expect_line(line, at, 10);
+    snprintf(line, sizeof(line), "I/ScreenTest: Main.language %s own=[%s] phone=en-US", said, set);
+    expect_line(line, at, 10);
+    expect_line("I/ScreenTest: Main.onResume", at, 10);
+}
+
+/*
+ * The run after (the script's `tongue`), on the data folder that one left with the app's own languages set: they are there from its first moment. None again: the phone's.
+ */
+static int run_screen_tongue(void)
+{
+    int at = -1;
+    expect_line("I/ScreenTest: Main.onCreate count=1 state=none retained=none", &at, 120);
+    expect_line("I/ScreenTest: Main.language ru-UA,uk-UA,en-US ru-UA \xD0\xA0\xD1\x83\xD1\x81\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB9 own=[uk-UA,ru-UA] phone=en-US", &at, 30);
+    expect_line("I/ScreenTest: Main.onResume", &at, 30);
+    settle();
+    screen_language(137, "", 2, "en-US en-US English", &at);
+    CHECK(count_lines("I/ScreenTest: Main.onCreate ") == 2);
+    if (g_failed) say_app_lines("I/ScreenTest:");
+    stop_and_end("I/ScreenTest: Main.onDestroy changing=false", &at);
+    return g_failed;
+}
+
 static int run_screen(void)
 {
     int at = -1, mark;
+    if (g_script_count && !strcmp(g_script[0], "tongue")) return run_screen_tongue();
     /* Upright, as it starts: Main's halves side by side, the field typed into, the screen held as the system likes (it asks nothing). */
     expect_line("I/ScreenTest: App.onCreate w=480 h=800 sw=480 orientation=1 dpi=160", &at, 120);
     expect_line("I/ScreenTest: Main.onCreate count=1 state=none retained=none", &at, 60);
@@ -3267,8 +3301,15 @@ static int run_screen(void)
     CHECK(halves(480, 800, RED, BLUE, true));
     write_picture("screen-4-back");
     CHECK(find_line("I/ScreenTest: Handled.onDestroy changing=false", 0) >= 0);
-    /* Its referrer the system's, which started it (megler.AppRunner.SHELL_REFERRER), each of the four times it was made. */
-    CHECK(count_lines("I/ScreenTest: Main.referrer android-app://android") == 4 && count_lines("I/ScreenTest: Main.referrer ") == 4);
+    /*
+     * The app's own languages, set by its code (LocaleManager.setApplicationLocales, to which AppCompat's in-app choice of a language goes on such an Android): Main is made again for the language
+     * alone (0x4) and in it, the phone's after it in its list. Of Ukrainian and Russian the app has the second: that is what it is shown in, and Locale.getDefault(). It stays so for its next run
+     * (`tongue`, above).
+     */
+    screen_language(135, "de-DE", 5, "de-DE,en-US de-DE Deutsch", &at);
+    screen_language(136, "uk-UA,ru-UA", 6, "ru-UA,uk-UA,en-US ru-UA \xD0\xA0\xD1\x83\xD1\x81\xD1\x81\xD0\xBA\xD0\xB8\xD0\xB9", &at);
+    /* Its referrer the system's, which started it (megler.AppRunner.SHELL_REFERRER), each of the six times it was made. */
+    CHECK(count_lines("I/ScreenTest: Main.referrer android-app://android") == 6 && count_lines("I/ScreenTest: Main.referrer ") == 6);
     if (g_failed) say_app_lines("I/ScreenTest:");
     stop_and_end("I/ScreenTest: Main.onDestroy changing=false", &at);
     return g_failed;
@@ -3767,6 +3808,21 @@ static int run_hello(void)
         CHECK(answer == MEGLER_BACK_LEAVE && running());
         CHECK(find_line("-> the phone's home: the app goes to the back", 0) >= 0);
         CHECK(find_line("I/HelloTest: onDestroy", 0) < 0);
+    }
+    if (mg_artvm_routed()) {
+        /*
+         * A block bigger than any reserve of addresses finds no room, and the app's heap, clamped at 192 MB, holds little: it gives all it can at once, down to 64 (artvm/mg_artvm.c, HEAP_SMALL). In
+         * steps, to 96 first, each left a hole of its own: Arknights' collector asks for 64 MB and a little more three times within a second, and found none for the third with 282 MB free (0.1.0.1046).
+         */
+        u32 count = 0;
+        const u32 held = mg_host_reserve_held(&count);
+        int tries;
+        CHECK(count > 0);
+        mg_artvm_heap_out("a block bigger than any reserve, says the test", ((u64)(count ? held / count : 48) << 20) + 1);
+        for (tries = 0; tries < 12 && find_line("(a block bigger than any reserve, says the test; its footprint", 0) < 0; tries++) mg_artvm_heap_await();
+        /* (From 128 where the addresses were said to be few before, as under qemu.) */
+        CHECK(find_line(" MB to 64 (a block bigger than any reserve, says the test; its footprint", 0) >= 0);
+        if (find_line("says the test; its footprint", 0) >= 0) say("  %s", line_at(find_line("says the test; its footprint", 0)));
     }
     megler_set_paused(true);
     expect_line("I/HelloTest: onPause", &at, 30);
@@ -5211,7 +5267,7 @@ static void natives_older_libraries(const char *apk)
 static int run_natives(void)
 {
     static const char *const steps[] = { "load", "registered", "primitives", "stack-mix", "overloads", "arrays", "bounds", "strings", "callback", "throw-native",
-                                         "throw-java", "find-class", "references", "reflection", "monitor", "thread", "thread-daemon", "needed-library", "asset",
+                                         "throw-java", "find-class", "references", "reflection", "monitor", "thread", "thread-daemon", "needed-library", "asset-of-its-own", "asset",
                                          "bitmap", "bitmap-forms", "hardware-buffer", "image-reader", "native-media", "recorder-permission", "direct-buffer", "configuration", "library-folder", "loaded-once", "named-in-maps", "own-file", "own-file-same-name",
                                          "dlopen-own-file", "missing-library",
                                          "missing-method", "signal-idle", "looper-watched", "looper-woken", "gc-held", "loose-words", "attached-decodes", "system-icu", "system-sound", "abi", "device", "string-alloc", "many-args", "deep-callbacks",
@@ -6793,7 +6849,7 @@ static int run_data(void)
                                             of a TestCase's class run. And the phone's network as ConnectivityManager tells it while
                                             the shell says nothing (the Internet over Wi-Fi, not metered; a request for a cellular
                                             network unavailable at once); what it does when the network changes is network_changes'. */
-                                         "battery", "battery-measured", "connectivity", "network-state", "network-request-unsatisfied", "dns-servers", "network-handle", "network-classes", "network-errors", "local-sockets", "dns-resolver", "system-libs", "apache-http-legacy", "apache-http-client", "junit-assert", "junit-messages", "junit-test-case", "preloaded-drawables", "location", "sensors", "timezone", "locale", "phone-number", "tls", "tls-loopback", "tls-https",
+                                         "battery", "battery-measured", "connectivity", "network-state", "network-request-unsatisfied", "dns-servers", "network-handle", "network-classes", "network-errors", "local-sockets", "dns-resolver", "system-libs", "apache-http-legacy", "apache-http-client", "junit-assert", "junit-messages", "junit-test-case", "preloaded-drawables", "location", "magnetic-field", "sensors", "timezone", "locale", "phone-number", "phone-number-abroad", "messages-counted", "message-not-sent", "service-state", "tls", "tls-loopback", "tls-https",
                                          "network-trust", "network-trust-domains", "network-trust-pins", "network-trust-user", "keystore", "keystore-strongbox-spec", "keystore-certificates", "keystore-oaep", "keystore-key-info", "integrity-profile", "integrity-callbacks", "keybox-attestation", "keystore-foreign-key", "keystore-hosted", "keystore-tink", "keystore-tink-hosted", "path-op", "text-path", "base64-streams", "piped-streams", "trace-bytes", "codecs", "codec-limits",
                                          /* And what Android's WebView asks of the platform before it shows a page, each answered as Android
                                             answers it: the app's id within its user (UserHandle.getAppId), whether cleartext HTTP is
@@ -6827,7 +6883,7 @@ static int run_data(void)
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "typed-object", "parcel-descriptors", "asset-streams", "provider-streams", "cursor-window-parcel", "bitmap-heap-buffer", "notification-parcel", "pfd-pipe",
                                          /* (receiver-made-late: a manifest's receiver made as its broadcast is given to it, on the main thread: Facebook Lite's second start.) */
-                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "receiver-made-late", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "microphone-muted", "microphone-numbered", "recording-refused", "biometric", "lock-screens", "process-ends-as-it-starts", "process-ends-in-its-service", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "attribute-by-number", "cut-table-language", "value-cookies", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-families", "locale-kept", "font-of-apk", "typeface-path", "device-provisioned", "global-switches", "settings-by-address", "time-zones", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "runtime-library-file", "shared-memory", "bundle-stream", "never-null", "own-renderer", "view-told", "view-told-plain", "view-told-bubble", "transition-groups", "fit-system-windows", "own-strength", "animated-pictures", "shaders-and-points", "photo-turned", "picture-by-descriptor", "provider-by-bundle", "asks-phone", "intents-and-filters", "constants-given", "own-fonts-family", "own-fonts-axes", "own-fonts-views", "own-fonts-mapped", "fonts-of-a-provider", "movie", "pdf-pages", "pdfium", "sound-effects", "apk-optimization",
+                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "receiver-made-late", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "microphone-muted", "microphone-numbered", "recording-refused", "biometric", "lock-screens", "process-ends-as-it-starts", "process-ends-in-its-service", "process-for-a-busy-app", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "added-apks", "choice-of-languages", "choice-by-number", "choice-of-several", "choice-by-density", "choice-when-turned", "resources-of-others", "languages-named", "colour-of-lightness", "attribute-by-number", "cut-table-language", "value-cookies", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-families", "locale-kept", "font-of-apk", "typeface-path", "device-provisioned", "global-switches", "settings-by-address", "time-zones", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "accounts-seen", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "runtime-library-file", "shared-memory", "bundle-stream", "never-null", "own-renderer", "view-told", "view-told-plain", "view-told-bubble", "transition-groups", "fit-system-windows", "own-strength", "animated-pictures", "shaders-and-points", "photo-turned", "picture-by-descriptor", "provider-by-bundle", "asks-phone", "intents-and-filters", "constants-given", "own-fonts-family", "own-fonts-axes", "own-fonts-views", "own-fonts-mapped", "fonts-of-a-provider", "movie", "pdf-pages", "pdfium", "sound-effects", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -6870,7 +6926,7 @@ static int run_data(void)
                                          "activity-thread-instrumentation",
                                          /* And the app's Context as Google Play's PairIP makes it before the Application exists:
                                             mBoundApplication's LoadedApk and ContextImpl.createAppContext, by reflection. */
-                                         "activity-thread-bound-context",
+                                         "activity-thread-bound-context", "hidden-members", "window-roots", "view-root-impl", "hidden-view-members", "thread-states", "activity-records", "start-through-instrumentation",
                                          /* And the hidden ServiceManager, the platform's services each a binder that refuses every
                                             transaction and any other name a service that is not there, as Shizuku's SystemServiceHelper
                                             asks it (Morphe Manager ended at its start without the class); and its "window" cast to
@@ -7373,8 +7429,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: clipboard-heard ok", 0, 60) >= 0);
     /* The window's own brightness (screen-brightness) told to the shell as it was set, and the phone's own as it ended. */
     CHECK(brightness_heard(",25,-1"));
-    /* The window's FLAG_KEEP_SCREEN_ON with it, told apart from Sleep's timeout: on while it held, off as it ended. */
-    CHECK(window_awake_heard(",1,0"));
+    /* The window's FLAG_KEEP_SCREEN_ON with it, told apart from Sleep's timeout: on while it held, off as it ended; and a wake lock of the screen's after it. */
+    CHECK(window_awake_heard(",1,0,1,0"));
     /* The pair asked for with an attestation challenge in the step keystore-certificates, refused: said once an alias, by whom
        (keybox-attestation's are said too, under their own aliases). */
     CHECK(count_lines(", alias megler-test-attested: refused, as by a phone whose keymaster cannot attest") == 1);
@@ -7905,8 +7961,12 @@ static int run_data(void)
     /* The keyboard's actions in a field, the Enter among them that its app hears as a key, and an error said beside it (Fields.java). */
     CHECK(wait_line("I/DataTest: field-actions ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: service-ended-its-process ok", 0, 60) >= 0);
+    CHECK(wait_line("I/DataTest: process-for-a-busy-app-made ok", 0, 60) >= 0);
+    CHECK(wait_line("I/DataTest: view-root-impl-there ok", 0, 60) >= 0);
+    CHECK(wait_line("I/DataTest: instrumentation-answered ok", 0, 60) >= 0);
     /* What the keyboard types to and when it comes and goes with a window (Keyboards.java); a view that takes no text hears what is typed here as keys. */
-    if (wait_line("I/DataTest: keyboard-states typing", 0, 90) >= 0) {
+    /* (Minutes away on a loaded machine, behind all that is posted before it.) */
+    if (wait_line("I/DataTest: keyboard-states typing", 0, 400) >= 0) {
         megler_text_commit("aB");
         megler_text_key(MEGLER_TEXT_BACKSPACE);
         megler_text_commit("c");
@@ -9675,7 +9735,7 @@ static int run_procs(void)
     return g_failed;
 }
 
-/* `phoenix`'s run: 1, 2 or 3 (the script's first, second, third), 4 (`stale`), 5 or 6 (`kills`, `killed`). */
+/* `phoenix`'s run: 1, 2 or 3 (the script's first, second, third), 4 (`stale`), 5 or 6 (`kills`, `killed`), 7 or 8 (`covers`, `covered`). */
 static int g_phoenix_run;
 
 /* Whether the record the app is started again from is in the shared folder (megler.Restarts). */
@@ -9746,16 +9806,31 @@ static void phoenix_stale_record(void)
  *
  * And ProcessPhoenix 3's way, two runs over a folder of their own (`kills`, `killed`; Aurora Store's): Main starts Rebirth and stays, Rebirth ends Main's process by its pid, goes on -- it starts
  * the intent --, finishes and exits; the app asks for Main at once. Then the app runs for Main, one start after the first.
+ *
+ * And a process ended by the page on top of another of its own, two runs over a folder of their own (`covers`, `covered`; Kuaishou's): Main opens Cover, which ends the process once Main has
+ * stopped; the app asks for Main, as Android starts the process again for the activity below the one it has no state of. Then Main runs alone, ends the process, and the app ends.
  */
 static int run_phoenix(void)
 {
     int at = -1, tries;
     const int run = g_phoenix_run;
-    const bool again = run != 3 && run != 6;
+    const bool again = run != 3 && run != 6 && run != 8;
     say("  run %d: %s", run, run == 1 ? "from the launcher" : run == 2 ? "started again for Rebirth, of :phoenix" : run == 3 ? "started again for Main, by Rebirth"
                                        : run == 4 ? "from the launcher, a record of two minutes ago in the shared folder"
-                                       : run == 5 ? "from the launcher, its process ended by Rebirth" : "started again for Main, by the Rebirth that ended its process");
-    if (run == 5) {
+                                       : run == 5 ? "from the launcher, its process ended by Rebirth" : run == 6 ? "started again for Main, by the Rebirth that ended its process"
+                                       : run == 7 ? "from the launcher, its process ended by the page over it" : "started again for Main, which a page that ended the process covered");
+    if (run == 7) {
+        CHECK(!phoenix_record());
+        expect_line("I/PhoenixTest: main first in megler.test.phoenix", &at, 120);
+        expect_line("I/PhoenixTest: cover ends its process, main stopped: true in megler.test.phoenix", &at, 60);
+        expect_line("I/Megler: the app's process megler.test.phoenix ends (exit 0) with megler.test.phoenix.Main under the page on top: the app is started again for it", &at, 60);
+        expect_line("run: the app ends to be started again, a new process, for megler.test.phoenix.Main (megler_restart_asked)", &at, 60);
+    } else if (run == 8) {
+        expect_line("I/Megler: the app is started again for megler.test.phoenix.Main, which its process megler.test.phoenix started as it ended", &at, 120);
+        expect_line("I/PhoenixTest: main first in megler.test.phoenix", &at, 120);
+        expect_line("I/PhoenixTest: main, once covered, ends alone, task-root=true", &at, 60);
+        CHECK(find_line("D/Megler: launch megler.test.phoenix.Cover", 0) < 0);
+    } else if (run == 5) {
         CHECK(!phoenix_record());
         expect_line("I/PhoenixTest: main first in megler.test.phoenix", &at, 120);
         expect_line("I/PhoenixTest: main started Rebirth and leaves its end to it", &at, 60);
@@ -10244,7 +10319,7 @@ static int run_gms_host(void)
      * and looked in the app's APKs alone: the map library inside Google Play services (microG's MapLibre) found none of its
      * sprites and glyphs, and Citymapper's map had no icons and no labels (0.1.0.690).
      */
-    CHECK(find_line("java: AAssetManager_fromJava: another package's AssetManager -- native code reads the assets of its 4 APK(s), the first ", 0) >= 0);
+    CHECK(find_line("java: AAssetManager_fromJava: an AssetManager of other APKs than the app's own -- native code reads the assets of its 4 APK(s), the first ", 0) >= 0);
     CHECK(find_line("I/GmsHostTest: native assets: theirs [an asset of Google Play services' base] as Java reads it true, their split's "
                     "[an asset of a split of Google Play services] folder [note.txt], the app's through theirs null; the app's [the host app's own asset], "
                     "theirs through the app's null null folder []; one manager each true", 0) >= 0);
@@ -10878,7 +10953,8 @@ static int run_webview(void)
     line = wait_line("I/WebViewTest: mouse-text-at ", 0, 120);
     x = y = 0;
     CHECK(line >= 0 && sscanf(strstr(line_at(line), "mouse-text-at ") + 14, "%d,%d", &x, &y) == 2);
-    if (x > 0) {
+    /* (Not where the app is told of an older Android, by the flag sdk-28: that Chromium has none.) */
+    if (x > 0 && find_line("java: the app is told it runs on API ", 0) < 0) {
         int focus = find_line("I/WebViewTest: window-focus false", 0);
         megler_mouse(MEGLER_MOUSE_HOVER, (float)x, (float)y, 0.0f);
         mg_sleep_ns(100000000ull);
@@ -11149,12 +11225,12 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     /* `phoenix`: which of its three runs this is; the app's own exit ends the run, not this process (mg_guest_exit_stays). */
     if (!strcmp(which, "phoenix")) {
         g_phoenix_run = !g_script_count ? 1 : !strcmp(g_script[0], "stale") ? 4 : !strcmp(g_script[0], "third") ? 3 : !strcmp(g_script[0], "second") ? 2
-                        : !strcmp(g_script[0], "kills") ? 5 : !strcmp(g_script[0], "killed") ? 6 : 1;
+                        : !strcmp(g_script[0], "kills") ? 5 : !strcmp(g_script[0], "killed") ? 6 : !strcmp(g_script[0], "covers") ? 7 : !strcmp(g_script[0], "covered") ? 8 : 1;
         mg_atomic_xchg(&mg_guest_exit_stays, 1);
         if (g_phoenix_run == 4) phoenix_stale_record();
-        if (g_phoenix_run == 5) {
+        if (g_phoenix_run == 5 || g_phoenix_run == 7) {
             /* (What tells Main: a file in its own data folder.) */
-            char *dir = mg_sprintf("%s/apps/megler.test.phoenix/data", megler_data_dir()), *file = mg_sprintf("%s/kills", dir);
+            char *dir = mg_sprintf("%s/apps/megler.test.phoenix/data", megler_data_dir()), *file = mg_sprintf("%s/%s", dir, g_script[0]);
             FILE *f;
             mg_path_mkdirs(dir);
             f = fopen(file, "wb");

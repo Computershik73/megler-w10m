@@ -116,7 +116,8 @@ public class PackageManager {
     public static final String EXTRA_VERIFICATION_ID = "android.content.pm.extra.VERIFICATION_ID";
     public static class NameNotFoundException extends android.util.AndroidException { public NameNotFoundException() {} public NameNotFoundException(String s) { super(s); } }
     private static PackageManager sSelf;
-    public static synchronized PackageManager self() { if (sSelf == null) sSelf = new PackageManager(); return sSelf; }
+    /** The one every Context gives: of Android's class of that name, android.app.ApplicationPackageManager. */
+    public static synchronized PackageManager self() { if (sSelf == null) sSelf = android.app.ApplicationPackageManager.meglerMake(); return sSelf; }
     private static boolean mine(String pkg) { return pkg != null && pkg.equals(megler.Native.packageName()); }
     /* the process a component names (android:process: ":x" is the app's own "<package>:x"), the app's process when it names none */
     private static String process(megler.Manifest.Component c) { return megler.Manifest.processOf(c); }
@@ -811,11 +812,13 @@ public class PackageManager {
     public void setComponentEnabledSetting(ComponentName c, int state, int flags) {
         if (c != null) keepState(c.flattenToString(), state);
     }
-    private static void keepState(String k, int state) {
+    private static void keepState(String k, int state) { meglerKeep(k, state == COMPONENT_ENABLED_STATE_DEFAULT ? null : Integer.toString(state)); }
+    /** Megler: what the system keeps for the app's package besides its components' states -- the languages it chose for itself (megler.Look) --, in the same file; null where it is not set. */
+    public static String meglerKept(String k) { synchronized (PackageManager.class) { return states().getProperty(k); } }
+    public static void meglerKeep(String k, String v) {
         synchronized (PackageManager.class) {
             java.util.Properties p = states();
-            String v = Integer.toString(state);
-            if (state == COMPONENT_ENABLED_STATE_DEFAULT ? p.remove(k) == null : v.equals(p.setProperty(k, v))) return;    /* unchanged */
+            if (v == null ? p.remove(k) == null : v.equals(p.setProperty(k, v))) return;    /* unchanged */
             /* written once, shortly after a burst of changes (apps set hundreds at start-up) */
             if (sSavePending) return;
             sSavePending = true;
@@ -1387,6 +1390,17 @@ public class PackageManager {
     public void deletePackageAsUser(java.lang.String p0, android.content.pm.IPackageDeleteObserver p1, int p2, int p3) { megler.Installs.deleteObserved(p0, p1); }
     /* Space freed for a download (Google Play asks before each): there is no cache of others' to clear here; the observer
        (the app's own IPackageDataObserver Stub) is told it went well, on the main thread, as Android tells it. */
+    /**
+     * Android's hidden way to a package's sizes of before Android 8, which later ones have for apps made for earlier ones alone, and to those say nothing (StorageStatsManager has
+     * them): one made for Android 8 or later is refused. Wandoujia asked for it by reflection, another app for the observer's class (megler-reports' 360): neither was there.
+     */
+    public void getPackageSizeInfo(String packageName, android.content.pm.IPackageStatsObserver observer) { getPackageSizeInfoAsUser(packageName, 0, observer); }
+    public void getPackageSizeInfoAsUser(String packageName, int userId, android.content.pm.IPackageStatsObserver observer) {
+        if (megler.ContextImpl.app().getApplicationInfo().targetSdkVersion >= 26)
+            throw new UnsupportedOperationException("Shame on you for calling the hidden API getPackageSizeInfoAsUser(). Shame!");
+        if (observer == null) return;
+        try { observer.onGetStatsCompleted(null, false); } catch (android.os.RemoteException e) { }
+    }
     public void freeStorageAndNotify(long size, android.content.pm.IPackageDataObserver observer) { freeStorageAndNotify(null, size, observer); }
     public void freeStorageAndNotify(java.lang.String volumeUuid, long size, android.content.pm.IPackageDataObserver observer) {
         if (observer == null) return;

@@ -6699,17 +6699,26 @@ static void test_mmap_view_written(const char *scratch)
     n = mg_mmap_views_read_again();
     CHECK(i >= 0 && pwrite_(i, "p", 1, 11 * PAGE) == 1 && q[11 * PAGE] == 'p' && mg_mmap_views_read_again() == n + 1);
     if (i >= 0) close_(i);
-    /* Cut short, and grown again: what was there is gone. */
+    /* Cut short, and grown again: what was there is gone. (Not on Windows, which cuts no file that is mapped: the file of that name is another one from then on, and the view and the descriptor it was
+       mapped by keep the old, host/mg_host_win32.c's mapped_cut.) */
     n = mg_mmap_views_read_again();
-    CHECK(ftruncate_(wr[1], 9 * PAGE) == 0 && ftruncate_(wr[1], PAGES * PAGE) == 0 && q[9 * PAGE] == 0 && q[11 * PAGE] == 0 && q[3 * PAGE] == 'k' && mg_mmap_views_read_again() == n + 1);
+    CHECK(ftruncate_(wr[1], 9 * PAGE) == 0 && ftruncate_(wr[1], PAGES * PAGE) == 0 && q[3 * PAGE] == 'k');
+#if MG_HOST_WINDOWS
+    CHECK(q[9 * PAGE] == 'm' && q[11 * PAGE] == 'p');
+    close_(rd[1]);
+    rd[1] = open_(k_name[1], 0, 0);
+    CHECK(rd[1] >= 0);
+#else
+    CHECK(q[9 * PAGE] == 0 && q[11 * PAGE] == 0 && mg_mmap_views_read_again() == n + 1);
+#endif
     /* Given back: nothing to read again. */
     CHECK(munmap_(again, PAGES * PAGE) == 0 && munmap_(part, 4 * PAGE) == 0 && munmap_(q, PAGES * PAGE) == 0 && munmap_(own, PAGES * PAGE) == 0);
     n = mg_mmap_views_read_again();
     CHECK(pwrite_(wr[0], "n", 1, 17 * PAGE) == 1 && pwrite_(wr[1], "o", 1, 0) == 1 && mg_mmap_views_read_again() == n);
     /* But the next view is read anew, whole: the host may have kept the pages of the last. One of a file that was never written so is not. */
     q = (u8 *)mmap_(NULL, PAGES * PAGE, READ, SHARED, rd[1], 0);
-    CHECK(q && q != (u8 *)(mg_addr)-1 && q[0] == 'o' && mg_mmap_views_read_again() == n + 1);
-    if (q && q != (u8 *)(mg_addr)-1) CHECK(munmap_(q, PAGES * PAGE) == 0);
+    CHECK(q && q != (u8 *)(mg_addr)-1 && q[0] == 'o' && (MG_HOST_WINDOWS || mg_mmap_views_read_again() == n + 1));
+    if (q && q != (u8 *)(mg_addr)-1) CHECK(q[9 * PAGE] == 0 && q[11 * PAGE] == 0 && q[3 * PAGE] == 'k' && munmap_(q, PAGES * PAGE) == 0);
     i = open_("/view-written/three.bin", 02 | 0100 | 01000, 0600);
     CHECK(i >= 0 && write_(i, data, PAGE) == PAGE);
     n = mg_mmap_views_read_again();
@@ -7588,6 +7597,60 @@ static void test_mmap_shared_view(const char *scratch)
     }
 out:
     free(data);
+    free(path);
+}
+
+/*
+ * A file that parts of one app speak to each other through (Realm's "....realm.lock"; bionic/mg_libc_mem.c, spoken_through): mapped twice for writing, by a descriptor each, what one part writes is there for
+ * the other at once, and still after one of them made its mapping longer (mremap), the file grown.
+ */
+static void test_mmap_spoken_through(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    enum { READ = 1, WRITE = 2, SHARED = 1, PAGE = 4096 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    int (*munmap_)(void *, size_t) = (int (*)(void *, size_t))mg_bionic_find("munmap");
+    void *(*mremap_)(void *, size_t, size_t, int) = (void *(*)(void *, size_t, size_t, int))mg_bionic_find("mremap");
+    int (*open_)(const char *, int, int) = (int (*)(const char *, int, int))mg_bionic_find("open");
+    int (*close_)(int) = (int (*)(int))mg_bionic_find("close");
+    int (*ftruncate_)(int, goff) = (int (*)(int, goff))mg_bionic_find("ftruncate");
+    static const char k_name[] = "/spoken/store.realm.lock";
+    char *path = mg_sprintf("%s/store.realm.lock", scratch);
+    const u32 views = mg_mmap_shared_views();
+    volatile u8 *p, *q;
+    int a, b;
+    say("mmap: a file an app's parts speak through is one memory for all their mappings");
+    CHECK(mmap_ && munmap_ && mremap_ && open_ && close_ && ftruncate_);
+    if (!mmap_ || !munmap_ || !mremap_ || !open_ || !close_ || !ftruncate_) return;
+    mg_fs_mount("/spoken", scratch);
+    a = open_(k_name, 02 | 0100 | 01000, 0600);                                      /* O_RDWR | O_CREAT | O_TRUNC */
+    CHECK(a >= 0 && ftruncate_(a, PAGE) == 0);
+    b = open_(k_name, 02, 0);
+    p = (volatile u8 *)mmap_(NULL, PAGE, READ | WRITE, SHARED, a, 0);
+    q = (volatile u8 *)mmap_(NULL, PAGE, READ | WRITE, SHARED, b, 0);
+    CHECK(b >= 0 && p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1 && mg_mmap_shared_views() == views + 2);
+    if (p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1) {
+        p[100] = 'v';
+        CHECK(q[100] == 'v');
+        q[101] = 'i';
+        CHECK(p[101] == 'i');
+        CHECK(ftruncate_(a, 3 * PAGE) == 0);
+        q = (volatile u8 *)mremap_((void *)q, PAGE, 3 * PAGE, 1);                    /* MREMAP_MAYMOVE */
+        CHECK(q && q != (u8 *)(mg_addr)-1 && mg_mmap_shared_views() == views + 3);
+        if (q && q != (u8 *)(mg_addr)-1) {
+            CHECK(q[100] == 'v' && q[101] == 'i' && q[2 * PAGE + 5] == 0);
+            p[102] = 'e';
+            CHECK(q[102] == 'e');
+            q[103] = 'w';
+            CHECK(p[103] == 'w');
+            q[2 * PAGE + 5] = '!';
+            CHECK(munmap_((void *)q, 3 * PAGE) == 0);
+        }
+        CHECK(munmap_((void *)p, PAGE) == 0);
+    }
+    if (a >= 0) close_(a);
+    if (b >= 0) close_(b);
+    CHECK(file_has(path, 100, "view") && file_has(path, 2 * PAGE + 5, "!"));
     free(path);
 }
 
@@ -11629,6 +11692,17 @@ static void test_address_reserve(void)
     CHECK_INT(mg_host_reserve_held(&count), 8);
     mg_host_reserve_take(8);
     CHECK_INT(mg_egl_mesa_reserve_for((unsigned long long)4 << 20), 1);
+    /* And ANGLE (angle/0016-room-asked-for.patch): the same. */
+    {
+        const u32 held = mg_host_reserve_held(&count), were = count;
+        CHECK_INT(mg_egl_angle_no_room((unsigned long long)32 << 20), 0);
+        CHECK_INT(mg_host_reserve_held(&count), held);
+        mg_host_reserve_take(8);
+        CHECK_INT(mg_host_reserve_held(&count), held + 8);
+        CHECK_INT(mg_egl_angle_no_room((unsigned long long)4 << 20), 1);
+        CHECK_INT(mg_host_reserve_held(&count), held);
+        CHECK_INT(count, were);
+    }
     /* What the shell's operator new calls where it found no room (App.cpp, std::set_new_handler): one more given each time. */
     {
         const u32 held = mg_host_reserve_held(&count), were = count;
@@ -17418,6 +17492,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     snprintf(buf, sizeof(buf), "/scratch");
     (void)scratch;
     CHECK_INT(FN(lib, int (*)(const char *), "t_files")(buf), 1);
+    say("an app's own copy of fflush, fclose, fgets and putc, on the streams fopen gives");
+    CHECK_INT(FN(lib, int (*)(const char *), "t_own_streams")(buf), 0);
     /* mmap(MAP_FIXED) over the library's own image, anonymous and from a file (bionic/mg_libc_mem.c, over_image: issue #35). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_mmap_over_image")(buf), 2);
     /* And over two of the app's mappings side by side, one range to Linux, as mprotect takes them. */
@@ -17460,6 +17536,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_proc_folders")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_progname")(), 3);
     CHECK_INT(FN(lib, int (*)(void), "t_smaps")(), 4);
+    CHECK_INT(FN(lib, int (*)(void), "t_own_memory")(), 0);
     CHECK_INT(FN(lib, int (*)(void), "t_props")(), 28);
     CHECK_INT(FN(lib, int (*)(void), "t_dl")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_dl_absent")(), 0);
@@ -17717,22 +17794,41 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     mg_patch_set_written_svc(MG_WRITTEN_SVC_ALWAYS);
     CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
 #if MG_ARCH_ARM32
-    /* Every shape with written-svc; without a flag only a system call stub's (r7 set just before the svc and just after it),
-       which is what DexProtector's code in T-Bank and Avito has, both calls of t_anon_code_svc too; the others are left as
-       written, to the host (under qemu, Linux); none with no-written-svc. */
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 1);
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(1), 1);
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(2), 1);
-    mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
+    /* Every shape with written-svc; without a flag those of a system call (r7 set before the svc, and after it given back or the
+       answer taken), as DexProtector's code in T-Bank and Avito has it, both calls of t_anon_code_svc too, and Tencent's
+       libtersafe2.so; the others are left as written, to the host (under qemu, Linux); none with no-written-svc. The same where
+       the app asks to write and run its memory at once. */
+    {
+        static const signed char plain[9] = { 1, 1, 0, 1, 0, 1, 1, 0, 1 };
+        int shape, prot;
+        for (prot = 5; prot <= 7; prot += 2)
+            for (shape = 0; shape < 9; shape++) {
+                int r;
+                mg_patch_set_written_svc(MG_WRITTEN_SVC_ALWAYS);
+                r = FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(shape, prot);
+                if (r != 1) say("  a system call written into memory of the app's, shape %d, prot %d, with written-svc: %d", shape, prot, r);
+                CHECK_INT(r, 1);
+                mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
+#if defined(__QNXNTO__)
+                /* (Not on QNX, the shapes left as written: a Linux system call so is one of QNX's kernel calls there, with Linux's
+                   registers -- the Leap's ran on into the next page, unmapped, now one and now another. Under qemu it is Linux's own.) */
+                if (!plain[shape]) continue;
+#endif
+                r = FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(shape, prot);
+                if (r != plain[shape]) say("  a system call written into memory of the app's, shape %d, prot %d: %d", shape, prot, r);
+                CHECK_INT(r, plain[shape]);
+                if (prot == 7) continue;
+                /* (And written into the library's own .bss, twice.) */
+                r = FN(lib, int (*)(int), "t_bss_code_svc_shape")(shape);
+                if (r != plain[shape]) say("  a system call written into the library's own data, shape %d: %d", shape, r);
+                CHECK_INT(r, plain[shape]);
+            }
+    }
     CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 1);
 #if !defined(__QNXNTO__)
-    /* (Not on QNX, the shapes left as written: a Linux system call so is one of QNX's kernel calls there, with Linux's
-       registers -- the Leap's ran on into the next page, unmapped, now one and now another. Under qemu it is Linux's own.) */
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(1), 0);
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(2), 0);
     mg_patch_set_written_svc(MG_WRITTEN_SVC_NEVER);
-    CHECK_INT(FN(lib, int (*)(int), "t_anon_code_svc_shape")(0), 0);
+    CHECK_INT(FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(0, 5), 0);
+    CHECK_INT(FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(5, 5), 0);
 #endif
     mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
 #endif
@@ -17760,6 +17856,28 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
 #endif
     CHECK_INT(FN(lib, int (*)(void), "t_ifunc")(), 205);
     CHECK_INT(FN(lib, int (*)(void), "t_chrome_cmdline")(), 3);
+    {
+        /* And by the flag chromium-single-process in one process, which Chrome itself hears too; without it neither. */
+        const char *data = megler_data_dir();
+        static const char *const apps[] = { "com.example.browser", "com.android.chrome", "com.chrome.canary" };
+        for (int on = data && *data ? 1 : 0; on >= 0; on--) {
+            char *flags = mg_sprintf("%s/flags", data && *data ? data : "."), *flag = mg_sprintf("%s/chromium-single-process", flags);
+            if (on) {
+                mg_path_mkdirs(flags);
+                mg_file_write_all(flag, "", 0);
+            }
+            for (int i = 0; i < 3; i++) {
+                char *line = mg_chromium_command_line(apps[i]);
+                CHECK(!strncmp(line, "chrome --", 9) && strstr(line, "--in-process-gpu") && line[strlen(line) - 1] == '\n');
+                CHECK((strstr(line, "--single-process") != NULL) == (on == 1) && (strstr(line, "--renderer-process-limit=1") != NULL) == (on == 0));
+                CHECK((strstr(line, "--enable-low-end-device-mode") != NULL) == (i > 0));
+                free(line);
+            }
+            if (on) mg_path_remove(flag, NULL);
+            free(flags);
+            free(flag);
+        }
+    }
     CHECK_INT(FN(lib, int (*)(const char *), "t_flock")(buf), 3);
     /* Named pipes as Realm makes and uses them (mkfifo by mknod, O_RDWR, poll, edge-triggered epoll), and as Linux has them. */
     CHECK_INT(FN(lib, int (*)(const char *), "t_fifo")(buf), 31);
@@ -24982,6 +25100,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_read_only", test_mmap_read_only());
     GROUP("export_near", test_export_near());
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
+    GROUP("mmap_spoken_through", test_mmap_spoken_through(scratch));
     GROUP("time_clocks", test_time_monotonic_and_clocks());
     GROUP("mmap_none_shm", test_mmap_none_shm());
     GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));

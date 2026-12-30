@@ -130,10 +130,11 @@ public final class PendingIntent implements android.os.Parcelable {
             if (!megler.Ipc.sendRemote(mRemote, code, fill) && !megler.Ipc.sendAfter(this, i)) throw new CanceledException("its process says it was canceled, or has ended");
         }
         else if (mKind == 0) mContext.startActivity(i);
-        else if (mKind == 1) { if (requiredPermission != null) mContext.sendBroadcast(i, requiredPermission); else mContext.sendBroadcast(i); }
+        // (A receiver finds the code the sender gave in getResultCode: an app that sends a text message hears by it whether it went.)
+        else if (mKind == 1) { if (code != 0) megler.Broadcasts.send(mContext, i, requiredPermission, code); else if (requiredPermission != null) mContext.sendBroadcast(i, requiredPermission); else mContext.sendBroadcast(i); }
         else mContext.startService(i);
         if (f != null) {
-            Runnable finished = () -> f.onSendFinished(this, i, 0, null, null);
+            Runnable finished = () -> f.onSendFinished(this, i, mKind == 1 ? code : 0, null, null);
             if (h != null) h.post(finished); else Finished.THREAD.execute(finished);
         }
         return 0;

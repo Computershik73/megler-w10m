@@ -1476,7 +1476,8 @@ static void g_delete_sized(void *p, size_t n) { (void)n; mg_g_free(p); }
  * own that nobody here writes (mg_fd_host_file_map: Windows's fonts, which Skia and FreeType map so, 13 to 21 MB each for
  * Chinese, Japanese and Korean, for as long as a typeface is used); making such a mapping writable later is refused
  * (EACCES), which nothing that maps a font does. So is a shared mapping that may be written, of a file opened for reading
- * and writing, where the Java runtime's own code makes it (mg_fd_file_map_shared: dex2oat's vdex and swap file, see mmap).
+ * and writing, where the Java runtime's own code makes it (mg_fd_file_map_shared: dex2oat's vdex and swap file, see mmap),
+ * and of a file whose mappings the app's parts speak to each other through (spoken_through: Realm's lock files).
  * So are the segments of ART's compiled code, mapped privately over the reservation ART makes for an oat file (one view of
  * the file at its first segment: "oat views", below). Any other mapping of a file is a copy of what it holds.
  *
@@ -1524,16 +1525,33 @@ static volatile i32 g_shared_views, g_shared_views_any, g_shared_copies_flag = -
 void mg_mmap_set_shared_views_any(int on) { g_shared_views_any = on ? 1 : 0; }
 u32 mg_mmap_shared_views(void) { return (u32)g_shared_views; }
 
-static bool shared_view_wanted(mg_addr caller)
+/*
+ * A file that parts of one app speak to each other through, each by a mapping of its own: Realm's "<name>.realm.lock", in which a database's readers, its writer and its notifier keep the ring of its versions,
+ * each having opened it by itself. As copies that are written back now and then, one could be told of a version before the version's slot was to be seen in its own (pull request 182, by Pedro1234-code).
+ */
+static bool spoken_through(int fd)
+{
+    static const char end[] = ".realm.lock";
+    char *path = mg_fd_file_path(fd, NULL);
+    const size_t n = path ? strlen(path) : 0, m = sizeof(end) - 1;
+    const bool is = n > m && !strcmp(path + n - m, end);
+    free(path);
+    return is;
+}
+
+/* This thread's mapping is one of those made longer (file_remap): it stays one, whoever asks and whatever its descriptor's name. */
+static MG_THREAD_LOCAL bool t_view_again;
+
+static bool shared_view_wanted(mg_addr caller, int fd)
 {
     mg_addr site;
     const mg_lib *maker;
-    if (g_shared_views_any) return true;
+    if (g_shared_views_any || t_view_again) return true;
     if (g_shared_copies_flag < 0) g_shared_copies_flag = mg_flag("mmap-shared-copies") ? 1 : 0;
     if (g_shared_copies_flag) return false;
     site = mg_bionic_syscall_site();
     maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
-    return maker && mg_ld_lib_is_runtime(maker);
+    return (maker && mg_ld_lib_is_runtime(maker)) || spoken_through(fd);
 }
 
 typedef struct region {
@@ -5315,7 +5333,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 return p;
             }
         }
-        if ((prot & G_PROT_WRITE) && !(prot & G_PROT_EXEC) && shared_view_wanted(caller)) {
+        if ((prot & G_PROT_WRITE) && !(prot & G_PROT_EXEC) && shared_view_wanted(caller, fd)) {
             /*
              * Writable, by the Java runtime's own code (a runtime library, ld/mg_ld.h): a view of the file itself
              * (mg_fd_file_map_shared), not a copy -- the file's pages, which Windows writes out and charges to no one's
@@ -5323,7 +5341,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
              * PROT_READ | PROT_WRITE, MAP_SHARED), and its swap file's chunks (SwapSpace, the compiled code): as copies, read
              * in whole and committed, Spotify's 88 MB of DEX were the compile process's own for its 57 s on the HP Elite x3
              * (0.1.0.952), in a process Windows gives 70 MB out of sight, and written back whole as they were unmapped. An
-             * app's own shared mappings of files stay copies kept in step with the file (region.file), as before.
+             * app's own shared mappings of files stay copies kept in step with the file (region.file), as before, but for a
+             * file its parts speak through (spoken_through).
              */
             const int was = *mg_errno_ptr();
             p = (u8 *)mg_fd_file_map_shared(fd, offset, len, &base, &mapped);
@@ -6234,6 +6253,7 @@ static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
     u64 offset = 0, was[2] = { 0, 0 }, id[2];
     u32 ino = 0;
     int prot = G_PROT_READ, fd = -1;
+    bool written = false;       /* a view of the file itself that may be written: another one, not a copy (shared_view_wanted) */
     region *r;
     mg_lock_acquire(&g_region_lock);
     r = region_of(old);
@@ -6248,6 +6268,7 @@ static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
         was[1] = r->file_id[1];
         offset = r->path_offset + (u64)(old - r->base);
         prot = r->path_prot;
+        written = (prot & G_PROT_WRITE) != 0;
     }
     mg_lock_release(&g_region_lock);
     if (held) {
@@ -6270,7 +6291,9 @@ static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
         mg_set_errno(GE_NOMEM);
         return G_MAP_FAILED;
     }
+    t_view_again = written;
     p = g_mmap_common(NULL, new_size, prot, G_MAP_SHARED, fd, offset, caller);
+    t_view_again = false;
     mg_fd_close(fd);
     if (p != G_MAP_FAILED) {
         g_munmap(old, size);
@@ -6367,6 +6390,8 @@ void mg_mmap_code_gone(const void *at, size_t size)
 {
     const u8 *lo = (const u8 *)at, *hi = lo + size;
     u32 i;
+    /* (And the system calls of code it had unpacked there, which are kept by address.) */
+    mg_patch_code_forget(lo, size);
     mg_lock_acquire(&g_region_lock);
     for (i = 0; i < g_wx_code_count; i++) {
         if (!g_wx_code[i].lo || g_wx_code[i].lo >= hi || g_wx_code[i].hi <= lo) continue;
@@ -6649,12 +6674,28 @@ static bool own_stack_bottom(const u8 *p, size_t size)
     return lo && hi && size && p >= (const u8 *)lo + MG_PAGE && p + size <= (const u8 *)lo + 64 * 1024 && p + size <= (const u8 *)hi;
 }
 
+/*
+ * Whether the app could write into its anonymous memory at `p` until now, so that what it asks to run holds code it put there. Asked before
+ * the mprotect gives it more; where the host cannot say a page's access, by some page of the region having been opened. (The caller holds
+ * the region lock.)
+ */
+static bool could_be_written(const region *r, const u8 *p)
+{
+    bool committed = false;
+    int had = -1;
+    if (!r || !r->anon || r->view || !r->opened) return false;
+    return !mg_mem_page_state(p, &committed, &had) || (committed && had == MG_PROT_RW);
+}
+
+/* How much memory asked for as writable and executable at once is looked through for system calls written there: a library's code, not a JIT's whole area. */
+#define WRITTEN_AND_RUN_MOST (1u << 20)
+
 static int mprotect_done(void *addr, size_t len, int prot)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE);
     u8 *p = (u8 *)addr, *past = NULL;
     region *in;
-    bool owned;
+    bool owned, filled = false;
     /*
      * An address inside a page is refused, as Linux refuses it. Rounding it down protected a page the caller did not name:
      * Gojek's protection library asks for a guard page at an address it has not aligned (a block's start plus its header and
@@ -6772,6 +6813,7 @@ static int mprotect_done(void *addr, size_t len, int prot)
             noaccess_mark(r, off, n, !(prot & 7));
             ro_mark(p, n, r->anon && only_read(prot));
             if (r->oat) oat_prots(r, off, n, prot);
+            filled = (prot & G_PROT_WRITE) && (prot & G_PROT_EXEC) && size <= WRITTEN_AND_RUN_MOST && could_be_written(r, p);
             if (prot & 7) r->opened = true;
             if (r->file) r->file_prot = host_prot(prot);
             mem_note((prot & 7) ? 'A' : 'P', p, n);
@@ -6789,6 +6831,7 @@ static int mprotect_done(void *addr, size_t len, int prot)
     if ((prot & G_PROT_WRITE) && (prot & G_PROT_EXEC)) {
         region *r;
         bool kept, rwx = rwx_on(), libc_code;
+        size_t held = 0;
         /*
          * The system's libc.so's own pages and its linker's (tools/libc-so.py: stubs, nothing of them walked or patched), as Android's libc.so's
          * are once an app asks so: run while they are written. An app hooks its functions inline -- AppGuard, Ark ReCode's
@@ -6807,7 +6850,11 @@ static int mprotect_done(void *addr, size_t len, int prot)
            into its code is looked at as the page goes back to executable, for the traps it sets, wx_code_written; and a page
            of code a library unpacked is walked as it first runs, mg_ld_code_unpacked.) */
         rwx = rwx && (r ? !r->view : libc_code);
+        if (r && filled) held = (size_t)(r->base + r->size - p) < size ? (size_t)(r->base + r->size - p) : size;
         mg_lock_release(&g_region_lock);
+        /* What the app wrote there before it asked: the system calls of it, as below where it asks to run it alone (a library of Tencent's
+           fills a page with its own copies of bionic's syscall() and asks for all three at once). What it writes there after is not looked at. */
+        if (held) mg_patch_code_written(p, held);
         if (!kept) mg_note_once("mprotect: writable and executable at once, more library pages than are kept (%p); it stays as it is", addr);
         else if (rwx && mg_mem_protect(p, size, MG_PROT_RWX)) mg_icache_flush(p, size);
         else mg_mem_protect(p, size, MG_PROT_RW);
@@ -6823,8 +6870,8 @@ static int mprotect_done(void *addr, size_t len, int prot)
         wx = r && r->wx;
         /*
          * Anonymous memory of the app's made executable: code it wrote there, whose system calls by number are made the
-         * core's before it runs where the flag written-svc says so (arm/mg_patch.c, mg_patch_code_written, says why only
-         * then), as a library's are as it is loaded -- T-Bank's and Mir Pay's protection unpacks its code so. Its pages are
+         * core's before it runs where they have a call's shape (arm/mg_patch.c, mg_patch_code_written, says why only
+         * those), as a library's are as it is loaded -- T-Bank's and Mir Pay's protection unpacks its code so. Its pages are
          * writable still (committed so above); a view of shared memory is left as it is, its pages another mapping's too.
          */
         if (r && r->anon && !r->view && (prot & G_PROT_EXEC)) {

@@ -26,10 +26,15 @@ bool started();
 /// for ever. Far longer than any call takes that returns.
 constexpr std::chrono::milliseconds callLimit{8000};
 
+/// What a piece of work threw, said in the log; for a handler of it. CodecHost.cpp's.
+void workThrew() noexcept;
+
 /// A thread in COM's multithreaded apartment that runs one piece of work at a time for whoever waits for it. A piece of
 /// work that has not returned within its limit is left to the thread, which is given up on: that run and every later
 /// one answer false at once, and the worker is never destroyed (its thread may yet come back to it). So what a piece of
-/// work uses must outlive the caller's wait: captured by value, or shared.
+/// work uses must outlive the caller's wait: captured by value, or shared. One that throws has run: its result is what it
+/// was before it. (Thrown out of the thread, an exception is the app's end: Chrome's on an HP Elite x3, as a film of a page's
+/// found no memory, 0.1.0.1045.)
 class Worker {
 public:
     Worker() : thread_([this] { loop(); }) {}
@@ -82,7 +87,11 @@ private:
             if (quit_ && !job_) break;
             std::shared_ptr<Job> job = job_;
             lock.unlock();
-            job->work();
+            try {
+                job->work();
+            } catch (...) {
+                workThrew();
+            }
             lock.lock();
             job->finished = true;
             job_ = nullptr;

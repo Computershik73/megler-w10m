@@ -42,16 +42,19 @@ public class ResourcesImpl {
     static LongSparseArray<Drawable.ConstantState>[] sPreloadedDrawables = new LongSparseArray[] { new LongSparseArray<>(), new LongSparseArray<>() };
     static LongSparseArray<Drawable.ConstantState> sPreloadedColorDrawables = new LongSparseArray<>();
 
-    final AssetManager mAssets;
-    /** The platform's resources alone, with no app package (Resources.meglerPlatform). */
-    final boolean mPlatformOnly;
+    /** (Not final: Tinker and its like put another in its place, and have the configuration given anew.) */
+    AssetManager mAssets;
+    /** The platform's resources alone, with no app package of the process's (Resources.meglerPlatform; an AssetManager an app made). */
+    boolean mPlatformOnly;
     final DisplayMetrics mMetrics = new DisplayMetrics();
-    final Configuration mConfiguration = Configuration.meglerDevice();
+    final Configuration mConfiguration;
     private final android.view.DisplayAdjustments mDisplayAdjustments;
     /** The configuration the resources are chosen for, made of mConfiguration and mMetrics (updateCfg). */
     ResTable.Config mCfg;
-    /** Another package's table, where the AssetManager is that package's (megler.MicroG, megler.Gsf), its splits' merged into it; null for the app's own. */
-    final ResTable mPackageTable;
+    /** Another package's table, where the AssetManager is that package's (megler.MicroG, megler.Gsf), its splits' merged into it, or that of the APKs an app put into one it made; null for the app's own. */
+    ResTable mPackageTable;
+    /** The AssetManager the two above were taken of (meglerAssets). */
+    private AssetManager mTablesOf;
     final HashMap<Integer, Drawable.ConstantState> mDrawableCache = new HashMap<>();
     final android.util.SparseArray<java.lang.ref.WeakReference<Drawable.Same>> mMeglerSame = new android.util.SparseArray<>();
     final HashMap<Integer, ColorStateList> mColorCache = new HashMap<>();
@@ -70,21 +73,33 @@ public class ResourcesImpl {
     /** As Android's: the implementation of an AssetManager's resources for a configuration and metrics (the device's where null). */
     public ResourcesImpl(AssetManager assets, DisplayMetrics metrics, Configuration config, android.view.DisplayAdjustments displayAdjustments) {
         mAssets = assets;
-        mPlatformOnly = assets.meglerPlatformOnly();
+        // (What a configuration given here does not say is not said, as on Android; none given: the device's.)
+        mConfiguration = config != null ? new Configuration() : Configuration.meglerDevice();
         mMetrics.meglerScreen();
-        if (metrics != null) mMetrics.setTo(metrics);
-        /* a configuration given here overrides the device's only where it says something (Android's updateFrom) */
-        if (config != null) mConfiguration.updateFrom(config);
         mDisplayAdjustments = displayAdjustments != null ? displayAdjustments : new android.view.DisplayAdjustments();
-        updateCfg();
         Resources.meglerLoadTables();
-        if (mConfiguration.locale != null) Resources.meglerLanguage(mConfiguration.locale.getLanguage());
-        mPackageTable = assets.meglerPackageApk() != 0 ? Resources.meglerPackageTable(assets.meglerPackageApk(), assets.meglerPackageSplits()) : null;
+        meglerAssets();
+        update(config, metrics);
         synchronized (sAll) {
             // (Those gone are dropped as the list grows: an app that makes a configuration context's Resources at every
             // getResources, as some apps' locale wrappers do, would have it grow without end.)
             if (sAll.size() >= 32 && (sAll.size() & 31) == 0) sAll.removeIf(r -> r.get() == null);
             sAll.add(new java.lang.ref.WeakReference<>(this));
+        }
+    }
+
+    /** What these resources are looked up in, of the AssetManager they have. */
+    private void meglerAssets() {
+        mTablesOf = mAssets;
+        mPlatformOnly = mAssets.meglerPlatformOnly();
+        mPackageTable = mAssets.meglerTable();
+    }
+    /** An APK was added to this AssetManager (null: to the app's own): what is made of it looks its resources up anew. */
+    static void meglerAssetsChanged(AssetManager a) {
+        for (ResourcesImpl r : live()) {
+            if (a != null && r.mAssets != a) continue;
+            if (a != null) r.meglerAssets();
+            r.meglerFlush();
         }
     }
 
@@ -95,29 +110,71 @@ public class ResourcesImpl {
     /** The platform's preloaded drawables of the left-to-right direction (Android's getPreloadedDrawables). */
     public LongSparseArray<Drawable.ConstantState> getPreloadedDrawables() { return sPreloadedDrawables != null && sPreloadedDrawables.length > 0 ? sPreloadedDrawables[0] : null; }
 
-    /** A new configuration and metrics (null: unchanged); what was made for the old ones is let go. */
+    /** A new configuration and metrics (null: unchanged); what was made for the old ones is let go. One that names no language means the process's languages, as Android takes it. */
     public void updateConfiguration(Configuration config, DisplayMetrics metrics) {
-        ResTable.Config was = mCfg;
-        if (config != null) mConfiguration.updateFrom(config);
+        if (config != null && config.getLocales().isEmpty()) {
+            config = new Configuration(config);
+            config.setLocales(android.os.LocaleList.getDefault());
+        }
+        update(config, metrics);
+    }
+    /** As that, of a configuration whose undefined fields, the languages among them, are left as they are (meglerScreenChanged). */
+    private void update(Configuration config, DisplayMetrics metrics) {
+        final ResTable.Config was = mCfg;
+        // (An app put another AssetManager in the place of the one there was.)
+        if (mTablesOf != mAssets) {
+            meglerAssets();
+            meglerFlush();
+        }
         if (metrics != null) mMetrics.setTo(metrics);
-        updateCfg();
-        if (mConfiguration.locale != null) Resources.meglerLanguage(mConfiguration.locale.getLanguage());
+        final Configuration c = mConfiguration;
+        final boolean languages = config == null || (c.updateFrom(config) & android.content.pm.ActivityInfo.CONFIG_LOCALE) != 0;
+        if (languages || was == null) languages();
+        /* The metrics follow the configuration's density (one made for another: Context.createConfigurationContext), and sp its font scale (megler.Look's font size), as Android's updateConfiguration has them. */
+        if (c.densityDpi != Configuration.DENSITY_DPI_UNDEFINED) {
+            mMetrics.densityDpi = c.densityDpi;
+            mMetrics.density = c.densityDpi * DisplayMetrics.DENSITY_DEFAULT_SCALE;
+        }
+        mMetrics.scaledDensity = mMetrics.density * (c.fontScale > 0 ? c.fontScale : 1f);
+        mCfg = new ResTable.Config(c, mMetrics, Resources.PLATFORM_RESOURCES_SDK);
+        if (c.locale != null) Resources.meglerLanguage(c.locale.getLanguage());
+        if (was == null) return;
         mDrawableCache.clear();
         mColorCache.clear();
-        /* And the styles' bags, where the night, the languages or the density changed: each was chosen for the configuration it
-           was first looked up in (a -night theme, a style of a language), and an activity made again for the night mode got the
-           theme it had by day -- an app's DayNight theme, or the platform's Theme.DeviceDefault.Settings, stayed light until
-           the app was started again. Android's AssetManager2 lets its bags go so when its configuration changes. */
-        if (mCfg.stylesDiffer(was)) synchronized (this) { mBags = null; }
+        mPlurals = null;
+        /* And of the bags -- styles, arrays, plurals -- those that differ by what changed: each was chosen for the configuration it was first looked up in (a -night theme, a style of a
+           language), and an activity made again for the night mode got the theme it had by day -- an app's DayNight theme, or the platform's Theme.DeviceDefault.Settings, stayed light until
+           the app was started again. The table says for each entry what it differs by (Bag.flags), as Android's AssetManager2 lets its bags go (InvalidateCaches). */
+        final int changed = mCfg.diff(was);
+        if (changed != 0) synchronized (this) {
+            final HashMap<Integer, Resources.Bag> bags = mBags;
+            if (bags == null) return;
+            // (Others may be reading the one there is.)
+            final HashMap<Integer, Resources.Bag> left = new HashMap<>();
+            for (java.util.Map.Entry<Integer, Resources.Bag> e : bags.entrySet()) if ((e.getValue().flags & changed) == 0) left.put(e.getKey(), e.getValue());
+            mBags = left;
+        }
     }
-    private void updateCfg() {
-        Configuration c = mConfiguration;
-        /* sp as the configuration's font scale makes them, as Android's updateConfiguration sets them (megler.Look's font size) */
-        mMetrics.scaledDensity = mMetrics.density * (c.fontScale > 0 ? c.fontScale : 1f);
-        String lang = c.locale != null ? c.locale.getLanguage() : "en", country = c.locale != null ? c.locale.getCountry() : "US";
-        mCfg = new ResTable.Config(lang, country, c.screenWidthDp, c.screenHeightDp, mMetrics.densityDpi,
-                                   (c.uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES,
-                                   c.getLayoutDirection() == android.view.View.LAYOUT_DIRECTION_RTL, Resources.PLATFORM_RESOURCES_SDK);
+    /**
+     * Of several languages (a user's list: Ukrainian, then Russian), the first of those the resources are in, English being one an app always has, is put before the others: an app with no
+     * Ukrainian is Russian for this user, and its code sees the language it is shown in (Android's ResourcesImpl).
+     */
+    private void languages() {
+        android.os.LocaleList l = mConfiguration.getLocales();
+        if (l.isEmpty()) mConfiguration.setLocales(l = android.os.LocaleList.getDefault());
+        if (l.size() < 2) return;
+        String[] has = mAssets.getNonSystemLocales();
+        if (android.os.LocaleList.isPseudoLocalesOnly(has)) has = mAssets.getLocales();
+        if (android.os.LocaleList.isPseudoLocalesOnly(has)) return;
+        final java.util.Locale best = l.getFirstMatchWithEnglishSupported(has);
+        if (best != null && best != l.get(0)) mConfiguration.setLocales(new android.os.LocaleList(best, l));
+    }
+    private android.icu.text.PluralRules mPlurals;
+    /** The form of a number's word in the resources' language (Resources.getQuantityText). */
+    String meglerPlural(int quantity) {
+        android.icu.text.PluralRules r = mPlurals;
+        if (r == null) mPlurals = r = android.icu.text.PluralRules.forLocale(mConfiguration.getLocales().get(0));
+        return r.select(quantity);
     }
     /** What was made of these resources is let go (their loaders changed). */
     void meglerFlush() {
@@ -144,7 +201,7 @@ public class ResourcesImpl {
         return r;
     }
     public void getValue(int id, TypedValue outValue, boolean resolveRefs) throws Resources.NotFoundException { own().getValue(id, outValue, resolveRefs); }
-    public void getValueForDensity(int id, int density, TypedValue outValue, boolean resolveRefs) throws Resources.NotFoundException { own().getValue(id, outValue, resolveRefs); }
+    public void getValueForDensity(int id, int density, TypedValue outValue, boolean resolveRefs) throws Resources.NotFoundException { own().getValueForDensity(id, density, outValue, resolveRefs); }
     public int getIdentifier(String name, String defType, String defPackage) { return own().getIdentifier(name, defType, defPackage); }
     public String getResourceName(int id) throws Resources.NotFoundException { return own().getResourceName(id); }
     public String getResourcePackageName(int id) throws Resources.NotFoundException { return own().getResourcePackageName(id); }
@@ -162,6 +219,11 @@ public class ResourcesImpl {
      * updateConfiguration -- stay as they are.
      */
     static void meglerScreenChanged(Configuration screen, DisplayMetrics m) {
+        for (ResourcesImpl r : live()) r.update(screen, m);
+    }
+    /** Every implementation there is (android.app.ResourcesManager has them by their keys). */
+    public static java.util.ArrayList<ResourcesImpl> meglerLive() { return live(); }
+    private static java.util.ArrayList<ResourcesImpl> live() {
         java.util.ArrayList<ResourcesImpl> live = new java.util.ArrayList<>();
         synchronized (sAll) {
             for (java.util.Iterator<java.lang.ref.WeakReference<ResourcesImpl>> i = sAll.iterator(); i.hasNext();) {
@@ -170,6 +232,6 @@ public class ResourcesImpl {
                 else live.add(r);
             }
         }
-        for (ResourcesImpl r : live) r.updateConfiguration(screen, m);
+        return live;
     }
 }

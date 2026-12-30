@@ -244,8 +244,21 @@ public final class FontFace {
         if (kind != 0x00010000 && kind != 0x4f54544f && kind != 0x74727565) return;           /* TrueType, "OTTO", "true" */
         final byte[] tables = f.get(at + 12, 16 * n);
         mFont = n > 0;
-        boolean outlines = false;
-        for (int i = 0; i < n; i++) outlines |= i32(tables, 16 * i) == 0x676c7966;             /* "glyf" */
+        boolean outlines = false, letters = false;
+        for (int i = 0; i < n; i++) {
+            final int tag = i32(tables, 16 * i);
+            outlines |= tag == 0x676c7966;                                                      /* "glyf" */
+            if (tag != 0x636d6170) continue;                                                    /* "cmap" */
+            final long from = i32(tables, 16 * i + 8) & 0xffffffffL;
+            final int count = u16(f.get(from, 4), 2);
+            b = f.get(from + 4, 8 * count);
+            for (int k = 0; k < count; k++) {
+                final int platform = u16(b, 8 * k), encoding = u16(b, 8 * k + 2);
+                letters |= platform < 2 || platform == 3 && (encoding < 2 || encoding == 10);   /* Unicode's, a Mac's, Windows' (its symbols too) */
+            }
+        }
+        /* (One that has no letter by any code it is asked for is no font, and an app that is told so shows its text in another.) */
+        if (!letters) { mFont = false; return; }
         for (int i = 0; i < n; i++) {
             final long table = i32(tables, 16 * i + 8) & 0xffffffffL;
             switch (i32(tables, 16 * i)) {

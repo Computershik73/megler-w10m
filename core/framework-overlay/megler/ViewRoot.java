@@ -192,6 +192,7 @@ public final class ViewRoot implements ViewParent {
         if (!sHostFocus || !r.focusable()) r.mHasFocus = false;
         r.mForward = owner != null ? !owner.meglerMadeAgain() : (r.mLp.softInputMode & WindowManager.LayoutParams.SOFT_INPUT_IS_FORWARD_NAVIGATION) != 0;
         sRoots.add(at, r);
+        android.view.WindowManagerGlobal.meglerAdded(v, r.impl(), r.mLp);
         if (under) for (int i = at + 1; i < sRoots.size(); i++) if (sRoots.get(i).focusable() && !sRoots.get(i).mOwnerStopped) { r.mHasFocus = false; break; }
         if (v.getLayoutParams() == null) v.setLayoutParams(r.mLp);
         r.mOwnDirection = v.getRawLayoutDirection() != View.LAYOUT_DIRECTION_INHERIT;
@@ -312,6 +313,7 @@ public final class ViewRoot implements ViewParent {
         fullRedraw("a window removed: " + windowName());
         boolean hadFocus = mHasFocus;
         sRoots.remove(this);
+        android.view.WindowManagerGlobal.meglerRemoved(mView);
         PhoneSettings.windowsChanged();
         if (sTouchTarget == this) sTouchTarget = null;
         Drag.gone(this);
@@ -825,6 +827,12 @@ public final class ViewRoot implements ViewParent {
         layoutComes();
     }
     public WindowInsets insets() { return mWindowInsets; }
+    /** By Android's name, for those who ask a view for it (View.getViewRootImpl). */
+    private android.view.ViewRootImpl mImpl;
+    public android.view.ViewRootImpl impl() {
+        if (mImpl == null) mImpl = android.view.ViewRootImpl.meglerOf(mView);
+        return mImpl.meglerInsets(mWindowInsets);
+    }
     public int systemUi() { return mSystemUi; }
     /*
      * A view's setSystemUiVisibility. The flags the window has already, given again, change nothing, as on Android, where only
@@ -1079,6 +1087,8 @@ public final class ViewRoot implements ViewParent {
     /* The host's window is hidden whole (AppRunner.hostPause: minimized, the screen off): nothing is laid out or drawn until
        it comes back, as Android neither lays out nor draws a stopped app's windows; the whole screen is drawn again then. */
     private static boolean sHostHidden;
+    /** Whether the host's window is hidden whole: the app is in the background, or the screen is off. */
+    static boolean hostIsHidden() { return sHostHidden; }
     public static void hostHidden(boolean hidden) {
         if (sHostHidden == hidden) return;
         sHostHidden = hidden;

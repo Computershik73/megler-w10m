@@ -1863,6 +1863,15 @@ typedef struct megler_gfx_host {
     void *(MEGLER_CB *webview_window)(void *user, int id, int width, int height);
     void (MEGLER_CB *webview_window_shown)(void *user, int id);
     void (MEGLER_CB *webview_window_gone)(void *user, int id);
+    /* Optional: a new canvas over `pixels` that takes over `from`'s current GPU picture of that same bitmap (where `from`
+       has no open layers), leaving `from` at rest without a GPU readback or re-upload. NULL when not supported or when
+       `from` cannot hand its picture over; the core then settles the bitmap and calls canvas_new. */
+    void *(MEGLER_CB *canvas_from)(void *user, void *pixels, int width, int height, int stride, void *from);
+    /* Optional: `canvas`'s picture is in memory (or stale behind memory) and no layer is open, so any private GPU target
+       it holds may be returned to the pool until the canvas draws again. */
+    void (MEGLER_CB *canvas_rest)(void *user, void *canvas);
+    /* Optional: how many bytes of the graphics processor's memory `canvas` holds for itself now; 0 for one drawn in memory. */
+    size_t (MEGLER_CB *canvas_holds)(void *user, void *canvas);
 } megler_gfx_host;
 
 /*

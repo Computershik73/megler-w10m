@@ -49,4 +49,10 @@ public final class WebFunctors {
      * (WebView.setBackgroundColor) is a picture among the views, never in a window of its own under them (wv_window).
      */
     public static native long draw(int functor, int left, int top, int width, int height, boolean solid);
+
+    /**
+     * What Chromium made with the render thread's context for this functor let go of there, and waited for: an Android 9 functor's
+     * (WebViewDelegate.invokeDrawGlFunctor), whose WebView asks for it before it goes, and as its memory is trimmed.
+     */
+    public static native void process(int functor);
 }

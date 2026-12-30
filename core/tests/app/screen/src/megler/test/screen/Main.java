@@ -78,6 +78,31 @@ public class Main extends Activity {
         /* What the user typed, as far as the test goes: only the first one types it, the others have it back from the saved state. */
         if (state == null) field.setText("typed");
         Log.i(TAG, "Main.config " + screen(this));
+        Log.i(TAG, "Main.language " + getResources().getConfiguration().getLocales().toLanguageTags() + " " + java.util.Locale.getDefault().toLanguageTag() + " " + getString(R.string.tongue)
+            + " own=" + own(null));
+    }
+
+    /*
+     * The app's own languages, as AppCompat's in-app choice of one sets them on Android 13 and later (LocaleManager, which the SDK this is built with has not): F5 chooses German, F6 Ukrainian and
+     * then Russian -- the app has no Ukrainian --, F7 none, the phone's again. Returns what they are.
+     */
+    private String own(String set) {
+        try {
+            final Object m = getSystemService("locale");
+            if (set != null) m.getClass().getMethod("setApplicationLocales", android.os.LocaleList.class).invoke(m, android.os.LocaleList.forLanguageTags(set));
+            return "[" + ((android.os.LocaleList) m.getClass().getMethod("getApplicationLocales").invoke(m)).toLanguageTags() + "] phone="
+                + ((android.os.LocaleList) m.getClass().getMethod("getSystemLocales").invoke(m)).toLanguageTags();
+        } catch (ReflectiveOperationException e) {
+            return e.toString();
+        }
+    }
+
+    @Override
+    public boolean onKeyDown(int code, android.view.KeyEvent e) {
+        final String set = code == android.view.KeyEvent.KEYCODE_F5 ? "de-DE" : code == android.view.KeyEvent.KEYCODE_F6 ? "uk-UA,ru-UA" : code == android.view.KeyEvent.KEYCODE_F7 ? "" : null;
+        if (set == null) return super.onKeyDown(code, e);
+        Log.i(TAG, "Main.own " + own(set));
+        return true;
     }
 
     @Override

@@ -1402,6 +1402,35 @@ leaves "en-US". And in the data app, the `locale` step: `Locale`,
 harness starts the first run in "en-US" and the second in "ru-RU", and reads
 the tag and the country off the app's line.
 
+**Which of an app's resources that language gets** is Android 14's choice
+(`android.content.res.ResTable.Config`, its `ResTable_config`, with the tables
+of `tools/make-locale-tables.py`). The script must be the same, the region
+need not: Portugal's phone has an app's Brazilian Portuguese where there is no
+other, Mexico's its Latin American Spanish before Spain's. The form of a
+number's word is ICU's rule for that language (`getQuantityString`: "5 минут").
+Of several languages -- a user's list, set in Android's Settings -- the first
+the app has is taken, and is then what `Locale.getDefault()` says
+(`ResourcesImpl.languages`, `megler.Look.shownIn`). The data app's steps
+`choice-of-languages` (forty phones, each answer Android's own),
+`choice-by-number`, `choice-of-several`, `choice-by-density` and
+`choice-when-turned` hold it.
+
+**Phone numbers** are formatted, checked and found in texts by Android's own
+copy of Google's libphonenumber (`com.android.i18n.phonenumbers`, as in Android
+14), behind `PhoneNumberUtils`, `PhoneNumberFormattingTextWatcher` and
+`Linkify`. On Android what it knows of each country is some five hundred small
+files on the class path; here `tools/make-phone-data.py` packs them into a class
+(`metadata/init/PhoneData`), 114 KB for 323, of which a country's part alone is
+unpacked when it is asked for. The data app's steps are `phone-number`,
+`phone-number-abroad` and `links-made`.
+
+**An app's own language** (Android 13: `LocaleManager.setApplicationLocales`,
+to which AppCompat's in-app choice of a language goes on such an Android) comes
+before the phone's (`megler.Look`): kept with the app's data, in
+`.megler-component-states`, there from its next start's first moment, and met
+while it runs as a change of Android's Settings' is, the activities made again.
+The screen app's two runs hold it.
+
 **Dates in the locale's words.** `android.text.format.DateFormat` and
 `DateUtils` are Android's (10 and later), on the ICU of Android 9's
 core-libart: a pattern for a skeleton is ICU's `DateTimePatternGenerator`'s
@@ -6801,7 +6830,13 @@ by its crash reporter, had libc++ abort in one ("terminating": a thread still
 joinable) and ended with status 134 (issue #141). The test
 app `phoenix` does what ProcessPhoenix 1.x does, three runs over one data
 folder (`mg_java_tests.c`, `run_phoenix`; the core stays past the app's exit
-there, `mg_guest_exit_stays`). Not done: ProcessPhoenix 2 and later, whose
+there, `mg_guest_exit_stays`). An app that ends its process with a page of its
+own on top of others, on the screen, is started again for those others: Android
+takes only the one on top away, whose state it has not, and starts the process
+anew for the one below. Kuaishou does so once it has fetched its resources
+(above). They start as they were first started, without the state each saved; an
+app that ends for an exception, or out of sight, is not started again (the
+app `phoenix`, runs `covers` and `covered`). Not done: ProcessPhoenix 2 and later, whose
 `:phoenix` calls `Process.killProcess` of the main process's pid before it
 starts the intents. Each process has a pid of its own since issue #93
 (`megler.Processes.make`), but the app's own process, 4242, is ended by
@@ -6966,7 +7001,9 @@ process is a scope inside the app's (`megler.Processes`), and the pieces were:
    0.1.0.817 on ARM64). A 32-bit Megler kept all but Chrome in a single
    process up to 0.1.0.1029, for its 2 GB of addresses, and there Edge 159
    ended at the same check (a Lumia 950 XL, 0.1.0.989). The flag
-   `chromium-single-process` keeps such an app in one process.
+   `chromium-single-process` keeps such an app in one process, and Chrome
+   itself too since the version after 0.1.0.1046. (None of these processes
+   is one of Windows': see 3.)
 
 On the phone (0.1.0.759, the Elite x3): Chrome binds its renderer as
 `SandboxedProcessService0` instance "0", which is made in
@@ -8301,6 +8338,27 @@ never drawn, the next answered -1 at once, and the functor drawn again once
 the render thread is back (`mg_tests --gl-only <scratch dir> <android root |
 ->` runs those tests alone).
 
+An app that is told of an Android before 10 has Chromium's older way: where
+`Build.VERSION.SDK_INT` is below 29 the WebView never asks for the draw
+functor's table and makes a `DrawGLFunctor`, Android 9's, drawn through
+`WebViewDelegate.callDrawGlFunction`. So it is in every Flutter app where ANGLE
+draws at Direct3D 9_x (a Lumia 930, a 650: `mg_java_compat.c` tells those API
+28), and with the flag `sdk-28`. Chromium gives one function for it, called with
+the WebView's own word and what is wanted: the frame taken over, drawn, what it
+made with the context let go of. The driver makes a functor of its usual kind
+for each, whose callbacks call that function (`GL_create`), so the page is drawn,
+kept and shown as any other. Two things differ. What Chromium made with the
+context goes when the WebView asks for it (`invokeDrawGlFunctor`), and the UI
+thread waits for that, as Android 9's does, since the WebView deletes what the
+functor calls right after. And the picture lets the functor go at once, told by
+the thread's looper: a list here holds the picture, never the functor. Up to
+0.1.0.1046 there was no such functor, every frame threw "requestDrawGL on
+already destroyed DrawGLFunctor", and the page was black: an advertisement's in
+a reader, with no way on but to start the app again (report 411, a Lumia 930).
+`mg_gl_tests.c` (`test_android9_functor`) checks the calls and their order; the
+test app `webview` with the flags `sdk-28` and `egl-level-9_3` and the PC's own
+ANGLE (`MG_JAVA_ANGLE`) shows Chromium's pages drawn so.
+
 **Drawing in software.** A canvas that is not hardware-accelerated -- a
 `Bitmap`'s, the window's with `no-view-lists`, or any canvas where the draw
 functor is not there -- has the WebView draw in software, as it does on Android
@@ -8592,12 +8650,44 @@ class to it (its log: `packageId=2`). Its assets are found through the app's
 `AssetManager` too: Chromium maps `icudtl.dat`, its `.pak` files and V8's
 snapshot out of the APK with `openNonAssetFd`.
 
+**APKs an app adds, and AssetManagers it makes.** Plugins, skins and mended
+resources come into an app that is there by two hidden ways: the
+`AssetManager` constructor with `addAssetPath`, over which the app makes a
+`Resources`, and `addAssetPath` on the app's own. Each `AssetManager` an app
+makes has the platform's resources and the APKs added to it, in their order,
+and nothing of the app's (`AssetManager.mOwn`, `mAdded`): a skin's package has
+the app's id, 0x7f, and a name of its own, and its numbers mean the skin's
+colours. An APK added to the app's own, or to another package's, is looked up
+by the package id its table has, after what there was for that id
+(`ResTable.meglerJoined`, a table of tables): of what each has for a resource
+the one that suits the device best is taken, the first of two alike, as
+Android's `AssetManager2` does over the packages of one id. A shared library's
+(id 0) is given an id as above. A file asked for by its name alone is looked
+for in the last APK added first; one a value names, in the APK of that value
+(`TypedValue.assetCookie`, `Resources.apkOf`). Native code given such an
+`AssetManager` reads the same APKs (`meglerNativeApks`). What is made of an
+`AssetManager` looks its resources up anew when an APK is added to it, and when
+an app puts another in its place (`ResourcesImpl.mAssets`, then
+`updateConfiguration`: Tinker's way). `ResourcesManager.mResourceImpls` has
+every implementation by its `ResourcesKey`, and `getApkAssets` says what an
+`AssetManager` has.
+
+Up to 0.1.0.1046 there was one list of APKs for the process, and every APK
+added was a shared library under an id of ours: what was asked for by the number
+it has in its own table was looked for in the app's. Kuaishou has 0.3 MB of its
+table in its APK and fetches the other 7 MB as an APK, which it adds so; it had
+no `mResourceImpls` to go through, showed its page for missing resources at every
+start and ended its process (report 191). Its plugins have ids of their own
+(0x52, 0x55, 0x3b...). The data app's step `added-apks` makes small APKs with a
+table each -- a skin, a plugin, the rest of the app's own package -- and asks all
+of the above of them; the app `natives` has `asset-of-its-own` for native code.
+
 **An APK's compiled XML.** `AssetManager.openXmlResourceParser(cookie, name)`
 reads a compiled XML file of the cookie's APK (1 the platform's framework-res,
 2 the app's, 3 on a library's, as Android numbers them; 0 the first that has
 it) into an `XmlBlock` parser; it answered null.
 Google Play services 26 makes an `AssetManager` of its own for each of its
-modules' APKs, adds the APK (`addAssetPath`, which here adds it as a library)
+modules' APKs, adds the APK (`addAssetPath`)
 and reads the module's `AndroidManifest.xml` so; its Application ended in a
 NullPointerException before anything ran. The data app's step
 `asset-manager-manifest` does the same with its own APK. A value says the

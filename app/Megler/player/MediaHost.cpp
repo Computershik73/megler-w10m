@@ -2,6 +2,7 @@
 
 #include "player/MediaHost.h"
 
+#include "player/CodecWorker.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 
@@ -462,7 +463,12 @@ void MediaHost::workerLoop() {
         if (quit_) break;
         const std::function<void()>* work = work_;
         lock.unlock();
-        (*work)();
+        // (What it throws, as a film that finds no memory does, is no end of this thread and of the app with it.)
+        try {
+            (*work)();
+        } catch (...) {
+            codec::workThrew();
+        }
         lock.lock();
         work_ = nullptr;
         *finished_ = true;

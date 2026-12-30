@@ -68,9 +68,9 @@
  * Store with Google Play services hosted took the four of 16 there were before the WebView's, and its sign-in page had no
  * WebView. And Google Play services' splits (mount_gms_splits) and the modules it loads (Cronet, the ads, the maps,
  * Vision's): Play Store took 17 of the 20 there were on a Lumia 650 (0.1.0.684) before Google Play services' splits were
- * added too. Thirty-six places for them.
+ * added too. Thirty-six places for them, and as many as that again and more for those an app opens itself: its plugins' and skins', each stays open (AssetManager.opened).
  */
-#define MAX_APKS (FIRST_SPLIT_APK + MAX_SPLITS + 36)
+#define MAX_APKS (FIRST_SPLIT_APK + MAX_SPLITS + 100)
 /* Google Play services' splits an app that hosts them reads (mount_gms_splits): a bundle from Play Store has a few. */
 #define MAX_GMS_SPLITS 12
 

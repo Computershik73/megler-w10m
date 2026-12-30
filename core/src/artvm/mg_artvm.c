@@ -1866,6 +1866,12 @@ void mg_artvm_native_allocation(i64 bytes)
  * addresses is left either: the heap keeps room for 24 MB more than it holds, and the rest is the system's (heap_last). Subway Surfers
  * ended as a picture of 3 MB found no room while 83 MB waited behind its heap's 66 (0.1.0.1015, HP Elite x3). And where the reserves that
  * are left are smaller than what found no room.
+ *
+ * All of it at once, where what found no room is bigger than any reserve and the heap holds little (HEAP_SMALL). Each step leaves a hole of
+ * its own, which the allocations between them cut up: Arknights' collector asks for blocks of 64 MB and a little more, the first of which
+ * had the reserves; the heap, of 8 MB, then gave 64, 96 and 32 MB within half a second, the second block and one of 32 MB went into them as
+ * they came, and the third found 63 MB at most with 282 free, and the game wrote at 0 (0.1.0.1046, HP Elite x3). In one piece the 192 MB
+ * hold all three.
  */
 #define HEAP_CAPACITY_MB 256u
 #define HEAP_LIMIT_MB 192u
@@ -1875,6 +1881,7 @@ void mg_artvm_native_allocation(i64 bytes)
 #define HEAP_LOWER_LEAST ((u64)16 << 20)       /* what it is to give at the least */
 #define HEAP_LAST_LEAST ((u64)64 << 20)        /* the last step: the limit at the least, */
 #define HEAP_LAST_MARGIN ((u64)24 << 20)       /* and what the heap may still grow by */
+#define HEAP_SMALL ((u64)32 << 20)             /* a heap of no more than this gives all it can at once to what is bigger than any reserve */
 
 enum { HEAP_OPEN, HEAP_CLEARED, HEAP_CLAMPED };
 enum { HEAP_AS_CLAMPED, HEAP_LOWER_EARLY, HEAP_LOWER_OUT, HEAP_LOWER_LAST };
@@ -2093,7 +2100,7 @@ void mg_artvm_heap_out(const char *why, u64 bytes)
     const u32 held = mg_host_reserve_held(&count);
     if (count && bytes > ((u64)(held / count) << 20)) H.out_big = true;
     if (H.decided != HEAP_CLAMPED) mg_artvm_heap_short(why);
-    else if (!H.out_why) mg_atomic_cas_ptr((void *volatile *)(void *)&H.out_why, NULL, (void *)why);
+    if (!H.out_why && (H.decided == HEAP_CLAMPED || H.out_big)) mg_atomic_cas_ptr((void *volatile *)(void *)&H.out_why, NULL, (void *)why);
 }
 
 void mg_artvm_heap_low(const char *why)
@@ -2158,15 +2165,16 @@ void mg_artvm_heap_tick(void)
     if (!H.limit_mb || (H.decided != HEAP_OPEN && !mg_artvm_heap_wanted()) || !A.on || !(env = live_env()) || !heap_methods(env)) return;
     footprint = heap_footprint(env);
     if (!footprint) return;
-    if (H.decided == HEAP_CLAMPED) {
-        if ((why = heap_out(&least)) != NULL) heap_lower(env, why, least, footprint);
-        return;
+    if (H.decided == HEAP_OPEN) {
+        if (footprint + HEAP_CLEAR_MARGIN > ((u64)H.limit_mb << 20)) {
+            heap_decide(env, false, "the heap needs it", footprint);
+            return;
+        }
+        if ((why = heap_short()) == NULL || !heap_decide(env, true, why, footprint) || !H.set || !H.out_big) return;
     }
-    if (footprint + HEAP_CLEAR_MARGIN > ((u64)H.limit_mb << 20)) {
-        heap_decide(env, false, "the heap needs it", footprint);
-        return;
-    }
-    if ((why = heap_short()) != NULL) heap_decide(env, true, why, footprint);
+    if (H.decided != HEAP_CLAMPED || (why = heap_out(&least)) == NULL) return;
+    if (H.out_big && footprint <= HEAP_SMALL && heap_last()) least = HEAP_LAST_LEAST;
+    heap_lower(env, why, least, footprint);
 }
 
 bool mg_artvm_heap_give(const char *why)

@@ -20,6 +20,7 @@ public class TypedArray implements AutoCloseable {
         c.setTo(v);
         c.resourceId = v.resourceId;
         c.changingConfigurations = v.changingConfigurations;
+        c.sourceResourceId = v.sourceResourceId;
         if (mValues[i] == null) { if (mIndexCount == mIndices.length) mIndices = java.util.Arrays.copyOf(mIndices, mIndexCount * 2); mIndices[mIndexCount++] = i; }
         mValues[i] = c;
     }
@@ -36,7 +37,9 @@ public class TypedArray implements AutoCloseable {
         throw new ArrayIndexOutOfBoundsException("length=" + (mValues.length + 1) + "; index=" + (at + 1));
     }
     public Resources getResources() { return mRes; }
-    public int getChangingConfigurations() { return 0; }
+    /** What the styles and resources its values came of differ by, of a configuration (Configuration.NATIVE_CONFIG_*; Resources.obtainStyledAttributes). */
+    int meglerFlags;
+    public int getChangingConfigurations() { return android.content.pm.ActivityInfo.activityInfoConfigNativeToJava(meglerFlags); }
     public void recycle() { mRecycled = true; }
     public void close() { recycle(); }
     public String getPositionDescription() { return mXml != null ? mXml.getPositionDescription() : "<internal>"; }
@@ -161,11 +164,18 @@ public class TypedArray implements AutoCloseable {
         if (t.type == TypedValue.TYPE_REFERENCE && t.data != 0) return t.data;
         return def;
     }
-    public int getSourceResourceId(int i, int def) { return getResourceId(i, def); }
+    /** The layout or the style the value was written in. */
+    public int getSourceResourceId(int i, int def) { TypedValue t = v(i); return t != null && t.sourceResourceId != 0 ? t.sourceResourceId : def; }
     public int getThemeAttributeId(int i, int def) { TypedValue t = v(i); return t != null && t.type == TypedValue.TYPE_ATTRIBUTE ? t.data : def; }
-    public Drawable getDrawable(int i) {
+    public Drawable getDrawable(int i) { return getDrawableForDensity(i, mXml != null ? mXml.meglerDensity : 0); }
+    public Drawable getDrawableForDensity(int i, int density) {
         TypedValue t = v(i);
         if (t == null || t.type == TypedValue.TYPE_NULL || t.type == TypedValue.TYPE_ATTRIBUTE) return null;
+        if (density > 0 && t.resourceId != 0) {
+            TypedValue r = new TypedValue();
+            mRes.getValueForDensity(t.resourceId, density, r, true);
+            return mRes.loadDrawable(r, t.resourceId, density, mTheme);
+        }
         if (t.type == TypedValue.TYPE_REFERENCE && t.resourceId != 0) {
             TypedValue r = new TypedValue();
             if (mRes.meglerValue(t.resourceId, r, true) && r.type != TypedValue.TYPE_NULL) return mRes.loadDrawable(r, t.resourceId, mTheme);
@@ -173,7 +183,6 @@ public class TypedArray implements AutoCloseable {
         }
         return mRes.loadDrawable(t, t.resourceId, mTheme);
     }
-    public Drawable getDrawableForDensity(int i, int density) { return getDrawable(i); }
     public Typeface getFont(int i) {
         TypedValue t = v(i);
         if (t == null || t.type == TypedValue.TYPE_NULL) return null;

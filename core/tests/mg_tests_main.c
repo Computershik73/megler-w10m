@@ -813,6 +813,7 @@ MG_HOSTAPI int mg_gfx_windows_check_recovery(const megler_gfx_host *h, void (MEG
 MG_HOSTAPI int mg_gfx_windows_check_present(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_gl(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_canvas(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
+MG_HOSTAPI int mg_gfx_windows_check_room(void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_big_text(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_direction(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_video(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
@@ -969,6 +970,7 @@ static int gfx_windows_mode(int argc, char **argv)
     /* Windows' fonts for Android's font list, which the shell finds through DirectWrite whichever way it draws. */
     failed += mg_gfx_windows_check_host_fonts(print_line, &checks);
     failed += mg_gfx_windows_check_direction(config.host, print_line, &checks);
+    failed += mg_gfx_windows_check_room(print_line, &checks);
     if ((way == 0 || way == 3) && mg_gfx_windows_on_gpu()) {
         failed += mg_gfx_windows_check_present(config.host, print_line, &checks);
         failed += mg_gfx_windows_check_canvas(config.host, print_line, &checks);
@@ -1068,6 +1070,7 @@ MG_HOSTAPI const megler_codec_host *mg_codec_windows_host(void);
 MG_HOSTAPI void mg_codec_windows_summary(char *out, size_t size);
 MG_HOSTAPI void mg_codec_windows_ten_bits(int prefer);
 MG_HOSTAPI int mg_codec_windows_call_limit(void);
+MG_HOSTAPI int mg_codec_windows_thrown(void);
 MG_HOSTAPI void mg_codec_windows_shown_size(int asked_width, int asked_height, int width, int height, int *shown_width, int *shown_height);
 MG_HOSTAPI int mg_codec_windows_limits_check(char *out, size_t size, int *checks);
 MG_HOSTAPI int mg_codec_windows_hung_check(char *out, size_t size, int *checks);
@@ -1172,6 +1175,13 @@ static int codec_windows_mode(int argc, char **argv)
     } else {
         failed++;
         printf("  FAIL: a call that does not return in time was not given up on as it should be\n");
+    }
+    checks++;
+    if (mg_codec_windows_thrown()) {
+        printf("  a piece of a decoder's work that finds no memory has done nothing, and the next one runs\n");
+    } else {
+        failed++;
+        printf("  FAIL: what a decoder's work threw was not borne with as it should be\n");
     }
     {
         /* How much of a picture is shown where its decoder said no size (the Elite x3's H.265 on the graphics processor): the

@@ -353,6 +353,25 @@ public class Main extends Activity {
             return started && r.called && "native-daemon".equals(r.name) && r.daemon;
         });
         step("needed-library", () -> Lib.dep(1L << 33) == (1L << 33) * 4242);
+        // The same by an AssetManager the app made: none of the app's assets, but those of the APKs put into it (a copy of the app's own, and one with an asset of the same name in
+        // it, which was added last and is the one found).
+        step("asset-of-its-own", () -> {
+            final java.lang.reflect.Method add = android.content.res.AssetManager.class.getMethod("addAssetPath", String.class);
+            final android.content.res.AssetManager own = android.content.res.AssetManager.class.getDeclaredConstructor().newInstance();
+            final String app = Lib.readAsset(getAssets(), "note.txt"), none = Lib.readAsset(own, "note.txt");
+            final java.io.File copy = new java.io.File(getFilesDir(), "copy.apk"), other = new java.io.File(getFilesDir(), "other.apk");
+            java.nio.file.Files.copy(new java.io.File(getPackageCodePath()).toPath(), copy.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            add.invoke(own, copy.getPath());
+            final String copied = Lib.readAsset(own, "note.txt");
+            try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(other))) {
+                z.putNextEntry(new java.util.zip.ZipEntry("assets/note.txt"));
+                z.write("of another APK".getBytes("UTF-8"));
+                z.closeEntry();
+            }
+            add.invoke(own, other.getPath());
+            detail = app + " / " + none + " / " + copied + " / " + Lib.readAsset(own, "note.txt");
+            return app != null && none == null && app.equals(copied) && "of another APK".equals(Lib.readAsset(own, "note.txt"));
+        });
         step("asset", () -> {
             String text = Lib.readAsset(getAssets(), "note.txt");
             detail = String.valueOf(text);

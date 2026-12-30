@@ -6,6 +6,8 @@ package megler;
 import android.os.Handler;
 import android.os.Looper;
 import android.telephony.PhoneStateListener;
+import android.telephony.AccessNetworkConstants;
+import android.telephony.NetworkRegistrationInfo;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyCallback;
@@ -38,6 +40,7 @@ public final class PhoneStates {
         if (c instanceof TelephonyCallback.UserMobileDataStateListener) e |= PhoneStateListener.LISTEN_USER_MOBILE_DATA_STATE;
         if (c instanceof TelephonyCallback.DisplayInfoListener) e |= PhoneStateListener.LISTEN_DISPLAY_INFO_CHANGED;
         if (c instanceof TelephonyCallback.ActiveDataSubscriptionIdListener) e |= PhoneStateListener.LISTEN_ACTIVE_DATA_SUBSCRIPTION_ID_CHANGE;
+        if (c instanceof TelephonyCallback.CellLocationListener) e |= PhoneStateListener.LISTEN_CELL_LOCATION;
         return e;
     }
 
@@ -45,7 +48,7 @@ public final class PhoneStates {
     public static void listen(Object listener, int events, Executor on, TelephonyManager t) {
         synchronized (sEntries) {
             for (int i = sEntries.size() - 1; i >= 0; i--) if (sEntries.get(i).listener == listener) sEntries.remove(i);
-            if ((events & OF_THE_NETWORK) != 0) sEntries.add(new Entry(listener, events & OF_THE_NETWORK, on));
+            if ((events & (OF_THE_NETWORK | PhoneStateListener.LISTEN_CELL_LOCATION)) != 0) sEntries.add(new Entry(listener, events & (OF_THE_NETWORK | PhoneStateListener.LISTEN_CELL_LOCATION), on));
             if (sData < 0) { sData = t.getDataState(); sType = t.getDataNetworkType(); sService = t.getSimState(); }
         }
         if (events != 0) tell(listener, events, on, t);
@@ -67,6 +70,13 @@ public final class PhoneStates {
         for (Entry e : to) if ((e.events & changed) != 0) tell(e.listener, e.events & changed, e.on, t);
     }
 
+    /** Asked where the phone's cell is (CellLocation.requestLocationUpdate): who listens is told again, that it is not known. */
+    public static void cellAgain() {
+        final ArrayList<Entry> to;
+        synchronized (sEntries) { to = new ArrayList<>(sEntries); }
+        for (Entry e : to) if ((e.events & PhoneStateListener.LISTEN_CELL_LOCATION) != 0) tell(e.listener, PhoneStateListener.LISTEN_CELL_LOCATION, e.on, new TelephonyManager());
+    }
+
     private static void tell(Object l, int events, Executor on, TelephonyManager t) {
         final ServiceState service = (events & PhoneStateListener.LISTEN_SERVICE_STATE) != 0 ? service(t) : null;
         final int data = t.getDataState(), type = t.getDataNetworkType(), call = t.getCallState(), sub = SubscriptionManager.getDefaultDataSubscriptionId();
@@ -82,6 +92,7 @@ public final class PhoneStates {
             if ((events & PhoneStateListener.LISTEN_USER_MOBILE_DATA_STATE) != 0) p.onUserMobileDataStateChanged(true);
             if ((events & PhoneStateListener.LISTEN_DISPLAY_INFO_CHANGED) != 0) p.onDisplayInfoChanged(display);
             if ((events & PhoneStateListener.LISTEN_ACTIVE_DATA_SUBSCRIPTION_ID_CHANGE) != 0) p.onActiveDataSubscriptionIdChanged(sub);
+            if ((events & PhoneStateListener.LISTEN_CELL_LOCATION) != 0) p.onCellLocationChanged(android.telephony.CellLocation.getEmpty());
         } : () -> {
             if (service != null) ((TelephonyCallback.ServiceStateListener) l).onServiceStateChanged(service);
             if ((events & PhoneStateListener.LISTEN_MESSAGE_WAITING_INDICATOR) != 0) ((TelephonyCallback.MessageWaitingIndicatorListener) l).onMessageWaitingIndicatorChanged(false);
@@ -91,17 +102,34 @@ public final class PhoneStates {
             if ((events & PhoneStateListener.LISTEN_DATA_ACTIVITY) != 0) ((TelephonyCallback.DataActivityListener) l).onDataActivity(0);
             if ((events & PhoneStateListener.LISTEN_USER_MOBILE_DATA_STATE) != 0) ((TelephonyCallback.UserMobileDataStateListener) l).onUserMobileDataStateChanged(true);
             if ((events & PhoneStateListener.LISTEN_DISPLAY_INFO_CHANGED) != 0) ((TelephonyCallback.DisplayInfoListener) l).onDisplayInfoChanged(display);
+            if ((events & PhoneStateListener.LISTEN_CELL_LOCATION) != 0) ((TelephonyCallback.CellLocationListener) l).onCellLocationChanged(android.telephony.CellLocation.getEmpty());
             if ((events & PhoneStateListener.LISTEN_ACTIVE_DATA_SUBSCRIPTION_ID_CHANGE) != 0) ((TelephonyCallback.ActiveDataSubscriptionIdListener) l).onActiveDataSubscriptionIdChanged(sub);
         };
         if (on != null) on.execute(tells);
         else new Handler(Looper.getMainLooper()).post(tells);
     }
-    private static ServiceState service(TelephonyManager t) {
-        final int state = t.getSimState() == TelephonyManager.SIM_STATE_READY ? ServiceState.STATE_IN_SERVICE : ServiceState.STATE_OUT_OF_SERVICE;
+    /**
+     * The phone's service: in it with a SIM that is, with the operator, and the network registered for calls and for data. (Android's own class since after 0.1.0.1046. What was here before kept
+     * nothing it was told: "in service" without a SIM too, and no operator.)
+     */
+    public static ServiceState service(TelephonyManager t) {
         final ServiceState s = new ServiceState();
-        s.setState(state);
-        s.setVoiceRegState(state);
-        s.setDataRegState(state);
+        s.setStateOutOfService();
+        if (t.getSimState() != TelephonyManager.SIM_STATE_READY) return s;
+        s.setVoiceRegState(ServiceState.STATE_IN_SERVICE);
+        s.setDataRegState(ServiceState.STATE_IN_SERVICE);
+        final String name = t.getNetworkOperatorName(), plmn = t.getNetworkOperator();
+        s.setOperatorName(name, name, plmn);
+        for (int domain : new int[] { NetworkRegistrationInfo.DOMAIN_CS, NetworkRegistrationInfo.DOMAIN_PS }) {
+            final boolean calls = domain == NetworkRegistrationInfo.DOMAIN_CS;
+            s.addNetworkRegistrationInfo(new NetworkRegistrationInfo.Builder()
+                .setDomain(domain).setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN).setRegisteredPlmn(plmn)
+                .setRegistrationState(t.isNetworkRoaming() ? NetworkRegistrationInfo.REGISTRATION_STATE_ROAMING : NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setAccessNetworkTechnology(t.getNetworkType())
+                .setAvailableServices(calls ? java.util.Arrays.asList(NetworkRegistrationInfo.SERVICE_TYPE_VOICE, NetworkRegistrationInfo.SERVICE_TYPE_SMS)
+                                            : java.util.Arrays.asList(NetworkRegistrationInfo.SERVICE_TYPE_DATA))
+                .build());
+        }
         return s;
     }
 }

@@ -24,6 +24,9 @@ void step(const std::string& what);
 std::string current();
 /// The window shown (Window::Activate): said with how long the start took, and the watch ends. Once.
 void shown();
+/// The process runs with no window, for another app's request or to compile its app's code (player/PlayService.h): the watch
+/// has none to wait for and ends. (Its lines were read as a start that hung: issue 183.)
+void withoutWindow();
 bool isShown();
 /// Milliseconds since launched().
 uint64_t sinceLaunch();

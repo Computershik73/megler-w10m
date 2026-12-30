@@ -46,6 +46,7 @@ OURS = {
     'open symlink nofollow': ('-1 ENOENT', NO_LINKS), 'open symlink to itself': ('-1 ENOENT', NO_LINKS), 'open through symlink': ('-1 ENOENT', NO_LINKS),
     'rmdir symlink': ('-1 ENOENT', NO_LINKS), 'unlink symlink': ('-1 ENOENT', NO_LINKS),
     'fwrite to a reader': ('0 EBADF, ferror 1', 'the stream says of itself that a write failed'),
+    'ferror after it': ('1', 'the stream says of itself that a write failed, as Android 14\'s does'),
     'mprotect over a hole': ('0', HOLES), 'madvise over a hole': ('0', HOLES),
     'setname long': ('0', 'a thread\'s name is cut to what it holds, for the log'),
 }

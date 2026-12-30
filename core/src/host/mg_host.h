@@ -1283,7 +1283,7 @@ bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
 #define mg_ram_files_root(root, most_mb) ((void)(root), (void)(most_mb))
 #define mg_ram_files_give_back(views) ((void)(views))
 #define mg_file_in_memory(f) ((void)(f), false)
-#if defined(__linux__)
+#if defined(__linux__) && !MG_HOST_WINDOWS      /* (the PC's core is an ELF of its own, on Windows) */
 bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
 #else
 #define mg_file_map_over(f, offset, size, at) ((void)(f), (void)(offset), (void)(size), (void)(at), false)

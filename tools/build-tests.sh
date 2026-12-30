@@ -556,6 +556,10 @@ if [ "$MODE" = arm ]; then
           note "the Java test app hello again, on an upright surface (720 x 1280 at 320 dpi), on the JIT's caches of its first run"
           java_run hello hello "'$WROOT/build/java-pictures-upright'" 0 720x1280@320 again
         fi
+        if [ "$app" = screen ]; then
+          note "the Java test app screen again, on the data its first run left: the app's own languages, which that run set"
+          java_run screen screen "$PICS" 0 480x800@160 tongue
+        fi
         if [ "$app" = crash ]; then
           for how in early handled reported; do
             note "the Java test app crash again, its Application throwing as it starts: $how"
@@ -603,6 +607,12 @@ if [ "$MODE" = arm ]; then
         step "rm -rf $WB/java-data-phoenix"
         for run in kills killed; do
           note "the Java test app phoenix (build/guest/java/phoenix.apk), through megler_run: run $run, the app's main process ended by its activity of :phoenix"
+          java_run phoenix phoenix - 0 480x800@160 "$run"
+        done
+        # (And ended by a page of its own over another, which the app is started again for.)
+        step "rm -rf $WB/java-data-phoenix"
+        for run in covers covered; do
+          note "the Java test app phoenix (build/guest/java/phoenix.apk), through megler_run: run $run, the process ended by the page over the main one"
           java_run phoenix phoenix - 0 480x800@160 "$run"
         done
       fi
