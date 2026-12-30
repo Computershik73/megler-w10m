@@ -1582,7 +1582,7 @@ void mg_mem_set_probe(u64 (*limit)(void), u64 (*usage)(void)) { g_limit = limit;
 #if defined(__QNXNTO__)
 /*
  * QNX (BlackBerry 10): the phone's memory, as pidin info says it -- its RAM the syspage's "ram" entries, what is free the
- * size /proc gives in its stat -- and the process's own use, its private writable mappings (DCMD_PROC_MAPINFO), asked at
+ * size /proc gives in its stat -- and the process's own use (qnx_reserved), asked at
  * most once a second. Without them an app was told 1 GB, its use was 0 and the collector never saw memory short (the
  * owner asked whether Megler uses all the Leap's 2 GB, 2026-12-16). The process's limit is the phone's memory: BB10 gives
  * an app no smaller one; its 32-bit address space (1.7 GB) is the loader's to mind.
@@ -1606,6 +1606,23 @@ static u64 qnx_available(void)
     return stat("/proc", &st) == 0 ? (u64)st.st_size : 0;
 }
 
+/*
+ * What the phone counts of a process's memory is what its mappings have reserved, by /proc/self/vmstat: that much less may others have (probe/rsvprobe.c). Its private writable mappings are the next best, those
+ * that take memory as they are touched left out -- which is nearly all an app has here: by them alone every log said some 10 MB, and so did the app hear of itself, until 0.1.0.86. (Under qnx_usage's `busy`.)
+ */
+static u64 qnx_reserved(void)
+{
+    static char text[4096];
+    const int fd = open("/proc/self/vmstat", O_RDONLY);
+    const ssize_t n = fd >= 0 ? read(fd, text, sizeof(text) - 1) : -1;
+    const char *s;
+    if (fd >= 0) close(fd);
+    if (n <= 0) return 0;
+    text[n] = 0;
+    s = strstr(text, "anon_rsv=");
+    return s ? (u64)strtoul(s + 9, NULL, 16) << 12 : 0;
+}
+
 static u64 qnx_usage(void)
 {
     static volatile i32 busy;
@@ -1614,9 +1631,9 @@ static u64 qnx_usage(void)
     if (at && now - at < 1000000000ull) return last;
     if (mg_atomic_xchg(&busy, 1)) return last;
     {
-        int fd = open("/proc/self/as", O_RDONLY), n = 0, i;
+        u64 sum = qnx_reserved();
+        int fd = sum ? -1 : open("/proc/self/as", O_RDONLY), n = 0, i;
         procfs_mapinfo *maps = NULL;
-        u64 sum = 0;
         if (fd >= 0 && devctl(fd, DCMD_PROC_MAPINFO, NULL, 0, &n) == EOK && n > 0) {
             /* (It answers how many there are, not how many it gave: an app that has mapped more than the room for them meanwhile -- TikTok Lite as its feed begins -- ended on
                a read past the last.) */
