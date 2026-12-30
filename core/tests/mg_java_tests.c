@@ -10507,8 +10507,8 @@ static int run_gms_host(void)
         CHECK(busy && atol(busy + 10) >= 4000 && strstr(busy, " ms (true)"));
         CHECK(busy && after && atol(after + strlen("their provider answered after ")) < atol(busy + 10));
         CHECK(attached >= 0 && attached < at);
-        CHECK(find_line("I/MicroG: Google Play services' provider is asked by a thread (gms-host-main-busy) and the main thread, busy with the app's own "
-                        "work, has not begun attaching it in a quarter of a second: their Application is attached on the asking thread", 0) >= 0);
+        /* (On a thread of theirs since 2026-12-30, megler.Later, which begins at once: neither the main thread nor the asking one.) */
+        CHECK(find_line("I/GmsOwnTest: application attached on megler-gms-main", 0) >= 0);
         say("  %s", at >= 0 ? line_at(at) : "a provider asked while the main thread is busy: nothing said");
         /*
          * And what Maps does next (Main.bindAndWait): the thread binds a service of theirs by its name and waits for the answer, which comes on the main thread, and there a check that waits for the thread comes first. The
@@ -10630,8 +10630,7 @@ static int run_gms_host(void)
         int attached = find_line("I/GmsOwnTest: application attached", 0);
         CHECK(at >= 0 && ms && atol(ms + 5) < 8000 && strstr(ms, " ms, their provider answered true"));
         CHECK(at >= 0 && attached >= 0 && attached < at);
-        CHECK(find_line("I/MicroG: Google Play services' provider is asked by a thread (gms-host-main-stands) and the main thread stands in a wait "
-                        "outside its message queue: their Application is attached on the asking thread", 0) >= 0);
+        CHECK(find_line("I/GmsOwnTest: application attached on megler-gms-main", 0) >= 0);
         say("  %s", at >= 0 ? line_at(at) : "a provider asked while the main thread stands on the asking thread's latch: nothing said");
     }
     CHECK(wait_line("I/GmsOwnTest: settings network_location_opt_in=1", 0, 120) >= 0);

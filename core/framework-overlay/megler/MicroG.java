@@ -303,7 +303,7 @@ public final class MicroG {
         if (!theirs) return null;
         asked("provider", authority, !calledByHosted());
         if (remote()) return Ipc.provider(GooglePackages.GMS, authority, own(from));
-        g.attachOnMain();
+        g.attachFirst();
         synchronized (g.runningProviders) {
             for (ProviderInfo info : g.providers) {
                 if (!info.exported || info.authority == null || !Arrays.asList(info.authority.split(";")).contains(authority)) continue;
@@ -840,7 +840,7 @@ public final class MicroG {
         synchronized (attachLock) {
             if (attached != null) return attached;
             if (attaching != null) return attaching;
-            /* (Said before its class is loaded, which takes a while: the main thread's attachOnMain then leaves it to this one.) */
+            /* (Said before its class is loaded, which takes a while: attachFirst, on another thread, then leaves it to this one.) */
             attachingOn = Thread.currentThread();
             try {
                 Application a = info.applicationInfo.className == null ? new Application() :
@@ -856,11 +856,15 @@ public final class MicroG {
             }
         }
     }
-    /* What attachOnMain's waiters wait on: notified as an attaching ends, whichever thread and whatever made it. */
+    /* What attachFirst's waiters wait on: notified as an attaching ends, whichever thread and whatever made it. */
     private final Object attachEnded = new Object();
-    /* The thread that is attaching it, which is not always the main one (attachOnMain); null while none is. */
+    /* The thread that is attaching it, (attachFirst); null while none is. */
     private volatile Thread attachingOn;
     /*
+     * (What follows is of the time when the main thread was asked to attach it. A thread of theirs is asked now, the one that answers bindings (megler.Later): a main thread with nothing to do was one with the user's next
+     * touch to hear, and one with something to do had the asking thread wait a quarter of a second for nothing. So the two waits told of below, of a main thread that stands and of one that is busy, are over at once; and
+     * where their own thread is kept from it, the asking one does it still.)
+     *
      * GmsCore's Application attached before its first provider starts, on the main thread, as Android does it: Play Store asks
      * GmsCore's flags provider (Phenotype) at its start, on a thread of its own, before anything else of GmsCore's runs, and
      * without it every answer was an IllegalStateException. That thread waits for the main thread, though not for long: one the
@@ -906,21 +910,12 @@ public final class MicroG {
      */
     private boolean saidMainWaits, saidAttachedHere;
     /*
-     * Whether the main thread waits to enter a monitor that this thread holds, and whether it stands in a wait outside its message queue. The core knows both of Dalvik's threads (Native.mainWaitsForMe,
-     * mainStands); on ART its own account of a thread's stack says what the thread is blocked on.
+     * Whether the main thread waits to enter a monitor that this thread holds. The core knows it of Dalvik's threads (Native.mainWaitsForMe); on ART its own account of a thread's stack says what the thread is blocked on.
      */
     private static boolean mainWaitsForMe() {
         if (!Native.art()) return Native.mainWaitsForMe();
         Object on = Stuck.mainEnters();
         return on != null && Thread.holdsLock(on);
-    }
-    private static boolean mainStands(Object queue) {
-        if (!Native.art()) return Native.mainStands(queue) != 0;
-        Thread main = Looper.getMainLooper().getThread();
-        Thread.State s = main.getState();
-        if (s != Thread.State.WAITING && s != Thread.State.TIMED_WAITING) return false;
-        for (StackTraceElement e : main.getStackTrace()) if ("android.os.MessageQueue".equals(e.getClassName())) return false;
-        return true;
     }
     /** Whether nothing is left to prepare before Google Play services do something here: their Application is there, or they run elsewhere, or are not here. */
     static boolean prepared() {
@@ -938,14 +933,14 @@ public final class MicroG {
         try { if (g.microg()) g.attached(); else g.application(); } catch (Throwable t) { android.util.Log.e("MicroG", "Preparing GmsCore's Application failed", t); }
         android.util.Log.i("MicroG", "their application made ready before the main thread needs it, in " + (SystemClock.uptimeMillis() - began) + " ms");
     }
-    private void attachOnMain() {
+    private void attachFirst() {
         if (attached != null || attachingOn == Thread.currentThread()) return;
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        if (Looper.myLooper() == Looper.getMainLooper() || Later.isTheirs()) {
             try { attached(); } catch (Throwable t) { android.util.Log.e("MicroG", "Attaching GmsCore's Application failed", t); }
             return;
         }
         final boolean[] done = new boolean[1];
-        onMain(() -> {
+        Later.onTheirs(() -> {
             /*
              * (Not when another thread is attaching it by now -- the asking one, which stopped waiting for this: the main
              * thread then waited for that thread's attaching to end, Play Store's for 14 s with its first frame behind it on
@@ -956,7 +951,6 @@ public final class MicroG {
             try { attached(); } catch (Throwable t) { android.util.Log.e("MicroG", "Attaching GmsCore's Application failed", t); }
             finally { synchronized (attachEnded) { done[0] = true; attachEnded.notifyAll(); } }
         });
-        final Object queue = Looper.getMainLooper().getQueue();
         final long asked = SystemClock.uptimeMillis();
         long until = asked + 10000, left;
         String here = null;             /* why their Application is attached on this thread, when it is */
@@ -964,7 +958,7 @@ public final class MicroG {
             while (attached == null && !done[0]) {
                 long now = SystemClock.uptimeMillis();
                 if ((left = until - now) <= 0) {
-                    here = "the main thread has not attached their Application in ten seconds";
+                    here = "it was not attached in ten seconds";
                     break;
                 }
                 if (mainWaitsForMe()) {
@@ -975,10 +969,9 @@ public final class MicroG {
                     }
                     break;
                 }
-                // (One attaching it already, the main thread or another, is waited for: it is attached once.)
+                // (One attaching it already, whichever, is waited for: it is attached once.)
                 if (attachingOn == null && now - asked >= 250) {
-                    here = mainStands(queue) ? "the main thread stands in a wait outside its message queue"
-                                                         : "the main thread, busy with the app's own work, has not begun attaching it in a quarter of a second";
+                    here = "the thread of theirs has not begun attaching it in a quarter of a second";
                     break;
                 }
                 try { attachEnded.wait(Math.min(left, 50)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
@@ -988,8 +981,8 @@ public final class MicroG {
         /* (Outside attachEnded's monitor: attached() takes attachLock and then that one.) */
         if (!saidAttachedHere) {
             saidAttachedHere = true;
-            android.util.Log.i("MicroG", "Google Play services' provider is asked by a thread (" + Thread.currentThread().getName() + ") and " + here
-                + ": their Application is attached on the asking thread");
+            android.util.Log.i("MicroG", "Google Play services' provider is asked by a thread (" + Thread.currentThread().getName() + "), and their Application is not there: " + here
+                + ": attached on the asking thread");
         }
         try { attached(); } catch (Throwable t) { android.util.Log.e("MicroG", "Attaching GmsCore's Application failed", t); }
     }

@@ -455,7 +455,7 @@ static uint32_t MeglerSwapsSum() {
     for (const char* text : { g_megler_string_swaps[i].from, g_megler_string_swaps[i].to }) {
       for (const char* p = text; ; ++p) {
         sum = (sum ^ static_cast<unsigned char>(*p)) * 0x01000193u + 1u;
-        if (*p == '\\0') {
+        if (*p == '\0') {  // (a raw string of Python's: one backslash)
           break;
         }
       }

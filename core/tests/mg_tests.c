@@ -22663,6 +22663,212 @@ static void test_sqlite_log(const char *scratch)
 }
 
 /*
+ * A database read in pieces larger than a page (mg_sqlite.c, "Read ahead"). How often its file is asked: a small one whole with its first page, a larger one in a few pieces where it is read from end to end, and no more often than
+ * before where one row here and one there is asked for. And what is read is what is there: two connections that keep next to nothing in their own memory write and read by turns, with a journal and with a log, in the app's own
+ * folder and in the one other apps have open too, each held against what was written; the file made anew under the same name while the old one is still open; a log left by an app that was ended.
+ */
+static u32 g_sq_seed;
+static u32 sq_random(u32 below) { return (g_sq_seed = g_sq_seed * 1103515245u + 12345u, (g_sq_seed >> 12) % below); }
+static u32 sq_reads(void)
+{
+    mg_sqlite_cost c[MG_SQLITE_KINDS];
+    u32 n = 0;
+    int k;
+    mg_sqlite_costs(c);
+    for (k = 0; k < MG_SQLITE_KINDS; k++) n += c[k].reads;
+    return n;
+}
+static void sq_fill(const char *path, int rows, int bytes)
+{
+    sqlite3 *db = NULL;
+    char *sql = mg_sprintf("CREATE TABLE t(id INTEGER PRIMARY KEY, v BLOB); WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < %d) INSERT INTO t SELECT i, randomblob(%d) FROM n", rows, bytes);
+    mg_path_remove(path, NULL);
+    CHECK_INT(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL), SQLITE_OK);
+    CHECK_INT(sqlite3_exec(db, sql, NULL, NULL, NULL), SQLITE_OK);
+    sqlite3_close(db);
+    free(sql);
+}
+/* The questions a connection made anew has for the file: all of the rows (`points` 0), or so many of them here and there. */
+static u32 sq_asks(const char *path, int rows, int points, int want)
+{
+    sqlite3 *db = NULL;
+    sqlite3_stmt *st = NULL;
+    u32 was;
+    int i;
+    mg_sqlite_ahead_want(want);
+    was = sq_reads();
+    CHECK_INT(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+    CHECK_INT(sqlite3_exec(db, "PRAGMA cache_size=1", NULL, NULL, NULL), SQLITE_OK);
+    if (!points) CHECK_INT(sq_int(db, "SELECT count(*) FROM t WHERE length(v) > 0"), rows);
+    g_sq_seed = 7;
+    CHECK_INT(sqlite3_prepare_v2(db, "SELECT length(v) FROM t WHERE id = ?", -1, &st, NULL), SQLITE_OK);
+    for (i = 0; i < points; i++) {
+        sqlite3_bind_int(st, 1, 1 + (int)sq_random((u32)rows));
+        CHECK(sqlite3_step(st) == SQLITE_ROW);
+        sqlite3_reset(st);
+    }
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    mg_sqlite_ahead_want(-1);
+    return sq_reads() - was;
+}
+enum { SQ_ROWS = 400 };
+/* Every row as the model has it. */
+static int sq_wrong(sqlite3 *db, const u32 *model)
+{
+    sqlite3_stmt *st = NULL;
+    int wrong = 0, seen = 0, i, rc;
+    u32 there = 0;
+    if (sqlite3_prepare_v2(db, "SELECT id, v, length(pad) FROM t ORDER BY id", -1, &st, NULL) != SQLITE_OK) return 1000;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        i = sqlite3_column_int(st, 0);
+        if (i < 0 || i >= SQ_ROWS || model[i] != (u32)sqlite3_column_int64(st, 1) || sqlite3_column_int(st, 2) != (int)(model[i] % 900u)) wrong++;
+        seen++;
+    }
+    sqlite3_finalize(st);
+    for (i = 0; i < SQ_ROWS; i++) there += model[i] != 0;
+    return wrong + (rc != SQLITE_DONE) + (seen != (int)there);
+}
+static void sq_by_turns(const char *path, const char *mode, u32 seed, const char *what)
+{
+    static u32 model[SQ_ROWS];
+    sqlite3 *db[2] = { NULL, NULL };
+    int i, k, wrong = 0, failed = 0, looks = 0;
+    const u32 was = sq_reads();
+    memset(model, 0, sizeof(model));
+    g_sq_seed = seed;
+    mg_path_remove(path, NULL);
+    for (k = 0; k < 2; k++) {
+        CHECK_INT(sqlite3_open_v2(path, &db[k], SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL), SQLITE_OK);
+        CHECK(sq_says(db[k], mode, strstr(mode, "WAL") ? "wal" : "truncate"));
+        CHECK_INT(sqlite3_exec(db[k], "PRAGMA cache_size=1; PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=20; CREATE TABLE IF NOT EXISTS t(id INTEGER PRIMARY KEY, v INTEGER, pad BLOB); CREATE INDEX IF NOT EXISTS i ON t(v)", NULL, NULL, NULL), SQLITE_OK);
+    }
+    for (i = 0; i < 700; i++) {
+        const int row = (int)sq_random(SQ_ROWS), who = (int)sq_random(2);
+        const u32 v = 1 + sq_random(1u << 19), kind = sq_random(100);
+        char sql[200];
+        if (kind < 70) {
+            snprintf(sql, sizeof(sql), "INSERT OR REPLACE INTO t VALUES(%d, %u, zeroblob(%u))", row, (unsigned)v, (unsigned)(v % 900u));
+            if (sqlite3_exec(db[who], sql, NULL, NULL, NULL) == SQLITE_OK) model[row] = v;
+            else failed++;
+        } else if (kind < 85) {
+            snprintf(sql, sizeof(sql), "DELETE FROM t WHERE id = %d", row);
+            if (sqlite3_exec(db[who], sql, NULL, NULL, NULL) == SQLITE_OK) model[row] = 0;
+            else failed++;
+        } else if (kind < 90) {
+            /* (Written, and taken back.) */
+            snprintf(sql, sizeof(sql), "BEGIN IMMEDIATE; UPDATE t SET v = v + 1 WHERE id > %d; ROLLBACK", row);
+            if (sqlite3_exec(db[who], sql, NULL, NULL, NULL) != SQLITE_OK) failed++;
+        } else if (kind == 90) {
+            sqlite3_exec(db[who], "VACUUM", NULL, NULL, NULL);
+        } else if (kind == 91) {
+            sqlite3_exec(db[who], "PRAGMA wal_checkpoint(TRUNCATE)", NULL, NULL, NULL);
+        } else if (kind == 92) {
+            sqlite3_close(db[who]);
+            CHECK_INT(sqlite3_open_v2(path, &db[who], SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+            sqlite3_exec(db[who], "PRAGMA cache_size=1; PRAGMA synchronous=OFF; PRAGMA wal_autocheckpoint=20", NULL, NULL, NULL);
+        }
+        if (i % 7 == 0 || kind >= 85) wrong += sq_wrong(db[1 - who], model), looks++;
+        if (i % 50 == 0) wrong += sq_wrong(db[who], model), looks++;
+    }
+    for (k = 0; k < 2; k++) CHECK(sq_says(db[k], "PRAGMA integrity_check", "ok"));
+    for (k = 0; k < 2; k++) sqlite3_close(db[k]);
+    say("  %s: 700 changes by two connections, all of it looked at %d times: %d wrong; its files asked %u times", what, looks, wrong, (unsigned)(sq_reads() - was));
+    CHECK(wrong == 0 && failed == 0);
+    mg_path_remove(path, NULL);
+}
+static void test_sqlite_ahead(const char *scratch)
+{
+    char *own = mg_sprintf("%s/sqlite-ahead", scratch), *services = mg_sprintf("%s/sqlite-ahead-services", scratch), *path = mg_sprintf("%s/a.db", own), *shared = mg_sprintf("%s/a.db", services);
+    u32 before, after;
+    int k;
+    say("SQLite: a database read in pieces larger than a page");
+    CHECK(mg_sqlite_start());
+    mg_path_mkdirs(own);
+    mg_path_mkdirs(services);
+    mg_fs_mount(mg_fs_internal_dir(), own);
+    mg_fs_mount("/data/megler-services", services);
+    for (k = 0; k < 2; k++) {
+        const char *const p = k ? shared : path;
+        sq_fill(p, 200, 900);                                  /* some 200 KB */
+        before = sq_asks(p, 200, 0, 0), after = sq_asks(p, 200, 0, 1);
+        say("  %s, 200 KB from end to end: its file asked %u times, and %u in pieces", k ? "one that other apps have open too" : "an own database", (unsigned)before, (unsigned)after);
+        CHECK(before > 50 && after <= 4);
+        sq_fill(p, 3000, 900);                                 /* some 3 MB */
+        before = sq_asks(p, 3000, 0, 0), after = sq_asks(p, 3000, 0, 1);
+        say("  ... 3 MB from end to end: %u times, and %u", (unsigned)before, (unsigned)after);
+        CHECK(before > 700 && after * 12 < before);
+        before = sq_asks(p, 3000, 600, 0), after = sq_asks(p, 3000, 600, 1);
+        say("  ... 600 of its rows here and there: %u times, and %u", (unsigned)before, (unsigned)after);
+        CHECK(after <= before + 24);
+    }
+    /* A log left by an app that was ended: read once, whole, as the next one begins. */
+    {
+        sqlite3 *a = NULL, *b = NULL;
+        char *left = mg_sprintf("%s.left", path), *from = mg_sprintf("%s-wal", path), *to = mg_sprintf("%s-wal", left);
+        u32 asked[2];
+        u8 *whole;
+        size_t n = 0;
+        sq_fill(path, 10, 900);
+        CHECK_INT(sqlite3_open_v2(path, &a, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+        CHECK(sq_says(a, "PRAGMA journal_mode=WAL", "wal"));
+        CHECK_INT(sqlite3_exec(a, "PRAGMA wal_autocheckpoint=0; WITH RECURSIVE n(i) AS (SELECT 11 UNION ALL SELECT i + 1 FROM n WHERE i < 150) INSERT INTO t SELECT i, randomblob(900) FROM n", NULL, NULL, NULL), SQLITE_OK);
+        for (k = 0; k < 2; k++) {
+            whole = mg_file_read_all(path, &n);
+            CHECK(whole && mg_file_write_all(left, whole, n));
+            free(whole);
+            whole = mg_file_read_all(from, &n);
+            CHECK(whole && mg_file_write_all(to, whole, n));
+            free(whole);
+            mg_sqlite_ahead_want(k);
+            before = sq_reads();
+            CHECK_INT(sqlite3_open_v2(left, &b, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+            CHECK_INT(sq_int(b, "SELECT count(*) FROM t WHERE length(v) = 900"), 150);
+            asked[k] = sq_reads() - before;
+            sqlite3_close(b);
+            mg_sqlite_ahead_want(-1);
+            mg_path_remove(left, NULL);
+        }
+        sqlite3_close(a);
+        say("  a log of %u KB that an ended app left: %u times, and %u", (unsigned)(n >> 10), (unsigned)asked[0], (unsigned)asked[1]);
+        CHECK(asked[1] * 6 < asked[0]);
+        free(to);
+        free(from);
+        free(left);
+    }
+    mg_sqlite_ahead_want(1);
+    for (k = 0; k < 3; k++) {
+        sq_by_turns(path, "PRAGMA journal_mode=TRUNCATE", 11u + (u32)k, "an own database with a journal");
+        sq_by_turns(path, "PRAGMA journal_mode=WAL", 21u + (u32)k, "an own database with a log");
+        sq_by_turns(shared, "PRAGMA journal_mode=TRUNCATE", 31u + (u32)k, "one that other apps have open too");
+    }
+    /* Another file under the same name while a connection has the one before open: each has its own. */
+    {
+        sqlite3 *a = NULL, *b = NULL;
+        char *aside = mg_sprintf("%s.aside", path);
+        sq_fill(path, 100, 900);
+        CHECK_INT(sqlite3_open_v2(path, &a, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+        CHECK_INT(sq_int(a, "SELECT count(*) FROM t WHERE length(v) = 900"), 100);
+        CHECK(mg_path_rename(path, aside, NULL));
+        sq_fill(path, 60, 700);
+        CHECK_INT(sqlite3_open_v2(path, &b, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+        CHECK_INT(sq_int(b, "SELECT count(*) FROM t WHERE length(v) = 700"), 60);
+        CHECK(sq_says(b, "PRAGMA integrity_check", "ok") && sq_says(a, "PRAGMA integrity_check", "ok"));
+        CHECK_INT(sq_int(a, "SELECT count(*) FROM t WHERE length(v) = 900"), 100);
+        sqlite3_close(a);
+        sqlite3_close(b);
+        mg_path_remove(aside, NULL);
+        free(aside);
+    }
+    mg_sqlite_ahead_want(-1);
+    mg_path_remove(path, NULL);
+    free(shared);
+    free(path);
+    free(services);
+    free(own);
+}
+
+/*
  * A block of SQLite's that finds no room is asked for once more where room can be made (mg_sqlite.c, "SQLite's memory"): a reserve of addresses is
  * given for it, and the query goes on. With no reserve left the app is told SQLITE_NOMEM, and the next query goes on.
  */
@@ -25401,6 +25607,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("zip", test_zip(scratch));
     GROUP("place_libs", test_place_libs(scratch));
     GROUP("sqlite", test_sqlite(scratch));
+    GROUP("sqlite_ahead", test_sqlite_ahead(scratch));
     GROUP("ipc", test_ipc(scratch));
     GROUP("textures", test_textures());
     GROUP("media", test_media(scratch));

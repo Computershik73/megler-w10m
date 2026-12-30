@@ -105,6 +105,10 @@ final class Later {
             sPreparing = false;
         }
     }
+    /** Something of theirs that belongs on their process's main thread and not on the app's. */
+    static void onTheirs(Runnable r) { theirs().post(r); }
+    /** Whether this is that thread. */
+    static synchronized boolean isTheirs() { return sTheirs != null && sTheirs.getLooper() == Looper.myLooper(); }
     /* The thread that plays the part of their process's main one: made at the first need, and again should it have ended. */
     private static Handler sTheirs;
     private static synchronized Handler theirs() {
