@@ -20405,7 +20405,7 @@ public class Main extends Activity {
      * for every app -- not an app of its own, which is refused -- read by every app, and the range PowerManager gives
      * (Android's 10 to 255). And a window's own screenBrightness, told to the shell while it holds and as it ends (checked
      * on the C side: ",25,-1"), and with it the window's FLAG_KEEP_SCREEN_ON, told apart from Sleep's timeout
-     * (megler_display_host.window_awake, the screen saver's: ",1,0").
+     * (megler_display_host.window_awake, the screen saver's: ",1,0"), and as a wake lock of the screen's does the same.
      */
     private void screenBrightness() {
         step("screen-brightness", () -> {
@@ -20427,14 +20427,24 @@ public class Main extends Activity {
             lp.screenBrightness = 0.25f;
             lp.flags |= android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
             getWindow().setAttributes(lp);
+            final android.os.PowerManager.WakeLock dark = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "megler:dark"),
+                bright = pm.newWakeLock(android.os.PowerManager.SCREEN_BRIGHT_WAKE_LOCK | android.os.PowerManager.ON_AFTER_RELEASE, "megler:bright");
             new android.os.Handler().postDelayed(() -> {
                 android.view.WindowManager.LayoutParams back = getWindow().getAttributes();
                 back.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
                 back.flags &= ~android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
                 getWindow().setAttributes(back);
+                // And as a player or a game of before that flag does it, by a wake lock of the screen's; one that is for the processor alone says nothing (",1,0" again). (Each a while after the one before: the main
+                // thread is at these steps until the last, and what is due meanwhile comes all at once.)
+                new android.os.Handler().postDelayed(() -> {
+                    dark.acquire();
+                    bright.acquire();
+                    new android.os.Handler().postDelayed(() -> { bright.release(); dark.release(); }, 400);
+                }, 400);
             }, 400);
             detail = "before " + before + " mode " + modeBefore + " refused " + refused + ", set " + set51 + " mode " + manual + ", range " + min + "-" + max;
-            return before == 102 && modeBefore == 1 && refused && set51 == 51 && manual == 0 && min == 10 && max == 255;
+            return before == 102 && modeBefore == 1 && refused && set51 == 51 && manual == 0 && min == 10 && max == 255
+                && pm.isWakeLockLevelSupported(android.os.PowerManager.FULL_WAKE_LOCK) && !pm.isWakeLockLevelSupported(3);
         });
     }
 

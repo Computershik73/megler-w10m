@@ -7425,8 +7425,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: clipboard-heard ok", 0, 60) >= 0);
     /* The window's own brightness (screen-brightness) told to the shell as it was set, and the phone's own as it ended. */
     CHECK(brightness_heard(",25,-1"));
-    /* The window's FLAG_KEEP_SCREEN_ON with it, told apart from Sleep's timeout: on while it held, off as it ended. */
-    CHECK(window_awake_heard(",1,0"));
+    /* The window's FLAG_KEEP_SCREEN_ON with it, told apart from Sleep's timeout: on while it held, off as it ended; and a wake lock of the screen's after it. */
+    CHECK(window_awake_heard(",1,0,1,0"));
     /* The pair asked for with an attestation challenge in the step keystore-certificates, refused: said once an alias, by whom
        (keybox-attestation's are said too, under their own aliases). */
     CHECK(count_lines(", alias megler-test-attested: refused, as by a phone whose keymaster cannot attest") == 1);
