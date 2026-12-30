@@ -50,6 +50,8 @@ u32 mg_net_sockaddr_out(const mg_sockaddr *a, bool v6, u8 *out);
 int mg_net_sockaddr_in(const void *sa, u32 len, mg_sockaddr *a);
 /* The flag trace-net: whether it is on, and a line of it (mg_net.c). */
 bool mg_net_trace_wanted(void);
+/* megler_set_push_elsewhere (mg_netdb.c). */
+void mg_net_push_elsewhere(bool on);
 void mg_net_trace(const char *fmt, ...) MG_PRINTF(1, 2);
 /* Into a buffer the app gave with its length: as much as fits; *len then says how long the whole was. */
 void mg_net_give(const u8 *what, u32 n, void *out, u32 *len);

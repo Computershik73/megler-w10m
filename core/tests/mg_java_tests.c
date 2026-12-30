@@ -10324,6 +10324,76 @@ static int run_phoenix(void)
     return g_failed;
 }
 
+/* `push`: whether this is the run of the app that is opened by its user (the script's `opened`), not started for its messages. */
+static bool g_push_opened;
+
+/* A message in the app's folder as megler-push (or a shell) writes it: its values, and what `more` has besides. */
+static void push_message(const char *name, int n, const char *more)
+{
+    char *dir = mg_sprintf("%s/services/data/push/megler.test.push", megler_storage_dir()), *path = mg_sprintf("%s/%s", dir, name);
+    FILE *f;
+    mg_path_mkdirs(dir);
+    f = fopen(path, "wb");
+    CHECK(f != NULL);
+    if (f) {
+        fprintf(f, "sfrom\t123456789\nsn\t%d\nigoogle.ttl\t2419200\nlgoogle.sent_time\t%lld\nsgoogle.message_id\t0:%d%%a\n%s", n, (long long)time(NULL) * 1000 - 7000, n, more);
+        fclose(f);
+    }
+    free(dir);
+    free(path);
+}
+static bool push_left(const char *name)
+{
+    char *path = mg_sprintf("%s/services/data/push/megler.test.push/%s", megler_storage_dir(), name);
+    mg_stat st;
+    const bool there = mg_path_stat(path, &st, NULL);
+    free(path);
+    return there;
+}
+
+/*
+ * `push` (core/tests/app/push): Google's messages that the shell took in for the app (megler.h, MEGLER_PUSH_REQUEST; megler.Push). Started for three that wait, the app
+ * has them in their order with their values as they were, says of itself that nobody sees it, makes no page, goes on while a service of its works, and ends with
+ * nothing left to do. A file that is no message goes, one that is being written stays. Opened (`opened`), it hears of one as it runs, and stays.
+ */
+static int run_push(void)
+{
+    int at = -1, tries;
+    CHECK(wait_line("I/PushTest: application made", 0, 120) >= 0);
+    if (g_push_opened) {
+        expect_line("I/PushTest: main", &at, 60);
+        push_message("1767225600-0009", 9, "");
+        megler_start_activity(MEGLER_PUSH_REQUEST);
+        expect_line("I/PushTest: message to megler.test.push ordered=true importance=100 from=123456789:String google.message_id=0:9%a:String", &at, 30);
+        expect_line("I/PushTest: done with 9", &at, 30);
+        mg_sleep_ns(1500000000ull);
+        CHECK(running() && !push_left("1767225600-0009") && find_line("the process ends", 0) < 0);
+        return g_failed;
+    }
+    expect_line("I/PushTest: message to megler.test.push ordered=true importance=400 body=two<n>lines<t>and \\ \xd0\x9f:String from=123456789:String google.message_id=0:1%a:String google.sent_time=", &at, 60);
+    CHECK(find_line("google.ttl=2419200:Integer n=1:String rawData=00ff10:byte[]", at) == at);
+    expect_line("I/PushTest: message to megler.test.push ordered=true importance=400 does=work:String", &at, 30);
+    CHECK(find_line(" n=2:String", at) == at);
+    expect_line("I/PushTest: work begins", &at, 30);
+    expect_line("I/PushTest: message to megler.test.push ordered=true importance=", &at, 30);
+    CHECK(find_line(" n=3:String", at) == at);
+    CHECK(wait_line("I/PushTest: done with 3", 0, 30) >= 0 && count_lines("I/PushTest: done with ") == 3);
+    CHECK(find_line("I/MeglerPush: 3 messages of Google's for the app, the oldest sent ", 0) >= 0);
+    CHECK(find_line("W/MeglerPush: a message that is none", 0) < 0 && !push_left("1767225600-0001") && !push_left("1767225600-0002") && !push_left("1767225600-0003")
+          && !push_left("1767225600-0004") && push_left("1767225600-0005.new"));
+    expect_line("I/PushTest: work is done", &at, 40);
+    expect_line("I/MeglerPush: started for its messages, and quiet for ", &at, 40);
+    for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
+    CHECK(!running());
+    CHECK(find_line("I/PushTest: main", 0) < 0 && find_line("D/Megler: launch ", 0) < 0 && find_line("FATAL EXCEPTION", 0) < 0);
+    if (g_failed) {
+        say_app_lines("/PushTest: ");
+        say_app_lines("/MeglerPush: ");
+        say_app_lines("/Megler: ");
+    }
+    return g_failed;
+}
+
 /*
  * `forks` (core/tests/app/forks): copies of an app's process made by its native code -- a child that ends, one that works
  * (memory, text, the time, a mapping, a thread), a pipe, a file, a child that traces its parent as PairIP's does -- on a
@@ -11708,6 +11778,31 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     g_lvl_refused = g_lvl_client && g_script_count && !strcmp(g_script[0], "refused");
     g_lvl_held = g_lvl_client && g_script_count && !strcmp(g_script[0], "held");
     g_procs_alias = !strcmp(which, "procs") && g_script_count && !strcmp(g_script[0], "alias");
+    /* `push`: opened by its user, or started for what waits: three messages, one that is none and one that is being written. */
+    if (!strcmp(which, "push")) {
+        char *flags = mg_sprintf("%s/flags", megler_data_dir()), *soon = mg_sprintf("%s/push-soon", flags);
+        FILE *f;
+        mg_atomic_xchg(&mg_guest_exit_stays, 1);
+        g_push_opened = g_script_count && !strcmp(g_script[0], "opened");
+        mg_path_mkdirs(flags);
+        f = fopen(soon, "wb");
+        if (f) fclose(f);
+        free(soon);
+        free(flags);
+        if (!g_push_opened) {
+            push_message("1767225600-0002", 2, "sdoes\twork\n");
+            push_message("1767225600-0001", 1, "sbody\ttwo\\nlines\\tand \\\\ \xd0\x9f\nbrawData\t00ff10\n");
+            push_message("1767225600-0003", 3, "");
+            push_message("1767225600-0005.new", 5, "");
+            {
+                char *none = mg_sprintf("%s/services/data/push/megler.test.push/1767225600-0004", megler_storage_dir());
+                f = fopen(none, "wb");
+                if (f) { fputs("nothing of a message\n\nq\t\n", f); fclose(f); }
+                free(none);
+            }
+            megler_start_activity(MEGLER_BACKGROUND_PREFIX MEGLER_PUSH_REQUEST);
+        }
+    }
     /* `phoenix`: which of its three runs this is; the app's own exit ends the run, not this process (mg_guest_exit_stays). */
     if (!strcmp(which, "phoenix")) {
         g_phoenix_run = !g_script_count ? 1 : !strcmp(g_script[0], "stale") ? 4 : !strcmp(g_script[0], "third") ? 3 : !strcmp(g_script[0], "second") ? 2
@@ -11784,6 +11879,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "plugin")) run_plugin();
         else if (!strcmp(which, "procs")) run_procs();
         else if (!strcmp(which, "phoenix")) run_phoenix();
+        else if (!strcmp(which, "push")) run_push();
         else if (!strcmp(which, "kept")) run_kept();
         else if (!strcmp(which, "stack")) run_stack();
         else if (!strcmp(which, "isoproc")) run_isoproc();

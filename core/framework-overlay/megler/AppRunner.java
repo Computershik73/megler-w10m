@@ -390,6 +390,7 @@ public final class AppRunner {
         // process of the first of them, which it starts in place of its launcher activity.
         Restarts.Again again = Restarts.take();
         String request = again != null ? null : Native.requestedActivity();
+        Push.begins(request);
         noteSignIn(request);
         // Or brought back, the system having ended it out of the user's sight: the process of the page it was on (megler.KeptTask).
         // (Not for a start in the background, which shows no page: the task waits for the user's.)
@@ -1126,7 +1127,7 @@ public final class AppRunner {
         if (request != null && request.startsWith(BACKGROUND)) request = request.substring(BACKGROUND.length());
         // (not an activity, but an app's requests for its feature modules or its licence checks, in the Play Store:
         // megler.PlaySplits, megler.PlayLicensing)
-        if (PlaySplits.requested(request) || PlayLicensing.requested(request)) return;
+        if (PlaySplits.requested(request) || PlayLicensing.requested(request) || Push.requested(request)) return;
         // (a channel another app's process made to this one: megler.Ipc; a notification of an earlier run of the app)
         if (Ipc.requested(request) || Notifications.requested(request)) return;
         Intent i = requested(request);
@@ -1164,7 +1165,8 @@ public final class AppRunner {
     public static boolean startedInBackground() { return sBackground; }
 
     private static boolean relayed(String request) {
-        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER) || request.startsWith(Ipc.MARKER) || request.startsWith(Notifications.MARKER);
+        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER) || request.startsWith(Ipc.MARKER) || request.startsWith(Notifications.MARKER)
+            || request.startsWith(Push.MARKER);
     }
     private static Manifest.Component askedFor(String request) {
         int at = request.indexOf('~');
