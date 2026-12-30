@@ -286,6 +286,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mSavedState = null;
         onStateNotSaved();                 /* as ActivityThread.performResumeActivity: what the fragments saved is not their last word any more */
         mFragments.noteStateNotSaved();
+        meglerGiveAwaited();
         each(c -> c.onActivityPreResumed(this));
         mFragments.execPendingActions();
         mLastNonConfig = null;             /* as Activity.performResume: only onCreate and onStart had it */
@@ -470,6 +471,31 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         sMeglerRequests.put(request, callback);
         Intent i = p.meglerFilled(fill);
         megler.AppRunner.startActivity(this, i, request, null);
+    }
+    /*
+     * Results it has once it is in front: of an activity it had asked that finished while another was over the two, or that was taken off the task from above one brought back. Android keeps them with
+     * the activity that asked (ActivityRecord.finishActivityResults, addResultLocked) and gives them after onRestart and onStart, before onResume. Only the one right under it had its result here until
+     * 0.1.0.1046, and had it before onRestart, as before Android 9: a sign-in that said RESULT_OK, started the next page and finished was never heard of again.
+     */
+    private java.util.ArrayList<Object[]> mAwaited;      /* {request, code, data} */
+    public final void meglerAwaited(int request, int code, Intent data) {
+        if (mAwaited == null) mAwaited = new java.util.ArrayList<>();
+        mAwaited.add(new Object[] { request, code, data });
+    }
+    /** Those results, given now (it is started, and about to have a new intent or to resume). */
+    public final void meglerGiveAwaited() {
+        while (mAwaited != null) {
+            final java.util.ArrayList<Object[]> l = mAwaited;
+            mAwaited = null;
+            for (Object[] r : l) meglerActivityResult((Integer) r[0], (Integer) r[1], (Intent) r[2]);
+        }
+    }
+    public final java.util.List<Object[]> meglerAwaitedResults() { return mAwaited != null ? mAwaited : java.util.Collections.<Object[]>emptyList(); }
+    /** Made again in `a`'s place (AppRunner.relaunch): the results that wait for that one, and which of its fragments wait for which, are its own. */
+    public final void meglerTakesOver(Activity a) {
+        mAwaited = a.mAwaited;
+        a.mAwaited = null;
+        mFragmentRequests = a.mFragmentRequests;
     }
     public final void meglerActivityResult(int request, int result, Intent data) {
         MeglerResult own = sMeglerRequests.get(request);
@@ -925,7 +951,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void finishAffinity() { megler.AppRunner.finishAffinity(this); }
     public void finishAndRemoveTask() { finishAffinity(); }
     public void finishAfterTransition() { finish(); }
-    public void finishActivity(int request) {}
+    /** Those it asked with this request finish, wherever they are in the stack; it hears RESULT_CANCELED of them. */
+    public void finishActivity(int request) { megler.AppRunner.finishAsked(this, request); }
     public void finishFromChild(Activity child) { finish(); }
     public boolean moveTaskToBack(boolean nonRoot) { return megler.AppRunner.moveTaskToBack(this, nonRoot); }
     public boolean navigateUpTo(Intent up) { finish(); return true; }

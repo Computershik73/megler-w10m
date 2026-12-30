@@ -69,7 +69,7 @@ public final class KeptTask {
             mKept = k;
             meglerStandsFor(k.component, caller, k.request, k.referrer.isEmpty() ? null : k.referrer);
         }
-        /** The result of one it had started, which finished while nobody saw the app: given to its activity as that is made. */
+        /** The result of one it had started, which finished before it was made: given to its activity as that is made. */
         void result(int request, int code, Intent data) { mKept.results.add(new Result(request, code, data == null ? null : Flat.kept(data))); }
         @Override public String getPackageName() { return Native.packageName(); }
         /** The class of the activity it stands for: an alias's is its target's. */
@@ -232,6 +232,7 @@ public final class KeptTask {
         put(out, state);
         final ArrayList<Result> results = new ArrayList<>();
         if (page != null) results.addAll(page.results);
+        else for (Object[] r : a.meglerAwaitedResults()) results.add(new Result((Integer) r[0], (Integer) r[1], r[2] == null ? null : Flat.kept((Intent) r[2])));
         if (canceled != null) for (int r : canceled) results.add(new Result(r, Activity.RESULT_CANCELED, null));
         out.writeInt(results.size());
         for (Result r : results) {

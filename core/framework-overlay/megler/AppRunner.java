@@ -938,6 +938,7 @@ public final class AppRunner {
         catch (Exception e) { sStack.remove(idx); exitWhenLast(); throw new RuntimeException(e); }
         n.meglerSetReferrer(a.meglerReferrer());
         n.meglerSetRetained(retained);
+        n.meglerTakesOver(a);
         sStack.set(idx, n);
         for (Activity o : sStack) if (o.meglerCaller() == a) o.meglerSetCaller(n);
         AppResults.replaced(a, n);
@@ -1483,6 +1484,8 @@ public final class AppRunner {
                             // (meeting the screen as it is now first: made again, the intent goes to the new one)
                             if (!up) existing = ensureConfiguration(existing, TO_STARTED);
                             if (!up && !existing.meglerVisible()) { existing.meglerRestart(); existing.meglerStart(); }
+                            // (what those above it, gone now, would have answered it: canceled, before the intent)
+                            if (!up) existing.meglerGiveAwaited();
                             existing.meglerNewIntent(intent);
                             if (!up) existing.meglerResume();
                             updateOrientation();
@@ -1542,8 +1545,17 @@ public final class AppRunner {
         });
     }
     /** Activity.finish: the one below comes back (with the result when it asked for one). */
-    public static void finish(Activity a) { sHandler.post(() -> finishNow(a, true)); }
-    private static void finishNow(Activity a, boolean resumeBelow) {
+    public static void finish(Activity a) { sHandler.post(() -> finishNow(a, true, true)); }
+    /** Activity.finishActivity: those `by` asked with that request, from the top (ActivityRecord.finishIfSubActivity). */
+    public static void finishAsked(Activity by, int request) {
+        sHandler.post(() -> {
+            for (Activity a : new ArrayList<>(sStack)) if (a.meglerCaller() == by && a.meglerRequestCode() == request && !a.isFinishing()) finishNow(a, true, false);
+        });
+    }
+    /* One the system takes off the task: whoever asked for it hears RESULT_CANCELED, whatever it had set (ActivityRecord.finishIfPossible(reason)). */
+    private static void finishNow(Activity a, boolean resumeBelow) { finishNow(a, resumeBelow, false); }
+    /** `a` goes; `resumeBelow`: the one below it comes to the front if it was on top; `own`: it finished itself, and its result is what it set. */
+    private static void finishNow(Activity a, boolean resumeBelow, boolean own) {
         android.util.Log.d("Megler", "finish " + nameOf(a));
         int idx = sStack.indexOf(a);
         if (idx < 0) return;
@@ -1553,6 +1565,18 @@ public final class AppRunner {
         boolean wasTop = idx == sStack.size() - 1;
         if (a.isResumedMegler()) a.meglerPause();
         sStack.remove(idx);
+        // Whoever asked for its result has it when that one is in front (Activity.meglerAwaited): now, where it is right below, or once those over it have gone.
+        final Activity asked = a.meglerRequestCode() >= 0 && a.meglerCaller() != null && !a.meglerCaller().isFinishing() && sStack.contains(a.meglerCaller()) ? a.meglerCaller() : null;
+        if (asked != null) {
+            final int code = own ? a.meglerResultCode() : Activity.RESULT_CANCELED;
+            // The result in the asker's class scope where the activity was of another's (Google Play services' hosted here),
+            // as a Parcel between two processes makes it: GmsCore's sign-in hands its own GoogleSignInAccount back to the app's
+            // SignInHubActivity, which has a class of that name of its own (megler.Processes.forLoader).
+            Intent data = own ? a.meglerResultData() : null;
+            if (asked instanceof KeptTask.Page) ((KeptTask.Page) asked).result(a.meglerRequestCode(), code, data);
+            else asked.meglerAwaited(a.meglerRequestCode(), code, data == null || a.getClass().getClassLoader() == asked.getClass().getClassLoader() ? data
+                                                                                       : Processes.forLoader(data, asked.getClass().getClassLoader()));
+        }
         // (One that is not made has nothing to be told: Android takes such a one off its task's list and starts no process for it.)
         if (a instanceof KeptTask.Page) {
             updateOrientation();
@@ -1563,35 +1587,28 @@ public final class AppRunner {
         Activity below = top();
         // (one below that is finishing too stays down: it goes when its own finish comes)
         boolean back = wasTop && below != null && resumeBelow && !below.isFinishing();
-        // (One below that is not made yet, megler.KeptTask, is made once the app is seen again, and has the result then.)
-        if (back && sPausedByHost && below instanceof KeptTask.Page) {
-            back = false;
-            if (a.meglerCaller() == below && a.meglerRequestCode() >= 0) ((KeptTask.Page) below).result(a.meglerRequestCode(), a.meglerResultCode(), a.meglerResultData());
-        }
+        // (One below that is not made yet, megler.KeptTask, is made once the app is seen again.)
+        if (back && sPausedByHost && below instanceof KeptTask.Page) back = false;
         if (back) {
             a.meglerHideFinished();
-            Activity caller = a.meglerCaller();
-            boolean result = caller != null && a.meglerRequestCode() >= 0 && caller == below;
             // It meets the screen as it is now as it comes back (the screen may have been turned meanwhile): made again first when
             // it must be, the result going to the one made again, as Android hands a relaunched activity its pending results.
             if (!below.isResumedMegler()) below = ensureConfiguration(below, TO_STARTED);
             updateOrientation();
-            // The result in the caller's class scope where the activity was of another's (Google Play services' hosted here),
-            // as a Parcel between two processes makes it: GmsCore's sign-in hands its own GoogleSignInAccount back to the app's
-            // SignInHubActivity, which has a class of that name of its own (megler.Processes.forLoader).
-            // (One made just now that finished in its onCreate is neither started nor told: its own finish is next.)
-            if (result && !below.isFinishing()) {
-                Intent data = a.meglerResultData();
-                if (a.getClass().getClassLoader() != below.getClass().getClassLoader()) data = Processes.forLoader(data, below.getClass().getClassLoader());
-                below.meglerActivityResult(a.meglerRequestCode(), a.meglerResultCode(), data);
-            }
-            if (!below.isResumedMegler() && !below.isFinishing()) {
+            // (One made just now that finished in its onCreate is not started: its own finish is next. One in front already is paused for a result, as ActivityThread.handleSendResult.)
+            if (below.isResumedMegler()) {
+                if (!below.meglerAwaitedResults().isEmpty()) { below.meglerPause(); below.meglerResume(); }
+            } else if (!below.isFinishing()) {
                 if (!below.meglerVisible()) { below.meglerRestart(); below.meglerStart(); }
                 below.meglerResume();
             }
             endWhenShown(a);
             return;
         }
+        // (It is in front, the one that finished having been under it: told at once, as ActivityRecord.sendResult.)
+        if (asked != null && asked.isResumedMegler()) sHandler.post(() -> {
+            if (asked.isResumedMegler() && !asked.isFinishing() && !asked.meglerAwaitedResults().isEmpty()) { asked.meglerPause(); asked.meglerResume(); }
+        });
         a.meglerStop();
         a.meglerDestroy();
         updateOrientation();
