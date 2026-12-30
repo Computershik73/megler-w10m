@@ -2025,14 +2025,34 @@ char *mg_proc_self_file(const char *leaf, size_t *size)
  * The folders that hold what synthetic() makes up, by their normalized paths, with the mode Linux has for each and what
  * opendir lists in it: the names, with "/" after a folder's and "@" after a link's (NULL: listed by code of its own there).
  */
+#define SELINUX_FS "/sys/fs/selinux"
 static const struct { const char *dir, *names; unsigned mode; } k_made_dirs[] = {
     { "/proc", NULL, 0555 },
     { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ limits maps mem mountinfo mounts mountstats smaps stat statm status", 0555 },
     { "/proc/self/task", NULL, 0555 }, { "/proc/self/fd", NULL, 0500 }, { MAP_FILES, NULL, 0500 },
     { "/proc/sys", "kernel/", 0555 }, { "/proc/sys/kernel", "random/", 0555 }, { "/proc/sys/kernel/random", "boot_id uuid", 0555 },
-    { "/sys", "devices/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
-    { "/sys/devices/system/cpu", NULL, 0755 },
+    { "/sys", "devices/ fs/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
+    { "/sys/devices/system/cpu", NULL, 0755 }, { "/sys/fs", "selinux/", 0755 }, { SELINUX_FS, "", 0755 },
 };
+
+/*
+ * SELinux's own files: there on every phone since Android 5, and no app's to read. Android's policy lets an app ask what they are (public/domain.te: search of selinuxfs' folder, getattr of its
+ * files), and neither open one (private/app_neverallows.te) nor list the folder: EACCES. That there is none, ENOENT, would be a phone without SELinux, which there is not; AppsFlyer's native library
+ * (libsdk_bc_lib.so) asks for the status by a system call of its own. The mode of such a file, 0 for any other path.
+ */
+static unsigned kept_from_apps(const char *g)
+{
+    static const struct { const char *name; unsigned mode; } k_files[] = {
+        { "access", 0666 }, { "checkreqprot", 0644 }, { "commit_pending_bools", 0200 }, { "context", 0666 }, { "create", 0666 }, { "deny_unknown", 0444 }, { "disable", 0200 },
+        { "enforce", 0644 }, { "load", 0600 }, { "member", 0666 }, { "mls", 0444 }, { "policy", 0444 }, { "policyvers", 0444 }, { "reject_unknown", 0444 }, { "relabel", 0666 },
+        { "status", 0444 }, { "user", 0666 }, { "validatetrans", 0200 },
+    };
+    int i;
+    if (strncmp(g, SELINUX_FS "/", sizeof(SELINUX_FS))) return 0;
+    for (i = 0; i < (int)MG_COUNT(k_files); i++)
+        if (!strcmp(g + sizeof(SELINUX_FS), k_files[i].name)) return k_files[i].mode;
+    return 0;
+}
 
 /*
  * The mode of such a folder, 0 for any other path; its names in *names, where that is not NULL. A thread's folder and that
@@ -2925,6 +2945,8 @@ static bool fifo_marked(const char *h, u64 size);
 static bool sock_marked(const char *h, u64 size);
 static int fifo_open(gobj *o, const char *h);
 
+static bool cut_file(mg_file *f, u64 size, int *err);
+
 static int g_open(const char *path, int flags, int mode)
 {
     char *g, *h;
@@ -2970,6 +2992,11 @@ static int g_open(const char *path, int flags, int mode)
             return -1;
         }
         o->type = OBJ_DIRFD;
+    } else if (kept_from_apps(g) || !strcmp(g, SELINUX_FS)) {
+        /* (Nor may an app list the folder.) */
+        obj_destroy(o);
+        mg_set_errno(GE_ACCES);
+        return -1;
     } else if (synthetic_dir(g, NULL)) {
         /* A folder of what is made up: opened to be listed (getdents64) and for the paths in it (openat), never to be written. */
         if (acc || (flags & G_O_CREAT)) {
@@ -2991,7 +3018,7 @@ static int g_open(const char *path, int flags, int mode)
         o->mem_size = n;
         o->type = OBJ_MEM;
     } else {
-        bool is_dir, asked = true, read_only = false, existed = true, fifo = false;
+        bool is_dir, asked = true, read_only = false, existed = true, fifo = false, by_cut = false;
         int why = 0;
         h = host_of_normal(g);
         /*
@@ -3045,7 +3072,9 @@ static int g_open(const char *path, int flags, int mode)
             else hf = MG_O_READ | MG_O_WRITE;
             if (flags & G_O_CREAT) hf |= MG_O_CREATE;
             if (flags & G_O_EXCL) hf |= MG_O_EXCL;
-            if (flags & G_O_TRUNC) hf |= MG_O_TRUNC;
+            /* (Emptied once it is open, where a view shows it that the app may write, which it then stays the file of: cut_file. Views to be read alone keep the old file and its bytes: mapped_anew.) */
+            by_cut = MG_HOST_WINDOWS && acc && (flags & G_O_TRUNC) && existed && asked && mg_mem_views_to_write(file_ino(h));
+            if ((flags & G_O_TRUNC) && !by_cut) hf |= MG_O_TRUNC;
             if (flags & G_O_APPEND) hf |= MG_O_APPEND;
             if (!acc && (flags & G_O_TRUNC)) {
                 /*
@@ -3058,6 +3087,10 @@ static int g_open(const char *path, int flags, int mode)
                 hf = cut ? MG_O_READ : 0;
             }
             o->file = hf ? mg_file_open(h, hf, &err) : NULL;
+            if (o->file && by_cut && !cut_file(o->file, 0, &err)) {
+                mg_file_close(o->file);
+                o->file = NULL;
+            }
             if (o->file) {
                 o->type = OBJ_FILE;
                 o->ino = file_ino(h);
@@ -3804,6 +3837,9 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
                 if (mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, (u64)(end - r), (u64)r);
             }
         }
+#if MG_HOST_WINDOWS
+        if (r > 0 && mg_mem_views_short()) mg_mem_views_grown(o->file);
+#endif
         if (r > 0 && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
         return (i32)r;
     case OBJ_NULL:
@@ -4621,6 +4657,17 @@ bool mg_fd_shm_map_over(int fd, u64 offset, size_t len, bool write, void *at, bo
     return ok;
 }
 
+/* A file cut or grown, under the app's own views of it too, which it stays the file of (mg_libc_mem.c, mg_mem_views_cut). */
+static bool cut_file(mg_file *f, u64 size, int *err)
+{
+#if MG_HOST_WINDOWS
+    bool mapped = false, cut = false;
+    if (!mg_mem_views_short() && mg_file_truncate_unseen(f, size, &mapped, err)) return true;
+    if ((mapped || mg_mem_views_short()) && mg_mem_views_cut(f, size, &cut, err)) return cut;
+#endif
+    return mg_file_truncate(f, size, err);
+}
+
 static int g_ftruncate64(int fd, i64 size)
 {
     int err = 0, r = -1;
@@ -4640,7 +4687,7 @@ static int g_ftruncate64(int fd, i64 size)
     }
     if (o->type != OBJ_FILE) {
         mg_set_errno(GE_INVAL);
-    } else if (!mg_file_truncate(o->file, (u64)size, &err)) {
+    } else if (!cut_file(o->file, (u64)size, &err)) {
         if (db_obj(o) && db_line())
             mg_warn("files: %s could not be cut or grown to %lld bytes (errno %d)", o->path, (long long)size, mg_errno_of(err));
         mg_set_errno(mg_errno_of(err));
@@ -5058,8 +5105,18 @@ static int g_stat_path_do(const char *path, g_stat *out)
         return -1;
     }
     /* The other folders of what is made up. */
+    if (!strcmp(g, SELINUX_FS)) {
+        free(g);
+        mg_set_errno(GE_ACCES);
+        return -1;
+    }
     if ((made = synthetic_dir(g, NULL)) != 0) {
         fill_special(out, G_S_IFDIR | made, 0, g);
+        free(g);
+        return 0;
+    }
+    if ((made = kept_from_apps(g)) != 0) {
+        fill_special(out, G_S_IFREG | made, 0, g);
         free(g);
         return 0;
     }
@@ -5279,6 +5336,17 @@ static int access_of(const char *path, int mode, int r, const g_stat *st)
     if (r == 0 && (mode & 1) && st && (st->st_mode & 0170000u) != G_S_IFDIR && !(st->st_mode & 0111u)) {
         mg_set_errno(GE_ACCES);
         return -1;
+    }
+    if (path && strstr(path, "selinux")) {
+        /* (That they are there is told to anybody, and the folder may be gone through.) */
+        char *g = normalize(path);
+        const bool file = kept_from_apps(g) != 0, folder = !strcmp(g, SELINUX_FS);
+        free(g);
+        if (file || folder) {
+            if (!(mode & (file ? 7 : 6))) return 0;
+            mg_set_errno(GE_ACCES);
+            return -1;
+        }
     }
     if (r == 0 && (mode & 2)) {
         char *g = normalize(path);
@@ -6177,6 +6245,11 @@ static g_dir *g_opendir_listed(const char *path)
         return NULL;
     }
     g = normalize(path);
+    if (!strcmp(g, SELINUX_FS)) {
+        free(g);
+        mg_set_errno(GE_ACCES);
+        return NULL;
+    }
     /* /proc/self/map_files: a link for each mapping of a file (map_files_what); a link of it is not followed (EPERM). */
     if ((k = map_files_what(g, NULL)) >= 0) {
         free(g);

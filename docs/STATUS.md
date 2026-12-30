@@ -823,6 +823,9 @@ waits on, then a native round as `trace-native-stacks` has it -- those two flags
 are read at the start and say their lines in the first minutes (TikTok Lite stood
 still at a swipe eight minutes in, 0.1.0.916, and nothing said where its threads
 were). The data app's test asks for it while its main thread waits for a monitor.
+The core says the same by itself, once a run, when the user pressed Back twice
+and neither found an answer (`java_back`): a log somebody sends of an app that
+stands still has it then.
 `trace-net` also says, when the app closes a connection,
 what went over it: the bytes and calls each way, the first sixteen bytes each
 way, when the first came in, the other end's close, errors and timeouts. Of a

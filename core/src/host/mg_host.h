@@ -1153,6 +1153,16 @@ MG_HOSTAPI i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *e
 MG_HOSTAPI i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err);
 MG_HOSTAPI i64 mg_file_seek(mg_file *f, i64 offset, int whence, int *err);   /* whence: 0 set, 1 cur, 2 end */
 MG_HOSTAPI bool mg_file_truncate(mg_file *f, u64 size, int *err);
+#if MG_HOST_WINDOWS
+/*
+ * The same where no view may be in the way: *mapped, one is, which Windows cuts no file under (mg_file_truncate then gives the descriptor a new file and leaves the view the old one, which is right
+ * where the view is another program's, and not for an app's own, bionic/mg_libc_mem.c, mg_mem_views_cut). mg_file_map_shared_at: a view of [offset, offset + size), to be written or only read, in
+ * place of the reservation [at, at + whole), offset and at on 64 KB; what of it is past the view's 64 KB is reserved still (*tail). False: the reservation is there again, all of it *tail (or that
+ * is NULL: another took the place). `at` NULL: whether such a view of the file can be made at all.
+ */
+MG_HOSTAPI bool mg_file_truncate_unseen(mg_file *f, u64 size, bool *mapped, int *err);
+MG_HOSTAPI bool mg_file_map_shared_at(mg_file *f, u64 offset, size_t size, void *at, size_t whole, bool writable, void **tail, size_t *tail_size);
+#endif
 MG_HOSTAPI bool mg_file_sync(mg_file *f);
 MG_HOSTAPI bool mg_file_stat(mg_file *f, mg_stat *st);
 /*

@@ -134,6 +134,14 @@ public final class ResTable {
         final ArrayList<TypeChunk> configs = new ArrayList<>();
         HashMap<String, Integer> names;     /* Megler: entry name -> id for this type alone, made on first use (see the top of the file) */
         int newestSdk = -1;                 /* Megler: the newest API level of its configurations, found on first use (find); -1 not yet */
+        Suiting suiting, before;            /* Megler: those of its configurations that suit a device, for the last two asked for (suiting) */
+    }
+    /** Which of a type's configurations suit a device, in the table's order. */
+    private static final class Suiting {
+        final Config cfg;
+        final int count;                    /* how many the type had: a split may bring more */
+        final TypeChunk[] all;
+        Suiting(Config cfg, int count, TypeChunk[] all) { this.cfg = cfg; this.count = count; this.all = all; }
     }
     public static final class Package {
         public int id;
@@ -439,12 +447,29 @@ public final class ResTable {
     /** The configuration of type t that has entry e and suits cfg best, or null. */
     private TypeChunk pick(Type t, int e, Config cfg) {
         TypeChunk best = null;
-        for (int i = 0, n = t.configs.size(); i < n; i++) {
-            TypeChunk tc = t.configs.get(i);
-            if (!cfg.matches(tc.cfg) || entryOffset(tc, e) < 0) continue;
+        for (TypeChunk tc : suiting(t, cfg)) {
+            if (entryOffset(tc, e) < 0) continue;
             if (best == null || cfg.isBetter(tc.cfg, best.cfg)) best = tc;
         }
         return best;
+    }
+    /**
+     * The configurations of a type that suit `cfg`, found once for it and kept, as Android's AssetManager2 has them (filtered_configs): an app's strings are in as many as a hundred, for each language and
+     * region, of which two or three suit the phone, and each text an app reads looked at all of them. Kept for two device configurations: find asks for the device's and for the same at the level the
+     * app is told. (Neither ever changes: another device's is another Config. Two threads may both find them, and each finds the same.)
+     */
+    private static TypeChunk[] suiting(Type t, Config cfg) {
+        final int n = t.configs.size();
+        final Suiting last = t.suiting;
+        if (last != null && last.cfg == cfg && last.count == n) return last.all;
+        final Suiting older = t.before;
+        if (older != null && older.cfg == cfg && older.count == n) return older.all;
+        final ArrayList<TypeChunk> l = new ArrayList<>();
+        for (int i = 0; i < n; i++) if (cfg.matches(t.configs.get(i).cfg)) l.add(t.configs.get(i));
+        final Suiting made = new Suiting(cfg, n, l.toArray(new TypeChunk[0]));
+        t.before = last;
+        t.suiting = made;
+        return made.all;
     }
     /** The newest API level any configuration of type t is for (Type.newestSdk), found once. */
     private static int newestSdk(Type t) {

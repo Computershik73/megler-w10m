@@ -806,11 +806,20 @@ void mg_mmap_cow_writer(bool on);
 /* The tests': 1, a view of its own for each such mapping, as the flag mmap-cow-own-views; 0, one shared; -1, as the flag says. */
 void mg_mmap_set_cow_own(int on);
 /*
- * The tests': a writable shared mapping of a regular file opened for reading and writing, by any code, a view of the file
- * (mg_libc_mem.c, mmap: the runtime's alone otherwise); and how many such views were made so far.
+ * The tests': 1, a shared mapping of a regular file opened for reading and writing is a view of the file, whatever the flag mmap-shared-copies says; -1, a copy; 0, as the flag says (mg_libc_mem.c,
+ * shared_view_wanted). And how many such views were made so far.
  */
 void mg_mmap_set_shared_views_any(int on);
 u32 mg_mmap_shared_views(void);
+/*
+ * A file made shorter or longer (ftruncate) with views of the app's of it, on a host that cuts no file a view shows (Windows): each taken away for the moment and put back where it was. *cut: the
+ * file is `size` long. False, nothing done: no view of the app's is in the way, or one that cannot be taken away. mg_mem_views_short: some view is shorter than it was made, its file having been cut.
+ */
+bool mg_mem_views_cut(mg_file *f, u64 size, bool *cut, int *err);
+bool mg_mem_views_short(void);
+/* The file was written to while some view is short: one of its own has what it is longer by now. And whether the app has a view of the file of that number (file_ino) that it may write. */
+void mg_mem_views_grown(mg_file *f);
+bool mg_mem_views_to_write(u32 ino);
 /*
  * Private mappings of shared memory never written (ART's spaces), 1 MB or more: committed as touched (mg_libc_mem.c,
  * zero_lazy_wanted). The tests' switch (-1: as the flag mmap-zero-committed says, 0: committed at once, 1: as touched);

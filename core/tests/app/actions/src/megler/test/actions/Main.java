@@ -531,7 +531,11 @@ public class Main extends Activity {
         final android.media.projection.MediaProjectionManager screens = getSystemService(android.media.projection.MediaProjectionManager.class);
         step("screen-asked-for", () -> { answered = null; startActivityForResult(screens.createScreenCaptureIntent(), 77); },
             () -> first(same("answered", "77 0 null", answered), same("a projection", null, screens.getMediaProjection(0, null))));
+        // An app that stands still: Back pressed twice meanwhile has Megler say where each of its threads is, and is heard after it.
+        final int[] before = new int[1];
+        step("stands-still", () -> { before[0] = backs; Log.i(TAG, "wants backs"); standsStill(); }, () -> same("heard after it", before[0] + 2, backs));
     }
+    private void standsStill() throws InterruptedException { Thread.sleep(3000); }
     private String answered;
     @Override protected void onActivityResult(int request, int result, android.content.Intent data) { answered = request + " " + result + " " + data; }
 

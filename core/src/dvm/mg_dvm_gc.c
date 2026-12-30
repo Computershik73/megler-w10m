@@ -1039,13 +1039,19 @@ static void exact_thread_roots(mg_dvm_thread *t, void *user)
  * The threads stopped for this collection, with their registers. They are listed first, then stopped -- and resumed after
  * -- by the collecting thread and its helpers at once, each taking the next one: stopping Yandex Maps' 250 threads one
  * after another took 10 to 50 ms of every pause (package 526), a wait for each to be stopped.
+ *
+ * There is room for STOPPED_FIRST, and more is made as an app has more threads (room_for_stops). Up to 0.1.0.1046 there was
+ * not, and one thread past the 1024th was one that "could not be stopped": nothing was collected any more, as long as the
+ * app had so many. Bilibili's five processes, which are one here, have more on a PC (GitHub issue #4).
  */
-#define MAX_STOPPED 1024
-static struct {
+#define STOPPED_FIRST 1024
+typedef struct stopped_thread {
     mg_dvm_thread *t;
     mg_thread_regs regs;
     volatile i32 held;                 /* parked in a wait() and held so (mg_dvm_park_hold), not stopped */
-} g_stopped[MAX_STOPPED];
+} stopped_thread;
+static stopped_thread g_stopped_first[STOPPED_FIRST], *g_stopped = g_stopped_first;
+static int g_stopped_cap = STOPPED_FIRST;
 static volatile i32 g_nheld;
 static int g_nstopped;
 static volatile i32 g_stop_next;
@@ -1059,12 +1065,12 @@ static void list_thread(mg_dvm_thread *t, void *user)
     (void)user;
     if (t == g_collector) return;
     /* A thread that cannot be stopped or whose stack cannot be scanned: no collection, rather than one that misses its roots. */
-    if (!t->host || !t->stack_hi || g_nstopped == MAX_STOPPED) {
+    if (!t->host || !t->stack_hi || g_nstopped == g_stopped_cap) {
         char name[48];
         if (!g_stop_failed) {
             mg_dvm_thread_label(t, name, sizeof(name));
             snprintf(g_stop_failed_why, sizeof(g_stop_failed_why), "the thread %s of the runtime's could not be stopped (%s)", name,
-                     !t->host ? "the host does not know it" : !t->stack_hi ? "its stack is not known" : "more threads than the collector stops");
+                     !t->host ? "the host does not know it" : !t->stack_hi ? "its stack is not known" : "more threads than there is room for");
         }
         g_stop_failed = true;
         return;
@@ -1111,8 +1117,8 @@ static volatile i32 g_watch_ticks = WATCH_TICKS;
 static volatile i32 g_stops_given_up;
 static const char *volatile g_stop_step = "";       /* what the collecting thread does in the stop, for the log */
 /* Under g_watch_lock: the threads of this stop as listed, each not stopped (yet), stopped, or let go by the watch. */
-static mg_thread *g_stop_host[MAX_STOPPED];
-static volatile i32 g_stop_state[MAX_STOPPED];
+static mg_thread *g_stop_host_first[STOPPED_FIRST], **g_stop_host = g_stop_host_first;
+static volatile i32 g_stop_state_first[STOPPED_FIRST], *g_stop_state = g_stop_state_first;
 static int g_stop_listed;
 static const char *g_given_up_step = "";
 static u32 g_given_up_ms;
@@ -1289,10 +1295,58 @@ static void resume_some(void *arg, int worker)
     }
 }
 
+static mg_dvm_thread *g_frames_first[STOPPED_FIRST + 1], **g_frames = g_frames_first;      /* stacks_round's, below */
+
+/*
+ * Room for so many threads in the lists a stop goes by, and for some more: made while none is stopped yet, for a stopped one
+ * may hold malloc's lock. Where there is no memory for it the lists stay as they are, and the stop fails (list_thread).
+ */
+static void room_for_stops(int threads)
+{
+    stopped_thread *stopped, *old;
+    mg_thread **host, **old_host;
+    volatile i32 *state, *old_state;
+    mg_dvm_thread **frames, **old_frames;
+    if (threads <= g_stopped_cap) return;
+    threads += threads / 4;
+    stopped = (stopped_thread *)calloc((size_t)threads, sizeof(*stopped));
+    host = (mg_thread **)calloc((size_t)threads, sizeof(*host));
+    state = (volatile i32 *)calloc((size_t)threads, sizeof(*state));
+    frames = (mg_dvm_thread **)calloc((size_t)threads + 1, sizeof(*frames));
+    if (!stopped || !host || !state || !frames) {
+        free(stopped);
+        free(host);
+        free((void *)state);
+        free(frames);
+        return;
+    }
+    /* (The watch looks at two of them, under this lock.) */
+    mg_lock_acquire(&g_watch_lock);
+    old = g_stopped, old_host = g_stop_host, old_state = g_stop_state, old_frames = g_frames;
+    g_stopped = stopped, g_stop_host = host, g_stop_state = state, g_frames = frames;
+    g_stop_listed = 0;
+    mg_lock_release(&g_watch_lock);
+    if (old != g_stopped_first) {
+        free(old);
+        free(old_host);
+        free((void *)old_state);
+        free(old_frames);
+    }
+    g_stopped_cap = threads;
+}
+
+static void count_thread(mg_dvm_thread *t, void *user)
+{
+    (void)t;
+    ++*(int *)user;
+}
+
 /* Every thread of the runtime's but this one stopped, those gone left out; none when one of them cannot be. */
 static void stop_threads(void)
 {
-    int i, kept = 0;
+    int i, kept = 0, threads = 0;
+    mg_dvm_threads_each(count_thread, &threads);
+    room_for_stops(threads);
     g_nstopped = 0;
     g_stop_failed = false;
     g_stop_failed_why[0] = 0;
@@ -1459,13 +1513,12 @@ static void stopped_scanned(marker *k, int i)
  * thread alone, the 162 threads of Spotify's process (Google Play services' among them) took 18.8 ms of a collection that
  * stopped it; one alongside the app scans them at both its stops, and the threads were 220 (package 664).
  */
-static mg_dvm_thread *g_frames[MAX_STOPPED + 1];
 static int g_nframes;
 static volatile i32 g_scan_next;
 
 static void frames_listed(mg_dvm_thread *t, void *user)
 {
-    if (g_nframes < (int)MG_COUNT(g_frames)) g_frames[g_nframes++] = t;
+    if (g_nframes <= g_stopped_cap) g_frames[g_nframes++] = t;
     else *(bool *)user = true;
 }
 

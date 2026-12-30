@@ -1449,6 +1449,12 @@ bool mg_patch_lib_pristine(const mg_lib *lib)
      */
     if (!strncmp(lib->name, "libsgmainso-", 12)) return true;
     /*
+     * AppsFlyer's native library (one app's of 118 users' reports so far): a call of it sums its own code, and with its system calls patched it wrote 8 and 0x1c over its own way back and "returned" to address 8 -- Magic Tiles 3
+     * 13.124 ended so some seconds after its start (site report 412, a Lumia 930). Left as the file has it and run from a translation (it has far more system calls than there are breakpoints) it
+     * gives the app its signature.
+     */
+    if (!strcmp(lib->name, "libsdk_bc_lib.so")) return mg_shadow_can();
+    /*
      * DroidGuard returns a shorter result if its code changes, including when its ARM syscall stub becomes a UDF.
      * The server can send a VM with another library name. Both VMs export these same JNI functions.
      */
@@ -1663,8 +1669,13 @@ enum { TP_READ_FAULTS = 0 };
 #endif
 static void watch_segment(mg_lib *lib, u8 *seg, size_t size, bool stops)
 {
+    /*
+     * With so many sites all of the code is run from the translation: between a page of the translation's and one that is run as it is each jump is a fault. AppsFlyer's libsdk_bc_lib.so has 598 on
+     * 182 of its 897 pages, more runs of them than mg_shadow.c has room for, and with those alone its load and three calls of it were 164,000 faults.
+     */
+    enum { SITES_OF_ALL = 48 };
     u32 svc = 0, tp = 0, at_use = 0, patched = 0, shadowed = 0, n, k;
-    const bool shadow = !stops && mg_shadow_can();
+    bool shadow, all;
     mg_pristine_site *sites;
     bool trap;
     if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
@@ -1672,6 +1683,10 @@ static void watch_segment(mg_lib *lib, u8 *seg, size_t size, bool stops)
     n = mg_patch_pristine_sites(lib, seg, size, NULL, 0);
     sites = (mg_pristine_site *)mg_alloc((n ? n : 1) * sizeof(*sites));
     mg_patch_pristine_sites(lib, seg, size, sites, n);
+    /* (Far more than a phone has breakpoints for: from the translation there too, where it may be.) */
+    shadow = (!stops || n > SITES_OF_ALL) && mg_shadow_can();
+    all = shadow && n > SITES_OF_ALL && mg_shadow_add(seg, size, seg, size);
+    if (n > SITES_OF_ALL) stops = false;               /* (the few there are would not help it: they are left to another) */
     /* System calls first, then the reads that need breakpoints; those answered at their use take none. */
     for (k = 0; k < n; k++) {
         const mg_pristine_site *s = &sites[k];
@@ -1682,7 +1697,7 @@ static void watch_segment(mg_lib *lib, u8 *seg, size_t size, bool stops)
         } else if (stops && watch_site(lib, at, s->thumb, s->svc ? -1 : s->reg)) {
             if (s->svc) svc++;
             else tp++;
-        } else if (shadow && mg_shadow_add(at, s->svc && s->thumb ? 2 : 4, seg, size)) {
+        } else if (all || (shadow && mg_shadow_add(at, s->svc && s->thumb ? 2 : 4, seg, size))) {
             shadowed++;
         } else if (s->svc) {
             patch_svc_site(lib, at, s->thumb, trap);
@@ -1697,17 +1712,17 @@ static void watch_segment(mg_lib *lib, u8 *seg, size_t size, bool stops)
     free(sites);
     if (shadow) {
         mg_info("ld: %s is left as the file has it, as it sums its own code: the pages of %u of its system calls and thread-pointer "
-                "reads are run from a translation (no hardware breakpoint stops a thread here), %u thread-pointer reads are answered "
-                "at their value's first use", lib->name, (unsigned)shadowed, (unsigned)at_use);
+                "reads are run from a translation (%s), %u thread-pointer reads are answered at their value's first use", lib->name, (unsigned)shadowed,
+                all ? "all of its code is: they are too many for breakpoints" : "no hardware breakpoint stops a thread here", (unsigned)at_use);
         if (patched)
             mg_warn("ld: %s: %u more patched as in any other library: if it sums them, it ends the process", lib->name, (unsigned)patched);
         return;
     }
     if (!stops) {
-        mg_warn("ld: %s sums its own code, but no hardware breakpoint stops a thread here: its %u system calls and thread-pointer "
+        mg_warn("ld: %s sums its own code, but %s: its %u system calls and thread-pointer "
                 "reads that would take one are patched as in any other library (if it sums them, it ends the process), %u "
                 "thread-pointer reads are answered at their value's first use, and the rest, its PLT too, is as the file has it",
-                lib->name, (unsigned)patched, (unsigned)at_use);
+                lib->name, n > SITES_OF_ALL ? "it has more system calls than there are breakpoints" : "no hardware breakpoint stops a thread here", (unsigned)patched, (unsigned)at_use);
         return;
     }
     mg_info("ld: %s is left as the file has it, as it sums its own code: %u system calls and %u thread-pointer reads stop at "

@@ -20896,6 +20896,10 @@ public class Main extends Activity {
             told.start();
             final Heard passive = new Heard(), active = new Heard();
             new Thread(() -> {
+                // (Once the main thread is through with the steps: what an earlier one asked for has the location followed until its fix is heard there, and this one listened to that.)
+                final java.util.concurrent.CountDownLatch through = new java.util.concurrent.CountDownLatch(1);
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(through::countDown);
+                try { through.await(10, java.util.concurrent.TimeUnit.MINUTES); } catch (InterruptedException e) {}
                 lm.requestLocationUpdates(android.location.LocationManager.PASSIVE_PROVIDER, 0, 0, passive, told.getLooper());
                 // (the newest there is; and what an earlier step asked for has its end first: until none has come for longer than one a second would)
                 int had = -1;

@@ -613,6 +613,131 @@ L_a_ways:
  pop {r4, lr}
  bx lr
  .balign 32
+ FA sh_a_jumps
+ push {r4-r11, lr}
+ sub sp, sp, #8
+ str r0, [sp]
+ mov r9, #0
+ mov r10, #0
+ and r1, r0, #3
+ add r2, r1, r0, lsl #3
+ eor r4, r2, #0x5a00
+ add r5, r4, r1
+ mvn r6, r5
+ add r7, r6, r2, lsl #7
+ eor r8, r7, r4
+ add r11, r8, #3
+ eor r12, r11, r5, ror #5
+ cmp r0, #12
+ adr r3, 70f
+ mov r4, #4
+ add pc, r3, r4                        /* a state machine's: an offset out of a table */
+70: mov r9, #1
+ bl L_a_sum
+ adr r3, L_a_jt
+ ldr pc, [r3, r1, lsl #2]
+ mov r9, #2
+72: add r10, r10, #1
+73: add r10, r10, #1
+74: add r10, r10, #1
+75: bl L_a_sum
+ add r3, r3, #16
+ ldr pc, [r3], #4                      /* the register moved on, as an interpreter's */
+ mov r9, #3
+76: bl L_a_sum
+ ldr pc, [r3, #4]!
+ mov r9, #4
+77: bl L_a_sum
+ ldr pc, [r3, #-4]
+ mov r9, #5
+78: bl L_a_sum
+ adr r3, 79f
+ add pc, r3, r1, lsl #3
+ mov r9, #6
+79: add r10, r10, #16
+ nop
+ add r10, r10, #16
+ nop
+ add r10, r10, #16
+ nop
+ bl L_a_sum
+ adr r3, 80f+4
+ sub pc, r3, #4
+ mov r9, #7
+80: bl L_a_sum
+ adr r3, 81f+3
+ bic pc, r3, #3
+ mov r9, #8
+81: bl L_a_sum
+ adr r3, 82f+8
+ mov r4, #8
+ rsb pc, r4, r3
+ mov r9, #9
+82: bl L_a_sum
+ adr r3, 83f
+ mov r12, r3, lsr #2
+ mov pc, r12, lsl #2
+ mov r9, #10
+83: mov r12, #5
+ bl L_a_sum
+ cmp r1, #2
+ ldrls pc, [pc, r1, lsl #2]            /* a table beside the code, under a condition, either way */
+ b 87f
+ .word 84f, 85f, 86f
+84: add r10, r10, #256
+85: add r10, r10, #256
+86: add r10, r10, #256
+87: bl L_a_sum
+ cmp r1, #1
+ addle pc, pc, r1, lsl #2
+ b 88f
+ add r10, r10, #0x1000
+ add r10, r10, #0x2000
+88: bl L_a_sum
+ add pc, pc, #0
+ mov r9, #11
+ bl L_a_sum
+ adr r0, L_a_jt+28                     /* the low registers that the instruction names itself */
+ ldr pc, [r0, r1, lsl #2]
+ mov r9, #12
+89: ldr r0, [sp]
+ bl L_a_sum
+ adr r1, L_a_jt+52
+ mov r0, #2
+ ldr pc, [r1, -r0, lsl #2]!
+ mov r9, #13
+71: adr r0, L_a_jt
+ sub r1, r1, r0
+ bl L_a_sum0
+ adr r3, L_a_jt+48                     /* a call by hand, of Thumb code */
+ mov lr, pc
+ ldr pc, [r3]
+ bl L_a_sum0
+ add r0, r9, r10
+ add sp, sp, #8
+ pop {r4-r11, pc}
+L_a_sum0:                              /* (r0, an address before, a number again) */
+ mov r0, #3
+ b L_a_sum
+L_a_jt: .word 72b, 73b, 74b, 75b, 76b, 78b, 77b, 89b, 89b, 89b, 89b, 71b, L_t_ways+1, 0
+ FA sh_a_bad
+ push {r4-r11, lr}
+ mov r0, #0
+ mov r1, #3
+ mov r2, #0x22
+ mov r3, #0x33
+ mov r4, #0x44
+ mov r5, #0x55
+ mov r6, #0x66
+ mov r7, #0x77
+ mov r8, #0x88
+ mov r9, #0x99
+ mov r10, #0xaa
+ mov r11, sp
+ mov r12, #0xcc
+ cmp r1, #3
+ ldreq pc, [r0, r1, lsl #2]
+ pop {r4-r11, pc}
  FA sh_a_value                        /* a number that the test writes over, asked for through a register from beside it */
 L_a_value:
  mov r0, #1
@@ -662,6 +787,144 @@ L_a_seelr:
  add r0, r2, r3, lsl #4
  add sp, sp, #8
  bx lr
+/* ---- jumps to what one instruction gave, which wrote it to the pc: every register and flag over each (r3, which says where, as it lies in the library) */
+ FT sh_t_jumps
+ push {r4-r11, lr}
+ sub sp, #8
+ str r0, [sp]
+ mov.w r9, #0
+ mov.w r10, #0
+ and r1, r0, #3
+ add.w r2, r1, r0, lsl #3
+ eor.w r4, r2, #0x5a00
+ add.w r5, r4, r1
+ mvn.w r6, r5
+ add.w r7, r6, r2, lsl #7
+ eor.w r8, r7, r4
+ add.w r11, r8, #3
+ eor.w r12, r11, r5, ror #5
+ adr.w r3, L_t_jt
+ cmp r0, #12
+ mov.w r4, #4
+ add pc, r4
+ mov.w r9, #1
+ nop
+ bl L_t_sum
+ adr.w r3, 90f
+ mov pc, r3                            /* (Thumb code still, the lowest bit clear) */
+ mov.w r9, #2
+90: bl L_t_sum
+ adr.w r3, 91f
+ add.w r3, r3, #1
+ mov pc, r3
+ mov.w r9, #3
+91: bl L_t_sum
+ adr.w r3, L_t_jt
+ ldr.w pc, [r3, r1, lsl #2]
+ mov.w r9, #4
+92: add.w r10, r10, #1
+93: add.w r10, r10, #1
+94: add.w r10, r10, #1
+95: bl L_t_sum
+ add.w r3, r3, #16
+ ldr.w pc, [r3], #4                    /* the register moved on, as an interpreter's */
+ mov.w r9, #5
+96: bl L_t_sum
+ ldr.w pc, [r3, #4]!
+ mov.w r9, #6
+97: bl L_t_sum
+ ldr pc, [r3, #-4]
+ mov.w r9, #7
+98: bl L_t_sum
+ ldr.w pc, [r3, #4]
+ mov.w r9, #8
+99: bl L_t_sum
+ adr.w r3, L_t_jb
+ tbb [r3, r1]
+100: mov.w r9, #9
+101: add.w r10, r10, #16
+102: add.w r10, r10, #16
+103: add.w r10, r10, #16
+104: bl L_t_sum
+ adr.w r3, L_t_jh
+ tbh [r3, r1, lsl #1]
+105: mov.w r9, #10
+106: add.w r10, r10, #64
+107: add.w r10, r10, #64
+108: add.w r10, r10, #64
+109: bl L_t_sum
+ adr.w r3, L_t_jb+4
+ cmp r1, #2
+ it ls
+ tbbls [r3, r1]                        /* under a condition, either way */
+110: b.n 114f
+111: add.w r10, r10, #256
+112: add.w r10, r10, #256
+113: add.w r10, r10, #256
+114: bl L_t_sum
+ adr.w r3, L_t_jt+32
+ cmp r1, #1
+ it ne
+ ldrne.w pc, [r3, r1, lsl #2]
+ add.w r10, r10, #1024
+115: bl L_t_sum
+ adr.w r0, L_t_jt+48                   /* the low registers that the instruction names itself */
+ ldr.w pc, [r0, r1, lsl #2]
+ mov.w r9, #11
+116: ldr r0, [sp]
+ bl L_t_sum
+ adr.w r1, L_t_jt+64
+ mov.w r0, #1
+ ldr.w pc, [r1, r0, lsl #2]
+ mov.w r9, #12
+117: and r1, r0, #3
+ bl L_t_sum
+ adr.w r3, L_t_jt+72                   /* a call by hand, of ARM code */
+ adr.w lr, 118f
+ add.w lr, lr, #1
+ ldr.w pc, [r3]
+118: bl L_t_sum
+ add.w r0, r9, r10
+ add sp, #8
+ pop {r4-r11, pc}
+ .balign 4
+L_t_jt: .word 92b+1, 93b+1, 94b+1, 95b+1, 96b+1, 98b+1, 97b+1, 99b+1, 115b+1, 115b+1, 115b+1, 115b+1, 116b+1, 116b+1, 116b+1, 116b+1, 0, 117b+1, L_a_ways
+L_t_jb: .byte (101b-100b)/2, (102b-100b)/2, (103b-100b)/2, (104b-100b)/2, (111b-110b)/2, (112b-110b)/2, (113b-110b)/2, 0
+L_t_jh: .hword (106b-105b)/2, (107b-105b)/2, (108b-105b)/2, (109b-105b)/2
+ .balign 4
+/* A jump through a table that is not there: what the fault is told with is the library's (mg_tests.c, shadow_told). r11 is sp. */
+ .macro BADREGS
+ mov.w r0, #0
+ mov.w r1, #3
+ mov.w r2, #0x22
+ mov.w r3, #0x33
+ mov.w r4, #0x44
+ mov.w r5, #0x55
+ mov.w r6, #0x66
+ mov.w r7, #0x77
+ mov.w r8, #0x88
+ mov.w r9, #0x99
+ mov.w r10, #0xaa
+ mov r11, sp
+ mov.w r12, #0xcc
+ cmp r1, #3
+ .endm
+ FT sh_t_bad
+ push {r4-r11, lr}
+ BADREGS
+ ldr.w pc, [r0, r1, lsl #2]
+ pop {r4-r11, pc}
+ FT sh_t_bad_tbb
+ push {r4-r11, lr}
+ BADREGS
+ it eq
+ tbbeq [r0, r1]
+ pop {r4-r11, pc}
+ FT sh_t_bad_index
+ push {r4-r11, lr}
+ BADREGS
+ tbh [r1, r0, lsl #1]
+ pop {r4-r11, pc}
 /* ---- from another page, by calls that are led to the blocks of sh_a_value and sh_t_value once */
  .balign 4096
  FA sh_a_links

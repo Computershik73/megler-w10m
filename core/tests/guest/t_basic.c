@@ -7112,6 +7112,42 @@ int t_proc_folders(void)
 }
 
 /*
+ * SELinux's own files, as Android's policy has them for an app: each there and its kind told, none opened, the folder gone through and not listed. 1, or the negated step that failed.
+ */
+int t_selinux_files(void)
+{
+    static const char *const files[] = { "/sys/fs/selinux/status", "/sys/fs/selinux/enforce", "/sys/fs/selinux/policyvers", "/sys/fs/selinux/../selinux/status" };
+    unsigned st[ST_WORDS];
+    int i, seen = 0;
+    void *d;
+    t_dirent *e;
+    for (i = 0; i < 4; i++) {
+        if (stat(files[i], st) != 0 || (st[ST_MODE] & 0170000) != 0100000 || !(st[ST_MODE] & 0444)) return -(10 + i);
+        if (access(files[i], 0) != 0) return -(20 + i);
+        *__errno() = 0;
+        if (access(files[i], 4) != -1 || *__errno() != 13) return -(30 + i);            /* EACCES */
+        *__errno() = 0;
+        if (open(files[i], 0) != -1 || *__errno() != 13) return -(40 + i);
+        *__errno() = 0;
+        if (open(files[i], 0102, 0600) != -1 || *__errno() != 13) return -(50 + i);     /* O_RDWR | O_CREAT */
+    }
+    *__errno() = 0;
+    if (open("/sys/fs/selinux/no_such", 0) != -1 || *__errno() != 2) return -1;         /* ENOENT */
+    if (stat("/sys/fs/selinux/no_such", st) != -1) return -2;
+    *__errno() = 0;
+    if (stat("/sys/fs/selinux", st) != -1 || *__errno() != 13) return -3;
+    if (access("/sys/fs/selinux", 0) != 0 || access("/sys/fs/selinux/", 1) != 0) return -4;
+    *__errno() = 0;
+    if (opendir("/sys/fs/selinux") != 0 || *__errno() != 13) return -5;
+    *__errno() = 0;
+    if (open("/sys/fs/selinux", O_DIRECTORY_) != -1 || *__errno() != 13) return -6;
+    if (!(d = opendir("/sys/fs"))) return -7;
+    while ((e = readdir(d)) != 0) if (!strcmp(e->name, "selinux") && e->type == 4) seen = 1;
+    closedir(d);
+    return seen ? 1 : -8;
+}
+
+/*
  * Threads' stacks as each thread finds its own (bionic/mg_pthread.c: on 32-bit ARM a stack of the threads' stacks' region,
  * region_main): `n` threads of `want` bytes of stack (0: the default), each reading its stack with pthread_getattr_np, as
  * ART and a collector read it, and finding its own locals in it and at least `expect` bytes (what it asked for, or the

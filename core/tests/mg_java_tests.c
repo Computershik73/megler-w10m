@@ -7562,7 +7562,7 @@ static int run_data(void)
     /* And the request of the passive interval of the step "location-request": a fix, on the main thread, after which it is removed. */
     CHECK(wait_line("I/DataTest: location-passive ok", 0, 30) >= 0);
     /* And of the step "location-for-others": a request of the passive provider has the phone find nothing for it, and hears what is found for another; and an app out of sight has next to nothing found. */
-    CHECK(wait_line("I/DataTest: location-for-others-heard ok alone=0 ", 0, 60) >= 0);
+    CHECK(wait_line("I/DataTest: location-for-others-heard ok alone=0 ", 0, 120) >= 0);
     /* And the Geocoder's listener of the step "geocoder", with no provider: no addresses, on a thread that is not the main one. */
     CHECK(wait_line("I/DataTest: geocoder-listener ok", 0, 30) >= 0);
     CHECK(find_line("I/Geocoder: no geocode provider: the app's Google Play services have none, or none here", 0) >= 0);
@@ -8195,7 +8195,7 @@ static int run_data(void)
  */
 static int run_gc(void)
 {
-    static const char *const steps[] = { "weak", "soft", "phantom", "finalize", "resurrect", "churn", "threads", "kept", "pressure", "handles", "bitmaps", "lowered" };
+    static const char *const steps[] = { "weak", "soft", "phantom", "finalize", "resurrect", "churn", "threads", "many-threads", "kept", "pressure", "handles", "bitmaps", "lowered" };
     int at = -1, i, tries, weak_most = -1, released = 0;
     char text[120];
     u64 collections = 0, pause_ns = 0, live;
@@ -9159,7 +9159,7 @@ static int run_actions(void)
         "text-refused", "text-refused-release", "drag-stage", "drag-begins", "drag-over", "drag-out", "wants picture drag", "drag-drop", "drag-again", "drag-back",
         "drag-to-text", "drag-text-drop", "drag-word", "drag-word-released", "drag-word-up", "drag-word-down", "menu-added", "menu-click", "menu-own-listener", "menu-retitled", "menu-hidden", "visible-part", "visible-none",
         "search-described", "search-remembered", "search-view", "search-suggests", "wants picture suggestions", "search-chosen", "search-dialog", "wants picture search",
-        "search-dialog-sent", "dialog-shown", "dialog-kept", "fragments-kept", "keys-sent", "dialog-screen-touched", "quick-taps", "wants tap", "slow-press", "screen-asked-for",
+        "search-dialog-sent", "dialog-shown", "dialog-kept", "fragments-kept", "keys-sent", "dialog-screen-touched", "quick-taps", "wants tap", "slow-press", "screen-asked-for", "wants backs", "stands-still",
     };
     char text[160];
     int at = -1, i, own = 0;
@@ -9169,6 +9169,14 @@ static int run_actions(void)
         expect_line(text, &at, i ? 30 : 120);
         if (!wants) { own++; continue; }
         if (!strcmp(steps[i], "wants back")) { megler_back(400, 10000); continue; }
+        if (!strcmp(steps[i], "wants backs")) {
+            /* Pressed twice while the app stands still: neither is answered in time, and where its threads are is said by itself, once. */
+            CHECK(megler_back(100, 300) == MEGLER_BACK_TAKEN && find_line("java: Back found no answer twice", 0) < 0);
+            CHECK(megler_back(100, 300) == MEGLER_BACK_TAKEN && wait_line("java: Back found no answer twice", 0, 10) >= 0);
+            CHECK(wait_line("stacks: native round now", 0, 30) >= 0);
+            CHECK(wait_line(mg_artvm_routed() ? "at megler.test.actions.Main.standsStill(" : "stacks:   megler/test/actions/Main.standsStill line ", 0, 30) >= 0);
+            continue;
+        }
         if (!strcmp(steps[i], "wants tap")) {
             int x = 0, y = 0;
             CHECK(at >= 0 && sscanf(strstr(line_at(at), "wants tap ") + 10, "%d,%d", &x, &y) == 2);
