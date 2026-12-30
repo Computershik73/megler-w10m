@@ -6,9 +6,13 @@
  * BlackBerry Leap, a second of the 3.3 until it was seen, half of that the main thread waiting for another that was attaching GmsCore's Application for the fonts. On Android the answers come when that other process has
  * them, and the app has been drawn long before, as a rule.
  *
- * So such work waits, in its order, until the main thread has been through the app's first frame: one that was drawn, or that the app holds back itself (an OnPreDrawListener that says no, androidx's splash screen: what it
+ * So such work -- a service bound or started, a receiver told -- waits, in its order, until the main thread has been through the app's first frame: one that was drawn, or that the app holds back itself (an OnPreDrawListener that says no, androidx's splash screen: what it
  * waits for may be Google Play services'). It does not wait where nothing of the app's is before it: once the main thread has no message to go on with and no window is to be drawn, as in an app's service or an
  * activity that goes on to another; nor longer than a second. After the first frame all of it is posted at once, as ever.
+ *
+ * But GmsCore's Application is made before that, where it is not there yet, on a thread of theirs (MicroG.prepare): its flags, its module configuration and what its onCreate waits for are a second and more, and the main
+ * thread stood for it right after the app's first frame, or waited for whichever thread was at it. In a BlackBerry Passport's logs of sixty apps the first of their services was bound 1.1 to 5.5 s after the first frame, in
+ * ChatGPT, Patreon and Discord 2.5 to 4.9, and what the user touched meanwhile was heard after it.
  *
  * Not for what somebody waits for on the spot (MicroG.bindAsSystemNow, the attaching for a provider). The flag no-later leaves it out.
  *
@@ -30,8 +34,9 @@ final class Later {
     private Later() {}
     /** The longest it waits for the first frame, from the first of it asked for. */
     private static final int MOST_MS = 1000;
-    /* What waits; null once the first frame is past, or there is no waiting for it any more. */
+    /* What waits; null once the first frame is past, or there is no waiting for it any more. sPreparing: it is past, and their Application is being attached. */
     private static ArrayList<Runnable> sWaiting = new ArrayList<>();
+    private static boolean sPreparing;
     private static long sSince;
 
     static void onMain(Runnable r) {
@@ -40,7 +45,7 @@ final class Later {
             if (sWaiting != null && Native.flag("no-later")) sWaiting = null;
             if (sWaiting == null) { main.post(r); return; }
             sWaiting.add(r);
-            if (sWaiting.size() > 1) return;
+            if (sPreparing || sWaiting.size() > 1) return;
             sSince = SystemClock.uptimeMillis();
         }
         main.postDelayed(() -> go("a second has passed"), MOST_MS);
@@ -55,15 +60,36 @@ final class Later {
     static void framePassed() { go("the app's first frame is past"); }
 
     private static void go(String why) {
+        final int n;
+        synchronized (Later.class) {
+            if (sWaiting == null || sPreparing) return;
+            n = sWaiting.size();
+            if (n == 0) { sWaiting = null; return; }
+            sPreparing = true;
+        }
+        android.util.Log.i("Megler", "Google Play services: " + n + " things of theirs on the main thread waited " + (SystemClock.uptimeMillis() - sSince) + " ms: " + why);
+        if (MicroG.prepared() || Native.flag("no-gms-prepare")) letOn();
+        else theirs().post(() -> { try { MicroG.prepare(); } finally { letOn(); } });
+    }
+    private static void letOn() {
         final ArrayList<Runnable> list;
         synchronized (Later.class) {
             list = sWaiting;
             sWaiting = null;
+            sPreparing = false;
         }
-        if (list == null || list.isEmpty()) return;
-        android.util.Log.i("Megler", "Google Play services: " + list.size() + " things of theirs on the main thread waited " + (SystemClock.uptimeMillis() - sSince) + " ms: " + why);
         final Handler main = new Handler(Looper.getMainLooper());
         for (Runnable r : list) main.post(r);
+    }
+    /* The thread that plays the part of their process's main one: made at the first need, and again should it have ended. */
+    private static Handler sTheirs;
+    private static synchronized Handler theirs() {
+        if (sTheirs == null || !sTheirs.getLooper().getThread().isAlive()) {
+            final HandlerThread t = new HandlerThread("megler-gms-main");
+            t.start();
+            sTheirs = new Handler(t.getLooper());
+        }
+        return sTheirs;
     }
 
     /** An answer to a binding, given on the main thread or, `elsewhere`, on the thread that does it for one that stands: false there when it is to be given on the main thread after all. */
@@ -85,7 +111,7 @@ final class Later {
     private static final ArrayList<Due> sDue = new ArrayList<>();
     private static int sStood;
     private static boolean sLooks, sSaid;
-    private static Handler sTheirs;
+    private static Handler sLooker;
     /** How often it is looked while an answer is due, and after how many looks that found the main thread standing answers are given elsewhere: those that are waited for, and all. */
     private static final int LOOK_MS = 80, STOOD = 3, STOOD_LONG = 8;
 
@@ -97,14 +123,12 @@ final class Later {
         final Due due = new Due(a, Thread.currentThread());
         synchronized (sDue) {
             sDue.add(due);
-            if (sLooks && sTheirs.getLooper().getThread().isAlive() || Native.flag("no-answers-elsewhere")) return due;
+            if (Native.flag("no-answers-elsewhere")) return due;
+            final Handler theirs = theirs();
+            if (sLooks && theirs == sLooker) return due;
             sLooks = true;
-            if (sTheirs == null || !sTheirs.getLooper().getThread().isAlive()) {
-                final HandlerThread t = new HandlerThread("megler-gms-main");
-                t.start();
-                sTheirs = new Handler(t.getLooper());
-            }
-            sTheirs.postDelayed(Later::look, LOOK_MS);
+            sLooker = theirs;
+            theirs.postDelayed(Later::look, LOOK_MS);
         }
         return due;
     }
@@ -112,7 +136,9 @@ final class Later {
     private static void look() {
         final ArrayList<Due> now = new ArrayList<>();
         final boolean stands = Stuck.mainStands();
+        final Handler looker;
         synchronized (sDue) {
+            looker = sLooker;
             sStood = stands ? sStood + 1 : 0;
             if (sDue.isEmpty()) { sLooks = false; sStood = 0; return; }
             if (sStood >= STOOD) {
@@ -131,6 +157,6 @@ final class Later {
             }
             if (!d.answer.give(true)) new Handler(Looper.getMainLooper()).post(() -> d.answer.give(false));
         }
-        sTheirs.postDelayed(Later::look, now.isEmpty() ? LOOK_MS : 10);
+        looker.postDelayed(Later::look, now.isEmpty() ? LOOK_MS : 10);
     }
 }

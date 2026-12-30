@@ -178,12 +178,14 @@ public final class Services {
      * setup twenty times over, with threads of its own each time, until its memory ran out. The ids go on from one instance
      * of the service to the next.
      */
-    static void postStart(HashMap<String, Integer> last, String name, java.util.function.IntConsumer start) {
+    static void postStart(HashMap<String, Integer> last, String name, java.util.function.IntConsumer start) { postStart(last, name, MicroG::onMain, start); }
+    /** The same, posted by `onto`: a service of Google Play services' in an app's process waits for the app's first frame (megler.Later). */
+    static void postStart(HashMap<String, Integer> last, String name, java.util.function.Consumer<Runnable> onto, java.util.function.IntConsumer start) {
         synchronized (last) {
             Integer was = last.get(name);
             int id = was == null ? 1 : was + 1;
             last.put(name, id);
-            MicroG.onMain(() -> start.accept(id));
+            onto.accept(() -> start.accept(id));
         }
     }
     /** Posts the stop when the id is the latest start's, or with none (-1); false when a later start keeps the service. */
