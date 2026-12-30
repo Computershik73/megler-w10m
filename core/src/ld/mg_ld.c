@@ -6,6 +6,7 @@
 #include "../arm/mg_shadow.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
+#include "../bionic/mg_keva.h"
 #include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ndk/mg_egl.h"
@@ -2072,6 +2073,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
     }
     /* (For the tests: listed, and so in maps, and not linked yet -- mg_ld_wait_linked's case.) */
     if (g_linking_hook) g_linking_hook(lib, g_linking_user);
+    if (!strcmp(lib->name, "libkeva.so")) mg_keva_meets(lib);
     /*
      * Relocate, patch, relocate again: the IFUNC resolvers (relocate's second pass) run on text that seal_text has just
      * made executable, which a device enforcing W^X needs (see relocate). seal_protect is last, once the resolvers have
