@@ -3693,6 +3693,7 @@ public class Main extends Activity {
         bootLoadedClass();
         bootLoadedCollecting();
         dexOpenedTwice();
+        locationForOthers();
         Log.i("DataTest", "done ok=" + ok + " failed=" + failed);
         doneLogged = true;
         if (sOnly) { someAlone(); return; }
@@ -20382,6 +20383,68 @@ public class Main extends Activity {
             Object[] enabled = (Object[]) android.view.textservice.TextServicesManager.class.getMethod("getEnabledSpellCheckers").invoke(tsm);
             detail = "enabled " + (enabled == null ? "null" : enabled.length);
             return enabled != null && enabled.length == 0;
+        });
+    }
+
+    /*
+     * A request of the passive provider, as Google Play services' network location makes one in every app they run in: it is told of what is found for others and has
+     * nothing found itself. Alone it hears of no new place; beside a request for one a second it hears each. (It had the phone's satellites followed every second
+     * for as long as an app was open.) And while no window of the app's is seen, with no service in the foreground, a place is found every ten minutes at most: none here.
+     * The verdict comes on a thread of its own, after some seventeen seconds.
+     */
+    private void locationForOthers() {
+        step("location-for-others", () -> {
+            class Heard implements android.location.LocationListener {
+                volatile int n;
+
+                @Override
+                public void onLocationChanged(android.location.Location l) { n++; }
+
+                @Override
+                public void onProviderEnabled(String provider) {}
+
+                @Override
+                public void onProviderDisabled(String provider) {}
+
+                @Override
+                public void onStatusChanged(String provider, int status, android.os.Bundle extras) {}
+            }
+            final android.location.LocationManager lm = (android.location.LocationManager) getSystemService(Context.LOCATION_SERVICE);
+            final android.os.HandlerThread told = new android.os.HandlerThread("location-for-others");
+            told.start();
+            final Heard passive = new Heard(), active = new Heard();
+            new Thread(() -> {
+                lm.requestLocationUpdates(android.location.LocationManager.PASSIVE_PROVIDER, 0, 0, passive, told.getLooper());
+                // (the newest there is, and the end of what an earlier step asked for)
+                android.os.SystemClock.sleep(2000);
+                int had = passive.n;
+                android.os.SystemClock.sleep(3200);
+                int alone = passive.n - had;
+                lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 0, 0, active, told.getLooper());
+                android.os.SystemClock.sleep(3700);
+                int beside = passive.n - had - alone, own = active.n, behind = -1, again = -1;
+                try {
+                    // (As the shell says that no window of the app's is seen, and that one is again.)
+                    java.lang.reflect.Field hidden = Class.forName("megler.AppRunner").getDeclaredField("sPausedByHost");
+                    hidden.setAccessible(true);
+                    hidden.setBoolean(null, true);
+                    android.os.SystemClock.sleep(1700);
+                    int then = active.n;
+                    android.os.SystemClock.sleep(2500);
+                    behind = active.n - then;
+                    hidden.setBoolean(null, false);
+                    android.os.SystemClock.sleep(3700);
+                    again = active.n - then - behind;
+                } catch (ReflectiveOperationException e) {
+                    Log.w("DataTest", "location-for-others: " + e);
+                }
+                lm.removeUpdates(active);
+                lm.removeUpdates(passive);
+                told.quitSafely();
+                Log.i("DataTest", "location-for-others-heard " + (alone == 0 && beside >= 2 && own >= 2 && behind == 0 && again >= 2 ? "ok" : "FAILED") + " alone=" + alone + " beside=" + beside + " own=" + own
+                        + " out of sight=" + behind + " seen again=" + again);
+            }).start();
+            return lm.isProviderEnabled(android.location.LocationManager.PASSIVE_PROVIDER);
         });
     }
 
