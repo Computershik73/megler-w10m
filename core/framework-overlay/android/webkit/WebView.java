@@ -2929,6 +2929,7 @@ public class WebView extends AbsoluteLayout
     @Override
     protected void onDraw(Canvas canvas) {
         megler.ViewRoot.meglerDrewAlso(this);
+        meglerDrawsByPart();
         // Megler: a canvas that says it is hardware-accelerated -- a view list's, the shell's on the graphics processor, the
         // window's frame where the WebView is a child of the window's root (View.drawFromParent, megler.ViewRoot.ScreenCanvas,
         // where megler.WebFunctors.on) -- is drawn by Chromium through the platform's draw functor
@@ -3040,8 +3041,18 @@ public class WebView extends AbsoluteLayout
     // a screen's worth from the scroll position is drawn. In mMeglerVisible, in the view's coordinates with its scroll;
     // false when none of it is to be drawn.
     private boolean meglerArea() {
+        final boolean any = meglerArea(mMeglerVisible);
+        if (any) mMeglerDrawn.set(mMeglerVisible);
+        return any;
+    }
+    // Megler: the part drawn last; and whether the window shows one now that is not in it (View.meglerPartsMoved).
+    private final Rect mMeglerDrawn = new Rect(), mMeglerNow = new Rect();
+    @Override protected boolean meglerPartMoved() {
+        final int sx = getScrollX(), sy = getScrollY();
+        return getWidth() > 0 && getHeight() > 0 && getLocalVisibleRect(mMeglerNow) && mMeglerNow.intersect(sx, sy, sx + getWidth(), sy + getHeight()) && !mMeglerDrawn.contains(mMeglerNow);
+    }
+    private boolean meglerArea(Rect area) {
         int sx = getScrollX(), sy = getScrollY();
-        Rect area = mMeglerVisible;
         if (getWidth() <= 0 || getHeight() <= 0) return false;
         if (!isAttachedToWindow() || !getLocalVisibleRect(area)) {
             android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
@@ -3072,6 +3083,7 @@ public class WebView extends AbsoluteLayout
             if (v.mMeglerPictureOf != functor) return true;
             drawn = v.mMeglerPicture;
             a = v.mMeglerPictureAt;
+            v.mMeglerDrawn.set(a);
         } else {
             megler.WebFunctors.drew((int) drawn != 0);
             if ((int) drawn == 0) {

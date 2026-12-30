@@ -11264,10 +11264,30 @@ static int run_webview(void)
     line = wait_line("I/WebViewTest: beside-at ", 0, 180);
     x = y = 0;
     CHECK(line >= 0 && sscanf(strstr(line_at(line), "beside-at ") + 10, "%d,%d", &x, &y) == 2);
-    settle();
+    /* (Looked at for ten seconds at most, as another page of the app's goes on drawing: waiting for the whole app to be still took a minute.) */
+    {
+        int tries;
+        for (tries = 0; x > 0 && tries < 100 && pixel(x, y) != 0x20A040; tries++) mg_sleep_ns(100000000ull);
+    }
     CHECK(x > 0 && pixel(x, y) == 0x20A040);
     if (x > 0) say("  a page that changed as the view beside it moved: %06x at %d,%d", (unsigned)pixel(x, y), x, y);
     if (x > 0 && pixel(x, y) != 0x20A040) write_picture("webview-beside");
+    megler_key(140, true);     /* KEYCODE_F10 */
+    megler_key(140, false);
+    /* A page in a row that a list has moved up by a window (Main.row): what came into the window is drawn, at its top and at its bottom. */
+    line = wait_line("I/WebViewTest: row-at ", 0, 180);
+    x = y = 0;
+    {
+        int bottom = 0;
+        int tries;
+        CHECK(line >= 0 && sscanf(strstr(line_at(line), "row-at ") + 7, "%d,%d,%d", &x, &y, &bottom) == 3);
+        /* (As above.) */
+        for (tries = 0; x > 0 && tries < 100 && (pixel(x, y) != 0x20A040 || pixel(x, bottom) != 0x20A040); tries++) mg_sleep_ns(100000000ull);
+        CHECK(x > 0 && pixel(x, y) == 0x20A040);
+        CHECK(x > 0 && pixel(x, bottom) == 0x20A040);
+        if (x > 0) say("  a page in a row that moved: %06x at %d,%d, %06x at %d,%d", (unsigned)pixel(x, y), x, y, (unsigned)pixel(x, bottom), x, bottom);
+        if (x > 0 && (pixel(x, y) != 0x20A040 || pixel(x, bottom) != 0x20A040)) write_picture("webview-row");
+    }
     megler_key(140, true);     /* KEYCODE_F10 */
     megler_key(140, false);
     /*

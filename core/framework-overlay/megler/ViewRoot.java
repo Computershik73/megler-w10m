@@ -1647,6 +1647,8 @@ public final class ViewRoot implements ViewParent {
         // A view whose drawing throws is left as far as it got, as when the window is drawn (drawWindows): Telegram's chat
         // list cell throws in its onDraw on every frame here, and the app ended on it once its lists were recorded before
         // the frame (package 544), where it had gone on before.
+        // (And a page of which another part has come into the window, in a list that moved the view around it.)
+        View.meglerPartsMoved();
         for (ViewRoot r : roots) {
             if (r.mRemoved || r.mOwnerStopped) continue;
             try {
