@@ -463,10 +463,13 @@ static bool read_ahead(sq_file *s, sq_ahead *a, void *buf, u32 amount, u64 offse
     u32 written, size;
     int i;
     if (!s->id_known) {
+        u64 id[2];
         if (!mg_file_stat(s->f, &st)) return false;
-        s->id = st.id;
+        /* (Windows says which file it is only where that is asked by itself. With nothing to tell one from another of the same name, what came of the one was given for the other.) */
+        s->id = st.id ? st.id : mg_file_id(s->f, id) ? (id[0] ^ id[1] * 0x9E3779B97F4A7C15ull) | 1u : 0;
         s->id_known = true;
     }
+    if (!s->id) return false;
     mg_lock_acquire(&g_ahead_lock);
     for (i = 0; i < AHEAD_PIECES; i++) {
         if (!a->p[i].data || a->p[i].file != s->id || offset < a->p[i].at || offset + amount > a->p[i].at + a->p[i].size) continue;
@@ -489,7 +492,7 @@ static bool read_ahead(sq_file *s, sq_ahead *a, void *buf, u32 amount, u64 offse
     mg_lock_release(&g_ahead_lock);
 
     data = NULL;
-    if (mg_file_stat(s->f, &st) && st.id == s->id && st.size >= offset + amount) {
+    if (mg_file_stat(s->f, &st) && (!st.id || st.id == s->id) && st.size >= offset + amount) {
         if (st.size <= AHEAD_WHOLE) size = (u32)st.size;
         else {
             const u32 run = offset / AHEAD_PIECE * AHEAD_PIECE == a->end && a->end ? a->run + 1 : 0, most = (u32)AHEAD_PIECE << (run > 2 ? 2 : run);
