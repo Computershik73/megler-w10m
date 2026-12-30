@@ -8138,6 +8138,21 @@ public class Main extends Activity {
 
     /** The app's own storage statistics, as Firefox times them for its telemetry: there, not null. */
     private void storageStats(final long run) {
+        // What WhatsApp asks of a photo before it sends it: that it is not on the file system /proc/self is on, and that a file of the app's own is in the shared storage by its group.
+        step("proc-apart", () -> {
+            final File photo = new File(android.os.Environment.getExternalStorageDirectory(), "DCIM/megler-proc-apart.jpg");
+            photo.getParentFile().mkdirs();
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(photo)) { o.write(new byte[] { 1, 2, 3 }); }
+            final android.system.StructStat[] s = new android.system.StructStat[3];
+            final String[] of = { "/proc/self", photo.getPath(), getFilesDir().getPath() };
+            for (int i = 0; i < s.length; i++)
+                try (android.os.ParcelFileDescriptor p = android.os.ParcelFileDescriptor.open(new File(of[i]), android.os.ParcelFileDescriptor.MODE_READ_ONLY)) { s[i] = android.system.Os.fstat(p.getFileDescriptor()); }
+            final android.system.StructStat shared = android.system.Os.lstat(android.os.Environment.getExternalStorageDirectory().getCanonicalPath() + "/."), sys = android.system.Os.stat("/sys");
+            photo.delete();
+            detail = "devices " + s[0].st_dev + " " + s[1].st_dev + " " + s[2].st_dev + " " + sys.st_dev + "; the photo's owner " + s[1].st_uid + " (" + android.os.Process.myUid() + ") and group " + s[1].st_gid
+                     + ", the storage's " + shared.st_gid;
+            return s[0].st_dev != s[1].st_dev && s[1].st_dev == s[2].st_dev && sys.st_dev != s[1].st_dev && sys.st_dev != s[0].st_dev && s[1].st_gid == shared.st_gid && shared.st_gid != android.os.Process.myUid();
+        });
         step("storage-stats", () -> {
             android.app.usage.StorageStatsManager m = (android.app.usage.StorageStatsManager) getSystemService(STORAGE_STATS_SERVICE);
             android.app.usage.StorageStats s = m.queryStatsForUid(android.os.storage.StorageManager.UUID_DEFAULT, android.os.Process.myUid());
