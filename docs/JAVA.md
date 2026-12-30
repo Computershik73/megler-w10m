@@ -997,8 +997,27 @@ Java's calls arrive there.
   app's own `Android/data/<package>` under it. This list is what a file
   manager's first screen is made of (Apktool M's drawer, in "Real apps").
 
-**A shared writable file mapping is written back.** `mmap` with
-`MAP_SHARED` and `PROT_WRITE` gives the app the layer's own copy of the
+**A shared mapping of a file is the file.** Any number of mappings of one
+file (`MAP_SHARED`, the descriptor opened for reading and writing) are one
+memory on Linux, and the file's own pages. So they are here since the version
+after 0.1.0.1046 (`shared_view_wanted`, `mg_fd_file_map_shared`): what one is
+written with is in the others and in the file at once. Before, each was a copy
+that was written back now and then (below), and only the Java runtime's own and
+those of Realm's lock files were views: two of one file wrote over each other's
+changes as they were written back, a page at a time. OneNote maps the file of
+its cache twice by one descriptor, to be read and to be written (issue #48's
+log; whether its assertion there, 4sz51, comes of that is not known), and
+AndroidX' DataStore counts its versions in a file that each of an app's
+processes maps. Windows cuts no file that a view shows
+(`ERROR_USER_MAPPED_FILE`): `ftruncate` and `O_TRUNC` take the app's views of
+it away for the moment and put each back where it was (`mg_mem_views_cut`), a
+thread that touches one meanwhile waiting at its fault. The test is
+`mmap_one_file`. The flag `mmap-shared-copies` gives copies as before; a mapping
+that goes past its file's last page is one still, and on QNX, where a view does
+not show what is written to the file later, all but those two kinds are.
+
+**A copy is written back.** `mmap` with
+`MAP_SHARED` and `PROT_WRITE` gave the app the layer's own copy of the
 file's pages, and nothing wrote them back: MMKV and MX Player's mx-kv keep
 their stores in such a mapping, and every setting they wrote was lost at the
 next start. Now the pages the app still has are written to the file at

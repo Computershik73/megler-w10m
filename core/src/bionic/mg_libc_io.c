@@ -2945,6 +2945,8 @@ static bool fifo_marked(const char *h, u64 size);
 static bool sock_marked(const char *h, u64 size);
 static int fifo_open(gobj *o, const char *h);
 
+static bool cut_file(mg_file *f, u64 size, int *err);
+
 static int g_open(const char *path, int flags, int mode)
 {
     char *g, *h;
@@ -3016,7 +3018,7 @@ static int g_open(const char *path, int flags, int mode)
         o->mem_size = n;
         o->type = OBJ_MEM;
     } else {
-        bool is_dir, asked = true, read_only = false, existed = true, fifo = false;
+        bool is_dir, asked = true, read_only = false, existed = true, fifo = false, by_cut = false;
         int why = 0;
         h = host_of_normal(g);
         /*
@@ -3070,7 +3072,9 @@ static int g_open(const char *path, int flags, int mode)
             else hf = MG_O_READ | MG_O_WRITE;
             if (flags & G_O_CREAT) hf |= MG_O_CREATE;
             if (flags & G_O_EXCL) hf |= MG_O_EXCL;
-            if (flags & G_O_TRUNC) hf |= MG_O_TRUNC;
+            /* (Emptied once it is open, where a view shows it that the app may write, which it then stays the file of: cut_file. Views to be read alone keep the old file and its bytes: mapped_anew.) */
+            by_cut = MG_HOST_WINDOWS && acc && (flags & G_O_TRUNC) && existed && asked && mg_mem_views_to_write(file_ino(h));
+            if ((flags & G_O_TRUNC) && !by_cut) hf |= MG_O_TRUNC;
             if (flags & G_O_APPEND) hf |= MG_O_APPEND;
             if (!acc && (flags & G_O_TRUNC)) {
                 /*
@@ -3083,6 +3087,10 @@ static int g_open(const char *path, int flags, int mode)
                 hf = cut ? MG_O_READ : 0;
             }
             o->file = hf ? mg_file_open(h, hf, &err) : NULL;
+            if (o->file && by_cut && !cut_file(o->file, 0, &err)) {
+                mg_file_close(o->file);
+                o->file = NULL;
+            }
             if (o->file) {
                 o->type = OBJ_FILE;
                 o->ino = file_ino(h);
@@ -3829,6 +3837,9 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
                 if (mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, (u64)(end - r), (u64)r);
             }
         }
+#if MG_HOST_WINDOWS
+        if (r > 0 && mg_mem_views_short()) mg_mem_views_grown(o->file);
+#endif
         if (r > 0 && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
         return (i32)r;
     case OBJ_NULL:
@@ -4646,6 +4657,17 @@ bool mg_fd_shm_map_over(int fd, u64 offset, size_t len, bool write, void *at, bo
     return ok;
 }
 
+/* A file cut or grown, under the app's own views of it too, which it stays the file of (mg_libc_mem.c, mg_mem_views_cut). */
+static bool cut_file(mg_file *f, u64 size, int *err)
+{
+#if MG_HOST_WINDOWS
+    bool mapped = false, cut = false;
+    if (!mg_mem_views_short() && mg_file_truncate_unseen(f, size, &mapped, err)) return true;
+    if ((mapped || mg_mem_views_short()) && mg_mem_views_cut(f, size, &cut, err)) return cut;
+#endif
+    return mg_file_truncate(f, size, err);
+}
+
 static int g_ftruncate64(int fd, i64 size)
 {
     int err = 0, r = -1;
@@ -4665,7 +4687,7 @@ static int g_ftruncate64(int fd, i64 size)
     }
     if (o->type != OBJ_FILE) {
         mg_set_errno(GE_INVAL);
-    } else if (!mg_file_truncate(o->file, (u64)size, &err)) {
+    } else if (!cut_file(o->file, (u64)size, &err)) {
         if (db_obj(o) && db_line())
             mg_warn("files: %s could not be cut or grown to %lld bytes (errno %d)", o->path, (long long)size, mg_errno_of(err));
         mg_set_errno(mg_errno_of(err));

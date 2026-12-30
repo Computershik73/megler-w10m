@@ -1475,9 +1475,9 @@ static void g_delete_sized(void *p, size_t n) { (void)n; mg_g_free(p); }
  * 55 MB of them, each read into memory of the app's before. So is a private read-only mapping of a file of the host's
  * own that nobody here writes (mg_fd_host_file_map: Windows's fonts, which Skia and FreeType map so, 13 to 21 MB each for
  * Chinese, Japanese and Korean, for as long as a typeface is used); making such a mapping writable later is refused
- * (EACCES), which nothing that maps a font does. So is a shared mapping that may be written, of a file opened for reading
- * and writing, where the Java runtime's own code makes it (mg_fd_file_map_shared: dex2oat's vdex and swap file, see mmap),
- * and of a file whose mappings the app's parts speak to each other through (spoken_through: Realm's lock files).
+ * (EACCES), which nothing that maps a font does. So is a shared mapping of a file opened for reading and writing, to be
+ * written or to be read (mg_fd_file_map_shared, shared_view_wanted): every mapping of the file is the same memory then, as
+ * on Linux.
  * So are the segments of ART's compiled code, mapped privately over the reservation ART makes for an oat file (one view of
  * the file at its first segment: "oat views", below). Any other mapping of a file is a copy of what it holds.
  *
@@ -1516,13 +1516,12 @@ static volatile i32 g_cow_any;
 void mg_mmap_set_cow_any(int on) { g_cow_any = on ? 1 : 0; }
 
 /*
- * Writable shared views of files (mmap, "Writable, by the Java runtime's own code"): how many were made, and the tests'
- * switch that makes one for any code's writable shared mapping of a regular file, not the runtime's alone. The flag
- * mmap-shared-copies: none, the runtime's such mappings copies as before.
+ * Shared views of files opened for writing (mmap, "the file itself"): how many were made, and the tests' switch: 1, one for
+ * each such mapping whatever the flag, -1, copies. The flag mmap-shared-copies: none, copies as before.
  */
 static volatile i32 g_shared_views, g_shared_views_any, g_shared_copies_flag = -1;
 
-void mg_mmap_set_shared_views_any(int on) { g_shared_views_any = on ? 1 : 0; }
+void mg_mmap_set_shared_views_any(int on) { g_shared_views_any = on; }
 u32 mg_mmap_shared_views(void) { return (u32)g_shared_views; }
 
 /*
@@ -1542,16 +1541,30 @@ static bool spoken_through(int fd)
 /* This thread's mapping is one of those made longer (file_remap): it stays one, whoever asks and whatever its descriptor's name. */
 static MG_THREAD_LOCAL bool t_view_again;
 
+/*
+ * Whether a shared mapping of a file opened for reading and writing is to be a view of the file. Any code's is: a copy is written back at msync, at munmap and every five seconds, and what one mapping's
+ * code wrote was not to be seen in another's of the same file until then. Two that were written wrote over each other's changes so, a page at a time. OneNote maps the file of
+ * its cache twice, to be read and to be written (issue #48's log); AndroidX' DataStore counts its versions in a file that each of an app's processes maps. On QNX a view's page is what the file was when it was first touched,
+ * whatever is written to the file later (views_stale): there it is the Java runtime's own code's mappings alone, and those of a file whose mappings speak to each other (spoken_through).
+ */
 static bool shared_view_wanted(mg_addr caller, int fd)
 {
-    mg_addr site;
-    const mg_lib *maker;
+    if (g_shared_views_any < 0) return false;
     if (g_shared_views_any || t_view_again) return true;
     if (g_shared_copies_flag < 0) g_shared_copies_flag = mg_flag("mmap-shared-copies") ? 1 : 0;
     if (g_shared_copies_flag) return false;
-    site = mg_bionic_syscall_site();
-    maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
-    return (maker && mg_ld_lib_is_runtime(maker)) || spoken_through(fd);
+#if defined(__QNXNTO__)
+    {
+        const mg_addr site = mg_bionic_syscall_site();
+        const mg_lib *maker = mg_ld_lib_of((const void *)MG_CODE_ADDR(site ? site : caller));
+        return (maker && mg_ld_lib_is_runtime(maker)) || spoken_through(fd);
+    }
+#else
+    (void)caller;
+    (void)fd;
+    (void)spoken_through;
+    return true;
+#endif
 }
 
 typedef struct region {
@@ -1593,8 +1606,18 @@ typedef struct region {
     /* A view of shared memory (mg_fd_shm_map): unmapped, not released, when its last page goes; its pages stay till then. */
     void *view;
     size_t view_size;
+    /*
+     * Its file was cut while it was there (mg_mem_views_cut): `view_have` bytes of it are a view now, 0 none, and `tail` is what of
+     * its addresses is reserved behind them.
+     */
+    bool view_cut;
+    size_t view_have;
+    void *tail;
+    size_t tail_size;
     /* That view is of shared memory: other shared memory may be put over parts of it, which are its pages all the same (shm_placed). */
     bool shm_view;
+    /* A view of a file opened for writing too (mg_fd_file_map_shared): mprotect may make its pages writable, so no other mapping has the same one (view_again). */
+    bool rw_view;
     /* A read-only view of a file that other mappings of the same bytes share (view_again): how many regions have it, NULL for one. */
     volatile i32 *view_users;
     /* Anonymous memory, all of it (no file was mapped into it): what madvise may give back. */
@@ -3687,7 +3710,7 @@ static u8 *view_again(int fd, u64 offset, size_t size, int prot, int flags, mg_a
     region_maker(again, caller);
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next)
-        if (r->view && !r->cow && !r->oat && r->path && r->path_prot == G_PROT_READ && r->file_id[1] == id[1] && r->file_id[0] == id[0] && r->path_offset == offset &&
+        if (r->view && !r->cow && !r->oat && !r->rw_view && !r->view_cut && r->path && r->path_prot == G_PROT_READ && r->file_id[1] == id[1] && r->file_id[0] == id[0] && r->path_offset == offset &&
             r->size == size && (size_t)r->live_pages * MG_PAGE == size)
             break;
     if (r) {
@@ -5333,16 +5356,16 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 return p;
             }
         }
-        if ((prot & G_PROT_WRITE) && !(prot & G_PROT_EXEC) && shared_view_wanted(caller, fd)) {
+        if ((prot & 7) && !(prot & G_PROT_EXEC) && shared_view_wanted(caller, fd)) {
             /*
-             * Writable, by the Java runtime's own code (a runtime library, ld/mg_ld.h): a view of the file itself
-             * (mg_fd_file_map_shared), not a copy -- the file's pages, which Windows writes out and charges to no one's
-             * commit. dex2oat maps so the app's DEX it has copied into the vdex, for the whole compile (OatWriter::OpenDexFiles:
-             * PROT_READ | PROT_WRITE, MAP_SHARED), and its swap file's chunks (SwapSpace, the compiled code): as copies, read
-             * in whole and committed, Spotify's 88 MB of DEX were the compile process's own for its 57 s on the HP Elite x3
-             * (0.1.0.952), in a process Windows gives 70 MB out of sight, and written back whole as they were unmapped. An
-             * app's own shared mappings of files stay copies kept in step with the file (region.file), as before, but for a
-             * file its parts speak through (spoken_through).
+             * Of a file opened for reading and writing: the file itself (mg_fd_file_map_shared), not a copy -- the file's pages,
+             * which Windows writes out and charges to no one's commit. dex2oat maps so the app's DEX it has copied into the vdex,
+             * for the whole compile (OatWriter::OpenDexFiles: PROT_READ | PROT_WRITE, MAP_SHARED), and its swap file's chunks
+             * (SwapSpace, the compiled code): as copies, read in whole and committed, Spotify's 88 MB of DEX were the compile
+             * process's own for its 57 s on the HP Elite x3 (0.1.0.952), in a process Windows gives 70 MB out of sight, and
+             * written back whole as they were unmapped. One to be read alone is made writable on the host, and its pages then
+             * read-only: mprotect may make them writable, as the descriptor allows. A mapping that goes past the file's last page
+             * stays a copy kept in step with the file (region.file), as every one was before.
              */
             const int was = *mg_errno_ptr();
             p = (u8 *)mg_fd_file_map_shared(fd, offset, len, &base, &mapped);
@@ -5353,6 +5376,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 r->size = size;
                 r->view = base;
                 r->view_size = mapped;
+                r->rw_view = true;
                 region_maker(r, caller);
                 r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
                 region_mark(r, 0, size, true);
@@ -5361,8 +5385,9 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 region_link(r);
                 mg_lock_release(&g_region_lock);
                 mg_atomic_add(&g_shared_views, 1);
-                mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, a writable view of the file", addr, (unsigned)len, prot, (unsigned)flags,
-                         fd, (void *)p);
+                if (!(prot & G_PROT_WRITE)) mg_mem_protect(p, size, host_prot(prot));
+                mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d, from %llu) -> %p, the file itself", addr, (unsigned)len, prot, (unsigned)flags,
+                         fd, (unsigned long long)offset, (void *)p);
                 return p;
             }
         }
@@ -5800,13 +5825,22 @@ void *mg_g_mmap2(void *addr, size_t len, int prot, int flags, int fd, u32 pgoffs
 
 static const char *owner_name(const mg_lib *lib, bool go);
 
+/* The views whose file was cut under them (region.view_cut); and how often views were taken away for that so far, which a fault waits for by the mappings' lock (fix_fault_kind), a thread's own count of them. */
+static volatile i32 g_views_short, g_views_cuts;
+static MG_THREAD_LOCAL i32 t_cuts_seen;
+
+bool mg_mem_views_short(void) { return g_views_short > 0; }
+
 /* A region's addresses back to the host: its view, its pieces, or its reservation. */
 static void region_release(region *r)
 {
     if (r->view) {
         /* (A view shared with other mappings goes with the last of them: view_again.) */
         if (!r->view_users || mg_atomic_add(r->view_users, -1) == 0) {
-            mg_section_unmap(r->view, r->view_size);
+            if (!r->view_cut) mg_section_unmap(r->view, r->view_size);
+            else if (r->view_have) mg_section_unmap(r->view, r->view_have);
+            if (r->tail_size) mg_mem_release(r->tail, r->tail_size);
+            if (r->view_cut) mg_atomic_add(&g_views_short, -1);
             free((void *)r->view_users);
         }
     } else if (r->pieced) {
@@ -7119,6 +7153,13 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
             return true;
         }
     }
+    if (g_views_cuts != t_cuts_seen) {
+        /* A file was cut under its views since, or is being cut now (mg_mem_views_cut): they are back once the lock is let go. (Each time is another: now_accessible's three tries are for one.) */
+        mg_lock_acquire(&g_region_lock);
+        t_cuts_seen = g_views_cuts;
+        mg_lock_release(&g_region_lock);
+        t_retries = 0;
+    }
     if (!back && !exec && now_accessible(page, address, write)) {
         static volatile i32 said;
         if (mg_atomic_add(&said, 1) <= 4)
@@ -7787,6 +7828,164 @@ static bool range_has_hole(const u8 *addr, size_t size)
 }
 
 /* msync: what was written into a shared file mapping goes to the file now (the mappings' lock let go while it does). */
+#if MG_HOST_WINDOWS
+/*
+ * A file cut, or made longer again, with views of the app's of it. Linux does it under them: what of a view is past the end ends whoever touches it until the file is long enough again, and the rest is
+ * the file's as before. Windows refuses to cut a file that a view shows. So they are taken away, their addresses reserved the while, the file is cut and each is put back where it was, as much of it
+ * as the file has, its pages with the access they had. All of it under the mappings' lock: a thread that touches a view meanwhile faults, waits for the lock and does it again (fix_fault_kind).
+ * (A copy-on-write view of the file has pages of its own that would go with it: then nothing is done, and mg_file_truncate has its own way.)
+ */
+#define AS_IT_IS (~(u64)0)     /* (a size: the views put back as long as the file is now, which is not cut) */
+typedef struct view_away {
+    region *r;                 /* the first of the mappings that have it */
+    u8 *prots;                 /* a byte a page: the access it has */
+    size_t have;
+    bool held;                 /* its addresses are reserved */
+} view_away;
+
+bool mg_mem_views_cut(mg_file *f, u64 size, bool *cut, int *err)
+{
+    view_away *views = NULL;
+    region *r;
+    u64 id[2];
+    int n = 0, room = 0, i;
+    bool mapped = false, ok = true, to_write = false;
+    void *none;
+    size_t none_size, k;
+    *cut = false;
+    if (!mg_file_id(f, id)) return false;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r && ok; r = r->next) {
+        if (!r->view || r->shm_view || !r->path || r->file_id[0] != id[0] || r->file_id[1] != id[1]) continue;
+        for (i = 0; r->view_users && i < n && views[i].r->view != r->view; i++) { }
+        if (r->view_users && i < n) continue;          /* (one that several mappings share: view_again) */
+        if (n == room) {
+            room = room ? 2 * room : 16;
+            views = (view_away *)mg_realloc(views, sizeof(*views) * (size_t)room);
+        }
+        memset(&views[n], 0, sizeof(*views));
+        views[n++].r = r;
+        to_write = to_write || r->rw_view;
+        if (r->cow || r->oat) ok = false;
+    }
+    ok = ok && n && mg_file_map_shared_at(f, 0, 0, NULL, 0, to_write, &none, &none_size);
+    if (!ok) {
+        mg_lock_release(&g_region_lock);
+        free(views);
+        return false;
+    }
+    for (i = 0; i < n; i++) {
+        const region *const v = views[i].r;
+        const size_t pages = (v->view_size + MG_PAGE - 1) / MG_PAGE;
+        views[i].have = v->view_cut ? v->view_have : v->view_size;
+        views[i].prots = (u8 *)mg_alloc(pages + 1);
+        for (k = 0; k < pages; k++) {
+            bool committed = false;
+            int prot = MG_PROT_RW;
+            /* (What was past the end has the access the mapping was made with.) */
+            if (k * MG_PAGE >= views[i].have || !mg_mem_page_state((u8 *)v->view + k * MG_PAGE, &committed, &prot) || !committed) prot = host_prot(v->path_prot);
+            views[i].prots[k] = (u8)prot;
+        }
+    }
+    mg_atomic_add(&g_views_cuts, 1);
+    mg_mem_hold_places(true);
+    for (i = 0; i < n; i++) {
+        const region *const v = views[i].r;
+        if (v->tail_size) mg_mem_release(v->tail, v->tail_size);
+        if (views[i].have) mg_section_unmap(v->view, views[i].have);
+        views[i].held = mg_mem_reserve_at(v->view, v->view_size) == v->view;
+    }
+    *cut = size == AS_IT_IS || mg_file_truncate_unseen(f, size, &mapped, err);
+    if (!*cut || size == AS_IT_IS) {
+        mg_stat st;
+        size = mg_file_stat(f, &st) ? st.size : 0;
+    }
+    for (i = 0; i < n; i++) {
+        region *const v = views[i].r;
+        const u64 from = v->path_offset - (u64)(v->base - (u8 *)v->view);
+        const size_t want = v->view_size, there = size > from ? size - from < want ? (size_t)(size - from) : want : 0, pages = (there + MG_PAGE - 1) / MG_PAGE;
+        const bool was = v->view_cut;
+        void *view = v->view, *tail = views[i].held ? view : NULL;
+        size_t tail_size = tail ? want : 0, run;
+        const bool made = there && tail && mg_file_map_shared_at(f, from, there, view, want, v->rw_view, &tail, &tail_size);
+        for (k = 0; made && k < pages; k = run) {
+            for (run = k + 1; run < pages && views[i].prots[run] == views[i].prots[k]; run++) { }
+            if (views[i].prots[k] != (v->rw_view ? MG_PROT_RW : MG_PROT_R)) mg_mem_protect((u8 *)view + k * MG_PAGE, (run - k) * MG_PAGE, views[i].prots[k]);
+        }
+        for (r = v->view_users ? g_regions : v; r; r = v->view_users ? r->next : NULL) {
+            if (r->view != view) continue;
+            r->view_cut = !made || MG_ALIGN_UP(there, (size_t)MG_PAGE) < MG_ALIGN_UP(want, (size_t)MG_PAGE);
+            r->view_have = made ? there : 0;
+            r->tail = tail;
+            r->tail_size = tail_size;
+        }
+        mg_atomic_add(&g_views_short, (v->view_cut ? 1 : 0) - (was ? 1 : 0));
+    }
+    mg_mem_hold_places(false);
+    mg_lock_release(&g_region_lock);
+    for (i = 0; i < n; i++) free(views[i].prots);
+    free(views);
+    mg_trace("a file with %d views of it %s to %llu bytes", n, *cut ? "cut or grown" : "NOT cut or grown", (unsigned long long)size);
+    return *cut || !mapped;
+}
+
+void mg_mem_views_grown(mg_file *f)
+{
+    const region *r;
+    mg_stat st;
+    u64 id[2];
+    bool more = false, cut;
+    int err;
+    if (!mg_file_id(f, id) || !mg_file_stat(f, &st)) return;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r && !more; r = r->next)
+        if (r->view_cut && r->file_id[0] == id[0] && r->file_id[1] == id[1]) {
+            const u64 from = r->path_offset - (u64)(r->base - (u8 *)r->view), there = st.size > from ? st.size - from : 0;
+            more = MG_ALIGN_UP(there < r->view_size ? there : (u64)r->view_size, (u64)MG_PAGE) > MG_ALIGN_UP((u64)r->view_have, (u64)MG_PAGE);
+        }
+    mg_lock_release(&g_region_lock);
+    /* (Not cut to that length: another thread may have written past it by now.) */
+    if (more) mg_mem_views_cut(f, AS_IT_IS, &cut, &err);
+}
+#endif
+
+bool mg_mem_views_to_write(u32 ino)
+{
+    const region *r;
+    if (!g_shared_views) return false;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r && !(r->rw_view && r->path_ino == ino); r = r->next) { }
+    mg_lock_release(&g_region_lock);
+    return r != NULL;
+}
+
+/*
+ * What an app wrote into views of files, into the copies there are of the same bytes (a mapping past its file's end is one, for all its length): at msync, as a copy's write-back does. A copy's
+ * other bytes come by descriptors (mg_mem_file_written).
+ */
+static void views_to_copies(const u8 *p, size_t len)
+{
+    const region *r;
+    int i;
+    if (!g_file_copies || !g_shared_views) return;
+    mg_lock_acquire(&g_region_lock);
+    for (r = g_regions; r; r = r->next) {
+        const u8 *lo = r->base > p ? r->base : p, *hi = r->base + r->size < p + len ? r->base + r->size : p + len;
+        u64 at;
+        if (lo >= hi || !r->view || r->shm_view || r->cow || r->oat || !r->path_shared || !(r->path_prot & G_PROT_WRITE)) continue;
+        at = r->path_offset + (u64)(lo - r->base);
+        for (i = 0; i < g_nwith_file; i++) {
+            region *const c = (u32)g_with_file_key[i] == r->path_ino ? g_with_file[i] : NULL;
+            u64 a, b;
+            if (!c) continue;
+            a = at > c->file_offset ? at : c->file_offset;
+            b = at + (u64)(hi - lo) < c->file_offset + c->file_bytes ? at + (u64)(hi - lo) : c->file_offset + c->file_bytes;
+            if (a < b) copy_into(c, c->base + (size_t)(a - c->file_offset), lo + (size_t)(a - at), (size_t)(b - a));
+        }
+    }
+    mg_lock_release(&g_region_lock);
+}
+
 static int g_msync(void *addr, size_t len, int flags)
 {
     const size_t size = MG_ALIGN_UP(len, MG_PAGE);
@@ -7796,6 +7995,7 @@ static int g_msync(void *addr, size_t len, int flags)
     }
     write_back_range(addr, len);
     mg_view_write_out(addr, len);
+    views_to_copies((const u8 *)addr, size);
     if (range_has_hole((const u8 *)addr, size)) {
         mg_set_errno(GE_NOMEM);
         return -1;

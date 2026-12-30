@@ -2014,6 +2014,8 @@ static void test_shared_mapping(void)
 /*
  * A file made shorter while it is mapped shared and writable stays so as its mapping is written back: Linux writes a mapping
  * back no further than the file's end (a page past it is a SIGBUS), and the layer's copy would have made the file whole again.
+ * (Of a mapping that is a copy, as one that goes past its file's end is, or each with the flag mmap-shared-copies. One that is
+ * the file itself: mg_tests.c, test_mmap_one_file.)
  */
 static void test_shared_mapping_shortened(void)
 {
@@ -2030,7 +2032,9 @@ static void test_shared_mapping_shortened(void)
     if (!map || !unmap || !trunc || !pread_) return;
     fd = C.open(path, T_RDWR | T_CREAT | T_TRUNC, 0600);
     CHECK(fd >= 0 && C.write(fd, zeros, sizeof(zeros)) == (i32)sizeof(zeros));
+    mg_mmap_set_shared_views_any(-1);
     p = (char *)map(NULL, sizeof(zeros), 3 /* PROT_READ | PROT_WRITE */, 1 /* MAP_SHARED */, fd, 0);
+    mg_mmap_set_shared_views_any(0);
     CHECK(p && p != (char *)-1);
     if (!p || p == (char *)-1) {
         C.close(fd);

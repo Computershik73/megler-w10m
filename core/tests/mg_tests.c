@@ -7491,7 +7491,7 @@ static void test_mmap_read_only(void)
  * file -- is a view of the file (bionic/mg_libc_mem.c; the tests' mg_mmap_set_shared_views_any for any code): none of it a
  * copy among the app's mappings (mg_mmap_usage) or, where the host says it, the process's own memory; what is written into
  * it is in the file at once, read through the descriptor and after the descriptor is closed; what is written through the
- * descriptor is in it; mprotect read-only and back; unmapped like any other. Any code's otherwise is a copy, as before.
+ * descriptor is in it; mprotect read-only and back; unmapped like any other. With the flag mmap-shared-copies, a copy.
  */
 static bool file_has(const char *path, u64 at, const char *text);
 
@@ -7582,11 +7582,13 @@ static void test_mmap_shared_view(const char *scratch)
         CHECK(f && mg_file_pread(f, &last, 1, 3 * CHUNK - 1, &err) == 1 && last == 0x5C);
         if (f) mg_file_close(f);
     }
-    /* Any code's, without the switch: a copy, as before (the tests' code is no runtime library). */
+    /* A copy, where it is to be one (the flag mmap-shared-copies). */
     fd = mg_fd_open_host(path, MG_O_READ | MG_O_WRITE);
     CHECK(fd >= 0);
     if (fd >= 0) {
+        mg_mmap_set_shared_views_any(-1);
         p = (u8 *)mmap_(NULL, CHUNK, READ | WRITE, SHARED, fd, 0);
+        mg_mmap_set_shared_views_any(0);
         CHECK(p && p != (u8 *)(mg_addr)-1 && mg_mmap_shared_views() == views + 2);
         if (p && p != (u8 *)(mg_addr)-1) {
             mg_mmap_usage(NULL, &files1);
@@ -7652,6 +7654,157 @@ static void test_mmap_spoken_through(const char *scratch)
     if (b >= 0) close_(b);
     CHECK(file_has(path, 100, "view") && file_has(path, 2 * PAGE + 5, "!"));
     free(path);
+}
+
+/*
+ * Shared mappings of a file opened for reading and writing are the file, whoever makes them (bionic/mg_libc_mem.c, shared_view_wanted): a block of it mapped to be read and again to be written, by one
+ * descriptor and by two, as OneNote's cache maps each (issue #48). What one is written with is in the others at once, and in the file; and so it stays through what Linux does to a file that is mapped
+ * and Windows refuses: cut shorter and made longer again, emptied by O_TRUNC, renamed over, removed. A mapping that goes past the file's end is a copy, which msync brings up.
+ */
+static volatile i32 g_one_file_stop;
+static volatile u32 g_one_file_sum;
+
+static MG_HOSTCB void one_file_reader(void *arg)
+{
+    const volatile u8 *p = (const volatile u8 *)arg;
+    u32 sum = 0;
+    while (!g_one_file_stop) sum += p[5];
+    g_one_file_sum = sum;
+}
+
+static void test_mmap_one_file(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    enum { R_ = 1, RW = 3, SHARED = 1, PAGE = 4096, BIG = 0x10000 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    int (*munmap_)(void *, size_t) = (int (*)(void *, size_t))mg_bionic_find("munmap");
+    int (*mprotect_)(void *, size_t, int) = (int (*)(void *, size_t, int))mg_bionic_find("mprotect");
+    int (*msync_)(void *, size_t, int) = (int (*)(void *, size_t, int))mg_bionic_find("msync");
+    int (*open_)(const char *, int, int) = (int (*)(const char *, int, int))mg_bionic_find("open");
+    int (*close_)(int) = (int (*)(int))mg_bionic_find("close");
+    int (*ftruncate_)(int, goff) = (int (*)(int, goff))mg_bionic_find("ftruncate");
+    int (*rename_)(const char *, const char *) = (int (*)(const char *, const char *))mg_bionic_find("rename");
+    int (*unlink_)(const char *) = (int (*)(const char *))mg_bionic_find("unlink");
+    gssize (*pread_)(int, void *, size_t, goff) = (gssize (*)(int, void *, size_t, goff))mg_bionic_find("pread");
+    gssize (*pwrite_)(int, const void *, size_t, goff) = (gssize (*)(int, const void *, size_t, goff))mg_bionic_find("pwrite");
+    static const char k_name[] = "/one-file/block.bin", k_new[] = "/one-file/block.new";
+    volatile u8 *r, *w, *all, *c, *more;
+    char back[4];
+    mg_thread *t;
+    int a, b, d;
+#define THERE(p) ((p) && (p) != (volatile u8 *)(mg_addr)-1)
+#define AT(fd, at) (pread_(fd, back, 1, at) == 1 ? back[0] : 0)
+    say("mmap: every shared mapping of a file opened for writing is the file: one's writes are in the others, and the file is cut, grown and removed under them");
+    mg_fs_mount("/one-file", scratch);
+    a = open_(k_name, 02 | 0100 | 01000, 0600);                                       /* O_RDWR | O_CREAT | O_TRUNC */
+    CHECK(a >= 0 && ftruncate_(a, 3 * BIG) == 0);
+    b = open_(k_name, 02, 0);
+    r = (volatile u8 *)mmap_(NULL, PAGE, R_, SHARED, a, BIG + PAGE);
+    w = (volatile u8 *)mmap_(NULL, PAGE, RW, SHARED, a, BIG + PAGE);
+    all = (volatile u8 *)mmap_(NULL, 3 * BIG, RW, SHARED, b, 0);
+    CHECK(b >= 0 && THERE(r) && THERE(w) && THERE(all));
+    if (a < 0 || b < 0 || !THERE(r) || !THERE(w) || !THERE(all)) return;
+#if !defined(__QNXNTO__)
+    w[5] = 'x';
+    CHECK(r[5] == 'x' && all[BIG + PAGE + 5] == 'x' && AT(b, BIG + PAGE + 5) == 'x');
+    all[BIG + PAGE + 6] = 'y';
+    CHECK(r[6] == 'y' && w[6] == 'y');
+    CHECK(pwrite_(b, "fd", 2, BIG + PAGE + 9) == 2 && r[9] == 'f' && w[10] == 'd' && all[BIG + PAGE + 10] == 'd');
+    /* One to be read made writable, as the descriptor allows, and back. */
+    CHECK(mprotect_((void *)r, PAGE, RW) == 0);
+    r[7] = 'z';
+    CHECK(mprotect_((void *)r, PAGE, R_) == 0 && w[7] == 'z');
+    /* Past the file's end: a copy, told by msync. */
+    c = (volatile u8 *)mmap_(NULL, 4 * BIG, R_, SHARED, a, 0);
+    CHECK(THERE(c));
+    if (THERE(c)) {
+        w[20] = 'm';
+        CHECK(msync_((void *)w, PAGE, 4) == 0 && c[BIG + PAGE + 20] == 'm' && c[BIG + PAGE + 5] == 'x');
+        CHECK(pwrite_(a, "n", 1, 40) == 1 && c[40] == 'n' && all[40] == 'n');
+        CHECK(munmap_((void *)c, 4 * BIG) == 0);
+    }
+    /* Longer, with its mappings there, a page of one no longer to be written. */
+    CHECK(mprotect_((void *)(all + 2 * PAGE), PAGE, R_) == 0);
+    CHECK(ftruncate_(a, 5 * BIG) == 0);
+    more = (volatile u8 *)mmap_(NULL, 5 * BIG, RW, SHARED, a, 0);
+    CHECK(THERE(more) && more[BIG + PAGE + 5] == 'x');
+    if (THERE(more)) {
+        more[4 * BIG + 1] = 'g';
+        w[8] = 'h';
+        CHECK(AT(b, 4 * BIG + 1) == 'g' && more[BIG + PAGE + 8] == 'h');
+        /* Shorter, under four mappings, while a thread reads one of them: what is left is the file's still, for each. */
+        g_one_file_stop = 0;
+        t = mg_thread_start(one_file_reader, (void *)w, 256 * 1024, "reader");
+        for (d = 0; d < 20; d++) CHECK(ftruncate_(b, 2 * BIG + 100 - d) == 0 && ftruncate_(b, 2 * BIG + 100) == 0);
+        g_one_file_stop = 1;
+        if (t) mg_thread_join(t);
+        CHECK(r[5] == 'x' && w[8] == 'h' && more[40] == 'n' && all[BIG + PAGE + 20] == 'm');
+        w[11] = 's';
+        more[2 * BIG + 3] = 'e';
+        CHECK(r[11] == 's' && all[BIG + PAGE + 11] == 's' && AT(a, BIG + PAGE + 11) == 's' && AT(b, 2 * BIG + 3) == 'e');
+        {
+            /* (Its pages have the access they had, where the host says it.) */
+            bool committed = false;
+            int prot = -1;
+            if (mg_mem_page_state((void *)(all + 2 * PAGE), &committed, &prot)) CHECK(prot == MG_PROT_R);
+            if (mg_mem_page_state((void *)(all + PAGE), &committed, &prot)) CHECK(prot == MG_PROT_RW);
+        }
+        /* And longer again: what was cut off is zero, and each mapping has all it was made with. */
+        CHECK(ftruncate_(a, 5 * BIG) == 0 && more[4 * BIG + 1] == 0 && all[3 * BIG - 1] == 0);
+        more[4 * BIG + 2] = 'l';
+        all[3 * BIG - 1] = 'k';
+        CHECK(AT(a, 4 * BIG + 2) == 'l' && more[3 * BIG - 1] == 'k' && mprotect_((void *)(all + 2 * PAGE), PAGE, RW) == 0);
+        /* Emptied, by one opened anew for writing alone, and filled again: the classic way to clear it. */
+        d = open_(k_name, 01 | 01000, 0);
+        CHECK(d >= 0 && ftruncate_(d, 5 * BIG) == 0 && more[BIG + PAGE + 5] == 0 && w[5] == 0 && r[8] == 0);
+        w[12] = 't';
+        CHECK(more[BIG + PAGE + 12] == 't' && AT(a, BIG + PAGE + 12) == 't');
+        if (d >= 0) close_(d);
+        /* And written anew, in pieces, from its beginning. */
+        d = open_(k_name, 01 | 01000, 0);
+        {
+            static u8 piece[3 * PAGE / 2];
+            int k;
+            memset(piece, 'p', sizeof(piece));
+            CHECK(d >= 0);
+            for (k = 0; k < 40; k++) CHECK(pwrite_(d, piece, sizeof(piece), (goff)k * (goff)sizeof(piece)) == (gssize)sizeof(piece));
+        }
+        CHECK(w[12] == 'p' && r[PAGE - 1] == 'p' && all[3 * BIG - 1] == 'p' && more[40 * (3 * PAGE / 2) - 1] == 'p');
+        if (d >= 0) close_(d);
+        CHECK(ftruncate_(a, 5 * BIG) == 0 && more[40 * (3 * PAGE / 2)] == 0 && more[5 * BIG - 1] == 0);
+        CHECK(munmap_((void *)more, 5 * BIG) == 0);
+    }
+#endif
+    /* Another file in its name's place: its mappings keep the old, and one made now has the new. */
+    d = open_(k_new, 02 | 0100 | 01000, 0600);
+    CHECK(d >= 0 && pwrite_(d, "new", 3, 0) == 3);
+    if (d >= 0) close_(d);
+    all[50] = 'o';
+    CHECK(rename_(k_new, k_name) == 0 && all[50] == 'o' && all[0] != 'n');
+    d = open_(k_name, 02, 0);
+    c = (volatile u8 *)mmap_(NULL, 3, RW, SHARED, d, 0);
+    CHECK(THERE(c) && c[0] == 'n' && c[2] == 'w');
+    /* And removed. */
+    CHECK(unlink_(k_name) == 0 && open_(k_name, 0, 0) == -1);
+    if (THERE(c)) {
+        c[1] = 'E';
+        CHECK(AT(d, 1) == 'E' && munmap_((void *)c, 3) == 0);
+    }
+    if (d >= 0) close_(d);
+    CHECK(munmap_((void *)r, PAGE) == 0 && munmap_((void *)w, PAGE) == 0 && munmap_((void *)all, 3 * BIG) == 0);
+    close_(a);
+    close_(b);
+    CHECK(!mg_mem_views_short() && !mg_mem_file_copies());
+#undef THERE
+#undef AT
+}
+
+/* The tests of what copies do (the flag mmap-shared-copies, and mappings that go past their file's end), with every such mapping one. */
+static void with_copies(void (*test)(const char *), const char *scratch)
+{
+    mg_mmap_set_shared_views_any(-1);
+    test(scratch);
+    mg_mmap_set_shared_views_any(0);
 }
 
 static void test_time_monotonic_and_clocks(void)
@@ -25131,6 +25284,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_read_only", test_mmap_read_only());
     GROUP("export_near", test_export_near());
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
+    GROUP("mmap_one_file", test_mmap_one_file(scratch));
     GROUP("mmap_spoken_through", test_mmap_spoken_through(scratch));
     GROUP("time_clocks", test_time_monotonic_and_clocks());
     GROUP("mmap_none_shm", test_mmap_none_shm());
@@ -25144,10 +25298,11 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));
-    GROUP("mmap_write_back_unlocked", test_mmap_write_back_unlocked(scratch));
-    GROUP("mmap_write_back_sums", test_mmap_write_back_sums(scratch));
-    GROUP("mmap_write_back_moment", test_mmap_write_back_moment(scratch));
-    GROUP("mmap_lock_order", test_mmap_lock_order(scratch));
+    GROUP("mmap_file_written_copies", with_copies(test_mmap_file_written, scratch));
+    GROUP("mmap_write_back_unlocked", with_copies(test_mmap_write_back_unlocked, scratch));
+    GROUP("mmap_write_back_sums", with_copies(test_mmap_write_back_sums, scratch));
+    GROUP("mmap_write_back_moment", with_copies(test_mmap_write_back_moment, scratch));
+    GROUP("mmap_lock_order", with_copies(test_mmap_lock_order, scratch));
     GROUP("libc_gaps", test_libc_gaps(scratch));
     GROUP("libm_rounding", test_libm_rounding());
 #if defined(__arm__) && !defined(__APPLE__) && !MG_HOST_WINDOWS

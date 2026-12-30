@@ -5855,6 +5855,75 @@ void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_
     return (u8 *)v + delta;
 }
 
+/* A file's section to be written or read through, by its handle or, where that was opened to be written alone, by one of its own. */
+static HANDLE shared_section(mg_file *f, bool writable)
+{
+    HANDLE h = f->h, m = NULL;
+    wchar_t *w = NULL;
+    int k;
+    for (k = 0; k < 2 && !m; k++) {
+        if (k) {
+            DWORD n;
+            w = (wchar_t *)mg_alloc(32768 * sizeof(wchar_t));
+            n = GetFinalPathNameByHandleW(f->h, w, 32768, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            h = n && n < 32768 ? CreateFile2(w, GENERIC_READ | (writable ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, NULL)
+                               : INVALID_HANDLE_VALUE;
+            free(w);
+            if (h == INVALID_HANDLE_VALUE) return NULL;
+        }
+#if MG_UWP
+        m = CreateFileMappingFromApp(h, NULL, writable ? PAGE_READWRITE : PAGE_READONLY, 0, NULL);
+#else
+        m = CreateFileMappingW(h, NULL, writable ? PAGE_READWRITE : PAGE_READONLY, 0, 0, NULL);
+#endif
+        if (k) CloseHandle(h);
+    }
+    return m;
+}
+
+/* (As mg_section_map_over: the reservation given back and the view and the rest of it made at once in its place, the host's own allocations waiting meanwhile.) */
+bool mg_file_map_shared_at(mg_file *f, u64 offset, size_t size, void *at, size_t whole, bool writable, void **tail, size_t *tail_size)
+{
+    const size_t room = (size + 0xFFFF) & ~(size_t)0xFFFF;
+    PVOID base = at;
+    SIZE_T view_size = size;
+    LARGE_INTEGER off;
+    HANDLE m;
+    bool made;
+    int how;
+    m = f && nt_map_view() ? shared_section(f, writable) : NULL;
+    if (!at) {
+        /* (An empty file has no section, and will once it is longer.) */
+        LARGE_INTEGER bytes;
+        if (m) CloseHandle(m);
+        return m != NULL || (f && nt_map_view() && GetFileSizeEx(f->h, &bytes) && !bytes.QuadPart);
+    }
+    *tail = at;
+    *tail_size = whole;
+    if (!m) return false;
+    if (!size || size > whole || ((mg_addr)at & 0xFFFF) || (offset & 0xFFFF)) {
+        CloseHandle(m);
+        return false;
+    }
+    off.QuadPart = (LONGLONG)offset;
+    how = places_take(true);
+    VirtualFree(at, 0, MEM_RELEASE);
+    made = g_nt_map_view(m, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 1, 0, writable ? PAGE_READWRITE : PAGE_READONLY) >= 0;
+    if (made && base != at) {
+        UnmapViewOfFile(base);
+        made = false;
+    }
+    if (!made) *tail = valloc(at, whole, MEM_RESERVE, PAGE_READWRITE);
+    else *tail = room < whole ? valloc((u8 *)at + room, whole - room, MEM_RESERVE, PAGE_READWRITE) : NULL;
+    *tail_size = !*tail ? 0 : made ? whole - room : whole;
+    places_give(true, how);
+    CloseHandle(m);                    /* the view keeps the mapping */
+    if (!made) return false;
+    view_hold_dup(at, f->h);
+    views_count(size, 1);
+    return true;
+}
+
 /*
  * (Windows 10 Mobile has no placeholders, and a view goes only where nothing is reserved: the place is found by reserving the
  * whole range -- at the top of what is free where views go there, view_high -- given back, and the two views made at it at
@@ -6602,17 +6671,28 @@ static bool mapped_cut(mg_file *f, u64 size)
     return ok;
 }
 
-bool mg_file_truncate(mg_file *f, u64 size, int *err)
+static bool file_truncate(mg_file *f, u64 size, bool *mapped, int *err)
 {
     LARGE_INTEGER saved, at;
     BOOL ok;
     if (!tell(f, &saved)) { SET_ERR(); return false; }
     at.QuadPart = (LONGLONG)size;
     ok = SetFilePointerEx(f->h, at, NULL, FILE_BEGIN) && SetEndOfFile(f->h);
-    if (!ok && GetLastError() == ERROR_USER_MAPPED_FILE) ok = mapped_cut(f, size);
+    if (!ok && GetLastError() == ERROR_USER_MAPPED_FILE) {
+        if (mapped) *mapped = true;
+        else ok = mapped_cut(f, size);
+    }
     if (!ok) SET_ERR();
     SetFilePointerEx(f->h, saved, NULL, FILE_BEGIN);
     return ok != 0;
+}
+
+bool mg_file_truncate(mg_file *f, u64 size, int *err) { return file_truncate(f, size, NULL, err); }
+
+bool mg_file_truncate_unseen(mg_file *f, u64 size, bool *mapped, int *err)
+{
+    *mapped = false;
+    return file_truncate(f, size, mapped, err);
 }
 
 bool mg_raw_file_sync(mg_file *f) { return FlushFileBuffers(f->h) != 0; }
