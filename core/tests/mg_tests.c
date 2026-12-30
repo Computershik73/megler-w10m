@@ -7067,6 +7067,8 @@ static void test_mmap_cow_shared(const char *scratch)
     f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
     CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
     if (f) mg_file_close(f);
+    /* (Written a while ago, as an app's APK was: where a private view keeps its file's bytes, one of a file just written is not given again.) */
+    if (MG_COW_VIEWS_KEEP) CHECK(mg_path_set_times(path, MG_TIME_KEEP, (i64)mg_time_realtime_ns() - 60000000000ll, &err));
     /* (Opened by its path as the app's code opens its APK: a mapping knows its file by it.) */
     mg_fs_mount("/data/app/megler.cowshared.test-1", dir);
     if (open_) fd = open_("/data/app/megler.cowshared.test-1/base.apk", 0, 0);
@@ -7223,7 +7225,8 @@ static void test_mmap_other_file(const char *scratch)
                 again = fd >= 0 ? (u8 *)mmap_(NULL, LEN, READ, kind ? PRIVATE : SHARED, fd, 0) : NULL;
                 if (fd >= 0) close_(fd);
                 CHECK(MAPPED(again) && OF_FILE(again, FILES));
-                CHECK(again == at[FILES - 1]);
+                /* (Written a moment ago: where a private view keeps its file's bytes, one of its own.) */
+                if (!MG_COW_VIEWS_KEEP || !kind) CHECK(again == at[FILES - 1]);
             }
             say("  %s, %s: %d of %d have the file's own bytes, %d still have them after the others, %d of %d numbers are new%s", kinds[kind], how[way], right, FILES, kept, numbers,
                 FILES - 1, !way ? "" : again == at[FILES - 1] ? "; mapped again it is the one view" : "; mapped again it is ANOTHER view");

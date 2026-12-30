@@ -4081,6 +4081,16 @@ bool mg_fd_file_id(int fd, u64 id[2])
     return said;
 }
 
+/* When the file of a descriptor was last written (since the Unix epoch), 0 where that is not to be had. */
+i64 mg_fd_file_mtime(int fd)
+{
+    mg_stat st;
+    gobj *o = fd_get(fd);
+    const bool said = o && o->type == OBJ_FILE && o->file && mg_file_stat(o->file, &st);
+    if (o) fd_put(o);
+    return said ? st.mtime_ns : 0;
+}
+
 i32 mg_fd_pread(int fd, void *buf, u32 n, u64 offset)
 {
     i32 r;

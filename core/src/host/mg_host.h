@@ -300,6 +300,13 @@ MG_HOSTAPI bool mg_section_code_views(void);
 #define MG_RESERVE_GRANULE 65536u
 #endif
 #endif
+/* Whether a private view of a file keeps the bytes the file had as it was mapped, whatever is written to it later: Darwin's does.
+   Elsewhere a page of it that nobody wrote is the file's as it is. */
+#if defined(__APPLE__)
+#define MG_COW_VIEWS_KEEP 1
+#else
+#define MG_COW_VIEWS_KEEP 0
+#endif
 MG_HOSTAPI void mg_section_unmap(void *base, size_t size);
 MG_HOSTAPI void mg_section_close(mg_section *s);
 /*
