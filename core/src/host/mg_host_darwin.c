@@ -118,7 +118,8 @@ static bool code_views_run(void);
 
 static volatile i32 g_views_kb;
 
-static void views_count(size_t size, int sign) { mg_atomic_add(&g_views_kb, sign * (i32)((size + 1023) >> 10)); }
+/* (Whole pages, as they are unmapped.) */
+static void views_count(size_t size, int sign) { mg_atomic_add(&g_views_kb, sign * (i32)(MG_ALIGN_UP(size, (size_t)MG_PAGE) >> 10)); }
 
 u32 mg_views_kb(void) { return (u32)g_views_kb; }
 
