@@ -34,6 +34,7 @@ typedef struct sb_surface {
     u32 thread;                        /* whom it is current on (BlackBerry's ways alone: mg_gl_standin_set_blackberry); 0: no one */
     int km;                            /* its keyed mutex, as ANGLE's: 0 released (key 0), 1 held by this OpenGL ES, 2 by a shell */
     u32 lets;                          /* how many times this OpenGL ES has let go of that mutex */
+    bool deep;                         /* 8 bits a channel; BlackBerry's ways have a configuration of 565 too */
 } sb_surface;
 
 /* Surfaces shared as Mesa's are, without a keyed mutex (mg_gl_standin_set_mesa_sharing). */
@@ -44,6 +45,8 @@ static volatile i32 g_egl_fence_waits, g_egl_fence_timeout;
 
 /* BlackBerry 10's EGL (mg_gl_standin_set_blackberry). */
 static volatile bool g_blackberry;
+/* (Its second configuration: 565, no alpha. A context is current on surfaces of its own depth alone.) */
+#define BLACKBERRY_565 ((void *)(mg_addr)0xC05)
 #define BLACKBERRY_EGL_EXTENSIONS "EGL_KHR_image EGL_KHR_gl_texture_2D_image EGL_KHR_image_base EGL_KHR_fence_sync EGL_EXT_create_context_robustness"
 
 /* What this OpenGL ES does with a surface whose keyed mutex it does not hold: nothing, as Direct3D drops it. (Mesa's have none.) */
@@ -71,6 +74,7 @@ typedef struct sb_attr {
 
 typedef struct sb_context {
     int version;
+    bool deep;                         /* its configuration's: as a surface's */
     float clear[4];
     i32 viewport[4];
     u32 program, array_buffer, element_buffer, pack_buffer, texture;
@@ -391,11 +395,22 @@ static MG_GLAPI unsigned e_ChooseConfig(void *d, const int *attribs, void **conf
         }
     if (configs && size > 0) configs[0] = (void *)(mg_addr)0xC0F;
     if (num) *num = 1;
+    if (g_blackberry && attribs) {
+        /* (565 after it, where no more was asked for: the deeper first, as EGL sorts them.) */
+        for (i = 0; attribs[i] != 0x3038; i += 2)
+            if ((attribs[i] == 0x3020 && attribs[i + 1] > 16) || (attribs[i] == 0x3024 && attribs[i + 1] > 5) || (attribs[i] == 0x3021 && attribs[i + 1] > 0)) return 1;
+        if (configs && size > 1) configs[1] = BLACKBERRY_565;
+        if (num && (!configs || size > 1)) *num = 2;
+    }
     return 1;
 }
 static MG_GLAPI unsigned e_GetConfigAttrib(void *d, void *c, int attrib, int *value)
 {
-    (void)d; (void)c;
+    (void)d;
+    if (c == BLACKBERRY_565 && (attrib == 0x3020 || attrib == 0x3021 || attrib == 0x3022 || attrib == 0x3023 || attrib == 0x3024 || attrib == 0x3028)) {
+        *value = attrib == 0x3020 ? 16 : attrib == 0x3021 ? 0 : attrib == 0x3023 ? 6 : attrib == 0x3028 ? 2 : 5;
+        return 1;
+    }
     switch (attrib) {
     case 0x3024: case 0x3023: case 0x3022: case 0x3021: *value = 8; break;    /* red, green, blue, alpha */
     case 0x3025: *value = 24; break;                                          /* depth */
@@ -452,6 +467,7 @@ static MG_GLAPI void *e_CreateContext(void *d, void *c, void *share, const int *
     }
     x = (sb_context *)calloc(1, sizeof(*x));
     x->version = version;
+    x->deep = c != BLACKBERRY_565;
     x->pack_align = x->unpack_align = 4;
     x->group = share ? ((sb_context *)share)->group : ++S.groups;
     for (i = 0; i < (int)MG_COUNT(S.live) && S.live[i]; i++) { }
@@ -497,7 +513,8 @@ static MG_GLAPI void *e_CreatePbuffer(void *d, void *c, const int *attribs)
     sb_surface *s = (sb_surface *)calloc(1, sizeof(*s));
     int i;
     bool refuse;
-    (void)d; (void)c;
+    (void)d;
+    s->deep = c != BLACKBERRY_565;
     s->w = s->h = 1;
     for (i = 0; attribs && attribs[i] != 0x3038; i += 2) {
         if (attribs[i] == 0x3057) s->w = attribs[i + 1];
@@ -544,6 +561,10 @@ static MG_GLAPI unsigned e_MakeCurrent(void *d, void *draw, void *read, void *ct
     (void)d; (void)read;
     if (g_blackberry && ctx && (!draw || (((sb_surface *)draw)->thread && ((sb_surface *)draw)->thread != me))) {
         t_egl_error = draw ? 0x3002 : 0x3009;
+        return 0;
+    }
+    if (g_blackberry && ctx && ((sb_surface *)draw)->deep != ((sb_context *)ctx)->deep) {
+        t_egl_error = 0x3009;
         return 0;
     }
     if (t_ctx != (sb_context *)ctx) bb_given(t_ctx);

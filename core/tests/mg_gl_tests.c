@@ -1682,6 +1682,118 @@ out:
     mg_egl_set_provider(mg_gl_standin);
 }
 
+/* A window on a view as mg_java_ndk.c's are to EGL: its surface made with the first of the configurations it is given. */
+static void *t_bw_config, *t_bw_surface;
+static void bw_size(const mg_nwindow *w, int *width, int *height) { (void)w; *width = 64; *height = 48; }
+static bool bw_valid(const mg_nwindow *w) { (void)w; return true; }
+static void *bw_egl_create(mg_nwindow *w, void *const *configs, int count)
+{
+    static const int size[] = { 0x3057, 64, 0x3056, 48, 0x3038 };
+    (void)w;
+    t_bw_config = count > 0 ? configs[0] : NULL;
+    return t_bw_surface = ((void *(MG_GLAPI *)(void *, void *, const int *))mg_gl_standin("eglCreatePbufferSurface"))(NULL, t_bw_config, size);
+}
+static void *bw_egl_handle(void *surface, int *width, int *height)
+{
+    if (width) *width = 64;
+    if (height) *height = 48;
+    return surface;
+}
+static void bw_egl_destroy(void *surface) { ((unsigned (MG_GLAPI *)(void *, void *))mg_gl_standin("eglDestroySurface"))(NULL, surface); }
+static const mg_nwindow_ops k_bb_window = { bw_size, bw_valid, NULL, NULL, bw_egl_create, bw_egl_handle, NULL, bw_egl_destroy, NULL, NULL };
+
+/*
+ * An app that draws with 565 throughout, as Chrome does on a phone it takes for one of 512 MB: it goes through the configurations for that very one, and makes its context, its offscreen surface and its window's with it. The
+ * window's is 8888 whatever was asked for, and a context of BlackBerry's EGL is current on surfaces of its own depth alone: Chrome 101 on a Z10 had every eglMakeCurrent on its window refused and ended itself. All of them
+ * are of one configuration now, and so is one of 8888 with a surface of 565.
+ */
+static void test_blackberry_565(void)
+{
+    typedef unsigned (*choose_fn)(void *, const int *, void **, int, int *);
+    typedef unsigned (*attrib_fn)(void *, void *, int, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef void *(*surface_fn)(void *, void *, const int *);
+    typedef void *(*window_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*query_fn)(void *, void *, int, int *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    static const int want[] = { 0x3020, 16, 0x3022, 5, 0x3023, 6, 0x3024, 5, 0x3033, 4, 0x3040, 4, 0x3038 }, es2[] = { 0x3098, 2, 0x3038 }, one[] = { 0x3057, 1, 0x3056, 1, 0x3038 };
+    static mg_nwindow window;
+    choose_fn choose;
+    attrib_fn attrib;
+    create_fn create;
+    surface_fn pbuffer;
+    window_fn on_window;
+    make_fn make;
+    query_fn query;
+    destroy_fn destroy, destroy_surface;
+    void *d, *configs[8] = { NULL }, *thin = NULL, *deep = NULL, *ctx = NULL, *ctx8 = NULL, *off = NULL, *off8 = NULL, *win = NULL;
+    int n = 0, i, id = 0, made[6] = { 0 };
+    mg_gl_standin_stats before, after;
+    say("BlackBerry 10's EGL: an app that draws with 565 throughout has a window all the same");
+    mg_gl_standin_set_blackberry(true);
+    mg_egl_set_provider(mg_gl_standin);
+    choose = (choose_fn)mg_egl_resolve("eglChooseConfig");
+    attrib = (attrib_fn)mg_egl_resolve("eglGetConfigAttrib");
+    create = (create_fn)mg_egl_resolve("eglCreateContext");
+    pbuffer = (surface_fn)mg_egl_resolve("eglCreatePbufferSurface");
+    on_window = (window_fn)mg_egl_resolve("eglCreateWindowSurface");
+    make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    query = (query_fn)mg_egl_resolve("eglQueryContext");
+    destroy = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    destroy_surface = (destroy_fn)mg_egl_resolve("eglDestroySurface");
+    CHECK(choose && attrib && create && pbuffer && on_window && make && query && destroy && destroy_surface);
+    if (!choose || !attrib || !create || !pbuffer || !on_window || !make || !query || !destroy || !destroy_surface) goto out;
+    d = ((void *(*)(void *))mg_egl_resolve("eglGetDisplay"))(NULL);
+    ((unsigned (*)(void *, int *, int *))mg_egl_resolve("eglInitialize"))(d, NULL, NULL);
+    mg_gl_standin_stats_get(&before);
+    CHECK(choose(d, want, configs, 8, &n) && n == 2);
+    for (i = 0; i < n; i++) {
+        int r = 0, a = 0;
+        attrib(d, configs[i], 0x3024, &r);
+        attrib(d, configs[i], 0x3021, &a);
+        if (r == 5 && !a) thin = configs[i];
+        if (r == 8) deep = configs[i];
+    }
+    CHECK(thin && deep);
+    if (!thin || !deep) goto out;
+    memset(&window, 0, sizeof(window));
+    window.width = 64;
+    window.height = 48;
+    window.refs = 1;
+    window.ops = &k_bb_window;
+    ctx = create(d, thin, NULL, es2);
+    ctx8 = create(d, deep, NULL, es2);
+    off = pbuffer(d, thin, one);
+    off8 = pbuffer(d, deep, one);
+    win = on_window(d, thin, &window, NULL);
+    CHECK(ctx && ctx8 && off && off8 && win && t_bw_config == deep);
+    if (ctx && ctx8 && off && off8 && win) {
+        made[0] = (int)make(d, off, off, ctx);
+        made[1] = (int)make(d, win, win, ctx);
+        made[2] = (int)make(d, NULL, NULL, ctx);
+        made[3] = (int)make(d, off8, off8, ctx);
+        made[4] = (int)make(d, off, off, ctx8);
+        made[5] = (int)make(d, win, win, ctx8);
+        for (i = 0; i < 6; i++) CHECK(made[i]);
+        /* (The app is told of the configuration it asked for.) */
+        CHECK(query(d, ctx, 0x3028, &id) && id == 2);
+    }
+    make(d, NULL, NULL, NULL);
+    if (win) destroy_surface(d, win);
+    if (off) destroy_surface(d, off);
+    if (off8) destroy_surface(d, off8);
+    if (ctx) destroy(d, ctx);
+    if (ctx8) destroy(d, ctx8);
+    mg_gl_standin_stats_get(&after);
+    CHECK(after.surfaces_alive == before.surfaces_alive && after.contexts_alive == before.contexts_alive);
+    say("  a context of 565 current on its own offscreen surface: %s, on its window: %s, on none: %s, on one of 8888: %s; one of 8888 on a surface of 565: %s, on the window: %s; surfaces left %d", made[0] ? "yes" : "NO",
+        made[1] ? "yes" : "NO", made[2] ? "yes" : "NO", made[3] ? "yes" : "NO", made[4] ? "yes" : "NO", made[5] ? "yes" : "NO", (int)(after.surfaces_alive - before.surfaces_alive));
+out:
+    mg_gl_standin_set_blackberry(false);
+    mg_egl_set_provider(mg_gl_standin);
+}
+
 /*
  * A fence of BlackBerry's own waited for on one thread while the thread that made it has not given its commands yet, and
  * needs the display's turn for the next call it makes (mg_egl.c, host_fence_wait): Chromium's GPU thread and the thread a
@@ -4630,6 +4742,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_compressed_images();
     test_texture_images_kept();
     test_blackberry();
+    test_blackberry_565();
     test_blackberry_fence();
     test_texture_formats();
     test_astc_textures();
