@@ -2980,7 +2980,18 @@ typedef struct megler_run_config {
      * tries again. NULL: megler_version(), which is one for all.
      */
     const char *package_version;
+    /*
+     * How the app ended when it last ran (MEGLER_ENDED_*). One that the system ended out of the user's sight, for the memory, comes back on the page it was on, with its state, as an Android app does
+     * whose process Android ended (megler.KeptTask); one that ended its own process there too, which the core knows itself. Any other begins at its first page. 0, from a shell that cannot say: nothing is kept.
+     */
+    int ended_unseen;
 } megler_run_config;
+/* megler_run_config.ended_unseen: the shell cannot say; the app itself, a fault or a restart of the phone ended it, or it has not run yet (Windows: ApplicationExecutionState.NotRunning); the system did,
+   while the user did not see it (Terminated); the user did (ClosedByUser). */
+#define MEGLER_ENDED_NOT_SAID 0
+#define MEGLER_ENDED_OTHERWISE 1
+#define MEGLER_ENDED_UNSEEN 2
+#define MEGLER_ENDED_BY_USER 3
 
 /*
  * Starts the app on threads of its own and returns. False, with the reason in

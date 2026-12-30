@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The test app of an app that the system ends out of the user's sight and that comes back on the page it was on, as Android
+     brings one back (megler.KeptTask; tools/build-test-app.sh). Run several times over one data folder
+     (core/tests/mg_java_tests.c, run_kept): Splash, which keeps no history, opens First, and First opens Second for a result;
+     the window is hidden, and the process ends there, without a word to the app. Started again, it is on Second, made from the
+     state it saved, First not made until Second finishes, which then has its own state and Second's result. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.kept" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="29" />
+    <application android:name=".App" android:label="@string/app_name">
+        <activity android:name=".Splash" android:noHistory="true" android:label="@string/app_name" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".First" android:exported="false" />
+        <activity android:name=".Second" android:exported="false" />
+        <!-- Another app asks for it (the run "asked"). -->
+        <activity android:name=".Third" android:exported="true" />
+        <!-- What is under it is seen (the runs "over" and "seen"). -->
+        <activity android:name=".Over" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />
+    </application>
+</manifest>

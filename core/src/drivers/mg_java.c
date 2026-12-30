@@ -2484,6 +2484,14 @@ N(Native_requestedActivity)
 /* restartAsked(activity): the app's own process ends with activities still to come (megler.Restarts): megler_restart_asked. */
 N(Native_restartAsked) { mg_run_restart_asked(c->args[0].l ? text_of(c->args[0].l) : NULL); }
 
+/* howItEnded(): how the app ended when it last ran, MEGLER_ENDED_* (megler.KeptTask). meglerIs(): which Megler this is. */
+N(Native_howItEnded) { c->ret.i = mg_run_config()->ended_unseen; }
+/* keepsTasks(): whether the shell says such a thing at all; the flag no-kept-task: nothing is kept. */
+N(Native_keepsTasks) { c->ret.z = mg_run_config()->ended_unseen != MEGLER_ENDED_NOT_SAID && !mg_flag("no-kept-task"); }
+/* comesBack(on): the app is brought back on the page it was on; a fault from here on until `false` has it started again, from its first page. */
+N(Native_comesBack) { mg_run_comes_back(c->args[0].z != 0); }
+N(Native_meglerIs) { c->ret.l = mg_dvm_new_string(mg_run_config()->package_version ? mg_run_config()->package_version : megler_version()); }
+
 /* killing(): Process.killProcess of the app's own process, which halts next: no exit handlers of its native code run. */
 N(Native_killing) { (void)c; mg_atomic_xchg(&mg_guest_exit_now, 1); }
 
@@ -3386,6 +3394,10 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "launchApp", NULL, Native_launchApp },
     { "megler/Native", "requestedActivity", NULL, Native_requestedActivity },
     { "megler/Native", "restartAsked", NULL, Native_restartAsked },
+    { "megler/Native", "howItEnded", NULL, Native_howItEnded },
+    { "megler/Native", "keepsTasks", NULL, Native_keepsTasks },
+    { "megler/Native", "comesBack", NULL, Native_comesBack },
+    { "megler/Native", "meglerIs", NULL, Native_meglerIs },
     { "megler/Native", "killing", NULL, Native_killing },
     { "megler/Native", "uninstallApp", NULL, Native_uninstallApp },
     { "megler/Native", "backgroundApp", NULL, Native_backgroundApp },

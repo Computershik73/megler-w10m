@@ -85,7 +85,24 @@ public final class PendingIntent implements android.os.Parcelable {
     }
     public static PendingIntent getActivity(Context c, int req, Intent i, int flags) { return get(c, req, i, flags, 0); }
     public static PendingIntent getActivity(Context c, int req, Intent i, int flags, android.os.Bundle o) { return get(c, req, i, flags, 0); }
-    public static PendingIntent getActivities(Context c, int req, Intent[] i, int flags) { return get(c, req, i[i.length - 1], flags, 0); }
+    /** The last is what it is known by and starts; those before it are the pages that lead to it (Context.startActivities), which were left out until 0.1.0.1046. */
+    public static PendingIntent getActivities(Context c, int req, Intent[] i, int flags) {
+        final PendingIntent p = get(c, req, i[i.length - 1], flags, 0);
+        if (p != null && i.length > 1 && (p.mBefore == null || (flags & FLAG_UPDATE_CURRENT) != 0)) {
+            final Intent[] before = new Intent[i.length - 1];
+            for (int k = 0; k < before.length; k++) before[k] = new Intent(i[k]);
+            p.mBefore = before;
+        }
+        return p;
+    }
+    private volatile Intent[] mBefore;
+    /** What is started: those before it and `last`; `last` alone where there are none. */
+    public Intent[] meglerAll(Intent last) {
+        final Intent[] before = mBefore, all = new Intent[before == null ? 1 : before.length + 1];
+        for (int k = 0; k < all.length - 1; k++) all[k] = new Intent(before[k]);
+        all[all.length - 1] = last;
+        return all;
+    }
     /* With options, and as a user (the phone has one): as the forms without them. AndroidX's TaskStackBuilder (a notification's
        intent with its parents' stack) makes its intent with the options form, which answered null: 68 of 205 apps (stubaudit,
        2026-11-23). */
@@ -129,6 +146,7 @@ public final class PendingIntent implements android.os.Parcelable {
         if (mRemote != null && !(mKind == 0 && megler.GooglePackages.GMS.equals(mRemoteCreator) && !megler.GooglePackages.GMS.equals(megler.Native.packageName()))) {
             if (!megler.Ipc.sendRemote(mRemote, code, fill) && !megler.Ipc.sendAfter(this, i)) throw new CanceledException("its process says it was canceled, or has ended");
         }
+        else if (mKind == 0 && mBefore != null) mContext.startActivities(meglerAll(i));
         else if (mKind == 0) mContext.startActivity(i);
         // (A receiver finds the code the sender gave in getResultCode: an app that sends a text message hears by it whether it went.)
         else if (mKind == 1) { if (code != 0) megler.Broadcasts.send(mContext, i, requiredPermission, code); else if (requiredPermission != null) mContext.sendBroadcast(i, requiredPermission); else mContext.sendBroadcast(i); }

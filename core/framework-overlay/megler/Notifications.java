@@ -433,7 +433,9 @@ public final class Notifications {
         if (i == null || !i.isActivity()) { f.delete(); return; }
         f.getParentFile().mkdirs();
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
-            out.write(Flat.intent(i.meglerFilled(null)));
+            // (With the pages that lead to it, where the app gave them: PendingIntent.getActivities.)
+            final Intent[] started = i.meglerAll(i.meglerFilled(null));
+            out.write(Flat.intent(started.length == 1 ? started[0] : new Intent(SEVERAL).putExtra(SEVERAL, started)));
         } catch (java.io.IOException | RuntimeException e) {
             Log.w(TAG, "a notification's page is not kept for after the app's end: " + e);
             f.delete();
@@ -454,9 +456,20 @@ public final class Notifications {
             f.delete();
         }
         Log.i(TAG, "a notification of an earlier run was pressed: " + (i != null ? "its page is opened" : "it has no page that was kept"));
-        if (i != null) AppRunner.startActivity(android.app.Application.meglerGet(), i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), -1, null);
+        if (i == null) return true;
+        final android.os.Parcelable[] all = SEVERAL.equals(i.getAction()) ? i.getParcelableArrayExtra(SEVERAL) : null;
+        if (all != null && all.length > 0) {
+            final Intent[] each = new Intent[all.length];
+            for (int k = 0; k < each.length; k++) each[k] = (Intent) all[k];
+            each[0].addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            AppRunner.startActivities(android.app.Application.meglerGet(), each, null);
+            return true;
+        }
+        AppRunner.startActivity(android.app.Application.meglerGet(), i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), -1, null);
         return true;
     }
+    /* The action of an intent that carries several, and its extra's name. */
+    private static final String SEVERAL = "megler.several";
 
     private static void send(PendingIntent i, Intent fill) {
         if (i == null) return;

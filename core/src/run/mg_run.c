@@ -415,9 +415,15 @@ static void MG_HOSTCB probe_pages_line(const char *text, void *user)
     mg_info("pages: %s", text);
 }
 
+/* The app is being brought back on the page it was on (megler.KeptTask), or was a moment ago. */
+static volatile i32 g_comes_back;
+void mg_run_comes_back(bool on) { mg_atomic_xchg(&g_comes_back, on ? 1 : 0); }
+
 static void on_crash(const char *report)
 {
     mg_atomic_xchg(&g_crashing, 1);
+    /* (A fault as it comes back so: started again, from its first page, which is what it did before there was anything to come back to.) */
+    if (mg_atomic_xchg(&g_comes_back, 0)) mg_run_restart_asked("its first page: it failed as it came back on the page it was on");
     mg_run_ended(-1, report);
     /* (The next process waits for this one to be gone; else the thread that faulted stands here and the shell shows what happened.) */
     if (g_restart) mg_host_exit_now(1);

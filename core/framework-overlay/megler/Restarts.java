@@ -25,8 +25,8 @@
 // process anew for the one below it, whose state it has since it stopped (ActivityRecord.handleAppDied). Kuaishou fetches the rest
 // of its resources on a page of its own over its main one, and ends its process there once it has them, to come up again with
 // them (report 191): the app closed on the user. Not where the app ends for an exception nothing caught, which the shell says,
-// nor out of sight, where Android leaves the task as it is until it is asked for. (They start as they were first started: the
-// state each saved is not carried over.)
+// nor out of sight, where Android leaves the task as it is until it is asked for. (Each with the state it saved as it stopped, by
+// megler.KeptTask; where the shell keeps no tasks, as it was first started.)
 //
 // An exit with nothing to come ends the app as before. A record older than a minute is not taken (the shell could not start
 // the app again then, and the user's next start is the launcher's), and an app that has asked so ten times in a row, each
@@ -88,6 +88,7 @@ public final class Restarts {
      * intents written and the core told; false when it simply ends. Any thread.
      */
     static boolean atExit(int status) {
+        if (!AppRunner.dying()) KeptTask.ended(false);
         String ending = Processes.own(), by = Processes.mainEndedBy();
         ArrayList<Intent> again = new ArrayList<>();
         ArrayList<String> classes = new ArrayList<>();
@@ -127,6 +128,7 @@ public final class Restarts {
             // (as above)
         }
         if (again.isEmpty()) return false;
+        if (covered) KeptTask.keepForRestart();
         boolean quick = System.currentTimeMillis() - STARTED < FRESH_MS;
         if (quick && sInARow >= (AppRunner.dying() ? 1 : IN_A_ROW)) {
             android.util.Log.w(TAG, "the app's process " + ending + " ends with " + classes.get(classes.size() - 1) + " to come, and it has been started"

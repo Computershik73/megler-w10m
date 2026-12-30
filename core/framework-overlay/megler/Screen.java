@@ -199,6 +199,7 @@ public final class Screen {
         }
         ContextImpl.app().meglerConfigurationChanged(new Configuration(now));
         for (int i = 0; i < AppRunner.stackSize(); i++) {
+            if (AppRunner.activityAt(i) instanceof KeptTask.Page) continue;
             android.content.Context base = AppRunner.activityAt(i).getBaseContext();
             // (an activity of another of the app's processes has its own base under that process's context, Processes.activityBase)
             base = Processes.ownBase(base);

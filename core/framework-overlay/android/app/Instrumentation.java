@@ -161,8 +161,19 @@ public class Instrumentation {
      * on to the platform's, by reflection; null says that the start is made, a result that it needs none, and that the asker is given at once.
      */
     public ActivityResult execStartActivity(Context who, android.os.IBinder contextThread, android.os.IBinder token, Activity target, Intent intent, int requestCode, Bundle options) {
+        // (What it says of itself to the one it opens: Activity.getReferrer there.)
+        final android.net.Uri referrer = target != null ? target.onProvideReferrer() : null;
+        if (referrer != null) intent.putExtra(Intent.EXTRA_REFERRER, referrer);
         megler.AppRunner.startActivity(target != null ? target : who, intent, target != null ? requestCode : -1, options);
         return null;
+    }
+    /** The same for several at once (Context.startActivities). */
+    public void execStartActivities(Context who, android.os.IBinder contextThread, android.os.IBinder token, Activity target, Intent[] intents, Bundle options) {
+        megler.AppRunner.startActivities(target != null ? target : who, intents, options);
+    }
+    public int execStartActivitiesAsUser(Context who, android.os.IBinder contextThread, android.os.IBinder token, Activity target, Intent[] intents, Bundle options, int user) {
+        execStartActivities(who, contextThread, token, target, intents, options);
+        return 0;
     }
     /** (Android's, of a fragment or a view that hears of the result, by its "who": Megler's come by way of their activity.) */
     public ActivityResult execStartActivity(Context who, android.os.IBinder contextThread, android.os.IBinder token, String target, Intent intent, int requestCode, Bundle options) {
@@ -181,8 +192,6 @@ public class Instrumentation {
     public void callActivityOnPictureInPictureRequested(android.app.Activity p0) {}
     public boolean checkMonitorHit(android.app.Instrumentation.ActivityMonitor p0, int p1) { return false; }
     public void endPerformanceSnapshot() {}
-    public void execStartActivities(android.content.Context p0, android.os.IBinder p1, android.os.IBinder p2, android.app.Activity p3, android.content.Intent[] p4, android.os.Bundle p5) {}
-    public int execStartActivitiesAsUser(android.content.Context p0, android.os.IBinder p1, android.os.IBinder p2, android.app.Activity p3, android.content.Intent[] p4, android.os.Bundle p5, int p6) { return 0; }
     public android.app.Instrumentation.ActivityResult execStartActivity(android.content.Context p0, android.os.IBinder p1, android.os.IBinder p2, java.lang.String p3, android.content.Intent p4, int p5, android.os.Bundle p6, android.os.UserHandle p7) { return null; }
     public android.app.Instrumentation.ActivityResult execStartActivityAsCaller(android.content.Context p0, android.os.IBinder p1, android.os.IBinder p2, android.app.Activity p3, android.content.Intent p4, int p5, android.os.Bundle p6, boolean p7, int p8) { return null; }
     public void execStartActivityFromAppTask(android.content.Context p0, android.os.IBinder p1, android.app.IAppTask p2, android.content.Intent p3, android.os.Bundle p4) {}

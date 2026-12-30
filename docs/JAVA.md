@@ -6853,15 +6853,75 @@ there, `mg_guest_exit_stays`). An app that ends its process with a page of its
 own on top of others, on the screen, is started again for those others: Android
 takes only the one on top away, whose state it has not, and starts the process
 anew for the one below. Kuaishou does so once it has fetched its resources
-(above). They start as they were first started, without the state each saved; an
+(above). Each has the state it saved as it stopped (`megler.KeptTask`, below; a
+shell that keeps no tasks starts them as they were first started); an
 app that ends for an exception, or out of sight, is not started again (the
-app `phoenix`, runs `covers` and `covered`). Not done: ProcessPhoenix 2 and later, whose
+app `phoenix`, runs `covers` and `covered`; `kept`, runs `kills` and `killed`). Not done: ProcessPhoenix 2 and later, whose
 `:phoenix` calls `Process.killProcess` of the main process's pid before it
 starts the intents. Each process has a pid of its own since issue #93
 (`megler.Processes.make`), but the app's own process, 4242, is ended by
 `Runtime.halt` here, which ends the process of the code that asks, `:phoenix`
 itself, so its intents are never started; that needs the own scope's end
 without the caller's.
+
+**An app that the system ended out of the user's sight comes back on the page
+it was on**, since the version after 0.1.0.1046. Windows ends an app it has
+suspended when it wants the memory, as Android ends a background process; there
+the activities live on in the system's activity manager, each with the state it
+saved as it stopped, and the user finds the app as they left it. Here it began
+at its first page (28 of 330 starts in the logs users sent). Now, as the window
+is hidden, the stack is written into the app's own data (`megler.KeptTask`,
+`.megler-task`): the component, the intent, the state and the results still to
+come of each activity whose state is had. In front again, the file goes. The shell
+says at a start whether Windows had ended the app while it was suspended
+(`megler_run_config.ended_unseen`: `ApplicationExecutionState.Terminated`), and then
+it is taken up: an app the user closed, or that the phone was restarted under,
+begins at its first page, as on Android. One that ended its process itself while
+it was hidden comes back too, Android's system making no difference, and one an
+exception ended there comes back without the page on top, which Android finishes
+as the app crashes; both only until the phone is restarted, as Windows says the
+same of all three (`KeptTask.ended`). A fault of native code leaves no such mark:
+the app begins at its first page. The
+activity on top is made from its state (`onCreate`, `onStart`,
+`onRestoreInstanceState`, `onPostCreate`, the results it waits for, `onResume`),
+and one below it when it comes to the front, no sooner: until then a
+`KeptTask.Page` stands for it in the stack, an `Activity` that is no page of the
+app's. One under a page that does not hide it is made too, and paused. An activity
+another app asks for comes over them all. Pages of other packages that were over
+the app's do not come back, and who waits for one hears `RESULT_CANCELED`. A page
+that fails as it is made from its state ends the app before the user has seen it:
+it is started again then, from its first page. Not kept: what a state holds of the
+process alone, a Binder or a PendingIntent. Shells other than Windows' say nothing
+of how an app had ended, and nothing is kept for them. The flag `no-kept-task` leaves it all out for one app. The test is the app `kept`,
+fourteen runs over one data folder (`mg_java_tests.c`, `run_kept`).
+
+For it an activity saves its state each time it stops, as Android's
+`callActivityOnStop` has it: after `onStop` in an app made for Android 9 or
+later, before it in an older one. It was asked for its state only as it was made
+again in its place until then, and an app that puts its user's text away there was
+never told to.
+
+And what Android takes off a task goes here too: an activity that keeps no
+history (`android:noHistory`, `FLAG_ACTIVITY_NO_HISTORY`) once another covers it,
+a splash screen as a rule, to which Back went back; and all of a task that
+`FLAG_ACTIVITY_NEW_TASK` with `FLAG_ACTIVITY_CLEAR_TASK` begins again, as an app's
+main page is started once its user has signed in, where Back went back to the
+sign-in.
+
+**The ways through an app's pages** are Android 14's (`megler.AppRunner`; the test
+app `stack` goes them and compares). A result waits with the activity that asked
+(`Activity.meglerAwaited`) and is given once that one is in front, after onRestart
+and onStart, before a new intent and onResume: of one that finished under another
+page too, and as `RESULT_CANCELED` of one that was cleared from above it or that
+its asker finished (`finishActivity`). It had been given only where the asker was
+right below, so an app's sign-in that answered, opened the next page and finished
+was never heard of again. Up (`navigateUpTo`, which an action bar's arrow and
+AppCompat's toolbar call) goes to the page the manifest names, those between
+finishing; of launch mode standard that page is made anew, as on Android. Of
+several activities started at once (`Context.startActivities`: a notification with
+the pages that lead to its own, `TaskStackBuilder`) the last alone is made, and
+each of the others when its user comes back to it, a `KeptTask.Page` standing for it
+until then.
 
 Why Viber restarts. Its databases (`viber_messages`, `viber_data`,
 `viber_prefs`, `viber_app_prefs`) are opened through its own SQLite

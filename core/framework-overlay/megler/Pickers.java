@@ -449,6 +449,19 @@ public final class Pickers {
     /** The app is in front again (AppRunner.hostPause): the answers that came meanwhile, given. */
     static void resumed() { deliverReady(); }
 
+    /** Which activities wait for an answer, and by which request: the picker's own goes with the process, should the system end it (megler.KeptTask). */
+    static final class Asked {
+        final Activity caller;
+        final int request;
+        private Asked(Pending p) { caller = p.caller; request = p.request; }
+    }
+    static ArrayList<Asked> askedBy() {
+        final ArrayList<Asked> l = new ArrayList<>();
+        for (Pending p : sAsked.values()) if (p.caller != null && p.request >= 0) l.add(new Asked(p));
+        for (Pending p : sAnswered) if (p.caller != null && p.request >= 0) l.add(new Asked(p));
+        return l;
+    }
+
     /** Whether an answer waits for activity `a` (AppRunner.hostPause makes it again only as far as started, then hands it over). */
     static boolean waitsFor(Activity a) {
         for (Pending p : sAnswered) if (p.caller == a) return true;

@@ -162,8 +162,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mFragments.attachHost(null);
         mUiThread = Thread.currentThread();
         mApplication = app;
-        mIntent = intent != null ? intent : new Intent(Intent.ACTION_MAIN);
+        mIntent = mStartedWith = intent != null ? intent : new Intent(Intent.ACTION_MAIN);
         mInfo = info;
+        mNoHistory = (info != null && (info.flags & android.content.pm.ActivityInfo.FLAG_NO_HISTORY) != 0) || (mIntent.getFlags() & Intent.FLAG_ACTIVITY_NO_HISTORY) != 0;
         mCaller = caller;
         mRequestCode = requestCode;
         mReferrer = megler.Native.packageName();
@@ -192,6 +193,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mTitle == null) mTitle = megler.AppRunner.appLabel(this);
         if (info != null && info.screenOrientation >= 0) mRequestedOrientation = info.screenOrientation;
     }
+    /* The intent it was started with, whatever setIntent gave it since: the one the system starts it with again (ActivityRecord.intent; megler.KeptTask). */
+    private Intent mStartedWith;
+    public final Intent meglerStartedWith() { return mStartedWith; }
+    /* Whether it is gone once another covers it (megler.AppRunner.covered), as it was started: its manifest's, or its intent's. */
+    private boolean mNoHistory;
+    public final boolean meglerNoHistory() { return mNoHistory; }
     /* API 29's pre / post lifecycle callbacks around each step: androidx.lifecycle's ReportFragment moves every ComponentActivity's
      * Lifecycle on them (ON_CREATE after onCreate, ON_PAUSE before onPause...), and Compose sets its content once that is CREATED */
     private interface Step { void on(Application.ActivityLifecycleCallbacks c); }
@@ -211,6 +218,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         return mOtherProcess ? ActivityThread.meglerPlatformInstrumentation() : ActivityThread.meglerInstrumentation();
     }
     public final void meglerCreate(Bundle state) {
+        mSavedState = state;
         instrumentation().callActivityOnCreate(this, state);
         recordState(1);
     }
@@ -270,10 +278,15 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             decor.getViewTreeObserver().dispatchOnEnterAnimationComplete();
         }));
     }
-    public final void meglerRestart() { instrumentation().callActivityOnRestart(this); }
+    public final void meglerRestart() {
+        mFragments.noteStateNotSaved();    /* as Activity.performRestart */
+        instrumentation().callActivityOnRestart(this);
+    }
     public final void meglerResume() {
+        mSavedState = null;
         onStateNotSaved();                 /* as ActivityThread.performResumeActivity: what the fragments saved is not their last word any more */
         mFragments.noteStateNotSaved();
+        meglerGiveAwaited();
         each(c -> c.onActivityPreResumed(this));
         mFragments.execPendingActions();
         mLastNonConfig = null;             /* as Activity.performResume: only onCreate and onStart had it */
@@ -312,12 +325,16 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
        hidden (megler.ViewRoot.hostHidden). It starts again as the window comes back (AppRunner.hostPause). */
     public final void meglerStop(boolean keepWindows) {
         if (mStarted) {                                  /* one that finished in onCreate never started, and does not stop */
+            final boolean saves = mSavedState == null && !mFinished && mParent == null && mInfo != null && megler.Manifest.activity(mInfo.name) == mInfo;
+            final boolean after = megler.Manifest.targetSdk >= 28;
+            if (saves && !after) saveAsItStops();
             mFragments.doLoaderStop(mChangingConfigurations);
             each(c -> c.onActivityPreStopped(this));
             mFragments.dispatchStop();
             mStarted = false; instrumentation().callActivityOnStop(this); mStopped = true;
             each(c -> c.onActivityPostStopped(this));
             recordState(5);
+            if (saves && after) saveAsItStops();
         }
         if (keepWindows) return;
         /*
@@ -329,6 +346,27 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
          */
         if (!mWindowsHidden) { mWindowsHidden = true; megler.ViewRoot.ownerStopped(this, true); }
     }
+    /*
+     * The state an activity of the app's own saves each time it stops, as Android's ActivityThread.callActivityOnStop has it: after onStop where the app is made for Android 9 or later, before it
+     * where it is older, and not again until it was resumed. The system keeps it for the day it ends the process (megler.KeptTask), and it is what the activity made again in its place is given
+     * (AppRunner.relaunch). Until 0.1.0.1046 it was asked for in that last case alone: an app that puts its user's text away there never was told to. An exception of the app's in it would end the
+     * app on Android; here the state is not had, and the log says so.
+     */
+    private Bundle mSavedState;
+    private void saveAsItStops() {
+        final Bundle b = new Bundle();
+        try {
+            instrumentation().callActivityOnSaveInstanceState(this, b);
+        } catch (megler.Processes.Exited e) {
+            throw e;
+        } catch (RuntimeException | StackOverflowError e) {
+            android.util.Log.w("Megler", getClass().getName() + " could not save its state as it stopped: should the system end the app now, this one is not brought back", e);
+            return;
+        }
+        mSavedState = b;
+    }
+    /* The state it saved as it stopped; null once it was resumed. */
+    public final Bundle meglerSavedState() { return mSavedState; }
     public final void meglerDestroy() {
         instrumentation().callActivityOnDestroy(this);
         if (mRecord != null) ActivityThread.meglerDestroyed(mRecord);
@@ -382,6 +420,33 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mFragmentRequests == null) mFragmentRequests = new android.util.SparseArray<>();
         mFragmentRequests.put(request, f.mWho);
     }
+    /* Which fragments wait for which requests, for the activity made in this one's place once the system has ended the process (megler.KeptTask). */
+    public final int[] meglerFragmentRequests() {
+        final int[] r = new int[mFragmentRequests == null ? 0 : mFragmentRequests.size()];
+        for (int k = 0; k < r.length; k++) r[k] = mFragmentRequests.keyAt(k);
+        return r;
+    }
+    public final String[] meglerFragmentNames(int[] requests) {
+        final String[] r = new String[requests.length];
+        for (int k = 0; k < r.length; k++) r[k] = String.valueOf(mFragmentRequests.get(requests[k]));
+        return r;
+    }
+    public final void meglerSetFragmentRequests(int[] requests, String[] whos) {
+        for (int k = 0; k < requests.length; k++) {
+            if (mFragmentRequests == null) mFragmentRequests = new android.util.SparseArray<>();
+            mFragmentRequests.put(requests[k], whos[k]);
+        }
+    }
+    /* It stands in the stack for an activity that is not made (megler.KeptTask.Page): what the stack asks of one, and nothing that runs. */
+    public final void meglerStandsFor(megler.Manifest.Component info, Activity caller, int request, String referrer) {
+        mInfo = info;
+        mCaller = caller;
+        mRequestCode = request;
+        mReferrer = referrer;
+        mComponent = new ComponentName(megler.Native.packageName(), info.name);
+        mStopped = true;
+        if (info.screenOrientation >= 0) mRequestedOrientation = info.screenOrientation;
+    }
     /*
      * A screen Megler itself starts from this activity for a result, as Android's system starts one from an activity of its
      * own: Android 14's Credential Manager starts a credential provider's screen, the PendingIntent of the entry the user
@@ -395,6 +460,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
      */
     public interface MeglerResult { void onResult(int resultCode, Intent data); }
     private static final int MEGLER_REQUESTS = 0x6d670000;
+    /* Whether a request is one of those, whose callback is this process's alone. */
+    public static boolean meglerOwnRequest(int request) { return request >= MEGLER_REQUESTS; }
     private static int sMeglerNextRequest;
     private static final android.util.SparseArray<MeglerResult> sMeglerRequests = new android.util.SparseArray<>();
     public final void meglerStartIntentSenderForResult(IntentSender s, Intent fill, MeglerResult callback) throws IntentSender.SendIntentException {
@@ -404,6 +471,31 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         sMeglerRequests.put(request, callback);
         Intent i = p.meglerFilled(fill);
         megler.AppRunner.startActivity(this, i, request, null);
+    }
+    /*
+     * Results it has once it is in front: of an activity it had asked that finished while another was over the two, or that was taken off the task from above one brought back. Android keeps them with
+     * the activity that asked (ActivityRecord.finishActivityResults, addResultLocked) and gives them after onRestart and onStart, before onResume. Only the one right under it had its result here until
+     * 0.1.0.1046, and had it before onRestart, as before Android 9: a sign-in that said RESULT_OK, started the next page and finished was never heard of again.
+     */
+    private java.util.ArrayList<Object[]> mAwaited;      /* {request, code, data} */
+    public final void meglerAwaited(int request, int code, Intent data) {
+        if (mAwaited == null) mAwaited = new java.util.ArrayList<>();
+        mAwaited.add(new Object[] { request, code, data });
+    }
+    /** Those results, given now (it is started, and about to have a new intent or to resume). */
+    public final void meglerGiveAwaited() {
+        while (mAwaited != null) {
+            final java.util.ArrayList<Object[]> l = mAwaited;
+            mAwaited = null;
+            for (Object[] r : l) meglerActivityResult((Integer) r[0], (Integer) r[1], (Intent) r[2]);
+        }
+    }
+    public final java.util.List<Object[]> meglerAwaitedResults() { return mAwaited != null ? mAwaited : java.util.Collections.<Object[]>emptyList(); }
+    /** Made again in `a`'s place (AppRunner.relaunch): the results that wait for that one, and which of its fragments wait for which, are its own. */
+    public final void meglerTakesOver(Activity a) {
+        mAwaited = a.mAwaited;
+        a.mAwaited = null;
+        mFragmentRequests = a.mFragmentRequests;
     }
     public final void meglerActivityResult(int request, int result, Intent data) {
         MeglerResult own = sMeglerRequests.get(request);
@@ -522,6 +614,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         i = megler.Processes.forLoader(i, getClass().getClassLoader());
         boolean up = isResumedMegler();
         if (up) meglerPause();
+        mFragments.noteStateNotSaved();    /* as ActivityThread.deliverNewIntents */
         onStateNotSaved();
         // The new intent's referrer while it hears it, as Instrumentation.callActivityOnNewIntent has it: the app's, which sent it.
         String was = mReferrer;
@@ -600,7 +693,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void recreate() { megler.AppRunner.recreate(this); }
     /* For AppRunner.recreate: the state the activity saves, as Android saves it before it is destroyed to be made again; that
        state given back after onStart; and that it is being made again (isChangingConfigurations). */
-    public final Bundle meglerSaveState() { Bundle b = new Bundle(); instrumentation().callActivityOnSaveInstanceState(this, b); return b; }
+    public final Bundle meglerSaveState() {
+        if (mSavedState != null) return mSavedState;     /* (saved as it stopped) */
+        Bundle b = new Bundle();
+        instrumentation().callActivityOnSaveInstanceState(this, b);
+        return b;
+    }
     public final void meglerRestoreState(Bundle b) { if (b != null) instrumentation().callActivityOnRestoreInstanceState(this, b); }
     public final void meglerChanging(boolean changing) { mChangingConfigurations = changing; }
     /* Made again for these configuration changes (0: recreate): isChangingConfigurations and getChangingConfigurations say so. */
@@ -808,6 +906,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final void setResult(int code, Intent data) { mResultCode = code; mResultData = data; }
     @Override public void startActivity(Intent i) { startActivityForResult(i, -1); }
     @Override public void startActivity(Intent i, Bundle o) { startActivityForResult(i, -1, o); }
+    @Override public void startActivities(Intent[] i) { startActivities(i, null); }
+    @Override public void startActivities(Intent[] i, Bundle o) { instrumentation().execStartActivities(this, null, mToken, this, i, o); }
     public void startActivityForResult(Intent i, int request) { startActivityForResult(i, request, null); }
     public void startActivityForResult(Intent i, int request, Bundle o) {
         // The referrer this activity gives what it starts, put in the intent as Instrumentation.execStartActivity puts it.
@@ -820,7 +920,14 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     public void startActivityFromChild(Activity child, Intent i, int request) { startActivityForResult(i, request); }
     public void startActivityFromFragment(Fragment f, Intent i, int request) { meglerFragmentRequest(request, f); startActivityForResult(i, request); }
-    public boolean startActivityIfNeeded(Intent i, int request) { startActivityForResult(i, request); return true; }
+    public boolean startActivityIfNeeded(Intent i, int request) { return startActivityIfNeeded(i, request, null); }
+    /** Not where this very page is what the intent names: it takes it itself then (ActivityStarter, START_FLAG_ONLY_IF_NEEDED). */
+    public boolean startActivityIfNeeded(Intent i, int request, Bundle o) {
+        final ComponentName to = i.getComponent() != null ? i.getComponent() : i.resolveActivity(getPackageManager());
+        if (to != null && to.equals(mComponent)) return false;
+        startActivityForResult(i, request, o);
+        return true;
+    }
     public boolean startNextMatchingActivity(Intent i) { return false; }
     /*
      * An IntentSender of a PendingIntent for an activity (IntentSender.meglerOf) starts that activity from this one, as Android
@@ -853,14 +960,69 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void finishAffinity() { megler.AppRunner.finishAffinity(this); }
     public void finishAndRemoveTask() { finishAffinity(); }
     public void finishAfterTransition() { finish(); }
-    public void finishActivity(int request) {}
+    /** Those it asked with this request finish, wherever they are in the stack; it hears RESULT_CANCELED of them. */
+    public void finishActivity(int request) { megler.AppRunner.finishAsked(this, request); }
     public void finishFromChild(Activity child) { finish(); }
+    /**
+     * Up to the page `up` names, as Android's Task.navigateUpTo: where the app has it in the stack, those over it finish -- this one with its own result --, and it is given the intent, or, of launch mode
+     * standard, another of it is made in its place. True then; where it is not there, this one alone finishes. (It finished alone always until 0.1.0.1046: the arrow of a page reached over two others led
+     * to the one before it, not where the app's manifest says.)
+     */
+    public boolean navigateUpTo(Intent up) {
+        if (mParent != null) return mParent.navigateUpToFromChild(this, up);
+        if (up.getComponent() == null) {
+            final ComponentName to = up.resolveActivity(getPackageManager());
+            if (to == null) return false;
+            up = new Intent(up).setComponent(to);
+        }
+        return megler.AppRunner.navigateUpTo(this, up);
+    }
+    /** The arrow of an action bar that shows home as up: the page this one's manifest names (Android's own code). */
+    public boolean onNavigateUp() {
+        final Intent up = getParentActivityIntent();
+        if (up == null) return false;
+        if (mInfo.taskAffinity == null) {
+            finish();
+        } else if (shouldUpRecreateTask(up)) {
+            final TaskStackBuilder b = TaskStackBuilder.create(this);
+            onCreateNavigateUpTaskStack(b);
+            onPrepareNavigateUpTaskStack(b);
+            b.startActivities();
+            // (A result to give keeps those under it, which finishAffinity would take along.)
+            if (mResultCode != RESULT_CANCELED || mResultData != null) finish();
+            else finishAffinity();
+        } else {
+            navigateUpTo(up);
+        }
+        return true;
+    }
+    public boolean onNavigateUpFromChild(Activity child) { return onNavigateUp(); }
+    public void onCreateNavigateUpTaskStack(TaskStackBuilder b) { b.addParentStack(this); }
+    public void onPrepareNavigateUpTaskStack(TaskStackBuilder b) { }
+    /** Whether going up there begins a task of the app's own: where this one stands in another app's, which opened it. */
+    public boolean shouldUpRecreateTask(Intent target) {
+        ComponentName to = target.getComponent();
+        if (to == null) to = target.resolveActivity(getPackageManager());
+        if (to == null) return false;
+        try {
+            final String affinity = getPackageManager().getActivityInfo(to, 0).taskAffinity;
+            return affinity != null && megler.AppRunner.inAnotherTask(this, affinity);
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) { return false; }
+    }
+    /** What its manifest names above it (android:parentActivityName): a main activity's intent where that one has none above itself. */
+    public Intent getParentActivityIntent() {
+        final megler.Manifest.Component own = mInfo != null && "activity-alias".equals(mInfo.kind) ? megler.Manifest.activity(mInfo.parentActivity) : mInfo;
+        if (own == null || own.parentActivity == null || own.parentActivity.isEmpty()) return null;
+        final ComponentName target = new ComponentName(this, own.parentActivity);
+        final megler.Manifest.Component above = megler.Manifest.activity(own.parentActivity);
+        if (above == null && megler.Manifest.activity(own.name) == own) {
+            android.util.Log.e("Activity", "getParentActivityIntent: bad parentActivityName '" + own.parentActivity + "' in manifest");
+            return null;
+        }
+        return above == null || above.parentActivity == null ? Intent.makeMainActivity(target) : new Intent().setComponent(target);
+    }
     public boolean moveTaskToBack(boolean nonRoot) { return megler.AppRunner.moveTaskToBack(this, nonRoot); }
-    public boolean navigateUpTo(Intent up) { finish(); return true; }
     public boolean navigateUpToFromChild(Activity child, Intent up) { return navigateUpTo(up); }
-    public boolean onNavigateUp() { if (mInfo != null && mInfo.parentActivity != null) { finish(); return true; } return false; }
-    public boolean shouldUpRecreateTask(Intent target) { return false; }
-    public Intent getParentActivityIntent() { return mInfo != null && mInfo.parentActivity != null ? new Intent().setClassName(getPackageName(), mInfo.parentActivity) : null; }
     /* A request of permissions is being answered (megler.Permissions): another meanwhile is told it was cancelled, as on Android. */
     private boolean mHasCurrentPermissionsRequest;
     public final void requestPermissions(String[] perms, int request) { meglerRequestPermissions(perms, request, null); }
@@ -1219,18 +1381,15 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             public boolean isVisibleForAutofill() { return false; }
             public void onActivityResult(int p0, int p1, android.content.Intent p2, android.app.ComponentCaller p3) {}
             public void onBackgroundVisibleBehindChanged(boolean p0) {}
-            public void onCreateNavigateUpTaskStack(android.app.TaskStackBuilder p0) {}
             public boolean onCreateThumbnail(android.graphics.Bitmap p0, android.graphics.Canvas p1) { return false; }
             public void onLocalVoiceInteractionStopped() {}
             public void onMovedToDisplay(int p0, android.content.res.Configuration p1) {}
-            public boolean onNavigateUpFromChild(android.app.Activity p0) { return false; }
             public void onNewIntent(android.content.Intent p0, android.app.ComponentCaller p1) {}
             public void onNewSceneTransitionInfo(android.app.ActivityOptions.SceneTransitionInfo p0) {}
             public void onPerformDirectAction(java.lang.String p0, android.os.Bundle p1, android.os.CancellationSignal p2, java.util.function.Consumer p3) {}
             public boolean onPictureInPictureRequested() { return false; }
             public void onPictureInPictureUiStateChanged(android.app.PictureInPictureUiState p0) {}
             public void onPostCreate(android.os.Bundle p0, android.os.PersistableBundle p1) {}
-            public void onPrepareNavigateUpTaskStack(android.app.TaskStackBuilder p0) {}
             public void onProvideAssistContent(android.app.assist.AssistContent p0) {}
             public android.net.Uri onProvideReferrer() { return null; }
             public void onRequestPermissionsResult(int p0, java.lang.String[] p1, int[] p2, int p3) {}
@@ -1303,9 +1462,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
                 // the phone has one user
                 startActivityForResult(p0, p2, p3);
             }
-            public void startActivityFromChild(android.app.Activity p0, android.content.Intent p1, int p2, android.os.Bundle p3) {}
+            public void startActivityFromChild(android.app.Activity p0, android.content.Intent p1, int p2, android.os.Bundle p3) { startActivityForResult(p1, p2, p3); }
             public void startActivityFromFragment(android.app.Fragment p0, android.content.Intent p1, int p2, android.os.Bundle p3) { meglerFragmentRequest(p2, p0); startActivityForResult(p1, p2, p3); }
-            public boolean startActivityIfNeeded(android.content.Intent p0, int p1, android.os.Bundle p2) { return false; }
             public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4) { startIntentSender(p0, p1, p2, p3, p4, null); }
             public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4, android.os.Bundle p5) {
                 try { startIntentSenderForResult(p0, -1, p1, p2, p3, p4, p5); } catch (IntentSender.SendIntentException e) { throw new RuntimeException(e); }
