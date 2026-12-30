@@ -1872,6 +1872,19 @@ typedef struct megler_gfx_host {
     void (MEGLER_CB *canvas_rest)(void *user, void *canvas);
     /* Optional: how many bytes of the graphics processor's memory `canvas` holds for itself now; 0 for one drawn in memory. */
     size_t (MEGLER_CB *canvas_holds)(void *user, void *canvas);
+    /*
+     * Optional, with present and gl_place: a window of the system's own for each surface an OpenGL ES view draws on, for a shell whose
+     * system puts windows together well and whose own window can be seen through (BlackBerry 10's: a child window under it, or over
+     * it with MEGLER_GL_ABOVE). The app draws straight into it and swaps; nothing is read back, copied or handed over, and the
+     * views stay on the graphics processor. gl_window: a window for `layer`, of width x height pixels, as EGL takes one
+     * (EGLNativeWindowType), not seen yet; `red` and `alpha` are the bits of the surface's configuration (5 and 0: RGB 565);
+     * NULL: none, and the surface is a pbuffer, as without this. gl_window_shown: a frame has been swapped into it, on the
+     * thread that did: from the first on it is what the layer shows, where gl_place has it, and another window of the layer's is
+     * not any more. gl_window_gone: its surface has been given up, and it may go; the driver may use it a moment longer.
+     */
+    void *(MEGLER_CB *gl_window)(void *user, int layer, int width, int height, int red, int alpha);
+    void (MEGLER_CB *gl_window_shown)(void *user, int layer, void *window);
+    void (MEGLER_CB *gl_window_gone)(void *user, void *window);
 } megler_gfx_host;
 
 /*

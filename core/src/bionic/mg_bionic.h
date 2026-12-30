@@ -696,6 +696,12 @@ typedef struct mg_fs_link {
 void mg_fs_configure(const char *package, const char *internal_dir, const char *external_dir);
 /* What /data/local/chrome-command-line says to an app of this package, to be freed by the caller (mg_libc_io.c). */
 char *mg_chromium_command_line(const char *package);
+
+/*
+ * The next step of WhatsApp's linking of a phone in `n` bytes of its own log, from *at on (mg_libc_io.c): its name into `out`, up to a "=", for
+ * what comes after one is the user's. False: no more.
+ */
+bool mg_app_log_step(const char *log, size_t n, size_t *at, char *out, size_t cap);
 /* Asked before that: where the app's compiled code is, if not beside its data (megler_run_config.code_dir); its folder dalvik-cache is ART's. */
 void mg_fs_set_code_dir(const char *dir);
 void mg_fs_shared_storage(const char *shared_dir, const mg_fs_link *links, int count);

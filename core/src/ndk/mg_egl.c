@@ -5530,6 +5530,10 @@ static void without_ext(char *list, const char *name)
  * a window whose first row is the lowest. Chromium asks for one wherever it is named, and draws all of a page the other way
  * round for it: Microsoft Edge 139 showed its first page upside down, which it draws into a TextureView (an HP Elite x3,
  * 0.1.0.1034). Its web pages, and Chrome's, go by surface control, which has no window of EGL's.
+ *
+ * Nor EGL_NV_post_sub_buffer, a window shown again in a part, which BlackBerry 10's EGL has and no Android phone's: the handle an
+ * app has for its window is the layer's, and eglPostSubBufferNV would go to the driver with it. Chrome 138, told of the extension
+ * and by the surface that it can, had every such call refused and gave up its context each time (a Leap).
  */
 static const char *layer_extensions(const char *angle)
 {
@@ -5544,6 +5548,7 @@ static const char *layer_extensions(const char *angle)
         char *ext = (char *)mg_alloc(strlen(angle) + sizeof(fences) + sizeof(buffers));
         strcpy(ext, angle);
         without_ext(ext, "EGL_ANGLE_surface_orientation");
+        without_ext(ext, "EGL_NV_post_sub_buffer");
         if (!has_ext(angle, "EGL_KHR_fence_sync")) strcat(ext, fences);
         if (images) strcat(ext, buffers);
         /* (One made before may still be read by whoever asked for it then: it is kept.) */

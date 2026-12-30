@@ -18101,6 +18101,18 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             free(flags);
             free(flag);
         }
+        /* The steps of WhatsApp's linking out of its own log: their names alone, none of what is said after a "=", nor of any other line. */
+        {
+            static const char log[] = "2026-12-30 18:29:25.120 LL_I D [77:Conn] companion/registration/start\n2026-12-30 18:29:26 LL_I I x/msg from 79001234567\n"
+                                      "2026-12-30 18:29:27 LL_E E companion/registration/complete/signedDeviceIdentity=c2VjcmV0 more\n"
+                                      "LL_E E [1:main] companion/registration/pair-success/invalid state\r\nlast companion/registration/res";
+            static const char *const steps[] = { "companion/registration/start", "companion/registration/complete/signedDeviceIdentity", "companion/registration/pair-success/invalid state",
+                                                 "companion/registration/res" };
+            char step[128];
+            size_t at = 0, k;
+            for (k = 0; k < MG_COUNT(steps); k++) CHECK(mg_app_log_step(log, sizeof(log) - 1, &at, step, sizeof(step)) && !strcmp(step, steps[k]));
+            CHECK(!mg_app_log_step(log, sizeof(log) - 1, &at, step, sizeof(step)));
+        }
         /* Chrome's memory for its pages' pictures by the screen: a BlackBerry Passport's square one, a Leap's, a small one and a large one's; no other browser is told, and a flag's word comes last. */
         {
             static const struct { int w, h; const char *says; } screens[] = {
