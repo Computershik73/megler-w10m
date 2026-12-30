@@ -3834,6 +3834,27 @@ void testNetwork() {
     Profile roaming = profile(3, false, true, 1), over = profile(3, true, false, 1);
     roaming.roaming = true;
     over.overDataLimit = true;
+    // Wi-Fi, a SIM card and a VPN at once, the way out over Wi-Fi: whichever of the three Windows names, it is Wi-Fi and costs what that costs. With none over Wi-Fi it is the cellular network.
+    {
+        Profile vpn = profile(3, false, false, 1);
+        vpn.vpn = true;
+        const Profile wifi = profile(3, true, false, 1), cell = profile(3, false, true, 2);
+        check(is(networkState::describe(cell, none, wifi), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false) &&
+                  is(networkState::describe(vpn, none, wifi), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false) &&
+                  is(networkState::describe(vpn, none, profile(1, true, false, 1)), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false) &&
+                  is(networkState::describe(wifi, none, cell), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false),
+              "a VPN's or the cellular profile named, the way out over Wi-Fi: Wi-Fi");
+        check(is(networkState::describe(vpn, none, cell), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false) &&
+                  is(networkState::describe(cell, none, none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false),
+              "a VPN over the cellular network costs what that costs");
+        check(is(networkState::describe(cell, none, profile(1, true, false, 1)), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false),
+              "a Wi-Fi network with no way to the Internet beside the cellular one: the cellular one");
+        check(is(networkState::describe(vpn, none, none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_ETHERNET, false, false), "a VPN over a cable: Ethernet");
+        std::string ways;
+        const int first = networkState::waysOut(&ways);
+        printf("    this PC's ways out: %s (first: %d)\n", ways.empty() ? "none over Wi-Fi or a SIM card" : ways.c_str(), first);
+        check(first >= 0 && first <= 2, "the ways out are read");
+    }
     check(is(networkState::describe(roaming, none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, true) &&
               is(networkState::describe(over, none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, true, false),
           "roaming, or over its data limit: metered");

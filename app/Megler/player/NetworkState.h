@@ -8,6 +8,11 @@
 // or cellular profile that reaches the local network is the network the phone is on (a Wi-Fi network with no way to the
 // Internet); with none of those there is no network. The same on a phone and on a PC.
 //
+// With a VPN on, a phone that is on Wi-Fi and has a SIM card names now the one, now the other and now the VPN's own as the
+// Internet's, all three connected (an HP Elite x3, 2026-12-30): WhatsApp waited for Wi-Fi with the phone on it, told of a
+// metered cellular network. There the network is the one whose way out is taken first, by the metrics of its routes: what
+// is sent goes by that one, inside the VPN's own connection too, and it is what Android takes when both are there.
+//
 // Said to the core before an app starts and at each of Windows' NetworkStatusChanged, which comes on a thread of Windows'
 // own; the log says each state once ("network: ..."). Where Windows will not say, the core is told nothing and keeps what
 // it has -- at first, the Internet over Wi-Fi, which is what apps were always told.
@@ -27,13 +32,18 @@ struct Profile {
     bool present = false;            // there is one
     int level = 0;                   // NetworkConnectivityLevel: 0 none, 1 local access, 2 constrained Internet access, 3 Internet access
     bool wlan = false, wwan = false; // IsWlanConnectionProfile, IsWwanConnectionProfile
+    bool vpn = false;                // its interface is a VPN's (a PPP one, a tunnel or a virtual one, by its number at IANA)
     int cost = 0;                    // NetworkCostType: 0 unknown, 1 unrestricted, 2 fixed, 3 variable
     bool roaming = false, overDataLimit = false;
 };
 
 /// The network the core is told of: the Internet profile's, or where it reaches nothing (or there is none) the local one's
-/// -- the Wi-Fi or cellular profile with the most access, which the caller picks --, or none.
-megler_network describe(const Profile& internet, const Profile& local);
+/// -- the Wi-Fi or cellular profile with the most access, which the caller picks --, or none. `carrier`: the Wi-Fi or
+/// cellular profile whose way out is taken first, where the Internet's is a VPN's or the cellular network's with Wi-Fi there
+/// too: what is sent goes over that one, and it says the cost; how far it reaches the Internet's still says.
+megler_network describe(const Profile& internet, const Profile& local, const Profile& carrier = {});
+/// Which of the two has the way out that is taken first: 0 neither has one, 1 Wi-Fi, 2 the cellular network. `said`: both, for the log.
+int waysOut(std::string* said = nullptr);
 /// In the log's words: "the Internet over Wi-Fi, not metered".
 std::string line(const megler_network& n);
 /// What Windows says now; false when it would not say.

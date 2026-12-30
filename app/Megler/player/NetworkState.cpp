@@ -7,11 +7,17 @@
 
 #include <winrt/Windows.Networking.Connectivity.h>
 
+#include <winsock2.h>
+#include <iphlpapi.h>
+
 #include <atomic>
 #include <chrono>
 #include <mutex>
 #include <system_error>
 #include <thread>
+#include <vector>
+
+#pragma comment(lib, "iphlpapi.lib")
 
 namespace megler::app::networkState {
 namespace {
@@ -38,6 +44,25 @@ Profile profileOf(const ConnectionProfile& p) {
     } catch (const winrt::hresult_error&) {
         // (Its cost not said: unknown, which is metered for a cellular network alone.)
     }
+    if (!out.wlan && !out.wwan) {
+        try {
+            const auto a = p.NetworkAdapter();
+            const unsigned type = a ? unsigned(a.IanaInterfaceType()) : 0;
+            out.vpn = type == 23 || type == 131 || type == 53;
+        } catch (const winrt::hresult_error&) {
+        }
+    }
+    return out;
+}
+
+/// The connected profile of that kind that reaches furthest; none where there is none.
+Profile best(bool wlan) {
+    Profile out;
+    for (const ConnectionProfile& p : NetworkInformation::GetConnectionProfiles()) {
+        if (!(wlan ? p.IsWlanConnectionProfile() : p.IsWwanConnectionProfile())) continue;
+        const Profile q = profileOf(p);
+        if (q.level > 0 && (!out.present || q.level > out.level)) out = q;
+    }
     return out;
 }
 
@@ -60,7 +85,9 @@ std::string connected() {
         for (const ConnectionProfile& p : NetworkInformation::GetConnectionProfiles()) one(p, "one of");
     } catch (const winrt::hresult_error&) {
     }
-    return out.empty() ? "none" : out;
+    std::string ways;
+    (void)waysOut(&ways);
+    return (out.empty() ? "none" : out) + "; ways out: " + (ways.empty() ? "none" : ways);
 }
 
 /// The line of them, ten seconds later and on a thread of its own: Windows took 0.4 s to answer for three of them on the HP Elite x3, and the app whose start this was
@@ -90,12 +117,42 @@ std::atomic<void (*)()> gAlso{nullptr};
 
 } // namespace
 
-megler_network describe(const Profile& internet, const Profile& local) {
+int waysOut(std::string* said) {
+    // (As the core's host lists the interfaces: host/mg_host_win32.c, interfaces_now.)
+    std::vector<unsigned char> room(16 * 1024);
+    ULONG size = ULONG(room.size()), r = ERROR_BUFFER_OVERFLOW;
+    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_SKIP_FRIENDLY_NAME | GAA_FLAG_INCLUDE_GATEWAYS;
+    for (int tries = 0; tries < 4 && r == ERROR_BUFFER_OVERFLOW; tries++) {
+        room.resize(size);
+        r = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, reinterpret_cast<IP_ADAPTER_ADDRESSES*>(room.data()), &size);
+    }
+    if (r != NO_ERROR) return 0;
+    int first = 0;
+    unsigned long least = 0;
+    for (const IP_ADAPTER_ADDRESSES* a = reinterpret_cast<const IP_ADAPTER_ADDRESSES*>(room.data()); a; a = a->Next) {
+        const int kind = a->IfType == IF_TYPE_IEEE80211 ? 1 : a->IfType == IF_TYPE_WWANPP || a->IfType == IF_TYPE_WWANPP2 ? 2 : 0;
+        if (!kind || a->OperStatus != IfOperStatusUp) continue;
+        bool v4 = false, v6 = false;
+        for (const auto* g = a->FirstGatewayAddress; g; g = g->Next) {
+            if (!g->Address.lpSockaddr) continue;
+            v4 = v4 || g->Address.lpSockaddr->sa_family == AF_INET;
+            v6 = v6 || g->Address.lpSockaddr->sa_family == AF_INET6;
+        }
+        if (!v4 && !v6) continue;
+        const unsigned long metric = v4 ? a->Ipv4Metric : a->Ipv6Metric;
+        if (said) *said += format("%s%s, metric %lu", said->empty() ? "" : "; ", kind == 1 ? "Wi-Fi" : "the cellular network", metric);
+        if (!first || metric < least) first = kind, least = metric;
+    }
+    return first;
+}
+
+megler_network describe(const Profile& internet, const Profile& local, const Profile& carrier) {
     megler_network n = {};
     n.transport = MEGLER_NETWORK_WIFI;
-    const Profile& p = internet.present && internet.level > 0 ? internet : local;
-    if (!p.present || p.level <= 0) return n;
-    n.access = p.level >= 3 ? MEGLER_NETWORK_INTERNET : p.level == 2 ? MEGLER_NETWORK_CONSTRAINED : MEGLER_NETWORK_LOCAL;
+    const Profile& says = internet.present && internet.level > 0 ? internet : local;
+    if (!says.present || says.level <= 0) return n;
+    n.access = says.level >= 3 ? MEGLER_NETWORK_INTERNET : says.level == 2 ? MEGLER_NETWORK_CONSTRAINED : MEGLER_NETWORK_LOCAL;
+    const Profile& p = carrier.present && carrier.level > 0 && (says.vpn || (says.wwan && carrier.wlan && carrier.level >= says.level)) ? carrier : says;
     n.transport = p.wlan ? MEGLER_NETWORK_WIFI : p.wwan ? MEGLER_NETWORK_CELLULAR : MEGLER_NETWORK_ETHERNET;
     n.roaming = p.roaming;
     n.metered = p.cost == 2 || p.cost == 3 || p.roaming || p.overDataLimit || (p.cost == 0 && p.wwan);
@@ -123,7 +180,14 @@ bool now(megler_network& out) {
                 if (!local.present || candidate.level > local.level || (candidate.level == local.level && candidate.wlan && !local.wlan)) local = candidate;
             }
         }
-        out = describe(internet, local);
+        // (Asked only where it can be another: Windows takes its time for each profile.)
+        Profile carrier;
+        if (internet.present && internet.level > 0 && (internet.vpn || internet.wwan)) {
+            const int first = waysOut();
+            if (first == 1) carrier = best(true);
+            else if (first == 2 && internet.vpn) carrier = best(false);
+        }
+        out = describe(internet, local, carrier);
         return true;
     } catch (const winrt::hresult_error& e) {
         if (!gSaidRefusal.exchange(true)) {
