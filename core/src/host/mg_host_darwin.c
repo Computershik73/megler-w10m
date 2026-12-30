@@ -50,6 +50,7 @@
 #include <strings.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -2423,19 +2424,67 @@ void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_
 
 /*
  * iOS checks a file's executable pages against a code signature as they are touched, and the JIT's cache files have none; a
- * jailbreak may lift that. On an iPad 2 with iOS 6.1.3 it has: 512 pages of a file with no signature ran from a view of it,
- * private and shared, for root and for mobile. Where it has not, iOS ends the process at the first such page and nothing can
- * catch it, so a view is run only on the version it was seen to run on (iOS 6, Darwin 13); elsewhere the JIT's cache is
- * copied to memory (dvm/mg_dvm_jit_cache.c), as where a host refuses the view.
+ * jailbreak may lift that. On an iPad 2 with iOS 6.1.3 and an iPhone 4 with 7.1.2 it has: 512 pages of a file with no
+ * signature ran from a view of it, private and shared, for root and for mobile. Where it has not, iOS ends the process at
+ * the first such page and nothing can catch it: so a page of a file is run in a copy of the process first, once, which says
+ * by its end whether it ran (iOS 6, Darwin 13, is known to). Where it does not, the JIT's cache is copied to memory
+ * (dvm/mg_dvm_jit_cache.c), as where a host refuses the view.
  */
+extern pid_t __fork(void);     /* (the system call alone: none of what fork() has the libraries do, whose locks may be held) */
+
+static bool code_view_tried(void)
+{
+#if defined(__arm64__)
+    static const u32 code[2] = { 0x528006E0u, 0xD65F03C0u };     /* mov w0, #55; ret */
+#else
+    static const u32 code[2] = { 0xE3A00037u, 0xE12FFF1Eu };     /* mov r0, #55; bx lr */
+#endif
+    char path[] = "/tmp/megler-code-XXXXXX";
+    const int fd = mkstemp(path);
+    void *v = MAP_FAILED;
+    int status = 0, waited = 0;
+    pid_t child, got = 0;
+    if (fd < 0) return false;
+    unlink(path);
+    /* (A page of it, nothing after the code. Not touched here: a page read of a view that may be run is checked too.) */
+    if (write(fd, code, sizeof(code)) == (ssize_t)sizeof(code)) v = mm(NULL, MG_PAGE, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (v == MAP_FAILED) return false;
+    child = __fork();
+    if (child == 0) {
+        signal(SIGBUS, SIG_DFL);
+        signal(SIGSEGV, SIG_DFL);
+        signal(SIGILL, SIG_DFL);
+        sys_icache_invalidate(v, sizeof(code));
+        _exit(((int (*)(void))v)());
+    }
+    while (child > 0 && (got = waitpid(child, &status, WNOHANG)) == 0 && waited++ < 2000) usleep(1000);
+    if (child > 0 && got == 0) {
+        kill(child, SIGKILL);
+        waitpid(child, &status, 0);
+    }
+    munmap(v, MG_PAGE);
+    return child > 0 && got == child && WIFEXITED(status) && WEXITSTATUS(status) == 55;
+}
+
 static bool code_views_run(void)
 {
     static volatile i32 is = -1;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    if (is >= 0) return is > 0;
+    pthread_mutex_lock(&lock);
     if (is < 0) {
         char release[32] = "";
         size_t n = sizeof(release) - 1;
-        is = sysctlbyname("kern.osrelease", release, &n, NULL, 0) == 0 && atoi(release) == 13;
+        const bool known = sysctlbyname("kern.osrelease", release, &n, NULL, 0) == 0 && atoi(release) == 13;
+        const u64 t0 = mg_time_monotonic_ns();
+        const bool runs = known || code_view_tried();
+        if (!known)
+            mg_info("host: iOS %s code from a view of a file (Darwin %s, tried in %.1f ms)", runs ? "runs" : "does not run", release,
+                    (double)(mg_time_monotonic_ns() - t0) / 1e6);
+        is = runs;
     }
+    pthread_mutex_unlock(&lock);
     return is > 0;
 }
 
