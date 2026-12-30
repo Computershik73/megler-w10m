@@ -232,6 +232,17 @@ MG_HOSTAPI mg_section *mg_section_create(u64 size);
 MG_HOSTAPI mg_section *mg_section_create_code(u64 size);
 MG_HOSTAPI void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base);
 /*
+ * [offset, offset + size) of the section shown at exactly `at`, in the place of what the caller has mapped there -- a reservation, anonymous memory, another view --: writable where
+ * `writable`, else read-only. All three whole pages. Given back by mg_section_unmap(at, size) where it is a view of its `own`, else with the view it was put into. False where the host has no
+ * such thing, which MG_SECTION_MAPS_OVER says beforehand: on Windows a view is made in free addresses alone and begins on 64 KB.
+ */
+#if defined(_WIN32) || defined(__APPLE__)
+#define MG_SECTION_MAPS_OVER 0
+#else
+#define MG_SECTION_MAPS_OVER 1
+#endif
+MG_HOSTAPI bool mg_section_map_fixed(mg_section *s, u64 offset, size_t size, void *at, bool writable, bool own);
+/*
  * A view that may be read and run, not written: code written through a writable view of the same section (or the
  * descriptor) and run here, as a hook's or a JIT's two mappings of one memfd are. NULL where the host refuses it.
  */

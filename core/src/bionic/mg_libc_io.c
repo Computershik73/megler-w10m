@@ -4563,6 +4563,26 @@ void *mg_fd_shm_map(int fd, u64 offset, size_t len, bool code, bool *writable, v
     return p;
 }
 
+bool mg_fd_shm_map_over(int fd, u64 offset, size_t len, bool write, void *at, bool own)
+{
+    bool ok = false;
+    WITH_FD(fd, o, false)
+    if (o->type != OBJ_MEM || !o->shm) {
+        mg_set_errno(GE_NODEV);
+    } else if (!o->mem_size || offset + len > MG_ALIGN_UP(o->mem_size, MG_PAGE) || (offset & (MG_PAGE - 1))) {
+        mg_set_errno(GE_INVAL);
+    } else if (write && !(o->shm_prot & 2)) {
+        mg_set_errno(GE_ACCES);
+    } else if (shm_section(o)) {
+        const bool writable = (o->shm_prot & 2) != 0;
+        ok = !at || mg_section_map_fixed(o->section, offset, MG_ALIGN_UP(len, MG_PAGE), at, writable, own);
+        if (at && ok && writable) o->shm_written = true;
+        if (!ok) mg_set_errno(GE_NOMEM);
+    }
+    fd_put(o);
+    return ok;
+}
+
 static int g_ftruncate64(int fd, i64 size)
 {
     int err = 0, r = -1;

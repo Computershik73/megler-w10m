@@ -305,6 +305,7 @@ struct mg_section {
 #if defined(__QNXNTO__)
     u64 size;
     bool on_file;                      /* moved to a file to be run (section_to_file) */
+    bool placed;                       /* shown at places the table of views does not know (mg_section_map_fixed): it moves no more */
 #endif
 };
 
@@ -559,6 +560,7 @@ static bool section_to_file(mg_section *s)
     u64 done;
     bool ok = true;
     if (s->on_file) return true;
+    if (s->placed) return false;
     fd = section_file_open(s->size);
     if (fd < 0) return false;
     from = (u8 *)mmap(NULL, (size_t)s->size, PROT_READ, MAP_SHARED, s->fd, 0);
@@ -670,6 +672,25 @@ void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void
     views_count(size, 1);
     if (base) *base = v;
     return v;
+}
+
+bool mg_section_map_fixed(mg_section *s, u64 offset, size_t size, void *at, bool writable, bool own)
+{
+    const int prot = PROT_READ | (writable ? PROT_WRITE : 0);
+    void *v;
+    if (!s || !size || !at) return false;
+#if defined(__QNXNTO__)
+    RAM_OWN_GOES(at, size);
+    /* (Under the lock: a move of the section in the meantime would leave this one on the old pages.) */
+    pthread_mutex_lock(&g_views_lock);
+    s->placed = true;
+    v = mmap(at, size, prot, MAP_SHARED | MAP_FIXED, s->fd, (off_t)offset);
+    pthread_mutex_unlock(&g_views_lock);
+#else
+    v = mmap(at, size, prot, MAP_SHARED | MAP_FIXED, s->fd, (off_t)offset);
+#endif
+    if (v == at && own) views_count(size, 1);
+    return v == at;
 }
 
 void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base)
