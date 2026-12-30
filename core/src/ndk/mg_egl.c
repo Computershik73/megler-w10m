@@ -2307,6 +2307,7 @@ static EGLBoolean g_eglGetConfigAttrib(EGLDisplay d, EGLConfig c, EGLint attrib,
  */
 static int surface_configs(EGLDisplay d, EGLConfig wanted, EGLConfig *out, int max)
 {
+    static volatile i32 said;
     fn_get_config_attrib get = A(fn_get_config_attrib, "eglGetConfigAttrib");
     fn_choose_config choose = A(fn_choose_config, "eglChooseConfig");
     EGLint r = 0, g = 0, b = 0, a = 0, samples = 0, depth = 0, stencil = 0, renderable = EGL_OPENGL_ES2_BIT, n = 0, i;
@@ -2323,7 +2324,8 @@ static int surface_configs(EGLDisplay d, EGLConfig wanted, EGLConfig *out, int m
     get(d, wanted, 0x3021, &a);
     get(d, wanted, 0x3031, &samples);
     if (r == 8 && g == 8 && b == 8 && a == 8 && samples <= 1) out[count++] = wanted;
-    else mg_info("egl: the app's configuration is %d%d%d%d%s; its window uses an 8888 one", r, g, b, a, samples > 1 ? " multisampled" : "");
+    else if (mg_atomic_add(&said, 1) <= 6)
+        mg_info("egl: the app's configuration is %d%d%d%d%s; its window uses an 8888 one", r, g, b, a, samples > 1 ? " multisampled" : "");
     get(d, wanted, 0x3025, &depth);
     get(d, wanted, 0x3026, &stencil);
     get(d, wanted, EGL_RENDERABLE_TYPE, &renderable);
@@ -2342,6 +2344,29 @@ static int surface_configs(EGLDisplay d, EGLConfig wanted, EGLConfig *out, int m
     /* Nothing fits: the app's own, which ANGLE will say no to in its own words. */
     if (!count) out[count++] = wanted;
     return count;
+}
+
+/* Whether this EGL makes contexts without a configuration, which are then current on a surface of any (g_no_config). */
+static bool no_config_here(EGLDisplay d)
+{
+    if (g_no_config < 0) {
+        fn_query_string qs = A(fn_query_string, "eglQueryString");
+        const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
+        g_no_config = ext && strstr(ext, "EGL_KHR_no_config_context") ? 1 : 0;
+    }
+    return g_no_config != 0;
+}
+
+/*
+ * What an app's configuration stands for where a context has to have one (BlackBerry 10's EGL): the 8888 one its windows are made with (surface_configs), in its contexts and its pbuffers as well. A context is current there on
+ * surfaces of its own depth of colour alone. Chrome 101 asks for 565 throughout on a BlackBerry (what for is not known: it is told of 2048 MB of memory): its contexts were made with that and its window with 8888, every eglMakeCurrent of the two was refused
+ * (EGL_BAD_MATCH), and after a few new windows Chrome ended itself, "Fatal surface initialization failure" (a BlackBerry Z10, 0.1.0.86).
+ */
+static EGLConfig one_config(EGLDisplay d, EGLConfig config)
+{
+    EGLConfig candidates[8];
+    if (!config || no_config_here(d)) return config;
+    return surface_configs(d, config, candidates, (int)MG_COUNT(candidates)) > 0 ? candidates[0] : config;
 }
 
 /* ------------------------------------------------------- pbuffers' keyed mutexes
@@ -2511,8 +2536,10 @@ static EGLSurface g_eglCreatePbufferSurface(EGLDisplay d, EGLConfig config, cons
 {
     static volatile i32 said, refused_mutex, refused_made, single_said;
     fn_pbuffer real = A(fn_pbuffer, "eglCreatePbufferSurface");
-    EGLSurface h = real ? real(d, config, attribs) : NULL;
+    EGLSurface h;
     void *mutex;
+    config = one_config(d, config);
+    h = real ? real(d, config, attribs) : NULL;
     if (!h && real) {
         EGLConfig single = pbuffer_single_sampled(d, config);
         if (single) {
@@ -2729,6 +2756,7 @@ bool mg_egl_objects_memory(u32 *mb)
 /*
  * The configuration a context is made with. Where the display makes contexts without one (EGL_KHR_no_config_context), they
  * are made so, and go with a surface of any configuration: the app's, or the 8888 one its window takes (surface_configs).
+ * Where it does not, with that 8888 one (one_config).
  * OpenGL ES 1 ANGLE makes only with one: its validation refuses a version-1 context of no configuration with EGL_BAD_MATCH
  * ("Invalid config"), though every configuration of its displays has EGL_OPENGL_ES_BIT -- version 1 is its front end's own,
  * drawn with OpenGL ES 3 shaders of its making (Display::initialize, GLES1Renderer). So a version-1 context (asked for with
@@ -2744,7 +2772,7 @@ static EGLConfig context_config(EGLDisplay d, EGLConfig config, const EGLint *at
     EGLint major = 1;
     for (; attribs && attribs[0] != EGL_NONE; attribs += 2)
         if (attribs[0] == EGL_CONTEXT_CLIENT_VERSION) major = attribs[1];
-    if (major != 1) return no_config ? NULL : config;
+    if (major != 1 && no_config) return NULL;
     if (!config) return NULL;
     return surface_configs(d, config, candidates, (int)MG_COUNT(candidates)) > 0 ? candidates[0] : config;
 }
@@ -2810,15 +2838,10 @@ static EGLContext g_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext 
         mg_egl_lost_refused("eglCreateContext: EGL_BAD_ALLOC, no device to draw into");
         return NULL;
     }
-    if (g_no_config < 0) {
-        fn_query_string qs = A(fn_query_string, "eglQueryString");
-        const char *ext = qs ? qs(d, EGL_EXTENSIONS) : NULL;
-        g_no_config = ext && strstr(ext, "EGL_KHR_no_config_context") ? 1 : 0;
-    }
     if (!g_blob_started) blob_cache_offer(d);
     /* (After the program cache is offered: the try's program is kept with the app's.) */
     attribs = es1_on_es2(d, attribs, es2, MG_COUNT(es2));
-    with = context_config(d, config, attribs, g_no_config != 0);
+    with = context_config(d, config, attribs, no_config_here(d));
     made = real(d, with, share, attribs);
     if (made && with && g_no_config)
         mg_note_once("egl: OpenGL ES 1: its contexts are made with the configuration of their window surface, as ANGLE makes version 1 only "
@@ -4603,7 +4626,7 @@ static EGLSurface stand_in_for_none(EGLDisplay d, EGLContext ctx)
     mg_lock_acquire(&g_live_lock);
     for (i = 0; i < MG_COUNT(g_live); i++) {
         if (g_live[i].ctx != ctx || g_live[i].d != d) continue;
-        if (!g_live[i].none) g_live[i].none = make(d, g_live[i].config, one);
+        if (!g_live[i].none) g_live[i].none = make(d, one_config(d, g_live[i].config), one);
         s = g_live[i].none;
         break;
     }

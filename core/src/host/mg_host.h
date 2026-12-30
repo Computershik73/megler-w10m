@@ -1382,13 +1382,13 @@ MG_HOSTAPI void mg_host_calls_keep(u32 most);
 MG_HOSTAPI bool mg_host_call_kept(u32 i, u32 *thread, char *out, size_t size);
 /* The files opened most since it was last asked, by folder and ending, `most` of them in words; those of the others that took the longest; and what was asked about in vain. */
 MG_HOSTAPI void mg_host_opened_most(char *out, size_t size, int most);
-/* And what the memory's calls cost, those of the host's own (Windows; zeros elsewhere): count and time alone. */
+/* And what the memory's calls cost, those of the host's own (Windows, Linux and QNX; zeros elsewhere): count and time alone. */
 enum {
     MG_MEMORY_ASKED,       /* what is at an address (VirtualQuery) */
     MG_MEMORY_TAKEN,       /* reserved, committed */
     MG_MEMORY_GIVEN,       /* given back */
-    MG_MEMORY_PROTECTED,   /* another protection */
-    MG_MEMORY_VIEWED,      /* a section or a file mapped, or no more */
+    MG_MEMORY_PROTECTED,   /* another protection (on POSIX memory is committed so, too) */
+    MG_MEMORY_VIEWED,      /* a section or a file mapped, or no more (on POSIX that is one of those given back) */
     MG_MEMORY_CALLS
 };
 MG_HOSTAPI void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]);

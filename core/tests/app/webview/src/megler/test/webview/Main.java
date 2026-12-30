@@ -1038,6 +1038,9 @@ public class Main extends Activity {
                 painted(page, () -> {
                     page.mute = true;
                     page.evaluateJavascript("document.body.style.background = '#20A040'", null);
+                    // (A page that looks whether it may read bar codes asks Google Play services through the library built into the WebView, which looks at the app's manifest for its version, and ended the app.)
+                    page.evaluateJavascript("'BarcodeDetector' in self ? (BarcodeDetector.getSupportedFormats().then(f => self.codes = 'answered ' + f.length, e => self.codes = 'refused ' + e), 'there') : 'none'",
+                            there -> main.postDelayed(() -> page.evaluateJavascript("'' + self.codes", codes -> Log.i(T, "barcode: " + there + ", " + codes)), 2000));
                     main.postDelayed(() -> {
                         bar.setTranslationX(30);
                         main.postDelayed(() -> {

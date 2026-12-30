@@ -3733,11 +3733,16 @@ static void test_host(const char *scratch)
             mg_section_unmap(base_b, 2 * 65536 + (size_t)(b - (u8 *)base_b));
         }
     }
-    /* What was asked of Windows for it, counted (what the log says of an app's start); of another host nothing is said. */
+    /* What was asked of the system for it, counted (what the log says of an app's start); what is at an address nobody asks on POSIX, and a view's end is a mapping's as any other there. */
     mg_host_memory_costs(is);
     for (k = 0; k < MG_MEMORY_CALLS; k++) {
-        const u32 n = is[k].n - was[k].n, least = !MG_HOST_WINDOWS || k == MG_MEMORY_ASKED ? 0 : k == MG_MEMORY_VIEWED ? 4 : k == MG_MEMORY_PROTECTED ? 1 : 2;
-        CHECK(n >= least && is[k].ns >= was[k].ns && (MG_HOST_WINDOWS || is[k].n == 0));
+#if defined(__APPLE__)
+        const u32 least = 0;
+#else
+        const u32 least = k == MG_MEMORY_ASKED ? 0 : k == MG_MEMORY_VIEWED ? (MG_HOST_WINDOWS ? 4 : 2) : k == MG_MEMORY_PROTECTED ? 1 : MG_HOST_WINDOWS ? 2 : 1;
+#endif
+        const u32 n = is[k].n - was[k].n;
+        CHECK(n >= least && is[k].ns >= was[k].ns);
         if (n < least) say("  the memory's calls of kind %d: %u, no fewer than %u", k, (unsigned)n, (unsigned)least);
     }
     /*

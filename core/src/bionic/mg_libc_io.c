@@ -4954,7 +4954,12 @@ static void fill_stat(g_stat *out, const mg_stat *st, u32 ino, bool exec, const 
 {
     fs_own own = fs_owner_of(gpath);
     memset(out, 0, sizeof(*out));
-    out->st_dev = 0x801;
+    /*
+     * (/proc and /sys are file systems of their own, with no device under them, as Linux numbers such. WhatsApp takes no file to send that is on the one /proc/self is on ("externalfilevalidator: file is on the proc
+     * filesystem; not permitting nefarious file share operation"), and asks so of each file again as it is uploaded: with one number for everything no photo could be chosen ("Something is wrong with this file") and no voice
+     * note sent ("Couldn't share. Please try again").)
+     */
+    out->st_dev = !gpath || gpath[0] != '/' ? 0x801 : fs_under(gpath, "/proc") ? 0x4 : fs_under(gpath, "/sys") ? 0x12 : 0x801;
     out->st_ino = ino;
 #if !MG_GUEST_LP64
     out->st_ino32 = (u32)out->st_ino;              /* (the kernel's stat64 has it twice) */

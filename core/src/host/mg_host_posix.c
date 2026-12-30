@@ -225,6 +225,66 @@ static int qnx_stat_in(const char *dir, const char *name, struct stat *s)
 
 /* ---------------------------------------------------------------- memory */
 
+/*
+ * The memory's calls, counted and timed as the Windows host has them (mg_host_memory_costs). On QNX each is a message to the process manager, which works on one process's memory at a time and may wait there for a page
+ * of a file that is read from the flash: a library's place took 60 to 320 ms of the start of an app, whatever its size (users' logs of 0.1.0.84), and what the rest of them cost nothing said. mmap, munmap, mprotect and
+ * posix_madvise go through these from here on by their own names. (Called by the handler of faults too: nothing here but the clock and two sums.)
+ */
+static struct { volatile i32 n; volatile i64 ns; } g_memory_calls[MG_MEMORY_CALLS];
+static void memory_called(int kind, u64 began)
+{
+    const int e = errno;
+    const i64 took = (i64)(mg_time_monotonic_ns() - began);
+    i64 was;
+    mg_atomic_add(&g_memory_calls[kind].n, 1);
+    do was = g_memory_calls[kind].ns;
+    while (mg_atomic_cas64(&g_memory_calls[kind].ns, was, was + took) != was);
+    errno = e;
+}
+void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS])
+{
+    int i;
+    memset(out, 0, sizeof(*out) * MG_MEMORY_CALLS);
+    for (i = 0; i < MG_MEMORY_CALLS; i++) {
+        out[i].n = (u32)g_memory_calls[i].n;
+        out[i].ns = (u64)mg_atomic_cas64(&g_memory_calls[i].ns, 0, 0);
+    }
+}
+static void *timed_mmap(void *at, size_t size, int prot, int flags, int fd, off_t offset)
+{
+    const u64 began = mg_time_monotonic_ns();
+    void *const p = mmap(at, size, prot, flags, fd, offset);
+    memory_called(fd < 0 ? MG_MEMORY_TAKEN : MG_MEMORY_VIEWED, began);
+    return p;
+}
+static int timed_munmap(void *p, size_t size)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const int r = munmap(p, size);
+    memory_called(MG_MEMORY_GIVEN, began);
+    return r;
+}
+static int timed_mprotect(void *p, size_t size, int prot)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const int r = mprotect(p, size, prot);
+    memory_called(MG_MEMORY_PROTECTED, began);
+    return r;
+}
+#define mmap timed_mmap
+#define munmap timed_munmap
+#define mprotect timed_mprotect
+#if defined(__QNXNTO__)
+static int timed_madvise(void *p, size_t size, int advice)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const int r = posix_madvise(p, size, advice);
+    memory_called(MG_MEMORY_GIVEN, began);
+    return r;
+}
+#define posix_madvise timed_madvise
+#endif
+
 static int prot_of(int prot)
 {
     switch (prot) {
@@ -933,7 +993,6 @@ void mg_section_close(mg_section *s)
 void mg_mem_hold_places(bool on) { t_holds_places = on; }
 u64 mg_mem_places_waited(void) { return 0; }
 void mg_host_pages_said(const char *when) { (void)when; }
-void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]) { memset(out, 0, sizeof(*out) * MG_MEMORY_CALLS); }
 void mg_host_page_costs(const char *file, void (*line)(const char *text, void *user), void *user) { (void)file; line("not measured on this host", user); }
 
 void *mg_mem_reserve_at(void *p, size_t size)
@@ -1587,23 +1646,40 @@ void mg_mem_set_probe(u64 (*limit)(void), u64 (*usage)(void)) { g_limit = limit;
  * owner asked whether Megler uses all the Leap's 2 GB, 2026-12-16). The process's limit is the phone's memory: BB10 gives
  * an app no smaller one; its 32-bit address space (1.7 GB) is the loader's to mind.
  */
-static u64 qnx_physical(void)
-{
-    static u64 total;
-    if (!total) {
-        const struct asinfo_entry *as = SYSPAGE_ENTRY(asinfo);
-        const char *strings = SYSPAGE_ENTRY(strings)->data;
-        unsigned n = _syspage_ptr->asinfo.entry_size / sizeof(*as), i;
-        for (i = 0; i < n; i++)
-            if (!strcmp(strings + as[i].name, "ram")) total += as[i].end - as[i].start + 1;
-    }
-    return total;
-}
-
 static u64 qnx_available(void)
 {
     struct stat st;
     return stat("/proc", &st) == 0 ? (u64)st.st_size : 0;
+}
+
+static u64 qnx_physical(void)
+{
+    static u64 total;
+    if (!total) {
+        /*
+         * (No less than what is free and the system's own beside it: should the table's entries of that name not be all there is on some phone, the least size these phones come in that has room for both. A Leap's and a Z10's
+         * say 2048 MB.)
+         */
+        static const u32 sizes[] = { 1024, 1536, 2048, 3072, 4096 };
+        const struct asinfo_entry *as = SYSPAGE_ENTRY(asinfo);
+        const char *strings = SYSPAGE_ENTRY(strings)->data;
+        const u64 least = qnx_available() + ((u64)256 << 20);
+        unsigned n = _syspage_ptr->asinfo.entry_size / sizeof(*as), i;
+        u64 sum = 0, has;
+        for (i = 0; i < n; i++)
+            if (!strcmp(strings + as[i].name, "ram")) sum += as[i].end - as[i].start + 1;
+        has = sum;
+        for (i = 0; has < least && i < MG_COUNT(sizes); i++)
+            if (((u64)sizes[i] << 20) >= least) has = (u64)sizes[i] << 20;
+        if (has != sum) {
+            mg_info("memory: the phone's table names %u MB of it, and %u MB are free: taken for a phone of %u MB; the table's memory:", (unsigned)(sum >> 20), (unsigned)((least >> 20) - 256), (unsigned)(has >> 20));
+            for (i = 0; i < n; i++)
+                if (strstr(strings + as[i].name, "ram") || strstr(strings + as[i].name, "mem"))
+                    mg_info("memory:   %s %llx-%llx", strings + as[i].name, (unsigned long long)as[i].start, (unsigned long long)as[i].end);
+        }
+        total = has;
+    }
+    return total;
 }
 
 /*
@@ -5329,6 +5405,7 @@ static MG_HOSTCB void bring_main(void *arg)
 }
 
 bool mg_flag(const char *name);           /* (mg_core.h) */
+void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user), void *user);
 
 void mg_file_bring(const char *path, u64 offset, u64 size, bool wait)
 {
@@ -6079,10 +6156,18 @@ bool mg_file_truncate(mg_file *f, u64 size, int *err)
  * What was written, made lasting (fsync). BlackBerry 10's file system is QNX's Power-Safe one (qnx6): when the power goes, every file is as it was at one moment, the last snapshot's, and it
  * takes one by itself every ten seconds. An fsync takes one at once, of all there is: 30 to 130 ms, in which nobody's read or write goes on. An app's databases, and Google Play services'
  * beside it, ask for sixteen a second as it starts and while it plays (TikTok Lite: 361 in 20 s, 28 s of its threads' waiting, its video and its sound late behind them). What they ask it for,
- * that nothing later is on the disk without what was earlier, a snapshot keeps anyway. So all that are asked for within SYNC_GAP are one, which a thread takes, and nobody waits for: with the
- * power go the last three seconds at most. Not so on a card (FAT) or for a file from elsewhere. The flag fsync-now: each as it is asked for.
+ * that nothing later is on the disk without what was earlier, a snapshot keeps anyway. So all that are asked for within g_sync_gap are one, which a thread takes, and nobody waits for: with the
+ * power go the last ten seconds at most, as of whatever else is written there. (Until 0.1.0.86 three seconds: an app in front, the Play Store behind it and the library had the phone take a
+ * snapshot a second between them, each with all that any of them had written, and everybody's files and every page of code not in memory yet waited for it.) Not so on a card (FAT) or for a
+ * file from elsewhere. The flags fsync-now: each as it is asked for; fsync-gap-<seconds>: another gap.
  */
-#define SYNC_GAP 3000000000ull
+static u64 g_sync_gap = 10000000000ull;
+static void sync_gap_flag(const char *rest, void *user)
+{
+    const long s = strtol(rest, NULL, 10);
+    (void)user;
+    if (s >= 0 && s <= 600) g_sync_gap = (u64)s * 1000000000ull;
+}
 static pthread_mutex_t g_sync_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_sync_wake = PTHREAD_COND_INITIALIZER;
 static int g_sync_fd = -1;                     /* a file of those whose bytes are to be made lasting: any of them stands for all */
@@ -6098,9 +6183,9 @@ static MG_HOSTCB void sync_main(void *arg)
         int fd;
         while (g_sync_fd < 0) pthread_cond_wait(&g_sync_wake, &g_sync_lock);
         now = mg_time_monotonic_ns();
-        if (last && now - last < SYNC_GAP) {
+        if (last && now - last < g_sync_gap) {
             pthread_mutex_unlock(&g_sync_lock);
-            mg_sleep_ns(SYNC_GAP - (now - last));
+            mg_sleep_ns(g_sync_gap - (now - last));
             pthread_mutex_lock(&g_sync_lock);
         }
         fd = g_sync_fd;
@@ -6118,7 +6203,10 @@ static bool sync_later(mg_file *f)
     static int now = -1;
     bool taken;
     if (!f->snapped) return false;
-    if (now < 0) now = mg_flag("fsync-now");
+    if (now < 0) {
+        mg_flags_each("fsync-gap-", sync_gap_flag, NULL);
+        now = mg_flag("fsync-now");
+    }
     if (now) return false;
     pthread_mutex_lock(&g_sync_lock);
     if (!g_sync_thread) {

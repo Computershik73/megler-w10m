@@ -750,6 +750,19 @@ static bool wv_egl(void)
         const megler_gfx_host *sh = mg_java_gl_shell();
         void *share = mg_java_gl_shares_textures() && sh && sh->gl_share_context ? sh->gl_share_context(sh->user) : NULL;
         W.context = W.create_context(W.display, W.config, share, context);
+        if (!W.context && share && W.version > 2) {
+            /*
+             * The shell's is of OpenGL ES 2, and an EGL may let one of 3 share with none but its like: a BlackBerry Passport's, whose Adreno 330 has both (EGL_BAD_CONTEXT; vycandy1995-lgtm, 0.1.0.86). Of 2 as well then, as
+             * on a phone that has no 3: Chromium draws by what the current context is.
+             */
+            const EGLint error = W.get_error();
+            context[1] = 2;
+            W.context = W.create_context(W.display, W.config, share, context);
+            if (W.context) {
+                mg_info("webview: a context of OpenGL ES %d does not share with the shell's of 2 (EGL error 0x%x): the render thread's is of 2", W.version, (unsigned)error);
+                W.version = 2;
+            }
+        }
         if (W.context && share) mg_info("webview: the render thread's context shares with the shell's (textures by name)");
     }
     if (!W.context) {
