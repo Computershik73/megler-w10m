@@ -18,7 +18,8 @@
 //   - one with no words of its own (a view of the app's own making and no ticker).
 // Shown without a banner and a sound (MEGLER_NOTIFICATION_QUIET, it waits in the action centre): one of a channel of low
 // importance; one that asks to alert only once and is there already; one whose group alerts for it; and, while the app is in front, any
-// below high importance -- Android gives those no heads-up either, and the app shows the message itself.
+// below high importance -- Android gives those no heads-up either, and the app shows the message itself. The last kind's sound is heard on
+// Android all the same, and the host is told so (MEGLER_NOTIFICATION_HEARD): Windows sounds none that has no banner, BlackBerry 10 does.
 //
 // The words never go in the log: a user's log is sent to others.
 package megler;
@@ -46,7 +47,7 @@ public final class Notifications {
 
     private static final String TAG = "Megler";
     /* How one is shown (megler.h, MEGLER_NOTIFICATION_*). */
-    private static final int QUIET = 1, SILENT = 2, CALL = 4, ALARM = 8, ROUND = 16, NOT = -1;
+    private static final int QUIET = 1, SILENT = 2, CALL = 4, ALARM = 8, ROUND = 16, HEARD = 32, NOT = -1;
     /* What the user did with it (megler_notification_answer): pressed it, put it away, or else a button by its number. */
     private static final int PRESSED = -1, PUT_AWAY = -2;
     /* Android's MAX_PACKAGE_NOTIFICATIONS; the buttons a toast has; the most pixels a side of the two pictures; the words' most characters. */
@@ -222,7 +223,7 @@ public final class Notifications {
         }
         String sub = words(n.extras.getCharSequence(Notification.EXTRA_SUB_TEXT), TITLE), told = title + "\u0000" + text + "\u0000" + sub + "\u0000" + buttons;
         // (One that is there and says the same again with no sound: nothing for the user to see. Apps post theirs anew at each step of theirs.)
-        if (p.shown && (how & QUIET) != 0 && told.equals(p.told) && n.getTimeoutAfter() == 0) { keepPage(p); return; }
+        if (p.shown && (how & (QUIET | HEARD)) == QUIET && told.equals(p.told) && n.getTimeoutAfter() == 0) { keepPage(p); return; }
         int[] sizes = new int[4];
         int[] icon = pixels(icon(n), ICON, sizes, 0), picture = pixels(picture(n), PICTURE, sizes, 2);
         boolean time = n.showsTime() && !n.showsChronometer();
@@ -231,7 +232,7 @@ public final class Notifications {
         p.shown = true;
         p.told = told;
         keepPage(p);
-        Log.i(TAG, "notification " + p.id + ": shown" + ((how & QUIET) != 0 ? ", with no banner" : (how & SILENT) != 0 ? ", with no sound" : "") + ((how & CALL) != 0 ? ", a call" : (how & ALARM) != 0 ? ", an alarm" : ""));
+        Log.i(TAG, "notification " + p.id + ": shown" + ((how & HEARD) != 0 ? ", with no banner, to be heard" : (how & QUIET) != 0 ? ", with no banner" : (how & SILENT) != 0 ? ", with no sound" : "") + ((how & CALL) != 0 ? ", a call" : (how & ALARM) != 0 ? ", an alarm" : ""));
     }
 
     private static boolean progress(Notification n) { return n.extras.getInt(Notification.EXTRA_PROGRESS_MAX) > 0 || n.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE); }
@@ -251,8 +252,8 @@ public final class Notifications {
         if (rings && Notification.CATEGORY_CALL.equals(n.category)) return look | CALL;
         if (rings && Notification.CATEGORY_ALARM.equals(n.category)) return look | ALARM;
         if (p.service() || n.isOngoingEvent() || media(n) || progress(n) || covered(p)) return NOT;
-        if (p.importance <= NotificationManager.IMPORTANCE_LOW || p.shown && (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0 || n.suppressAlertingDueToGrouping()
-            || p.importance < NotificationManager.IMPORTANCE_HIGH && !AppRunner.pausedByHost()) return look | QUIET;
+        if (p.importance <= NotificationManager.IMPORTANCE_LOW || p.shown && (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0 || n.suppressAlertingDueToGrouping()) return look | QUIET;
+        if (p.importance < NotificationManager.IMPORTANCE_HIGH && !AppRunner.pausedByHost()) return look | QUIET | (p.sound ? HEARD : 0);
         return p.sound ? look : look | SILENT;
     }
 

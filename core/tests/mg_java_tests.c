@@ -6245,7 +6245,7 @@ static void notifications_shown(int run)
         "phone: shows Anna how=0 text=Hi sub=reply 2 Hello there icon=8x8/ffff0000 picture=0x0 until=0 buttons: 0/1/Read/ 1/0/Open/ 2/2/Reply/Your words.",
         "phone: shows Pressed how=0 text=goes sub=press icon=0x0/00000000 picture=0x0 until=0 buttons:.",
         "phone: shows Button how=0 text=stays sub=button 0 icon=0x0/00000000 picture=0x0 until=0 buttons: 0/1/Do/.",
-        "phone: shows News how=1 text=low ", "phone: shows Usual how=1 text=in front ", "phone: shows Mute how=2 text=no sound ",
+        "phone: shows News how=1 text=low ", "phone: shows Usual how=33 text=in front ", "phone: shows Mute how=2 text=no sound ",
         "phone: shows First how=0 text=of two ", "phone: shows Second how=0 text=of two ", "phone: shows Alone how=0 text=a summary of nothing ",
         "phone: shows Trip: Boris how=16 text=Anna: Hi|Boris: Where to? ", "phone: shows Short how=0 text=lived sub= icon=0x0/00000000 picture=0x0 until=1 ",
         "phone: shows Once how=0 text=one ", "phone: shows Once how=1 text=two ",

@@ -2301,7 +2301,8 @@ enum {
     MEGLER_NOTIFICATION_SILENT = 2, /* a banner without a sound */
     MEGLER_NOTIFICATION_CALL = 4,   /* a call comes in: it stays and rings until it is answered or taken away */
     MEGLER_NOTIFICATION_ALARM = 8,  /* an alarm rings */
-    MEGLER_NOTIFICATION_ROUND = 16  /* its icon is somebody's portrait, shown round */
+    MEGLER_NOTIFICATION_ROUND = 16, /* its icon is somebody's portrait, shown round */
+    MEGLER_NOTIFICATION_HEARD = 32  /* with _QUIET: no banner, for the app is in front, but its sound, where the phone can sound one without the other */
 };
 /* What a button does: opens one of the app's pages (its window is to come to the front); acts without it; or takes words first. */
 enum { MEGLER_NOTIFICATION_OPENS = 0, MEGLER_NOTIFICATION_ACTS = 1, MEGLER_NOTIFICATION_REPLIES = 2 };
