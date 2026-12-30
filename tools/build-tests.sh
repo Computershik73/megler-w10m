@@ -628,7 +628,7 @@ if [ "$MODE" = arm ]; then
       if [ -f "$ROOT/build/guest/java/kept.apk" ]; then
         job kept "java" "an app the system ends out of sight"
         step "rm -rf $WB/java-data-kept"
-        for run in leaves comes closed asked result fails over seen clears kills killed quits breaks broken; do
+        for run in leaves comes closed asked result fails over seen clears kills killed quits breaks broken notes noted; do
           note "the Java test app kept (build/guest/java/kept.apk), through megler_run: run $run, the app brought back on the page it was on"
           java_run kept kept - 0 480x800@160 "$run"
         done
