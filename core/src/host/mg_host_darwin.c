@@ -38,6 +38,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <sys/event.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -49,6 +50,7 @@
 #include <strings.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -110,11 +112,14 @@ void *mg_mem_reserve_largest(size_t size, size_t keep)
 struct mg_section {
     u32 entry;
     u64 size;
+    int fd;                            /* a file's (mg_section_of_file), its private views the file's own: -1 not */
 };
+static bool code_views_run(void);
 
 static volatile i32 g_views_kb;
 
-static void views_count(size_t size, int sign) { mg_atomic_add(&g_views_kb, sign * (i32)((size + 1023) >> 10)); }
+/* (Whole pages, as they are unmapped.) */
+static void views_count(size_t size, int sign) { mg_atomic_add(&g_views_kb, sign * (i32)(MG_ALIGN_UP(size, (size_t)MG_PAGE) >> 10)); }
 
 u32 mg_views_kb(void) { return (u32)g_views_kb; }
 
@@ -139,6 +144,7 @@ mg_section *mg_section_create(u64 size)
         return NULL;
     }
     s->entry = entry;
+    s->fd = -1;
     s->size = size;
     return s;
 }
@@ -239,12 +245,42 @@ static void private_views_cut(u8 *p, size_t size, bool own)
     mg_lock_release(&g_private_views_lock);
 }
 
+/*
+ * The calling thread takes what it gives back again itself (mg_mem_hold_places: a library put into a range the app keeps for it): it
+ * stays mapped, with no access, and is mapped over. Given back for that moment, iOS put another thread's memory there, lowest free
+ * addresses first, and the library did not load.
+ */
+static MG_THREAD_LOCAL bool t_holds_places;
+void mg_mem_hold_places(bool on) { t_holds_places = on; }
+u64 mg_mem_places_waited(void) { return 0; }
+static void place_left(void *p, size_t size)
+{
+    if (t_holds_places) mm(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    else munmap(p, size);
+}
+
+/* A view of a file's section, no-access, at `at`: over what is there (`over`), or where nothing is. */
+static bool file_view_at(mg_section *s, u64 offset, size_t size, void *at, bool over)
+{
+    void *v;
+    /* (The place is had first: mg_mem_reserve_at says why it is not asked of mmap.) */
+    if (!over && mg_mem_reserve_at(at, size) != at) return false;
+    v = mm(at, size, PROT_NONE, MAP_PRIVATE | MAP_FIXED, s->fd, offset);
+    if (v == MAP_FAILED) {
+        if (!over) place_left(at, size);
+        return false;
+    }
+    views_count(size, 1);
+    return true;
+}
+
 void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 {
     void *v;
     if (!s || !size || !at) return NULL;
     size = MG_ALIGN_UP(size, MG_PAGE);
-    v = mg_sys_mem_map_at(s->entry, (u32)offset, (u32)(offset >> 32), (u32)size, at, 0);
+    if (s->fd >= 0) return file_view_at(s, offset, size, at, false) ? at : NULL;
+    v = mg_sys_mem_map_at(s->entry, (u32)offset, (u32)(offset >> 32), (u32)size, at, 0, t_holds_places);
     if (!v) return NULL;
     views_count(size, 1);
     mg_lock_acquire(&g_private_views_lock);
@@ -262,22 +298,30 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 }
 
 /* (A file's section for views at exact addresses: none here -- such mappings stay copies, bionic/mg_libc_mem.c's oat views.) */
+/* (To be run only where such views may be: code_views_run.) */
 mg_section *mg_section_of_file(const char *path, bool exec)
 {
-    (void)path;
-    (void)exec;
-    return NULL;
+    mg_sys_stat st;
+    mg_section *s;
+    int fd;
+    if (!path || (exec && !code_views_run()) || (fd = open(path, O_RDONLY)) < 0) return NULL;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (mg_sys_fstat(fd, &st) != 0 || (st.mode & S_IFMT_) != S_IFREG || !(s = (mg_section *)calloc(1, sizeof(*s)))) {
+        close(fd);
+        return NULL;
+    }
+    s->fd = fd;
+    s->size = (u64)st.size;
+    return s;
 }
 
 int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t whole, bool *head, bool *tail)
 {
-    (void)s;
-    (void)offset;
-    (void)size;
-    (void)at;
-    (void)whole;
     *head = *tail = true;
-    return 0;
+    if (!s || s->fd < 0 || !size || size > whole) return 0;
+    if (file_view_at(s, offset, size, at, true)) return 1;
+    *head = mm(at, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == at;
+    return *head ? 0 : -1;
 }
 
 void *mg_section_unmap_reserve(void *base, size_t size)
@@ -320,7 +364,7 @@ void mg_section_unmap(void *base, size_t size)
     if (!base || !size) return;
     size = MG_ALIGN_UP(size, MG_PAGE);
     private_views_cut((u8 *)base, size, false);
-    munmap(base, size);
+    place_left(base, size);
     views_count(size, -1);
 }
 
@@ -337,27 +381,27 @@ bool mg_section_write(mg_section *s, u64 offset, const void *buf, size_t n)
 void mg_section_close(mg_section *s)
 {
     if (!s) return;
-    mg_sys_mem_free(s->entry);
+    if (s->fd >= 0) close(s->fd);
+    else mg_sys_mem_free(s->entry);
     free(s);
 }
 
-/* (No library is placed in parts here: ld/mg_ld_text.c has no views to put there.) */
-void mg_mem_hold_places(bool on) { (void)on; }
-u64 mg_mem_places_waited(void) { return 0; }
 void mg_host_pages_said(const char *when) { (void)when; }
 void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]) { memset(out, 0, sizeof(*out) * MG_MEMORY_CALLS); }
 void mg_host_page_costs(const char *file, void (*line)(const char *text, void *user), void *user) { (void)file; line("not measured on this host", user); }
 
+/*
+ * There, or not at all: asked of Mach, which refuses a range that something has. mmap with the address as a hint does so on
+ * iOS 6; iOS 7 (an iPhone 4 with 7.1.2) takes no hint and places the mapping lowest every time, and nothing was ever had at
+ * an address asked for: ART's boot image, Go's arenas, whatever is lined up.
+ */
 void *mg_mem_reserve_at(void *p, size_t size)
 {
-    /* A hint, which the kernel follows when the range is free; anything else is given back. */
-    void *got = p ? mm(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0) : MAP_FAILED;
-    if (got == MAP_FAILED) return NULL;
-    if (got != p) {
-        munmap(got, size);
-        return NULL;
-    }
-    return got;
+    vm_address_t at = (vm_address_t)(uintptr_t)p;
+    if (!p) return NULL;
+    mg_darwin_image_hold_give(p, (uint32_t)size);
+    return vm_map(mach_task_self(), &at, size, 0, VM_FLAGS_FIXED | (t_holds_places ? VM_FLAGS_OVERWRITE : 0) | VM_MAKE_TAG(CORE_TAG), MEMORY_OBJECT_NULL, 0, FALSE, VM_PROT_NONE, VM_PROT_ALL,
+                  VM_INHERIT_COPY) == KERN_SUCCESS ? p : NULL;
 }
 
 /* (Write access to a part of a copy-on-write view of a section: the part made the process's own first, mg_section_map_private.) */
@@ -718,7 +762,7 @@ void mg_mem_release(void *p, size_t size)
     private_views_cut((u8 *)p, size, false);
     if (g_nwatched) watch_forget(p);
     if (g_npaged) paged_forget(p);
-    munmap(p, size);
+    place_left(p, size);
 }
 
 void mg_icache_flush(void *p, size_t size) { sys_icache_invalidate(p, size); }
@@ -1659,6 +1703,15 @@ bool mg_lock_try(mg_lock *l)
     l->owner = t_current;
     return true;
 }
+/* (iOS has no pthread_mutex_timedlock.) */
+bool mg_lock_acquire_by(mg_lock *l, u64 deadline)
+{
+    while (!mg_lock_try(l)) {
+        if (mg_time_monotonic_ns() >= deadline) return false;
+        mg_sleep_ns(50000ull);
+    }
+    return true;
+}
 void mg_lock_release(mg_lock *l) { pthread_mutex_unlock(&l->m); }
 
 /* iOS has no monotonic clock for conditions (pthread_condattr_setclock); it has relative waits, which need none. */
@@ -1699,48 +1752,101 @@ void *mg_atomic_cas_ptr(void *volatile *p, void *expect, void *value) { return _
 i64 mg_atomic_cas64(volatile i64 *p, i64 expect, i64 value) { return __sync_val_compare_and_swap(p, expect, value); }
 
 /*
- * Waiting on a word: iOS before 10 has no futex (__ulock_wait came with iOS 10), so waiters share 64 buckets, each a
- * mutex and a condition. A waiter checks the word under its bucket's mutex and sleeps on its condition, which releases
- * the mutex atomically; a waker takes the same mutex and wakes the whole bucket. Nothing is missed: the word is changed
- * before the wake, and either the waiter saw the change or it was asleep when the wake came. A waiter woken for another
- * word of its bucket sees its own unchanged and returns all the same, which callers take as the spurious wake a futex
- * may give too.
+ * Waiting on a word: iOS before 10 has no futex (__ulock_wait came with iOS 10). The words waited on share 256 buckets, each a
+ * mutex and a list of its waiters in the order they came, every waiter with a condition of its own. A waiter checks the word
+ * under its bucket's mutex and sleeps on its condition, which releases the mutex atomically; a waker takes the same mutex and
+ * wakes the first waiter on that word, or all on it. Nothing is missed: the word is changed before the wake, and either the
+ * waiter saw the change or it was on the list when the wake came.
+ *
+ * A bucket had one condition, and a wake woke whoever waited in it, for whichever word: spurious wakes, which a futex's user
+ * allows for. ART's users answer them with wakes of their own -- a mutex taken and let go of again, its next waiter woken -- and
+ * Reddit's 70 threads under ART woke one another 20,000 to 32,000 times a second on an iPad 2, for good: half of its two
+ * cores, and the thread that held what the main thread waited for among them.
  */
-#define FUTEX_BUCKETS 64
+#define FUTEX_BUCKETS 256
+typedef struct futex_waiter {
+    volatile i32 *addr;                /* NULL once it was woken: off the list */
+    struct futex_waiter *next, *prev;
+    pthread_cond_t c;
+    bool made, busy;                   /* its condition is made; its thread is in mg_futex_wait with it */
+} futex_waiter;
 static struct futex_bucket {
     pthread_mutex_t m;
-    pthread_cond_t c;
-} g_futex[FUTEX_BUCKETS] = { [0 ... FUTEX_BUCKETS - 1] = { MG_MUTEX_INIT, PTHREAD_COND_INITIALIZER } };
+    futex_waiter *first, *last;
+} g_futex[FUTEX_BUCKETS] = { [0 ... FUTEX_BUCKETS - 1] = { MG_MUTEX_INIT, NULL, NULL } };
 
-static struct futex_bucket *bucket_of(volatile i32 *addr) { return &g_futex[(((uintptr_t)addr >> 2) * 2654435761u) >> 26]; }
+/* (The thread's own: a thread waits on one word at a time, but for a signal's handler that waits meanwhile, which has one on its stack.) */
+static MG_THREAD_LOCAL futex_waiter t_futex;
+
+static struct futex_bucket *bucket_of(volatile i32 *addr) { return &g_futex[(((uintptr_t)addr >> 2) * 2654435761u) >> 24]; }
+
+static void futex_off(struct futex_bucket *b, futex_waiter *w)
+{
+    if (w->prev) w->prev->next = w->next;
+    else b->first = w->next;
+    if (w->next) w->next->prev = w->prev;
+    else b->last = w->prev;
+    w->next = w->prev = NULL;
+    w->addr = NULL;
+}
 
 bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
 {
     struct futex_bucket *b = bucket_of(addr);
+    futex_waiter inner, *w = &t_futex;
     bool in_time = true;
+    if (w->busy) {
+        memset(&inner, 0, sizeof(inner));
+        w = &inner;
+    }
+    w->busy = true;
+    if (!w->made) {
+        pthread_cond_init(&w->c, NULL);
+        w->made = true;
+    }
     WAIT_BEGIN_ON(MG_WAIT_FUTEX, NULL, (const void *)addr, NULL);
     pthread_mutex_lock(&b->m);
     if (*addr == expect) {
+        int r;
+        w->addr = addr;
+        w->next = NULL;
+        w->prev = b->last;
+        if (b->last) b->last->next = w;
+        else b->first = w;
+        b->last = w;
         if (timeout_ns) {
             struct timespec ts;
             ts.tv_sec = (time_t)(timeout_ns / 1000000000ull);
             ts.tv_nsec = (long)(timeout_ns % 1000000000ull);
-            in_time = pthread_cond_timedwait_relative_np(&b->c, &b->m, &ts) != ETIMEDOUT;
+            r = pthread_cond_timedwait_relative_np(&w->c, &b->m, &ts);
         } else {
-            pthread_cond_wait(&b->c, &b->m);
+            r = pthread_cond_wait(&w->c, &b->m);
+        }
+        /* (On the list still: nobody woke it. Its time is up, or the condition came back by itself, which a futex may too.) */
+        if (w->addr) {
+            futex_off(b, w);
+            in_time = r != ETIMEDOUT;
         }
     }
     pthread_mutex_unlock(&b->m);
     WAIT_END();
+    w->busy = false;
+    if (w == &inner) pthread_cond_destroy(&inner.c);
     return in_time;
 }
 
 void mg_futex_wake(volatile i32 *addr, bool all)
 {
     struct futex_bucket *b = bucket_of(addr);
-    (void)all;
+    futex_waiter *w, *next;
     pthread_mutex_lock(&b->m);
-    pthread_cond_broadcast(&b->c);
+    for (w = b->first; w; w = next) {
+        next = w->next;
+        if (w->addr != addr) continue;
+        futex_off(b, w);
+        pthread_cond_signal(&w->c);
+        if (!all) break;
+    }
     pthread_mutex_unlock(&b->m);
 }
 
@@ -1989,6 +2095,38 @@ static mg_lock g_thunk_lock = MG_LOCK_INIT;
 static u32 g_nthunks;
 static struct { void *fn; u32 index; } g_thunk_hash[THUNK_HASH];
 
+/*
+ * The sections asked about so far, of the program itself and of iOS's shared libraries, which stay where they are: dladdr goes over
+ * all the names of an image to find the nearest, 2 ms for one of the program's on the iPad 2, and the core asks about each of its
+ * 2600 functions as it starts (5 s of every app's start, 0.1.0.0-140).
+ */
+#define SHARED_CACHE_AT 0x30000000u
+static struct { uintptr_t lo, hi; bool code; } g_sections[64];
+static volatile i32 g_nsections;
+
+static int known_section(uintptr_t at)
+{
+    int i, n = g_nsections;
+    __sync_synchronize();
+    for (i = 0; i < n; i++)
+        if (at >= g_sections[i].lo && at < g_sections[i].hi) return g_sections[i].code ? 1 : 0;
+    return -1;
+}
+
+static void section_known(uintptr_t lo, uintptr_t hi, bool code)
+{
+    static mg_lock lock = MG_LOCK_INIT;
+    mg_lock_acquire(&lock);
+    if (known_section(lo) < 0 && g_nsections < (i32)MG_COUNT(g_sections)) {
+        g_sections[g_nsections].lo = lo;
+        g_sections[g_nsections].hi = hi;
+        g_sections[g_nsections].code = code;
+        __sync_synchronize();
+        g_nsections++;
+    }
+    mg_lock_release(&lock);
+}
+
 /* Whether an address is in the code (a __text section) of a Mach-O image: a function of the program's or of iOS's. */
 static bool is_host_code(const void *p)
 {
@@ -1997,7 +2135,9 @@ static bool is_host_code(const void *p)
     const struct load_command *lc;
     uintptr_t at = (uintptr_t)p & ~(uintptr_t)1, slide = 0;
     u32 i, j;
+    int known;
     bool have_slide = false;
+    if ((known = known_section(at)) >= 0) return known != 0;
     if (!dladdr((const void *)at, &info) || !info.dli_fbase) return false;
     h = (const struct mach_header *)info.dli_fbase;
     if (h->magic != MH_MAGIC) return false;
@@ -2016,7 +2156,9 @@ static bool is_host_code(const void *p)
         for (j = 0; j < seg->nsects; j++, sect++) {
             uintptr_t lo = sect->addr + slide;
             if (at < lo || at >= lo + sect->size) continue;
-            return !strcmp(sect->sectname, "__text") && !strcmp(sect->segname, "__TEXT");
+            known = !strcmp(sect->sectname, "__text") && !strcmp(sect->segname, "__TEXT");
+            if (h == (const struct mach_header *)_dyld_get_image_header(0) || lo >= SHARED_CACHE_AT) section_known(lo, lo + sect->size, known != 0);
+            return known != 0;
         }
     }
     return false;
@@ -2293,15 +2435,88 @@ void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_
 }
 
 /*
- * No view of a file to be run here: iOS checks a file's executable pages against a code signature as they are touched, and
- * the JIT's cache files have none (a jailbreak lets anonymous memory be written and run, not that). The JIT's cache is
- * read into memory instead (dvm/mg_dvm_jit_cache.c), as where a host refuses the view.
+ * iOS checks a file's executable pages against a code signature as they are touched, and the JIT's cache files have none; a
+ * jailbreak may lift that. On an iPad 2 with iOS 6.1.3 and an iPhone 4 with 7.1.2 it has: 512 pages of a file with no
+ * signature ran from a view of it, private and shared, for root and for mobile. Where it has not, iOS ends the process at
+ * the first such page and nothing can catch it: so a page of a file is run in a copy of the process first, once, which says
+ * by its end whether it ran (iOS 6, Darwin 13, is known to). Where it does not, the JIT's cache is copied to memory
+ * (dvm/mg_dvm_jit_cache.c), as where a host refuses the view.
  */
+extern pid_t __fork(void);     /* (the system call alone: none of what fork() has the libraries do, whose locks may be held) */
+
+static bool code_view_tried(void)
+{
+#if defined(__arm64__)
+    static const u32 code[2] = { 0x528006E0u, 0xD65F03C0u };     /* mov w0, #55; ret */
+#else
+    static const u32 code[2] = { 0xE3A00037u, 0xE12FFF1Eu };     /* mov r0, #55; bx lr */
+#endif
+    char path[] = "/tmp/megler-code-XXXXXX";
+    const int fd = mkstemp(path);
+    void *v = MAP_FAILED;
+    int status = 0, waited = 0;
+    pid_t child, got = 0;
+    if (fd < 0) return false;
+    unlink(path);
+    /* (A page of it, nothing after the code. Not touched here: a page read of a view that may be run is checked too.) */
+    if (write(fd, code, sizeof(code)) == (ssize_t)sizeof(code)) v = mm(NULL, MG_PAGE, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (v == MAP_FAILED) return false;
+    child = __fork();
+    if (child == 0) {
+        signal(SIGBUS, SIG_DFL);
+        signal(SIGSEGV, SIG_DFL);
+        signal(SIGILL, SIG_DFL);
+        sys_icache_invalidate(v, sizeof(code));
+        _exit(((int (*)(void))v)());
+    }
+    while (child > 0 && (got = waitpid(child, &status, WNOHANG)) == 0 && waited++ < 2000) usleep(1000);
+    if (child > 0 && got == 0) {
+        kill(child, SIGKILL);
+        waitpid(child, &status, 0);
+    }
+    munmap(v, MG_PAGE);
+    return child > 0 && got == child && WIFEXITED(status) && WEXITSTATUS(status) == 55;
+}
+
+static bool code_views_run(void)
+{
+    static volatile i32 is = -1;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    if (is >= 0) return is > 0;
+    pthread_mutex_lock(&lock);
+    if (is < 0) {
+        char release[32] = "";
+        size_t n = sizeof(release) - 1;
+        const bool known = sysctlbyname("kern.osrelease", release, &n, NULL, 0) == 0 && atoi(release) == 13;
+        const u64 t0 = mg_time_monotonic_ns();
+        const bool runs = known || code_view_tried();
+        if (!known)
+            mg_info("host: iOS %s code from a view of a file (Darwin %s, tried in %.1f ms)", runs ? "runs" : "does not run", release,
+                    (double)(mg_time_monotonic_ns() - t0) / 1e6);
+        is = runs;
+    }
+    pthread_mutex_unlock(&lock);
+    return is > 0;
+}
+
 void *mg_file_map_code(const char *path, size_t *size)
 {
-    (void)path;
-    (void)size;
-    return NULL;
+    mg_file *f;
+    mg_stat st;
+    void *v = NULL;
+    int err;
+    if (!path || !code_views_run() || !(f = mg_file_open(path, MG_O_READ, &err))) return NULL;
+    if (mg_file_stat(f, &st) && st.size > 0 && st.size <= 0x7FFFFFFFu) {
+        v = mm(NULL, (size_t)st.size, PROT_READ | PROT_EXEC, MAP_PRIVATE, f->fd, 0);
+        if (v == MAP_FAILED) v = NULL;
+        else {
+            views_count((size_t)st.size, 1);
+            *size = (size_t)st.size;
+        }
+    }
+    mg_file_close(f);
+    return v;
 }
 
 static int err_of(int e)
@@ -2603,20 +2818,165 @@ bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
     return l.l_type != F_UNLCK;
 }
 
-/* A channel's file between two processes (mg_host.h): none on Darwin, whose locks are the process's (no OFD kind). */
+/*
+ * A channel's file between two processes (mg_host.h). Darwin's byte ranges are the process's (F_SETLK), not a handle's, and all
+ * of a file's go as any of its descriptors is closed; the lock that is an open file's own is flock's, of the whole file. So each
+ * byte is a file of its own, empty, opened as the byte is first asked for: ".locks/<the channel file's number>/<the byte>"
+ * beside it -- by the number and not the name, as a byte is the file's: one made anew under an old name has bytes of its own.
+ * The folder goes as a handle is closed whose file has no name any more; that channel has ended then, and a byte asked for
+ * afterwards is free, as it should be.
+ */
+#define XFILE_SIGNAL SIGINFO    /* (nobody's here, and ignored where it has no handler) */
+enum { XFILE_BYTES = 8 };       /* a handle's at most: four are the most mg_ipc.c asks of one */
+struct mg_xfile {
+    int fd;
+    char *locks;                /* the folder of its bytes */
+    pthread_mutex_t lock;       /* of the table */
+    struct {
+        u64 at;
+        int fd;
+    } byte[XFILE_BYTES];
+    int bytes;
+    volatile i32 cancelled;
+    volatile i32 waiting;       /* `waiter` waits on a byte, or is about to */
+    pthread_t waiter;
+};
+static void on_xfile_signal(int sig) { (void)sig; }
+static void xfile_setup(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_xfile_signal;    /* (no SA_RESTART: a wait ends with EINTR) */
+    sigemptyset(&sa.sa_mask);
+    sigaction(XFILE_SIGNAL, &sa, NULL);
+}
+static pthread_once_t g_xfile_once = PTHREAD_ONCE_INIT;
+
 mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
 {
-    (void)path;
-    (void)size;
-    if (err) *err = MG_E_INVAL;
-    return NULL;
+    mg_sys_stat st;
+    const char *slash;
+    mg_xfile *f;
+    int fd = path ? open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600) : -1;
+    if (fd < 0 || mg_sys_fstat(fd, &st) != 0 || (st.size < size && mg_sys_ftruncate(fd, (u32)size, (u32)(size >> 32)) != 0)) {
+        SET_ERR();
+        if (fd >= 0) close(fd);
+        return NULL;
+    }
+    pthread_once(&g_xfile_once, xfile_setup);
+    f = (mg_xfile *)mg_alloc(sizeof(*f));
+    memset(f, 0, sizeof(*f));
+    f->fd = fd;
+    slash = strrchr(path, '/');
+    f->locks = mg_sprintf("%.*s.locks/%llu", slash ? (int)(slash + 1 - path) : 0, path, (unsigned long long)st.ino);
+    pthread_mutex_init(&f->lock, NULL);
+    if (err) *err = MG_E_OK;
+    return f;
 }
-void mg_xfile_close(mg_xfile *f) { (void)f; }
-bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms) { (void)f; (void)at; (void)timeout_ms; return false; }
-void mg_xfile_give(mg_xfile *f, u64 at) { (void)f; (void)at; }
-void mg_xfile_cancel(mg_xfile *f) { (void)f; }
-void *mg_xfile_map(mg_xfile *f, size_t size) { (void)f; (void)size; return NULL; }
-void mg_xfile_unmap(void *at, size_t size) { (void)at; (void)size; }
+
+static int xfile_byte(mg_xfile *f, u64 at, bool make)
+{
+    int i, fd = -1;
+    pthread_mutex_lock(&f->lock);
+    for (i = 0; i < f->bytes; i++)
+        if (f->byte[i].at == at) fd = f->byte[i].fd;
+    if (fd < 0 && make && f->bytes < XFILE_BYTES) {
+        char *name = mg_sprintf("%s/%llu", f->locks, (unsigned long long)at);
+        int tries;
+        /* (Again where the folder is not there yet, or another handle took it away between the two.) */
+        for (tries = 0; tries < 8 && (fd = open(name, O_RDWR | O_CREAT | O_CLOEXEC, 0600)) < 0 && errno == ENOENT; tries++) {
+            char *cut = strrchr(f->locks, '/');
+            *cut = 0;
+            mkdir(f->locks, 0700);
+            *cut = '/';
+            mkdir(f->locks, 0700);
+        }
+        free(name);
+        if (fd >= 0) {
+            f->byte[f->bytes].at = at;
+            f->byte[f->bytes++].fd = fd;
+        } else {
+            mg_warn("host: a channel's byte could not be opened in %s: %s", f->locks, strerror(errno));
+        }
+    }
+    pthread_mutex_unlock(&f->lock);
+    return fd;
+}
+
+void mg_xfile_close(mg_xfile *f)
+{
+    mg_sys_stat st;
+    int i;
+    if (!f) return;
+    for (i = 0; i < f->bytes; i++) close(f->byte[i].fd);
+    if (mg_sys_fstat(f->fd, &st) == 0 && st.nlink == 0) {
+        int why, type;
+        char name[64];
+        void *d = mg_sys_opendir(f->locks, &why);
+        while (d && mg_sys_readdir(d, name, sizeof(name), &type) > 0) {
+            char *path;
+            if (name[0] == '.') continue;
+            path = mg_sprintf("%s/%s", f->locks, name);
+            unlink(path);
+            free(path);
+        }
+        if (d) mg_sys_closedir(d);
+        rmdir(f->locks);
+    }
+    close(f->fd);
+    pthread_mutex_destroy(&f->lock);
+    free(f->locks);
+    free(f);
+}
+
+bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms)
+{
+    int fd = xfile_byte(f, at, true);
+    u64 until;
+    if (fd < 0) return false;
+    if (timeout_ms == MG_XFILE_FOREVER) {
+        bool took = false;
+        f->waiter = pthread_self();
+        mg_atomic_xchg(&f->waiting, 1);
+        while (!f->cancelled && !(took = flock(fd, LOCK_EX) == 0) && errno == EINTR) { }
+        mg_atomic_xchg(&f->waiting, 0);
+        return took;
+    }
+    until = mg_time_monotonic_ns() + (u64)timeout_ms * 1000000ull;
+    for (;;) {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return true;
+        if (errno != EWOULDBLOCK && errno != EINTR) return false;
+        if (mg_time_monotonic_ns() >= until) return false;
+        mg_sleep_ns(1000000ull);
+    }
+}
+
+void mg_xfile_give(mg_xfile *f, u64 at)
+{
+    int fd = xfile_byte(f, at, false);
+    if (fd >= 0) flock(fd, LOCK_UN);
+}
+
+void mg_xfile_cancel(mg_xfile *f)
+{
+    mg_atomic_xchg(&f->cancelled, 1);
+    /* (A signal that comes just before the wait is lost on it: sent again until none waits.) */
+    while (f->waiting) {
+        pthread_kill(f->waiter, XFILE_SIGNAL);
+        mg_sleep_ns(1000000ull);
+    }
+}
+
+void *mg_xfile_map(mg_xfile *f, size_t size)
+{
+    void *p = mg_sys_mmap(NULL, (u32)size, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, 0, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+
+void mg_xfile_unmap(void *at, size_t size)
+{
+    if (at) munmap(at, size);
+}
 
 u32 mg_process_self_id(void) { return (u32)getpid(); }
 
@@ -4582,7 +4942,13 @@ static const char *region_label(vm_address_t at, vm_size_t size, const vm_region
         char path[1024];
         /* (Its 64-bit argument laid out as iOS lays it out: host/darwin/mg_darwin_sys.c.) */
         if (mg_sys_region_filename((uint32_t)at, path, sizeof(path)) > 0 && (label = map_name(path, "(view)")) != NULL) return label;
-        return "views of files";
+        /* (A file with no name any more, or a device's memory: IOSurface's, a decoder's. Its tag says whose.) */
+        {
+            static char other[256][44];
+            char *const l = other[info->user_tag & 255];
+            if (!l[0]) snprintf(l, sizeof(other[0]), "views of files or a device's, tag %u", (unsigned)(info->user_tag & 255));
+            return l;
+        }
     }
     if ((label = tag_label(info->user_tag)) != NULL) {
         if (info->user_tag == CORE_TAG && info->protection == VM_PROT_NONE) return "the core's, no name, no access";

@@ -28,6 +28,14 @@ public final class Preload {
         t.start();
     }
 
+    private static boolean sFrame;
+    /** The app's first frame is past (ViewRoot). */
+    static synchronized void framePassed() {
+        if (sFrame) return;
+        sFrame = true;
+        Preload.class.notifyAll();
+    }
+
     private static void formats() {
         long t0 = android.os.SystemClock.uptimeMillis();
         try {
@@ -59,6 +67,18 @@ public final class Preload {
      */
     private static void trust() {
         if (Native.flag("no-preload-trust")) return;
+        /*
+         * On a device of one processor whatever is done beside the app's start is taken from it: there this waits for the first
+         * frame. The 118 took 6 to 12 s beside an iPhone 4's apps, whose first frames came in 6 to 10.
+         */
+        if (Runtime.getRuntime().availableProcessors() < 2) synchronized (Preload.class) {
+            final long until = android.os.SystemClock.uptimeMillis() + 30000;
+            try {
+                for (long left; !sFrame && (left = until - android.os.SystemClock.uptimeMillis()) > 0; ) Preload.class.wait(left);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
         long t0 = android.os.SystemClock.uptimeMillis();
         final boolean all = !Native.art();
         int n = 0;

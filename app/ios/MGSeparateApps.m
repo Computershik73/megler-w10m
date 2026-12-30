@@ -203,6 +203,8 @@ void MGSeparateSyncOne(NSString *path, NSDictionary *report, void (^done)(void))
     sync_apps(@{ path: report }, package, done);
 }
 
+NSString *MGSeparateUrl(NSString *package) { return [url_scheme(package) stringByAppendingString:@"://"]; }
+
 BOOL MGSeparateOpen(NSString *package, NSString *activity)
 {
     NSString *url = [url_scheme(package) stringByAppendingString:@"://"];

@@ -2300,7 +2300,18 @@ public final class AppRunner {
         try {
             dalvik.system.VMRuntime.getRuntime().requestConcurrentGC();
         } catch (Throwable e) {
-            Runtime.getRuntime().gc();   // (Megler's own runtime has none such)
+            // (Megler's own runtime has none such. Not here then: Runtime.gc returns when the collection has ended, and Reddit's
+            // main thread stood in it for 1 to 5 s each time on an iPad 2, once a minute while the addresses stayed short.)
+            Thread collection = new Thread("low memory") {
+                @Override public void run() { Runtime.getRuntime().gc(); }
+            };
+            collection.setDaemon(true);
+            try {
+                collection.start();
+            } catch (OutOfMemoryError none) {
+                // (No room for a thread's stack: the runtime collects by itself as it needs to. It ended Reddit here.)
+                android.util.Log.w("Megler", "no thread for the collection: " + none.getMessage());
+            }
         }
     }
     /*

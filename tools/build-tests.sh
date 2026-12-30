@@ -258,6 +258,9 @@
 # the ~ alone: MEGLER_WSL_BUILD='~/megler-build-two'): two checkouts
 # building at once must not share one.
 #
+# MEGLER_TESTS_DEFS names further definitions for the builds under WSL:
+# -DMG_RESERVE_GRANULE=4096 has the app's mappings take whole pages of the
+# addresses rather than 64 KB, as on iOS (core/src/host/mg_host.h).
 # MEGLER_INTEGRITY_TOOLS=1 builds and tests what tools/build-appx.sh builds
 # with it (docs/DROIDGUARD-PROGRESS.md): the core with the integrity tools'
 # define, the framework with them, and the data app's steps integrity-profile
@@ -460,6 +463,7 @@ case "${MEGLER_INTEGRITY_TOOLS:-}" in
      echo "(MEGLER_INTEGRITY_TOOLS=1: the core, the tests and the framework with the integrity tools)" ;;
   *) echo "MEGLER_INTEGRITY_TOOLS is 1 or nothing, not \"$MEGLER_INTEGRITY_TOOLS\"" >&2; exit 2 ;;
 esac
+[ -n "${MEGLER_TESTS_DEFS:-}" ] && INTEGRITY_GCC="$INTEGRITY_GCC $MEGLER_TESTS_DEFS"
 AGAIN="the tests again, the Dalvik runtime on Android's libcore (build/android9/root)"
 mapfile -t SRCS < <(cd "$ROOT" && find core/src core/tests -maxdepth 3 -name '*.c' ! -path 'core/tests/guest/*' | sort)
 mapfile -t ZSRCS < <(cd "$ROOT" && find core/third_party/zlib -maxdepth 1 -name '*.c' ! -name 'gz*.c' | sort)

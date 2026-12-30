@@ -92,6 +92,9 @@ public final class XmlBlock {
          * by its id in the layout it inflated from the WebView's resources, and the app ended (issue #98).
          */
         public int meglerPackageId;
+        /** Megler: room for `n` numbers, for Resources.obtainStyledAttributes, which asks for it for every view of a layout: whose attributes are where in the tag. */
+        private int[] places;
+        int[] meglerPlaces(int n) { int[] p = places; if (p == null || p.length < n) places = p = new int[Math.max(n, 128)]; return p; }
         /** Megler: the density the drawable of this XML is wanted for, 0 the screen's (Resources.getDrawableForDensity): the drawables it names are taken for it too (TypedArray.getDrawable). */
         public int meglerDensity;
         /* A reference of this XML's to its own package (package 0), with that package's id; any other as it is. */

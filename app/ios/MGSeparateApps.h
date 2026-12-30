@@ -33,6 +33,8 @@ void MGSeparateSyncOne(NSString *path, NSDictionary *report, void (^done)(void))
 
 /* The app opened, as SpringBoard opens one: by its own URL scheme, with an activity of it to start (nil: its launcher's). */
 BOOL MGSeparateOpen(NSString *package, NSString *activity);
+/* The address that opens it, megler-<package>://. */
+NSString *MGSeparateUrl(NSString *package);
 /* The activity a URL of this app's scheme asks for, nil for none or for another URL. */
 NSString *MGSeparateActivityOf(NSURL *url);
 

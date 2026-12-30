@@ -28,6 +28,9 @@ void mg_darwin_malloc_sites(void (*say)(const char *line), int n);
 void mg_darwin_malloc_zones(void (*say)(const char *line));
 /* Its free room at the ends given back to the system. */
 void mg_darwin_malloc_trim(void);
+/* The addresses of ART's boot image held, what of them is free; and what of [p, p + size) is still held so given back, for who maps there now. */
+void mg_darwin_image_hold(void);
+void mg_darwin_image_hold_give(const void *p, uint32_t size);
 
 #ifdef __cplusplus
 }

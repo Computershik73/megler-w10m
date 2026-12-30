@@ -30,6 +30,8 @@ megler_system_host MGSystemHost(NSString *package);
 /* Megler opened again on another APK of the library (its file name there), and on one of its activities if not nil: this
    process ends, as one process runs one app. */
 void MGRelaunchWith(NSString *apkName, NSString *activity);
+/* `url` opened a second from now, by a process of its own group: launchd ends an app's whole group with the app. The caller ends this one. */
+void MGOpenAfterEnd(NSString *url);
 megler_media_session_host MGMediaSessionHost(void);
 /* Whether the app's media session says it plays (or is buffering): its sound goes on while Megler is in the background. */
 BOOL MGMediaSessionPlaying(void);

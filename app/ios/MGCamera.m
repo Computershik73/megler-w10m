@@ -153,7 +153,7 @@ static int orientation_of(int index, AVCaptureDevice *d)
     return 0;
 }
 
-/* The cameras, looked for once: Android's order, the back ones first, then the front ones, then the rest. */
+/* The cameras, looked for until there are any: Android's order, the back ones first, then the front ones, then the rest. */
 static void search(void)
 {
     NSArray *all;
@@ -161,8 +161,16 @@ static void search(void)
     NSMutableString *said;
     NSUInteger i;
     int rank;
-    if (g_devices) return;
+    static CFAbsoluteTime asked;
+    if (g_devices || (asked && CFAbsoluteTimeGetCurrent() - asked < 5)) return;
     all = [AVCaptureDevice devicesWithMediaType:AVMediaTypeVideo];
+    /* (None: every device with iOS 6 has one. iOS's media server did not answer -- on an iPhone 4 it was ended after 8 s for that
+       and started again, and the app had no cameras to its end. Asked again later.) */
+    asked = CFAbsoluteTimeGetCurrent();
+    if (!all.count) {
+        MGLog(@"camera: iOS names no camera now");
+        return;
+    }
     list = [NSMutableArray array];
     for (rank = 0; rank < 3; rank++)
         for (AVCaptureDevice *d in all)

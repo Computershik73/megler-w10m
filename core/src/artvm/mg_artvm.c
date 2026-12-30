@@ -19,6 +19,9 @@
 #include "../zip/mg_zip.h"
 #include "../apk/mg_apk.h"
 #include "mg_aot.h"
+#if defined(__APPLE__)
+#include "../host/darwin/mg_darwin_malloc.h"
+#endif
 
 /* mg_libc_mem.c: the boot image's addresses held again after dex2oat's runtime (compile_app). */
 void mg_mmap_hold_for_art_again(void);
@@ -759,8 +762,14 @@ void mg_artvm_add_root(mg_jobj **slot)
  * memory_look): still more than any thread of an app's was seen to use. Subway Surfers ended for want of addresses on the HP
  * Elite x3 with 281 Java threads, 194 MB of stacks. Not where a flag chose the size.
  */
+#if defined(__APPLE__)
+/* (A 32-bit iOS process: 256 KB, a little over the deepest seen; Reddit's 120 threads had 67 of its 750 MB of addresses, and ended for want of them.) */
+#define STACK_EXTRA_KB 256u
+#define STACK_EXTRA_SHORT_KB 256u
+#else
 #define STACK_EXTRA_KB 512u
 #define STACK_EXTRA_SHORT_KB 384u
+#endif
 static mg_addr g_set_stack_extra;           /* ART's MeglerSetNativeStackExtra; 0: none, or a flag chose the size */
 static volatile i32 g_stacks_short;
 
@@ -1426,6 +1435,12 @@ static struct {
     u32 kept, lost, all;
 } SC = { MG_LOCK_INIT };
 
+/*
+ * A function of the core's as ART is given it: ART's compiled code keeps its thread in r9 across every call, which iOS's own functions
+ * may change (mg_host_entry, a stub there that puts it back; the function itself elsewhere).
+ */
+static void *entry(void *fn) { return mg_host_entry(fn); }
+
 static void stub_called(const char *method, const char *caller)
 {
     char one[400];
@@ -1500,7 +1515,7 @@ static void stubs_set(mg_lib *art)
         free(bits);
         return;
     }
-    *called = (void *)stub_called;
+    *called = entry((void *)stub_called);
 }
 
 void mg_artvm_hot_rest(bool rest)
@@ -1873,8 +1888,15 @@ void mg_artvm_native_allocation(i64 bytes)
  * they came, and the third found 63 MB at most with 282 free, and the game wrote at 0 (0.1.0.1046, HP Elite x3). In one piece the 192 MB
  * hold all three.
  */
+#if defined(__APPLE__)
+/* (A 32-bit iOS process has 750 MB of addresses for everything, not 2 GB: ART ended at its start, which found no 256 of them.
+   Reddit's heap was 22 to 31 MB with its first page, Google Play services in it.) */
+#define HEAP_CAPACITY_MB 80u
+#define HEAP_LIMIT_MB 72u
+#else
 #define HEAP_CAPACITY_MB 256u
 #define HEAP_LIMIT_MB 192u
+#endif
 #define HEAP_CLEAR_MARGIN ((u64)48 << 20)
 #define HEAP_LOWEST ((u64)96 << 20)            /* the lowered limit at the least, once an allocation found no room */
 #define HEAP_LOWEST_EARLY ((u64)128 << 20)     /* and while the addresses only run short */
@@ -2911,7 +2933,7 @@ static int bind_class(void *env, const char *cls_name, bool *full)
         if (slot < 0) continue;
         ms[count].name = cn[k].name;
         ms[count].sig = cn[k].sig;
-        ms[count++].fn = k_tramps[slot];
+        ms[count++].fn = entry(k_tramps[slot]);
     }
     mg_lock_release(&g_natives_lock);
     /* (Where ART refuses them the slots stay, unused: another thread's native may have been bound since.) */
@@ -3046,7 +3068,7 @@ static void *find_native(const char *cls, const char *name, const char *sig, int
         slot = slot_new(e, cls, name, sig, is_static != 0);
         full = slot < 0 && A.nnatives >= MG_ART_SLOTS;
     }
-    if (slot >= 0) fn = k_tramps[slot];
+    if (slot >= 0) fn = entry(k_tramps[slot]);
     mg_lock_release(&g_natives_lock);
     if (full) mg_warn("art: more natives than the %d trampolines: %s.%s%s is not bound", MG_ART_SLOTS, cls, name, sig);
     if (fn && !bound_when_called(cls)) mg_info("art: %s.%s%s bound when ART asked for it (a class of a loader of its own)", cls, name, sig);
@@ -3138,9 +3160,10 @@ bool mg_artvm_routed(void) { return P.routed; }
 
 /*
  * Megler runs apps on ART where its Android root has ART: on Windows (the phones and the RT package) when the root has
- * lib-art/libart.so (tools/dvm-android-root.sh puts it there where tools/android9-art.sh built it), and on BlackBerry 10. The
+ * lib-art/libart.so (tools/dvm-android-root.sh puts it there where tools/android9-art.sh built it), on BlackBerry 10, and on iOS
+ * when the root has the boot image too (tools/ios-android-root.sh without --no-art, tools/ios-art-image.sh). The
  * flag dvm puts an app on Megler's own VM, to tell the two apart when an app misbehaves; the flag art puts it on ART anywhere
- * else (the test runs under qemu, tools/android9-art-app.sh; Megler on Android and iOS, whose packages carry no ART yet).
+ * else (the test runs under qemu, tools/android9-art-app.sh; Megler on Android, whose packages carry no ART yet).
  * Decided when the Java driver knows its root (mg_artvm_set_root); before that only presumed (mg_artvm_presumed), for
  * the boot image's addresses held from megler_init, which are given back where ART is not chosen after all.
  */
@@ -3148,17 +3171,33 @@ static volatile i32 g_art_chosen = -1;
 #if defined(__QNXNTO__)
 #define ART_WHERE_IT_IS 1
 #define ART_UNVERIFIED 1
+#elif defined(__APPLE__)
+#define ART_WHERE_IT_IS 1            /* (since 2026-12-30; app/ios/MGAot.m, MGArtRuns, and host/darwin/mg_darwin_malloc.c, pack_first, ask the same) */
+#define ART_UNVERIFIED 1             /* (Reddit's methods took 0.1 to 1.4 s each to verify on an iPad 2) */
 #else
 #define ART_WHERE_IT_IS MG_HOST_WINDOWS
 #define ART_UNVERIFIED 0
 #endif
+
+/*
+ * On iOS an app opened in Megler itself, before it has an app of its own on the home screen, stays on Megler's VM: its code is compiled ahead of time
+ * by its own app alone, and with none ART would run it by its interpreter and the JIT (the shell says so, app/ios/MGCore.m).
+ */
+static bool art_where_it_is(void)
+{
+#if defined(__APPLE__)
+    const char *asked = getenv("MEGLER_RUNTIME");
+    if (asked && !strcmp(asked, "dvm")) return false;
+#endif
+    return ART_WHERE_IT_IS != 0;
+}
 
 bool mg_artvm_presumed(void)
 {
     if (g_art_chosen >= 0) return g_art_chosen == 1;
     if (mg_flag("dvm")) return false;
     if (mg_flag("art")) return true;
-    return ART_WHERE_IT_IS != 0;
+    return art_where_it_is();
 }
 
 void mg_artvm_set_root(const char *root)
@@ -3167,15 +3206,28 @@ void mg_artvm_set_root(const char *root)
     if (g_art_chosen >= 0) return;
     if (mg_flag("dvm")) on = false;
     else if (mg_flag("art")) on = true;
-    else if (ART_WHERE_IT_IS && root && root[0]) {
+    else if (art_where_it_is() && root && root[0]) {
         char *lib = mg_sprintf("%s/lib-art/libart.so", root);
         mg_stat st;
         on = mg_path_stat(lib, &st, NULL) && st.size > 0;
         free(lib);
+#if defined(__APPLE__)
+        /* (Without its boot image ART there would run the platform's code by its interpreter.) */
+        if (on) {
+            lib = mg_sprintf("%s/framework/arm/boot.art", root);
+            on = mg_path_stat(lib, &st, NULL) && st.size > 0;
+            free(lib);
+        }
+#endif
     }
     g_art_chosen = on ? 1 : 0;
     if (on) mg_info("art: the app runs on Android's own runtime, ART (the flag dvm puts it on Megler's VM)");
-    else mg_mmap_hold_for_art_drop();
+    else {
+        mg_mmap_hold_for_art_drop();
+#if defined(__APPLE__)
+        mg_darwin_image_hold_give((void *)(uintptr_t)MG_ART_IMAGE_AT, 32u << 20);     /* (what libmgmalloc's constructor held for the image) */
+#endif
+    }
     if (on && root && !mg_flag("art-no-image")) mg_mmap_art_ahead(root);
     /* Started to compile the app's code alone (megler_compile_ahead_only): on Megler's own runtime there is none to compile. */
     if (!on && mg_compile_only()) mg_compile_only_done(MEGLER_COMPILE_NONE, "the app runs on Megler's own runtime: nothing to compile ahead of time");
@@ -3190,7 +3242,7 @@ static char *aot_folder(void)
 {
     const char *r = P.root, *last = NULL, *before = NULL, *p;
     if (!r) return NULL;
-#if defined(__QNXNTO__)
+#if defined(__QNXNTO__) || defined(__APPLE__)
     last = strrchr(r, '/');
     if (last && last > r) return mg_sprintf("%.*s/aot", (int)(last - r), r);
     last = NULL;
@@ -3471,6 +3523,33 @@ static void aot_files_free(aot_files *f)
 /* And that of Google Play services' code in every app, below the framework's images. */
 #define GMS_IMAGE_AT (MG_GMS_IMAGE_AT + IMAGES_UP())
 
+/* The processor an app's code is compiled for: the phones' and qemu's divide; the A4 and the A5 of iOS's devices do not. */
+#if defined(__APPLE__)
+#define ART_VARIANT "cortex-a9"
+#else
+#define ART_VARIANT "cortex-a7"
+#endif
+
+/* (The flag art-cpu-<name>, an ARM variant's of ART's: an app's code made on a PC for another device's processor, cortex-a9 for an iPad 2.) */
+static void cpu_flag(const char *rest, void *user)
+{
+    const char *p;
+    for (p = rest; *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-')) return;
+    if (rest[0]) snprintf((char *)user, 60, "--instruction-set-variant=%.30s", rest);
+}
+
+static char *variant_arg(void)
+{
+    static char arg[60];
+    if (!arg[0]) {
+        char chosen[60] = "--instruction-set-variant=" ART_VARIANT;
+        mg_flags_each("art-cpu-", cpu_flag, chosen);
+        mg_strlcpy(arg, chosen, sizeof(arg));
+    }
+    return arg;
+}
+
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
                        const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
                        const mg_aot_plan *plan, int swap_fd, const aot_files *files)
@@ -3504,7 +3583,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = (char *)"--boot-image=/system/framework/boot.art";
     argv[argc++] = (char *)ctx;
     argv[argc++] = (char *)"--instruction-set=arm";
-    argv[argc++] = (char *)"--instruction-set-variant=cortex-a7";
+    argv[argc++] = variant_arg();
     argv[argc++] = (char *)"--instruction-set-features=default";
     argv[argc++] = (char *)filter;
     argv[argc++] = threads_arg;
@@ -5867,7 +5946,7 @@ static void string_swaps_to_art(mg_lib *art)
                     "\"stringswap\"): \"%s\" stays itself (%s)", from, why);
             continue;
         }
-        *said = (void *)art_string_swapped;
+        *said = entry((void *)art_string_swapped);
         at = MG_GFN(f_i_ss, add)(from, to);
         if (at >= 0 && at < (int)MG_COUNT(g_art_swap_of)) g_art_swap_of[at] = i;
         else mg_warn("strings: ART took no more strings to give as others: \"%s\" stays itself (%s)", from, why);
@@ -5993,8 +6072,8 @@ static bool create_vm(void)
     if (art) {
         void **enter = (void **)mg_ld_sym(art, "MeglerLibraryScopeEnter"), **leave = (void **)mg_ld_sym(art, "MeglerLibraryScopeLeave");
         if (enter && leave) {
-            *enter = (void *)library_scope_enter;
-            *leave = (void *)library_scope_leave;
+            *enter = entry((void *)library_scope_enter);
+            *leave = entry((void *)library_scope_leave);
         }
         /* (By its older name it answers nothing: libraries of ART's built before 2026-12-25.) */
         enter = (void **)mg_ld_sym(art, "MeglerNativeCallBegins");
@@ -6002,12 +6081,12 @@ static bool create_vm(void)
         leave = (void **)mg_ld_sym(art, "MeglerNativeScopeLeave");
         {
             void **refused = (void **)mg_ld_sym(art, "MeglerCallRefused");
-            if (refused) *refused = (void *)call_refused;
+            if (refused) *refused = entry((void *)call_refused);
         }
         stubs_set(art);
         {
             void **find = (void **)mg_ld_sym(art, "MeglerFindNative");
-            if (find) *find = (void *)find_native;
+            if (find) *find = entry((void *)find_native);
             g_find_hook = find != NULL;
             g_bind_all = mg_flag("art-bind-all");
         }
@@ -6019,8 +6098,8 @@ static bool create_vm(void)
 #endif
         A.object_address = (mg_addr)mg_ld_sym(art, "MeglerObjectAddress");
         if (enter && leave && A.object_address) {
-            *enter = (void *)native_scope_enter;
-            *leave = (void *)native_scope_leave;
+            *enter = entry((void *)native_scope_enter);
+            *leave = entry((void *)native_scope_leave);
         }
     }
     if (!art || !mg_ld_init(art) || !(create = mg_ld_sym(art, "JNI_CreateJavaVM"))) {
@@ -6126,7 +6205,11 @@ static bool create_vm(void)
         options[n++].option = start;
         if (mb) mg_info("art: the heap starts with %u MB (the flag art-heap-start-<MB>)", (unsigned)mb);
     }
-    options[n++].option = "-Xmx256m";
+    {
+        static char most[24];
+        snprintf(most, sizeof(most), "-Xmx%um", HEAP_CAPACITY_MB);
+        options[n++].option = most;
+    }
     /*
      * An array or a string of 64 KB or more has a mapping of its own, not one of 12 KB as ART has it: Windows hands out addresses
      * by 64 KB, so that Subway Surfers' 767 such objects of 29 MB took 54 (0.1.0.1015), each a call to the system to make and one to

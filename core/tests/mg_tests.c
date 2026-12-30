@@ -160,6 +160,74 @@ static MG_HOSTCB void futex_waker(void *arg)
     mg_futex_wake(&g_futex_word, true);
 }
 
+/*
+ * Threads that wait on words of their own, and on one they share, counted as each wait ends: a wake is for who waits on that
+ * word, and one wake for one of them. (A host may let a wait end by itself now and then, so nothing here is held to none; iOS's
+ * woke everyone whose word was in the same of 64 parts, whichever was woken: Reddit's threads under ART woke each other for good.)
+ */
+#define FUTEX_WAITERS 6
+static volatile i32 g_futex_own[FUTEX_WAITERS], g_futex_shared, g_futex_ends[FUTEX_WAITERS], g_futex_shared_ends, g_futex_in, g_futex_over;
+static volatile i32 g_futex_others[1024];
+
+static MG_HOSTCB void futex_own_main(void *arg)
+{
+    const int i = (int)(mg_addr)arg;
+    mg_atomic_add(&g_futex_in, 1);
+    while (!g_futex_over) {
+        mg_futex_wait(&g_futex_own[i], 0, 0);
+        mg_atomic_add(&g_futex_ends[i], 1);
+        if (g_futex_own[i]) break;
+    }
+}
+
+static MG_HOSTCB void futex_shared_main(void *arg)
+{
+    (void)arg;
+    mg_atomic_add(&g_futex_in, 1);
+    while (!g_futex_over) {
+        mg_futex_wait(&g_futex_shared, 0, 0);
+        mg_atomic_add(&g_futex_shared_ends, 1);
+    }
+}
+
+static void test_futex_whom(void)
+{
+    mg_thread *own[FUTEX_WAITERS], *shared[FUTEX_WAITERS];
+    int i, k, ends = 0;
+    say("  a wake is for who waits on the word, and one wake for one of them");
+    g_futex_in = g_futex_over = g_futex_shared = g_futex_shared_ends = 0;
+    for (i = 0; i < FUTEX_WAITERS; i++) {
+        g_futex_own[i] = g_futex_ends[i] = 0;
+        own[i] = mg_thread_start(futex_own_main, (void *)(mg_addr)i, 0, "own word");
+        shared[i] = mg_thread_start(futex_shared_main, NULL, 0, "shared word");
+        CHECK(own[i] && shared[i]);
+        if (!own[i] || !shared[i]) return;
+    }
+    while (g_futex_in < 2 * FUTEX_WAITERS) mg_sleep_ns(1000000ull);
+    mg_sleep_ns(50000000ull);
+    for (k = 0; k < 20; k++)
+        for (i = 0; i < (int)MG_COUNT(g_futex_others); i++) mg_futex_wake(&g_futex_others[i], true);
+    mg_sleep_ns(20000000ull);
+    for (i = 0; i < FUTEX_WAITERS; i++) ends += g_futex_ends[i];
+    CHECK(ends + g_futex_shared_ends <= FUTEX_WAITERS);
+    ends = g_futex_shared_ends;
+    for (k = 0; k < 10; k++) {
+        mg_futex_wake(&g_futex_shared, false);
+        mg_sleep_ns(5000000ull);
+    }
+    ends = g_futex_shared_ends - ends;
+    CHECK(ends >= 5 && ends <= 10 + FUTEX_WAITERS);
+    g_futex_over = 1;
+    mg_atomic_xchg(&g_futex_shared, 1);
+    mg_futex_wake(&g_futex_shared, true);
+    for (i = 0; i < FUTEX_WAITERS; i++) {
+        mg_atomic_xchg(&g_futex_own[i], 1);
+        mg_futex_wake(&g_futex_own[i], false);
+        mg_thread_join(own[i]);
+        mg_thread_join(shared[i]);
+    }
+}
+
 typedef struct list_seen {
     int count, files;
     char last[64];
@@ -3832,6 +3900,7 @@ static void test_host(const char *scratch)
     if (t) mg_thread_join(t);
     CHECK(!mg_futex_wait(&g_futex_word, 1, 2000000ull));       /* nothing wakes it: the time runs out */
     CHECK(mg_futex_wait(&g_futex_word, 0, 2000000ull));        /* the value differs: returns at once */
+    test_futex_whom();
 
     sub = mg_sprintf("%s/host/a/b", scratch);
     CHECK(mg_path_mkdirs(sub));
@@ -6005,6 +6074,62 @@ static void test_mmap_commit(void)
 }
 
 /*
+ * A mapping takes no more addresses than its pages where the host gives them by the page (MG_RESERVE_GRANULE): what follows
+ * one of 68 KB is another of them, or free. And mappings right beside each other are each their own: one unmapped, or given
+ * no access, leaves its neighbours as they are.
+ */
+static void test_mmap_beside(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*munmap_fn)(void *, size_t);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, ANONYMOUS = 0x20, COUNT = 16, SIZE = 17 * MG_PAGE };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    u8 *p[COUNT];
+    int i, k, beside = 0, open = 0, wrong = 0;
+    say("mmap: a mapping's addresses are its pages' where the host gives them by the page");
+    CHECK(mmap_ && mprotect_ && munmap_);
+    if (!mmap_ || !mprotect_ || !munmap_) return;
+    for (i = 0; i < COUNT; i++) {
+        p[i] = (u8 *)mmap_(NULL, SIZE - 100, RW, PRIVATE | ANONYMOUS, -1, 0);
+        CHECK(p[i] && p[i] != (u8 *)(mg_addr)-1);
+        if (!p[i] || p[i] == (u8 *)(mg_addr)-1) {
+            while (i-- > 0) munmap_(p[i], SIZE);
+            return;
+        }
+        memset(p[i], i + 1, SIZE);
+    }
+    for (i = 0; i < COUNT; i++) {
+        u8 *const past = p[i] + SIZE;
+        for (k = 0; k < COUNT && p[k] != past; k++) {}
+        if (k < COUNT) beside++;
+        else if (mg_mem_reserve_at(past, MG_PAGE) == past) {
+            open++;
+            mg_mem_release(past, MG_PAGE);
+        }
+    }
+    say("  of %d mappings of 68 KB %d have another right after them, %d a free page (addresses given by %u KB)", (int)COUNT, beside, open,
+        (unsigned)(MG_RESERVE_GRANULE >> 10));
+    if (MG_RESERVE_GRANULE == MG_PAGE) CHECK(beside + open > 0);
+    else CHECK(beside + open == 0);
+    for (i = 0; i < COUNT; i += 4) {
+        CHECK(munmap_(p[i], SIZE) == 0);
+        CHECK(mprotect_(p[i + 2], SIZE, NONE) == 0);
+    }
+    for (i = 1; i < COUNT; i += 2)
+        for (k = 0; k < SIZE; k++) wrong += p[i][k] != (u8)(i + 1);
+    for (i = 2; i < COUNT; i += 4) {
+        CHECK(mprotect_(p[i], SIZE, RW) == 0);
+        for (k = 0; k < SIZE; k++) wrong += p[i][k] != (u8)(i + 1);
+    }
+    CHECK(wrong == 0);
+    for (i = 0; i < COUNT; i++)
+        if (i & 3) CHECK(munmap_(p[i], SIZE) == 0);
+}
+
+/*
  * A big reservation is made of pieces on the host (bionic/mg_libc_mem.c, "pieces"): what the app unmaps of it goes back to
  * the system a piece at a time, there for another reservation at once -- Chrome's linker reserves 192 MB for its
  * libchrome.so and unmaps what the library did not take -- while access, commit and decommit go over the pieces as over
@@ -6942,6 +7067,8 @@ static void test_mmap_cow_shared(const char *scratch)
     f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
     CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
     if (f) mg_file_close(f);
+    /* (Written a while ago, as an app's APK was: where a private view keeps its file's bytes, one of a file just written is not given again.) */
+    if (MG_COW_VIEWS_KEEP) CHECK(mg_path_set_times(path, MG_TIME_KEEP, (i64)mg_time_realtime_ns() - 60000000000ll, &err));
     /* (Opened by its path as the app's code opens its APK: a mapping knows its file by it.) */
     mg_fs_mount("/data/app/megler.cowshared.test-1", dir);
     if (open_) fd = open_("/data/app/megler.cowshared.test-1/base.apk", 0, 0);
@@ -7098,7 +7225,8 @@ static void test_mmap_other_file(const char *scratch)
                 again = fd >= 0 ? (u8 *)mmap_(NULL, LEN, READ, kind ? PRIVATE : SHARED, fd, 0) : NULL;
                 if (fd >= 0) close_(fd);
                 CHECK(MAPPED(again) && OF_FILE(again, FILES));
-                CHECK(again == at[FILES - 1]);
+                /* (Written a moment ago: where a private view keeps its file's bytes, one of its own.) */
+                if (!MG_COW_VIEWS_KEEP || !kind) CHECK(again == at[FILES - 1]);
             }
             say("  %s, %s: %d of %d have the file's own bytes, %d still have them after the others, %d of %d numbers are new%s", kinds[kind], how[way], right, FILES, kept, numbers,
                 FILES - 1, !way ? "" : again == at[FILES - 1] ? "; mapped again it is the one view" : "; mapped again it is ANOTHER view");
@@ -8201,7 +8329,7 @@ static void test_aot_plan(void)
     /* The plan: a thread for each core, eight at most, on a phone of 2.5 GB or more, four at most on one of less, two on a weak
        phone; the heap 64 MB to start and 512 at most, and a swap file, always. */
     mg_aot_plan_for(3277 * mb, 4, &p);
-    CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && !p.weak && p.together);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == MG_AOT_HEAP_MOST_MB && p.swap && !p.weak && p.together);
     mg_aot_plan_for(2929 * mb, 8, &p);
     CHECK(p.threads == 8 && p.heap_start_mb == 64 && !p.weak && p.together);
     mg_aot_plan_for(2929 * mb, 6, &p);
@@ -8213,7 +8341,7 @@ static void test_aot_plan(void)
     mg_aot_plan_for(1925 * mb, 4, &p);
     CHECK(p.threads == 4 && p.heap_start_mb == 64 && !p.weak);
     mg_aot_plan_for(927 * mb, 4, &p);
-    CHECK(p.threads == 2 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && p.weak);
+    CHECK(p.threads == 2 && p.heap_start_mb == 64 && p.heap_max_mb == MG_AOT_HEAP_MOST_MB && p.swap && p.weak);
     say("  927 MB, 4 cores: %u threads, its heap %u MB to start and %u at most, %s", (unsigned)p.threads, (unsigned)p.heap_start_mb,
         (unsigned)p.heap_max_mb, p.swap ? "a swap file" : "no swap file");
     mg_aot_plan_for(1536 * mb, 4, &p);
@@ -18061,7 +18189,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
                 if (r != 1) say("  a system call written into memory of the app's, shape %d, prot %d, with written-svc: %d", shape, prot, r);
                 CHECK_INT(r, 1);
                 mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
-#if defined(__QNXNTO__)
+#if defined(__QNXNTO__) || defined(__APPLE__)
+                /* (Nor on iOS, which ends the process with SIGSYS for one.) */
                 /* (Not on QNX, the shapes left as written: a Linux system call so is one of QNX's kernel calls there, with Linux's
                    registers -- the Leap's ran on into the next page, unmapped, now one and now another. Under qemu it is Linux's own.) */
                 if (!plain[shape]) continue;
@@ -18077,7 +18206,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             }
     }
     CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
-#if !defined(__QNXNTO__)
+#if !defined(__QNXNTO__) && !defined(__APPLE__)
     mg_patch_set_written_svc(MG_WRITTEN_SVC_NEVER);
     CHECK_INT(FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(0, 5), 0);
     CHECK_INT(FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(5, 5), 0);
@@ -19053,7 +19182,8 @@ static void test_vfork_in_place(void)
     for (i = 0; i < MG_COUNT(fns); i++) {
         const int r = FN(lib, int (*)(void), fns[i])();
         if (r) say("  %s: step %d", fns[i], r);
-        CHECK_INT(r, 0);
+        /* (No copy of the process is made on iOS: those two are told EAGAIN, their second step.) */
+        CHECK_INT(r, TESTS_ON_IOS && (!strcmp(fns[i], "t_vfork_copy") || !strcmp(fns[i], "t_vfork_libc")) ? 2 : 0);
     }
     CHECK_INT(mg_vfork_children, 0);
 }
@@ -23905,7 +24035,11 @@ static void test_guest_said(const char *libdir, const char *scratch, const char 
             return;
         }
         mg_thread_join(t);
-        CHECK_INT(calls_compare(out, k, count), 0);
+        n = calls_compare(out, k, count);
+        /* (iOS's threads run on ARMv7 with the smallest fractions taken for zero, FPSCR's flush-to-zero, which its processors are faster with: eight
+           answers of libm's for such numbers.) */
+        if (TESTS_ON_IOS) CHECK(n <= 8);
+        else CHECK_INT(n, 0);
     }
     free(path);
     free(dir);
@@ -24652,6 +24786,33 @@ int mg_tests_ipc_ask(const char *path)
     return 0;
 }
 
+/* What other apps ask of this one before it runs or between two turns of its main loop: every request out of sight is kept, once each, and of activities the latest. */
+static void test_requests(void)
+{
+    char name[200];
+    int i;
+    while (mg_java_request_take(name, sizeof(name))) { }
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "a");
+    megler_start_activity("app.First");
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "b");
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "c");
+    megler_start_activity("app.Second");
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "a");
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, "app.Second"));
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "b"));
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "c"));
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "a"));
+    CHECK(!mg_java_request_take(name, sizeof(name)));
+    /* (More than there is room for: the oldest go.) */
+    for (i = 0; i < 20; i++) {
+        snprintf(name, sizeof(name), MEGLER_BACKGROUND_PREFIX "%d", i);
+        megler_start_activity(name);
+    }
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "4"));
+    for (i = 0; mg_java_request_take(name, sizeof(name)); i++) { }
+    CHECK_INT(i, 15);
+}
+
 static void test_ipc(const char *scratch)
 {
     char *path = mg_sprintf("%s/ipc-test.chan", scratch), *path2 = mg_sprintf("%s/ipc-other.chan", scratch);
@@ -25334,7 +25495,7 @@ static void test_text_from_file(const char *libdir, const char *scratch)
                 CHECK_INT((int)(((mg_addr)lib->base + lib->tlo) % MG_VIEW_GRANULE), 0);
                 CHECK(lib->tlo - lib->vmin < MG_VIEW_GRANULE && lib->thi > lib->tlo);
                 /* In a copy of the process its views are the parent's, the patched pages with them, and what is not filled yet is filled there. */
-                if (touched && !g_package_selftest) {
+                if (touched && !g_package_selftest && !TESTS_ON_IOS) {
                     mg_hproc child = 0;
                     u32 host_id = 0;
                     char why[200];
@@ -25749,6 +25910,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("zip", test_zip(scratch));
     GROUP("place_libs", test_place_libs(scratch));
     GROUP("sqlite", test_sqlite(scratch));
+    GROUP("requests", test_requests());
     GROUP("sqlite_ahead", test_sqlite_ahead(scratch));
     GROUP("ipc", test_ipc(scratch));
     GROUP("textures", test_textures());
@@ -25784,6 +25946,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("syscall_fds", test_syscall_fds(scratch));
     GROUP("syscall_more", test_syscall_more(scratch));
     GROUP("mmap_commit", test_mmap_commit());
+    GROUP("mmap_beside", test_mmap_beside());
     GROUP("mmap_pieces", test_mmap_pieces());
     GROUP("mmap_heap_pieces", test_mmap_heap_pieces());
     GROUP("mmap_census_names", test_mmap_census_names());

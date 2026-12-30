@@ -71,6 +71,8 @@ int mg_guest_close(int fd);
 char *mg_fd_file_path(int fd, u32 *ino);
 /* Which file of the host's a descriptor is of (mg_file_id); false where it is of none, or the host does not say. */
 bool mg_fd_file_id(int fd, u64 id[2]);
+/* When the file of a descriptor was last written (since the Unix epoch), 0 where that is not to be had. */
+i64 mg_fd_file_mtime(int fd);
 /*
  * mmap(MAP_SHARED) of shared memory (ashmem, memfd, ASharedMemory): a view of the same pages as every other mapping of it,
  * at an address of its own. *writable says whether the view may be written; *base and *mapped are what

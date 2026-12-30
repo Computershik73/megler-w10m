@@ -1630,6 +1630,8 @@ typedef struct region {
     bool cow, cow_write;
     /* Some page of that view was made a copy of its own (a write's fault): it is no longer the file's bytes alone (cow_again). */
     bool cow_written;
+    /* When its file was last written, as it was mapped; 0 where that was too short a time before to tell a later write by (cow_mtime). */
+    i64 cow_mtime;
     /* How many writes' faults it has had: how much of it the next one makes writable (cow_run). */
     u32 cow_faults;
     /*
@@ -3780,15 +3782,28 @@ void mg_mmap_set_cow_own(int on) { g_cow_own = on < 0 ? -1 : on ? 1 : 0; }
 
 static bool cow_shared(const region *r) { return r->cow && r->view_users && *r->view_users > 1; }
 
+/*
+ * And where a private view keeps the bytes its file had (MG_COW_VIEWS_KEEP), it is given again only while the file is as it
+ * was: by the time it was last written, which iOS 6 and 7 tell to the second, and so only of a file written two seconds or
+ * more before it was mapped. An app's APK and its compiled code are; a file cut and written again at once was read as it had
+ * been before (an iPhone 4, the core's tests).
+ */
+static i64 cow_mtime(int fd)
+{
+    const i64 at = MG_COW_VIEWS_KEEP ? mg_fd_file_mtime(fd) : 1;
+    return !MG_COW_VIEWS_KEEP || (at > 0 && at + 2000000000ll <= (i64)mg_time_realtime_ns()) ? at : 0;
+}
+
 static u8 *cow_again(int fd, u64 offset, size_t size, int prot, int flags, mg_addr caller)
 {
+    const i64 mtime = cow_mtime(fd);
     region *r, *s, *again;
     u32 ino = 0;
     u64 id[2];
     char *path;
     volatile i32 *users;
     if (g_cow_own < 0) g_cow_own = mg_flag("mmap-cow-own-views") ? 1 : 0;
-    if (g_cow_own || t_cow_writer > 0 || (prot & G_PROT_EXEC) || !mg_fd_file_id(fd, id)) return NULL;
+    if (g_cow_own || t_cow_writer > 0 || (prot & G_PROT_EXEC) || !mtime || !mg_fd_file_id(fd, id)) return NULL;
     path = mg_fd_file_path(fd, &ino);
     if (!path) return NULL;
     again = (region *)mg_alloc(sizeof(*again));
@@ -3796,7 +3811,7 @@ static u8 *cow_again(int fd, u64 offset, size_t size, int prot, int flags, mg_ad
     region_maker(again, caller);
     mg_lock_acquire(&g_region_lock);
     for (r = g_regions; r; r = r->next) {
-        if (!r->cow || r->cow_written || !r->view || r->noaccess || !r->path || r->path_shared || r->file_id[1] != id[1] || r->file_id[0] != id[0] ||
+        if (!r->cow || r->cow_written || r->cow_mtime != mtime || !r->view || r->noaccess || !r->path || r->path_shared || r->file_id[1] != id[1] || r->file_id[0] != id[0] ||
             r->path_offset != offset || r->size != size || (size_t)r->live_pages * MG_PAGE != size)
             continue;
         /* (Every mapping that has the view read-only, none of it written: see the top.) */
@@ -3816,6 +3831,7 @@ static u8 *cow_again(int fd, u64 offset, size_t size, int prot, int flags, mg_ad
         again->view_size = r->view_size;
         again->view_users = r->view_users;
         again->cow = true;
+        again->cow_mtime = mtime;
         again->cow_write = (prot & G_PROT_WRITE) != 0;
         again->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
         region_mark(again, 0, size, true);
@@ -3906,7 +3922,11 @@ static bool fixed_file_join(u8 *p, size_t len, int prot, int fd, u64 offset)
 #define ART_HOLD_PIECE (1u << 20)
 /* (QNX: what holding addresses costs goes by their number, 40 us a megabyte, and they are free there as ART starts, what is mapped going lower:
    the image's own and its oat file's, 33 MB of them.) */
+#if defined(__APPLE__)
+#define ART_HOLD_PIECES 32             /* (iOS: a process has 750 MB in all) */
+#else
 #define ART_HOLD_PIECES (MG_RESERVATION_PARTS ? 48 : 128)
+#endif
 static u8 *g_art_hold[ART_HOLD_PIECES];
 static u8 *g_art_hold_base;
 static volatile i32 g_art_hold_left;
@@ -5211,11 +5231,12 @@ static void *shm_placed(u8 *addr, size_t size, size_t len, int prot, bool fixed,
 
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
-    size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve = MG_ALIGN_UP(len, 65536);
+    size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve;
     region *r;
     u8 *p;
-    /* (ART's reservation for an oat file of its own whose code is there already: see "ART's code".) */
+    /* (ART's reservation for an oat file of its own whose code is there already: see "ART's code". Those are held by 64 KB everywhere.) */
     ahead_file *const ahead = g_aheads && !(flags & G_MAP_FIXED) && !(prot & 7) ? ahead_for((const u8 *)addr, size, fd) : NULL;
+    reserve = MG_ALIGN_UP(len, ahead ? (size_t)65536 : (size_t)MG_RESERVE_GRANULE);
     if (!ahead) {
         if (addr && !((flags & G_MAP_FIXED) && ahead_is((const u8 *)addr, len, prot, offset))) ahead_settle(addr, size, (flags & G_MAP_FIXED) != 0);
         art_hold_give((const u8 *)addr, reserve);
@@ -5411,6 +5432,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             void *base = NULL;
             size_t mapped = 0;
             const int was = *mg_errno_ptr();
+            const i64 mtime = cow_mtime(fd);
             /* (The view of the same bytes there is, read-only and not written: cow_again.) */
             if ((p = cow_again(fd, offset, size, prot, flags, caller)) != NULL) {
                 mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, the copy-on-write view of the file there was", addr, (unsigned)len, prot,
@@ -5426,6 +5448,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 r->view = base;
                 r->view_size = mapped;
                 r->cow = true;
+                r->cow_mtime = mtime;
                 r->cow_write = (prot & G_PROT_WRITE) != 0;
                 g_cow_views = 1;
                 region_maker(r, caller);
