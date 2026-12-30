@@ -1650,19 +1650,30 @@ static u64 qnx_physical(void)
 {
     static u64 total;
     if (!total) {
+        /*
+         * (No less than what is free and the system's own beside it: where the table's entries of that name are not all there is, the least size these phones come in that has room for both. Chrome drew as on a phone of 512 MB
+         * on a BlackBerry Z10 of 2 GB, 1046 of them free (0.1.0.86).)
+         */
+        static const u32 sizes[] = { 1024, 1536, 2048, 3072, 4096 };
         const struct asinfo_entry *as = SYSPAGE_ENTRY(asinfo);
         const char *strings = SYSPAGE_ENTRY(strings)->data;
+        const u64 least = qnx_available() + ((u64)256 << 20);
         unsigned n = _syspage_ptr->asinfo.entry_size / sizeof(*as), i;
+        u64 sum = 0, has;
         for (i = 0; i < n; i++)
-            if (!strcmp(strings + as[i].name, "ram")) total += as[i].end - as[i].start + 1;
+            if (!strcmp(strings + as[i].name, "ram")) sum += as[i].end - as[i].start + 1;
+        has = sum;
+        for (i = 0; has < least && i < MG_COUNT(sizes); i++)
+            if (((u64)sizes[i] << 20) >= least) has = (u64)sizes[i] << 20;
+        if (has != sum) {
+            mg_info("memory: the phone's table names %u MB of it, and %u MB are free: taken for a phone of %u MB; the table's memory:", (unsigned)(sum >> 20), (unsigned)((least >> 20) - 256), (unsigned)(has >> 20));
+            for (i = 0; i < n; i++)
+                if (strstr(strings + as[i].name, "ram") || strstr(strings + as[i].name, "mem"))
+                    mg_info("memory:   %s %llx-%llx", strings + as[i].name, (unsigned long long)as[i].start, (unsigned long long)as[i].end);
+        }
+        total = has;
     }
     return total;
-}
-
-static u64 qnx_available(void)
-{
-    struct stat st;
-    return stat("/proc", &st) == 0 ? (u64)st.st_size : 0;
 }
 
 /*
