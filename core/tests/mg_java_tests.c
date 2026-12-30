@@ -7203,6 +7203,8 @@ static int run_data(void)
                                          /* And the phone's own settings, one store for every app: defaults, an app's write refused,
                                             auto-rotate and the 24-hour format acted on. */
                                          "phone-settings-store",
+                                         /* And the user's captions, for every app: their size, style and language. */
+                                         "captions",
                                          /* And the streams' volumes, the phone's for every app. */
                                          "stream-volumes",
                                          /* And Android's screen lock as its lock settings service keeps it. */

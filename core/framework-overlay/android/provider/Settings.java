@@ -2339,6 +2339,12 @@ public final class Settings {
            which every app's TextToSpeech speaks with unless it asks otherwise */
         { "secure", "tts_default_synth", null }, { "secure", "tts_default_rate", "100" }, { "secure", "tts_default_pitch", "100" },
         { "secure", "tts_default_locale", null },
+        /* captions: whether they are on, their language, size and style (android.view.accessibility.CaptioningManager) */
+        { "secure", "accessibility_captioning_enabled", null }, { "secure", "accessibility_captioning_locale", null },
+        { "secure", "accessibility_captioning_font_scale", null }, { "secure", "accessibility_captioning_preset", null },
+        { "secure", "accessibility_captioning_foreground_color", null }, { "secure", "accessibility_captioning_background_color", null },
+        { "secure", "accessibility_captioning_window_color", null }, { "secure", "accessibility_captioning_edge_type", null },
+        { "secure", "accessibility_captioning_edge_color", null }, { "secure", "accessibility_captioning_typeface", null },
     };
     /* What the watcher tells of besides: the settings kept in the store by their own classes (table, name, the store's key). */
     private static final String[][] WATCHED = {

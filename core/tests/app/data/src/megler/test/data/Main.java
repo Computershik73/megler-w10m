@@ -52,7 +52,7 @@ public class Main extends Activity {
     private static final boolean sStandIn = flagged("stand-in-phone");
     private static final java.util.Set<String> THE_PHONES = new java.util.HashSet<>(java.util.Arrays.asList("google-signed-out", "account-removed", "account-chooser", "sync",
         "wifi-join", "clipboard", "microphone", "recorder", "recording-refused", "stream-volumes", "look-shared", "locales-shared", "animation-scales", "screen-brightness",
-        "phone-settings-store", "lock-settings", "location-switch", "date-format-letters", "render-node-memory", "lock-screens", "manage-storage", "permission-screens", "asks-phone",
+        "phone-settings-store", "captions", "lock-settings", "location-switch", "date-format-letters", "render-node-memory", "lock-screens", "manage-storage", "permission-screens", "asks-phone",
         "install-intent", "install-provider", "phone-apps-activities", "google-play-services"));
     private static boolean thePhones(String name) {
         return THE_PHONES.contains(name) || name.startsWith("link-") || name.startsWith("media-") || name.startsWith("install-") || name.startsWith("keystore-hosted");
@@ -3643,6 +3643,7 @@ public class Main extends Activity {
         sslCertificate();
         spellCheckers();
         phoneSettingsStore();
+        captions();
         streamVolumes();
         mediaVolumes();
         lockSettings();
@@ -4383,7 +4384,6 @@ public class Main extends Activity {
             requestPermissions(new String[] { camera }, 78);
             return held && cancelled;
         });
-        step("download", () -> {
         /*
          * What comes with the permissions an app's manifest asks for, by its target, as Android's package parser adds them (megler.ImpliedPermissions): My Boy!'s, which asks to
          * write the storage alone and was told that it may not read it; and this app's own, for Android 9, which asks for the storage: it has the pictures of Android 13's own
@@ -4421,6 +4421,7 @@ public class Main extends Activity {
                     && checkSelfPermission("android.permission.READ_MEDIA_AUDIO") == checkSelfPermission(images) && !all.contains("android.permission.WRITE_EXTERNAL_STORAGE")
                     && (own & 4) != 0 && (named & 4) == 0 && ((own ^ named) & android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) == 0;
         });
+        step("download", () -> {
             File dir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS), file = new File(dir, "megler-data-test.txt");
             String before = null;
             if (file.exists()) {
@@ -20427,6 +20428,42 @@ public class Main extends Activity {
                     + ", on " + free + ", 24h " + h24 + " 12h " + h12 + ", the locale's " + locale + " " + localeHours;
             return rotation == 1 && "24".equals(hours) && sleep == 1800000 && refused && unchanged == 1 && off == 0 && user == 5 && sensor == 4
                     && userPortrait == 1 && free == -1 && h24 && !h12 && locale == null && localeHours;
+        });
+    }
+
+    /*
+     * The user's captions (android.view.accessibility.CaptioningManager): off, of the usual size and white on black until they are set; then as Android's Settings write them, in the
+     * phone's store, for every app: their size, a style of the user's own and one of Android's, their language. Put back at the end.
+     */
+    private void captions() {
+        step("captions", () -> {
+            java.lang.reflect.Method set = Class.forName("megler.Defaults").getMethod("set", String.class, String.class);
+            android.view.accessibility.CaptioningManager cm = (android.view.accessibility.CaptioningManager) getSystemService(CAPTIONING_SERVICE);
+            android.view.accessibility.CaptioningManager.CaptionStyle usual = cm.getUserStyle();
+            boolean first = !cm.isEnabled() && cm.getFontScale() == 1f && cm.getLocale() == null && usual.foregroundColor == 0xFFFFFFFF && usual.backgroundColor == 0xFF000000
+                    && usual.edgeType == 0 && usual.getTypeface() == null;
+            boolean refused = false;
+            try {
+                android.provider.Settings.Secure.putFloat(getContentResolver(), "accessibility_captioning_font_scale", 0.5f);
+            } catch (SecurityException e) {
+                refused = true;
+            }
+            String[][] values = { { "enabled", "1" }, { "font_scale", "0.5" }, { "preset", "-1" }, { "foreground_color", "-256" }, { "background_color", "-16776961" }, { "edge_type", "2" },
+                { "typeface", "serif" }, { "locale", "ru_RU" } };
+            for (String[] v : values) set.invoke(null, "accessibility_captioning_" + v[0], v[1]);
+            android.view.accessibility.CaptioningManager.CaptionStyle own = cm.getUserStyle();
+            java.util.Locale spoken = cm.getLocale();
+            boolean theirs = cm.isEnabled() && cm.getFontScale() == 0.5f && own.foregroundColor == 0xFFFFFF00 && own.backgroundColor == 0xFF0000FF && own.edgeType == 2 && own.hasEdgeType()
+                    && own.getTypeface() != null && spoken != null && "ru".equals(spoken.getLanguage()) && "RU".equals(spoken.getCountry());
+            set.invoke(null, "accessibility_captioning_preset", "1");
+            boolean preset = cm.getUserStyle().foregroundColor == 0xFF000000 && cm.getUserStyle().backgroundColor == 0xFFFFFFFF;
+            set.invoke(null, "accessibility_captioning_preset", "4");
+            android.view.accessibility.CaptioningManager.CaptionStyle open = cm.getUserStyle();
+            boolean unsaid = !open.hasForegroundColor() && !open.hasEdgeType() && open.foregroundColor == 0xFFFFFFFF;
+            for (String[] v : values) set.invoke(null, "accessibility_captioning_" + v[0], null);
+            boolean back = !cm.isEnabled() && cm.getFontScale() == 1f && cm.getUserStyle() == usual;
+            detail = "first " + first + ", an app's own write refused " + refused + ", the user's own " + theirs + ", black on white " + preset + ", the app's " + unsaid + ", back " + back;
+            return first && refused && theirs && preset && unsaid && back;
         });
     }
 
