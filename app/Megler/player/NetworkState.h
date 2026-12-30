@@ -11,7 +11,9 @@
 // With a VPN on, a phone that is on Wi-Fi and has a SIM card names now the one, now the other and now the VPN's own as the
 // Internet's, all three connected (an HP Elite x3, 2026-12-30): WhatsApp waited for Wi-Fi with the phone on it, told of a
 // metered cellular network. There the network is the one whose way out is taken first, by the metrics of its routes: what
-// is sent goes by that one, inside the VPN's own connection too, and it is what Android takes when both are there.
+// is sent goes by that one, inside the VPN's own connection too, and it is what Android takes when both are there. Windows
+// took a third of a second to say which on that phone, and every app's start waited for it (0.1.0.1053): it is asked on a
+// thread of its own, and the app is told once more when the answer is another.
 //
 // Said to the core before an app starts and at each of Windows' NetworkStatusChanged, which comes on a thread of Windows'
 // own; the log says each state once ("network: ..."). Where Windows will not say, the core is told nothing and keeps what
@@ -46,12 +48,22 @@ megler_network describe(const Profile& internet, const Profile& local, const Pro
 int waysOut(std::string* said = nullptr);
 /// In the log's words: "the Internet over Wi-Fi, not metered".
 std::string line(const megler_network& n);
-/// What Windows says now; false when it would not say.
+/// What Windows says now, all of it asked here; false when it would not say.
 bool now(megler_network& out);
-/// The last profile Windows reported, accessible from player threads without a WinRT apartment.
+/// The last profile Windows reported, accessible from player threads without a WinRT apartment; waited for, a second at most, while an answer is on its way.
 bool current(megler_network& out);
-/// Tells the core what Windows says now when it has changed since it was last told (and says it in the log).
+/// Tells the core what Windows says now when it has changed since it was last told (and says it in the log). Where the
+/// Internet's is a VPN's or the cellular network's, which way out is taken first is asked on a thread of its own, and the
+/// core told then; the first time it is told what Windows names, until then.
 void tell();
+/// Windows' answers, for the tests to give others: `named` the Internet's profile and the local one (now(), above), false
+/// where it would not say; `carrying` the profile whose way out is taken first (describe's `carrier`), which takes its time.
+struct Sources {
+    bool (*named)(Profile& internet, Profile& local);
+    Profile (*carrying)(const Profile& internet);
+};
+/// These from now on (null: Windows' own), once every answer on its way is there; what the core was told is forgotten.
+void setSources(const Sources* sources);
 /// `changed` called at each tell() before it asks, whatever comes of it: the phone may be on another network of the same kind (the Wi-Fi's host, whose word of the connection
 /// counts no more then). One; from the thread Windows' word comes on.
 void alsoTell(void (*changed)());

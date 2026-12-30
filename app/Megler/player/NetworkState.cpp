@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <system_error>
 #include <thread>
@@ -108,12 +109,66 @@ void sayConnected() {
 
 /// tell() one at a time: two of Windows' events at once would tell the core in either order.
 std::mutex gTellMutex;
+std::condition_variable gAnswered;  // gAnswering fell
 std::string gSaid;
 megler_network gCurrent{};
 bool gHaveProfile = false;
+unsigned gTold = 0;       // tell()'s number: an answer that comes after a later one's question is not told
+unsigned gAnswering = 0;  // how many are on their way
 std::atomic<bool> gSaidRefusal{false};
 std::once_flag gWatch;
 std::atomic<void (*)()> gAlso{nullptr};
+
+/// What Windows names at once: the Internet's profile and, where that reaches nothing, the best of those the phone is on. False when it would not say.
+bool named(Profile& internet, Profile& local) {
+    try {
+        internet = profileOf(NetworkInformation::GetInternetConnectionProfile());
+        if (internet.present && internet.level > 0) return true;
+        // (A Wi-Fi network with no way to the Internet is no Internet profile, but the phone is on it, as Android's would be.)
+        for (const ConnectionProfile& p : NetworkInformation::GetConnectionProfiles()) {
+            if (!p.IsWlanConnectionProfile() && !p.IsWwanConnectionProfile()) continue;
+            const Profile candidate = profileOf(p);
+            if (candidate.level <= 0) continue;
+            if (!local.present || candidate.level > local.level || (candidate.level == local.level && candidate.wlan && !local.wlan)) local = candidate;
+        }
+        return true;
+    } catch (const winrt::hresult_error& e) {
+        if (!gSaidRefusal.exchange(true)) {
+            shellLog::write(format("network: Windows does not say the network (0x%08X): %s; an app is told what it was told before", unsigned(e.code()),
+                                   narrow(e.message()).c_str()));
+        }
+        return false;
+    }
+}
+
+/// Whether another profile can be the one that is taken: only then is it looked for, for which Windows takes its time.
+bool other(const Profile& internet) { return internet.present && internet.level > 0 && (internet.vpn || internet.wwan); }
+
+/// That one, by the way out that is taken first; none where it is the Internet's own, or Windows would not say.
+Profile carrying(const Profile& internet) {
+    try {
+        const int first = waysOut();
+        if (first == 1) return best(true);
+        if (first == 2 && internet.vpn) return best(false);
+    } catch (const winrt::hresult_error&) {
+    }
+    return {};
+}
+
+Sources gSources{named, carrying};
+
+/// The core told of it when it is another than it was told of (under gTellMutex). `last`: nothing more is on its way.
+void say(const megler_network& n, bool last) {
+    gCurrent = n;
+    gHaveProfile = true;
+    const std::string said = line(n);
+    if (said != gSaid) {
+        gSaid = said;
+        megler_set_network(&n);
+        shellLog::write("network: " + said + (last ? "" : " (as Windows names it; which way out is taken first is being asked)"));
+    }
+    if (last && n.access != MEGLER_NETWORK_NONE && n.transport != MEGLER_NETWORK_WIFI) sayConnected();
+}
 
 } // namespace
 
@@ -168,38 +223,15 @@ std::string line(const megler_network& n) {
 }
 
 bool now(megler_network& out) {
-    try {
-        const Profile internet = profileOf(NetworkInformation::GetInternetConnectionProfile());
-        Profile local;
-        if (!internet.present || internet.level <= 0) {
-            // (A Wi-Fi network with no way to the Internet is no Internet profile, but the phone is on it, as Android's would be.)
-            for (const ConnectionProfile& p : NetworkInformation::GetConnectionProfiles()) {
-                if (!p.IsWlanConnectionProfile() && !p.IsWwanConnectionProfile()) continue;
-                const Profile candidate = profileOf(p);
-                if (candidate.level <= 0) continue;
-                if (!local.present || candidate.level > local.level || (candidate.level == local.level && candidate.wlan && !local.wlan)) local = candidate;
-            }
-        }
-        // (Asked only where it can be another: Windows takes its time for each profile.)
-        Profile carrier;
-        if (internet.present && internet.level > 0 && (internet.vpn || internet.wwan)) {
-            const int first = waysOut();
-            if (first == 1) carrier = best(true);
-            else if (first == 2 && internet.vpn) carrier = best(false);
-        }
-        out = describe(internet, local, carrier);
-        return true;
-    } catch (const winrt::hresult_error& e) {
-        if (!gSaidRefusal.exchange(true)) {
-            shellLog::write(format("network: Windows does not say the network (0x%08X): %s; an app is told what it was told before", unsigned(e.code()),
-                                   narrow(e.message()).c_str()));
-        }
-        return false;
-    }
+    Profile internet, local;
+    if (!gSources.named(internet, local)) return false;
+    out = describe(internet, local, other(internet) ? gSources.carrying(internet) : Profile{});
+    return true;
 }
 
 bool current(megler_network& out) {
-    std::lock_guard<std::mutex> lock(gTellMutex);
+    std::unique_lock<std::mutex> lock(gTellMutex);
+    gAnswered.wait_for(lock, std::chrono::seconds(1), [] { return !gAnswering; });
     if (!gHaveProfile) return false;
     out = gCurrent;
     return true;
@@ -209,17 +241,43 @@ void alsoTell(void (*changed)()) { gAlso = changed; }
 
 void tell() {
     if (const auto also = gAlso.load()) also();
-    std::lock_guard<std::mutex> lock(gTellMutex);
-    megler_network n = {};
-    if (!now(n)) return;
-    gCurrent = n;
-    gHaveProfile = true;
-    const std::string said = line(n);
-    if (said == gSaid) return;
-    gSaid = said;
-    megler_set_network(&n);
-    shellLog::write("network: " + said);
-    if (n.access != MEGLER_NETWORK_NONE && n.transport != MEGLER_NETWORK_WIFI) sayConnected();
+    Profile internet, local;
+    unsigned mine = 0;
+    {
+        std::lock_guard<std::mutex> lock(gTellMutex);
+        if (!gSources.named(internet, local)) return;
+        mine = ++gTold;
+        if (!other(internet)) return say(describe(internet, local), true);
+        // An app that has been told of a network keeps that one until the answer is there; at its start it is told what Windows names.
+        if (!gHaveProfile) say(describe(internet, local), false);
+        gAnswering++;
+    }
+    const auto rest = [internet, local, mine] {
+        const Profile carrier = gSources.carrying(internet);
+        std::lock_guard<std::mutex> lock(gTellMutex);
+        if (mine == gTold) say(describe(internet, local, carrier), true);
+        gAnswering--;
+        gAnswered.notify_all();
+    };
+    try {
+        std::thread([rest] {
+            try {
+                winrt::init_apartment();
+            } catch (const winrt::hresult_error&) {
+            }
+            rest();
+        }).detach();
+    } catch (const std::system_error&) {
+        rest(); // (no thread to be had: here)
+    }
+}
+
+void setSources(const Sources* sources) {
+    std::unique_lock<std::mutex> lock(gTellMutex);
+    gAnswered.wait(lock, [] { return !gAnswering; });
+    gSources = sources ? *sources : Sources{named, carrying};
+    gSaid.clear();
+    gHaveProfile = false;
 }
 
 void watch() {

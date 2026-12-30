@@ -263,6 +263,29 @@ std::shared_future<void> gAnswered;
 
 void askWindows() {
     const auto began = std::chrono::steady_clock::now();
+    // The network itself, for an app's ConnectivityManager: whether there is one, how far it reaches, Wi-Fi or cellular, metered. Beside the rest, on a thread of its own:
+    // each of these is a question to another process of Windows', and the app's start waits for all of them.
+    struct Beside {
+        std::thread thread;
+        ~Beside() {
+            if (thread.joinable()) thread.join();
+        }
+    } network;
+    try {
+        network.thread = std::thread([] {
+            try {
+                winrt::init_apartment(winrt::apartment_type::multi_threaded);
+            } catch (...) {
+            }
+            try {
+                networkState::watch();
+            } catch (...) {
+                shellLog::write("phone: the network could not be asked");
+            }
+        });
+    } catch (const std::system_error&) {
+        networkState::watch(); // (no thread to be had: here)
+    }
     try {
         const std::string zone = narrow(std::wstring(winrt::Windows::Globalization::Calendar().GetTimeZone()));
         megler_set_timezone(zone.c_str());
@@ -272,8 +295,6 @@ void askWindows() {
     }
     tellBattery();
     tellCellular();
-    // The network itself, for an app's ConnectivityManager: whether there is one, how far it reaches, Wi-Fi or cellular, metered.
-    networkState::watch();
     try {
         winrt::Windows::Networking::Connectivity::NetworkInformation::NetworkStatusChanged([](auto&&) { tellCellular(); });
     } catch (const winrt::hresult_error& e) {
@@ -290,6 +311,7 @@ void askWindows() {
     } catch (const winrt::hresult_error& e) {
         shellLog::write(format("phone: no word of the battery's changes (0x%08X): an app is told how it was at its start", unsigned(e.code())));
     }
+    if (network.thread.joinable()) network.thread.join();
     shellLog::write(format("phone: asked of Windows in %.0f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count()));
 }
 
