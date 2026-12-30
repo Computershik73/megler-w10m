@@ -17906,6 +17906,20 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             r = FN(lib, int (*)(void), "t_fork_pipe")();
             say("  pipes made before the fork are the child's too, both ways, their end at the child's: %d", r);
             CHECK_INT(r, 0);
+            /* (The host did not come to a copy, twice: made at the third try, with the same handlers and pipes, the others let go on in between.) */
+            if (megler_data_dir() && *megler_data_dir()) {
+                char flags[600], flag[600];
+                const u64 from = mg_time_monotonic_ns();
+                snprintf(flags, sizeof(flags), "%s/flags", megler_data_dir());
+                snprintf(flag, sizeof(flag), "%s/flags/fork-fails", megler_data_dir());
+                mg_path_mkdirs(flags);
+                mg_file_write_all(flag, "", 0);
+                r = FN(lib, int (*)(void), "t_fork_pipe")();
+                mg_path_remove(flag, NULL);
+                say("  a copy that comes at the third try: %d, in %u ms", r, (unsigned)((mg_time_monotonic_ns() - from) / 1000000u));
+                CHECK_INT(r, 0);
+                CHECK(mg_time_monotonic_ns() - from >= 400000000ull);
+            }
             r = FN(lib, int (*)(void), "t_fork_eventfd")();
             say("  an eventfd made before the fork is one counter for both, and polls wake for the other's writes: %d", r);
             CHECK_INT(r, 0);

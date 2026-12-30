@@ -9563,8 +9563,12 @@ static pid_t fork_host(bool *locks)
     t1 = mg_time_monotonic_ns();
     *locks = host_locks_take();
     t2 = mg_time_monotonic_ns();
-    /* (A descriptor another thread closes as QNX gives the child its own: EBADF, and no copy. Again, a moment later.) */
-    for (tries = 0; (pid = fork()) < 0 && (errno == EBADF || errno == EINTR) && tries < 20; tries++) mg_sleep_ns(1000000ull);
+    /*
+     * (A descriptor another thread closes as QNX gives the child its own: EBADF, and no copy. Again, a moment later. But not for long: each try is as much work as a copy, a third of a second
+     * of an app like TikTok Lite, and every other thread stands -- the one that is in the midst of closing among them. Twenty of them in a row were seven seconds without a picture or a sound,
+     * and no copy at the end. Then the caller has it: mg_host_fork's -2.)
+     */
+    for (tries = 0; (pid = fork()) < 0 && (errno == EBADF || errno == EINTR) && tries < 20 && mg_time_monotonic_ns() - t2 < 300000000ull; tries++) mg_sleep_ns(1000000ull);
     err = errno;
     if (pid == 0) {
         g_is_copy = true;
@@ -9629,7 +9633,11 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
     bool locks = false;
     pid_t parent = getpid(), pid = fork_host(&locks);
     if (pid < 0) {
-        snprintf(why, size, "fork: %s", strerror(errno));
+        const int e = errno;
+        snprintf(why, size, "fork: %s", strerror(e));
+#if defined(__QNXNTO__)
+        if (e == EBADF || e == EINTR) return -2;
+#endif
         return -1;
     }
 #if defined(__QNXNTO__)
