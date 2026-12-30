@@ -26,6 +26,16 @@ public class Messages extends BroadcastReceiver {
         }
         Log.i("PushTest", "message to " + i.getPackage() + " ordered=" + isOrderedBroadcast() + " importance=" + me.importance + b);
         final PendingResult r = goAsync();
+        /* A messenger's: a notification of the conversation, as WhatsApp and others post it, in the place of the one before of the same chat; "" says that it was read. */
+        final String chat = x.getString("chat"), says = x.getString("says", "");
+        if (chat != null) {
+            android.app.NotificationManager m = (android.app.NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+            m.createNotificationChannel(new android.app.NotificationChannel("chats", "Chats", android.app.NotificationManager.IMPORTANCE_HIGH));
+            if (says.isEmpty()) m.cancel(chat, 1);
+            else m.notify(chat, 1, new android.app.Notification.Builder(c, "chats").setSmallIcon(android.R.drawable.ic_dialog_email).setAutoCancel(true)
+                .setContentIntent(android.app.PendingIntent.getActivity(c, chat.hashCode(), new Intent(c, Main.class).putExtra("chat", chat), android.app.PendingIntent.FLAG_IMMUTABLE))
+                .setStyle(new android.app.Notification.MessagingStyle("Me").addMessage(says, System.currentTimeMillis(), chat)).setContentTitle(chat).setContentText(says).build());
+        }
         if ("work".equals(x.getString("does"))) c.startService(new Intent(c, Work.class));
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             Log.i("PushTest", "done with " + x.getString("n"));

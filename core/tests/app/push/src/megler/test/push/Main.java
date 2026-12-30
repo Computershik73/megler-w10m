@@ -9,8 +9,8 @@ public class Main extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         TextView v = new TextView(this);
-        v.setText("Messages");
+        v.setText(getIntent().hasExtra("chat") ? "The chat with " + getIntent().getStringExtra("chat") : "Messages");
         setContentView(v);
-        Log.i("PushTest", "main");
+        Log.i("PushTest", "main" + (getIntent().hasExtra("chat") ? " for the chat with " + getIntent().getStringExtra("chat") : ""));
     }
 }
