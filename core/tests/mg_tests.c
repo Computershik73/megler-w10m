@@ -78,6 +78,7 @@
 #include "../src/zip/mg_zip.h"
 #include "../src/aacenc/mg_aacenc.h"
 #include "../src/xaac/mg_xaac.h"
+#include "../src/host/mg_gl_lost.h"
 
 /* Whether the heap is whole (mg_gfx_tests.h; declared by hand: this file has no windows.h). */
 #if defined(_WIN32) && !defined(WINAPI_FAMILY)
@@ -23601,6 +23602,29 @@ static void arsc_string_seen(const u8 *s, size_t len, void *user)
 }
 
 /*
+ * A call of OpenGL ES with no context current, which BlackBerry 10's libEGL.so.1 makes a call of a null pointer (host/mg_gl_lost.h): known by the file it comes back to, by the instruction and by the
+ * register, that is taken from what a Passport's log had of Telegram's end.
+ */
+static void test_gl_lost(void)
+{
+    mg_addr r[16];
+    int i;
+    for (i = 0; i < 16; i++) r[i] = 0x10000u + (mg_addr)i * 16u;
+    r[6] = 0;
+    r[14] = 0x78144789u;
+    r[15] = 0;
+    CHECK(mg_gl_lost_call(r, "libEGL.so.1", 0x47b0) && mg_gl_lost_call(r, "libEGL.so", 0x47b0));                 /* blx r6 */
+    CHECK(!mg_gl_lost_call(r, "libGLESv2.so.1", 0x47b0) && !mg_gl_lost_call(r, "libart.so", 0x47b0) && !mg_gl_lost_call(r, NULL, 0x47b0));
+    CHECK(!mg_gl_lost_call(r, "libEGL.so.1", 0x47a8));                                                              /* blx r5: that held a function */
+    CHECK(!mg_gl_lost_call(r, "libEGL.so.1", 0x4730) && !mg_gl_lost_call(r, "libEGL.so.1", 0xbd10));                /* bx r6, pop {r4, pc}: no calls */
+    r[15] = 0x10;
+    CHECK(!mg_gl_lost_call(r, "libEGL.so.1", 0x47b0));
+    r[15] = 0;
+    r[14] &= ~(mg_addr)1;
+    CHECK(!mg_gl_lost_call(r, "libEGL.so.1", 0x47b0));
+}
+
+/*
  * The kernel's user helpers done in their place (arm/mg_kuser.h): __kuser_get_tls gives the thread pointer, the barrier
  * returns, each to the caller's lr; __kuser_cmpxchg and __kuser_cmpxchg64 swap when the value is the old one (r0 0, C set)
  * and leave it otherwise (r0 not 0, C clear) -- on a host whose addresses fit in a register; and a load of the version at
@@ -25076,6 +25100,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("appx_pri", test_appx_pri());
     GROUP("arsc", test_arsc(libdir));
     GROUP("kuser", test_kuser());
+    GROUP("gl_lost", test_gl_lost());
     GROUP("palette", test_palette());
     GROUP("pem", test_pem());
     GROUP("syscall_fds", test_syscall_fds(scratch));

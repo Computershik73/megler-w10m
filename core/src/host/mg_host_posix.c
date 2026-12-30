@@ -16,6 +16,7 @@
 #endif
 #include "mg_host.h"
 #include "mg_host_known.h"
+#include "mg_gl_lost.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -8774,6 +8775,22 @@ bool mg_host_module_stamp(mg_addr address, u32 *stamp)
 
 bool mg_host_repair_known_fault(mg_fault *f)
 {
+#if defined(__QNXNTO__) && MG_ARCH_ARM32
+    /* OpenGL ES with no context current: what it does on Android, nothing (mg_gl_lost.h). */
+    static volatile mg_addr known;             /* where such a call comes back to: an app may make many */
+    const mg_addr lr = f->kind == MG_FAULT_ACCESS && f->regs && f->regs[15] == 0 ? f->regs[14] : 0;
+    char module[96];
+    mg_addr base;
+    if ((lr & 1) && (lr == known || (mg_host_module_at(lr, module, sizeof(module), &base) && mg_gl_lost_call(f->regs, module, *(const u16 *)(lr - 3))))) {
+        f->regs[0] = f->regs[1] = 0;
+        mg_fault_resume_at(f, lr);
+        if (known != lr) {
+            known = lr;
+            mg_info("gl: a thread with no context current calls OpenGL ES: nothing is done and it is given 0, as on Android, where BlackBerry 10's library calls a null pointer (said once)");
+        }
+        return true;
+    }
+#endif
     (void)f;
     return false;
 }
