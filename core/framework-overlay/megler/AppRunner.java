@@ -2239,7 +2239,8 @@ public final class AppRunner {
      * Memory running short, as the core measures it (drivers/mg_java.c, memory_look: the addresses free in a 32-bit process,
      * the use against the phone's limit for the app): told as Android's ActivityManager tells a process whose memory runs low
      * -- onTrimMemory(TRIM_MEMORY_RUNNING_MODERATE, _LOW, _CRITICAL) as the level rises (0: no new level) -- and, at the
-     * critical level, onLowMemory, after which ActivityThread (handleLowMemory) collects the heap. An app out of sight is told
+     * critical level, onLowMemory, after which ActivityThread (handleLowMemory) collects the heap (here on the runtime's own
+     * thread for that: the main thread stood 0.5 to 2 s in it, just as the app was short of everything). An app out of sight is told
      * what Android tells such a one: TRIM_MEMORY_BACKGROUND, _MODERATE, _COMPLETE (40, 60, 80), at which image caches go whole
      * that a RUNNING level only makes smaller (Glide's, Fresco's). Chromium's WebView answers
      * them with its memory pressure: V8 collects and gives its pages back, Blink's and Skia's caches go. An exception of an
@@ -2257,7 +2258,11 @@ public final class AppRunner {
                 android.util.Log.w("Megler", "onLowMemory of " + c.getClass().getName(), e);
             }
         }
-        Runtime.getRuntime().gc();
+        try {
+            dalvik.system.VMRuntime.getRuntime().requestConcurrentGC();
+        } catch (Throwable e) {
+            Runtime.getRuntime().gc();   // (Megler's own runtime has none such)
+        }
     }
     /*
      * The heap of an app nobody has seen for five seconds is collected, on the runtime's own thread for that, as Android's

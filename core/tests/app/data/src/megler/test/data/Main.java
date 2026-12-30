@@ -3459,10 +3459,11 @@ public class Main extends Activity {
             boolean added = am.addAccountExplicitly(google, null, null) && am.addAccountExplicitly(other, null, null);
             File accounts = (File) Class.forName("megler.Accounts").getMethod("file").invoke(null);
             File mark = new File(accounts.getParentFile(), "google-signed-out");
-            // (The accounts are read again when their file changed: its time moved, as another process's writing moves it.)
+            // (The accounts are read again when their file changed: its time moved, as another process's writing moves it. It is looked at anew a moment after it was: megler.Accounts, LOOK_AGAIN_MS.)
             boolean unmarked = accounts.setLastModified(accounts.lastModified() + 4000) && am.getAccountsByType(google.type).length == googleWere + 1;
             new java.io.FileOutputStream(mark).close();
             boolean moved = accounts.setLastModified(accounts.lastModified() + 4000);
+            android.os.SystemClock.sleep(350);
             int googleNow = am.getAccountsByType(google.type).length, otherNow = am.getAccountsByType(other.type).length;
             boolean markGone = !mark.exists();
             am.removeAccountExplicitly(google);

@@ -45,19 +45,33 @@ public final class Accounts {
 
     private static final ArrayList<Entry> sEntries = new ArrayList<>();
     private static long sTime = -1, sLength = -1;
+    /* When the file was last looked at (uptimeMillis), and for how long that is good. */
+    private static volatile long sLooked;
+    private static final int LOOK_AGAIN_MS = 300;
+    private static boolean sShared;
     private static final ArrayList<Runnable> sListeners = new ArrayList<>();
 
     /** The file the accounts are kept in. */
     public static File file() {
         File shared = new File(MicroG.SHARED);
-        File dir = shared.isDirectory() ? new File(shared, "accounts") : new File(Native.dataDir(), "accounts");
+        if (!sShared) sShared = shared.isDirectory();   // (once it is there it stays)
+        File dir = sShared ? new File(shared, "accounts") : new File(Native.dataDir(), "accounts");
         return new File(dir, "accounts.json");
     }
 
-    /** The accounts as the file has them now: read again when another process wrote it since. True when they changed. */
-    private static boolean refresh() {
+    /**
+     * The accounts as the file has them now: read again when another process wrote it since. True when they changed.
+     *
+     * An app that starts asks for its accounts dozens of times, from threads of every kind, and each looked at the file, three questions to the phone's flash, with all the others waiting: Play Store's main thread stood for 1.3 s
+     * of a start in it on a BlackBerry Leap (0.1.0.84). What was seen a moment ago is good for that moment (LOOK_AGAIN_MS). A change made here is made on what the file has then, whatever was seen (begin).
+     */
+    private static boolean refresh() { return refresh(false); }
+    private static boolean refresh(boolean now) {
+        final long looked = sLooked;
+        if (!now && sTime != -1 && looked != 0 && android.os.SystemClock.uptimeMillis() - looked < LOOK_AGAIN_MS) return false;
         File f = file();
         long time = f.lastModified(), length = f.length();
+        sLooked = android.os.SystemClock.uptimeMillis();
         if (time == sTime && length == sLength) return false;
         sTime = time;
         sLength = length;
@@ -371,7 +385,7 @@ public final class Accounts {
     private static final Runnable WATCHER = new Runnable() {
         public void run() {
             boolean changed;
-            synchronized (Accounts.class) { changed = refresh(); }
+            synchronized (Accounts.class) { changed = refresh(true); }
             if (changed) changed();
             synchronized (sListeners) {
                 sWatching = !sListeners.isEmpty();
@@ -469,8 +483,9 @@ public final class Accounts {
     }
     /** The app is in front again: what changed in other apps' processes meanwhile is told, where this one knows the accounts. */
     static void again() {
+        sLooked = 0;   // (and whoever asks first looks at the file: a sign-in page in another process has just gone)
         if (sTold != null) watch().post(() -> {
-            synchronized (Accounts.class) { refresh(); }
+            synchronized (Accounts.class) { refresh(true); }
             changed();
         });
     }
