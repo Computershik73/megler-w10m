@@ -22145,6 +22145,7 @@ public class Main extends Activity {
          * Modifier.blur), a view's nothing but a blur (#129).
          */
         step("render-effects", () -> (detail = Effects.all(this)).isEmpty());
+        step("meshes", () -> (detail = Meshes.all()).isEmpty());
         step("shadows", () -> (detail = Shadows.all(this)).isEmpty());
         step("resource-addresses", () -> (detail = Addresses.all(this)).isEmpty());
         step("nine-patches", () -> (detail = NinePatches.all(this)).isEmpty());

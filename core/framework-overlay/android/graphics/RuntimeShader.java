@@ -112,13 +112,7 @@ public class RuntimeShader extends android.graphics.Shader {
     }
 
     /* A shader's local matrix inverted, as the core takes it (an affine), or null for none. */
-    private static float[] inverseOf(Shader s) {
-        Matrix m = new Matrix();
-        if (!s.getLocalMatrix(m) || m.isIdentity()) return null;
-        Matrix inv = new Matrix();
-        if (!m.invert(inv)) return null;
-        return inv.meglerAffine();
-    }
+    private static float[] inverseOf(Shader s) { return s.meglerInverse(); }
 
     /* Its inputs given to the core as they are now: a bitmap's pixels (the core copies them when they changed), another
        program, or none for what it cannot read. False where an input program of it cannot be run. */
@@ -163,6 +157,11 @@ public class RuntimeShader extends android.graphics.Shader {
                 throw new IllegalArgumentException("unable to find a uniform with the name '" + input + "' of the correct type defined by the provided RuntimeShader");
             return mRs != 0 && !mRsBroken && meglerInputs(0) ? megler.Gfx.fxProgram(mRs, input) : 0;
         }
+    }
+
+    /** Megler: the core's program with its inputs ready, for a paint's RuntimeShader on Canvas.drawMesh; 0 where it falls back. */
+    synchronized long meglerMeshProgram() {
+        return mRs != 0 && !mRsBroken && meglerInputs(0) ? mRs : 0;
     }
 
     /*

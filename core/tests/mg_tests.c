@@ -2310,6 +2310,149 @@ static void test_agsl(void)
     }
 }
 
+static void test_agsl_mesh(void)
+{
+    static const float ident[6] = { 1, 0, 0, 0, 1, 0 };
+    char err[240];
+    mg_agsl_attr attrs[2];
+    mg_agsl_varying varys[2];
+    mg_agsl_mesh_spec *sp;
+    mg_agsl_mesh *m, *snap;
+    u32 px[16 * 16];
+    int x, y, bad;
+
+    say("AGSL custom meshes: MeshSpecification, Mesh, watertight triangles, varyings, uniforms, derivatives and errors");
+
+    /* Watertight translucent TRIANGLE_STRIP quad (0,0)-(10,10) with TYPE_UBYTE4 vertex colour + UNPREMULTIPLIED alpha:
+       every pixel in 0..9 x 0..9 must be covered once (no crack and no double-blended diagonal seam), 0 outside. */
+    {
+        struct vtx {
+            float x, y;
+            u8 rgba[4];
+        } v[4] = {
+            { 0.0f, 0.0f, { 255, 0, 0, 128 } },
+            { 10.0f, 0.0f, { 255, 0, 0, 128 } },
+            { 0.0f, 10.0f, { 255, 0, 0, 128 } },
+            { 10.0f, 10.0f, { 255, 0, 0, 128 } },
+        };
+        mg_agsl_mesh_paint mp;
+        attrs[0].type = MG_AGSL_ATTR_FLOAT2; attrs[0].offset = 0; attrs[0].name = "pos";
+        attrs[1].type = MG_AGSL_ATTR_UBYTE4; attrs[1].offset = 8; attrs[1].name = "col";
+        varys[0].type = MG_AGSL_ATTR_FLOAT4; varys[0].name = "vCol";
+        sp = mg_agsl_mesh_spec_new(
+            attrs, 2, 12, varys, 1,
+            "uniform float2 uShift;\n"
+            "Varyings main(const Attributes a) { Varyings v; v.position = a.pos + uShift; v.vCol = a.col; return v; }",
+            "layout(color) uniform half4 uTint;\n"
+            "float2 main(const Varyings v, out half4 color) { color = half4(v.vCol.rgb * uTint.rgb, v.vCol.a * uTint.a); return v.position; }",
+            MG_AGSL_ALPHA_UNPREMUL, err, sizeof(err));
+        CHECK(sp != NULL && mg_agsl_mesh_spec_stride(sp) == 12 && mg_agsl_mesh_spec_has_color(sp));
+        if (sp) {
+            const float shift[2] = { 2.0f, 3.0f };
+            float box[4];
+            bool aborted = false;
+            m = mg_agsl_mesh_new(sp, MG_AGSL_TRIANGLE_STRIP, v, sizeof(v), 4, NULL, 0, err, sizeof(err));
+            CHECK(m != NULL);
+            if (m) {
+                CHECK(mg_agsl_mesh_set_floats(m, "uShift", shift, 2));
+                CHECK(mg_agsl_mesh_set_color(m, "uTint", 0xFFFFFFFFu));
+                /* Strict uniform validation: wrong kind, wrong length, or color without setColorUniform is rejected. */
+                CHECK(!mg_agsl_mesh_set_floats(m, "uShift", shift, 1));
+                CHECK(!mg_agsl_mesh_set_floats(m, "uTint", shift, 2));
+                CHECK(!mg_agsl_mesh_set_color(m, "uShift", 0xFFFFFFFFu));
+                CHECK(!mg_agsl_mesh_set_floats(m, "missing", shift, 2));
+                snap = mg_agsl_mesh_copy(m);
+                CHECK(snap != NULL);
+                /* Mutate original after snapshot: snapshot keeps (2, 3) and white tint. */
+                {
+                    const float shift2[2] = { 50.0f, 50.0f };
+                    CHECK(mg_agsl_mesh_set_floats(m, "uShift", shift2, 2));
+                }
+                CHECK(mg_agsl_mesh_box(snap, ident, box, &aborted) && !aborted &&
+                      box[0] == 2.0f && box[1] == 3.0f && box[2] == 12.0f && box[3] == 13.0f);
+                memset(px, 0, sizeof(px));
+                memset(&mp, 0, sizeof(mp));
+                mp.kind = MG_AGSL_PAINT_SOLID;
+                mp.color = 0xFFFFFFFFu;
+                mp.alpha = 1.0f;
+                mp.blend_mode = 13; /* MODULATE */
+                CHECK(mg_agsl_mesh_render(snap, px, NULL, 16, 16, 64, ident, &mp));
+                bad = 0;
+                for (y = 0; y < 16; y++)
+                    for (x = 0; x < 16; x++) {
+                        bool inside = x >= 2 && x < 12 && y >= 3 && y < 13;
+                        u32 want = inside ? 0x80800000u : 0u;
+                        if (!agsl_px_near(px[y * 16 + x], want, 1)) bad++;
+                    }
+                CHECK(bad == 0);
+                mg_agsl_mesh_free(snap);
+                mg_agsl_mesh_free(m);
+            }
+            mg_agsl_mesh_spec_unref(sp);
+        }
+    }
+
+    /* Indexed TRIANGLES without `out color` (coordinate-only fragment main + fwidth derivative + image paint shader). */
+    {
+        const float verts[8] = { 0, 0, 8, 0, 8, 8, 0, 8 };
+        const u16 idx[6] = { 0, 1, 2, 0, 2, 3 };
+        const u32 tex[2] = { 0xFF0040C0u, 0xFFC08000u };
+        mg_agsl_mesh_paint mp;
+        attrs[0].type = MG_AGSL_ATTR_FLOAT2; attrs[0].offset = 0; attrs[0].name = "aPos";
+        varys[0].type = MG_AGSL_ATTR_FLOAT2; varys[0].name = "position";
+        varys[1].type = MG_AGSL_ATTR_FLOAT2; varys[1].name = "uv";
+        sp = mg_agsl_mesh_spec_new(
+            attrs, 1, 8, varys, 2,
+            "uniform int uFlip;\n"
+            "Varyings main(const Attributes a) {\n"
+            "  Varyings v; v.position = a.aPos;\n"
+            "  v.uv = float2(uFlip != 0 ? (8.0 - a.aPos.x) * 0.25 : a.aPos.x * 0.25, 0.5);\n"
+            "  return v;\n"
+            "}",
+            "float2 main(const Varyings v) { float w = fwidth(v.position.x); return float2(w > 0.5 ? v.uv.x : 0.0, v.uv.y); }",
+            MG_AGSL_ALPHA_PREMUL, err, sizeof(err));
+        CHECK(sp != NULL && !mg_agsl_mesh_spec_has_color(sp));
+        if (sp) {
+            i32 flip = 1;
+            m = mg_agsl_mesh_new(sp, MG_AGSL_TRIANGLES, verts, sizeof(verts), 4, idx, 6, err, sizeof(err));
+            CHECK(m != NULL);
+            if (m) {
+                CHECK(mg_agsl_mesh_set_ints(m, "uFlip", &flip, 1));
+                memset(px, 0, sizeof(px));
+                memset(&mp, 0, sizeof(mp));
+                mp.kind = MG_AGSL_PAINT_IMAGE;
+                mp.alpha = 1.0f;
+                mp.px = tex;
+                mp.w = 2; mp.h = 1; mp.stride = 8;
+                mp.tile_x = 0; mp.tile_y = 0; mp.filter = false;
+                CHECK(mg_agsl_mesh_render(m, px, NULL, 8, 8, 32, ident, &mp));
+                /* With uFlip = 1, x = 1 -> uv.x = (8 - 1.5)*0.25 = 1.625 -> texel 1 (0xFFC08000); x = 6 -> uv.x = 0.375 -> texel 0 (0xFF0040C0). */
+                CHECK(px[1] == 0xFFC08000u && px[6] == 0xFF0040C0u);
+                mg_agsl_mesh_free(m);
+            }
+            mg_agsl_mesh_spec_unref(sp);
+        }
+    }
+
+    /* Validation rejections matching SkMeshSpecification & SkMesh. */
+    attrs[0].type = MG_AGSL_ATTR_FLOAT2; attrs[0].offset = 0; attrs[0].name = "p";
+    CHECK(mg_agsl_mesh_spec_new(attrs, 0, 8, NULL, 0, "Varyings main(const Attributes a){Varyings v;v.position=a.p;return v;}",
+                                "float2 main(const Varyings v){return v.position;}", MG_AGSL_ALPHA_PREMUL, err, sizeof(err)) == NULL);
+    CHECK(mg_agsl_mesh_spec_new(attrs, 1, 6, NULL, 0, "Varyings main(const Attributes a){Varyings v;v.position=a.p;return v;}",
+                                "float2 main(const Varyings v){return v.position;}", MG_AGSL_ALPHA_PREMUL, err, sizeof(err)) == NULL);
+    CHECK(mg_agsl_mesh_spec_new(attrs, 1, 8, NULL, 0, "Varyings main(const Attributes a){Varyings v;v.position=a.p;return v;}",
+                                "float2 main(const Varyings v){return v.position;}", 0 /* ALPHA_TYPE_UNKNOWN */, err, sizeof(err)) == NULL);
+    varys[0].type = MG_AGSL_ATTR_FLOAT3; varys[0].name = "position";
+    CHECK(mg_agsl_mesh_spec_new(attrs, 1, 8, varys, 1, "Varyings main(const Attributes a){Varyings v;return v;}",
+                                "float2 main(const Varyings v){return float2(0);}", MG_AGSL_ALPHA_PREMUL, err, sizeof(err)) == NULL);
+    CHECK(mg_agsl_mesh_spec_new(attrs, 1, 8, NULL, 0, "uniform shader s; Varyings main(const Attributes a){Varyings v;v.position=a.p;return v;}",
+                                "float2 main(const Varyings v){return v.position;}", MG_AGSL_ALPHA_PREMUL, err, sizeof(err)) == NULL);
+    CHECK(mg_agsl_mesh_spec_new(attrs, 1, 8, NULL, 0, "Varyings main(const Attributes a){Varyings v;v.position=fwidth(a.p);return v;}",
+                                "float2 main(const Varyings v){return v.position;}", MG_AGSL_ALPHA_PREMUL, err, sizeof(err)) == NULL);
+    CHECK(mg_agsl_mesh_spec_new(attrs, 1, 8, NULL, 0, "uniform float u; Varyings main(const Attributes a){Varyings v;v.position=a.p+u;return v;}",
+                                "uniform float2 u; float2 main(const Varyings v){return v.position+u;}", MG_AGSL_ALPHA_PREMUL, err, sizeof(err)) == NULL);
+}
+
 static void test_gpu_names(void)
 {
     const char *data = megler_data_dir();
@@ -25705,7 +25848,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("unlink_open", test_unlink_open(scratch));
     GROUP("mesa_cache_bound", test_mesa_cache_bound(scratch));
     GROUP("gpu_names", test_gpu_names());
-    GROUP("agsl", (test_agsl_lanes(), test_agsl()));
+    GROUP("agsl", (test_agsl_lanes(), test_agsl(), test_agsl_mesh()));
     GROUP("fd_links", test_fd_links(scratch));
     GROUP("fs_ownership", test_fs_ownership(scratch));
 #if defined(MG_DL_TESTS)
