@@ -6307,6 +6307,12 @@ static MG_HOSTCB void main_thread(void *arg)
     if (why[0]) mg_run_set_error("%s", why);
     if (why[0]) mg_run_ended(-1, why);
     else mg_run_ended(0, J.stop ? mg_run_stopped_reason() : NULL);
+    /*
+     * To be started again (megler_restart_asked), though no code of the app's has ended the process: its last page went, or an exception nothing caught, as it came back on the page it was on
+     * (megler.KeptTask). The process ends here as it does after an exit (mg_libc_misc.c) and a fault (mg_run.c): the next one waits for it to be gone. It stood, and on an HP Elite x3 Megler waited its
+     * 20 seconds for it and then opened the package of a process that was still there, whose run was over: Facebook did not come again.
+     */
+    if (mg_run_restart_wanted() && !mg_guest_exit_stays) mg_host_exit_now(0);
 }
 
 void mg_java_suspending(void) { mg_dvm_jit_cache_save_new("as the app was suspended"); }
