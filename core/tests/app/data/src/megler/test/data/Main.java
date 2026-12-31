@@ -1036,6 +1036,31 @@ public class Main extends Activity {
             detail = rollbacks.getClass().getName() + " available=" + available + " committed=" + committed;
             return available.isEmpty() && committed.isEmpty();
         });
+        // A setting read as another type than it was written is a ClassCastException, by which Chrome tells its address bar's place, a number now, from the yes or no it once was: its listener
+        // reads the place at each change, which writes it anew only where it was that.
+        step("preferences-types", () -> {
+            final android.content.SharedPreferences p = getSharedPreferences("types", 0);
+            p.edit().clear().putInt("n", 7).putString("s", "x").putLong("l", 5).putBoolean("b", true).commit();
+            final StringBuilder said = new StringBuilder();
+            final Runnable[] asks = { () -> p.getBoolean("n", true), () -> p.getInt("s", 1), () -> p.getString("l", ""), () -> p.getLong("n", 1), () -> p.getFloat("b", 1), () -> p.getStringSet("s", null) };
+            for (Runnable r : asks) try { r.run(); said.append("told "); } catch (ClassCastException e) { said.append("refused "); }
+            final int[] calls = { 0 };
+            final Runnable[] place = new Runnable[1];
+            place[0] = () -> {
+                if (++calls[0] > 50) return;
+                try {
+                    if (p.getBoolean("place", true) && p.contains("place")) p.edit().putInt("place", 1).apply();
+                } catch (ClassCastException isNumber) {
+                    if (p.getInt("place", -1) == 1) p.edit().putInt("place", 3).apply();
+                }
+            };
+            final android.content.SharedPreferences.OnSharedPreferenceChangeListener l = (q, k) -> place[0].run();
+            p.registerOnSharedPreferenceChangeListener(l);
+            p.edit().putInt("place", 1).commit();
+            p.unregisterOnSharedPreferenceChangeListener(l);
+            detail = said + "missing " + p.getInt("none", 4) + ", the place " + p.getInt("place", -1) + " after " + calls[0] + " calls";
+            return "refused refused refused refused refused refused ".equals(said.toString()) && p.getInt("none", 4) == 4 && p.getInt("place", -1) == 3 && calls[0] <= 50;
+        });
         // The system's updates (a system API, so by reflection): nothing is known of one, said in a bundle (Android's Settings end on none at "System").
         step("system-update-service", () -> {
             Object updates = getSystemService("system_update");
