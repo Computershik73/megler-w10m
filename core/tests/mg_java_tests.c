@@ -9888,19 +9888,19 @@ static int run_procs(void)
 }
 
 /*
- * `kept` (core/tests/app/kept): an app that the system ends out of the user's sight comes back on the page it was on (megler.KeptTask), as an Android app does whose process Android ended. Sixteen runs over
+ * `kept` (core/tests/app/kept): an app that the system ends out of the user's sight comes back on the page it was on (megler.KeptTask), as an Android app does whose process Android ended. Seventeen runs over
  * one data folder, each a process of its own; one that is ended so ends with its app running, no word said to it (g_left_running), and the next is told of it or not (megler_run_config.ended_unseen).
  *
  * `leaves`: Splash, which keeps no history, opens First and is gone, First opens Second for a result, and the window is hidden: each page has saved its state, and the task is kept. `comes`: Second is
  * there again with what was typed into it, its bold word, its box and its own objects, First not made; it finishes, and First is made from its state and has the result before it is in front. `closed`:
  * the same, the user having closed the app: from Splash. `asked`: another app asks for Third: it comes over the pages the task has, none of which is made until it finishes; then Second finishes with
  * nobody looking, and First, not made still, has its result to come. `result`: First is made, and has it. `fails`: First cannot take its state: the app is started again from its first page. `over`,
- * `seen`: a page that leaves the one under it to be seen: both are made. And `clears`: a page started with FLAG_ACTIVITY_NEW_TASK and _CLEAR_TASK is the root of a task begun again, those that were in
+ * `seen`: a page that leaves the one under it to be seen: both are made. `goes`: both finish as they are made from their states, and the app, of which nothing is left, is started again from its first page. And `clears`: a page started with FLAG_ACTIVITY_NEW_TASK and _CLEAR_TASK is the root of a task begun again, those that were in
  * it gone; it finishes, and with it the app. `kills`, `killed`: Second ends the process over First, and the app is started again for First, which has its state, and no result.
  * `quits`: Second ends the process with nobody looking, and `breaks` comes back on it all the same; an exception ends it there, again unseen, and `broken` comes back on First, the one on top having gone
  * with it. `notes`, `noted`: a notification of First's whose page is Second with First above it (TaskStackBuilder), pressed after the user has closed the app: Second comes, and First is made as it finishes.
  */
-enum { KEPT_LEAVES = 1, KEPT_COMES, KEPT_CLOSED, KEPT_ASKED, KEPT_RESULT, KEPT_FAILS, KEPT_OVER, KEPT_SEEN, KEPT_CLEARS, KEPT_KILLS, KEPT_KILLED, KEPT_QUITS, KEPT_BREAKS, KEPT_BROKEN, KEPT_NOTES, KEPT_NOTED };
+enum { KEPT_LEAVES = 1, KEPT_COMES, KEPT_CLOSED, KEPT_ASKED, KEPT_RESULT, KEPT_FAILS, KEPT_OVER, KEPT_SEEN, KEPT_GOES, KEPT_CLEARS, KEPT_KILLS, KEPT_KILLED, KEPT_QUITS, KEPT_BREAKS, KEPT_BROKEN, KEPT_NOTES, KEPT_NOTED };
 static int g_kept_run;
 static bool g_left_running;                    /* the app is not stopped at the run's end: the process ends under it */
 
@@ -9936,13 +9936,13 @@ static int run_kept(void)
     char line[400], state[200];
     int at = -1, tries;
     const int run = g_kept_run;
-    const bool ends = run == KEPT_FAILS || run == KEPT_CLEARS || run == KEPT_KILLS || run == KEPT_QUITS || run == KEPT_BREAKS;
+    const bool ends = run == KEPT_FAILS || run == KEPT_GOES || run == KEPT_CLEARS || run == KEPT_KILLS || run == KEPT_QUITS || run == KEPT_BREAKS;
     say("  run %d: %s", run, g_ended_unseen == MEGLER_ENDED_UNSEEN ? "after the system ended the app out of sight" : "after the user closed it, or none before");
     /* (The task is taken up before any of the app's code runs, its Application's too.) */
     if (run == KEPT_COMES || run == KEPT_ASKED)
         expect_line("I/Megler: the system had ended the app out of sight: it comes back on megler.test.kept.Second, with 1 under it", &at, 120);
     if (run == KEPT_RESULT || run == KEPT_FAILS) expect_line("I/Megler: the system had ended the app out of sight: it comes back on megler.test.kept.First", &at, 120);
-    if (run == KEPT_SEEN) expect_line("I/Megler: the system had ended the app out of sight: it comes back on megler.test.kept.Over, with 1 under it", &at, 120);
+    if (run == KEPT_SEEN || run == KEPT_GOES) expect_line("I/Megler: the system had ended the app out of sight: it comes back on megler.test.kept.Over, with 1 under it", &at, 120);
     if (run == KEPT_KILLED) expect_line("I/Megler: the app is started again: it comes back on megler.test.kept.First", &at, 120);
     if (run == KEPT_BREAKS) expect_line("I/Megler: the app had ended itself out of sight: it comes back on megler.test.kept.Second, with 1 under it", &at, 120);
     if (run == KEPT_BROKEN) expect_line("I/Megler: the app had ended for an exception out of sight: it comes back on megler.test.kept.First", &at, 120);
@@ -10034,6 +10034,13 @@ static int run_kept(void)
         kept_tell("over", false);
         megler_set_paused(true);
         expect_line("I/Megler: the task is kept: 2 pages, the one on top megler.test.kept.Over, ", &at, 60);
+    }
+    if (run == KEPT_GOES) {
+        expect_line("the pages the app came back on have finished by themselves, and nothing is left of it: it is started again, from its first page", &at, 60);
+        expect_line("run: the app ends to be started again, a new process, for its first page (megler_restart_asked)", &at, 60);
+        for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
+        CHECK(g_exited && megler_restart_asked() && !kept_there(".megler-task") && find_line("I/KeptTest: splash", 0) < 0);
+        kept_tell("goes", false);
     }
     if (run == KEPT_CLEARS) {
         expect_line("I/KeptTest: second in front: start ", &at, 60);
@@ -11858,11 +11865,11 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     if (g_any_app && getenv("MG_JAVA_ENDED")) g_ended_unseen = !strcmp(getenv("MG_JAVA_ENDED"), "unseen") ? MEGLER_ENDED_UNSEEN : MEGLER_ENDED_OTHERWISE;
     /* `kept`: which of its runs this is, and how the one before ended. */
     if (!strcmp(which, "kept")) {
-        static const char *const k_runs[] = { "leaves", "comes", "closed", "asked", "result", "fails", "over", "seen", "clears", "kills", "killed", "quits", "breaks", "broken", "notes", "noted" };
+        static const char *const k_runs[] = { "leaves", "comes", "closed", "asked", "result", "fails", "over", "seen", "goes", "clears", "kills", "killed", "quits", "breaks", "broken", "notes", "noted" };
         for (g_kept_run = 1; g_script_count && g_kept_run < (int)MG_COUNT(k_runs) && strcmp(g_script[0], k_runs[g_kept_run - 1]); g_kept_run++) {}
-        g_ended_unseen = g_kept_run == KEPT_COMES || g_kept_run == KEPT_ASKED || g_kept_run == KEPT_RESULT || g_kept_run == KEPT_FAILS || g_kept_run == KEPT_SEEN ? MEGLER_ENDED_UNSEEN
+        g_ended_unseen = g_kept_run == KEPT_COMES || g_kept_run == KEPT_ASKED || g_kept_run == KEPT_RESULT || g_kept_run == KEPT_FAILS || g_kept_run == KEPT_SEEN || g_kept_run == KEPT_GOES ? MEGLER_ENDED_UNSEEN
                          : g_kept_run == KEPT_CLOSED || g_kept_run == KEPT_NOTED ? MEGLER_ENDED_BY_USER : MEGLER_ENDED_OTHERWISE;
-        if (g_kept_run == KEPT_FAILS || g_kept_run == KEPT_OVER || g_kept_run == KEPT_CLEARS || g_kept_run == KEPT_KILLS || g_kept_run == KEPT_NOTES || g_kept_run == KEPT_NOTED) kept_tell(k_runs[g_kept_run - 1], true);
+        if (g_kept_run == KEPT_FAILS || g_kept_run == KEPT_OVER || g_kept_run == KEPT_GOES || g_kept_run == KEPT_CLEARS || g_kept_run == KEPT_KILLS || g_kept_run == KEPT_NOTES || g_kept_run == KEPT_NOTED) kept_tell(k_runs[g_kept_run - 1], true);
         if (g_kept_run == KEPT_ASKED) megler_start_activity("megler.test.kept.Third");
         if (g_kept_run == KEPT_NOTED) {
             char key[40] = "", ask[80], *path = kept_path("note-key");

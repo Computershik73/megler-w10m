@@ -1777,7 +1777,13 @@ public final class AppRunner {
     private static final long EXIT_GRACE_MS = 1000;
     private static void exitWhenLast() {
         if (!sStack.isEmpty()) return;
-        Runnable exit = () -> { if (sStack.isEmpty()) { endPending(); KeptTask.drop(); Native.exit(); } };
+        Runnable exit = () -> {
+            if (!sStack.isEmpty()) return;
+            endPending();
+            KeptTask.drop();
+            if (KeptTask.gone()) Native.restartAsked("its first page");
+            Native.exit();
+        };
         if (SystemClock.uptimeMillis() - sBackAt < 500) sHandler.post(exit);
         else sHandler.postDelayed(exit, EXIT_GRACE_MS);
     }
