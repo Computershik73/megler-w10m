@@ -1,0 +1,44 @@
+--- a/src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp
++++ b/src/libANGLE/renderer/d3d/d3d11/renderer11_utils.cpp
+@@ -2703,10 +2703,40 @@
+     return IndexStorageType::Dynamic;
+ }
+ 
++// Megler (angle/0017-no-copy-for-an-alpha-of-one.patch): whether what the texture's swizzle asks for is
++// what it is sampled as anyway -- red, green and blue as they are and an alpha of one, of a format
++// without alpha. Unity asks that of each of its textures without alpha. A swizzle is a second texture
++// here, of four plain bytes a pixel or more, drawn from the first level by level; and a cube map's
++// level is read for it through a view of that one level of its chain, on which the HP Elite x3's
++// Adreno 530 hangs under Direct3D 11 (angle/0008): Granny (Unity 6) lost its device at the first draw
++// of its sky each time. (A 2D texture the app itself gives as DXT1 keeps its copy: its blocks may have
++// a transparent colour.)
++static bool SwizzleIsWhatIsSampled(const gl::TextureState &textureState)
++{
++    const gl::SwizzleState &swizzle = textureState.getSwizzleState();
++    if (swizzle.swizzleRed != GL_RED || swizzle.swizzleGreen != GL_GREEN ||
++        swizzle.swizzleBlue != GL_BLUE || swizzle.swizzleAlpha != GL_ONE)
++    {
++        return false;
++    }
++    const gl::InternalFormat *info = textureState.getBaseLevelDesc().format.info;
++    if (info == nullptr || info->componentCount != 3 || info->isDepthOrStencil())
++    {
++        return false;
++    }
++    return textureState.getType() == gl::TextureType::CubeMap ||
++           (info->internalFormat != GL_COMPRESSED_RGB_S3TC_DXT1_EXT &&
++            info->internalFormat != GL_COMPRESSED_SRGB_S3TC_DXT1_EXT);
++}
++
+ bool SwizzleRequired(const gl::TextureState &textureState)
+ {
+     // When sampling stencil, a swizzle is needed to move the stencil channel from G to R.
+-    return textureState.swizzleRequired() || textureState.isStencilMode();
++    if (textureState.isStencilMode())
++    {
++        return true;
++    }
++    return textureState.swizzleRequired() && !SwizzleIsWhatIsSampled(textureState);
+ }
+ 
+ gl::SwizzleState GetEffectiveSwizzle(const gl::TextureState &textureState)
