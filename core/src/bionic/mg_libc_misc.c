@@ -524,7 +524,9 @@ static int g_clearenv(void)
 /*
  * An app's environment: what Android 9's init exports for every process it starts (init.environ.rc), which the zygote's
  * children keep -- but BOOTCLASSPATH and SYSTEMSERVERCLASSPATH, whose jars are not where they would say, and DOWNLOAD_CACHE,
- * whose folder is not there (android.os.Environment takes /cache without it) -- and HOME, TMPDIR and LANG of this layer's.
+ * whose folder is not there (android.os.Environment takes /cache without it) -- and TMPDIR and LANG of this layer's. No HOME:
+ * an app has none on Android, and Kodi, which sets its own where there is none, went for its folders in the one it was told of
+ * here, which nobody has (made before the app's name was known), and ended.
  */
 void mg_env_init(void)
 {
@@ -538,7 +540,6 @@ void mg_env_init(void)
     g_setenv("ANDROID_STORAGE", "/storage", 1);
     g_setenv("ASEC_MOUNTPOINT", "/mnt/asec", 1);
     g_setenv("EXTERNAL_STORAGE", mg_fs_external_dir(), 1);
-    g_setenv("HOME", mg_fs_internal_dir(), 1);
     g_setenv("TMPDIR", "/data/local/tmp", 1);
     g_setenv("LANG", "en_US.UTF-8", 1);
 }

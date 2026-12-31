@@ -1281,7 +1281,7 @@ int t_smaps(void)
 int t_props(void)
 {
     char value[92];
-    return __system_property_get("ro.build.version.sdk", value) > 0 && getenv("HOME") != 0 ? (value[0] - '0') * 10 + (value[1] - '0') : -1;
+    return __system_property_get("ro.build.version.sdk", value) > 0 && getenv("ANDROID_ROOT") != 0 && !getenv("HOME") ? (value[0] - '0') * 10 + (value[1] - '0') : -1;
 }
 
 int t_dl(void)
