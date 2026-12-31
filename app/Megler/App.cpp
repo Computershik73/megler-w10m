@@ -30,6 +30,7 @@
 #include "shell/AppPackage.h"
 #include "shell/CardProbe.h"
 #include "shell/ExtendedExecution.h"
+#include "shell/HoldTask.h"
 #include "shell/Files.h"
 #include "shell/LogMirror.h"
 #include "shell/PicturesDiag.h"
@@ -101,6 +102,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     std::shared_ptr<ui::AppShell> shell_;
     /// Suspending was heard, and nothing since that says that the process runs again (goesOn).
     std::atomic<bool> suspended_{false};
+    winrt::Windows::UI::Core::CoreDispatcher dispatcher_{nullptr}; // the window's
     bool contentMade_ = false;
     /// The core and the library, made once: by the window's content, or without a window for another app's request
     /// (player/PlayService.h), whichever comes first.
@@ -194,8 +196,10 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
                 GfxHost::shared().trimForMemory(true);
                 session::setBackground(true);
             });
-            LeavingBackground([](auto&&, auto&&) {
+            LeavingBackground([this](auto&&, auto&&) {
                 shellLog::write("app: leaving the background; memory: " + platform::memorySummary());
+                // (Settled as its task ended, and shown again before Windows stopped it: no Resuming comes.)
+                if (suspended_) goesOn();
                 if (winrt::Windows::System::MemoryManager::AppMemoryUsageLevel() < winrt::Windows::System::AppMemoryUsageLevel::High)
                     GfxHost::shared().restoreForForeground();
                 session::setBackground(false);
@@ -229,22 +233,59 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         using extendedExecution::Kind;
         if (extendedExecution::held() == Kind::none || extendedExecution::visible() ||
             files::exists(platform::localStateDirectory() + L"\\flags\\no-suspend-extension")) {
-            suspendNow(operation, false);
+            suspendNow(leftOf(operation));
             co_return;
         }
         const auto deferral = operation.GetDeferral();
         winrt::apartment_context ui;
+        // A task of the app's own keeps it running (shell/HoldTask.h): Windows is let go on at once, and can close the app.
+        co_await winrt::resume_background();
+        const bool runsOn = holdTask::runsOn();
+        co_await ui;
+        if (runsOn) {
+            shellLog::writeNow("app: suspended, and kept running by its task");
+            deferral.Complete();
+            co_return;
+        }
+        // (Not begun in time: an app is suspended then, as a suspension held off holds its closing off too. Megler's own work,
+        // an install or a compile, is worth that.)
+        if (holdTask::known() && !extendedExecution::wants(extendedExecution::Holder::work) && !extendedExecution::wants(extendedExecution::Holder::checks)) {
+            if (extendedExecution::visible()) shellLog::write("app: shown again before it was suspended");
+            else suspendNow(leftOf(operation));
+            deferral.Complete();
+            co_return;
+        }
         const auto goesOn = std::make_shared<winrt::handle>(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         extendedExecution::holdOffSuspension([goesOn] { SetEvent(goesOn->get()); });
         co_await winrt::resume_on_signal(goesOn->get());
         co_await ui;
         // (Shown again meanwhile, it is not suspended at all.)
         if (extendedExecution::visible()) shellLog::write("app: shown again before it was suspended");
-        else suspendNow(operation, true);
+        else suspendNow(std::max(leftOf(operation), 4000LL)); // (Held off, the time it named is over: a session taken back leaves an app some seconds too.)
         deferral.Complete();
     }
 
-    void suspendNow(SuspendingOperation const& operation, bool heldOff) {
+    /// How long Windows gives the app to be suspended in, ms.
+    static long long leftOf(SuspendingOperation const& operation) {
+        try {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(operation.Deadline() - winrt::clock::now()).count();
+        } catch (const hresult_error&) {
+            return 5000;
+        }
+    }
+
+    /// The app's files put in order where Windows stops the process with no Suspending (shell/HoldTask.h), and `done` after it. Any thread.
+    winrt::fire_and_forget settleHidden(std::function<void()> done) {
+        try {
+            co_await winrt::resume_foreground(dispatcher_);
+            if (!suspended_ && !extendedExecution::visible()) suspendNow(4000);
+        } catch (const hresult_error& e) {
+            shellLog::write("app: not settled before it stops: " + narrow(e.message()));
+        }
+        done();
+    }
+
+    void suspendNow(long long leftMs) {
         suspended_ = true;
         // (From now until it resumes Megler's waits do not count the time: shell/ExtendedExecution.h, Stopwatch.)
         extendedExecution::setSuspended(true);
@@ -258,13 +299,6 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         // to be done (some five seconds from now on a phone), and may end an app that is not: the databases get what is
         // left of that once three seconds are kept for the rest of the handler (the files' second and the logs), no
         // less than the second they had before and no more than two, and half of it where Windows gives under two.
-        long long leftMs = 5000;
-        try {
-            leftMs = std::chrono::duration_cast<std::chrono::milliseconds>(operation.Deadline() - winrt::clock::now()).count();
-        } catch (const hresult_error&) {
-        }
-        // (Held off, the time it named is over: a session taken back leaves an app some seconds too.)
-        if (heldOff && leftMs < 4000) leftMs = 4000;
         long long databasesMs = leftMs - 3000;
         if (databasesMs > 2000) databasesMs = 2000;
         if (databasesMs < 1000) databasesMs = leftMs >= 2000 ? 1000 : leftMs / 2;
@@ -360,6 +394,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             goesOn();
             networkState::tell();
         }
+        if (holdTask::activated(args.TaskInstance())) return;
         if (playService::backgroundActivated(args.TaskInstance())) return;
         if (notificationHost::backgroundActivated(args.TaskInstance())) return;
         if (!NfcHost::backgroundActivated(args.TaskInstance())) shellLog::write("app: a background task of no kind known here");
@@ -574,6 +609,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             showStartFailure();
         }
         Window window = Window::Current();
+        dispatcher_ = window.Dispatcher();
+        holdTask::prepare([this](std::function<void()> done) { settleHidden(std::move(done)); });
 
         // What a running app hears of the window (player/Session.h).
         window.VisibilityChanged([](auto&&, winrt::Windows::UI::Core::VisibilityChangedEventArgs const& e) {

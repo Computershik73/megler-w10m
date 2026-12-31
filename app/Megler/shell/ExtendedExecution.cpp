@@ -1,5 +1,6 @@
 #include "pch.h"
 
+#include "shell/HoldTask.h"
 #include "shell/ExtendedExecution.h"
 
 #include "shell/Files.h"
@@ -144,7 +145,9 @@ void revoked(int id, bool resumed) {
     }
     shellLog::flush();
     if (suspend) suspend();
+    // (The end of its time, or the app closed in the task view: nothing keeps it running any more.)
     if (again) settle();
+    else holdTask::end("Windows took the session back");
 }
 
 std::string hresultText(const winrt::hresult_error& e) { return format("0x%08X ", unsigned(e.code())) + narrow(std::wstring(e.message())); }
@@ -212,6 +215,7 @@ winrt::fire_and_forget settling() {
             else
                 shellLog::write(std::string("background: ") + kindName(was) + " is let go of, Megler shown, for " + kindName(p.ask) + ", for " + reasons);
             if (suspend) suspend();
+            if (p.ask == Kind::none) holdTask::end("no one wants the app to run on");
         }
         if (p.ask == Kind::none) continue;
         shellLog::write(std::string("background: ") + kindName(p.ask) + " asked for, for " + reasons + (visible ? ", Megler shown" : ", Megler out of sight"));
@@ -423,19 +427,28 @@ void unwant(Holder who, const std::string& why) {
     settle();
 }
 
+bool wants(Holder who) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    return gWants[int(who)].on;
+}
+
 Kind held() {
     std::lock_guard<std::mutex> lock(gMutex);
     return gHeld;
 }
 
 void setVisible(bool visible) {
+    bool runOn = false;
     {
         std::lock_guard<std::mutex> lock(gMutex);
         if (gVisible == visible) return;
         gVisible = visible;
         gLedger.setHidden(!visible, nowMs());
         if (visible) gRefused = false;
+        runOn = !visible && gHeld != Kind::none;
     }
+    if (visible) holdTask::end("the app is shown again");
+    else if (runOn) holdTask::begin();
     settle();
 }
 
