@@ -21,6 +21,7 @@ import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.TextureView;
+import android.view.View;
 import android.widget.FrameLayout;
 import java.io.File;
 import java.nio.ByteBuffer;
@@ -73,7 +74,17 @@ public class Main extends Activity {
         try { made = new Round(this, true); } catch (RuntimeException e) { said("view", false, e.toString()); }
         if (made != null) said("view", true, "its invalidate() is not called while it is made");
         final Round round = made != null ? made : new Round(this, false);
-        setContentView(round);
+        // Every second start by the camera's second interface (Camera2), as Telegram's own round messages are recorded.
+        final android.content.SharedPreferences kept = getSharedPreferences("starts", 0);
+        second = kept.getBoolean("second", false);
+        kept.edit().putBoolean("second", !second).apply();
+        final android.widget.FrameLayout all = new android.widget.FrameLayout(this);
+        all.addView(round);
+        // (Telegram has a glow run round the voice panel meanwhile, a RuntimeShader's; and a clock.)
+        glow = new Glow(this);
+        all.addView(glow, new android.widget.FrameLayout.LayoutParams(-1, 155, android.view.Gravity.BOTTOM));
+        setContentView(all);
+        clock.postDelayed(tick, 100);
         round.texture.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override public void onSurfaceTextureAvailable(SurfaceTexture t, int w, int h) {
                 if (preview != null) return;
@@ -87,6 +98,57 @@ public class Main extends Activity {
         });
     }
     private volatile int shown;
+    private boolean second;
+    private Glow glow;
+    private final Handler clock = new Handler(android.os.Looper.getMainLooper());
+    private long asked, latest;
+    /** The main thread's clock: how late it was at the most, and all in all. */
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            final long now = SystemClock.uptimeMillis();
+            if (asked != 0 && now - asked > latest) latest = now - asked;
+            asked = now + 100;
+            clock.postDelayed(this, 100);
+        }
+    };
+
+    /** A line of light round a panel, by a program for each pixel (RuntimeShader), another in each frame. */
+    static final class Glow extends View {
+        private static final String AGSL = "uniform float2 uSize;\nuniform float uTime;\nuniform float3 uInk[2];\nlayout(color) uniform half4 uBack;\n"
+            + "float edge(float2 p, float2 b, float r) { float2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }\n"
+            + "half4 main(float2 at) {\n  float2 h = uSize * 0.5;\n  float d = abs(edge(at - h, h - 20.0, 40.0));\n  if (d > 20.0) return half4(0.0);\n"
+            + "  float turn = atan(at.y - h.y, at.x - h.x) / 6.2832;\n  float3 ink = mix(uInk[0], uInk[1], 0.5 + 0.5 * sin(6.2832 * (turn * 3.0 - uTime)));\n"
+            + "  float a = saturate(exp(-d / 6.0));\n  return half4(half3(ink) * a, a) * uBack.a;\n}\n";
+        private android.graphics.Shader shader;
+        private java.lang.reflect.Method one, more;
+        private final android.graphics.Paint paint = new android.graphics.Paint();
+        int frames;
+        long spent;
+        Glow(android.content.Context c) {
+            super(c);
+            try {
+                final Class<?> k = Class.forName("android.graphics.RuntimeShader");
+                shader = (android.graphics.Shader) k.getConstructor(String.class).newInstance(AGSL);
+                one = k.getMethod("setFloatUniform", String.class, float.class);
+                more = k.getMethod("setFloatUniform", String.class, float[].class);
+                more.invoke(shader, "uInk", new float[] { 0.1f, 0.5f, 1, 0.7f, 0.2f, 1 });
+                k.getMethod("setColorUniform", String.class, int.class).invoke(shader, "uBack", 0xFFFFFFFF);
+            } catch (Exception e) { Log.w(T, "no RuntimeShader", e); shader = null; }
+        }
+        @Override protected void onDraw(android.graphics.Canvas c) {
+            if (shader == null) return;
+            final long t0 = System.nanoTime();
+            try {
+                more.invoke(shader, "uSize", new float[] { getWidth(), getHeight() });
+                one.invoke(shader, "uTime", (SystemClock.uptimeMillis() % 100000) / 1000f);
+            } catch (Exception e) { return; }
+            paint.setShader(shader);
+            c.drawRect(0, 0, getWidth(), getHeight(), paint);
+            spent += System.nanoTime() - t0;
+            frames++;
+            postInvalidateOnAnimation();
+        }
+    }
 
     private static int program() {
         final int p = GLES20.glCreateProgram();
@@ -174,6 +236,11 @@ public class Main extends Activity {
             GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
             from = new SurfaceTexture(texture[0]);
             from.setOnFrameAvailableListener(t -> h.post(this::frame));
+            if (second) openSecond(); else openFirst();
+            h.postDelayed(this::end, (SECONDS + 12) * 1000);
+        }
+
+        @SuppressWarnings("deprecation") private void openFirst() throws Exception {
             int front = 0;
             final Camera.CameraInfo info = new Camera.CameraInfo();
             for (int i = 0; i < Camera.getNumberOfCameras(); i++) { Camera.getCameraInfo(i, info); if (info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT) front = i; }
@@ -188,7 +255,33 @@ public class Main extends Activity {
             camera.setPreviewTexture(from);
             camera.startPreview();
             said("camera", true, "number " + front + ", " + best.width + "x" + best.height);
-            h.postDelayed(this::end, (SECONDS + 12) * 1000);
+        }
+        private android.hardware.camera2.CameraDevice device;
+        private void openSecond() throws Exception {
+            final android.hardware.camera2.CameraManager m = (android.hardware.camera2.CameraManager) getSystemService(CAMERA_SERVICE);
+            String front = null;
+            for (String id : m.getCameraIdList())
+                if (m.getCameraCharacteristics(id).get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) == android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT) front = id;
+            from.setDefaultBufferSize(1280, 720);
+            final android.view.Surface s = new android.view.Surface(from);
+            final String id = front;
+            m.openCamera(id, new android.hardware.camera2.CameraDevice.StateCallback() {
+                @Override public void onOpened(android.hardware.camera2.CameraDevice d) {
+                    device = d;
+                    try {
+                        final android.hardware.camera2.CaptureRequest.Builder q = d.createCaptureRequest(android.hardware.camera2.CameraDevice.TEMPLATE_RECORD);
+                        q.addTarget(s);
+                        d.createCaptureSession(java.util.Collections.singletonList(s), new android.hardware.camera2.CameraCaptureSession.StateCallback() {
+                            @Override public void onConfigured(android.hardware.camera2.CameraCaptureSession c) {
+                                try { c.setRepeatingRequest(q.build(), null, h); said("camera", true, "the second interface, " + id); } catch (Exception e) { said("camera", false, e.toString()); }
+                            }
+                            @Override public void onConfigureFailed(android.hardware.camera2.CameraCaptureSession c) { said("camera", false, "not configured"); }
+                        }, h);
+                    } catch (Exception e) { said("camera", false, e.toString()); }
+                }
+                @Override public void onDisconnected(android.hardware.camera2.CameraDevice d) {}
+                @Override public void onError(android.hardware.camera2.CameraDevice d, int e) { said("camera", false, "error " + e); }
+            }, h);
         }
 
         private void frame() {
@@ -224,6 +317,8 @@ public class Main extends Activity {
             final float s = (SystemClock.uptimeMillis() - began) / 1000f;
             said("preview", frames > 20 && light > 0, String.format(Locale.ROOT, "%d frames in %.1f s, %d shown by the view, light %d, error 0x%x; a frame's ms: %.1f for the camera's picture, %.1f drawing, %.1f the swap", frames, s,
                     shown, light, GLES20.glGetError(), took / 1e6 / Math.max(1, frames), drew / 1e6 / Math.max(1, frames), swapped / 1e6 / Math.max(1, frames)));
+            said("main", latest < 500, "its clock " + latest + " ms late at the most; the glow " + glow.frames + " frames, " + (glow.spent / 1000 / Math.max(1, glow.frames)) + " us each on the main thread");
+            if (device != null) device.close();
             if (camera != null) { camera.stopPreview(); camera.release(); }
             if (film != null) film.finish(); else done();
         }
