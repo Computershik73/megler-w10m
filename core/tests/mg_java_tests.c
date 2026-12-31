@@ -11720,6 +11720,11 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     if (getenv("MG_JAVA_LANGUAGE")) megler_set_locale(getenv("MG_JAVA_LANGUAGE"));      /* (for a look at an app in another: ar-EG, he-IL) */
     /* For an app that is not a test's, MG_JAVA_TIMEZONE names the zone it is started in: a real app as on a phone that has one. */
     if (!strcmp(which, "app") && getenv("MG_JAVA_TIMEZONE")) megler_set_timezone(getenv("MG_JAVA_TIMEZONE"));
+    /* And MG_JAVA_INSETS what the phone's bars cover, "left,top,right,bottom", known before the app starts as on a phone (the step insets: tells it later). */
+    if (!strcmp(which, "app") && getenv("MG_JAVA_INSETS")) {
+        int l, t, r, b;
+        if (sscanf(getenv("MG_JAVA_INSETS"), "%d,%d,%d,%d", &l, &t, &r, &b) == 4) megler_set_insets(l, t, r, b);
+    }
     /* The test apps' frames drawn in part are each checked against the whole screen drawn again (megler.ViewRoot.checkPart). */
     mg_java_check_partial(!g_any_app);
     /*
