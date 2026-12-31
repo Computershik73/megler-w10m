@@ -967,14 +967,14 @@ static void memory_gone(void *memory)
     if (g_shell && g_shell->gl_memory_gone) g_shell->gl_memory_gone(g_shell->user, memory);
 }
 
-/* The frame out of that memory, as read_back leaves one: rows from the bottom, in the order asked for. (Such memory is slow to read a word at a time: a row at once, and then its bytes.) */
-static void memory_frame(const gl_surf *s, bool bgra)
+/* The frame out of that memory, as read_back leaves one: rows from the bottom (with `down` from the top), in the order asked for. (Such memory is slow to read a word at a time: a row at once, and then its bytes.) */
+static void memory_frame(const gl_surf *s, bool bgra, bool down)
 {
     const int w = s->width, h = s->height;
     const u32 all = s->memory_opaque ? 0xff000000u : 0;
     int y, i;
     for (y = 0; y < h; y++) {
-        u32 *to = (u32 *)(void *)(s->pixels + (size_t)(h - 1 - y) * (size_t)w * 4);
+        u32 *to = (u32 *)(void *)(s->pixels + (size_t)(down ? y : h - 1 - y) * (size_t)w * 4);
         memcpy(to, s->memory_px + (size_t)y * (size_t)s->memory_stride, (size_t)w * 4);
         if (bgra) {
             if (all) for (i = 0; i < w; i++) to[i] |= all;
@@ -1794,7 +1794,7 @@ static bool read_back(gl_surf *s, gl_ctx *x)
         void (*finish)(void) = FN(void (*)(void), F_FINISH, "glFinish");
         if (!finish) return false;
         finish();
-        memory_frame(s, x->bgra != 0);
+        memory_frame(s, x->bgra != 0, false);
         return true;
     }
     if (x->version >= 2 && bind_fb) {
@@ -2545,6 +2545,28 @@ N(EN_swapTexture)
     pace(s);
 }
 /* pace(long surface): the end of a swap whose frame was read back. */
+/*
+ * memoryFrame(long surface): the frame drawn on a picture of the shell's (memory_surface), finished, where a texture takes it from: R, G, B, A, its rows from the top, one after another; the
+ * surface's own until its next. 0: the surface has no such picture, and its frame is read back.
+ */
+N(EN_memoryFrame)
+{
+    gl_surf *s = surf_arg(c, 0);
+    void (*finish)(void) = FN(void (*)(void), F_FINISH, "glFinish");
+    size_t need;
+    c->ret.j = 0;
+    if (!s || !s->memory || !finish) return;
+    need = (size_t)s->width * (size_t)s->height * 4;
+    if (s->pixels_size < need) {
+        free(s->pixels);
+        s->pixels = (u8 *)mg_alloc(need);
+        s->pixels_size = need;
+    }
+    finish();
+    memory_frame(s, false, true);
+    c->ret.j = (i64)(mg_addr)s->pixels;
+}
+
 N(EN_pace) { if (surf_arg(c, 0)) pace(surf_arg(c, 0)); }
 
 N(EN_isRenderThread) { c->ret.z = t_render; }
@@ -3515,6 +3537,7 @@ static const mg_jhle k_natives[] = {
     { "megler/EGLNative", "destroyContext", "(J)V", EN_destroyContext },
     { "megler/EGLNative", "createSurface", "(II)J", EN_createSurface },
     { "megler/EGLNative", "createTextureSurface", "(II)J", EN_createTextureSurface },
+    { "megler/EGLNative", "memoryFrame", "(J)J", EN_memoryFrame },
     { "megler/EGLNative", "createWindowSurface", "(Ljava/lang/Object;II)J", EN_createWindowSurface },
     { "megler/EGLNative", "destroySurface", "(J)V", EN_destroySurface },
     { "megler/EGLNative", "makeCurrent", "(JJ)Z", EN_makeCurrent },
