@@ -1746,6 +1746,23 @@ typedef struct megler_gfx_image {
 
 typedef bool (MEGLER_CB *megler_gfx_write)(void *sink, const void *data, size_t size);
 
+/* A program for shader_program (megler_gfx_host): its text and its uniforms. A uniform: a vector of `rows` numbers, or a matrix of `columns` of them, `count` of these in an array (0: none). */
+typedef struct megler_gfx_uniform {
+    const char *name;
+    const float *values;
+    int rows, columns, count;
+    bool whole;                              /* an int's or a bool's */
+} megler_gfx_uniform;
+
+typedef struct megler_gfx_program {
+    const char *source;
+    const megler_gfx_uniform *uniforms;
+    int count;
+    void (*pixels)(void *data, uint32_t *out, int count, const float *m);
+    void (*done)(void *data);
+    void *data;
+} megler_gfx_program;
+
 typedef struct megler_gfx_host {
     void *user;
 
@@ -1893,6 +1910,15 @@ typedef struct megler_gfx_host {
      */
     void *(MEGLER_CB *gl_memory)(void *user, int width, int height, int alpha, const void **pixels, int *stride);
     void (MEGLER_CB *gl_memory_gone)(void *user, void *memory);
+
+    /*
+     * A shader that is a program of the app's own (Android's RuntimeShader, AGSL), for a shell that has the graphics processor run it; optional. The program's text and its uniforms are the shell's to
+     * copy; it is drawn with, given its matrix and let go of as the other shaders. NULL: not now, or not at all, and the core works its colours out itself and draws them as a bitmap -- a shell may
+     * say so until it has the program made, and is asked again at the next drawing. `pixels`: a row of its colours worked out by the core, premultiplied 0xAARRGGBB, the pixel i's place in the
+     * shader's coordinates (m0 (i + 0.5) + m2, m3 (i + 0.5) + m5), on any thread, for what the shell does not have the graphics processor draw; `done` with it as the shader goes. (With NULL
+     * returned neither is called again.)
+     */
+    void *(MEGLER_CB *shader_program)(void *user, const megler_gfx_program *program);
 } megler_gfx_host;
 
 /*

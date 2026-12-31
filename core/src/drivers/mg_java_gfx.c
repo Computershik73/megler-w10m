@@ -7455,6 +7455,38 @@ N(G_rsRender)
     bm_changed(b);
 }
 
+static void rs_pixels(void *data, uint32_t *out, int count, const float *m) { mg_agsl_render((mg_agsl *)data, (u32 *)out, count, 1, count * 4, m); }
+static void rs_done(void *data) { mg_agsl_free((mg_agsl *)data); }
+
+/* (long rs) -> long: the program as a shader of the shell's, run by the graphics processor with its uniforms as they are now (megler_gfx_host.shader_program); 0: it is run here. */
+N(G_rsProgram)
+{
+    mg_agsl *s = rs_of(c->args[0].j), *own;
+    mg_agsl_uniform u[48];
+    megler_gfx_uniform of[48];
+    megler_gfx_program p;
+    void *made;
+    int i, n;
+    if (!s || !HAS(shader_program) || (n = mg_agsl_uniforms(s, u, 48)) < 0 || !mg_agsl_source(s) || !(own = mg_agsl_copy(s))) return;
+    for (i = 0; i < n; i++) {
+        of[i].name = u[i].name;
+        of[i].values = u[i].values;
+        of[i].rows = u[i].rows;
+        of[i].columns = u[i].columns;
+        of[i].count = u[i].count;
+        of[i].whole = u[i].whole;
+    }
+    p.source = mg_agsl_source(s);
+    p.uniforms = of;
+    p.count = n;
+    p.pixels = rs_pixels;
+    p.done = rs_done;
+    p.data = own;
+    GFX(made = G.shader_program(G.user, &p));
+    if (made) c->ret.j = shader_handle(made);
+    else mg_agsl_free(own);
+}
+
 /* ----------------------------------------------------- Gfx: RenderEffects */
 
 /*
@@ -8089,6 +8121,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "rsChildShader", "(JLjava/lang/String;J[F)Z", G_rsChildShader },
     { "megler/Gfx", "rsSerial", "(J)J", G_rsSerial },
     { "megler/Gfx", "rsRender", "(JJ[F)Z", G_rsRender },
+    { "megler/Gfx", "rsProgram", "(J)J", G_rsProgram },
     { "megler/Gfx", "pathBounds", "([FI[F)V", G_pathBounds },
     { "megler/Gfx", "pathSegments", "([FI)[F", G_pathSegments },
     { "megler/Gfx", "pathContains", "([FIIFF)Z", G_pathContains },

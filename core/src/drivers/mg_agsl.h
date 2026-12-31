@@ -68,6 +68,19 @@ bool mg_agsl_child_image(mg_agsl *s, const char *name, const u32 *px, int w, int
 bool mg_agsl_child_shader(mg_agsl *s, const char *name, mg_agsl *child, const float *inv);
 bool mg_agsl_child_none(mg_agsl *s, const char *name);
 
+/*
+ * For a shell that has the graphics processor run the program (megler_gfx_host.shader_program): its text, and its uniforms as they are now -- rows and columns (a vector's columns are 1), how many of an
+ * array (0: none), whether they are whole numbers, and the values, one after another, a matrix's column by column. How many there are; -1 where it has inputs, or a uniform of another kind.
+ */
+typedef struct mg_agsl_uniform {
+    const char *name;
+    const float *values;
+    int rows, columns, count;
+    bool whole;
+} mg_agsl_uniform;
+const char *mg_agsl_source(const mg_agsl *s);
+int mg_agsl_uniforms(const mg_agsl *s, mg_agsl_uniform *out, int cap);
+
 /* How many nanoseconds a pixel takes it on this device, by its last runs and its copies'; 0 before the first. */
 float mg_agsl_cost(const mg_agsl *s);
 
