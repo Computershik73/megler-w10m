@@ -13909,6 +13909,36 @@ public class Main extends Activity {
             detail = "heard " + heard + " known " + known + " left " + own.size() + " of " + before;
             return known && "[+, -]".equals(heard.toString()) && own.size() == before && !own.contains(root);
         });
+        // A window's root as Kuaishou takes hold of it as it comes into a list of roots of its own: the store of events that wait filled to its most by Android's way, a processor of events of its own put in,
+        // and the parts an event goes through read, which are empty here. It ended at the first name that was not there.
+        step("root-events", () -> {
+            final Class<?> impl = Class.forName("android.view.ViewRootImpl"), event = Class.forName("android.view.ViewRootImpl$QueuedInputEvent"), receiver = Class.forName("android.view.InputEventReceiver");
+            final Object root = impl.getMethod("meglerOf", android.view.View.class).invoke(null, new android.view.View(this));
+            final java.util.function.Function<String, java.lang.reflect.Field> field = n -> {
+                try { final java.lang.reflect.Field f = impl.getDeclaredField(n); f.setAccessible(true); return f; } catch (NoSuchFieldException e) { throw new RuntimeException(e); }
+            };
+            final int most = (Integer) field.apply("MAX_QUEUED_INPUT_EVENT_POOL_SIZE").get(null);
+            final java.lang.reflect.Method recycle = impl.getDeclaredMethod("recycleQueuedInputEvent", event);
+            final java.lang.reflect.Method obtain = impl.getDeclaredMethod("obtainQueuedInputEvent", android.view.InputEvent.class, receiver, int.class);
+            final java.lang.reflect.Constructor<?> made = event.getDeclaredConstructor();
+            recycle.setAccessible(true);
+            obtain.setAccessible(true);
+            made.setAccessible(true);
+            int put = 0;
+            while (field.apply("mQueuedInputEventPoolSize").getInt(root) < most && put < 100) { recycle.invoke(root, made.newInstance()); put++; }
+            int there = 0;
+            final java.lang.reflect.Field next = event.getDeclaredField("mNext");
+            next.setAccessible(true);
+            for (Object q = field.apply("mQueuedInputEventPool").get(root); q != null; q = next.get(q)) there++;
+            final Object one = obtain.invoke(root, null, null, 0);
+            final int left = field.apply("mQueuedInputEventPoolSize").getInt(root);
+            final Object own = Class.forName("android.view.InputEventCompatProcessor").getConstructor(android.content.Context.class).newInstance(this);
+            field.apply("mInputCompatProcessor").set(root, own);
+            boolean empty = true;
+            for (String n : new String[] { "mInputEventReceiver", "mFirstInputStage", "mFirstPostImeInputStage", "mSyntheticInputStage", "mInputQueue" }) empty &= field.apply(n).get(root) == null;
+            detail = "put " + put + " of " + most + ", there " + there + ", one taken " + (one != null) + ", left " + left + ", the rest empty " + empty + ", focus changed " + field.apply("mWindowFocusChanged").getBoolean(root);
+            return most == 10 && put == most && there == most && one != null && left == most - 1 && empty && field.apply("mInputCompatProcessor").get(root) == own;
+        });
         // The root of a view's window by Android's hidden way, and what covers the window, as AndroidX's WindowInsetsCompat finds the keyboard by them before Android 11 (its loadReflectionField);
         // the keeper of the windows has the same root; a view in no window has none.
         step("view-root-impl", () -> {

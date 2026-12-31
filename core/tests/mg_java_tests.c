@@ -7037,7 +7037,7 @@ static int run_data(void)
                                          "activity-thread-instrumentation",
                                          /* And the app's Context as Google Play's PairIP makes it before the Application exists:
                                             mBoundApplication's LoadedApk and ContextImpl.createAppContext, by reflection. */
-                                         "activity-thread-bound-context", "hidden-members", "window-roots", "view-root-impl", "hidden-view-members", "thread-states", "activity-records", "start-through-instrumentation",
+                                         "activity-thread-bound-context", "hidden-members", "window-roots", "root-events", "view-root-impl", "hidden-view-members", "thread-states", "activity-records", "start-through-instrumentation",
                                          /* And the hidden ServiceManager, the platform's services each a binder that refuses every
                                             transaction and any other name a service that is not there, as Shizuku's SystemServiceHelper
                                             asks it (Morphe Manager ended at its start without the class); and its "window" cast to
