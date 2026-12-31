@@ -192,6 +192,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         else if (info != null) mTitle = info.labelText;
         if (mTitle == null) mTitle = megler.AppRunner.appLabel(this);
         if (info != null && info.screenOrientation >= 0) mRequestedOrientation = info.screenOrientation;
+        mBegan = System.nanoTime();
     }
     /* The intent it was started with, whatever setIntent gave it since: the one the system starts it with again (ActivityRecord.intent; megler.KeptTask). */
     private Intent mStartedWith;
