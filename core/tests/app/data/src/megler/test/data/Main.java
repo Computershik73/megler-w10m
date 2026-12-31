@@ -3950,8 +3950,42 @@ public class Main extends Activity {
             boolean fits = ok.isShown() && ok.getHeight() > 0 && at[1] >= 0 && at[1] + ok.getHeight() <= screen && decor.getHeight() <= screen;
             Log.i("DataTest", "dialog-tall " + (fits ? "ok" : "FAILED") + " button=" + at[1] + "+" + ok.getHeight() + " screen=" + screen + " dialog=" + decor.getHeight());
             dialog.dismiss();
-            wrapDialog();
+            typedWithoutFlag();
         }, 500);
+    }
+
+    /**
+     * A window whose flag FLAG_ALT_FOCUSABLE_IM goes while it has the focus is typed to from then on, by the field that has its own focus, and the keyboard comes for that. As Telegram's page for the
+     * password after those of the number and the code, which have digits of the app's own and the flag: here the focus goes to another window and back with the flag on, and to the second field.
+     */
+    private void typedWithoutFlag() {
+        final android.view.inputmethod.InputMethodManager imm = (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        final android.widget.EditText[] f = { new android.widget.EditText(this), new android.widget.EditText(this) };
+        final android.app.Dialog d = new android.app.Dialog(this), over = new android.app.Dialog(this);
+        final StringBuilder s = new StringBuilder();
+        final int flag = android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
+        final android.widget.LinearLayout all = new android.widget.LinearLayout(this);
+        for (android.widget.EditText e : f) all.addView(e, 200, 80);
+        d.setContentView(all);
+        over.setContentView(new android.view.View(this));
+        final java.util.ArrayDeque<Runnable> turns = new java.util.ArrayDeque<>(Arrays.<Runnable>asList(
+            () -> { d.show(); f[0].requestFocus(); },
+            () -> { s.append(imm.isActive(f[0]) ? '+' : '-'); d.getWindow().addFlags(flag); },
+            over::show,
+            over::dismiss,
+            () -> f[1].requestFocus(),
+            () -> { s.append(imm.isActive(f[1]) ? '+' : '-').append(imm.showSoftInput(f[1], 0) ? '+' : '-'); d.getWindow().clearFlags(flag); },
+            () -> s.append(imm.isActive(f[1]) ? '+' : '-').append(imm.isActive(f[0]) ? '+' : '-').append(imm.showSoftInput(f[1], 0) ? '+' : '-').append(f[1].hasWindowFocus() ? '+' : '-'),
+            () -> { imm.hideSoftInputFromWindow(f[1].getWindowToken(), 0); d.dismiss(); }));
+        final android.os.Handler h = new android.os.Handler();
+        h.post(new Runnable() {
+            @Override public void run() {
+                turns.poll().run();
+                if (!turns.isEmpty()) { h.postDelayed(this, 150); return; }
+                Log.i("DataTest", "typed-without-flag " + ("+--+-++".contentEquals(s) ? "ok " : "FAILED ") + s);
+                wrapDialog();
+            }
+        });
     }
 
     /**

@@ -531,13 +531,31 @@ public final class ViewRoot implements ViewParent {
         if (mFirst || has == mFocusSaid) return;
         mFocusSaid = has;
         boolean typed = has && (mLp.flags & WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM) == 0, another = false;
+        mTypedTo = typed;
         if (typed) {
             View v = mView.findFocus();
             another = InputMethods.window(this, v != null ? v : mView);
         }
         mView.dispatchWindowFocusChanged(has);
         mObserver.meglerWindowFocus(has);
-        if (!typed || !mFocusSaid || mRemoved) return;
+        if (typed && mFocusSaid && !mRemoved) keyboardAs(another);
+    }
+    private boolean mTypedTo;                   /* it has the focus, and what is typed goes to it */
+    /*
+     * The flag FLAG_ALT_FOCUSABLE_IM taken from a window that has the focus: from its next layout on what is typed goes to it, as if the focus had come just
+     * then (Android's ImeFocusController.onTraversal). Telegram has digits of its own to type a number and a code with, and its window the flag meanwhile;
+     * for the password after them it takes the flag away and asks for the keyboard, which did not come, nor at a touch of the field: nobody had been told.
+     */
+    private void typedTo() {
+        boolean typed = mFocusSaid && !mRemoved && (mLp.flags & WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM) == 0;
+        if (typed == mTypedTo) return;
+        mTypedTo = typed;
+        if (!typed) return;
+        View v = mView.findFocus();
+        keyboardAs(InputMethods.window(this, v != null ? v : mView));
+    }
+    /* The keyboard as the window wants it that is typed to from now on; `another` was before it. */
+    private void keyboardAs(boolean another) {
         View v = mView.findFocus();
         boolean editor = v != null && v.onCheckIsTextEditor(), forward = mForward, asked = mImeAwaited;
         mForward = mImeAwaited = false;
@@ -1527,6 +1545,7 @@ public final class ViewRoot implements ViewParent {
     private void performLayout() {
         // (a sub-window's first frame: attached now, before its first measure, as ViewRootImpl's first traversal does: add)
         if (mAttachPending) attach();
+        typedTo();
         int sw = screenW(), sh = screenH();
         if (mSystemUiAsked) { mSystemUiAsked = false; systemUiChanged(); }
         tellSystemUi();

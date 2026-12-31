@@ -8032,6 +8032,7 @@ static int run_data(void)
     expect_line("I/DataTest: decor-reparent ok", &at, 30);
     /* An alert with a message taller than the screen fits on it, its button wholly there to be pressed. */
     expect_line("I/DataTest: dialog-tall ok", &at, 30);
+    expect_line("I/DataTest: typed-without-flag ok", &at, 30);
     /* A dialog without a window title is told "at most" for its height and never "exactly" (megler.DecorView.makeContent, as
        Android's screen_simple): a content that measures its parts with its own height spec, as Telegram's alert, has them
        one under the other inside the window. And the activity's content still fills its window. */
