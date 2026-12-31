@@ -462,6 +462,13 @@ public final class DecorView extends FrameLayout {
         placeModeBar();
         return rest;
     }
+    /*
+     * And what is left of them is given back as it is, as Android's decor gives it: it keeps its content off the bars by itself (above), and its onApplyWindowInsets never goes on to a view's own. That one
+     * calls fitSystemWindows, which outside a dispatch begins one anew with what it was given. Chrome, which draws under the bars, listens at the decor, takes the bars' room for its page and hands the decor
+     * insets with nothing left; and it does all that again by itself later, once the browser's native part is there. The nothing was then dispatched, heard by that same listener, and Chrome took the
+     * room away again: its toolbar lay under the status bar, and the page's end under the navigation bar.
+     */
+    @Override public WindowInsets onApplyWindowInsets(WindowInsets in) { return in; }
     private WindowInsets applyInsets(WindowInsets in) {
         // Each bar by itself (Window.meglerFitsStatusBar, overlaid members): the navigation bar's side goes with it in landscape.
         ViewRoot root = ViewRoot.of(this);

@@ -3343,6 +3343,24 @@ public class Main extends Activity {
             detail = "target 30: " + had[0] + ", target " + was + ": " + had[1];
             return "[168]".equals(had[0]) && "[]".equals(had[1]);
         });
+        // The window's decor, asked by an app's own hand what it makes of insets, gives them back and dispatches none: Chrome's listener at the decor takes the bars' room for its page, hands the decor
+        // insets with nothing left, and does so again by itself later. Heard again with nothing in them, it took the room away.
+        step("insets-decor", () -> {
+            final android.view.View decor = getWindow().getDecorView();
+            final java.util.ArrayList<Integer> told = new java.util.ArrayList<>();
+            final android.view.WindowInsets none = new android.view.WindowInsets.Builder().setSystemWindowInsets(android.graphics.Insets.NONE).build();
+            final android.view.View.OnApplyWindowInsetsListener app = (v, i) -> { told.add(i.getSystemWindowInsetTop()); return v.onApplyWindowInsets(none); };
+            decor.setOnApplyWindowInsetsListener(app);
+            android.view.WindowInsets left;
+            try {
+                left = app.onApplyWindowInsets(decor, new android.view.WindowInsets.Builder().setSystemWindowInsets(android.graphics.Insets.of(0, 84, 0, 168)).build());
+            } finally {
+                decor.setOnApplyWindowInsetsListener(null);
+                decor.requestApplyInsets();
+            }
+            detail = "the listener was told " + told + " at the top, left " + left.getSystemWindowInsetTop() + "," + left.getSystemWindowInsetBottom();
+            return told.size() == 1 && told.get(0) == 84 && left.getSystemWindowInsetTop() == 0 && left.getSystemWindowInsetBottom() == 0;
+        });
         // A receiver registered with a Handler hears on that Handler's thread (GmsCore makes blocking calls in such a one).
         step("broadcast-handler", () -> {
             final android.os.HandlerThread thread = new android.os.HandlerThread("broadcast-handler");
