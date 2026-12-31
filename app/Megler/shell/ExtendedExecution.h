@@ -200,6 +200,8 @@ void want(Holder who, const std::string& why, std::function<void(bool resumed)> 
 void unwant(Holder who, const std::string& why);
 /// The session held now.
 Kind held();
+/// Whether this one wants it.
+bool wants(Holder who);
 
 /// App.cpp: Megler's window shown or not (VisibilityChanged), Megler suspended or resumed. Shown again, a session is asked for
 /// again for those that still want one.
