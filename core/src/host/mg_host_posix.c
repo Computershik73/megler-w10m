@@ -4110,6 +4110,11 @@ static void VFP_BODY(on_signal)(int sig, siginfo_t *si, void *ctx)
 {
     mg_fault f;
 #if defined(__QNXNTO__) && defined(__arm__)
+    /*
+     * QNX has SIGFPE for an instruction of NEON's that the processor has not, where Linux has SIGILL; and nothing else of an app's comes as one, for ARM traps no division and no arithmetic here.
+     * Kodi's OpenSSL tries ARMv8's PMULL as it is loaded, under a SIGILL handler of its own (bionic/mg_libc_misc.c, mg_signal_illegal), and the app was gone at that, without a word in its log.
+     */
+    if (sig == SIGFPE) sig = SIGILL;
     if (sig == SIGILL && divided((mg_addr *)&((ucontext_t *)ctx)->uc_mcontext.cpu.gpr[0], (u32 *)&((ucontext_t *)ctx)->uc_mcontext.cpu.spsr)) return;
 #elif defined(__arm__)
     if (sig == SIGILL && divided((mg_addr *)&((ucontext_t *)ctx)->uc_mcontext.arm_r0, (u32 *)&((ucontext_t *)ctx)->uc_mcontext.arm_cpsr)) return;
@@ -4271,6 +4276,9 @@ void mg_fault_set_handler(mg_fault_handler h)
     sigemptyset(&sa.sa_mask);
     fault_stack_take();
     sigaction(SIGILL, &sa, NULL);
+#if defined(__QNXNTO__) && defined(__arm__)
+    sigaction(SIGFPE, &sa, NULL);
+#endif
     sigaction(SIGSEGV, &sa, NULL);
     sigaction(SIGBUS, &sa, NULL);
     /* And a trap, which Android code ends with on purpose: reported where it was, as on the phone, before the process goes. */
