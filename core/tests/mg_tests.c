@@ -17930,6 +17930,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
                 CHECK_INT(r, 0);
                 CHECK(mg_time_monotonic_ns() - from >= 400000000ull);
             }
+            r = FN(lib, int (*)(void), "t_fork_waits")();
+            say("  threads that wait on pipes and an eventfd as the process is copied are told afterwards: %d", r);
+            CHECK_INT(r, 0);
             r = FN(lib, int (*)(void), "t_fork_eventfd")();
             say("  an eventfd made before the fork is one counter for both, and polls wake for the other's writes: %d", r);
             CHECK_INT(r, 0);

@@ -3568,6 +3568,12 @@ void mg_fd_fork_pipes(int child)
         o->ev->open[me] = 1;
         o->ev->open[child] = 1;
     }
+    /*
+     * Whoever waits looks again: a pipe that moved is another to wait on (wake_key), and what another process has now is looked at every few milliseconds. Without this a thread that waited as its
+     * process was copied was woken by nothing any more. Kodi's looper waits on a pipe for its activity's word, and Kodi copies itself in its first minute (uname): its main thread told it of the first
+     * onPause after that and waited for the answer for good, and the app, once behind another, never came back.
+     */
+    wake_for(NULL);
     mg_lock_release(&g_io_lock);
 }
 
@@ -3689,11 +3695,12 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
         return (i32)n;
     case OBJ_PIPE_R:
     case OBJ_FIFO: {
-        pipe_buf *p = o->pipe;
+        pipe_buf *p;
         u32 got = 0;
         u64 look;
         if (!pipe_reads(o)) break;     /* (a named pipe opened write-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
+        p = o->pipe;
         pipe_lock(p);
         while (!p->count) {
             if (!p->writers) {
@@ -3710,6 +3717,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
             look = PIPE_WAIT_NS(p);
             pipe_unlock(p);
             io_wait_for(o, look);
+            p = o->pipe;               /* (a fork meanwhile has moved it: mg_fd_fork_pipes) */
             pipe_lock(p);
         }
         while (got < n && p->count) {
@@ -3729,6 +3737,14 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
             return -1;
         }
         mg_lock_acquire(&g_io_lock);
+        while (!o->ev && !o->counter) {
+            if (o->flags & G_O_NONBLOCK) {
+                mg_lock_release(&g_io_lock);
+                mg_set_errno(GE_AGAIN);
+                return -1;
+            }
+            io_wait_for(o, 0);         /* (and a fork may have made it a shared one meanwhile) */
+        }
         if (o->ev) {
             /* Shared since a fork: taken under its own lock, and waited for by looking again every 2 ms. */
             for (;;) {
@@ -3752,14 +3768,6 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
             mg_lock_release(&g_io_lock);
             memcpy(buf, &v, 8);
             return 8;
-        }
-        while (!o->counter) {
-            if (o->flags & G_O_NONBLOCK) {
-                mg_lock_release(&g_io_lock);
-                mg_set_errno(GE_AGAIN);
-                return -1;
-            }
-            io_wait_for(o, 0);
         }
         v = o->semaphore ? 1 : o->counter;
         o->counter -= v;
@@ -3910,11 +3918,12 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
     }
     case OBJ_PIPE_W:
     case OBJ_FIFO: {
-        pipe_buf *p = o->pipe;
+        pipe_buf *p;
         u32 put = 0;
         u64 look;
         if (!pipe_writes(o)) break;    /* (a named pipe opened read-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
+        p = o->pipe;
         pipe_lock(p);
         while (put < n) {
             if (!p->readers) {
@@ -3935,6 +3944,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
                 pipe_unlock(p);
                 wake_for(o);
                 io_wait_for(o, look);
+                p = o->pipe;
                 pipe_lock(p);
                 continue;
             }
