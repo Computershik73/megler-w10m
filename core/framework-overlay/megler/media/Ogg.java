@@ -74,6 +74,7 @@ final class Ogg extends Container {
             final Sample first = packet(), said = packet();
             if (first == null || said == null) return false;
             final byte[] head = bytes(first), words = bytes(said);
+            if (mOpus && (head.length < 19 || head[9] == 0)) return false;
             final int from = mOpus ? 8 : 7;
             if (words.length > from + 8) try { final Bytes w = Bytes.of(words); w.words = in.words; tags.comments(w, from, words.length); } catch (IOException e) {}
             if (mOpus) {

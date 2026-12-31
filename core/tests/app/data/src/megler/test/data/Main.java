@@ -7483,7 +7483,7 @@ public class Main extends Activity {
 
     /**
      * The decoders an app can have: those the shell has, which under the test runner is its stand-in's H.264, AAC and MP3
-     * and not H.265 (core/tests/mg_codec_standin.c), and those of plain sound, the telephone's and FLAC, which are
+     * and not H.265 (core/tests/mg_codec_standin.c), and those of plain sound, the telephone's, FLAC, Opus, VP9 and VP8, which are
      * Megler's own. They are listed every way the list is asked for, one is found for a
      * film's format, one is made by its type, and asking for H.265 is the IOException Android throws when there is none.
      * Each is there by a name of before Android 10 too, an alias right behind it, and is made by that as well: ijkplayer takes no
@@ -22354,6 +22354,9 @@ public class Main extends Activity {
         step("film-muxed", () -> { final Stream s = Stream.read(getAssets(), "avc.mgau"); return (detail = Films.muxed(this, s.width, s.height, s.csd, s.samples, s.times)).isEmpty(); });
         step("sounds-read", () -> (detail = Films.sounds(this)).isEmpty());
         step("sounds-decoded", () -> (detail = Films.decoded(this)).isEmpty());
+        step("opus-decoded", () -> (detail = OpusSteps.decoded(this)).isEmpty());
+        step("opus-found", () -> (detail = OpusSteps.found(this)).isEmpty());
+        step("opus-played", () -> (detail = OpusSteps.played(this)).isEmpty());
         step("photos-told", () -> (detail = Photos.all(this)).isEmpty());
         step("scripts-run", () -> (detail = Scripts.all(this)).isEmpty());
     }

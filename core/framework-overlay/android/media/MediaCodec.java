@@ -13,7 +13,8 @@
 // frame goes for a SurfaceTexture's Surface (drawSurfaceTexture: the texture's front buffer at the picture's own size, or,
 // for a picture decoded on the graphics processor, the texture's frame there, MediaCodecNative.showFrame), and in saying
 // INFO_OUTPUT_BUFFERS_CHANGED when its output slots grow (mBuffersChanged), and in handing AAC's DRC keys to the decoder
-// (MediaCodecNative.setDrc, for libxaac's: core/src/xaac/mg_xaac.h), and in saying each decoder's hand-overs in the log
+// (MediaCodecNative.setDrc, for libxaac's: core/src/xaac/mg_xaac.h), and in saying of Opus' sound, before any is there, that it
+// is 48000 Hz, as it comes out (core/src/opus/mg_opus.h), and in saying each decoder's hand-overs in the log
 // (meglerSay: configured, started, flushed, its output surface changed, stopped, released), and in keeping which buffers
 // are the app's, as Android's MediaCodec does (BufferInfo.mOwnedByClient there): an input buffer is the app's from
 // dequeueInputBuffer or onInputBufferAvailable until it queues it, an output from dequeueOutputBuffer or
@@ -221,7 +222,7 @@ public final class MediaCodec {
     public static MediaCodec createDecoderByType(String type) throws IOException {
         if (type == null) throw new NullPointerException();
         for (MediaCodecInfo i : MediaCodecList.infos()) if (!i.isEncoder()) for (String t : i.getSupportedTypes()) if (t.equalsIgnoreCase(type)) return new MediaCodec(i.getName(), t);
-        throw new IOException("Failed to create a decoder for " + type + " (Megler decodes H.264, HEVC, AAC, MP3, FLAC, G.711 and plain sound)");
+        throw new IOException("Failed to create a decoder for " + type + " (Megler decodes H.264, HEVC, VP9, VP8, AAC, MP3, Opus, FLAC, G.711 and plain sound)");
     }
     public static MediaCodec createEncoderByType(String type) throws IOException {
         if (type == null) throw new NullPointerException();
@@ -278,6 +279,14 @@ public final class MediaCodec {
                 mOutputFormat = videoFormat(mOutW, mOutH);
             } else {
                 mRate = rate > 0 ? rate : 44100; mChannels = ch > 0 ? ch : 2;
+                if (MediaFormat.MIMETYPE_AUDIO_OPUS.equalsIgnoreCase(mMime)) {
+                    // (Opus comes out at 48000 Hz whatever rate the format says the stream was made from, in as many channels as its head says.)
+                    mRate = 48000;
+                    final byte[] head = bytes(f.getByteBuffer("csd-0"));
+                    // (And the decoder leaves out what the head says is before the sound: an MP4's edit list says the same again, as an encoder's delay.)
+                    if (head != null) mFront = 0;
+                    if (head != null && head.length >= 19 && head[0] == 'O' && head[9] > 0) mChannels = head[9];
+                }
                 mOutputFormat = audioFormat(mRate, mChannels);
             }
             mState = ST_CONFIGURED;
