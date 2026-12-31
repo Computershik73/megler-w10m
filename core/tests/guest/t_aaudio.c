@@ -317,7 +317,8 @@ typedef const struct SLEngineItf_ *const *SLEngineItf;
 struct SLEngineItf_ {
     void *CreateLEDDevice, *CreateVibraDevice;
     uint32_t (*CreateAudioPlayer)(SLEngineItf, SLObjectItf *, void *, void *, uint32_t, const void *, const uint32_t *);
-    void *CreateAudioRecorder, *CreateMidiPlayer, *CreateListener, *Create3DGroup;
+    uint32_t (*CreateAudioRecorder)(SLEngineItf, SLObjectItf *, void *, void *, uint32_t, const void *, const uint32_t *);
+    void *CreateMidiPlayer, *CreateListener, *Create3DGroup;
     uint32_t (*CreateOutputMix)(SLEngineItf, SLObjectItf *, uint32_t, const void *, const uint32_t *);
 };
 typedef const struct SLPlayItf_ *const *SLPlayItf;
@@ -551,5 +552,64 @@ int t_opensl_soloud_run(int *r, int buffers)
     (*player)->Destroy(player);
     (*mix)->Destroy(mix);
     (*engine_object)->Destroy(engine_object);
+    return 1;
+}
+
+/*
+ * An OpenSL ES recorder whose app is late for the sound: two buffers of `frames`, which the callback only counts; another thread takes what is in the one that is full and queues it again, after
+ * `late` microseconds each time (none: at once). As WhatsApp records a voice note or a call's voice, on a phone that is busy. The microphone hears a ramp (mg_tests.c), so whatever is missing shows.
+ *
+ * r[0]  the step that failed (0)      r[1]  buffers taken             r[2]  samples that do not follow the one before
+ */
+typedef const struct SLRecordItf_ *const *SLRecordItf;
+struct SLRecordItf_ { uint32_t (*SetRecordState)(SLRecordItf, uint32_t); };
+static int16_t g_late_pcm[2][4096];
+static volatile int g_late_full;
+static void late_full(SLQueueItf queue, void *context) { (void)queue; (void)context; __sync_fetch_and_add(&g_late_full, 1); }
+int t_opensl_late_run(int *r, int rate, int frames, int late, int buffers)
+{
+    void *lib = dlopen("libOpenSLES.so", 2);
+    uint32_t (*create)(SLObjectItf *, uint32_t, const void *, uint32_t, const void *, const uint32_t *) = 0;
+    const void *const *iid_engine = 0, *const *iid_record = 0, *const *iid_simple = 0;
+    SLObjectItf engine_object = 0, recorder = 0;
+    SLEngineItf engine = 0;
+    SLRecordItf record = 0;
+    SLQueueItf queue = 0;
+    uint32_t from[6] = { 3, 1, 0xFFFFFFFFu, 0, 0, 0 }, to[2] = { 0x800007BDu, 2 }, format[7] = { 2, 1, 0, 16, 16, 4, 2 }, required[1] = { 1 };
+    const void *ids[1];
+    void *source[2], *sink[2];
+    int i, taken = 0, waited, last = 0, any = 0;
+    r[0] = r[1] = r[2] = 0;
+    format[2] = (uint32_t)rate * 1000;
+    SOLOUD_STEP(100, LOOK(create, "slCreateEngine") && LOOK(iid_engine, "SL_IID_ENGINE") && LOOK(iid_record, "SL_IID_RECORD") && LOOK(iid_simple, "SL_IID_ANDROIDSIMPLEBUFFERQUEUE"));
+    if (r[0]) return 0;
+    ids[0] = *iid_simple;
+    source[0] = from, source[1] = 0, sink[0] = to, sink[1] = format;
+    SOLOUD_STEP(1, create(&engine_object, 0, 0, 0, 0, 0) == 0 && engine_object);
+    SOLOUD_STEP(2, (*engine_object)->Realize(engine_object, 0) == 0);
+    SOLOUD_STEP(3, (*engine_object)->GetInterface(engine_object, *iid_engine, &engine) == 0 && engine);
+    SOLOUD_STEP(4, (*engine)->CreateAudioRecorder(engine, &recorder, source, sink, 1, ids, required) == 0 && recorder);
+    SOLOUD_STEP(5, (*recorder)->Realize(recorder, 0) == 0);
+    SOLOUD_STEP(6, (*recorder)->GetInterface(recorder, *iid_record, &record) == 0 && record);
+    SOLOUD_STEP(7, (*recorder)->GetInterface(recorder, *iid_simple, &queue) == 0 && queue);
+    SOLOUD_STEP(8, (*queue)->RegisterCallback(queue, late_full, 0) == 0);
+    g_late_full = 0;
+    SOLOUD_STEP(9, (*queue)->Enqueue(queue, g_late_pcm[0], (uint32_t)frames * 2) == 0 && (*queue)->Enqueue(queue, g_late_pcm[1], (uint32_t)frames * 2) == 0);
+    SOLOUD_STEP(10, (*record)->SetRecordState(record, 3) == 0);
+    for (waited = 0; !r[0] && waited < 10000 && taken < buffers; waited++) {
+        const int16_t *b = g_late_pcm[taken & 1];
+        if (g_late_full <= taken) { usleep(1000); continue; }
+        if (late) usleep((unsigned)late);
+        for (i = 0; i < frames; i++) {
+            if (any && b[i] != (int16_t)(last + 1)) r[2]++;
+            last = b[i], any = 1;
+        }
+        SOLOUD_STEP(11, (*queue)->Enqueue(queue, b, (uint32_t)frames * 2) == 0);
+        taken++;
+    }
+    r[1] = taken;
+    if (record) (*record)->SetRecordState(record, 1);
+    if (recorder) (*recorder)->Destroy(recorder);
+    if (engine_object) (*engine_object)->Destroy(engine_object);
     return 1;
 }

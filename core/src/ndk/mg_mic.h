@@ -37,6 +37,8 @@ int mg_mic_read(u32 token, i16 *out, int want, bool blocking);
  */
 int mg_mic_read_for(u32 token, i16 *out, int want, u64 wait_ns);
 int mg_mic_waiting(u32 token);
+/* Of what the ring holds for the recording the last `samples` stay, and what was heard before them goes. */
+void mg_mic_keep(u32 token, u32 samples);
 /*
  * The microphone muted (Android's AudioManager.setMicrophoneMute, what "mute" does in some apps' calls): every recording of the app's reads silence, at the
  * microphone's own pace, and nothing that was said meanwhile is read afterwards. Muted already or not, before a recording or in the middle of one.
