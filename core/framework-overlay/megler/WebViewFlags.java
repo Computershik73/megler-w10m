@@ -112,9 +112,10 @@ public final class WebViewFlags {
              * processor's raster (23 against 19.5 ms).
              * On a Leap (Adreno 225) the shadows of boxes with round corners had broken pixels there: the driver's fault with the
              * loops of Skia's blur, which are written out for it now (core/src/ndk/mg_egl.c, w_loops_source).
-             * The flag no-webview-gpu-raster leaves the pages to the processor.
+             * The first Z10 (STL100-1) has another make's graphics processor, a PowerVR, which nobody has looked at: its pages are
+             * the processor's. The flag no-webview-gpu-raster leaves them to it everywhere.
              */
-            if (!Native.flag("no-webview-gpu-raster") && "BlackBerry".equals(Native.systemName()) && EGLNative.glesVersion() < 0x30000) s.put("enable-gpu-rasterization", "");
+            if (!Native.flag("no-webview-gpu-raster") && "BlackBerry".equals(Native.systemName()) && EGLNative.glesVersion() < 0x30000 && divides()) s.put("enable-gpu-rasterization", "");
             // (With what flags() has the developer mode put there, whose own switch of that name would come after this one and stand alone.)
             if (guardless()) s.put("disable-features", (Native.flag("webview-hit-test-opaqueness") ? "" : "HitTestOpaqueness,") + "PartitionAllocBackupRefPtr");
             /* The app's own switches, in its data folder's flags/webview-flags (one a line: name or name=value), for trying them without a build. */
@@ -126,6 +127,17 @@ public final class WebViewFlags {
     }
 
     private static Map<String, String> sSwitches;
+
+    /** Whether the processor has an instruction for a division: the Snapdragons have, the first Z10's Cortex-A9 has not. */
+    private static boolean divides() {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/cpuinfo"))) {
+            for (String l; (l = r.readLine()) != null;) if (l.startsWith("Features")) return l.contains("idiva");
+        } catch (java.io.IOException e) {
+            /* (not known: the processor's) */
+        }
+        return false;
+    }
+
     private static boolean guardless() { return !Abis.IS_64 && Native.flag("no-ref-guard"); }
 
     /** The WebView's switches of the app's flags/webview-flags, one a line (name or name=value); null when there are none. */
