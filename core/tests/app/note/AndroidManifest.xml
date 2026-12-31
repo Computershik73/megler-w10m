@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A video message recorded as Telegram records its round ones (InstantCameraView): the front camera's pictures come into a texture of OpenGL ES, are drawn by one thread on a TextureView and by
+     another, whose context shares the first's textures, on an H.264 encoder's surface, with the microphone's sound beside them as AAC, both into an MP4 file. For a phone: the test runner on a PC has
+     no OpenGL ES and no camera of the kind. Each step is a line of the log; nothing of the pictures or the sound is kept but how light and how loud they were, and the file goes at the end. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.note" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <application android:label="@string/app_name">
+        <activity android:name=".Main" android:label="@string/app_name" android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

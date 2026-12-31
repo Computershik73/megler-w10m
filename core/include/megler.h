@@ -1885,6 +1885,14 @@ typedef struct megler_gfx_host {
     void *(MEGLER_CB *gl_window)(void *user, int layer, int width, int height, int red, int alpha);
     void (MEGLER_CB *gl_window_shown)(void *user, int layer, void *window);
     void (MEGLER_CB *gl_window_gone)(void *user, void *window);
+    /*
+     * Optional: a picture of the system's that OpenGL ES draws on (EGLNativePixmapType) and whose memory can be read, for a frame that the core wants in memory: one drawn for a TextureView or for an
+     * encoder, where EGL shares no surface's texture. Read back with glReadPixels, one of 720 x 720 took 152 ms on a BlackBerry Leap; out of such memory it is there 3 ms after it is drawn. `alpha` is the
+     * bits of the surface's configuration; 0: the fourth byte of a pixel says nothing. *pixels and *stride: its memory, rows from the top, B, G, R, A, valid for reading from glFinish on until something is
+     * drawn on it again. NULL: none, and the surface is a pbuffer. gl_memory_gone: its surface is gone, and it may go.
+     */
+    void *(MEGLER_CB *gl_memory)(void *user, int width, int height, int alpha, const void **pixels, int *stride);
+    void (MEGLER_CB *gl_memory_gone)(void *user, void *memory);
 } megler_gfx_host;
 
 /*
