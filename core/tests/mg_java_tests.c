@@ -11548,6 +11548,8 @@ static int run_webview(void)
     CHECK(x > 0 && pixel(x, y) == 0x20A040);
     if (x > 0) say("  a page that changed as the view beside it moved: %06x at %d,%d", (unsigned)pixel(x, y), x, y);
     if (x > 0 && pixel(x, y) != 0x20A040) write_picture("webview-beside");
+    /* (What that page answers about bar codes comes two seconds later, and not at all once it is taken away: a quick machine pressed the key first now and then.) */
+    wait_line("I/WebViewTest: barcode: ", 0, 60);
     megler_key(140, true);     /* KEYCODE_F10 */
     megler_key(140, false);
     /* A page in a row that a list has moved up by a window, and one in a column that a ScrollView has scrolled by one (Main.row): what came into the window is drawn, at its top and at its bottom. */

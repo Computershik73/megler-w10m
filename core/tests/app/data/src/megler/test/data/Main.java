@@ -7493,9 +7493,9 @@ public class Main extends Activity {
                 hevc = "IOException";
             }
             detail = "count=" + count + " " + names + "aliases " + aliases + "right behind " + behind + ", " + byAlias + "; avc=" + found + " create=" + made + " hevc=" + hevc;
-            return count == 22 && behind && "OMX.megler.avc.decoder is c2.megler.avc.decoder".equals(byAlias)
-                    && ("OMX.megler.avc.decoder OMX.google.vp9.decoder OMX.google.vp8.decoder OMX.megler.aac.decoder OMX.megler.mp3.decoder OMX.megler.raw.decoder "
-                    + "OMX.megler.g711.alaw.decoder OMX.megler.g711.mlaw.decoder OMX.megler.flac.decoder OMX.google.aac.encoder OMX.megler.avc.encoder ").equals(aliases.toString()) && ("c2.megler.avc.decoder c2.android.vp9.decoder c2.android.vp8.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.megler.raw.decoder "
+            return count == 24 && behind && "OMX.megler.avc.decoder is c2.megler.avc.decoder".equals(byAlias)
+                    && ("OMX.megler.avc.decoder OMX.google.vp9.decoder OMX.google.vp8.decoder OMX.megler.aac.decoder OMX.megler.mp3.decoder OMX.google.opus.decoder OMX.megler.raw.decoder "
+                    + "OMX.megler.g711.alaw.decoder OMX.megler.g711.mlaw.decoder OMX.megler.flac.decoder OMX.google.aac.encoder OMX.megler.avc.encoder ").equals(aliases.toString()) && ("c2.megler.avc.decoder c2.android.vp9.decoder c2.android.vp8.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.android.opus.decoder c2.megler.raw.decoder "
                     + "c2.megler.g711.alaw.decoder c2.megler.g711.mlaw.decoder c2.megler.flac.decoder c2.android.aac.encoder c2.megler.avc.encoder ").equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
                     && "made".equals(made) && "IOException".equals(hevc);
         });
