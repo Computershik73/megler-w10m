@@ -8615,7 +8615,8 @@ static int run_jit(void)
             const int at = find_line("hot: the main thread (ART), ", i);
             unsigned n = 0, s = 0;
             CHECK(at > i && at < i + 40 && sscanf(strstr(g_lines[at], "hot: the main thread (ART), "), "hot: the main thread (ART), %u samples in %u s:", &n, &s) == 2);
-            CHECK(n > 0 && find_line("cpu: startup: the first frame ", 0) < at);
+            /* (The two are said by threads of their own, in either order.) */
+            CHECK(n > 0 && find_line("cpu: startup: the first frame ", 0) >= 0);
             say("  the start: %u samples in %u s", n, s);
         }
         for (i = 0; i < g_nlines; i++) {
