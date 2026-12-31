@@ -4709,6 +4709,59 @@ end:
     mg_java_gl_set_shell(was);
 }
 
+/* A fragment shader's loops that index an array by their counter, written out (mg_egl_loops_written_out); every other text left as it is. */
+static bool loops_are(const char *source, const char *want)
+{
+    char *made = mg_egl_loops_written_out(source);
+    bool ok = want ? made && !strcmp(made, want) : !made;
+    if (!ok) say("  loops of \"%.60s\": %.300s", source, made ? made : "(left)");
+    free(made);
+    return ok;
+}
+
+static void test_loops_written_out(void)
+{
+    char big[2048];
+    say("fragment shaders' loops written out:");
+    /* As ANGLE's translator writes Skia's Gaussian. */
+    CHECK(loops_are("const highp int s1 = 2;\nfor (highp int _u_i = 0; (_u_i < s1); (++_u_i))\n{ s = k[int(clamp(float(_u_i), a, b))]; x_u_i.x = 1.0; }\nend",
+                    "const highp int s1 = 2;\n{ s = k[int(clamp(float(0), a, b))]; x_u_i.x = 1.0; }{ s = k[int(clamp(float(1), a, b))]; x_u_i.x = 1.0; }\nend"));
+    CHECK(loops_are("for(int i=3;i<=4;i++){c+=k[i]*v.i;}", "{c+=k[3]*v.i;}{c+=k[4]*v.i;}"));
+    CHECK(loops_are("#define N 2\nfor (int i = 0; i < N; i += 1) { c += k[2 * i + 1]; }", "#define N 2\n{ c += k[2 * 0 + 1]; }{ c += k[2 * 1 + 1]; }"));
+    /* A loop in a loop, and two one after the other of the same counter. */
+    CHECK(loops_are("for (int i = 0; i < 2; i++) { for (int j = 0; j < 2; j++) { c += k[i + j]; } }",
+                    "{ { c += k[0 + 0]; }{ c += k[0 + 1]; } }{ { c += k[1 + 0]; }{ c += k[1 + 1]; } }"));
+    CHECK(loops_are("for (int i = 0; i < 1; i++) { a[i]; } for (int i = 1; i < 2; i++) { b[i]; }", "{ a[0]; } { b[1]; }"));
+    /* The nearest constant of that name above it, as ANGLE's names are of a block each. */
+    CHECK(loops_are("{const int n = 3;} {const int n = 1; for (int i = 0; i < n; i++) { a[i]; }}", "{const int n = 3;} {const int n = 1; { a[0]; }}"));
+    /* A comment is nothing's. */
+    CHECK(loops_are("/* for */ for (int i = 0; i < 1; i++) { a[i]; } // }", "          { a[0]; }     "));
+    /* Left: no index by the counter, a way out of it, no number known, a counter that goes otherwise, a name taken again, too many turns. */
+    CHECK(loops_are("void main() { gl_FragColor = vec4(1.0); }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) { c += 1.0; }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) { if (a[i] > 1.0) break; }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) { if (a[i] > 1.0) continue; c++; }", NULL));
+    CHECK(loops_are("uniform int n; for (int i = 0; i < n; i++) { a[i]; }", NULL));
+    CHECK(loops_are("int n = 4; for (int i = 0; i < n; i++) { a[i]; }", NULL));
+    CHECK(loops_are("for (int i = 4; i > 0; i--) { a[i]; }", NULL));
+    CHECK(loops_are("for (float i = 0.0; i < 4.0; i++) { a[int(i)]; }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) { a[i]; int i = 2; }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 65; i++) { a[i]; }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) { a[i];", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) c += a[i];", NULL));
+    CHECK(loops_are("for", NULL) && loops_are("for (", NULL) && loops_are("", NULL) && loops_are("/* for", NULL));
+    /* As dense as a body can be of the counter: its room holds. */
+    {
+        char *made;
+        size_t i, n = (size_t)snprintf(big, sizeof(big), "for (int i = 990; i < 999; i++) { a[i];");
+        for (i = 0; i < 400; i++) n += (size_t)snprintf(big + n, sizeof(big) - n, "i+");
+        snprintf(big + n, sizeof(big) - n, "i; }");
+        made = mg_egl_loops_written_out(big);
+        CHECK(made && strlen(made) == 9 * (strlen("{ a[999];") + 401 * 3 + 400 + strlen("; }")));
+        free(made);
+    }
+}
+
 int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
 {
     t_sink = sink;
@@ -4750,6 +4803,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_etc1_textures();
     test_trace_textures();
     test_dump_shaders();
+    test_loops_written_out();
     test_webview_display();
     mg_egl_webview_own_display(false);
     test_draw_functor();

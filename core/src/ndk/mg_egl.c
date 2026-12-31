@@ -1,5 +1,6 @@
 #include "mg_egl.h"
 
+#include <ctype.h>
 #include <stdio.h>
 
 #include "../artvm/mg_artvm.h"
@@ -6910,6 +6911,240 @@ static void *image_target_wrap(const char *name, void *host)
     return host;
 }
 
+/* ------------------------------------------- loops of a fragment shader's written out (the driver of Adreno 2xx)
+ *
+ * BlackBerry 10's OpenGL ES on an Adreno 225 reads the wrong element, now and then and in another place each time, of a
+ * uniform array that a fragment shader indexes by its loop's counter. Skia blurs that way (offsetsAndKernel[i]), and the
+ * shadows of a page's round boxes, rasterized by the graphics processor, had broken pixels at their corners. With each turn
+ * of the loop written out and the counter's number in its place they are the processor's own. OpenGL ES 2 has such loops
+ * only as can be written out (the GLSL ES 1.00 specification, appendix A): a counter that starts, ends and steps by constants.
+ */
+static bool glsl_word_char(char c) { return isalnum((unsigned char)c) || c == '_'; }
+
+static const char *glsl_space(const char *p)
+{
+    while (isspace((unsigned char)*p)) p++;
+    return p;
+}
+
+/* Past `word`, a whole word at p (after spaces), or NULL. */
+static const char *glsl_past(const char *p, const char *word)
+{
+    size_t n = strlen(word);
+    p = glsl_space(p);
+    if (strncmp(p, word, n) || (glsl_word_char(word[n - 1]) && glsl_word_char(p[n]))) return NULL;
+    return p + n;
+}
+
+/* `word` as a whole word in [p, end), not a member's name; NULL when there is none. */
+static const char *glsl_find(const char *p, const char *end, const char *word)
+{
+    size_t n = strlen(word);
+    const char *start = p;
+    for (; p + n <= end; p++)
+        if (!strncmp(p, word, n) && !glsl_word_char(p[n]) && (p == start || (!glsl_word_char(p[-1]) && p[-1] != '.'))) return p;
+    return NULL;
+}
+
+/* A whole number, or the name of one: a const int, or a #define, above `at`. */
+static const char *glsl_number(const char *source, const char *at, int *value)
+{
+    char name[64], *e;
+    const char *p = glsl_space(at), *q, *last = NULL;
+    size_t n = 0;
+    if (isdigit((unsigned char)*p)) {
+        *value = (int)strtol(p, &e, 10);
+        return glsl_word_char(*e) || *e == '.' ? NULL : e;
+    }
+    while (glsl_word_char(p[n]) && n + 1 < sizeof(name)) { name[n] = p[n]; n++; }
+    name[n] = 0;
+    if (!n) return NULL;
+    for (q = source; (q = glsl_find(q, at, name)) != NULL; q += n) {
+        const char *b = q, *v = glsl_past(q + n, "=");
+        while (b > source && isspace((unsigned char)b[-1])) b--;
+        if (v && b - source >= 3 && !strncmp(b - 3, "int", 3)) {
+            while (b > source && b[-1] != ';' && b[-1] != '{' && b[-1] != '}' && b[-1] != '\n') b--;
+            if (!glsl_find(b, q, "const")) return NULL;                 /* a variable: what it is by then is not known here */
+        } else if (b - source >= 7 && !strncmp(b - 7, "#define", 7)) {
+            v = q + n;
+        } else {
+            if (v) return NULL;
+            continue;
+        }
+        v = glsl_space(v);
+        if (!isdigit((unsigned char)*v)) return NULL;
+        *value = (int)strtol(v, &e, 10);
+        if (glsl_word_char(*e) || *e == '.') return NULL;
+        last = p + n;
+    }
+    return last;
+}
+
+typedef struct glsl_loop {
+    char name[64];
+    int from, to;                       /* the counter's first number, and the one it ends before */
+    const char *body, *after;           /* its { , and past its } */
+} glsl_loop;
+
+static bool glsl_loop_at(const char *source, const char *p, glsl_loop *l)
+{
+    static const char *const k_no[] = { "break", "continue" };
+    const char *q, *e;
+    bool with_last = false, indexed = false;
+    int depth = 0, square = 0;
+    size_t n = 0, i;
+    if (!(p = glsl_past(p, "for")) || !(p = glsl_past(p, "("))) return false;
+    for (i = 0; i < 3; i++) {
+        static const char *const k_precision[] = { "highp", "mediump", "lowp" };
+        if ((q = glsl_past(p, k_precision[i])) != NULL) p = q;
+    }
+    if (!(p = glsl_past(p, "int"))) return false;
+    p = glsl_space(p);
+    while (glsl_word_char(p[n]) && n + 1 < sizeof(l->name)) { l->name[n] = p[n]; n++; }
+    l->name[n] = 0;
+    if (!n || !(p = glsl_past(p + n, "=")) || !(p = glsl_number(source, p, &l->from)) || !(p = glsl_past(p, ";"))) return false;
+    q = glsl_past(p, "(");
+    if (q) p = q;
+    if (!(p = glsl_past(p, l->name)) || !(p = glsl_past(p, "<"))) return false;
+    if (*p == '=') { with_last = true; p++; }
+    if (!(p = glsl_number(source, p, &l->to))) return false;
+    if (with_last) l->to++;
+    if (q && !(p = glsl_past(p, ")"))) return false;
+    if (!(p = glsl_past(p, ";"))) return false;
+    q = glsl_past(p, "(");
+    if (q) p = q;
+    if ((e = glsl_past(p, "++")) != NULL) p = glsl_past(e, l->name);
+    else if ((e = glsl_past(p, l->name)) != NULL) {
+        p = glsl_past(e, "++");
+        if (!p && (e = glsl_past(e, "+=")) != NULL) p = glsl_past(e, "1");
+    } else return false;
+    if (!p || (q && !(p = glsl_past(p, ")"))) || !(p = glsl_past(p, ")"))) return false;
+    l->body = p = glsl_space(p);
+    if (*p != '{') return false;
+    for (; *p; p++) {
+        if (*p == '#') return false;
+        if (*p == '{') depth++;
+        else if (*p == '}' && !--depth) break;
+        else if (*p == '[') square++;
+        else if (*p == ']') square--;
+        else if (square > 0 && !strncmp(p, l->name, n) && !glsl_word_char(p[n]) && !glsl_word_char(p[-1])) indexed = true;
+    }
+    if (!*p || !indexed) return false;
+    l->after = p + 1;
+    for (i = 0; i < 2; i++)
+        if (glsl_find(l->body, l->after, k_no[i])) return false;
+    /* (Another variable of that name inside: which of them a word is would have to be known.) */
+    for (q = l->body; (q = glsl_find(q, l->after, l->name)) != NULL; q += n) {
+        for (e = q; e > l->body && isspace((unsigned char)e[-1]); e--) {}
+        if (e < q && glsl_word_char(e[-1]) && !(e - l->body >= 6 && !strncmp(e - 6, "return", 6))) return false;
+    }
+    return l->to > l->from && l->to - l->from <= 64;
+}
+
+/* A fragment shader's source with such loops written out: a new string (free), or NULL when it has none. */
+char *mg_egl_loops_written_out(const char *source)
+{
+    enum { MOST = 128 * 1024 };
+    size_t len = strlen(source);
+    char *s, *p, *made;
+    glsl_loop l;
+    bool any = false;
+    if (len > MOST || !strstr(source, "for") || !(s = (char *)malloc(len + 1))) return NULL;
+    memcpy(s, source, len + 1);
+    /* Comments go first (their line ends stay): a word in one is nothing's. */
+    for (p = s; *p; p++) {
+        if (p[0] == '/' && p[1] == '/') while (*p && *p != '\n') *p++ = ' ';
+        else if (p[0] == '/' && p[1] == '*') {
+            while (*p && !(p[0] == '*' && p[1] == '/')) { if (*p != '\n') *p = ' '; p++; }
+            if (*p) p[0] = p[1] = ' ';
+        }
+        if (!*p) break;
+    }
+    for (p = s; (p = (char *)glsl_find(p, s + strlen(s), "for")) != NULL;) {
+        size_t before = (size_t)(p - s), body, out, room, n;
+        int i;
+        if (!glsl_loop_at(s, p, &l)) { p += 3; continue; }
+        body = (size_t)(l.after - l.body);
+        n = strlen(l.name);
+        /* (A number of the counter's has two digits at most past its name's one letter.) */
+        room = before + (size_t)(l.to - l.from) * (body * 2 + 16) + strlen(l.after) + 1;
+        if (l.to > 999 || room > MOST * 4 || !(made = (char *)malloc(room))) break;
+        memcpy(made, s, before);
+        out = before;
+        for (i = l.from; i < l.to; i++) {
+            const char *q = l.body, *w;
+            while ((w = glsl_find(q, l.after, l.name)) != NULL) {
+                memcpy(made + out, q, (size_t)(w - q));
+                out += (size_t)(w - q);
+                out += (size_t)snprintf(made + out, room - out, "%d", i);
+                q = w + n;
+            }
+            memcpy(made + out, q, (size_t)(l.after - q));
+            out += (size_t)(l.after - q);
+        }
+        strcpy(made + out, l.after);
+        free(s);
+        s = made;
+        p = s + before;                 /* (and what is inside, a loop in a loop) */
+        any = true;
+    }
+    if (any) return s;
+    free(s);
+    return NULL;
+}
+
+typedef void (*fn_loops_source)(u32, i32, const char *const *, const i32 *);
+static fn_loops_source h_loops_source;
+static int g_loops = -1;                 /* whether this graphics processor is one of those: known once a context is current */
+
+void mg_egl_loops_again(void) { g_loops = -1; h_loops_source = NULL; }
+
+static void w_loops_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
+{
+    char *whole = NULL, *made = NULL;
+    size_t n = 0;
+    i32 i, type = 0;
+    if (g_loops < 0) {
+        const char *(*get)(u32) = A(const char *(*)(u32), "glGetString");
+        const char *renderer = get ? get(GL_RENDERER) : NULL;
+        if (renderer) {
+            g_loops = !strncmp(renderer, "Adreno (TM) 2", 13) && !mg_flag("no-shader-loops") ? 1 : 0;
+            if (g_loops) mg_info("gl: %s reads a uniform array wrong by a loop's counter: the loops of fragment shaders are written out (the flag no-shader-loops leaves them)", renderer);
+        }
+    }
+    if (g_loops > 0 && count > 0 && strings) {
+        void (*get_shader)(u32, u32, i32 *) = A(void (*)(u32, u32, i32 *), "glGetShaderiv");
+        if (get_shader) get_shader(shader, 0x8B4F /* GL_SHADER_TYPE */, &type);
+    }
+    if (type == 0x8B30 /* GL_FRAGMENT_SHADER */) {
+        for (i = 0; i < count; i++) n += !strings[i] ? 0 : lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+        whole = (char *)malloc(n + 1);
+        for (n = 0, i = 0; whole && i < count; i++) {
+            size_t part = !strings[i] ? 0 : lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+            if (part) memcpy(whole + n, strings[i], part);
+            n += part;
+        }
+        if (whole) { whole[n] = 0; made = mg_egl_loops_written_out(whole); }
+        free(whole);
+    }
+    if (made) {
+        const char *one = made;
+        mg_note_once("gl: a fragment shader's loop over a uniform array was written out");
+        h_loops_source(shader, 1, &one, NULL);
+        free(made);
+        return;
+    }
+    h_loops_source(shader, count, strings, lengths);
+}
+
+/* glShaderSource, on the phone's own OpenGL ES; `host` itself for any other. */
+static void *loops_wrap(const char *name, void *host)
+{
+    if (!host || !g_native_egl || strcmp(name, "glShaderSource")) return host;
+    if (!h_loops_source) h_loops_source = (fn_loops_source)host;
+    return h_loops_source == (fn_loops_source)host ? (void *)w_loops_source : host;
+}
+
 typedef EGLBoolean (*fn_destroy_image)(EGLDisplay, void *);
 
 static EGLBoolean g_eglDestroyImageKHR(EGLDisplay d, void *image)
@@ -8677,7 +8912,7 @@ static void *resolve(const char *name)
         return h_tex_parameteri ? (void *)w_tex_parameteri : NULL;
     }
     if ((dump_shaders_wanted() || vtf_fetch_wanted()) && !strcmp(name, "glShaderSource")) {
-        if (!h_shader_source) h_shader_source = (fn_shader_source)angle(name);
+        if (!h_shader_source) h_shader_source = (fn_shader_source)loops_wrap(name, angle(name));
         return h_shader_source ? (void *)w_shader_source : NULL;
     }
     if (dump_shaders_wanted() && !strcmp(name, "glAttachShader")) {
@@ -8735,7 +8970,7 @@ static void *resolve(const char *name)
         return g_adapters[i].wrapper;
     }
 #endif
-    return mg_gltex_wrap(name, image_target_wrap(name, angle(name)));
+    return mg_gltex_wrap(name, loops_wrap(name, image_target_wrap(name, angle(name))));
 }
 
 /* ------------------------------------------------- tracing the app's GL calls
@@ -8951,7 +9186,7 @@ void *mg_egl_host(const char *name)
     /* The EGL functions above take no floats: the same ones guests get. */
     if (name[0] == 'e') return turn_thunk(name, resolve(name), true);
     if (!mg_gltex_hosted()) mg_gltex_set_host(angle);
-    return turn_thunk(name, mg_gltex_wrap(name, image_target_wrap(name, angle(name))), true);
+    return turn_thunk(name, mg_gltex_wrap(name, loops_wrap(name, image_target_wrap(name, angle(name)))), true);
 }
 
 /*
