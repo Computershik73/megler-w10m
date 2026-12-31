@@ -447,8 +447,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mReferrer = referrer;
         mComponent = new ComponentName(megler.Native.packageName(), info.name);
         mStopped = true;
+        mBegan = System.nanoTime();
         if (info.screenOrientation >= 0) mRequestedOrientation = info.screenOrientation;
     }
+    private long mBegan;
+    /** Megler: when the activity began (System.nanoTime), where the screen is to be held as its manifest says, which is so before its onCreate on Android; 0 where the app itself asked since. */
+    public long meglerHeldSince() { return mInfo != null && mInfo.screenOrientation >= 0 && mRequestedOrientation == mInfo.screenOrientation ? mBegan : 0; }
     /*
      * A screen Megler itself starts from this activity for a result, as Android's system starts one from an activity of its
      * own: Android 14's Credential Manager starts a credential provider's screen, the PendingIntent of the entry the user

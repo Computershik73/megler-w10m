@@ -3372,6 +3372,8 @@ static int run_screen(void)
     megler_set_surface(480, 800, 160, 0);
     expect_line("I/ScreenTest: Handled.onConfigurationChanged w=480 h=800 sw=480 orientation=1 dpi=160 rotation=0 metrics=480x800 res=narrow", &at, 30);
     expect_line("I/ScreenTest: Handled.bottom.view onConfigurationChanged w=480 h=800 sw=480 orientation=1 dpi=160", &at, 10);
+    /* The app's listener of the display hears of it, and not the one Handled registered in its onCreate: on Android the screen is turned for an activity before that. */
+    CHECK(wait_line("I/ScreenTest: App.display 0 rotation=0 size=480x800", mark, 10) >= 0 && find_line("I/ScreenTest: Handled.display", 0) < 0);
     settle();
     CHECK(find_line("I/ScreenTest: Handled.onCreate", mark + 1) < 0 && find_line("I/ScreenTest: Main.onCreate count=4", 0) < 0);
     CHECK(halves(480, 800, GREEN, YELLOW, false));

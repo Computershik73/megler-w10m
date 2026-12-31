@@ -1074,10 +1074,12 @@ public final class AppRunner {
         // (Asked after every change of the stack: one that comes while nobody sees the app is one of what is kept of it.)
         if (sPausedByHost) KeptTask.again();
         int want = -1;
+        long began = 0;
         for (int i = sStack.size() - 1; i >= 0; i--) {
             Activity a = sStack.get(i);
             if (a.isFinishing()) continue;
             int o = a.getRequestedOrientation();
+            began = a.meglerHeldSince();
             if (o == 3) continue;
             if (a instanceof KeptTask.Page) {
                 want = o;
@@ -1091,6 +1093,7 @@ public final class AppRunner {
         want = PhoneSettings.orientationFor(want);
         if (want == sOrientation) return;
         sOrientation = want;
+        if (began != 0) android.hardware.display.DisplayManager.meglerTurnFor(began);
         Native.setOrientation(want);
     }
     /**
