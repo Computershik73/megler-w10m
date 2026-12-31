@@ -3660,6 +3660,7 @@ public class Main extends Activity {
         visibilityAggregated();
         visibilityHeard();
         keyboardVisible();
+        opusSound();
         visibilityScrap();
         addViewParams();
         cleanupLayoutState();
@@ -14421,6 +14422,65 @@ public class Main extends Activity {
                 .append('/').append(((android.view.WindowInsets) w).getSystemWindowInsetBottom()).append(' ');
             detail = s + "the same " + up.inset(0, 0, 0, 300).equals(away.inset(0, 0, 0, 30));
             return detail.equals("+300/300 +0/0 +300/0 +0/0 +300/300 +0/30 +0/0 +300/0 +300/30 +270/0 -0/30 -0/0 -300/0 -300/30 -0/0 the same false");
+        });
+    }
+
+    /**
+     * Opus as an app has Android decode it (Telegram's voice notes): a file of two seconds of 440 Hz in one channel, its packets by MediaExtractor, through the decoder that MediaCodecList has for it. Of the
+     * sound: how long it is, less the codec's delay of 312 frames at its start; how often it crosses nought from below, 440 times a second; and a flush, after which 80 ms are left out.
+     */
+    private void opusSound() {
+        step("codec-opus", () -> {
+            final java.io.File file = new java.io.File(getCacheDir(), "voice.opus");
+            try (java.io.InputStream in = getAssets().open("voice.opus"); java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                final byte[] b = new byte[65536];
+                for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            }
+            final android.media.MediaExtractor x = new android.media.MediaExtractor();
+            x.setDataSource(file.getPath());
+            final android.media.MediaFormat f = x.getTrackFormat(0);
+            x.selectTrack(0);
+            final android.media.MediaCodec c = android.media.MediaCodec.createByCodecName(new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).findDecoderForFormat(f));
+            c.configure(f, null, null, 0);
+            c.start();
+            final StringBuilder s = new StringBuilder(f.getString(android.media.MediaFormat.KEY_MIME) + ' ');
+            for (int turn = 0; turn < 2; turn++) {
+                final android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+                int frames = 0, ups = 0, last = 0, loud = 0, packets = 0;
+                long first = -1;
+                boolean given = false;
+                for (int k = 0; k < 2000; k++) {
+                    final int in = given ? -1 : c.dequeueInputBuffer(10000);
+                    if (in >= 0) {
+                        int n = x.readSampleData(c.getInputBuffer(in), 0);
+                        if (turn == 1 && packets == 10) n = -1;
+                        given = n < 0;
+                        c.queueInputBuffer(in, 0, Math.max(n, 0), Math.max(x.getSampleTime(), 0), given ? android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                        if (!given) { x.advance(); packets++; }
+                    }
+                    final int at = c.dequeueOutputBuffer(info, 10000);
+                    if (at < 0) continue;
+                    final java.nio.ShortBuffer pcm = c.getOutputBuffer(at).order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
+                    if (first < 0 && info.size > 0) first = info.presentationTimeUs;
+                    for (int i = 0; i < info.size / 2; i++, frames++) {
+                        final int v = pcm.get(i);
+                        if (last < 0 && v >= 0) ups++;
+                        last = v;
+                        loud = Math.max(loud, v);
+                    }
+                    c.releaseOutputBuffer(at, false);
+                    if ((info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+                }
+                final android.media.MediaFormat o = c.getOutputFormat();
+                s.append(o.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)).append('x').append(o.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)).append(' ').append(packets).append("p ").append(frames)
+                    .append("f ").append(Math.round(ups * 48000f / frames)).append(loud > 4000 && loud < 12000 ? "Hz " : "Hz, as loud as " + loud + ' ');
+                if (turn == 0) { x.seekTo(500000, android.media.MediaExtractor.SEEK_TO_PREVIOUS_SYNC); c.flush(); } else s.append(first >= 500000 && first < 600000 ? "from there" : "from " + first);
+            }
+            c.release();
+            x.release();
+            detail = s.toString();
+            // (101 packets of 960 less 312; and the tone over all of it, whose last packet is mostly silence.)
+            return detail.matches("audio/opus 48000x1 101p 96648f 43[789]Hz 48000x1 10p 5760f 44\\dHz from there");
         });
     }
 

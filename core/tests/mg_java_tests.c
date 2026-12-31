@@ -7051,7 +7051,7 @@ static int run_data(void)
                                             window is attached, checked below. */
                                          "visibility-aggregated",
                                          "visibility-heard",
-                                         "keyboard-visible",
+                                         "keyboard-visible", "codec-opus",
                                          /* And a list's rows taken out and put back as RecyclerView's scrap, heard as Android tells them
                                             whether they are shown: said once the window has the list, checked below. */
                                          "visibility-scrap",

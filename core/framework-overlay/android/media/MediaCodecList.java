@@ -28,7 +28,7 @@ package android.media;
 
 import java.util.ArrayList;
 
-/** The codecs Megler has (see MediaCodecInfo): decoders of H.264, HEVC, VP9 and VP8 video, AAC and MP3 audio; an encoder of AAC, and Windows' encoders of H.264 and HEVC. */
+/** The codecs Megler has (see MediaCodecInfo): decoders of H.264, HEVC, VP9 and VP8 video, AAC, MP3 and Opus audio; an encoder of AAC, and Windows' encoders of H.264 and HEVC. */
 public final class MediaCodecList {
     public static final int REGULAR_CODECS = 0, ALL_CODECS = 1;
     private static MediaCodecInfo[] sInfos;
@@ -53,6 +53,8 @@ public final class MediaCodecList {
                                 MediaCodecInfo.CodecProfileLevel.AACObjectLD, MediaCodecInfo.CodecProfileLevel.AACObjectELD, MediaCodecInfo.CodecProfileLevel.AACObjectXHE })));
             if (megler.MediaCodecNative.supported(MediaFormat.MIMETYPE_AUDIO_MPEG))
                 l.add(new MediaCodecInfo("c2.megler.mp3.decoder", false, MediaCodecInfo.CodecCapabilities.audio(MediaFormat.MIMETYPE_AUDIO_MPEG, 2, new int[0])));
+            if (megler.MediaCodecNative.supported(MediaFormat.MIMETYPE_AUDIO_OPUS))
+                l.add(new MediaCodecInfo("c2.android.opus.decoder", false, MediaCodecInfo.CodecCapabilities.audio(MediaFormat.MIMETYPE_AUDIO_OPUS, 8, new int[0])));
             for (String kind : megler.media.Sounds.KINDS)
                 l.add(new MediaCodecInfo("c2.megler." + kind.substring(6).replace('-', '.') + ".decoder", false, MediaCodecInfo.CodecCapabilities.sound(kind, 8, kind.startsWith("audio/g711") ? 48000 : 655350)));
             l.add(new MediaCodecInfo("c2.android.aac.encoder", true, MediaCodecInfo.CodecCapabilities.encoder(MediaFormat.MIMETYPE_AUDIO_AAC, 2,

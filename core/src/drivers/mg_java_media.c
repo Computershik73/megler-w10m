@@ -45,6 +45,7 @@
 #include "../mg_core.h"
 #include "../ndk/mg_image_reader.h"
 #include "../vpx/mg_vpx.h"
+#include "../opus/mg_opus.h"
 #include "../xaac/mg_xaac.h"
 #include "mg_java_gfx.h"
 
@@ -63,9 +64,12 @@ void mg_java_media_set_host(const megler_codec_host *host)
 
 const megler_codec_host *mg_java_media_host(void) { return &g_host; }
 
+/* Opus: libopus' in the core and no shell's (opus/mg_opus.h). */
+enum { KIND_OPUS = 100 };
+
 static const char *kind_name(int kind)
 {
-    return kind == MEGLER_CODEC_H264 ? "H.264" : kind == MEGLER_CODEC_H265 ? "H.265" : kind == MEGLER_CODEC_AAC ? "AAC" : kind == MEGLER_CODEC_MP3 ? "MP3"
+    return kind == KIND_OPUS ? "Opus" : kind == MEGLER_CODEC_H264 ? "H.264" : kind == MEGLER_CODEC_H265 ? "H.265" : kind == MEGLER_CODEC_AAC ? "AAC" : kind == MEGLER_CODEC_MP3 ? "MP3"
          : kind == MEGLER_CODEC_VP9  ? "VP9"
          : kind == MEGLER_CODEC_VP8  ? "VP8"
                                      : "?";
@@ -94,6 +98,7 @@ static int kind_of(const char *mime)
     if (same_type(mime, "video/x-vnd.on2.vp8")) return MEGLER_CODEC_VP8;
     if (same_type(mime, "audio/mp4a-latm")) return MEGLER_CODEC_AAC;
     if (same_type(mime, "audio/mpeg")) return MEGLER_CODEC_MP3;
+    if (same_type(mime, "audio/opus")) return KIND_OPUS;
     return 0;
 }
 
@@ -159,11 +164,12 @@ struct mg_mcodec {
     mg_xaac *xaac;
     mg_xaac_drc drc;
     struct mg_mpcm *pcm, **pcm_tail;
+    mg_opus *opus;                     /* Opus: its frames wait there too */
     /* VP9 and VP8 through libvpx instead of the shell's decoder. */
     mg_vpx *vpx;
 };
 
-/* A frame of sound decoded in the core (libxaac's), until Java takes it. */
+/* A frame of sound decoded in the core (libxaac's, libopus'), until Java takes it. */
 typedef struct mg_mpcm {
     struct mg_mpcm *next;
     i64 time_us;
@@ -463,7 +469,7 @@ static void xaac_push(mg_mcodec *c, const u8 *d, size_t n, i64 time_us);
 
 static void push(mg_mcodec *c, const u8 *d, size_t n, i64 time_us)
 {
-    if (c->xaac) {
+    if (c->xaac || c->opus) {
         xaac_push(c, d, n, time_us);
         return;
     }
@@ -593,7 +599,7 @@ static bool mp3_header(const u8 *d, size_t n, i32 *rate, i32 *channels)
     return true;
 }
 
-/* ------------------------------------------------------ AAC by libxaac */
+/* ---------------------------------------- AAC by libxaac, Opus by libopus */
 
 static void drop_pcm(mg_mcodec *c)
 {
@@ -624,14 +630,26 @@ static bool xaac_open(mg_mcodec *c)
     return true;
 }
 
-/* A packet through libxaac: its frame waits for Java, with the packet's time. */
+static bool opus_open(mg_mcodec *c, const u8 *const csd[3], const size_t csd_size[3])
+{
+    mg_opus_close(c->opus);
+    c->opus = mg_opus_open(csd, csd_size, c->asked_channels);
+    if (!c->opus) return false;
+    c->rate = 48000;
+    c->channels = mg_opus_channels(c->opus);
+    mg_info("media codec: an Opus decoder of libopus', 48000 Hz, %d channel%s", c->channels, c->channels == 1 ? "" : "s");
+    return true;
+}
+
+/* A packet through libxaac or libopus: its frame waits for Java, with the packet's time. */
 static void xaac_push(mg_mcodec *c, const u8 *d, size_t n, i64 time_us)
 {
     i32 frames = 0, channels;
-    const i16 *s = mg_xaac_decode(c->xaac, d, n, &frames);
+    const i16 *s = c->opus ? mg_opus_decode(c->opus, d, n, time_us, &frames) : mg_xaac_decode(c->xaac, d, n, &frames);
     mg_mpcm *p;
     c->pushed++;
-    channels = mg_xaac_channels(c->xaac);
+    channels = c->opus ? mg_opus_channels(c->opus) : mg_xaac_channels(c->xaac);
+    if (s && c->opus && !frames) return;         /* (all of it before the stream's own beginning) */
     if (!s || frames <= 0 || channels <= 0) {
         c->failed++;
         return;
@@ -639,7 +657,7 @@ static void xaac_push(mg_mcodec *c, const u8 *d, size_t n, i64 time_us)
     p = (mg_mpcm *)mg_try_alloc(sizeof(*p) + (size_t)frames * (size_t)channels * sizeof(i16));
     if (!p) return;
     p->time_us = time_us;
-    p->rate = mg_xaac_rate(c->xaac);
+    p->rate = c->opus ? 48000 : mg_xaac_rate(c->xaac);
     p->channels = channels;
     p->frames = frames;
     memcpy(p->samples, s, (size_t)frames * (size_t)channels * sizeof(i16));
@@ -700,6 +718,15 @@ static bool audio_open(mg_mcodec *c, i32 rate, i32 channels)
 
 static void audio_decode(mg_mcodec *c, const u8 *d, size_t n, i64 time_us, i32 flags)
 {
+    if (c->kind == KIND_OPUS) {
+        /* (Of what an app gives as configuration once it is configured the header is taken, from one that gave none before.) */
+        if (flags & FLAG_CONFIG) {
+            const u8 *const csd[3] = { d, NULL, NULL };
+            const size_t size[3] = { n, 0, 0 };
+            if (mg_opus_is_head(d, n) && !c->asc_given) c->asc_given = opus_open(c, csd, size);
+        } else if (n && c->opus) push(c, d, n, time_us);
+        return;
+    }
     if (c->kind == MEGLER_CODEC_AAC) {
         size_t header, frame;
         if (flags & FLAG_CONFIG) {
@@ -749,8 +776,8 @@ bool mg_mcodec_supported(const char *mime)
     if (is_vpx(kind) && mg_flag("codec-no-vp9")) return false;
     /* (A compatibility profile's: mg_java_compat.c.) */
     if (kind == MEGLER_CODEC_H265 && mg_java_compat_no_h265()) return false;
-    /* (AAC, VP9 and VP8 always: what the shell does not decode, libxaac and libvpx do.) */
-    return kind && g_host.open && (kind == MEGLER_CODEC_AAC || is_vpx(kind) || host_supports(kind));
+    /* (AAC, Opus, VP9 and VP8 always: what the shell does not decode, libxaac, libopus and libvpx do.) */
+    return kind && g_host.open && (kind == MEGLER_CODEC_AAC || kind == KIND_OPUS || is_vpx(kind) || host_supports(kind));
 }
 
 void mg_mcodec_limits(const char *mime, megler_codec_limits *out)
@@ -832,7 +859,10 @@ bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 chan
             blob_set(&c->asc, csd[0], csd_size[0]);
             c->asc_given = true;
         }
-        ok = audio_open(c, rate, channels);
+        if (c->kind == KIND_OPUS) {
+            ok = opus_open(c, csd, csd_size);
+            c->asc_given = ok && csd[0] && mg_opus_is_head(csd[0], csd_size[0]);
+        } else ok = audio_open(c, rate, channels);
     }
     mg_lock_release(&c->lock);
     return ok;
@@ -893,7 +923,7 @@ static void *next_pcm(mg_mcodec *c, i64 info[3], void *(*place)(size_t bytes, vo
     mg_lock_acquire(&c->lock);
     memset(&s, 0, sizeof(s));
     if ((p = c->pcm) != NULL) {
-        /* libxaac's frame, as the shell's sound would have come. */
+        /* libxaac's or libopus' frame, as the shell's sound would have come. */
         c->pcm = p->next;
         if (!c->pcm) c->pcm_tail = &c->pcm;
         s.samples = p->samples;
@@ -994,6 +1024,7 @@ void mg_mcodec_flush(mg_mcodec *c)
     mg_lock_acquire(&c->lock);
     if (c->dec && g_host.flush) g_host.flush(g_host.user, c->dec);
     mg_xaac_flush(c->xaac);
+    mg_opus_flush(c->opus);
     drop_pcm(c);
     drop_frames(c);
     c->fresh = true;
@@ -1009,6 +1040,8 @@ void mg_mcodec_destroy(mg_mcodec *c)
     if (c->dec && g_host.close) g_host.close(g_host.user, c->dec);
     c->dec = NULL;
     xaac_close(c);
+    mg_opus_close(c->opus);
+    c->opus = NULL;
     mg_vpx_close(c->vpx);
     c->vpx = NULL;
     mg_lock_release(&c->lock);
