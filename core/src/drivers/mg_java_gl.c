@@ -1718,8 +1718,9 @@ static bool read_back(gl_surf *s, gl_ctx *x)
     }
     if (s->pixels_size < need) {
         free(s->pixels);
-        s->pixels = (u8 *)mg_alloc(need);
-        s->pixels_size = need;
+        s->pixels = (u8 *)mg_try_alloc(need);
+        s->pixels_size = s->pixels ? need : 0;
+        if (!s->pixels) return false; /* (no room: this frame is not read back) */
     }
     if (x->version >= 2 && bind_fb) {
         get(x->version >= 3 ? GL_READ_FRAMEBUFFER_BINDING : GL_FRAMEBUFFER_BINDING, &fb);
