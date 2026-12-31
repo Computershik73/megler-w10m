@@ -2793,6 +2793,16 @@ static bool start(const char *apk, const char *android_root)
     cfg.gms_apk_path = gms_apk(&cfg.gms_splits_dir);
     if (g_script_count && (!strcmp(g_script[0], "messages") || !strcmp(g_script[0], "boot"))) gms_settled(cfg.gms_apk_path, g_script[0][0] == 'm');
     cfg.gsf_apk_path = getenv("MG_JAVA_GSF_APK");
+    /* (A phone with a SIM in it: "<operator>,<MCC and MNC>".) */
+    if (g_any_app && getenv("MG_JAVA_SIM") && *getenv("MG_JAVA_SIM")) {
+        static char sim[80];
+        megler_cellular c = { .sim_ready = true, .network_type = 10 };
+        char *comma;
+        snprintf(sim, sizeof(sim), "%s", getenv("MG_JAVA_SIM"));
+        if ((comma = strchr(sim, ',')) != NULL) *comma = 0, c.mcc_mnc = comma + 1;
+        c.operator_name = sim;
+        megler_set_cellular(&c);
+    }
     cfg.splits_dir = g_splits_dir;
     cfg.android_root = android_root;
     if (g_webview_app) {
@@ -4281,6 +4291,19 @@ static void method_in_fields(const int name[4], const int echo[4], const int sec
         for (i = 0; i < 1500 && g_moved == moved && running(); i++) mg_sleep_ns(10000000ull);
     }
     CHECK(g_moved == moved + 1 && field_is(&s, 5, 5, 0, 2));
+    /* A word not finished as the user touches another place stays as it was typed, and what comes next goes in there. */
+    megler_text_edit(field, MEGLER_EDIT_SELECT, NULL, 7, 7);
+    megler_text_edit(field, MEGLER_EDIT_COMPOSE, "yo", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"Howdy! yo\" cursor=9", at, 30);
+    settle();
+    shown = K.shown;
+    tap(name[0] + 3, name[1] + name[3] / 2);
+    CHECK(shown_times(shown + 1));
+    settle();
+    CHECK(megler_text_state_read(&s, 20000) && s.field && s.field != field && s.position == 0 && s.after_n == 9);
+    megler_text_edit(s.field, MEGLER_EDIT_COMMIT, "-", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"-Howdy! yo\" cursor=1", at, 30);
+    settle();
     /* Another field: what was meant for the one before does not come there. This one's app sets its text back after each letter, and what is composed is composed on. */
     shown = K.shown;
     tap(echo[0] + 60, echo[1] + echo[3] / 2);

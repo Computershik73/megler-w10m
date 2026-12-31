@@ -230,6 +230,13 @@ public final class InputMethods {
         boolean again = up && sConn != null && same && sAskedType == type && sAskedIme == ime && asLeft();
         sAsked = sConn; sAskedView = sFocused; sAskedType = type; sAskedIme = ime;
         if (again) { Native.showKeyboardAgain(type, ime); return; }
+        /* (What an input method was composing stays as it was typed, as Android's restartInput has it: the next thing it puts in would take its place.) */
+        if (sConn != null && TextState.wanted()) {
+            boolean was = sApplying;
+            sApplying = true;
+            finishComposing(sConn);
+            sApplying = was;
+        }
         left();
         sField++;
         sComposing = null;
