@@ -293,7 +293,23 @@ public final class MeglerCameraDevice extends CameraDevice {
         if (want != null) return want;
         Size best = mSizes[0];
         for (Size z : mSizes) if (Math.abs(z.getWidth() * z.getHeight() - 1280 * 720) < Math.abs(best.getWidth() * best.getHeight() - 1280 * 720)) best = z;
-        return best;
+        return coarser(s, best);
+    }
+
+    /**
+     * On a phone of two cores, for textures alone that the app draws itself (by numbers from 0 to 1 whatever the picture's size): the smallest size of the same form that is 540 pixels or more the short
+     * way. Each picture is turned by the processor and given to OpenGL ES whole: 720 x 1280 for a round message of 480 x 480 took a BlackBerry Leap 36 to 46 ms each, and the preview had 3 to 8 a second.
+     */
+    private Size coarser(Session s, Size best) {
+        if (Runtime.getRuntime().availableProcessors() > 2) return best;
+        for (Surface o : s.outputs) if (o.meglerTexture == null || o.meglerTexture.meglerView != null || o.meglerImageReader != null || o.meglerView != null) return best;
+        Size small = best;
+        for (Size z : mSizes) {
+            final int w = z.getWidth(), h = z.getHeight();
+            if (Math.min(w, h) < 540 || w * h >= small.getWidth() * small.getHeight() || Math.abs(w * best.getHeight() - h * best.getWidth()) * 50 > h * best.getWidth()) continue;
+            small = z;
+        }
+        return small;
     }
 
     /** Streams at the session's size from now on, the thread started when it is not running; false when the camera refuses. */
