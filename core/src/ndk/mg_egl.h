@@ -67,6 +67,8 @@ void *mg_egl_host(const char *name);
  */
 char *mg_egl_loops_written_out(const char *source);
 void mg_egl_driver_again(void);
+/* The phone's own programs kept on disk: how many of this process's were found there and how many compiled; how many were written. */
+int mg_egl_programs_counts(int *found, int *missed);
 /* The host's own EGL function, without the core's overrides for Android's calls (the host's eglCreateWindowSurface takes the host's window). */
 void *mg_egl_host_native(const char *name);
 #if !MG_MOBILE_GRAPHICS
