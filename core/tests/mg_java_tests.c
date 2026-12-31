@@ -3380,6 +3380,8 @@ static int run_screen(void)
     megler_set_surface(480, 800, 160, 0);
     expect_line("I/ScreenTest: Handled.onConfigurationChanged w=480 h=800 sw=480 orientation=1 dpi=160 rotation=0 metrics=480x800 res=narrow", &at, 30);
     expect_line("I/ScreenTest: Handled.bottom.view onConfigurationChanged w=480 h=800 sw=480 orientation=1 dpi=160", &at, 10);
+    /* The app's listener of the display hears of it, and not the one Handled registered in its onCreate: on Android the screen is turned for an activity before that. */
+    CHECK(wait_line("I/ScreenTest: App.display 0 rotation=0 size=480x800", mark, 10) >= 0 && find_line("I/ScreenTest: Handled.display", 0) < 0);
     settle();
     CHECK(find_line("I/ScreenTest: Handled.onCreate", mark + 1) < 0 && find_line("I/ScreenTest: Main.onCreate count=4", 0) < 0);
     CHECK(halves(480, 800, GREEN, YELLOW, false));
@@ -3597,6 +3599,9 @@ static int run_hello(void)
 
     /* The start, in Android's order: the Application first, then the activity's three steps, the views found by their ids in between. */
     expect_line("I/HelloTest: App.onCreate package=megler.test.hello", &at, 120);
+    /* (A touch while it starts is none of the app's: its button is pressed once below, by the first touch after.) */
+    tap(g_screen_w / 2, g_screen_h / 2);
+    CHECK(find_line("java: a touch before the app's first frame is not given to it", 0) >= 0);
     /* (Begun before its shell was ready, on a screen lying down: held until it was, and this line, its first, after that.) */
     if (g_early) {
         CHECK(g_early_at >= 0 && at >= g_early_at);
@@ -8040,6 +8045,9 @@ static int run_data(void)
     expect_line("I/DataTest: decor-reparent ok", &at, 30);
     /* An alert with a message taller than the screen fits on it, its button wholly there to be pressed. */
     expect_line("I/DataTest: dialog-tall ok", &at, 30);
+    expect_line("I/DataTest: typed-without-flag ok", &at, 30);
+    /* A SurfaceView is drawn again for each surface made on it, so that the second has a place too. */
+    expect_line("I/DataTest: surface-anew ok", &at, 30);
     /* A dialog without a window title is told "at most" for its height and never "exactly" (megler.DecorView.makeContent, as
        Android's screen_simple): a content that measures its parts with its own height spec, as Telegram's alert, has them
        one under the other inside the window. And the activity's content still fills its window. */

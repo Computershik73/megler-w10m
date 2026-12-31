@@ -74,6 +74,12 @@
 /* Google Play services' splits an app that hosts them reads (mount_gms_splits): a bundle from Play Store has a few. */
 #define MAX_GMS_SPLITS 12
 
+/*
+ * Whether a frame of the app's has been drawn. A finger put on the screen before is none of the app's, with all it does until it goes: on Android the system's starting window is there then, or
+ * another app's, and takes it. Kept for the app it ended Kodi, whose own input asks its user interface what it can do with a touch before there is one, and it pressed whatever lay in that place
+ * where the start took long and the user was impatient.
+ */
+static volatile i32 g_frame_drawn;
 /* When the app's main thread began (main_thread): its first frame's time is said from there (mg_dvm_jit_cache_first_frame). */
 static u64 g_java_started_ns;
 
@@ -5460,6 +5466,7 @@ N(Native_frameMark)
             mg_cpu_mark(MG_CPU_FIRST_FRAME);
             if (!told) mg_artvm_first_frame();
             told = true;
+            g_frame_drawn = 1;
         }
         w[0] = &M.window;
         w[1] = &M.run;
@@ -6390,6 +6397,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     memset(&J, 0, sizeof(J));
     mg_lock_init(&J.lock);
     J.lock.name = "the main loop's lock (input, APKs)";
+    g_frame_drawn = 0;
     J.config = config;
     mg_process_exit_hook = process_exited;
     mg_process_loading_left_hook = process_loading_left;
@@ -6493,8 +6501,15 @@ static void trace_touch(int phase, int pointer_id, float x, float y)
 
 static void java_touch(int phase, int pointer_id, float x, float y)
 {
+    static volatile i32 early;               /* the fingers put down before the app's first frame, a bit each */
+    const i32 finger = (i32)(1u << (pointer_id & 31));
     if (phase < EV_DOWN || phase > EV_CANCEL) return;
     trace_touch(phase, pointer_id, x, y);
+    if (phase == EV_DOWN) early = g_frame_drawn ? early & ~finger : early | finger;
+    if (early & finger) {
+        if (phase == EV_DOWN) mg_note_once("java: a touch before the app's first frame is not given to it, as on Android");
+        return;
+    }
     /* A finger on the app: a Back after it is the app's again, whatever it said of going to the back before. */
     if (phase == EV_DOWN && B.ready == 2 && B.late_ns) {
         mg_lock_acquire(&B.lock);

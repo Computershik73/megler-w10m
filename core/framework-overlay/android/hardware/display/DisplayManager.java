@@ -31,17 +31,33 @@ public final class DisplayManager {
         if (l == null) throw new IllegalArgumentException("listener must not be null");
         synchronized (sListeners) {
             for (Object[] e : sListeners) if (e[0] == l) return;
-            sListeners.add(new Object[] { l, h });
+            sListeners.add(new Object[] { l, h, System.nanoTime() });
         }
     }
     public void unregisterDisplayListener(DisplayListener l) {
         synchronized (sListeners) { for (int i = sListeners.size() - 1; i >= 0; i--) if (sListeners.get(i)[0] == l) sListeners.remove(i); }
     }
+    /* A turn that an activity's android:screenOrientation asked for: when that activity began, and when the turn was asked for (0: none is on its way). */
+    private static long sTurnFor, sTurnAsked;
+    /**
+     * Megler: the screen is to be turned for an activity that began then (System.nanoTime), as its manifest has it (megler.AppRunner.updateOrientation). Android turns it before the activity's
+     * onCreate; here the phone turns it once the activity is there, and a listener the activity has registered meanwhile would hear of a turn that was over before it, on Android. Kodi does so, and
+     * asks what it has not made yet: it ended in every other start on a BlackBerry.
+     */
+    public static void meglerTurnFor(long began) {
+        synchronized (sListeners) { sTurnFor = began; sTurnAsked = System.nanoTime(); }
+    }
     /** Megler: the screen was resized or turned (megler.Screen): every listener hears onDisplayChanged(0) on its handler. */
     public static void meglerDisplayChanged() {
         java.util.ArrayList<Object[]> all;
-        synchronized (sListeners) { all = new java.util.ArrayList<>(sListeners); }
+        long before = Long.MAX_VALUE;
+        synchronized (sListeners) {
+            all = new java.util.ArrayList<>(sListeners);
+            if (sTurnAsked != 0 && System.nanoTime() - sTurnAsked < 10000000000L) before = sTurnFor;
+            sTurnAsked = 0;
+        }
         for (Object[] e : all) {
+            if ((Long) e[2] >= before) continue;
             final DisplayListener l = (DisplayListener) e[0];
             android.os.Handler h = e[1] != null ? (android.os.Handler) e[1] : megler.ViewRoot.mainHandler();
             h.post(() -> {

@@ -1281,7 +1281,7 @@ int t_smaps(void)
 int t_props(void)
 {
     char value[92];
-    return __system_property_get("ro.build.version.sdk", value) > 0 && getenv("HOME") != 0 ? (value[0] - '0') * 10 + (value[1] - '0') : -1;
+    return __system_property_get("ro.build.version.sdk", value) > 0 && getenv("ANDROID_ROOT") != 0 && !getenv("HOME") ? (value[0] - '0') * 10 + (value[1] - '0') : -1;
 }
 
 int t_dl(void)
@@ -7452,6 +7452,51 @@ int t_fork_refused(void)
     if (pid < 0) return *__errno();
     if (pid == 0) _exit(0);
     waitpid(pid, &status, 0);
+    return 0;
+}
+
+/*
+ * Threads that wait as the process is copied, and are told only once the copy has come and gone: one in poll on a pipe without a limit (a looper's), one in read on a pipe, one in read on an eventfd.
+ * How many of them were never woken, a bit each.
+ */
+static int t_fw_poll[2], t_fw_read[2], t_fw_event;
+static volatile int t_fw_had;
+static void *t_fw_waits(void *which)
+{
+    const long w = (long)which;
+    unsigned long long n = 0;
+    char c = 0;
+    if (w == 0) {
+        t_pollfd p;
+        p.fd = t_fw_poll[0];
+        p.events = 1;
+        p.revents = 0;
+        if (poll(&p, 1, -1) == 1 && read(t_fw_poll[0], &c, 1) == 1 && c == 'p') __sync_fetch_and_or(&t_fw_had, 1);
+    } else if (w == 1) {
+        if (read(t_fw_read[0], &c, 1) == 1 && c == 'r') __sync_fetch_and_or(&t_fw_had, 2);
+    } else if (read(t_fw_event, &n, 8) == 8 && n == 3) __sync_fetch_and_or(&t_fw_had, 4);
+    return 0;
+}
+
+int t_fork_waits(void)
+{
+    static const unsigned long long three = 3;
+    pthread_t t[3];
+    int i, pid, status = -1;
+    t_fw_had = 0;
+    if (pipe(t_fw_poll) || pipe(t_fw_read) || (t_fw_event = eventfd(0, 0)) < 0) return 100;
+    for (i = 0; i < 3; i++) if (pthread_create(&t[i], 0, t_fw_waits, (void *)(long)i)) return 101;
+    usleep(200000);
+    pid = fork();
+    if (pid < 0) return 102;
+    if (pid == 0) _exit(5);
+    if (waitpid(pid, &status, 0) != pid || T_EXITCODE(status) != 5) return 103;
+    usleep(50000);
+    if (write(t_fw_poll[1], "p", 1) != 1 || write(t_fw_read[1], "r", 1) != 1 || write(t_fw_event, &three, 8) != 8) return 104;
+    for (i = 0; i < 200 && t_fw_had != 7; i++) usleep(10000);
+    if (t_fw_had != 7) return 7 & ~t_fw_had;               /* (and they are left where they are) */
+    for (i = 0; i < 3; i++) pthread_join(t[i], 0);
+    close(t_fw_poll[0]); close(t_fw_poll[1]); close(t_fw_read[0]); close(t_fw_read[1]); close(t_fw_event);
     return 0;
 }
 

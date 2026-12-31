@@ -20,6 +20,12 @@ public class Handled extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         Log.i(TAG, "Handled.onCreate " + App.describe(getResources().getConfiguration()) + " requested=" + getRequestedOrientation());
+        /* (Its manifest has the screen held upright, which on Android it is before this: the turn for it is none that a listener made here hears of.) */
+        ((android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE)).registerDisplayListener(new android.hardware.display.DisplayManager.DisplayListener() {
+            @Override public void onDisplayAdded(int id) {}
+            @Override public void onDisplayRemoved(int id) {}
+            @Override public void onDisplayChanged(int id) { Log.i(TAG, "Handled.display " + id); }
+        }, null);
         /* The app's own language, set in its resources as an in-app language picker sets it (Chợ Tốt's sign-in sheet): no change
            of the system's configuration, so neither this activity nor Main is made again for it (the test reads Main's changes). */
         android.content.res.Resources res = getApplicationContext().getResources();
