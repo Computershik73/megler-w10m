@@ -2274,11 +2274,15 @@ static MEGLER_CB int system_permission(void *user, const char *group, bool ask)
         /* (Every other app is let have what it asks for; what was asked of the user is noted all the same: gms-host's Google
            Location Accuracy, which no app has an answer kept for until the user is asked.) */
         if (!strcmp(group, "location_accuracy") && !ask) return MEGLER_PERMISSION_UNDECIDED;
-        /* MG_JAVA_ASK: a group the user has not been asked about yet, and allows once asked (tools/gms-process-apps.sh). */
+        /* MG_JAVA_ASK: a group the user has not been asked about yet, and allows once asked (tools/gms-process-apps.sh), after MG_JAVA_ASK_MS milliseconds: a user who does not answer. */
         {
             static volatile bool asked;
             const char *undecided = getenv("MG_JAVA_ASK");
-            if (undecided && !strcmp(undecided, group) && !(asked |= ask)) return MEGLER_PERMISSION_UNDECIDED;
+            if (undecided && !strcmp(undecided, group)) {
+                const char *ms = getenv("MG_JAVA_ASK_MS");
+                if (ask && !asked && ms) mg_sleep_ns((u64)atoi(ms) * 1000000ull);
+                if (!(asked |= ask)) return MEGLER_PERMISSION_UNDECIDED;
+            }
         }
         if (ask) {
             size_t n = strlen(g_permissions_asked);
