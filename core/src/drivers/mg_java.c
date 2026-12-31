@@ -145,6 +145,7 @@ static struct {
      */
     char *text[MAX_TEXT];
     int ntext;
+    volatile i32 text_sent;            /* how many were queued since the start (mg_java_text.c) */
     /*
      * The phone's text messages and calls the app has not taken yet, oldest first (megler_sms_received, megler_call_logged):
      * "s<ms>\n<from>\n<text>" and "c<ms>\n<type>\n<seconds>\n<number>", as megler.Phone reads them. One EV_PHONE event each.
@@ -6023,6 +6024,7 @@ static void register_natives(void)
     mg_dvm_register(mg_java_location_natives());
     mg_dvm_register(mg_java_rs_natives());
     mg_dvm_register(mg_java_sensors_natives());
+    mg_dvm_register(mg_java_text_natives());
     mg_dvm_register(mg_java_bluetooth_natives());
     mg_dvm_register(mg_java_nfc_natives());
     mg_java_wifi_set_host(&J.config->wifi);
@@ -6570,15 +6572,33 @@ static void push_text(const char *kind, const char *utf8)
     mg_lock_acquire(&J.lock);
     if (J.ntext < MAX_TEXT) {
         J.text[J.ntext++] = item;
+        J.text_sent++;
         queued = true;
     }
     mg_lock_release(&J.lock);
     /* (Said before the event is queued, so that it comes before what the framework says of it.) */
-    if (kind[0] != 'h' && mg_atomic_cas(&said, 0, 1) == 0)
-        mg_info("java: the first thing the keyboard sent (%s) reached the core %s", kind[0] == 't' ? "text" : kind[0] == 'd' ? "a Backspace" : "an Enter",
+    if (kind[0] != 'h' && kind[0] != '?' && mg_atomic_cas(&said, 0, 1) == 0)
+        mg_info("java: the first thing the keyboard sent (%s) reached the core %s", kind[0] == 't' ? "text" : kind[0] == 'd' ? "a Backspace" : kind[0] == 'E' ? "an input method's edit" : "an Enter",
                 queued ? "and waits for the app's main thread" : "and is dropped: the app has not taken what was sent before");
     if (queued) push_event(EV_TEXT, 0, 0, 0);
     else free(item);                   /* the app has not taken five hundred of them: it is not listening */
+}
+
+/* An input method's edit of the field `field` (megler_text_edit), for megler.InputMethods: "E<field> <what> <a> <b>\n<text>". */
+void mg_java_text_edit(int field, int what, const char *utf8, int a, int b)
+{
+    char *item = mg_sprintf("%d %d %d %d\n%s", field, what, a, b, utf8 ? utf8 : "");
+    push_text("E", item);
+    free(item);
+}
+
+/* How many things of the keyboard's were queued so far; and a question among them ("?"), answered by megler.TextState.told with at least the number given back. 0: no Java app. */
+u32 mg_java_text_sent(void) { return (u32)J.text_sent; }
+u32 mg_java_text_ask(void)
+{
+    if (!java_runs()) return 0;
+    push_text("?", NULL);
+    return (u32)J.text_sent;
 }
 
 void mg_java_text(const char *utf8)

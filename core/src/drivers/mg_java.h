@@ -57,6 +57,12 @@ void mg_java_phone_call(const char *number, i64 time_ms, int type, int duration_
 /* megler_pick_done: the answer of the phone's picker or camera, queued for the app's main thread (megler.Pickers, Native.pickAnswer). */
 void mg_java_picked(unsigned id, int status, int count, const char *const *names);
 void mg_java_text_key(int key);
+/* An input method's edits and questions (megler_text_edit, megler_text_state_read; mg_java_text.c). */
+void mg_java_text_edit(int field, int what, const char *utf8, int a, int b);
+u32 mg_java_text_sent(void);
+u32 mg_java_text_ask(void);
+void mg_java_text_watch(void (MEGLER_CB *moved)(void *user), void *user);
+bool mg_java_text_state(megler_text_state *out, int wait_ms);
 void mg_java_keyboard_closed(void);
 /* An activity of the app another app asks for (megler_start_activity): started from the main loop. */
 void mg_java_start_activity(const char *activity_class);
@@ -205,6 +211,7 @@ void mg_jlocation_stop(void);
 bool mg_jlocation_last(megler_location *fix);
 /* megler.Sensors: the phone's sensors behind android.hardware.SensorManager, over ndk/mg_sensors.c (mg_java_sensors.c). */
 const mg_jhle *mg_java_sensors_natives(void);
+const mg_jhle *mg_java_text_natives(void);
 /* megler.Bluetooth: the phone's Bluetooth LE radio behind android.bluetooth, over run/mg_bluetooth.c (mg_java_bluetooth.c). */
 const mg_jhle *mg_java_bluetooth_natives(void);
 /* megler.Nfc: the phone's NFC for android.nfc (mg_java_nfc.c, over run/mg_nfc.c). */

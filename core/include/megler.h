@@ -1986,6 +1986,36 @@ enum {
 enum { MEGLER_ENTER_DONE = 0, MEGLER_ENTER_NEWLINE, MEGLER_ENTER_GO, MEGLER_ENTER_SEARCH, MEGLER_ENTER_SEND, MEGLER_ENTER_NEXT, MEGLER_ENTER_PREVIOUS };
 enum { MEGLER_TEXT_BACKSPACE = 1, MEGLER_TEXT_ENTER, MEGLER_TEXT_DELETE, MEGLER_TEXT_LEFT, MEGLER_TEXT_RIGHT, MEGLER_TEXT_UP, MEGLER_TEXT_DOWN, MEGLER_TEXT_HOME, MEGLER_TEXT_END };
 
+/*
+ * A shell whose keyboard is an input method with a will of its own -- it composes, corrects, puts capitals and asks what stands before the
+ * cursor, as BlackBerry 10's does -- has what Android's InputConnection has, besides the four functions above and in one queue with them:
+ *
+ *   megler_text_watch       Says that it has one, before the app is run: what a field holds round its cursor is read as things change from then
+ *                         on. `moved` is called as the app or the user moved the cursor of the field, not for what the shell sent itself, on
+ *                         a thread of the app's: it must return at once.
+ *   megler_text_state_read  The field as it is once everything sent before has been dealt with, waiting for that `wait_ms` at the most. False: the
+ *                         app has not come round to it. Any thread but the app's.
+ *   megler_text_edit        An edit of the field numbered `field` (megler_text_state); of another by the time it arrives, it is dropped.
+ *
+ * Characters are whole ones (UTF-32), and places in the text are counted in them from `position`, where the selection starts.
+ */
+enum {
+    MEGLER_EDIT_COMMIT = 1,    /* `utf8` in place of what is composed, or of the selection; the cursor `a` characters from its end (1: right after it; 0 or less: from its start) */
+    MEGLER_EDIT_COMPOSE,       /* the same, and it is what is composed now */
+    MEGLER_EDIT_FINISH,        /* what is composed stays as it is and is composed no longer */
+    MEGLER_EDIT_REGION,        /* the text from `a` to `b` is what is composed now */
+    MEGLER_EDIT_SELECT,        /* the selection from `a` to `b` */
+    MEGLER_EDIT_DELETE         /* `a` characters before the cursor and `b` after it go; what is composed is finished first */
+};
+enum { MEGLER_TEXT_AROUND = 512 };
+typedef struct megler_text_state {
+    int field;                 /* another number for each `show` that begins afresh; 0: there is no field, or one that takes no text */
+    int position;              /* where the selection starts, the cursor where nothing is selected */
+    int caps;                  /* the capitals the field wants at the cursor: 0x1000 all, 0x2000 of a word, 0x4000 of a sentence */
+    int before_n, selected_n, after_n;
+    uint32_t before[MEGLER_TEXT_AROUND], selected[MEGLER_TEXT_AROUND], after[MEGLER_TEXT_AROUND];
+} megler_text_state;
+
 /* Called on the requesting thread, before read_clipboard returns. Zero length means
  * no text. On host failure omit the call so the core can use its local clip. */
 typedef void (MEGLER_CB *megler_clipboard_result)(void *context, const uint16_t *text, int length);
@@ -3213,6 +3243,9 @@ MEGLER_API int megler_back_answered(unsigned quiet_ms, unsigned max_ms, unsigned
 /* The touch keyboard's half of text entry, for a Java app: see megler_keyboard_host. Any thread. */
 MEGLER_API void megler_text_commit(const char *utf8);
 MEGLER_API void megler_text_key(int key);
+MEGLER_API void megler_text_edit(int field, int what, const char *utf8, int a, int b);
+MEGLER_API void megler_text_watch(void (MEGLER_CB *moved)(void *user), void *user);
+MEGLER_API bool megler_text_state_read(megler_text_state *out, int wait_ms);
 MEGLER_API void megler_keyboard_closed(void);
 MEGLER_API void megler_keyboard_height(int pixels);
 /* How much of each edge of the surface the phone's bars cover, in pixels, for a Java app: see megler_system_bars_host. Any thread. */

@@ -480,6 +480,9 @@ int megler_back_answered(unsigned quiet_ms, unsigned max_ms, unsigned by_ms, voi
 /* Text entry is the Java driver's alone: its framework has the text fields. For any other app these do nothing. */
 void megler_text_commit(const char *utf8) { mg_java_text(utf8); }
 void megler_text_key(int key) { mg_java_text_key(key); }
+void megler_text_edit(int field, int what, const char *utf8, int a, int b) { mg_java_text_edit(field, what, utf8, a, b); }
+void megler_text_watch(void (MEGLER_CB *moved)(void *user), void *user) { mg_java_text_watch(moved, user); }
+bool megler_text_state_read(megler_text_state *out, int wait_ms) { return mg_java_text_state(out, wait_ms); }
 void megler_keyboard_closed(void) { mg_java_keyboard_closed(); }
 void megler_keyboard_height(int pixels) { mg_java_keyboard_height(pixels); }
 void megler_set_insets(int left, int top, int right, int bottom) { mg_java_set_insets(left, top, right, bottom); }

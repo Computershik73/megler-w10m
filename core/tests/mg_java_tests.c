@@ -4215,6 +4215,101 @@ static void clipboard_holds(const u16 *text, i32 len)
     CB.len = len;
 }
 
+/* An input method of the shell's (megler.h, megler_text_edit), played by the test in the "typing" screen's fields: it asks, composes, corrects and takes away, in whole characters. */
+static volatile i32 g_moved;
+static void MEGLER_CB method_moved(void *user) { (void)user; mg_atomic_add(&g_moved, 1); }
+
+/* The field as it is said to be: where the selection starts, how much is before, in and after it. */
+static bool field_is(megler_text_state *s, int position, int before, int selected, int after)
+{
+    const bool ok = megler_text_state_read(s, 20000);
+    if (ok && s->field && s->position == position && s->before_n == before && s->selected_n == selected && s->after_n == after) return true;
+    say("  the field is said to be: %s, field %d, at %d, %d before, %d selected, %d after", ok ? "known" : "not known", ok ? s->field : 0, ok ? s->position : 0, ok ? s->before_n : 0, ok ? s->selected_n : 0,
+        ok ? s->after_n : 0);
+    return false;
+}
+
+static void method_in_fields(const int name[4], const int echo[4], const int secret[4], int *at)
+{
+    static megler_text_state s;
+    i32 shown, moved;
+    int field;
+    say("an input method in the fields: composed, corrected, asked");
+    CHECK(!megler_text_state_read(&s, 0) || !s.field);
+    megler_text_watch(method_moved, NULL);
+    CHECK(field_is(&s, 1, 1, 0, 8) && s.before[0] == '#' && s.after[0] == 0x436 && s.after[7] == '?' && s.caps == 0);
+    field = s.field;
+    megler_text_edit(field, MEGLER_EDIT_SELECT, NULL, 0, 9);
+    CHECK(field_is(&s, 0, 0, 9, 0) && s.selected[1] == 0x436);
+    megler_text_edit(field, MEGLER_EDIT_COMMIT, "", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"\" cursor=0", at, 30);
+    /* A word as it is typed, and what it is corrected to. */
+    megler_text_edit(field, MEGLER_EDIT_COMPOSE, "he", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"he\" cursor=2", at, 30);
+    megler_text_edit(field, MEGLER_EDIT_COMPOSE, "hel", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"hel\" cursor=3", at, 30);
+    CHECK(field_is(&s, 3, 3, 0, 0) && s.before[2] == 'l');
+    megler_text_edit(field, MEGLER_EDIT_COMMIT, "Hello ", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"Hello \" cursor=6", at, 30);
+    /* An emoji is one character, and one goes. */
+    megler_text_edit(field, MEGLER_EDIT_COMPOSE, "\xF0\x9F\x98\x80z", 1, 0);
+    megler_text_edit(field, MEGLER_EDIT_FINISH, NULL, 0, 0);
+    expect_line("I/DemoTest: typing: name=\"Hello \xF0\x9F\x98\x80z\" cursor=9", at, 30);
+    CHECK(field_is(&s, 8, 8, 0, 0) && s.before[6] == 0x1F600);
+    megler_text_edit(field, MEGLER_EDIT_SELECT, NULL, 7, 7);
+    CHECK(field_is(&s, 7, 7, 0, 1) && s.after[0] == 'z');
+    megler_text_edit(field, MEGLER_EDIT_DELETE, NULL, 1, 1);
+    expect_line("I/DemoTest: typing: name=\"Hello \" cursor=6", at, 30);
+    megler_text_edit(field, MEGLER_EDIT_DELETE, NULL, 0, 5);
+    CHECK(field_is(&s, 6, 6, 0, 0));
+    /* A word gone back to. */
+    megler_text_edit(field, MEGLER_EDIT_REGION, NULL, 0, 5);
+    megler_text_edit(field, MEGLER_EDIT_COMMIT, "Howdy", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"Howdy \" cursor=5", at, 30);
+    CHECK(field_is(&s, 5, 5, 0, 1));
+    /* What is composed goes on while the keyboard types as ever. */
+    megler_text_commit("!");
+    expect_line("I/DemoTest: typing: name=\"Howdy! \" cursor=6", at, 30);
+    CHECK(field_is(&s, 6, 6, 0, 1));
+    mg_sleep_ns(200000000ull);
+    CHECK(g_moved == 0);
+    /* The cursor moved by a key is not the method's doing. */
+    moved = g_moved;
+    megler_text_key(MEGLER_TEXT_LEFT);
+    {
+        int i;
+        for (i = 0; i < 1500 && g_moved == moved && running(); i++) mg_sleep_ns(10000000ull);
+    }
+    CHECK(g_moved == moved + 1 && field_is(&s, 5, 5, 0, 2));
+    /* Another field: what was meant for the one before does not come there. This one's app sets its text back after each letter, and what is composed is composed on. */
+    shown = K.shown;
+    tap(echo[0] + 60, echo[1] + echo[3] / 2);
+    CHECK(shown_times(shown + 1));
+    settle();
+    megler_text_edit(field, MEGLER_EDIT_COMMIT, "zzz", 1, 0);
+    CHECK(megler_text_state_read(&s, 20000) && s.field && s.field != field && s.before_n + s.after_n == 3);
+    megler_text_edit(s.field, MEGLER_EDIT_SELECT, NULL, 3, 3);
+    megler_text_edit(s.field, MEGLER_EDIT_COMPOSE, "d", 1, 0);
+    expect_line("I/DemoTest: typing: echo set back \"abcd\" cursor=4", at, 30);
+    settle();
+    megler_text_edit(s.field, MEGLER_EDIT_COMPOSE, "de", 1, 0);
+    expect_line("I/DemoTest: typing: echo set back \"abcde\" cursor=5", at, 30);
+    settle();
+    megler_text_edit(s.field, MEGLER_EDIT_COMMIT, "DEF", 1, 0);
+    expect_line("I/DemoTest: typing: echo set back \"abcDEF\" cursor=6", at, 30);
+    settle();
+    megler_text_watch(NULL, NULL);
+    /* The first field as it was. */
+    shown = K.shown;
+    tap(name[0] + 60, name[1] + name[3] / 2);
+    CHECK(shown_times(shown + 1));
+    settle();
+    ctrl_key(29);
+    megler_text_commit("#\xD0\xB6HeXll!?");
+    expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!?\" cursor=9", at, 30);
+    (void)secret;
+}
+
 /*
  * The row "typing" of the demos list opens a screen with four text fields and a box of one digit (core/tests/app/demos,
  * Typing). The test is the keyboard: a touch of a field must ask for it, with the field's kind; what it then sends must
@@ -4433,6 +4528,7 @@ static void type_into_fields(const int row[4], int *at)
     settle();
     megler_text_commit("#");
     expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!?\" cursor=1", at, 30);
+    method_in_fields(name, echo, secret, at);
     /*
      * The clipboard with a keyboard's Ctrl held (issue #109): Ctrl+A and Ctrl+C give the field's text to the host's clipboard,
      * as UTF-16; Ctrl+V pastes another app's text from there over the selection, an emoji's surrogate pair whole, and types
