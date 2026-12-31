@@ -7272,7 +7272,7 @@ static int run_data(void)
                                          "codec-aac-mono", "codec-aac-mono-xaac", "codec-avc-full", "codec-size-changed", "codec-configured-again", "codec-texture-time", "codec-at-its-time", "codec-forgotten", "codec-mp3", "codec-aac-profiles", "codec-xhe",
                                          /* And a TextureView whose listener keeps its texture when it is detached: given back, and not
                                             said available again when attached again; not given back, a new one (textureview-kept-done). */
-                                         "textureview-kept",
+                                         "textureview-looks", "textureview-kept",
                                          /* And protected media, of which Megler plays none and says so as an Android device without the
                                             scheme does: no scheme supported by MediaDrm or MediaCrypto, neither to be made
                                             (UnsupportedSchemeException, MediaCryptoException), no decoder of protected content, an

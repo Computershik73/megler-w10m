@@ -178,7 +178,7 @@ final class MeglerEGL implements EGL11 {
             int[] sz = tex.meglerSize();
             if ((sz[0] <= 0 || sz[1] <= 0) && tex.meglerView != null) sz = new int[] { tex.meglerView.getWidth(), tex.meglerView.getHeight() };
             if (sz[0] <= 0 || sz[1] <= 0) sz = new int[] { megler.Native.screenWidth(), megler.Native.screenHeight() };
-            long h = megler.EGLNative.createSurface(sz[0], sz[1]);
+            long h = megler.EGLNative.createTextureSurface(sz[0], sz[1]);
             if (h == 0) { err(EGL_BAD_ALLOC); return EGL_NO_SURFACE; }
             Surface s = new Surface(); s.handle = h; s.w = sz[0]; s.h = sz[1]; s.texture = tex;
             return s;

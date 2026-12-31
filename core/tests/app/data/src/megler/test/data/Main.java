@@ -11246,6 +11246,32 @@ public class Main extends Activity {
                     && before.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 2 && out.rms() > 1000;
         });
         /*
+         * What of a TextureView has it drawn again, by the app's own invalidate(): not setOpaque() before it has a texture, nor where nothing changes, nor a transform. Telegram's view of a video
+         * message's camera sets it opaque in its constructor, and its invalidate() looks at what is made after that: a NullPointerException ended Telegram as a round video message was begun.
+         */
+        step("textureview-looks", () -> {
+            final int[] asked = new int[1];
+            final class Looks extends android.view.TextureView {
+                private int[] made;
+                Looks(android.content.Context c) {
+                    super(c);
+                    setOpaque(false);
+                    setTransform(new android.graphics.Matrix());
+                    made = asked;
+                }
+                @Override public void invalidate() { super.invalidate(); if (made == null) asked[0] = -100; else made[0]++; }
+            }
+            final Looks v = new Looks(this);
+            final int born = asked[0];
+            v.setOpaque(false);
+            v.setTransform(null);
+            v.setOpaque(true);
+            final boolean opaque = v.isOpaque();
+            v.setLayerPaint(null);
+            detail = "in the constructor " + born + ", after it " + asked[0] + ", opaque " + opaque;
+            return born == 0 && asked[0] == 0 && opaque;
+        });
+        /*
          * A TextureView whose listener keeps its texture when it is detached (onSurfaceTextureDestroyed answers false), as
          * TikTok Lite's TextureViewHolder does for the feed's players: the texture is the app's then, not the view's, and
          * the app gives it back with setSurfaceTexture as the view is detached; attached again, the view shows it and the
