@@ -3589,6 +3589,9 @@ static int run_hello(void)
 
     /* The start, in Android's order: the Application first, then the activity's three steps, the views found by their ids in between. */
     expect_line("I/HelloTest: App.onCreate package=megler.test.hello", &at, 120);
+    /* (A touch while it starts is none of the app's: its button is pressed once below, by the first touch after.) */
+    tap(g_screen_w / 2, g_screen_h / 2);
+    CHECK(find_line("java: a touch before the app's first frame is not given to it", 0) >= 0);
     /* (Begun before its shell was ready, on a screen lying down: held until it was, and this line, its first, after that.) */
     if (g_early) {
         CHECK(g_early_at >= 0 && at >= g_early_at);
