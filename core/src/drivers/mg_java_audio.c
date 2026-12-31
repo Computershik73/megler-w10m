@@ -743,7 +743,8 @@ N(Audio_decVideo)
     native.j = 0;
     if (!mg_dvm_get_field(bitmap, "mNative", &native)) { mg_dvm_clear_pending(); return; }
     if (!mg_java_gfx_bitmap_info(native.j, &b) || b.width != d->width || b.height != d->height) return;
-    if (!d->rgba) d->rgba = (u8 *)mg_alloc((size_t)d->width * d->height * 4);
+    if (!d->rgba) d->rgba = (u8 *)mg_try_alloc((size_t)d->width * d->height * 4);
+    if (!d->rgba) return; /* (no room: no picture) */
     result = h->read_video(h->user, d->media, d->rgba, &pts);
     c->ret.i = result;
     if (result <= 0) return;

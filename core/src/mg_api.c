@@ -6,6 +6,7 @@
 
 #include "artvm/mg_aot.h"
 #include "bionic/mg_bionic.h"
+#include "bionic/mg_net.h"
 #include "mg_core.h"
 #include "host/mg_host.h"
 #include "drivers/mg_java.h"
@@ -414,7 +415,7 @@ bool megler_init(const megler_config *config)
     if (!mg_core_init()) return false;
     /* ART's boot image's addresses, held before anything else takes them (mg_mmap_hold_for_art; its base, --base in
      * tools/android9-art-image.sh). */
-    if (mg_artvm_presumed() && !mg_flag("art-no-image")) mg_mmap_hold_for_art((void *)(uintptr_t)0x50000000u);
+    if (mg_artvm_presumed() && !mg_flag("art-no-image")) mg_mmap_hold_for_art((void *)(uintptr_t)MG_ART_IMAGE_AT);
     /*
      * The flag mesa-probe: what the graphics kernel's driver lets Mesa's D3DKMT core do, step by step, on a thread of its
      * own from the start (host/mg_kmt_probe.c): a GPU that Mesa was never tried on (the Lumia 950 XL's Adreno 430), and
@@ -676,6 +677,8 @@ void megler_set_network(const megler_network *now)
     else mg_info("phone: a %s network (netId %d) that reaches %s, %s%s%s", over[n.transport], n.net_id, reach[n.access], n.metered ? "metered" : "not metered",
                  n.roaming ? ", roaming" : "", now ? "" : " (as before the shell said one)");
 }
+
+void megler_set_push_elsewhere(bool on) { mg_net_push_elsewhere(on); }
 
 void megler_set_audio_output(int type, const char *name)
 {

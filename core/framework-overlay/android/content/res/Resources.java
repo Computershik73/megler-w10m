@@ -610,7 +610,50 @@ public class Resources {
 
     // ---- raw lookups
     /** The entry's value, references followed (when resolveRefs), into out; false when there is none. */
-    public boolean meglerValue(int id, TypedValue out, boolean resolveRefs) { return meglerValue(id, out, resolveRefs, mResourcesImpl.mCfg); }
+    public boolean meglerValue(int id, TypedValue out, boolean resolveRefs) {
+        final ResourcesImpl i = mResourcesImpl;
+        final ResTable.Config cfg = i.mCfg;
+        if (!resolveRefs || i.mLoaders.length != 0) return meglerValue(id, out, resolveRefs, cfg);
+        Values kept = i.mValues;
+        if (kept == null || kept.cfg != cfg) i.mValues = kept = new Values(cfg);
+        final ResTable t = table(id);
+        if (kept.get(id, t, out)) return true;
+        if (!meglerValue(id, out, true, cfg)) return false;
+        kept.put(id, t, out);
+        return true;
+    }
+    /*
+     * The values found last, each resource's as it is in one configuration with its references followed, as Android's
+     * AssetManager2 keeps those it resolved: a page's views name the same few colours and sizes over and over. Each has the
+     * table it was found from: another in its place (APKs added, a language's) finds it anew.
+     */
+    static final class Values {
+        final ResTable.Config cfg;
+        private final int[] ids = new int[PLACES];
+        private final TypedValue[] values = new TypedValue[PLACES];
+        private final ResTable[] of = new ResTable[PLACES];
+        private static final int PLACES = 512;
+        Values(ResTable.Config cfg) { this.cfg = cfg; }
+        private static int at(int id) { return ((id * 0x9E3779B1) >>> 12) & (PLACES - 1); }
+        synchronized boolean get(int id, ResTable t, TypedValue out) {
+            final int h = at(id);
+            if (ids[h] != id || of[h] != t || values[h] == null) return false;
+            copy(values[h], out);
+            return true;
+        }
+        synchronized void put(int id, ResTable t, TypedValue v) {
+            final int h = at(id);
+            if (values[h] == null) values[h] = new TypedValue();
+            ids[h] = id;
+            of[h] = t;
+            copy(v, values[h]);
+        }
+        private static void copy(TypedValue from, TypedValue to) {
+            to.setTo(from);
+            to.changingConfigurations = from.changingConfigurations;
+            to.sourceResourceId = from.sourceResourceId;
+        }
+    }
     private boolean meglerValue(int id, TypedValue out, boolean resolveRefs, ResTable.Config cfg) {
         int flags = 0;
         for (int depth = 0; depth < 20; depth++) {
@@ -1182,9 +1225,30 @@ public class Resources {
         for (int s : mResourcesImpl.mAssets.meglerPackageSplits()) if (megler.Native.apkFileLength(s, path) >= 0) return s;
         return apk;
     }
+    /*
+     * The last few XML files, read and taken apart once, as Android's ResourcesImpl keeps four: the rows of a list are one layout,
+     * inflated for each of them, which was read out of the APK each time.
+     */
+    private XmlBlock xmlBlock(String path, int id) throws org.xmlpull.v1.XmlPullParserException {
+        final ResourcesImpl i = mResourcesImpl;
+        if (i.mLoaders.length != 0) return new XmlBlock(meglerFile(path, id), path);
+        final XmlBlock[] kept = i.mXml;
+        final int apk = apkOf(id);
+        synchronized (kept) {
+            for (int k = 0; k < kept.length; k++) if (kept[k] != null && i.mXmlApk[k] == apk && kept[k].path.equals(path)) return kept[k];
+        }
+        final byte[] file = meglerFile(path, id);
+        final XmlBlock x = new XmlBlock(file, path);
+        if (file.length <= 65536) synchronized (kept) {
+            final int at = i.mXmlAt++ & (kept.length - 1);
+            kept[at] = x;
+            i.mXmlApk[at] = apk;
+        }
+        return x;
+    }
     public XmlResourceParser meglerXml(String path, int id) {
         try {
-            XmlBlock.Parser p = new XmlBlock(meglerFile(path, id), path).newParser();
+            XmlBlock.Parser p = xmlBlock(path, id).newParser();
             p.mRes = this;
             p.meglerSource = id;
             p.meglerPlatform = (id >>> 24) == 1;
@@ -1262,8 +1326,44 @@ public class Resources {
      * themes on several threads, and one copied (setTo) while another thread applied a style to it threw
      * ConcurrentModificationException from HashMap.putAll -- Instagram's main thread ended so at its tab buttons.
      */
+    /*
+     * A theme's values by their attributes' numbers. One that others may see is never changed: a style is put on a copy, which
+     * then takes its place, so that it is read without a lock, and a theme made of another (setTo: a ContextThemeWrapper's,
+     * one for each view with android:theme) has the same one until a style is put on it. It was a ConcurrentHashMap by
+     * Integer, copied item by item, twice: a page of AIDA64's with some thirty texts took an iPhone 4 ten seconds, a quarter
+     * of all it allocated being Integers to look attributes up by.
+     */
+    static final class Attrs {
+        static final Attrs NONE = new Attrs(null, 0);
+        private final int[] keys;
+        final TypedValue[] values;
+        int n;
+        /** What `was` has, with room for `more`. */
+        Attrs(Attrs was, int more) {
+            final int have = was != null ? was.n : 0;
+            int places = 16;
+            while (places < (have + more) * 2) places <<= 1;
+            if (was != null && was.keys.length >= places) { keys = was.keys.clone(); values = was.values.clone(); n = have; return; }
+            keys = new int[places];
+            values = new TypedValue[places];
+            if (have != 0) for (int i = 0; i < was.keys.length; i++) if (was.values[i] != null) put(at(was.keys[i]), was.keys[i], was.values[i]);
+        }
+        /** Where a key is, or the empty place it would take: at most half of them are taken. */
+        int at(int key) {
+            final int mask = keys.length - 1;
+            int h = ((key * 0x9E3779B1) >>> 12) & mask;
+            while (values[h] != null && keys[h] != key) h = (h + 1) & mask;
+            return h;
+        }
+        TypedValue get(int key) { return values[at(key)]; }
+        void put(int at, int key, TypedValue v) {
+            if (values[at] == null) { keys[at] = key; n++; }
+            values[at] = v;
+        }
+    }
+
     public final class Theme {
-        final java.util.concurrent.ConcurrentHashMap<Integer, TypedValue> mAttrs = new java.util.concurrent.ConcurrentHashMap<>();
+        private volatile Attrs mAttrs = Attrs.NONE;
         private int mKey;
         private final java.util.ArrayList<int[]> mApplied = new java.util.ArrayList<>();
         Theme() {}
@@ -1289,29 +1389,31 @@ public class Resources {
         private void applyBag(int resId, Bag b, boolean force) {
             mApplied.add(new int[] { resId, force ? 1 : 0 });
             mFlags |= b.flags;
+            final Attrs next = new Attrs(mAttrs, b.n);
             for (int i = 0; i < b.n; i++) {
-                if (!force && mAttrs.containsKey(b.keys[i])) continue;
+                final int at = next.at(b.keys[i]);
+                if (!force && next.values[at] != null) continue;
                 TypedValue v = new TypedValue();
                 v.type = b.types[i]; v.data = b.data[i]; v.string = b.strings[i]; v.density = b.dens[i];
                 v.changingConfigurations = b.flags;   /* (as the table has them) */
-                mAttrs.put(b.keys[i], v);
+                next.put(at, b.keys[i], v);
             }
+            mAttrs = next;
             mKey = mKey * 31 + resId;
         }
         public void setTo(Theme o) {
             if (o == this) return;
-            java.util.HashMap<Integer, TypedValue> attrs;
+            Attrs attrs;
             java.util.ArrayList<int[]> applied;
             int key, flags;
             synchronized (o) {
                 flags = o.mFlags;
-                attrs = new java.util.HashMap<>(o.mAttrs);
+                attrs = o.mAttrs;
                 applied = new java.util.ArrayList<>(o.mApplied);
                 key = o.mKey;
             }
             synchronized (this) {
-                mAttrs.clear();
-                mAttrs.putAll(attrs);
+                mAttrs = attrs;
                 mApplied.clear();
                 mApplied.addAll(applied);
                 mKey = key;
@@ -1324,7 +1426,7 @@ public class Resources {
          */
         public synchronized void rebase() {
             java.util.ArrayList<int[]> applied = new java.util.ArrayList<>(mApplied);
-            mAttrs.clear();
+            mAttrs = Attrs.NONE;
             mApplied.clear();
             mKey = 0;
             mFlags = 0;
@@ -1332,7 +1434,7 @@ public class Resources {
         }
         @Override public String toString() {
             String probe = System.getenv("TL_RES_PROBE");
-            if (probe != null) for (String x : probe.split(",")) { int id = (int) Long.parseLong(x.replace("0x", ""), 16); ResTable t = table(id); ResTable.Entry e = t.find(id, mResourcesImpl.mCfg); android.util.Log.d("ResProbe", x + ": " + t.meglerDescribe(id) + " table " + (t == sFramework ? "framework" : "app") + " entry " + (e == null ? "null" : "complex=" + e.complex() + " parent=0x" + Integer.toHexString(e.complex() ? t.bagParent(e) : 0) + " count=" + (e.complex() ? t.bagCount(e) : 0)) + " bag " + (meglerBag(id) == null ? "null" : meglerBag(id).n)); } StringBuilder b = new StringBuilder("Theme{"); for (int[] a : mApplied) { Bag g = meglerBag(a[0]); b.append("0x").append(Integer.toHexString(a[0])).append('(').append(g == null ? "missing" : g.n + " attrs").append(") "); } return b.append(mAttrs.size()).append(" attrs}").toString(); }
+            if (probe != null) for (String x : probe.split(",")) { int id = (int) Long.parseLong(x.replace("0x", ""), 16); ResTable t = table(id); ResTable.Entry e = t.find(id, mResourcesImpl.mCfg); android.util.Log.d("ResProbe", x + ": " + t.meglerDescribe(id) + " table " + (t == sFramework ? "framework" : "app") + " entry " + (e == null ? "null" : "complex=" + e.complex() + " parent=0x" + Integer.toHexString(e.complex() ? t.bagParent(e) : 0) + " count=" + (e.complex() ? t.bagCount(e) : 0)) + " bag " + (meglerBag(id) == null ? "null" : meglerBag(id).n)); } StringBuilder b = new StringBuilder("Theme{"); for (int[] a : mApplied) { Bag g = meglerBag(a[0]); b.append("0x").append(Integer.toHexString(a[0])).append('(').append(g == null ? "missing" : g.n + " attrs").append(") "); } return b.append(mAttrs.n).append(" attrs}").toString(); }
         /** What the styles in it differ by (Configuration.NATIVE_CONFIG_*). */
         private int mFlags;
         public int getChangingConfigurations() { return android.content.pm.ActivityInfo.activityInfoConfigNativeToJava(mFlags); }
@@ -1343,9 +1445,10 @@ public class Resources {
         public int meglerKey() { return mKey; }
         /** The attribute's value in this theme, attributes followed, and references when resolveRefs. */
         public boolean resolveAttribute(int attr, TypedValue out, boolean resolveRefs) {
-            TypedValue v = mAttrs.get(attr);
+            final Attrs own = mAttrs;
+            TypedValue v = own.get(attr);
             int flags = v != null ? v.changingConfigurations : 0;
-            for (int depth = 0; v != null && v.type == TypedValue.TYPE_ATTRIBUTE && depth < 20; depth++) { v = mAttrs.get(v.data); if (v != null) flags |= v.changingConfigurations; }
+            for (int depth = 0; v != null && v.type == TypedValue.TYPE_ATTRIBUTE && depth < 20; depth++) { v = own.get(v.data); if (v != null) flags |= v.changingConfigurations; }
             if (v == null || v.type == TypedValue.TYPE_ATTRIBUTE) return false;    /* (a chain with no end: unresolved, as Android has it) */
             out.setTo(v);
             out.resourceId = 0;
@@ -1387,10 +1490,13 @@ public class Resources {
             if (defStyle == null && defStyleRes != 0) defStyle = meglerBag(defStyleRes);
             // the XML's attributes by resource id
             int[] xmlIdx = null;
-            if (set != null) {
-                int n = set.getAttributeCount();
-                xmlIdx = new int[attrs.length];
-                java.util.Arrays.fill(xmlIdx, -1);
+            final int n = set != null ? set.getAttributeCount() : 0;
+            if (n > 0) {
+                // (The parser's own array, one for all that is asked of it; attributes asked for in rising order, as aapt writes
+                // a styleable, are looked for by halving: a view asks for a hundred, of which its tag has five.)
+                xmlIdx = xp != null ? xp.meglerPlaces(attrs.length) : new int[attrs.length];
+                java.util.Arrays.fill(xmlIdx, 0, attrs.length, -1);
+                final boolean rising = n > 2 && rising(attrs);
                 for (int i = 0; i < n; i++) {
                     int rid = set.getAttributeNameResource(i);
                     if (rid == 0) {
@@ -1398,10 +1504,12 @@ public class Resources {
                         if (xp == null) { String nm = set.getAttributeName(i); int id = nm == null ? 0 : sFramework.identifier("android", "attr", nm); if (id != 0) rid = id; }
                         if (rid == 0) continue;
                     }
+                    if (rising) { final int k = java.util.Arrays.binarySearch(attrs, rid); if (k >= 0) xmlIdx[k] = i; continue; }
                     for (int k = 0; k < attrs.length; k++) if (attrs[k] == rid) { xmlIdx[k] = i; break; }
                 }
             }
-            TypedValue v = new TypedValue();
+            TypedValue v = new TypedValue(), r = null;
+            final Attrs own = mAttrs;
             for (int k = 0; k < attrs.length; k++) {
                 int attr = attrs[k];
                 boolean found = false;
@@ -1422,14 +1530,14 @@ public class Resources {
                 if (!found && xmlStyle != null) { int i = xmlStyle.indexOf(attr); if (i >= 0) { fromBag(xmlStyle, i, v); flags = xmlStyle.flags; found = true; } }
                 if (!found && defStyle != null) { int i = defStyle.indexOf(attr); if (i >= 0) { fromBag(defStyle, i, v); flags = defStyle.flags; found = true; } }
                 boolean fromTheme = false;
-                if (!found && useTheme) { TypedValue tv = mAttrs.get(attr); if (tv != null) { v.setTo(tv); flags = tv.changingConfigurations; found = true; fromTheme = true; } }
+                if (!found && useTheme) { TypedValue tv = own.get(attr); if (tv != null) { v.setTo(tv); flags = tv.changingConfigurations; found = true; fromTheme = true; } }
                 if (!found) continue;
                 // ?attr: from this theme, through attributes that name others up to twenty deep, as Theme::GetAttribute.
                 if (v.type == TypedValue.TYPE_ATTRIBUTE) {
                     int named = v.data, at = named;
                     TypedValue tv = null;
                     for (int depth = 0; useTheme && depth <= 20; depth++) {
-                        tv = mAttrs.get(at);
+                        tv = own.get(at);
                         if (tv == null || tv.type != TypedValue.TYPE_ATTRIBUTE) break;
                         at = tv.data;
                         tv = null;
@@ -1459,7 +1567,7 @@ public class Resources {
                 // @ref: to a simple value; references to files or bags stay references (with their file path when it is a file)
                 if (v.type == TypedValue.TYPE_REFERENCE && v.data != 0) {
                     int ref = v.data;
-                    TypedValue r = new TypedValue();
+                    if (r == null) r = new TypedValue();
                     if (meglerValue(ref, r, true)) {
                         flags |= android.content.pm.ActivityInfo.activityInfoConfigJavaToNative(r.changingConfigurations);
                         if (r.type == TypedValue.TYPE_NULL) { v.resourceId = ref; }
@@ -1477,6 +1585,8 @@ public class Resources {
             if (xp != null) a.mXml = xp;
             return a;
         }
+        /** Each greater than the one before it. */
+        private boolean rising(int[] a) { for (int i = 1; i < a.length; i++) if (a[i] <= a[i - 1]) return false; return true; }
         private void fromBag(Bag b, int i, TypedValue v) { v.type = b.types[i]; v.data = b.data[i]; v.string = b.strings[i]; v.density = b.dens[i]; v.resourceId = 0; v.sourceResourceId = b.of[i]; }
         // ---- generated by tools/compat/fillmembers.py (Theme): the platform's members this class does not write (signatures only)
         public void encode(android.view.ViewHierarchyEncoder p0) {}

@@ -3772,6 +3772,139 @@ back:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
 
+/* ------------------------------------------------ an alpha of one asked for by the swizzle */
+
+/*
+ * GL_TEXTURE_SWIZZLE_A = GL_ONE, which Unity sets on each of its textures without alpha. ANGLE makes a second texture for a swizzle, drawn from the first level by level; where the texture has no alpha
+ * the swizzle asks for what is sampled anyway, and none is made now (angle/0017-no-copy-for-an-alpha-of-one.patch): the copy of a cube map's chain hung the HP Elite x3's Adreno 530 (Granny). What is
+ * read is the same with and without: of a 2D texture and of a cube map of RGB8 with two levels, both levels, and the alpha of one; of a texture of one channel and of two, whose swizzle is a real one
+ * or asks for the alpha alone; of RGBA8 with an alpha of a half, which is one as asked; and of a DXT1 one whose block has the transparent colour, which has an alpha of one too.
+ */
+static void gl3_alpha_of_one(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void (*fn_compressed)(u32, i32, u32, i32, i32, i32, i32, const void *);
+    static const int es3[] = { 0x3098, 3, 0x3038 };
+    static const char *const vs = "#version 300 es\nin vec2 p; void main() { gl_Position = vec4(p, 0.0, 1.0); }";
+    static const char *const fs2d = "#version 300 es\nprecision highp float; uniform sampler2D t; uniform float lod; out vec4 o; void main() { o = textureLod(t, vec2(0.5), lod); }";
+    static const char *const fscube = "#version 300 es\nprecision highp float; uniform samplerCube t; uniform float lod; out vec4 o; void main() { o = textureLod(t, vec3(0.1, 0.2, -1.0), lod); }";
+    static const struct {
+        const char *what;
+        u32 internal, format;
+        int channels;
+        bool cube, turned;                 /* turned: red read as green, green as red */
+        u8 want[2][4];
+    } k[] = {
+        { "RGB8", 0x8051, 0x1907, 3, false, false, { { 200, 100, 50, 255 }, { 50, 200, 100, 255 } } },
+        { "a cube of RGB8", 0x8051, 0x1907, 3, true, false, { { 200, 100, 50, 255 }, { 50, 200, 100, 255 } } },
+        { "RGB8 turned", 0x8051, 0x1907, 3, false, true, { { 100, 200, 50, 255 }, { 200, 50, 100, 255 } } },
+        { "R8", 0x8229, 0x1903, 1, false, false, { { 200, 0, 0, 255 }, { 50, 0, 0, 255 } } },
+        { "RG8", 0x822B, 0x8227, 2, false, false, { { 200, 100, 0, 255 }, { 50, 200, 0, 255 } } },
+        { "RGBA8 of half an alpha", 0x8058, 0x1908, 4, false, false, { { 200, 100, 50, 255 }, { 50, 200, 100, 255 } } },
+    };
+    static const u8 k_level[2][4] = { { 200, 100, 50, 128 }, { 50, 200, 100, 128 } };
+    /* Both ends black and the first no larger than the second: three colours and the transparent one, which every pixel is. */
+    static const u8 k_dxt1[8] = { 0, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF };
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_compressed compressed = (fn_compressed)mg_egl_resolve("glCompressedTexImage2D");
+    sa_gl g;
+    void **slots = (void **)&g, *ctx = NULL;
+    u32 program[2] = { 0, 0 }, target = 0, fbo = 0, buffer = 0, texture;
+    u8 pixels[16 * 16 * 4], px[4];
+    size_t i;
+    int n, l, f, c, p;
+    bool all;
+    snprintf(r->scene, sizeof(r->scene), "an alpha of one asked for by the swizzle");
+    if (level_9_3) return;
+    all = create && make_current && destroy_context && compressed;
+    memset(&g, 0, sizeof(g));
+    for (i = 0; i < sizeof(k_sa_names) / sizeof(k_sa_names[0]); i++)
+        if (!(slots[i] = mg_egl_resolve(k_sa_names[i]))) all = false;
+    if (!all) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES 3's is missing");
+        return;
+    }
+    ctx = create(d, NULL, NULL, es3);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 3 made current on the app's display");
+    if (!ctx) goto back;
+    program[0] = sa_program(r, &g, vs, fs2d);
+    program[1] = sa_program(r, &g, vs, fscube);
+    gl1_check(r, program[0] && program[1], "a program did not link");
+    if (!program[0] || !program[1]) goto done;
+    g.GenTextures(1, &target);
+    g.BindTexture(0x0DE1, target);
+    g.TexImage2D(0x0DE1, 0, 0x8058, 4, 4, 0, 0x1908, 0x1401, NULL);
+    g.GenFramebuffers(1, &fbo);
+    g.BindFramebuffer(0x8D40, fbo);
+    g.FramebufferTexture2D(0x8D40, 0x8CE0, 0x0DE1, target, 0);
+    g.Viewport(0, 0, 4, 4);
+    g.GenBuffers(1, &buffer);
+    g.ActiveTexture(0x84C0);
+    for (n = 0; n <= (int)(sizeof(k) / sizeof(k[0])); n++) {
+        const bool dxt = n == (int)(sizeof(k) / sizeof(k[0]));
+        const u32 bound = !dxt && k[n].cube ? 0x8513 : 0x0DE1;
+        const u32 with = program[!dxt && k[n].cube ? 1 : 0];
+        g.GenTextures(1, &texture);
+        g.BindTexture(bound, texture);
+        if (dxt) {
+            compressed(0x0DE1, 0, 0x83F0, 4, 4, 0, 8, k_dxt1);
+            if (g.GetError()) {
+                gl1_say(r, "  no DXT1 here: not asked");
+                g.DeleteTextures(1, &texture);
+                continue;
+            }
+        } else {
+            for (l = 0; l < 2; l++) {
+                const int side = 16 >> l;
+                /* (Rows of whole fours: 16 and 8 pixels are, of any number of channels.) */
+                for (p = 0; p < side * side; p++)
+                    for (c = 0; c < k[n].channels; c++) pixels[p * k[n].channels + c] = k_level[l][c];
+                for (f = 0; f < (k[n].cube ? 6 : 1); f++)
+                    g.TexImage2D(k[n].cube ? 0x8515 + (u32)f : 0x0DE1, l, (i32)k[n].internal, side, side, 0, k[n].format, 0x1401, pixels);
+            }
+        }
+        g.TexParameteri(bound, 0x813D, dxt ? 0 : 1);
+        g.TexParameteri(bound, 0x2801, dxt ? 0x2600 : 0x2700);
+        g.TexParameteri(bound, 0x2800, 0x2600);
+        g.TexParameteri(bound, 0x8E45, 1);
+        if (!dxt && k[n].turned) {
+            g.TexParameteri(bound, 0x8E42, 0x1904);
+            g.TexParameteri(bound, 0x8E43, 0x1903);
+        }
+        g.UseProgram(with);
+        g.Uniform1i(g.GetUniformLocation(with, "t"), 0);
+        for (l = 0; l < (dxt ? 1 : 2); l++) {
+            static const u8 black[4] = { 0, 0, 0, 255 };
+            const u8 *want = dxt ? black : k[n].want[l];
+            bool right = true;
+            memset(px, 0, sizeof(px));
+            g.Uniform1f(g.GetUniformLocation(with, "lod"), (float)l);
+            sa_quad(&g, buffer, -1.0f, 1.0f);
+            g.ReadPixels(2, 2, 1, 1, 0x1908, 0x1401, px);
+            for (c = 0; c < 4; c++)
+                if (px[c] + 2 < want[c] || px[c] > want[c] + 2) right = false;
+            gl1_say(r, "  %s, level %d: %d %d %d %d", dxt ? "DXT1 of the transparent colour" : k[n].what, l, px[0], px[1], px[2], px[3]);
+            gl1_check(r, right, "a texture whose swizzle asks for an alpha of one read wrong");
+        }
+        g.DeleteTextures(1, &texture);
+    }
+    gl1_check(r, g.GetError() == 0, "an error of OpenGL ES's");
+done:
+    if (buffer) g.DeleteBuffers(1, &buffer);
+    if (fbo) g.DeleteFramebuffers(1, &fbo);
+    if (target) g.DeleteTextures(1, &target);
+    if (program[0]) g.DeleteProgram(program[0]);
+    if (program[1]) g.DeleteProgram(program[1]);
+back:
+    make_current(d, NULL, NULL, NULL);
+    if (ctx) destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
 /* ------------------------------------------------ meshes of buffers of their own, one format */
 
 /*
@@ -5442,6 +5575,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl3_program_binary(&r, d, ctx, pb, level_9_3);
     gl3_cube_given(&r, d, ctx, pb, level_9_3);
     gl3_cube_levels(&r, d, ctx, pb, level_9_3);
+    gl3_alpha_of_one(&r, d, ctx, pb, level_9_3);
     gl3_mesh_buffers(&r, d, ctx, pb, level_9_3);
     gl3_uniform_ring(&r, d, ctx, pb, level_9_3);
     gl3_shared_textures(&r, d, ctx, pb, level_9_3);

@@ -8,5 +8,8 @@
   "ota.install.ios": "Установить",
   "ota.summary.none.ios": "На GitHub пока нет Megler для iOS",
   "ota.notGithubs.ios": "файл не тот, что на GitHub (другой размер или SHA-256)",
-  "settings.updates.footer.ios": "Новые версии Megler берутся из его выпусков на GitHub (Computershik73/megler-w10m): этот Megler берёт Megler_<версия>_iOS.deb, сверяет его с SHA-256, который даёт GitHub, и устанавливает поверх себя."
+  "settings.updates.footer.ios": "Новые версии Megler берутся из его выпусков на GitHub (Computershik73/megler-w10m): этот Megler берёт Megler_<версия>_iOS.deb, сверяет его с SHA-256, который даёт GitHub, и устанавливает поверх себя.",
+  "aot.title.ios": "Подготовка {app}",
+  "aot.text.ios": "Megler компилирует код приложения под это устройство, как Android при установке. Это нужно один раз: потом приложение работает намного быстрее.",
+  "aot.skip.ios": "Открыть сейчас"
 }

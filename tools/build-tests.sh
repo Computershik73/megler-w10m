@@ -258,6 +258,9 @@
 # the ~ alone: MEGLER_WSL_BUILD='~/megler-build-two'): two checkouts
 # building at once must not share one.
 #
+# MEGLER_TESTS_DEFS names further definitions for the builds under WSL:
+# -DMG_RESERVE_GRANULE=4096 has the app's mappings take whole pages of the
+# addresses rather than 64 KB, as on iOS (core/src/host/mg_host.h).
 # MEGLER_INTEGRITY_TOOLS=1 builds and tests what tools/build-appx.sh builds
 # with it (docs/DROIDGUARD-PROGRESS.md): the core with the integrity tools'
 # define, the framework with them, and the data app's steps integrity-profile
@@ -460,6 +463,7 @@ case "${MEGLER_INTEGRITY_TOOLS:-}" in
      echo "(MEGLER_INTEGRITY_TOOLS=1: the core, the tests and the framework with the integrity tools)" ;;
   *) echo "MEGLER_INTEGRITY_TOOLS is 1 or nothing, not \"$MEGLER_INTEGRITY_TOOLS\"" >&2; exit 2 ;;
 esac
+[ -n "${MEGLER_TESTS_DEFS:-}" ] && INTEGRITY_GCC="$INTEGRITY_GCC $MEGLER_TESTS_DEFS"
 AGAIN="the tests again, the Dalvik runtime on Android's libcore (build/android9/root)"
 mapfile -t SRCS < <(cd "$ROOT" && find core/src core/tests -maxdepth 3 -name '*.c' ! -path 'core/tests/guest/*' | sort)
 mapfile -t ZSRCS < <(cd "$ROOT" && find core/third_party/zlib -maxdepth 1 -name '*.c' ! -name 'gz*.c' | sort)
@@ -616,6 +620,15 @@ if [ "$MODE" = arm ]; then
           java_run phoenix phoenix - 0 480x800@160 "$run"
         done
       fi
+      # Google's messages that the shell took in for an app (`push`, mg_java_tests.c: run_push): started for them, and opened.
+      if [ -f "$ROOT/build/guest/java/push.apk" ]; then
+        job push "java" "an app's messages of Google's"
+        for run in waiting opened; do
+          note "the Java test app push (build/guest/java/push.apk), through megler_run: $run"
+          step "rm -rf $WB/java-data-push"
+          java_run push push - 0 480x800@160 "$run"
+        done
+      fi
       # The ways through an app's pages, their results and what is called on them (`stack`, mg_java_tests.c: run_stack).
       if [ -f "$ROOT/build/guest/java/stack.apk" ]; then
         job stack "java" "the ways through an app's pages"
@@ -628,7 +641,7 @@ if [ "$MODE" = arm ]; then
       if [ -f "$ROOT/build/guest/java/kept.apk" ]; then
         job kept "java" "an app the system ends out of sight"
         step "rm -rf $WB/java-data-kept"
-        for run in leaves comes closed asked result fails over seen clears kills killed quits breaks broken notes noted; do
+        for run in leaves comes closed asked result fails over seen goes clears kills killed quits breaks broken notes noted; do
           note "the Java test app kept (build/guest/java/kept.apk), through megler_run: run $run, the app brought back on the page it was on"
           java_run kept kept - 0 480x800@160 "$run"
         done

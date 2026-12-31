@@ -270,6 +270,8 @@ BOOL MGCoreInit(void)
     config.memory_limit = memory_limit;
     config.memory_usage = memory_usage;
     MGCALL1(megler_set_gl_provider, MGEGLResolve);
+    /* (An app run in Megler itself: on Megler's own VM, artvm/mg_artvm.c, art_where_it_is.) */
+    if (!MGSeparateApk()) setenv("MEGLER_RUNTIME", "dvm", 1);
     g_ready = (BOOL)(MGCALL1(megler_init, &config) & 1);
     {
         /* The device's time zone (tzdata's names: iOS's are the same); the language and region and the look as Settings has

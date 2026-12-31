@@ -129,10 +129,10 @@ python3 tools/ios-check-imports.py "$APP/$MALLOC_LIB" "$TC/nm"
 "$LDID" -S "$APP/$MALLOC_LIB"
 "$LDID" -S"$ROOT/tools/ios.entitlements" "$APP/Megler"
 # The setuid helper that puts the apps Megler makes of APKs in /Applications (app/ios-helper/megler-helper.c).
-"$CC" $LD_FLAGS $ARMV7 -O1 -Wall -o "$APP/megler-helper" app/ios-helper/megler-helper.c 2>&1 | sed 's/ld: warning/\nld: warning/g' \
+"$CC" $LD_FLAGS $ARMV7 -O1 -Wall -framework CoreFoundation -o "$APP/megler-helper" app/ios-helper/megler-helper.c 2>&1 | sed 's/ld: warning/\nld: warning/g' \
   | grep -v -e 'built for newer iOS version' -e 'built for iOS Simulator' -e 'building for iOS 6.0.0 is deprecated' -e '^ld: warning: *$' -e '^\s*$' || true
 [ -f "$APP/megler-helper" ] || { echo "the helper did not link"; exit 1; }
-"$LDID" -S "$APP/megler-helper"
+"$LDID" -S"$ROOT/tools/ios-helper.entitlements" "$APP/megler-helper"
 
 sed -e "s/@BUILD@/$BUILD/" -e "s/@VERSION@/$VERSION/" app/ios/Info.plist > "$APP/Info.plist"
 # (A development build says so: its updates are asked for only by Check Now.)

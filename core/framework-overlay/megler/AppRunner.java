@@ -390,6 +390,7 @@ public final class AppRunner {
         // process of the first of them, which it starts in place of its launcher activity.
         Restarts.Again again = Restarts.take();
         String request = again != null ? null : Native.requestedActivity();
+        Push.begins(request);
         noteSignIn(request);
         // Or brought back, the system having ended it out of the user's sight: the process of the page it was on (megler.KeptTask).
         // (Not for a start in the background, which shows no page: the task waits for the user's.)
@@ -575,7 +576,16 @@ public final class AppRunner {
     }
     /** The main thread's, for Megler's own. */
     static Handler handler() { return sHandler; }
-    public static Application application() { return sApp; }
+    /**
+     * The process's Application: once it is attached, what the package's LoadedApk holds, from which Android gives it to every activity (makeApplication) and answers
+     * getApplicationContext. A packer's own, which the manifest names, puts the app's there when it has made it -- 360's com.stub.StubApp from native code --: IT Home's first
+     * page was given the packer's, and ended as it took it for its own (ClassCastException).
+     */
+    public static Application application() {
+        final Application a = android.app.ActivityThread.meglerPackageApplication();
+        if (a != null && a != sApp && !sMakingApplication) processApplication(a);
+        return sApp;
+    }
     /* The Application's onCreate returned: what another app's call into this process waits for (awaitCreated). */
     private static final Object sCreatedLock = new Object();
     private static boolean sCreated;
@@ -907,7 +917,7 @@ public final class AppRunner {
         Context base = gms ? MicroG.activityBase() : screen ? ContextImpl.forActivity() : ContextImpl.forActivity(info);
         // (Started from another process of the app's, its intent's objects are made again by this one's classes too.)
         if (!gms && !screen) intent = Processes.forLoader(intent, a.getClass().getClassLoader());
-        a.meglerAttach(base, gms ? MicroG.activityApplication() : sApp, intent, info, caller, request);
+        a.meglerAttach(base, gms ? MicroG.activityApplication() : application(), intent, info, caller, request);
         return a;
     }
 
@@ -1073,10 +1083,12 @@ public final class AppRunner {
         // (Asked after every change of the stack: one that comes while nobody sees the app is one of what is kept of it.)
         if (sPausedByHost) KeptTask.again();
         int want = -1;
+        long began = 0;
         for (int i = sStack.size() - 1; i >= 0; i--) {
             Activity a = sStack.get(i);
             if (a.isFinishing()) continue;
             int o = a.getRequestedOrientation();
+            began = a.meglerHeldSince();
             if (o == 3) continue;
             if (a instanceof KeptTask.Page) {
                 want = o;
@@ -1090,6 +1102,7 @@ public final class AppRunner {
         want = PhoneSettings.orientationFor(want);
         if (want == sOrientation) return;
         sOrientation = want;
+        if (began != 0) android.hardware.display.DisplayManager.meglerTurnFor(began);
         Native.setOrientation(want);
     }
     /**
@@ -1108,7 +1121,7 @@ public final class AppRunner {
         android.util.Log.d("Megler", "child " + cls + " of " + parent.getClass().getName());
         Activity a = android.app.ActivityThread.meglerInstrumentation().newActivity(Splits.loaderOf(info), cls, intent);
         a.meglerSetParent(parent);
-        a.meglerAttach(ContextImpl.forActivity(info), sApp, intent, info, null, -1);
+        a.meglerAttach(ContextImpl.forActivity(info), application(), intent, info, null, -1);
         return a;
     }
     /** The component an activity was started as: its class, or the alias it was reached through. */
@@ -1126,7 +1139,7 @@ public final class AppRunner {
         if (request != null && request.startsWith(BACKGROUND)) request = request.substring(BACKGROUND.length());
         // (not an activity, but an app's requests for its feature modules or its licence checks, in the Play Store:
         // megler.PlaySplits, megler.PlayLicensing)
-        if (PlaySplits.requested(request) || PlayLicensing.requested(request)) return;
+        if (PlaySplits.requested(request) || PlayLicensing.requested(request) || Push.requested(request)) return;
         // (a channel another app's process made to this one: megler.Ipc; a notification of an earlier run of the app)
         if (Ipc.requested(request) || Notifications.requested(request)) return;
         Intent i = requested(request);
@@ -1164,7 +1177,8 @@ public final class AppRunner {
     public static boolean startedInBackground() { return sBackground; }
 
     private static boolean relayed(String request) {
-        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER) || request.startsWith(Ipc.MARKER) || request.startsWith(Notifications.MARKER);
+        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER) || request.startsWith(Ipc.MARKER) || request.startsWith(Notifications.MARKER)
+            || request.startsWith(Push.MARKER);
     }
     private static Manifest.Component askedFor(String request) {
         int at = request.indexOf('~');
@@ -1763,7 +1777,13 @@ public final class AppRunner {
     private static final long EXIT_GRACE_MS = 1000;
     private static void exitWhenLast() {
         if (!sStack.isEmpty()) return;
-        Runnable exit = () -> { if (sStack.isEmpty()) { endPending(); KeptTask.drop(); Native.exit(); } };
+        Runnable exit = () -> {
+            if (!sStack.isEmpty()) return;
+            endPending();
+            KeptTask.drop();
+            if (KeptTask.gone()) Native.restartAsked("its first page");
+            Native.exit();
+        };
         if (SystemClock.uptimeMillis() - sBackAt < 500) sHandler.post(exit);
         else sHandler.postDelayed(exit, EXIT_GRACE_MS);
     }
@@ -2259,7 +2279,7 @@ public final class AppRunner {
         ArrayList<ComponentCallbacks2> to = new ArrayList<>();
         for (Activity a : sStack) if (!(a instanceof KeptTask.Page)) to.add(a);
         to.addAll(Services.running());
-        if (sApp != null) to.add(sApp);
+        if (application() != null) to.add(application());
         to.addAll(Processes.applications());
         return to;
     }
@@ -2289,7 +2309,18 @@ public final class AppRunner {
         try {
             dalvik.system.VMRuntime.getRuntime().requestConcurrentGC();
         } catch (Throwable e) {
-            Runtime.getRuntime().gc();   // (Megler's own runtime has none such)
+            // (Megler's own runtime has none such. Not here then: Runtime.gc returns when the collection has ended, and Reddit's
+            // main thread stood in it for 1 to 5 s each time on an iPad 2, once a minute while the addresses stayed short.)
+            Thread collection = new Thread("low memory") {
+                @Override public void run() { Runtime.getRuntime().gc(); }
+            };
+            collection.setDaemon(true);
+            try {
+                collection.start();
+            } catch (OutOfMemoryError none) {
+                // (No room for a thread's stack: the runtime collects by itself as it needs to. It ended Reddit here.)
+                android.util.Log.w("Megler", "no thread for the collection: " + none.getMessage());
+            }
         }
     }
     /*

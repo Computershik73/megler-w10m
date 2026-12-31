@@ -43,7 +43,9 @@ void MGPlatformAppsTick(void (^reload)(void))
             NSString *part = [t[1] stringByAppendingString:@".part"];
             NSError *error = nil;
             [fm removeItemAtPath:part error:NULL];
-            if ([fm copyItemAtPath:t[0] toPath:part error:&error] && [fm moveItemAtPath:part toPath:t[1] error:&error]) {
+            /* (The same file by a second name where that can be: a copy took 45 MB more of an iPhone 4 that had 108 left.) */
+            BOOL there = [fm linkItemAtPath:t[0] toPath:part error:NULL] || [fm copyItemAtPath:t[0] toPath:part error:&error];
+            if (there && [fm moveItemAtPath:part toPath:t[1] error:&error]) {
                 [fm createDirectoryAtPath:offered_dir withIntermediateDirectories:YES attributes:nil error:NULL];
                 [[NSData data] writeToFile:t[2] atomically:YES];
                 MGLog(@"platform apps: %@ put in the library as %@", [t[0] lastPathComponent], [t[1] lastPathComponent]);

@@ -318,12 +318,15 @@ public final class MeglerSharedPreferences implements SharedPreferences {
         saidChars = 0;
     }
     public synchronized Map<String, ?> getAll() { refresh(); return new HashMap<>(map); }
-    public synchronized String getString(String k, String d) { refresh(); Object v = map.get(k); return v instanceof String ? (String) v : d; }
-    @SuppressWarnings("unchecked") public synchronized Set<String> getStringSet(String k, Set<String> d) { refresh(); Object v = map.get(k); return v instanceof Set ? (Set<String>) v : d; }
-    public synchronized int getInt(String k, int d) { refresh(); Object v = map.get(k); return v instanceof Integer ? (Integer) v : d; }
-    public synchronized long getLong(String k, long d) { refresh(); Object v = map.get(k); return v instanceof Long ? (Long) v : v instanceof Integer ? (Integer) v : d; }
-    public synchronized float getFloat(String k, float d) { refresh(); Object v = map.get(k); return v instanceof Float ? (Float) v : d; }
-    public synchronized boolean getBoolean(String k, boolean d) { refresh(); Object v = map.get(k); return v instanceof Boolean ? (Boolean) v : d; }
+    /* A value of another type than is asked for is a ClassCastException, as Android's casts have it (and its documentation), and apps count on it: Chrome tries its address bar's
+       place as the yes or no it once was, and takes the exception for the number it is now. Told the default instead, it wrote the number anew each time, heard of the change, and so on
+       until the stack ran out (site report 418). */
+    public synchronized String getString(String k, String d) { refresh(); String v = (String) map.get(k); return v != null ? v : d; }
+    @SuppressWarnings("unchecked") public synchronized Set<String> getStringSet(String k, Set<String> d) { refresh(); Set<String> v = (Set<String>) map.get(k); return v != null ? v : d; }
+    public synchronized int getInt(String k, int d) { refresh(); Integer v = (Integer) map.get(k); return v != null ? v : d; }
+    public synchronized long getLong(String k, long d) { refresh(); Long v = (Long) map.get(k); return v != null ? v : d; }
+    public synchronized float getFloat(String k, float d) { refresh(); Float v = (Float) map.get(k); return v != null ? v : d; }
+    public synchronized boolean getBoolean(String k, boolean d) { refresh(); Boolean v = (Boolean) map.get(k); return v != null ? v : d; }
     public synchronized boolean contains(String k) { refresh(); return map.containsKey(k); }
     public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) { if (l != null && !listeners.contains(l)) listeners.add(l); }
     public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener l) { listeners.remove(l); }

@@ -287,6 +287,26 @@ MG_HOSTAPI bool mg_section_code_views(void);
 #else
 #define MG_VIEW_GRANULE MG_PAGE
 #endif
+/*
+ * What an app's mapping takes of the addresses is a multiple of (bionic/mg_libc_mem.c, g_mmap_common): Windows gives them by
+ * 64 KB. iOS by a page, and there it is a page, as a process has some 750 MB to use in all: ART maps every large object by
+ * itself, a Java array of 64 KB takes 68 with its header, and 128 KB of addresses went for each -- 9 MB for Reddit's after four
+ * minutes of scrolling on the iPad 2, with 6 MB left free. Elsewhere 64 KB as before.
+ */
+#ifndef MG_RESERVE_GRANULE
+#if defined(__APPLE__)
+#define MG_RESERVE_GRANULE MG_PAGE
+#else
+#define MG_RESERVE_GRANULE 65536u
+#endif
+#endif
+/* Whether a private view of a file keeps the bytes the file had as it was mapped, whatever is written to it later: Darwin's does.
+   Elsewhere a page of it that nobody wrote is the file's as it is. */
+#if defined(__APPLE__)
+#define MG_COW_VIEWS_KEEP 1
+#else
+#define MG_COW_VIEWS_KEEP 0
+#endif
 MG_HOSTAPI void mg_section_unmap(void *base, size_t size);
 MG_HOSTAPI void mg_section_close(mg_section *s);
 /*
@@ -1188,7 +1208,7 @@ MG_HOSTAPI bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length);
  * channel's signals: a process waits on a byte the other holds, and the other lets it go to wake it. Each handle's locks are
  * its own and bind every other handle, of this process too (Windows' handles; Linux's open file descriptions, F_OFD_*), so a
  * thread that waits on its own needs a handle of its own; and they go when the handle is closed or its process ends, however
- * it ends: what tells each side of the other's end. NULL with *err set where the host has no such locks (Darwin, QNX; a
+ * it ends: what tells each side of the other's end. NULL with *err set where the host has no such locks (QNX; a
  * Linux before 3.15) or cannot open the file.
  */
 typedef struct mg_xfile mg_xfile;
@@ -1865,7 +1885,8 @@ MG_HOSTAPI bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns);
  * (copy-on-write), each view of shared memory (mg_shared_alloc, sections, the views of files) the same pages; the handles
  * the host was asked to hand down (mg_file_set_inherit, mg_section_set_inherit) are the copy's too, by the same values.
  * The core's own locks are the caller's to hold across it. Returns 1 in the parent, the copy's handle in *child and its
- * host id in *host_id; 0 in the copy; -1 when the host refuses (`why` says what it said).
+ * host id in *host_id; 0 in the copy; -1 when the host refuses (`why` says what it said); -2 when it did not come to it
+ * this time and may the next: once the caller has let the other threads go on, which stand while it holds those locks.
  */
 MG_HOSTAPI int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size);
 /* Said by a copy once it runs as a process of its own: one killed before it said so hung in its fork, and the log says where. */

@@ -34,6 +34,10 @@
 //
 // A page that fails as it is made from its state would end the app before the user sees it. Then the app is started again, from its
 // first page (failed; run/mg_run.c for a fault of its native code): it is never worse off than it was without this.
+//
+// And so where its pages finish by themselves as they come back, the user not having touched anything (gone): one that had what it shows
+// in the process' memory alone finds nothing and goes. Facebook's sign-in does (its FbCdsBottomSheetFragment, 0.1.0.1058): it was the only
+// page of the task, and Facebook, opened, was gone again after eight seconds, "status 0".
 package megler;
 
 import android.app.Activity;
@@ -154,6 +158,7 @@ public final class KeptTask {
         if (!Native.keepsTasks()) return;
         sComes = false;
         sBackAt = 0;
+        sCameAt = 0;
         Native.comesBack(false);
         write(BY_SYSTEM);
     }
@@ -401,6 +406,7 @@ public final class KeptTask {
     /** The app is brought back from here on, its pages in the stack; and it is done, the page it was on made (a turn of the main loop later, what that one posted having run). */
     static void begins() {
         sComes = true;
+        sCameAt = android.os.SystemClock.uptimeMillis();
         Native.comesBack(true);
     }
     static void done() {
@@ -413,6 +419,17 @@ public final class KeptTask {
     }
     /* So long after it was brought back the app is taken for one that stands. */
     private static final long SURE_MS = 10_000;
+    /* When it was brought back last, not out of sight since; 0: it was not. */
+    private static long sCameAt;
+    private static final long GONE_MS = 60_000;
+    /** The app ends, no page of it being left: whether those that came back went by themselves, no touch and no key since, in front, within a minute. Main thread. */
+    static boolean gone() {
+        final long at = sCameAt;
+        sCameAt = 0;
+        if (at == 0 || AppRunner.pausedByHost() || PhoneSettings.lastInput() >= at || android.os.SystemClock.uptimeMillis() - at > GONE_MS) return false;
+        Log.w(TAG, "the pages the app came back on have finished by themselves, and nothing is left of it: it is started again, from its first page");
+        return true;
+    }
     /** Whether an exception that ends the app now is one of a page made from its state: while the app is brought back, or within ten seconds of it, and before it was out of sight again. */
     static boolean failed() {
         if (!sComes && sBackAt == 0) return false;

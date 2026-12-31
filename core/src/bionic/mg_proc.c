@@ -494,14 +494,15 @@ static int slot_new(int ppid, int exit_signal)
 
 int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
 {
-    int exit_signal = (int)(flags & 0xff), slot, pid = 0, held, r;
+    enum { AGAIN = 12 };       /* tries of a copy that did not come to it, a fifth of a second between them */
+    int exit_signal = (int)(flags & 0xff), slot, pid, held, r, again = 0;
     mg_hproc child = 0;
     u32 host_id = 0;
     char why[200] = "";
     proc *me, *c;
     mg_log_sink sink;
     void *sink_user;
-    bool traced_event;
+    bool traced_event, fails;
     u64 t0;
     /* The flag no-fork: no copy is made, ENOSYS as before forks were real (to compare). */
     if (mg_flag("no-fork")) {
@@ -523,6 +524,10 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
         mg_set_errno(GE_AGAIN);
         return -1;
     }
+repeat:
+    pid = 0;
+    /* (The flag fork-fails: the first two tries of each copy come to nothing, for the tests. Read before the locks are taken, its own among them.) */
+    fails = again < 2 && mg_flag("fork-fails");
     atfork_run(0);
     table_lock();
     me = &T->p[g_self];
@@ -556,7 +561,7 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
     /* (The table's own lock too, last: no other thread of this process holds it in the copy.) */
     table_lock();
     t0 = mg_time_monotonic_ns();
-    r = mg_host_fork(&child, &host_id, why, sizeof(why));
+    r = fails ? -2 : mg_host_fork(&child, &host_id, why, sizeof(why));
     t0 = mg_time_monotonic_ns() - t0;
     /* (The parent's to let go of, in the memory the two share: the child's release came later, and took it from whoever had it by then.) */
     if (r != 0) table_unlock();
@@ -611,11 +616,19 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
         table_lock();
         memset((void *)&T->p[slot], 0, sizeof(proc));
         table_unlock();
-        mg_warn("%s: no copy of the process: %s (EAGAIN)", how, why);
         atfork_run(1);
+        if (r == -2 && again < AGAIN) {
+            /* (All that stood for it goes on, and with it what was in its way.) */
+            again++;
+            why[0] = 0;
+            mg_sleep_ns(200000000ull);
+            goto repeat;
+        }
+        mg_warn("%s: no copy of the process: %s (EAGAIN)%s", how, why, again ? ", tried again and again" : "");
         mg_set_errno(GE_AGAIN);
         return -1;
     }
+    if (again) mg_info("%s: the copy came at the try %d: the host had refused it for something another thread was closing", how, again + 1);
     g_kids[slot] = child;
     T->p[slot].host_id = host_id;
     if (ptid && (flags & CL_PARENT_SETTID)) *(volatile i32 *)ptid = pid;

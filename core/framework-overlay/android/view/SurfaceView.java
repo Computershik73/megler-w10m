@@ -107,7 +107,10 @@ public class SurfaceView extends View {
         mGL = gl;
         // The hole itself changes on the view's thread, with the view invalidated there: set from EGL's thread, a frame
         // drawn in part between the two would draw a hole the dirty region did not have (or the other way round).
-        post(() -> { if (mGLHole != mGL) { mGLHole = mGL; invalidate(); } });
+        // Drawn for every surface made, not for the first alone: its place is said as the view is drawn (onDraw), and the core forgets it with the view's last
+        // surface. Kodi makes one, destroys it and makes another before it draws: the second had no place, and nothing of it was seen on a phone whose system
+        // puts the windows together.
+        post(() -> { if (mGLHole != mGL || gl) { mGLHole = mGL; invalidate(); } });
     }
     /** What onDraw draws by: mGL as the view's own thread last took it (meglerSetGL). */
     private boolean mGLHole;

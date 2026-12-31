@@ -79,6 +79,9 @@ bool mg_egl_get_native_fences(void *display, mg_egl_native_fences *fences);
  * "no such function".
  */
 void mg_egl_set_provider(void *(*resolve)(const char *name));
+/* The layer's OpenGL ES is the phone's own EGL (BlackBerry 10's), not ANGLE: its contexts are each the driver's own, so
+   threads with contexts of one display need no turns (the flag gl-turns has them too). */
+void mg_egl_set_native(bool on);
 /*
  * For the tests: a display made as the app's is made (mg_egl.c, make_display: its attempts, WARP's on a graphics processor
  * below 9_3 among them), apart from the app's own and anew at each call; which attempt made it, in `how`. False when none.

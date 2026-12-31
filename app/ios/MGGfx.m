@@ -1290,8 +1290,13 @@ static CGImageSourceRef source_of(const void *data, size_t size)
     return src;
 }
 
+/*
+ * (These run on the app's threads, which have no autorelease pool of their own: what ImageIO leaves to one stays to the
+ * thread's end.)
+ */
 static bool g_image_size(void *user, const void *data, size_t size, int *width, int *height)
 {
+    @autoreleasepool {
     CGImageSourceRef src = source_of(data, size);
     CFDictionaryRef props;
     bool ok = false;
@@ -1308,17 +1313,40 @@ static bool g_image_size(void *user, const void *data, size_t size, int *width, 
     }
     CFRelease(src);
     return ok;
+    }
 }
 
+/*
+ * One at a time: ImageIO unpacks a picture whole before any of it is drawn, and an app asks for several at once from as many
+ * threads. One wanted at half its size or less is made small as it is unpacked (a JPEG's blocks), not after.
+ */
 static bool g_image_decode(void *user, const void *data, size_t size, void *pixels, int width, int height, int stride)
 {
+    static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;
+    int full_w = 0, full_h = 0;
+    if (!g_image_size(user, data, size, &full_w, &full_h)) full_w = full_h = 0;
+    @autoreleasepool {
     CGImageSourceRef src = source_of(data, size);
-    CGImageRef img;
+    CGImageRef img = NULL;
     CGContextRef cg;
     if (!src) return false;
-    img = CGImageSourceGetCount(src) ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
+    pthread_mutex_lock(&one);
+    if (CGImageSourceGetCount(src)) {
+        if (full_w >= 2 * width && full_h >= 2 * height)
+            img = CGImageSourceCreateThumbnailAtIndex(src, 0, (__bridge CFDictionaryRef)@{
+                (id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                (id)kCGImageSourceThumbnailMaxPixelSize: @(MAX(width, height)),
+                (id)kCGImageSourceShouldCache: @NO
+            });
+        if (!img) img = CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef)@{ (id)kCGImageSourceShouldCache: @NO });
+    }
     CFRelease(src);
-    if (!img) return false;
+    if ((double)full_w * full_h >= 2e6)
+        MGLog(@"gfx: a picture of %dx%d unpacked for %dx%d", full_w, full_h, width, height);
+    if (!img) {
+        pthread_mutex_unlock(&one);
+        return false;
+    }
     cg = CGBitmapContextCreate(pixels, (size_t)width, (size_t)height, 8, (size_t)stride, g_rgb, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
     if (cg) {
         CGContextSetBlendMode(cg, kCGBlendModeCopy);
@@ -1327,7 +1355,9 @@ static bool g_image_decode(void *user, const void *data, size_t size, void *pixe
         CGContextRelease(cg);
     }
     CGImageRelease(img);
+    pthread_mutex_unlock(&one);
     return cg != NULL;
+    }
 }
 
 static bool g_image_encode(void *user, const void *pixels, int width, int height, int stride, int format, int quality, megler_gfx_write write,

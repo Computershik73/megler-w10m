@@ -507,8 +507,15 @@ static int vw_lock(mg_nwindow *b, void *buffer, i32 *dirty)
     if (!kept) {
         if (w->pixels_size < need) {
             free(w->pixels);
-            w->pixels = (u8 *)mg_alloc(need);
-            w->pixels_size = need;
+            w->pixels = (u8 *)mg_try_alloc(need);
+            w->pixels_size = w->pixels ? need : 0;
+            /* (Refused, as Android refuses a buffer it has no memory for: Instagram's AV1 pictures of 1920x1080 ended the app where the addresses had run short, site report 421.) */
+            if (!w->pixels) {
+                w->bw = w->bh = 0;
+                mg_atomic_xchg(&w->locked, 0);
+                mg_warn("java: a window's picture of %dx%d for native code: no room for its %u bytes; ANativeWindow_lock answers ENOMEM", width, height, (unsigned)need);
+                return -12;
+            }
         }
         /* (A new YV12 buffer is black: luma 16, chroma 128; any other is zeros.) */
         if (format == FORMAT_YV12) {
@@ -1774,8 +1781,9 @@ static void ST_meglerTexImage(mg_jcall *c)
     need = (size_t)b.width * (size_t)b.height * 4;
     if (g->rgba_size < need) {
         free(g->rgba);
-        g->rgba = (u8 *)mg_alloc(need);
-        g->rgba_size = need;
+        g->rgba = (u8 *)mg_try_alloc(need);
+        g->rgba_size = g->rgba ? need : 0;
+        if (!g->rgba) return; /* (no room: the texture keeps the picture it has) */
     }
     for (y = 0; y < b.height; y++) {
         const u8 *src = (const u8 *)b.pixels + (size_t)y * (size_t)b.stride;

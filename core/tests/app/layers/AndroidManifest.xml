@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- How many frames a second a screen moves at that has eight layers in it (Canvas.saveLayer), as a chat of Telegram's has: without them, with them, and with a hole with round corners cut into
+     each. For a phone: a line of the log for each, and the app ends by itself. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.layers" android:versionCode="1" android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28" />
+    <application android:label="@string/app_name">
+        <activity android:name=".Main" android:label="@string/app_name" android:screenOrientation="portrait">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

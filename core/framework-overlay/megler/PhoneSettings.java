@@ -213,9 +213,12 @@ public final class PhoneSettings {
     private static boolean sWindowAwake;       /* what the shell was told last of the windows alone (false until said) */
     private static final Runnable AWAKE = () -> { sAwakePosted = false; awakeNow(); };
 
+    /** When the last one came (SystemClock.uptimeMillis; 0 before the first). */
+    static long lastInput() { return sInputAt; }
+    private static volatile long sInputAt;
     /** A touch or a key (AppRunner.deliver): the timeout starts again, and the screen is wanted on again if it was let go. */
     public static void input() {
-        sLastInput = android.os.SystemClock.uptimeMillis();
+        sInputAt = sLastInput = android.os.SystemClock.uptimeMillis();
         if (!sAwake) awakeNow();
     }
 

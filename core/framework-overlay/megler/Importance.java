@@ -34,6 +34,8 @@ public final class Importance {
     public static int mine() {
         final boolean background = AppRunner.startedInBackground();
         if (!background && !AppRunner.pausedByHost()) return FRONT;
+        // (Started for the messages Google sent it, megler.Push: nobody sees it, and it is what its services make it.)
+        if (background && Push.alone()) return Services.importance();
         // (Started for an app's licence check or its feature modules, megler.PlayLicensing and PlaySplits: that app is in front.)
         if (background && !Ipc.served()) return RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE;
         for (Ipc.Connection c : Ipc.connected(true)) if (of(c) == FRONT) return RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE;

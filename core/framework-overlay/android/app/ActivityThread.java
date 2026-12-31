@@ -243,6 +243,11 @@ public final class ActivityThread {
         AppBindData data = sCurrentActivityThread.mBoundApplication;
         return data != null ? data.info : null;
     }
+    /** Megler: the Application that LoadedApk holds now, which code changes by reflection and JNI (packers do); null before one is attached. */
+    public static Application meglerPackageApplication() {
+        LoadedApk info = meglerPackageInfo();
+        return info != null ? info.getApplication() : null;
+    }
     /** Megler: the package's LoadedApk in another of the app's processes (megler.Processes), one of its own as on Android: that
      *  process's class loader; `ai` another package's whose code runs there, null for the app's. Null before the app is bound. */
     public static LoadedApk meglerOfProcess(ClassLoader loader, android.content.pm.ApplicationInfo ai) {

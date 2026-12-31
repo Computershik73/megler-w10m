@@ -77,6 +77,7 @@
 #include "zlib.h"
 #include "../src/zip/mg_zip.h"
 #include "../src/aacenc/mg_aacenc.h"
+#include "../src/opus/mg_opus.h"
 #include "../src/xaac/mg_xaac.h"
 #include "../src/bionic/mg_keva_scan.h"
 #include "../src/host/mg_gl_lost.h"
@@ -158,6 +159,74 @@ static MG_HOSTCB void futex_waker(void *arg)
     mg_sleep_ns(20000000ull);
     mg_atomic_xchg(&g_futex_word, 1);
     mg_futex_wake(&g_futex_word, true);
+}
+
+/*
+ * Threads that wait on words of their own, and on one they share, counted as each wait ends: a wake is for who waits on that
+ * word, and one wake for one of them. (A host may let a wait end by itself now and then, so nothing here is held to none; iOS's
+ * woke everyone whose word was in the same of 64 parts, whichever was woken: Reddit's threads under ART woke each other for good.)
+ */
+#define FUTEX_WAITERS 6
+static volatile i32 g_futex_own[FUTEX_WAITERS], g_futex_shared, g_futex_ends[FUTEX_WAITERS], g_futex_shared_ends, g_futex_in, g_futex_over;
+static volatile i32 g_futex_others[1024];
+
+static MG_HOSTCB void futex_own_main(void *arg)
+{
+    const int i = (int)(mg_addr)arg;
+    mg_atomic_add(&g_futex_in, 1);
+    while (!g_futex_over) {
+        mg_futex_wait(&g_futex_own[i], 0, 0);
+        mg_atomic_add(&g_futex_ends[i], 1);
+        if (g_futex_own[i]) break;
+    }
+}
+
+static MG_HOSTCB void futex_shared_main(void *arg)
+{
+    (void)arg;
+    mg_atomic_add(&g_futex_in, 1);
+    while (!g_futex_over) {
+        mg_futex_wait(&g_futex_shared, 0, 0);
+        mg_atomic_add(&g_futex_shared_ends, 1);
+    }
+}
+
+static void test_futex_whom(void)
+{
+    mg_thread *own[FUTEX_WAITERS], *shared[FUTEX_WAITERS];
+    int i, k, ends = 0;
+    say("  a wake is for who waits on the word, and one wake for one of them");
+    g_futex_in = g_futex_over = g_futex_shared = g_futex_shared_ends = 0;
+    for (i = 0; i < FUTEX_WAITERS; i++) {
+        g_futex_own[i] = g_futex_ends[i] = 0;
+        own[i] = mg_thread_start(futex_own_main, (void *)(mg_addr)i, 0, "own word");
+        shared[i] = mg_thread_start(futex_shared_main, NULL, 0, "shared word");
+        CHECK(own[i] && shared[i]);
+        if (!own[i] || !shared[i]) return;
+    }
+    while (g_futex_in < 2 * FUTEX_WAITERS) mg_sleep_ns(1000000ull);
+    mg_sleep_ns(50000000ull);
+    for (k = 0; k < 20; k++)
+        for (i = 0; i < (int)MG_COUNT(g_futex_others); i++) mg_futex_wake(&g_futex_others[i], true);
+    mg_sleep_ns(20000000ull);
+    for (i = 0; i < FUTEX_WAITERS; i++) ends += g_futex_ends[i];
+    CHECK(ends + g_futex_shared_ends <= FUTEX_WAITERS);
+    ends = g_futex_shared_ends;
+    for (k = 0; k < 10; k++) {
+        mg_futex_wake(&g_futex_shared, false);
+        mg_sleep_ns(5000000ull);
+    }
+    ends = g_futex_shared_ends - ends;
+    CHECK(ends >= 5 && ends <= 10 + FUTEX_WAITERS);
+    g_futex_over = 1;
+    mg_atomic_xchg(&g_futex_shared, 1);
+    mg_futex_wake(&g_futex_shared, true);
+    for (i = 0; i < FUTEX_WAITERS; i++) {
+        mg_atomic_xchg(&g_futex_own[i], 1);
+        mg_futex_wake(&g_futex_own[i], false);
+        mg_thread_join(own[i]);
+        mg_thread_join(shared[i]);
+    }
 }
 
 typedef struct list_seen {
@@ -3832,6 +3901,7 @@ static void test_host(const char *scratch)
     if (t) mg_thread_join(t);
     CHECK(!mg_futex_wait(&g_futex_word, 1, 2000000ull));       /* nothing wakes it: the time runs out */
     CHECK(mg_futex_wait(&g_futex_word, 0, 2000000ull));        /* the value differs: returns at once */
+    test_futex_whom();
 
     sub = mg_sprintf("%s/host/a/b", scratch);
     CHECK(mg_path_mkdirs(sub));
@@ -6005,6 +6075,62 @@ static void test_mmap_commit(void)
 }
 
 /*
+ * A mapping takes no more addresses than its pages where the host gives them by the page (MG_RESERVE_GRANULE): what follows
+ * one of 68 KB is another of them, or free. And mappings right beside each other are each their own: one unmapped, or given
+ * no access, leaves its neighbours as they are.
+ */
+static void test_mmap_beside(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*munmap_fn)(void *, size_t);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, ANONYMOUS = 0x20, COUNT = 16, SIZE = 17 * MG_PAGE };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    u8 *p[COUNT];
+    int i, k, beside = 0, open = 0, wrong = 0;
+    say("mmap: a mapping's addresses are its pages' where the host gives them by the page");
+    CHECK(mmap_ && mprotect_ && munmap_);
+    if (!mmap_ || !mprotect_ || !munmap_) return;
+    for (i = 0; i < COUNT; i++) {
+        p[i] = (u8 *)mmap_(NULL, SIZE - 100, RW, PRIVATE | ANONYMOUS, -1, 0);
+        CHECK(p[i] && p[i] != (u8 *)(mg_addr)-1);
+        if (!p[i] || p[i] == (u8 *)(mg_addr)-1) {
+            while (i-- > 0) munmap_(p[i], SIZE);
+            return;
+        }
+        memset(p[i], i + 1, SIZE);
+    }
+    for (i = 0; i < COUNT; i++) {
+        u8 *const past = p[i] + SIZE;
+        for (k = 0; k < COUNT && p[k] != past; k++) {}
+        if (k < COUNT) beside++;
+        else if (mg_mem_reserve_at(past, MG_PAGE) == past) {
+            open++;
+            mg_mem_release(past, MG_PAGE);
+        }
+    }
+    say("  of %d mappings of 68 KB %d have another right after them, %d a free page (addresses given by %u KB)", (int)COUNT, beside, open,
+        (unsigned)(MG_RESERVE_GRANULE >> 10));
+    if (MG_RESERVE_GRANULE == MG_PAGE) CHECK(beside + open > 0);
+    else CHECK(beside + open == 0);
+    for (i = 0; i < COUNT; i += 4) {
+        CHECK(munmap_(p[i], SIZE) == 0);
+        CHECK(mprotect_(p[i + 2], SIZE, NONE) == 0);
+    }
+    for (i = 1; i < COUNT; i += 2)
+        for (k = 0; k < SIZE; k++) wrong += p[i][k] != (u8)(i + 1);
+    for (i = 2; i < COUNT; i += 4) {
+        CHECK(mprotect_(p[i], SIZE, RW) == 0);
+        for (k = 0; k < SIZE; k++) wrong += p[i][k] != (u8)(i + 1);
+    }
+    CHECK(wrong == 0);
+    for (i = 0; i < COUNT; i++)
+        if (i & 3) CHECK(munmap_(p[i], SIZE) == 0);
+}
+
+/*
  * A big reservation is made of pieces on the host (bionic/mg_libc_mem.c, "pieces"): what the app unmaps of it goes back to
  * the system a piece at a time, there for another reservation at once -- Chrome's linker reserves 192 MB for its
  * libchrome.so and unmaps what the library did not take -- while access, commit and decommit go over the pieces as over
@@ -6942,6 +7068,8 @@ static void test_mmap_cow_shared(const char *scratch)
     f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
     CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
     if (f) mg_file_close(f);
+    /* (Written a while ago, as an app's APK was: where a private view keeps its file's bytes, one of a file just written is not given again.) */
+    if (MG_COW_VIEWS_KEEP) CHECK(mg_path_set_times(path, MG_TIME_KEEP, (i64)mg_time_realtime_ns() - 60000000000ll, &err));
     /* (Opened by its path as the app's code opens its APK: a mapping knows its file by it.) */
     mg_fs_mount("/data/app/megler.cowshared.test-1", dir);
     if (open_) fd = open_("/data/app/megler.cowshared.test-1/base.apk", 0, 0);
@@ -7098,7 +7226,8 @@ static void test_mmap_other_file(const char *scratch)
                 again = fd >= 0 ? (u8 *)mmap_(NULL, LEN, READ, kind ? PRIVATE : SHARED, fd, 0) : NULL;
                 if (fd >= 0) close_(fd);
                 CHECK(MAPPED(again) && OF_FILE(again, FILES));
-                CHECK(again == at[FILES - 1]);
+                /* (Written a moment ago: where a private view keeps its file's bytes, one of its own.) */
+                if (!MG_COW_VIEWS_KEEP || !kind) CHECK(again == at[FILES - 1]);
             }
             say("  %s, %s: %d of %d have the file's own bytes, %d still have them after the others, %d of %d numbers are new%s", kinds[kind], how[way], right, FILES, kept, numbers,
                 FILES - 1, !way ? "" : again == at[FILES - 1] ? "; mapped again it is the one view" : "; mapped again it is ANOTHER view");
@@ -8201,7 +8330,7 @@ static void test_aot_plan(void)
     /* The plan: a thread for each core, eight at most, on a phone of 2.5 GB or more, four at most on one of less, two on a weak
        phone; the heap 64 MB to start and 512 at most, and a swap file, always. */
     mg_aot_plan_for(3277 * mb, 4, &p);
-    CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && !p.weak && p.together);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == MG_AOT_HEAP_MOST_MB && p.swap && !p.weak && p.together);
     mg_aot_plan_for(2929 * mb, 8, &p);
     CHECK(p.threads == 8 && p.heap_start_mb == 64 && !p.weak && p.together);
     mg_aot_plan_for(2929 * mb, 6, &p);
@@ -8213,7 +8342,7 @@ static void test_aot_plan(void)
     mg_aot_plan_for(1925 * mb, 4, &p);
     CHECK(p.threads == 4 && p.heap_start_mb == 64 && !p.weak);
     mg_aot_plan_for(927 * mb, 4, &p);
-    CHECK(p.threads == 2 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && p.weak);
+    CHECK(p.threads == 2 && p.heap_start_mb == 64 && p.heap_max_mb == MG_AOT_HEAP_MOST_MB && p.swap && p.weak);
     say("  927 MB, 4 cores: %u threads, its heap %u MB to start and %u at most, %s", (unsigned)p.threads, (unsigned)p.heap_start_mb,
         (unsigned)p.heap_max_mb, p.swap ? "a swap file" : "no swap file");
     mg_aot_plan_for(1536 * mb, 4, &p);
@@ -14524,7 +14653,8 @@ static void test_compat_profiles(void)
     static megler_codec_host host;
     char model[64];
     const char *from, *to, *why;
-    int i;
+    const mg_network paid = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false, 0 };
+    int i, swaps = 0, fields = 0;
     bool swapped = false;
     say("compatibility profiles: TikTok Lite's where the phone decodes no H.265 on its graphics processor, and nowhere else");
     host = *mg_codec_standin();
@@ -14532,6 +14662,8 @@ static void test_compat_profiles(void)
     mg_java_media_set_host(&host);
     g_compat_hevc_gpu = false;
     CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 0 && mg_mcodec_gpu_decodes(MEGLER_CODEC_H264) == 1);
+    /* Over a network that is paid for by the amount: its videos as they come. */
+    mg_network_set(&paid);
     mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
     model[0] = 0;
     mg_java_compat_props_each(compat_prop, model);
@@ -14540,7 +14672,18 @@ static void test_compat_profiles(void)
     CHECK(!strcmp(model, "Redmi Note 7S"));
     for (i = 0; mg_dvm_string_swap_at(i, &from, &to, &why); i++)
         if (!strcmp(from, "x-tt-lite-enable-h265")) swapped = !strcmp(to, "x-tt-lite-enable-h26x") && strstr(why, "TikTok Lite") != NULL;
+        else if (!strcmp(from, "force_first_video_soft_decode") || !strcmp(from, "cold_start_force_soft_decode_num"))
+            /* (A name of the same length that no setting has.) */
+            swaps += strcmp(from, to) != 0 && strlen(from) == strlen(to) && strstr(why, "TikTok Lite") != NULL;
+        else if (!strcmp(from, "play_addr_bytevc1") || !strcmp(from, "bit_rate")) fields++;
     CHECK(swapped);
+    CHECK(swaps == 2 && fields == 0);
+    /* Over one that is not: not told of the files of H.265 either. */
+    mg_network_set(NULL);
+    mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
+    for (i = 0; mg_dvm_string_swap_at(i, &from, &to, &why); i++)
+        if (!strcmp(from, "play_addr_bytevc1") || !strcmp(from, "bit_rate")) fields += strcmp(from, to) != 0 && strlen(from) == strlen(to) && strstr(why, "TikTok Lite") != NULL;
+    CHECK(fields == 2);
     /* Another app, a phone that decodes H.265 there, one whose shell cannot say: nothing. */
     mg_java_compat_decide("com.zhiliaoapp.musically", false, 21);
     CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
@@ -16383,6 +16526,241 @@ static void test_xaac_room(void)
     mg_xaac_close(b);
 }
 
+/*
+ * Opus (opus/mg_opus.h), as WhatsApp's voice notes are: 180 ms of a 440 Hz tone, one channel, 16000 Hz, three packets of 60 ms, made by libopus'
+ * encoder for speech. What is left out at the beginning and after a seek, the head in each of its forms, its gain, packets that are broken, memory
+ * that is refused, more than two channels, and the codec behind MediaCodec.
+ */
+static const u8 k_opus_voice[] = {
+    0x58, 0xE0, 0xE7, 0x03, 0xD1, 0x03, 0xBC, 0x5B, 0x10, 0x00, 0x00, 0x2A, 0xB9, 0x21, 0xAD, 0xDC, 0x3E, 0xDD, 0x27, 0xD9, 0xF7, 0x76, 0x33, 0xB5, 0x48, 0x2E,
+    0xB8, 0x9D, 0x7A, 0x58, 0x73, 0x67, 0x0C, 0x89, 0x22, 0x37, 0x5A, 0x49, 0xF9, 0xD0, 0x24, 0x7A, 0x92, 0x3E, 0xCF, 0x48, 0x8A, 0xF4, 0x2F, 0x62, 0x25, 0xC8,
+    0x89, 0x2B, 0xF8, 0x9E, 0x60, 0xF5, 0xDB, 0xE6, 0x2B, 0x32, 0x2E, 0x3C, 0x5C, 0x3D, 0x00, 0x46, 0xC2, 0xE5, 0xC5, 0xCF, 0xC8, 0xFA, 0xA1, 0x51, 0xD5, 0x50,
+    0xAE, 0x8A, 0x84, 0xEA, 0xC9, 0x8E, 0x65, 0xF5, 0x05, 0xA7, 0xDE, 0x69, 0x29, 0x73, 0x1A, 0x75, 0xAE, 0x81, 0xD8, 0x57, 0x56, 0x39, 0xAF, 0x81, 0x32, 0x5C,
+    0x26, 0x7E, 0x9B, 0x75, 0xE2, 0x33, 0x97, 0xF1, 0xAF, 0x28, 0x24, 0xC3, 0x5A, 0x82, 0xD8, 0xFB, 0x5A, 0xAB, 0xC0, 0x52, 0xC1, 0x04, 0x74, 0xDE, 0x60, 0xEF,
+    0x88, 0x1A, 0xFD, 0xFC, 0x68, 0x7C, 0x5B, 0x9B, 0xAF, 0x6A, 0xBA, 0x70, 0x4E, 0xA4, 0x85, 0xE8, 0x7B, 0xBB, 0x02, 0x3C, 0x2A, 0x49, 0xAC, 0x9D, 0xA9, 0x58,
+    0xE8, 0xA2, 0xD3, 0x04, 0xB0, 0x78, 0x21, 0xAF, 0x76, 0xFC, 0x8E, 0x72, 0xB2, 0x50, 0xC2, 0x58, 0xEF, 0x21, 0xD2, 0x52, 0x71, 0xE9, 0x53, 0x56, 0x2E, 0x48,
+    0x95, 0x43, 0x56, 0xE2, 0x4B, 0xD6, 0xAB, 0xA0, 0xB8, 0x0D, 0x4F, 0x20, 0x24, 0x93, 0x2E, 0x9C, 0x3E, 0xC3, 0x34, 0xCD, 0x23, 0xA4, 0x3C, 0x11, 0xE7, 0x0E,
+    0xDA, 0xCE, 0x8E, 0xA9, 0xA0, 0x48, 0x0B, 0x3D, 0xE3, 0xD4, 0xE2, 0xE7, 0xCF, 0x7A, 0xED, 0xA7, 0xB4, 0x47, 0x3E, 0x1C, 0x4F, 0x21, 0x40, 0x98, 0x18, 0x71,
+    0xD3, 0xEE, 0x5C, 0xD1, 0x8E, 0x7E, 0x77, 0x46, 0x53, 0xC2, 0xC1, 0xB9, 0x35, 0x65, 0x68, 0x30, 0x5B, 0x9F, 0xBC, 0x1B, 0xDE, 0xFD, 0x95, 0x5E, 0x94, 0x0E,
+    0xD9, 0xBA, 0xB8, 0xBA, 0x8B, 0xA7, 0x32, 0x67, 0x56, 0xAE, 0x9D, 0x6B, 0x2A, 0x21, 0x0A, 0x3C, 0x26, 0x96, 0xDD, 0x4D, 0x71, 0xC2, 0xBD, 0x58, 0xE8, 0xA2,
+    0xD3, 0x04, 0xB3, 0xAC, 0x91, 0x86, 0xDD, 0x10, 0xAE, 0x5F, 0x2F, 0xEE, 0xFA, 0xE0, 0xB5, 0xB5, 0xC6, 0xB1, 0xD6, 0xFB, 0x6B, 0x92, 0x70, 0x8F, 0x0E, 0xCF,
+    0x42, 0xD8, 0x21, 0xA6, 0xF1, 0x3B, 0x8F, 0xF2, 0xB2, 0x27, 0xD3, 0xD5, 0x5E, 0xCD, 0x18, 0x17, 0x20, 0x0A, 0x55, 0xF3, 0x75, 0xDC, 0x8E, 0x37, 0x31, 0x15,
+    0x70, 0xC0, 0xDA, 0x08, 0x8F, 0xA2, 0xC2, 0xD4, 0x0D, 0x57, 0xC8, 0x8D, 0xB1, 0x65, 0x5B, 0xC2, 0x2D, 0x22, 0x69, 0x16, 0xE9, 0x7F, 0x2D, 0x63, 0x53, 0x7A,
+    0x20, 0xFB, 0x4E, 0xC4, 0x0E, 0x90, 0xD1, 0xDB, 0x6C, 0x12, 0xFC, 0xF2, 0x0F, 0xEE, 0xB3, 0x1A, 0x9E, 0x4F, 0xB5, 0xE6, 0xF9, 0xAA, 0x03, 0x9A, 0x6B, 0x39,
+    0x65, 0x9D, 0x98, 0x77, 0x19, 0x09, 0xBE, 0x55, 0x05, 0xCB, 0x7D, 0x68, 0xEE, 0xDD, 0x2C, 0x9B, 0x40, 0xD6, 0xDF, 0x82, 0xC0, 0x99, 0xAE, 0x3E, 0x6B, 0x65,
+    0xB0, 0xB3, 0x40,
+};
+static const int k_opus_sizes[3] = { 155, 128, 136 };
+
+/* How loud 440 Hz and 880 Hz are in 100 ms of it from `s` on. */
+static void opus_levels(const i16 *s, i32 channels, double out[2])
+{
+    int k, i;
+    for (k = 0; k < 2; k++) {
+        double re = 0, im = 0;
+        for (i = 0; i < 4800; i++) {
+            const double at = 2.0 * 3.14159265358979323846 * 440.0 * (k + 1) * i / MG_OPUS_RATE;
+            re += s[(size_t)i * (size_t)channels] * cos(at);
+            im += s[(size_t)i * (size_t)channels] * sin(at);
+        }
+        out[k] = sqrt(re * re + im * im) / 2400.0;
+    }
+}
+
+/* The three packets from the time `from` on; how many frames each gave in `gave`. All of them, into `pcm` (of 3 x 2880 frames of 8 channels). */
+static i32 opus_all(mg_opus *o, i64 from, i16 *pcm, i32 gave[3])
+{
+    const u8 *p = k_opus_voice;
+    i32 all = 0;
+    int i;
+    for (i = 0; i < 3; p += k_opus_sizes[i++]) {
+        bool good = false;
+        const i16 *s = mg_opus_decode(o, p, (size_t)k_opus_sizes[i], from + i * 60000, &gave[i], &good);
+        CHECK(good && (s != NULL) == (gave[i] > 0));
+        if (s) memcpy(pcm + (size_t)all * (size_t)mg_opus_channels(o), s, (size_t)gave[i] * (size_t)mg_opus_channels(o) * sizeof(i16));
+        all += gave[i];
+    }
+    return all;
+}
+
+static void test_opus(void)
+{
+    static const u8 head[19] = { 'O', 'p', 'u', 's', 'H', 'e', 'a', 'd', 1, 1, 0x38, 0x01, 0x80, 0x3E, 0, 0, 0, 0, 0 };
+    static const u8 delay[8] = { 0xA0, 0x2E, 0x63 }, preroll[8] = { 0x00, 0xB4, 0xC4, 0x04 }; /* 6500000 and 80000000 ns: 312 and 3840 frames */
+    const u8 *csd[3] = { head, delay, preroll }, *none[3] = { NULL, NULL, NULL };
+    const size_t sizes[3] = { sizeof(head), sizeof(delay), sizeof(preroll) }, nothing[3] = { 0, 0, 0 };
+    i16 *pcm = (i16 *)mg_alloc((size_t)3 * 2880 * 8 * sizeof(i16));
+    double level[2], soft[2];
+    megler_codec_host host;
+    mg_opus *o;
+    mg_mcodec *c;
+    i32 gave[3], frames = 0;
+    bool good = true;
+    int i, k, broken = 0, refused = 0;
+    u32 seed = 1;
+    say("Opus by %s", mg_opus_version());
+    o = mg_opus_open(csd, sizes, 0);
+    CHECK(o != NULL);
+    if (!o) return;
+    CHECK_INT(mg_opus_channels(o), 1);
+    CHECK_INT(opus_all(o, 0, pcm, gave), 3 * 2880 - 312);
+    CHECK(gave[0] == 2880 - 312 && gave[1] == 2880 && gave[2] == 2880);
+    opus_levels(pcm + 2880, 1, level);
+    say("  440 Hz %.0f loud, 880 Hz %.0f", level[0], level[1]);
+    CHECK(level[0] > 12000 && level[0] < 18000 && level[1] < level[0] / 100);
+    /* A seek to a place: 80 ms are left out, the first packet wholly. One to the beginning: what is left out there. */
+    mg_opus_flush(o);
+    CHECK_INT(opus_all(o, 1000000, pcm, gave), 3 * 2880 - 3840);
+    CHECK(gave[0] == 0 && gave[1] == 2 * 2880 - 3840 && gave[2] == 2880);
+    mg_opus_flush(o);
+    CHECK_INT(opus_all(o, 0, pcm, gave), 3 * 2880 - 312);
+    /* (An app that seeks before it has begun, wherever its times begin.) */
+    mg_opus_close(o);
+    o = mg_opus_open(csd, sizes, 0);
+    mg_opus_flush(o);
+    CHECK_INT(opus_all(o, 1000000000000ll, pcm, gave), 3 * 2880 - 312);
+    /* The head again in a buffer, as Android's MediaCodec sends it after a flush: nothing of it is decoded. */
+    CHECK(mg_opus_config(o, head, sizeof(head), true) && mg_opus_config(o, delay, sizeof(delay), true));
+
+    /* A packet that is none (code 3, no frames), as long as the one before it all the same; an empty one is nothing. */
+    {
+        static const u8 bad[2] = { 0x5B, 0x00 };
+        CHECK(mg_opus_decode(o, bad, sizeof(bad), 5000000, &frames, &good) != NULL && !good);
+        CHECK_INT(frames, 2880);
+        CHECK(mg_opus_decode(o, bad, 0, 5000000, &frames, &good) == NULL && good && frames == 0);
+    }
+    /* Packets cut short and changed: whatever comes, none longer than a packet can be, and nothing read past their end (each has a block of its size). */
+    for (i = 0; i < 3000; i++) {
+        const u8 *p = k_opus_voice;
+        size_t n;
+        u8 *mine;
+        seed = seed * 1103515245u + 12345u;
+        for (k = 0; k < (int)(seed >> 16) % 3; k++) p += k_opus_sizes[k];
+        n = (size_t)k_opus_sizes[k];
+        if (i & 1) n = 1 + (seed >> 8) % n;
+        mine = (u8 *)mg_alloc(n);
+        memcpy(mine, p, n);
+        for (k = 0; k < i % 5; k++) {
+            seed = seed * 1103515245u + 12345u;
+            mine[(seed >> 8) % (k ? n : 1)] = (u8)(seed >> 20);
+        }
+        (void)mg_opus_decode(o, mine, n, 1000 + i, &frames, &good);
+        if (!good) broken++;
+        CHECK(frames >= 0 && frames <= 5760);
+        free(mine);
+        if (i % 100 == 99) mg_opus_flush(o);
+    }
+    say("  3000 packets cut short and changed: %d of them libopus did not take", broken);
+    CHECK(broken > 0 && broken < 3000);
+    mg_opus_close(o);
+
+    /* The head in buffers, said to be that or not; all three in one, as Android's own encoder gives them; and none at all. */
+    for (k = 0; k < 2; k++) {
+        o = mg_opus_open(none, nothing, 2);
+        CHECK(o && mg_opus_config(o, head, sizeof(head), k != 0) && mg_opus_config(o, delay, sizeof(delay), k != 0) && mg_opus_config(o, preroll, sizeof(preroll), k != 0));
+        CHECK_INT(mg_opus_channels(o), 1);
+        CHECK(!mg_opus_config(o, k_opus_voice, (size_t)k_opus_sizes[0], false));
+        CHECK_INT(opus_all(o, 0, pcm, gave), 3 * 2880 - 312);
+        mg_opus_close(o);
+    }
+    {
+        u8 one[3 * 16 + 19 + 16];
+        const u8 *whole[3] = { one, NULL, NULL };
+        const size_t size[3] = { sizeof(one), 0, 0 };
+        memset(one, 0, sizeof(one));
+        memcpy(one, "AOPUSHDR", 8), one[8] = 19, memcpy(one + 16, head, 19);
+        memcpy(one + 35, "AOPUSDLY", 8), one[43] = 8, memcpy(one + 51, delay, 8);
+        memcpy(one + 59, "AOPUSPRL", 8), one[67] = 8, memcpy(one + 75, preroll, 8);
+        o = mg_opus_open(whole, size, 0);
+        CHECK(o != NULL);
+        CHECK_INT(o ? opus_all(o, 0, pcm, gave) : 0, 3 * 2880 - 312);
+        mg_opus_close(o);
+    }
+    o = mg_opus_open(none, nothing, 1);
+    CHECK_INT(o ? opus_all(o, 0, pcm, gave) : 0, 3 * 2880);
+    mg_opus_close(o);
+
+    /* The head's gain, here -6 dB (in 256ths of one). Two streams for three channels, the third of them silent: the first is this tone. */
+    {
+        u8 other[19 + 2 + 3];
+        const u8 *with[3] = { other, NULL, NULL };
+        size_t size[3] = { 19, 0, 0 };
+        memcpy(other, head, 19);
+        other[16] = 0x00, other[17] = 0xFA;
+        o = mg_opus_open(with, size, 0);
+        CHECK_INT(o ? opus_all(o, 0, pcm, gave) : 0, 3 * 2880 - 312);
+        opus_levels(pcm + 2880, 1, soft);
+        say("  6 dB softer by its head: %.0f", soft[0]);
+        CHECK(soft[0] > level[0] * 0.49 && soft[0] < level[0] * 0.52);
+        mg_opus_close(o);
+        other[16] = other[17] = 0;
+        other[9] = 3, other[18] = 1, other[19] = 1, other[20] = 0, other[21] = 0, other[22] = 0, other[23] = 255;
+        size[0] = sizeof(other);
+        o = mg_opus_open(with, size, 0);
+        CHECK_INT(mg_opus_channels(o), 3);
+        CHECK_INT(o ? opus_all(o, 0, pcm, gave) : 0, 3 * 2880 - 312);
+        opus_levels(pcm + 2880 * 3 + 1, 3, soft);
+        CHECK(soft[0] > level[0] * 0.99 && soft[0] < level[0] * 1.01);
+        opus_levels(pcm + 2880 * 3 + 2, 3, soft);
+        CHECK(soft[0] == 0);
+        mg_opus_close(o);
+        /* Heads that are none: more channels than there are streams' for, streams that are not there, no channel, nine, cut short. */
+        other[21] = 1;
+        CHECK(!mg_opus_open(with, size, 0));
+        other[21] = 0, other[20] = 2;
+        CHECK(!mg_opus_open(with, size, 0));
+        other[20] = 0, other[18] = 0;
+        CHECK(!mg_opus_open(with, size, 0));
+        other[9] = 0;
+        CHECK(!mg_opus_open(with, size, 0));
+        other[9] = 9, other[18] = 1;
+        CHECK(!mg_opus_open(with, size, 0));
+        other[9] = 3, size[0] = 22;
+        CHECK(!mg_opus_open(with, size, 0));
+        size[0] = 18;
+        CHECK(!mg_opus_open(with, size, 0));
+    }
+
+    /* Its memory refused, each of its allocations in turn. */
+    for (k = 1; k <= 4; k++) {
+        mg_opus_test_fail_alloc(k);
+        o = mg_opus_open(csd, sizes, 0);
+        mg_opus_test_fail_alloc(0);
+        if (!o) refused++;
+        mg_opus_close(o);
+    }
+    CHECK_INT(refused, 3);
+
+    /* Behind MediaCodec, where the shell has no decoder at all. */
+    memset(&host, 0, sizeof(host));
+    host.open = no_codec_open;
+    mg_java_media_set_host(&host);
+    CHECK(mg_mcodec_supported("audio/opus") && mg_mcodec_supported("audio/OPUS"));
+    c = mg_mcodec_create("audio/opus");
+    CHECK(c != NULL);
+    if (c) {
+        i64 info[3] = { 0, 0, 0 };
+        size_t bytes = 0;
+        u8 *p;
+        /* (The rate the format says is what the sound was made from: it comes out at 48000 Hz.) */
+        CHECK(mg_mcodec_configure(c, 0, 0, 16000, 1, csd, sizes));
+        mg_mcodec_decode(c, k_opus_voice, (size_t)k_opus_sizes[0], 7000, 0);
+        p = mg_mcodec_next_pcm(c, info, &bytes);
+        CHECK(p && bytes == (2880 - 312) * 2 && info[0] == 7000 && info[1] == 48000 && info[2] == 1);
+        free(p);
+        CHECK(mg_mcodec_next_pcm(c, info, &bytes) == NULL);
+        mg_mcodec_decode(c, NULL, 0, 67000, 4 /* the end */);
+        CHECK(mg_mcodec_next_pcm(c, info, &bytes) == NULL && !mg_mcodec_failed(c));
+        /* What waits at a flush is of before it. */
+        mg_mcodec_decode(c, k_opus_voice, (size_t)k_opus_sizes[0], 67000, 0);
+        mg_mcodec_flush(c);
+        CHECK(mg_mcodec_next_pcm(c, info, &bytes) == NULL);
+        mg_mcodec_destroy(c);
+    }
+    mg_java_media_set_host(NULL);
+    free(pcm);
+}
+
 static void test_input(void)
 {
     enum { TAPS = 60000 };
@@ -17965,6 +18343,23 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             r = FN(lib, int (*)(void), "t_fork_pipe")();
             say("  pipes made before the fork are the child's too, both ways, their end at the child's: %d", r);
             CHECK_INT(r, 0);
+            /* (The host did not come to a copy, twice: made at the third try, with the same handlers and pipes, the others let go on in between.) */
+            if (megler_data_dir() && *megler_data_dir()) {
+                char flags[600], flag[600];
+                const u64 from = mg_time_monotonic_ns();
+                snprintf(flags, sizeof(flags), "%s/flags", megler_data_dir());
+                snprintf(flag, sizeof(flag), "%s/flags/fork-fails", megler_data_dir());
+                mg_path_mkdirs(flags);
+                mg_file_write_all(flag, "", 0);
+                r = FN(lib, int (*)(void), "t_fork_pipe")();
+                mg_path_remove(flag, NULL);
+                say("  a copy that comes at the third try: %d, in %u ms", r, (unsigned)((mg_time_monotonic_ns() - from) / 1000000u));
+                CHECK_INT(r, 0);
+                CHECK(mg_time_monotonic_ns() - from >= 400000000ull);
+            }
+            r = FN(lib, int (*)(void), "t_fork_waits")();
+            say("  threads that wait on pipes and an eventfd as the process is copied are told afterwards: %d", r);
+            CHECK_INT(r, 0);
             r = FN(lib, int (*)(void), "t_fork_eventfd")();
             say("  an eventfd made before the fork is one counter for both, and polls wake for the other's writes: %d", r);
             CHECK_INT(r, 0);
@@ -18033,7 +18428,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
                 if (r != 1) say("  a system call written into memory of the app's, shape %d, prot %d, with written-svc: %d", shape, prot, r);
                 CHECK_INT(r, 1);
                 mg_patch_set_written_svc(MG_WRITTEN_SVC_DEFAULT);
-#if defined(__QNXNTO__)
+#if defined(__QNXNTO__) || defined(__APPLE__)
+                /* (Nor on iOS, which ends the process with SIGSYS for one.) */
                 /* (Not on QNX, the shapes left as written: a Linux system call so is one of QNX's kernel calls there, with Linux's
                    registers -- the Leap's ran on into the next page, unmapped, now one and now another. Under qemu it is Linux's own.) */
                 if (!plain[shape]) continue;
@@ -18049,7 +18445,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             }
     }
     CHECK_INT(FN(lib, int (*)(void), "t_anon_code_svc")(), 0);
-#if !defined(__QNXNTO__)
+#if !defined(__QNXNTO__) && !defined(__APPLE__)
     mg_patch_set_written_svc(MG_WRITTEN_SVC_NEVER);
     CHECK_INT(FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(0, 5), 0);
     CHECK_INT(FN(lib, int (*)(int, int), "t_anon_code_svc_shape")(5, 5), 0);
@@ -19025,7 +19421,8 @@ static void test_vfork_in_place(void)
     for (i = 0; i < MG_COUNT(fns); i++) {
         const int r = FN(lib, int (*)(void), fns[i])();
         if (r) say("  %s: step %d", fns[i], r);
-        CHECK_INT(r, 0);
+        /* (No copy of the process is made on iOS: those two are told EAGAIN, their second step.) */
+        CHECK_INT(r, TESTS_ON_IOS && (!strcmp(fns[i], "t_vfork_copy") || !strcmp(fns[i], "t_vfork_libc")) ? 2 : 0);
     }
     CHECK_INT(mg_vfork_children, 0);
 }
@@ -21653,6 +22050,33 @@ static void test_opensl_soloud(mg_lib *aa)
     CHECK(g_sl_gaps < BUFFERS / 2);
 }
 
+/*
+ * A recorder of OpenSL ES whose app takes the sound late (t_opensl_late_run): nothing of it is missing. The buffers are WhatsApp's (20 ms at 48 kHz), a call's at 16 kHz, and of a size no
+ * hundredth of a second is a part of; at once, 30 ms late (both buffers are full by then, now and then), and as late as 150. And one so late that the oldest has to go (mg_opensles.c, REC_WAITS_MS).
+ */
+static void test_opensl_late(mg_lib *aa)
+{
+    static const struct { int rate, frames, late_us, buffers, whole; } k[] = {
+        { 48000, 960, 0, 30, 1 }, { 48000, 960, 30000, 20, 1 }, { 16000, 320, 25000, 20, 1 }, { 16000, 511, 45000, 15, 1 }, { 48000, 1024, 150000, 2, 1 }, { 16000, 320, 700000, 2, 0 },
+    };
+    megler_run_config *run = (megler_run_config *)(uintptr_t)mg_run_config();
+    const megler_microphone_host was = run->microphone;
+    size_t i;
+    say("guest library: an OpenSL ES recorder whose app is late for the sound");
+    run->microphone.start = ramp_start;
+    run->microphone.stop = ramp_stop;
+    for (i = 0; i < MG_COUNT(k); i++) {
+        int r[3] = { 9, 9, 9 };
+        CHECK_INT(FN(aa, int (*)(int *, int, int, int, int), "t_opensl_late_run")(r, k[i].rate, k[i].frames, k[i].late_us, k[i].buffers), 1);
+        say("  %d Hz, buffers of %d frames, %d ms late: %d taken, %d breaks", k[i].rate, k[i].frames, k[i].late_us / 1000, r[1], r[2]);
+        CHECK_INT(r[0], 0);
+        CHECK_INT(r[1], k[i].buffers);
+        if (k[i].whole) CHECK_INT(r[2], 0);
+    }
+    CHECK(!g_ramp_on);
+    run->microphone = was;
+}
+
 static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
@@ -22025,6 +22449,7 @@ static void test_guest(const char *libdir, const char *scratch)
             test_aaudio_input(aa);
             test_opensl_oboe(aa);
             test_opensl_soloud(aa);
+            test_opensl_late(aa);
         }
     }
 #if !MG_ARCH_X86
@@ -23877,7 +24302,11 @@ static void test_guest_said(const char *libdir, const char *scratch, const char 
             return;
         }
         mg_thread_join(t);
-        CHECK_INT(calls_compare(out, k, count), 0);
+        n = calls_compare(out, k, count);
+        /* (iOS's threads run on ARMv7 with the smallest fractions taken for zero, FPSCR's flush-to-zero, which its processors are faster with: eight
+           answers of libm's for such numbers.) */
+        if (TESTS_ON_IOS) CHECK(n <= 8);
+        else CHECK_INT(n, 0);
     }
     free(path);
     free(dir);
@@ -24624,6 +25053,33 @@ int mg_tests_ipc_ask(const char *path)
     return 0;
 }
 
+/* What other apps ask of this one before it runs or between two turns of its main loop: every request out of sight is kept, once each, and of activities the latest. */
+static void test_requests(void)
+{
+    char name[200];
+    int i;
+    while (mg_java_request_take(name, sizeof(name))) { }
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "a");
+    megler_start_activity("app.First");
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "b");
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "c");
+    megler_start_activity("app.Second");
+    megler_start_activity(MEGLER_BACKGROUND_PREFIX "a");
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, "app.Second"));
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "b"));
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "c"));
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "a"));
+    CHECK(!mg_java_request_take(name, sizeof(name)));
+    /* (More than there is room for: the oldest go.) */
+    for (i = 0; i < 20; i++) {
+        snprintf(name, sizeof(name), MEGLER_BACKGROUND_PREFIX "%d", i);
+        megler_start_activity(name);
+    }
+    CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "4"));
+    for (i = 0; mg_java_request_take(name, sizeof(name)); i++) { }
+    CHECK_INT(i, 15);
+}
+
 static void test_ipc(const char *scratch)
 {
     char *path = mg_sprintf("%s/ipc-test.chan", scratch), *path2 = mg_sprintf("%s/ipc-other.chan", scratch);
@@ -25306,7 +25762,7 @@ static void test_text_from_file(const char *libdir, const char *scratch)
                 CHECK_INT((int)(((mg_addr)lib->base + lib->tlo) % MG_VIEW_GRANULE), 0);
                 CHECK(lib->tlo - lib->vmin < MG_VIEW_GRANULE && lib->thi > lib->tlo);
                 /* In a copy of the process its views are the parent's, the patched pages with them, and what is not filled yet is filled there. */
-                if (touched && !g_package_selftest) {
+                if (touched && !g_package_selftest && !TESTS_ON_IOS) {
                     mg_hproc child = 0;
                     u32 host_id = 0;
                     char why[200];
@@ -25721,6 +26177,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("zip", test_zip(scratch));
     GROUP("place_libs", test_place_libs(scratch));
     GROUP("sqlite", test_sqlite(scratch));
+    GROUP("requests", test_requests());
     GROUP("sqlite_ahead", test_sqlite_ahead(scratch));
     GROUP("ipc", test_ipc(scratch));
     GROUP("textures", test_textures());
@@ -25756,6 +26213,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("syscall_fds", test_syscall_fds(scratch));
     GROUP("syscall_more", test_syscall_more(scratch));
     GROUP("mmap_commit", test_mmap_commit());
+    GROUP("mmap_beside", test_mmap_beside());
     GROUP("mmap_pieces", test_mmap_pieces());
     GROUP("mmap_heap_pieces", test_mmap_heap_pieces());
     GROUP("mmap_census_names", test_mmap_census_names());
@@ -25849,6 +26307,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
     GROUP("xaac_flush_short_of_memory", test_xaac_flush_short_of_memory());
     GROUP("xaac_room", test_xaac_room());
+    GROUP("opus", test_opus());
     GROUP("page_try_again", test_page_try_again());
     if (group_begin("gfx")) {
         /* The stand-in for the shell's drawing under a Java app: it is what the Java driver's tests see pictures through. */

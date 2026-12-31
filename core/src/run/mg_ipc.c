@@ -87,6 +87,10 @@ static void unhold(mg_ipc *c)
 {
     int s;
     if (mg_atomic_add(&c->users, -1) != 0 || mg_atomic_xchg(&c->let_go, 1)) return;
+#ifdef __APPLE__
+    /* (The client's file loses its name first there: the last handle of a file with no name takes its bytes' files away.) */
+    if (!c->server && c->path) mg_path_remove(c->path, NULL);
+#endif
     for (s = 0; s < MG_IPC_SLOTS; s++) {
         mg_xfile_close(c->s[s].x);
         c->s[s].x = NULL;
@@ -99,7 +103,9 @@ static void unhold(mg_ipc *c)
     c->slot = NULL;
     mg_xfile_close(c->alive);
     c->alive = NULL;
+#ifndef __APPLE__
     if (!c->server && c->path) mg_path_remove(c->path, NULL);
+#endif
     free(c->path);
     c->path = NULL;
 }

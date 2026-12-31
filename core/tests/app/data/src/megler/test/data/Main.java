@@ -1036,6 +1036,39 @@ public class Main extends Activity {
             detail = rollbacks.getClass().getName() + " available=" + available + " committed=" + committed;
             return available.isEmpty() && committed.isEmpty();
         });
+        // A setting read as another type than it was written is a ClassCastException, by which Chrome tells its address bar's place, a number now, from the yes or no it once was: its listener
+        // reads the place at each change, which writes it anew only where it was that.
+        step("preferences-types", () -> {
+            final android.content.SharedPreferences p = getSharedPreferences("types", 0);
+            p.edit().clear().putInt("n", 7).putString("s", "x").putLong("l", 5).putBoolean("b", true).commit();
+            final StringBuilder said = new StringBuilder();
+            final Runnable[] asks = { () -> p.getBoolean("n", true), () -> p.getInt("s", 1), () -> p.getString("l", ""), () -> p.getLong("n", 1), () -> p.getFloat("b", 1), () -> p.getStringSet("s", null) };
+            for (Runnable r : asks) try { r.run(); said.append("told "); } catch (ClassCastException e) { said.append("refused "); }
+            final int[] calls = { 0 };
+            final Runnable[] place = new Runnable[1];
+            place[0] = () -> {
+                if (++calls[0] > 50) return;
+                try {
+                    if (p.getBoolean("place", true) && p.contains("place")) p.edit().putInt("place", 1).apply();
+                } catch (ClassCastException isNumber) {
+                    if (p.getInt("place", -1) == 1) p.edit().putInt("place", 3).apply();
+                }
+            };
+            final android.content.SharedPreferences.OnSharedPreferenceChangeListener l = (q, k) -> place[0].run();
+            p.registerOnSharedPreferenceChangeListener(l);
+            p.edit().putInt("place", 1).commit();
+            p.unregisterOnSharedPreferenceChangeListener(l);
+            detail = said + "missing " + p.getInt("none", 4) + ", the place " + p.getInt("place", -1) + " after " + calls[0] + " calls";
+            return "refused refused refused refused refused refused ".equals(said.toString()) && p.getInt("none", 4) == 4 && p.getInt("place", -1) == 3 && calls[0] <= 50;
+        });
+        // The system's updates (a system API, so by reflection): nothing is known of one, said in a bundle (Android's Settings end on none at "System").
+        step("system-update-service", () -> {
+            Object updates = getSystemService("system_update");
+            if (updates == null) { detail = "none"; return false; }
+            android.os.Bundle b = (android.os.Bundle) updates.getClass().getMethod("retrieveSystemUpdateInfo").invoke(updates);
+            detail = updates.getClass().getName() + " says " + b + (b != null ? " status " + b.getInt("status", -1) : "");
+            return b != null && b.getInt("status", -1) == 0;
+        });
         // Android 10's roles (RoleManager, by reflection: this app is built against Android 9's): the browser's is the one
         // there is, not held by this app, and asked for with Android's own intent -- Microsoft Edge asks for it as it starts,
         // and a null intent ended it (0.1.0.816); the SMS app's is not there.
@@ -3310,6 +3343,24 @@ public class Main extends Activity {
             detail = "target 30: " + had[0] + ", target " + was + ": " + had[1];
             return "[168]".equals(had[0]) && "[]".equals(had[1]);
         });
+        // The window's decor, asked by an app's own hand what it makes of insets, gives them back and dispatches none: Chrome's listener at the decor takes the bars' room for its page, hands the decor
+        // insets with nothing left, and does so again by itself later. Heard again with nothing in them, it took the room away.
+        step("insets-decor", () -> {
+            final android.view.View decor = getWindow().getDecorView();
+            final java.util.ArrayList<Integer> told = new java.util.ArrayList<>();
+            final android.view.WindowInsets none = new android.view.WindowInsets.Builder().setSystemWindowInsets(android.graphics.Insets.NONE).build();
+            final android.view.View.OnApplyWindowInsetsListener app = (v, i) -> { told.add(i.getSystemWindowInsetTop()); return v.onApplyWindowInsets(none); };
+            decor.setOnApplyWindowInsetsListener(app);
+            android.view.WindowInsets left;
+            try {
+                left = app.onApplyWindowInsets(decor, new android.view.WindowInsets.Builder().setSystemWindowInsets(android.graphics.Insets.of(0, 84, 0, 168)).build());
+            } finally {
+                decor.setOnApplyWindowInsetsListener(null);
+                decor.requestApplyInsets();
+            }
+            detail = "the listener was told " + told + " at the top, left " + left.getSystemWindowInsetTop() + "," + left.getSystemWindowInsetBottom();
+            return told.size() == 1 && told.get(0) == 84 && left.getSystemWindowInsetTop() == 0 && left.getSystemWindowInsetBottom() == 0;
+        });
         // A receiver registered with a Handler hears on that Handler's thread (GmsCore makes blocking calls in such a one).
         step("broadcast-handler", () -> {
             final android.os.HandlerThread thread = new android.os.HandlerThread("broadcast-handler");
@@ -3660,6 +3711,7 @@ public class Main extends Activity {
         visibilityAggregated();
         visibilityHeard();
         keyboardVisible();
+        opusSound();
         visibilityScrap();
         addViewParams();
         cleanupLayoutState();
@@ -3950,8 +4002,76 @@ public class Main extends Activity {
             boolean fits = ok.isShown() && ok.getHeight() > 0 && at[1] >= 0 && at[1] + ok.getHeight() <= screen && decor.getHeight() <= screen;
             Log.i("DataTest", "dialog-tall " + (fits ? "ok" : "FAILED") + " button=" + at[1] + "+" + ok.getHeight() + " screen=" + screen + " dialog=" + decor.getHeight());
             dialog.dismiss();
-            wrapDialog();
+            typedWithoutFlag();
         }, 500);
+    }
+
+    /**
+     * A window whose flag FLAG_ALT_FOCUSABLE_IM goes while it has the focus is typed to from then on, by the field that has its own focus, and the keyboard comes for that. As Telegram's page for the
+     * password after those of the number and the code, which have digits of the app's own and the flag: here the focus goes to another window and back with the flag on, and to the second field.
+     */
+    private void typedWithoutFlag() {
+        final android.view.inputmethod.InputMethodManager imm = (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        final android.widget.EditText[] f = { new android.widget.EditText(this), new android.widget.EditText(this) };
+        final android.app.Dialog d = new android.app.Dialog(this), over = new android.app.Dialog(this);
+        final StringBuilder s = new StringBuilder();
+        final int flag = android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
+        final android.widget.LinearLayout all = new android.widget.LinearLayout(this);
+        for (android.widget.EditText e : f) all.addView(e, 200, 80);
+        d.setContentView(all);
+        over.setContentView(new android.view.View(this));
+        final java.util.ArrayDeque<Runnable> turns = new java.util.ArrayDeque<>(Arrays.<Runnable>asList(
+            () -> { d.show(); f[0].requestFocus(); },
+            () -> { s.append(imm.isActive(f[0]) ? '+' : '-'); d.getWindow().addFlags(flag); },
+            over::show,
+            over::dismiss,
+            () -> f[1].requestFocus(),
+            () -> { s.append(imm.isActive(f[1]) ? '+' : '-').append(imm.showSoftInput(f[1], 0) ? '+' : '-'); d.getWindow().clearFlags(flag); },
+            () -> s.append(imm.isActive(f[1]) ? '+' : '-').append(imm.isActive(f[0]) ? '+' : '-').append(imm.showSoftInput(f[1], 0) ? '+' : '-').append(f[1].hasWindowFocus() ? '+' : '-'),
+            () -> { imm.hideSoftInputFromWindow(f[1].getWindowToken(), 0); d.dismiss(); }));
+        final android.os.Handler h = new android.os.Handler();
+        h.post(new Runnable() {
+            @Override public void run() {
+                turns.poll().run();
+                if (!turns.isEmpty()) { h.postDelayed(this, 150); return; }
+                Log.i("DataTest", "typed-without-flag " + ("+--+-++".contentEquals(s) ? "ok " : "FAILED ") + s);
+                surfaceAnew();
+            }
+        });
+    }
+
+    /**
+     * A SurfaceView is drawn again for each surface EGL makes on it, not for the first alone: it says where its frames go as it is drawn, and the place is forgotten with a surface that is destroyed.
+     * Kodi destroys its first at once and makes another, which had no place then: its frames were nowhere on the screen.
+     */
+    private void surfaceAnew() {
+        final int[] drawn = { 0 };
+        final android.app.Dialog d = new android.app.Dialog(this);
+        final android.view.SurfaceView view = new android.view.SurfaceView(this) {
+            @Override protected void onDraw(android.graphics.Canvas c) { super.onDraw(c); drawn[0]++; }
+        };
+        final StringBuilder s = new StringBuilder();
+        final Runnable made = () -> {
+            drawn[0] = 0;
+            try { android.view.SurfaceView.class.getMethod("meglerSetGL", boolean.class).invoke(view, true); } catch (ReflectiveOperationException e) { s.append(e); }
+        };
+        d.setContentView(view, new android.view.ViewGroup.LayoutParams(200, 200));
+        final java.util.ArrayDeque<Runnable> turns = new java.util.ArrayDeque<>(Arrays.<Runnable>asList(
+            d::show,
+            () -> { drawn[0] = 0; },
+            () -> { s.append(drawn[0] == 0 ? '+' : '-'); made.run(); },
+            () -> { s.append(drawn[0] > 0 ? '+' : '-'); made.run(); },
+            () -> { s.append(drawn[0] > 0 ? '+' : '-'); drawn[0] = 0; },
+            () -> { s.append(drawn[0] == 0 ? '+' : '-'); d.dismiss(); }));
+        final android.os.Handler h = new android.os.Handler();
+        h.post(new Runnable() {
+            @Override public void run() {
+                turns.poll().run();
+                if (!turns.isEmpty()) { h.postDelayed(this, 200); return; }
+                Log.i("DataTest", "surface-anew " + ("++++".contentEquals(s) ? "ok " : "FAILED ") + s);
+                wrapDialog();
+            }
+        });
     }
 
     /**
@@ -7414,7 +7534,7 @@ public class Main extends Activity {
 
     /**
      * The decoders an app can have: those the shell has, which under the test runner is its stand-in's H.264, AAC and MP3
-     * and not H.265 (core/tests/mg_codec_standin.c), and those of plain sound, the telephone's and FLAC, which are
+     * and not H.265 (core/tests/mg_codec_standin.c), and those of plain sound, the telephone's, FLAC, Opus, VP9 and VP8, which are
      * Megler's own. They are listed every way the list is asked for, one is found for a
      * film's format, one is made by its type, and asking for H.265 is the IOException Android throws when there is none.
      * Each is there by a name of before Android 10 too, an alias right behind it, and is made by that as well: ijkplayer takes no
@@ -7458,9 +7578,9 @@ public class Main extends Activity {
                 hevc = "IOException";
             }
             detail = "count=" + count + " " + names + "aliases " + aliases + "right behind " + behind + ", " + byAlias + "; avc=" + found + " create=" + made + " hevc=" + hevc;
-            return count == 22 && behind && "OMX.megler.avc.decoder is c2.megler.avc.decoder".equals(byAlias)
-                    && ("OMX.megler.avc.decoder OMX.google.vp9.decoder OMX.google.vp8.decoder OMX.megler.aac.decoder OMX.megler.mp3.decoder OMX.megler.raw.decoder "
-                    + "OMX.megler.g711.alaw.decoder OMX.megler.g711.mlaw.decoder OMX.megler.flac.decoder OMX.google.aac.encoder OMX.megler.avc.encoder ").equals(aliases.toString()) && ("c2.megler.avc.decoder c2.android.vp9.decoder c2.android.vp8.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.megler.raw.decoder "
+            return count == 24 && behind && "OMX.megler.avc.decoder is c2.megler.avc.decoder".equals(byAlias)
+                    && ("OMX.megler.avc.decoder OMX.google.vp9.decoder OMX.google.vp8.decoder OMX.megler.aac.decoder OMX.megler.mp3.decoder OMX.google.opus.decoder OMX.megler.raw.decoder "
+                    + "OMX.megler.g711.alaw.decoder OMX.megler.g711.mlaw.decoder OMX.megler.flac.decoder OMX.google.aac.encoder OMX.megler.avc.encoder ").equals(aliases.toString()) && ("c2.megler.avc.decoder c2.android.vp9.decoder c2.android.vp8.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.android.opus.decoder c2.megler.raw.decoder "
                     + "c2.megler.g711.alaw.decoder c2.megler.g711.mlaw.decoder c2.megler.flac.decoder c2.android.aac.encoder c2.megler.avc.encoder ").equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
                     && "made".equals(made) && "IOException".equals(hevc);
         });
@@ -11126,6 +11246,32 @@ public class Main extends Activity {
                     && before.format.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT) == 2 && out.rms() > 1000;
         });
         /*
+         * What of a TextureView has it drawn again, by the app's own invalidate(): not setOpaque() before it has a texture, nor where nothing changes, nor a transform. Telegram's view of a video
+         * message's camera sets it opaque in its constructor, and its invalidate() looks at what is made after that: a NullPointerException ended Telegram as a round video message was begun.
+         */
+        step("textureview-looks", () -> {
+            final int[] asked = new int[1];
+            final class Looks extends android.view.TextureView {
+                private int[] made;
+                Looks(android.content.Context c) {
+                    super(c);
+                    setOpaque(false);
+                    setTransform(new android.graphics.Matrix());
+                    made = asked;
+                }
+                @Override public void invalidate() { super.invalidate(); if (made == null) asked[0] = -100; else made[0]++; }
+            }
+            final Looks v = new Looks(this);
+            final int born = asked[0];
+            v.setOpaque(false);
+            v.setTransform(null);
+            v.setOpaque(true);
+            final boolean opaque = v.isOpaque();
+            v.setLayerPaint(null);
+            detail = "in the constructor " + born + ", after it " + asked[0] + ", opaque " + opaque;
+            return born == 0 && asked[0] == 0 && opaque;
+        });
+        /*
          * A TextureView whose listener keeps its texture when it is detached (onSurfaceTextureDestroyed answers false), as
          * TikTok Lite's TextureViewHolder does for the feed's players: the texture is the app's then, not the view's, and
          * the app gives it back with setSurfaceTexture as the view is detached; attached again, the view shows it and the
@@ -13789,6 +13935,36 @@ public class Main extends Activity {
             detail = "heard " + heard + " known " + known + " left " + own.size() + " of " + before;
             return known && "[+, -]".equals(heard.toString()) && own.size() == before && !own.contains(root);
         });
+        // A window's root as Kuaishou takes hold of it as it comes into a list of roots of its own: the store of events that wait filled to its most by Android's way, a processor of events of its own put in,
+        // and the parts an event goes through read, which are empty here. It ended at the first name that was not there.
+        step("root-events", () -> {
+            final Class<?> impl = Class.forName("android.view.ViewRootImpl"), event = Class.forName("android.view.ViewRootImpl$QueuedInputEvent"), receiver = Class.forName("android.view.InputEventReceiver");
+            final Object root = impl.getMethod("meglerOf", android.view.View.class).invoke(null, new android.view.View(this));
+            final java.util.function.Function<String, java.lang.reflect.Field> field = n -> {
+                try { final java.lang.reflect.Field f = impl.getDeclaredField(n); f.setAccessible(true); return f; } catch (NoSuchFieldException e) { throw new RuntimeException(e); }
+            };
+            final int most = (Integer) field.apply("MAX_QUEUED_INPUT_EVENT_POOL_SIZE").get(null);
+            final java.lang.reflect.Method recycle = impl.getDeclaredMethod("recycleQueuedInputEvent", event);
+            final java.lang.reflect.Method obtain = impl.getDeclaredMethod("obtainQueuedInputEvent", android.view.InputEvent.class, receiver, int.class);
+            final java.lang.reflect.Constructor<?> made = event.getDeclaredConstructor();
+            recycle.setAccessible(true);
+            obtain.setAccessible(true);
+            made.setAccessible(true);
+            int put = 0;
+            while (field.apply("mQueuedInputEventPoolSize").getInt(root) < most && put < 100) { recycle.invoke(root, made.newInstance()); put++; }
+            int there = 0;
+            final java.lang.reflect.Field next = event.getDeclaredField("mNext");
+            next.setAccessible(true);
+            for (Object q = field.apply("mQueuedInputEventPool").get(root); q != null; q = next.get(q)) there++;
+            final Object one = obtain.invoke(root, null, null, 0);
+            final int left = field.apply("mQueuedInputEventPoolSize").getInt(root);
+            final Object own = Class.forName("android.view.InputEventCompatProcessor").getConstructor(android.content.Context.class).newInstance(this);
+            field.apply("mInputCompatProcessor").set(root, own);
+            boolean empty = true;
+            for (String n : new String[] { "mInputEventReceiver", "mFirstInputStage", "mFirstPostImeInputStage", "mSyntheticInputStage", "mInputQueue" }) empty &= field.apply(n).get(root) == null;
+            detail = "put " + put + " of " + most + ", there " + there + ", one taken " + (one != null) + ", left " + left + ", the rest empty " + empty + ", focus changed " + field.apply("mWindowFocusChanged").getBoolean(root);
+            return most == 10 && put == most && there == most && one != null && left == most - 1 && empty && field.apply("mInputCompatProcessor").get(root) == own;
+        });
         // The root of a view's window by Android's hidden way, and what covers the window, as AndroidX's WindowInsetsCompat finds the keyboard by them before Android 11 (its loadReflectionField);
         // the keeper of the windows has the same root; a view in no window has none.
         step("view-root-impl", () -> {
@@ -14387,6 +14563,65 @@ public class Main extends Activity {
                 .append('/').append(((android.view.WindowInsets) w).getSystemWindowInsetBottom()).append(' ');
             detail = s + "the same " + up.inset(0, 0, 0, 300).equals(away.inset(0, 0, 0, 30));
             return detail.equals("+300/300 +0/0 +300/0 +0/0 +300/300 +0/30 +0/0 +300/0 +300/30 +270/0 -0/30 -0/0 -300/0 -300/30 -0/0 the same false");
+        });
+    }
+
+    /**
+     * Opus as an app has Android decode it (Telegram's voice notes): a file of two seconds of 440 Hz in one channel, its packets by MediaExtractor, through the decoder that MediaCodecList has for it. Of the
+     * sound: how long it is, less the codec's delay of 312 frames at its start; how often it crosses nought from below, 440 times a second; and a flush, after which 80 ms are left out.
+     */
+    private void opusSound() {
+        step("codec-opus", () -> {
+            final java.io.File file = new java.io.File(getCacheDir(), "voice.opus");
+            try (java.io.InputStream in = getAssets().open("voice.opus"); java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                final byte[] b = new byte[65536];
+                for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            }
+            final android.media.MediaExtractor x = new android.media.MediaExtractor();
+            x.setDataSource(file.getPath());
+            final android.media.MediaFormat f = x.getTrackFormat(0);
+            x.selectTrack(0);
+            final android.media.MediaCodec c = android.media.MediaCodec.createByCodecName(new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).findDecoderForFormat(f));
+            c.configure(f, null, null, 0);
+            c.start();
+            final StringBuilder s = new StringBuilder(f.getString(android.media.MediaFormat.KEY_MIME) + ' ');
+            for (int turn = 0; turn < 2; turn++) {
+                final android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+                int frames = 0, ups = 0, last = 0, loud = 0, packets = 0;
+                long first = -1;
+                boolean given = false;
+                for (int k = 0; k < 2000; k++) {
+                    final int in = given ? -1 : c.dequeueInputBuffer(10000);
+                    if (in >= 0) {
+                        int n = x.readSampleData(c.getInputBuffer(in), 0);
+                        if (turn == 1 && packets == 10) n = -1;
+                        given = n < 0;
+                        c.queueInputBuffer(in, 0, Math.max(n, 0), Math.max(x.getSampleTime(), 0), given ? android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                        if (!given) { x.advance(); packets++; }
+                    }
+                    final int at = c.dequeueOutputBuffer(info, 10000);
+                    if (at < 0) continue;
+                    final java.nio.ShortBuffer pcm = c.getOutputBuffer(at).order(java.nio.ByteOrder.nativeOrder()).asShortBuffer();
+                    if (first < 0 && info.size > 0) first = info.presentationTimeUs;
+                    for (int i = 0; i < info.size / 2; i++, frames++) {
+                        final int v = pcm.get(i);
+                        if (last < 0 && v >= 0) ups++;
+                        last = v;
+                        loud = Math.max(loud, v);
+                    }
+                    c.releaseOutputBuffer(at, false);
+                    if ((info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+                }
+                final android.media.MediaFormat o = c.getOutputFormat();
+                s.append(o.getInteger(android.media.MediaFormat.KEY_SAMPLE_RATE)).append('x').append(o.getInteger(android.media.MediaFormat.KEY_CHANNEL_COUNT)).append(' ').append(packets).append("p ").append(frames)
+                    .append("f ").append(Math.round(ups * 48000f / frames)).append(loud > 4000 && loud < 12000 ? "Hz " : "Hz, as loud as " + loud + ' ');
+                if (turn == 0) { x.seekTo(500000, android.media.MediaExtractor.SEEK_TO_PREVIOUS_SYNC); c.flush(); } else s.append(first >= 500000 && first < 600000 ? "from there" : "from " + first);
+            }
+            c.release();
+            x.release();
+            detail = s.toString();
+            // (101 packets of 960 less 312; and the tone over all of it, whose last packet is mostly silence.)
+            return detail.matches("audio/opus 48000x1 101p 96648f 43[789]Hz 48000x1 10p 5760f 44\\dHz from there");
         });
     }
 
@@ -22226,6 +22461,9 @@ public class Main extends Activity {
         step("film-muxed", () -> { final Stream s = Stream.read(getAssets(), "avc.mgau"); return (detail = Films.muxed(this, s.width, s.height, s.csd, s.samples, s.times)).isEmpty(); });
         step("sounds-read", () -> (detail = Films.sounds(this)).isEmpty());
         step("sounds-decoded", () -> (detail = Films.decoded(this)).isEmpty());
+        step("opus-decoded", () -> (detail = OpusSteps.decoded(this)).isEmpty());
+        step("opus-found", () -> (detail = OpusSteps.found(this)).isEmpty());
+        step("opus-played", () -> (detail = OpusSteps.played(this)).isEmpty());
         step("photos-told", () -> (detail = Photos.all(this)).isEmpty());
         step("scripts-run", () -> (detail = Scripts.all(this)).isEmpty());
     }

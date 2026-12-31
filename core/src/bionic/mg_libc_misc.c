@@ -53,7 +53,7 @@ static int g_wait4(int pid, int *status, int flags, void *usage);
 /* (Said with the function whose frame was found torn: the caller of this, by its return address.) */
 static void g_stack_chk_fail(void)
 {
-    const void *lr = MG_RETURN_ADDRESS();
+    const void *lr = MG_HOST_CALLER();
     const char *lib = NULL, *sym;
     const void *sym_addr = NULL, *base = NULL;
     sym = mg_ld_symbol_at(lr, &lib, &sym_addr, &base);
@@ -524,7 +524,9 @@ static int g_clearenv(void)
 /*
  * An app's environment: what Android 9's init exports for every process it starts (init.environ.rc), which the zygote's
  * children keep -- but BOOTCLASSPATH and SYSTEMSERVERCLASSPATH, whose jars are not where they would say, and DOWNLOAD_CACHE,
- * whose folder is not there (android.os.Environment takes /cache without it) -- and HOME, TMPDIR and LANG of this layer's.
+ * whose folder is not there (android.os.Environment takes /cache without it) -- and TMPDIR and LANG of this layer's. No HOME:
+ * an app has none on Android, and Kodi, which sets its own where there is none, went for its folders in the one it was told of
+ * here, which nobody has (made before the app's name was known), and ended.
  */
 void mg_env_init(void)
 {
@@ -538,7 +540,6 @@ void mg_env_init(void)
     g_setenv("ANDROID_STORAGE", "/storage", 1);
     g_setenv("ASEC_MOUNTPOINT", "/mnt/asec", 1);
     g_setenv("EXTERNAL_STORAGE", mg_fs_external_dir(), 1);
-    g_setenv("HOME", mg_fs_internal_dir(), 1);
     g_setenv("TMPDIR", "/data/local/tmp", 1);
     g_setenv("LANG", "en_US.UTF-8", 1);
 }

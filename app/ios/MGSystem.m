@@ -155,6 +155,22 @@ static bool sys_launch_app(void *user, const char *package, const char *activity
     return true;
 }
 
+void MGOpenAfterEnd(NSString *url)
+{
+    pid_t pid;
+    posix_spawnattr_t attr;
+    static char *env[] = { "PATH=/usr/bin:/bin:/usr/sbin:/sbin", NULL };     /* (as MGHelper's) */
+    NSString *helper = [MGMeglerFolder() stringByAppendingPathComponent:@"megler-helper"];
+    char *argv[] = { (char *)[helper fileSystemRepresentation], "open", (char *)[url UTF8String], NULL };
+    int r;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+    posix_spawnattr_setpgroup(&attr, 0);
+    r = posix_spawn(&pid, argv[0], NULL, &attr, argv, env);
+    posix_spawnattr_destroy(&attr);
+    if (r) MGLog(@"system: %@ cannot be opened after this process's end: %s", url, strerror(r));
+}
+
 void MGRelaunchWith(NSString *found, NSString *activity)
 {
     NSString *flag = [MGDataFolder() stringByAppendingPathComponent:@"flags/autorun-activity"];
@@ -163,11 +179,7 @@ void MGRelaunchWith(NSString *found, NSString *activity)
     [found writeToFile:[MGDataFolder() stringByAppendingPathComponent:@"flags/autorun"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
     [[NSFileManager defaultManager] removeItemAtPath:flag error:NULL];
     if (activity) [activity writeToFile:flag atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    {
-        pid_t pid;
-        char *argv[] = { "/bin/sh", "-c", "sleep 1; /usr/bin/uiopen megler://", NULL };
-        posix_spawn(&pid, "/bin/sh", NULL, NULL, argv, environ);
-    }
+    MGOpenAfterEnd(@"megler://");
     MGLog(@"system: %@ starts in a new Megler", found);
     dispatch_async(dispatch_get_main_queue(), ^{ exit(0); });
 }

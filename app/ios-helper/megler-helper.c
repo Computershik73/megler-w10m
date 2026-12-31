@@ -6,13 +6,18 @@
  *   megler-helper update FILE       a newer Megler installed (dpkg -i): FILE only Megler_<version>_iOS.deb in
  *                                   /var/mobile/Library/Megler/ota, and only Megler's own package (app/ios/MGOta.h)
  *
- * then uicache, as mobile, so that SpringBoard shows what changed. Megler runs as mobile, and /Applications is root's:
+ *   megler-helper open URL          in a second, a megler:// or megler-NAME:// URL opened, as mobile, for a Megler that
+ *                                   ends and starts again (app/ios/MGSystem.m, MGOpenAfterEnd)
+ *
+ * then (not after open) uicache, as mobile, so that SpringBoard shows what changed. Megler runs as mobile, and /Applications is root's:
  * the package installs this program setuid root (postinst). So it does as little as it can as root and trusts nothing it
  * is given: a NAME is "Megler-" and letters, digits, dots, hyphens and underscores; an app is made only of the regular
  * files of its staging folder (an Info.plist, icons), copied, and of the one executable there is, a symbolic link this
  * program makes itself to Megler's own (/Applications/Megler.app/Megler). Nothing else in /Applications is touched.
  */
+#include <CoreFoundation/CoreFoundation.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -201,13 +206,42 @@ static void refresh(void)
     if (pid > 0) waitpid(pid, &status, 0);
 }
 
+/*
+ * A URL of Megler's opened through SpringBoard (its private SBSOpenSensitiveURLAndUnlock, which asks for an entitlement,
+ * tools/ios-helper.entitlements). Cydia's uiopen did it on iOS 6 and opens nothing on iOS 7.
+ */
+static int open_url(const char *text)
+{
+    void *sbs;
+    void (*open)(CFURLRef url, char flags);
+    CFStringRef s;
+    CFURLRef url;
+    const char *p;
+    if (strncmp(text, "megler:", 7) && strncmp(text, "megler-", 7)) return -1;
+    for (p = text; *p; p++) if ((unsigned char)*p <= ' ' || (unsigned char)*p > '~') return -1;
+    if (setgid(MOBILE) != 0 || setuid(MOBILE) != 0) return -1;
+    sleep(1);
+    sbs = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
+    open = sbs ? (void (*)(CFURLRef, char))dlsym(sbs, "SBSOpenSensitiveURLAndUnlock") : NULL;
+    s = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
+    url = s ? CFURLCreateWithString(NULL, s, NULL) : NULL;
+    if (!url) return -1;
+    if (open) {
+        open(url, 1);
+        return 0;
+    }
+    execl("/usr/bin/uiopen", "uiopen", text, (char *)NULL);
+    return -1;
+}
+
 int main(int argc, char **argv)
 {
     int i, failed = 0, install_mode;
-    if (argc < 3 || (strcmp(argv[1], "install") && strcmp(argv[1], "remove") && strcmp(argv[1], "update"))) {
-        fprintf(stderr, "usage: megler-helper install|remove Megler-NAME... | update Megler_VERSION_iOS.deb\n");
+    if (argc < 3 || (strcmp(argv[1], "install") && strcmp(argv[1], "remove") && strcmp(argv[1], "update") && strcmp(argv[1], "open"))) {
+        fprintf(stderr, "usage: megler-helper install|remove Megler-NAME... | update Megler_VERSION_iOS.deb | open URL\n");
         return 2;
     }
+    if (!strcmp(argv[1], "open")) return argc != 3 || open_url(argv[2]) != 0;
     if (setuid(0) != 0 || setgid(0) != 0) {
         fprintf(stderr, "megler-helper: not setuid root (the package's postinst makes it so)\n");
         return 1;

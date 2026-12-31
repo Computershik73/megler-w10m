@@ -46,6 +46,8 @@ abstract class Page extends Activity {
             mNote.setText(s);
             mTick.setChecked(true);
         }
+        // (The run "goes": it finds nothing of what it had in memory, and goes.)
+        if (state != null && App.told(this, "goes")) finish();
         final Mark asked = getIntent().getParcelableExtra("mark");
         Log.i("KeptTest", name() + " made, with a state: " + (state != null) + (state == null ? "" : ", mark " + state.getParcelable("mark") + ", marks " + state.getParcelableArrayList("marks")
             + ", words " + state.getSerializable("words") + ", number " + state.getInt("number") + ", binder " + state.getBinder("binder")) + ", asked with " + asked

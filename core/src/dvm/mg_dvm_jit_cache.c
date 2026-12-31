@@ -337,7 +337,7 @@ static cache *read_file(const char *path, u8 origin, const char **why)
         if (view) mapped = size;
     }
     /*
-     * Where the host runs no code from a file's view (iOS), a view to copy the methods from: read whole, the two files of Google
+     * Where the host runs no code from a file's view (iOS but 6), a view to copy the methods from: read whole, the two files of Google
      * Play held 9.3 MB of an iPad 2's memory for good, with the copies of what had been taken from them beside.
      */
     if (!base && !g_test_copy && (f = mg_file_open(path, MG_O_READ, &err)) != NULL) {

@@ -262,6 +262,8 @@ public final class Processes {
     }
     static String mainEndedBy() { return sMainEndedBy; }
     /* (On the main thread, from no code of the app's: the end is the app's own process's, Restarts.atExit.) */
+    /** The process has nothing left to do (megler.Push), and ends as an app's does whose main process was ended. */
+    static void finished() { leave(); }
     private static void leave() {
         Installs.settle();
         Native.killing();

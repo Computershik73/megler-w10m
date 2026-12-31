@@ -1404,6 +1404,25 @@ static void said_location_server(const char *name, int e, int count)
 }
 
 /*
+ * Google's servers for cloud messages, where another process has this phone's connection to them (megler_set_push_elsewhere): Google lets a phone have one, and ends the
+ * one before as another is made. Google Play services in the app hear that there is no such name, and ask less and less often.
+ */
+static volatile i32 g_push_elsewhere;
+
+void mg_net_push_elsewhere(bool on)
+{
+    if (mg_atomic_xchg(&g_push_elsewhere, on) != (i32)on)
+        mg_info("network: %s", on ? "the phone's connection for cloud messages is another process's: Google Play services make none here" : "Google Play services may have the connection for cloud messages here");
+}
+
+static bool push_server(const char *name)
+{
+    const char *at = g_push_elsewhere ? strstr(name, "mtalk") : NULL;
+    const size_t n = strlen(name);
+    return at && n > 11 && !strcmp(name + n - 11, ".google.com");
+}
+
+/*
  * The addresses of a name for getaddrinfo and gethostbyname: a number, one of
  * the names Android knows without asking, or the host's resolver's answer.
  * `numeric_only`: AI_NUMERICHOST. 0 and a malloc'd array, or an EAI_* code.
@@ -1418,7 +1437,7 @@ static int addresses_of(const char *node, int family, bool numeric_only, bool ad
     if (numeric_host(node, &known[0])) {
         if ((family == G_AF_INET && known[0].family != MG_AF_INET) || (family == G_AF_INET6 && known[0].family != MG_AF_INET6)) return G_EAI_NONAME;
         n = 1;
-    } else if (numeric_only) {
+    } else if (numeric_only || push_server(node)) {
         return G_EAI_NONAME;
     } else if ((n = known_name(node, family, known)) != 0) {
         if (n < 0) return G_EAI_NODATA;

@@ -74,6 +74,12 @@
 /* Google Play services' splits an app that hosts them reads (mount_gms_splits): a bundle from Play Store has a few. */
 #define MAX_GMS_SPLITS 12
 
+/*
+ * Whether a frame of the app's has been drawn. A finger put on the screen before is none of the app's, with all it does until it goes: on Android the system's starting window is there then, or
+ * another app's, and takes it. Kept for the app it ended Kodi, whose own input asks its user interface what it can do with a touch before there is one, and it pressed whatever lay in that place
+ * where the start took long and the user was impatient.
+ */
+static volatile i32 g_frame_drawn;
 /* When the app's main thread began (main_thread): its first frame's time is said from there (mg_dvm_jit_cache_first_frame). */
 static u64 g_java_started_ns;
 
@@ -1161,6 +1167,14 @@ N(Native_flag)
         return;
     }
 #endif
+#if defined(__APPLE__)
+    /* (With ART Google Play services run in a process of their own on iOS, whose processes have 750 MB of addresses: Reddit and the Play
+       Store with them in theirs ended within a minute on an iPad 2. The flag no-gms-process: in the app's.) */
+    if (name && !strcmp(name, "gms-process") && mg_artvm_flagged() && !mg_flag("no-gms-process")) {
+        c->ret.z = true;
+        return;
+    }
+#endif
     c->ret.z = mg_flag_kept(name) || (name && !strcmp(name, "gms-no-boot") && gms_boot_hold()) || (name && !strcmp(name, "gms-boot-messages") && gms_boot_messages());
 }
 /* gmsApart(what): Google Play services in a process of their own for an app that needs its addresses (run/mg_apart.h): 0 whether this app is to have
@@ -1424,19 +1438,58 @@ static void media_volume_news(void)
 
 /*
  * An activity another app asked for (megler_start_activity, from the shell's thread): kept until the main loop next asks
- * for input, which hands it to megler.AppRunner.startRequested on the app's main thread. The latest ask wins.
+ * for input, which hands it to megler.AppRunner.startRequested on the app's main thread. Of activities the latest ask wins;
+ * requests for the app out of sight (MEGLER_BACKGROUND_PREFIX) are each another app's, and every one is kept: Google Play
+ * services started for three apps at once took one's channel up and left the others waiting for a minute.
  */
-static char g_requested_activity[200];
-static volatile i32 g_activity_requested;
+#define REQUESTS_MOST 16
+static char g_requests[REQUESTS_MOST][200];
+static int g_nrequests;                      /* the oldest first */
+static volatile i32 g_activity_requested;    /* there is one */
 static mg_lock g_requested_lock = MG_LOCK_INIT;
+
+/* (That there are messages for the app, MEGLER_PUSH_REQUEST, is one of these: it takes no activity's place, or the app would open its first page instead of the chat its user pressed.) */
+static bool out_of_sight(const char *request)
+{
+    return !strncmp(request, MEGLER_BACKGROUND_PREFIX, sizeof(MEGLER_BACKGROUND_PREFIX) - 1) || !strcmp(request, MEGLER_PUSH_REQUEST);
+}
+
+static void request_drop(int i)
+{
+    memmove(g_requests[i], g_requests[i + 1], sizeof(g_requests[0]) * (size_t)(g_nrequests - i - 1));
+    g_nrequests--;
+}
+
+/* The next one taken: an activity before what is asked out of sight, as an app started for one of its own starts with that. */
+bool mg_java_request_take(char *name, size_t size)
+{
+    int i;
+    bool any = false;
+    if (!g_activity_requested) return false;
+    mg_lock_acquire(&g_requested_lock);
+    for (i = 0; i < g_nrequests && out_of_sight(g_requests[i]); i++) { }
+    if (i == g_nrequests) i = 0;
+    if (g_nrequests) {
+        mg_strlcpy(name, g_requests[i], size);
+        request_drop(i);
+        any = true;
+    }
+    mg_atomic_xchg(&g_activity_requested, g_nrequests ? 1 : 0);
+    mg_lock_release(&g_requested_lock);
+    return any;
+}
 
 void mg_java_start_activity(const char *activity_class)
 {
+    int i;
     if (!activity_class || !activity_class[0]) return;
     mg_lock_acquire(&g_requested_lock);
-    mg_strlcpy(g_requested_activity, activity_class, sizeof(g_requested_activity));
-    mg_lock_release(&g_requested_lock);
+    for (i = g_nrequests - 1; i >= 0; i--)
+        if (out_of_sight(activity_class) ? !strcmp(g_requests[i], activity_class) : !out_of_sight(g_requests[i])) request_drop(i);
+    if (g_nrequests == REQUESTS_MOST) request_drop(0);
+    mg_strlcpy(g_requests[g_nrequests++], activity_class, sizeof(g_requests[0]));
     mg_atomic_xchg(&g_activity_requested, 1);
+    mg_lock_release(&g_requested_lock);
     main_wake();
     mg_info("java: another app asks for the activity %s", activity_class);
 }
@@ -1445,10 +1498,7 @@ static void requested_activity(void)
 {
     char name[200];
     mg_jvalue arg;
-    if (!g_activity_requested || mg_atomic_cas(&g_activity_requested, 1, 0) != 1) return;
-    mg_lock_acquire(&g_requested_lock);
-    mg_strlcpy(name, g_requested_activity, sizeof(name));
-    mg_lock_release(&g_requested_lock);
+    if (!mg_java_request_take(name, sizeof(name))) return;
     arg.j = 0;
     arg.l = mg_dvm_new_string(name);
     if (!mg_dvm_call_static("megler/AppRunner", "startRequested", "(Ljava/lang/String;)V", &arg, NULL)) {
@@ -2492,10 +2542,7 @@ N(Native_requestedActivity)
 {
     char name[200];
     c->ret.l = NULL;
-    if (!g_activity_requested || mg_atomic_cas(&g_activity_requested, 1, 0) != 1) return;
-    mg_lock_acquire(&g_requested_lock);
-    mg_strlcpy(name, g_requested_activity, sizeof(name));
-    mg_lock_release(&g_requested_lock);
+    if (!mg_java_request_take(name, sizeof(name))) return;
     c->ret.l = mg_dvm_new_string(name);
 }
 
@@ -5090,6 +5137,8 @@ static MG_HOSTCB void hot_main(void *arg)
      * of its own -- and once at the first frame, what they hold of its start: it was lost among the waits that come after it.
      */
     const bool art = mg_artvm_routed();
+    /* (On two cores or fewer every 20 ms, idle or not: every 5 took 6 to 12% of one of an iPad 2's, whose app wanted both.) */
+    const bool seldom = !art && mg_cpu_count() <= 2 && !mg_flag("hot-often");
     bool started = !art;
     (void)arg;
     mg_flags_each("stuck-ms-", stuck_ms_flag, &stuck_after);
@@ -5113,8 +5162,8 @@ static MG_HOSTCB void hot_main(void *arg)
          * within 20 ms, every 5 from then on. Under ART, whose sampler takes the samples (above), twice a second, for the
          * memory's look and the ten seconds' lines alone.
          */
-        const u32 weight = art ? 100 : idle_before ? 4 : 1;
-        mg_sleep_ns(art ? started && !wait_since ? 500000000ull : 100000000ull : idle_before ? 20000000ull : 5000000ull);
+        const u32 weight = art ? 100 : idle_before || seldom ? 4 : 1;
+        mg_sleep_ns(art ? started && !wait_since ? 500000000ull : 100000000ull : idle_before || seldom ? 20000000ull : 5000000ull);
         idle_before = false;
         /* An app that has ended has no main thread to sample: the sampler ends with it, and wakes an ended app's process no more. */
         if (mg_run_over()) return;
@@ -5417,6 +5466,7 @@ N(Native_frameMark)
             mg_cpu_mark(MG_CPU_FIRST_FRAME);
             if (!told) mg_artvm_first_frame();
             told = true;
+            g_frame_drawn = 1;
         }
         w[0] = &M.window;
         w[1] = &M.run;
@@ -6257,6 +6307,12 @@ static MG_HOSTCB void main_thread(void *arg)
     if (why[0]) mg_run_set_error("%s", why);
     if (why[0]) mg_run_ended(-1, why);
     else mg_run_ended(0, J.stop ? mg_run_stopped_reason() : NULL);
+    /*
+     * To be started again (megler_restart_asked), though no code of the app's has ended the process: its last page went, or an exception nothing caught, as it came back on the page it was on
+     * (megler.KeptTask). The process ends here as it does after an exit (mg_libc_misc.c) and a fault (mg_run.c): the next one waits for it to be gone. It stood, and on an HP Elite x3 Megler waited its
+     * 20 seconds for it and then opened the package of a process that was still there, whose run was over: Facebook did not come again.
+     */
+    if (mg_run_restart_wanted() && !mg_guest_exit_stays) mg_host_exit_now(0);
 }
 
 void mg_java_suspending(void) { mg_dvm_jit_cache_save_new("as the app was suspended"); }
@@ -6347,6 +6403,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     memset(&J, 0, sizeof(J));
     mg_lock_init(&J.lock);
     J.lock.name = "the main loop's lock (input, APKs)";
+    g_frame_drawn = 0;
     J.config = config;
     mg_process_exit_hook = process_exited;
     mg_process_loading_left_hook = process_loading_left;
@@ -6450,8 +6507,15 @@ static void trace_touch(int phase, int pointer_id, float x, float y)
 
 static void java_touch(int phase, int pointer_id, float x, float y)
 {
+    static volatile i32 early;               /* the fingers put down before the app's first frame, a bit each */
+    const i32 finger = (i32)(1u << (pointer_id & 31));
     if (phase < EV_DOWN || phase > EV_CANCEL) return;
     trace_touch(phase, pointer_id, x, y);
+    if (phase == EV_DOWN) early = g_frame_drawn ? early & ~finger : early | finger;
+    if (early & finger) {
+        if (phase == EV_DOWN) mg_note_once("java: a touch before the app's first frame is not given to it, as on Android");
+        return;
+    }
     /* A finger on the app: a Back after it is the app's again, whatever it said of going to the back before. */
     if (phase == EV_DOWN && B.ready == 2 && B.late_ns) {
         mg_lock_acquire(&B.lock);

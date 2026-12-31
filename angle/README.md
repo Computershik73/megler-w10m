@@ -319,3 +319,16 @@ same, and it is gone.)
   (`core/src/ndk/mg_egl.c`, `mg_egl_angle_no_room`).
   `core/tests/mg_angle_windows.c` (`gl1_room_asked_for`) asks for a texture of
   4 GB, which no Direct3D 11 makes, and counts.
+- `0017-no-copy-for-an-alpha-of-one.patch` (`renderer11_utils.cpp`): Unity sets
+  `GL_TEXTURE_SWIZZLE_A` to `GL_ONE` on each of its textures without alpha.
+  Direct3D 11 has no swizzle, and ANGLE makes a second texture for one, of four
+  plain bytes a pixel, drawn from the first level by level. Of a cube map each
+  level is read for it through a view of that one level of its chain, on which
+  the HP Elite x3's Adreno 530 hangs (`0008`): Granny (Unity 6) lost its device
+  (`DXGI_ERROR_DEVICE_HUNG`) at the first draw of its sky each time, 22 seconds
+  into its house. Where the format has no alpha the swizzle asks for what is
+  sampled anyway, and no copy is made now; the sky is drawn, and the memory of
+  the copies is saved. A 2D texture given as DXT1 keeps its copy, as its blocks
+  may have a transparent colour, and so does every other swizzle: a cube map with
+  one of those still hangs that driver. `core/tests/mg_angle_windows.c`
+  (`gl3_alpha_of_one`) reads such textures at both their levels.

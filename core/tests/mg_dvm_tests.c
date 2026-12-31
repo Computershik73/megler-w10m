@@ -1044,16 +1044,28 @@ static void test_jit_cache(const char *scratch)
         size_t n = 0;
         u8 *f = mg_file_read_all(path, &n);
         mg_file *w = mg_file_open(path, MG_O_WRITE, NULL);
-        u32 m, nmeth = f && n > JC_HEADER ? jc_rd(f, JC_NMETH) : 0;
-        CHECK(f && w && nmeth >= 13);
-        for (m = 0; f && w && m < nmeth; m++) {
+        u32 m, nmeth = f && n > JC_HEADER ? jc_rd(f, JC_NMETH) : 0, kept = 0;
+        size_t vsize = 0;
+        u8 *view = (u8 *)mg_file_map_code(path, &vsize);
+        CHECK(f && w && view && nmeth >= 13);
+        for (m = 0; f && w && view && m < nmeth; m++) {
             const u8 *rec = f + jc_rd(f, JC_METH_OFF) + m * JC_METHOD;
             u32 at = jc_rd(f, JC_CODE_OFF) + jc_rd(rec, 16) + jc_rd(rec, 20) - 1;
             u8 byte = (u8)(f[at] ^ 0x01);
             CHECK(mg_file_pwrite(w, &byte, 1, at, NULL) == 1);
+            kept += view[at] == f[at];
         }
+        /* (A private view of iOS's keeps the bytes the file had as it was made: what runs does not change so there. The file as it was.) */
+        if (kept && kept == nmeth) {
+            CHECK(mg_file_pwrite(w, f, n, 0, NULL) == (i64)n);
+            say("  (the view's bytes changed under the run: left out, a view here keeps its bytes when the file is written)");
+            code_view = false;
+        }
+        if (view) mg_section_unmap(view, vsize);
         if (w) mg_file_close(w);
         free(f);
+    }
+    if (code_view) {
         mg_dvm_jit_cache_stats_get(&s0);
         mg_dvm_jit_cache_save("the tests, the view changed");
         mg_dvm_jit_cache_stats_get(&s1);
