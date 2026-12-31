@@ -12,7 +12,7 @@ import java.util.Map;
 /**
  * Films, whatever comes from the network, and long recordings are megler.media.Player's (mFilm): read a part at a time, decoded by MediaCodec. A sound
  * that is no more than a few megabytes, a game's music, is decoded as it plays by the mixer's own decoders (megler.Audio: Ogg Vorbis, MP3, AAC,
- * WAV...), and so is whatever megler.media's readers do not know, a film too: from its file whole, through Media Foundation, paced by its times.
+ * WAV...) -- but for Opus, which MediaCodec decodes whatever the phone has decoders of -- and so is whatever megler.media's readers do not know, a film too: from its file whole, through Media Foundation, paced by its times.
  */
 public class MediaPlayer implements AudioRouting, VolumeAutomation {
     public interface OnCompletionListener { void onCompletion(MediaPlayer mp); }
@@ -219,7 +219,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         boolean keep = false;
         try {
             p = new megler.media.Player(in, told(this, gen));
-            keep = anyway || (p.lacks == null || url != null) && (url != null || p.video() || in.size() < 0 || in.size() > LONG);
+            keep = anyway || (p.lacks == null || url != null) && (url != null || p.video() || p.opus() || in.size() < 0 || in.size() > LONG);
             return keep ? p : null;
         } finally {
             if (!keep) { if (p != null) p.close(); else in.close(); }

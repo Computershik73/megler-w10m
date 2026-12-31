@@ -135,6 +135,9 @@ public final class Player {
 
     public boolean video() { return mVideo != null; }
     public boolean sound() { return mSound != null; }
+    /** Whether its sound is Opus: decoded in the core, a short one too, which the mixer's own decoders (the shell's) may not know. */
+    public boolean opus() { return mSound != null && OPUS.equals(mSound.track.mime()); }
+    private static final String OPUS = MediaFormat.MIMETYPE_AUDIO_OPUS;
     public MediaFormat videoFormat() { return mVideo != null ? plain(mVideo.track.format) : null; }
     public MediaFormat soundFormat() { return mSound != null ? plain(mSound.track.format) : null; }
     /** As it is seen: a film recorded upright is higher than wide. */
@@ -560,7 +563,10 @@ public final class Player {
                     if (mPcm.length < mInfo.size) mPcm = new byte[mInfo.size];
                     b.get(mPcm, 0, mInfo.size);
                     mPcmSize = narrow(mInfo.size);
+                    if (mOrder != null) order();
                     mPcmUs = mInfo.presentationTimeUs;
+                    /* (An MP4's Opus begins before 0 by what its decoder has left out already: this block's sound begins at 0.) */
+                    if (mPcmUs < 0 && opus()) mPcmUs = 0;
                 }
                 mSound.codec.releaseOutputBuffer(i, false);
                 if (mPcmSize == 0) continue;
@@ -608,12 +614,36 @@ public final class Player {
         for (int from = 0; from + wide <= size; from += wide) { mPcm[to++] = mPcm[from + wide - 2]; mPcm[to++] = mPcm[from + wide - 1]; }
         return to;
     }
+    /**
+     * Opus' channels come out of its decoder in the order Vorbis has them (left, centre, right, ...), as out of Android's; the mixer takes them in the order of
+     * AudioFormat's masks (left, right, centre, low, ...): for each of these, which of those it is. Null where the two are the same.
+     */
+    private int[] mOrder;
+    private static int[] order(int channels) {
+        switch (channels) {
+        case 3: return new int[] { 0, 2, 1 };
+        case 5: return new int[] { 0, 2, 1, 3, 4 };
+        case 6: return new int[] { 0, 2, 1, 5, 3, 4 };
+        case 7: return new int[] { 0, 2, 1, 6, 3, 4, 5 };
+        case 8: return new int[] { 0, 2, 1, 7, 5, 6, 3, 4 };
+        default: return null;
+        }
+    }
+    private void order() {
+        final int n = 2 * mOrder.length;
+        final byte[] was = new byte[n];
+        for (int at = 0; at + n <= mPcmSize; at += n) {
+            System.arraycopy(mPcm, at, was, 0, n);
+            for (int k = 0; k < mOrder.length; k++) { mPcm[at + 2 * k] = was[2 * mOrder[k]]; mPcm[at + 2 * k + 1] = was[2 * mOrder[k] + 1]; }
+        }
+    }
     private int mWide;                  // the bytes of a sample of more than 16 bits; 0: it has not
     private void format(MediaFormat f) throws IOException {
         final int rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE, 44100), channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT, 2);
         mEncoding = f.getInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT);
         mWide = mEncoding == 21 ? 3 : mEncoding == 22 ? 4 : 0;
         if (mWide != 0) mEncoding = AudioFormat.ENCODING_PCM_16BIT;
+        mOrder = opus() ? order(channels) : null;
         if (mTrack >= 0 && rate == mRate && channels == mChannels) return;
         if (mTrack >= 0) { megler.Audio.trackPlay(mTrack, false); megler.Audio.trackClose(mTrack); mTrackPlays = false; }
         mRate = rate;
