@@ -49,6 +49,7 @@ public final class MicroG {
         Service service;
         int starts, clients;
         boolean started;
+        long[] took;                    /* what it took to make it (ms): their application, its class, itself; until that was said */
         HashMap<String, IBinder> binders = new HashMap<>();
     }
     private static final class Binding {
@@ -302,7 +303,7 @@ public final class MicroG {
         if (!theirs) return null;
         asked("provider", authority, !calledByHosted());
         if (remote()) return Ipc.provider(GooglePackages.GMS, authority, own(from));
-        g.attachOnMain();
+        g.attachFirst();
         synchronized (g.runningProviders) {
             for (ProviderInfo info : g.providers) {
                 if (!info.exported || info.authority == null || !Arrays.asList(info.authority.split(";")).contains(authority)) continue;
@@ -657,8 +658,8 @@ public final class MicroG {
     /**
      * A binding the system makes and keeps, as Android's location manager keeps Google Play services' geocode provider bound
      * (its GeocoderProxy): the binder of their service whose filter takes the intent, exported or not, made and bound on the
-     * main thread -- at once when this is the main thread, else waited for, `timeoutMs` at most -- and the same binder again
-     * after. Null where Google Play services are not here, none of their services takes it, or it failed. Nothing of theirs
+     * main thread -- at once when this is the main thread, else waited for, `timeoutMs` at most (on a thread of theirs where
+     * the main one stands in a wait itself: megler.Later) -- and the same binder again after. Null where Google Play services are not here, none of their services takes it, or it failed. Nothing of theirs
      * is read for an intent of another package.
      */
     public static IBinder bindAsSystemNow(Intent intent, long timeoutMs) {
@@ -672,19 +673,21 @@ public final class MicroG {
         }
         final Intent copy = new Intent(intent);
         java.util.concurrent.Callable<IBinder> bind = () -> {
-            Running r = g.create(e);
-            String key = bindKey(copy);
-            if (!r.binders.containsKey(key)) {
-                r.binders.put(key, r.service.onBind(copy));
-                android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key + ", as the system binds it");
+            synchronized (g.making) {
+                Running r = g.create(e);
+                String key = bindKey(copy);
+                if (!r.binders.containsKey(key)) {
+                    r.binders.put(key, r.service.onBind(copy));
+                    android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key + ", as the system binds it");
+                }
+                if (g.systemBindings.add(e.info.name + "\n" + key)) synchronized (g.bindings) { r.clients++; }
+                return r.binders.get(key);
             }
-            if (g.systemBindings.add(e.info.name + "\n" + key)) r.clients++;
-            return r.binders.get(key);
         };
         try {
             if (Looper.myLooper() == Looper.getMainLooper()) return bind.call();
             java.util.concurrent.FutureTask<IBinder> task = new java.util.concurrent.FutureTask<>(bind);
-            onMain(task);
+            Later.answerNow(elsewhere -> { task.run(); return true; });
             return task.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
         } catch (java.util.concurrent.TimeoutException t) {
             android.util.Log.w("MicroG", "binding " + e.info.name + " as the system binds it: the main thread did not get to it in " + timeoutMs + " ms");
@@ -756,7 +759,10 @@ public final class MicroG {
     }
     private synchronized ClassLoader loader() {
         if (loader == null) try {
-            loader = new ServiceClassLoader(APK);
+            final ServiceClassLoader theirs = new ServiceClassLoader(APK);
+            // (Google's own install their Conscrypt in the process they start in, which is the app's here.)
+            if (!microg()) GmsSecurity.own(theirs);
+            loader = theirs;
         } catch (Exception e) { throw new IllegalStateException("Loading GmsCore", e); }
         return loader;
     }
@@ -772,8 +778,11 @@ public final class MicroG {
     private static final class NotRestartedYet extends IllegalStateException {
         NotRestartedYet(String name) { super(name + " failed as it was made, and is not made again yet"); }
     }
-    /* (running is changed on the main thread and read by stop and stopSelf on any thread: they lock it.) */
-    private Running create(Entry e) throws Exception {
+    /* One of their services is made at a time: on the main thread, or on the one that answers for it while it stands (give). */
+    private final Object making = new Object();
+    /* (running is changed where they are made and read by stop and stopSelf on any thread: they lock it.) */
+    private Running create(Entry e) throws Exception { synchronized (making) { return made(e); } }
+    private Running made(Entry e) throws Exception {
         Running r;
         synchronized (running) { r = running.get(e.info.name); }
         if (r != null) return r;
@@ -781,10 +790,15 @@ public final class MicroG {
             Long at = failedAt.get(e.info.name);
             if (at != null && android.os.SystemClock.uptimeMillis() - at < RESTART_DELAY_MS) throw new NotRestartedYet(e.info.name);
         }
+        final long began = SystemClock.uptimeMillis();
         application();
         try {
-            r = new Running(); r.service = (Service) loader().loadClass(e.info.name).newInstance();
+            final long theirs = SystemClock.uptimeMillis();
+            final Class<?> c = loader().loadClass(e.info.name);
+            final long loaded = SystemClock.uptimeMillis();
+            r = new Running(); r.service = (Service) c.newInstance();
             r.service.meglerAttach(context); r.service.onCreate();
+            r.took = new long[] { theirs - began, loaded - theirs, SystemClock.uptimeMillis() - loaded };
         } catch (Exception | Error t) {
             synchronized (failedAt) { failedAt.put(e.info.name, android.os.SystemClock.uptimeMillis()); }
             throw t;
@@ -826,7 +840,7 @@ public final class MicroG {
         synchronized (attachLock) {
             if (attached != null) return attached;
             if (attaching != null) return attaching;
-            /* (Said before its class is loaded, which takes a while: the main thread's attachOnMain then leaves it to this one.) */
+            /* (Said before its class is loaded, which takes a while: attachFirst, on another thread, then leaves it to this one.) */
             attachingOn = Thread.currentThread();
             try {
                 Application a = info.applicationInfo.className == null ? new Application() :
@@ -842,11 +856,15 @@ public final class MicroG {
             }
         }
     }
-    /* What attachOnMain's waiters wait on: notified as an attaching ends, whichever thread and whatever made it. */
+    /* What attachFirst's waiters wait on: notified as an attaching ends, whichever thread and whatever made it. */
     private final Object attachEnded = new Object();
-    /* The thread that is attaching it, which is not always the main one (attachOnMain); null while none is. */
+    /* The thread that is attaching it, (attachFirst); null while none is. */
     private volatile Thread attachingOn;
     /*
+     * (What follows is of the time when the main thread was asked to attach it. A thread of theirs is asked now, the one that answers bindings (megler.Later): a main thread with nothing to do was one with the user's next
+     * touch to hear, and one with something to do had the asking thread wait a quarter of a second for nothing. So the two waits told of below, of a main thread that stands and of one that is busy, are over at once; and
+     * where their own thread is kept from it, the asking one does it still.)
+     *
      * GmsCore's Application attached before its first provider starts, on the main thread, as Android does it: Play Store asks
      * GmsCore's flags provider (Phenotype) at its start, on a thread of its own, before anything else of GmsCore's runs, and
      * without it every answer was an IllegalStateException. That thread waits for the main thread, though not for long: one the
@@ -892,30 +910,37 @@ public final class MicroG {
      */
     private boolean saidMainWaits, saidAttachedHere;
     /*
-     * Whether the main thread waits to enter a monitor that this thread holds, and whether it stands in a wait outside its message queue. The core knows both of Dalvik's threads (Native.mainWaitsForMe,
-     * mainStands); on ART its own account of a thread's stack says what the thread is blocked on.
+     * Whether the main thread waits to enter a monitor that this thread holds. The core knows it of Dalvik's threads (Native.mainWaitsForMe); on ART its own account of a thread's stack says what the thread is blocked on.
      */
     private static boolean mainWaitsForMe() {
         if (!Native.art()) return Native.mainWaitsForMe();
         Object on = Stuck.mainEnters();
         return on != null && Thread.holdsLock(on);
     }
-    private static boolean mainStands(Object queue) {
-        if (!Native.art()) return Native.mainStands(queue) != 0;
-        Thread main = Looper.getMainLooper().getThread();
-        Thread.State s = main.getState();
-        if (s != Thread.State.WAITING && s != Thread.State.TIMED_WAITING) return false;
-        for (StackTraceElement e : main.getStackTrace()) if ("android.os.MessageQueue".equals(e.getClassName())) return false;
-        return true;
+    /** Whether nothing is left to prepare before Google Play services do something here: their Application is there, or they run elsewhere, or are not here. */
+    static boolean prepared() {
+        final MicroG g = loaded();
+        return g == null || g.created || remote();
     }
-    private void attachOnMain() {
+    /**
+     * Their Application attached and created on this thread (megler.Later: one of theirs, before anything of theirs comes onto the main thread); where another is attaching it, that is waited for. microG's, which is little, is only
+     * attached here. What fails is done again on the main thread as it is needed.
+     */
+    static void prepare() {
+        final MicroG g = loaded();
+        if (g == null || g.created) return;
+        final long began = SystemClock.uptimeMillis();
+        try { if (g.microg()) g.attached(); else g.application(); } catch (Throwable t) { android.util.Log.e("MicroG", "Preparing GmsCore's Application failed", t); }
+        android.util.Log.i("MicroG", "their application made ready before the main thread needs it, in " + (SystemClock.uptimeMillis() - began) + " ms");
+    }
+    private void attachFirst() {
         if (attached != null || attachingOn == Thread.currentThread()) return;
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        if (Looper.myLooper() == Looper.getMainLooper() || Later.isTheirs()) {
             try { attached(); } catch (Throwable t) { android.util.Log.e("MicroG", "Attaching GmsCore's Application failed", t); }
             return;
         }
         final boolean[] done = new boolean[1];
-        onMain(() -> {
+        Later.onTheirs(() -> {
             /*
              * (Not when another thread is attaching it by now -- the asking one, which stopped waiting for this: the main
              * thread then waited for that thread's attaching to end, Play Store's for 14 s with its first frame behind it on
@@ -926,7 +951,6 @@ public final class MicroG {
             try { attached(); } catch (Throwable t) { android.util.Log.e("MicroG", "Attaching GmsCore's Application failed", t); }
             finally { synchronized (attachEnded) { done[0] = true; attachEnded.notifyAll(); } }
         });
-        final Object queue = Looper.getMainLooper().getQueue();
         final long asked = SystemClock.uptimeMillis();
         long until = asked + 10000, left;
         String here = null;             /* why their Application is attached on this thread, when it is */
@@ -934,7 +958,7 @@ public final class MicroG {
             while (attached == null && !done[0]) {
                 long now = SystemClock.uptimeMillis();
                 if ((left = until - now) <= 0) {
-                    here = "the main thread has not attached their Application in ten seconds";
+                    here = "it was not attached in ten seconds";
                     break;
                 }
                 if (mainWaitsForMe()) {
@@ -945,10 +969,9 @@ public final class MicroG {
                     }
                     break;
                 }
-                // (One attaching it already, the main thread or another, is waited for: it is attached once.)
+                // (One attaching it already, whichever, is waited for: it is attached once.)
                 if (attachingOn == null && now - asked >= 250) {
-                    here = mainStands(queue) ? "the main thread stands in a wait outside its message queue"
-                                                         : "the main thread, busy with the app's own work, has not begun attaching it in a quarter of a second";
+                    here = "the thread of theirs has not begun attaching it in a quarter of a second";
                     break;
                 }
                 try { attachEnded.wait(Math.min(left, 50)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
@@ -958,21 +981,29 @@ public final class MicroG {
         /* (Outside attachEnded's monitor: attached() takes attachLock and then that one.) */
         if (!saidAttachedHere) {
             saidAttachedHere = true;
-            android.util.Log.i("MicroG", "Google Play services' provider is asked by a thread (" + Thread.currentThread().getName() + ") and " + here
-                + ": their Application is attached on the asking thread");
+            android.util.Log.i("MicroG", "Google Play services' provider is asked by a thread (" + Thread.currentThread().getName() + "), and their Application is not there: " + here
+                + ": attached on the asking thread");
         }
         try { attached(); } catch (Throwable t) { android.util.Log.e("MicroG", "Attaching GmsCore's Application failed", t); }
     }
-    /** microG's Application, made and created once, on the first thing of microG's that runs here. */
+    /** microG's Application, made and created once, on the first thing of microG's that runs here: on the main thread, or before that on a thread of theirs (prepare), which the main one then waits for. */
+    private volatile boolean created;
     private Application application() throws Exception {
-        if (application == null) {
+        if (created) return application;
+        synchronized (making) {
+            if (created) return application;
+            final long began = SystemClock.uptimeMillis();
             Application a = attached();
+            final long there = SystemClock.uptimeMillis();
             a.onCreate(); application = a;
+            android.util.Log.i("MicroG", "their application created on " + Thread.currentThread().getName() + ": waited for or attached in " + (there - began) + " ms, created in "
+                + (SystemClock.uptimeMillis() - there));
             // (Over the app's own process's, which GmsCore's Application has set, whichever process of the app's asked first.)
             Processes.defaultHandler(0, new ServiceCrashes(Processes.defaultHandler(0)));
+            created = true;
             boot();
+            return application;
         }
-        return application;
     }
 
     /**
@@ -1259,28 +1290,49 @@ public final class MicroG {
             if (g.bindings.containsKey(conn)) return true;
             g.bindings.put(conn, pending);
         }
-        Later.onMain(() -> {
-            synchronized (g.bindings) { if (g.bindings.get(conn) != pending) return; }
-            ComponentName name = new ComponentName(GooglePackages.GMS, e.info.name);
-            try {
-                Running r = g.create(e);
-                String key = bindKey(copy);
-                if (!r.binders.containsKey(key)) {
-                    r.binders.put(key, r.service.onBind(copy));
-                    android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key);
+        Later.answer(elsewhere -> g.give(e, copy, conn, pending, elsewhere));
+        return true;
+    }
+    /*
+     * A binding made and its asker told: on the main thread or, `elsewhere`, on a thread of theirs while the main one stands in a wait (megler.Later). False there: it was not told, for it went wrong -- a connection that
+     * looks which thread it is told on (the measurement library's, "must be called on the main thread"), a service that will not be made there --, and the main thread is to do what is left of it.
+     */
+    private boolean give(Entry e, Intent intent, ServiceConnection conn, Binding pending, boolean elsewhere) {
+        final ComponentName name = new ComponentName(GooglePackages.GMS, e.info.name);
+        final String key = bindKey(intent);
+        synchronized (bindings) { if (bindings.get(conn) != pending) return true; }
+        try {
+            final IBinder binder;
+            synchronized (making) {
+                if (pending.running == null) {
+                    final long began = SystemClock.uptimeMillis();
+                    Running r = create(e);
+                    if (!r.binders.containsKey(key)) {
+                        final long made = SystemClock.uptimeMillis();
+                        r.binders.put(key, r.service.onBind(intent));
+                        final long bound = SystemClock.uptimeMillis();
+                        android.util.Log.i("MicroG", "bound " + e.info.name + " for " + key + (bound - began < 20 ? "" : ", in " + (bound - began) + " ms on " + Thread.currentThread().getName()
+                            + (r.took == null ? "" : " (their application " + r.took[0] + ", its class " + r.took[1] + ", made " + r.took[2] + ", bound " + (bound - made) + ")")));
+                        r.took = null;
+                    }
+                    synchronized (bindings) {
+                        if (bindings.get(conn) != pending) { destroyIfUnused(r); return true; }
+                        r.clients++; pending.running = r;
+                    }
                 }
-                IBinder binder = r.binders.get(key);
-                synchronized (g.bindings) {
-                    if (g.bindings.get(conn) != pending) { g.destroyIfUnused(r); return; }
-                    r.clients++; pending.running = r;
-                }
-                if (binder == null) conn.onNullBinding(name); else conn.onServiceConnected(name, binder);
-            } catch (Throwable t) {
-                if (!(t instanceof NotRestartedYet)) android.util.Log.e("MicroG", "Binding " + e.info.name + " failed", t);
-                synchronized (g.bindings) { if (g.bindings.get(conn) != pending) return; }
-                conn.onNullBinding(name);
+                binder = pending.running.binders.get(key);
             }
-        });
+            if (binder == null) conn.onNullBinding(name); else conn.onServiceConnected(name, binder);
+        } catch (Throwable t) {
+            if (elsewhere) {
+                if (!(t instanceof NotRestartedYet)) synchronized (failedAt) { failedAt.remove(e.info.name); }
+                android.util.Log.i("MicroG", "Binding " + e.info.name + " on another thread than the main one: " + t + "; it is done there after all");
+                return false;
+            }
+            if (!(t instanceof NotRestartedYet)) android.util.Log.e("MicroG", "Binding " + e.info.name + " failed", t);
+            synchronized (bindings) { if (bindings.get(conn) != pending) return true; }
+            conn.onNullBinding(name);
+        }
         return true;
     }
     /*
@@ -1316,11 +1368,17 @@ public final class MicroG {
         Binding b;
         synchronized (g.bindings) { b = g.bindings.remove(conn); }
         if (b == null) return false;
+        // (Under `making`, as a stop below: an answer may be given on a thread of theirs meanwhile (give, `elsewhere`), which finds the service there and is not yet counted among its clients. The last one's
+        // going ended it then, and the new client had a dead service's binder.)
         new Handler(Looper.getMainLooper()).post(() -> {
-            if (b.running == null) return;
-            if (--b.running.clients == 0) {
-                b.running.service.onUnbind(b.intent); b.running.binders.clear();
-                g.destroyIfUnused(b.running);
+            synchronized (g.making) {
+                if (b.running == null) return;
+                final boolean last;
+                synchronized (g.bindings) { last = --b.running.clients == 0; }
+                if (last) {
+                    b.running.service.onUnbind(b.intent); b.running.binders.clear();
+                    g.destroyIfUnused(b.running);
+                }
             }
         });
         return true;
@@ -1362,7 +1420,7 @@ public final class MicroG {
             return new ComponentName(GooglePackages.GMS, e.info.name);
         }
         Intent copy = new Intent(intent);
-        Services.postStart(g.startIds, e.info.name, id -> {
+        Services.postStart(g.startIds, e.info.name, Later::onMain, id -> {
             try { Running r = g.create(e); r.started = true; r.starts++; r.service.onStartCommand(copy, 0, id); }
             catch (Throwable t) { if (!(t instanceof NotRestartedYet)) android.util.Log.e("MicroG", "Starting " + e.info.name + " failed", t); }
         });
@@ -1379,10 +1437,12 @@ public final class MicroG {
         if (e == null) return false;
         if (remote()) { Ipc.stop(GooglePackages.GMS, theirs(intent)); return true; }
         synchronized (g.running) { if (g.running.get(e.info.name) == null) return false; }
-        onMain(() -> {
-            Running r;
-            synchronized (g.running) { r = g.running.get(e.info.name); }
-            if (r != null) { r.started = false; g.destroyIfUnused(r); }
+        Later.onMain(() -> {
+            synchronized (g.making) {
+                Running r;
+                synchronized (g.running) { r = g.running.get(e.info.name); }
+                if (r != null) { r.started = false; g.destroyIfUnused(r); }
+            }
         });
         return true;
     }
@@ -1394,9 +1454,11 @@ public final class MicroG {
         if (found == null) return -1;
         final Running r = found;
         return Services.postStop(g.startIds, name, id, () -> {
-            boolean still;
-            synchronized (g.running) { still = g.running.containsValue(r); }
-            if (still) { r.started = false; g.destroyIfUnused(r); }
+            synchronized (g.making) {
+                boolean still;
+                synchronized (g.running) { still = g.running.containsValue(r); }
+                if (still) { r.started = false; g.destroyIfUnused(r); }
+            }
         }) ? 1 : 0;
     }
     /** The attribution tag of Google Play services' package context where none was asked for, given only where the user lets

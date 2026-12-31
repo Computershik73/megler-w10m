@@ -116,7 +116,8 @@ public class PackageManager {
     public static final String EXTRA_VERIFICATION_ID = "android.content.pm.extra.VERIFICATION_ID";
     public static class NameNotFoundException extends android.util.AndroidException { public NameNotFoundException() {} public NameNotFoundException(String s) { super(s); } }
     private static PackageManager sSelf;
-    public static synchronized PackageManager self() { if (sSelf == null) sSelf = new PackageManager(); return sSelf; }
+    /** The one every Context gives: of Android's class of that name, android.app.ApplicationPackageManager. */
+    public static synchronized PackageManager self() { if (sSelf == null) sSelf = android.app.ApplicationPackageManager.meglerMake(); return sSelf; }
     private static boolean mine(String pkg) { return pkg != null && pkg.equals(megler.Native.packageName()); }
     /* the process a component names (android:process: ":x" is the app's own "<package>:x"), the app's process when it names none */
     private static String process(megler.Manifest.Component c) { return megler.Manifest.processOf(c); }
@@ -126,6 +127,7 @@ public class PackageManager {
         a.configChanges = c.configChanges; a.launchMode = c.launchMode; a.exported = c.exported; a.enabled = c.enabled; a.metaData = c.metaData; a.parentActivityName = c.parentActivity;
         a.softInputMode = c.windowSoftInputMode; a.processName = process(c); a.taskAffinity = c.taskAffinity;
         a.splitName = c.split;
+        a.flags = c.flags;
         return a;
     }
     /** An activity of the app's own as this tells of it (megler.Resolver's too). */
@@ -196,7 +198,8 @@ public class PackageManager {
         p.requestedPermissions = megler.Manifest.permissions.toArray(new String[0]);
         p.requestedPermissionsFlags = new int[p.requestedPermissions.length];
         for (int i = 0; i < p.requestedPermissions.length; i++)
-            if (megler.Permissions.check(p.requestedPermissions[i]) == PERMISSION_GRANTED) p.requestedPermissionsFlags[i] = PackageInfo.REQUESTED_PERMISSION_GRANTED;
+            p.requestedPermissionsFlags[i] = (megler.Permissions.check(p.requestedPermissions[i]) == PERMISSION_GRANTED ? PackageInfo.REQUESTED_PERMISSION_GRANTED : 0)
+                | (megler.Manifest.implied.contains(p.requestedPermissions[i]) ? PackageInfo.REQUESTED_PERMISSION_IMPLICIT : 0);
         if ((flags & GET_PERMISSIONS) != 0 && !megler.Manifest.defined.isEmpty()) {
             p.permissions = new PermissionInfo[megler.Manifest.defined.size()];
             for (int i = 0; i < p.permissions.length; i++) p.permissions[i] = new PermissionInfo(megler.Manifest.defined.get(i));
@@ -223,7 +226,8 @@ public class PackageManager {
             if (megler.Resolver.WINDOWS_PACKAGE.equals(pkg)) return windowsBrowser();
             throw new NameNotFoundException(pkg);
         }
-        return ApplicationInfo.self();
+        final ApplicationInfo self = ApplicationInfo.self();
+        return (flags & GET_META_DATA) != 0 ? android.webkit.WebViewFactory.meglerAskedBy(dalvik.system.VMStack.getCallingClassLoader(), self) : self;
     }
     /** Windows' browser as an app (megler.Resolver.WINDOWS_PACKAGE): Android's own Settings lists the browsers to choose the
      *  default from by their ApplicationInfo, and every app that queryIntentActivities answered with it may ask for it. */
@@ -660,6 +664,9 @@ public class PackageManager {
         } else if (i.getComponent() == null && (other || target == null)) {
             l.addAll(megler.PhoneApps.query(i));
         }
+        // (The phone's home screen, where no app is one.)
+        final ResolveInfo home = l.isEmpty() ? megler.AppRunner.homeResolveInfo(i) : null;
+        if (home != null) l.add(home);
         // (And what a phone's own apps are asked by with nothing it is about, the clock's alarms: the other apps' that take it. Then, where nobody does, the
         // system's own for what Megler or Windows does: megler.AppRunner.systemResolveInfo.)
         if (l.isEmpty() && i.getComponent() == null && target == null) megler.Resolver.addOthers(i, l, flags);
@@ -807,11 +814,13 @@ public class PackageManager {
     public void setComponentEnabledSetting(ComponentName c, int state, int flags) {
         if (c != null) keepState(c.flattenToString(), state);
     }
-    private static void keepState(String k, int state) {
+    private static void keepState(String k, int state) { meglerKeep(k, state == COMPONENT_ENABLED_STATE_DEFAULT ? null : Integer.toString(state)); }
+    /** Megler: what the system keeps for the app's package besides its components' states -- the languages it chose for itself (megler.Look) --, in the same file; null where it is not set. */
+    public static String meglerKept(String k) { synchronized (PackageManager.class) { return states().getProperty(k); } }
+    public static void meglerKeep(String k, String v) {
         synchronized (PackageManager.class) {
             java.util.Properties p = states();
-            String v = Integer.toString(state);
-            if (state == COMPONENT_ENABLED_STATE_DEFAULT ? p.remove(k) == null : v.equals(p.setProperty(k, v))) return;    /* unchanged */
+            if (v == null ? p.remove(k) == null : v.equals(p.setProperty(k, v))) return;    /* unchanged */
             /* written once, shortly after a burst of changes (apps set hundreds at start-up) */
             if (sSavePending) return;
             sSavePending = true;
@@ -1383,6 +1392,17 @@ public class PackageManager {
     public void deletePackageAsUser(java.lang.String p0, android.content.pm.IPackageDeleteObserver p1, int p2, int p3) { megler.Installs.deleteObserved(p0, p1); }
     /* Space freed for a download (Google Play asks before each): there is no cache of others' to clear here; the observer
        (the app's own IPackageDataObserver Stub) is told it went well, on the main thread, as Android tells it. */
+    /**
+     * Android's hidden way to a package's sizes of before Android 8, which later ones have for apps made for earlier ones alone, and to those say nothing (StorageStatsManager has
+     * them): one made for Android 8 or later is refused. Wandoujia asked for it by reflection, another app for the observer's class (megler-reports' 360): neither was there.
+     */
+    public void getPackageSizeInfo(String packageName, android.content.pm.IPackageStatsObserver observer) { getPackageSizeInfoAsUser(packageName, 0, observer); }
+    public void getPackageSizeInfoAsUser(String packageName, int userId, android.content.pm.IPackageStatsObserver observer) {
+        if (megler.ContextImpl.app().getApplicationInfo().targetSdkVersion >= 26)
+            throw new UnsupportedOperationException("Shame on you for calling the hidden API getPackageSizeInfoAsUser(). Shame!");
+        if (observer == null) return;
+        try { observer.onGetStatsCompleted(null, false); } catch (android.os.RemoteException e) { }
+    }
     public void freeStorageAndNotify(long size, android.content.pm.IPackageDataObserver observer) { freeStorageAndNotify(null, size, observer); }
     public void freeStorageAndNotify(java.lang.String volumeUuid, long size, android.content.pm.IPackageDataObserver observer) {
         if (observer == null) return;

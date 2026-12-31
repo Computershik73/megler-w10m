@@ -115,6 +115,10 @@ void mg_gl_standin_leave_egl_error(int error);
 void mg_gl_standin_set_error(u32 error);
 /* The colour of a pixel of the calling thread's current surface as 0xRRGGBBAA, (0, 0) its bottom left; 0 with none. */
 u32 mg_gl_standin_pixel(int x, int y);
+/* The size of a window eglCreateWindowSurface is given next (NULL: none is known, and its surface is of the attributes' size). */
+void mg_gl_standin_window_size(const void *window, int w, int h);
+/* What is in the surface made on that window: R, G, B, A, rows bottom first. False: there is none. */
+bool mg_gl_standin_window_pixels(const void *window, const u8 **rgba, int *width, int *height);
 /*
  * A surface by what eglQuerySurfacePointerANGLE gave as its texture's shared handle (EGL_ANGLE_surface_d3d_texture_2d_share_handle,
  * which the stand-in lists): its memory, R, G, B, A, rows bottom first, and its size. For a test's shell that composes the
@@ -138,7 +142,7 @@ void mg_gl_standin_set_mesa_sharing(bool on);
 /*
  * EGL as BlackBerry 10's is over an Adreno 225's driver: no context is current without a surface (EGL_BAD_MATCH, and
  * EGL_KHR_surfaceless_context is not listed), a surface is current on one thread alone (EGL_BAD_ACCESS), a context is made
- * with a configuration, and an EGL image is made of a complete texture alone -- of another, none, with no error. A fence
+ * with a configuration (8888, or 565, and is current on surfaces of the same alone), and an EGL image is made of a complete texture alone -- of another, none, with no error. A fence
  * (EGL_KHR_fence_sync) opens once the context it was made in has given its commands: a flush, a finish, another context
  * made current there. Off unless asked for; mg_gl_standin_reset ends it.
  */

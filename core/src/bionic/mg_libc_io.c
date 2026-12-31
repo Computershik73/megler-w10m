@@ -19,6 +19,7 @@
 #include "../elf/mg_elf.h"
 #include "../mg_core.h"
 #include "../ndk/mg_egl.h"
+#include "../run/mg_run.h"
 #include "mg_fd.h"
 
 /* --------------------------------------------------------------- the paths
@@ -1370,14 +1371,20 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * texture found no room at about 1 GB in use. Only Chrome is told: other apps hear what the phone is (the owner's choice,
  * 2026-11-24).
  *
+ * Such a phone's Chrome keeps the pictures of its pages in 8 MB, whatever the screen (GetGpuMemoryPolicy; it counts on tiles
+ * of 16 bits a pixel, which Android has had none of since 8.0). A BlackBerry Passport's screen of 1440x1440 is 8.3 MB: the
+ * tiles past the limit were never drawn, and its pages were in pieces, with what had been there before in the rest (a user's
+ * film of 0.1.0.87 for BlackBerry 10; on a Leap, whose screen is 3.7 MB, with a limit of 2). It is told four screens of it.
+ *
  * And every other browser made of Chromium (Edge, Brave, Vivaldi, ...) has its renderer in a process of its own so
- * (chromium_processes), with Chrome's --in-process-gpu, --renderer-process-limit=1 and --disable-site-isolation-for-policy but
+ * (mg_chromium_command_line), with Chrome's --in-process-gpu, --renderer-process-limit=1 and --disable-site-isolation-for-policy but
  * not its low-end mode: a single process fails Chromium's own checks. Microsoft Edge's renderer, on a thread of the browser's,
  * added an observer to a registry of the browser's as its first navigation committed (RenderFrameImpl::DidCommitNavigation, a
  * function-local static's first use), and Chromium's ObserverList::AddObserver checked that it was the registry's own
  * sequence: brk at libchrome.so+0x6d5b5f8 (a Lumia 950 XL's ARM64, 0.1.0.817). A 32-bit Megler kept all but Chrome in one
  * process up to 0.1.0.1029, for its 2 GB of addresses, and Edge 159 ended there at the same check (libchrome.so+0x397aeca, a
- * Lumia 950 XL, 0.1.0.989). The flag chromium-single-process keeps such an app in one process.
+ * Lumia 950 XL, 0.1.0.989). The flag chromium-single-process keeps such an app in one process, and Chrome itself too (which it was not heard for up to
+ * 0.1.0.1046). None of these is a process of Windows' (megler.Processes): it is asked for no second one, which a console or a phone might refuse.
  *
  * And its GPU's rasterization draws no paths multisampled (--gpu-rasterization-msaa-sample-count=0: Skia's coverage
  * antialiasing instead, as Chrome has where the GPU does no MSAA). Speedometer's charts had it make renderbuffers of four
@@ -1393,14 +1400,54 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
 #define CHROME_COMMAND_LINE "/data/local/chrome-command-line"
 #define NO_DEPTH_TEXTURES " --disable-gl-extensions=GL_ANGLE_depth_texture,GL_OES_depth_texture"
 
-static bool chrome_itself(void)
+static bool chrome_itself(const char *package)
 {
-    return !strcmp(g_package, "com.android.chrome") || !strcmp(g_package, "com.chrome.beta") || !strcmp(g_package, "com.chrome.dev")
-        || !strcmp(g_package, "com.chrome.canary");
+    return !strcmp(package, "com.android.chrome") || !strcmp(package, "com.chrome.beta") || !strcmp(package, "com.chrome.dev")
+        || !strcmp(package, "com.chrome.canary");
 }
 
-/* Whether the app's Chromium has its renderer in a process of its own (above): every one's, but where the flag says otherwise. */
-static bool chromium_processes(void) { return chrome_itself() || !mg_flag("chromium-single-process"); }
+/* (The flags chromium-arg-<word>: a switch more for the browser each, to try what one of Chromium's own does: chromium-arg-show-fps-counter.) */
+static void chromium_arg(const char *rest, void *user)
+{
+    char *said = (char *)user;
+    const size_t at = strlen(said);
+    if (at + strlen(rest) + 4 < 600) snprintf(said + at, 600 - at, " --%s", rest);
+}
+
+/*
+ * The memory Chrome may take for its pages' pictures (above), in MB: four screens of them, 8 at the least and 64 at the most; 8, its own limit, where no size is known.
+ * On a PC the window is made larger after the start, over the whole screen, and the line is read once: 64 there. (It is a limit: what is not shown is not kept.)
+ */
+static int page_pictures_mb(void)
+{
+#if MG_HOST_WINDOWS && !defined(__arm__) && !defined(_M_ARM)
+    return 64;
+#else
+    mg_surface s;
+    i64 mb;
+    memset(&s, 0, sizeof(s));
+    mg_run_surface(&s);
+    if (s.width <= 0 || s.height <= 0) return 8;
+    mb = ((i64)s.width * s.height * 4 * 4 + (1 << 20) - 1) >> 20;
+    return mb < 8 ? 8 : mb > 64 ? 64 : (int)mb;
+#endif
+}
+
+/* What the file says to the app of this package; for the caller to free. */
+char *mg_chromium_command_line(const char *package)
+{
+    char more[600] = "";
+    const int level = mg_egl_angle_level_ahead();
+    const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
+    /* (The flag no-ref-guard, to try: megler.WebViewFlags says what it leaves out.) */
+    const char *guard = sizeof(void *) == 4 && mg_flag("no-ref-guard") ? " --disable-features=PartitionAllocBackupRefPtr" : "";
+    /* The renderer in a process of its own (above): every app's, but where the flag says otherwise. */
+    const char *own = mg_flag("chromium-single-process") ? "--single-process --in-process-gpu" : "--in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy";
+    mg_flags_each("chromium-arg-", chromium_arg, more);
+    if (!chrome_itself(package)) return mg_sprintf("chrome %s%s%s%s\n", own, depth, guard, more);
+    return mg_sprintf("chrome %s --enable-low-end-device-mode --force-gpu-mem-available-mb=%d%s%s%s%s\n", own, page_pictures_mb(),
+                      mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth, guard, more);
+}
 
 /*
  * The kernel's UUIDs, as text: /proc/sys/kernel/random/boot_id, one for as long as the phone has been up (made from the
@@ -1435,7 +1482,8 @@ static void kernel_uuid(textbuf *t, bool boot)
 }
 
 /* A made-up file's mode: the executable's as Android's (-rwxr-xr-x), the others' read-only. */
-static unsigned synthetic_mode(const char *g) { return !strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe") ? 0755u : 0444u; }
+#define OWN_MEMORY "/proc/self/mem"
+static unsigned synthetic_mode(const char *g) { return !strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe") ? 0755u : !strcmp(g, OWN_MEMORY) ? 0600u : 0444u; }
 
 /*
  * The process's threads as /proc/self/task lists them: each guest thread of the process asked about (t_proc_scope; the app's
@@ -1728,6 +1776,11 @@ static char *synthetic(const char *g, size_t *size)
     char task_name[16], leaf[40];
     task_name[0] = 0;
     memset(&t, 0, sizeof(t));
+    /* (The process's memory: opened it is read as it is, OBJ_OWN_MEMORY; asked about it is a file of no length.) */
+    if (!strcmp(g, OWN_MEMORY)) {
+        *size = 0;
+        return mg_strdup("");
+    }
     /* (The list only for the files that say the threads: walking them is not for every read of maps.) */
     if (!strncmp(g, "/proc/self/task/", 16) || !strcmp(g, "/proc/self/status") || !strcmp(g, "/proc/self/stat")) {
         task_list *l = process_tasks();
@@ -1985,15 +2038,9 @@ static char *synthetic(const char *g, size_t *size)
         else if (!strcmp(leaf, "physical_package_id")) tb_add(&t, "0\n");
         else return NULL;
     } else if (!strcmp(g, CHROME_COMMAND_LINE)) {
-        const int level = mg_egl_angle_level_ahead();
-        const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
-        /* (The flag no-ref-guard, to try: megler.WebViewFlags says what it leaves out.) */
-        const char *guard = sizeof(void *) == 4 && mg_flag("no-ref-guard") ? " --disable-features=PartitionAllocBackupRefPtr" : "";
-        if (chrome_itself())
-            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy --enable-low-end-device-mode%s%s%s\n",
-                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth, guard);
-        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy%s%s\n", depth, guard);
-        else tb_add(&t, "chrome --single-process --in-process-gpu%s%s\n", depth, guard);
+        char *said = mg_chromium_command_line(g_package);
+        tb_add(&t, "%s", said);
+        free(said);
     } else {
         return NULL;
     }
@@ -2014,14 +2061,34 @@ char *mg_proc_self_file(const char *leaf, size_t *size)
  * The folders that hold what synthetic() makes up, by their normalized paths, with the mode Linux has for each and what
  * opendir lists in it: the names, with "/" after a folder's and "@" after a link's (NULL: listed by code of its own there).
  */
+#define SELINUX_FS "/sys/fs/selinux"
 static const struct { const char *dir, *names; unsigned mode; } k_made_dirs[] = {
     { "/proc", NULL, 0555 },
-    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ limits maps mountinfo mounts mountstats smaps stat statm status", 0555 },
+    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ limits maps mem mountinfo mounts mountstats smaps stat statm status", 0555 },
     { "/proc/self/task", NULL, 0555 }, { "/proc/self/fd", NULL, 0500 }, { MAP_FILES, NULL, 0500 },
     { "/proc/sys", "kernel/", 0555 }, { "/proc/sys/kernel", "random/", 0555 }, { "/proc/sys/kernel/random", "boot_id uuid", 0555 },
-    { "/sys", "devices/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
-    { "/sys/devices/system/cpu", NULL, 0755 },
+    { "/sys", "devices/ fs/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
+    { "/sys/devices/system/cpu", NULL, 0755 }, { "/sys/fs", "selinux/", 0755 }, { SELINUX_FS, "", 0755 },
 };
+
+/*
+ * SELinux's own files: there on every phone since Android 5, and no app's to read. Android's policy lets an app ask what they are (public/domain.te: search of selinuxfs' folder, getattr of its
+ * files), and neither open one (private/app_neverallows.te) nor list the folder: EACCES. That there is none, ENOENT, would be a phone without SELinux, which there is not; AppsFlyer's native library
+ * (libsdk_bc_lib.so) asks for the status by a system call of its own. The mode of such a file, 0 for any other path.
+ */
+static unsigned kept_from_apps(const char *g)
+{
+    static const struct { const char *name; unsigned mode; } k_files[] = {
+        { "access", 0666 }, { "checkreqprot", 0644 }, { "commit_pending_bools", 0200 }, { "context", 0666 }, { "create", 0666 }, { "deny_unknown", 0444 }, { "disable", 0200 },
+        { "enforce", 0644 }, { "load", 0600 }, { "member", 0666 }, { "mls", 0444 }, { "policy", 0444 }, { "policyvers", 0444 }, { "reject_unknown", 0444 }, { "relabel", 0666 },
+        { "status", 0444 }, { "user", 0666 }, { "validatetrans", 0200 },
+    };
+    int i;
+    if (strncmp(g, SELINUX_FS "/", sizeof(SELINUX_FS))) return 0;
+    for (i = 0; i < (int)MG_COUNT(k_files); i++)
+        if (!strcmp(g + sizeof(SELINUX_FS), k_files[i].name)) return k_files[i].mode;
+    return 0;
+}
 
 /*
  * The mode of such a folder, 0 for any other path; its names in *names, where that is not NULL. A thread's folder and that
@@ -2065,7 +2132,7 @@ static unsigned synthetic_dir(const char *g, const char **names)
 /* ----------------------------------------------------- open descriptions */
 
 enum { OBJ_FILE = 1, OBJ_MEM, OBJ_NULL, OBJ_RANDOM, OBJ_PIPE_R, OBJ_PIPE_W, OBJ_EVENT, OBJ_LOG, OBJ_EPOLL, OBJ_DIRFD, OBJ_EXT, OBJ_TIMER, OBJ_INOTIFY,
-       OBJ_SIGNAL, OBJ_FIFO };
+       OBJ_SIGNAL, OBJ_FIFO, OBJ_OWN_MEMORY };
 
 #define PIPE_CAP 65536u
 
@@ -2118,6 +2185,8 @@ static void pipe_unlock(pipe_buf *p)
     if (p->shared) mg_atomic_xchg(&p->lock, 0);
 }
 
+/* (Asked before the lock is let go under which the pipe was looked at -- as everywhere whether another process has a thing is asked before what that one may have done to it last (changed_elsewhere): asked
+   after, a process that closed its end, or wrote, and ended in between was waited for for good. A fork's child that had said its word and was gone left its parent reading so, one run of the tests in many.) */
 #define PIPE_WAIT_NS(p) (pipe_elsewhere(p) ? 2000000ull : 0)
 
 /*
@@ -2147,6 +2216,10 @@ typedef struct epoll_item {
     bool disarmed;                 /* reported once with EPOLLONESHOT */
 } epoll_item;
 
+/* (app_log_written) */
+#define APP_LOG_FILE "/files/Logs/whatsapp.log"
+#define APP_LOG_STEP "companion/registration/"
+
 typedef struct gobj {
     int type;
     /* Its holds: the descriptors that name it, the calls under way on it, a shared mapping's (mg_fd_hold). Changed atomically
@@ -2160,6 +2233,7 @@ typedef struct gobj {
     bool sqlite;                   /* OBJ_FILE: SQLite locks it (its lock bytes at 1 GB: db_locked), whatever its name */
     u8 flock;                      /* OBJ_FILE, OBJ_DIRFD: its lock by flock: 0 none, 1 shared, 2 exclusive (g_flock) */
     bool nameless;                 /* OBJ_FILE: its name was unlinked, or given to another file, while it was open: fstat says no links */
+    bool app_log;                  /* OBJ_FILE: a log of the app's own whose steps are said in Megler's too (app_log_written) */
     u8 *mem;
     size_t mem_size;
     u64 pos;
@@ -2912,6 +2986,8 @@ static bool fifo_marked(const char *h, u64 size);
 static bool sock_marked(const char *h, u64 size);
 static int fifo_open(gobj *o, const char *h);
 
+static bool cut_file(mg_file *f, u64 size, int *err);
+
 static int g_open(const char *path, int flags, int mode)
 {
     char *g, *h;
@@ -2957,6 +3033,11 @@ static int g_open(const char *path, int flags, int mode)
             return -1;
         }
         o->type = OBJ_DIRFD;
+    } else if (kept_from_apps(g) || !strcmp(g, SELINUX_FS)) {
+        /* (Nor may an app list the folder.) */
+        obj_destroy(o);
+        mg_set_errno(GE_ACCES);
+        return -1;
     } else if (synthetic_dir(g, NULL)) {
         /* A folder of what is made up: opened to be listed (getdents64) and for the paths in it (openat), never to be written. */
         if (acc || (flags & G_O_CREAT)) {
@@ -2965,6 +3046,8 @@ static int g_open(const char *path, int flags, int mode)
             return -1;
         }
         o->type = OBJ_DIRFD;
+    } else if (!strcmp(g, OWN_MEMORY)) {
+        o->type = OBJ_OWN_MEMORY;
     } else if (is_synthetic(g)) {
         size_t n = 0;
         o->mem = (u8 *)synthetic(g, &n);
@@ -2976,7 +3059,7 @@ static int g_open(const char *path, int flags, int mode)
         o->mem_size = n;
         o->type = OBJ_MEM;
     } else {
-        bool is_dir, asked = true, read_only = false, existed = true, fifo = false;
+        bool is_dir, asked = true, read_only = false, existed = true, fifo = false, by_cut = false;
         int why = 0;
         h = host_of_normal(g);
         /*
@@ -3030,7 +3113,9 @@ static int g_open(const char *path, int flags, int mode)
             else hf = MG_O_READ | MG_O_WRITE;
             if (flags & G_O_CREAT) hf |= MG_O_CREATE;
             if (flags & G_O_EXCL) hf |= MG_O_EXCL;
-            if (flags & G_O_TRUNC) hf |= MG_O_TRUNC;
+            /* (Emptied once it is open, where a view shows it that the app may write, which it then stays the file of: cut_file. Views to be read alone keep the old file and its bytes: mapped_anew.) */
+            by_cut = MG_HOST_WINDOWS && acc && (flags & G_O_TRUNC) && existed && asked && mg_mem_views_to_write(file_ino(h));
+            if ((flags & G_O_TRUNC) && !by_cut) hf |= MG_O_TRUNC;
             if (flags & G_O_APPEND) hf |= MG_O_APPEND;
             if (!acc && (flags & G_O_TRUNC)) {
                 /*
@@ -3043,6 +3128,10 @@ static int g_open(const char *path, int flags, int mode)
                 hf = cut ? MG_O_READ : 0;
             }
             o->file = hf ? mg_file_open(h, hf, &err) : NULL;
+            if (o->file && by_cut && !cut_file(o->file, 0, &err)) {
+                mg_file_close(o->file);
+                o->file = NULL;
+            }
             if (o->file) {
                 o->type = OBJ_FILE;
                 o->ino = file_ino(h);
@@ -3071,12 +3160,17 @@ static int g_open(const char *path, int flags, int mode)
             return -1;
         }
         if ((flags & G_O_TRUNC) && existed && o->type == OBJ_FILE && mg_mem_file_copies()) mg_mem_file_cut(o);
+        if ((flags & G_O_TRUNC) && existed && o->type == OBJ_FILE && mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, 0, MG_CUT_OFF);
         /* What its watches and its directory's are told (inotify, below): a file made, one emptied by O_TRUNC, the open. */
         if (g_ino_watches) {
             if (o->type == OBJ_FILE && (flags & G_O_CREAT) && !existed) ino_path(g, G_IN_CREATE, 0, false);
             else if (o->type == OBJ_FILE && (flags & G_O_TRUNC)) ino_path(g, G_IN_MODIFY, 0, false);
             ino_path(g, G_IN_OPEN, 0, o->type == OBJ_DIRFD);
         }
+    }
+    if (o->type == OBJ_FILE && (flags & 3)) {
+        const size_t p = strlen(path), w = sizeof(APP_LOG_FILE) - 1;
+        o->app_log = p > w && !strcmp(path + p - w, APP_LOG_FILE);
     }
     fd = fd_new(o);
     if (fd < 0) {
@@ -3584,6 +3678,13 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
         if (!positioned) o->pos += n;
         return (i32)n;
     }
+    case OBJ_OWN_MEMORY:
+        /* (The place in it is the address: what is there up to where nothing is.) */
+        if ((o->flags & G_O_ACCMODE) == 1) break;
+        r = mg_own_memory((mg_addr)(positioned ? offset : o->pos), buf, n, false);
+        if (r < 0) mg_set_errno(GE_IO);
+        else if (!positioned) o->pos += (u64)r;
+        return (i32)r;
     case OBJ_NULL:
         if (o->path && !strcmp(o->path, "/dev/zero")) {
             memset(buf, 0, n);
@@ -3597,6 +3698,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
     case OBJ_FIFO: {
         pipe_buf *p = o->pipe;
         u32 got = 0;
+        u64 look;
         if (!pipe_reads(o)) break;     /* (a named pipe opened write-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
         pipe_lock(p);
@@ -3612,8 +3714,9 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
                 mg_set_errno(GE_AGAIN);
                 return -1;
             }
+            look = PIPE_WAIT_NS(p);
             pipe_unlock(p);
-            io_wait_for(o, PIPE_WAIT_NS(p));
+            io_wait_for(o, look);
             pipe_lock(p);
         }
         while (got < n && p->count) {
@@ -3636,6 +3739,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
         if (o->ev) {
             /* Shared since a fork: taken under its own lock, and waited for by looking again every 2 ms. */
             for (;;) {
+                const bool elsewhere = changed_elsewhere(o);     /* (before the counter: PIPE_WAIT_NS) */
                 event_lock(o->ev);
                 v = o->ev->counter;
                 if (v) {
@@ -3649,7 +3753,7 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
                     mg_set_errno(GE_AGAIN);
                     return -1;
                 }
-                io_wait_for(o, changed_elsewhere(o) ? 2000000ull : 0);
+                io_wait_for(o, elsewhere ? 2000000ull : 0);
             }
             wake_for(o);
             mg_lock_release(&g_io_lock);
@@ -3721,6 +3825,13 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
     int err = 0;
     i64 r;
     switch (o->type) {
+    case OBJ_OWN_MEMORY:
+        /* (Where the process may write. Linux writes over what it may only read too, its code among it: that is mprotect's here.) */
+        if (!(o->flags & G_O_ACCMODE)) break;
+        r = mg_own_memory((mg_addr)(positioned ? offset : o->pos), (void *)buf, n, true);
+        if (r < 0) mg_set_errno(GE_IO);
+        else if (!positioned) o->pos += (u64)r;
+        return (i32)r;
     case OBJ_MEM: {
         /* Shared memory only: a memfd, a file, is as long as what is written to it, as its seals let it be; a region stays its size. */
         u64 at = positioned ? offset : o->pos;
@@ -3763,11 +3874,17 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
             mg_warn("files: a write of %u bytes to %s came to %ld (errno %d)", (unsigned)n, o->path, (long)r, r < 0 ? mg_errno_of(err) : 0);
         if (r < 0) {
             mg_set_errno(mg_errno_of(err));
-        } else if (r > 0 && mg_mem_file_copies()) {
-            /* What was written, into the copies of the file that are mapped shared (mg_mem_file_written): where it went. */
+        } else if (r > 0 && (mg_mem_file_copies() || mg_mem_file_viewed(o->ino))) {
+            /* What was written, into the copies of the file that are mapped shared (mg_mem_file_written), and its views: where it went. */
             i64 end = positioned ? (i64)offset + r : mg_file_seek(o->file, 0, 1, &err);
-            if (end >= r) mg_mem_file_written(o, (u64)(end - r), buf, (size_t)r);
+            if (end >= r) {
+                mg_mem_file_written(o, (u64)(end - r), buf, (size_t)r);
+                if (mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, (u64)(end - r), (u64)r);
+            }
         }
+#if MG_HOST_WINDOWS
+        if (r > 0 && mg_mem_views_short()) mg_mem_views_grown(o->file);
+#endif
         if (r > 0 && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
         return (i32)r;
     case OBJ_NULL:
@@ -3802,6 +3919,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
     case OBJ_FIFO: {
         pipe_buf *p = o->pipe;
         u32 put = 0;
+        u64 look;
         if (!pipe_writes(o)) break;    /* (a named pipe opened read-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
         pipe_lock(p);
@@ -3820,9 +3938,10 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
                     mg_set_errno(GE_AGAIN);
                     return -1;
                 }
+                look = PIPE_WAIT_NS(p);
                 pipe_unlock(p);
                 wake_for(o);
-                io_wait_for(o, PIPE_WAIT_NS(p));
+                io_wait_for(o, look);
                 pipe_lock(p);
                 continue;
             }
@@ -3901,11 +4020,43 @@ static gssize g_read(int fd, void *buf, size_t n)
     return r;
 }
 
+/*
+ * WhatsApp says of a phone that could not be linked by its QR code that something went wrong, and nothing in Megler's log says what: its own log
+ * names every step ("companion/registration/pair-success/invalid state"), in the app's data, where a phone's user does not get at it. Those names, and
+ * nothing else of it, are said here too: a user's log of 0.1.0.86 for BlackBerry 10 has such a refusal, and another's one that was well at the third try.
+ */
+
+bool mg_app_log_step(const char *log, size_t n, size_t *at, char *out, size_t cap)
+{
+    const size_t w = sizeof(APP_LOG_STEP) - 1;
+    size_t i, k = 0;
+    for (i = *at; i + w <= n; i++) {
+        if (log[i] != 'c' || memcmp(log + i, APP_LOG_STEP, w)) continue;
+        while (i < n && k + 1 < cap && k < 100 && log[i] >= ' ' && log[i] < 127 && log[i] != '=') out[k++] = log[i++];
+        out[k] = 0;
+        while (i < n && log[i] != '\n') i++;
+        *at = i;
+        return true;
+    }
+    *at = n;
+    return false;
+}
+
+static void app_log_written(const char *log, size_t n)
+{
+    static volatile i32 said;
+    size_t at = 0;
+    char step[128];
+    while (said < 80 && mg_app_log_step(log, n, &at, step, sizeof(step)))
+        if (mg_atomic_add(&said, 1) <= 80) mg_info("the app's own log: %s", step);
+}
+
 static gssize g_write(int fd, const void *buf, size_t n)
 {
     i32 r;
     WITH_FD(fd, o, -1)
     r = obj_write(o, buf, mg_rw_count(n), false, 0);
+    if (o->app_log && r > 0) app_log_written((const char *)buf, (size_t)r);
     fd_put(o);
     return r;
 }
@@ -4260,6 +4411,10 @@ i64 mg_fd_seek(int fd, i64 offset, int whence)
             o->pos = (u64)at;
             r = at;
         }
+    } else if (o->type == OBJ_OWN_MEMORY) {
+        /* (An address, from the beginning or from where it is: a memory has no end to count from.) */
+        if (whence > 1) mg_set_errno(GE_INVAL);
+        else r = (i64)(o->pos = (mg_addr)((whence ? o->pos : 0) + (u64)offset));
     } else if (o->type == OBJ_NULL || o->type == OBJ_RANDOM) {
         r = 0;
     } else if (o->type == OBJ_DIRFD) {
@@ -4479,13 +4634,23 @@ bool mg_fd_file_map_own(int fd, u64 offset, size_t len, void *at)
     return made;
 }
 
+/*
+ * A file kept in the host's memory; and one of compiled code's DEX files ("....vdex"), of a megabyte and more, wherever it is: ART looks at a part of it -- of the boot image's 10.5 MB at
+ * 3.8 as Play Store starts --, and a copy is all of it, read for each app and its own.
+ */
+static bool shown_over(const gobj *o, size_t len)
+{
+    const size_t n = o->path ? strlen(o->path) : 0;
+    return mg_file_in_memory(o->file) || (len >= (size_t)1 << 20 && n > 5 && !strcmp(o->path + n - 5, ".vdex"));
+}
+
 bool mg_fd_file_map_over(int fd, u64 offset, size_t len, void *at)
 {
     bool made = false;
     mg_stat st;
     size_t n;
     WITH_FD(fd, o, false)
-    if (o->type == OBJ_FILE && (o->flags & G_O_ACCMODE) == 0 && mg_file_in_memory(o->file) && mg_file_stat(o->file, &st) && (n = view_bytes(&st, offset, len)) != 0)
+    if (o->type == OBJ_FILE && (o->flags & G_O_ACCMODE) == 0 && shown_over(o, len) && mg_file_stat(o->file, &st) && (n = view_bytes(&st, offset, len)) != 0)
         made = mg_file_map_over(o->file, offset, n, at);
     fd_put(o);
     return made;
@@ -4549,6 +4714,37 @@ void *mg_fd_shm_map(int fd, u64 offset, size_t len, bool code, bool *writable, v
     return p;
 }
 
+bool mg_fd_shm_map_over(int fd, u64 offset, size_t len, bool write, void *at, bool own)
+{
+    bool ok = false;
+    WITH_FD(fd, o, false)
+    if (o->type != OBJ_MEM || !o->shm) {
+        mg_set_errno(GE_NODEV);
+    } else if (!o->mem_size || offset + len > MG_ALIGN_UP(o->mem_size, MG_PAGE) || (offset & (MG_PAGE - 1))) {
+        mg_set_errno(GE_INVAL);
+    } else if (write && !(o->shm_prot & 2)) {
+        mg_set_errno(GE_ACCES);
+    } else if (shm_section(o)) {
+        const bool writable = (o->shm_prot & 2) != 0;
+        ok = !at || mg_section_map_fixed(o->section, offset, MG_ALIGN_UP(len, MG_PAGE), at, writable, own);
+        if (at && ok && writable) o->shm_written = true;
+        if (!ok) mg_set_errno(GE_NOMEM);
+    }
+    fd_put(o);
+    return ok;
+}
+
+/* A file cut or grown, under the app's own views of it too, which it stays the file of (mg_libc_mem.c, mg_mem_views_cut). */
+static bool cut_file(mg_file *f, u64 size, int *err)
+{
+#if MG_HOST_WINDOWS
+    bool mapped = false, cut = false;
+    if (!mg_mem_views_short() && mg_file_truncate_unseen(f, size, &mapped, err)) return true;
+    if ((mapped || mg_mem_views_short()) && mg_mem_views_cut(f, size, &cut, err)) return cut;
+#endif
+    return mg_file_truncate(f, size, err);
+}
+
 static int g_ftruncate64(int fd, i64 size)
 {
     int err = 0, r = -1;
@@ -4568,13 +4764,14 @@ static int g_ftruncate64(int fd, i64 size)
     }
     if (o->type != OBJ_FILE) {
         mg_set_errno(GE_INVAL);
-    } else if (!mg_file_truncate(o->file, (u64)size, &err)) {
+    } else if (!cut_file(o->file, (u64)size, &err)) {
         if (db_obj(o) && db_line())
             mg_warn("files: %s could not be cut or grown to %lld bytes (errno %d)", o->path, (long long)size, mg_errno_of(err));
         mg_set_errno(mg_errno_of(err));
     } else {
         r = 0;
         if (mg_mem_file_copies()) mg_mem_file_cut(o);
+        if (mg_mem_file_viewed(o->ino)) mg_mem_views_written(o->ino, (u64)size, MG_CUT_OFF);
     }
     if (!r && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
     fd_put(o);
@@ -4834,7 +5031,12 @@ static void fill_stat(g_stat *out, const mg_stat *st, u32 ino, bool exec, const 
 {
     fs_own own = fs_owner_of(gpath);
     memset(out, 0, sizeof(*out));
-    out->st_dev = 0x801;
+    /*
+     * (/proc and /sys are file systems of their own, with no device under them, as Linux numbers such. WhatsApp takes no file to send that is on the one /proc/self is on ("externalfilevalidator: file is on the proc
+     * filesystem; not permitting nefarious file share operation"), and asks so of each file again as it is uploaded: with one number for everything no photo could be chosen ("Something is wrong with this file") and no voice
+     * note sent ("Couldn't share. Please try again").)
+     */
+    out->st_dev = !gpath || gpath[0] != '/' ? 0x801 : fs_under(gpath, "/proc") ? 0x4 : fs_under(gpath, "/sys") ? 0x12 : 0x801;
     out->st_ino = ino;
 #if !MG_GUEST_LP64
     out->st_ino32 = (u32)out->st_ino;              /* (the kernel's stat64 has it twice) */
@@ -4985,8 +5187,18 @@ static int g_stat_path_do(const char *path, g_stat *out)
         return -1;
     }
     /* The other folders of what is made up. */
+    if (!strcmp(g, SELINUX_FS)) {
+        free(g);
+        mg_set_errno(GE_ACCES);
+        return -1;
+    }
     if ((made = synthetic_dir(g, NULL)) != 0) {
         fill_special(out, G_S_IFDIR | made, 0, g);
+        free(g);
+        return 0;
+    }
+    if ((made = kept_from_apps(g)) != 0) {
+        fill_special(out, G_S_IFREG | made, 0, g);
         free(g);
         return 0;
     }
@@ -5136,6 +5348,7 @@ static int g_fstat(int fd, g_stat *out)
         if (o->shm) fill_ashmem(out, o->mem_size, o->path);
         else fill_special(out, G_S_IFREG | (o->path ? synthetic_mode(o->path) : 0444), o->mem_size, o->path);
         break;
+    case OBJ_OWN_MEMORY: fill_special(out, G_S_IFREG | synthetic_mode(OWN_MEMORY), 0, o->path); break;
     case OBJ_DIRFD:
         made = synthetic_dir(o->path, NULL);
         fill_special(out, G_S_IFDIR | (made ? made : 0771), made ? 0 : 4096, o->path);
@@ -5205,6 +5418,17 @@ static int access_of(const char *path, int mode, int r, const g_stat *st)
     if (r == 0 && (mode & 1) && st && (st->st_mode & 0170000u) != G_S_IFDIR && !(st->st_mode & 0111u)) {
         mg_set_errno(GE_ACCES);
         return -1;
+    }
+    if (path && strstr(path, "selinux")) {
+        /* (That they are there is told to anybody, and the folder may be gone through.) */
+        char *g = normalize(path);
+        const bool file = kept_from_apps(g) != 0, folder = !strcmp(g, SELINUX_FS);
+        free(g);
+        if (file || folder) {
+            if (!(mode & (file ? 7 : 6))) return 0;
+            mg_set_errno(GE_ACCES);
+            return -1;
+        }
     }
     if (r == 0 && (mode & 2)) {
         char *g = normalize(path);
@@ -5633,7 +5857,7 @@ static gssize fd_link(int fd, char *buf, size_t n)
         return -1;
     }
     switch (o->type) {
-    case OBJ_FILE: case OBJ_DIRFD: case OBJ_MEM: case OBJ_FIFO: text = o->path; break;
+    case OBJ_FILE: case OBJ_DIRFD: case OBJ_MEM: case OBJ_FIFO: case OBJ_OWN_MEMORY: text = o->path; break;
     case OBJ_RANDOM: text = "/dev/urandom"; break;
     case OBJ_PIPE_R: case OBJ_PIPE_W:
         snprintf(made, sizeof(made), "pipe:[%u]", (unsigned)(((mg_addr)o->pipe >> 4) & 0x7fffffff));
@@ -6103,6 +6327,11 @@ static g_dir *g_opendir_listed(const char *path)
         return NULL;
     }
     g = normalize(path);
+    if (!strcmp(g, SELINUX_FS)) {
+        free(g);
+        mg_set_errno(GE_ACCES);
+        return NULL;
+    }
     /* /proc/self/map_files: a link for each mapping of a file (map_files_what); a link of it is not followed (EPERM). */
     if ((k = map_files_what(g, NULL)) >= 0) {
         free(g);
@@ -8113,8 +8342,9 @@ static int poll_check(void *ctx, bool *looks_itself)
         if (!o) {
             p->revents = G_POLLNVAL;
         } else {
-            p->revents = (i16)ready_locked(o, (u16)p->events);
+            /* (Whether to look again before what there is to see: PIPE_WAIT_NS.) */
             if ((o->type == OBJ_EXT && !o->ops->announces) || changed_elsewhere(o)) *looks_itself = true;
+            p->revents = (i16)ready_locked(o, (u16)p->events);
         }
         if (p->revents) hits++;
     }

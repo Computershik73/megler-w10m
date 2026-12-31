@@ -185,9 +185,9 @@ final class Words {
         final SpannableString s = new SpannableString("see http://x.org/a?b=1, www.example.com or foo.sure. mail me@x.org or call +7 (912) 345-67-89. In 2024-12-25 at 10.");
         is(bad, "made", true, Linkify.addLinks(s, all));
         is(bad, "of a text of all kinds", "http://x.org/a?b=1 -> http://x.org/a?b=1; www.example.com -> http://www.example.com; me@x.org -> mailto:me@x.org; +7 (912) 345-67-89 -> tel:+79123456789; ", links(s));
-        final SpannableString days = new SpannableString("2024-12-25, 25.12.2024 10:30, 1-2-34 and 12-34-56-78");
+        final SpannableString days = new SpannableString("2024-12-25, 2024-12-25 10:30, 25.12.2024 10:30, 1-2-34, order 12345678901234567, +44 20 7946 0958 and +33 1 05 67 89 10");
         Linkify.addLinks(days, Linkify.PHONE_NUMBERS);
-        is(bad, "a day is no number to call", "12-34-56-78 -> tel:12345678; ", links(days));
+        is(bad, "a day is no number to call, nor an order's", "+44 20 7946 0958 -> tel:+442079460958; +33 1 05 67 89 10 -> tel:+33105678910; ", links(days));
         is(bad, "again, by one kind: the others go", "true me@x.org -> mailto:me@x.org; ", Linkify.addLinks(s, Linkify.EMAIL_ADDRESSES) + " " + links(s));
         final SpannableString mails = new SpannableString("me@sub.domain.co.uk and a.sub.domain.co.uk");
         Linkify.addLinks(mails, Linkify.WEB_URLS);

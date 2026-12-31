@@ -1311,7 +1311,7 @@ static void files_say(const char *what, struct files_seen *last)
 {
     static const char *const kinds[MG_CALLS] = { "paths asked about", "with nothing there", "files opened", "renamed or removed", "written out to the disk" };
     struct files_seen now;
-    char line[600], most[500];
+    char line[600], most[1300];
     size_t at = 0;
     u64 ns = 0;
     u32 n = 0;
@@ -1366,7 +1366,7 @@ static void databases_say(void)
 {
     static const char *const kinds[MG_SQLITE_KINDS] = { "the app's own", "their logs", "shared ones" };
     mg_sqlite_cost now[MG_SQLITE_KINDS];
-    char line[400];
+    char line[600];
     size_t at = 0;
     u32 n = 0;
     int k;
@@ -1374,11 +1374,12 @@ static void databases_say(void)
     for (k = 0; k < MG_SQLITE_KINDS; k++) n += now[k].reads - C.databases[k].reads + now[k].writes - C.databases[k].writes;
     if (n < 50) return;
     line[0] = 0;
-    for (k = 0; k < MG_SQLITE_KINDS && at + 120 < sizeof(line); k++) {
+    for (k = 0; k < MG_SQLITE_KINDS && at + 190 < sizeof(line); k++) {
         const mg_sqlite_cost *a = &C.databases[k], *b = &now[k];
         if (b->reads == a->reads && b->writes == a->writes && b->syncs == a->syncs) continue;
-        at += mg_put(line + at, sizeof(line) - at, "%s%s: %u read, %u written, waited for the disk %u times, %.2f s", at ? "; " : "", kinds[k],
-                     (unsigned)(b->reads - a->reads), (unsigned)(b->writes - a->writes), (unsigned)(b->syncs - a->syncs), (double)(b->sync_us - a->sync_us) / 1e6);
+        at += mg_put(line + at, sizeof(line) - at, "%s%s: %u read in %.2f s and %u pages that came with them, %u written, waited for the disk %u times, %.2f s", at ? "; " : "", kinds[k],
+                     (unsigned)(b->reads - a->reads), (double)(b->read_us - a->read_us) / 1e6, (unsigned)(b->ahead - a->ahead), (unsigned)(b->writes - a->writes),
+                     (unsigned)(b->syncs - a->syncs), (double)(b->sync_us - a->sync_us) / 1e6);
     }
     mg_info("cpu: the databases: %s", line);
     memcpy(C.databases, now, sizeof(now));

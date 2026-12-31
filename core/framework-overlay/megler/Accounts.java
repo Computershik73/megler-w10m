@@ -37,24 +37,41 @@ public final class Accounts {
     private static final class Entry {
         String name, type, password, previousName;
         final LinkedHashMap<String, String> data = new LinkedHashMap<>(), tokens = new LinkedHashMap<>();
+        /** To which packages it is said to be visible (AccountManager.setAccountVisibility), and when it was last signed in. */
+        final LinkedHashMap<String, Integer> visibility = new LinkedHashMap<>();
+        long signedIn = -1;
         boolean is(Account a) { return a != null && name.equals(a.name) && type.equals(a.type); }
     }
 
     private static final ArrayList<Entry> sEntries = new ArrayList<>();
     private static long sTime = -1, sLength = -1;
+    /* When the file was last looked at (uptimeMillis), and for how long that is good. */
+    private static volatile long sLooked;
+    private static final int LOOK_AGAIN_MS = 300;
+    private static boolean sShared;
     private static final ArrayList<Runnable> sListeners = new ArrayList<>();
 
     /** The file the accounts are kept in. */
     public static File file() {
         File shared = new File(MicroG.SHARED);
-        File dir = shared.isDirectory() ? new File(shared, "accounts") : new File(Native.dataDir(), "accounts");
+        if (!sShared) sShared = shared.isDirectory();   // (once it is there it stays)
+        File dir = sShared ? new File(shared, "accounts") : new File(Native.dataDir(), "accounts");
         return new File(dir, "accounts.json");
     }
 
-    /** The accounts as the file has them now: read again when another process wrote it since. True when they changed. */
-    private static boolean refresh() {
+    /**
+     * The accounts as the file has them now: read again when another process wrote it since. True when they changed.
+     *
+     * An app that starts asks for its accounts dozens of times, from threads of every kind, and each looked at the file, three questions to the phone's flash, with all the others waiting: Play Store's main thread stood for 1.3 s
+     * of a start in it on a BlackBerry Leap (0.1.0.84). What was seen a moment ago is good for that moment (LOOK_AGAIN_MS). A change made here is made on what the file has then, whatever was seen (begin).
+     */
+    private static boolean refresh() { return refresh(false); }
+    private static boolean refresh(boolean now) {
+        final long looked = sLooked;
+        if (!now && sTime != -1 && looked != 0 && android.os.SystemClock.uptimeMillis() - looked < LOOK_AGAIN_MS) return false;
         File f = file();
         long time = f.lastModified(), length = f.length();
+        sLooked = android.os.SystemClock.uptimeMillis();
         if (time == sTime && length == sLength) return false;
         sTime = time;
         sLength = length;
@@ -74,6 +91,9 @@ public final class Accounts {
                     e.previousName = o.has("previousName") ? o.getString("previousName") : null;
                     map(o.optJSONObject("data"), e.data);
                     map(o.optJSONObject("tokens"), e.tokens);
+                    final JSONObject seen = o.optJSONObject("visibility");
+                    if (seen != null) for (Iterator<String> k = seen.keys(); k.hasNext(); ) { String of = k.next(); e.visibility.put(of, seen.getInt(of)); }
+                    e.signedIn = o.optLong("signedIn", -1);
                     read.add(e);
                 }
             } catch (Exception ex) {
@@ -140,6 +160,8 @@ public final class Accounts {
                 if (e.previousName != null) o.put("previousName", e.previousName);
                 o.put("data", new JSONObject(e.data));
                 o.put("tokens", new JSONObject(e.tokens));
+                if (!e.visibility.isEmpty()) o.put("visibility", new JSONObject(e.visibility));
+                if (e.signedIn >= 0) o.put("signedIn", e.signedIn);
                 list.put(o);
             }
             try (FileOutputStream out = new FileOutputStream(next)) {
@@ -205,11 +227,39 @@ public final class Accounts {
     public static synchronized Account[] accounts(String type) {
         refresh();
         ArrayList<Account> out = new ArrayList<>();
-        for (Entry e : sEntries) if (type == null || type.equals(e.type)) out.add(new Account(e.name, e.type));
+        // (Each type's together, as Android gives them.)
+        final java.util.LinkedHashSet<String> types = new java.util.LinkedHashSet<>();
+        for (Entry e : sEntries) if (type == null || type.equals(e.type)) types.add(e.type);
+        for (String t : types) for (Entry e : sEntries) if (t.equals(e.type)) out.add(new Account(e.name, e.type));
         return out.toArray(new Account[0]);
     }
+    /** The packages an account's visibility was set for, and to what; null where there is no such account. */
+    public static synchronized Map<String, Integer> visibility(Account a) { final Entry e = find(a); return e == null ? null : new LinkedHashMap<>(e.visibility); }
+    public static synchronized boolean setVisibility(Account a, String pkg, int visibility) {
+        begin();
+        try {
+            final Entry e = find(a);
+            if (e == null) return false;
+            e.visibility.put(pkg, visibility);
+            save();
+        } finally { end(); }
+        return true;
+    }
+    /** When the account was last signed in or its credentials confirmed (System.currentTimeMillis), -1 where that is not known; and that it is so now. */
+    public static synchronized long signedIn(Account a) { final Entry e = find(a); return e == null ? -1 : e.signedIn; }
+    public static synchronized boolean signedInNow(Account a) {
+        begin();
+        try {
+            final Entry e = find(a);
+            if (e == null) return false;
+            e.signedIn = System.currentTimeMillis();
+            save();
+        } finally { end(); }
+        return true;
+    }
     public static synchronized boolean exists(Account a) { return find(a) != null; }
-    public static synchronized boolean add(Account a, String password, Bundle userData) {
+    public static boolean add(Account a, String password, Bundle userData) { return add(a, password, userData, null); }
+    public static synchronized boolean add(Account a, String password, Bundle userData, Map<String, Integer> visibility) {
         if (a == null) return false;
         begin();
         try {
@@ -219,6 +269,7 @@ public final class Accounts {
             e.type = a.type;
             e.password = password;
             if (userData != null) for (String k : userData.keySet()) e.data.put(k, userData.getString(k));
+            if (visibility != null) e.visibility.putAll(visibility);
             sEntries.add(e);
             save();
         } finally { end(); }
@@ -334,7 +385,7 @@ public final class Accounts {
     private static final Runnable WATCHER = new Runnable() {
         public void run() {
             boolean changed;
-            synchronized (Accounts.class) { changed = refresh(); }
+            synchronized (Accounts.class) { changed = refresh(true); }
             if (changed) changed();
             synchronized (sListeners) {
                 sWatching = !sListeners.isEmpty();
@@ -432,8 +483,9 @@ public final class Accounts {
     }
     /** The app is in front again: what changed in other apps' processes meanwhile is told, where this one knows the accounts. */
     static void again() {
+        sLooked = 0;   // (and whoever asks first looks at the file: a sign-in page in another process has just gone)
         if (sTold != null) watch().post(() -> {
-            synchronized (Accounts.class) { refresh(); }
+            synchronized (Accounts.class) { refresh(true); }
             changed();
         });
     }

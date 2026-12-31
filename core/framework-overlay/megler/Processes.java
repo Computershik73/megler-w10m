@@ -914,8 +914,12 @@ public final class Processes {
      * it now if it was not yet (of, on the main thread, as every process's Application is made); null for any other authority,
      * and for a process that ended as its Application was made (its provider is never published, as on Android). Asked on
      * another thread, the main thread makes it, and the caller waits for it as Android's acquireProvider waits for the
-     * process to publish it -- up to 5 seconds, after which (the main thread busy, maybe waiting for this one) it is made on
-     * this thread.
+     * process to publish it: up to 20 seconds, as there. A main thread that stands still for 5 of them, in a wait or for a
+     * lock, may be waiting for this very one, and the process is made on this thread. (It was so whenever the main thread
+     * had not come to it in 5 seconds, busy or not, and an Application made on another thread is one Android has none of:
+     * Yandex Market's asks at once whether it is on the main one, and its ":passport" process ended, "This is not a main
+     * thread!", where the app's own start took longer than that.) It is the next thing the main thread does, ahead of what
+     * waits in its queue: on Android a process starts beside that queue, not behind it.
      */
     public static android.content.ContentProvider providerElsewhere(String authority) {
         Deferred d;
@@ -925,14 +929,20 @@ public final class Processes {
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
             final Deferred w = d;
             final java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
-            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> { try { start(w); } finally { started.countDown(); } });
+            new android.os.Handler(android.os.Looper.getMainLooper()).postAtFrontOfQueue(() -> { try { start(w); } finally { started.countDown(); } });
+            final Thread main = android.os.Looper.getMainLooper().getThread();
+            int still = 0, waited = 0;
             try {
-                if (started.await(5, java.util.concurrent.TimeUnit.SECONDS)) return d.made;
+                while (still < 5000 && waited < 20000) {
+                    if (started.await(100, java.util.concurrent.TimeUnit.MILLISECONDS)) return d.made;
+                    waited += 100;
+                    still = main.getState() == Thread.State.RUNNABLE ? 0 : still + 100;
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
             android.util.Log.w("Megler", "content provider " + d.c.name + ": the main thread did not start process " + d.process
-                + " for it in 5 s; started on " + Thread.currentThread().getName());
+                + " for it in " + waited / 1000 + " s, " + (still > 0 ? "standing still for " + still / 1000 : "busy") + "; started on " + Thread.currentThread().getName());
         }
         start(d);
         return d.made;

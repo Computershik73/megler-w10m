@@ -600,6 +600,8 @@ void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void
     return (u8 *)v + delta;
 }
 
+bool mg_section_map_fixed(mg_section *s, u64 offset, size_t size, void *at, bool writable, bool own) { (void)s; (void)offset; (void)size; (void)at; (void)writable; (void)own; return false; }
+
 void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base)
 {
     u64 aligned = offset & ~(u64)0xFFFF;
@@ -1480,10 +1482,10 @@ struct mg_thread {
     volatile LONG interrupted;
     bool landed;                       /* it runs what it was sent to, `was` what it left: written and read by the thread alone */
     CONTEXT was;
-#if !defined(_M_ARM)
     /* The alternate stack it was landed on, 0 where it was landed below where it was (or the stack it is on there, where the TEB does not
        name it); and the TEB's words of its stack while they say that one (interrupt_landing). */
     mg_addr landed_lo, landed_hi;
+#if !defined(_M_ARM)
     mg_stack_told landed_was;
 #endif
 #if defined(_M_X64)
@@ -3539,10 +3541,8 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
         /* On the alternate signal stack asked for, from its top, unless the thread is on it already (mg_host.h). */
         sp = (mg_addr)context_sp(&ctx);
         elsewhere = stack_hi > stack_lo && (sp < stack_lo || sp >= stack_hi);
-#if !defined(_M_ARM)
         t->landed_lo = elsewhere ? stack_lo : 0;
         t->landed_hi = elsewhere ? stack_hi : 0;
-#endif
 #if defined(_M_ARM)
         /* Android code keeps nothing below its stack pointer (a signal may land there at any time); the gap is for good measure. */
         ctx.Sp = elsewhere ? (DWORD)(stack_hi & ~(mg_addr)7) : (ctx.Sp - 512) & ~7u;
@@ -4035,8 +4035,12 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
      * on the stack, saved by the functions it ran in. Taken whenever `interrupted` is set, which is from before the
      * redirect: t->was may then be an earlier interruption's, or half written, which only keeps what its words point at
      * for a collection more (a word the collector finds can keep an object, never free one).
+     *
+     * And while it stands on the alternate stack it was landed on, `interrupted` or not: from where on_exception clears that until
+     * NtContinue has taken the context back it is there still, and neither its registers nor its stack pointer say anything of the
+     * code it goes back to. At 39 of 10,000 stops all of a thread's registers and its stack were missed so (test_stop_anywhere).
      */
-    if (InterlockedCompareExchange(&t->interrupted, 0, 0)) {
+    if (InterlockedCompareExchange(&t->interrupted, 0, 0) || (t->landed_hi && context_sp(&ctx) >= t->landed_lo && context_sp(&ctx) <= t->landed_hi)) {
         out->n_was = context_regs(&t->was, out->was);
         out->was_sp = context_sp(&t->was);
     }
@@ -5853,6 +5857,75 @@ void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_
     return (u8 *)v + delta;
 }
 
+/* A file's section to be written or read through, by its handle or, where that was opened to be written alone, by one of its own. */
+static HANDLE shared_section(mg_file *f, bool writable)
+{
+    HANDLE h = f->h, m = NULL;
+    wchar_t *w = NULL;
+    int k;
+    for (k = 0; k < 2 && !m; k++) {
+        if (k) {
+            DWORD n;
+            w = (wchar_t *)mg_alloc(32768 * sizeof(wchar_t));
+            n = GetFinalPathNameByHandleW(f->h, w, 32768, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+            h = n && n < 32768 ? CreateFile2(w, GENERIC_READ | (writable ? GENERIC_WRITE : 0), FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, NULL)
+                               : INVALID_HANDLE_VALUE;
+            free(w);
+            if (h == INVALID_HANDLE_VALUE) return NULL;
+        }
+#if MG_UWP
+        m = CreateFileMappingFromApp(h, NULL, writable ? PAGE_READWRITE : PAGE_READONLY, 0, NULL);
+#else
+        m = CreateFileMappingW(h, NULL, writable ? PAGE_READWRITE : PAGE_READONLY, 0, 0, NULL);
+#endif
+        if (k) CloseHandle(h);
+    }
+    return m;
+}
+
+/* (As mg_section_map_over: the reservation given back and the view and the rest of it made at once in its place, the host's own allocations waiting meanwhile.) */
+bool mg_file_map_shared_at(mg_file *f, u64 offset, size_t size, void *at, size_t whole, bool writable, void **tail, size_t *tail_size)
+{
+    const size_t room = (size + 0xFFFF) & ~(size_t)0xFFFF;
+    PVOID base = at;
+    SIZE_T view_size = size;
+    LARGE_INTEGER off;
+    HANDLE m;
+    bool made;
+    int how;
+    m = f && nt_map_view() ? shared_section(f, writable) : NULL;
+    if (!at) {
+        /* (An empty file has no section, and will once it is longer.) */
+        LARGE_INTEGER bytes;
+        if (m) CloseHandle(m);
+        return m != NULL || (f && nt_map_view() && GetFileSizeEx(f->h, &bytes) && !bytes.QuadPart);
+    }
+    *tail = at;
+    *tail_size = whole;
+    if (!m) return false;
+    if (!size || size > whole || ((mg_addr)at & 0xFFFF) || (offset & 0xFFFF)) {
+        CloseHandle(m);
+        return false;
+    }
+    off.QuadPart = (LONGLONG)offset;
+    how = places_take(true);
+    VirtualFree(at, 0, MEM_RELEASE);
+    made = g_nt_map_view(m, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 1, 0, writable ? PAGE_READWRITE : PAGE_READONLY) >= 0;
+    if (made && base != at) {
+        UnmapViewOfFile(base);
+        made = false;
+    }
+    if (!made) *tail = valloc(at, whole, MEM_RESERVE, PAGE_READWRITE);
+    else *tail = room < whole ? valloc((u8 *)at + room, whole - room, MEM_RESERVE, PAGE_READWRITE) : NULL;
+    *tail_size = !*tail ? 0 : made ? whole - room : whole;
+    places_give(true, how);
+    CloseHandle(m);                    /* the view keeps the mapping */
+    if (!made) return false;
+    view_hold_dup(at, f->h);
+    views_count(size, 1);
+    return true;
+}
+
 /*
  * (Windows 10 Mobile has no placeholders, and a view goes only where nothing is reserved: the place is found by reserving the
  * whole range -- at the top of what is free where views go there, view_high -- given back, and the two views made at it at
@@ -6600,17 +6673,28 @@ static bool mapped_cut(mg_file *f, u64 size)
     return ok;
 }
 
-bool mg_file_truncate(mg_file *f, u64 size, int *err)
+static bool file_truncate(mg_file *f, u64 size, bool *mapped, int *err)
 {
     LARGE_INTEGER saved, at;
     BOOL ok;
     if (!tell(f, &saved)) { SET_ERR(); return false; }
     at.QuadPart = (LONGLONG)size;
     ok = SetFilePointerEx(f->h, at, NULL, FILE_BEGIN) && SetEndOfFile(f->h);
-    if (!ok && GetLastError() == ERROR_USER_MAPPED_FILE) ok = mapped_cut(f, size);
+    if (!ok && GetLastError() == ERROR_USER_MAPPED_FILE) {
+        if (mapped) *mapped = true;
+        else ok = mapped_cut(f, size);
+    }
     if (!ok) SET_ERR();
     SetFilePointerEx(f->h, saved, NULL, FILE_BEGIN);
     return ok != 0;
+}
+
+bool mg_file_truncate(mg_file *f, u64 size, int *err) { return file_truncate(f, size, NULL, err); }
+
+bool mg_file_truncate_unseen(mg_file *f, u64 size, bool *mapped, int *err)
+{
+    *mapped = false;
+    return file_truncate(f, size, mapped, err);
 }
 
 bool mg_raw_file_sync(mg_file *f) { return FlushFileBuffers(f->h) != 0; }

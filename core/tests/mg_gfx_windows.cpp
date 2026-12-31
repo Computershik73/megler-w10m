@@ -14,6 +14,7 @@
 #include <d3d11.h>
 
 #include "player/GfxHost.h"
+#include "player/Room.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -603,6 +604,37 @@ int mg_gfx_windows_check_gl(const megler_gfx_host* h, void (*line)(const char* t
     return failed;
 }
 
+extern "C" void mg_host_reserve_want(uint32_t count, uint32_t mb);
+extern "C" uint32_t mg_host_reserve_refill(void);
+extern "C" uint32_t mg_host_reserve_held(uint32_t* count);
+
+/// What Windows' graphics make, asked for again where they had no memory for it (player/Room.h): once for each reserve of addresses that is given back for it, no more than three times, not at all where
+/// there is none, nor for any other error. Lines to `line`; how many checks failed.
+int mg_gfx_windows_check_room(void (*line)(const char* text, void* user), int* checks) {
+    int failed = 0, asked = 0;
+    auto check = [&](bool ok, const char* what) {
+        ++*checks;
+        if (!ok) { ++failed; line(what, nullptr); }
+    };
+    auto refusing = [&asked](int times, HRESULT with) {
+        asked = 0;
+        return [&asked, times, with] { return asked++ < times ? with : S_OK; };
+    };
+    auto held = [] { uint32_t count = 0; mg_host_reserve_held(&count); return count; };
+    line("  what Direct3D had no memory for, asked for again with the addresses kept in reserve", nullptr);
+    mg_host_reserve_want(0, 0);
+    while (held() && megler_spare_addresses()) { }
+    check(megler::app::withRoom(refusing(9, E_OUTOFMEMORY)) == E_OUTOFMEMORY && asked == 1, "  FAIL with no reserve it is asked once");
+    mg_host_reserve_want(2, 8);
+    mg_host_reserve_refill();
+    check(held() == 2, "  FAIL two reserves are held");
+    check(megler::app::withRoom(refusing(9, E_FAIL)) == E_FAIL && asked == 1 && held() == 2, "  FAIL another error is not asked again, and costs no reserve");
+    check(megler::app::withRoom(refusing(1, E_OUTOFMEMORY)) == S_OK && asked == 2 && held() == 1, "  FAIL one reserve is given, and it is asked again");
+    check(megler::app::withRoom(refusing(9, E_OUTOFMEMORY)) == E_OUTOFMEMORY && asked == 2 && held() == 0, "  FAIL the last reserve is given, and no more is asked");
+    mg_host_reserve_want(0, 0);
+    return failed;
+}
+
 /// The window's picture shown from its canvas without the memory
 /// (megler_gfx_host.present), into a window of the test's own: shown with no
 /// read-back and the memory left alone; of a part, that part alone; and,
@@ -780,6 +812,74 @@ int mg_gfx_windows_check_canvas(const megler_gfx_host* h, void (*line)(const cha
     }
     h->canvas_free(h->user, ac); h->canvas_free(h->user, ec);
     h->bitmap_gone(h->user, 0x7F000001u);
+    // canvas_from / canvas_rest: repeated per-frame Canvas wrappers over one bitmap transfer the live GPU target with zero
+    // readbacks of the source or extra live GPU targets, and waking a rested canvas preserves its saved clip and matrix.
+    check(h->canvas_from && h->canvas_rest, "  FAIL canvas_from or canvas_rest callback missing");
+    if (h->canvas_from && h->canvas_rest) {
+        enum { w = 128, hgt = 128, turns = 12 };
+        std::vector<uint32_t> buf(w * hgt, 0), dstBuf(w * hgt, 0);
+        std::vector<void*> old;
+        void* cur = h->canvas_new(h->user, buf.data(), w, hgt, w * 4);
+        void* dstCv = h->canvas_new(h->user, dstBuf.data(), w, hgt, w * 4);
+        check(cur && dstCv, "  FAIL canvas_from fixture could not be created");
+        if (cur && dstCv) {
+            h->draw_color(h->user, cur, 0xFF102030u, MEGLER_GFX_BLEND_SRC);
+            h->save(h->user, cur);
+            h->clip_rect(h->user, cur, 0, 0, 64, 128, MEGLER_GFX_CLIP_INTERSECT);
+            h->draw_color(h->user, dstCv, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+            h->flush(h->user, dstCv); // warm dstCv's pooled readable once before counting
+            const auto startCounts = gfx.counts();
+            const float whole[] = {0, 0, float(w), float(hgt)};
+            paint.color = 0xFFFFFFFFu; paint.blend = MEGLER_GFX_BLEND_SRC_OVER; paint.filter_mode = -1; paint.flags = 0;
+            for (int i = 0; i < turns; i++) {
+                void* next = h->canvas_from(h->user, buf.data(), w, hgt, w * 4, cur);
+                check(next != nullptr, "  FAIL canvas_from refused an eligible canvas");
+                if (!next) break;
+                old.push_back(cur);
+                cur = next;
+                megler_gfx_paint step = paint;
+                step.color = 0xFF000000u | (unsigned(i + 1) * 0x110509u);
+                h->draw_rect(h->user, cur, float(i * 8), 8, float(i * 8 + 8), 40, &step, nullptr);
+                check(h->draw_canvas(h->user, dstCv, cur, whole, whole, &paint), "  FAIL draw_canvas after canvas_from rejected");
+                h->flush(h->user, dstCv); // end destination frame so ReadPin releases before next frame's handoff
+            }
+            const auto afterCounts = gfx.counts();
+            check(afterCounts.readBacks == startCounts.readBacks + turns, "  FAIL canvas_from loop read back the source canvas");
+            check(afterCounts.bitmapsLive == startCounts.bitmapsLive, "  FAIL retired canvas_from wrappers allocated extra GPU targets");
+            // Flush current picture to memory, rest `cur`, and wake `old[0]` (which still has its saved left-half clip!).
+            h->flush(h->user, cur);
+            h->canvas_rest(h->user, cur);
+            h->touched(h->user, old[0]);
+            megler_gfx_paint green = paint;
+            green.color = 0xFF00E040u;
+            h->draw_rect(h->user, old[0], 0, 80, 128, 120, &green, nullptr);
+            h->restore(h->user, old[0]);
+            h->flush(h->user, old[0]);
+            check(buf[20 * w + 4] == (0xFF000000u | 0x110509u) && buf[20 * w + (turns - 1) * 8 + 4] == (0xFF000000u | (unsigned(turns) * 0x110509u)),
+                  "  FAIL canvas_from lost incremental GPU drawings across handoffs");
+            check(buf[96 * w + 16] == 0xFF00E040u && buf[96 * w + 96] == 0xFF102030u,
+                  "  FAIL waking a rested canvas lost its saved clip or prior memory");
+            // Flushing 6 separate canvases of the same size reuses 1 pooled readable staging bitmap rather than pinning 6.
+            const auto beforeFlushes = gfx.counts().bitmapsLive;
+            std::vector<void*> many;
+            std::vector<std::vector<uint32_t>> manyMem(6, std::vector<uint32_t>(96 * 96, 0));
+            for (int i = 0; i < 6; i++) {
+                void* mc = h->canvas_new(h->user, manyMem[size_t(i)].data(), 96, 96, 96 * 4);
+                if (mc) {
+                    h->draw_color(h->user, mc, 0xFF336699u, MEGLER_GFX_BLEND_SRC);
+                    many.push_back(mc);
+                }
+            }
+            const auto afterMake = gfx.counts().bitmapsLive;
+            for (void* mc : many) h->flush(h->user, mc);
+            check(gfx.counts().bitmapsLive <= afterMake + 1 && beforeFlushes >= 0,
+                  "  FAIL flushed canvases pinned one readable staging bitmap per canvas");
+            for (void* mc : many) h->canvas_free(h->user, mc);
+        }
+        for (void* c : old) if (c) h->canvas_free(h->user, c);
+        if (cur) h->canvas_free(h->user, cur);
+        if (dstCv) h->canvas_free(h->user, dstCv);
+    }
     // A changing upload must preserve earlier unflushed drawings, other
     // canvases and a shader made from the original immutable image.
     {
@@ -809,6 +909,81 @@ int mg_gfx_windows_check_canvas(const megler_gfx_host* h, void (*line)(const cha
         check(gfx.counts().uploads >= counts.uploads + 22, "  FAIL changing image did not reuse private upload textures");
         h->shader_free(h->user, shader); h->canvas_free(h->user, ca); h->canvas_free(h->user, cb);
         h->bitmap_gone(h->user, image.id);
+    }
+    // Changing image across separate frame endings, plus draw_canvas under fractional/center-cropped rounded-rectangle clips.
+    {
+        std::vector<uint32_t> pixels(256 * 256, 0xFF203040u), out(40 * 40, 0), ref(40 * 40, 0), srcBuf(16 * 16, 0);
+        void* co = h->canvas_new(h->user, out.data(), 40, 40, 160);
+        void* cr = h->canvas_new(h->user, ref.data(), 40, 40, 160);
+        void* cs = h->canvas_new(h->user, srcBuf.data(), 16, 16, 64);
+        check(co && cr && cs, "  FAIL per-frame changing / rounded draw_canvas fixture could not be created");
+        if (co && cr && cs) {
+            megler_gfx_image anim = {pixels.data(), 256, 256, 1024, 0x7F000003u, 1};
+            const float wholeAnim[] = {0, 0, 256, 256}, cell[] = {4, 4, 20, 20};
+            paint.color = 0xFFFFFFFFu; paint.blend = MEGLER_GFX_BLEND_SRC_OVER; paint.filter_mode = -1; paint.flags = 0;
+            const auto beforeAnim = gfx.counts();
+            bool animOk = true;
+            for (unsigned f = 0; f < 8; ++f) {
+                const uint32_t expectedPx = 0xFF203040u + f * 0x00110905u;
+                std::fill(pixels.begin(), pixels.end(), expectedPx);
+                anim.version = f + 1;
+                h->draw_color(h->user, co, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+                h->draw_bitmap(h->user, co, &anim, wholeAnim, cell, &paint);
+                h->flush(h->user, co);
+                if (out[10 * 40 + 10] != expectedPx) animOk = false;
+            }
+            check(animOk, "  FAIL per-frame changing image ring did not show every frame's version");
+            check(gfx.counts().keptMade == beforeAnim.keptMade + 1 && gfx.counts().uploads == beforeAnim.uploads + 7,
+                  "  FAIL per-frame changing image ring did not keep upload count exact");
+            h->bitmap_gone(h->user, anim.id);
+
+            // Fractional scrolled rounded-rectangle clip + center-cropped fractional destination with draw_canvas vs draw_bitmap.
+            h->draw_color(h->user, cs, 0xFF3080E0u, MEGLER_GFX_BLEND_SRC);
+            paint.color = 0xFFE04060u;
+            h->draw_rect(h->user, cs, 0, 8, 16, 16, &paint, nullptr);
+            const float l = 4.4f, t = 5.6f, r = 35.4f, b = 34.6f, rad = 8.0f, q = 0.5522847f * rad;
+            const float rrPath[] = {
+                MEGLER_GFX_PATH_MOVE, l + rad, t,
+                MEGLER_GFX_PATH_LINE, r - rad, t,
+                MEGLER_GFX_PATH_CUBIC, r - rad + q, t, r, t + rad - q, r, t + rad,
+                MEGLER_GFX_PATH_LINE, r, b - rad,
+                MEGLER_GFX_PATH_CUBIC, r, b - rad + q, r - rad + q, b, r - rad, b,
+                MEGLER_GFX_PATH_LINE, l + rad, b,
+                MEGLER_GFX_PATH_CUBIC, l + rad - q, b, l, b - rad + q, l, b - rad,
+                MEGLER_GFX_PATH_LINE, l, t + rad,
+                MEGLER_GFX_PATH_CUBIC, l, t + rad - q, l + rad - q, t, l + rad, t,
+                MEGLER_GFX_PATH_CLOSE
+            };
+            const float src16[] = {0, 0, 16, 16}, croppedDst[] = {4.4f, -2.35f, 35.4f, 42.55f};
+            paint.color = 0xFFFFFFFFu; paint.flags = MEGLER_GFX_ANTI_ALIAS | MEGLER_GFX_FILTER_BITMAP;
+            h->draw_color(h->user, co, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->save(h->user, co);
+            h->clip_path(h->user, co, rrPath, int(sizeof(rrPath) / sizeof(rrPath[0])), MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+            const auto rbBefore = gfx.counts().readBacks;
+            check(h->draw_canvas(h->user, co, cs, src16, croppedDst, &paint), "  FAIL rounded draw_canvas rejected");
+            check(gfx.counts().readBacks == rbBefore, "  FAIL rounded draw_canvas read its source back");
+            h->restore(h->user, co);
+
+            h->flush(h->user, cs);
+            megler_gfx_image srcImg = {srcBuf.data(), 16, 16, 64, 0x7F000004u, 1};
+            h->draw_color(h->user, cr, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->save(h->user, cr);
+            h->clip_path(h->user, cr, rrPath, int(sizeof(rrPath) / sizeof(rrPath[0])), MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+            h->draw_bitmap(h->user, cr, &srcImg, src16, croppedDst, &paint);
+            h->restore(h->user, cr);
+            h->flush(h->user, co);
+            h->flush(h->user, cr);
+            int maxDiff = 0;
+            for (size_t i = 0; i < out.size(); ++i)
+                for (int s = 0; s < 32; s += 8)
+                    maxDiff = std::max(maxDiff, std::abs(int((out[i] >> s) & 255) - int((ref[i] >> s) & 255)));
+            check(out[5 * 40 + 5] == 0xFFFFFFFFu && out[12 * 40 + 20] == 0xFF3080E0u && out[28 * 40 + 20] == 0xFFE04060u && maxDiff <= 3,
+                  "  FAIL rounded fractional draw_canvas differed from draw_bitmap or missed corners");
+            h->bitmap_gone(h->user, srcImg.id);
+        }
+        if (cs) h->canvas_free(h->user, cs);
+        if (cr) h->canvas_free(h->user, cr);
+        if (co) h->canvas_free(h->user, co);
     }
     return failed;
 }
@@ -1612,6 +1787,35 @@ int mg_gfx_windows_check_video(const megler_gfx_host* h, void (*line)(const char
                       readWindow(shown) && shown[14 * w + 40] == 0xFF00C000u && shown[14 * w + 24] == 0xFFFF0000u && shown[4 * w + 4] == 0xFFFFFFFFu,
                   "a partial video composed straight into the back buffer did not keep the views around and over it");
             gfx.setWindow(window);
+        }
+        // Drawn among the views under a fractional/center-cropped rounded-rectangle clip (inline video card / circular video note):
+        // corners outside the rounded clip stay white, while the video's top and bottom halves draw in place without readbacks.
+        {
+            const float l = 12.4f, t = 6.6f, r = 52.4f, b = 42.6f, rad = 10.0f, q = 0.5522847f * rad;
+            const float rrPath[] = {
+                MEGLER_GFX_PATH_MOVE, l + rad, t,
+                MEGLER_GFX_PATH_LINE, r - rad, t,
+                MEGLER_GFX_PATH_CUBIC, r - rad + q, t, r, t + rad - q, r, t + rad,
+                MEGLER_GFX_PATH_LINE, r, b - rad,
+                MEGLER_GFX_PATH_CUBIC, r, b - rad + q, r - rad + q, b, r - rad, b,
+                MEGLER_GFX_PATH_LINE, l + rad, b,
+                MEGLER_GFX_PATH_CUBIC, l + rad - q, b, l, b - rad + q, l, b - rad,
+                MEGLER_GFX_PATH_LINE, l, t + rad,
+                MEGLER_GFX_PATH_CUBIC, l, t + rad - q, l + rad - q, t, l + rad, t,
+                MEGLER_GFX_PATH_CLOSE
+            };
+            gfx.showVideoFrame(id, blue, 16, 16);
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->save(h->user, cv);
+            h->clip_path(h->user, cv, rrPath, int(sizeof(rrPath) / sizeof(rrPath[0])), MEGLER_GFX_WINDING, MEGLER_GFX_CLIP_INTERSECT);
+            h->draw_texture(h->user, cv, id, 12.4f, 2.25f, 52.4f, 46.95f, 255);
+            h->restore(h->user, cv);
+            check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown),
+                  "a video drawn under a rounded-rectangle clip was not shown");
+            check(shown.size() == size_t(w) * hgt && shown[7 * w + 13] == 0xFFFFFFFFu && shown[7 * w + 51] == 0xFFFFFFFFu &&
+                      shown[41 * w + 13] == 0xFFFFFFFFu && shown[41 * w + 51] == 0xFFFFFFFFu &&
+                      shown[14 * w + 32] == 0xFF0000C0u && shown[34 * w + 32] == 0xFFC0C000u,
+                  "a video drawn under a fractional rounded-rectangle clip did not keep white corners or upright colours");
         }
         h->texture_frame(h->user, id, nullptr, 0, 0);
         h->canvas_free(h->user, cv);

@@ -25,6 +25,9 @@
 #include <winrt/Windows.ApplicationModel.Appointments.h>
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <winrt/Windows.ApplicationModel.Email.h>
+#include <winrt/Windows.Media.MediaProperties.h>
+#include <winrt/Windows.Media.Transcoding.h>
+#include <winrt/Windows.Storage.FileProperties.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.System.UserProfile.h>
 
@@ -335,6 +338,91 @@ fire_and_forget setWallpaper(std::wstring path, int which, std::shared_ptr<std::
         shellLog::write(format("system: the app's picture was not set as Windows' background (0x%08X), %d done", unsigned(e.code().value), done));
     }
     told->set_value(done);
+}
+
+/// Windows' tone picker, a phone's: "SaveRingtone" is its page that keeps a sound among the phone's tones, and answers the app that opened it.
+constexpr wchar_t kTonePicker[] = L"Microsoft.Tonepicker_8wekyb3d8bbwe";
+
+/// That page with the app's sound. UI thread; `told` what came of it once the user is back (MEGLER_TONE_*).
+fire_and_forget launchToneSaver(winrt::Windows::Storage::StorageFile file, std::wstring name, std::shared_ptr<std::promise<int>> told) {
+    int came = MEGLER_TONE_NONE;
+    try {
+        winrt::Windows::System::LauncherOptions options;
+        options.TargetApplicationPackageFamilyName(kTonePicker);
+        winrt::Windows::Foundation::Collections::ValueSet what;
+        what.Insert(L"Action", box_value(L"SaveRingtone"));
+        what.Insert(L"ToneFileSharingToken", box_value(winrt::Windows::ApplicationModel::DataTransfer::SharedStorageAccessManager::AddFile(file)));
+        if (!name.empty()) what.Insert(L"DisplayName", box_value(hstring(name)));
+        const winrt::Windows::System::LaunchUriResult result = co_await Launcher::LaunchUriForResultsAsync(Uri(L"ms-tonepicker:"), options, what);
+        int said = -1;
+        if (result.Status() == winrt::Windows::System::LaunchUriStatus::Success && result.Result())
+            if (const auto v = result.Result().TryLookup(L"Result")) said = unbox_value_or<int32_t>(v, -1);
+        shellLog::write(format("system: the phone's page for a ringtone: status %d, result %d", int(result.Status()), said));
+        // (0 kept, 1 the user backed out, 2 to 6 what it does not keep; no answer, and any other: the user came back without one.)
+        if (result.Status() == winrt::Windows::System::LaunchUriStatus::Success) came = said == 0 ? MEGLER_TONE_KEPT : said >= 2 && said <= 6 ? MEGLER_TONE_UNFIT : MEGLER_TONE_NOT_KEPT;
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: the phone's page for a ringtone did not open (0x%08X)", unsigned(e.code().value)));
+    }
+    told->set_value(came);
+}
+
+/// The app's sound made one that Windows keeps, on a thread of its pool, and handed on: an MP3 or WMA of a megabyte and forty seconds at the most as it is, any other as a WMA of its first forty seconds. With no path,
+/// `told` at once whether there is such a page.
+fire_and_forget saveTone(std::wstring path, std::wstring name, std::shared_ptr<std::promise<int>> told) {
+    using namespace winrt::Windows::Media;
+    co_await resume_background();
+    int came = MEGLER_TONE_NONE;
+    try {
+        if (Launcher::QueryUriSupportAsync(Uri(L"ms-tonepicker:"), winrt::Windows::System::LaunchQuerySupportType::UriForResults, kTonePicker).get() != winrt::Windows::System::LaunchQuerySupportStatus::Available) {
+            shellLog::write("system: this Windows has no page that keeps a ringtone");
+        } else if (path.empty()) {
+            came = MEGLER_TONE_KEPT;
+        } else {
+            came = MEGLER_TONE_UNFIT;
+            auto file = winrt::Windows::Storage::StorageFile::GetFileFromPathAsync(path).get();
+            const auto length = file.Properties().GetMusicPropertiesAsync().get().Duration();
+            const uint64_t size = file.GetBasicPropertiesAsync().get().Size();
+            const std::wstring kind(file.FileType());
+            constexpr auto most = std::chrono::seconds(40);
+            if ((kind != L".mp3" && kind != L".wma") || size > (1u << 20) || length > most) {
+                const auto folder = file.GetParentAsync().get();
+                const auto made = folder.CreateFileAsync(L"tone.wma", winrt::Windows::Storage::CreationCollisionOption::ReplaceExisting).get();
+                Transcoding::MediaTranscoder coder;
+                if (length > most) coder.TrimStopTime(most - std::chrono::milliseconds(500));
+                const auto job = coder.PrepareFileTranscodeAsync(file, made, MediaProperties::MediaEncodingProfile::CreateWma(MediaProperties::AudioEncodingQuality::Medium)).get();
+                shellLog::write(format("system: a sound of %.1f s, %llu KB, %s, for a ringtone: %s", std::chrono::duration<double>(length).count(), (unsigned long long)(size >> 10), narrow(kind).c_str(),
+                                       job.CanTranscode() ? "made a WMA of forty seconds at the most" : format("cannot be read (%d)", int(job.FailureReason())).c_str()));
+                if (job.CanTranscode()) {
+                    job.TranscodeAsync().get();
+                    file = made;
+                } else {
+                    file = nullptr;
+                }
+            }
+            if (file) {
+                onUi([file, name, told] { launchToneSaver(file, name, told); });
+                co_return;
+            }
+        }
+    } catch (const hresult_error& e) {
+        shellLog::write(format("system: the app's sound could not be made a ringtone (0x%08X)", unsigned(e.code().value)));
+    }
+    told->set_value(came);
+}
+
+int saveToneThunk(void*, const char* hostPath, const char* name) {
+    std::wstring path = widen(hostPath ? hostPath : "");
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    static std::atomic<int> there{MEGLER_TONE_UNFIT}; // (as yet not asked)
+    const bool asks = path.empty();
+    if (asks && there.load() != MEGLER_TONE_UNFIT) return there.load();
+    const auto told = std::make_shared<std::promise<int>>();
+    std::future<int> answer = told->get_future();
+    saveTone(std::move(path), widen(name ? name : ""), told);
+    // (The user listens to it there, and may take their time.)
+    const int came = answer.wait_for(asks ? std::chrono::seconds(20) : std::chrono::minutes(15)) == std::future_status::ready ? answer.get() : MEGLER_TONE_NONE;
+    if (asks) there = came;
+    return came;
 }
 
 int setWallpaperThunk(void*, const char* hostPath, int which) {
@@ -678,6 +766,7 @@ megler_system_host callbacks() {
     host.share = &shareThunk;
     host.open_file = &openFileThunk;
     host.set_wallpaper = &setWallpaperThunk;
+    host.save_tone = &saveToneThunk;
     host.can_open = &canOpenThunk;
     host.add_event = &addEventThunk;
     host.look_at_battery = [](void*) { phoneState::lookAtBattery(); };

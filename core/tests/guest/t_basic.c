@@ -2295,7 +2295,7 @@ int t_fonts(void)
 /*
  * The command line a Chromium-based app reads at its start: /data/local/chrome-command-line exists (stat gives its size,
  * as File.exists and File.length ask), and it says the renderer in a process of its own, one at most, and the GPU in the
- * browser's (mg_libc_io.c, chromium_processes). 3, or the negated step.
+ * browser's (mg_libc_io.c, mg_chromium_command_line). 3, or the negated step.
  */
 int t_chrome_cmdline(void)
 {
@@ -3345,7 +3345,7 @@ int t_go_calls(const char *dir)
     if (syscall(NR_madvise, page, 4096, 4 /* MADV_DONTNEED */) != 0 || syscall(NR_mincore, page, 4096, vec) != 0) return 5;
     munmap(page, 4096);
     ep = epoll_create1(0);
-    if (ep < 0 || syscall(NR_epoll_pwait, ep, st, 4, 0, 0, 8) != 0 || syscall(NR_fcntl, ep, 1 /* F_GETFD */, 0) < 0) return 6;
+    if (ep < 0 || syscall(NR_epoll_pwait, ep, st, 4, 0, 0, (size_t)8) != 0 || syscall(NR_fcntl, ep, 1 /* F_GETFD */, 0) < 0) return 6;
     close(ep);
     snprintf(path, sizeof(path), "%s/fallocated.bin", dir);
     fd = open(path, 0102, 0600);                       /* O_RDWR | O_CREAT */
@@ -3354,7 +3354,8 @@ int t_go_calls(const char *dir)
     if (syscall(NR_fallocate, fd, 1 /* FALLOC_FL_KEEP_SIZE */, ARG64(0), ARG64(4096)) != -1 || *__errno() != 95) return 9;
     close(fd);
     unlink(path);
-    if (syscall(NR_pselect6, 0, 0, 0, 0, &nap, 0) != 0) return 10;
+    /* (A seventh argument that is a pointer or a size said to be one: on the 64-bit x86 it goes on the stack, where an int's upper half is what was there -- the mask was read at 0x12b00000000.) */
+    if (syscall(NR_pselect6, 0, 0, 0, 0, &nap, (void *)0) != 0) return 10;
     if (pipe(ends) != 0 || ends[0] >= 1024 || write(ends[1], "x", 1) != 1) return 11;
     memset(watched, 0, sizeof(watched));
     watched[ends[0] / 32] = 1u << (ends[0] % 32);
@@ -3382,7 +3383,7 @@ int t_go_calls(const char *dir)
 #define SYS_RECV(fd, buf, n) syscall(NR_recv, fd, buf, n, 0)
 #else
 #define SYS_SEND(fd, buf, n) syscall(NR_sendto, fd, buf, n, 0, 0, 0)
-#define SYS_RECV(fd, buf, n) syscall(NR_recvfrom, fd, buf, n, 0, 0, 0)
+#define SYS_RECV(fd, buf, n) syscall(NR_recvfrom, fd, buf, n, 0, 0, (void *)0)
 #endif
 #if defined(__aarch64__)
 static const struct t_timespec five_s = { 5, 0 };
@@ -3427,13 +3428,13 @@ int t_go_net_files(const char *dir)
     if (as < 0) return 7;
     if (syscall(NR_sendto, cs, "ping", 4, 0, 0, 0) != 4) return 8;
     pf.fd = as;
-    if (SYS_POLL(&pf, 1) != 1 || syscall(NR_recvfrom, as, buf, sizeof(buf), 0, 0, 0) != 4 || memcmp(buf, "ping", 4)) return 9;
+    if (SYS_POLL(&pf, 1) != 1 || syscall(NR_recvfrom, as, buf, sizeof(buf), 0, 0, (void *)0) != 4 || memcmp(buf, "ping", 4)) return 9;
     if (SYS_SEND(as, "pong", 4) != 4 || SYS_RECV(cs, buf, sizeof(buf)) != 4 || memcmp(buf, "pong", 4)) return 10;
     len = sizeof(peer);
     if (syscall(NR_getpeername, cs, &peer, &len) != 0 || peer.port != sa.port) return 11;
     len = 4;
     if (syscall(NR_getsockopt, cs, 1, 4 /* SO_ERROR */, &err, &len) != 0 || err != 0) return 12;
-    if (syscall(NR_shutdown, cs, 1 /* SHUT_WR */) != 0 || SYS_POLL(&pf, 1) != 1 || syscall(NR_recvfrom, as, buf, sizeof(buf), 0, 0, 0) != 0) return 13;
+    if (syscall(NR_shutdown, cs, 1 /* SHUT_WR */) != 0 || SYS_POLL(&pf, 1) != 1 || syscall(NR_recvfrom, as, buf, sizeof(buf), 0, 0, (void *)0) != 0) return 13;
     close(as);
     close(cs);
     close(ls);
@@ -4211,41 +4212,85 @@ int t_anon_code_svc(void)
 }
 
 /*
- * A Thumb getpid by number written into anonymous memory, made executable and called, in one of three shapes: 0 a stub's,
- * r7 set just before the svc and again just after it (push {r7, lr}; movs r7, #20; svc 0; pop {r7, pc}); 1 a nop between
- * the movs and the svc; 2 a nop between the svc and the pop. 1 when the layer answered it (its pid, 4242: the svc was made
- * a trap), 0 when the host did (under qemu, Linux: left as written), or the negated step that failed. With no flag the core
- * makes only the first shape a trap, with written-svc all three (arm/mg_patch.c). The code is data here, not a constant: a
- * small constant array is copied from a literal pool among the library's code, where the loader takes the svc after the
- * movs for one of the library's own and makes it its trap. 32-bit ARM's alone (-100 elsewhere).
+ * getpid by number written into anonymous memory, made executable (`prot`: 5, or 7, to be written still) and called, its number
+ * in r0, in one of nine shapes. Thumb: 0 a stub's, r7 set just before the svc and popped just after it; 1 a nop before the svc;
+ * 2 an instruction after it that takes no answer; 3 one that does (cmp r0, #0); 4 that with a nop before the svc. ARM: 5 bionic's
+ * syscall(), the number first and the arguments moved down after it; 6 the same with instructions between that do nothing, r7
+ * set fourteen before the svc (Tencent's libtersafe.so has such ones); 7 r7 set three before, and nothing after that shows a
+ * call; 8 the same with r7 set just before. 1 when the layer answered it (its pid, 4242: the svc was made a trap), 0 when the
+ * host did (under qemu, Linux: left as written), or the negated step that failed. With no flag the core leaves 2, 4 and 7, with
+ * written-svc none (arm/mg_patch.c). The code is data here, not a constant: a small constant array is copied from a literal
+ * pool among the library's code, where the loader takes the svc after the movs for one of the library's own and makes it its
+ * trap. 32-bit ARM's alone (-100 elsewhere).
  */
-static volatile unsigned short t_svc_shapes[3][6] = {
+static volatile unsigned short t_svc_thumb[5][6] = {
     { 0xb580, 0x2714, 0xdf00, 0xbd80, 0xbf00, 0xbf00 },
     { 0xb580, 0x2714, 0xbf00, 0xdf00, 0xbd80, 0xbf00 },
-    { 0xb580, 0x2714, 0xdf00, 0xbf00, 0xbd80, 0xbf00 },
+    { 0xb580, 0x2714, 0xdf00, 0x1c09, 0xbd80, 0xbf00 },
+    { 0xb580, 0x2714, 0xdf00, 0x2800, 0xbd80, 0xbf00 },
+    { 0xb580, 0x2714, 0xbf00, 0xdf00, 0x2800, 0xbd80 },
+};
+static volatile unsigned t_svc_arm[4][20] = {
+    /* mov ip, sp; push {r4-r7}; mov r7, r0; mov r0, r1; mov r1, r2; mov r2, r3; ldm ip, {r3-r6}; svc 0; pop {r4-r7}; bx lr */
+    { 0xe1a0c00d, 0xe92d00f0, 0xe1a07000, 0xe1a00001, 0xe1a01002, 0xe1a02003, 0xe89c0078, 0xef000000, 0xe8bd00f0, 0xe12fff1e },
+    { 0xe1a0c00d, 0xe92d00f0, 0xe1a07000, 0xe320f000, 0xe1a00001, 0xe1a0c00c, 0xe320f000, 0xe1a01002, 0xe28cc000, 0xe320f000,
+      0xe1a02003, 0xe1a0c00c, 0xe320f000, 0xe28cc000, 0xe320f000, 0xe89c0078, 0xef000000, 0xe8bd00f0, 0xe12fff1e },
+    /* push {r7, lr}; mov r7, #20; mov r1, r1; mov r2, r2; svc 0; mov r1, r1; mov r2, r2; mov r3, r3; pop {r7, pc} */
+    { 0xe92d4080, 0xe3a07014, 0xe1a01001, 0xe1a02002, 0xef000000, 0xe1a01001, 0xe1a02002, 0xe1a03003, 0xe8bd8080 },
+    { 0xe92d4080, 0xe3a07014, 0xef000000, 0xe1a01001, 0xe1a02002, 0xe1a03003, 0xe8bd8080 },
 };
 
-int t_anon_code_svc_shape(int shape)
+int t_anon_code_svc_shape(int shape, int prot)
 {
 #if defined(__arm__)
-    unsigned short code[6];
     unsigned char *p;
-    long (*call)(void);
+    long (*call)(long);
     long pid;
     int i;
-    if (shape < 0 || shape > 2) return -1;
+    if (shape < 0 || shape > 8) return -1;
     p = (unsigned char *)mmap(0, 4096, 0, 0x22, -1, 0);
     if (p == (unsigned char *)-1) return -2;
     if (mprotect(p, 4096, 3)) return -3;
-    for (i = 0; i < 6; i++) code[i] = t_svc_shapes[shape][i];
-    memcpy(p, code, sizeof(code));
-    if (mprotect(p, 4096, 5)) return -4;
-    call = (long (*)(void))((size_t)p | 1);
-    pid = call();
+    if (shape < 5) for (i = 0; i < 6; i++) ((volatile unsigned short *)p)[i] = t_svc_thumb[shape][i];
+    else for (i = 0; i < 20; i++) ((volatile unsigned *)p)[i] = t_svc_arm[shape - 5][i];
+    if (mprotect(p, 4096, prot)) return -4;
+    call = (long (*)(long))((size_t)p | (shape < 5));
+    pid = call(20);
     munmap(p, 4096);
     return pid == getpid() ? 1 : 0;
 #else
     (void)shape;
+    (void)prot;
+    return -100;
+#endif
+}
+
+/*
+ * The same of code a library unpacks into its own .bss and makes executable there, as 360's packer does (libjiagu.so, arm/mg_patch.c: mg_patch_data_run), which writes it twice:
+ * the page is made writable again and executable again between. 1, 0 and the negated step as above; -100 where there is no such.
+ */
+static unsigned char t_bss_code[2 * 4096] __attribute__((aligned(4096)));
+int t_bss_code_svc_shape(int shape)
+{
+#if defined(__arm__)
+    unsigned char *p = t_bss_code + 4096 - 16;           /* (across two pages) */
+    long (*call)(long) = (long (*)(long))((size_t)p | (shape < 5));
+    int i, turn, answered = 0;
+    if (shape < 0 || shape > 8) return -1;
+    for (turn = 0; turn < 2; turn++) {
+        if (mprotect(t_bss_code, sizeof(t_bss_code), 3)) return -2;
+        for (i = 0; i < 100; i++) p[i] = 0;
+        if (shape < 5) for (i = 0; i < 6; i++) ((volatile unsigned short *)p)[i] = t_svc_thumb[shape][i];
+        else for (i = 0; i < 20; i++) ((volatile unsigned *)p)[i] = t_svc_arm[shape - 5][i];
+        if (mprotect(t_bss_code, sizeof(t_bss_code), 5)) return -3;
+        answered += call(20) == getpid();
+    }
+    if (mprotect(t_bss_code, sizeof(t_bss_code), 3)) return -4;
+    for (i = 0; i < 100; i++) p[i] = 0;
+    return answered == 1 ? -5 : answered / 2;
+#else
+    (void)shape;
+    (void)t_bss_code;
     return -100;
 #endif
 }
@@ -4949,9 +4994,14 @@ static void on_gcr_signal(int sig, void *info, void *context)
     g_gcr_handled++;
 }
 
+static int g_gcr_alt;
+static void *volatile g_gcr_stack[2];
+static void gc_stacks(int alt, void *volatile *bounds);
+
 static void *gcr_spinner(void *arg)
 {
     (void)arg;
+    gc_stacks(g_gcr_alt, g_gcr_stack);
     g_gcr_tid = gettid();
     t_gcr_spin(g_gcr_out, &g_gcr_stop, T_GCR_MARK >> 16);
     return 0;
@@ -4985,7 +5035,7 @@ static void *gcr_sender(void *arg)
 /* The spinning thread's id, or -1 to -4: the handler not set, a thread not started, the spinner not running after two seconds. */
 int t_gcr_start(void)
 {
-    t_sigaction act = T_SIGACTION(on_gcr_signal, 0, 4 | 0x10000000);
+    t_sigaction act = T_SIGACTION(on_gcr_signal, 0, 4 | 0x10000000 | (g_gcr_alt ? 0x08000000 : 0));
     long until;
     g_gcr_stop = 0;
     g_gcr_tid = g_gcr_quit = g_gcr_handled = 0;
@@ -5014,7 +5064,43 @@ long t_gcr_finish(void)
     return g_gcr_handled;
 }
 
+int pthread_getattr_np(pthread_t, pthread_attr_t *);
+int pthread_attr_getstack(const pthread_attr_t *, void **, size_t *);
+/* The calling thread's own stack; and, with `alt`, an alternate one for its signals from now on. (One such thread at a time.) */
+typedef struct { void *sp; int flags; t_word size; } t_gc_altstack;
+int gc_sigaltstack(const t_gc_altstack *set, t_gc_altstack *old) __asm__("sigaltstack");
+
+static void gc_stacks(int alt, void *volatile *bounds)
+{
+    static char altstack[65536] __attribute__((aligned(16)));
+    t_gc_altstack s = { altstack, 0, sizeof(altstack) };
+    pthread_attr_t a;
+    void *base = 0;
+    size_t size = 0;
+    if (alt) gc_sigaltstack(&s, 0);
+    if (!pthread_getattr_np(pthread_self(), &a) && !pthread_attr_getstack(&a, &base, &size) && base && size) {
+        bounds[0] = base;
+        bounds[1] = (char *)base + size;
+    }
+}
+
 #if defined(__x86_64__) || defined(__i386__)
+/*
+ * The same, the handler on the thread's alternate signal stack (`alt`) or on its own, and the bounds of its own in stack[0]
+ * and stack[1]: for one that is stopped anywhere on a signal's way there and back (mg_tests.c, test_stop_anywhere).
+ */
+int t_gcr_start_on(int alt, void **stack)
+{
+    int tid;
+    g_gcr_alt = alt;
+    g_gcr_stack[0] = g_gcr_stack[1] = 0;
+    tid = t_gcr_start();
+    g_gcr_alt = 0;
+    stack[0] = g_gcr_stack[0];
+    stack[1] = g_gcr_stack[1];
+    return tid;
+}
+
 /*
  * A thread stopped as the collector stops one while the handler of a signal it was sent waits (mg_tests.c,
  * test_stop_in_handler): what the code the signal interrupted held in a register alone is held by nothing else meanwhile,
@@ -5060,14 +5146,8 @@ static void on_gcw_go(int sig, void *info, void *context) { (void)sig; (void)inf
 
 static void *gcw_spinner(void *arg)
 {
-    pthread_attr_t a;
-    void *base = 0;
-    size_t size = 0;
     (void)arg;
-    if (!pthread_getattr_np(pthread_self(), &a) && !pthread_attr_getstack(&a, &base, &size) && base && size) {
-        g_gcw_stack[0] = base;
-        g_gcw_stack[1] = (char *)base + size;
-    }
+    gc_stacks(0, g_gcw_stack);
     g_gcw_tid = gettid();
     t_gcr_spin(g_gcw_out, &g_gcw_stop, T_GCW_MARK >> 16);
     return 0;
@@ -7067,6 +7147,42 @@ int t_proc_folders(void)
 }
 
 /*
+ * SELinux's own files, as Android's policy has them for an app: each there and its kind told, none opened, the folder gone through and not listed. 1, or the negated step that failed.
+ */
+int t_selinux_files(void)
+{
+    static const char *const files[] = { "/sys/fs/selinux/status", "/sys/fs/selinux/enforce", "/sys/fs/selinux/policyvers", "/sys/fs/selinux/../selinux/status" };
+    unsigned st[ST_WORDS];
+    int i, seen = 0;
+    void *d;
+    t_dirent *e;
+    for (i = 0; i < 4; i++) {
+        if (stat(files[i], st) != 0 || (st[ST_MODE] & 0170000) != 0100000 || !(st[ST_MODE] & 0444)) return -(10 + i);
+        if (access(files[i], 0) != 0) return -(20 + i);
+        *__errno() = 0;
+        if (access(files[i], 4) != -1 || *__errno() != 13) return -(30 + i);            /* EACCES */
+        *__errno() = 0;
+        if (open(files[i], 0) != -1 || *__errno() != 13) return -(40 + i);
+        *__errno() = 0;
+        if (open(files[i], 0102, 0600) != -1 || *__errno() != 13) return -(50 + i);     /* O_RDWR | O_CREAT */
+    }
+    *__errno() = 0;
+    if (open("/sys/fs/selinux/no_such", 0) != -1 || *__errno() != 2) return -1;         /* ENOENT */
+    if (stat("/sys/fs/selinux/no_such", st) != -1) return -2;
+    *__errno() = 0;
+    if (stat("/sys/fs/selinux", st) != -1 || *__errno() != 13) return -3;
+    if (access("/sys/fs/selinux", 0) != 0 || access("/sys/fs/selinux/", 1) != 0) return -4;
+    *__errno() = 0;
+    if (opendir("/sys/fs/selinux") != 0 || *__errno() != 13) return -5;
+    *__errno() = 0;
+    if (open("/sys/fs/selinux", O_DIRECTORY_) != -1 || *__errno() != 13) return -6;
+    if (!(d = opendir("/sys/fs"))) return -7;
+    while ((e = readdir(d)) != 0) if (!strcmp(e->name, "selinux") && e->type == 4) seen = 1;
+    closedir(d);
+    return seen ? 1 : -8;
+}
+
+/*
  * Threads' stacks as each thread finds its own (bionic/mg_pthread.c: on 32-bit ARM a stack of the threads' stacks' region,
  * region_main): `n` threads of `want` bytes of stack (0: the default), each reading its stack with pthread_getattr_np, as
  * ART and a collector read it, and finding its own locals in it and at least `expect` bytes (what it asked for, or the
@@ -7936,4 +8052,210 @@ int t_fork_exec(const char *path)
     if (posix_spawn(&pid, path, 0, 0, argv, envp) != 0) return 7;
     if (waitpid(pid, &status, 0) != pid || !T_EXITED(status) || T_EXITCODE(status) != 0) return 200 + T_EXITCODE(status);
     return 0;
+}
+
+/* ------------------------------------------------ a part of the C library's streams, an app's library's own copy of it */
+
+/*
+ * bionic's FILE as its own code has it, and its fflush, fclose, fgets and putc as a library that was linked with them carries them along: they work on the streams the
+ * system's fopen gives. Kuaishou's libksse.so has the first three (the byte at 28 of the extension, where that copy keeps whether to lock, is what it reads first, and
+ * where it ended: there was no extension). The macros are the NDK's before r15.
+ */
+struct own_buf { unsigned char *base; unsigned long size; };
+struct own_file {
+    unsigned char *p;
+    int r, w;
+#if defined(__LP64__)
+    int flags, file;
+#else
+    short flags, file;
+#endif
+    struct own_buf bf;
+    int lbfsize;
+    void *cookie;
+    int (*close)(void *);
+    int (*read)(void *, char *, int);
+    long (*seek)(void *, long, int);
+    int (*write)(void *, const char *, int);
+    struct own_buf ext;
+    unsigned char *up;
+    int ur;
+    unsigned char ubuf[3], nbuf[1];
+    struct own_buf lb;
+    int blksize;
+    long unused;
+};
+int fputs(const char *, void *);
+int fgetc(void *);
+int ungetc(int, void *);
+int feof(void *);
+int fileno(void *);
+int fflush(void *);
+#define OWN_UB(f) ((struct own_buf *)(f)->ext.base)
+#define OWN_LOCKS(f) (((unsigned char *)(f)->ext.base)[sizeof(void *) == 4 ? 28 : 56])
+int __srget(void *);
+int __swbuf(int, void *);
+
+static int own_sflush(struct own_file *f)
+{
+    unsigned char *p = f->bf.base;
+    int n, t;
+    if (!(f->flags & 8) || !p) return 0;
+    n = (int)(f->p - p);
+    f->p = p;
+    f->w = f->flags & 3 ? 0 : (int)f->bf.size;
+    for (; n > 0; n -= t, p += t) {
+        t = f->write(f->cookie, (char *)p, n);
+        if (t <= 0) {
+            f->flags |= 0x40;
+            return -1;
+        }
+    }
+    return 0;
+}
+static int own_fflush(struct own_file *f)
+{
+    if (OWN_LOCKS(f)) return -100;
+    if (!(f->flags & 0x18)) return -1;
+    return own_sflush(f);
+}
+static int own_fclose(struct own_file *f)
+{
+    int r;
+    if (!f->flags) return -1;
+    if (OWN_LOCKS(f)) return -100;
+    r = own_sflush(f);
+    if (f->close && f->close(f->cookie) < 0) r = -1;
+    if (f->flags & 0x80) free(f->bf.base);
+    if (OWN_UB(f)->base && OWN_UB(f)->base != f->ubuf) free(OWN_UB(f)->base);
+    OWN_UB(f)->base = 0;
+    if (f->lb.base) free(f->lb.base);
+    f->lb.base = 0;
+    f->flags = 0;
+    f->r = f->w = 0;
+    return r;
+}
+static int own_refill(struct own_file *f)
+{
+    f->r = 0;
+    if (!(f->flags & 4)) {
+        if (!(f->flags & 0x10)) return -1;
+        if (f->flags & 8) {
+            if (own_sflush(f)) return -1;
+            f->flags &= ~8;
+            f->w = f->lbfsize = 0;
+        }
+        f->flags |= 4;
+    } else if (OWN_UB(f)->base) {
+        if (OWN_UB(f)->base != f->ubuf) free(OWN_UB(f)->base);
+        OWN_UB(f)->base = 0;
+        if ((f->r = f->ur) != 0) {
+            f->p = f->up;
+            return 0;
+        }
+    }
+    if (!f->bf.base) {
+        f->bf.base = f->p = malloc(1024);
+        f->bf.size = 1024;
+        f->flags |= 0x80;
+    }
+    f->p = f->bf.base;
+    f->r = f->read(f->cookie, (char *)f->p, (int)f->bf.size);
+    if (f->r > 0) return 0;
+    f->flags |= f->r ? 0x40 : 0x20;
+    f->r = 0;
+    return -1;
+}
+static char *own_fgets(char *buf, int n, struct own_file *f)
+{
+    char *s = buf;
+    while (--n > 0) {
+        if (f->r <= 0 && own_refill(f)) {
+            if (s == buf) return 0;
+            break;
+        }
+        f->r--;
+        if ((*s++ = (char)*f->p++) == '\n') break;
+    }
+    *s = 0;
+    return buf;
+}
+#define OWN_GETC(f) (--(f)->r < 0 ? __srget(f) : (int)(*(f)->p++))
+static int own_putc(int c, struct own_file *f)
+{
+    if (--f->w >= 0 || (f->w >= f->lbfsize && (char)c != '\n')) return *f->p++ = (unsigned char)c;
+    return __swbuf(c, f);
+}
+static int on_disk(const char *path)
+{
+    static char b[300];
+    int fd = open(path, 0), n = fd < 0 ? -1 : (int)read(fd, b, sizeof(b));
+    if (fd >= 0) close(fd);
+    return n;
+}
+
+/* The two by turns on one stream: 0, or the number of the step that went wrong. */
+int t_own_streams(const char *dir)
+{
+    static const char lines[] = "first\nsecond\nthird\nfourth\n0123456789";
+    char b[64], path[256];
+    struct own_file *f;
+    int i;
+    snprintf(path, sizeof(path), "%s/t_own_streams.txt", dir);
+    f = (struct own_file *)fopen(path, "w");
+    if (!f || !f->ext.base || f->cookie != (void *)f || !(f->flags & 8) || fileno(f) != f->file) return 1;
+    if (fwrite("abc", 1, 3, f) != 3 || on_disk(path) != 0) return 2;
+    if (own_fflush(f) != 0 || on_disk(path) != 3) return 3;
+    if (fputs("def", f) < 0 || own_putc('g', f) != 'g' || own_putc('\n', f) != '\n' || on_disk(path) != 3) return 4;
+    if (ftell(f) != 8 || on_disk(path) != 8) return 5;
+    if (own_putc('h', f) != 'h' || fputs("ij", f) < 0 || own_fclose(f) != 0 || on_disk(path) != 11) return 6;
+    if (fclose(f) != -1) return 7;                                     /* closed is closed, whoever did it */
+    f = (struct own_file *)fopen(path, "w");
+    if (!f || fwrite(lines, 1, sizeof(lines) - 1, f) != sizeof(lines) - 1 || fclose(f) != 0 || fclose(f) != -1) return 8;
+    f = (struct own_file *)fopen(path, "r");
+    if (!f || !fgets(b, sizeof(b), f) || strcmp(b, "first\n")) return 9;
+    if (!own_fgets(b, sizeof(b), f) || strcmp(b, "second\n") || ftell(f) != 13) return 10;
+    if (OWN_GETC(f) != 't' || fgetc(f) != 'h' || ungetc('H', f) != 'H' || OWN_GETC(f) != 'H') return 11;
+    if (!own_fgets(b, sizeof(b), f) || strcmp(b, "ird\n") || !fgets(b, sizeof(b), f) || strcmp(b, "fourth\n")) return 12;
+    if (fread(b, 1, 4, f) != 4 || memcmp(b, "0123", 4) || OWN_GETC(f) != '4' || own_fclose(f) != 0) return 13;
+    /* Its own copy's buffer, and the system's functions on it. */
+    f = (struct own_file *)fopen(path, "r");
+    if (!f || !own_fgets(b, sizeof(b), f) || strcmp(b, "first\n") || !fgets(b, 4, f) || strcmp(b, "sec") || fseek(f, -3, 2) || !own_fgets(b, sizeof(b), f) || strcmp(b, "789")) return 14;
+    if (own_fgets(b, sizeof(b), f) || !feof(f)) return 15;
+    f->flags &= ~0x60;                                                 /* (the old headers' clearerr) */
+    if (feof(f) || fclose(f) != 0) return 16;
+    /* Everything written that is not yet: fflush of no stream. */
+    f = (struct own_file *)fopen(path, "w");
+    for (i = 0; f && i < 5; i++) own_putc('0' + i, f);
+    if (!f || on_disk(path) != 0 || fflush(0) != 0 || on_disk(path) != 5 || fclose(f) != 0) return 17;
+    return 0;
+}
+
+/*
+ * The process's own memory by file, /proc/self/mem: the place in it is the address. Netflix's libead8.so opens it (it was not there), and hooking libraries read and change
+ * what they hook by it. 0, or the number of the step that went wrong.
+ */
+long long lseek64(int, long long, int);
+ssize_t pread64(int, void *, size_t, long long);
+ssize_t pwrite64(int, const void *, size_t, long long);
+int t_own_memory(void)
+{
+    static const char kept[] = "read where it lies";
+    static char changed[16] = "before";
+    char b[32];
+    int fd = open("/proc/self/mem", 0), n;
+    if (fd < 0) return 1;
+    if (lseek64(fd, (long long)(unsigned long)kept, 0) != (long long)(unsigned long)kept || read(fd, b, 4) != 4 || memcmp(b, "read", 4) || read(fd, b, 6) != 6 || memcmp(b, " where", 6)) return 2;
+    if (lseek64(fd, 0, 1) != (long long)(unsigned long)kept + 10 || lseek64(fd, 1, 1) != (long long)(unsigned long)kept + 11) return 3;
+    /* Its code, as it is in memory; and what is there up to where nothing is. */
+    if (pread64(fd, b, 32, (long long)((unsigned long)&t_add & ~1ul)) != 32 || memcmp(b, (const void *)((unsigned long)&t_add & ~1ul), 32)) return 4;
+    if (read(fd, b, 5) != 5 || memcmp(b, "it li", 5)) return 5;          /* (pread moved nothing) */
+    if (pread64(fd, b, 4, 0) != -1 || *__errno() != 5) return 6;         /* EIO */
+    if (lseek64(fd, 0, 2) != -1 || *__errno() != 22 || write(fd, "x", 1) != -1 || *__errno() != 9) return 7;
+    close(fd);
+    fd = open("/proc/self/mem", 2);
+    if (fd < 0 || pwrite64(fd, "after", 6, (long long)(unsigned long)changed) != 6 || strcmp(changed, "after")) return 8;
+    n = (int)pread64(fd, b, 6, (long long)(unsigned long)changed);
+    close(fd);
+    return n == 6 && !memcmp(b, "after", 6) ? 0 : 9;
 }

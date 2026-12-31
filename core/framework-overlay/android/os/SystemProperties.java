@@ -41,6 +41,7 @@ public class SystemProperties {
             /* adb asks a computer for its key (docs/ADB.md): Developer options then offer to revoke the keys allowed. */
             case "ro.adb.secure": return "1";
             case "persist.sys.locale": return java.util.Locale.getDefault().toLanguageTag();
+            case "gsm.version.baseband": return Build.getRadioVersion();
         }
         return null;
     }

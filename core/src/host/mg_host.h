@@ -123,6 +123,17 @@ MG_HOSTAPI size_t mg_mem_discard(void *p, size_t size, void (MG_HOSTCB *fn)(u8 *
  */
 MG_HOSTAPI bool mg_mem_touch_fills(void);
 /*
+ * Whether a page of a file's view (mg_file_map) that was read once does not show what is written to the file later through a descriptor -- on QNX, where msync with MS_INVALIDATE has it read again --, and
+ * the pages of [p, p + n) made to show it.
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI bool mg_mem_view_stale(void);
+MG_HOSTAPI void mg_mem_view_again(void *p, size_t n);
+#else
+#define mg_mem_view_stale() false
+#define mg_mem_view_again(p, n) ((void)(p), (void)(n))
+#endif
+/*
  * Called with memory the system itself is about to write into (a file's or a socket's bytes read into a buffer the app
  * gave): the layer above commits pages of it that it gave back (bionic/mg_libc_mem.c, madvise), which the system would
  * refuse to write into -- the call failing -- where the app's own code faults and has them committed again.
@@ -220,6 +231,17 @@ MG_HOSTAPI mg_section *mg_section_create(u64 size);
  */
 MG_HOSTAPI mg_section *mg_section_create_code(u64 size);
 MG_HOSTAPI void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base);
+/*
+ * [offset, offset + size) of the section shown at exactly `at`, in the place of what the caller has mapped there -- a reservation, anonymous memory, another view --: writable where
+ * `writable`, else read-only. All three whole pages. Given back by mg_section_unmap(at, size) where it is a view of its `own`, else with the view it was put into. False where the host has no
+ * such thing, which MG_SECTION_MAPS_OVER says beforehand: on Windows a view is made in free addresses alone and begins on 64 KB.
+ */
+#if MG_HOST_WINDOWS || defined(__APPLE__)
+#define MG_SECTION_MAPS_OVER 0
+#else
+#define MG_SECTION_MAPS_OVER 1
+#endif
+MG_HOSTAPI bool mg_section_map_fixed(mg_section *s, u64 offset, size_t size, void *at, bool writable, bool own);
 /*
  * A view that may be read and run, not written: code written through a writable view of the same section (or the
  * descriptor) and run here, as a hook's or a JIT's two mappings of one memfd are. NULL where the host refuses it.
@@ -384,6 +406,8 @@ MG_HOSTAPI void mg_thread_waits_for(mg_thread *owner);
 MG_HOSTAPI void mg_thread_waits_for_too(mg_thread *t);
 MG_HOSTAPI void mg_thread_waits_over(void);
 MG_HOSTAPI bool mg_thread_can_lend(void);          /* whether the caller's priority is above normal */
+/* From here on a thread that has been waited for so for a second stands at its own priority for a moment now and then, so that whom it waits for itself comes to a processor. Once. */
+MG_HOSTAPI void mg_thread_watch_loans(void);
 /*
  * The caller stops all other threads of the runtime's, a collector's pause, and lets them go on: above every one of the app's in between, for all of them wait for it. And one it
  * waits for, that runs yet: above them too, till all go on.
@@ -397,6 +421,7 @@ MG_HOSTAPI void mg_thread_before_all(bool begins);
 #define mg_thread_waits_for_too(t) ((void)(t))
 #define mg_thread_waits_over() ((void)0)
 #define mg_thread_can_lend() false
+#define mg_thread_watch_loans() ((void)0)
 #define mg_thread_stops_others(begins) ((void)(begins))
 #define mg_thread_before_all(begins) ((void)(begins))
 #define mg_thread_hurry(t) ((void)(t))
@@ -1128,6 +1153,16 @@ MG_HOSTAPI i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *e
 MG_HOSTAPI i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err);
 MG_HOSTAPI i64 mg_file_seek(mg_file *f, i64 offset, int whence, int *err);   /* whence: 0 set, 1 cur, 2 end */
 MG_HOSTAPI bool mg_file_truncate(mg_file *f, u64 size, int *err);
+#if MG_HOST_WINDOWS
+/*
+ * The same where no view may be in the way: *mapped, one is, which Windows cuts no file under (mg_file_truncate then gives the descriptor a new file and leaves the view the old one, which is right
+ * where the view is another program's, and not for an app's own, bionic/mg_libc_mem.c, mg_mem_views_cut). mg_file_map_shared_at: a view of [offset, offset + size), to be written or only read, in
+ * place of the reservation [at, at + whole), offset and at on 64 KB; what of it is past the view's 64 KB is reserved still (*tail). False: the reservation is there again, all of it *tail (or that
+ * is NULL: another took the place). `at` NULL: whether such a view of the file can be made at all.
+ */
+MG_HOSTAPI bool mg_file_truncate_unseen(mg_file *f, u64 size, bool *mapped, int *err);
+MG_HOSTAPI bool mg_file_map_shared_at(mg_file *f, u64 offset, size_t size, void *at, size_t whole, bool writable, void **tail, size_t *tail_size);
+#endif
 MG_HOSTAPI bool mg_file_sync(mg_file *f);
 MG_HOSTAPI bool mg_file_stat(mg_file *f, mg_stat *st);
 /*
@@ -1224,9 +1259,9 @@ MG_HOSTAPI void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, si
  * mg_ram_files_counts: how many files of it this run was given from memory, and their bytes.
  */
 /*
- * mg_file_in_memory: whether an open file is one of them. mg_file_map_over: a view of such a file's [offset, offset + size) put at
+ * mg_file_in_memory: whether an open file is one of them. mg_file_map_over: a view of a file's [offset, offset + size) put at
  * `at`, over whatever the process has mapped there (both on a page's edge): read-only, private -- a page made writable later is a
- * copy of its own --, and not to be run. False, nothing done, for any other file or elsewhere.
+ * copy of its own --, and not to be run. False, nothing done, where the host shows none so (a Windows view begins at 64 KB).
  */
 #if defined(__QNXNTO__)
 void mg_ram_files_root(const char *root, u32 most_mb);
@@ -1247,10 +1282,10 @@ int mg_ram_files_test(int what);
  */
 bool mg_file_code_shown(const char *path, u64 offset, size_t size, void *at);
 /*
- * A whole file about to be looked at here and there through a view: its pages brought into memory in turn, by a thread beside, where they are not there. `wait`: they
+ * A file about to be looked at here and there through a view, all of it (`size` 0) or a part: its pages brought into memory in turn, by a thread beside, where they are not there. `wait`: they
  * are when this returns, for another process (this one ends without giving the view back).
  */
-void mg_file_bring(const char *path, bool wait);
+void mg_file_bring(const char *path, u64 offset, u64 size, bool wait);
 void mg_file_code_keep(const char *path, u64 offset, size_t size);
 bool mg_file_in_memory(const mg_file *f);
 bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
@@ -1258,8 +1293,12 @@ bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
 #define mg_ram_files_root(root, most_mb) ((void)(root), (void)(most_mb))
 #define mg_ram_files_give_back(views) ((void)(views))
 #define mg_file_in_memory(f) ((void)(f), false)
+#if defined(__linux__) && !MG_HOST_WINDOWS      /* (the PC's core is an ELF of its own, on Windows) */
+bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
+#else
 #define mg_file_map_over(f, offset, size, at) ((void)(f), (void)(offset), (void)(size), (void)(at), false)
-#define mg_file_bring(path, wait) ((void)(path), (void)(wait))
+#endif
+#define mg_file_bring(path, offset, size, wait) ((void)(path), (void)(offset), (void)(size), (void)(wait))
 #endif
 /* Whether the host runs no memory that two mappings share but a file's (QNX), so that a library's code is no section's: ld/mg_ld_text.c. */
 #if defined(__QNXNTO__)
@@ -1341,15 +1380,15 @@ MG_HOSTAPI void mg_host_call_costs(mg_call_cost out[MG_CALLS]);
  */
 MG_HOSTAPI void mg_host_calls_keep(u32 most);
 MG_HOSTAPI bool mg_host_call_kept(u32 i, u32 *thread, char *out, size_t size);
-/* The files opened most since it was last asked, by folder and ending, `most` of them in words. */
+/* The files opened most since it was last asked, by folder and ending, `most` of them in words; those of the others that took the longest; and what was asked about in vain. */
 MG_HOSTAPI void mg_host_opened_most(char *out, size_t size, int most);
-/* And what the memory's calls cost, those of the host's own (Windows; zeros elsewhere): count and time alone. */
+/* And what the memory's calls cost, those of the host's own (Windows, Linux and QNX; zeros elsewhere): count and time alone. */
 enum {
     MG_MEMORY_ASKED,       /* what is at an address (VirtualQuery) */
     MG_MEMORY_TAKEN,       /* reserved, committed */
     MG_MEMORY_GIVEN,       /* given back */
-    MG_MEMORY_PROTECTED,   /* another protection */
-    MG_MEMORY_VIEWED,      /* a section or a file mapped, or no more */
+    MG_MEMORY_PROTECTED,   /* another protection (on POSIX memory is committed so, too) */
+    MG_MEMORY_VIEWED,      /* a section or a file mapped, or no more (on POSIX that is one of those given back) */
     MG_MEMORY_CALLS
 };
 MG_HOSTAPI void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]);

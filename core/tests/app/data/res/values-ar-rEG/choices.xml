@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tongue">ar-EG</string>
+    <plurals name="minutes">
+        <item quantity="zero">%d z</item>
+        <item quantity="one">%d 1</item>
+        <item quantity="two">%d 2</item>
+        <item quantity="few">%d f</item>
+        <item quantity="many">%d m</item>
+        <item quantity="other">%d o</item>
+    </plurals>
+</resources>

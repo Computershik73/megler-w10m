@@ -240,11 +240,13 @@ public final class Resolver {
 
     /*
      * An action with nothing it is about, for nobody in particular: the clock's SET_ALARM, the phone's calculator as MAIN names it by its category
-     * (APP_CALCULATOR). The other apps' activities that take it are looked for as Android does. (Android's Settings' pages are megler.WindowsApps'.)
+     * (APP_CALCULATOR). The other apps' activities that take it are looked for as Android does. (Android's Settings' pages are megler.WindowsApps', but for that of
+     * the captions: what Android's own page sets is what every app here reads, android.view.accessibility.CaptioningManager, and what the phone's page sets is not.)
      */
     private static boolean plain(Intent i) {
         final String a = i.getAction();
-        if (a == null || i.getComponent() != null || i.getPackage() != null || i.getData() != null || i.getType() != null || a.startsWith("android.settings.")) return false;
+        if (a == null || i.getComponent() != null || i.getPackage() != null || i.getData() != null || i.getType() != null) return false;
+        if (a.startsWith("android.settings.") && !android.provider.Settings.ACTION_CAPTIONING_SETTINGS.equals(a)) return false;
         return !Intent.ACTION_MAIN.equals(a) || app(i) != null;
     }
     /* The category MAIN names one of the phone's apps by, else null. */

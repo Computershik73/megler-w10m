@@ -104,6 +104,9 @@ public final class WebViewFlags {
             if (EGLNative.glesVersion() < 0x30000) s.put("disable-gl-extensions", "GL_ANGLE_depth_texture,GL_OES_depth_texture");
             // (With what flags() has the developer mode put there, whose own switch of that name would come after this one and stand alone.)
             if (guardless()) s.put("disable-features", (Native.flag("webview-hit-test-opaqueness") ? "" : "HitTestOpaqueness,") + "PartitionAllocBackupRefPtr");
+            /* The app's own switches, in its data folder's flags/webview-flags (one a line: name or name=value), for trying them without a build. */
+            final Map<String, String> own = webviewFlags();
+            if (own != null) s.putAll(own);
             sSwitches = s;
         }
         return sSwitches;
@@ -111,6 +114,32 @@ public final class WebViewFlags {
 
     private static Map<String, String> sSwitches;
     private static boolean guardless() { return !Abis.IS_64 && Native.flag("no-ref-guard"); }
+
+    /** The WebView's switches of the app's flags/webview-flags, one a line (name or name=value); null when there are none. */
+    private static Map<String, String> webviewFlags() {
+        try {
+            java.io.File f = new java.io.File(Native.dataDir(), "flags/webview-flags");
+            if (!f.isFile()) return null;
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.FileInputStream(f), "UTF-8"));
+            try {
+                LinkedHashMap<String, String> m = new LinkedHashMap<>();
+                for (String line; (line = r.readLine()) != null; ) {
+                    line = line.trim();
+                    if (line.isEmpty() || line.startsWith("#")) continue;
+                    if (line.startsWith("--")) line = line.substring(2);
+                    int eq = line.indexOf('=');
+                    if (eq < 0) m.put(line, "");
+                    else if (eq > 0) m.put(line.substring(0, eq), line.substring(eq + 1));
+                }
+                return m.isEmpty() ? null : m;
+            } finally {
+                r.close();
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("Megler", "the WebView's flags file could not be read: " + t);
+            return null;
+        }
+    }
 
     /** The V8 flags of the app's flags/webview-js-flags, one line; null when there are none. */
     private static String jsFlags() {
@@ -168,14 +197,21 @@ public final class WebViewFlags {
     static ClassLoader loader() { return sLoader; }
 
     /**
-     * The WebView's command line (org.chromium.base.CommandLine), which its code obfuscates: in the WebView of the Android
-     * root, 128.0.6613.88 for every processor, it is WV.id -- c() its instance, b(String, String) appendSwitchWithValue,
-     * d(String) getSwitchValue -- and nothing is put on another version's. The switches go on when the WebView asks for its
-     * developer mode's flags (the provider's query, below): its command line is made by then (CommandLineUtil.initCommandLine,
-     * in WebViewChromiumFactoryProvider's constructor) and Chromium is not started yet, which copies it to its native side; the
-     * developer mode's flags are put on it at that moment too (FlagOverrideHelper).
+     * The WebView's command line (org.chromium.base.CommandLine), which its code obfuscates: in 128.0.6613.88, the Android
+     * root's, it is WV.id -- c() its instance, b(String, String) appendSwitchWithValue, d(String) getSwitchValue --, in
+     * 136.0.7103.129 WV.Yd and in 140.0.7339.15 WV.su -- the instance in the static field d, a(String, String)
+     * appendSwitchWithValue, b(String) getSwitchValue (Alex Nguyen, on a BlackBerry Classic, who runs 140 with its code
+     * compiled ahead). Nothing is put on another version's. The switches go on when
+     * the WebView asks for its developer mode's flags (the provider's query, below): its command line is made by then
+     * (CommandLineUtil.initCommandLine, in WebViewChromiumFactoryProvider's constructor) and Chromium is not started yet,
+     * which copies it to its native side; the developer mode's flags are put on it at that moment too (FlagOverrideHelper).
      */
-    private static final String COMMAND_LINE_VERSION = "128.0.6613.88", COMMAND_LINE_CLASS = "WV.id";
+    private static final String[][] COMMAND_LINE = {
+        /* version, class, instance field (null: a static method), instance method, appendSwitchWithValue, getSwitchValue */
+        { "140.0.7339.15", "WV.su", "d", null, "a", "b" },
+        { "136.0.7103.129", "WV.Yd", "d", null, "a", "b" },
+        { "128.0.6613.88", "WV.id", null, "c", "b", "d" },
+    };
 
     private static synchronized void putSwitches() {
         if (sSwitchesPut) return;
@@ -184,24 +220,44 @@ public final class WebViewFlags {
         if (s.isEmpty()) return;
         android.content.pm.PackageInfo p = android.webkit.WebView.getCurrentWebViewPackage();
         String version = p != null && p.versionName != null ? p.versionName : "";
-        if (!COMMAND_LINE_VERSION.equals(version) || sLoader == null) {
+        String[] spec = null;
+        for (String[] row : COMMAND_LINE) if (row[0].equals(version)) spec = row;
+        if (spec == null || sLoader == null) {
+            final StringBuilder known = new StringBuilder();
+            for (String[] row : COMMAND_LINE) known.append(known.length() > 0 ? ", " : "").append(row[0]);
             android.util.Log.w("Megler", "the WebView's switches " + s + " are not put on its command line: its class is known in the WebView "
-                    + COMMAND_LINE_VERSION + " alone, and it is " + version + (sLoader == null ? ", its class loader not known" : ""));
+                    + known + " alone, and it is " + version
+                    + (sLoader == null ? ", its class loader not known" : ""));
             return;
         }
         try {
-            Class<?> c = Class.forName(COMMAND_LINE_CLASS, false, sLoader);
-            java.lang.reflect.Method get = c.getDeclaredMethod("c"), put = c.getDeclaredMethod("b", String.class, String.class),
-                    value = c.getDeclaredMethod("d", String.class);
-            if (!java.lang.reflect.Modifier.isStatic(get.getModifiers()) || get.getReturnType() != c || put.getReturnType() != void.class
-                    || value.getReturnType() != String.class) {
+            Class<?> c = Class.forName(spec[1], false, sLoader);
+            java.lang.reflect.Method put = c.getDeclaredMethod(spec[4], String.class, String.class),
+                    value = c.getDeclaredMethod(spec[5], String.class);
+            Object line;
+            if (spec[2] != null) {
+                java.lang.reflect.Field f = c.getDeclaredField(spec[2]);
+                if (!java.lang.reflect.Modifier.isStatic(f.getModifiers()) || f.getType() != c) {
+                    android.util.Log.w("Megler", "the WebView's switches " + s + " are not put on its command line: " + c + " is not the command line");
+                    return;
+                }
+                f.setAccessible(true);
+                line = f.get(null);
+            } else {
+                java.lang.reflect.Method get = c.getDeclaredMethod(spec[3]);
+                if (!java.lang.reflect.Modifier.isStatic(get.getModifiers()) || get.getReturnType() != c) {
+                    android.util.Log.w("Megler", "the WebView's switches " + s + " are not put on its command line: " + c + " is not the command line");
+                    return;
+                }
+                get.setAccessible(true);
+                line = get.invoke(null);
+            }
+            if (put.getReturnType() != void.class || value.getReturnType() != String.class) {
                 android.util.Log.w("Megler", "the WebView's switches " + s + " are not put on its command line: " + c + " is not the command line");
                 return;
             }
-            get.setAccessible(true);
             put.setAccessible(true);
             value.setAccessible(true);
-            Object line = get.invoke(null);
             if (line == null) {
                 android.util.Log.w("Megler", "the WebView's switches " + s + " are not put on its command line: it is not made yet");
                 return;
@@ -231,13 +287,17 @@ public final class WebViewFlags {
             LinkedHashMap<String, Boolean> f = new LinkedHashMap<>();
             android.content.pm.PackageInfo p = android.webkit.WebView.getCurrentWebViewPackage();
             String version = p != null && p.versionName != null ? p.versionName : "";
-            if (!version.startsWith("128.")) {
-                android.util.Log.w("Megler", "the WebView's developer-mode flags are not set: they were checked against its version 128, and it is " + version);
-            } else {
+            if (version.startsWith("136.") || version.startsWith("140.")) {
+                if (Native.flag("webview-layer-borders")) f.put("show-composited-layer-borders", true);
+                if (Native.flag("webview-verbose-logging")) f.put("webview-verbose-logging", true);
+                if (!f.isEmpty()) android.util.Log.i("Megler", "the WebView's developer-mode flags: " + f);
+            } else if (version.startsWith("128.")) {
                 if (!Native.flag("webview-hit-test-opaqueness") && !guardless()) f.put("HitTestOpaqueness", false);
                 if (Native.flag("webview-layer-borders")) f.put("show-composited-layer-borders", true);
                 if (Native.flag("webview-verbose-logging")) f.put("webview-verbose-logging", true);
                 if (!f.isEmpty()) android.util.Log.i("Megler", "the WebView's developer-mode flags: " + f);
+            } else {
+                android.util.Log.w("Megler", "the WebView's developer-mode flags are not set: they were checked against its versions 128, 136 and 140, and it is " + version);
             }
             sFlags = f;
         }

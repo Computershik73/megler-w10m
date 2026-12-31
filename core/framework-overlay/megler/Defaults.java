@@ -5,6 +5,9 @@
 //                                        SCREEN_BRIGHTNESS, by Android's own Settings); no mode said: the phone's own
 //   links.<package>=all | off            which web links that app opens, as Android's "Open supported links": "all", every
 //                                        one its filters name; "off", none; none said: those verified for it (AssetLinks)
+//   overlays.<package>=, write_settings.<package>=yes | no
+//                                        whether that app may display over other apps, and modify system settings, as its
+//                                        user has it (megler.SpecialAccess); none said: no, but for an app of before Android 6
 //   location=off                         Android's location switch, every app's (megler.LocationService.switchedOn, by
 //                                        Android's own Settings); none said: on
 //   always.<kind>=<package>/<activity>   the answer "Always" of "Open with" for that kind of intent (Resolver.kind), or
@@ -33,13 +36,51 @@ public final class Defaults {
     /** Windows' own: its browser, or its handler of the link (Native.openUrl). */
     static final String WINDOWS = "windows";
 
-    private static java.util.LinkedHashMap<String, String> sMap = new java.util.LinkedHashMap<>();
-    private static long sReadAt = -1;
+    /** What was read last: another map each time, for `lately` looks at it without a lock. */
+    private static volatile java.util.LinkedHashMap<String, String> sMap = new java.util.LinkedHashMap<>();
+    private static volatile long sReadAt = -1;
 
     /** The value of `key`, or null. */
     public static synchronized String get(String key) {
         load(false);
         return sMap.get(key);
+    }
+
+    /**
+     * As get, of what is asked for so often that a change may be met a moment late -- the animation scales, with every window and, by apps, with every
+     * animation --: what was read last, and where that was a second ago, the file is read again by a thread for it. A file is opened in no time
+     * or, where the flash is busy, in a second and more, and the main thread stood there (Facebook Lite's on a BlackBerry Passport, 2026-12-28).
+     */
+    static String lately(String key) {
+        final long at = sReadAt;
+        if (at < 0) return get(key);
+        if (android.os.SystemClock.uptimeMillis() - at >= 1000) readLater();
+        return sMap.get(key);
+    }
+
+    private static final Object sAsk = new Object();
+    private static boolean sAsked;
+    private static Thread sReader;
+    private static void readLater() {
+        synchronized (sAsk) {
+            if (sAsked) return;
+            sAsked = true;
+            if (sReader == null) {
+                sReader = new Thread(null, Defaults::reads, "Megler defaults", 64 << 10);
+                sReader.setDaemon(true);
+                sReader.start();
+            }
+            sAsk.notify();
+        }
+    }
+    private static void reads() {
+        for (;;) {
+            synchronized (sAsk) {
+                while (!sAsked) try { sAsk.wait(); } catch (InterruptedException e) { }
+                sAsked = false;
+            }
+            synchronized (Defaults.class) { load(false); }
+        }
     }
 
     /** Every key and value, the file read again now (the phone's settings' watcher: android.provider.Settings). */
@@ -58,8 +99,10 @@ public final class Defaults {
     public static synchronized boolean set(String key, String value) {
         load(true);
         if (value == null ? !sMap.containsKey(key) : value.equals(sMap.get(key))) return true;
-        if (value == null) sMap.remove(key);
-        else sMap.put(key, value);
+        java.util.LinkedHashMap<String, String> map = new java.util.LinkedHashMap<>(sMap);
+        if (value == null) map.remove(key);
+        else map.put(key, value);
+        sMap = map;
         return write();
     }
 
@@ -67,13 +110,15 @@ public final class Defaults {
     public static synchronized int remove(String prefix, String value) {
         load(true);
         int n = 0;
-        for (java.util.Iterator<java.util.Map.Entry<String, String>> it = sMap.entrySet().iterator(); it.hasNext(); ) {
+        java.util.LinkedHashMap<String, String> map = new java.util.LinkedHashMap<>(sMap);
+        for (java.util.Iterator<java.util.Map.Entry<String, String>> it = map.entrySet().iterator(); it.hasNext(); ) {
             java.util.Map.Entry<String, String> e = it.next();
             if (e.getKey().startsWith(prefix) && (value == null || value.equals(e.getValue()) || e.getValue().startsWith(value + "/"))) {
                 it.remove();
                 n++;
             }
         }
+        sMap = map;
         if (n > 0) write();
         return n;
     }
@@ -81,7 +126,6 @@ public final class Defaults {
     private static void load(boolean now) {
         long t = android.os.SystemClock.uptimeMillis();
         if (!now && sReadAt >= 0 && t - sReadAt < 1000) return;
-        sReadAt = t;
         java.util.LinkedHashMap<String, String> map = new java.util.LinkedHashMap<>();
         byte[] bytes = Native.appsFile(FILE);
         if (bytes != null) {
@@ -93,6 +137,7 @@ public final class Defaults {
             }
         }
         sMap = map;
+        sReadAt = t;
     }
 
     private static boolean write() {

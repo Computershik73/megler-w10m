@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A manifest whose attribute is given the name localeConfig by the test, as the SDK this is built with has none of that name (Choices.named). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="megler.test.tongues">
+    <application android:restrictedAccountType="@xml/tongues" />
+</manifest>

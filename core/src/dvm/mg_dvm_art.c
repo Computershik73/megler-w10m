@@ -1072,8 +1072,16 @@ N(Thread_nativeHoldsLock)
     }
 }
 
-/* An index into Thread.State: NEW, RUNNABLE once started, and TERMINATED once it has ended (its nativePeer gone, end_peer). */
-N(Thread_nativeGetStatus) { c->ret.i = !c->args[0].z ? 0 : thread_of(c->self) ? 1 : 5; }
+/*
+ * An index into Thread.State: NEW before it is started, TERMINATED once it has ended (its nativePeer gone, end_peer), WAITING or TIMED_WAITING in Object.wait, by which
+ * Thread.sleep and java.util.concurrent wait too, and RUNNABLE otherwise, in native code as well, as Android's. A thread Java did not start -- the app's main one -- runs like
+ * any other: it was NEW for good, to who watches it for standing still.
+ */
+N(Thread_nativeGetStatus)
+{
+    const mg_dvm_thread *t = thread_of(c->self);
+    c->ret.i = !t ? (c->args[0].z ? 5 : 0) : (mg_addr)t > 1 && t->waiting_on ? (t->waiting_timed ? 4 : 3) : 1;
+}
 N(Thread_nothing) { (void)c; }
 /* setName() on a thread that runs: its name for native code too (mg_gthread_name_java). */
 N(Thread_nativeSetName)
@@ -2775,7 +2783,8 @@ int mg_dvm_art_scope_of_loader(mg_jobj *loader)
 
 /*
  * code_scope under ART: there are no frames of Megler's to read, so the innermost loader of an app's code or a service's on
- * the stack is ART's own VMStack.getClosestUserClassLoader, and the scope that of it or of a loader it is under.
+ * the stack is ART's own VMStack.getClosestUserClassLoader, and the scope that of it or of a loader it is under. The app's own loader, which it nearly always is, is under none: each
+ * MessageDigest and Cipher an app with Google Play services in it asks for comes here.
  */
 N(code_scope_art)
 {
@@ -2785,7 +2794,7 @@ N(code_scope_art)
         mg_dvm_clear_pending();
         r.l = NULL;
     }
-    c->ret.i = mg_dvm_art_scope_of_loader(r.l);
+    c->ret.i = mg_artvm_is_app_loader(r.l) ? 0 : mg_dvm_art_scope_of_loader(r.l);
 }
 
 /*

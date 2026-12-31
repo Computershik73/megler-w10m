@@ -13,6 +13,7 @@
 #include "../adb/mg_adbd.h"
 #include "../apk/mg_apk.h"
 #include "../apk/mg_bundle.h"
+#include "../artvm/mg_artvm.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../drivers/mg_driver.h"
@@ -177,10 +178,14 @@ void mg_run_ended(int status, const char *reason)
     if (status && reason) mg_apart_faulted();
     /* An app that ended for want of addresses is started again at once, its next run another than this one was: mg_apart.h. */
     if (status && reason && !mg_run_restart_wanted() && mg_apart_starts_again()) mg_run_restart_asked("Google Play services to be in a process of their own");
+    if (!status && mg_proc_slot() <= 0) mg_artvm_ended(false);
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
     /* (Last: a thread that faulted holding a lock this needs stops here, its end told.) */
     /* (Nor a copy of the process: one TikTok Lite made ended so on the BlackBerry Leap, out of the first's sight, and the next start looked through the WebView's library anew, 12 s.) */
-    if (status && mg_proc_slot() <= 0) mg_ld_records_doubted();
+    if (status && mg_proc_slot() <= 0) {
+        mg_ld_records_doubted();
+        mg_artvm_ended(true);
+    }
 }
 
 /* ------------------------------------------------------ the battery (mg_run.h) */
@@ -410,9 +415,15 @@ static void MG_HOSTCB probe_pages_line(const char *text, void *user)
     mg_info("pages: %s", text);
 }
 
+/* The app is being brought back on the page it was on (megler.KeptTask), or was a moment ago. */
+static volatile i32 g_comes_back;
+void mg_run_comes_back(bool on) { mg_atomic_xchg(&g_comes_back, on ? 1 : 0); }
+
 static void on_crash(const char *report)
 {
     mg_atomic_xchg(&g_crashing, 1);
+    /* (A fault as it comes back so: started again, from its first page, which is what it did before there was anything to come back to.) */
+    if (mg_atomic_xchg(&g_comes_back, 0)) mg_run_restart_asked("its first page: it failed as it came back on the page it was on");
     mg_run_ended(-1, report);
     /* (The next process waits for this one to be gone; else the thread that faulted stands here and the shell shows what happened.) */
     if (g_restart) mg_host_exit_now(1);
@@ -1731,6 +1742,8 @@ bool mg_run_start(const megler_run_config *config)
     if (mg_compile_only()) mg_thread_base_here();
     else if (mg_flag("no-thread-budgets")) mg_thread_budgets(0, 0, 0, 0);
     else mg_flags_each("thread-budgets-", budgets_flag, NULL);
+    /* (The flag no-lend-rests: a priority lent has no end, as before.) */
+    if (!mg_compile_only() && !mg_flag("no-lend-rests")) mg_thread_watch_loans();
 #if defined(__QNXNTO__)
     mg_flags_each("clock-ahead-", clock_flag, NULL);
 #endif
@@ -2050,7 +2063,7 @@ void mg_run_set_paused(bool paused)
     /* Android hands an app in the background no sensor events: the phone's are stopped meanwhile. */
     mg_sensors_set_paused(paused);
     mg_atomic_xchg(&g_paused, paused ? 1 : 0);
-    if (paused) mg_storage_use_paused();
+    mg_storage_use_paused(paused);
     mg_run_timer_check();
     if (g_active && g_driver && g_driver->set_paused) g_driver->set_paused(paused);
 }

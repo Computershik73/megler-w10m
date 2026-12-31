@@ -304,10 +304,10 @@ public final class Settings {
     public static boolean checkAndNoteWriteSettingsOperation(android.content.Context p0, int p1, java.lang.String p2, java.lang.String p3, boolean p4) { return false; }
     public static boolean checkAndNoteWriteSettingsOperation(android.content.Context p0, int p1, java.lang.String p2, boolean p3) { return false; }
     public static java.lang.String getPackageNameForUid(android.content.Context p0, int p1) { return null; }
-    public static boolean isCallingPackageAllowedToDrawOverlays(android.content.Context p0, int p1, java.lang.String p2, boolean p3) { return false; }
+    public static boolean isCallingPackageAllowedToDrawOverlays(android.content.Context p0, int p1, java.lang.String p2, boolean p3) { return megler.SpecialAccess.OVERLAYS.allowed(p2, p3); }
     public static boolean isCallingPackageAllowedToPerformAppOpsProtectedOperation(android.content.Context p0, int p1, java.lang.String p2, java.lang.String p3, boolean p4, int p5, java.lang.String[] p6, boolean p7) { return false; }
     public static boolean isCallingPackageAllowedToPerformAppOpsProtectedOperation(android.content.Context p0, int p1, java.lang.String p2, boolean p3, int p4, java.lang.String[] p5, boolean p6) { return false; }
-    public static boolean isCallingPackageAllowedToWriteSettings(android.content.Context p0, int p1, java.lang.String p2, boolean p3) { return false; }
+    public static boolean isCallingPackageAllowedToWriteSettings(android.content.Context p0, int p1, java.lang.String p2, boolean p3) { return megler.SpecialAccess.SETTINGS.allowed(p2, p3); }
     public static boolean isInSystemServer() { return false; }
     public static void setInSystemServer() {}
     public static final class Bookmarks implements android.provider.BaseColumns {
@@ -2127,7 +2127,8 @@ public final class Settings {
             String locales = getString(p0, SYSTEM_LOCALES);
             if (locales != null) p1.setLocales(android.os.LocaleList.forLanguageTags(locales));
         }
-        public static boolean canWrite(android.content.Context p0) { return false; }
+        /** Whether the app may write this table's settings: its user's to say, on the page of ACTION_MANAGE_WRITE_SETTINGS (megler.SpecialAccess). */
+        public static boolean canWrite(android.content.Context p0) { return megler.SpecialAccess.SETTINGS.allowed(p0); }
         public static void clearConfiguration(android.content.res.Configuration p0) {
             p0.fontScale = 0;
             if (!p0.userSetLocale && !p0.getLocales().isEmpty()) p0.clearLocales();
@@ -2256,7 +2257,7 @@ public final class Settings {
             if ("system".equals(table) && !"system".equals(shared[0])) { android.util.Log.w("Megler", "settings: " + name + " is Global's, not System's: not written"); return false; }
             return meglerPutShared(shared, value);
         }
-        /* the screen's brightness and its mode, every app's (megler.Brightness): Android's Settings alone writes them */
+        /* the screen's brightness and its mode, every app's (megler.Brightness): Android's Settings writes them, and an app whose user lets it */
         if ("system".equals(table) && ("screen_brightness".equals(name) || "screen_brightness_mode".equals(name))) {
             try {
                 int v = Integer.parseInt(value);
@@ -2313,8 +2314,9 @@ public final class Settings {
     // look (megler.Look: the night mode, the font size, the languages, the animation scales), the brightness
     // (megler.Brightness), the location switch (megler.LocationService) and the default apps: USB debugging and Developer
     // options (adb_enabled, which the adb daemon of every app's process reads in that file itself: core/src/adb), airplane
-    // mode, the screen's timeout and stay awake, auto-rotate, the clock's settings and Developer options' switches. Only an
-    // app of the platform's own writes them; any other gets Android's SecurityException. A change is told at once to this
+    // mode, the screen's timeout and stay awake, auto-rotate, the clock's settings and Developer options' switches. An app
+    // of the platform's own writes them, and System's an app whose user lets it modify system settings
+    // (megler.SpecialAccess); any other gets Android's SecurityException. A change is told at once to this
     // process's observers (and its daemon, and what acts on it: megler.PhoneSettings), and to the observers of the other
     // processes within half a second, by one watcher of the store, started by the first observer of a setting it keeps
     // (meglerObserving), which tells each changed setting's URI.
@@ -2339,6 +2341,12 @@ public final class Settings {
            which every app's TextToSpeech speaks with unless it asks otherwise */
         { "secure", "tts_default_synth", null }, { "secure", "tts_default_rate", "100" }, { "secure", "tts_default_pitch", "100" },
         { "secure", "tts_default_locale", null },
+        /* captions: whether they are on, their language, size and style (android.view.accessibility.CaptioningManager) */
+        { "secure", "accessibility_captioning_enabled", null }, { "secure", "accessibility_captioning_locale", null },
+        { "secure", "accessibility_captioning_font_scale", null }, { "secure", "accessibility_captioning_preset", null },
+        { "secure", "accessibility_captioning_foreground_color", null }, { "secure", "accessibility_captioning_background_color", null },
+        { "secure", "accessibility_captioning_window_color", null }, { "secure", "accessibility_captioning_edge_type", null },
+        { "secure", "accessibility_captioning_edge_color", null }, { "secure", "accessibility_captioning_typeface", null },
     };
     /* What the watcher tells of besides: the settings kept in the store by their own classes (table, name, the store's key). */
     private static final String[][] WATCHED = {
@@ -2354,7 +2362,12 @@ public final class Settings {
     }
     private static boolean meglerPutShared(String[] shared, String value) {
         String name = shared[1];
-        if (!megler.Native.platformApp())
+        /* (An app for Android 5.1 has the permission with its install, and hears no exception; what every app shares stays as it is until its user says otherwise, as the brightness does.) */
+        if (!megler.Native.platformApp() && "system".equals(shared[0]) && megler.SpecialAccess.SETTINGS.allowed() && megler.SpecialAccess.SETTINGS.mode() != android.app.AppOpsManager.MODE_ALLOWED) {
+            android.util.Log.w("Megler", "Settings.System." + name + " by an app: every app's, and it stays as it is");
+            return false;
+        }
+        if (!megler.Native.platformApp() && !("system".equals(shared[0]) && megler.SpecialAccess.SETTINGS.mode() == android.app.AppOpsManager.MODE_ALLOWED))
             throw new SecurityException("Permission denial: writing to settings requires:android.permission."
                 + ("system".equals(shared[0]) ? "WRITE_SETTINGS" : "WRITE_SECURE_SETTINGS"));
         // (none written over a default is kept as an empty value, so that the default does not come back)
@@ -2420,5 +2433,6 @@ public final class Settings {
         for (String[] s : WATCHED) if (s[1].equals(name)) return s[2];
         return null;
     }
-    public static boolean canDrawOverlays(android.content.Context context) { return false; }
+    /** Whether the app may put windows of its own over everything: its user's to say, on the page of ACTION_MANAGE_OVERLAY_PERMISSION (megler.SpecialAccess). */
+    public static boolean canDrawOverlays(android.content.Context context) { return megler.SpecialAccess.OVERLAYS.allowed(context); }
 }

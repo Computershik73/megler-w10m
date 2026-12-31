@@ -27,6 +27,10 @@
 // is told (Config.REPORTED_SDK, Build.VERSION.SDK_INT's 34), whose structure its code reads; its other resources for the
 // platform resources' level, as android/content/res/Resources.java says why, and from up to the reported level where that
 // level has none, or where its colour or style there names Android 12's system colours (Material You's dynamic colours).
+//
+// And tables of several APKs one after another (meglerJoined), as an AssetManager has them whose app added more APKs to it
+// (AssetManager.addAssetPath): asked for an entry, the one that suits the device best of what any of them has for the id, the
+// first of two alike, as Android's AssetManager2 takes it from the packages of one id; for a name, the first's that has it.
 package android.content.res;
 
 import java.nio.ByteBuffer;
@@ -126,9 +130,18 @@ public final class ResTable {
         String name;
         int specFlagsOff = -1, specCount;
         ResTable specSrc;
+        ArrayList<Type> merged;             /* the same type of the splits merged in, each with its own flags of the entries (specFlags) */
         final ArrayList<TypeChunk> configs = new ArrayList<>();
         HashMap<String, Integer> names;     /* Megler: entry name -> id for this type alone, made on first use (see the top of the file) */
         int newestSdk = -1;                 /* Megler: the newest API level of its configurations, found on first use (find); -1 not yet */
+        Suiting suiting, before;            /* Megler: those of its configurations that suit a device, for the last two asked for (suiting) */
+    }
+    /** Which of a type's configurations suit a device, in the table's order. */
+    private static final class Suiting {
+        final Config cfg;
+        final int count;                    /* how many the type had: a split may bring more */
+        final TypeChunk[] all;
+        Suiting(Config cfg, int count, TypeChunk[] all) { this.cfg = cfg; this.count = count; this.all = all; }
     }
     public static final class Package {
         public int id;
@@ -143,6 +156,36 @@ public final class ResTable {
     public final StringPool strings;
     public final ArrayList<Package> packages = new ArrayList<>();
     final Package[] byId = new Package[256];
+    /** Megler: the tables this one is made of (meglerJoined), which it only asks; null for an APK's own. */
+    private final ResTable[] of;
+    /** Megler: the core's number of the APK the table was added with (AssetManager.addAssetPath), in which the files it names are; -1 for the app's, the platform's and another package's. */
+    int meglerApk = -1;
+
+    /** Megler: these tables as one (see the top of the file); none of them is changed. */
+    static ResTable meglerJoined(java.util.List<ResTable> tables) {
+        return tables.size() == 1 ? tables.get(0) : new ResTable(tables.toArray(new ResTable[0]));
+    }
+    private ResTable(ResTable[] of) {
+        this.of = of;
+        b = null;
+        strings = null;
+        dynamicId = 0;
+        // (Of two tables with a package of one id, the first's is named: they are the same package's, as a rule.)
+        for (ResTable t : of) for (Package p : t.packages) {
+            if (byId[p.id & 255] == null) { byId[p.id & 255] = p; packages.add(p); }
+        }
+    }
+    /** Of the joined tables the first that has anything for this id, else the first with its package; null where none has. */
+    private ResTable having(int id) {
+        ResTable named = null;
+        for (ResTable t : of) {
+            Package p = t.byId[(id >>> 24) & 255];
+            Type y = p != null ? p.types[(id >>> 16) & 255] : null;
+            if (p != null && named == null) named = t;
+            if (y != null) for (int i = 0, n = y.configs.size(); i < n; i++) if (entryOffset(y.configs.get(i), id & 0xffff) >= 0) return t;
+        }
+        return named;
+    }
 
     public ResTable(byte[] data) { this(data, 0); }
     /** Megler: the package id a shared library's package (id 0 in the file) is given; 0 for any other table. */
@@ -151,6 +194,7 @@ public final class ResTable {
     public ResTable(byte[] data, int dynamicId) { this(ByteBuffer.wrap(data), dynamicId); }
     /** Megler: a table read where its bytes are, a buffer over the APK's file (megler.Native.mapApkFile) as well as an array. */
     public ResTable(ByteBuffer data, int dynamicId) {
+        of = null;
         this.dynamicId = dynamicId;
         b = data.order(ByteOrder.LITTLE_ENDIAN);
         int size = b.getInt(4), off = b.getShort(2) & 0xffff;
@@ -218,6 +262,7 @@ public final class ResTable {
     /** A split APK's table (a Play install's config.xxhdpi, config.en...): its configurations join the same packages and types
      *  here, each still reading its own bytes and strings. */
     public void merge(ResTable o) {
+        mLocales = null;
         for (Package op : o.packages) {
             Package p = byId[op.id & 255];
             if (p == null) { packages.add(op); byId[op.id & 255] = op; continue; }
@@ -227,6 +272,7 @@ public final class ResTable {
                 Type t = p.types[i];
                 if (t == null) { p.types[i] = ot; continue; }
                 t.configs.addAll(ot.configs);
+                if (ot.specFlagsOff >= 0) { if (t.merged == null) t.merged = new ArrayList<>(); t.merged.add(ot); }
                 t.names = null;
                 t.newestSdk = -1;
             }
@@ -267,6 +313,11 @@ public final class ResTable {
 
     /** Megler debugging: what the table has for an id's package and type. */
     public String meglerDescribe(int id) {
+        if (of != null) {
+            StringBuilder each = new StringBuilder();
+            for (ResTable t : of) each.append(each.length() == 0 ? "" : "; ").append(t.meglerDescribe(id));
+            return each.toString();
+        }
         Package p = byId[(id >>> 24) & 255];
         if (p == null) return "no package " + (id >>> 24) + " (" + packages.size() + " packages)";
         Type t = p.types[(id >>> 16) & 255];
@@ -284,6 +335,18 @@ public final class ResTable {
 
     /** The entry for id best matching the device configuration, or null. */
     public Entry find(int id, Config cfg) {
+        if (of != null) {
+            Entry best = null;
+            int flags = 0;
+            for (ResTable t : of) {
+                Entry e = t.find(id, cfg);
+                if (e == null) continue;
+                flags |= e.specFlags;
+                if (best == null || cfg.isBetter(e.cfg, best.cfg)) best = e;
+            }
+            if (best != null) best.specFlags = flags;
+            return best;
+        }
         Package p = byId[(id >>> 24) & 255];
         if (p == null) return null;
         Type t = p.types[(id >>> 16) & 255];
@@ -348,18 +411,65 @@ public final class ResTable {
         r.key = (r.flags & 8) != 0 ? sz : eb.getInt(bestOff + 4);
         r.density = best.density;
         r.cfg = best.cfg;
-        r.specFlags = t.specFlagsOff >= 0 && e < t.specCount ? t.specSrc.b.getInt(t.specFlagsOff + 4 * e) : 0;
+        r.specFlags = specFlags(t, e);
+        if (t.merged != null) for (int i = 0, n = t.merged.size(); i < n; i++) r.specFlags |= specFlags(t.merged.get(i), e);
         return r;
+    }
+    /** What entry e of a type differs by, of a configuration (Configuration.NATIVE_CONFIG_*), as the table says. */
+    private static int specFlags(Type t, int e) { return t.specFlagsOff >= 0 && e < t.specCount ? t.specSrc.b.getInt(t.specFlagsOff + 4 * e) : 0; }
+    /** The languages any of its resources are for, as language tags, found once (AssetManager.getLocales). */
+    java.util.Set<String> meglerLocales() {
+        java.util.Set<String> all = mLocales;
+        if (all == null) mLocales = all = locales();
+        return all;
+    }
+    private volatile java.util.Set<String> mLocales;
+    private java.util.Set<String> locales() {
+        final java.util.TreeSet<String> out = new java.util.TreeSet<>();
+        if (of != null) { for (ResTable t : of) out.addAll(t.meglerLocales()); return out; }
+        int language = -1, region = -1;
+        for (Package p : packages) for (Type t : p.types) {
+            if (t == null) continue;
+            for (int i = 0, n = t.configs.size(); i < n; i++) {
+                final int[] c = t.configs.get(i).cfg;
+                // (Most of a language's come one after another.)
+                if (c[Config.LANG] == language && c[Config.COUNTRY] == region && c[Config.SCRIPT] == 0 && c[Config.VARIANT] == 0 && c[Config.NUMBERS] == 0) continue;
+                final String tag = Config.tag(c);
+                if (tag == null) continue;
+                out.add(tag);
+                if (c[Config.SCRIPT] != 0 || c[Config.VARIANT] != 0 || c[Config.NUMBERS] != 0) continue;
+                language = c[Config.LANG];
+                region = c[Config.COUNTRY];
+            }
+        }
+        return out;
     }
     /** The configuration of type t that has entry e and suits cfg best, or null. */
     private TypeChunk pick(Type t, int e, Config cfg) {
         TypeChunk best = null;
-        for (int i = 0, n = t.configs.size(); i < n; i++) {
-            TypeChunk tc = t.configs.get(i);
-            if (!cfg.matches(tc.cfg) || entryOffset(tc, e) < 0) continue;
+        for (TypeChunk tc : suiting(t, cfg)) {
+            if (entryOffset(tc, e) < 0) continue;
             if (best == null || cfg.isBetter(tc.cfg, best.cfg)) best = tc;
         }
         return best;
+    }
+    /**
+     * The configurations of a type that suit `cfg`, found once for it and kept, as Android's AssetManager2 has them (filtered_configs): an app's strings are in as many as a hundred, for each language and
+     * region, of which two or three suit the phone, and each text an app reads looked at all of them. Kept for two device configurations: find asks for the device's and for the same at the level the
+     * app is told. (Neither ever changes: another device's is another Config. Two threads may both find them, and each finds the same.)
+     */
+    private static TypeChunk[] suiting(Type t, Config cfg) {
+        final int n = t.configs.size();
+        final Suiting last = t.suiting;
+        if (last != null && last.cfg == cfg && last.count == n) return last.all;
+        final Suiting older = t.before;
+        if (older != null && older.cfg == cfg && older.count == n) return older.all;
+        final ArrayList<TypeChunk> l = new ArrayList<>();
+        for (int i = 0; i < n; i++) if (cfg.matches(t.configs.get(i).cfg)) l.add(t.configs.get(i));
+        final Suiting made = new Suiting(cfg, n, l.toArray(new TypeChunk[0]));
+        t.before = last;
+        t.suiting = made;
+        return made.all;
     }
     /** The newest API level any configuration of type t is for (Type.newestSdk), found once. */
     private static int newestSdk(Type t) {
@@ -455,7 +565,14 @@ public final class ResTable {
     public int[][] meglerSizeBuckets() {
         java.util.TreeSet<Integer> w = new java.util.TreeSet<>(), h = new java.util.TreeSet<>(), sw = new java.util.TreeSet<>();
         boolean size = false, lng = false;
-        for (Package p : packages) {
+        if (of != null) for (ResTable each : of) {
+            int[][] s = each.meglerSizeBuckets();
+            for (int v : s[0]) w.add(v);
+            for (int v : s[1]) h.add(v);
+            for (int v : s[2]) sw.add(v);
+            size |= s[3][0] != 0;
+            lng |= s[3][1] != 0;
+        } else for (Package p : packages) {
             for (Type t : p.types) {
                 if (t == null) continue;
                 for (TypeChunk tc : t.configs) {
@@ -471,9 +588,16 @@ public final class ResTable {
     }
     private static int[] ints(java.util.Set<Integer> s) { int[] r = new int[s.size()]; int i = 0; for (int v : s) r[i++] = v; return r; }
 
-    public Package pkg(int id) { return byId[(id >>> 24) & 255]; }
+    public Package pkg(int id) {
+        ResTable t = of != null ? having(id) : null;
+        return (t != null ? t : this).byId[(id >>> 24) & 255];
+    }
     public String typeName(int id) { Package p = pkg(id); if (p == null) return null; Type t = p.types[(id >>> 16) & 255]; return t == null ? null : t.name; }
     public String keyName(int id, Config cfg) {
+        if (of != null) {
+            ResTable t = having(id);
+            return t != null ? t.keyName(id, cfg) : null;
+        }
         Package p = pkg(id);
         if (p == null) return null;
         Type t = p.types[(id >>> 16) & 255];
@@ -491,6 +615,13 @@ public final class ResTable {
     /** The id of the resource of that type and name, or 0. Megler: rewritten, see the top of the file. */
     public int identifier(String pkgName, String type, String name) {
         if (type == null || name == null) return 0;
+        if (of != null) {
+            for (ResTable t : of) {
+                int id = t.identifier(pkgName, type, name);
+                if (id != 0) return id;
+            }
+            return 0;
+        }
         for (Package p : packages) {
             if (pkgName != null && !pkgName.equals(p.name) && !(p.id == 0x7f && pkgName.length() > 0 && !"android".equals(pkgName))) continue;
             for (Type t : p.types) {
@@ -540,46 +671,119 @@ public final class ResTable {
         t.names = m;
     }
 
-    /** The device's configuration, and Android's rules for which resource configuration suits it best. */
+    /**
+     * The configuration a resource is for, or the device's: Android's ResTable_config, field by field, with what suits a device (matches) and which of two that do suits it better (isBetter)
+     * as Android 14's ResourceTypes.cpp has them. A language's resources of another region than the device's suit it where the script is the same -- Brazil's Portuguese on a phone set to
+     * Portugal's, where an app has no other --, and the region nearest in the languages' tree is taken: Latin America's Spanish for Mexico before Spain's (LocaleTables, relation). Up to
+     * 0.1.0.1046 a region had to be the device's own, a language of three letters was its first two (Filipino was Finnish), a script was not looked at, and what a configuration says of the
+     * screen beyond its size and density was not either.
+     */
     public static final class Config {
         static final int MCC = 0, MNC = 1, LANG = 2, COUNTRY = 3, ORIENTATION = 4, TOUCH = 5, DENSITY = 6, KEYBOARD = 7, NAV = 8, INPUT = 9,
-            SCREEN_W = 10, SCREEN_H = 11, SDK = 12, LAYOUT = 13, UIMODE = 14, SMALLEST_W = 15, WIDTH_DP = 16, HEIGHT_DP = 17, LAYOUT2 = 18, COLOR = 19, N = 20;
+            SCREEN_W = 10, SCREEN_H = 11, SDK = 12, LAYOUT = 13, UIMODE = 14, SMALLEST_W = 15, WIDTH_DP = 16, HEIGHT_DP = 17, LAYOUT2 = 18, COLOR = 19,
+            /* four letters as one number, 0 where the table names none; the one its language is written in where it names none (likely), UNASKED until that is asked */
+            SCRIPT = 20, LIKELY_SCRIPT = 21, VARIANT = 22, VARIANT2 = 23, NUMBERS = 24, NUMBERS2 = 25, GENDER = 26, MINOR = 27, N = 28;
+        private static final int UNASKED = -1;
         final int[] d = new int[N];
         static void read(ByteBuffer b, int o, int[] c) {
             int size = b.getInt(o);
             java.util.Arrays.fill(c, 0);
+            c[LIKELY_SCRIPT] = UNASKED;
             if (size >= 8) { c[MCC] = b.getShort(o + 4) & 0xffff; c[MNC] = b.getShort(o + 6) & 0xffff; }
             if (size >= 12) { c[LANG] = b.getShort(o + 8) & 0xffff; c[COUNTRY] = b.getShort(o + 10) & 0xffff; }
             if (size >= 16) { c[ORIENTATION] = b.get(o + 12) & 255; c[TOUCH] = b.get(o + 13) & 255; c[DENSITY] = b.getShort(o + 14) & 0xffff; }
-            if (size >= 20) { c[KEYBOARD] = b.get(o + 16) & 255; c[NAV] = b.get(o + 17) & 255; c[INPUT] = b.get(o + 18) & 255; }
+            if (size >= 20) { c[KEYBOARD] = b.get(o + 16) & 255; c[NAV] = b.get(o + 17) & 255; c[INPUT] = b.get(o + 18) & 255; c[GENDER] = b.get(o + 19) & 3; }
             if (size >= 24) { c[SCREEN_W] = b.getShort(o + 20) & 0xffff; c[SCREEN_H] = b.getShort(o + 22) & 0xffff; }
-            if (size >= 28) c[SDK] = b.getShort(o + 24) & 0xffff;
+            if (size >= 28) { c[SDK] = b.getShort(o + 24) & 0xffff; c[MINOR] = b.getShort(o + 26) & 0xffff; }
             if (size >= 32) { c[LAYOUT] = b.get(o + 28) & 255; c[UIMODE] = b.get(o + 29) & 255; c[SMALLEST_W] = b.getShort(o + 30) & 0xffff; }
             if (size >= 36) { c[WIDTH_DP] = b.getShort(o + 32) & 0xffff; c[HEIGHT_DP] = b.getShort(o + 34) & 0xffff; }
+            if (size >= 48) { c[SCRIPT] = letters(b, o + 36); c[VARIANT] = letters(b, o + 40); c[VARIANT2] = letters(b, o + 44); }
             if (size >= 52) { c[LAYOUT2] = b.get(o + 48) & 255; c[COLOR] = b.get(o + 49) & 255; }
+            if (size >= 61) { c[NUMBERS] = letters(b, o + 53); c[NUMBERS2] = letters(b, o + 57); }
         }
-        /** The device: its language (two letters, packed as in the table), screen in dp, density, orientation, night mode. */
-        public Config(String lang, String country, int widthDp, int heightDp, int densityDpi, boolean night, boolean fromRight, int sdk) {
-            d[LANG] = pack(lang); d[COUNTRY] = pack(country);
-            d[ORIENTATION] = widthDp > heightDp ? 2 : 1;
-            d[TOUCH] = 3; d[DENSITY] = densityDpi; d[KEYBOARD] = 1; d[NAV] = 1;
+        private static int letters(ByteBuffer b, int o) { return (b.get(o) & 255) << 24 | (b.get(o + 1) & 255) << 16 | (b.get(o + 2) & 255) << 8 | b.get(o + 3) & 255; }
+        private static int letters(String s, int from) {
+            int v = 0;
+            for (int i = 0; i < 4; i++) v = v << 8 | (from + i < s.length() ? s.charAt(from + i) & 255 : 0);
+            return v;
+        }
+        /** The device's, as Android's ResourcesImpl gives its configuration and metrics to its AssetManager, for the resources of API level `sdk`. */
+        public Config(Configuration c, android.util.DisplayMetrics m, int sdk) {
+            final java.util.Locale l = c.getLocales().get(0);
+            if (l != null) {
+                d[LANG] = pack(l.getLanguage(), 'a');
+                d[COUNTRY] = pack(l.getCountry(), '0');
+                d[SCRIPT] = l.getScript().length() == 4 ? letters(l.getScript(), 0) : likely(d[LANG], d[COUNTRY]);
+                final String variant = l.getVariant().toLowerCase(java.util.Locale.ROOT), numbers = l.getUnicodeLocaleType("nu");
+                if (variant.length() <= 8) { d[VARIANT] = letters(variant, 0); d[VARIANT2] = letters(variant, 4); }
+                if (numbers != null && numbers.length() <= 8) { d[NUMBERS] = letters(numbers, 0); d[NUMBERS2] = letters(numbers, 4); }
+            }
+            d[MCC] = c.mcc;
+            d[MNC] = c.mnc == Configuration.MNC_ZERO ? 0xffff : c.mnc;
+            d[ORIENTATION] = c.orientation;
+            d[TOUCH] = c.touchscreen;
+            d[DENSITY] = c.densityDpi;
+            d[KEYBOARD] = c.keyboard;
+            d[NAV] = c.navigation;
+            d[INPUT] = c.keyboardHidden == Configuration.KEYBOARDHIDDEN_NO && c.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_YES ? 3 /* its keys on the screen: keyssoft */ : c.keyboardHidden;
+            d[SCREEN_W] = Math.max(m.widthPixels, m.heightPixels);
+            d[SCREEN_H] = Math.min(m.widthPixels, m.heightPixels);
             d[SDK] = sdk;
-            int sw = Math.min(widthDp, heightDp);
-            int size = sw >= 720 ? 4 : sw >= 600 ? 3 : sw >= 320 ? 2 : 1;
-            d[LAYOUT] = size | 0x20 /* long */ | (fromRight ? 0x80 /* rtl */ : 0x40 /* ltr */);
-            d[UIMODE] = 1 | (night ? 0x20 : 0x10);
-            d[SMALLEST_W] = sw; d[WIDTH_DP] = widthDp; d[HEIGHT_DP] = heightDp;
-            d[LAYOUT2] = 0x1;   /* not round */
+            d[LAYOUT] = c.screenLayout & 255;
+            d[LAYOUT2] = (c.screenLayout & Configuration.SCREENLAYOUT_ROUND_MASK) >> Configuration.SCREENLAYOUT_ROUND_SHIFT;
+            d[UIMODE] = c.uiMode & 255;
+            d[COLOR] = c.colorMode & 255;
+            d[SMALLEST_W] = c.smallestScreenWidthDp;
+            d[WIDTH_DP] = c.screenWidthDp;
+            d[HEIGHT_DP] = c.screenHeightDp;
+            d[GENDER] = c.getGrammaticalGender();
         }
-        private static int pack(String s) { return s == null || s.length() < 2 ? 0 : (s.charAt(0) & 0xff) | (s.charAt(1) & 0xff) << 8; }
+        /** A language or a region as a table packs it into two bytes, the first the lower: its two letters, or three letters (digits) of five bits each. */
+        static int pack(String s, char base) {
+            if (s == null || s.length() < 2) return 0;
+            if (s.length() == 2) return s.charAt(0) & 255 | (s.charAt(1) & 255) << 8;
+            final int first = s.charAt(0) - base & 0x7f, second = s.charAt(1) - base & 0x7f, third = s.charAt(2) - base & 0x7f;
+            return (0x80 | third << 2 | second >> 3) & 255 | (second << 5 | first) << 8 & 0xff00;
+        }
+        /** The two bytes unpacked again; empty for none. */
+        static String unpack(int v, char base) {
+            if (v == 0) return "";
+            if ((v & 0x80) == 0) return "" + (char) (v & 255) + (char) (v >> 8);
+            final int a = v & 255, b = v >> 8;
+            return "" + (char) (base + (b & 0x1f)) + (char) (base + (((b & 0xe0) >> 5) + ((a & 3) << 3))) + (char) (base + ((a & 0x7c) >> 2));
+        }
+        /** The locale of a table's configuration as a language tag ("zh-Hant-TW"; ResTable_config::getBcp47Locale); null where it is for any. */
+        static String tag(int[] c) {
+            if (c[LANG] == 0 && c[COUNTRY] == 0) return null;
+            final StringBuilder b = new StringBuilder(c[LANG] == TAGALOG ? "fil" : unpack(c[LANG], 'a'));
+            if (c[SCRIPT] != 0) four(b, "-", c[SCRIPT]);
+            if (c[COUNTRY] != 0) b.append(b.length() > 0 ? "-" : "").append(unpack(c[COUNTRY], '0'));
+            if (c[VARIANT] != 0) four(four(b, "-", c[VARIANT]), "", c[VARIANT2]);
+            if (c[NUMBERS] != 0) four(four(b, "-u-nu-", c[NUMBERS]), "", c[NUMBERS2]);
+            return b.toString();
+        }
+        private static StringBuilder four(StringBuilder b, String before, int letters) {
+            b.append(before);
+            for (int k = 24; k >= 0; k -= 8) if ((letters >>> k & 255) != 0) b.append((char) (letters >>> k & 255));
+            return b;
+        }
         /**
          * The API level Build.VERSION.SDK_INT says: an app's layouts, menus and XML documents are chosen for it, and its other
          * resources up to it where none suits Android 9's (find).
          */
         static final int REPORTED_SDK = 34;
         private Config() {}
+        private Config with(int field, int value) { Config c = new Config(); System.arraycopy(d, 0, c.d, 0, N); c.d[field] = value; return c; }
         /** This configuration at another API level. */
-        Config withSdk(int sdk) { Config c = new Config(); System.arraycopy(d, 0, c.d, 0, N); c.d[SDK] = sdk; return c; }
+        Config withSdk(int sdk) { return with(SDK, sdk); }
+        /** This configuration of another density (Resources.getValueForDensity); the last asked for is kept. */
+        private Config dense;
+        Config withDensity(int density) {
+            if (density == 0 || density == d[DENSITY]) return this;
+            Config r = dense;
+            if (r == null || r.d[DENSITY] != density) dense = r = with(DENSITY, density);
+            return r;
+        }
         /** This configuration at the reported API level, made once (find asks for it at every lookup of a layout). */
         private Config reported;
         Config reported() {
@@ -590,78 +794,224 @@ public final class ResTable {
         public int density() { return d[DENSITY]; }
         /** Whether the night resources are chosen (uiMode's night bits: night). */
         public boolean night() { return (d[UIMODE] & 0x30) == 0x20; }
-        /**
-         * Whether a style chosen for this configuration may be another for `o`: their night bits, languages, directions or densities
-         * differ. (Not their screens' sizes and orientation, which change at each step of a window's resizing, and by which
-         * hardly any style differs.)
-         */
-        boolean stylesDiffer(Config o) {
-            return o == null || ((d[UIMODE] ^ o.d[UIMODE]) & 0x30) != 0 || ((d[LAYOUT] ^ o.d[LAYOUT]) & 0xc0) != 0 || d[LANG] != o.d[LANG] || d[COUNTRY] != o.d[COUNTRY] || d[DENSITY] != o.d[DENSITY];
+        /** What differs from `o`, in the flags a table has for each entry (Configuration.NATIVE_CONFIG_*; ResTable_config::diff). */
+        int diff(Config o) {
+            final int[] a = d, b = o.d;
+            int f = 0;
+            if (a[MCC] != b[MCC]) f |= Configuration.NATIVE_CONFIG_MCC;
+            if (a[MNC] != b[MNC]) f |= Configuration.NATIVE_CONFIG_MNC;
+            if (a[LANG] != b[LANG] || a[COUNTRY] != b[COUNTRY] || a[SCRIPT] != b[SCRIPT] || a[VARIANT] != b[VARIANT] || a[VARIANT2] != b[VARIANT2] || a[NUMBERS] != b[NUMBERS]
+                || a[NUMBERS2] != b[NUMBERS2]) f |= Configuration.NATIVE_CONFIG_LOCALE;
+            if (a[ORIENTATION] != b[ORIENTATION]) f |= Configuration.NATIVE_CONFIG_ORIENTATION;
+            if (a[DENSITY] != b[DENSITY]) f |= Configuration.NATIVE_CONFIG_DENSITY;
+            if (a[TOUCH] != b[TOUCH]) f |= Configuration.NATIVE_CONFIG_TOUCHSCREEN;
+            if (((a[INPUT] ^ b[INPUT]) & 0xf) != 0) f |= Configuration.NATIVE_CONFIG_KEYBOARD_HIDDEN;
+            if (a[KEYBOARD] != b[KEYBOARD]) f |= Configuration.NATIVE_CONFIG_KEYBOARD;
+            if (a[NAV] != b[NAV]) f |= Configuration.NATIVE_CONFIG_NAVIGATION;
+            if (a[SCREEN_W] != b[SCREEN_W] || a[SCREEN_H] != b[SCREEN_H] || a[WIDTH_DP] != b[WIDTH_DP] || a[HEIGHT_DP] != b[HEIGHT_DP]) f |= Configuration.NATIVE_CONFIG_SCREEN_SIZE;
+            if (a[SDK] != b[SDK] || a[MINOR] != b[MINOR]) f |= Configuration.NATIVE_CONFIG_VERSION;
+            if (((a[LAYOUT] ^ b[LAYOUT]) & 0xc0) != 0) f |= Configuration.NATIVE_CONFIG_LAYOUTDIR;
+            if (((a[LAYOUT] ^ b[LAYOUT]) & 0x3f) != 0) f |= Configuration.NATIVE_CONFIG_SCREEN_LAYOUT;
+            if (((a[LAYOUT2] ^ b[LAYOUT2]) & 3) != 0) f |= 0x8000 /* CONFIG_SCREEN_ROUND */;
+            if (a[COLOR] != b[COLOR]) f |= Configuration.NATIVE_CONFIG_COLOR_MODE;
+            if (a[UIMODE] != b[UIMODE]) f |= Configuration.NATIVE_CONFIG_UI_MODE;
+            if (a[SMALLEST_W] != b[SMALLEST_W]) f |= Configuration.NATIVE_CONFIG_SMALLEST_SCREEN_SIZE;
+            if (a[GENDER] != b[GENDER]) f |= Configuration.NATIVE_CONFIG_GRAMMATICAL_GENDER;
+            return f;
         }
-        /** Whether a resource configuration can be used on this device at all. */
+
+        // ---- languages: what LocaleData.cpp does with its tables
+        private static final int FILIPINO = 0x05AD, TAGALOG = 't' | 'l' << 8, ENGLISH = 'e' | 'n' << 8, US = 'U' | 'S' << 8, LATIN = 0x4C61746E;
+        private static final int EN = 0x656E0000, EN_001 = 0x656E8400, ES_US = 0x65735553, ES_MX = 0x65734D58, ES_419 = 0x6573A424;
+        private static boolean sameLanguage(int a, int b) { return a == b || a == TAGALOG && b == FILIPINO || a == FILIPINO && b == TAGALOG; }
+        /** A language and a region as LocaleTables has them. */
+        private static int locale(int language, int region) { return (language & 255) << 24 | (language >> 8) << 16 | (region & 255) << 8 | region >> 8; }
+        /** The script a language is written in in a region; 0 where that is not known. */
+        private static int likely(int language, int region) {
+            if (language == 0) return 0;
+            final int key = locale(language, region);
+            int i = java.util.Arrays.binarySearch(LocaleTables.LIKELY, key);
+            if (i < 0 && region != 0) i = java.util.Arrays.binarySearch(LocaleTables.LIKELY, key & 0xffff0000);
+            return i < 0 ? 0 : LocaleTables.SCRIPTS[LocaleTables.LIKELY_SCRIPT[i]];
+        }
+        private static int scriptOf(int[] c) {
+            if (c[SCRIPT] != 0) return c[SCRIPT];
+            if (c[LIKELY_SCRIPT] == UNASKED) c[LIKELY_SCRIPT] = likely(c[LANG], c[COUNTRY]);
+            return c[LIKELY_SCRIPT];
+        }
+        /** The locale one above in the languages' tree, 0 at its top. */
+        private static int parent(int locale, int script) {
+            if ((locale & 0xffff) == 0) return 0;
+            for (int k = 0; k < LocaleTables.PARENT_SCRIPTS.length; k++) {
+                if (LocaleTables.PARENT_SCRIPTS[k] != script) continue;
+                final int[] of = LocaleTables.PARENTS[k];
+                for (int lo = 0, hi = of.length / 2 - 1; lo <= hi; ) {
+                    final int mid = lo + hi >>> 1;
+                    if (of[2 * mid] == locale) return of[2 * mid + 1];
+                    if (of[2 * mid] < locale) lo = mid + 1; else hi = mid - 1;
+                }
+                break;
+            }
+            return locale & 0xffff0000;
+        }
+        /** How many steps up from `locale` the first of the list is, and which (steps << 8 | its place); -1 where none of it is above. */
+        private static int above(int locale, int script, int[] list, int n) {
+            int steps = 0;
+            do {
+                for (int k = 0; k < n; k++) if (list[k] == locale) return steps << 8 | k;
+                locale = parent(locale, script);
+                steps++;
+            } while (locale != 0);
+            return -1;
+        }
+        private static boolean nearUsEnglish(int region) { final int at = above(locale(ENGLISH, region), LATIN, new int[] { EN, EN_001 }, 2); return at >= 0 && (at & 255) == 0; }
+        private static boolean representative(int locale, int script) { return java.util.Arrays.binarySearch(LocaleTables.REPRESENTATIVE, (long) locale << 32 | script & 0xffffffffL) >= 0; }
+        /** Which of two regions of the device's language is nearer to the device's: above 0 the left, below 0 the right (localeDataCompareRegions). */
+        private int relation(int leftRegion, int rightRegion) {
+            if (leftRegion == rightRegion) return 0;
+            int left = locale(d[LANG], leftRegion), right = locale(d[LANG], rightRegion);
+            final int asked = locale(d[LANG], d[COUNTRY]), script = d[SCRIPT];
+            // (Spanish of the United States or of Mexico stands for all of Latin America's where that is not there.)
+            final boolean l = left == ES_US || left == ES_MX, r = right == ES_US || right == ES_MX;
+            if (l && !r && right != ES_419) left = ES_419;
+            else if (r && !l && left != ES_419) right = ES_419;
+            final int[] up = new int[8];
+            int n = 0;
+            for (int at = asked; at != 0 && n < up.length; at = parent(at, script)) {
+                up[n++] = at;
+                if (at == left) return 1;
+                if (at == right) return -1;
+            }
+            final int dl = distance(left, script, up, n), dr = distance(right, script, up, n);
+            if (dl != dr) return dr - dl;
+            final boolean pl = representative(left, script), pr = representative(right, script);
+            if (pl != pr) return pl ? 1 : -1;
+            return Integer.compareUnsigned(right, left);
+        }
+        private static int distance(int locale, int script, int[] up, int n) { final int at = above(locale, script, up, n); return at < 0 ? 255 : (at >> 8) + (at & 255); }
+
+        /** Whether a resource configuration can be used on this device at all (ResTable_config::match). */
         boolean matches(int[] c) {
-            if (c[LANG] != 0 && c[LANG] != d[LANG]) return false;
-            if (c[COUNTRY] != 0 && c[COUNTRY] != d[COUNTRY]) return false;
-            if (c[MCC] != 0 || c[MNC] != 0) return false;
+            final int[] d = this.d;
+            if (c[LANG] != 0 || c[COUNTRY] != 0) {
+                if (c[LANG] != d[LANG] && !sameLanguage(c[LANG], d[LANG])) return false;
+                // The region need not be the device's where both scripts are known, and must be one.
+                final int script = d[SCRIPT] != 0 ? scriptOf(c) : 0;
+                if (script == 0 ? c[COUNTRY] != 0 && c[COUNTRY] != d[COUNTRY] : script != d[SCRIPT]) return false;
+            }
+            if (c[MCC] != 0 && c[MCC] != d[MCC] || c[MNC] != 0 && c[MNC] != d[MNC]) return false;
+            if (c[GENDER] != 0 && c[GENDER] != d[GENDER]) return false;
+            final int l = c[LAYOUT];
+            if (l != 0) {
+                if ((l & 0xc0) != 0 && (l & 0xc0) != (d[LAYOUT] & 0xc0)) return false;
+                if ((l & 0xf) > (d[LAYOUT] & 0xf)) return false;
+                if ((l & 0x30) != 0 && (l & 0x30) != (d[LAYOUT] & 0x30)) return false;
+            }
+            final int u = c[UIMODE];
+            if (u != 0) {
+                if ((u & 0xf) != 0 && (u & 0xf) != (d[UIMODE] & 0xf)) return false;
+                if ((u & 0x30) != 0 && (u & 0x30) != (d[UIMODE] & 0x30)) return false;
+            }
+            if (c[SMALLEST_W] != 0 && c[SMALLEST_W] > d[SMALLEST_W]) return false;
+            if ((c[LAYOUT2] & 3) != 0 && (c[LAYOUT2] & 3) != (d[LAYOUT2] & 3)) return false;
+            if (c[COLOR] != 0) {
+                if ((c[COLOR] & 0xc) != 0 && (c[COLOR] & 0xc) != (d[COLOR] & 0xc)) return false;
+                if ((c[COLOR] & 3) != 0 && (c[COLOR] & 3) != (d[COLOR] & 3)) return false;
+            }
+            if (c[WIDTH_DP] > d[WIDTH_DP] || c[HEIGHT_DP] > d[HEIGHT_DP]) return false;
             if (c[ORIENTATION] != 0 && c[ORIENTATION] != d[ORIENTATION]) return false;
             if (c[TOUCH] != 0 && c[TOUCH] != d[TOUCH]) return false;
+            final int keys = c[INPUT] & 3;
+            if (keys != 0 && keys != (d[INPUT] & 3) && !(keys == 1 && (d[INPUT] & 3) == 3)) return false;   /* (keysexposed for keyssoft, as before there was that) */
+            if ((c[INPUT] & 0xc) != 0 && (c[INPUT] & 0xc) != (d[INPUT] & 0xc)) return false;
             if (c[KEYBOARD] != 0 && c[KEYBOARD] != d[KEYBOARD]) return false;
             if (c[NAV] != 0 && c[NAV] != d[NAV]) return false;
-            if ((c[INPUT] & 3) != 0 && (c[INPUT] & 3) != 1) return false;
-            if ((c[INPUT] & 0xc) != 0 && (c[INPUT] & 0xc) != 0xc /* navhidden */ && (c[INPUT] & 0xc) != 4) return false;
-            if (c[SCREEN_W] != 0) return false;
-            if (c[SDK] != 0 && c[SDK] > d[SDK]) return false;
-            int lsz = c[LAYOUT] & 0xf;
-            if (lsz != 0 && lsz > (d[LAYOUT] & 0xf)) return false;
-            int llong = c[LAYOUT] & 0x30;
-            if (llong != 0 && llong != (d[LAYOUT] & 0x30)) return false;
-            int ldir = c[LAYOUT] & 0xc0;
-            if (ldir != 0 && ldir != (d[LAYOUT] & 0xc0)) return false;
-            int round = c[LAYOUT2] & 3;
-            if (round != 0 && round != 1) return false;
-            int ut = c[UIMODE] & 0xf;
-            if (ut != 0 && ut != 1) return false;
-            int un = c[UIMODE] & 0x30;
-            if (un != 0 && un != (d[UIMODE] & 0x30)) return false;
-            if (c[SMALLEST_W] != 0 && c[SMALLEST_W] > d[SMALLEST_W]) return false;
-            if (c[WIDTH_DP] != 0 && c[WIDTH_DP] > d[WIDTH_DP]) return false;
-            if (c[HEIGHT_DP] != 0 && c[HEIGHT_DP] > d[HEIGHT_DP]) return false;
-            int wcg = c[COLOR] & 3, hdr = c[COLOR] & 0xc;
-            if (wcg == 2 || hdr == 8) return false;
-            return true;
+            if (c[SCREEN_W] > d[SCREEN_W] || c[SCREEN_H] > d[SCREEN_H]) return false;
+            return c[SDK] <= d[SDK] && (c[MINOR] == 0 || c[MINOR] == d[MINOR]);
         }
-        /** Whether configuration a suits the device better than b (both match). */
+        /** Whether the language of a suits the device better than that of b (ResTable_config::isLocaleBetterThan). */
+        private boolean betterLocale(int[] a, int[] b) {
+            if (d[LANG] == 0 && d[COUNTRY] == 0 || a[LANG] == 0 && a[COUNTRY] == 0 && b[LANG] == 0 && b[COUNTRY] == 0) return false;
+            if (!sameLanguage(a[LANG], b[LANG])) {
+                // One has the language, and the other none. For the English of the United States and what is near it, the one with none is that English, as most apps have it.
+                if (d[LANG] == ENGLISH) {
+                    if (d[COUNTRY] == US) return a[LANG] != 0 ? a[COUNTRY] == 0 || a[COUNTRY] == US : !(b[COUNTRY] == 0 || b[COUNTRY] == US);
+                    if (nearUsEnglish(d[COUNTRY])) return a[LANG] != 0 ? nearUsEnglish(a[COUNTRY]) : !nearUsEnglish(b[COUNTRY]);
+                }
+                return a[LANG] != 0;
+            }
+            final int r = relation(a[COUNTRY], b[COUNTRY]);
+            if (r != 0) return r > 0;
+            boolean mine = a[VARIANT] == d[VARIANT] && a[VARIANT2] == d[VARIANT2], other = b[VARIANT] == d[VARIANT] && b[VARIANT2] == d[VARIANT2];
+            if (mine != other) return mine;
+            mine = a[NUMBERS] == d[NUMBERS] && a[NUMBERS2] == d[NUMBERS2];
+            other = b[NUMBERS] == d[NUMBERS] && b[NUMBERS2] == d[NUMBERS2];
+            if (mine != other) return mine;
+            return a[LANG] == d[LANG] && b[LANG] != d[LANG];
+        }
+        /** Whether configuration a suits the device better than b, which both suit it (ResTable_config::isBetterThan). */
         boolean isBetter(int[] a, int[] b) {
-            if (a[LANG] != b[LANG]) return a[LANG] != 0;
-            if (a[COUNTRY] != b[COUNTRY]) return a[COUNTRY] != 0;
-            if ((a[LAYOUT] & 0xc0) != (b[LAYOUT] & 0xc0)) return (a[LAYOUT] & 0xc0) != 0;
+            final int[] d = this.d;
+            if (a[MCC] != b[MCC] && d[MCC] != 0) return a[MCC] != 0;
+            if (a[MNC] != b[MNC] && d[MNC] != 0) return a[MNC] != 0;
+            if (a[LANG] != b[LANG] || a[COUNTRY] != b[COUNTRY] || a[VARIANT] != b[VARIANT] || a[VARIANT2] != b[VARIANT2] || a[NUMBERS] != b[NUMBERS]) {
+                if (betterLocale(a, b)) return true;
+                // (Android goes on to the rest here, its tables having the ones for any language first.)
+                if (betterLocale(b, a)) return false;
+            }
+            if (a[GENDER] != b[GENDER] && d[GENDER] != 0) return a[GENDER] != 0;
+            final int layouts = a[LAYOUT] ^ b[LAYOUT];
+            if ((layouts & 0xc0) != 0 && (d[LAYOUT] & 0xc0) != 0) return (a[LAYOUT] & 0xc0) > (b[LAYOUT] & 0xc0);
             if (a[SMALLEST_W] != b[SMALLEST_W]) return a[SMALLEST_W] > b[SMALLEST_W];
-            if (a[WIDTH_DP] != b[WIDTH_DP]) return a[WIDTH_DP] > b[WIDTH_DP];
-            if (a[HEIGHT_DP] != b[HEIGHT_DP]) return a[HEIGHT_DP] > b[HEIGHT_DP];
-            if ((a[LAYOUT] & 0xf) != (b[LAYOUT] & 0xf)) return (a[LAYOUT] & 0xf) > (b[LAYOUT] & 0xf);
-            if ((a[LAYOUT] & 0x30) != (b[LAYOUT] & 0x30)) return (a[LAYOUT] & 0x30) != 0;
-            if ((a[LAYOUT2] & 3) != (b[LAYOUT2] & 3)) return (a[LAYOUT2] & 3) != 0;
-            if (a[ORIENTATION] != b[ORIENTATION]) return a[ORIENTATION] != 0;
-            if ((a[UIMODE] & 0xf) != (b[UIMODE] & 0xf)) return (a[UIMODE] & 0xf) != 0;
-            if ((a[UIMODE] & 0x30) != (b[UIMODE] & 0x30)) return (a[UIMODE] & 0x30) != 0;
+            if (a[WIDTH_DP] != b[WIDTH_DP] || a[HEIGHT_DP] != b[HEIGHT_DP]) {
+                int mine = 0, other = 0;
+                if (d[WIDTH_DP] != 0) { mine += d[WIDTH_DP] - a[WIDTH_DP]; other += d[WIDTH_DP] - b[WIDTH_DP]; }
+                if (d[HEIGHT_DP] != 0) { mine += d[HEIGHT_DP] - a[HEIGHT_DP]; other += d[HEIGHT_DP] - b[HEIGHT_DP]; }
+                if (mine != other) return mine < other;
+            }
+            if ((layouts & 0xf) != 0 && (d[LAYOUT] & 0xf) != 0) {
+                int mine = a[LAYOUT] & 0xf, other = b[LAYOUT] & 0xf;
+                // (None is the normal size, where the device's is that at least.)
+                if ((d[LAYOUT] & 0xf) >= 2) { if (mine == 0) mine = 2; if (other == 0) other = 2; }
+                return mine == other ? (a[LAYOUT] & 0xf) != 0 : mine > other;
+            }
+            if ((layouts & 0x30) != 0 && (d[LAYOUT] & 0x30) != 0) return (a[LAYOUT] & 0x30) != 0;
+            if (((a[LAYOUT2] ^ b[LAYOUT2]) & 3) != 0 && (d[LAYOUT2] & 3) != 0) return (a[LAYOUT2] & 3) != 0;
+            if (((a[COLOR] ^ b[COLOR]) & 3) != 0 && (d[COLOR] & 3) != 0) return (a[COLOR] & 3) != 0;
+            if (((a[COLOR] ^ b[COLOR]) & 0xc) != 0 && (d[COLOR] & 0xc) != 0) return (a[COLOR] & 0xc) != 0;
+            if (a[ORIENTATION] != b[ORIENTATION] && d[ORIENTATION] != 0) return a[ORIENTATION] != 0;
+            if (((a[UIMODE] ^ b[UIMODE]) & 0xf) != 0 && (d[UIMODE] & 0xf) != 0) return (a[UIMODE] & 0xf) != 0;
+            if (((a[UIMODE] ^ b[UIMODE]) & 0x30) != 0 && (d[UIMODE] & 0x30) != 0) return (a[UIMODE] & 0x30) != 0;
             if (a[DENSITY] != b[DENSITY]) return betterDensity(a[DENSITY], b[DENSITY]);
-            if (a[TOUCH] != b[TOUCH]) return a[TOUCH] != 0;
-            if (a[KEYBOARD] != b[KEYBOARD]) return a[KEYBOARD] != 0;
-            if (a[NAV] != b[NAV]) return a[NAV] != 0;
-            if (a[SDK] != b[SDK]) return a[SDK] > b[SDK];
-            return false;
+            if (a[TOUCH] != b[TOUCH] && d[TOUCH] != 0) return a[TOUCH] != 0;
+            final int keys = a[INPUT] & 3, otherKeys = b[INPUT] & 3, want = d[INPUT] & 3;
+            if (keys != otherKeys && want != 0) {
+                if (keys == 0) return false;
+                if (otherKeys == 0 || want == keys) return true;
+                if (want == otherKeys) return false;
+            }
+            if (((a[INPUT] ^ b[INPUT]) & 0xc) != 0 && (d[INPUT] & 0xc) != 0) { if ((a[INPUT] & 0xc) == 0) return false; if ((b[INPUT] & 0xc) == 0) return true; }
+            if (a[KEYBOARD] != b[KEYBOARD] && d[KEYBOARD] != 0) return a[KEYBOARD] != 0;
+            if (a[NAV] != b[NAV] && d[NAV] != 0) return a[NAV] != 0;
+            if (a[SCREEN_W] != b[SCREEN_W] || a[SCREEN_H] != b[SCREEN_H]) {
+                int mine = 0, other = 0;
+                if (d[SCREEN_W] != 0) { mine += d[SCREEN_W] - a[SCREEN_W]; other += d[SCREEN_W] - b[SCREEN_W]; }
+                if (d[SCREEN_H] != 0) { mine += d[SCREEN_H] - a[SCREEN_H]; other += d[SCREEN_H] - b[SCREEN_H]; }
+                if (mine != other) return mine < other;
+            }
+            if (a[SDK] != b[SDK] && d[SDK] != 0) return a[SDK] > b[SDK];
+            return a[MINOR] != b[MINOR] && d[MINOR] != 0 && a[MINOR] != 0;
         }
-        /** As ResTable_config::isBetterThan for density: anydpi first, then the closest, scaling down counted twice as good as up. */
+        /** For density: the one for any first, then the device's own; of two larger the smaller, else the larger, as scaling down is better than up. */
         private boolean betterDensity(int a, int b) {
-            int want = d[DENSITY];
-            if (a == 0xfffe) return true;
-            if (b == 0xfffe) return false;
-            int h = a == 0 ? 160 : a == 0xffff ? want : a, l = b == 0 ? 160 : b == 0xffff ? want : b;
-            boolean aBigger = true;
-            if (l > h) { int t = h; h = l; l = t; aBigger = false; }
-            if (want >= h) return aBigger;
-            if (l >= want) return !aBigger;
-            return ((2 * l) - want) * h > want * want ? !aBigger : aBigger;
+            final int want = d[DENSITY] == 0 || d[DENSITY] == 0xfffe ? 160 : d[DENSITY];
+            int h = a == 0 ? 160 : a, l = b == 0 ? 160 : b;
+            if (h == 0xfffe) return true;
+            if (l == 0xfffe) return false;
+            boolean bigger = true;
+            if (l > h) { int t = h; h = l; l = t; bigger = false; }
+            if (h == want) return bigger;
+            return l >= want ? !bigger : bigger;
         }
     }
 }

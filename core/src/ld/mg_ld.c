@@ -6,6 +6,7 @@
 #include "../arm/mg_shadow.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
+#include "../bionic/mg_keva.h"
 #include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ndk/mg_egl.h"
@@ -2072,6 +2073,7 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
     }
     /* (For the tests: listed, and so in maps, and not linked yet -- mg_ld_wait_linked's case.) */
     if (g_linking_hook) g_linking_hook(lib, g_linking_user);
+    if (!strcmp(lib->name, "libkeva.so")) mg_keva_meets(lib);
     /*
      * Relocate, patch, relocate again: the IFUNC resolvers (relocate's second pass) run on text that seal_text has just
      * made executable, which a device enforcing W^X needs (see relocate). seal_protect is last, once the resolvers have
@@ -2952,6 +2954,9 @@ void mg_ld_code_unpacked(void *p, size_t size)
 #if MG_ARCH_X86_64 || MG_ARCH_X86 || MG_ARCH_ARM32
     mg_lib *lib = mg_ld_lib_of(p);
     if (lib && lib->packed) mg_patch_unpacked(lib, (u8 *)p, size);
+#if MG_ARCH_ARM32
+    if (lib) mg_patch_data_run(lib, (u8 *)p, size);
+#endif
 #else
     (void)p;
     (void)size;
@@ -3221,17 +3226,22 @@ int mg_ld_after_call(mg_addr lr)
     return 0;
 }
 
-/* The locks of the linker a fork's child must not find held (bionic/mg_proc.c): loading's, the list's, the code ranges', TLS's. */
+/* The locks of the linker a fork's child must not find held (bionic/mg_proc.c): loading's, the list's, the code ranges', TLS's; and of code that is run from a translation, which waits at its next page else, and of system calls in
+   code written at run time (arm/). */
 int mg_ld_fork_locks(mg_lock **out, int max)
 {
-    mg_lock *mine[5];
-    int n = 0, i;
+    mg_lock *mine[7];
+    int n = 0, k = 5, i;
     mine[0] = &g_load_lock;
     mine[1] = &g_lock;
     mine[2] = &g_code_range_lock;
     mine[3] = mg_tls_fork_lock();
     mine[4] = mg_zip_fork_lock();
-    for (i = 0; i < 5 && n < max; i++) out[n++] = mine[i];
+#if MG_ARCH_ARM32
+    mine[k++] = mg_shadow_fork_lock();
+    mine[k++] = mg_patch_fork_lock();
+#endif
+    for (i = 0; i < k && n < max; i++) out[n++] = mine[i];
     /* (And the texts' lists: a page of a library filled as touched in the child looks there.) */
     return n + mg_ld_text_fork_locks(out + n, max - n);
 }

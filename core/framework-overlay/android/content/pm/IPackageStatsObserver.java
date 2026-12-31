@@ -1,9 +1,18 @@
-// Megler: a class the framework did not have (core/framework-overlay; tools/build-framework.sh adds it). Android's hidden
-// observer of a package's sizes interface, as a type alone, with no method: the platform's IPackageManager (android.content.pm.IPackageManager)
-// names it in its signatures, and every type a signature names is there to be looked up (java.lang.reflect.Proxy, which
-// megler.PlatformInterfaces makes of that interface, reads all its methods' types). An app of the platform's own has Android
-// 9's interface of this name in its place (core/src/dvm/mg_dvm_class.c, mg_dvm_fill_empty_interfaces).
+// Megler: a class the framework did not have (core/framework-overlay; tools/build-framework.sh adds it). Android's hidden observer of a package's sizes, as its
+// IPackageStatsObserver.aidl has it, with the Stub that apps extend: PackageManager.getPackageSizeInfo (by reflection) answers through it. The platform's IPackageManager
+// (android.content.pm.IPackageManager) names it in its signatures too.
 package android.content.pm;
 
 public interface IPackageStatsObserver extends android.os.IInterface {
+    void onGetStatsCompleted(PackageStats pStats, boolean succeeded) throws android.os.RemoteException;
+
+    abstract class Stub extends android.os.Binder implements IPackageStatsObserver {
+        private static final String DESCRIPTOR = "android.content.pm.IPackageStatsObserver";
+        public Stub() { attachInterface(this, DESCRIPTOR); }
+        public static IPackageStatsObserver asInterface(android.os.IBinder obj) {
+            final android.os.IInterface i = obj == null ? null : obj.queryLocalInterface(DESCRIPTOR);
+            return i instanceof IPackageStatsObserver ? (IPackageStatsObserver) i : null;
+        }
+        @Override public android.os.IBinder asBinder() { return this; }
+    }
 }

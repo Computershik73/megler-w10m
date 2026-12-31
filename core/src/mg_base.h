@@ -230,7 +230,10 @@ typedef int64_t i64;
  * What the user is told runs their apps, in sentences of the reports ("native code for x86, which ... cannot run"), and
  * why a 64-bit-only app cannot run there.
  */
-#if defined(__APPLE__)
+#if defined(__QNXNTO__)
+#define MG_SYSTEM_NAME "BlackBerry 10"
+#define MG_SYSTEM_32BIT "BlackBerry 10 is a 32-bit system"
+#elif defined(__APPLE__)
 #define MG_SYSTEM_NAME "Megler on iOS"
 #define MG_SYSTEM_32BIT "Megler on iOS runs 32-bit ARM code only"
 #else

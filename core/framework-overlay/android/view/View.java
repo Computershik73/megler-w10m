@@ -662,6 +662,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     private ArrayList<Object[]> mRunQueue;
     private void runLater(Runnable r, long ms) { synchronized (this) { if (mRunQueue == null) mRunQueue = new ArrayList<>(4); mRunQueue.add(new Object[] { r, ms }); } }
     public boolean post(Runnable r) {
+        if (megler.ViewRoot.sWatchPosts) megler.ViewRoot.posted(r);
         final Handler h = getHandler();
         if (h != null) return h.post(r);
         runLater(r, 0);
@@ -713,6 +714,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             onWindowVisibilityChanged(VISIBLE);
             if (isShown()) onVisibilityAggregated(true);
         }
+        // (Itself, and not dispatchVisibilityChanged: each view under it hears its own. `visibility`: the least shown of it and those over it.)
+        onVisibilityChanged(this, visibility);
         if (mPrivateFlags != 0 && (mPrivateFlags & PFLAG_DRAWABLE_STATE_DIRTY) != 0) refreshDrawableState();
         if (mKeepScreenOn) root.keepScreenOn(true);
         if (mSystemUiVisibility != 0) root.systemUiChanged();
@@ -819,7 +822,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if ((v == GONE || v == INVISIBLE && getRootView() != this) && hasFocus()) meglerGiveUpFocus();
         invalidateParent();
         if (mParent != null) mParent.onChildVisibilityChanged(this, old, v);
-        dispatchVisibilityChanged(this, v);
+        // (In a window alone, as Android's setFlags has it; one that is not hears it as it comes into one, dispatchAttachedToWindow. Excel's command palette hides itself in its onFinishInflate, before it
+        // knows its own parts, which its onVisibilityChanged asks after: heard there, it ended the app as the keyboard opened.)
+        if (mRoot != null) dispatchVisibilityChanged(this, v);
         if (mRoot != null && mRoot.systemUi() != 0 | mSystemUiVisibility != 0) mRoot.systemUiChanged();
         // In a window, where the parent is shown (or as the window's root): the subtree hears whether it is shown now (as
         // Android's setFlags). Not a view out of its parent for a while (RecyclerView's scrap): it hears it once it is back.
@@ -2075,6 +2080,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     public void setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener l) { mOnApplyInsets = l; }
     public WindowInsets getRootWindowInsets() { return mRoot != null ? mRoot.insets() : null; }
+    /** Android's hidden word for the root of its window; null where it is in none. */
+    public ViewRootImpl getViewRootImpl() { return mRoot != null ? mRoot.impl() : null; }
+    /** Android's: what the views of a window share, of it what others read (ViewRootImpl). */
+    static final class AttachInfo {
+        View mRootView;
+        ViewRootImpl mViewRootImpl;
+        android.os.Handler mHandler;
+        final android.graphics.Rect mVisibleInsets = new android.graphics.Rect();
+    }
     public WindowInsets computeSystemWindowInsets(WindowInsets in, Rect outLocal) { outLocal.set(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(), in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom()); return in.consumeSystemWindowInsets(); }
     public void requestApplyInsets() { if (mRoot != null) mRoot.requestApplyInsets(); }
     @Deprecated public void requestFitSystemWindows() { requestApplyInsets(); }
@@ -2666,6 +2680,31 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     ViewGroup meglerDrawnElsewhere() { return mMeglerLeaves; }
     /** Whether this is the group of a view's overlay: drawn over all of that view, its padding too, and cut to nothing of it (ViewOverlay). */
     boolean meglerOverlay() { return false; }
+
+    /*
+     * Megler: views without a list of their own that draw no more of themselves than the window shows (a WebView: a page in a list is many screens tall). What one drew lies in the list of the view it is
+     * in, and that list stays as it is while a view further out moves the whole -- a RecyclerView its row, by offsetTopAndBottom. The page was not asked to draw then, and what of it came into the
+     * window was blank until something of its own changed: GitHub's README (issue #184). Android draws a page's functor in every frame, wherever its view is by then. So each is looked at as a frame
+     * begins (megler.ViewRoot.drawFrame), and the list it lies in made invalid where the window shows a part of it that it did not draw.
+     */
+    private static final java.util.ArrayList<java.lang.ref.WeakReference<View>> sMeglerByPart = new java.util.ArrayList<>();
+    private boolean mMeglerByPart;
+    /** This view draws so, from here on (its onDraw, on the main thread). */
+    protected final void meglerDrawsByPart() {
+        if (mMeglerByPart) return;
+        mMeglerByPart = true;
+        sMeglerByPart.add(new java.lang.ref.WeakReference<>(this));
+    }
+    /** Whether the window shows a part of this view that it did not draw last. */
+    protected boolean meglerPartMoved() { return false; }
+    /** A frame begins: those of which another part is seen now are drawn in it. */
+    public static void meglerPartsMoved() {
+        for (int i = sMeglerByPart.size() - 1; i >= 0; i--) {
+            final View v = sMeglerByPart.get(i).get();
+            if (v == null) sMeglerByPart.remove(i);
+            else if (v.isAttachedToWindow() && v.meglerPartMoved()) v.meglerListInvalid();
+        }
+    }
 
     /** The list of the nearest view at or above this one that keeps one made invalid, and the way down to it noted. */
     final void meglerListInvalid() {

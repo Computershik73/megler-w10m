@@ -987,6 +987,8 @@
   "permissions.allow": "Cho phép",
   "permissions.deny": "Không cho phép",
   "permissions.deny.detail": "Ứng dụng nhận câu trả lời không và không được hỏi",
+  "permissions.overlays.explanation": "Khi bật, ứng dụng có thể hiển thị nút, bong bóng hoặc menu của riêng mình trên mọi thứ đang mở. Windows không cho ứng dụng nào vẽ đè lên ứng dụng khác, nên ở đây bạn thấy chúng trên các trang của chính ứng dụng này, khi ứng dụng đang mở.",
+  "permissions.writeSettings.explanation": "Khi bật, ứng dụng có thể thay đổi những gì mọi ứng dụng trong Megler dùng chung: độ sáng, chế độ xoay, thời gian tắt màn hình và cỡ chữ. Các chế độ cài đặt của Windows vẫn giữ nguyên.",
   "permissions.windowsSettings": "Cài đặt của Windows",
   "permissions.gms.message": "Độ chính xác vị trí, an toàn cá nhân, gợi ý địa điểm: các tính năng riêng của Dịch vụ Google Play theo dõi vị trí điện thoại, trong mọi ứng dụng mà Windows cho phép dùng vị trí, ngoài những gì chính ứng dụng yêu cầu. Một câu trả lời cho mọi ứng dụng; áp dụng khi ứng dụng khởi động lần tới.",
   "permissions.gms.ask.detail": "Megler hỏi vào lần tới chúng cần",

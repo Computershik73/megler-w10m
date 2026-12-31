@@ -58,6 +58,11 @@ public final class ResInflate {
     private static AttributeSet as(XmlPullParser p) { return android.util.Xml.asAttributeSet(p); }
 
     // =============================================================== colours
+    /*
+     * A colour's item: the colour, its alpha and, since Android 12, the lightness it is given (android:lStar, which Android 9's own resources have not). Material 3's surfaces under dynamic
+     * colours are such: a tone of the system's neutral colour, "system_neutral2_600 of lStar 94"; each was that middle grey itself up to 0.1.0.1046.
+     */
+    private static final int[] COLOR_ITEM = { android.R.attr.color, android.R.attr.alpha, 0x01010647 };
     public static ColorStateList colorStateList(Resources r, XmlPullParser p, Resources.Theme theme) {
         try {
             toStart(p);
@@ -75,9 +80,10 @@ public final class ResInflate {
             while ((t = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || t != XmlPullParser.END_TAG)) {
                 if (t != XmlPullParser.START_TAG || p.getDepth() > depth || !"item".equals(p.getName())) continue;
                 AttributeSet set = as(p);
-                TypedArray a = attrs(r, theme, set, S.ColorStateListItem);
-                int color = a.getColor(S.ColorStateListItem_color, Color.MAGENTA);
-                float alpha = a.getFloat(S.ColorStateListItem_alpha, 1f);
+                TypedArray a = attrs(r, theme, set, COLOR_ITEM);
+                int color = a.getColor(0, Color.MAGENTA);
+                float alpha = a.getFloat(1, 1f);
+                color = ColorStateList.meglerOfLStar(color, a.getFloat(2, -1f));
                 a.recycle();
                 if (alpha != 1f) color = (color & 0xFFFFFF) | (Math.round(Math.min(255, Math.max(0, (color >>> 24) * alpha))) << 24);
                 states.add(stateSpec(set));
@@ -127,7 +133,8 @@ public final class ResInflate {
         o.inDensity = density == 0 ? 160 : density == 0xffff ? o.inTargetDensity : density;
         Rect pad = new Rect();
         Bitmap b = BitmapFactory.meglerDecode(data, pad, o);
-        if (b == null) throw new Resources.NotFoundException("cannot decode " + path);
+        // (No picture, as on Android, whose getDrawable gives null for one: some apps count on it.)
+        if (b == null) { android.util.Log.w("Resources", "the picture " + path + " cannot be decoded: none"); return null; }
         return Drawable.meglerOf(r, b, pad, path);
     }
 
@@ -661,6 +668,7 @@ public final class ResInflate {
     public static Typeface fontFamily(Resources r, XmlPullParser p) {
         try {
             toStart(p);
+            if (!"font-family".equals(p.getName())) return null;
             final Typeface asked = ofProvider(r, as(p));
             if (asked != null) return asked;
             /* Every file of the family with its style; it is the one nearest to a regular one until a bold or an italic is asked for (Typeface.Part). */
@@ -688,9 +696,11 @@ public final class ResInflate {
                 try { r.getValue(id, v, true); } catch (Resources.NotFoundException e) { continue; }
                 if (v.string == null || v.string.toString().endsWith(".xml")) continue;
                 final FontFace f = r.meglerFont(v.string.toString(), id);
+                if (!f.isFont()) throw new Resources.NotFoundException("Font resource ID #0x" + Integer.toHexString(id) + " could not be retrieved.");
                 all.add(Typeface.Part.of(f, ttc, axes == null ? null : android.graphics.fonts.FontVariationAxis.fromFontVariationSettings(axes), w, st));
             }
-            return Typeface.meglerOfFamily(all.toArray(new Typeface.Part[0]));
-        } catch (Exception e) { return Typeface.DEFAULT; }
+            // (A family with no font in it is none, as Android's Resources.getFont says.)
+            return all.isEmpty() ? null : Typeface.meglerOfFamily(all.toArray(new Typeface.Part[0]));
+        } catch (Resources.NotFoundException e) { throw e; } catch (Exception e) { return Typeface.DEFAULT; }
     }
 }

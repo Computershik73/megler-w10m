@@ -142,7 +142,7 @@ public final class Geocoder {
             final long began = android.os.SystemClock.uptimeMillis();
             IGeocodeProvider p = provider();
             if (p == null) {
-                listener.onGeocode(Collections.<Address>emptyList());
+                told(listener, Collections.<Address>emptyList(), null);
                 return;
             }
             try {
@@ -151,19 +151,34 @@ public final class Geocoder {
                         long ms = android.os.SystemClock.uptimeMillis() - began;
                         if (error != null) {
                             android.util.Log.i("Geocoder", "a place asked " + what + ": the provider's error in " + ms + " ms: " + error);
-                            listener.onError(error);
+                            told(listener, null, error);
                         } else {
                             List<Address> found = results != null ? results : Collections.<Address>emptyList();
                             android.util.Log.i("Geocoder", "a place asked " + what + ": " + found.size() + " address(es) in " + ms + " ms");
-                            listener.onGeocode(found);
+                            told(listener, found, null);
                         }
                     }
                 });
             } catch (RuntimeException | LinkageError e) {
                 android.util.Log.w("Geocoder", "Google Play services' geocode provider failed a place asked " + what, e);
-                listener.onError(e.toString());
+                told(listener, null, e.toString());
             }
         });
+    }
+
+    /*
+     * The answer given to the app. On Android it comes by a one-way call of a binder's, on a thread of the app's, and what the listener throws ends there: the binder writes it into the log, an Error
+     * alone ends the app. Opera Mini's onError throws the IOException it is told of (Kotlin asks for no "throws"), and here it ended the app five seconds after the start wherever Google Play services
+     * had no answer, as without a network. Nor does the provider hear of it, which took it for its own failure and told the listener once more.
+     */
+    private static void told(GeocodeListener listener, List<Address> found, String error) {
+        try {
+            if (error != null) listener.onError(error);
+            else listener.onGeocode(found);
+        } catch (Throwable t) {
+            if (t instanceof Error) throw (Error) t;
+            android.util.Log.e("JavaBinder", "*** Uncaught remote exception!  (Exceptions are not yet supported across processes.)", t);
+        }
     }
 
     /* The synchronous forms' answer: the addresses, or the provider's error thrown; "Service not Available" after a minute. */

@@ -3834,6 +3834,27 @@ void testNetwork() {
     Profile roaming = profile(3, false, true, 1), over = profile(3, true, false, 1);
     roaming.roaming = true;
     over.overDataLimit = true;
+    // Wi-Fi, a SIM card and a VPN at once, the way out over Wi-Fi: whichever of the three Windows names, it is Wi-Fi and costs what that costs. With none over Wi-Fi it is the cellular network.
+    {
+        Profile vpn = profile(3, false, false, 1);
+        vpn.vpn = true;
+        const Profile wifi = profile(3, true, false, 1), cell = profile(3, false, true, 2);
+        check(is(networkState::describe(cell, none, wifi), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false) &&
+                  is(networkState::describe(vpn, none, wifi), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false) &&
+                  is(networkState::describe(vpn, none, profile(1, true, false, 1)), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false) &&
+                  is(networkState::describe(wifi, none, cell), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false),
+              "a VPN's or the cellular profile named, the way out over Wi-Fi: Wi-Fi");
+        check(is(networkState::describe(vpn, none, cell), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false) &&
+                  is(networkState::describe(cell, none, none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false),
+              "a VPN over the cellular network costs what that costs");
+        check(is(networkState::describe(cell, none, profile(1, true, false, 1)), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false),
+              "a Wi-Fi network with no way to the Internet beside the cellular one: the cellular one");
+        check(is(networkState::describe(vpn, none, none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_ETHERNET, false, false), "a VPN over a cable: Ethernet");
+        std::string ways;
+        const int first = networkState::waysOut(&ways);
+        printf("    this PC's ways out: %s (first: %d)\n", ways.empty() ? "none over Wi-Fi or a SIM card" : ways.c_str(), first);
+        check(first >= 0 && first <= 2, "the ways out are read");
+    }
     check(is(networkState::describe(roaming, none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, true) &&
               is(networkState::describe(over, none), MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, true, false),
           "roaming, or over its data limit: metered");
@@ -3849,12 +3870,77 @@ void testNetwork() {
               networkState::line(networkState::describe(profile(2, true, false, 1), none)) == "the Internet behind a captive portal over Wi-Fi, not metered" &&
               networkState::line(networkState::describe(none, none)) == "no network",
           "the log's words");
+    // Which way out is taken first takes Windows its time: nobody waits for it, the app is told once more, and a later question's answer counts.
+    {
+        static Profile internet, carrier;
+        static std::atomic<int> slow;
+        static std::string kept;
+        kept.clear();
+        internet = profile(3, false, true, 2), carrier = profile(3, true, false, 1), slow = 400;
+        const networkState::Sources late{[](Profile& i, Profile&) {
+                                             i = internet;
+                                             return true;
+                                         },
+                                         [](const Profile& i) {
+                                             const Profile c = i.vpn ? Profile{} : carrier;
+                                             Sleep(DWORD(slow));
+                                             return c;
+                                         },
+                                         [] { return kept; }, [](const std::string& line) { kept = line; }};
+        const auto all = [] {
+            std::lock_guard<std::mutex> lock(gNetworkMutex);
+            std::string out;
+            for (const megler_network& n : gNetworksTold) out += (out.empty() ? "" : " | ") + networkState::line(n);
+            gNetworksTold.clear();
+            return out;
+        };
+        const std::string cellular = "the Internet over the cellular network, metered", wifi = "the Internet over Wi-Fi, not metered", cable = "the Internet over Ethernet, not metered";
+        networkState::setSources(&late);
+        (void)all();
+        ULONGLONG at = GetTickCount64();
+        networkState::tell();
+        const ULONGLONG took = GetTickCount64() - at;
+        megler_network n = {};
+        const bool there = networkState::current(n);
+        check(took < 200 && there && networkState::line(n) == wifi, format("the way out asked for beside the start: %llu ms, and who wants the network itself waits for it", took));
+        std::string told = all();
+        check(told == cellular + " | " + wifi, "at the start the app is told what Windows names, then the one whose way out is first: " + told);
+        networkState::tell();
+        networkState::current(n);
+        told = all();
+        check(told.empty(), "asked again with nothing changed, the app hears of no other network between: " + told);
+        // The phone leaves both for a VPN over a cable while the answer about the first is still on its way: the older one is not told.
+        slow = 600;
+        networkState::tell();
+        Sleep(50);
+        internet = profile(3, false, false, 1), internet.vpn = true, slow = 100;
+        networkState::tell();
+        networkState::current(n);
+        told = all();
+        check(told == cable && networkState::line(n) == cable, "an answer that comes after a later question's is not told: " + told);
+        // The next process of the package: told at once what the answer was, and nothing more where it still is that; and what has changed since when Windows has said so.
+        internet = profile(3, false, true, 2), kept = "wlan 1 0 0";
+        networkState::setSources(&late);
+        networkState::tell();
+        networkState::current(n);
+        told = all();
+        check(told == wifi && kept == "wlan 1 0 0", "at the next start it is told that one from the first on, once: " + told);
+        internet.vpn = true;
+        networkState::setSources(&late);
+        networkState::tell();
+        networkState::current(n);
+        told = all();
+        check(told == wifi + " | " + cellular && kept == "none 0 0 0", "and another once Windows says so, which is kept in its place: " + told + " (" + kept + ")");
+        networkState::setSources(nullptr);
+        (void)all();
+    }
     // This PC's network, as Windows says it: told to the core once by the first watch, said in the log; a second watch tells nothing.
     megler_network pc = {};
     const bool known = networkState::now(pc);
     check(known && pc.access >= MEGLER_NETWORK_NONE && pc.access <= MEGLER_NETWORK_INTERNET && pc.transport >= MEGLER_NETWORK_WIFI &&
               pc.transport <= MEGLER_NETWORK_ETHERNET,
           "Windows says this PC's network: " + (known ? networkState::line(pc) : std::string("nothing")));
+    const auto said = count(writtenLog(), "network: " + networkState::line(pc)); // (of the answers given above)
     networkState::watch();
     networkState::watch();
     size_t told;
@@ -3864,7 +3950,7 @@ void testNetwork() {
         told = gNetworksTold.size();
         if (told) first = gNetworksTold[0];
     }
-    check(told == 1 && networkState::line(first) == networkState::line(pc) && count(writtenLog(), "network: " + networkState::line(pc)) == 1,
+    check(told == 1 && networkState::line(first) == networkState::line(pc) && count(writtenLog(), "network: " + networkState::line(pc)) == said + 1,
           format("watched: the core told once (%u times), and the log says it", unsigned(told)));
     networkState::tell();
     {

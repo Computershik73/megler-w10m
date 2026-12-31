@@ -24,10 +24,48 @@ public class SmsMessage {
     public static final int MAX_USER_DATA_BYTES_WITH_HEADER = 134;
     public static final int MAX_USER_DATA_SEPTETS = 160;
     public static final int MAX_USER_DATA_SEPTETS_WITH_HEADER = 153;
-    public static int[] calculateLength(java.lang.CharSequence p0, boolean p1) { return null; }
-    public static int[] calculateLength(java.lang.CharSequence p0, boolean p1, int p2) { return null; }
-    public static int[] calculateLength(java.lang.String p0, boolean p1) { return null; }
-    public static int[] calculateLength(java.lang.String p0, boolean p1, int p2) { return null; }
+    /**
+     * How many messages a text takes, its letters in the alphabet it goes in, how many more the last one holds, and which that is (ENCODING_7BIT: GSM's, 160 a message; ENCODING_16BIT: Unicode's, 70), as
+     * Android's telephony counts a GSM phone's. It gave null, which an app that shows the count read from.
+     */
+    public static int[] calculateLength(java.lang.CharSequence text, boolean use7bitOnly) {
+        final com.android.internal.telephony.GsmAlphabet.TextEncodingDetails d = details(text, use7bitOnly);
+        return new int[] { d.msgCount, d.codeUnitCount, d.codeUnitsRemaining, d.codeUnitSize };
+    }
+    public static int[] calculateLength(java.lang.CharSequence text, boolean use7bitOnly, int subId) { return calculateLength(text, use7bitOnly); }
+    public static int[] calculateLength(java.lang.String text, boolean use7bitOnly) { return calculateLength((java.lang.CharSequence) text, use7bitOnly); }
+    public static int[] calculateLength(java.lang.String text, boolean use7bitOnly, int subId) { return calculateLength((java.lang.CharSequence) text, use7bitOnly); }
+    private static com.android.internal.telephony.GsmAlphabet.TextEncodingDetails details(java.lang.CharSequence text, boolean use7bitOnly) {
+        final com.android.internal.telephony.GsmAlphabet.TextEncodingDetails gsm = com.android.internal.telephony.GsmAlphabet.countGsmSeptets(text, use7bitOnly);
+        if (gsm != null) return gsm;
+        final com.android.internal.telephony.GsmAlphabet.TextEncodingDetails d = new com.android.internal.telephony.GsmAlphabet.TextEncodingDetails();
+        d.codeUnitSize = ENCODING_16BIT;
+        d.codeUnitCount = text.length();
+        if (2 * text.length() <= MAX_USER_DATA_BYTES) {
+            d.msgCount = 1;
+            d.codeUnitsRemaining = (MAX_USER_DATA_BYTES - 2 * text.length()) / 2;
+            return d;
+        }
+        for (int at = 0; at < text.length(); d.msgCount++) {
+            final int next = nextOfUnicode(at, MAX_USER_DATA_BYTES_WITH_HEADER, text);
+            if (next == text.length()) d.codeUnitsRemaining = at + MAX_USER_DATA_BYTES_WITH_HEADER / 2 - text.length();
+            at = next;
+        }
+        return d;
+    }
+    /* Where a part of a Unicode text that begins at `at` ends: after so many bytes, and not in the middle of a character (a letter with its marks, a flag). */
+    private static int nextOfUnicode(int at, int bytes, java.lang.CharSequence text) {
+        int next = Math.min(at + bytes / 2, text.length());
+        if (next == text.length()) return next;
+        final java.text.BreakIterator characters = java.text.BreakIterator.getCharacterInstance();
+        characters.setText(text.toString());
+        if (characters.isBoundary(next)) return next;
+        int cut = characters.preceding(next);
+        while (cut + 4 <= next && flag(Character.codePointAt(text, cut)) && flag(Character.codePointAt(text, cut + 2))) cut += 4;
+        if (cut > at) return cut;
+        return Character.isHighSurrogate(text.charAt(next - 1)) ? next - 1 : next;
+    }
+    private static boolean flag(int c) { return c >= 0x1F1E6 && c <= 0x1F1FF; }
     public static android.telephony.SmsMessage createFromEfRecord(int p0, byte[] p1) { return new SmsMessage(); }
     public static android.telephony.SmsMessage createFromEfRecord(int p0, byte[] p1, int p2) { return new SmsMessage(); }
     public static android.telephony.SmsMessage createFromNativeSmsSubmitPdu(byte[] p0, boolean p1) { return new SmsMessage(); }
@@ -57,7 +95,7 @@ public class SmsMessage {
         int i = 0;
         int sca = p[i++] & 0xFF;
         if (sca > 0) {
-            mServiceCenter = number(p, i + 1, (sca - 1) * 2, p[i] & 0xFF);
+            mServiceCenter = ((p[i] & 0x70) == 0x10 ? "+" : "") + number(p, i + 1, (sca - 1) * 2, p[i] & 0xFF);
             i += sca;
         }
         int first = p[i++] & 0xFF;
@@ -139,15 +177,38 @@ public class SmsMessage {
     public byte[] getUserData() { return mUserData; }
     public boolean is3gpp() { return true; }
     public boolean isReplyPathPresent() { return mReplyPath; }
-    public static java.util.ArrayList fragmentText(java.lang.String p0) { return new java.util.ArrayList(); }
-    public static java.util.ArrayList fragmentText(java.lang.String p0, int p1) { return new java.util.ArrayList(); }
+    /** A text in the parts it is sent in, each as much as one message holds. */
+    public static java.util.ArrayList<String> fragmentText(java.lang.String text) {
+        final com.android.internal.telephony.GsmAlphabet.TextEncodingDetails d = details(text, false);
+        final boolean gsm = d.codeUnitSize == ENCODING_7BIT;
+        int limit = d.msgCount > 1 ? MAX_USER_DATA_BYTES_WITH_HEADER : MAX_USER_DATA_BYTES;
+        if (gsm) {
+            // (What a message says of itself before its text: which of the national alphabets it is in, which part of how many it is.)
+            int header = d.languageTable != 0 && d.languageShiftTable != 0 ? com.android.internal.telephony.GsmAlphabet.UDH_SEPTET_COST_TWO_SHIFT_TABLES
+                : d.languageTable != 0 || d.languageShiftTable != 0 ? com.android.internal.telephony.GsmAlphabet.UDH_SEPTET_COST_ONE_SHIFT_TABLE : 0;
+            if (d.msgCount > 1) header += com.android.internal.telephony.GsmAlphabet.UDH_SEPTET_COST_CONCATENATED_MESSAGE;
+            if (header != 0) header += com.android.internal.telephony.GsmAlphabet.UDH_SEPTET_COST_LENGTH;
+            limit = MAX_USER_DATA_SEPTETS - header;
+        }
+        final java.util.ArrayList<String> parts = new java.util.ArrayList<>();
+        for (int at = 0; at < text.length(); ) {
+            final int next = gsm ? com.android.internal.telephony.GsmAlphabet.findGsmSeptetLimitIndex(text, at, limit, d.languageTable, d.languageShiftTable) : nextOfUnicode(at, limit, text);
+            if (next <= at || next > text.length()) break;
+            parts.add(text.substring(at, next));
+            at = next;
+        }
+        return parts;
+    }
+    public static java.util.ArrayList<String> fragmentText(java.lang.String text, int subId) { return fragmentText(text); }
     public static android.telephony.SmsMessage.SubmitPdu getSmsPdu(int p0, int p1, java.lang.String p2, java.lang.String p3, java.lang.String p4, long p5) { return null; }
     public static android.telephony.SmsMessage.SubmitPdu getSubmitPdu(java.lang.String p0, java.lang.String p1, java.lang.String p2, boolean p3) { return null; }
     public static android.telephony.SmsMessage.SubmitPdu getSubmitPdu(java.lang.String p0, java.lang.String p1, java.lang.String p2, boolean p3, int p4) { return null; }
     public static android.telephony.SmsMessage.SubmitPdu getSubmitPdu(java.lang.String p0, java.lang.String p1, short p2, byte[] p3, boolean p4) { return null; }
     public static byte[] getSubmitPduEncodedMessage(boolean p0, java.lang.String p1, java.lang.String p2, int p3, int p4, int p5, int p6, int p7, int p8) { return null; }
-    public static int getTPLayerLengthForPDU(java.lang.String p0) { return 0; }
-    public static boolean hasEmsSupport() { return false; }
+    /** How long a PDU, written in hexadecimal, is without the service centre's address before it. */
+    public static int getTPLayerLengthForPDU(java.lang.String pdu) { return pdu.length() / 2 - java.lang.Integer.parseInt(pdu.substring(0, 2), 16) - 1; }
+    /** Whether a long text goes as one message of several parts, by which the parts above are counted. */
+    public static boolean hasEmsSupport() { return true; }
     public static boolean shouldAppendPageNumberAsPrefix() { return false; }
     public java.lang.String getEmailBody() { return (java.lang.String) meglerProps.get("EmailBody"); }
     public java.lang.String getEmailFrom() { return (java.lang.String) meglerProps.get("EmailFrom"); }

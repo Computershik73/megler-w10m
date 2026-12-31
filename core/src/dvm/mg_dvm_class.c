@@ -812,7 +812,7 @@ bool mg_dvm_stubs_load(const char *path)
     const char *line, *end, *stop;
     u8 *text;
     if (strlen(path) > 4 && stub_hashes_load(path)) {
-        mg_info("api: %u of the framework's methods are their signatures alone here; the first call of each is said (\"api: ... is a stub here\")",
+        mg_info("api: %u of the framework's methods are listed as signatures alone; the first call of each that does nothing is said (\"api: ... is a stub here\")",
                 (unsigned)g_nstubs);
         return true;
     }
@@ -832,7 +832,7 @@ bool mg_dvm_stubs_load(const char *path)
     free(text);
     qsort(g_stubs, n, sizeof(*g_stubs), stub_cmp);
     g_nstubs = n;
-    mg_info("api: %u of the framework's methods are their signatures alone here; the first call of each is said (\"api: ... is a stub here\")",
+    mg_info("api: %u of the framework's methods are listed as signatures alone; the first call of each that does nothing is said (\"api: ... is a stub here\")",
             (unsigned)n);
     return true;
 }
@@ -856,6 +856,20 @@ bool mg_dvm_stub_listed(const char *cls, const char *name, const char *sig)
     return false;
 }
 
+/*
+ * A body that does nothing: `return-void`, or one constant 0 (null, false) and its return -- what a generator writes for a signature. The list (mg_dvm_stubs_load) names the methods on a generator's lines, and
+ * many of those have been written since where they stand: UserManager.isUserUnlocked and Process.getStartUptimeMillis were "a stub here" in the log of a PC, and told whoever read it so (issue #184).
+ * tools/framework-stub-bits.py leaves them out for ART.
+ */
+static bool does_nothing(const u16 *code, u32 n)
+{
+    const u32 op = n ? code[0] & 0xFFu : 0, back = n ? code[n - 1] & 0xFFu : 0;
+    if (n == 1) return op == 0x0E;                               /* return-void */
+    if (n < 2 || n > 3 || back < 0x0F || back > 0x11) return false;   /* return, return-wide, return-object */
+    if (n == 2) return op == 0x12 && code[0] >> 12 == 0;         /* const/4 vA, #0 */
+    return (op == 0x13 || op == 0x15 || op == 0x16 || op == 0x19) && code[1] == 0;
+}
+
 static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u32 code_off, link_error *err)
 {
     mg_dvm_dex *d = c->dex;
@@ -873,8 +887,6 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
     m->sig = mg_dvm_dex_proto_sig(d, mg_dvm_rd16(mi + 2));
     m->shorty = mg_dvm_dex_proto_shorty(d, mg_dvm_rd16(mi + 2));
     m->nparams = (u16)(strlen(m->shorty) ? strlen(m->shorty) - 1 : 0);
-    /* (Megler's framework's own: a class of the platform's in the place of Megler's stand-in has its code, not a signature alone.) */
-    if (code_off && d->name && strstr(d->name, "megler-framework") && mg_dvm_stub_listed(c->name, m->name, m->sig)) m->stub = 1;
     if (code_off) {
         const u8 *ci = d->b + code_off;
         u32 words = 0;
@@ -906,6 +918,8 @@ static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u
                       m->sig, (unsigned)m->regs, (unsigned)m->ins, (unsigned)words, (unsigned)m->ninsns);
             return false;
         }
+        /* (Megler's framework's own: a class of the platform's in the place of Megler's stand-in has its code, not a signature alone.) */
+        if (does_nothing(m->insns, m->ninsns) && d->name && strstr(d->name, "megler-framework") && mg_dvm_stub_listed(c->name, m->name, m->sig)) m->stub = 1;
         /* Its code taken at its first call or jump back where an earlier run compiled it (the JIT's caches, mg_dvm_jit_cache.c). */
         mg_dvm_jit_cache_note(m);
     }

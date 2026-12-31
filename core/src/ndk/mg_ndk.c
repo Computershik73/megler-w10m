@@ -1027,6 +1027,8 @@ static void g_iq_finish(mg_input_queue *q, g_input_event *e, int handled)
 static int g_ev_type(const g_input_event *e) { return e->type; }
 static int g_ev_device(const g_input_event *e) { return e->full ? e->device : 1; }
 static int g_ev_source(const g_input_event *e) { return e->full ? e->source : e->type == EV_MOTION ? 0x1002 : 0x101; }   /* TOUCHSCREEN, KEYBOARD */
+/* (Megler's events are its own structs, not heap allocations: nothing to free.) */
+static void g_ev_release(const g_input_event *e) { (void)e; }
 static int g_mo_action(const g_input_event *e) { return e->action; }
 static int g_mo_flags(const g_input_event *e) { return e->flags; }
 static int g_mo_meta(const g_input_event *e) { return e->meta; }
@@ -2406,6 +2408,7 @@ const mg_sym mg_tab_ndk[] = {
     N("AInputQueue_attachLooper", g_iq_attach), N("AInputQueue_detachLooper", g_iq_detach), N("AInputQueue_hasEvents", g_iq_has_events),
     N("AInputQueue_getEvent", g_iq_get_event), N("AInputQueue_preDispatchEvent", g_iq_pre_dispatch), N("AInputQueue_finishEvent", g_iq_finish),
     N("AInputEvent_getType", g_ev_type), N("AInputEvent_getDeviceId", g_ev_device), N("AInputEvent_getSource", g_ev_source),
+    N("AInputEvent_release", g_ev_release),
     N("AMotionEvent_getAction", g_mo_action), N("AMotionEvent_getFlags", g_mo_flags), N("AMotionEvent_getMetaState", g_mo_meta),
     N("AMotionEvent_getButtonState", g_mo_buttons), N("AMotionEvent_getEdgeFlags", g_mo_edges), N("AMotionEvent_getActionButton", g_mo_action_button),
     N("AMotionEvent_getClassification", g_mo_zero), N("AMotionEvent_getDownTime", g_mo_down_time),

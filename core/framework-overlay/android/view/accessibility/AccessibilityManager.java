@@ -8,6 +8,8 @@ public final class AccessibilityManager {
     public interface TouchExplorationStateChangeListener { void onTouchExplorationStateChanged(boolean enabled); }
     public interface AccessibilityServicesStateChangeListener { void onAccessibilityServicesStateChanged(AccessibilityManager m); }
     public static final int FLAG_CONTENT_ICONS = 1, FLAG_CONTENT_TEXT = 2, FLAG_CONTENT_CONTROLS = 4;
+    /* Android's, hidden, whether text is to be drawn with more contrast: a setting nobody has here. Solar2D's games (Corona) ask by reflection before each text they draw. */
+    public final boolean isHighTextContrastEnabled() { return false; }
     public boolean isEnabled() { return false; } public boolean isTouchExplorationEnabled() { return false; }
     public java.util.List<android.accessibilityservice.AccessibilityServiceInfo> getEnabledAccessibilityServiceList(int feedback) { return new java.util.ArrayList<>(); }
     public java.util.List<android.accessibilityservice.AccessibilityServiceInfo> getInstalledAccessibilityServiceList() { return new java.util.ArrayList<>(); }

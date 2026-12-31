@@ -230,20 +230,27 @@ and wrote to it (0.1.0.799; on 0.1.0.735 that library stopped earlier, at a
 flag, T-Bank's code got as far as under qemu and the app to its sign-in screen
 on the phone, and under qemu Avito 238.0's makes its 11 calls through the core
 and the app goes on. So now, with no flag, a site is made a trap where it has
-a system call stub's shape: `r7` set by the instruction just before the `svc`
-and set again by the one just after it (`mov ip, r7; ldr r7, =NR; svc 0;
-mov r7, ip` and its kin), as each of T-Bank's 238 sites and Avito's 11 has;
-a JIT's code makes no system call (V8's, whose context register
-is `r7`, calls into its runtime), and data among it would need an `svc` with
-`r7` set on both sides. `written-svc` makes every site found one, and
+a system call's shape: `r7` set before the `svc`, and after it `r7` given back
+or the answer taken. At first both had to be the very next instructions
+(`mov ip, r7; ldr r7, =NR; svc 0; mov r7, ip` and its kin), as each of T-Bank's
+238 sites and Avito's 11 has; Tencent's `libtersafe2.so` (Fate/Grand Order,
+issue 183, 0.1.0.1035) wrote to `0xC000001C` too. The same library in two other
+games writes bionic's `syscall()` into a page of its own, which sets `r7` first
+and moves the arguments down after it, and makes all its calls there; others in
+its code have instructions between that do nothing, up to fifteen in all. A
+JIT's code makes no system call (V8's, whose context register
+is `r7`, calls into its runtime), and data among it would need all of that
+around it. The same is looked for in memory asked for as writable and
+executable at once, in what the app wrote there before it asked (up to 1 MB).
+`written-svc` makes every site found one, and
 `no-written-svc` none. Under qemu T-Bank 8.7.0's protection makes its calls
 through the core and its Mir payment provider starts its checks (docs/NFC.md,
 "T-Bank"). `t_anon_code_svc` (with the flag) writes `getpid` by number in Thumb
 and in ARM into memory mapped with no access and made writable, makes it
 executable and calls both (the layer's pid, not the host's), and checks that
 an `svc` after a return and a literal are left, with the flag and without;
-`t_anon_code_svc_shape` writes a stub, one with a `nop` before the `svc` and
-one with a `nop` after it, and finds each answered by the core or left to the
+`t_anon_code_svc_shape` writes stubs, calls of `syscall()`'s kind and ones with
+no sign of a call after the `svc`, and finds each answered by the core or left to the
 host (Linux, under qemu) as each mode says.
 
 A trap's handler runs on the stack the `svc` was made on, below its `sp`: Windows
@@ -766,7 +773,7 @@ This passes under qemu; the Instagram run on Windows still needs verification.
 | `wchar_t` | 32 bits, UTF-8 multibyte | all of `<wchar.h>` is this layer's own (Windows' is 16 bits) |
 | `errno` | Linux numbers, per thread | the guest's own; host errors are translated |
 | `struct stat`, `dirent`, `sigaction`, `tm` | bionic's layouts | filled in field by field |
-| `FILE` | `__sF[3]`, 84 bytes apart, fields old headers read inline | this layer's own, with that layout at its start |
+| `FILE` | `struct __sFILE`, 84 bytes (152 in 64-bit code), `__sF[3]`; old headers read its fields inline, and a library may bring functions of the C library's of its own that work on it | the same structure, field for field, with bionic's extension behind it: all of a stream's state stands there, under a lock of its own (`mg_libc_stdio.c`) |
 | `malloc`/`memalign`/`free` | one `free` for all; jemalloc's per-thread caches | every block has a header saying where the host's block starts; a thread that allocates fast keeps the small blocks it frees (4 KB and less, 32 KB of them at most) in a cache of its own, given back when it ends, and counts what it allocates there: threads that allocate at once wait neither for one word all of them add to nor for the host heap's lock (`bionic/mg_libc_mem.c`, "each thread's cache"; flag `no-malloc-cache`: none) |
 | file descriptors | pipes, eventfd, epoll, sockets | this layer's own table; pipes and eventfds are implemented here, sockets are the host's behind it (see "The network") |
 | paths | `/data/data/<pkg>`, `/sdcard`, `/proc/cpuinfo` | a mount table onto folders under `LocalState` (see "Files and the shared storage"); the `/proc` and `/sys` files code reads are made up |
@@ -1513,7 +1520,7 @@ here went wrong with it on 0.1.0.844, where the game stood on "Starting…" for 
   when the app makes them executable again (`mg_patch_unpacked`) -- by mprotect, or
   at a page's first run where the stub never asks for its code back as
   read-execute, as `libAppGuard.so`'s does -- as code an app writes into memory of
-  its own is: its system calls with a stub's shape made traps, kept by address
+  its own is: its system calls with a call's shape made traps, kept by address
   (`arm/mg_patch.c`, `mg_patch_packed_by_init`);
 - on Windows the first mprotect was refused whole -- the range runs from the
   library's text, a copy-on-write view its copies share, into the image's own

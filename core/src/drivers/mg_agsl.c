@@ -21,8 +21,8 @@
 
 #include "../host/mg_host.h"
 #include "mg_agsl.h"
+#include "mg_agsl_lanes.h"              /* L, and what is done to L pixels at once */
 
-#define L 32                            /* lanes: pixels run at once */
 #define MAX_CHILD 16
 #define MAX_PARAMS 64
 #define MAX_DEPTH 8                     /* inputs that are programs, nested */
@@ -2237,14 +2237,7 @@ typedef struct R {
 
 static void run_main(mg_agsl *s, float *mem, const float *X, const float *Y, u32 m, float *out, int depth, bool *abort);
 
-static u32 truth(const float *v, u32 m)
-{
-    u32 t = 0;
-    int l;
-    for (l = 0; l < L; l++)
-        if (v[l] != 0) t |= 1u << l;
-    return t & m;
-}
+static u32 truth(const float *v, u32 m) { return lanes_true(v) & m; }
 
 static int lane_index(float v, int n)
 {
@@ -2255,14 +2248,9 @@ static int lane_index(float v, int n)
 
 static void masked_copy(float *dst, const float *src, u32 m)
 {
-    int l;
     if (dst == src) return;
-    if (m == 0xFFFFFFFFu) {
-        memcpy(dst, src, sizeof(float) * L);
-        return;
-    }
-    for (l = 0; l < L; l++)
-        if (m & (1u << l)) memcpy(&dst[l], &src[l], sizeof(float));
+    if (m == 0xFFFFFFFFu) memcpy(dst, src, sizeof(float) * L);
+    else lanes_choose(dst, src, dst, m);
 }
 
 static void ev(R *r, node *e, u32 m);
@@ -2385,15 +2373,15 @@ static void ev_bin(R *r, node *e)
             }
         } else {
             switch (e->op) {
-            case OP_ADD: for (l = 0; l < L; l++) o[l] = a[l] + b[l]; break;
-            case OP_SUB: for (l = 0; l < L; l++) o[l] = a[l] - b[l]; break;
-            case OP_MUL: for (l = 0; l < L; l++) o[l] = a[l] * b[l]; break;
-            case OP_DIV: for (l = 0; l < L; l++) o[l] = a[l] / b[l]; break;
-            case OP_MOD: for (l = 0; l < L; l++) o[l] = a[l] - b[l] * floorf(a[l] / b[l]); break;
-            case OP_LT: for (l = 0; l < L; l++) o[l] = a[l] < b[l] ? 1.0f : 0.0f; break;
-            case OP_GT: for (l = 0; l < L; l++) o[l] = a[l] > b[l] ? 1.0f : 0.0f; break;
-            case OP_LE: for (l = 0; l < L; l++) o[l] = a[l] <= b[l] ? 1.0f : 0.0f; break;
-            case OP_GE: for (l = 0; l < L; l++) o[l] = a[l] >= b[l] ? 1.0f : 0.0f; break;
+            case OP_ADD: lanes_add(o, a, b); break;
+            case OP_SUB: lanes_sub(o, a, b); break;
+            case OP_MUL: lanes_mul(o, a, b); break;
+            case OP_DIV: lanes_div(o, a, b); break;
+            case OP_MOD: lanes_mod(o, a, b); break;
+            case OP_LT: lanes_lt(o, a, b); break;
+            case OP_GT: lanes_lt(o, b, a); break;
+            case OP_LE: lanes_le(o, a, b); break;
+            case OP_GE: lanes_le(o, b, a); break;
             default: break;
             }
         }
@@ -2405,37 +2393,28 @@ static void ev_matmul(R *r, node *e)
     aty ta = e->a->t, tb = e->b->t;
     const float *A = SL(r, e->a->slot), *B = SL(r, e->b->slot);
     float *O = SL(r, e->slot);
-    int i, j, k, l;
+    int i, j, k;
     if (is_matrix(ta) && is_vector(tb)) {
         /* (M v)[row] = sum over columns of M[col][row] v[col] */
         for (i = 0; i < ta.rows; i++) {
             float *o = O + (size_t)i * L;
-            for (l = 0; l < L; l++) o[l] = 0;
-            for (k = 0; k < ta.cols; k++) {
-                const float *a = A + (size_t)(k * ta.rows + i) * L, *b = B + (size_t)k * L;
-                for (l = 0; l < L; l++) o[l] += a[l] * b[l];
-            }
+            memset(o, 0, sizeof(float) * L);
+            for (k = 0; k < ta.cols; k++) lanes_more(o, A + (size_t)(k * ta.rows + i) * L, B + (size_t)k * L);
         }
     } else if (is_vector(ta) && is_matrix(tb)) {
         /* (v M)[col] = dot(v, M[col]) */
         for (j = 0; j < tb.cols; j++) {
             float *o = O + (size_t)j * L;
-            for (l = 0; l < L; l++) o[l] = 0;
-            for (k = 0; k < tb.rows; k++) {
-                const float *a = A + (size_t)k * L, *b = B + (size_t)(j * tb.rows + k) * L;
-                for (l = 0; l < L; l++) o[l] += a[l] * b[l];
-            }
+            memset(o, 0, sizeof(float) * L);
+            for (k = 0; k < tb.rows; k++) lanes_more(o, A + (size_t)k * L, B + (size_t)(j * tb.rows + k) * L);
         }
     } else {
         /* (A B)[col j][row i] = sum over k of A[k][i] B[j][k] */
         for (j = 0; j < tb.cols; j++)
             for (i = 0; i < ta.rows; i++) {
                 float *o = O + (size_t)(j * ta.rows + i) * L;
-                for (l = 0; l < L; l++) o[l] = 0;
-                for (k = 0; k < ta.cols; k++) {
-                    const float *a = A + (size_t)(k * ta.rows + i) * L, *b = B + (size_t)(j * tb.rows + k) * L;
-                    for (l = 0; l < L; l++) o[l] += a[l] * b[l];
-                }
+                memset(o, 0, sizeof(float) * L);
+                for (k = 0; k < ta.cols; k++) lanes_more(o, A + (size_t)(k * ta.rows + i) * L, B + (size_t)(j * tb.rows + k) * L);
             }
     }
 }
@@ -2460,7 +2439,9 @@ static void ev_ctor(R *r, node *e)
         for (i = 0; i < n; i++) {
             float *o = O + (size_t)i * L;
             bool diag = !is_matrix(t) || (i / t.rows == i % t.rows);
-            for (l = 0; l < L; l++) o[l] = diag ? cvt_val(a[l], from, t.base) : 0;
+            if (!diag) memset(o, 0, sizeof(float) * L);
+            else if (from == t.base) memcpy(o, a, sizeof(float) * L);
+            else for (l = 0; l < L; l++) o[l] = cvt_val(a[l], from, t.base);
         }
         return;
     }
@@ -2568,8 +2549,8 @@ static void ev_builtin(R *r, node *e)
             switch (id) {
             case BI_RADIANS: for (l = 0; l < L; l++) o[l] = a[l] * 0.017453292519943295f; break;
             case BI_DEGREES: for (l = 0; l < L; l++) o[l] = a[l] * 57.29577951308232f; break;
-            case BI_SIN: for (l = 0; l < L; l++) o[l] = sinf(a[l]); break;
-            case BI_COS: for (l = 0; l < L; l++) o[l] = cosf(a[l]); break;
+            case BI_SIN: lanes_wave(o, a, false); break;
+            case BI_COS: lanes_wave(o, a, true); break;
             case BI_TAN: for (l = 0; l < L; l++) o[l] = tanf(a[l]); break;
             case BI_ASIN: for (l = 0; l < L; l++) o[l] = asinf(a[l]); break;
             case BI_ACOS: for (l = 0; l < L; l++) o[l] = acosf(a[l]); break;
@@ -2580,80 +2561,68 @@ static void ev_builtin(R *r, node *e)
             case BI_ASINH: for (l = 0; l < L; l++) o[l] = logf(a[l] + sqrtf(a[l] * a[l] + 1)); break;
             case BI_ACOSH: for (l = 0; l < L; l++) o[l] = logf(a[l] + sqrtf(a[l] * a[l] - 1)); break;
             case BI_ATANH: for (l = 0; l < L; l++) o[l] = 0.5f * logf((1 + a[l]) / (1 - a[l])); break;
-            case BI_EXP: for (l = 0; l < L; l++) o[l] = expf(a[l]); break;
-            case BI_LOG: for (l = 0; l < L; l++) o[l] = logf(a[l]); break;
-            case BI_EXP2: for (l = 0; l < L; l++) o[l] = exp2f(a[l]); break;
-            case BI_LOG2: for (l = 0; l < L; l++) o[l] = log2f(a[l]); break;
-            case BI_SQRT: for (l = 0; l < L; l++) o[l] = sqrtf(a[l]); break;
-            case BI_INVSQRT: for (l = 0; l < L; l++) o[l] = 1.0f / sqrtf(a[l]); break;
+            case BI_EXP: lanes_exp(o, a); break;
+            case BI_LOG: lanes_log(o, a); break;
+            case BI_EXP2: lanes_exp2(o, a); break;
+            case BI_LOG2: lanes_log2(o, a); break;
+            case BI_SQRT: lanes_sqrt(o, a); break;
+            case BI_INVSQRT: lanes_invsqrt(o, a); break;
             case BI_ABS:
                 if (e->t.base == B_INT) for (l = 0; l < L; l++) { i32 x = f2i(a[l]); o[l] = i2f(x < 0 ? (i32)(0u - (u32)x) : x); }
                 else if (e->t.base == B_UINT) memcpy(o, a, sizeof(float) * L);
-                else for (l = 0; l < L; l++) o[l] = fabsf(a[l]);
+                else lanes_abs(o, a);
                 break;
             case BI_SIGN:
                 if (e->t.base == B_INT) for (l = 0; l < L; l++) { i32 x = f2i(a[l]); o[l] = i2f(x > 0 ? 1 : x < 0 ? -1 : 0); }
                 else if (e->t.base == B_UINT) for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) > 0u ? 1u : 0u);
-                else for (l = 0; l < L; l++) o[l] = a[l] > 0 ? 1.0f : a[l] < 0 ? -1.0f : 0.0f;
+                else lanes_sign(o, a);
                 break;
-            case BI_FLOOR: for (l = 0; l < L; l++) o[l] = floorf(a[l]); break;
-            case BI_CEIL: for (l = 0; l < L; l++) o[l] = ceilf(a[l]); break;
-            case BI_FRACT: for (l = 0; l < L; l++) o[l] = a[l] - floorf(a[l]); break;
+            case BI_FLOOR: lanes_floor(o, a); break;
+            case BI_CEIL: lanes_ceil(o, a); break;
+            case BI_FRACT: lanes_fract(o, a); break;
             case BI_TRUNC: for (l = 0; l < L; l++) o[l] = truncf(a[l]); break;
             case BI_ROUND: for (l = 0; l < L; l++) o[l] = roundf(a[l]); break;
             case BI_ROUNDEVEN: for (l = 0; l < L; l++) o[l] = (float)nearbyint(a[l]); break;
-            case BI_SATURATE: for (l = 0; l < L; l++) o[l] = a[l] < 0 ? 0.0f : a[l] > 1 ? 1.0f : a[l]; break;
-            case BI_POW: for (l = 0; l < L; l++) o[l] = powf(a[l], b[l]); break;
+            case BI_SATURATE: lanes_saturate(o, a); break;
+            case BI_POW: lanes_pow(o, a, b); break;
             case BI_ATAN2: for (l = 0; l < L; l++) o[l] = atan2f(a[l], b[l]); break;
-            case BI_MOD: for (l = 0; l < L; l++) o[l] = a[l] - b[l] * floorf(a[l] / b[l]); break;
+            case BI_MOD: lanes_mod(o, a, b); break;
             case BI_MIN:
                 if (e->t.base == B_INT) for (l = 0; l < L; l++) { i32 x = f2i(a[l]), y = f2i(b[l]); o[l] = i2f(y < x ? y : x); }
                 else if (e->t.base == B_UINT) for (l = 0; l < L; l++) { u32 x = f2u(a[l]), y = f2u(b[l]); o[l] = u2f(y < x ? y : x); }
-                else for (l = 0; l < L; l++) o[l] = b[l] < a[l] ? b[l] : a[l];
+                else lanes_min(o, a, b);
                 break;
             case BI_MAX:
                 if (e->t.base == B_INT) for (l = 0; l < L; l++) { i32 x = f2i(a[l]), y = f2i(b[l]); o[l] = i2f(x < y ? y : x); }
                 else if (e->t.base == B_UINT) for (l = 0; l < L; l++) { u32 x = f2u(a[l]), y = f2u(b[l]); o[l] = u2f(x < y ? y : x); }
-                else for (l = 0; l < L; l++) o[l] = a[l] < b[l] ? b[l] : a[l];
+                else lanes_max(o, a, b);
                 break;
-            case BI_STEP: for (l = 0; l < L; l++) o[l] = b[l] < a[l] ? 0.0f : 1.0f; break;
+            case BI_STEP: lanes_step(o, a, b); break;
             case BI_CLAMP:
                 if (e->t.base == B_INT) for (l = 0; l < L; l++) { i32 x = f2i(a[l]), lo = f2i(b[l]), hi = f2i(c[l]); i32 v = x < lo ? lo : x; o[l] = i2f(hi < v ? hi : v); }
                 else if (e->t.base == B_UINT) for (l = 0; l < L; l++) { u32 x = f2u(a[l]), lo = f2u(b[l]), hi = f2u(c[l]); u32 v = x < lo ? lo : x; o[l] = u2f(hi < v ? hi : v); }
-                else for (l = 0; l < L; l++) { float v = a[l] < b[l] ? b[l] : a[l]; o[l] = c[l] < v ? c[l] : v; }
+                else lanes_clamp(o, a, b, c);
                 break;
-            case BI_MIX: for (l = 0; l < L; l++) o[l] = a[l] + (b[l] - a[l]) * c[l]; break;
-            case BI_SMOOTHSTEP:
-                for (l = 0; l < L; l++) {
-                    float t = (c[l] - a[l]) / (b[l] - a[l]);
-                    t = t < 0 ? 0 : t > 1 ? 1 : t;
-                    o[l] = t * t * (3 - 2 * t);
-                }
-                break;
-            case BI_SELECT:
-                for (l = 0; l < L; l++) memcpy(&o[l], c[l] != 0 ? &b[l] : &a[l], sizeof(float));
-                break;
+            case BI_MIX: lanes_mix(o, a, b, c); break;
+            case BI_SMOOTHSTEP: lanes_smoothstep(o, a, b, c); break;
+            case BI_SELECT: lanes_choose(o, b, a, lanes_true(c)); break;
             default: break;
             }
         }
         return;
     }
     switch (id) {
-    case BI_LENGTH: case BI_DISTANCE: case BI_DOT:
-        for (l = 0; l < L; l++) {
-            float s = 0;
-            for (i = 0; i < na; i++) {
-                float a = A[(size_t)i * L + (size_t)l], v;
-                if (id == BI_DOT) v = a * B[(size_t)i * L + (size_t)l];
-                else {
-                    float d = id == BI_DISTANCE ? a - B[(size_t)i * L + (size_t)l] : a;
-                    v = d * d;
-                }
-                s += v;
-            }
-            O[l] = id == BI_DOT ? s : sqrtf(s);
+    case BI_DOT: lanes_dot(O, A, B, na); break;
+    case BI_LENGTH: case BI_DISTANCE: {
+        float d[4 * L];
+        if (id == BI_DISTANCE) {
+            for (i = 0; i < na; i++) lanes_sub(d + (size_t)i * L, A + (size_t)i * L, B + (size_t)i * L);
+            A = d;
         }
+        lanes_dot(O, A, A, na);
+        lanes_sqrt(O, O);
         break;
+    }
     case BI_CROSS:
         for (l = 0; l < L; l++) {
             float a0 = A[l], a1 = A[L + l], a2 = A[2 * L + l], b0 = B[l], b1 = B[L + l], b2 = B[2 * L + l];
@@ -2662,14 +2631,13 @@ static void ev_builtin(R *r, node *e)
             O[2 * L + l] = a0 * b1 - a1 * b0;
         }
         break;
-    case BI_NORMALIZE:
-        for (l = 0; l < L; l++) {
-            float s = 0;
-            for (i = 0; i < na; i++) s += A[(size_t)i * L + (size_t)l] * A[(size_t)i * L + (size_t)l];
-            s = 1.0f / sqrtf(s);
-            for (i = 0; i < na; i++) O[(size_t)i * L + (size_t)l] = A[(size_t)i * L + (size_t)l] * s;
-        }
+    case BI_NORMALIZE: {
+        float s[L];
+        lanes_dot(s, A, A, na);
+        lanes_invsqrt(s, s);
+        for (i = 0; i < na; i++) lanes_mul(O + (size_t)i * L, A + (size_t)i * L, s);
         break;
+    }
     case BI_FACEFORWARD:   /* N, I, Nref: N if dot(Nref, I) < 0, else -N */
         for (l = 0; l < L; l++) {
             float d = 0;
@@ -2677,13 +2645,18 @@ static void ev_builtin(R *r, node *e)
             for (i = 0; i < na; i++) O[(size_t)i * L + (size_t)l] = d < 0 ? A[(size_t)i * L + (size_t)l] : -A[(size_t)i * L + (size_t)l];
         }
         break;
-    case BI_REFLECT:   /* I - 2 dot(N, I) N */
-        for (l = 0; l < L; l++) {
-            float d = 0;
-            for (i = 0; i < na; i++) d += A[(size_t)i * L + (size_t)l] * B[(size_t)i * L + (size_t)l];
-            for (i = 0; i < na; i++) O[(size_t)i * L + (size_t)l] = A[(size_t)i * L + (size_t)l] - 2 * d * B[(size_t)i * L + (size_t)l];
+    case BI_REFLECT: {   /* I - 2 dot(N, I) N */
+        float d[L];
+        lanes_dot(d, A, B, na);
+        lanes_add(d, d, d);
+        lanes_neg(d, d);
+        for (i = 0; i < na; i++) {
+            float *o = O + (size_t)i * L;
+            memcpy(o, A + (size_t)i * L, sizeof(float) * L);
+            lanes_more(o, d, B + (size_t)i * L);
         }
         break;
+    }
     case BI_REFRACT:
         for (l = 0; l < L; l++) {
             float d = 0, eta = C[l], k;
@@ -2694,8 +2667,7 @@ static void ev_builtin(R *r, node *e)
         }
         break;
     case BI_MATCOMPMULT:
-        for (i = 0; i < N; i++)
-            for (l = 0; l < L; l++) O[(size_t)i * L + (size_t)l] = A[(size_t)i * L + (size_t)l] * B[(size_t)i * L + (size_t)l];
+        for (i = 0; i < N; i++) lanes_mul(O + (size_t)i * L, A + (size_t)i * L, B + (size_t)i * L);
         break;
     case BI_TRANSPOSE: {
         aty t = e->kids[0]->t;
@@ -2944,7 +2916,8 @@ static void ev(R *r, node *e, u32 m)
         A = SL(r, e->a->slot);
         O = SL(r, e->slot);
         n = tsize(e->t);
-        for (i = 0; i < n * L; i++) O[i] = cvt_val(A[i], e->a->t.base, e->t.base);
+        if (e->a->t.base == e->t.base) memcpy(O, A, sizeof(float) * L * (size_t)n);
+        else for (i = 0; i < n * L; i++) O[i] = cvt_val(A[i], e->a->t.base, e->t.base);
         break;
     }
     case E_SWZ: {
@@ -2995,7 +2968,7 @@ static void ev(R *r, node *e, u32 m)
         if (e->k == E_NEG) {
             if (e->t.base == B_INT) for (i = 0; i < n; i++) O[i] = i2f((i32)(0u - (u32)f2i(A[i])));
             else if (e->t.base == B_UINT) for (i = 0; i < n; i++) O[i] = u2f(0u - f2u(A[i]));
-            else for (i = 0; i < n; i++) O[i] = -A[i];
+            else for (i = 0; i < n; i += L) lanes_neg(O + i, A + i);
         } else if (e->k == E_NOT) {
             for (i = 0; i < n; i++) O[i] = A[i] != 0 ? 0.0f : 1.0f;
         } else {
@@ -3042,9 +3015,7 @@ static void ev(R *r, node *e, u32 m)
         A = SL(r, e->b->slot);
         B = SL(r, e->c->slot);
         n = tsize(e->t);
-        for (i = 0; i < n; i++)
-            for (l = 0; l < L; l++)
-                memcpy(&O[(size_t)i * L + (size_t)l], (t >> l) & 1 ? &A[(size_t)i * L + (size_t)l] : &B[(size_t)i * L + (size_t)l], sizeof(float));
+        for (i = 0; i < n; i++) lanes_choose(O + (size_t)i * L, A + (size_t)i * L, B + (size_t)i * L, t);
         break;
     }
     case E_ASSIGN:
@@ -3216,13 +3187,6 @@ static void run_main(mg_agsl *s, float *mem, const float *X, const float *Y, u32
     if (r.abort) *abort = true;
 }
 
-static u32 channel(float v, float hi)
-{
-    if (!(v > 0)) return 0;
-    if (v > hi) v = hi;
-    return (u32)(v * 255.0f + 0.5f);
-}
-
 static bool has_deriv(const mg_agsl *s, int depth)
 {
     int i;
@@ -3242,6 +3206,7 @@ typedef struct rows_job {
     const float *m;
     bool quads;
     bool abort;
+    u64 until;                          /* when it is to stop between two rows (mg_time_monotonic_ns), 0: at the end; `first` is then the next row */
 } rows_job;
 
 static void MG_HOSTCB render_rows(void *arg)
@@ -3251,7 +3216,7 @@ static void MG_HOSTCB render_rows(void *arg)
     int x, y, l;
     if (j->quads) {
         /* 2x2 pixel quads for dFdx/dFdy/fwidth: lanes 0..15 = row y, lanes 16..31 = row y+1 (helper lanes active on odd edges). */
-        for (y = j->first; y < j->h && !j->abort; y += j->step) {
+        for (y = j->first; y < j->h && !j->abort && !(j->until && y > j->first && mg_time_monotonic_ns() > j->until); y += j->step) {
             u32 *row0 = (u32 *)((u8 *)j->px + (size_t)y * (size_t)j->stride);
             u32 *row1 = y + 1 < j->h ? (u32 *)((u8 *)j->px + (size_t)(y + 1) * (size_t)j->stride) : NULL;
             float py0 = (float)y + 0.5f, py1 = (float)(y + 1) + 0.5f;
@@ -3268,24 +3233,14 @@ static void MG_HOSTCB render_rows(void *arg)
                     Y[l + L / 2] = j->m[3] * pxc + j->m[4] * py1 + j->m[5];
                 }
                 run_main(j->s, j->mem, X, Y, mask, out, 0, &j->abort);
-                for (l = 0; l < n; l++) {
-                    u32 A = channel(out[3 * L + l], 1.0f);
-                    float hi = (float)A / 255.0f;
-                    row0[x + l] = A << 24 | channel(out[l], hi) << 16 | channel(out[L + l], hi) << 8 | channel(out[2 * L + l], hi);
-                }
-                if (row1) {
-                    for (l = 0; l < n; l++) {
-                        int k = l + L / 2;
-                        u32 A = channel(out[3 * L + k], 1.0f);
-                        float hi = (float)A / 255.0f;
-                        row1[x + l] = A << 24 | channel(out[k], hi) << 16 | channel(out[L + k], hi) << 8 | channel(out[2 * L + k], hi);
-                    }
-                }
+                lanes_pixels(row0 + x, out, n);
+                if (row1) lanes_pixels(row1 + x, out + L / 2, n);
             }
         }
+        j->first = y;
         return;
     }
-    for (y = j->first; y < j->h && !j->abort; y += j->step) {
+    for (y = j->first; y < j->h && !j->abort && !(j->until && y > j->first && mg_time_monotonic_ns() > j->until); y += j->step) {
         u32 *row = (u32 *)((u8 *)j->px + (size_t)y * (size_t)j->stride);
         float py = (float)y + 0.5f;
         for (x = 0; x < j->w && !j->abort; x += L) {
@@ -3297,48 +3252,68 @@ static void MG_HOSTCB render_rows(void *arg)
                 Y[l] = j->m[3] * pxc + j->m[4] * py + j->m[5];
             }
             run_main(j->s, j->mem, X, Y, mask, out, 0, &j->abort);
-            for (l = 0; l < n; l++) {
-                u32 A = channel(out[3 * L + l], 1.0f);
-                float hi = (float)A / 255.0f;   /* premultiplied: a colour no more than its alpha, as Skia's store clamps */
-                row[x + l] = A << 24 | channel(out[l], hi) << 16 | channel(out[L + l], hi) << 8 | channel(out[2 * L + l], hi);
-            }
+            lanes_pixels(row + x, out, n);
         }
     }
+    j->first = y;
 }
 
 /*
- * A big picture (64K pixels or more) is shared among up to four threads, row by row, each in a copy of the memory with
- * the constants and uniforms in it -- unless an input is another program, whose memory is its own and not copied.
+ * A picture that takes longer than a frame has is shared among up to four threads, row by row, each in a copy of the memory
+ * with the constants and uniforms in it -- unless an input is another program, whose memory is its own and not copied. How long
+ * it takes is seen from its first rows: a few thousand pixels of one program are more work than a whole screen of another.
  */
 #define RENDER_WORKERS 4
+#define RENDER_ALONE_NS 2000000u        /* for so long a picture is drawn by the thread that asks; what is left then is worth sharing where it is as much again */
 
 bool mg_agsl_render(mg_agsl *s, u32 *px, int w, int h, int stride, const float *m)
 {
     rows_job jobs[RENDER_WORKERS];
     mg_thread *threads[RENDER_WORKERS];
-    int n = 1, i, y;
+    int n = 1, i, y, from = 0;
     bool abort = false, quads;
     u64 t0;
     if (!s || !px || w <= 0 || h <= 0 || stride < w * 4 || !m) return false;
     t0 = mg_time_monotonic_ns();
     quads = has_deriv(s, 0);
     if (!prepare(s, 0)) abort = true;
-    if (!abort && (i64)w * h >= 65536 && h >= (quads ? 4 : 2) * RENDER_WORKERS) {
-        n = mg_cpu_count();
-        if (n > RENDER_WORKERS) n = RENDER_WORKERS;
-        for (i = 0; i < s->nchild; i++)
-            if (s->ch[i].kind == 2) n = 1;
-        if (n < 1) n = 1;
-    }
     memset(jobs, 0, sizeof(jobs));
     memset(threads, 0, sizeof(threads));
+    if (!abort && mg_cpu_count() > 1) {
+        const int step = quads ? 2 : 1;
+        for (i = 0; i < s->nchild && s->ch[i].kind != 2; i++) {}
+        if (i == s->nchild && h > step) {
+            rows_job *j = &jobs[0];
+            u64 left;
+            j->s = s;
+            j->px = px;
+            j->w = w;
+            j->h = h;
+            j->stride = stride;
+            j->step = step;
+            j->m = m;
+            j->quads = quads;
+            j->mem = s->mem;
+            j->until = t0 + RENDER_ALONE_NS;
+            render_rows(j);
+            abort = j->abort;
+            from = j->first < h ? j->first : h;
+            left = (mg_time_monotonic_ns() - t0) * (u64)(h - from) / (u64)(from ? from : 1);
+            if (!abort && left >= RENDER_ALONE_NS) {
+                n = mg_cpu_count();
+                if (n > RENDER_WORKERS) n = RENDER_WORKERS;
+                if (n > (h - from + step - 1) / step) n = (h - from + step - 1) / step;
+            }
+            memset(jobs, 0, sizeof(jobs));
+        }
+    }
     for (i = 0; i < n && !abort; i++) {
         jobs[i].s = s;
         jobs[i].px = px;
         jobs[i].w = w;
         jobs[i].h = h;
         jobs[i].stride = stride;
-        jobs[i].first = quads ? i * 2 : i;
+        jobs[i].first = from + (quads ? i * 2 : i);
         jobs[i].step = quads ? n * 2 : n;
         jobs[i].m = m;
         jobs[i].quads = quads;

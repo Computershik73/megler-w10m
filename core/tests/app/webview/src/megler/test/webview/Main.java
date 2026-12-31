@@ -610,6 +610,10 @@ public class Main extends Activity {
             if (e.getAction() == android.view.KeyEvent.ACTION_UP) besideOver();
             return true;
         }
+        if (rowIn != null && e.getKeyCode() == android.view.KeyEvent.KEYCODE_F10) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_UP) rowOver();
+            return true;
+        }
         // (The mouse's steps: F10 the wheel over the list, F9 the page taller than its WebView.)
         if (mouseWeb != null && (e.getKeyCode() == android.view.KeyEvent.KEYCODE_F10 || e.getKeyCode() == android.view.KeyEvent.KEYCODE_F9)) {
             if (e.getAction() == android.view.KeyEvent.ACTION_UP) {
@@ -1034,6 +1038,9 @@ public class Main extends Activity {
                 painted(page, () -> {
                     page.mute = true;
                     page.evaluateJavascript("document.body.style.background = '#20A040'", null);
+                    // (A page that looks whether it may read bar codes asks Google Play services through the library built into the WebView, which looks at the app's manifest for its version, and ended the app.)
+                    page.evaluateJavascript("'BarcodeDetector' in self ? (BarcodeDetector.getSupportedFormats().then(f => self.codes = 'answered ' + f.length, e => self.codes = 'refused ' + e), 'there') : 'none'",
+                            there -> main.postDelayed(() -> page.evaluateJavascript("'' + self.codes", codes -> Log.i(T, "barcode: " + there + ", " + codes)), 2000));
                     main.postDelayed(() -> {
                         bar.setTranslationX(30);
                         main.postDelayed(() -> {
@@ -1052,7 +1059,54 @@ public class Main extends Activity {
         ((android.view.ViewGroup) besideIn.getParent()).removeView(besideIn);
         ((WebView) besideIn.getChildAt(0)).destroy();
         besideIn = null;
-        renderer();
+        row();
+    }
+
+    /**
+     * A page as tall as two windows in a row of a list that moves its rows, as RecyclerView does (offsetTopAndBottom): blue above, green below. The row's own list draws the page and stays as it is
+     * while the row moves, and the page was not asked to draw what came into the window: blank (GitHub's README, issue #184). The row goes up by a window, and the green half is to be seen (row-at).
+     * F10 takes it away, and the same page comes in a column of a ScrollView, as an article with a heading above it, which scrolls to it (scrolled-at); F10 again, and the renderer's step follows.
+     */
+    private android.widget.FrameLayout rowIn;
+    private boolean rowScrolls;
+    private void row() {
+        final android.widget.ScrollView scroll = rowScrolls ? new android.widget.ScrollView(this) : null;
+        rowIn = scroll != null ? scroll : new android.widget.FrameLayout(this);
+        final android.widget.LinearLayout row = new android.widget.LinearLayout(this);
+        row.setOrientation(android.widget.LinearLayout.VERTICAL);
+        final WebView page = new WebView(this);
+        final int tall = web.getHeight();
+        row.addView(page, new android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 2 * tall));
+        rowIn.addView(row, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, 2 * tall));
+        ((android.view.ViewGroup) web.getParent()).addView(rowIn, new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, tall));
+        page.setWebViewClient(new WebViewClient() {
+            boolean once;
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (once) return;
+                once = true;
+                painted(page, () -> main.postDelayed(() -> {
+                    if (scroll != null) scroll.scrollTo(0, tall);
+                    else row.offsetTopAndBottom(-tall);
+                    main.postDelayed(() -> {
+                        int[] on = new int[2];
+                        rowIn.getLocationOnScreen(on);
+                        Log.i(T, (scroll != null ? "scrolled-at " : "row-at ") + (on[0] + 10) + "," + (on[1] + 40) + "," + (on[1] + rowIn.getHeight() - 20) + " top " + row.getTop() + " by " + rowIn.getScrollY());
+                    }, 1000);
+                }, 1000));
+            }
+        });
+        page.loadDataWithBaseURL("https://row.test/", "<html style='height:100%'><body style='margin:0;height:100%'><div style='height:50%;background:#2040A0'></div>"
+                + "<div style='height:50%;background:#20A040'></div></body></html>", "text/html", "utf-8", null);
+    }
+    private void rowOver() {
+        ((android.view.ViewGroup) rowIn.getParent()).removeView(rowIn);
+        ((WebView) ((android.view.ViewGroup) rowIn.getChildAt(0)).getChildAt(0)).destroy();
+        rowIn = null;
+        rowScrolls = !rowScrolls;
+        if (rowScrolls) row();
+        else renderer();
     }
 
     private WebView popupWeb;

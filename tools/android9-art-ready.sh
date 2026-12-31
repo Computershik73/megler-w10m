@@ -44,7 +44,7 @@ rm -rf "$ANDROID/ready"
 mkdir -p "$CACHE"
 ROOT_INPUTS=$( (cat "$ANDROID/lib-art/"*.so "$ANDROID/framework/arm/boot.id" "$HERE/core/src/artvm/mg_artvm.c" "$HERE/core/src/artvm/mg_aot.c" "$HERE/core/src/artvm/mg_aot.h"
                 sha256sum < "$HERE/tools/android9-art-ready.sh"; echo "$CPU ${MEGLER_READY_FLAGS:-}"
-                [ ! -d "$ANDROID/profiles" ] || cat "$ANDROID/profiles/"*.prof) | sha256sum | cut -c1-64)
+                [ ! -d "$ANDROID/profiles" ] || cat "$ANDROID/profiles/"*) | sha256sum | cut -c1-64)
 
 # The root once, for all (a run of its own shared folder each, its android/now a link to it: the core finds <shared>/aot from
 # the name an app's own package has the root by, <shared>/android/<name>).

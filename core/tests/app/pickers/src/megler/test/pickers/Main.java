@@ -85,7 +85,7 @@ public class Main extends Activity {
                                             "capture-output", "capture-inline", "video", "web-input", "orientation", "write-refused", "open-tree",
                                             "save-cancel", "save-linked", "save-apart", "share-text", "share-files", "share-chosen",
                                             "open-alone", "open-chosen", "open-shared", "open-gone",
-                                            "print", "wallpaper", "set-as", "event-file", "contact-file", "downloads" };
+                                            "print", "wallpaper", "ringtone", "set-as", "event-file", "contact-file", "downloads" };
 
     private void report(boolean good) {
         if (good) ok++;
@@ -235,6 +235,7 @@ public class Main extends Activity {
                 startActivityForResult(new Intent(Intent.ACTION_VIEW).setDataAndType(mine("gone.jpg"), "image/jpeg"), 31);
                 return;
             case "wallpaper": report(wallpaper()); next(); return;
+            case "ringtone": ringtone(); return;
             /* An event and a contact where the phone has no page for either: each goes on as a file of its kind (the test's shell reads it). */
             case "event-file":
                 startActivityForResult(new Intent(Intent.ACTION_INSERT, android.net.Uri.parse("content://com.android.calendar/events")).putExtra("title", "Tea, and more; \u0447\u0430\u0439")
@@ -459,6 +460,24 @@ public class Main extends Activity {
         final android.util.DisplayMetrics d = new android.util.DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(d);
         return ("truetrue " + d.widthPixels + "x" + d.heightPixels + " true true truetrue refused").equals(b.toString()) || fail(b.toString());
+    }
+    /* A sound made the phone's ringtone, as an app of ringtones does it: given to the phone's own page that keeps one (the test's shell keeps an MP3 and has no use for an Ogg), and its user told what came of it. The same one
+       again asks nobody. It is this app's default whatever comes of it. */
+    private void ringtone() throws Exception {
+        final File song = new File(getFilesDir(), "Song 1.mp3"), other = new File(getFilesDir(), "Other.ogg"), copies = new File(getFilesDir().getParentFile(), "megler-tones");
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(song)) { o.write("ID3".getBytes("UTF-8")); o.write(new byte[4097]); }
+        try (java.io.FileOutputStream o = new java.io.FileOutputStream(other)) { o.write("OggS".getBytes("UTF-8")); o.write(new byte[96]); }
+        final int ring = android.media.RingtoneManager.TYPE_RINGTONE, note = android.media.RingtoneManager.TYPE_NOTIFICATION;
+        android.media.RingtoneManager.setActualDefaultRingtoneUri(this, ring, Uri.fromFile(song));
+        getWindow().getDecorView().postDelayed(() -> {
+            android.media.RingtoneManager.setActualDefaultRingtoneUri(this, ring, Uri.fromFile(song));
+            android.media.RingtoneManager.setActualDefaultRingtoneUri(this, note, Uri.fromFile(other));
+        }, 1500);
+        getWindow().getDecorView().postDelayed(() -> {
+            final String got = android.media.RingtoneManager.getActualDefaultRingtoneUri(this, ring) + " " + android.media.RingtoneManager.getActualDefaultRingtoneUri(this, note) + " " + (copies.list() == null ? -1 : copies.list().length);
+            report((Uri.fromFile(song) + " " + Uri.fromFile(other) + " 0").equals(got) || fail(got));
+            next();
+        }, 3000);
     }
     /* "Set wallpaper" as it is on the screen, its second line tapped: the lock screen. */
     private void downloads() {

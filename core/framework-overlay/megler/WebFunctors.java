@@ -45,7 +45,14 @@ public final class WebFunctors {
      * (id | width << 32 | height << 48), the part at the surface's top left; 0 when it could not be drawn. A draw not
      * answered in four seconds is withdrawn -- whether the render thread had begun it or not -- and {@link #BUSY} is
      * answered, as it is at once from then until the render thread answers again; the UI thread goes on meanwhile, so that
-     * Chromium's frame future can be signaled on its loop.
+     * Chromium's frame future can be signaled on its loop. `solid`: the page hides what is behind it. One that lets it be seen
+     * (WebView.setBackgroundColor) is a picture among the views, never in a window of its own under them (wv_window).
      */
-    public static native long draw(int functor, int left, int top, int width, int height);
+    public static native long draw(int functor, int left, int top, int width, int height, boolean solid);
+
+    /**
+     * What Chromium made with the render thread's context for this functor let go of there, and waited for: an Android 9 functor's
+     * (WebViewDelegate.invokeDrawGlFunctor), whose WebView asks for it before it goes, and as its memory is trimmed.
+     */
+    public static native void process(int functor);
 }

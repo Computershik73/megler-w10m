@@ -6,7 +6,8 @@
 // string of the notification's). The default addresses are Settings.System's, as on Android. And its getRingtone gave null for every sound,
 // which ended an app that plays the default one itself, and it listed none for an app that has the user choose.
 //
-// A sound an app makes the default (setActualDefaultRingtoneUri, for which Android wants WRITE_SETTINGS) is that app's here: no app has the phone's.
+// A sound an app makes the default (setActualDefaultRingtoneUri, for which Android wants WRITE_SETTINGS) is that app's here: no app has the phone's. It is
+// offered to the phone's own page that keeps a sound among its tones, and the user told what became of it (megler.Tones).
 package android.media;
 
 import android.content.Context;
@@ -139,7 +140,9 @@ public class RingtoneManager {
     public static void setActualDefaultRingtoneUri(Context context, int type, Uri ringtoneUri) {
         String setting = settingOf(type);
         if (setting == null) return;
+        final boolean another = ringtoneUri != null && !ringtoneUri.equals(getActualDefaultRingtoneUri(context, type));
         Settings.System.putString(context == null ? null : context.getContentResolver(), setting, ringtoneUri == null ? "" : ringtoneUri.toString());
+        if (another) megler.Tones.given(context, ringtoneUri);
     }
     public static boolean isDefault(Uri ringtoneUri) { return getDefaultType(ringtoneUri) != -1; }
     public static int getDefaultType(Uri defaultRingtoneUri) {

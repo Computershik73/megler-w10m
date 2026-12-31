@@ -363,7 +363,7 @@ static void names_free(names *ns)
 
 static int cmp_str(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-static void prop_name(const void *name, void *user) { names_add((names *)user, (const char *)name); }
+static void prop_name(const void *info, void *user) { names_add((names *)user, mg_sysprop_info_name(info)); }
 
 static int c_getprop(sh *S, int argc, char **argv)
 {

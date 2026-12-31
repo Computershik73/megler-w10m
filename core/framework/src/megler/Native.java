@@ -58,6 +58,8 @@ public final class Native {
     public static native int[] insets();
     /** What the phone's own system is called where the user reads of it (megler.Words.here): "Windows", "BlackBerry". */
     public static native String systemName();
+    /** The phone's modem firmware (Build.getRadioVersion, gsm.version.baseband), or "unknown". */
+    public static native String radioVersion();
     public static native boolean nightMode();                // the phone is in dark mode                     // left, top, right, bottom of the screen the app must keep clear
     /** Whether the screen is to stay on while the app runs (megler.h, megler_display_host.keep_awake; megler.PhoneSettings). */
     public static native void keepScreenAwake(boolean awake);
@@ -70,6 +72,8 @@ public final class Native {
     public static native boolean openFile(String path);
     /** A picture of the app's files to the start screen (1), the lock screen (2) or both (megler.Wallpaper): which were set; of null, which may be. */
     public static native int wallpaper(String path, int which);
+    /** A sound of the app's files for the phone's own page that keeps one among its tones (megler.Tones): what came of it (megler.h, MEGLER_TONE_*), once the user is back; of null, at once, whether there is such a page. */
+    public static native int saveTone(String path, String name);
     public static native void exit();
     /** The class scope of the service (Google Play services hosted here) whose thread threw it, else 0 (core: mg_java.c). */
     public static native int thrownInService(Throwable t);

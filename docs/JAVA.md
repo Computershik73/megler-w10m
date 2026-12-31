@@ -997,8 +997,27 @@ Java's calls arrive there.
   app's own `Android/data/<package>` under it. This list is what a file
   manager's first screen is made of (Apktool M's drawer, in "Real apps").
 
-**A shared writable file mapping is written back.** `mmap` with
-`MAP_SHARED` and `PROT_WRITE` gives the app the layer's own copy of the
+**A shared mapping of a file is the file.** Any number of mappings of one
+file (`MAP_SHARED`, the descriptor opened for reading and writing) are one
+memory on Linux, and the file's own pages. So they are here since the version
+after 0.1.0.1046 (`shared_view_wanted`, `mg_fd_file_map_shared`): what one is
+written with is in the others and in the file at once. Before, each was a copy
+that was written back now and then (below), and only the Java runtime's own and
+those of Realm's lock files were views: two of one file wrote over each other's
+changes as they were written back, a page at a time. OneNote maps the file of
+its cache twice by one descriptor, to be read and to be written (issue #48's
+log; whether its assertion there, 4sz51, comes of that is not known), and
+AndroidX' DataStore counts its versions in a file that each of an app's
+processes maps. Windows cuts no file that a view shows
+(`ERROR_USER_MAPPED_FILE`): `ftruncate` and `O_TRUNC` take the app's views of
+it away for the moment and put each back where it was (`mg_mem_views_cut`), a
+thread that touches one meanwhile waiting at its fault. The test is
+`mmap_one_file`. The flag `mmap-shared-copies` gives copies as before; a mapping
+that goes past its file's last page is one still, and on QNX, where a view does
+not show what is written to the file later, all but those two kinds are.
+
+**A copy is written back.** `mmap` with
+`MAP_SHARED` and `PROT_WRITE` gave the app the layer's own copy of the
 file's pages, and nothing wrote them back: MMKV and MX Player's mx-kv keep
 their stores in such a mapping, and every setting they wrote was lost at the
 next start. Now the pages the app still has are written to the file at
@@ -1401,6 +1420,35 @@ leaves "en-US". And in the data app, the `locale` step: `Locale`,
 `LocaleList`, the configuration and `TelephonyManager` must agree. The
 harness starts the first run in "en-US" and the second in "ru-RU", and reads
 the tag and the country off the app's line.
+
+**Which of an app's resources that language gets** is Android 14's choice
+(`android.content.res.ResTable.Config`, its `ResTable_config`, with the tables
+of `tools/make-locale-tables.py`). The script must be the same, the region
+need not: Portugal's phone has an app's Brazilian Portuguese where there is no
+other, Mexico's its Latin American Spanish before Spain's. The form of a
+number's word is ICU's rule for that language (`getQuantityString`: "5 минут").
+Of several languages -- a user's list, set in Android's Settings -- the first
+the app has is taken, and is then what `Locale.getDefault()` says
+(`ResourcesImpl.languages`, `megler.Look.shownIn`). The data app's steps
+`choice-of-languages` (forty phones, each answer Android's own),
+`choice-by-number`, `choice-of-several`, `choice-by-density` and
+`choice-when-turned` hold it.
+
+**Phone numbers** are formatted, checked and found in texts by Android's own
+copy of Google's libphonenumber (`com.android.i18n.phonenumbers`, as in Android
+14), behind `PhoneNumberUtils`, `PhoneNumberFormattingTextWatcher` and
+`Linkify`. On Android what it knows of each country is some five hundred small
+files on the class path; here `tools/make-phone-data.py` packs them into a class
+(`metadata/init/PhoneData`), 114 KB for 323, of which a country's part alone is
+unpacked when it is asked for. The data app's steps are `phone-number`,
+`phone-number-abroad` and `links-made`.
+
+**An app's own language** (Android 13: `LocaleManager.setApplicationLocales`,
+to which AppCompat's in-app choice of a language goes on such an Android) comes
+before the phone's (`megler.Look`): kept with the app's data, in
+`.megler-component-states`, there from its next start's first moment, and met
+while it runs as a change of Android's Settings' is, the activities made again.
+The screen app's two runs hold it.
 
 **Dates in the locale's words.** `android.text.format.DateFormat` and
 `DateUtils` are Android's (10 and later), on the ICU of Android 9's
@@ -3301,7 +3349,11 @@ no native code or has it for 32-bit ARM.
   the app's Back and `KEYCODE_FORWARD`. So a drag in a Compose list or a page is
   what Android makes of a mouse there (Compose scrolls by the wheel, Chromium
   selects text); the flag `mouse-as-touch` makes the primary button a finger
-  again, as it was until 0.1.0.884. Hovering and the wheel go to the window under the
+  again, as it was until 0.1.0.884. Xbox enables this automatically for the
+  Google Play Store (`com.android.vending`) so that dragging with the mouse
+  or controller pointer sends a touch gesture. Other apps and platforms
+  still require the flag. The wheel continues to send `ACTION_SCROLL`.
+  Hovering and the wheel go to the window under the
   pointer that takes touches (a toast's does not), then to `dispatchHoverEvent`,
   a group's to the children under the pointer, the top one first; a view that
   can be clicked is hovered (`state_hovered`). `ScrollView`,
@@ -5312,7 +5364,7 @@ on a PC (`mg_shell_tests`), and the data app is refused its contacts so. What
 Megler says is the app's to hear: what an app does without asking (opening the
 camera Windows lets it have) is as it was. Below, read only, every other
 permission the manifest asks for, as Android names them ("Have full network
-access", "Display over other apps (special app access)"), granted with the
+access", "Install unknown apps (special app access)"), granted with the
 install. Clearing an app's data (Clear Data on its page in Megler, or Clear
 storage on Android's app info screen in the app) forgets Megler's answers too,
 as Android's Clear storage resets an app's permissions: the shell does it as
@@ -5321,6 +5373,48 @@ the clear is asked and as the app next starts with one waiting
 `megler_ask_clear_cache`, the app's cache, code_cache and
 Android/data/<package>/cache emptied as it next starts) keeps them. Windows'
 own answers stay; they are changed in its privacy settings.
+
+**Special app access** (`megler.SpecialAccess`): what an app has only once its
+user has allowed it on a page of Android's Settings that the app opens itself.
+Two of those said no for ever, and nothing opened: *Display over other apps*
+(`SYSTEM_ALERT_WINDOW`: a floating button, a chat's bubble, a menu over a game;
+`Settings.canDrawOverlays`, `ACTION_MANAGE_OVERLAY_PERMISSION`) and *Modify
+system settings* (`WRITE_SETTINGS`; `Settings.System.canWrite`,
+`ACTION_MANAGE_WRITE_SETTINGS`). An app that insists could not be used: a
+changed Subway Surfers, whose menu asks for the first, ends the game five
+seconds after the no (report #413). The page is `SystemScreens.AppAccess`, a
+switch; the answer is kept in the apps folder's `defaults.ini`
+(`overlays.<package>`, `write_settings.<package>`, `yes` or `no`), and Megler's
+App Permissions show and change it too. An app for Android 5.1 and older has
+both with its install. An app may ask `AppOpsManager` for them as well
+(`android:system_alert_window`, 24; `android:write_settings`, 23):
+`MODE_DEFAULT` while nothing is said, `MODE_ALLOWED`, `MODE_ERRORED`, and
+`startWatchingMode` hears of a change. The page's result is `RESULT_CANCELED`,
+as Android's. The other special accesses (all files, exact alarms, installing
+apps, no battery optimization) are never refused here.
+
+What they come to: a window over other apps is seen over the app's own pages,
+whenever each came, and while the app is seen, for Windows lets no app draw over
+another. The windows of an app lie in Android's layers by their types
+(`ViewRoot.layer`): pages, dialogs and what hangs on them, then `TYPE_PHONE`,
+toasts, alerts, `TYPE_APPLICATION_OVERLAY`; a page or a dialog opened later
+covered them all before. Keys, Back among them, go to the highest window that
+takes any (`ViewRoot.keyWindow`). Adding such a window without the permission is
+let be, where Android throws. And an app its user lets modify system settings
+writes what the apps of Megler share of `Settings.System` -- the brightness, the
+rotation, the screen's timeout --, for all of them, and nothing of Windows' own;
+one that has the permission with its install changes none of it, as before. The
+test app `stack` goes both ways (`may-modify-settings`, `over-everything`).
+
+A ringtone is what such an app sets most (`RingtoneManager.
+setActualDefaultRingtoneUri`), and no app may on Windows. The sound is the
+default in that app, and `megler.Tones` offers it to the phone's own page that
+keeps one among its tones (`megler_system_host.save_tone`; Windows 10 Mobile's
+tone picker, `ms-tonepicker:` with "SaveRingtone"), as it is where it is an MP3
+or WMA of a megabyte and forty seconds at the most, else as a WMA of its first
+forty seconds. The user is told where to choose it then, or that the phone's own
+stays as it is: on a PC, which has no such page, always. The test app `pickers`
+has a step for it (`ringtone`).
 
 **Google Play services' own use of the location.** Their features in the app's
 process (location accuracy, personal safety, semantic location: PersonalSafety
@@ -6801,13 +6895,79 @@ by its crash reporter, had libc++ abort in one ("terminating": a thread still
 joinable) and ended with status 134 (issue #141). The test
 app `phoenix` does what ProcessPhoenix 1.x does, three runs over one data
 folder (`mg_java_tests.c`, `run_phoenix`; the core stays past the app's exit
-there, `mg_guest_exit_stays`). Not done: ProcessPhoenix 2 and later, whose
+there, `mg_guest_exit_stays`). An app that ends its process with a page of its
+own on top of others, on the screen, is started again for those others: Android
+takes only the one on top away, whose state it has not, and starts the process
+anew for the one below. Kuaishou does so once it has fetched its resources
+(above). Each has the state it saved as it stopped (`megler.KeptTask`, below; a
+shell that keeps no tasks starts them as they were first started); an
+app that ends for an exception, or out of sight, is not started again (the
+app `phoenix`, runs `covers` and `covered`; `kept`, runs `kills` and `killed`). Not done: ProcessPhoenix 2 and later, whose
 `:phoenix` calls `Process.killProcess` of the main process's pid before it
 starts the intents. Each process has a pid of its own since issue #93
 (`megler.Processes.make`), but the app's own process, 4242, is ended by
 `Runtime.halt` here, which ends the process of the code that asks, `:phoenix`
 itself, so its intents are never started; that needs the own scope's end
 without the caller's.
+
+**An app that the system ended out of the user's sight comes back on the page
+it was on**, since the version after 0.1.0.1046. Windows ends an app it has
+suspended when it wants the memory, as Android ends a background process; there
+the activities live on in the system's activity manager, each with the state it
+saved as it stopped, and the user finds the app as they left it. Here it began
+at its first page (28 of 330 starts in the logs users sent). Now, as the window
+is hidden, the stack is written into the app's own data (`megler.KeptTask`,
+`.megler-task`): the component, the intent, the state and the results still to
+come of each activity whose state is had. In front again, the file goes. The shell
+says at a start whether Windows had ended the app while it was suspended
+(`megler_run_config.ended_unseen`: `ApplicationExecutionState.Terminated`), and then
+it is taken up: an app the user closed, or that the phone was restarted under,
+begins at its first page, as on Android. One that ended its process itself while
+it was hidden comes back too, Android's system making no difference, and one an
+exception ended there comes back without the page on top, which Android finishes
+as the app crashes; both only until the phone is restarted, as Windows says the
+same of all three (`KeptTask.ended`). A fault of native code leaves no such mark:
+the app begins at its first page. The
+activity on top is made from its state (`onCreate`, `onStart`,
+`onRestoreInstanceState`, `onPostCreate`, the results it waits for, `onResume`),
+and one below it when it comes to the front, no sooner: until then a
+`KeptTask.Page` stands for it in the stack, an `Activity` that is no page of the
+app's. One under a page that does not hide it is made too, and paused. An activity
+another app asks for comes over them all. Pages of other packages that were over
+the app's do not come back, and who waits for one hears `RESULT_CANCELED`. A page
+that fails as it is made from its state ends the app before the user has seen it:
+it is started again then, from its first page. Not kept: what a state holds of the
+process alone, a Binder or a PendingIntent. Shells other than Windows' say nothing
+of how an app had ended, and nothing is kept for them. The flag `no-kept-task` leaves it all out for one app. The test is the app `kept`,
+fourteen runs over one data folder (`mg_java_tests.c`, `run_kept`).
+
+For it an activity saves its state each time it stops, as Android's
+`callActivityOnStop` has it: after `onStop` in an app made for Android 9 or
+later, before it in an older one. It was asked for its state only as it was made
+again in its place until then, and an app that puts its user's text away there was
+never told to.
+
+And what Android takes off a task goes here too: an activity that keeps no
+history (`android:noHistory`, `FLAG_ACTIVITY_NO_HISTORY`) once another covers it,
+a splash screen as a rule, to which Back went back; and all of a task that
+`FLAG_ACTIVITY_NEW_TASK` with `FLAG_ACTIVITY_CLEAR_TASK` begins again, as an app's
+main page is started once its user has signed in, where Back went back to the
+sign-in.
+
+**The ways through an app's pages** are Android 14's (`megler.AppRunner`; the test
+app `stack` goes them and compares). A result waits with the activity that asked
+(`Activity.meglerAwaited`) and is given once that one is in front, after onRestart
+and onStart, before a new intent and onResume: of one that finished under another
+page too, and as `RESULT_CANCELED` of one that was cleared from above it or that
+its asker finished (`finishActivity`). It had been given only where the asker was
+right below, so an app's sign-in that answered, opened the next page and finished
+was never heard of again. Up (`navigateUpTo`, which an action bar's arrow and
+AppCompat's toolbar call) goes to the page the manifest names, those between
+finishing; of launch mode standard that page is made anew, as on Android. Of
+several activities started at once (`Context.startActivities`: a notification with
+the pages that lead to its own, `TaskStackBuilder`) the last alone is made, and
+each of the others when its user comes back to it, a `KeptTask.Page` standing for it
+until then.
 
 Why Viber restarts. Its databases (`viber_messages`, `viber_data`,
 `viber_prefs`, `viber_app_prefs`) are opened through its own SQLite
@@ -6966,7 +7126,9 @@ process is a scope inside the app's (`megler.Processes`), and the pieces were:
    0.1.0.817 on ARM64). A 32-bit Megler kept all but Chrome in a single
    process up to 0.1.0.1029, for its 2 GB of addresses, and there Edge 159
    ended at the same check (a Lumia 950 XL, 0.1.0.989). The flag
-   `chromium-single-process` keeps such an app in one process.
+   `chromium-single-process` keeps such an app in one process, and Chrome
+   itself too since the version after 0.1.0.1046. (None of these processes
+   is one of Windows': see 3.)
 
 On the phone (0.1.0.759, the Elite x3): Chrome binds its renderer as
 `SandboxedProcessService0` instance "0", which is made in
@@ -8301,6 +8463,27 @@ never drawn, the next answered -1 at once, and the functor drawn again once
 the render thread is back (`mg_tests --gl-only <scratch dir> <android root |
 ->` runs those tests alone).
 
+An app that is told of an Android before 10 has Chromium's older way: where
+`Build.VERSION.SDK_INT` is below 29 the WebView never asks for the draw
+functor's table and makes a `DrawGLFunctor`, Android 9's, drawn through
+`WebViewDelegate.callDrawGlFunction`. So it is in every Flutter app where ANGLE
+draws at Direct3D 9_x (a Lumia 930, a 650: `mg_java_compat.c` tells those API
+28), and with the flag `sdk-28`. Chromium gives one function for it, called with
+the WebView's own word and what is wanted: the frame taken over, drawn, what it
+made with the context let go of. The driver makes a functor of its usual kind
+for each, whose callbacks call that function (`GL_create`), so the page is drawn,
+kept and shown as any other. Two things differ. What Chromium made with the
+context goes when the WebView asks for it (`invokeDrawGlFunctor`), and the UI
+thread waits for that, as Android 9's does, since the WebView deletes what the
+functor calls right after. And the picture lets the functor go at once, told by
+the thread's looper: a list here holds the picture, never the functor. Up to
+0.1.0.1046 there was no such functor, every frame threw "requestDrawGL on
+already destroyed DrawGLFunctor", and the page was black: an advertisement's in
+a reader, with no way on but to start the app again (report 411, a Lumia 930).
+`mg_gl_tests.c` (`test_android9_functor`) checks the calls and their order; the
+test app `webview` with the flags `sdk-28` and `egl-level-9_3` and the PC's own
+ANGLE (`MG_JAVA_ANGLE`) shows Chromium's pages drawn so.
+
 **Drawing in software.** A canvas that is not hardware-accelerated -- a
 `Bitmap`'s, the window's with `no-view-lists`, or any canvas where the draw
 functor is not there -- has the WebView draw in software, as it does on Android
@@ -8592,12 +8775,44 @@ class to it (its log: `packageId=2`). Its assets are found through the app's
 `AssetManager` too: Chromium maps `icudtl.dat`, its `.pak` files and V8's
 snapshot out of the APK with `openNonAssetFd`.
 
+**APKs an app adds, and AssetManagers it makes.** Plugins, skins and mended
+resources come into an app that is there by two hidden ways: the
+`AssetManager` constructor with `addAssetPath`, over which the app makes a
+`Resources`, and `addAssetPath` on the app's own. Each `AssetManager` an app
+makes has the platform's resources and the APKs added to it, in their order,
+and nothing of the app's (`AssetManager.mOwn`, `mAdded`): a skin's package has
+the app's id, 0x7f, and a name of its own, and its numbers mean the skin's
+colours. An APK added to the app's own, or to another package's, is looked up
+by the package id its table has, after what there was for that id
+(`ResTable.meglerJoined`, a table of tables): of what each has for a resource
+the one that suits the device best is taken, the first of two alike, as
+Android's `AssetManager2` does over the packages of one id. A shared library's
+(id 0) is given an id as above. A file asked for by its name alone is looked
+for in the last APK added first; one a value names, in the APK of that value
+(`TypedValue.assetCookie`, `Resources.apkOf`). Native code given such an
+`AssetManager` reads the same APKs (`meglerNativeApks`). What is made of an
+`AssetManager` looks its resources up anew when an APK is added to it, and when
+an app puts another in its place (`ResourcesImpl.mAssets`, then
+`updateConfiguration`: Tinker's way). `ResourcesManager.mResourceImpls` has
+every implementation by its `ResourcesKey`, and `getApkAssets` says what an
+`AssetManager` has.
+
+Up to 0.1.0.1046 there was one list of APKs for the process, and every APK
+added was a shared library under an id of ours: what was asked for by the number
+it has in its own table was looked for in the app's. Kuaishou has 0.3 MB of its
+table in its APK and fetches the other 7 MB as an APK, which it adds so; it had
+no `mResourceImpls` to go through, showed its page for missing resources at every
+start and ended its process (report 191). Its plugins have ids of their own
+(0x52, 0x55, 0x3b...). The data app's step `added-apks` makes small APKs with a
+table each -- a skin, a plugin, the rest of the app's own package -- and asks all
+of the above of them; the app `natives` has `asset-of-its-own` for native code.
+
 **An APK's compiled XML.** `AssetManager.openXmlResourceParser(cookie, name)`
 reads a compiled XML file of the cookie's APK (1 the platform's framework-res,
 2 the app's, 3 on a library's, as Android numbers them; 0 the first that has
 it) into an `XmlBlock` parser; it answered null.
 Google Play services 26 makes an `AssetManager` of its own for each of its
-modules' APKs, adds the APK (`addAssetPath`, which here adds it as a library)
+modules' APKs, adds the APK (`addAssetPath`)
 and reads the module's `AndroidManifest.xml` so; its Application ended in a
 NullPointerException before anything ran. The data app's step
 `asset-manager-manifest` does the same with its own APK. A value says the

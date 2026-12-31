@@ -68,6 +68,7 @@ public class Main extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (System.getenv("MG_TEST_GMS_AFTER") != null) { useAfter(); return; }
         /* (One of the three: their Application is attached once, and each is about a provider asked before it is.) */
         if (System.getenv("MG_TEST_GMS_MAIN_STANDS") != null) askWhileMainStands();
         else if (System.getenv("MG_TEST_GMS_MAIN_BUSY") != null) askWhileMainBusy();
@@ -96,6 +97,49 @@ public class Main extends Activity {
             + getApplicationContext().getSystemService("credential"));
         askUnderLock();
         nativeAssets();
+    }
+
+    /*
+     * Nothing of theirs asked for until the app has been on the screen for a second, and then a service bound, as an app does that uses them for what its user taps. Their Application takes two seconds to attach (App): the main
+     * thread is to go on meanwhile, which a tick every 20 ms tells -- it made their Application itself, and stood for it --, and to be told of the binding after. (Run with MG_TEST_GMS_AFTER set, and nothing else of this app's.)
+     */
+    private void useAfter() {
+        final TextView text = new TextView(this);
+        text.setText("Nothing of Google Play services' yet");
+        setContentView(text);
+        final android.os.Handler main = new android.os.Handler();
+        final long[] last = new long[1];
+        final long[] longest = new long[1];
+        final Runnable tick = new Runnable() {
+            @Override
+            public void run() {
+                final long now = android.os.SystemClock.uptimeMillis();
+                longest[0] = Math.max(longest[0], now - last[0]);
+                last[0] = now;
+                main.postDelayed(this, 20);
+            }
+        };
+        main.postDelayed(() -> {
+            last[0] = android.os.SystemClock.uptimeMillis();
+            final long asked = last[0];
+            main.post(tick);
+            final boolean bound = getApplicationContext().bindService(
+                new Intent("com.google.android.location.internal.GoogleLocationManagerService.START").setPackage("com.google.android.gms"),
+                new ServiceConnection() {
+                    @Override
+                    public void onServiceConnected(ComponentName name, IBinder binder) {
+                        final long now = android.os.SystemClock.uptimeMillis();
+                        main.removeCallbacks(tick);
+                        Log.i("GmsHostTest", "a service bound after the first frame: " + bound(binder) + " after " + (now - asked) + " ms, the main thread stood " + Math.max(longest[0], now - last[0]) + " ms at the most");
+                    }
+
+                    private String bound(IBinder binder) { return (binder != null) + (Looper.myLooper() == Looper.getMainLooper() ? " on the main thread" : " on another"); }
+
+                    @Override
+                    public void onServiceDisconnected(ComponentName name) {}
+                }, Context.BIND_AUTO_CREATE);
+            Log.i("GmsHostTest", "asked for after the first frame: " + bound);
+        }, 1500);
     }
 
     /*
@@ -169,6 +213,7 @@ public class Main extends Activity {
                                                                    new String[] { "main_busy" }, null);
             synchronized (answeredAt) { answeredAt[0] = c != null ? android.os.SystemClock.uptimeMillis() - began : -1; }
             if (c != null) c.close();
+            bindAndWait();
         }, "gms-host-main-busy").start();
         try { asking.await(); } catch (InterruptedException e) { }
         long spins = 0;
@@ -177,6 +222,45 @@ public class Main extends Activity {
         synchronized (answeredAt) { answered = answeredAt[0]; }
         Log.i("GmsHostTest", "the main thread was busy for " + busy + " ms (" + (spins > 0) + "), their provider answered "
               + (answered > 0 ? "after " + answered + " ms" : answered < 0 ? "null" : "not yet"));
+        new android.os.Handler().post(this::waitForTheBinder);
+    }
+
+    /*
+     * And what Google Maps does next: that thread binds a service of theirs by its name, as GoogleAuthUtil does for their GetToken, and waits for the answer, which comes on the main thread; and there, before the app's first
+     * frame, a check waits for that very thread. The answer was held back until the first frame, which never came: the main thread waited for good. It is to be given on another thread. (And a connection that will be told on
+     * the main thread alone, as the measurement library's, is told there, once that goes on.)
+     */
+    private final java.util.concurrent.FutureTask<IBinder> mBinder = new java.util.concurrent.FutureTask<>(() -> {
+        final java.util.concurrent.LinkedBlockingQueue<IBinder> told = new java.util.concurrent.LinkedBlockingQueue<>();
+        final Intent byName = new Intent().setClassName("com.google.android.gms", "megler.test.gmsown.LocationApi");
+        getApplicationContext().bindService(byName, new ServiceConnection() {
+            @Override
+            public void onServiceConnected(ComponentName name, IBinder binder) {
+                if (Looper.myLooper() != Looper.getMainLooper()) throw new IllegalStateException("not on the main thread");
+                Log.i("GmsHostTest", "the connection for the main thread alone was told there: " + (binder != null));
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {}
+        }, Context.BIND_AUTO_CREATE);
+        getApplicationContext().bindService(byName, new ServiceConnection() {
+            @Override
+            public void onServiceConnected(ComponentName name, IBinder binder) {
+                Log.i("GmsHostTest", "a binding asked for on a thread that waits was told on " + Thread.currentThread().getName());
+                told.add(binder);
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {}
+        }, Context.BIND_AUTO_CREATE);
+        return told.take();
+    });
+    private void bindAndWait() { mBinder.run(); }
+    private void waitForTheBinder() {
+        final long began = android.os.SystemClock.uptimeMillis();
+        IBinder binder = null;
+        try { binder = mBinder.get(20, java.util.concurrent.TimeUnit.SECONDS); } catch (Exception e) { Log.i("GmsHostTest", "the binder: " + e); }
+        Log.i("GmsHostTest", "the main thread waited " + (android.os.SystemClock.uptimeMillis() - began) + " ms for the thread that waits for a binding of theirs: " + (binder != null));
     }
 
     /* A cold GET_PERMISSIONS query of the hosted package: its own manifest, not the client's, including tags after application. */
@@ -259,6 +343,9 @@ public class Main extends Activity {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private static <T extends Throwable> void unsaid(Throwable t) throws T { throw (T) t; }
+
     /*
      * Android's Geocoder, on a thread of the app's own: there is a provider (their stand-in's); a place at a point, one of a
      * name, the error of a name it has no place for (an IOException), and Android 13's listener forms, answered on a thread
@@ -298,6 +385,26 @@ public class Main extends Activity {
                     Log.i("GmsHostTest", "geocoder listener of an error: " + error);
                 }
             });
+            // Listeners that throw, as Opera Mini's onError does, the IOException without a word of it (Kotlin): each is told once, and the app goes on.
+            final java.util.concurrent.atomic.AtomicInteger errors = new java.util.concurrent.atomic.AtomicInteger(), found = new java.util.concurrent.atomic.AtomicInteger();
+            Geocoder.GeocodeListener throwing = new Geocoder.GeocodeListener() {
+                @Override
+                public void onGeocode(List<Address> addresses) {
+                    found.incrementAndGet();
+                    throw new IllegalStateException("the listener's own");
+                }
+
+                @Override
+                public void onError(String error) {
+                    errors.incrementAndGet();
+                    Main.<RuntimeException>unsaid(new IOException(error));
+                }
+            };
+            g.getFromLocation(-33.8568, 151.2153, 1, throwing);
+            g.getFromLocation(55.7539, 37.6208, 1, throwing);
+            for (int i = 0; i < 100 && (errors.get() == 0 || found.get() == 0); i++) Thread.sleep(100);
+            Thread.sleep(500);
+            Log.i("GmsHostTest", "geocoder listener that throws: told of an error " + errors + " time(s), of addresses " + found + " time(s)");
         } catch (Throwable t) {
             Log.i("GmsHostTest", "geocoder FAILED " + t);
         }

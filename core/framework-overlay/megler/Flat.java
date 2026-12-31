@@ -248,6 +248,27 @@ public final class Flat {
         } finally { ended(outer); }
     }
 
+    // ---- an activity's saved state and its intent, for the app run again (megler.KeptTask)
+
+    /** The state as bytes; what of it cannot go (a Binder) is left out, and said once for its class. Never null. */
+    static byte[] state(Bundle b) { return kept(new Intent().putExtra("state", b)); }
+    /** The same of an activity's intent. */
+    static byte[] kept(Intent i) {
+        final Boolean was = QUIET.get();
+        QUIET.set(Boolean.TRUE);
+        try { return intent(i); }
+        finally { if (was == null) QUIET.remove(); else QUIET.set(was); }
+    }
+    /** The state those bytes are, its objects made by `l`'s classes; null for bytes that are none. */
+    static Bundle state(byte[] bytes, ClassLoader l) {
+        final String was = FROM.get();
+        FROM.set("a page's saved state");
+        try {
+            final Intent i = intent(bytes, l);
+            return i == null ? null : i.getBundleExtra("state");
+        } finally { if (was == null) FROM.remove(); else FROM.set(was); }
+    }
+
     // ---- a parcel's table of objects, for the bytes Parcel.marshall gives
 
     private static final int TABLE = 0x4D675442;

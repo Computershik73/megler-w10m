@@ -79,7 +79,7 @@ void mg_phone_stripped_reversed(const char *in, char *out, const int len, int *o
 bool mg_sqlite_read_wal(void *handle);
 /*
  * What the databases have cost so far: pieces read and written, and how often what was written had to be on the disk before the app went
- * on, which is what a write costs (9 ms on the HP Elite x3), with the time those took. For the log (run/mg_cpu.c).
+ * on, which is what a write costs (9 ms on the HP Elite x3), with the time those took, and the time the reads took. For the log (run/mg_cpu.c).
  */
 enum {
     MG_SQLITE_OWN,         /* the app's own databases and their journals */
@@ -88,12 +88,19 @@ enum {
     MG_SQLITE_KINDS
 };
 typedef struct mg_sqlite_cost {
-    u32 reads, writes, syncs;
-    u64 sync_us;
+    u32 reads, writes, syncs, ahead;   /* ahead: pages that came with another (mg_sqlite.c, "Read ahead") */
+    u64 sync_us, read_us;
 } mg_sqlite_cost;
 void mg_sqlite_costs(mg_sqlite_cost out[MG_SQLITE_KINDS]);
+/* For the tests: databases read in pieces larger than a page (1) or not (0), whatever the host; -1: as the host has it. */
+void mg_sqlite_ahead_want(int want);
 /* Whether the database at this path of the host's may have a write-ahead log. */
 bool mg_sqlite_wal_place(const char *host);
+/*
+ * Whether a rollback journal is cut to nothing at the end of a transaction and stays, as Android has it (journal_mode TRUNCATE), open for the next one where no other
+ * process can have the database open: SQLiteGlobal's default asks (mg_sqlite.c, "Journals that stay"). False: it is removed each time (DELETE), as SQLite has it itself.
+ */
+bool mg_sqlite_journals_stay(void);
 
 #ifdef __cplusplus
 }

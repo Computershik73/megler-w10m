@@ -3,6 +3,10 @@
 //   browser=<package>/<activity>         the browser web links open in; none, or "windows": Windows' own
 //   links.<package>=all | off            which web links that app opens ("Open supported links"): every one its filters
 //                                        name, or none; none said: those its sites verify it for
+//   overlays.<package>=, write_settings.<package>=yes | no
+//                                        whether that app may display over other apps, and modify system settings
+//                                        (megler.SpecialAccess), as its user has it on the page the app opens for that or in
+//                                        its App Permissions; none said: no, but for an app for Android 5.1 and older
 //   always.<kind>=<package>/<activity>   the answer "Always" of "Open with" for that kind of intent, or "windows"
 // -- which the apps write too (an "Always", Android's screens of default apps): read again each time it is shown, and each
 // change written over what the file has then. Megler's Settings show the browser and the "Always" answers, an app's own

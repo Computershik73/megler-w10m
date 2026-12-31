@@ -512,11 +512,19 @@ public final class Speech {
         };
     }
 
-    /** Context.bindService of the engine (megler.Services.bind): made if it is not yet, bound, the connection told on the main thread. */
+    /**
+     * Context.bindService of the engine (megler.Services.bind): made if it is not yet, bound, the connection told on the main thread.
+     * The engine asks for the shell's voices as it is made. On Android it is a process of its own, and the app's main thread does not
+     * wait for it: eSpeak NG's hundred, each read from a file of its own, held up Instagram Lite's for two seconds (a BlackBerry
+     * Passport, 2026-12-28). So they are asked for on another thread before.
+     */
     static boolean bind(Context from, final Intent i, final ServiceConnection conn) {
         if (!ours(i)) return false;
         if (i.getComponent() != null && !SERVICE.equals(i.getComponent().getClassName())) return false;
-        new Handler(Looper.getMainLooper()).post(() -> {
+        synchronized (sConnections) { sConnections.add(conn); }
+        final Handler main = new Handler(Looper.getMainLooper());
+        final Runnable connect = () -> {
+            synchronized (sConnections) { if (!sConnections.contains(conn)) return; }       // (unbound meanwhile)
             try {
                 if (sEngine == null) {
                     Engine e = new Engine();
@@ -525,13 +533,17 @@ public final class Speech {
                     sEngine = e;
                 }
                 IBinder b = sEngine.onBind(i);
-                synchronized (sConnections) { sConnections.add(conn); }
                 if (b != null) conn.onServiceConnected(component(), b);
                 else conn.onNullBinding(component());
             } catch (Throwable t) {
                 Log.e(TAG, "speech: binding the engine failed", t);
             }
-        });
+        };
+        if (sVoices != null) main.post(connect);
+        else new Thread(() -> {
+            try { voices(); } catch (Throwable t) { Log.e(TAG, "speech: asking for the voices failed", t); }
+            main.post(connect);
+        }, "Megler speech voices").start();
         return true;
     }
 

@@ -345,7 +345,8 @@ and is licensed here under the GPL-3.0, as [core/framework/NOTICE](core/framewor
   large, with apps drawn at their own pixels ([#162](https://github.com/Computershik73/megler-w10m/pull/162),
   [#163](https://github.com/Computershik73/megler-w10m/pull/163)).
 - **vietsman** (Alex Nguyen): a gamepad's button in a web page, which ended the app, the torch for apps that ask Camera2 for it, an
-  app's private files from a ZIP and more, all found on a BlackBerry Classic ([megler-bb10](https://github.com/Computershik73/megler-bb10)).
+  app's private files from a ZIP, why Aurora Store fetched apps that a 32-bit phone cannot run, and more, all found on a BlackBerry
+  Classic ([megler-bb10](https://github.com/Computershik73/megler-bb10)).
 - **Starkka15** ([Anuwp](https://github.com/Starkka15/anuwp)): Android 9's own runtime, ART, under Megler in place of
   its own VM -- built from AOSP for 32-bit ARM, Megler's framework natives bridged to it, its JIT, apps and the
   framework compiled ahead of time ([docs/ART-PLAN.md](docs/ART-PLAN.md)).
@@ -364,4 +365,5 @@ decoder, with which the core decodes the AAC that Windows' decoder does not
 record sound ([core/third_party/vo-aacenc](core/third_party/vo-aacenc): its NOTICE). libvpx, which decodes VP9 and VP8, is the
 WebM project's, under a BSD licence ([core/third_party/libvpx](core/third_party/libvpx): its LICENSE and PATENTS). TagSoup, with
 which Android reads HTML into text, is John Cowan's, under the Apache License 2.0, and stb_vorbis Sean Barrett's, in the public domain.
+libphonenumber, with which Android's framework formats and checks phone numbers, is Google's, under the Apache License 2.0.
 Doug Lea's malloc, which packs iOS's ([core/third_party/dlmalloc](core/third_party/dlmalloc)), is in the public domain too.

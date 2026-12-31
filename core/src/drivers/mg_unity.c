@@ -29,9 +29,11 @@
 #include "../ndk/mg_media.h"
 #include "../ndk/mg_ndk.h"
 #include "../run/mg_run.h"
+#include "../zip/mg_zip.h"
 #include "mg_driver.h"
 
 #define PLAYER "com/unity3d/player/UnityPlayer"
+#define ASSET_DELIVERY "com/unity3d/player/PlayAssetDeliveryUnityWrapper"
 
 /* The classes the engine's natives are registered on: UnityPlayer's own, and Unity 6's hosts of the player, which extend it. */
 static const char *const k_players[] = { PLAYER, "com/unity3d/player/UnityPlayerForActivityOrService", "com/unity3d/player/UnityPlayerForGameActivity" };
@@ -397,6 +399,10 @@ static void ret_null(mg_jcall *c) { c->ret.l = NULL; }
 static void player_getContext(mg_jcall *c) { c->ret.l = U.activity; }
 static void ret_self(mg_jcall *c) { c->ret.l = mg_jni_ref(c->self); }
 
+/* The native Unity driver reads packaged assets directly and has no Play Core
+   download service. Tell the engine that before it registers Java callbacks. */
+static void delivery_init(mg_jcall *c) { c->ret.l = mg_jni_new_object(ASSET_DELIVERY); }
+
 /* Unity 6 finds Java's classes through its player, forName(name, initialize, loader): the class of a name with dots, as
    ClassLoader.loadClass gives one. */
 static void player_forName(mg_jcall *c)
@@ -565,6 +571,64 @@ typedef struct in_stream {
     u8 *data;
     u32 size, pos;
 } in_stream;
+
+/* Unity also opens the installed base APK through java.util.zip. Only use
+   the loader's archive for its Android sourceDir, never an arbitrary path. */
+static void apk_zip_init(mg_jcall *c)
+{
+    mg_jobj *arg = c->args[0].l;
+    const char *path = mg_jni_string(arg);
+    const char *base = mg_jni_string(mg_jni_get_field(mg_jni_android_app_info(), "sourceDir").l);
+    if (!path && arg && !strcmp(mg_jni_class_name(arg), "java/io/File")) path = (const char *)arg->native;
+    if (path && base && !strcmp(path, base)) c->self->native = (void *)mg_ld_apk_at(0);
+}
+
+static void apk_zip_entry(mg_jcall *c)
+{
+    const mg_zip *apk = (const mg_zip *)c->self->native;
+    const mg_zip_entry *entry = apk ? mg_zip_find(apk, arg_text(c, 0)) : NULL;
+    c->ret.l = NULL;
+    if (!entry) return;
+    c->ret.l = mg_jni_new_object("java/util/zip/ZipEntry");
+    /* The loader owns the entry for the lifetime of this session. The Java
+       string used to look it up may be released before getInputStream. */
+    c->ret.l->native = (void *)entry;
+}
+
+static void apk_zip_stream(mg_jcall *c)
+{
+    const mg_zip *apk = (const mg_zip *)c->self->native;
+    const mg_jobj *arg = c->args[0].l;
+    const mg_zip_entry *entry = arg && !strcmp(mg_jni_class_name(arg), "java/util/zip/ZipEntry")
+                                    ? (const mg_zip_entry *)arg->native : NULL;
+    size_t size = 0;
+    u8 *data;
+    in_stream *stream;
+    c->ret.l = NULL;
+    if (!apk || !entry) return;
+    data = mg_zip_read(apk, entry, 64u << 20, &size);
+    if (!data) {
+        mg_jni_throw("java/io/IOException", entry->name);
+        return;
+    }
+    stream = (in_stream *)mg_alloc(sizeof(*stream));
+    stream->data = data;
+    stream->size = (u32)size;
+    stream->pos = 0;
+    c->ret.l = mg_jni_new_object("java/io/InputStream");
+    c->ret.l->native = stream;
+}
+
+static void apk_zip_close(mg_jcall *c) { c->self->native = NULL; }
+
+static void stream_close(mg_jcall *c)
+{
+    in_stream *s = (in_stream *)c->self->native;
+    if (!s) return;
+    free(s->data);
+    s->data = NULL;
+    s->size = s->pos = 0;
+}
 
 static void assets_open(mg_jcall *c)
 {
@@ -854,9 +918,15 @@ static const mg_jhle g_unity_java[] = {
     { "java/lang/StringBuilder", "append", NULL, sb_append },
     { "java/lang/StringBuilder", "toString", NULL, sb_to_string },
     { "android/content/res/AssetManager", "open", NULL, assets_open },
+    { ASSET_DELIVERY, "init", "(Landroid/content/Context;)L" ASSET_DELIVERY ";", delivery_init },
+    { ASSET_DELIVERY, "playCoreApiMissing", "()Z", ret_true },
+    { "java/util/zip/ZipFile", "<init>", NULL, apk_zip_init },
+    { "java/util/zip/ZipFile", "getEntry", "(Ljava/lang/String;)Ljava/util/zip/ZipEntry;", apk_zip_entry },
+    { "java/util/zip/ZipFile", "getInputStream", "(Ljava/util/zip/ZipEntry;)Ljava/io/InputStream;", apk_zip_stream },
+    { "java/util/zip/ZipFile", "close", "()V", apk_zip_close },
     { "java/io/InputStream", "available", NULL, stream_available },
     { "java/io/InputStream", "read", NULL, stream_read },
-    { "java/io/InputStream", "close", NULL, ret_void },
+    { "java/io/InputStream", "close", NULL, stream_close },
     { "java/util/Scanner", "<init>", NULL, scanner_init },
     { "java/util/Scanner", "useDelimiter", NULL, ret_self },
     { "java/util/Scanner", "hasNext", NULL, scanner_has_next },

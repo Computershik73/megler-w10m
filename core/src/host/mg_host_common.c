@@ -113,15 +113,17 @@ void mg_host_call_costs(mg_call_cost out[MG_CALLS])
 }
 
 /*
- * What is opened most: the files of one folder with one ending counted together ("feedCache/*.mdlnodeconf"), some dozens of them; one more, when they are full,
- * takes the place of the least. For the line of the files' calls (run/mg_cpu.c).
+ * What is opened most, and what took the longest; and what was asked about and is not there: the files of one folder with one ending counted together ("feedCache/*.mdlnodeconf"), some dozens of them; one more, when they are
+ * full, takes the place of the least. For the line of the files' calls (run/mg_cpu.c).
  */
 enum { OPENED = 48, OPENED_NAME = 72 };
-static struct { char name[OPENED_NAME]; u32 n; u64 ns; } g_opened[OPENED];
+typedef struct named_calls { char name[OPENED_NAME]; u32 n; u64 ns; } named_calls;
+static named_calls g_named[2][OPENED];
 static mg_lock g_opened_lock = MG_LOCK_INIT;
 
-static void opened(const char *path, u64 ns)
+static void named(int in_vain, const char *path, u64 ns)
 {
+    named_calls *const g_opened = g_named[in_vain];
     char name[OPENED_NAME];
     const char *file = strrchr(path, '/'), *folder = file, *ending;
     int i, least = 0;
@@ -144,19 +146,31 @@ static void opened(const char *path, u64 ns)
     mg_lock_release(&g_opened_lock);
 }
 
+/* The first `most` of them by how often (or by how long they took in all, a twentieth of a second at the least), in words. Each is said once. */
+static size_t named_say(named_calls *of, bool long_ones, const char *what, char *out, size_t at, size_t size, int most)
+{
+    bool any = false;
+    while (most-- > 0 && at + OPENED_NAME + 60 < size) {
+        int i, k = 0;
+        for (i = 1; i < OPENED; i++) if (long_ones ? of[i].ns > of[k].ns : of[i].n > of[k].n) k = i;
+        if (!of[k].n || (long_ones && of[k].ns < 50000000ull)) break;
+        at += mg_put(out + at, size - at, "%s%s %u in %.2f s", any ? ", " : what, of[k].name, (unsigned)of[k].n, (double)of[k].ns / 1e9);
+        of[k].n = 0;
+        of[k].ns = 0;
+        any = true;
+    }
+    return at;
+}
+
 void mg_host_opened_most(char *out, size_t size, int most)
 {
-    size_t at = 0;
+    size_t at;
     out[0] = 0;
     mg_lock_acquire(&g_opened_lock);
-    while (most-- > 0 && at + OPENED_NAME + 40 < size) {
-        int i, k = 0;
-        for (i = 1; i < OPENED; i++) if (g_opened[i].n > g_opened[k].n) k = i;
-        if (!g_opened[k].n) break;
-        at += mg_put(out + at, size - at, "%s%s %u in %.2f s", at ? ", " : "", g_opened[k].name, (unsigned)g_opened[k].n, (double)g_opened[k].ns / 1e9);
-        g_opened[k].n = 0;
-    }
-    memset(g_opened, 0, sizeof(g_opened));
+    at = named_say(g_named[0], false, "", out, 0, size, most);
+    at = named_say(g_named[0], true, "; the longest of the others: ", out, at, size, most);
+    named_say(g_named[1], true, "; asked about in vain, the longest: ", out, at, size, most);
+    memset(g_named, 0, sizeof(g_named));
     mg_lock_release(&g_opened_lock);
 }
 
@@ -165,6 +179,7 @@ bool mg_path_stat(const char *path, mg_stat *st, int *err)
     const u64 began = mg_time_monotonic_ns();
     const bool ok = mg_raw_path_stat(path, st, err);
     call_took(ok ? MG_CALL_STAT : MG_CALL_STAT_NONE, began, path);
+    if (!ok && path) named(1, path, mg_time_monotonic_ns() - began);
     return ok;
 }
 
@@ -174,7 +189,7 @@ mg_file *mg_file_open(const char *path, int flags, int *err)
     mg_file *f = mg_raw_file_open(path, flags, err);
     if (flags & (MG_O_CREATE | MG_O_TRUNC)) changed(path);
     call_took(MG_CALL_OPEN, began, path);
-    if (path) opened(path, mg_time_monotonic_ns() - began);
+    if (path) named(0, path, mg_time_monotonic_ns() - began);
     return f;
 }
 

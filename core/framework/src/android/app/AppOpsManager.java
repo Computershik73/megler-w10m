@@ -2,13 +2,30 @@ package android.app;
 public class AppOpsManager {
     public static final int MODE_ALLOWED = 0, MODE_IGNORED = 1, MODE_ERRORED = 2, MODE_DEFAULT = 3, MODE_FOREGROUND = 4;
     public static final String OPSTR_GET_USAGE_STATS = "android:get_usage_stats", OPSTR_SYSTEM_ALERT_WINDOW = "android:system_alert_window", OPSTR_PICTURE_IN_PICTURE = "android:picture_in_picture";
-    public int checkOpNoThrow(String op, int uid, String pkg) { return MODE_ALLOWED; } public int unsafeCheckOpNoThrow(String op, int uid, String pkg) { return MODE_ALLOWED; }
-    public int noteOpNoThrow(String op, int uid, String pkg) { return MODE_ALLOWED; } public int noteOpNoThrow(String op, int uid, String pkg, String tag, String msg) { return MODE_ALLOWED; }
-    public int noteProxyOpNoThrow(String op, String pkg) { return MODE_ALLOWED; } public int checkOp(String op, int uid, String pkg) { return MODE_ALLOWED; }
+    /*
+     * Every operation is allowed but two, which its user says of an app (megler.SpecialAccess): to display over other apps, and to write settings. An app asks for them here too, by the number most of all, as before Android 6
+     * had Settings.canDrawOverlays, and hears of a change (startWatchingMode).
+     */
+    private static int mode(megler.SpecialAccess a, String pkg) { return a != null && megler.Native.packageName().equals(pkg) ? a.mode() : MODE_ALLOWED; }
+    private static int modeOf(String op, String pkg) { return mode(megler.SpecialAccess.ofOp(op), pkg); }
+    private static int modeOf(int op, String pkg) { return mode(megler.SpecialAccess.ofOp(op), pkg); }
+    private static int orThrow(megler.SpecialAccess a, int uid, String pkg) {
+        final int mode = mode(a, pkg);
+        if (mode == MODE_ERRORED) throw new SecurityException(pkg + " from uid " + uid + " not allowed to perform " + a.name);
+        return mode;
+    }
+    private static int orThrow(String op, int uid, String pkg) { return orThrow(megler.SpecialAccess.ofOp(op), uid, pkg); }
+    private static int orThrow(int op, int uid, String pkg) { return orThrow(megler.SpecialAccess.ofOp(op), uid, pkg); }
+    public int checkOpNoThrow(String op, int uid, String pkg) { return modeOf(op, pkg); } public int unsafeCheckOpNoThrow(String op, int uid, String pkg) { return modeOf(op, pkg); }
+    public int noteOpNoThrow(String op, int uid, String pkg) { return modeOf(op, pkg); } public int noteOpNoThrow(String op, int uid, String pkg, String tag, String msg) { return modeOf(op, pkg); }
+    public int noteProxyOpNoThrow(String op, String pkg) { return MODE_ALLOWED; } public int checkOp(String op, int uid, String pkg) { return orThrow(op, uid, pkg); }
     /* (Refused for another app that is connected with this process and names a package not its own: megler.Peers.) */
     public void checkPackage(int uid, String pkg) { if (!megler.Peers.isPackageOf(uid, pkg)) throw new SecurityException("Package " + pkg + " does not belong to " + uid); }
-    public static String permissionToOp(String p) { return null; }
-    public void startWatchingMode(String op, String pkg, OnOpChangedListener cb) {} public void startWatchingMode(int op, String pkg, OnOpChangedListener cb) {} public void stopWatchingMode(OnOpChangedListener cb) {}
+    public static String permissionToOp(String p) { final megler.SpecialAccess a = megler.SpecialAccess.ofPermission(p); return a == null ? null : a.op; }
+    public void startWatchingMode(String op, String pkg, OnOpChangedListener cb) { watch(megler.SpecialAccess.ofOp(op), pkg, cb); }
+    public void startWatchingMode(int op, String pkg, OnOpChangedListener cb) { watch(megler.SpecialAccess.ofOp(op), pkg, cb); }
+    private static void watch(megler.SpecialAccess a, String pkg, OnOpChangedListener cb) { if (a != null) a.watch(pkg, cb); }
+    public void stopWatchingMode(OnOpChangedListener cb) { megler.SpecialAccess.unwatch(cb); }
     // ---- platform API stubs (tools/compat/genstubs.py)
     public interface OnOpChangedListener {
         void onOpChanged(java.lang.String p0, java.lang.String p1);
@@ -456,12 +473,12 @@ public class AppOpsManager {
     public void addHistoricalOps(android.app.AppOpsManager.HistoricalOps p0) {}
     public int checkAudioOp(int p0, int p1, int p2, java.lang.String p3) { return 0; }
     public int checkAudioOpNoThrow(int p0, int p1, int p2, java.lang.String p3) { return 0; }
-    public int checkOp(int p0, int p1, java.lang.String p2) { return 0; }
-    public int checkOp(java.lang.String p0, int p1, java.lang.String p2, java.lang.String p3) { return 0; }
-    public int checkOpNoThrow(int p0, int p1, java.lang.String p2) { return 0; }
+    public int checkOp(int p0, int p1, java.lang.String p2) { return orThrow(p0, p1, p2); }
+    public int checkOp(java.lang.String p0, int p1, java.lang.String p2, java.lang.String p3) { return orThrow(p0, p1, p2); }
+    public int checkOpNoThrow(int p0, int p1, java.lang.String p2) { return modeOf(p0, p2); }
     public int checkOpNoThrow(int p0, android.content.AttributionSource p1) { return 0; }
-    public int checkOpNoThrow(java.lang.String p0, int p1, java.lang.String p2, java.lang.String p3) { return 0; }
-    public int checkOpRawNoThrow(java.lang.String p0, int p1, java.lang.String p2, java.lang.String p3) { return 0; }
+    public int checkOpNoThrow(java.lang.String p0, int p1, java.lang.String p2, java.lang.String p3) { return modeOf(p0, p2); }
+    public int checkOpRawNoThrow(java.lang.String p0, int p1, java.lang.String p2, java.lang.String p3) { return modeOf(p0, p2); }
     public void clearHistory() {}
     public void finishOp(int p0) {}
     public void finishOp(int p0, int p1, java.lang.String p2) {}
@@ -485,12 +502,12 @@ public class AppOpsManager {
     public boolean isOperationActive(int p0, int p1, java.lang.String p2) { return false; }
     public boolean isProxying(int p0, java.lang.String p1, int p2, java.lang.String p3) { return false; }
     public int noteOp(int p0) { return 0; }
-    public int noteOp(int p0, int p1, java.lang.String p2) { return 0; }
-    public int noteOp(int p0, int p1, java.lang.String p2, java.lang.String p3, java.lang.String p4) { return 0; }
-    public int noteOp(java.lang.String p0, int p1, java.lang.String p2) { return 0; }
-    public int noteOp(java.lang.String p0, int p1, java.lang.String p2, java.lang.String p3, java.lang.String p4) { return 0; }
-    public int noteOpNoThrow(int p0, int p1, java.lang.String p2) { return 0; }
-    public int noteOpNoThrow(int p0, int p1, java.lang.String p2, java.lang.String p3, java.lang.String p4) { return 0; }
+    public int noteOp(int p0, int p1, java.lang.String p2) { return orThrow(p0, p1, p2); }
+    public int noteOp(int p0, int p1, java.lang.String p2, java.lang.String p3, java.lang.String p4) { return orThrow(p0, p1, p2); }
+    public int noteOp(java.lang.String p0, int p1, java.lang.String p2) { return orThrow(p0, p1, p2); }
+    public int noteOp(java.lang.String p0, int p1, java.lang.String p2, java.lang.String p3, java.lang.String p4) { return orThrow(p0, p1, p2); }
+    public int noteOpNoThrow(int p0, int p1, java.lang.String p2) { return modeOf(p0, p2); }
+    public int noteOpNoThrow(int p0, int p1, java.lang.String p2, java.lang.String p3, java.lang.String p4) { return modeOf(p0, p2); }
     public int noteOpNoThrow(int p0, android.content.AttributionSource p1, java.lang.String p2) { return 0; }
     public int noteProxyOp(int p0, android.content.AttributionSource p1, java.lang.String p2, boolean p3) { return 0; }
     public int noteProxyOp(int p0, java.lang.String p1) { return 0; }
@@ -540,8 +557,8 @@ public class AppOpsManager {
     public int startProxyOpNoThrow(java.lang.String p0, int p1, java.lang.String p2, java.lang.String p3, java.lang.String p4) { return 0; }
     public void startWatchingActive(int[] p0, android.app.AppOpsManager.OnOpActiveChangedListener p1) {}
     public void startWatchingActive(java.lang.String[] p0, java.util.concurrent.Executor p1, android.app.AppOpsManager.OnOpActiveChangedListener p2) {}
-    public void startWatchingMode(int p0, java.lang.String p1, int p2, android.app.AppOpsManager.OnOpChangedListener p3) {}
-    public void startWatchingMode(java.lang.String p0, java.lang.String p1, int p2, android.app.AppOpsManager.OnOpChangedListener p3) {}
+    public void startWatchingMode(int p0, java.lang.String p1, int p2, android.app.AppOpsManager.OnOpChangedListener p3) { startWatchingMode(p0, p1, p3); }
+    public void startWatchingMode(java.lang.String p0, java.lang.String p1, int p2, android.app.AppOpsManager.OnOpChangedListener p3) { startWatchingMode(p0, p1, p3); }
     public void startWatchingNoted(int[] p0, android.app.AppOpsManager.OnOpNotedListener p1) {}
     public void startWatchingNoted(int[] p0, java.util.concurrent.Executor p1, android.app.AppOpsManager.OnOpNotedListener p2) {}
     public void startWatchingNoted(java.lang.String[] p0, android.app.AppOpsManager.OnOpNotedListener p1) {}
@@ -550,11 +567,11 @@ public class AppOpsManager {
     public void stopWatchingActive(android.app.AppOpsManager.OnOpActiveChangedListener p0) {}
     public void stopWatchingNoted(android.app.AppOpsManager.OnOpNotedListener p0) {}
     public void stopWatchingStarted(android.app.AppOpsManager.OnOpStartedListener p0) {}
-    public int unsafeCheckOp(java.lang.String p0, int p1, java.lang.String p2) { return 0; }
-    public int unsafeCheckOpRaw(java.lang.String p0, int p1, java.lang.String p2) { return 0; }
-    public int unsafeCheckOpRawNoThrow(int p0, int p1, java.lang.String p2) { return 0; }
+    public int unsafeCheckOp(java.lang.String p0, int p1, java.lang.String p2) { return orThrow(p0, p1, p2); }
+    public int unsafeCheckOpRaw(java.lang.String p0, int p1, java.lang.String p2) { return modeOf(p0, p2); }
+    public int unsafeCheckOpRawNoThrow(int p0, int p1, java.lang.String p2) { return modeOf(p0, p2); }
     public int unsafeCheckOpRawNoThrow(int p0, android.content.AttributionSource p1) { return 0; }
-    public int unsafeCheckOpRawNoThrow(java.lang.String p0, int p1, java.lang.String p2) { return 0; }
+    public int unsafeCheckOpRawNoThrow(java.lang.String p0, int p1, java.lang.String p2) { return modeOf(p0, p2); }
     public int unsafeCheckOpRawNoThrow(java.lang.String p0, android.content.AttributionSource p1) { return 0; }
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write

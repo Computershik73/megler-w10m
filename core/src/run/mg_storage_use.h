@@ -46,9 +46,15 @@ bool mg_storage_use_measure(const char *data_dir, const char *storage_dir, const
  * Android's does, and an ask for its data stays for its next start. True when nothing asked is left.
  */
 bool mg_storage_use_settle(const char *data_dir, const char *storage_dir, const char *package, const char *apk, bool running);
-/* The app starts here (mg_run_start): it is measured on a thread of its own, once a while after this and at mg_storage_use_paused. */
+/* The app starts here (mg_run_start): it is measured on a thread of its own, once a while after this and when it is out of sight (mg_storage_use_paused: `paused`; false, seen again). */
 void mg_storage_use_watch(const char *package, const char *apk);
-void mg_storage_use_paused(void);
+void mg_storage_use_paused(bool paused);
+/*
+ * How long until the watched app is to be measured, in nanoseconds, 0 now, MG_STORAGE_USE_NOT_YET until something of it changes (mg_storage_use.c, "When"). All on the monotonic clock: `started` when the app
+ * was, `paused` since when it is out of sight (0: it is not), `measured` when it last was (0 never). `runs_on`: the host lets an app run on behind others.
+ */
+#define MG_STORAGE_USE_NOT_YET (~(u64)0)
+u64 mg_storage_use_due(bool runs_on, u64 now, u64 started, u64 paused, u64 measured);
 /* The watched app measured on this thread (its code compiled, and the process about to end). */
 void mg_storage_use_now(void);
 

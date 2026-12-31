@@ -2,6 +2,7 @@ package android.text.util;
 
 import android.content.Context;
 import android.telephony.PhoneNumberUtils;
+import android.telephony.TelephonyManager;
 import android.text.Spannable;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -9,6 +10,8 @@ import android.text.method.LinkMovementMethod;
 import android.text.style.URLSpan;
 import android.util.Patterns;
 import android.widget.TextView;
+import com.android.i18n.phonenumbers.PhoneNumberMatch;
+import com.android.i18n.phonenumbers.PhoneNumberUtil;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.function.Function;
@@ -33,10 +36,8 @@ public class Linkify {
         return false;
     };
     public static final TransformFilter sPhoneNumberTransformFilter = (match, url) -> Patterns.digitsAndPlusOnly(match);
-    private static final Pattern PHONE = Pattern.compile("(?<![\\w.\\-/])\\+?\\(?[0-9][0-9\\-. ()]{5,}[0-9](?![\\w\\-/])");
-    /* (A day by its numbers is no number to call.) */
-    private static final Pattern DAY = Pattern.compile("(?:[12]\\d{3}([-. ])[01]?\\d\\1[0-3]?\\d|[0-3]?\\d([-. ])[01]?\\d\\2(?:[12]\\d)?\\d{2})(?:\\D.*)?");
-    private static final MatchFilter CALLED = (s, start, end) -> sPhoneNumberMatchFilter.acceptMatch(s, start, end) && !DAY.matcher(s.subSequence(start, end)).matches();
+    /* (A day by its numbers, and with the hour after it, is no number to call: 25.12.2024 10 has as many digits as a number in Russia or America, and Android makes a link of it.) */
+    private static final Pattern DAY = Pattern.compile("(?:[12]\\d{3}([-. ])[01]?\\d\\1[0-3]?\\d|[0-3]?\\d([-. ])[01]?\\d\\2[12]\\d{3})(?:\\D+\\d{1,2})?|[0-3]?\\d([-. ])[01]?\\d\\3\\d{2}");
     private static final Function<String, URLSpan> LINK = URLSpan::new;
 
     private static final class Link {
@@ -52,7 +53,10 @@ public class Linkify {
         final ArrayList<Link> links = new ArrayList<>();
         if ((mask & WEB_URLS) != 0) gather(links, t, Patterns.AUTOLINK_WEB_URL, new String[] { "http://", "https://", "rtsp://", "ftp://" }, sUrlMatchFilter, null);
         if ((mask & EMAIL_ADDRESSES) != 0) gather(links, t, Patterns.AUTOLINK_EMAIL_ADDRESS, new String[] { "mailto:" }, null, null);
-        if ((mask & PHONE_NUMBERS) != 0) gather(links, t, PHONE, new String[] { "tel:" }, CALLED, (m, url) -> PhoneNumberUtils.normalizeNumber(url));
+        /* (What the phone's country, or the one a number says, has numbers like: a day, an order's number or a price is none. With no SIM the country is that of the phone's settings.) */
+        if ((mask & PHONE_NUMBERS) != 0 && sPhoneNumberMatchFilter.acceptMatch(t, 0, t.length()))
+            for (PhoneNumberMatch m : PhoneNumberUtil.getInstance().findNumbers(t.toString(), TelephonyManager.getDefault().getNetworkCountryIso().toUpperCase(Locale.ROOT), PhoneNumberUtil.Leniency.POSSIBLE, Long.MAX_VALUE))
+                if (!DAY.matcher(m.rawString()).matches()) links.add(new Link("tel:" + PhoneNumberUtils.normalizeNumber(m.rawString()), m.start(), m.end()));
         links.sort((a, b) -> a.start != b.start ? a.start - b.start : b.end - a.end);
         for (int i = 0; i + 1 < links.size(); ) {
             final Link a = links.get(i), b = links.get(i + 1);

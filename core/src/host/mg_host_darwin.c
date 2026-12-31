@@ -161,6 +161,8 @@ void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void
 }
 
 void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base) { return section_view(s, offset, size, 5, base); }
+/* (vm_map could: VM_FLAGS_OVERWRITE. Nobody asks for it yet, MG_SECTION_MAPS_OVER.) */
+bool mg_section_map_fixed(mg_section *s, u64 offset, size_t size, void *at, bool writable, bool own) { (void)s; (void)offset; (void)size; (void)at; (void)writable; (void)own; return false; }
 
 /*
  * Copy-on-write views of a section, as Linux's MAP_PRIVATE of a memfd and Windows' FILE_MAP_COPY have them: a page shows

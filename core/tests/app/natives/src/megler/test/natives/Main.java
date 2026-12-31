@@ -353,6 +353,25 @@ public class Main extends Activity {
             return started && r.called && "native-daemon".equals(r.name) && r.daemon;
         });
         step("needed-library", () -> Lib.dep(1L << 33) == (1L << 33) * 4242);
+        // The same by an AssetManager the app made: none of the app's assets, but those of the APKs put into it (a copy of the app's own, and one with an asset of the same name in
+        // it, which was added last and is the one found).
+        step("asset-of-its-own", () -> {
+            final java.lang.reflect.Method add = android.content.res.AssetManager.class.getMethod("addAssetPath", String.class);
+            final android.content.res.AssetManager own = android.content.res.AssetManager.class.getDeclaredConstructor().newInstance();
+            final String app = Lib.readAsset(getAssets(), "note.txt"), none = Lib.readAsset(own, "note.txt");
+            final java.io.File copy = new java.io.File(getFilesDir(), "copy.apk"), other = new java.io.File(getFilesDir(), "other.apk");
+            java.nio.file.Files.copy(new java.io.File(getPackageCodePath()).toPath(), copy.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            add.invoke(own, copy.getPath());
+            final String copied = Lib.readAsset(own, "note.txt");
+            try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(other))) {
+                z.putNextEntry(new java.util.zip.ZipEntry("assets/note.txt"));
+                z.write("of another APK".getBytes("UTF-8"));
+                z.closeEntry();
+            }
+            add.invoke(own, other.getPath());
+            detail = app + " / " + none + " / " + copied + " / " + Lib.readAsset(own, "note.txt");
+            return app != null && none == null && app.equals(copied) && "of another APK".equals(Lib.readAsset(own, "note.txt"));
+        });
         step("asset", () -> {
             String text = Lib.readAsset(getAssets(), "note.txt");
             detail = String.valueOf(text);
@@ -682,6 +701,8 @@ public class Main extends Activity {
                    maker = Lib.systemProperty("ro.product.manufacturer"), platform = Lib.systemProperty("ro.board.platform");
             detail = "model=" + android.os.Build.MODEL + "/" + model + " device=" + android.os.Build.DEVICE + "/" + device + " maker="
                     + android.os.Build.MANUFACTURER + "/" + maker + " platform=" + platform;
+            // (And what it says of its radio is no empty text: Aurora Store threw the whole description away for one, and asked Google Play for a Pixel 9a's apps.)
+            if (!"unknown".equals(android.os.Build.getRadioVersion())) return false;
             return "Pixel".equals(android.os.Build.MODEL) && android.os.Build.MODEL.equals(model) && android.os.Build.DEVICE.equals(device)
                     && android.os.Build.MANUFACTURER.equals(maker) && "msm8996".equals(platform);
         });

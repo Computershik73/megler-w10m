@@ -140,8 +140,8 @@ public abstract class Context {
     public boolean moveSharedPreferencesFrom(Context src, String name) { return MeglerSharedPreferences.move(src, this, name); }
     public boolean moveDatabaseFrom(Context src, String name) { return MeglerSharedPreferences.moveFiles(src.getDatabasePath(name), getDatabasePath(name)) != -1; }
     public void startActivity(Intent intent, Bundle options) { startActivity(intent); }
-    public void startActivities(Intent[] intents) { for (Intent i : intents) startActivity(i); }
-    public void startActivities(Intent[] intents, Bundle options) { startActivities(intents); }
+    public void startActivities(Intent[] intents) { startActivities(intents, null); }
+    public void startActivities(Intent[] intents, Bundle options) { megler.AppRunner.startActivities(this, intents, options); }
     public void sendBroadcast(Intent i, String perm) { sendBroadcast(i); }
     public void sendOrderedBroadcast(Intent i, String perm) { sendBroadcast(i); }
     public void sendStickyBroadcast(Intent i) { megler.Broadcasts.keep(i); sendBroadcast(i); }

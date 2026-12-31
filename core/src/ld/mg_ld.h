@@ -327,11 +327,15 @@ void mg_patch_set_trap_svc(bool on);
 void mg_patch_set_far_only(bool on);
 /* Exact registered trap lookup; returns the continuation with its ISA bit. */
 bool mg_patch_svc_target(mg_addr pc, mg_addr *target);
+/* (For mg_ld_fork_locks.) */
+struct mg_lock *mg_patch_fork_lock(void);
+/* The same of an svc with a number of its own in it, refused by the host (ARM; `pc` with no bit for Thumb). */
+bool mg_patch_svc_immediate(mg_addr pc, bool thumb, mg_addr *target);
 /*
  * 32-bit ARM: the system calls by number in code the app wrote into anonymous memory of its own, which it is making
  * executable (bionic/mg_libc_mem.c's mprotect, while the pages are still writable), made registered traps, as a library's
- * are; how many. mg_patch_code_forget lets those of a range go as the app unmaps it. By default those shaped as a system
- * call stub's (MG_WRITTEN_SVC_DEFAULT); every one with the flag written-svc, none with no-written-svc; mg_patch_set_written_svc
+ * are; how many. mg_patch_code_forget lets those of a range go as the app unmaps it. By default those with the shape of a
+ * system call (MG_WRITTEN_SVC_DEFAULT); every one with the flag written-svc, none with no-written-svc; mg_patch_set_written_svc
  * sets which for the tests (-1: as the flags say). arm/mg_patch.c says why. (Nothing elsewhere, yet.)
  */
 enum { MG_WRITTEN_SVC_NEVER = 0, MG_WRITTEN_SVC_ALWAYS = 1, MG_WRITTEN_SVC_DEFAULT = 2 };
@@ -350,7 +354,8 @@ bool mg_patch_tp_use_fault(mg_addr pc, bool thumb, mg_addr address, mg_addr *reg
 /*
  * x86_64, x86: pages of [p, p + size) of a library's own code that the app wrote and is making executable again (bionic's
  * mprotect, while they are writable still): what of them was packed when it was loaded -- code the library unpacks as it
- * runs, x86/mg_patch_x86.c -- walked now, as the rest was at load. Nothing elsewhere.
+ * runs, x86/mg_patch_x86.c -- walked now, as the rest was at load. 32-bit ARM the same (arm/mg_patch.c), and what it unpacked
+ * into its data, its .bss. Nothing elsewhere.
  */
 void mg_ld_code_unpacked(void *p, size_t size);
 /*
