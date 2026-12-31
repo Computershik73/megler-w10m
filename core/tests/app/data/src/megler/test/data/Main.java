@@ -1036,6 +1036,14 @@ public class Main extends Activity {
             detail = rollbacks.getClass().getName() + " available=" + available + " committed=" + committed;
             return available.isEmpty() && committed.isEmpty();
         });
+        // The system's updates (a system API, so by reflection): nothing is known of one, said in a bundle (Android's Settings end on none at "System").
+        step("system-update-service", () -> {
+            Object updates = getSystemService("system_update");
+            if (updates == null) { detail = "none"; return false; }
+            android.os.Bundle b = (android.os.Bundle) updates.getClass().getMethod("retrieveSystemUpdateInfo").invoke(updates);
+            detail = updates.getClass().getName() + " says " + b + (b != null ? " status " + b.getInt("status", -1) : "");
+            return b != null && b.getInt("status", -1) == 0;
+        });
         // Android 10's roles (RoleManager, by reflection: this app is built against Android 9's): the browser's is the one
         // there is, not held by this app, and asked for with Android's own intent -- Microsoft Edge asks for it as it starts,
         // and a null intent ended it (0.1.0.816); the SMS app's is not there.
