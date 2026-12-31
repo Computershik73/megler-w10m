@@ -3909,12 +3909,105 @@ static fn_cn_buffer_data h_cn_buffer_data;
 static fn_cn_buffer_sub h_cn_buffer_sub;
 static fn_cn_map h_cn_map;
 
+/*
+ * The flag gl-slow-draw: which draw a graphics processor stands on. After each draw it is waited for (glFinish), and one that took it longer than 150 ms, or that lost the device, is said in the log
+ * with its program, its count, its viewport and its framebuffer; and every program's shaders, the app's text and what ANGLE made of it for Direct3D, go into gl-programs/<its number>.txt beside
+ * the log at its first draw, as a lost context answers nothing any more. Slow, and to look for a fault alone: Granny (Unity 6) on an HP Elite x3 lost its device 22 seconds into its house each time.
+ */
+#define SLOW_DRAW_NS 150000000ull
+static int g_slow_draw = -1;
+typedef void (*fn_sd_none)(void);
+typedef void (*fn_sd_shaders)(u32, i32, i32 *, u32 *);
+typedef void (*fn_sd_source)(u32, i32, i32 *, char *);
+static struct {
+    fn_sd_none finish;
+    fn_sd_shaders shaders;
+    fn_sd_source source, translated;
+    i32 program, viewport[4], framebuffer;
+    u8 had[4096 / 8];
+    u32 draws, said;
+} SD;
+
+static bool slow_draw_wanted(void)
+{
+    if (g_slow_draw < 0) g_slow_draw = mg_flag("gl-slow-draw") ? 1 : 0;
+    return g_slow_draw > 0;
+}
+
+static void slow_draw_program(u32 program)
+{
+    u32 shader[8];
+    i32 n = 0, i, k;
+    char *text, *path, *dir;
+    FILE *f;
+    if (!program || program >= 4096 || (SD.had[program / 8] >> (program & 7) & 1)) return;
+    SD.had[program / 8] |= (u8)(1u << (program & 7));
+    if (!SD.shaders || !SD.source || !(text = (char *)mg_try_alloc(256 * 1024))) return;
+    dir = mg_sprintf("%s/gl-programs", megler_data_dir());
+    path = mg_sprintf("%s/%u.txt", dir, program);
+    mg_path_mkdirs(dir);
+    SD.shaders(program, 8, &n, shader);
+    if ((f = fopen(path, "wb")) != NULL) {
+        fprintf(f, "program %u, %d shaders, its first draw the %u-th\n", program, (int)n, SD.draws);
+        for (i = 0; i < n && i < 8; i++)
+            for (k = 0; k < 2; k++) {
+                fn_sd_source get = k ? SD.translated : SD.source;
+                i32 length = 0;
+                text[0] = 0;
+                if (!get) continue;
+                get(shader[i], 256 * 1024, &length, text);
+                fprintf(f, "\n==== shader %u, %s\n", shader[i], k ? "as ANGLE has it for Direct3D" : "the app's");
+                if (length > 0) fwrite(text, 1, (size_t)length, f);
+            }
+        fclose(f);
+    }
+    free(path);
+    free(dir);
+    free(text);
+}
+
+static void slow_draw_before(void)
+{
+    if (!slow_draw_wanted()) return;
+    if (!h_cn_get_integer) h_cn_get_integer = (fn_cn_get_integer)angle("glGetIntegerv");
+    if (!SD.finish) {
+        SD.shaders = (fn_sd_shaders)angle("glGetAttachedShaders");
+        SD.source = (fn_sd_source)angle("glGetShaderSource");
+        SD.translated = (fn_sd_source)angle("glGetTranslatedShaderSourceANGLE");
+        SD.finish = (fn_sd_none)angle("glFinish");
+    }
+    if (!h_cn_get_integer) return;
+    SD.draws++;
+    h_cn_get_integer(0x8B8D, &SD.program);
+    h_cn_get_integer(0x0BA2, SD.viewport);
+    h_cn_get_integer(0x8CA6, &SD.framebuffer);
+    slow_draw_program((u32)SD.program);
+}
+
+static void slow_draw_after(const char *what, u32 mode, i32 count, i32 instances)
+{
+    static bool gone;
+    u64 from, took;
+    u32 reason;
+    if (!slow_draw_wanted() || !SD.finish || gone) return;
+    from = mg_time_monotonic_ns();
+    SD.finish();
+    took = mg_time_monotonic_ns() - from;
+    reason = (u32)mg_host_d3d11_removed_reason(g_d3d_device);
+    gone = reason != 0;
+    if ((took > SLOW_DRAW_NS && SD.said++ < 60) || gone)
+        mg_warn("gl: the graphics processor took %u ms for the %u-th draw%s: %s, program %d, mode %u, count %d, instances %d, viewport %d,%d %dx%d, framebuffer %d", (unsigned)(took / 1000000), SD.draws,
+                gone ? ", and its device is lost" : "", what, (int)SD.program, mode, (int)count, (int)instances, (int)SD.viewport[0], (int)SD.viewport[1], (int)SD.viewport[2], (int)SD.viewport[3], (int)SD.framebuffer);
+}
+
 static void w_cn_arrays(u32 mode, i32 first, i32 count)
 {
     CN.arrays++;
     census_mode(mode);
     if (count > 0) CN.vertices += (u64)count;
+    slow_draw_before();
     h_cn_arrays(mode, first, count);
+    slow_draw_after("glDrawArrays", mode, count, 1);
 }
 
 static void w_cn_elements(u32 mode, i32 count, u32 type, const void *indices)
@@ -3922,7 +4015,9 @@ static void w_cn_elements(u32 mode, i32 count, u32 type, const void *indices)
     CN.elements++;
     census_mode(mode);
     census_indices(type, count, indices);
+    slow_draw_before();
     h_cn_elements(mode, count, type, indices);
+    slow_draw_after("glDrawElements", mode, count, 1);
 }
 
 static void w_cn_arrays_inst(u32 mode, i32 first, i32 count, i32 instances)
@@ -3931,7 +4026,9 @@ static void w_cn_arrays_inst(u32 mode, i32 first, i32 count, i32 instances)
     CN.instanced++;
     census_mode(mode);
     if (count > 0) CN.vertices += (u64)count;
+    slow_draw_before();
     h_cn_arrays_inst(mode, first, count, instances);
+    slow_draw_after("glDrawArraysInstanced", mode, count, instances);
 }
 
 static void w_cn_elements_inst(u32 mode, i32 count, u32 type, const void *indices, i32 instances)
@@ -3940,7 +4037,9 @@ static void w_cn_elements_inst(u32 mode, i32 count, u32 type, const void *indice
     CN.instanced++;
     census_mode(mode);
     census_indices(type, count, indices);
+    slow_draw_before();
     h_cn_elements_inst(mode, count, type, indices, instances);
+    slow_draw_after("glDrawElementsInstanced", mode, count, instances);
 }
 
 static void w_cn_range(u32 mode, u32 start, u32 end, i32 count, u32 type, const void *indices)
@@ -3949,7 +4048,9 @@ static void w_cn_range(u32 mode, u32 start, u32 end, i32 count, u32 type, const 
     CN.ranges++;
     census_mode(mode);
     census_indices(type, count, indices);
+    slow_draw_before();
     h_cn_range(mode, start, end, count, type, indices);
+    slow_draw_after("glDrawRangeElements", mode, count, 1);
 }
 
 /* A vertex format, as type, size, normalized or integer, the stride and the offset modulo 4, and whether in the app's memory. */
@@ -8663,7 +8764,7 @@ static void *resolve(const char *name)
     }
 #if MG_GUEST_CODE
     /* (The flag gl-census: draws, vertex formats and buffers' uploads counted, census_wrap.) */
-    if (census_wanted()) {
+    if (census_wanted() || slow_draw_wanted()) {
         void *wrapped = census_wrap(name);
         if (wrapped) return wrapped;
     }
