@@ -63,10 +63,10 @@ bool mg_egl_is_gl_name(const char *name);
 void *mg_egl_host(const char *name);
 /*
  * A fragment shader's source with the loops that index an array by their counter written out, for the driver of BlackBerry 10's
- * Adreno 225, which reads such an element wrong: a new string (free), or NULL when it has none. mg_egl_loops_again: tests.
+ * Adreno 225, which reads such an element wrong: a new string (free), or NULL when it has none. mg_egl_driver_again: which chip it is asked again (tests).
  */
 char *mg_egl_loops_written_out(const char *source);
-void mg_egl_loops_again(void);
+void mg_egl_driver_again(void);
 /* The host's own EGL function, without the core's overrides for Android's calls (the host's eglCreateWindowSurface takes the host's window). */
 void *mg_egl_host_native(const char *name);
 #if !MG_MOBILE_GRAPHICS

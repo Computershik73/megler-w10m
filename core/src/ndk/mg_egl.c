@@ -7097,8 +7097,6 @@ typedef void (*fn_loops_source)(u32, i32, const char *const *, const i32 *);
 static fn_loops_source h_loops_source;
 static int g_loops = -1;                 /* whether this graphics processor is one of those: known once a context is current */
 
-void mg_egl_loops_again(void) { g_loops = -1; h_loops_source = NULL; }
-
 static void w_loops_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
 {
     char *whole = NULL, *made = NULL;
@@ -7137,13 +7135,75 @@ static void w_loops_source(u32 shader, i32 count, const char *const *strings, co
     h_loops_source(shader, count, strings, lengths);
 }
 
-/* glShaderSource, on the phone's own OpenGL ES; `host` itself for any other. */
-static void *loops_wrap(const char *name, void *host)
+/*
+ * The same driver's scissor box is cut to the size of the framebuffer drawn to before, whatever is bound since: it takes the
+ * size where glScissor is called, and knows a new framebuffer's only once it has been drawn to or asked about
+ * (probe/scissor.c: a box of 200x180 in a texture of 256x256, after one of 64x64, drew 64x64, in every order of glViewport
+ * and glScissor). Skia draws a blur into small textures and the last pass, in a box, into a large one: most of it was
+ * missing. So the framebuffer is asked about as it is bound, or given another texture, and the box said again.
+ */
+static void (*h_bind_framebuffer)(u32, u32);
+static void (*h_framebuffer_texture)(u32, u32, u32, u32, i32);
+static void (*h_framebuffer_renderbuffer)(u32, u32, u32, u32);
+
+static void box_again(u32 target)
 {
-    if (!host || !g_native_egl || strcmp(name, "glShaderSource")) return host;
-    if (!h_loops_source) h_loops_source = (fn_loops_source)host;
-    return h_loops_source == (fn_loops_source)host ? (void *)w_loops_source : host;
+    static u32 (*status)(u32);
+    static void (*get)(u32, i32 *);
+    static void (*scissor)(i32, i32, i32, i32);
+    static void *of;                    /* (whose they are: the tests give another OpenGL ES) */
+    i32 box[4] = { 0, 0, -1, -1 };
+    if (of != (void *)h_bind_framebuffer || !scissor) {
+        status = A(u32 (*)(u32), "glCheckFramebufferStatus");
+        get = A(void (*)(u32, i32 *), "glGetIntegerv");
+        scissor = A(void (*)(i32, i32, i32, i32), "glScissor");
+        of = (void *)h_bind_framebuffer;
+    }
+    if (!status || !get || !scissor) return;
+    status(target);
+    get(0x0C10 /* GL_SCISSOR_BOX */, box);
+    if (box[2] >= 0 && box[3] >= 0) scissor(box[0], box[1], box[2], box[3]);
 }
+
+static void w_bind_framebuffer(u32 target, u32 framebuffer)
+{
+    h_bind_framebuffer(target, framebuffer);
+    box_again(target);
+}
+
+static void w_framebuffer_texture(u32 target, u32 attachment, u32 textarget, u32 texture, i32 level)
+{
+    h_framebuffer_texture(target, attachment, textarget, texture, level);
+    box_again(target);
+}
+
+static void w_framebuffer_renderbuffer(u32 target, u32 attachment, u32 renderbuffertarget, u32 renderbuffer)
+{
+    h_framebuffer_renderbuffer(target, attachment, renderbuffertarget, renderbuffer);
+    box_again(target);
+}
+
+/* The functions of the phone's own OpenGL ES that its driver's faults are kept from by; `host` itself for any other. */
+static void *driver_wrap(const char *name, void *host)
+{
+    static const struct { const char *name; void *wrapper; void **host; } k[] = {
+        { "glShaderSource", (void *)w_loops_source, (void **)&h_loops_source },
+        { "glBindFramebuffer", (void *)w_bind_framebuffer, (void **)&h_bind_framebuffer },
+        { "glFramebufferTexture2D", (void *)w_framebuffer_texture, (void **)&h_framebuffer_texture },
+        { "glFramebufferRenderbuffer", (void *)w_framebuffer_renderbuffer, (void **)&h_framebuffer_renderbuffer },
+    };
+    size_t i;
+    if (!host || !g_native_egl) return host;
+    for (i = 0; i < MG_COUNT(k); i++)
+        if (!strcmp(k[i].name, name)) {
+            if (i && mg_flag("no-scissor-again")) return host;
+            *k[i].host = host;
+            return k[i].wrapper;
+        }
+    return host;
+}
+
+void mg_egl_driver_again(void) { g_loops = -1; }
 
 typedef EGLBoolean (*fn_destroy_image)(EGLDisplay, void *);
 
@@ -8912,7 +8972,7 @@ static void *resolve(const char *name)
         return h_tex_parameteri ? (void *)w_tex_parameteri : NULL;
     }
     if ((dump_shaders_wanted() || vtf_fetch_wanted()) && !strcmp(name, "glShaderSource")) {
-        if (!h_shader_source) h_shader_source = (fn_shader_source)loops_wrap(name, angle(name));
+        if (!h_shader_source) h_shader_source = (fn_shader_source)driver_wrap(name, angle(name));
         return h_shader_source ? (void *)w_shader_source : NULL;
     }
     if (dump_shaders_wanted() && !strcmp(name, "glAttachShader")) {
@@ -8970,7 +9030,7 @@ static void *resolve(const char *name)
         return g_adapters[i].wrapper;
     }
 #endif
-    return mg_gltex_wrap(name, loops_wrap(name, image_target_wrap(name, angle(name))));
+    return mg_gltex_wrap(name, driver_wrap(name, image_target_wrap(name, angle(name))));
 }
 
 /* ------------------------------------------------- tracing the app's GL calls
@@ -9186,7 +9246,7 @@ void *mg_egl_host(const char *name)
     /* The EGL functions above take no floats: the same ones guests get. */
     if (name[0] == 'e') return turn_thunk(name, resolve(name), true);
     if (!mg_gltex_hosted()) mg_gltex_set_host(angle);
-    return turn_thunk(name, mg_gltex_wrap(name, loops_wrap(name, image_target_wrap(name, angle(name)))), true);
+    return turn_thunk(name, mg_gltex_wrap(name, driver_wrap(name, image_target_wrap(name, angle(name)))), true);
 }
 
 /*
