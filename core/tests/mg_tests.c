@@ -21811,6 +21811,33 @@ static void test_opensl_soloud(mg_lib *aa)
     CHECK(g_sl_gaps < BUFFERS / 2);
 }
 
+/*
+ * A recorder of OpenSL ES whose app takes the sound late (t_opensl_late_run): nothing of it is missing. The buffers are WhatsApp's (20 ms at 48 kHz), a call's at 16 kHz, and of a size no
+ * hundredth of a second is a part of; at once, 30 ms late (both buffers are full by then, now and then), and as late as 150. And one so late that the oldest has to go (mg_opensles.c, REC_WAITS_MS).
+ */
+static void test_opensl_late(mg_lib *aa)
+{
+    static const struct { int rate, frames, late_us, buffers, whole; } k[] = {
+        { 48000, 960, 0, 30, 1 }, { 48000, 960, 30000, 20, 1 }, { 16000, 320, 25000, 20, 1 }, { 16000, 511, 45000, 15, 1 }, { 48000, 1024, 150000, 2, 1 }, { 16000, 320, 700000, 2, 0 },
+    };
+    megler_run_config *run = (megler_run_config *)(uintptr_t)mg_run_config();
+    const megler_microphone_host was = run->microphone;
+    size_t i;
+    say("guest library: an OpenSL ES recorder whose app is late for the sound");
+    run->microphone.start = ramp_start;
+    run->microphone.stop = ramp_stop;
+    for (i = 0; i < MG_COUNT(k); i++) {
+        int r[3] = { 9, 9, 9 };
+        CHECK_INT(FN(aa, int (*)(int *, int, int, int, int), "t_opensl_late_run")(r, k[i].rate, k[i].frames, k[i].late_us, k[i].buffers), 1);
+        say("  %d Hz, buffers of %d frames, %d ms late: %d taken, %d breaks", k[i].rate, k[i].frames, k[i].late_us / 1000, r[1], r[2]);
+        CHECK_INT(r[0], 0);
+        CHECK_INT(r[1], k[i].buffers);
+        if (k[i].whole) CHECK_INT(r[2], 0);
+    }
+    CHECK(!g_ramp_on);
+    run->microphone = was;
+}
+
 static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
@@ -22183,6 +22210,7 @@ static void test_guest(const char *libdir, const char *scratch)
             test_aaudio_input(aa);
             test_opensl_oboe(aa);
             test_opensl_soloud(aa);
+            test_opensl_late(aa);
         }
     }
 #if !MG_ARCH_X86
