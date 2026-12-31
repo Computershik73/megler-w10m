@@ -3984,6 +3984,40 @@ public class Main extends Activity {
                 turns.poll().run();
                 if (!turns.isEmpty()) { h.postDelayed(this, 150); return; }
                 Log.i("DataTest", "typed-without-flag " + ("+--+-++".contentEquals(s) ? "ok " : "FAILED ") + s);
+                surfaceAnew();
+            }
+        });
+    }
+
+    /**
+     * A SurfaceView is drawn again for each surface EGL makes on it, not for the first alone: it says where its frames go as it is drawn, and the place is forgotten with a surface that is destroyed.
+     * Kodi destroys its first at once and makes another, which had no place then: its frames were nowhere on the screen.
+     */
+    private void surfaceAnew() {
+        final int[] drawn = { 0 };
+        final android.app.Dialog d = new android.app.Dialog(this);
+        final android.view.SurfaceView view = new android.view.SurfaceView(this) {
+            @Override protected void onDraw(android.graphics.Canvas c) { super.onDraw(c); drawn[0]++; }
+        };
+        final StringBuilder s = new StringBuilder();
+        final Runnable made = () -> {
+            drawn[0] = 0;
+            try { android.view.SurfaceView.class.getMethod("meglerSetGL", boolean.class).invoke(view, true); } catch (ReflectiveOperationException e) { s.append(e); }
+        };
+        d.setContentView(view, new android.view.ViewGroup.LayoutParams(200, 200));
+        final java.util.ArrayDeque<Runnable> turns = new java.util.ArrayDeque<>(Arrays.<Runnable>asList(
+            d::show,
+            () -> { drawn[0] = 0; },
+            () -> { s.append(drawn[0] == 0 ? '+' : '-'); made.run(); },
+            () -> { s.append(drawn[0] > 0 ? '+' : '-'); made.run(); },
+            () -> { s.append(drawn[0] > 0 ? '+' : '-'); drawn[0] = 0; },
+            () -> { s.append(drawn[0] == 0 ? '+' : '-'); d.dismiss(); }));
+        final android.os.Handler h = new android.os.Handler();
+        h.post(new Runnable() {
+            @Override public void run() {
+                turns.poll().run();
+                if (!turns.isEmpty()) { h.postDelayed(this, 200); return; }
+                Log.i("DataTest", "surface-anew " + ("++++".contentEquals(s) ? "ok " : "FAILED ") + s);
                 wrapDialog();
             }
         });
