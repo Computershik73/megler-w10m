@@ -56,7 +56,18 @@ public class Main extends Activity {
             };
             texture.setOpaque(false);
             looksMade();
-            addView(texture, new LayoutParams(720, 720));
+            // (Cut to a circle by its parent's outline, and half seen as it comes, as Telegram's.)
+            final FrameLayout circle = new FrameLayout(a);
+            circle.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override public void getOutline(View v, android.graphics.Outline o) { o.setOval(0, 0, v.getWidth(), v.getHeight()); }
+            });
+            circle.setClipToOutline(true);
+            circle.addView(texture, new LayoutParams(-1, -1));
+            addView(circle, new LayoutParams(720, 720));
+            circle.setScaleX(0.6f);
+            circle.setScaleY(0.6f);
+            circle.setAlpha(0.2f);
+            circle.animate().scaleX(1).scaleY(1).alpha(1).setDuration(900).setStartDelay(1500);
         }
     }
 
@@ -78,6 +89,8 @@ public class Main extends Activity {
         final android.content.SharedPreferences kept = getSharedPreferences("starts", 0);
         second = kept.getBoolean("second", false);
         kept.edit().putBoolean("second", !second).apply();
+        // (With a file of the name `painted` in the app's folder: colours in the place of the camera's picture in the view, for looking at the screen.)
+        painted = new File(getFilesDir(), "painted").exists() || new File("/data/local/tmp/painted").exists() || new File(getExternalFilesDir(null), "painted").exists();
         final android.widget.FrameLayout all = new android.widget.FrameLayout(this);
         all.addView(round);
         // (Telegram has a glow run round the voice panel meanwhile, a RuntimeShader's; and a clock.)
@@ -98,7 +111,7 @@ public class Main extends Activity {
         });
     }
     private volatile int shown;
-    private boolean second;
+    private boolean second, painted;
     private Glow glow;
     private final Handler clock = new Handler(android.os.Looper.getMainLooper());
     private long asked, latest;
@@ -301,6 +314,10 @@ public class Main extends Activity {
             film.frame(st.clone(), from.getTimestamp());
             GLES20.glViewport(0, 0, 720, 720);
             draw(program, texture[0], st);
+            if (painted) {
+                GLES20.glClearColor(1, frames % 2 * 0.5f, 0, 1);
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            }
             if (frames == 20) light = light(720);
             final long t2 = System.nanoTime();
             egl.eglSwapBuffers(display, surface);
