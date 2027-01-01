@@ -567,19 +567,16 @@ public final class Pickers {
             return;
         }
         if (p.kind == PHOTO) {
-            new Thread(() -> {
-                final Bitmap small = thumbnail(taken);
-                removeTree(p.folder);
-                handler().post(() -> {
-                    if (small == null) {
-                        result(p, Activity.RESULT_CANCELED, null, "the photo could not be read");
-                        return;
-                    }
-                    // As Android's camera app (CaptureModule): "inline-data", the Bitmap in "data".
-                    Intent data = new Intent("inline-data").putExtra("data", small);
-                    result(p, Activity.RESULT_OK, data, "a photo of " + small.getWidth() + "x" + small.getHeight() + " in its data extra");
-                });
-            }, "megler-camera-thumb").start();
+            // (Here and not on a thread: the activity has its result before it resumes, AppRunner.hostPaused.)
+            Bitmap small = thumbnail(taken);
+            removeTree(p.folder);
+            if (small == null) {
+                result(p, Activity.RESULT_CANCELED, null, "the photo could not be read");
+                return;
+            }
+            // As Android's camera app (CaptureModule): "inline-data", the Bitmap in "data".
+            Intent data = new Intent("inline-data").putExtra("data", small);
+            result(p, Activity.RESULT_OK, data, "a photo of " + small.getWidth() + "x" + small.getHeight() + " in its data extra");
             return;
         }
         ArrayList<Uri> uris = uris(p);

@@ -405,7 +405,8 @@ public final class Installs {
         new File(s.dir, RECORD).delete();
         File[] files = s.dir.listFiles((d, n) -> n.toLowerCase(java.util.Locale.ROOT).endsWith(".apk"));
         if (files == null) files = new File[0];
-        File base = files.length == 1 ? files[0] : null;
+        /* (Any of them where none is named so: a split has its app's package and version too.) */
+        File base = files.length > 0 ? files[0] : null;
         for (File f : files) if (f.getName().equalsIgnoreCase("base.apk")) base = f;
         android.content.pm.PackageInfo apk = base != null ? ArchiveInfo.read(base.getPath()) : null;
         String pkg = s.packageName != null ? s.packageName : apk != null ? apk.packageName : null;

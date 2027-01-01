@@ -356,11 +356,10 @@ public final class HostedApps {
                     boolean keep = false;
                     try { keep = b.running.service.onUnbind(b.intent); }
                     catch (Throwable t) { android.util.Log.e("Megler", "hosted apps: unbinding a service of " + b.host.pkg + " failed", t); }
-                    if (keep) b.running.rebind = true;
-                    else {
-                        b.running.binders.clear();
-                        b.host.destroyIfUnused(b.running);
-                    }
+                    // (What onUnbind asks for is onRebind, which only one that something else keeps lives to hear.)
+                    if (keep && (b.running.started || b.running.kept)) b.running.rebind = true;
+                    else b.running.binders.clear();
+                    b.host.destroyIfUnused(b.running);
                 }
             }
         });

@@ -339,6 +339,7 @@ public final class ViewRoot implements ViewParent {
         if (mRemoved) return;
         if (sHovered == this) hoverGone(this);
         cancelTouch(this);
+        if (mRemoved) return;                   /* (the app removed it as it heard of the cancel) */
         final Leaving going = mAttachPending ? null : leaving();
         mRemoved = true;
         fullRedraw("a window removed: " + windowName());
@@ -878,7 +879,7 @@ public final class ViewRoot implements ViewParent {
         }
         mView.measure(ws, hs);
         mInLayout = true;
-        mView.layout(0, 0, mView.getMeasuredWidth(), mView.getMeasuredHeight());
+        mView.layout(0, 0, w, h);
         mHandlingLayoutInLayoutRequest = false;
         final ArrayList<View> again = validLayoutRequesters(true);
         if (!again.isEmpty()) {
@@ -2313,11 +2314,6 @@ public final class ViewRoot implements ViewParent {
      * shortcut; and on to move the focus.
      */
     private boolean key(KeyEvent e) {
-        if (e.getKeyCode() != KeyEvent.KEYCODE_BACK) return keyNow(e);
-        AppRunner.backKey(true);
-        try { return keyNow(e); } finally { AppRunner.backKey(false); }
-    }
-    private boolean keyNow(KeyEvent e) {
         final int code = e.getKeyCode();
         final boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
         if (code == KeyEvent.KEYCODE_BACK && mView instanceof DecorView) {

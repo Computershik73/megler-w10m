@@ -968,7 +968,6 @@ public final class AppRunner {
         for (Activity o : sStack) if (o.meglerCaller() == a) o.meglerSetCaller(n);
         AppResults.replaced(a, n);
         Pickers.replaced(a, n);
-        Permissions.replaced(a, n);
         n.meglerCreate(state);
         if (!n.isFinishing()) {
             n.meglerStart();
@@ -1067,7 +1066,7 @@ public final class AppRunner {
         if (changes == 0) return a;
         int handled = a.meglerHandledChanges();
         if ((Screen.relaunchFor(changes, was, now) & ~handled) != 0) return relaunch(a, changes, to);
-        a.meglerConfigurationChanged(Screen.configuration(), true);
+        a.meglerConfigurationChanged(Screen.configuration(), (changes & ~handled) == 0);
         return a;
     }
 
@@ -1261,7 +1260,9 @@ public final class AppRunner {
             by.addFlags(i.getFlags());
             android.content.pm.ResolveInfo ri = null;
             try { ri = from.getPackageManager().resolveActivity(by, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY); } catch (RuntimeException e) { }
-            if (ri != null && ri.activityInfo != null && ri.activityInfo.packageName != null && ri.activityInfo.name != null) {
+            // (Only to an activity that is there: what stands for an app of the phone's own, its mail or its calculator, is known by what the selector says alone.)
+            if (ri != null && ri.activityInfo != null && ri.activityInfo.packageName != null && ri.activityInfo.name != null
+                    && (Native.packageName().equals(ri.activityInfo.packageName) || PhoneApps.find(ri.activityInfo.packageName) != null)) {
                 final Intent launched = new Intent(i);
                 launched.setSelector(null);
                 launched.setComponent(new android.content.ComponentName(ri.activityInfo.packageName, ri.activityInfo.name));
@@ -1878,14 +1879,6 @@ public final class AppRunner {
      * resume) and finished; the one it asked for finished in its onCreate, as the first was not destroyed yet; and the app
      * ended.
      */
-    /** Whether finishAffinity(a) would take the app's last activity with it (a is the top one and all under it share its affinity). */
-    public static boolean finishAffinityEnds(Activity a) {
-        final int idx = sStack.indexOf(a);
-        if (idx < 0 || idx != sStack.size() - 1) return false;
-        final String aff = affinity(a);
-        for (int k = idx; k >= 0; k--) if (!java.util.Objects.equals(affinity(sStack.get(k)), aff)) return false;
-        return true;
-    }
     public static void finishAffinity(Activity a) {
         /* (At once, as the system has them all when the call returns: an app's "Exit" ends its process in the next line, finishAffinity(); System.exit(0), and the app came up again on the page that was not finishing yet.) */
         a.meglerMarkFinished();
@@ -2209,10 +2202,6 @@ public final class AppRunner {
      * Native or Flutter app's Back goes on to JavaScript or Dart, which may send it to the back a little later.
      */
     private static boolean sBackLeaves;
-    private static int sBackKeys;
-    /** Whether a Back key is going through the app now, or just did: a last activity that finishes then goes to the back instead. */
-    public static boolean backJustHandled() { return sBackKeys > 0 || (sBackAt != 0 && SystemClock.uptimeMillis() - sBackAt < 500); }
-    public static void backKey(boolean on) { if (on) { sBackKeys++; sBackAt = SystemClock.uptimeMillis(); } else sBackKeys--; }
     private static void back(int seq) {
         sBackAt = SystemClock.uptimeMillis();
         int frames = ViewRoot.frameRequests();

@@ -107,7 +107,6 @@ public final class Resolver {
                 r.activityInfo = PhoneApps.activityInfo(app, act);
             } else {
                 r.activityInfo = android.content.pm.PackageManager.meglerActivityInfo(own);
-                r.activityInfo.enabled = android.content.pm.PackageManager.enabledNow(own);
             }
             if (filter != null) {
                 r.priority = filter.priority;

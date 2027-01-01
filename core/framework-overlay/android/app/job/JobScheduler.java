@@ -363,7 +363,11 @@ public abstract class JobScheduler {
                 if (n == null || n <= 1) sJobRefs.remove(name);
                 else { sJobRefs.put(name, n - 1); return; }
             }
-            megler.Services.releaseJob(run.info.getService());
+            // (Later, never inside the jobFinished that ends it, and not where another run of a job of that service has begun by then.)
+            handler().post(() -> {
+                synchronized (sJobRefs) { if (sJobRefs.containsKey(name)) return; }
+                megler.Services.releaseJob(run.info.getService());
+            });
         }
         private static void start(Run run) {
             android.net.Uri[] uris = null;
@@ -484,8 +488,9 @@ public abstract class JobScheduler {
                 }
             }
             if (gone) unwatch(run);
-            if (again >= 0) plan(run, again);
+            // (Before it is planned: its next run may begin at once, on the main thread, and holds the service for itself.)
             releaseService(run);
+            if (again >= 0) plan(run, again);
         }
 
         static JobWorkItem dequeue(JobParameters p) {

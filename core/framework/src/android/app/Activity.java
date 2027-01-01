@@ -141,18 +141,13 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         decor.setVisibility(View.VISIBLE);
     }
     private void onBackPressedMegler() {
-        megler.AppRunner.backKey(true);
-        try {
-            if (getWindow().meglerDispatchBack()) return;
-            long t = android.os.SystemClock.uptimeMillis();
-            KeyEvent down = new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0), up = new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0);
-            View decor = getWindow().peekDecorView();
-            KeyEvent.DispatcherState state = decor != null && decor.getKeyDispatcherState() != null ? decor.getKeyDispatcherState() : new KeyEvent.DispatcherState();
-            if (!megler.ViewRoot.dispatchKey(down)) down.dispatch(this, state, this);
-            if (!megler.ViewRoot.dispatchKey(up)) up.dispatch(this, state, this);
-        } finally {
-            megler.AppRunner.backKey(false);
-        }
+        if (getWindow().meglerDispatchBack()) return;
+        long t = android.os.SystemClock.uptimeMillis();
+        KeyEvent down = new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0), up = new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0);
+        View decor = getWindow().peekDecorView();
+        KeyEvent.DispatcherState state = decor != null && decor.getKeyDispatcherState() != null ? decor.getKeyDispatcherState() : new KeyEvent.DispatcherState();
+        if (!megler.ViewRoot.dispatchKey(down)) down.dispatch(this, state, this);
+        if (!megler.ViewRoot.dispatchKey(up)) up.dispatch(this, state, this);
     }
 
     // ---- lifecycle

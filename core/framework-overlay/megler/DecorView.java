@@ -578,19 +578,14 @@ public final class DecorView extends FrameLayout {
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         Window.Callback cb = mWindow.getCallback();
         boolean handled = cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyEvent(e) : super.dispatchKeyEvent(e);
-        if (e.getKeyCode() == KeyEvent.KEYCODE_MENU) {
-            if (e.getAction() == KeyEvent.ACTION_DOWN) { if (e.getRepeatCount() == 0) mMenuDown = !handled; }
-            else if (e.getAction() == KeyEvent.ACTION_UP) {
-                final boolean down = mMenuDown;
-                mMenuDown = false;
-                if (handled) return true;
-                if (!down) return false;
-                if (!e.isCanceled()) mWindow.togglePanel(Window.FEATURE_OPTIONS_PANEL, e);
-                return true;
-            }
-        }
-        if (handled) return true;
-        return false;
+        if (e.getKeyCode() != KeyEvent.KEYCODE_MENU) return handled;
+        final boolean down = mMenuDown;
+        if (e.getAction() == KeyEvent.ACTION_UP) mMenuDown = false;
+        else if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) mMenuDown = !handled;
+        if (handled || mWindow.isDestroyed()) return handled;
+        /* (Taken whether or not the panel opens, as Android's window takes it: one nobody took goes to the activity once more, AppRunner.ViewRootDispatch.) */
+        if (e.getAction() == KeyEvent.ACTION_UP && down && !e.isCanceled()) mWindow.togglePanel(Window.FEATURE_OPTIONS_PANEL, e);
+        return true;
     }
     /* (A key with Ctrl, Alt or Meta that no view took as a key: the focused view is asked for it as a shortcut, then the activity.) */
     @Override public boolean dispatchKeyShortcutEvent(KeyEvent e) {

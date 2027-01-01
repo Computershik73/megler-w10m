@@ -1671,11 +1671,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         int x = 0, y = 0;
         for (View v = this; v != null; v = v.mParent) {
             if (!v.hasIdentityMatrix()) return meglerGlobalVisibleRectWalks(r, globalOffset);
-            if (v.mParent != null) {
-                View p = v.mParent;
-                if (p.getClipBounds() != null || (p instanceof ViewGroup && ((ViewGroup) p).getClipToPadding() && (p.mPaddingLeft | p.mPaddingTop | p.mPaddingRight | p.mPaddingBottom) != 0)
-                        || (p.mParent != null && !p.mParent.getClipChildren())) return meglerGlobalVisibleRectWalks(r, globalOffset);
-            }
             x += v.mLeft;
             y += v.mTop;
             if (v.mParent != null) {
@@ -1686,10 +1681,16 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         r.set(x, y, x + w, y + h);
         if (globalOffset != null) globalOffset.set(x - mScrollX, y - mScrollY);
         for (View v = this; v.mParent != null; v = v.mParent) {
-            View p = v.mParent;
+            ViewGroup p = v.mParent;
             x -= v.mLeft - p.mScrollX;
             y -= v.mTop - p.mScrollY;
-            if (!r.intersect(x, y, x + p.getWidth(), y + p.getHeight())) return false;
+            // (cut as ViewGroup.getChildVisibleRect cuts it)
+            final int pw = p.getWidth(), ph = p.getHeight();
+            if ((p.mParent == null || p.mParent.getClipChildren()) && !r.intersect(x, y, x + pw, y + ph)) return false;
+            if ((p.mGroupFlags & ViewGroup.CLIP_TO_PADDING_MASK) == ViewGroup.CLIP_TO_PADDING_MASK
+                    && !r.intersect(x + p.mPaddingLeft, y + p.mPaddingTop, x + pw - p.mPaddingRight, y + ph - p.mPaddingBottom)) return false;
+            final Rect clip = ((View) p).mClipBounds;
+            if (clip != null && !r.intersect(x + clip.left, y + clip.top, x + clip.right, y + clip.bottom)) return false;
         }
         return mRoot == null || r.intersect(0, 0, mRoot.width(), mRoot.height());
     }
@@ -1702,10 +1703,40 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      * walks on a user's Lumia (0.1.0.734).
      */
     private boolean meglerGlobalVisibleRectWalks(Rect r, Point globalOffset) {
-        r.set(0, 0, getWidth(), getHeight());
-        if (globalOffset != null) globalOffset.set(-mScrollX, -mScrollY);
-        if (mParent != null) return mParent.getChildVisibleRect(this, r, globalOffset);
-        return mRoot == null || mRoot.getChildVisibleRect(this, r, globalOffset);
+        RectF f = new RectF(0, 0, getWidth(), getHeight());
+        float ox = -mScrollX, oy = -mScrollY;
+        float[] at = null;
+        View v = this;
+        for (; v.mParent != null; v = v.mParent) {
+            ViewGroup p = v.mParent;
+            if (!v.hasIdentityMatrix()) {
+                Matrix m = v.getMatrix();
+                m.mapRect(f);
+                if (globalOffset != null) {
+                    if (at == null) at = new float[2];
+                    at[0] = ox;
+                    at[1] = oy;
+                    m.mapPoints(at);
+                    ox = at[0];
+                    oy = at[1];
+                }
+            }
+            float dx = v.mLeft - p.mScrollX, dy = v.mTop - p.mScrollY;
+            f.offset(dx, dy);
+            ox += dx;
+            oy += dy;
+            final int pw = p.getWidth(), ph = p.getHeight();
+            if ((p.mParent == null || p.mParent.getClipChildren()) && !f.intersect(0, 0, pw, ph)) return false;
+            if ((p.mGroupFlags & ViewGroup.CLIP_TO_PADDING_MASK) == ViewGroup.CLIP_TO_PADDING_MASK
+                    && !f.intersect(p.mPaddingLeft, p.mPaddingTop, pw - p.mPaddingRight, ph - p.mPaddingBottom)) return false;
+            final Rect clip = ((View) p).mClipBounds;
+            if (clip != null && !f.intersect(clip.left, clip.top, clip.right, clip.bottom)) return false;
+        }
+        // (the window's own view at its place, as the walk without transformations takes it)
+        f.offset(v.mLeft, v.mTop);
+        r.set((int) Math.floor(f.left), (int) Math.floor(f.top), (int) Math.ceil(f.right), (int) Math.ceil(f.bottom));
+        if (globalOffset != null) globalOffset.set(Math.round(ox + v.mLeft), Math.round(oy + v.mTop));
+        return mRoot == null || r.intersect(0, 0, mRoot.width(), mRoot.height());
     }
     public void getLocationOnScreen(int[] out) { getLocationInWindow(out); if (mRoot != null) { out[0] += mRoot.windowX(); out[1] += mRoot.windowY(); } }
     public void getLocationInWindow(int[] out) {
@@ -3805,7 +3836,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, java.lang.String p1, android.os.Bundle p2) {}
     public void addFrameMetricsListener(android.view.Window p0, android.view.Window.OnFrameMetricsAvailableListener p1, android.os.Handler p2) {}
     public void applyDrawableToTransparentRegion(android.graphics.drawable.Drawable p0, android.graphics.Region p1) {}
-    public boolean canHaveDisplayList() { return mRoot != null && meglerListable(); }
+    public boolean canHaveDisplayList() { return false; }
     public boolean canNotifyAutofillEnterExitEvent() { return false; }
     protected boolean canReceivePointerEvents() { return mVisibility == VISIBLE || getAnimation() != null; }
     @SuppressWarnings("unchecked") public void captureTransitioningViews(java.util.List to) { if (getVisibility() == VISIBLE) to.add(this); }
@@ -4110,7 +4141,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void transformMatrixRootToLocal(android.graphics.Matrix p0) {}
     public android.graphics.RenderNode updateDisplayListIfDirty() {
         android.graphics.RenderNode n = meglerNode();
-        if (canHaveDisplayList()) {
+        if (mRoot != null && meglerListable()) {
             meglerUpdateLists();
             if (meglerListsOn() && meglerDrawnSelf()) {
                 int w = getWidth(), h = getHeight();

@@ -548,18 +548,13 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mWindowsHidden) { mWindowsHidden = false; megler.ViewRoot.ownerStopped(this, false); }
     }
     private void onBackPressedMegler() {
-        megler.AppRunner.backKey(true);
-        try {
-            if (getWindow().meglerDispatchBack()) return;
-            long t = android.os.SystemClock.uptimeMillis();
-            KeyEvent down = new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0), up = new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0);
-            View decor = getWindow().peekDecorView();
-            KeyEvent.DispatcherState state = decor != null && decor.getKeyDispatcherState() != null ? decor.getKeyDispatcherState() : new KeyEvent.DispatcherState();
-            if (!megler.ViewRoot.dispatchKey(down)) down.dispatch(this, state, this);
-            if (!megler.ViewRoot.dispatchKey(up)) up.dispatch(this, state, this);
-        } finally {
-            megler.AppRunner.backKey(false);
-        }
+        if (getWindow().meglerDispatchBack()) return;
+        long t = android.os.SystemClock.uptimeMillis();
+        KeyEvent down = new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0), up = new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0);
+        View decor = getWindow().peekDecorView();
+        KeyEvent.DispatcherState state = decor != null && decor.getKeyDispatcherState() != null ? decor.getKeyDispatcherState() : new KeyEvent.DispatcherState();
+        if (!megler.ViewRoot.dispatchKey(down)) down.dispatch(this, state, this);
+        if (!megler.ViewRoot.dispatchKey(up)) up.dispatch(this, state, this);
     }
 
     // ---- lifecycle
@@ -641,20 +636,24 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         }
     }
     protected void onNewIntent(Intent i) {}
-    /** A new intent for this activity (singleTop, or brought back by CLEAR_TOP): as Android's ActivityThread.deliverNewIntents, given it where it is (a resumed one is not paused and resumed around it).
+    /** A new intent for this activity (singleTop, or brought back by CLEAR_TOP): as Android, paused around onNewIntent when it is up (apps take the intent in the onResume that follows).
      *  Objects among its extras of another process of the app's are made again by this one's classes (megler.Processes.forLoader). */
     public void meglerNewIntent(Intent i) {
         i = megler.Processes.forLoader(i, getClass().getClassLoader());
+        boolean up = isResumedMegler();
+        if (up) meglerPause();
         mFragments.noteStateNotSaved();    /* as ActivityThread.deliverNewIntents */
         onStateNotSaved();
         // The new intent's referrer while it hears it, as Instrumentation.callActivityOnNewIntent has it: the app's, which sent it.
         String was = mReferrer;
         mReferrer = megler.Native.packageName();
         try {
-            instrumentation().callActivityOnNewIntent(this, i, new android.app.ComponentCaller(mToken, null));
+            // (The form of Android 14 and before: the one an app's own Instrumentation has.)
+            instrumentation().callActivityOnNewIntent(this, i);
         } finally {
             mReferrer = was;
         }
+        if (up) meglerResume();
     }
     protected void onActivityResult(int request, int result, Intent data) {}
     public void onActivityReenter(int result, Intent data) {}
@@ -986,17 +985,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         // (A child activity's finish is its group's to do, as Android's: finishFromChild, which finishes the group.)
         if (mParent != null) { mParent.finishFromChild(this); return; }
         if (mFinished) return;
-        // (Back never closes the app on the phone: a last activity that finishes while its Back key is handled goes to the back, as Back on a task's root does.)
-        if (megler.AppRunner.backJustHandled() && megler.AppRunner.top() == this && megler.AppRunner.stackSize() == 1) { megler.AppRunner.moveTaskToBack(this, true); return; }
         mFinished = true;
         // the app's last activity going ends the app: say where from, which is often all a log has to explain it
         if (megler.AppRunner.top() == this && megler.AppRunner.stackSize() == 1) android.util.Log.i("Megler", "the last activity finishes", new Throwable("finish() called from"));
         megler.AppRunner.finish(this);
     }
-    public void finishAffinity() {
-        if (megler.AppRunner.backJustHandled() && megler.AppRunner.finishAffinityEnds(this)) { megler.AppRunner.moveTaskToBack(this, true); return; }
-        megler.AppRunner.finishAffinity(this);
-    }
+    public void finishAffinity() { megler.AppRunner.finishAffinity(this); }
     public void finishAndRemoveTask() { finishAffinity(); }
     public void finishAfterTransition() { finish(); }
     /** Those it asked with this request finish, wherever they are in the stack; it hears RESULT_CANCELED of them. */

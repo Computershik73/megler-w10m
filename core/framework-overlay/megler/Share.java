@@ -61,7 +61,7 @@ public final class Share {
     public static ResolveInfo resolveInfo(Intent i) {
         if (i == null) return null;
         final Parcelable inner = Intent.ACTION_CHOOSER.equals(i.getAction()) ? i.getParcelableExtra(Intent.EXTRA_INTENT) : null;
-        if (!shares(i) && !(inner instanceof Intent && shares((Intent) inner))) return null;
+        if (!shares(i) && !(inner instanceof Intent)) return null;
         if (i.getComponent() != null && !"android".equals(i.getComponent().getPackageName()) || i.getPackage() != null && !"android".equals(i.getPackage())) return null;
         final ActivityInfo a = new ActivityInfo();
         a.packageName = "android";
@@ -216,7 +216,8 @@ public final class Share {
         final Intent to = new Intent(i);
         to.setClipData(null);
         to.removeExtra(Intent.EXTRA_STREAM);
-        if (given.isEmpty()) return null;
+        /* (None of its files could be read: its text goes without them; with no text there is nothing to give.) */
+        if (given.isEmpty()) return text(i) != null ? to : null;
         if (Intent.ACTION_SEND.equals(i.getAction())) to.putExtra(Intent.EXTRA_STREAM, given.get(0));
         else to.putParcelableArrayListExtra(Intent.EXTRA_STREAM, given);
         final ClipData clip = new ClipData(null, new String[] { i.getType() == null ? "*/*" : i.getType() }, new ClipData.Item(given.get(0)));
