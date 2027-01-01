@@ -251,6 +251,8 @@ struct mg_agsl {
     int nslots;
     func *main;
     var *coord;
+    var *out_color;                     /* a mesh fragment shader's optional `out half4 color` parameter */
+    bool has_color;
     uni *u;
     int nu;
     float *uval;
@@ -284,8 +286,16 @@ typedef struct scope_ent {
     int depth;
 } scope_ent;
 
+enum { STAGE_SHADER = 0, STAGE_MESH_VS = 1, STAGE_MESH_FS = 2 };
+
 typedef struct P {
     mg_agsl *s;
+    int stage;
+    const mg_agsl_attr *attrs;
+    int nattrs;
+    const mg_agsl_varying *varys;
+    int nvarys;
+    const stdef *attr_st, *vary_st;
     tok *t;
     int nt, i;
     jmp_buf jb;
@@ -1115,6 +1125,7 @@ static node *mkbuiltin(P *p, const struct bi *bi, node **args, int n)
             t = ty(B_FLOAT, args[0]->t.rows, 1);
             break;
         case BI_DFDX: case BI_DFDY: case BI_FWIDTH:
+            if (p->stage == STAGE_MESH_VS) fail(p, "%s in a vertex program", bi->name);
             if (is_matrix(args[0]->t)) fail(p, "%s of a matrix", bi->name);
             p->s->uses_deriv = true;
             t = args[0]->t;
@@ -1752,6 +1763,7 @@ static void uniform_decl(P *p)
         }
     }
     if (tis(pk(p), "shader")) {
+        if (p->stage != STAGE_SHADER) fail(p, "a shader input in a mesh program");
         p->i++;
         name = ident(p);
         expect(p, ";");
@@ -1796,15 +1808,18 @@ static void function(P *p, aty ret, const char *name)
     if (!(at(p, "void") && tis(pkn(p, 1), ")")) && !at(p, ")")) {
         do {
             u8 qual = 0;
+            bool is_const = false;
             aty t;
             const char *pname = NULL;
             for (;;) {
                 if (accept(p, "in")) { if (qual == 1) qual = 2; }
                 else if (accept(p, "out")) qual = qual ? 2 : 1;
                 else if (accept(p, "inout")) qual = 2;
-                else if (accept(p, "const") || skip_word(pk(p))) { if (skip_word(pk(p))) p->i++; }
+                else if (accept(p, "const")) is_const = true;
+                else if (skip_word(pk(p))) p->i++;
                 else break;
             }
+            if (qual && is_const) fail(p, "const on an out parameter");
             if (!type_name(p, pk(p), &t) || t.base == B_VOID) fail(p, "a parameter's type expected");
             p->i++;
             if (accept(p, "[")) t.arr = (u16)array_size(p);
@@ -1815,6 +1830,7 @@ static void function(P *p, aty ret, const char *name)
             params[np]->name = pname ? pname : "";
             params[np]->t = t;
             params[np]->qual = qual;
+            params[np]->is_const = is_const && !qual;
             np++;
         } while (accept(p, ","));
     } else if (at(p, "void")) {
@@ -1856,6 +1872,7 @@ static void function(P *p, aty ret, const char *name)
         v = declare(p, f->p[i]->name, f->p[i]->t, false);
         v->slot = f->p[i]->slot;
         v->qual = f->p[i]->qual;
+        v->is_const = f->p[i]->is_const;
     }
     p->cur = f;
     f->body = block(p);
@@ -1921,22 +1938,124 @@ static bool check_defined(P *p, node *e)
     return true;
 }
 
+static const char *copy_str(P *p, const char *src)
+{
+    size_t n = strlen(src);
+    char *dst = (char *)nalloc(p, n + 1);
+    memcpy(dst, src, n + 1);
+    return dst;
+}
+
+static bool valid_mesh_ident(P *p, const char *name)
+{
+    static const char *const kw[] = {
+        "struct", "uniform", "layout", "in", "out", "inout", "const", "if", "else", "for", "while", "do",
+        "return", "break", "continue", "discard", "true", "false", "precision", "shader", "colorFilter",
+        "blender", "Attributes", "Varyings"
+    };
+    tok tk;
+    aty dummy;
+    size_t i;
+    if (!name || !is_id0((unsigned char)name[0])) return false;
+    for (i = 1; name[i]; i++)
+        if (!is_id0((unsigned char)name[i]) && !is_digit((unsigned char)name[i])) return false;
+    for (i = 0; i < sizeof(kw) / sizeof(kw[0]); i++)
+        if (!strcmp(name, kw[i])) return false;
+    memset(&tk, 0, sizeof(tk));
+    tk.k = K_ID;
+    tk.s = name;
+    tk.n = (int)strlen(name);
+    return !type_name(p, &tk, &dummy) && !skip_word(&tk);
+}
+
+static int mesh_type_rows(int type)
+{
+    return type == MG_AGSL_ATTR_UBYTE4 ? 4 : (type >= MG_AGSL_ATTR_FLOAT && type <= MG_AGSL_ATTR_FLOAT4 ? type + 1 : 0);
+}
+
+static void register_mesh_structs(P *p)
+{
+    stdef *vst, *ast;
+    int i, off = 0;
+    if (p->stage == STAGE_SHADER) return;
+    vst = (stdef *)nalloc(p, sizeof(stdef));
+    vst->name = copy_str(p, "Varyings");
+    vst->nf = p->nvarys;
+    vst->f = (sfield *)nalloc(p, sizeof(sfield) * (size_t)p->nvarys);
+    for (i = 0; i < p->nvarys; i++) {
+        int rows = mesh_type_rows(p->varys[i].type);
+        if (!valid_mesh_ident(p, p->varys[i].name)) fail(p, "invalid varying name");
+        vst->f[i].name = copy_str(p, p->varys[i].name);
+        vst->f[i].t = ty(B_FLOAT, rows, 1);
+        vst->f[i].off = off;
+        off += rows;
+    }
+    vst->size = off;
+    vst->next = p->structs;
+    p->structs = vst;
+    p->vary_st = vst;
+    if (p->stage != STAGE_MESH_VS) return;
+    ast = (stdef *)nalloc(p, sizeof(stdef));
+    ast->name = copy_str(p, "Attributes");
+    ast->nf = p->nattrs;
+    ast->f = (sfield *)nalloc(p, sizeof(sfield) * (size_t)p->nattrs);
+    off = 0;
+    for (i = 0; i < p->nattrs; i++) {
+        int rows = mesh_type_rows(p->attrs[i].type);
+        if (!valid_mesh_ident(p, p->attrs[i].name)) fail(p, "invalid attribute name");
+        ast->f[i].name = copy_str(p, p->attrs[i].name);
+        ast->f[i].t = ty(B_FLOAT, rows, 1);
+        ast->f[i].off = off;
+        off += rows;
+    }
+    ast->size = off;
+    ast->next = p->structs;
+    p->structs = ast;
+    p->attr_st = ast;
+}
+
 static bool compile(P *p, const char *src)
 {
     mg_agsl *s = p->s;
     func *f;
+    int nmains = 0;
     if (setjmp(p->jb)) return false;
     lex(p, src);
+    register_mesh_structs(p);
     program(p);
     for (f = p->funcs; f; f = f->next) {
         if (strcmp(f->name, "main")) continue;
-        if (f->np == 1 && comps(f->ret) == 4 && f->ret.base == B_FLOAT && same_type(f->p[0]->t, ty(B_FLOAT, 2, 1)) && f->body) {
-            s->main = f;
-            s->coord = f->p[0];
+        nmains++;
+        if (p->stage == STAGE_SHADER) {
+            if (f->np == 1 && !f->p[0]->qual && comps(f->ret) == 4 && f->ret.base == B_FLOAT && !f->ret.arr &&
+                same_type(f->p[0]->t, ty(B_FLOAT, 2, 1)) && f->body) {
+                s->main = f;
+                s->coord = f->p[0];
+            }
+        } else if (p->stage == STAGE_MESH_VS) {
+            if (f->np == 1 && !f->p[0]->qual && same_type(f->ret, ty_struct(p->vary_st)) &&
+                same_type(f->p[0]->t, ty_struct(p->attr_st)) && f->body) {
+                s->main = f;
+                s->coord = f->p[0];
+            }
+        } else if (p->stage == STAGE_MESH_FS) {
+            if ((f->np == 1 || (f->np == 2 && f->p[1]->qual == 1 && same_type(f->p[1]->t, ty(B_FLOAT, 4, 1)))) &&
+                !f->p[0]->qual && same_type(f->ret, ty(B_FLOAT, 2, 1)) && same_type(f->p[0]->t, ty_struct(p->vary_st)) && f->body) {
+                s->main = f;
+                s->coord = f->p[0];
+                s->has_color = f->np == 2;
+                s->out_color = f->np == 2 ? f->p[1] : NULL;
+            }
         }
+    }
+    if (p->stage != STAGE_SHADER && nmains > 1) {
+        p->i = p->nt - 1;
+        fail(p, "'main' defined twice");
     }
     if (!s->main) {
         p->i = p->nt - 1;
+        if (p->stage == STAGE_MESH_VS) fail(p, "no Varyings main(const Attributes) (a vertex shader's main)");
+        if (p->stage == STAGE_MESH_FS) fail(p, "no float2 main(const Varyings[, out half4]) (a fragment shader's main)");
         fail(p, "no half4 main(float2) (a shader's main)");
     }
     for (f = p->funcs; f; f = f->next) check_defined(p, f->body);
@@ -3375,6 +3494,935 @@ bool mg_agsl_render(mg_agsl *s, u32 *px, int w, int h, int stride, const float *
     if ((i64)w * h >= 1024) {
         const float ns = (float)(mg_time_monotonic_ns() - t0) / ((float)w * (float)h), was = s->code->ns_pixel;
         s->code->ns_pixel = was > 0 ? was + (ns - was) / 4 : ns;
+    }
+    return true;
+}
+
+/* ----------------------------------------------------- custom meshes (Android 14) */
+
+#define MESH_MAX_ATTRS 8
+#define MESH_MAX_VARYINGS 6
+#define MESH_MAX_STRIDE 1024
+
+typedef struct mattr_desc {
+    int type, byte_off, slot_off;
+} mattr_desc;
+
+struct mg_agsl_mesh_spec {
+    i32 refs;
+    int stride, alpha_type;
+    int nattrs, vary_slots, pos_slot;
+    mattr_desc attrs[MESH_MAX_ATTRS];
+    mg_agsl *vs, *fs;
+};
+
+typedef struct mgeom {
+    i32 refs;
+    mg_agsl_mesh_spec *sp;
+    int mode, vcount, icount;
+    u8 *verts;
+    u16 *indices;
+} mgeom;
+
+struct mg_agsl_mesh {
+    mgeom *g;
+    mg_agsl *vs, *fs;
+    float *vout;
+    u64 vout_serial;
+    bool vout_aborted;
+};
+
+static void mesh_err(char *err, size_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    if (!err || !cap) return;
+    va_start(ap, fmt);
+    vsnprintf(err, cap, fmt, ap);
+    va_end(ap);
+}
+
+static mg_agsl *compile_stage(int stage, const mg_agsl_attr *attrs, int nattrs, const mg_agsl_varying *varys, int nvarys,
+                              const char *src, char *err, size_t cap)
+{
+    P *p;
+    mg_agsl *s;
+    bool ok;
+    if (err && cap) err[0] = 0;
+    if (!src) {
+        mesh_err(err, cap, "missing shader source");
+        return NULL;
+    }
+    p = (P *)calloc(1, sizeof(P));
+    s = (mg_agsl *)calloc(1, sizeof(mg_agsl));
+    if (s) s->code = (acode *)calloc(1, sizeof(acode));
+    if (!p || !s || !s->code) {
+        free(p);
+        if (s) free(s->code);
+        free(s);
+        mesh_err(err, cap, "no memory");
+        return NULL;
+    }
+    p->s = s;
+    p->stage = stage;
+    p->attrs = attrs;
+    p->nattrs = nattrs;
+    p->varys = varys;
+    p->nvarys = nvarys;
+    p->err = err;
+    p->cap = cap;
+    ok = compile(p, src);
+    free(p->t);
+    free(p->sv);
+    free(p->kbuf);
+    free(p);
+    if (!ok) {
+        afree(s->ar);
+        free(s->code);
+        free(s);
+        return NULL;
+    }
+    s->code->sharers = 1;
+    return s;
+}
+
+static int attr_byte_size(int type)
+{
+    switch (type) {
+    case MG_AGSL_ATTR_FLOAT: return 4;
+    case MG_AGSL_ATTR_FLOAT2: return 8;
+    case MG_AGSL_ATTR_FLOAT3: return 12;
+    case MG_AGSL_ATTR_FLOAT4: return 16;
+    case MG_AGSL_ATTR_UBYTE4: return 4;
+    default: return 0;
+    }
+}
+
+mg_agsl_mesh_spec *mg_agsl_mesh_spec_new(const mg_agsl_attr *attrs, int nattrs, int stride,
+                                         const mg_agsl_varying *varyings, int nvaryings,
+                                         const char *vs_src, const char *fs_src, int alpha_type,
+                                         char *err, size_t cap)
+{
+    mg_agsl_varying vfull[MESH_MAX_VARYINGS + 1];
+    mg_agsl_mesh_spec *sp;
+    int i, j, nv = 0, slot_off = 0, pos_slot = -1;
+    char stage_err[200];
+    if (err && cap) err[0] = 0;
+    if (!attrs || nattrs < 1 || nattrs > MESH_MAX_ATTRS) {
+        mesh_err(err, cap, "attribute count %d out of 1..%d", nattrs, MESH_MAX_ATTRS);
+        return NULL;
+    }
+    if (stride < 4 || stride > MESH_MAX_STRIDE || (stride & 3) != 0) {
+        mesh_err(err, cap, "vertex stride %d must be 4..%d and 4-byte aligned", stride, MESH_MAX_STRIDE);
+        return NULL;
+    }
+    if (nvaryings < 0 || nvaryings > MESH_MAX_VARYINGS || (nvaryings > 0 && !varyings)) {
+        mesh_err(err, cap, "varying count %d out of 0..%d", nvaryings, MESH_MAX_VARYINGS);
+        return NULL;
+    }
+    if (alpha_type < MG_AGSL_ALPHA_OPAQUE || alpha_type > MG_AGSL_ALPHA_UNPREMUL) {
+        mesh_err(err, cap, "invalid alphaType %d", alpha_type);
+        return NULL;
+    }
+    for (i = 0; i < nattrs; i++) {
+        int bsz = attr_byte_size(attrs[i].type);
+        if (!bsz || !attrs[i].name) {
+            mesh_err(err, cap, "invalid attribute %d", i);
+            return NULL;
+        }
+        if (attrs[i].offset < 0 || (attrs[i].offset & 3) != 0 || attrs[i].offset + bsz > stride) {
+            mesh_err(err, cap, "attribute '%s' at %d..%d outside stride %d or unaligned",
+                     attrs[i].name, attrs[i].offset, attrs[i].offset + bsz, stride);
+            return NULL;
+        }
+        for (j = 0; j < i; j++)
+            if (!strcmp(attrs[i].name, attrs[j].name)) {
+                mesh_err(err, cap, "duplicate attribute '%s'", attrs[i].name);
+                return NULL;
+            }
+    }
+    for (i = 0; i < nvaryings; i++) {
+        if (varyings[i].type < MG_AGSL_ATTR_FLOAT || varyings[i].type > MG_AGSL_ATTR_FLOAT4 || !varyings[i].name) {
+            mesh_err(err, cap, "invalid varying %d", i);
+            return NULL;
+        }
+        for (j = 0; j < i; j++)
+            if (!strcmp(varyings[i].name, varyings[j].name)) {
+                mesh_err(err, cap, "duplicate varying '%s'", varyings[i].name);
+                return NULL;
+            }
+        if (!strcmp(varyings[i].name, "position")) {
+            if (varyings[i].type != MG_AGSL_ATTR_FLOAT2) {
+                mesh_err(err, cap, "varying 'position' must be float2");
+                return NULL;
+            }
+            pos_slot = slot_off;
+        }
+        vfull[nv++] = varyings[i];
+        slot_off += mesh_type_rows(varyings[i].type);
+    }
+    if (pos_slot < 0) {
+        pos_slot = slot_off;
+        vfull[nv].type = MG_AGSL_ATTR_FLOAT2;
+        vfull[nv].name = "position";
+        nv++;
+        slot_off += 2;
+    }
+    sp = (mg_agsl_mesh_spec *)calloc(1, sizeof(*sp));
+    if (!sp) {
+        mesh_err(err, cap, "no memory");
+        return NULL;
+    }
+    sp->refs = 1;
+    sp->stride = stride;
+    sp->alpha_type = alpha_type;
+    sp->nattrs = nattrs;
+    sp->vary_slots = slot_off;
+    sp->pos_slot = pos_slot;
+    slot_off = 0;
+    for (i = 0; i < nattrs; i++) {
+        sp->attrs[i].type = attrs[i].type;
+        sp->attrs[i].byte_off = attrs[i].offset;
+        sp->attrs[i].slot_off = slot_off;
+        slot_off += mesh_type_rows(attrs[i].type);
+    }
+    sp->vs = compile_stage(STAGE_MESH_VS, attrs, nattrs, vfull, nv, vs_src, stage_err, sizeof(stage_err));
+    if (!sp->vs) {
+        mesh_err(err, cap, "vertex shader: %s", stage_err);
+        free(sp);
+        return NULL;
+    }
+    sp->fs = compile_stage(STAGE_MESH_FS, NULL, 0, vfull, nv, fs_src, stage_err, sizeof(stage_err));
+    if (!sp->fs) {
+        mesh_err(err, cap, "fragment shader: %s", stage_err);
+        mg_agsl_free(sp->vs);
+        free(sp);
+        return NULL;
+    }
+    for (i = 0; i < sp->vs->nu; i++) {
+        uni *fu = uniform_named(sp->fs, sp->vs->u[i].name);
+        if (fu && (fu->color != sp->vs->u[i].color || !same_type(fu->t, sp->vs->u[i].t))) {
+            mesh_err(err, cap, "uniform '%s' has mismatched types across vertex and fragment shaders", sp->vs->u[i].name);
+            mg_agsl_free(sp->vs);
+            mg_agsl_free(sp->fs);
+            free(sp);
+            return NULL;
+        }
+    }
+    return sp;
+}
+
+void mg_agsl_mesh_spec_ref(mg_agsl_mesh_spec *sp)
+{
+    if (sp) mg_atomic_add(&sp->refs, 1);
+}
+
+void mg_agsl_mesh_spec_unref(mg_agsl_mesh_spec *sp)
+{
+    if (sp && mg_atomic_add(&sp->refs, -1) == 0) {
+        mg_agsl_free(sp->vs);
+        mg_agsl_free(sp->fs);
+        free(sp);
+    }
+}
+
+int mg_agsl_mesh_spec_stride(const mg_agsl_mesh_spec *sp) { return sp ? sp->stride : 0; }
+bool mg_agsl_mesh_spec_has_color(const mg_agsl_mesh_spec *sp) { return sp && sp->fs && sp->fs->has_color; }
+
+static void mgeom_unref(mgeom *g)
+{
+    if (g && mg_atomic_add(&g->refs, -1) == 0) {
+        mg_agsl_mesh_spec_unref(g->sp);
+        free(g->verts);
+        free(g->indices);
+        free(g);
+    }
+}
+
+mg_agsl_mesh *mg_agsl_mesh_new(mg_agsl_mesh_spec *sp, int mode, const void *verts, size_t vbytes, int vcount,
+                               const u16 *indices, int icount, char *err, size_t cap)
+{
+    mg_agsl_mesh *m;
+    mgeom *g;
+    size_t need;
+    int prim_count;
+    if (err && cap) err[0] = 0;
+    if (!sp) {
+        mesh_err(err, cap, "null MeshSpecification");
+        return NULL;
+    }
+    if (mode != MG_AGSL_TRIANGLES && mode != MG_AGSL_TRIANGLE_STRIP) {
+        mesh_err(err, cap, "invalid mesh mode %d", mode);
+        return NULL;
+    }
+    if (vcount <= 0 || !verts || (size_t)vcount > ((size_t)1 << 28) / (size_t)sp->stride) {
+        mesh_err(err, cap, "invalid vertex count %d", vcount);
+        return NULL;
+    }
+    need = (size_t)vcount * (size_t)sp->stride;
+    if (vbytes < need) {
+        mesh_err(err, cap, "vertex buffer (%zu bytes) smaller than %d * %d", vbytes, vcount, sp->stride);
+        return NULL;
+    }
+    prim_count = indices ? icount : vcount;
+    if (prim_count < 3) {
+        mesh_err(err, cap, "%s count %d must be at least 3", indices ? "index" : "vertex", prim_count);
+        return NULL;
+    }
+    g = (mgeom *)calloc(1, sizeof(*g));
+    m = (mg_agsl_mesh *)calloc(1, sizeof(*m));
+    if (!g || !m) {
+        free(g);
+        free(m);
+        mesh_err(err, cap, "no memory");
+        return NULL;
+    }
+    g->verts = (u8 *)malloc(need);
+    if (indices) g->indices = (u16 *)malloc(sizeof(u16) * (size_t)icount);
+    m->vs = mg_agsl_copy(sp->vs);
+    m->fs = mg_agsl_copy(sp->fs);
+    if (!g->verts || (indices && !g->indices) || !m->vs || !m->fs) {
+        free(g->verts);
+        free(g->indices);
+        free(g);
+        mg_agsl_free(m->vs);
+        mg_agsl_free(m->fs);
+        free(m);
+        mesh_err(err, cap, "no memory");
+        return NULL;
+    }
+    memcpy(g->verts, verts, need);
+    if (indices) memcpy(g->indices, indices, sizeof(u16) * (size_t)icount);
+    mg_agsl_mesh_spec_ref(sp);
+    g->refs = 1;
+    g->sp = sp;
+    g->mode = mode;
+    g->vcount = vcount;
+    g->icount = indices ? icount : 0;
+    m->g = g;
+    return m;
+}
+
+mg_agsl_mesh *mg_agsl_mesh_copy(const mg_agsl_mesh *m)
+{
+    mg_agsl_mesh *n;
+    if (!m) return NULL;
+    n = (mg_agsl_mesh *)calloc(1, sizeof(*n));
+    if (!n) return NULL;
+    n->vs = mg_agsl_copy(m->vs);
+    n->fs = mg_agsl_copy(m->fs);
+    if (!n->vs || !n->fs) {
+        mg_agsl_free(n->vs);
+        mg_agsl_free(n->fs);
+        free(n);
+        return NULL;
+    }
+    mg_atomic_add(&m->g->refs, 1);
+    n->g = m->g;
+    return n;
+}
+
+void mg_agsl_mesh_free(mg_agsl_mesh *m)
+{
+    if (!m) return;
+    mgeom_unref(m->g);
+    mg_agsl_free(m->vs);
+    mg_agsl_free(m->fs);
+    free(m->vout);
+    free(m);
+}
+
+u64 mg_agsl_mesh_serial(const mg_agsl_mesh *m)
+{
+    return m ? (mg_agsl_serial(m->vs) * 1000003ull) ^ mg_agsl_serial(m->fs) : 0;
+}
+
+bool mg_agsl_mesh_set_floats(mg_agsl_mesh *m, const char *name, const float *v, int n)
+{
+    uni *uv, *uf, *u;
+    if (!m || !name || !v || n <= 0) return false;
+    uv = uniform_named(m->vs, name);
+    uf = uniform_named(m->fs, name);
+    u = uv ? uv : uf;
+    if (!u || u->color || u->t.base != B_FLOAT || tsize(u->t) != n) return false;
+    if (uv) set_values(m->vs, uv, v, n);
+    if (uf) set_values(m->fs, uf, v, n);
+    return true;
+}
+
+bool mg_agsl_mesh_set_ints(mg_agsl_mesh *m, const char *name, const i32 *v, int n)
+{
+    uni *uv, *uf, *u;
+    if (!m || !name || !v || n <= 0) return false;
+    uv = uniform_named(m->vs, name);
+    uf = uniform_named(m->fs, name);
+    u = uv ? uv : uf;
+    if (!u || u->color || u->t.base == B_FLOAT || tsize(u->t) != n) return false;
+    if (uv && !mg_agsl_set_ints(m->vs, name, v, n)) return false;
+    if (uf && !mg_agsl_set_ints(m->fs, name, v, n)) return false;
+    return true;
+}
+
+bool mg_agsl_mesh_set_color(mg_agsl_mesh *m, const char *name, u32 argb)
+{
+    uni *uv, *uf, *u;
+    if (!m || !name) return false;
+    uv = uniform_named(m->vs, name);
+    uf = uniform_named(m->fs, name);
+    u = uv ? uv : uf;
+    if (!u || !u->color) return false;
+    if (uv) mg_agsl_set_color(m->vs, name, argb);
+    if (uf) mg_agsl_set_color(m->fs, name, argb);
+    return true;
+}
+
+/* Evaluates the vertex program for all `vcount` vertices, 32 vertices at a time, caching `m->vout` until a uniform changes. */
+static bool mesh_eval_vertices(mg_agsl_mesh *m)
+{
+    const mg_agsl_mesh_spec *sp = m->g->sp;
+    u64 ser = mg_agsl_serial(m->vs);
+    int vc = m->g->vcount, vsz = sp->vary_slots, base, a, c, l, i;
+    if (m->vout && m->vout_serial == ser) return !m->vout_aborted;
+    if (!m->vout) {
+        m->vout = (float *)malloc(sizeof(float) * (size_t)vc * (size_t)vsz);
+        if (!m->vout) return false;
+    }
+    m->vout_serial = ser;
+    m->vout_aborted = false;
+    if (!prepare(m->vs, 0)) {
+        m->vout_aborted = true;
+        return false;
+    }
+    for (base = 0; base < vc; base += L) {
+        int n = vc - base < L ? vc - base : L;
+        u32 mask = n == L ? 0xFFFFFFFFu : ((1u << n) - 1u);
+        R r;
+        memset(&r, 0, sizeof(r));
+        r.s = m->vs;
+        r.mem = m->vs->mem;
+        for (a = 0; a < sp->nattrs; a++) {
+            const mattr_desc *ad = &sp->attrs[a];
+            int rows = mesh_type_rows(ad->type);
+            float *dst = SL(&r, m->vs->coord->slot + ad->slot_off);
+            memset(dst, 0, sizeof(float) * L * (size_t)rows);
+            if (ad->type == MG_AGSL_ATTR_UBYTE4) {
+                for (l = 0; l < n; l++) {
+                    const u8 *raw = m->g->verts + (size_t)(base + l) * (size_t)sp->stride + (size_t)ad->byte_off;
+                    for (c = 0; c < 4; c++) dst[(size_t)c * L + (size_t)l] = (float)raw[c] * (1.0f / 255.0f);
+                }
+            } else {
+                for (l = 0; l < n; l++) {
+                    const u8 *raw = m->g->verts + (size_t)(base + l) * (size_t)sp->stride + (size_t)ad->byte_off;
+                    float f[4];
+                    memcpy(f, raw, sizeof(float) * (size_t)rows);
+                    for (c = 0; c < rows; c++) dst[(size_t)c * L + (size_t)l] = f[c];
+                }
+            }
+        }
+        for (i = 0; i < m->vs->nginit; i++) ex(&r, m->vs->ginit[i], 0xFFFFFFFFu);
+        memset(SL(&r, m->vs->main->ret_slot), 0, sizeof(float) * L * (size_t)vsz);
+        ex(&r, m->vs->main->body, mask);
+        if (r.abort) {
+            m->vout_aborted = true;
+            return false;
+        }
+        for (l = 0; l < n; l++) {
+            float *vo = m->vout + (size_t)(base + l) * (size_t)vsz;
+            for (c = 0; c < vsz; c++) vo[c] = SL(&r, m->vs->main->ret_slot + c)[l];
+        }
+    }
+    return true;
+}
+
+static int mesh_tri_count(const mgeom *g)
+{
+    int n = g->indices ? g->icount : g->vcount;
+    return g->mode == MG_AGSL_TRIANGLES ? n / 3 : (n >= 3 ? n - 2 : 0);
+}
+
+static bool mesh_tri_indices(const mgeom *g, int t, int *i0, int *i1, int *i2)
+{
+    if (g->mode == MG_AGSL_TRIANGLES) {
+        int b = t * 3;
+        *i0 = g->indices ? (int)g->indices[b] : b;
+        *i1 = g->indices ? (int)g->indices[b + 1] : b + 1;
+        *i2 = g->indices ? (int)g->indices[b + 2] : b + 2;
+    } else {
+        *i0 = g->indices ? (int)g->indices[t] : t;
+        *i1 = g->indices ? (int)g->indices[t + 1] : t + 1;
+        *i2 = g->indices ? (int)g->indices[t + 2] : t + 2;
+    }
+    return *i0 >= 0 && *i0 < g->vcount && *i1 >= 0 && *i1 < g->vcount && *i2 >= 0 && *i2 < g->vcount;
+}
+
+bool mg_agsl_mesh_box(mg_agsl_mesh *m, const float *fwd, float *box, bool *aborted)
+{
+    const mgeom *g;
+    int ntris, t, vsz, pslot;
+    bool any = false;
+    if (aborted) *aborted = false;
+    if (!m || !fwd || !box) return false;
+    if (!mesh_eval_vertices(m)) {
+        if (aborted) *aborted = true;
+        return false;
+    }
+    g = m->g;
+    ntris = mesh_tri_count(g);
+    vsz = g->sp->vary_slots;
+    pslot = g->sp->pos_slot;
+    for (t = 0; t < ntris; t++) {
+        int idx[3], k;
+        float bx[3], by[3];
+        if (!mesh_tri_indices(g, t, &idx[0], &idx[1], &idx[2])) continue;
+        for (k = 0; k < 3; k++) {
+            const float *v = m->vout + (size_t)idx[k] * (size_t)vsz;
+            float lx = v[pslot], ly = v[pslot + 1];
+            bx[k] = fwd[0] * lx + fwd[1] * ly + fwd[2];
+            by[k] = fwd[3] * lx + fwd[4] * ly + fwd[5];
+            if (!isfinite(bx[k]) || !isfinite(by[k])) break;
+        }
+        if (k < 3) continue;
+        for (k = 0; k < 3; k++) {
+            if (!any) {
+                box[0] = box[2] = bx[k];
+                box[1] = box[3] = by[k];
+                any = true;
+            } else {
+                if (bx[k] < box[0]) box[0] = bx[k];
+                if (by[k] < box[1]) box[1] = by[k];
+                if (bx[k] > box[2]) box[2] = bx[k];
+                if (by[k] > box[3]) box[3] = by[k];
+            }
+        }
+    }
+    return any && box[2] > box[0] && box[3] > box[1];
+}
+
+static float clamp01f(float v) { return v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f; }
+
+static void default_mesh_blend(int mode, const float *s, const float *d, float *o)
+{
+    int i;
+    if (mode == 13) { /* MODULATE */
+        for (i = 0; i < 4; i++) o[i] = s[i] * d[i];
+    } else if (mode == 2) { /* DST */
+        for (i = 0; i < 4; i++) o[i] = d[i];
+    } else if (mode == 1) { /* SRC */
+        for (i = 0; i < 4; i++) o[i] = s[i];
+    } else { /* SRC_OVER */
+        for (i = 0; i < 4; i++) o[i] = s[i] + d[i] * (1.0f - s[0]);
+    }
+}
+
+static void paint_image_texel(const mg_agsl_mesh_paint *p, int x, int y, float *rgba)
+{
+    const u32 *row;
+    u32 v;
+    x = tile(x, p->w, p->tile_x);
+    y = tile(y, p->h, p->tile_y);
+    if (x < 0 || y < 0) {
+        rgba[0] = rgba[1] = rgba[2] = rgba[3] = 0;
+        return;
+    }
+    row = (const u32 *)(const void *)((const u8 *)p->px + (size_t)y * (size_t)p->stride);
+    v = row[x];
+    rgba[0] = (float)((v >> 16) & 255) * (1.0f / 255.0f);
+    rgba[1] = (float)((v >> 8) & 255) * (1.0f / 255.0f);
+    rgba[2] = (float)(v & 255) * (1.0f / 255.0f);
+    rgba[3] = (float)(v >> 24) * (1.0f / 255.0f);
+}
+
+typedef struct mbatch {
+    mg_agsl_mesh *m;
+    u32 *px;
+    u8 *cov;
+    int w, h, stride;
+    const mg_agsl_mesh_paint *paint;
+    const float *V0, *V1, *V2;
+    int px_x[L], py_y[L];
+    float w0[L], w1[L], w2[L];
+    u32 eval_mask, write_mask;
+    int count;
+    bool abort;
+} mbatch;
+
+static void flush_mesh_batch(mbatch *b)
+{
+    mg_agsl *fs = b->m->fs;
+    const mg_agsl_mesh_spec *sp = b->m->g->sp;
+    const mg_agsl_mesh_paint *p = b->paint;
+    int vsz = sp->vary_slots, c, l, i;
+    float SX[L], SY[L], MC[4 * L], PS[4 * L];
+    R r;
+    if (!b->write_mask || b->abort) {
+        b->eval_mask = b->write_mask = 0;
+        b->count = 0;
+        return;
+    }
+    memset(&r, 0, sizeof(r));
+    r.s = fs;
+    r.mem = fs->mem;
+    for (c = 0; c < vsz; c++) {
+        float *dst = SL(&r, fs->coord->slot + c);
+        float v0 = b->V0[c], v1 = b->V1[c], v2 = b->V2[c];
+        for (l = 0; l < L; l++) dst[l] = (b->eval_mask & (1u << l)) ? (b->w0[l] * v0 + b->w1[l] * v1 + b->w2[l] * v2) : 0.0f;
+    }
+    for (i = 0; i < fs->nginit; i++) ex(&r, fs->ginit[i], 0xFFFFFFFFu);
+    memset(SL(&r, fs->main->ret_slot), 0, sizeof(float) * L * 2);
+    if (fs->has_color) memset(SL(&r, fs->out_color->slot), 0, sizeof(float) * L * 4);
+    ex(&r, fs->main->body, b->eval_mask);
+    if (r.abort) {
+        b->abort = true;
+        return;
+    }
+    memcpy(SX, SL(&r, fs->main->ret_slot), sizeof(float) * L);
+    memcpy(SY, SL(&r, fs->main->ret_slot + 1), sizeof(float) * L);
+    if (fs->has_color) memcpy(MC, SL(&r, fs->out_color->slot), sizeof(float) * L * 4);
+
+    /* Evaluate the paint's source colour [R, G, B, A] (premultiplied) at (SX, SY). */
+    if (p->kind == MG_AGSL_PAINT_AGSL && p->agsl) {
+        float QX[L], QY[L];
+        bool sh_abort = false;
+        for (l = 0; l < L; l++) {
+            if (p->inv) {
+                QX[l] = p->inv[0] * SX[l] + p->inv[1] * SY[l] + p->inv[2];
+                QY[l] = p->inv[3] * SX[l] + p->inv[4] * SY[l] + p->inv[5];
+            } else {
+                QX[l] = SX[l];
+                QY[l] = SY[l];
+            }
+        }
+        run_main(p->agsl, p->agsl->mem, QX, QY, b->eval_mask, PS, 1, &sh_abort);
+        if (sh_abort) {
+            b->abort = true;
+            return;
+        }
+    }
+
+    for (l = 0; l < L; l++) {
+        float s_argb[4], d_argb[4], o_argb[4];
+        float pa = clamp01f(p->alpha);
+        u32 pix, *row, under;
+        if (!(b->write_mask & (1u << l))) continue;
+        if (p->kind == MG_AGSL_PAINT_SOLID) {
+            float sa = (float)(p->color >> 24) * (1.0f / 255.0f);
+            s_argb[0] = sa;
+            s_argb[1] = (float)((p->color >> 16) & 255) * (1.0f / 255.0f) * sa;
+            s_argb[2] = (float)((p->color >> 8) & 255) * (1.0f / 255.0f) * sa;
+            s_argb[3] = (float)(p->color & 255) * (1.0f / 255.0f) * sa;
+        } else if (p->kind == MG_AGSL_PAINT_IMAGE && p->px && p->w > 0 && p->h > 0) {
+            float x = SX[l], y = SY[l], rgba[4];
+            if (p->inv) {
+                float nx = p->inv[0] * x + p->inv[1] * y + p->inv[2];
+                y = p->inv[3] * x + p->inv[4] * y + p->inv[5];
+                x = nx;
+            }
+            if (!p->filter) {
+                paint_image_texel(p, (int)floorf(tile_coord(x, p->w, p->tile_x)), (int)floorf(tile_coord(y, p->h, p->tile_y)), rgba);
+            } else {
+                float tx = tile_coord(x, p->w, p->tile_x) - 0.5f, ty_c = tile_coord(y, p->h, p->tile_y) - 0.5f;
+                float fx = floorf(tx), fy = floorf(ty_c), wx = tx - fx, wy = ty_c - fy, q[4][4];
+                int ix = (int)fx, iy = (int)fy;
+                paint_image_texel(p, ix, iy, q[0]);
+                paint_image_texel(p, ix + 1, iy, q[1]);
+                paint_image_texel(p, ix, iy + 1, q[2]);
+                paint_image_texel(p, ix + 1, iy + 1, q[3]);
+                for (i = 0; i < 4; i++) rgba[i] = (q[0][i] * (1.0f - wx) + q[1][i] * wx) * (1.0f - wy) + (q[2][i] * (1.0f - wx) + q[3][i] * wx) * wy;
+            }
+            s_argb[0] = rgba[3] * pa;
+            s_argb[1] = rgba[0] * pa;
+            s_argb[2] = rgba[1] * pa;
+            s_argb[3] = rgba[2] * pa;
+        } else if (p->kind == MG_AGSL_PAINT_AGSL && p->agsl) {
+            float sa = clamp01f(PS[3 * L + l]);
+            s_argb[0] = sa * pa;
+            for (i = 0; i < 3; i++) {
+                float cv = PS[(size_t)i * L + (size_t)l];
+                cv = cv > 0.0f ? (cv < sa ? cv : sa) : 0.0f;
+                s_argb[i + 1] = cv * pa;
+            }
+        } else if (p->kind == MG_AGSL_PAINT_CALLBACK && p->sample) {
+            float rgba[4] = { 0, 0, 0, 0 };
+            p->sample(p->sample_user, SX[l], SY[l], rgba);
+            s_argb[0] = clamp01f(rgba[3]) * pa;
+            for (i = 0; i < 3; i++) s_argb[i + 1] = clamp01f(rgba[i]) * pa;
+        } else {
+            s_argb[0] = s_argb[1] = s_argb[2] = s_argb[3] = 0.0f;
+        }
+
+        if (!fs->has_color) {
+            for (i = 0; i < 4; i++) o_argb[i] = s_argb[i];
+        } else {
+            float mr = MC[l], mg = MC[L + l], mb = MC[2 * L + l], ma = MC[3 * L + l];
+            if (sp->alpha_type == MG_AGSL_ALPHA_OPAQUE) {
+                d_argb[0] = 1.0f;
+                d_argb[1] = clamp01f(mr);
+                d_argb[2] = clamp01f(mg);
+                d_argb[3] = clamp01f(mb);
+            } else if (sp->alpha_type == MG_AGSL_ALPHA_UNPREMUL) {
+                float da = clamp01f(ma);
+                d_argb[0] = da;
+                d_argb[1] = clamp01f(mr) * da;
+                d_argb[2] = clamp01f(mg) * da;
+                d_argb[3] = clamp01f(mb) * da;
+            } else {
+                float da = clamp01f(ma);
+                d_argb[0] = da;
+                d_argb[1] = mr > 0.0f ? (mr < da ? mr : da) : 0.0f;
+                d_argb[2] = mg > 0.0f ? (mg < da ? mg : da) : 0.0f;
+                d_argb[3] = mb > 0.0f ? (mb < da ? mb : da) : 0.0f;
+            }
+            if (p->blend_fn) p->blend_fn(p->blend_mode, s_argb, d_argb, o_argb);
+            else default_mesh_blend(p->blend_mode, s_argb, d_argb, o_argb);
+        }
+
+        {
+            float oa = clamp01f(o_argb[0]);
+            float or_c = o_argb[1] > 0.0f ? (o_argb[1] < oa ? o_argb[1] : oa) : 0.0f;
+            float og_c = o_argb[2] > 0.0f ? (o_argb[2] < oa ? o_argb[2] : oa) : 0.0f;
+            float ob_c = o_argb[3] > 0.0f ? (o_argb[3] < oa ? o_argb[3] : oa) : 0.0f;
+            pix = ((u32)(oa * 255.0f + 0.5f) << 24) | ((u32)(or_c * 255.0f + 0.5f) << 16) |
+                  ((u32)(og_c * 255.0f + 0.5f) << 8) | (u32)(ob_c * 255.0f + 0.5f);
+        }
+        if (p->post_fn) pix = p->post_fn(p->post_user, pix);
+        if (b->cov) b->cov[(size_t)b->py_y[l] * (size_t)b->w + (size_t)b->px_x[l]] = 255;
+        row = (u32 *)(void *)((u8 *)b->px + (size_t)b->py_y[l] * (size_t)b->stride);
+        under = row[b->px_x[l]];
+        if (!under || (pix >> 24) == 255) {
+            row[b->px_x[l]] = pix;
+        } else if (pix) {
+            u32 inv = 255 - (pix >> 24);
+            u32 a = (pix >> 24) + (((under >> 24) * inv + 127) / 255);
+            u32 rc = ((pix >> 16) & 255) + ((((under >> 16) & 255) * inv + 127) / 255);
+            u32 gc = ((pix >> 8) & 255) + ((((under >> 8) & 255) * inv + 127) / 255);
+            u32 bc = (pix & 255) + (((under & 255) * inv + 127) / 255);
+            row[b->px_x[l]] = ((a > 255 ? 255 : a) << 24) | ((rc > 255 ? 255 : rc) << 16) |
+                              ((gc > 255 ? 255 : gc) << 8) | (bc > 255 ? 255 : bc);
+        }
+    }
+    b->eval_mask = b->write_mask = 0;
+    b->count = 0;
+}
+
+static void raster_triangle(mbatch *b, const float *V0, const float *V1, const float *V2, const float *fwd, bool quads)
+{
+    int pslot = b->m->g->sp->pos_slot;
+    float px0 = fwd[0] * V0[pslot] + fwd[1] * V0[pslot + 1] + fwd[2];
+    float py0 = fwd[3] * V0[pslot] + fwd[4] * V0[pslot + 1] + fwd[5];
+    float px1 = fwd[0] * V1[pslot] + fwd[1] * V1[pslot + 1] + fwd[2];
+    float py1 = fwd[3] * V1[pslot] + fwd[4] * V1[pslot + 1] + fwd[5];
+    float px2 = fwd[0] * V2[pslot] + fwd[1] * V2[pslot + 1] + fwd[2];
+    float py2 = fwd[3] * V2[pslot] + fwd[4] * V2[pslot + 1] + fwd[5];
+    float min_x, max_x, min_y, max_y;
+    int x0, x1, y0, y1, x, y;
+    if (!isfinite(px0) || !isfinite(py0) || !isfinite(px1) || !isfinite(py1) || !isfinite(px2) || !isfinite(py2)) return;
+    min_x = px0 < px1 ? (px0 < px2 ? px0 : px2) : (px1 < px2 ? px1 : px2);
+    max_x = px0 > px1 ? (px0 > px2 ? px0 : px2) : (px1 > px2 ? px1 : px2);
+    min_y = py0 < py1 ? (py0 < py2 ? py0 : py2) : (py1 < py2 ? py1 : py2);
+    max_y = py0 > py1 ? (py0 > py2 ? py0 : py2) : (py1 > py2 ? py1 : py2);
+    if (max_x <= 0.0f || min_x >= (float)b->w || max_y <= 0.0f || min_y >= (float)b->h) return;
+    x0 = (int)floor((double)min_x - 0.5);
+    x1 = (int)ceil((double)max_x - 0.5);
+    y0 = (int)floor((double)min_y - 0.5);
+    y1 = (int)ceil((double)max_y - 0.5);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= b->w) x1 = b->w - 1;
+    if (y1 >= b->h) y1 = b->h - 1;
+    if (x0 > x1 || y0 > y1) return;
+
+    if (fabsf(px0) <= 8e6f && fabsf(py0) <= 8e6f && fabsf(px1) <= 8e6f && fabsf(py1) <= 8e6f &&
+        fabsf(px2) <= 8e6f && fabsf(py2) <= 8e6f) {
+        i64 X0 = (i64)floor((double)px0 * 256.0 + 0.5), Y0 = (i64)floor((double)py0 * 256.0 + 0.5);
+        i64 X1 = (i64)floor((double)px1 * 256.0 + 0.5), Y1 = (i64)floor((double)py1 * 256.0 + 0.5);
+        i64 X2 = (i64)floor((double)px2 * 256.0 + 0.5), Y2 = (i64)floor((double)py2 * 256.0 + 0.5);
+        i64 area = (X1 - X0) * (Y2 - Y0) - (Y1 - Y0) * (X2 - X0);
+        i64 dX12, dY12, dX20, dY20, dX01, dY01, b12, b20, b01;
+        float inv_area;
+        if (area == 0) return;
+        if (area < 0) {
+            i64 tx = X1, ty_v = Y1;
+            const float *tv = V1;
+            X1 = X2; Y1 = Y2; V1 = V2;
+            X2 = tx; Y2 = ty_v; V2 = tv;
+            area = -area;
+        }
+        dX12 = X2 - X1; dY12 = Y2 - Y1; b12 = (dY12 < 0 || (dY12 == 0 && dX12 > 0)) ? 0 : -1;
+        dX20 = X0 - X2; dY20 = Y0 - Y2; b20 = (dY20 < 0 || (dY20 == 0 && dX20 > 0)) ? 0 : -1;
+        dX01 = X1 - X0; dY01 = Y1 - Y0; b01 = (dY01 < 0 || (dY01 == 0 && dX01 > 0)) ? 0 : -1;
+        inv_area = (float)(1.0 / (double)area);
+        b->V0 = V0; b->V1 = V1; b->V2 = V2;
+        b->eval_mask = b->write_mask = 0;
+        b->count = 0;
+
+        if (!quads) {
+            for (y = y0; y <= y1 && !b->abort; y++) {
+                i64 PY = (i64)y * 256 + 128, PX0 = (i64)x0 * 256 + 128;
+                i64 E12 = dX12 * (PY - Y1) - dY12 * (PX0 - X1);
+                i64 E20 = dX20 * (PY - Y2) - dY20 * (PX0 - X2);
+                i64 E01 = dX01 * (PY - Y0) - dY01 * (PX0 - X0);
+                for (x = x0; x <= x1; x++) {
+                    if (((E12 + b12) | (E20 + b20) | (E01 + b01)) >= 0) {
+                        int k = b->count++;
+                        float w0 = (float)E12 * inv_area, w1 = (float)E20 * inv_area;
+                        b->px_x[k] = x;
+                        b->py_y[k] = y;
+                        b->w0[k] = w0;
+                        b->w1[k] = w1;
+                        b->w2[k] = 1.0f - w0 - w1;
+                        b->eval_mask |= 1u << k;
+                        b->write_mask |= 1u << k;
+                        if (b->count == L) {
+                            flush_mesh_batch(b);
+                            if (b->abort) return;
+                        }
+                    }
+                    E12 -= dY12 * 256;
+                    E20 -= dY20 * 256;
+                    E01 -= dY01 * 256;
+                }
+            }
+            if (b->count > 0) flush_mesh_batch(b);
+            return;
+        }
+
+        /* 2x2 pixel quads for dFdx/dFdy/fwidth: up to 8 quads (32 lanes) per batch. */
+        {
+            int qx0 = x0 & ~1, qy0 = y0 & ~1, q = 0;
+            for (y = qy0; y <= y1 && !b->abort; y += 2) {
+                for (x = qx0; x <= x1; x += 2) {
+                    static const int dx[4] = { 0, 1, 0, 1 }, dy[4] = { 0, 0, 1, 1 };
+                    int lanes[4], s;
+                    u32 qcov = 0;
+                    float qw0[4], qw1[4];
+                    lanes[0] = q * 2;
+                    lanes[1] = q * 2 + 1;
+                    lanes[2] = q * 2 + L / 2;
+                    lanes[3] = q * 2 + L / 2 + 1;
+                    for (s = 0; s < 4; s++) {
+                        int sx = x + dx[s], sy = y + dy[s];
+                        i64 PX = (i64)sx * 256 + 128, PY = (i64)sy * 256 + 128;
+                        i64 E12 = dX12 * (PY - Y1) - dY12 * (PX - X1);
+                        i64 E20 = dX20 * (PY - Y2) - dY20 * (PX - X2);
+                        i64 E01 = dX01 * (PY - Y0) - dY01 * (PX - X0);
+                        qw0[s] = (float)E12 * inv_area;
+                        qw1[s] = (float)E20 * inv_area;
+                        if (sx >= 0 && sx < b->w && sy >= 0 && sy < b->h && ((E12 + b12) | (E20 + b20) | (E01 + b01)) >= 0)
+                            qcov |= 1u << s;
+                    }
+                    if (!qcov) continue;
+                    for (s = 0; s < 4; s++) {
+                        int ln = lanes[s];
+                        b->px_x[ln] = x + dx[s];
+                        b->py_y[ln] = y + dy[s];
+                        b->w0[ln] = qw0[s];
+                        b->w1[ln] = qw1[s];
+                        b->w2[ln] = 1.0f - qw0[s] - qw1[s];
+                        b->eval_mask |= 1u << ln;
+                        if (qcov & (1u << s)) b->write_mask |= 1u << ln;
+                    }
+                    if (++q == L / 4) {
+                        flush_mesh_batch(b);
+                        q = 0;
+                        if (b->abort) return;
+                    }
+                }
+            }
+            if (b->write_mask) flush_mesh_batch(b);
+            return;
+        }
+    }
+
+    /* Double-precision fallback for extreme zoomed coordinates (> 8e6 px) where 256x i64 cross products could overflow. */
+    {
+        double X0 = floor((double)px0 * 256.0 + 0.5), Y0 = floor((double)py0 * 256.0 + 0.5);
+        double X1 = floor((double)px1 * 256.0 + 0.5), Y1 = floor((double)py1 * 256.0 + 0.5);
+        double X2 = floor((double)px2 * 256.0 + 0.5), Y2 = floor((double)py2 * 256.0 + 0.5);
+        double area = (X1 - X0) * (Y2 - Y0) - (Y1 - Y0) * (X2 - X0);
+        double dX12, dY12, dX20, dY20, dX01, dY01, inv_area;
+        bool tl12, tl20, tl01;
+        if (area == 0.0) return;
+        if (area < 0.0) {
+            double tx = X1, ty_v = Y1;
+            const float *tv = V1;
+            X1 = X2; Y1 = Y2; V1 = V2;
+            X2 = tx; Y2 = ty_v; V2 = tv;
+            area = -area;
+        }
+        dX12 = X2 - X1; dY12 = Y2 - Y1; tl12 = dY12 < 0.0 || (dY12 == 0.0 && dX12 > 0.0);
+        dX20 = X0 - X2; dY20 = Y0 - Y2; tl20 = dY20 < 0.0 || (dY20 == 0.0 && dX20 > 0.0);
+        dX01 = X1 - X0; dY01 = Y1 - Y0; tl01 = dY01 < 0.0 || (dY01 == 0.0 && dX01 > 0.0);
+        inv_area = 1.0 / area;
+        b->V0 = V0; b->V1 = V1; b->V2 = V2;
+        b->eval_mask = b->write_mask = 0;
+        b->count = 0;
+        for (y = y0; y <= y1 && !b->abort; y++) {
+            double PY = (double)y * 256.0 + 128.0;
+            for (x = x0; x <= x1; x++) {
+                double PX = (double)x * 256.0 + 128.0;
+                double E12 = dX12 * (PY - Y1) - dY12 * (PX - X1);
+                double E20 = dX20 * (PY - Y2) - dY20 * (PX - X2);
+                double E01 = dX01 * (PY - Y0) - dY01 * (PX - X0);
+                if ((tl12 ? E12 >= 0.0 : E12 > 0.0) && (tl20 ? E20 >= 0.0 : E20 > 0.0) && (tl01 ? E01 >= 0.0 : E01 > 0.0)) {
+                    int k = b->count++;
+                    float w0 = (float)(E12 * inv_area), w1 = (float)(E20 * inv_area);
+                    b->px_x[k] = x;
+                    b->py_y[k] = y;
+                    b->w0[k] = w0;
+                    b->w1[k] = w1;
+                    b->w2[k] = 1.0f - w0 - w1;
+                    b->eval_mask |= 1u << k;
+                    b->write_mask |= 1u << k;
+                    if (b->count == L) {
+                        flush_mesh_batch(b);
+                        if (b->abort) return;
+                    }
+                }
+            }
+        }
+        if (b->count > 0) flush_mesh_batch(b);
+    }
+}
+
+bool mg_agsl_mesh_render(mg_agsl_mesh *m, u32 *px, u8 *cov, int w, int h, int stride, const float *fwd,
+                         const mg_agsl_mesh_paint *paint)
+{
+    mg_agsl_mesh_paint def_paint;
+    mbatch b;
+    int ntris, t, vsz;
+    bool quads;
+    if (!m || !px || w <= 0 || h <= 0 || stride < w * 4 || !fwd) return false;
+    if (!paint) {
+        memset(&def_paint, 0, sizeof(def_paint));
+        def_paint.kind = MG_AGSL_PAINT_SOLID;
+        def_paint.color = 0xFFFFFFFFu;
+        def_paint.alpha = 1.0f;
+        def_paint.blend_mode = 13; /* MODULATE */
+        paint = &def_paint;
+    }
+    if (!mesh_eval_vertices(m) || !prepare(m->fs, 0)) return false;
+    if (paint->kind == MG_AGSL_PAINT_AGSL && paint->agsl && !prepare(paint->agsl, 1)) return false;
+    quads = has_deriv(m->fs, 0) || (paint->kind == MG_AGSL_PAINT_AGSL && has_deriv(paint->agsl, 1));
+    memset(&b, 0, sizeof(b));
+    b.m = m;
+    b.px = px;
+    b.cov = cov;
+    b.w = w;
+    b.h = h;
+    b.stride = stride;
+    b.paint = paint;
+    ntris = mesh_tri_count(m->g);
+    vsz = m->g->sp->vary_slots;
+    for (t = 0; t < ntris && !b.abort; t++) {
+        int i0, i1, i2;
+        if (!mesh_tri_indices(m->g, t, &i0, &i1, &i2)) continue;
+        raster_triangle(&b, m->vout + (size_t)i0 * (size_t)vsz, m->vout + (size_t)i1 * (size_t)vsz,
+                        m->vout + (size_t)i2 * (size_t)vsz, fwd, quads);
+    }
+    if (b.abort) {
+        int y;
+        for (y = 0; y < h; y++) memset((u8 *)px + (size_t)y * (size_t)stride, 0, (size_t)w * 4);
+        if (cov) memset(cov, 0, (size_t)w * (size_t)h);
+        return false;
     }
     return true;
 }

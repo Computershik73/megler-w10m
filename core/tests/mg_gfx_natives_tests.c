@@ -3967,6 +3967,8 @@ static void shadows_on_shell(void)
     CHECK(thrown()[0] == 0);
 }
 
+static void test_meshes(const char *where);
+
 static void test_lists_on_shell(void)
 {
     static const char *const fonts[] = { "C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf" };
@@ -4000,9 +4002,148 @@ static void test_lists_on_shell(void)
     shadows_on_shell();
     /* And the inverse fill rules, as the phone's Direct2D draws them: VK mp3 mod's scanner frame over its camera's picture. */
     test_inverse("on the shell's own drawing (Direct2D)");
+    test_meshes("on the shell's own drawing (Direct2D)");
     mg_java_gfx_set_host(mg_gfx_standin());
 }
 #endif
+
+static mg_jobj *mesh_strings(const char *const *v, int n)
+{
+    mg_jobj *a = mg_dvm_new_array("[Ljava/lang/String;", n);
+    int i;
+    for (i = 0; a && i < n; i++) a->u.oarr.v[i] = v[i] ? mg_dvm_new_string(v[i]) : NULL;
+    return a;
+}
+
+static mg_jobj *mesh_shorts(const u16 *v, int n)
+{
+    mg_jobj *a = mg_dvm_new_array("[S", n);
+    if (a && v && n) memcpy(a->u.arr.data, v, sizeof(u16) * (size_t)n);
+    return a;
+}
+
+static void test_meshes(const char *where)
+{
+    static const i32 ad[4] = { 1 /* FLOAT2 */, 0, 4 /* UBYTE4 */, 8 };
+    static const char *const an[2] = { "pos", "col" };
+    static const i32 vd[1] = { 3 /* FLOAT4 */ };
+    static const char *const vn[1] = { "vCol" };
+    static const float bounds[4] = { -10, -10, 30, 30 };
+    struct mvtx { float x, y; u8 rgba[4]; } v[4] = {
+        { -10, -10, { 255, 64, 32, 255 } },
+        {  30, -10, { 255, 64, 32, 255 } },
+        { -10,  30, { 255, 64, 32, 255 } },
+        {  30,  30, { 255, 64, 32, 255 } },
+    };
+    static const u16 idx[6] = { 0, 1, 2, 2, 1, 3 };
+    const float sh0[2] = { 0, 0 }, sh1[2] = { 5, 0 };
+    i64 ms, mesh, bm, cv, node, rc, lin, rs;
+    mg_jobj *p, *dmg;
+
+    say("  custom AGSL meshes (%s): direct, shaders, replacing modes, and unclipped RenderNode display lists", where);
+    /* Invalid alphaType (0 = ALPHA_TYPE_UNKNOWN) throws IllegalArgumentException. */
+    CHECK(call("msNew", 8, L(ints(ad, 4)), L(mesh_strings(an, 2)), I(12), L(ints(vd, 1)), L(mesh_strings(vn, 1)),
+               L(mg_dvm_new_string("Varyings main(const Attributes a){Varyings v;v.position=a.pos;v.vCol=a.col;return v;}")),
+               L(mg_dvm_new_string("float2 main(const Varyings v){return v.position;}")), I(0)).j == 0);
+    CHECK(strstr(thrown(), "IllegalArgumentException") != NULL);
+
+    ms = call("msNew", 8, L(ints(ad, 4)), L(mesh_strings(an, 2)), I(12), L(ints(vd, 1)), L(mesh_strings(vn, 1)),
+              L(mg_dvm_new_string("uniform float2 uShift; Varyings main(const Attributes a){Varyings v;v.position=a.pos+uShift;v.vCol=a.col;return v;}")),
+              L(mg_dvm_new_string("layout(color) uniform half4 uTint; float2 main(const Varyings v, out half4 color){color=half4(v.vCol.rgb*uTint.rgb,v.vCol.a*uTint.a);return v.position;}")),
+              I(3 /* UNPREMUL */)).j;
+    CHECK(ms != 0 && thrown()[0] == 0);
+    mesh = call("meshNew", 6, J(ms), I(0 /* TRIANGLES */), L(bytes(v, (int)sizeof(v))), I(4), L(mesh_shorts(idx, 6)), L(floats(bounds, 4))).j;
+    CHECK(mesh != 0 && thrown()[0] == 0);
+    CHECK(call("meshFloats", 3, J(mesh), L(mg_dvm_new_string("uShift")), L(floats(sh0, 2))).z);
+    CHECK(call("meshColor", 3, J(mesh), L(mg_dvm_new_string("uTint")), I((i32)0xFFFFFFFFu)).z);
+    CHECK(!call("meshFloats", 3, J(mesh), L(mg_dvm_new_string("uShift")), L(floats(sh0, 1))).z);
+
+    bm = call("bmNew", 2, I(64), I(64)).j;
+    cv = call("cvNew", 1, J(bm)).j;
+    /* Direct draw with MODULATE (green paint * (255, 64, 32) = (0, 64, 0)) and DST ((255, 64, 32)). */
+    call("bmErase", 2, J(bm), I(0));
+    p = paint(0xFF00FF00u);
+    call("cvDrawMesh", 11, J(cv), J(mesh), I(13 /* MODULATE */), L(p), J(0), J(0), I(0), I(0), Z(false), J(0), L(NULL));
+    CHECK_HEX(word(bm, 15, 15), 0xFF004000u);
+    CHECK_HEX(word(bm, 45, 45), 0u);
+
+    /* LinearGradient and RuntimeShader on Paint, and CLEAR leaving pixels outside the mesh intact. */
+    {
+        static const i32 gcols[2] = { (i32)0xFF0000FFu, (i32)0xFF0000FFu };
+        lin = call("shLinear", 7, F(0), F(0), F(20), F(0), L(ints(gcols, 2)), L(NULL), I(0)).j;
+        rs = call("rsNew", 1, L(mg_dvm_new_string("half4 main(float2 p){return half4(0,1,0,1);}"))).j;
+        call("bmErase", 2, J(bm), I(0));
+        call("cvDrawMesh", 11, J(cv), J(mesh), I(1 /* SRC: paint shader */), L(paint(0xFFFFFFFFu)), J(lin), J(0), I(0), I(0), Z(false), J(0), L(NULL));
+        CHECK_HEX(word(bm, 15, 15), 0xFF0000FFu);
+        call("cvDrawMesh", 11, J(cv), J(mesh), I(1 /* SRC: paint AGSL */), L(paint(0xFFFFFFFFu)), J(0), J(0), I(0), I(0), Z(false), J(rs), L(NULL));
+        CHECK_HEX(word(bm, 15, 15), 0xFF00FF00u);
+        call("bmErase", 2, J(bm), I((i32)0xFF112233u));
+        p = paint(0xFFFFFFFFu);
+        ints_of(p)[P_XFER] = 0; /* CLEAR on paint */
+        call("cvDrawMesh", 11, J(cv), J(mesh), I(2 /* DST */), L(p), J(0), J(0), I(0), I(0), Z(false), J(0), L(NULL));
+        CHECK_HEX(word(bm, 15, 15), 0u);
+        CHECK_HEX(word(bm, 50, 50), 0xFF112233u);
+        call("shFree", 1, J(lin));
+        call("rsFree", 1, J(rs));
+    }
+
+    /* Unclipped RenderNode("COUI shadow") at (20, 20)..(40, 40), recorded at 0x0 before rnSet, mesh spanning (-10,-10)..(30,30) -> (10,10)..(50,50). */
+    node = call("rnNew", 0).j;
+    {
+        float nf[20];
+        i32 nk[5] = { RN_IDENTITY /* no RN_CLIP_BOUNDS */, 0, 255, 0, 3 };
+        memset(nf, 0, sizeof(nf));
+        nf[0] = 20; nf[1] = 20; nf[2] = 40; nf[3] = 40; nf[10] = 1;
+        rc = call("cvRecord", 2, I(0), I(0)).j;
+        call("cvDrawMesh", 11, J(rc), J(mesh), I(2 /* DST */), L(paint(0xFFFFFFFFu)), J(0), J(0), I(0), I(0), Z(false), J(0), L(NULL));
+        call("rnEnd", 2, J(node), J(rc));
+        call("cvFree", 1, J(rc));
+        call("rnSet", 5, J(node), L(floats(nf, 20)), L(ints(nk, 5)), L(NULL), L(NULL));
+
+        dmg = ints(NULL, 4);
+        rc = call("cvRecord", 2, I(64), I(64)).j;
+        call("cvDrawNode", 2, J(rc), J(node));
+        call("damage", 6, J(rc), I(64), I(64), L(dmg), Z(false), Z(false));
+        call("bmErase", 2, J(bm), I(0));
+        call("cvDrawNode", 2, J(cv), J(node));
+        call("cvFree", 1, J(rc));
+        /* Drawn outside the 20..40 node bounds at (15, 25) and (45, 25)! */
+        CHECK_HEX(word(bm, 15, 25), 0xFFFF4020u);
+        CHECK_HEX(word(bm, 45, 25), 0xFFFF4020u);
+        CHECK_HEX(word(bm, 5, 25), 0u);
+
+        /* Re-recording with unchanged uniforms reuses the same gmesh_shot: diff_pass reports NO damage. */
+        rc = call("cvRecord", 2, I(0), I(0)).j;
+        call("cvDrawMesh", 11, J(rc), J(mesh), I(2), L(paint(0xFFFFFFFFu)), J(0), J(0), I(0), I(0), Z(false), J(0), L(NULL));
+        call("rnEnd", 2, J(node), J(rc));
+        call("cvFree", 1, J(rc));
+        rc = call("cvRecord", 2, I(64), I(64)).j;
+        call("cvDrawNode", 2, J(rc), J(node));
+        CHECK(!call("damage", 6, J(rc), I(64), I(64), L(dmg), Z(true), Z(false)).z);
+        call("cvFree", 1, J(rc));
+
+        /* Updating uShift (+5, 0) invalidates the snapshot: re-recording reports damage and shifts the mesh to (15..55, 10..50). */
+        CHECK(call("meshFloats", 3, J(mesh), L(mg_dvm_new_string("uShift")), L(floats(sh1, 2))).z);
+        rc = call("cvRecord", 2, I(0), I(0)).j;
+        call("cvDrawMesh", 11, J(rc), J(mesh), I(2), L(paint(0xFFFFFFFFu)), J(0), J(0), I(0), I(0), Z(false), J(0), L(NULL));
+        call("rnEnd", 2, J(node), J(rc));
+        call("cvFree", 1, J(rc));
+        rc = call("cvRecord", 2, I(64), I(64)).j;
+        call("cvDrawNode", 2, J(rc), J(node));
+        CHECK(call("damage", 6, J(rc), I(64), I(64), L(dmg), Z(true), Z(false)).z);
+        call("cvFree", 1, J(rc));
+        call("bmErase", 2, J(bm), I(0));
+        call("cvDrawNode", 2, J(cv), J(node));
+        CHECK_HEX(word(bm, 12, 25), 0u);
+        CHECK_HEX(word(bm, 17, 25), 0xFFFF4020u);
+    }
+    call("rnFree", 1, J(node));
+    call("cvFree", 1, J(cv));
+    call("bmFree", 1, J(bm));
+    call("meshFree", 1, J(mesh));
+    call("msFree", 1, J(ms));
+    CHECK(thrown()[0] == 0);
+}
 
 int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
 {
@@ -4020,7 +4161,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     say("megler.Gfx's native methods, over the stand-in");
     /* One entry for each native method megler/Gfx.java declares. */
     for (e = mg_java_gfx_natives(); e->cls; e++) n += strcmp(e->cls, "megler/Gfx") == 0 && e->sig && e->fn;
-    CHECK_INT(n, 103);
+    CHECK_INT(n, 111);
     mg_java_gfx_set_host(mg_gfx_standin());
     mg_java_gfx_stats(&bytes0, &count0);
     test_bitmaps();
@@ -4043,6 +4184,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_shadows();
     test_handover();
     test_inverse("over the stand-in");
+    test_meshes("over the stand-in");
 #ifdef MG_GFX_WINDOWS
     test_lists_on_shell();
 #endif

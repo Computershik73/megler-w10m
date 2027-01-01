@@ -4,7 +4,7 @@
 // trace-colors, who fills with a translucent colour or with opaque black (meglerTraceColor); with the flag trace-text, who
 // is told by getClipBounds that nothing is left of the clip (meglerTraceNoClip); and in drawColor(long,
 // BlendMode), which draws, where the original's was a signature alone; and in drawMesh, which Android 14 has and the
-// original lacked (it draws nothing and says so); and in drawing an ALPHA_8 bitmap as a mask in the paint's colour
+// original lacked (drawn by the core's AGSL engine); and in drawing an ALPHA_8 bitmap as a mask in the paint's colour
 // (meglerMaskPaint); and in drawing what a paint's path effect makes of a shape (meglerEffect), clipRegion and drawRegion; and in
 // drawTextOnPath (TextOnPath), which drew the text straight; and in drawPatch, which draws; and in enableZ and disableZ, between
 // which nodes that stand higher are drawn above the others, with their shadows (Compose raises its layers so). Everything else is
@@ -580,14 +580,36 @@ public class Canvas {
     public boolean clipRectUnion(android.graphics.Rect p0) { return false; }
     public void clipShader(android.graphics.Shader p0) {}
     public void concat(android.graphics.Matrix44 p0) {}
-    /* Android 14's custom mesh, drawn by its AGSL program, which is not run here (as a RuntimeShader's): nothing is drawn, and
-       the log says so once. Cobo called it through Canvas and ended on a NoSuchMethodError (issue #63). */
-    private static boolean sMeshSaid;
+    /* Android 14's custom mesh, drawn by its vertex and fragment AGSL programs in the core (mg_agsl.c; issue #129). */
     public void drawMesh(android.graphics.Mesh mesh, android.graphics.BlendMode mode, android.graphics.Paint paint) {
-        if (!sMeshSaid) {
-            sMeshSaid = true;
-            android.util.Log.w("Canvas", "a android.graphics.Mesh is not drawn here (its AGSL program is not run): what it covers is left out (said once)");
+        if (mNative == 0 || mesh == null || mesh.meglerNative == 0 || paint == null) return;
+        int blend = mode == null ? BlendMode.MODULATE.n : mode.n;
+        Shader s = paint.getShader();
+        long sh = 0, bm = 0, rs = 0;
+        int tx = 0, ty = 0;
+        boolean filter = false;
+        float[] inv = null;
+        if (s instanceof BitmapShader) {
+            BitmapShader bs = (BitmapShader) s;
+            bm = bs.meglerBitmap == null ? 0 : bs.meglerBitmap.meglerNative();
+            if (bm != 0) {
+                Bitmap.meglerTraceRead(bs.meglerBitmap, "drawMesh");
+                tx = bs.meglerTileX;
+                ty = bs.meglerTileY;
+                filter = bs.meglerFilterMode == BitmapShader.FILTER_MODE_LINEAR ||
+                    (bs.meglerFilterMode == BitmapShader.FILTER_MODE_DEFAULT && paint.isFilterBitmap());
+                inv = bs.meglerInverse();
+            }
+        } else if (s instanceof RuntimeShader) {
+            RuntimeShader rsh = (RuntimeShader) s;
+            rs = rsh.meglerMeshProgram();
+            if (rs != 0) inv = rsh.meglerInverse();
+            else sh = paint.meglerShader(this, mesh.mLeft, mesh.mTop, mesh.mRight, mesh.mBottom);
+        } else if (s != null) {
+            sh = paint.meglerShader(this, mesh.mLeft, mesh.mTop, mesh.mRight, mesh.mBottom);
         }
+        megler.Gfx.cvDrawMesh(mNative, mesh.meglerNative, blend, packetOf(paint), sh, bm, tx, ty, filter, rs, inv);
+        touched();
     }
     public long getNativeCanvasWrapper() { return 0L; }
     public boolean isHighContrastTextEnabled() { return false; }
