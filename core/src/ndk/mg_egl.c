@@ -8425,7 +8425,7 @@ static volatile i32 g_binary_refused, g_binary_foreign;
 /* (The flag trace-textures' lines of parameters, and trace-draws, below: read again with dump-shaders.) */
 static int g_trace_params = -1;
 static volatile i32 g_param_lines;
-static int g_trace_draws = -1, g_dump_draws = -1, g_vtf_fetch = -1;
+static int g_trace_draws = -1, g_dump_draws = -1, g_vtf_fetch = -1, g_skia_dash_fix = -1;
 static volatile i32 g_draw_lines;
 static u16 g_draws_seen[8192];
 
@@ -8441,6 +8441,7 @@ void mg_egl_dump_shaders_again(void)
     g_trace_draws = -1;
     g_dump_draws = -1;
     g_vtf_fetch = -1;
+    g_skia_dash_fix = -1;
     g_draw_lines = 0;
     memset(g_draws_seen, 0, sizeof(g_draws_seen));
 }
@@ -9178,6 +9179,17 @@ static bool vtf_fetch_wanted(void)
 }
 
 /*
+ * Skia's ButtCapDashedCircleOp fragment shader calls atan(y, x), which crashes the Adreno 200/225
+ * shader compiler at link (sc-a2xx.so __link_shaders, null IRInst). The flag no-skia-dash-fix turns
+ * off replacing that atan call with a polynomial atan2 while keeping the rest of the shader as it is.
+ */
+static bool skia_dash_fix_wanted(void)
+{
+    if (g_skia_dash_fix < 0) g_skia_dash_fix = mg_flag("no-skia-dash-fix") ? 0 : 1;
+    return g_skia_dash_fix > 0;
+}
+
+/*
  * The flag vtf-fetch: a vertex shader's textureLod given to ANGLE as a texel fetch (mg_egl_vtf_fetch), its whole source
  * joined first; said once a shader. Where the shader is not a vertex shader, has no textureLod, or the rewriting fails, the
  * app's source as it is.
@@ -9216,6 +9228,81 @@ static bool vtf_fetch_source(u32 shader, i32 count, const char *const *strings, 
     return true;
 }
 
+/*
+ * Replace only the atan(y, x) call in Skia's GPU-raster ButtCapDashedCircleOp fragment shader with
+ * an equivalent polynomial atan2; the Adreno 200/225 compiler crashes linking the original. The
+ * rest of the shader, including Skia's dash wrap-around logic, is kept unchanged.
+ */
+static bool skia_dash_fix(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
+{
+    static const char call[] = "atan(circleEdge.y, circleEdge.x)";
+    static const char new_call[] = "skia_atan2(circleEdge.y, circleEdge.x)";
+    static const char helper[] =
+        "highp float skia_atan2(highp float y, highp float x) {\n"
+        "  highp float ax = abs(x);\n"
+        "  highp float ay = abs(y);\n"
+        "  highp float t = min(ax, ay) / (max(ax, ay) + 0.000001);\n"
+        "  highp float t2 = t * t;\n"
+        "  highp float a = t * (0.9998660 + t2 * (-0.3302995 + t2 * (0.1801410 + t2 * (-0.0851330 + t2 * 0.0208351))));\n"
+        "  highp float ang = (ay > ax) ? (1.5707963268 - a) : a;\n"
+        "  ang = (x < 0.0) ? (3.1415926536 - ang) : ang;\n"
+        "  ang = (y < 0.0) ? (6.2831853072 - ang) : ang;\n"
+        "  return ang;\n"
+        "}\n";
+    size_t total = 0, at = 0, n, prefix, out_at, tail, call_len = sizeof(call) - 1, new_len = sizeof(new_call) - 1, helper_len = sizeof(helper) - 1;
+    char *all, *out;
+    const char *main_at, *hit, *p;
+    i32 i;
+    if (!skia_dash_fix_wanted() || count <= 0 || !strings) return false;
+    for (i = 0; i < count; i++)
+        if (strings[i]) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+    all = (char *)malloc(total + 1);
+    if (!all) return false;
+    for (i = 0; i < count; i++) {
+        if (!strings[i]) continue;
+        n = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+        memcpy(all + at, strings[i], n);
+        at += n;
+    }
+    all[at] = 0;
+    main_at = strstr(all, "void main()");
+    hit = strstr(all, call);
+    if (!strstr(all, "coverage_from_dash_edge") || !main_at || !hit || hit < main_at) {
+        free(all);
+        return false;
+    }
+    prefix = (size_t)(main_at - all);
+    out = (char *)malloc(total + helper_len + new_len - call_len + 1);
+    if (!out) {
+        free(all);
+        return false;
+    }
+    memcpy(out, all, prefix);
+    memcpy(out + prefix, helper, helper_len);
+    out_at = prefix + helper_len;
+    p = main_at;
+    while ((hit = strstr(p, call))) {
+        size_t chunk = (size_t)(hit - p);
+        memcpy(out + out_at, p, chunk);
+        out_at += chunk;
+        memcpy(out + out_at, new_call, new_len);
+        out_at += new_len;
+        p = hit + call_len;
+    }
+    tail = (size_t)((all + total) - p);
+    memcpy(out + out_at, p, tail);
+    out_at += tail;
+    out[out_at] = 0;
+    {
+        const char *one = out;
+        h_shader_source(shader, 1, &one, NULL);
+    }
+    mg_info("gl: Skia dashed-circle fragment shader: atan(y, x) replaced by a polynomial atan2 (the flag no-skia-dash-fix turns it off)");
+    free(out);
+    free(all);
+    return true;
+}
+
 static void w_shader_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
 {
     size_t total = 0, at = 0, n;
@@ -9223,7 +9310,7 @@ static void w_shader_source(u32 shader, i32 count, const char *const *strings, c
     char *all, *dir, *path;
     mg_stat st;
     i32 i;
-    if (!(vtf_fetch_wanted() && vtf_fetch_source(shader, count, strings, lengths))) h_shader_source(shader, count, strings, lengths);
+    if (!(skia_dash_fix(shader, count, strings, lengths) || (vtf_fetch_wanted() && vtf_fetch_source(shader, count, strings, lengths)))) h_shader_source(shader, count, strings, lengths);
     if (count <= 0 || !strings || !dump_shaders_wanted()) return;
     for (i = 0; i < count; i++)
         if (strings[i]) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
@@ -9449,7 +9536,7 @@ static void *resolve(const char *name)
         if (!h_tex_parameteri) h_tex_parameteri = (fn_param_i)angle(name);
         return h_tex_parameteri ? (void *)w_tex_parameteri : NULL;
     }
-    if ((dump_shaders_wanted() || vtf_fetch_wanted()) && !strcmp(name, "glShaderSource")) {
+    if ((dump_shaders_wanted() || vtf_fetch_wanted() || skia_dash_fix_wanted()) && !strcmp(name, "glShaderSource")) {
         if (!h_shader_source) h_shader_source = (fn_shader_source)driver_wrap(name, angle(name));
         return h_shader_source ? (void *)w_shader_source : NULL;
     }
