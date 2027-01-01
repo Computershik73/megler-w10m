@@ -173,8 +173,8 @@ public final class Services {
     public static void releaseJob(ComponentName c) {
         if (c == null) return;
         final String name = c.getClassName();
-        if (Looper.myLooper() == Looper.getMainLooper()) destroyIfUnused(name, false);
-        else MicroG.onMain(() -> destroyIfUnused(name, false));
+        if (Looper.myLooper() == Looper.getMainLooper()) destroyIfUnused(name, false, "a start of it is over, and nothing keeps it");
+        else MicroG.onMain(() -> destroyIfUnused(name, false, "a start of it is over, and nothing keeps it"));
     }
     public static ComponentName start(Context from, Intent i) {
         ComponentName external = MicroG.start(from, i);

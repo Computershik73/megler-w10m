@@ -817,7 +817,7 @@ static bool wv_egl(void)
     return ok;
 }
 
-static void wv_egl_ahead_main(void *unused)
+static void MG_HOSTCB wv_egl_ahead_main(void *unused)
 {
     (void)unused;
     wv_egl();
