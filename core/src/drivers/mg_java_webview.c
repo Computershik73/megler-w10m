@@ -563,8 +563,10 @@ static bool wv_wanted(void)
              * priority, behind every thread that still has one, and a touch waits for frames of theirs (30 to 100 ms in wvbench,
              * 7 to 15 ms with the whole period). Give this process's threads the whole period.
              */
-            mg_thread_budgets(99, 99, 99, 100);
-            mg_thread_budgets_apply();
+            if (!mg_flag("no-thread-budgets") && !mg_flag("no-webview-budgets")) {
+                mg_thread_budgets(99, 99, 99, 100);
+                mg_thread_budgets_apply();
+            }
             wv_egl_ahead();
         }
     }
@@ -1493,6 +1495,7 @@ void mg_java_webview_forget_egl(void)
 {
     mg_lock_acquire(&g_wv_serial);
     mg_lock_acquire(&g_egl_lock);
+    while (g_egl_state == 1) mg_cond_wait(&g_egl_done, &g_egl_lock);    /* (one under way would be taken for the new display's) */
     g_egl_state = 0;
     mg_cond_broadcast(&g_egl_done);
     mg_lock_release(&g_egl_lock);

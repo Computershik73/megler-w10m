@@ -1253,6 +1253,7 @@ void mg_thread_watch_starved(u64 after_ns) { (void)after_ns; }
 void mg_thread_set_app(mg_thread *t) { (void)t; }
 void mg_thread_priorities_off(void) { mg_atomic_xchg(&g_prio_off, 1); }
 void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms) { (void)normal_ms; (void)background_ms; (void)above_ms; (void)period_ms; }
+void mg_thread_budgets_apply(void) { }
 void mg_thread_base_here(void) { }
 void mg_thread_base_behind(void) { }
 void mg_thread_told(mg_thread *t, const char *name) { (void)t; (void)name; }
