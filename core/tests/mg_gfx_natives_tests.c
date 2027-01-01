@@ -1652,6 +1652,20 @@ static void test_shaders(void)
     CHECK_HEX(word(bm, 1, 1), 0xFF00FF00u);
     call("shFree", 1, J(sh));
     CHECK(call("shBitmap", 2, J(0), I(0)).j == 0);
+    /* A bitmap the Java is done with goes at once, a shader made of it or not: the shader has the pixels of its own, and is used and let go of after. */
+    {
+        u64 bytes0, bytes1;
+        u32 count0, count1;
+        i64 gone = call("bmNew", 2, I(8), I(8)).j, of = call("shBitmap", 2, J(gone), I(0)).j, of2 = call("shBitmap", 2, J(gone), I(1)).j;
+        CHECK(gone && of && of2);
+        mg_java_gfx_stats(&bytes0, &count0);
+        call("shFree", 1, J(of2));
+        call("bmFree", 1, J(gone));
+        mg_java_gfx_stats(&bytes1, &count1);
+        CHECK_INT(count1, count0 - 1);
+        CHECK(bytes1 < bytes0);
+        call("shFree", 1, J(of));
+    }
     /* What the shell is promised about the stops: two at least, positions in 0..1 that never go down, spread evenly when the app gives none. */
     spy = *mg_gfx_standin();
     spy.shader_linear = spy_linear;

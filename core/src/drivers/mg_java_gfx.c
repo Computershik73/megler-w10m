@@ -157,6 +157,7 @@ typedef struct gbitmap {
     u8 *formed;                        /* its pixels in two bytes or one each for native code that locks them so (mg_java_gfx_lock_form); kept for the next lock */
     size_t formed_size;
     i32 form, form_locks;              /* how many bytes a pixel, and how many hold it */
+    struct gshader *shaders;           /* the shaders made of it, which do not keep it (gshader.bm), under g_lock */
     i32 refs;                          /* display lists that draw it: it outlives the Java's bmFree until the last goes */
     bool released;                     /* the Java has freed it (bmFree), and only lists keep it */
     i32 presenting;                    /* its canvas is being shown, outside g_lock (present_bitmap): g_presented */
@@ -272,7 +273,12 @@ typedef struct gshader {
     int kind, tile;                    /* SH_*, for evaluating a paint's shader over a custom mesh (cvDrawMesh) */
     float pts[4];
     gstops stops;
+    /*
+     * The bitmap it was made of, for a mesh alone, or NULL once that is gone: known here and not kept, as the shell's shader has the pixels
+     * of its own. Kept, every picture an app rounds with a BitmapShader stayed after its recycle() until the collector came by.
+     */
     gbitmap *bm;
+    struct gshader *bm_next;
 } gshader;
 
 static gshader *sh_new(void *host)
@@ -293,14 +299,30 @@ static gshader *sh_of(i64 h)
 
 static void *sh_host(const gshader *s) { return s ? s->host : NULL; }
 
-static void bm_unref(gbitmap *b);
+/* (Under g_lock.) The bitmap's shaders know it no longer: it goes. */
+static void bm_shaders_forget(gbitmap *b)
+{
+    gshader *s, *next;
+    for (s = b->shaders; s; s = next) {
+        next = s->bm_next;
+        s->bm = NULL;
+        s->bm_next = NULL;
+    }
+    b->shaders = NULL;
+}
 
 static void sh_destroy(gshader *s)
 {
     if (HAS(shader_free)) GFX(G.shader_free(G.user, s->host));
     free(s->stops.colors);
     free(s->stops.positions);
-    if (s->bm) bm_unref(s->bm);
+    mg_lock_acquire(&g_lock);
+    if (s->bm) {
+        gshader **link = &s->bm->shaders;
+        while (*link && *link != s) link = &(*link)->bm_next;
+        if (*link) *link = s->bm_next;
+    }
+    mg_lock_release(&g_lock);
     s->magic = 0;
     free(s);
 }
@@ -764,6 +786,7 @@ static void bm_free(gbitmap *b)
     kept = b->refs > 0;
     b->released = true;
     if (!kept) {
+        bm_shaders_forget(b);
         g_bytes -= (u64)b->stride * (u64)b->h;
         g_count--;
     }
@@ -785,6 +808,7 @@ static void bm_unref(gbitmap *b)
     mg_lock_acquire(&g_lock);
     last = --b->refs == 0 && b->released;
     if (last) {
+        bm_shaders_forget(b);
         g_bytes -= (u64)b->stride * (u64)b->h;
         g_count--;
     }
@@ -7389,8 +7413,11 @@ N(G_shBitmap)
     if (sh) {
         sh->kind = SH_BITMAP;
         sh->tile = tile;
-        bm_ref(b);
+        mg_lock_acquire(&g_lock);
         sh->bm = b;
+        sh->bm_next = b->shaders;
+        b->shaders = sh;
+        mg_lock_release(&g_lock);
         c->ret.j = handle(sh);
     }
 }
@@ -8265,13 +8292,30 @@ N(G_cvDrawMesh)
     bool filter = c->args[8].z != 0;
     mg_agsl *rs = rs_of(c->args[9].j);
     const float *inv = rs_inverse(c->args[10].l);
+    float own[6];
+    bool held = false;
     if (!v || !m) return;
     paint_of(c->args[3].l, &p);
     if (p.p.blend == MEGLER_GFX_BLEND_DST) return;
+    /* A shader of the picture of a program, or of several shaders: its bitmap, held while it is drawn, as a BitmapShader's comes from the Java. */
+    if (!bm && sh && sh->kind == SH_BITMAP) {
+        mg_lock_acquire(&g_lock);
+        bm = sh->bm;
+        if (bm) bm->refs++;
+        mg_lock_release(&g_lock);
+        held = bm != NULL;
+        tile_x = tile_y = sh->tile;
+        filter = true;
+        if (held && sh->has_m && matrix_invert(sh->m, own)) inv = own;
+        sh = NULL;
+    }
     if (v->rec) {
         gmesh_shot *shot = mesh_snapshot(m);
         dl_mesh *o;
-        if (!shot) return;
+        if (!shot) {
+            if (held) bm_unref(bm);
+            return;
+        }
         o = (dl_mesh *)dl_put_paint(v->rec, DL_MESH, sizeof(*o), 0, p.p.filter_matrix);
         o->shot = shot;
         o->mesh_blend = mesh_blend;
@@ -8290,6 +8334,7 @@ N(G_cvDrawMesh)
             o->has_inv = 1;
             memcpy(o->inv, inv, sizeof(o->inv));
         }
+        if (held) bm_unref(bm);
         return;
     }
     {
@@ -8301,6 +8346,7 @@ N(G_cvDrawMesh)
             memcpy(s.m, sh->m, sizeof(s.m));
         }
         draw_mesh_impl(v, m->mesh, m->bounds, mesh_blend, &p, &s, bm, tile_x, tile_y, filter, rs, inv);
+        if (held) bm_unref(bm);
     }
 }
 
