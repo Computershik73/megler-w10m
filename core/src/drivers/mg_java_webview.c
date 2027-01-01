@@ -558,12 +558,12 @@ static bool wv_wanted(void)
                 mg_egl_is_mesa() ? "; Chromium draws on Mesa's freedreno, the app's OpenGL ES (a process has one)" : "");
         if (on) {
             /*
-             * Chromium's renderer main thread (nice 0: at normal) and its compositor threads (nice -4 and less: above normal) use more
-             * than the default 10 and 30 ms of a 100 ms period while a page scrolls; past their budget they fall to the process's
-             * priority, behind every thread that still has one, and a touch waits for frames of theirs (30 to 100 ms in wvbench,
-             * 7 to 15 ms with the whole period). Give this process's threads the whole period.
+             * With the flag webview-budgets this process's threads have the whole of a 100 ms period instead of the default 10 and 30 ms: Chromium's renderer main thread (nice 0: at normal) and its
+             * compositor threads (nice -4 and less: above normal) use more than that while a page scrolls, and past their budget they fall to the process's priority, behind every thread that still
+             * has one. On a Classic a touch waited 7 to 15 ms with it and 30 to 100 without (wvbench; Alex Nguyen). On a Leap it was the other way: 32 touches a run on the animated page, the handler
+             * done after 45, 55 and 63 ms on average with it, and after 32, 37 and 44 without. So it is not for every phone until it is known what makes the difference.
              */
-            if (!mg_flag("no-thread-budgets") && !mg_flag("no-webview-budgets")) {
+            if (mg_flag("webview-budgets") && !mg_flag("no-thread-budgets")) {
                 mg_thread_budgets(99, 99, 99, 100);
                 mg_thread_budgets_apply();
             }
