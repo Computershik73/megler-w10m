@@ -3362,10 +3362,12 @@ bool mg_cpu_arm_divide(void)
     const u32 part = (u32)c->cpu >> 4 & 0xFFFu;
     return (c->flags & ARM_CPU_FLAG_IDIV) || (u32)c->cpu >> 24 != 0x41 || !(part == 0xC05 || part == 0xC08 || part == 0xC09);
 }
+u32 mg_cpu_arm_id(void) { return (u32)SYSPAGE_ENTRY(cpuinfo)->cpu; }
 #elif defined(__arm__)
 #include <sys/auxv.h>
 /* HWCAP_IDIVT, which qemu-arm sets as the processor it plays has it: not for -cpu cortex-a9, a Surface RT's. */
 bool mg_cpu_arm_divide(void) { return (getauxval(AT_HWCAP) & (1ul << 18)) != 0; }
+u32 mg_cpu_arm_id(void) { return 0; }
 #endif
 
 void mg_lock_init(mg_lock *l) { pthread_mutex_init(&l->m, NULL); }

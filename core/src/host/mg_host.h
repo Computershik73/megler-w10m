@@ -788,6 +788,11 @@ MG_HOSTAPI int mg_cpu_current(void);
  * and AT_HWCAP tell an app follow it.
  */
 MG_HOSTAPI bool mg_cpu_arm_divide(void);
+/*
+ * The processor's own number as it gives it itself (MIDR: who made it, its variant, architecture, part and revision), for /proc/cpuinfo; 0 where the system does not say. Apps choose code by it:
+ * PyTorch's (XNNPACK) takes ARMv8's instructions for a Cortex-A53 without asking whether there are any, and ended Messenger on a BlackBerry Leap, a Krait that had been told to be one.
+ */
+MG_HOSTAPI u32 mg_cpu_arm_id(void);
 #endif
 
 /*

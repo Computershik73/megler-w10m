@@ -13086,6 +13086,16 @@ static void test_libc_odds(void)
             CHECK(readlink_("/proc/4242/exe", path, sizeof(path) - 1) == (long)strlen(exe) && !strcmp(path, exe));
             memset(st, 0, sizeof(st));
             CHECK(lstat64_("/proc/cpuinfo", st) == 0 && (guest_stat_mode(st) & 0170000u) == 0100000u);
+            {
+                /* The processor by its own number: a Krait is none that has ARMv8's instructions; and as before where the system does not say. */
+                char one[400];
+                mg_bionic_cpuinfo_arm(one, sizeof(one), 1, 0x511F04D4u, true);
+                CHECK(strstr(one, "processor\t: 1\n") && strstr(one, "CPU implementer\t: 0x51\nCPU architecture: 7\nCPU variant\t: 0x1\nCPU part\t: 0x04d\nCPU revision\t: 4\n\n") && strstr(one, " idiva "));
+                mg_bionic_cpuinfo_arm(one, sizeof(one), 0, 0, true);
+                CHECK(strstr(one, "CPU implementer\t: 0x41\nCPU architecture: 7\nCPU variant\t: 0x0\nCPU part\t: 0xd03\nCPU revision\t: 4\n\n") != NULL);
+                mg_bionic_cpuinfo_arm(one, sizeof(one), 0, 0, false);
+                CHECK(strstr(one, "CPU part\t: 0xc09\n") && !strstr(one, "idiva"));
+            }
             CHECK(lstat64_("/proc/self/no-such-link", st) == -1);
         }
         CHECK(aux && aux(31) != 0 && aux(17) == 100 && aux(11) == 10100 && aux(14) == 10100);

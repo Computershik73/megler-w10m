@@ -1680,6 +1680,7 @@ bool mg_cpu_arm_divide(void)
     }
     return known == 1;
 }
+u32 mg_cpu_arm_id(void) { return 0; }
 
 /* (First-fit: mg_host.h, MG_MUTEX_INIT.) */
 void mg_lock_init(mg_lock *l)

@@ -4231,6 +4231,8 @@ int mg_cpu_count(void)
 #if defined(_M_ARM)
 /* (Windows's kernel reads it from the processor's ID_ISAR0 for every process: a word of the shared user data.) */
 bool mg_cpu_arm_divide(void) { return IsProcessorFeaturePresent(PF_ARM_DIVIDE_INSTRUCTION_AVAILABLE) != 0; }
+/* (Not looked for yet: HKLM\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0 has it in words, "ARM Family 7 Model C07 Revision 5".) */
+u32 mg_cpu_arm_id(void) { return 0; }
 #endif
 
 void mg_lock_init(mg_lock *l) { InitializeSRWLock((PSRWLOCK)&l->srw); }
