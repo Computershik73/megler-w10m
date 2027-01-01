@@ -136,9 +136,11 @@ public final class WebViewDelegate {
         // Megler: the canvas keeps the functor's picture and never calls the functor, so it is let go of at once -- but by the
         // thread's looper, as Android 9 says it: Chromium counts this draw only once it is back from here.
         if (releasedRunnable == null) return;
-        final android.os.Looper here = android.os.Looper.myLooper();
-        if (mReleases == null || mReleases.getLooper() != here) mReleases = new android.os.Handler(here);
-        mReleases.post(releasedRunnable);
+        final android.os.Looper here = android.os.Looper.myLooper() != null ? android.os.Looper.myLooper() : android.os.Looper.getMainLooper();
+        synchronized (this) {
+            if (mReleases == null || mReleases.getLooper() != here) mReleases = new android.os.Handler(here);
+            mReleases.post(releasedRunnable);
+        }
     }
     private android.os.Handler mReleases;
 

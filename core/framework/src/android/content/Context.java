@@ -142,13 +142,13 @@ public abstract class Context {
     public void startActivity(Intent intent, Bundle options) { startActivity(intent); }
     public void startActivities(Intent[] intents) { startActivities(intents, null); }
     public void startActivities(Intent[] intents, Bundle options) { megler.AppRunner.startActivities(this, intents, options); }
-    public void sendBroadcast(Intent i, String perm) { sendBroadcast(i); }
-    public void sendOrderedBroadcast(Intent i, String perm) { sendBroadcast(i); }
+    public void sendBroadcast(Intent i, String perm) { megler.Broadcasts.sendFrom(this, i, perm, null); }
+    public void sendOrderedBroadcast(Intent i, String perm) { megler.Broadcasts.sendOrderedFrom(this, i, perm, null, null, null, 0, null, null); }
     public void sendStickyBroadcast(Intent i) { megler.Broadcasts.keep(i); sendBroadcast(i); }
-    public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, int flags) { return registerReceiver(r, f); }
+    public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, int flags) { return megler.Broadcasts.register(this, r, f, null, null, flags); }
     /* With a Handler, the receiver hears on its thread (megler.Broadcasts). */
-    public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, String perm, Handler h) { return megler.Broadcasts.register(this, r, f, h); }
-    public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, String perm, Handler h, int flags) { return megler.Broadcasts.register(this, r, f, h); }
+    public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, String perm, Handler h) { return megler.Broadcasts.register(this, r, f, perm, h, 0); }
+    public Intent registerReceiver(BroadcastReceiver r, IntentFilter f, String perm, Handler h, int flags) { return megler.Broadcasts.register(this, r, f, perm, h, flags); }
     public ComponentName startForegroundService(Intent service) { return startService(service); }
     public boolean bindService(Intent service, int flags, java.util.concurrent.Executor e, ServiceConnection c) { return bindService(service, c, flags); }
     /** The flags of a binding as a long (Android 14); none of the bits an int does not hold means anything here. */

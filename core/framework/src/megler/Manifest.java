@@ -297,7 +297,8 @@ public final class Manifest {
         return activities.isEmpty() ? null : activities.get(0);
     }
     /** The services (or receivers) of this app an intent names or whose filters take it. */
-    public static java.util.List<Component> match(java.util.List<Component> list, android.content.Intent i) {
+    public static java.util.List<Component> match(java.util.List<Component> list, android.content.Intent i) { return match(list, i, false); }
+    public static java.util.List<Component> match(java.util.List<Component> list, android.content.Intent i, boolean defaultOnly) {
         read();
         java.util.ArrayList<Component> out = new java.util.ArrayList<>();
         android.content.ComponentName cn = i.getComponent();
@@ -309,8 +310,15 @@ public final class Manifest {
         String action = i.getAction();
         if (action == null) return out;
         if (i.getPackage() != null && !i.getPackage().equals(megler.Native.packageName())) return out;
-        for (Component c : list) for (Filter f : c.filters) if (matches(f, i)) { out.add(c); break; }
+        for (Component c : list) for (Filter f : c.filters) if (matches(f, i, defaultOnly)) { out.add(c); break; }
         return out;
+    }
+    /** The filter of one of this app's components that takes the intent, or null for an explicit intent. */
+    public static Filter filterFor(Component c, android.content.Intent i) {
+        read();
+        if (i.getComponent() != null) return null;
+        for (Filter f : c.filters) if (matches(f, i)) return f;
+        return null;
     }
     /* an attribute that may name a string resource (Shazam's <data android:scheme="@string/...">): kept as "@<id>", read when used */
     private static String attrOrRef(XmlBlock.Parser p, String name) {
@@ -369,8 +377,9 @@ public final class Manifest {
      *  The categories were not looked at: an intent for the phone's home screen (MAIN with CATEGORY_HOME) found the app's own
      *  launcher activity (MAIN with CATEGORY_LAUNCHER), which Facebook's Back on its sign-in and first-run screens, going home
      *  through a launcher of another signature, refused as its own -- and then ended the app rather than going home. */
-    static boolean matches(Filter f, android.content.Intent i) {
-        return IntentMatch.matches(f, i, IntentMatch.typeOf(i), false);
+    static boolean matches(Filter f, android.content.Intent i) { return matches(f, i, false); }
+    static boolean matches(Filter f, android.content.Intent i, boolean defaultOnly) {
+        return IntentMatch.matches(f, i, IntentMatch.typeOf(i), defaultOnly);
     }
     /** The activity an explicit or implicit intent would open in this app, or null. */
     public static Component resolve(android.content.Intent i) {
@@ -379,17 +388,31 @@ public final class Manifest {
         // Activity's launcher asks the browser it found, com.android.browser, for its site by package, and MangaDex, whose
         // launcher has a filter for that site, was started again and again by its own request, its screen left blank.)
         if (i.getComponent() == null && i.getPackage() != null && !i.getPackage().equals(megler.Native.packageName())) return null;
-        return resolveIn(activities, i);
+        if (i.getComponent() != null) {
+            android.content.ComponentName cn = i.getComponent();
+            if (cn.getPackageName() != null && !cn.getPackageName().equals(megler.Native.packageName())) return null;
+            Component c = resolveIn(activities, i);
+            return c != null && android.content.pm.PackageManager.enabledNow(c) ? c : null;
+        }
+        for (Component c : activities) for (Filter f : c.filters)
+            if (matches(f, i, true) && android.content.pm.PackageManager.enabledNow(c)) return c;
+        return null;
     }
     /** The activity of these an explicit or implicit intent would open, or null. */
-    public static Component resolveIn(java.util.List<Component> list, android.content.Intent i) {
+    public static Component resolveIn(java.util.List<Component> list, android.content.Intent i) { return resolveIn(list, i, false); }
+    public static Component resolveIn(java.util.List<Component> list, android.content.Intent i, boolean defaultOnly) {
         android.content.ComponentName cn = i.getComponent();
         if (cn != null) {
-            for (Component c : list) if (c.name.equals(cn.getClassName())) return c;
-            for (Component a : list) if (a.name.endsWith(cn.getClassName())) return a;
+            String cls = cn.getClassName();
+            if (cls == null) return null;
+            if (cls.startsWith(".")) {
+                String pkg = cn.getPackageName() != null ? cn.getPackageName() : megler.Native.packageName();
+                cls = pkg + cls;
+            }
+            for (Component c : list) if (c.name.equals(cls)) return c;
             return null;
         }
-        for (Component c : list) for (Filter f : c.filters) if (matches(f, i)) return c;
+        for (Component c : list) for (Filter f : c.filters) if (matches(f, i, defaultOnly)) return c;
         return null;
     }
 

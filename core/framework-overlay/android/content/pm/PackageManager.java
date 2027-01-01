@@ -131,7 +131,11 @@ public class PackageManager {
         return a;
     }
     /** An activity of the app's own as this tells of it (megler.Resolver's too). */
-    public static ActivityInfo meglerActivityInfo(megler.Manifest.Component c) { return activity(c); }
+    public static ActivityInfo meglerActivityInfo(megler.Manifest.Component c) { return ownActivity(c); }
+    /* (ComponentInfo.enabled is the manifest's word, as on Android; what the app set since is getComponentEnabledSetting's.) */
+    private static ActivityInfo ownActivity(megler.Manifest.Component c) { ActivityInfo a = activity(c); a.enabled = enabledInManifest(c); return a; }
+    private static ServiceInfo ownService(megler.Manifest.Component c) { ServiceInfo s = service(c); s.enabled = enabledInManifest(c); return s; }
+    private static ProviderInfo ownProvider(megler.Manifest.Component c) { ProviderInfo p = provider(c); p.enabled = enabledInManifest(c); return p; }
     /** An activity of Google Play services that runs here (megler.MicroG.activity), as its package describes it. */
     private static ActivityInfo hosted(megler.Manifest.Component c) {
         ActivityInfo a = activity(c);
@@ -204,10 +208,10 @@ public class PackageManager {
             p.permissions = new PermissionInfo[megler.Manifest.defined.size()];
             for (int i = 0; i < p.permissions.length; i++) p.permissions[i] = new PermissionInfo(megler.Manifest.defined.get(i));
         }
-        if ((flags & GET_ACTIVITIES) != 0) { p.activities = new ActivityInfo[megler.Manifest.activities.size()]; for (int i = 0; i < p.activities.length; i++) p.activities[i] = activity(megler.Manifest.activities.get(i)); }
-        if ((flags & GET_RECEIVERS) != 0) { p.receivers = new ActivityInfo[megler.Manifest.receivers.size()]; for (int i = 0; i < p.receivers.length; i++) p.receivers[i] = activity(megler.Manifest.receivers.get(i)); }
-        if ((flags & GET_SERVICES) != 0) { p.services = new ServiceInfo[megler.Manifest.services.size()]; for (int i = 0; i < p.services.length; i++) p.services[i] = service(megler.Manifest.services.get(i)); }
-        if ((flags & GET_PROVIDERS) != 0) { p.providers = new ProviderInfo[megler.Manifest.providers.size()]; for (int i = 0; i < p.providers.length; i++) p.providers[i] = provider(megler.Manifest.providers.get(i)); }
+        if ((flags & GET_ACTIVITIES) != 0) { p.activities = new ActivityInfo[megler.Manifest.activities.size()]; for (int i = 0; i < p.activities.length; i++) p.activities[i] = ownActivity(megler.Manifest.activities.get(i)); }
+        if ((flags & GET_RECEIVERS) != 0) { p.receivers = new ActivityInfo[megler.Manifest.receivers.size()]; for (int i = 0; i < p.receivers.length; i++) p.receivers[i] = ownActivity(megler.Manifest.receivers.get(i)); }
+        if ((flags & GET_SERVICES) != 0) { p.services = new ServiceInfo[megler.Manifest.services.size()]; for (int i = 0; i < p.services.length; i++) p.services[i] = ownService(megler.Manifest.services.get(i)); }
+        if ((flags & GET_PROVIDERS) != 0) { p.providers = new ProviderInfo[megler.Manifest.providers.size()]; for (int i = 0; i < p.providers.length; i++) p.providers[i] = ownProvider(megler.Manifest.providers.get(i)); }
         return p;
     }
     public PackageInfo getPackageInfo(String pkg, PackageInfoFlags flags) throws NameNotFoundException { return getPackageInfo(pkg, (int) flags.getValue()); }
@@ -283,27 +287,58 @@ public class PackageManager {
             megler.Manifest.Component hosted = megler.MicroG.activity(new Intent().setComponent(c));
             if (hosted != null) return hosted(hosted);
             megler.PhoneApps.App other = megler.PhoneApps.find(c.getPackageName());
-            if (other != null) return megler.PhoneApps.activityInfo(other, c.getClassName());
+            if (other != null) { ActivityInfo ai = megler.PhoneApps.activityInfo(other, c.getClassName()); if (ai != null) return ai; }
             throw new NameNotFoundException(c.toString());
         }
-        megler.Manifest.Component m = megler.Manifest.activity(c.getClassName());
-        if (m == null) for (megler.Manifest.Component a : megler.Manifest.activities) if (a.name.endsWith(c.getClassName())) m = a;
+        final String cls = ownClass(c);
+        megler.Manifest.Component m = cls == null ? null : megler.Manifest.activity(cls);
         if (m == null) throw new NameNotFoundException(c.toString());
-        return activity(m);
+        return ownActivity(m);
     }
     public ActivityInfo getActivityInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException { return getActivityInfo(c, (int) flags.getValue()); }
     public ActivityInfo getReceiverInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException { return getReceiverInfo(c, (int) flags.getValue()); }
     public ProviderInfo getProviderInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException { return getProviderInfo(c, (int) flags.getValue()); }
-    public ActivityInfo getReceiverInfo(ComponentName c, int flags) throws NameNotFoundException { for (megler.Manifest.Component r : megler.Manifest.receivers) if (r.name.equals(c.getClassName())) return activity(r); throw new NameNotFoundException(c.toString()); }
-    public ServiceInfo getServiceInfo(ComponentName c, int flags) throws NameNotFoundException { ServiceInfo speech = megler.Speech.serviceInfo(c); if (speech != null) return speech; ServiceInfo web = android.webkit.WebViewFactory.meglerRendererService(c); if (web != null) return new ServiceInfo(web); ServiceInfo external = megler.MicroG.resolve(new Intent().setComponent(c)); if (external != null) return external; ServiceInfo other = otherService(c); if (other != null) return other; for (megler.Manifest.Component s : megler.Manifest.services) if (s.name.equals(c.getClassName())) return service(s); throw new NameNotFoundException(c.toString()); }
+    public ActivityInfo getReceiverInfo(ComponentName c, int flags) throws NameNotFoundException {
+        final String cls = ownClass(c);
+        if (cls != null) for (megler.Manifest.Component r : megler.Manifest.receivers) if (r.name.equals(cls)) return ownActivity(r);
+        throw new NameNotFoundException(c.toString());
+    }
+    public ServiceInfo getServiceInfo(ComponentName c, int flags) throws NameNotFoundException {
+        ServiceInfo speech = megler.Speech.serviceInfo(c); if (speech != null) return speech;
+        ServiceInfo web = android.webkit.WebViewFactory.meglerRendererService(c); if (web != null) return new ServiceInfo(web);
+        ServiceInfo external = megler.MicroG.resolve(new Intent().setComponent(c)); if (external != null) return external;
+        ServiceInfo other = otherService(c); if (other != null) return other;
+        final String cls = ownClass(c);
+        if (cls != null) for (megler.Manifest.Component s : megler.Manifest.services) if (s.name.equals(cls)) return ownService(s);
+        throw new NameNotFoundException(c.toString());
+    }
     public ServiceInfo getServiceInfo(ComponentName c, ComponentInfoFlags flags) throws NameNotFoundException { return getServiceInfo(c, (int) flags.getValue()); }
-    public ProviderInfo getProviderInfo(ComponentName c, int flags) throws NameNotFoundException { for (megler.Manifest.Component p : megler.Manifest.providers) if (p.name.equals(c.getClassName())) return provider(p); throw new NameNotFoundException(c.toString()); }
+    public ProviderInfo getProviderInfo(ComponentName c, int flags) throws NameNotFoundException {
+        final String cls = ownClass(c);
+        if (cls != null) for (megler.Manifest.Component p : megler.Manifest.providers) if (p.name.equals(cls)) return ownProvider(p);
+        throw new NameNotFoundException(c.toString());
+    }
+    private static String ownClass(ComponentName c) {
+        if (c == null || !mine(c.getPackageName())) return null;
+        String cls = c.getClassName();
+        if (cls == null) return null;
+        return cls.startsWith(".") ? c.getPackageName() + cls : cls;
+    }
+    private static boolean hasComponent(String cls) {
+        if (cls == null) return false;
+        megler.Manifest.read();
+        if (megler.Manifest.activity(cls) != null) return true;
+        for (megler.Manifest.Component r : megler.Manifest.receivers) if (r.name.equals(cls)) return true;
+        for (megler.Manifest.Component s : megler.Manifest.services) if (s.name.equals(cls)) return true;
+        for (megler.Manifest.Component p : megler.Manifest.providers) if (p.name.equals(cls)) return true;
+        return false;
+    }
     public ProviderInfo resolveContentProvider(String authority, int flags) {
         // The app's own first: asked for one of its providers, Google Play services were read whole for theirs (2.7 s and more
         // on a Lumia 650), which no app's authority is.
         for (megler.Manifest.Component p : megler.Manifest.providers) {
             final String its = megler.Manifest.authorities(p);
-            if (its != null && java.util.Arrays.asList(its.split(";")).contains(authority)) return provider(p);
+            if (its != null && java.util.Arrays.asList(its.split(";")).contains(authority)) return ownProvider(p);
         }
         // (microG's own first when it is the Google Play services here, as megler.GmsProviders answers: its GServices. Only for
         // an authority that may be theirs: Spotify's question for another had GmsCore read whole, 3.8 s on a Lumia 650.)
@@ -319,7 +354,7 @@ public class PackageManager {
         return null;
     }
     public ProviderInfo resolveContentProvider(String authority, ComponentInfoFlags flags) { return resolveContentProvider(authority, (int) flags.getValue()); }
-    public List<ProviderInfo> queryContentProviders(String process, int uid, int flags) { ArrayList<ProviderInfo> l = new ArrayList<>(); for (megler.Manifest.Component p : megler.Manifest.providers) l.add(provider(p)); return l; }
+    public List<ProviderInfo> queryContentProviders(String process, int uid, int flags) { ArrayList<ProviderInfo> l = new ArrayList<>(); for (megler.Manifest.Component p : megler.Manifest.providers) l.add(ownProvider(p)); return l; }
     public List<ProviderInfo> queryContentProviders(String process, int uid, ComponentInfoFlags flags) { return queryContentProviders(process, uid, (int) flags.getValue()); }
     public boolean hasSystemFeature(String name) { return hasSystemFeature(name, 0); }
     public boolean hasSystemFeature(String name, int version) {
@@ -328,6 +363,7 @@ public class PackageManager {
         if (name.equals(FEATURE_WIFI) || name.equals(FEATURE_AUDIO_OUTPUT) || name.equals(FEATURE_OPENGLES_EXTENSION_PACK) || name.equals(FEATURE_SENSOR_ACCELEROMETER)) return true;
         if (name.equals(FEATURE_GAMEPAD)) return megler.Native.requestGamepad();
         if (name.equals(FEATURE_INPUT_METHODS)) return true;
+        if (name.equals(FEATURE_WEBVIEW)) return android.webkit.WebViewFactory.isWebViewSupported();
         // A phone, with or without its SIM (TelephonyManager says which); and its microphone (AudioRecord, the shell's).
         if (name.equals(FEATURE_TELEPHONY) || name.equals("android.hardware.telephony.gsm") || name.equals(FEATURE_MICROPHONE)) return true;
         // The phone's cameras, as the shell finds them (megler.CameraNative, core/src/drivers/mg_java_camera.c).
@@ -598,7 +634,12 @@ public class PackageManager {
         // (VIEW and nothing more, asked by the platform's own Settings: megler.Resolver.bareView.)
         if (megler.Resolver.bareView(i) && megler.Native.platformApp()) { l.add(megler.Resolver.browserInfo(i, flags)); return l; }
         boolean other = target != null && !mine(target);
-        megler.Manifest.Component c = other ? null : megler.Manifest.resolve(i);
+        megler.Manifest.Component c;
+        if (other) c = null;
+        else {
+            c = megler.Manifest.resolveIn(megler.Manifest.activities, i, (flags & MATCH_DEFAULT_ONLY) != 0);
+            if (c != null && i.getComponent() != null && (flags & MATCH_DISABLED_COMPONENTS) == 0 && !enabledNow(c)) return l;
+        }
         // The system's documents UI, photo picker and camera app (megler.Pickers: Windows' picker and camera), first: what
         // Android's picker answers is not looked for among Google Play services' activities (read whole for it, 3.8 s on a
         // Lumia 650; and their own photo picker is not one that runs here).
@@ -635,7 +676,7 @@ public class PackageManager {
             // Every activity of the app's own whose filters take an implicit intent, as Android lists them, not the first
             // alone (Android's Settings finds its own screens for its main list so: com.android.settings.action.SETTINGS);
             // one that the intent names, alone. Each is a system app's where the app is one of the platform's own.
-            java.util.List<megler.Manifest.Component> own = i.getComponent() == null ? megler.Manifest.match(megler.Manifest.activities, i) : null;
+            java.util.List<megler.Manifest.Component> own = i.getComponent() == null ? megler.Manifest.match(megler.Manifest.activities, i, (flags & MATCH_DEFAULT_ONLY) != 0) : null;
             if (own == null || own.isEmpty()) own = java.util.Collections.singletonList(c);
             for (megler.Manifest.Component m : own) {
                 // (An implicit intent does not reach an activity that is disabled, as on Android, unless the flags ask for those
@@ -644,23 +685,26 @@ public class PackageManager {
                 // says none -- were there.)
                 if (i.getComponent() == null && (flags & MATCH_DISABLED_COMPONENTS) == 0 && !enabledNow(m)) continue;
                 ResolveInfo r = new ResolveInfo();
-                r.activityInfo = activity(m);
+                r.activityInfo = ownActivity(m);
                 r.system = megler.Native.platformApp();
                 l.add(withFilter(r, m, i, flags));
             }
         }
         else if (hosted != null) { ResolveInfo r = new ResolveInfo(); r.activityInfo = hosted(hosted); l.add(r); return l; }
-        else if (!other && i.getData() != null && ("http".equals(i.getData().getScheme()) || "https".equals(i.getData().getScheme()) || "mailto".equals(i.getData().getScheme()))) {
-            ResolveInfo r = new ResolveInfo(); r.activityInfo = new ActivityInfo(); r.activityInfo.name = "com.android.browser.Browser"; r.activityInfo.packageName = "com.android.browser"; r.nonLocalizedLabel = "Browser"; l.add(r);
+        else if (i.getComponent() == null && i.getPackage() == null && megler.IntentMatch.isWebIntent(i)) {
+            l.add(megler.Resolver.browserInfo(i, flags));
         }
         // The other apps the phone has (megler.PhoneApps): for the launcher's intent, every entry of all of them or of the one it
         // names; the activity an intent names in one of them; and the activities of theirs an intent is for, of the package it
         // names or that make shortcuts.
-        if (megler.PhoneApps.isLauncherIntent(i)) {
+        if (i.getComponent() == null && megler.PhoneApps.isLauncherIntent(i)) {
             for (megler.PhoneApps.App a : megler.PhoneApps.all()) if (target == null || target.equals(a.packageName)) l.addAll(megler.PhoneApps.launcherEntries(a));
         } else if (other && i.getComponent() != null) {
             megler.PhoneApps.App a = megler.PhoneApps.find(target);
-            if (a != null) { ResolveInfo r = new ResolveInfo(); r.activityInfo = megler.PhoneApps.activityInfo(a, i.getComponent().getClassName()); l.add(r); }
+            if (a != null) {
+                ActivityInfo ai = megler.PhoneApps.activityInfo(a, i.getComponent().getClassName());
+                if (ai != null) { ResolveInfo r = new ResolveInfo(); r.activityInfo = ai; l.add(r); }
+            }
         } else if (i.getComponent() == null && (other || target == null)) {
             l.addAll(megler.PhoneApps.query(i));
         }
@@ -687,7 +731,10 @@ public class PackageManager {
      *  Then the other apps' services it reaches, which would be bound here (megler.PhoneApps.queryServices). */
     public List<ResolveInfo> queryIntentServices(Intent i, int flags) {
         ArrayList<ResolveInfo> l = new ArrayList<>();
-        for (megler.Manifest.Component c : megler.Manifest.match(megler.Manifest.services, i)) { ResolveInfo r = new ResolveInfo(); r.serviceInfo = service(c); l.add(withFilter(r, c, i, flags)); }
+        for (megler.Manifest.Component c : megler.Manifest.match(megler.Manifest.services, i, (flags & MATCH_DEFAULT_ONLY) != 0)) {
+            if ((flags & MATCH_DISABLED_COMPONENTS) == 0 && !enabledNow(c)) continue;
+            ResolveInfo r = new ResolveInfo(); r.serviceInfo = ownService(c); l.add(withFilter(r, c, i, flags));
+        }
         // (A browser's Custom Tabs connection: Windows' browser's and each browser app's, Megler's -- megler.CustomTabs, issue #70)
         List<ResolveInfo> tabs = megler.CustomTabs.queryServices(i);
         if (tabs != null) { l.addAll(tabs); return l; }
@@ -710,7 +757,10 @@ public class PackageManager {
     }
     public List<ResolveInfo> queryBroadcastReceivers(Intent i, int flags) {
         ArrayList<ResolveInfo> l = new ArrayList<>();
-        for (megler.Manifest.Component c : megler.Manifest.match(megler.Manifest.receivers, i)) { ResolveInfo r = new ResolveInfo(); r.activityInfo = activity(c); l.add(withFilter(r, c, i, flags)); }
+        for (megler.Manifest.Component c : megler.Manifest.match(megler.Manifest.receivers, i, (flags & MATCH_DEFAULT_ONLY) != 0)) {
+            if ((flags & MATCH_DISABLED_COMPONENTS) == 0 && !enabledNow(c)) continue;
+            ResolveInfo r = new ResolveInfo(); r.activityInfo = ownActivity(c); l.add(withFilter(r, c, i, flags));
+        }
         return l;
     }
     /*
@@ -723,8 +773,9 @@ public class PackageManager {
     private static ResolveInfo withFilter(ResolveInfo r, megler.Manifest.Component c, Intent i, int flags) {
         if (i.getComponent() != null) return r;
         String type = megler.IntentMatch.typeOf(i);
+        final boolean defaultOnly = (flags & MATCH_DEFAULT_ONLY) != 0;
         for (megler.Manifest.Filter f : c.filters) {
-            if (!megler.IntentMatch.matches(f, i, type, false)) continue;
+            if (!megler.IntentMatch.matches(f, i, type, defaultOnly)) continue;
             r.priority = f.priority;
             if ((flags & GET_RESOLVED_FILTER) != 0) r.filter = intentFilter(f);
             break;
@@ -741,7 +792,7 @@ public class PackageManager {
                 : new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(pkg, other.activity).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         }
         megler.Manifest.Component c = megler.Manifest.launcher();
-        return c == null ? null : new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(pkg, c.name);
+        return c == null ? null : new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClassName(pkg, c.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     }
     public Intent getLeanbackLaunchIntentForPackage(String pkg) { return null; }
     public List<PackageInfo> getInstalledPackages(int flags) {
@@ -777,18 +828,19 @@ public class PackageManager {
         if (uid == android.os.Process.SYSTEM_UID) return new String[] { "android" };
         String other = otherOfUid(uid);
         if (other != null) return new String[] { other };
+        if (uid != android.os.Process.myUid()) return null;
         java.util.ArrayList<String> out = new java.util.ArrayList<>();
         out.add(megler.Native.packageName());
-        if (uid == android.os.Process.myUid()) {
-            if (megler.MicroG.installed() && !out.contains(megler.GooglePackages.GMS)) out.add(megler.GooglePackages.GMS);
-            if (megler.Gsf.packageInfo(megler.GooglePackages.GSF) != null && !out.contains(megler.GooglePackages.GSF)) out.add(megler.GooglePackages.GSF);
-        }
+        if (megler.MicroG.installed() && !out.contains(megler.GooglePackages.GMS)) out.add(megler.GooglePackages.GMS);
+        if (megler.Gsf.packageInfo(megler.GooglePackages.GSF) != null && !out.contains(megler.GooglePackages.GSF)) out.add(megler.GooglePackages.GSF);
         return out.toArray(new String[0]);
     }
     public String getNameForUid(int uid) {
         if (uid == megler.GooglePackages.SHARED_UID && uid != android.os.Process.myUid()) return "com.google.uid.shared:" + uid;   /* a shared uid's name, as Android's */
         if (uid == android.os.Process.SYSTEM_UID) return "android.uid.system:" + uid;
-        String other = otherOfUid(uid); return other != null ? other : megler.Native.packageName();
+        String other = otherOfUid(uid);
+        if (other != null) return other;
+        return uid == android.os.Process.myUid() ? megler.Native.packageName() : null;
     }
     /* Another app the phone has by its uid (megler.PhoneApps gives each one of its own; one connected with this process,
        megler.Peers, may not be in its list yet), else null: the running app's. */
@@ -812,7 +864,18 @@ public class PackageManager {
     }
     private static java.io.File stateFile() { return new java.io.File(ApplicationInfo.self().dataDir, ".megler-component-states"); }
     public void setComponentEnabledSetting(ComponentName c, int state, int flags) {
-        if (c != null) keepState(c.flattenToString(), state);
+        if (c == null) throw new IllegalArgumentException("ComponentName must not be null");
+        if (!has(c.getPackageName())) throw unknown("component", c.getPackageName(), c.toString());
+        if (!mine(c.getPackageName())) {
+            // (Google Play services' code in this process asks this package manager about components of their own, which it turns on as it sets a module up: megler.MicroG.enabled reads them here.)
+            if (!megler.GooglePackages.is(c.getPackageName()))
+                throw new SecurityException("Attempt to change component state; pid=" + android.os.Process.myPid() + ", uid=" + android.os.Process.myUid() + ", package=" + c.getPackageName());
+            keepState(c.flattenToString(), state);
+            return;
+        }
+        final String cls = ownClass(c);
+        if (!hasComponent(cls)) throw unknown("component", c.getPackageName(), c.toString());
+        keepState(new ComponentName(c.getPackageName(), cls).flattenToString(), state);
     }
     private static void keepState(String k, int state) { meglerKeep(k, state == COMPONENT_ENABLED_STATE_DEFAULT ? null : Integer.toString(state)); }
     /** Megler: what the system keeps for the app's package besides its components' states -- the languages it chose for itself (megler.Look) --, in the same file; null where it is not set. */
@@ -854,18 +917,26 @@ public class PackageManager {
         int webView = megler.WebViewFlags.state(c);
         if (webView >= 0) return webView;
         if (!has(c.getPackageName())) throw unknown("component", c.getPackageName(), c.toString());
-        synchronized (PackageManager.class) { String v = states().getProperty(c.flattenToString()); return v == null ? COMPONENT_ENABLED_STATE_DEFAULT : Integer.parseInt(v); }
+        final String cls = ownClass(c);
+        final String key = cls != null ? new ComponentName(c.getPackageName(), cls).flattenToString() : c.flattenToString();
+        synchronized (PackageManager.class) { String v = states().getProperty(key); return v == null ? COMPONENT_ENABLED_STATE_DEFAULT : Integer.parseInt(v); }
     }
     /*
      * Whether a component of the app's own is enabled now: as the app set it (setComponentEnabledSetting), else as its manifest
      * says -- android:enabled, a literal or a boolean resource of the app's (Android's Settings has its Tips & support on
      * config_support_enabled).
      */
-    private static boolean enabledNow(megler.Manifest.Component m) {
-        String v;
-        synchronized (PackageManager.class) { v = states().getProperty(new ComponentName(megler.Native.packageName(), m.name).flattenToString()); }
-        int state = v == null ? COMPONENT_ENABLED_STATE_DEFAULT : Integer.parseInt(v);
-        if (state != COMPONENT_ENABLED_STATE_DEFAULT) return state == COMPONENT_ENABLED_STATE_ENABLED;
+    public static boolean enabledNow(megler.Manifest.Component m) {
+        if (m == null) return false;
+        try {
+            String v;
+            synchronized (PackageManager.class) { v = states().getProperty(new ComponentName(megler.Native.packageName(), m.name).flattenToString()); }
+            int state = v == null ? COMPONENT_ENABLED_STATE_DEFAULT : Integer.parseInt(v);
+            if (state != COMPONENT_ENABLED_STATE_DEFAULT) return state == COMPONENT_ENABLED_STATE_ENABLED;
+            return enabledInManifest(m);
+        } catch (RuntimeException e) { return m.enabled; }
+    }
+    private static boolean enabledInManifest(megler.Manifest.Component m) {
         if (m.enabledResource != 0) {
             try { return megler.ContextImpl.app().getResources().getBoolean(m.enabledResource); } catch (RuntimeException e) {}
         }
@@ -1531,10 +1602,10 @@ public class PackageManager {
     public int getPermissionFlags(java.lang.String p0, java.lang.String p1, android.os.UserHandle p2) { return 0; }
     public void getPlatformPermissionsForGroup(java.lang.String p0, java.util.concurrent.Executor p1, java.util.function.Consumer p2) {}
     public int getPreferredActivities(java.util.List p0, java.util.List p1, java.lang.String p2) {
-        java.util.List<ComponentName> l = megler.Resolver.alwaysOf(p2);
-        if (p1 != null) p1.addAll(l);
-        if (p0 != null) for (int k = 0; k < l.size(); k++) p0.add(new android.content.IntentFilter());
-        return l.size();
+        java.util.LinkedHashMap<ComponentName, android.content.IntentFilter> m = megler.Resolver.preferredOf(p2);
+        if (p1 != null) p1.addAll(m.keySet());
+        if (p0 != null) p0.addAll(m.values());
+        return m.size();
     }
     public java.util.List getPreferredPackages(int p0) { return new java.util.ArrayList(); }
     public java.util.List getPrimaryStorageCandidateVolumes() { return new java.util.ArrayList(); }

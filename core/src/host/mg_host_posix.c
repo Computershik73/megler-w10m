@@ -2155,6 +2155,15 @@ void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int perio
     if (period_ms > 0) g_budget_period_ms = period_ms;
 }
 
+void mg_thread_budgets_apply(void)
+{
+    mg_thread *t;
+    if (g_prio_off) return;
+    pthread_rwlock_rdlock(&g_list_lock);
+    for (t = g_list; t; t = t->list_next) if (t->placed) prio_give(t->t, t->level, t->by_app);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
 void mg_thread_base_here(void)
 {
     struct sched_param p;
@@ -2431,6 +2440,7 @@ bool mg_thread_set_priority(mg_thread *t, int level)
 }
 void mg_thread_priorities_off(void) { }
 void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms) { (void)normal_ms; (void)background_ms; (void)above_ms; (void)period_ms; }
+void mg_thread_budgets_apply(void) { }
 void mg_thread_base_here(void) { }
 void mg_thread_base_behind(void) { }
 int mg_thread_lift_begin(void) { return -1; }

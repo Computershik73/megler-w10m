@@ -49,7 +49,8 @@ public final class PendingIntent implements android.os.Parcelable {
     public int meglerRequest() { return mRequest; }
     public int meglerFlags() { return mFlags; }
     private PendingIntent(Context c, Intent i, int kind, int req, int flags, String creator) {
-        mContext = c; mIntent = new Intent(i); mKind = kind; mRequest = req; mFlags = flags; mCreator = creator;
+        mContext = c; mIntent = new Intent(i); mKind = kind; mRequest = req;
+        mFlags = flags & ~(FLAG_NO_CREATE | FLAG_CANCEL_CURRENT | FLAG_UPDATE_CURRENT); mCreator = creator;
     }
     /*
      * The PendingIntents of this process, found again as Android's activity manager finds its: by what they start (the kind,
@@ -62,7 +63,8 @@ public final class PendingIntent implements android.os.Parcelable {
     private static final java.util.HashMap<Integer, java.util.ArrayList<java.lang.ref.WeakReference<PendingIntent>>> sLive = new java.util.HashMap<>();
     private static PendingIntent get(Context c, int req, Intent i, int flags, int kind) {
         String creator = c != null && c.getPackageName() != null ? c.getPackageName() : megler.Native.packageName();
-        Integer key = java.util.Objects.hash(kind, req, creator, i.filterHashCode());
+        final int keyFlags = flags & ~(FLAG_NO_CREATE | FLAG_CANCEL_CURRENT | FLAG_UPDATE_CURRENT);
+        Integer key = java.util.Objects.hash(kind, req, creator, i.filterHashCode(), keyFlags);
         synchronized (sLive) {
             java.util.ArrayList<java.lang.ref.WeakReference<PendingIntent>> same = sLive.get(key);
             if (same == null) sLive.put(key, same = new java.util.ArrayList<>());
@@ -70,7 +72,7 @@ public final class PendingIntent implements android.os.Parcelable {
             for (java.util.Iterator<java.lang.ref.WeakReference<PendingIntent>> it = same.iterator(); it.hasNext(); ) {
                 PendingIntent p = it.next().get();
                 if (p == null || p.mCanceled) { it.remove(); continue; }
-                if (p.mKind == kind && p.mRequest == req && p.mCreator.equals(creator) && p.mIntent.filterEquals(i)) had = p;
+                if (p.mKind == kind && p.mRequest == req && p.mFlags == keyFlags && p.mCreator.equals(creator) && p.mIntent.filterEquals(i)) had = p;
             }
             if (had != null && (flags & FLAG_CANCEL_CURRENT) != 0) { had.cancel(); had = null; }
             if (had != null) {
@@ -88,10 +90,14 @@ public final class PendingIntent implements android.os.Parcelable {
     /** The last is what it is known by and starts; those before it are the pages that lead to it (Context.startActivities), which were left out until 0.1.0.1046. */
     public static PendingIntent getActivities(Context c, int req, Intent[] i, int flags) {
         final PendingIntent p = get(c, req, i[i.length - 1], flags, 0);
-        if (p != null && i.length > 1 && (p.mBefore == null || (flags & FLAG_UPDATE_CURRENT) != 0)) {
-            final Intent[] before = new Intent[i.length - 1];
-            for (int k = 0; k < before.length; k++) before[k] = new Intent(i[k]);
-            p.mBefore = before;
+        if (p != null) {
+            if (i.length > 1) {
+                if (p.mBefore == null || (flags & FLAG_UPDATE_CURRENT) != 0) {
+                    final Intent[] before = new Intent[i.length - 1];
+                    for (int k = 0; k < before.length; k++) before[k] = new Intent(i[k]);
+                    p.mBefore = before;
+                }
+            } else if ((flags & FLAG_UPDATE_CURRENT) != 0) p.mBefore = null;
         }
         return p;
     }
@@ -144,12 +150,12 @@ public final class PendingIntent implements android.os.Parcelable {
         // (A fix of Google Play services' network location on its way to its fused provider: seen by megler.LocationService.)
         megler.LocationService.sent(this, i);
         if (mRemote != null && !(mKind == 0 && megler.GooglePackages.GMS.equals(mRemoteCreator) && !megler.GooglePackages.GMS.equals(megler.Native.packageName()))) {
-            if (!megler.Ipc.sendRemote(mRemote, code, fill) && !megler.Ipc.sendAfter(this, i)) throw new CanceledException("its process says it was canceled, or has ended");
+            if (!megler.Ipc.sendRemote(mRemote, code, fill, requiredPermission, options) && !megler.Ipc.sendAfter(this, i)) throw new CanceledException("its process says it was canceled, or has ended");
         }
         else if (mKind == 0 && mBefore != null) mContext.startActivities(meglerAll(i));
         else if (mKind == 0) mContext.startActivity(i);
         // (A receiver finds the code the sender gave in getResultCode: an app that sends a text message hears by it whether it went.)
-        else if (mKind == 1) { if (code != 0) megler.Broadcasts.send(mContext, i, requiredPermission, code); else if (requiredPermission != null) mContext.sendBroadcast(i, requiredPermission); else mContext.sendBroadcast(i); }
+        else if (mKind == 1) megler.Broadcasts.send(mContext, i, requiredPermission, code);
         else mContext.startService(i);
         if (f != null) {
             Runnable finished = () -> f.onSendFinished(this, i, mKind == 1 ? code : 0, null, null);

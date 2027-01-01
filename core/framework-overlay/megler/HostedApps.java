@@ -89,7 +89,7 @@ public final class HostedApps {
     private static final String NS = "http://schemas.android.com/apk/res/android";
     private static final HashMap<String, PackageHandler> sHandlers = new HashMap<>();
     private static final HashMap<String, Host> sHosts = new HashMap<>();
-    private static final HashMap<ServiceConnection, Binding> sBindings = new HashMap<>();
+    private static final HashMap<ServiceConnection, ArrayList<Binding>> sBindings = new HashMap<>();
     /* The size of each app's base APK, read once for a version: { the version, the size }. */
     private static final HashMap<String, long[]> sSizes = new HashMap<>();
     /* What was said already: a refusal is said once, however often the app asks again. */
@@ -103,14 +103,15 @@ public final class HostedApps {
     private static final class Running {
         Service service;
         int clients;
-        boolean started, kept;
+        boolean started, kept, rebind;
         final HashMap<String, IBinder> binders = new HashMap<>();
     }
     private static final class Binding {
         final Host host;
+        final Entry entry;
         final Intent intent;
         Running running;
-        Binding(Host h, Intent i) { host = h; intent = i; }
+        Binding(Host h, Entry e, Intent i) { host = h; entry = e; intent = i; }
     }
     private static final class Target {
         final Host host;
@@ -255,11 +256,14 @@ public final class HostedApps {
         final Intent copy = new Intent(intent);
         final IBinder[] out = new IBinder[1];
         final Runnable make = () -> {
+            Running r = null;
             try {
-                Running r = t.host.create(t.entry);
-                r.kept = true;
-                out[0] = t.host.binder(r, t.entry, copy);
+                r = t.host.create(t.entry);
+                IBinder b = t.host.binder(r, t.entry, copy);
+                if (b != null) { r.kept = true; out[0] = b; }
+                else t.host.destroyIfUnused(r);
             } catch (Throwable e) {
+                if (r != null) t.host.destroyIfUnused(r);
                 android.util.Log.e("Megler", "hosted apps: binding " + t.host.pkg + "/" + t.entry.name + " failed", e);
             }
         };
@@ -294,42 +298,69 @@ public final class HostedApps {
         final Host host = t.host;
         final Entry e = t.entry;
         final Intent copy = new Intent(i);
-        final Binding pending = new Binding(host, copy);
+        final Binding pending = new Binding(host, e, copy);
         synchronized (sBindings) {
-            if (sBindings.containsKey(conn)) return true;
-            sBindings.put(conn, pending);
+            ArrayList<Binding> list = sBindings.get(conn);
+            if (list != null) for (Binding b : list) if (b.host == host && b.entry == e) return true;
+            if (list == null) { list = new ArrayList<>(); sBindings.put(conn, list); }
+            list.add(pending);
         }
         MicroG.onMain(() -> {
-            synchronized (sBindings) { if (sBindings.get(conn) != pending) return; }
-            ComponentName name = new ComponentName(host.pkg, e.name);
-            try {
-                Running r = host.create(e);
-                IBinder binder = host.binder(r, e, copy);
-                synchronized (sBindings) {
-                    if (sBindings.get(conn) != pending) { host.destroyIfUnused(r); return; }
-                    r.clients++; pending.running = r;
-                }
-                if (binder == null) conn.onNullBinding(name); else conn.onServiceConnected(name, binder);
-            } catch (Throwable x) {
-                android.util.Log.e("Megler", "hosted apps: binding " + name.flattenToShortString() + " failed", x);
-                synchronized (sBindings) { if (sBindings.get(conn) != pending) return; }
-                conn.onNullBinding(name);
+            synchronized (sBindings) {
+                ArrayList<Binding> list = sBindings.get(conn);
+                if (list == null || !list.contains(pending)) return;
             }
+            final ComponentName name = new ComponentName(host.pkg, e.name);
+            Running r = null;
+            IBinder binder;
+            try {
+                r = host.create(e);
+                binder = host.binder(r, e, copy);
+            } catch (Throwable x) {
+                synchronized (sBindings) { removeBinding(conn, pending); }
+                if (r != null) host.destroyIfUnused(r);
+                android.util.Log.e("Megler", "hosted apps: binding " + name.flattenToShortString() + " failed", x);
+                try { conn.onNullBinding(name); } catch (Throwable c) { android.util.Log.e("Megler", "hosted apps: onNullBinding failed for " + name.flattenToShortString(), c); }
+                return;
+            }
+            synchronized (sBindings) {
+                ArrayList<Binding> list = sBindings.get(conn);
+                if (list == null || !list.contains(pending)) { host.destroyIfUnused(r); return; }
+                r.clients++; pending.running = r;
+            }
+            if (r.rebind) {
+                r.rebind = false;
+                try { r.service.onRebind(Processes.forLoader(copy, host.loader())); }
+                catch (Throwable x) { android.util.Log.e("Megler", "hosted apps: rebinding a service of " + host.pkg + " failed", x); }
+            }
+            if (binder == null) conn.onNullBinding(name); else conn.onServiceConnected(name, binder);
         });
         return true;
+    }
+    private static void removeBinding(ServiceConnection conn, Binding b) {
+        ArrayList<Binding> list = sBindings.get(conn);
+        if (list == null) return;
+        list.remove(b);
+        if (list.isEmpty()) sBindings.remove(conn);
     }
 
     /** Context.unbindService: false when the connection is none of these. */
     static boolean unbind(ServiceConnection conn) {
-        final Binding b;
-        synchronized (sBindings) { b = sBindings.remove(conn); }
-        if (b == null) return false;
+        final ArrayList<Binding> list;
+        synchronized (sBindings) { list = sBindings.remove(conn); }
+        if (list == null || list.isEmpty()) return false;
         MicroG.onMain(() -> {
-            if (b.running == null) return;
-            if (--b.running.clients == 0) {
-                try { b.running.service.onUnbind(b.intent); } catch (Throwable t) { android.util.Log.e("Megler", "hosted apps: unbinding a service of " + b.host.pkg + " failed", t); }
-                b.running.binders.clear();
-                b.host.destroyIfUnused(b.running);
+            for (Binding b : list) {
+                if (b.running == null) continue;
+                if (--b.running.clients == 0) {
+                    boolean keep = false;
+                    try { keep = b.running.service.onUnbind(b.intent); }
+                    catch (Throwable t) { android.util.Log.e("Megler", "hosted apps: unbinding a service of " + b.host.pkg + " failed", t); }
+                    // (What onUnbind asks for is onRebind, which only one that something else keeps lives to hear.)
+                    if (keep && (b.running.started || b.running.kept)) b.running.rebind = true;
+                    else b.running.binders.clear();
+                    b.host.destroyIfUnused(b.running);
+                }
             }
         });
         return true;
@@ -346,8 +377,15 @@ public final class HostedApps {
         if (e == null) { said("hosted apps: " + own.pkg + " has no service for " + named(i) + " of its own"); return null; }
         final Intent copy = new Intent(i);
         Services.postStart(own.startIds, e.name, id -> {
-            try { Running r = own.create(e); r.started = true; r.service.onStartCommand(Processes.forLoader(copy, own.loader()), 0, id); }
-            catch (Throwable t) { android.util.Log.e("Megler", "hosted apps: starting " + own.pkg + "/" + e.name + " failed", t); }
+            Running r = null;
+            try {
+                r = own.create(e);
+                r.started = true;
+                r.service.onStartCommand(Processes.forLoader(copy, own.loader()), 0, id);
+            } catch (Throwable t) {
+                if (r != null) { r.started = false; own.destroyIfUnused(r); }
+                android.util.Log.e("Megler", "hosted apps: starting " + own.pkg + "/" + e.name + " failed", t);
+            }
         });
         return new ComponentName(own.pkg, e.name);
     }
@@ -415,7 +453,7 @@ public final class HostedApps {
         ArrayList<Manifest.Component> open = new ArrayList<>();
         for (Manifest.Component c : h.activities)
             if (c.enabled && (own == h || (c.exported && (c.permission == null || Manifest.permissions.contains(c.permission))))) open.add(c);
-        Manifest.Component c = Manifest.resolveIn(open, i);
+        Manifest.Component c = Manifest.resolveIn(open, i, true);
         if (c == null && i.getComponent() != null && Manifest.resolveIn(h.activities, i) != null)
             said("hosted apps: " + named(i) + " is not opened here: it is not for other apps, or behind a permission this app does not ask for");
         return c;

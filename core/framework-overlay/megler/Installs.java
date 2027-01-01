@@ -252,10 +252,12 @@ public final class Installs {
                 for (java.util.Map.Entry<String, String> e : s.written.entrySet()) w.put(new org.json.JSONArray().put(e.getKey()).put(e.getValue()));
             }
             o.put("written", w);
-            File tmp = new File(s.dir, RECORD + ".new");
+            File tmp = new File(s.dir, RECORD + ".new"), record = new File(s.dir, RECORD);
             try (FileOutputStream out = new FileOutputStream(tmp)) { out.write(o.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
-            new File(s.dir, RECORD).delete();
-            if (!tmp.renameTo(new File(s.dir, RECORD))) tmp.delete();
+            if (!tmp.renameTo(record)) {
+                record.delete();
+                if (!tmp.renameTo(record)) tmp.delete();
+            }
         } catch (org.json.JSONException | java.io.IOException e) {
             android.util.Log.w("Megler", "install: session " + s.id + " could not be kept for a later run: " + e);
         }
@@ -317,7 +319,10 @@ public final class Installs {
                 Session s = new Session(id, dir, o.has("package") ? o.getString("package") : null, o.optBoolean("inherit"));
                 s.made = made;
                 org.json.JSONArray w = o.optJSONArray("written");
-                if (w != null) for (int i = 0; i < w.length(); i++) s.written.put(w.getJSONArray(i).getString(0), w.getJSONArray(i).getString(1));
+                if (w != null) for (int i = 0; i < w.length(); i++) {
+                    String file = w.getJSONArray(i).getString(1);
+                    if (safeSessionFile(file)) s.written.put(w.getJSONArray(i).getString(0), file);
+                }
                 sSessions.put(id, s);
                 found.append(found.length() > 0 ? ", " : "").append(id).append(s.packageName != null ? " for " + s.packageName : "");
             } catch (org.json.JSONException | java.io.IOException e) {
@@ -333,10 +338,15 @@ public final class Installs {
         String file = name.replace('/', '_').replace('\\', '_');
         String lower = file.toLowerCase(java.util.Locale.ROOT);
         if (!lower.endsWith(".apk") && !lower.endsWith(".dm")) file += ".apk";
+        FileOutputStream out;
         String was;
-        synchronized (s.written) { was = s.written.put(name, file); }
+        synchronized (s) {
+            if (s.committed) throw new IllegalStateException("session " + id + " is already committed");
+            out = new FileOutputStream(new File(s.dir, file));
+            synchronized (s.written) { was = s.written.put(name, file); }
+        }
         if (!file.equals(was)) keep(s);
-        return new FileOutputStream(new File(s.dir, file));
+        return out;
     }
 
     public static String[] names(int id) {
@@ -346,7 +356,17 @@ public final class Installs {
             if (!s.written.isEmpty()) return s.written.keySet().toArray(new String[0]);
         }
         String[] list = s.dir.list();
-        return list != null ? list : new String[0];
+        if (list == null) return new String[0];
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
+        for (String n : list) if (!RECORD.equals(n) && !(RECORD + ".new").equals(n)) out.add(n);
+        return out.toArray(new String[0]);
+    }
+
+    /* A file of a session is a plain name in its folder: never the internal record, nor a path out of the folder. */
+    private static boolean safeSessionFile(String file) {
+        return file != null && !file.isEmpty() && !file.equals(".") && !file.equals("..")
+            && file.indexOf('/') < 0 && file.indexOf('\\') < 0 && file.indexOf(':') < 0
+            && !RECORD.equals(file) && !(RECORD + ".new").equals(file);
     }
 
     /** A file the app wrote into the session, by the name it wrote it under (Session.openRead); null when there is none. */
@@ -355,23 +375,46 @@ public final class Installs {
         if (s == null || name == null) return null;
         String file;
         synchronized (s.written) { file = s.written.get(name); }
-        File f = new File(s.dir, file != null ? file : name.replace('/', '_').replace('\\', '_'));
+        if (file == null) {
+            if (RECORD.equals(name) || (RECORD + ".new").equals(name)) return null;
+            file = name.replace('/', '_').replace('\\', '_');
+        }
+        if (!safeSessionFile(file)) return null;
+        File f = new File(s.dir, file);
         return f.isFile() ? new java.io.FileInputStream(f) : null;
     }
 
     /** The session's files to Megler: one APK, or the folder of one app's; then, once it has an outcome, that to `status`. */
     public static void commit(int id, android.content.IntentSender status) {
         Session s = session(id);
-        if (s == null || s.committed) return;
-        s.committed = true;
+        if (s == null) return;
+        synchronized (s) {
+            if (s.committed) return;
+            s.committed = true;
+        }
+        try { commitSession(s, status); }
+        catch (RuntimeException | Error t) {
+            android.util.Log.e("Megler", "install: session " + id + " could not be committed", t);
+            try { finish(s, status, s.packageName, 1 /* STATUS_FAILURE */, "Megler could not take it: " + t.getMessage()); } catch (Throwable ignored) { }
+            if (t instanceof Error) throw (Error) t;
+        }
+    }
+    private static void commitSession(Session s, android.content.IntentSender status) {
+        int id = s.id;
         // (no longer one to find again: what comes of it is this run's, and what it leaves the sweep's)
         new File(s.dir, RECORD).delete();
         File[] files = s.dir.listFiles((d, n) -> n.toLowerCase(java.util.Locale.ROOT).endsWith(".apk"));
         if (files == null) files = new File[0];
+        /* (Any of them where none is named so: a split has its app's package and version too.) */
         File base = files.length > 0 ? files[0] : null;
         for (File f : files) if (f.getName().equalsIgnoreCase("base.apk")) base = f;
         android.content.pm.PackageInfo apk = base != null ? ArchiveInfo.read(base.getPath()) : null;
         String pkg = s.packageName != null ? s.packageName : apk != null ? apk.packageName : null;
+        if (s.packageName != null && apk != null && !s.packageName.equals(apk.packageName)) {
+            android.util.Log.w("Megler", "install: session " + id + " is for " + s.packageName + ", but its APK is " + apk.packageName + ": refused");
+            finish(s, status, s.packageName, 4 /* STATUS_FAILURE_INVALID */, "the APK is " + apk.packageName + ", not " + s.packageName);
+            return;
+        }
         // A phone maker's list of apps to install at setup (Play Store's restore of "android.autoinstalls.config.google.nexus"):
         // nothing an app on this phone needs, and the user is not asked about it; Play Store goes on without it.
         if (pkg != null && pkg.startsWith("android.autoinstalls.config.")) {

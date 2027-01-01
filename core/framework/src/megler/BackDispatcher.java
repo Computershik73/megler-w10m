@@ -42,12 +42,43 @@ public final class BackDispatcher implements OnBackInvokedDispatcher {
         mCallbacks.add(new Object[] { priority, cb });
     }
     public void unregisterOnBackInvokedCallback(OnBackInvokedCallback cb) { for (int i = mCallbacks.size() - 1; i >= 0; i--) if (mCallbacks.get(i)[1] == cb) mCallbacks.remove(i); }
-    /** True when a callback took it. */
-    public boolean dispatch() {
+    private Object[] top() {
         Object[] best = null;
         for (Object[] e : mCallbacks) if (best == null || (Integer) e[0] >= (Integer) best[0]) best = e;
-        if (best == null || (Integer) best[0] < 0) return false;
+        return best == null || (Integer) best[0] < 0 ? null : best;
+    }
+    /** True when a callback took it. */
+    public boolean dispatch() {
+        Object[] best = top();
+        if (best == null) return false;
         ((OnBackInvokedCallback) best[1]).onBackInvoked();
         return true;
+    }
+    /**
+     * A KEYCODE_BACK key through the window while OnBackInvoked is enabled, as ViewRootImpl's NativePreImeInputStage does: a
+     * plain callback takes the key up (when not canceled); an animation callback hears the key down start it and the key up
+     * invoke or cancel it. False when the key goes on to the app (a plain callback's down, or no callback).
+     */
+    public boolean dispatchKey(android.view.KeyEvent e) {
+        if (!on()) return false;
+        Object[] best = top();
+        if (best == null) return false;
+        final OnBackInvokedCallback cb = (OnBackInvokedCallback) best[1];
+        if (cb instanceof android.window.OnBackAnimationCallback) {
+            final android.window.OnBackAnimationCallback ac = (android.window.OnBackAnimationCallback) cb;
+            if (e.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+                if (e.getRepeatCount() == 0) ac.onBackStarted(new android.window.BackEvent(0f, 0f, 0f, android.window.BackEvent.EDGE_LEFT));
+                return false;
+            }
+            if (e.getAction() == android.view.KeyEvent.ACTION_UP) {
+                if (e.isCanceled()) ac.onBackCancelled();
+                else { ac.onBackInvoked(); e.cancel(); }
+            }
+            return false;
+        }
+        if (e.getAction() == android.view.KeyEvent.ACTION_UP) {
+            if (!e.isCanceled()) { cb.onBackInvoked(); e.cancel(); }
+        }
+        return false;
     }
 }

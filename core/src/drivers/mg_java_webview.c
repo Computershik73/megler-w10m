@@ -537,6 +537,8 @@ static bool wv_pick(void)
  * Whether Chromium is given the table: pictures can be kept on the graphics processor, the render thread's pbuffers have a
  * texture the display shares, and no flag says otherwise.
  */
+static void wv_egl_ahead(void);
+
 static bool wv_wanted(void)
 {
     static i32 wanted = -1;
@@ -554,6 +556,19 @@ static bool wv_wanted(void)
                                     : "pages are drawn in software: no draw functor (the flag no-webview-gpu, no pictures kept on the graphics "
                                       "processor, or no pbuffer whose texture is shared)",
                 mg_egl_is_mesa() ? "; Chromium draws on Mesa's freedreno, the app's OpenGL ES (a process has one)" : "");
+        if (on) {
+            /*
+             * With the flag webview-budgets this process's threads have the whole of a 100 ms period instead of the default 10 and 30 ms: Chromium's renderer main thread (nice 0: at normal) and its
+             * compositor threads (nice -4 and less: above normal) use more than that while a page scrolls, and past their budget they fall to the process's priority, behind every thread that still
+             * has one. On a Classic a touch waited 7 to 15 ms with it and 30 to 100 without (wvbench; Alex Nguyen). On a Leap it was the other way: 32 touches a run on the animated page, the handler
+             * done after 45, 55 and 63 ms on average with it, and after 32, 37 and 44 without. So it is not for every phone until it is known what makes the difference.
+             */
+            if (mg_flag("webview-budgets") && !mg_flag("no-thread-budgets")) {
+                mg_thread_budgets(99, 99, 99, 100);
+                mg_thread_budgets_apply();
+            }
+            wv_egl_ahead();
+        }
     }
     return wanted > 0;
 }
@@ -692,11 +707,14 @@ static void wv_no_transaction(void *transaction) { (void)transaction; }
  * The render thread's EGL: a context of the WebView's display, OpenGL ES 3 where it has it, and the configuration of its
  * pbuffers, one whose texture the display shares (wv_pick).
  */
-static bool wv_egl(void)
+static mg_lock g_egl_lock = MG_LOCK_INIT;
+static mg_cond g_egl_done = MG_COND_INIT;
+static i32 g_egl_state;                /* 0 not begun, 1 under way, 2 ready, 3 none */
+
+static bool wv_egl_make(void)
 {
     enum { EGL_NONE = 0x3038, EGL_CONTEXT_CLIENT_VERSION = 0x3098 };
     EGLint context[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
-    if (W.egl) return W.egl == 1;
     W.egl = 2;
     W.create_context = (EGLContext(*)(EGLDisplay, EGLConfig, EGLContext, const EGLint *))mg_egl_host("eglCreateContext");
     W.create_pbuffer = (EGLSurface(*)(EGLDisplay, EGLConfig, const EGLint *))mg_egl_host("eglCreatePbufferSurface");
@@ -772,6 +790,47 @@ static bool wv_egl(void)
     mg_info("webview: the render thread draws Chromium's functors with OpenGL ES %d on the WebView's display", W.version);
     W.egl = 1;
     return true;
+}
+
+/*
+ * The render thread's EGL made ahead of its first draw (wv_wanted): resolving the EGL and OpenGL ES functions, the context
+ * shared with the shell's and the configuration picked take some 45 ms of the first draw's setup, and the WebView's provider
+ * is loading for half a second after wv_wanted is first asked. The thread starts once; a draw that comes first waits for it.
+ */
+static bool wv_egl(void)
+{
+    bool ok;
+    mg_lock_acquire(&g_egl_lock);
+    while (g_egl_state == 1) mg_cond_wait(&g_egl_done, &g_egl_lock);
+    if (g_egl_state) {
+        ok = g_egl_state == 2;
+        mg_lock_release(&g_egl_lock);
+        return ok;
+    }
+    g_egl_state = 1;
+    mg_lock_release(&g_egl_lock);
+    ok = wv_egl_make();
+    mg_lock_acquire(&g_egl_lock);
+    g_egl_state = ok ? 2 : 3;
+    mg_cond_broadcast(&g_egl_done);
+    mg_lock_release(&g_egl_lock);
+    return ok;
+}
+
+static void wv_egl_ahead_main(void *unused)
+{
+    (void)unused;
+    wv_egl();
+}
+
+static void wv_egl_ahead(void)
+{
+    static volatile i32 begun;
+    mg_thread *t;
+    if (mg_atomic_xchg(&begun, 1)) return;
+    t = mg_thread_start(wv_egl_ahead_main, NULL, 1u << 20, "WebView EGL");
+    if (t) mg_thread_detach(t);
+    else mg_atomic_xchg(&begun, 0);
 }
 
 /* Two textures of a functor's and their framebuffers deleted, the context current. */
@@ -1435,6 +1494,11 @@ void *mg_java_webview_fence(int id)
 void mg_java_webview_forget_egl(void)
 {
     mg_lock_acquire(&g_wv_serial);
+    mg_lock_acquire(&g_egl_lock);
+    while (g_egl_state == 1) mg_cond_wait(&g_egl_done, &g_egl_lock);    /* (one under way would be taken for the new display's) */
+    g_egl_state = 0;
+    mg_cond_broadcast(&g_egl_done);
+    mg_lock_release(&g_egl_lock);
     W.egl = 0;
     W.display = W.config = W.context = NULL;
     mg_lock_acquire(&WP.lock);

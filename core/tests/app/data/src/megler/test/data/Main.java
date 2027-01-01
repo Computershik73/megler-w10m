@@ -10609,7 +10609,7 @@ public class Main extends Activity {
         });
         step("touch-uncopied", () -> {
             detail = Fingers.down(this);
-            return "true true 42.040.0; 0:19/13 34, 2:27/23 42 after 25; 0:5.0/5.0 5.0, 3:6.0/6.0 6.0 | 2 2; 1true 39 38 106.0".equals(detail);
+            return "true true 42.040.0; 0:19/13 34, 2:27/23 42 after 25; 3:0.0/0.0 0.0, 0:5.0/5.0 5.0, 3:6.0/6.0 6.0 | 2 2; 1true 39 38 106.0".equals(detail);
         });
         step("codec-no-surface", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau"), a = Stream.read(getAssets(), "aac.mgau");
@@ -12527,6 +12527,65 @@ public class Main extends Activity {
             String back = tiles(pm.queryIntentActivities(tile, 0));
             detail = "first=" + first + " turned=" + turned + " all=" + all + " back=" + back;
             return "TileOn".equals(first) && "TileOff".equals(turned) && "TileConfigured TileOff TileOn".equals(all) && "TileOn".equals(back);
+        });
+        // Google Play services' code, which runs in an app's process, turns components of its own on through the app's package manager; another app's are not to be changed.
+        step("component-state-google", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.ComponentName module = new android.content.ComponentName("com.google.android.gms", "megler.test.Module");
+            pm.setComponentEnabledSetting(module, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED, android.content.pm.PackageManager.DONT_KILL_APP);
+            int on = pm.getComponentEnabledSetting(module);
+            pm.setComponentEnabledSetting(module, android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT, android.content.pm.PackageManager.DONT_KILL_APP);
+            int back = pm.getComponentEnabledSetting(module);
+            String other = "changed";
+            try { pm.setComponentEnabledSetting(new android.content.ComponentName("com.example.other", "com.example.other.Main"), android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED, 0); }
+            catch (SecurityException e) { other = "refused"; }
+            detail = "on=" + on + " back=" + back + " other=" + other;
+            return on == 1 && back == 0 && "refused".equals(other);
+        });
+        // Two downloads taken away in one call, which DownloadManager names as "(_id = ? OR _id = ? )".
+        step("downloads-removed", () -> {
+            android.app.DownloadManager dm = (android.app.DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            long[] ids = new long[3];
+            for (int i = 0; i < ids.length; i++) {
+                android.content.ContentValues v = new android.content.ContentValues();
+                v.put("uri", "non-dwnldmngr-download-dont-retry2download");
+                v.put("destination", 6);
+                v.put("_data", new File(getCacheDir(), "no-such-download-" + i).getPath());
+                ids[i] = android.content.ContentUris.parseId(getContentResolver().insert(android.net.Uri.parse("content://downloads/my_downloads"), v));
+            }
+            int removed = dm.remove(ids[0], ids[1]), left;
+            try (Cursor c = dm.query(new android.app.DownloadManager.Query().setFilterById(ids))) { left = c.getCount(); }
+            int last = dm.remove(ids[2]);
+            detail = "removed=" + removed + " left=" + left + " last=" + last;
+            return removed == 2 && left == 1 && last == 1;
+        });
+        // A picture the app wrote itself and names by its path (_data), with no storage permission in the first run: it is indexed as the app's. And the time it was taken, said as it is given another name, stays as said.
+        step("media-own-file", () -> {
+            final long mark = System.currentTimeMillis();   // (a name no other run has)
+            File pictures = new File(android.os.Environment.getExternalStorageDirectory(), "Pictures"), file = new File(pictures, "megler-own-file-" + mark + ".png");
+            pictures.mkdirs();
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) { out.write(new byte[] { 1, 2, 3 }); }
+            final long taken = 1000000000000L;
+            android.net.Uri row = null;
+            try {
+                android.content.ContentValues v = new android.content.ContentValues();
+                v.put("_data", file.getPath());
+                v.put("mime_type", "image/png");
+                row = getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                v.clear();
+                v.put("_display_name", "megler-own-file-named-" + mark + ".png");
+                v.put("datetaken", taken);
+                int updated = getContentResolver().update(row, v, null, null);
+                String said = "none";
+                try (Cursor c = getContentResolver().query(row, new String[] { "_display_name", "datetaken", "owner_package_name" }, null, null, null)) {
+                    if (c != null && c.moveToFirst()) said = c.getString(0) + "|" + c.getLong(1) + "|" + c.getString(2);
+                }
+                detail = "row=" + row + " updated=" + updated + " " + said;
+                return updated == 1 && said.equals("megler-own-file-named-" + mark + ".png|" + taken + "|" + getPackageName());
+            } finally {
+                if (row != null) getContentResolver().delete(row, null, null);
+                file.delete();
+            }
         });
     }
 

@@ -65,6 +65,7 @@ public final class Notifications {
         boolean shown;             // the phone has it
         String told;               // with these words and buttons
         Runnable over;             // its time is over (setTimeoutAfter)
+        boolean quiet;             // left by a service, not news: a phone had it all along
         Posted(String tag, int id, Notification n, int importance, boolean sound) {
             this.tag = tag; this.id = id; this.n = n; this.importance = importance; this.sound = sound;
             key = key(tag, id);
@@ -175,6 +176,7 @@ public final class Notifications {
             if (p == null) return;
             p.n.flags &= ~Notification.FLAG_FOREGROUND_SERVICE;
             if (remove) remove(p);
+            else { p.quiet = true; show(p); }
         }
     }
 
@@ -247,12 +249,12 @@ public final class Notifications {
 
     private static int how(Posted p) {
         Notification n = p.n;
-        boolean rings = n.fullScreenIntent != null && p.importance >= NotificationManager.IMPORTANCE_HIGH;
+        boolean rings = !p.quiet && n.fullScreenIntent != null && p.importance >= NotificationManager.IMPORTANCE_HIGH;
         int look = n.isStyle(Notification.MessagingStyle.class) || n.isStyle(Notification.CallStyle.class) ? ROUND : 0;
         if (rings && Notification.CATEGORY_CALL.equals(n.category)) return look | CALL;
         if (rings && Notification.CATEGORY_ALARM.equals(n.category)) return look | ALARM;
         if (p.service() || n.isOngoingEvent() || media(n) || progress(n) || covered(p)) return NOT;
-        if (p.importance <= NotificationManager.IMPORTANCE_LOW || p.shown && (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0 || n.suppressAlertingDueToGrouping()) return look | QUIET;
+        if (p.quiet || p.importance <= NotificationManager.IMPORTANCE_LOW || p.shown && (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0 || n.suppressAlertingDueToGrouping()) return look | QUIET;
         if (p.importance < NotificationManager.IMPORTANCE_HIGH && !AppRunner.pausedByHost()) return look | QUIET | (p.sound ? HEARD : 0);
         return p.sound ? look : look | SILENT;
     }
@@ -376,7 +378,7 @@ public final class Notifications {
     private static PendingIntent intentOf(Posted p, int what) {
         if (what == PRESSED) return p.n.contentIntent != null ? p.n.contentIntent : p.n.fullScreenIntent;
         if (what == PUT_AWAY) return p.n.deleteIntent;
-        return p.n.actions != null && what >= 0 && what < p.n.actions.length ? p.n.actions[what].actionIntent : null;
+        return p.n.actions != null && what >= 0 && what < p.n.actions.length && p.n.actions[what] != null ? p.n.actions[what].actionIntent : null;
     }
     private static boolean opens(String it) {
         Posted p = of(it);
@@ -400,13 +402,14 @@ public final class Notifications {
             if (what == PUT_AWAY || what == PRESSED && (p.n.flags & Notification.FLAG_AUTO_CANCEL) != 0 && !p.service()) remove(p);
         }
         Intent fill = null;
-        if (what >= 0 && p.n.actions != null && what < p.n.actions.length) {
-            RemoteInput asks = asks(p.n.actions[what]);
+        final Notification.Action action = what >= 0 && p.n.actions != null && what < p.n.actions.length ? p.n.actions[what] : null;
+        if (action != null) {
+            RemoteInput asks = asks(action);
             if (asks != null) {
                 Bundle said = new Bundle();
                 said.putCharSequence(asks.getResultKey(), it.substring(it.indexOf('\n', it.indexOf('\n') + 1) + 1));
                 fill = new Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-                RemoteInput.addResultsToIntent(p.n.actions[what].getRemoteInputs(), fill, said);
+                RemoteInput.addResultsToIntent(action.getRemoteInputs(), fill, said);
                 RemoteInput.setResultsSource(fill, RemoteInput.SOURCE_FREE_FORM_INPUT);
             }
         }
