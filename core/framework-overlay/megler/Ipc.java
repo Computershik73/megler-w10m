@@ -457,10 +457,18 @@ public final class Ipc {
                     byte[] m = Native.ipcReceive(ch, slot);
                     if (m == null || m.length == 0) { died(); throw new DeadObjectException("the process of " + peerPackage + " has ended"); }
                     if (m[0] == REPLY || m[0] == ACK) {
-                        if (m[0] == REPLY && reply != null) readParcel(m, 5, reply, as ? null : Thread.currentThread().getContextClassLoader(), as);
+                        if (m[0] == REPLY && reply != null) {
+                            try { readParcel(m, 5, reply, as ? null : Thread.currentThread().getContextClassLoader(), as); }
+                            catch (RuntimeException e) {
+                                Log.e(TAG, "a reply from " + peerPackage + " cannot be read: the channel is closed", e);
+                                died();
+                                throw new DeadObjectException("the reply of " + peerPackage + " cannot be read");
+                            }
+                        }
                         return m;
                     }
                     served(slot, m);
+                    if (dead) throw new DeadObjectException("the process of " + peerPackage + " has ended");
                 }
             } finally {
                 if (own) { waiting(-1); Native.ipcSlotGive(ch, slot); }
@@ -526,8 +534,8 @@ public final class Ipc {
                     Log.w(TAG, "a message of kind " + m[0] + " from " + peerPackage + " is not one there is: the channel is closed");
                     died();
                 }
-            } catch (IOException e) {
-                Log.w(TAG, "a message from " + peerPackage + " cannot be read: the channel is closed", e);
+            } catch (Throwable e) {
+                Log.w(TAG, "a message from " + peerPackage + " cannot be served: the channel is closed", e);
                 died();
             }
         }
@@ -584,8 +592,24 @@ public final class Ipc {
                 out.writeInt(status);
                 writeParcel(out, status == OK ? reply : null, own);
                 return b.toByteArray();
-            } catch (IOException e) {
-                throw new IllegalStateException(e);
+            } catch (Throwable e) {
+                Log.e(TAG, "a reply to " + peerPackage + " could not be written", e);
+                try {
+                    Parcel error = Parcel.obtain();
+                    try {
+                        error.writeException(e instanceof RuntimeException ? (RuntimeException) e : new IllegalStateException(e.toString()));
+                        ByteArrayOutputStream b = new ByteArrayOutputStream(64);
+                        DataOutputStream out = new DataOutputStream(b);
+                        out.writeByte(REPLY);
+                        out.writeInt(OK);
+                        writeParcel(out, error, own);
+                        return b.toByteArray();
+                    } finally {
+                        error.recycle();
+                    }
+                } catch (Throwable t) {
+                    throw new IllegalStateException("an error reply could not be written", t);
+                }
             } finally {
                 reply.recycle();
             }
@@ -668,8 +692,10 @@ public final class Ipc {
             if (code != SEND) return super.onTransact(code, data, reply, flags);
             int resultCode = data.readInt();
             Intent fill = (Intent) data.readValue(null);
+            String requiredPermission = data.readString();
+            android.os.Bundle options = (android.os.Bundle) data.readValue(null);
             try {
-                pi.send(ContextImpl.app(), resultCode, fill);
+                pi.send(ContextImpl.app(), resultCode, fill, null, null, requiredPermission, options);
                 if (reply != null) reply.writeInt(0);
             } catch (android.app.PendingIntent.CanceledException e) {
                 if (reply != null) reply.writeInt(1);
@@ -679,11 +705,13 @@ public final class Ipc {
     }
 
     /** A PendingIntent of another process's sent where it was made (PendingIntent.meglerRemote's send): false when it was canceled. */
-    public static boolean sendRemote(IBinder sender, int code, Intent fill) {
+    public static boolean sendRemote(IBinder sender, int code, Intent fill, String requiredPermission, android.os.Bundle options) {
         Parcel data = Parcel.obtain(), reply = Parcel.obtain();
         try {
             data.writeInt(code);
             data.writeValue(fill);
+            data.writeString(requiredPermission);
+            data.writeValue(options);
             sender.transact(SEND, data, reply, 0);
             return reply.readInt() == 0;
         } catch (RemoteException e) {
@@ -1413,7 +1441,15 @@ public final class Ipc {
             int number = reply.readInt();
             reply.readString();
             IBinder b = reply.readStrongBinder();
-            if (number == 0 || b == null) return null;
+            if (number == 0 || b == null) {
+                if (number != 0) {
+                    Parcel unbind = Parcel.obtain();
+                    try { unbind.writeInt(number); c.root(true).transact(UNBIND, unbind, null, IBinder.FLAG_ONEWAY); }
+                    catch (RemoteException e) {}
+                    finally { unbind.recycle(); }
+                }
+                return null;
+            }
             synchronized (sSystemBound) { sSystemBound.put(key, b); }
             return b;
         } catch (RemoteException | RuntimeException e) {
@@ -1459,20 +1495,22 @@ public final class Ipc {
             Connection c = connectForCall(pkg, "the provider " + authority);
             if (c == null) { Log.w(TAG, "no channel to " + pkg + " for its provider " + authority); return null; }
             Parcel data = Parcel.obtain(), reply = Parcel.obtain();
+            boolean returned = false;
             try {
                 data.writeString(authority);
                 data.writeString(u == null ? null : u.toString());
                 for (Object v : values) data.writeValue(v);
                 c.root(own).transact(code, data, reply, 0);
                 reply.readException();   // (what the provider threw is the caller's, as on Android)
+                returned = true;
                 return reply;
             } catch (RemoteException e) {
                 ended[0] = c.dead();
                 Log.w(TAG, "the process of " + pkg + " ended in a call of its provider " + authority, e);
-                reply.recycle();
                 return null;
             } finally {
                 data.recycle();
+                if (!returned) reply.recycle();
             }
         }
         /* The provider that runs here instead, for a call that got no answer; null where there is none. */
@@ -1809,8 +1847,10 @@ public final class Ipc {
                 boolean asked = intent != null && ContextImpl.app().bindService(intent, sc, Context.BIND_AUTO_CREATE);
                 long until = SystemClock.uptimeMillis() + 20000;
                 synchronized (done) {
-                    while (asked && !came[0] && SystemClock.uptimeMillis() < until) {
-                        try { done.wait(until - SystemClock.uptimeMillis()); } catch (InterruptedException e) { break; }
+                    while (asked && !came[0]) {
+                        final long left = until - SystemClock.uptimeMillis();
+                        if (left <= 0) break;
+                        try { done.wait(left); } catch (InterruptedException e) { break; }
                     }
                 }
                 int number = 0;

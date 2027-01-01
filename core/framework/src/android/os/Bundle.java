@@ -46,7 +46,15 @@ public final class Bundle extends BaseBundle implements Cloneable, Parcelable {
     public <T> T getParcelable(String k, Class<T> c) { Object v = map.get(k); return c.isInstance(v) ? c.cast(v) : null; }
     public void putParcelableArray(String k, Parcelable[] v) { map.put(k, v); }
     public Parcelable[] getParcelableArray(String k) { Object v = map.get(k); return v instanceof Parcelable[] ? (Parcelable[]) v : null; }
-    @SuppressWarnings("unchecked") public <T> T[] getParcelableArray(String k, Class<T> c) { return (T[]) map.get(k); }
+    @SuppressWarnings("unchecked") public <T> T[] getParcelableArray(String k, Class<T> c) {
+        Object v = map.get(k);
+        if (!(v instanceof Parcelable[])) return null;
+        Parcelable[] a = (Parcelable[]) v;
+        if (c == null) return (T[]) a;
+        T[] out = (T[]) java.lang.reflect.Array.newInstance(c, a.length);
+        for (int i = 0; i < a.length; i++) out[i] = c.cast(a[i]);
+        return out;
+    }
     public void putParcelableArrayList(String k, ArrayList<? extends Parcelable> v) { map.put(k, v); }
     @SuppressWarnings("unchecked") public <T extends Parcelable> ArrayList<T> getParcelableArrayList(String k) { Object v = map.get(k); return v instanceof ArrayList ? (ArrayList<T>) v : null; }
     @SuppressWarnings("unchecked") public <T> ArrayList<T> getParcelableArrayList(String k, Class<? extends T> c) { Object v = map.get(k); return v instanceof ArrayList ? (ArrayList<T>) v : null; }

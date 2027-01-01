@@ -140,9 +140,7 @@ public class ContentResolver {
     };
     public final Bundle call(Uri u, String method, String arg, Bundle extras) { ContentProvider p = provider(u); return p == null ? null : megler.Processes.answerFor(p.call(method, arg, megler.Processes.argumentsFor(extras, p)), p); }
     public final Bundle call(String authority, String method, String arg, Bundle extras) {
-        ContentProvider p; synchronized (sProviders) { p = sProviders.get(authority); }
-        if (p == null) p = megler.Processes.providerElsewhere(authority);
-        p = megler.Callers.through(p);
+        ContentProvider p = byAuthority(authority);
         return p == null ? null : megler.Processes.answerFor(p.call(method, arg, megler.Processes.argumentsFor(extras, p)), p);
     }
     public final java.io.InputStream openInputStream(Uri u) throws java.io.FileNotFoundException {
@@ -162,7 +160,14 @@ public class ContentResolver {
         if (p != null) {
             android.content.res.AssetFileDescriptor fd = p.openAssetFile(u, "r");
             if (fd == null) throw new java.io.FileNotFoundException(u.toString());
-            try { return fd.createInputStream(); } catch (java.io.IOException e) { throw new java.io.FileNotFoundException(e.toString()); }
+            try { return fd.createInputStream(); }
+            catch (java.io.IOException e) {
+                try { fd.close(); } catch (java.io.IOException ignored) {}
+                throw new java.io.FileNotFoundException(e.toString());
+            } catch (RuntimeException e) {
+                try { fd.close(); } catch (java.io.IOException ignored) {}
+                throw e;
+            }
         }
         throw new java.io.FileNotFoundException("No content provider: " + u);
     }
@@ -200,7 +205,16 @@ public class ContentResolver {
             // hears that what was written is done -- the media provider reads the file's size and headers then. Asked of
             // openAssetFile, as Android asks: a provider may write that one alone.)
             android.content.res.AssetFileDescriptor fd = p.openAssetFile(u, mode);
-            try { if (fd != null) return fd.createOutputStream(); } catch (java.io.IOException e) { throw new java.io.FileNotFoundException("Unable to create stream"); }
+            if (fd != null) {
+                try { return fd.createOutputStream(); }
+                catch (java.io.IOException e) {
+                    try { fd.close(); } catch (java.io.IOException ignored) {}
+                    throw new java.io.FileNotFoundException("Unable to create stream");
+                } catch (RuntimeException e) {
+                    try { fd.close(); } catch (java.io.IOException ignored) {}
+                    throw e;
+                }
+            }
         }
         throw new java.io.FileNotFoundException("No content provider: " + u);
     }
@@ -370,7 +384,13 @@ public class ContentResolver {
         android.content.res.AssetFileDescriptor afd = openTypedAssetFileDescriptor(u, "image/*", opts);
         if (afd == null) throw new java.io.FileNotFoundException("No thumbnail of " + u);
         byte[] data;
-        try (java.io.InputStream in = afd.createInputStream()) {
+        java.io.InputStream opened;
+        try { opened = afd.createInputStream(); }
+        catch (java.io.IOException | RuntimeException e) {
+            try { afd.close(); } catch (java.io.IOException ignored) {}
+            throw e;
+        }
+        try (java.io.InputStream in = opened) {
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
             byte[] b = new byte[16384];
             for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);

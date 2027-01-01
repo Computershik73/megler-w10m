@@ -258,7 +258,7 @@ public final class Pickers {
         r.activityInfo = a;
         r.nonLocalizedLabel = label;
         r.isDefault = true;
-        r.match = 0x00108000;   /* IntentFilter.MATCH_CATEGORY_TYPE | MATCH_ADJUSTMENT_NORMAL */
+        r.match = 0x00608000;   /* IntentFilter.MATCH_CATEGORY_TYPE | MATCH_ADJUSTMENT_NORMAL */
         return r;
     }
 
@@ -396,7 +396,7 @@ public final class Pickers {
         if (accept != null) for (String a : accept) if (a != null) for (String t : a.split(",")) addType(types, t);
         if (types.isEmpty() || types.contains("*/*")) { types.clear(); types.add("*/*"); }
         boolean images = true, videos = true;
-        for (String t : types) { images &= t.startsWith("image/"); videos &= t.startsWith("video/"); }
+        if (!types.contains("*/*")) for (String t : types) { images &= t.startsWith("image/"); videos &= t.startsWith("video/"); }
         p.kind = params.isCaptureEnabled() && images ? PHOTO : params.isCaptureEnabled() && videos ? VIDEO : FILES;
         p.types = p.kind == PHOTO ? new ArrayList<>(java.util.Collections.singletonList("image/jpeg"))
             : p.kind == VIDEO ? new ArrayList<>(java.util.Collections.singletonList("video/mp4")) : types;
@@ -434,10 +434,16 @@ public final class Pickers {
     /** The shell answered request `id` (AppRunner.deliver, Native.pickAnswer): given to who asked once the app is in front. Main thread. */
     static void answered(int id) {
         String[] a = Native.pickAnswer(id);
-        if (a == null || a.length == 0) return;
         Pending p = sAsked.remove(id);
         if (p == null) {
-            Log.w(TAG, "an answer to request " + id + ", which nobody here waits for");
+            if (a != null && a.length > 0) Log.w(TAG, "an answer to request " + id + ", which nobody here waits for");
+            return;
+        }
+        if (a == null || a.length == 0) {
+            p.status = CANCELED;
+            p.names = new String[0];
+            sAnswered.add(p);
+            deliverReady();
             return;
         }
         try { p.status = Integer.parseInt(a[0]); } catch (NumberFormatException e) { p.status = 2; }
@@ -561,15 +567,19 @@ public final class Pickers {
             return;
         }
         if (p.kind == PHOTO) {
-            Bitmap small = thumbnail(taken);
-            removeTree(p.folder);
-            if (small == null) {
-                result(p, Activity.RESULT_CANCELED, null, "the photo could not be read");
-                return;
-            }
-            // As Android's camera app (CaptureModule): "inline-data", the Bitmap in "data".
-            Intent data = new Intent("inline-data").putExtra("data", small);
-            result(p, Activity.RESULT_OK, data, "a photo of " + small.getWidth() + "x" + small.getHeight() + " in its data extra");
+            new Thread(() -> {
+                final Bitmap small = thumbnail(taken);
+                removeTree(p.folder);
+                handler().post(() -> {
+                    if (small == null) {
+                        result(p, Activity.RESULT_CANCELED, null, "the photo could not be read");
+                        return;
+                    }
+                    // As Android's camera app (CaptureModule): "inline-data", the Bitmap in "data".
+                    Intent data = new Intent("inline-data").putExtra("data", small);
+                    result(p, Activity.RESULT_OK, data, "a photo of " + small.getWidth() + "x" + small.getHeight() + " in its data extra");
+                });
+            }, "megler-camera-thumb").start();
             return;
         }
         ArrayList<Uri> uris = uris(p);
@@ -638,7 +648,8 @@ public final class Pickers {
         CharSequence title = null;
         try { title = i.getCharSequenceExtra(Intent.EXTRA_TITLE); } catch (RuntimeException e) {}
         String name = title == null ? "" : title.toString().replaceAll("[\\x00-\\x1f\\x7f/\\\\:*?\"<>|]", "_").trim();
-        if (name.isEmpty()) name = Words.of("Untitled");
+        while (name.endsWith(".") || name.endsWith(" ")) name = name.substring(0, name.length() - 1);
+        if (name.isEmpty() || name.equals(".") || name.equals("..")) name = Words.of("Untitled");
         String type = i.getType() == null ? "*/*" : i.getType().toLowerCase(Locale.ROOT);
         MimeTypeMap map = MimeTypeMap.getSingleton();
         int dot = name.lastIndexOf('.');

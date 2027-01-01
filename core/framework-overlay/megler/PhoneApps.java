@@ -190,14 +190,17 @@ public final class PhoneApps {
         for (App a : now) {
             App b = had.remove(a.packageName);
             if (b == null) {
+                forgetIcons(a.packageName);
                 told.add(packageIntent(Intent.ACTION_PACKAGE_ADDED, a, false));
             } else if (b.versionCode != a.versionCode) {
+                forgetIcons(a.packageName);
                 told.add(packageIntent(Intent.ACTION_PACKAGE_REMOVED, b, true));
                 told.add(packageIntent(Intent.ACTION_PACKAGE_ADDED, a, true));
                 told.add(packageIntent(Intent.ACTION_PACKAGE_REPLACED, a, true));
             }
         }
         for (App b : had.values()) {
+            forgetIcons(b.packageName);
             Intent i = packageIntent(Intent.ACTION_PACKAGE_REMOVED, b, false);
             i.putExtra(Intent.EXTRA_DATA_REMOVED, true);
             told.add(i);
@@ -262,11 +265,12 @@ public final class PhoneApps {
         return l;
     }
 
-    /* What the shell described of the app, read again for another version: { version, activities, SigningInfo, category, game }. */
+    /* What the shell described of the app, read again for another version: { version, activities, SigningInfo, category, game, when }. */
     private static Object[] described(App a) {
+        long now = android.os.SystemClock.uptimeMillis();
         synchronized (sActivities) {
             Object[] had = sActivities.get(a.packageName);
-            if (had != null && (Long) had[0] == a.versionCode) return had;
+            if (had != null && (Long) had[0] == a.versionCode && (had[1] != null || now - (Long) had[5] < 60000)) return had;
             java.util.List<Activity> list = null;
             android.content.pm.SigningInfo sigs = null;
             int category = ApplicationInfo.CATEGORY_UNDEFINED;
@@ -294,7 +298,7 @@ public final class PhoneApps {
                     list = null;
                 }
             }
-            Object[] d = new Object[] { a.versionCode, list, sigs, category, game };
+            Object[] d = new Object[] { a.versionCode, list, sigs, category, game, now };
             sActivities.put(a.packageName, d);
             return d;
         }
@@ -398,6 +402,16 @@ public final class PhoneApps {
         return null;
     }
 
+    /* An app's icon or resource icons are forgotten when it is installed, updated or removed. */
+    private static void forgetIcons(String packageName) {
+        synchronized (sIcons) {
+            for (java.util.Iterator<String> i = sIcons.keySet().iterator(); i.hasNext(); ) {
+                String k = i.next();
+                if (k.equals(packageName) || k.startsWith(packageName + "#")) i.remove();
+            }
+        }
+    }
+
     /** The picture of the app's icon resource `id` (one its activities name), else the app's icon, else null. */
     public static android.graphics.drawable.Drawable icon(String packageName, int id) {
         if (find(packageName) == null) return null;
@@ -406,10 +420,10 @@ public final class PhoneApps {
             android.graphics.Bitmap b;
             synchronized (sIcons) {
                 b = sIcons.get(key);
-                if (b == null && !sIcons.containsKey(key)) {
+                if (b == null) {
                     byte[] png = Native.appResIcon(packageName, id);
                     b = png == null ? null : android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
-                    sIcons.put(key, b);
+                    if (b != null) sIcons.put(key, b);
                 }
             }
             if (b != null) return new android.graphics.drawable.BitmapDrawable(ContextImpl.app().getResources(), b);
@@ -423,10 +437,10 @@ public final class PhoneApps {
         android.graphics.Bitmap b;
         synchronized (sIcons) {
             b = sIcons.get(packageName);
-            if (b == null && !sIcons.containsKey(packageName)) {
+            if (b == null) {
                 byte[] png = Native.appIcon(packageName);
                 b = png == null ? null : android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
-                sIcons.put(packageName, b);
+                if (b != null) sIcons.put(packageName, b);
             }
         }
         return b == null ? null : new android.graphics.drawable.BitmapDrawable(ContextImpl.app().getResources(), b);
@@ -501,6 +515,7 @@ public final class PhoneApps {
         String name = activity != null ? activity : a.activity;
         Activity described = activity(a, name);
         if (described != null) return activityInfo(a, described);
+        if (activity != null && activities(a) != null) return null;
         ActivityInfo i = new ActivityInfo();
         i.name = name;
         i.packageName = a.packageName;
@@ -634,6 +649,7 @@ public final class PhoneApps {
         // An alias has no class: what is started is the activity it stands for, as Android starts it.
         Activity x = activity(a, activity);
         if (x != null && x.target != null) activity = x.target;
+        if (x != null && (!x.enabled || !x.exported)) return null;
         // An intent that names the package and what to do, not who does it: the first of that app's activities whose filter
         // takes it, as Android resolves it within the package (MAIN alone is the app itself, its launcher's business).
         // An app the shell has not described has no activities to look among: it is started as from its launcher.

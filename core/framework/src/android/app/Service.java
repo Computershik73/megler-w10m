@@ -55,8 +55,8 @@ public abstract class Service extends android.content.ContextWrapper implements 
         meglerForeground(false, 0);
         if (mMeglerForegroundId == 0) return;
         megler.Notifications.foregroundOver(mMeglerForegroundId, (flags & STOP_FOREGROUND_REMOVE) != 0);
-        // (Detached or gone, it is the service's no longer; else it goes with the service.)
-        if ((flags & (STOP_FOREGROUND_REMOVE | STOP_FOREGROUND_DETACH)) != 0) mMeglerForegroundId = 0;
+        // (Detached or gone, it is the service's no longer.)
+        mMeglerForegroundId = 0;
     }
     /** The service has ended: a notification it still had goes. */
     public final void meglerEnded() {

@@ -263,8 +263,30 @@ public final class ContextImpl extends Context {
         return withLoader(made);
     }
     private final java.util.ArrayList<ComponentCallbacks> mCallbacks = new java.util.ArrayList<>();
-    @Override public void registerComponentCallbacks(ComponentCallbacks c) { mCallbacks.add(c); }
-    @Override public void unregisterComponentCallbacks(ComponentCallbacks c) { mCallbacks.remove(c); }
+    /* The contexts that have callbacks registered, so a configuration change reaches derived contexts too (createConfigurationContext). */
+    private static final java.util.ArrayList<java.lang.ref.WeakReference<ContextImpl>> sWithCallbacks = new java.util.ArrayList<>();
+    @Override public void registerComponentCallbacks(ComponentCallbacks c) {
+        synchronized (mCallbacks) { mCallbacks.add(c); }
+        synchronized (sWithCallbacks) {
+            boolean known = false;
+            for (java.util.Iterator<java.lang.ref.WeakReference<ContextImpl>> it = sWithCallbacks.iterator(); it.hasNext(); ) {
+                ContextImpl x = it.next().get();
+                if (x == null) it.remove(); else if (x == this) known = true;
+            }
+            if (!known) sWithCallbacks.add(new java.lang.ref.WeakReference<>(this));
+        }
+    }
+    @Override public void unregisterComponentCallbacks(ComponentCallbacks c) { synchronized (mCallbacks) { mCallbacks.remove(c); } }
+    public static void meglerConfigurationChangedAll(Configuration c) {
+        java.util.ArrayList<ContextImpl> all = new java.util.ArrayList<>();
+        synchronized (sWithCallbacks) {
+            for (java.util.Iterator<java.lang.ref.WeakReference<ContextImpl>> it = sWithCallbacks.iterator(); it.hasNext(); ) {
+                ContextImpl x = it.next().get();
+                if (x == null) it.remove(); else if (!x.mCallbacks.isEmpty()) all.add(x);
+            }
+        }
+        for (ContextImpl x : all) x.meglerConfigurationChanged(new Configuration(c));
+    }
 
     @Override public Object getSystemService(String name) {
         if (name == null) return null;

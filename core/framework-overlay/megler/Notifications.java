@@ -175,6 +175,7 @@ public final class Notifications {
             if (p == null) return;
             p.n.flags &= ~Notification.FLAG_FOREGROUND_SERVICE;
             if (remove) remove(p);
+            else show(p);
         }
     }
 
@@ -376,7 +377,7 @@ public final class Notifications {
     private static PendingIntent intentOf(Posted p, int what) {
         if (what == PRESSED) return p.n.contentIntent != null ? p.n.contentIntent : p.n.fullScreenIntent;
         if (what == PUT_AWAY) return p.n.deleteIntent;
-        return p.n.actions != null && what >= 0 && what < p.n.actions.length ? p.n.actions[what].actionIntent : null;
+        return p.n.actions != null && what >= 0 && what < p.n.actions.length && p.n.actions[what] != null ? p.n.actions[what].actionIntent : null;
     }
     private static boolean opens(String it) {
         Posted p = of(it);
@@ -400,13 +401,14 @@ public final class Notifications {
             if (what == PUT_AWAY || what == PRESSED && (p.n.flags & Notification.FLAG_AUTO_CANCEL) != 0 && !p.service()) remove(p);
         }
         Intent fill = null;
-        if (what >= 0 && p.n.actions != null && what < p.n.actions.length) {
-            RemoteInput asks = asks(p.n.actions[what]);
+        final Notification.Action action = what >= 0 && p.n.actions != null && what < p.n.actions.length ? p.n.actions[what] : null;
+        if (action != null) {
+            RemoteInput asks = asks(action);
             if (asks != null) {
                 Bundle said = new Bundle();
                 said.putCharSequence(asks.getResultKey(), it.substring(it.indexOf('\n', it.indexOf('\n') + 1) + 1));
                 fill = new Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-                RemoteInput.addResultsToIntent(p.n.actions[what].getRemoteInputs(), fill, said);
+                RemoteInput.addResultsToIntent(action.getRemoteInputs(), fill, said);
                 RemoteInput.setResultsSource(fill, RemoteInput.SOURCE_FREE_FORM_INPUT);
             }
         }

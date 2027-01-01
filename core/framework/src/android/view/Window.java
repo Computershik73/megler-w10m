@@ -388,6 +388,7 @@ public class Window {
     private megler.BackDispatcher mBackDispatcher;
     public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() { if (mBackDispatcher == null) mBackDispatcher = new megler.BackDispatcher(getContext()); return mBackDispatcher; }
     public boolean meglerDispatchBack() { return mBackDispatcher != null && mBackDispatcher.dispatch(); }
+    public boolean meglerDispatchBackKey(KeyEvent e) { return mBackDispatcher != null && mBackDispatcher.dispatchKey(e); }
     public void setRestrictedCaptionAreaListener(OnRestrictedCaptionAreaChangedListener l) {}
     public void setSystemGestureExclusionRects(java.util.List<android.graphics.Rect> r) {}
     public android.view.WindowInsets getRootWindowInsetsMegler() { return mDecor == null ? null : mDecor.getRootWindowInsets(); }

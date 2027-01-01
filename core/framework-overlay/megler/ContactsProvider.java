@@ -423,9 +423,9 @@ public final class ContactsProvider extends ContentProvider {
     private Cursor data(Uri u, List<String> seg, String[] proj, String sel, String[] args, String sort, String limit) {
         int n = seg.size();
         String w = and("deleted = 0", accountOf(u, ""));
-        if (n == 1) return select("view_data", proj, accountOf(u, "") == null ? "1" : accountOf(u, ""), sel, args, sort, limit);
+        if (n == 1) return select("view_data", proj, w, sel, args, sort, limit);
         String kind = seg.get(1);
-        if (isNumber(kind)) return select("view_data", proj, "_id = " + kind, sel, args, sort, limit);
+        if (isNumber(kind)) return select("view_data", proj, and(w, "_id = " + kind), sel, args, sort, limit);
         String mime;
         switch (kind) {
         case "phones": mime = "mimetype = '" + PHONE + "'"; break;
@@ -440,7 +440,7 @@ public final class ContactsProvider extends ContentProvider {
         String once = u.getBooleanQueryParameter("remove_duplicate_entries", false) ? "contact_id, data1" : null;
         if (n == 2) return select("view_data", proj, w, sel, args, once, sort, limit);
         String how = seg.get(2), q = n > 3 ? seg.get(3) : null;
-        if (isNumber(how)) return select("view_data", proj, and(mime, "_id = " + how), sel, args, sort, limit);
+        if (isNumber(how)) return select("view_data", proj, and(w, and(mime, "_id = " + how)), sel, args, sort, limit);
         if ("lookup".equals(how) && "emails".equals(kind))
             return select("view_data", proj, q == null ? "0" : and(w, "data1 = " + quote(q) + " COLLATE NOCASE"), sel, args, sort, limit);
         if ("filter".equals(how) || "filter_enterprise".equals(how)) {
@@ -765,6 +765,17 @@ public final class ContactsProvider extends ContentProvider {
         d.update("contacts", v, "_id = " + contact, null);
     }
 
+    private static String dataKindMime(String kind) {
+        if (kind == null) return null;
+        switch (kind) {
+        case "phones": return "mimetype = '" + PHONE + "'";
+        case "emails": return "mimetype = '" + EMAIL + "'";
+        case "postals": return "mimetype = '" + POSTAL + "'";
+        case "callables": return "mimetype IN ('" + PHONE + "', '" + SIP + "')";
+        case "contactables": return "mimetype IN ('" + PHONE + "', '" + EMAIL + "')";
+        default: return null;
+        }
+    }
     @Override public int update(Uri u, ContentValues values, String sel, String[] args) {
         need(WRITE);
         List<String> seg = u.getPathSegments();
@@ -778,7 +789,7 @@ public final class ContactsProvider extends ContentProvider {
             try {
                 switch (first) {
                 case "raw_contacts": {
-                    if (seg.size() > 2) break;
+                    if (seg.size() > 2 || seg.size() == 2 && !isNumber(seg.get(1))) break;
                     ContentValues v = kept("raw_contacts", values, "contact_id", "display_name", "display_name_alt", "display_name_source", "sort_key",
                                            "sort_key_alt", "phonebook_label", "phonebook_bucket", "phonebook_label_alt", "phonebook_bucket_alt", "version");
                     if (!sync && !v.containsKey("dirty")) v.put("dirty", 1);
@@ -794,7 +805,11 @@ public final class ContactsProvider extends ContentProvider {
                     break;
                 }
                 case "contacts": {
-                    long one = id != null ? Long.parseLong(id) : seg.size() > 2 && "lookup".equals(seg.get(1)) ? lookup(seg, 2) : -1;
+                    long one;
+                    if (seg.size() == 1) one = -1;
+                    else if (seg.size() == 2 && isNumber(seg.get(1))) one = Long.parseLong(seg.get(1));
+                    else if (seg.size() >= 3 && seg.size() <= 4 && "lookup".equals(seg.get(1))) { one = lookup(seg, 2); if (one < 0) break; }
+                    else break;
                     ContentValues v = new ContentValues();
                     for (String k : new String[] { "starred", "pinned", "custom_ringtone", "send_to_voicemail", "times_contacted", "last_time_contacted" })
                         if (values != null && values.containsKey(k)) putValue(v, k, values.get(k));
@@ -809,7 +824,16 @@ public final class ContactsProvider extends ContentProvider {
                     break;
                 }
                 case "data": {
-                    String w = id != null ? "_id = " + id : null;
+                    String w = null;
+                    boolean ok = true;
+                    if (seg.size() == 2) {
+                        if (isNumber(seg.get(1))) w = "_id = " + seg.get(1);
+                        else { String m = dataKindMime(seg.get(1)); if (m == null) ok = false; else w = m; }
+                    } else if (seg.size() == 3) {
+                        String m = dataKindMime(seg.get(1));
+                        if (m == null || !isNumber(seg.get(2))) ok = false; else w = and(m, "_id = " + seg.get(2));
+                    } else if (seg.size() != 1) ok = false;
+                    if (!ok) break;
                     for (long row : ids("view_data", "_id", and(w, sel), args)) {
                         Cursor c = d.rawQuery("SELECT raw_contact_id, mimetype FROM data WHERE _id = " + row, null);
                         long raw; String mime;
@@ -825,18 +849,22 @@ public final class ContactsProvider extends ContentProvider {
                     break;
                 }
                 case "groups": {
+                    if (seg.size() > 2 || seg.size() == 2 && !isNumber(seg.get(1))) break;
+                    String gid = seg.size() == 2 ? seg.get(1) : null;
                     ContentValues v = kept("groups", values, "version");
                     if (!sync && !v.containsKey("dirty")) v.put("dirty", 1);
-                    for (long g : ids("groups", "_id", and(id != null ? "_id = " + id : null, and(accountOf(u, ""), sel)), args)) {
+                    for (long g : ids("groups", "_id", and(gid != null ? "_id = " + gid : null, and(accountOf(u, ""), sel)), args)) {
                         count += d.update("groups", v, "_id = " + g, null);
                         d.execSQL("UPDATE groups SET version = version + 1 WHERE _id = " + g);
                     }
                     break;
                 }
                 case "settings":
+                    if (seg.size() > 1) break;
                     count = d.update("settings", kept("settings", values), and(accountOf(u, ""), sel), args);
                     break;
                 case "syncstate":
+                    if (seg.size() > 2 || seg.size() == 2 && !isNumber(seg.get(1))) break;
                     count = d.update("_sync_state", kept("_sync_state", values), and(id != null ? "_id = " + id : null, sel), args);
                     break;
                 case "aggregation_exceptions": {
@@ -881,11 +909,16 @@ public final class ContactsProvider extends ContentProvider {
             try {
                 switch (first) {
                 case "raw_contacts":
+                    if (seg.size() > 2 || seg.size() == 2 && !isNumber(seg.get(1))) break;
                     for (long raw : ids("raw_contacts", "_id", and(id != null ? "_id = " + id : null, and(accountOf(u, ""), sel)), args))
                         count += deleteRaw(raw, sync);
                     break;
                 case "contacts": {
-                    long one = id != null ? Long.parseLong(id) : seg.size() > 2 && "lookup".equals(seg.get(1)) ? lookup(seg, 2) : -1;
+                    long one;
+                    if (seg.size() == 1) one = -1;
+                    else if (seg.size() == 2 && isNumber(seg.get(1))) one = Long.parseLong(seg.get(1));
+                    else if (seg.size() >= 3 && seg.size() <= 4 && "lookup".equals(seg.get(1))) { one = lookup(seg, 2); if (one < 0) break; }
+                    else break;
                     for (long c : ids("view_contacts", "_id", and(one >= 0 ? "_id = " + one : null, sel), args)) {
                         for (long raw : ids("raw_contacts", "_id", "contact_id = " + c, null)) deleteRaw(raw, sync);
                         count++;
@@ -893,7 +926,16 @@ public final class ContactsProvider extends ContentProvider {
                     break;
                 }
                 case "data": {
-                    String w = id != null ? "_id = " + id : null;
+                    String w = null;
+                    boolean ok = true;
+                    if (seg.size() == 2) {
+                        if (isNumber(seg.get(1))) w = "_id = " + seg.get(1);
+                        else { String m = dataKindMime(seg.get(1)); if (m == null) ok = false; else w = m; }
+                    } else if (seg.size() == 3) {
+                        String m = dataKindMime(seg.get(1));
+                        if (m == null || !isNumber(seg.get(2))) ok = false; else w = and(m, "_id = " + seg.get(2));
+                    } else if (seg.size() != 1) ok = false;
+                    if (!ok) break;
                     HashSet<Long> raws = new HashSet<>();
                     for (long row : ids("view_data", "_id", and(w, sel), args)) {
                         raws.add(longFor(d, "SELECT raw_contact_id FROM data WHERE _id = " + row));
@@ -902,8 +944,10 @@ public final class ContactsProvider extends ContentProvider {
                     for (long raw : raws) touch(raw, sync);
                     break;
                 }
-                case "groups":
-                    for (long g : ids("groups", "_id", and(id != null ? "_id = " + id : null, and(accountOf(u, ""), sel)), args)) {
+                case "groups": {
+                    if (seg.size() > 2 || seg.size() == 2 && !isNumber(seg.get(1))) break;
+                    String gid = seg.size() == 2 ? seg.get(1) : null;
+                    for (long g : ids("groups", "_id", and(gid != null ? "_id = " + gid : null, and(accountOf(u, ""), sel)), args)) {
                         if (sync) {
                             d.execSQL("DELETE FROM data WHERE mimetype = '" + MEMBERSHIP + "' AND data1 = " + g);
                             count += d.delete("groups", "_id = " + g, null);
@@ -913,10 +957,13 @@ public final class ContactsProvider extends ContentProvider {
                         }
                     }
                     break;
+                }
                 case "settings":
+                    if (seg.size() > 1) break;
                     count = d.delete("settings", and(accountOf(u, ""), sel), args);
                     break;
                 case "syncstate":
+                    if (seg.size() > 2 || seg.size() == 2 && !isNumber(seg.get(1))) break;
                     count = d.delete("_sync_state", and(id != null ? "_id = " + id : null, sel), args);
                     break;
                 default:
@@ -952,15 +999,17 @@ public final class ContactsProvider extends ContentProvider {
         synchronized (this) {
             mBatch++;
             if (mBatch == 1) { mChanged = false; mChangedBySync = true; }
+            boolean ok = false;
             d.beginTransaction();
             try {
                 ContentProviderResult[] r = super.applyBatch(ops);
                 d.setTransactionSuccessful();
+                ok = true;
                 return r;
             } finally {
                 d.endTransaction();
                 mBatch--;
-                if (mBatch == 0 && mChanged) ContentResolver.self().notifyChange(AUTHORITY_URI, null, !mChangedBySync);
+                if (mBatch == 0 && ok && mChanged) ContentResolver.self().notifyChange(AUTHORITY_URI, null, !mChangedBySync);
             }
         }
     }
@@ -969,12 +1018,18 @@ public final class ContactsProvider extends ContentProvider {
         SQLiteDatabase d = db();
         int n = 0;
         synchronized (this) {
+            mBatch++;
+            if (mBatch == 1) { mChanged = false; mChangedBySync = true; }
+            boolean ok = false;
             d.beginTransaction();
             try {
                 for (ContentValues v : values) if (insert(u, v) != null) n++;
                 d.setTransactionSuccessful();
+                ok = true;
             } finally {
                 d.endTransaction();
+                mBatch--;
+                if (mBatch == 0 && ok && mChanged) ContentResolver.self().notifyChange(AUTHORITY_URI, null, !mChangedBySync);
             }
         }
         return n;
@@ -1150,7 +1205,7 @@ public final class ContactsProvider extends ContentProvider {
     public static String imProtocolName(int p) { return "imProtocol" + (p >= 0 && p < IM_PROTOCOLS.length ? IM_PROTOCOLS[p] : "Custom"); }
     private static final String[] RELATIONS = { "Custom", "Assistant", "Brother", "Child", "DomesticPartner", "Father", "Friend", "Manager", "Mother",
         "Parent", "Partner", "ReferredBy", "Relative", "Sister", "Spouse" };
-    public static String relationTypeName(int type) { return type > 0 && type < RELATIONS.length ? "relationType" + RELATIONS[type] : "orgTypeCustom"; }
+    public static String relationTypeName(int type) { return type > 0 && type < RELATIONS.length ? "relationType" + RELATIONS[type] : "relationTypeCustom"; }
     public static String sipTypeName(int type) { return "sipAddressType" + (type == 1 ? "Home" : type == 2 ? "Work" : type == 3 ? "Other" : "Custom"); }
 
     // ----------------------------------------------------------------------------------------- entities (newEntityIterator)

@@ -376,7 +376,10 @@ public final class KeptTask {
             if (in.readInt() != MAGIC || in.readInt() != VERSION) return null;
             final int waitsFor = in.readByte();
             final boolean sameStart = Math.abs(in.readLong() - startedAt()) < 60_000;
-            if (atOnce ? waitsFor != AT_ONCE : waitsFor == BY_ITSELF || waitsFor == BY_EXCEPTION ? !sameStart && how != UNSEEN : waitsFor != BY_SYSTEM || how != UNSEEN) return null;
+            final boolean reject = atOnce ? waitsFor != AT_ONCE
+                    : waitsFor == BY_ITSELF || waitsFor == BY_EXCEPTION ? !sameStart || how == BY_USER
+                    : waitsFor != BY_SYSTEM || how != UNSEEN;
+            if (reject) return null;
             if (!in.readUTF().equals(made())) {
                 Log.i(TAG, "the task that was kept is another build's of the app or of Megler: the app starts at its first page");
                 return null;

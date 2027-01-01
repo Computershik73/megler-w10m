@@ -147,13 +147,18 @@ public final class SystemScreens {
             add(this, column, text(this, "com.google".equals(type) ? Words.of("Signing in to Google…") : Words.of("Adding an account…"), 17, false, 1f), 0);
             // (Made again, for a turned screen: the request goes on by itself.)
             if (saved != null) return;
+            final AddAccount self = this;
             AccountManager.get(this).addAccount(type, null, null, null, this, f -> {
                 String name = null;
                 try { name = f.getResult().getString(AccountManager.KEY_ACCOUNT_NAME); }
                 catch (Exception e) { android.util.Log.i("Megler", "the account was not added: " + e); }
-                setResult(name != null ? RESULT_OK : RESULT_CANCELED);
-                mDone = true;
-                if (mInFront) finish();
+                final Activity now = AppRunner.currentActivity(self);
+                if (now instanceof AddAccount) {
+                    final AddAccount a = (AddAccount) now;
+                    a.setResult(name != null ? RESULT_OK : RESULT_CANCELED);
+                    a.mDone = true;
+                    if (a.mInFront) a.finish();
+                }
             }, null);
         }
         /* The account is there before the authenticator's last screens are (Google's services, a backup's): this one, under them,

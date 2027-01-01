@@ -100,23 +100,50 @@ public final class Downloads extends ContentProvider {
        names (by _id, by notificationclass), or all. */
     private ArrayList<Row> rows(Uri uri, String selection, String[] args) {
         ArrayList<Row> l = new ArrayList<>();
+        java.util.List<String> seg = uri.getPathSegments();
         Long only = null;
-        if (uri.getPathSegments().size() > 1) try { only = Long.parseLong(uri.getLastPathSegment()); } catch (NumberFormatException e) {}
-        String sel = selection == null ? "" : selection.replace(" ", "");
-        java.util.HashSet<Long> ids = null;
-        String cls = null;
-        if (args != null && sel.contains("_id")) {
-            ids = new java.util.HashSet<>();
-            for (String a : args) try { ids.add(Long.parseLong(a)); } catch (NumberFormatException e) {}
-            if (ids.isEmpty()) ids = null;
+        if (seg.size() > 1) {
+            if (seg.size() != 2) return l;
+            try { only = Long.parseLong(seg.get(1)); } catch (NumberFormatException e) { return l; }
         }
-        if (args != null && args.length > 0 && sel.startsWith("notificationclass=?")) cls = args[0];
+        String sel = selection == null ? "" : selection.trim();
+        ArrayList<String[]> terms = new ArrayList<>();
+        int argAt = 0;
+        if (!sel.isEmpty()) {
+            for (String raw : sel.split("(?i)\\s+AND\\s+")) {
+                String t = raw.trim();
+                while (t.startsWith("(") && t.endsWith(")")) t = t.substring(1, t.length() - 1).trim();
+                java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?i)([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(\\?|'[^']*'|\"[^\"]*\"|[^\\s]+)").matcher(t);
+                if (!m.matches()) return l;
+                String col = m.group(1).toLowerCase(java.util.Locale.ROOT), val = m.group(2);
+                if (val.equals("?")) {
+                    if (args == null || argAt >= args.length) return l;
+                    val = args[argAt++];
+                } else if (val.length() >= 2 && (val.charAt(0) == '\'' || val.charAt(0) == '"')) {
+                    val = val.substring(1, val.length() - 1);
+                }
+                if (!col.equals("_id") && !col.equals("status") && !col.equals("notificationclass")) return l;
+                terms.add(new String[] { col, val });
+            }
+            if (args != null && argAt != args.length) return l;
+        } else if (args != null && args.length > 0) return l;
         synchronized (mRows) {
             for (Row r : mRows.values()) {
                 if (only != null && r.id != only) continue;
-                if (ids != null && !ids.contains(r.id)) continue;
-                if (cls != null && !cls.equals(r.values.getAsString("notificationclass"))) continue;
-                l.add(r);
+                boolean ok = true;
+                for (String[] term : terms) {
+                    String col = term[0], val = term[1];
+                    if (col.equals("_id")) {
+                        try { if (r.id != Long.parseLong(val)) ok = false; } catch (NumberFormatException e) { ok = false; }
+                    } else if (col.equals("status")) {
+                        try { if (r.status != Integer.parseInt(val)) ok = false; } catch (NumberFormatException e) { ok = false; }
+                    } else {
+                        String c = r.values.getAsString("notificationclass");
+                        if (val == null ? c != null : !val.equals(c)) ok = false;
+                    }
+                    if (!ok) break;
+                }
+                if (ok) l.add(r);
             }
         }
         return l;

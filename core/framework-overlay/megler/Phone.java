@@ -281,16 +281,7 @@ public final class Phone {
         @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
             Context app = AppRunner.application();
             if (!holds(app, sms ? READ_SMS : READ_CALL_LOG)) return new MatrixCursor(projection != null ? projection : new String[] { "_id" });
-            List<String> path = uri.getPathSegments();
-            String where = selection;
-            String id = null, folder = null;
-            if (sms) {
-                if (!path.isEmpty()) { if (path.get(0).matches("[0-9]+")) id = path.get(0); else folder = path.get(0); }
-                if (path.size() > 1 && path.get(1).matches("[0-9]+")) id = path.get(1);
-                if (folder != null && !"inbox".equals(folder)) where = and(where, "type=" + folderType(folder));
-                else if ("inbox".equals(folder)) where = and(where, "type=1");
-            } else if (path.size() > 1 && path.get(1).matches("[0-9]+")) id = path.get(1);
-            if (id != null) where = and(where, "_id=" + id);
+            String where = where(uri, selection);
             String limit = uri.getQueryParameter("limit");
             try {
                 return db().query(sms ? "sms" : "calls", projection, where, args, null, null, order == null || order.isEmpty() ? "date DESC" : order,
@@ -299,6 +290,28 @@ public final class Phone {
                 android.util.Log.w("Megler", "phone: a query of " + uri + " the store cannot answer (" + e.getMessage() + "): no rows");
                 return new MatrixCursor(projection != null ? projection : new String[] { "_id" });
             }
+        }
+        private String where(Uri uri, String selection) {
+            List<String> path = uri.getPathSegments();
+            String where = selection, id = null, folder = null;
+            boolean ok = true;
+            if (sms) {
+                if (path.size() > 2) ok = false;
+                else if (!path.isEmpty()) {
+                    if (path.get(0).matches("[0-9]+")) id = path.get(0); else folder = path.get(0);
+                    if (path.size() > 1) { if (path.get(1).matches("[0-9]+")) id = path.get(1); else ok = false; }
+                }
+                if (folder != null) {
+                    if ("inbox".equals(folder)) where = and(where, "type=1");
+                    else { int t = folderType(folder); if (t < 0) ok = false; else where = and(where, "type=" + t); }
+                }
+            } else {
+                if (path.size() > 2) ok = false;
+                else if (path.size() > 1) { if (path.get(1).matches("[0-9]+")) id = path.get(1); else ok = false; }
+            }
+            if (!ok) return "0";
+            if (id != null) where = and(where, "_id=" + id);
+            return where;
         }
         private static String and(String a, String b) { return a == null || a.trim().isEmpty() ? b : "(" + a + ") AND " + b; }
         private static int folderType(String f) {
@@ -313,7 +326,7 @@ public final class Phone {
             ContentValues keep = new ContentValues();
             for (String k : new String[] { "read", "seen", "new", "is_read" }) if (v.containsKey(k)) keep.put(k, v.getAsInteger(k));
             if (keep.size() == 0) return 0;
-            try { return db().update(sms ? "sms" : "calls", keep, s, a); } catch (RuntimeException e) { return 0; }
+            try { return db().update(sms ? "sms" : "calls", keep, where(uri, s), a); } catch (RuntimeException e) { return 0; }
         }
     }
 }

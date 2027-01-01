@@ -57,6 +57,7 @@ public abstract class JobScheduler {
         JobParameters params;
         Runnable planned;
         boolean running;
+        boolean serviceHeld;
         /* What it lacked when it came to its start, by Android's number for it (lacks), which it waits for (conditionsChanged); 0 for nothing. */
         int waitsFor;
         /* When it was scheduled (uptime): its override deadline counts from then. */
@@ -342,6 +343,28 @@ public abstract class JobScheduler {
             ended(run, p, again, false);
         }
 
+        private static final java.util.HashMap<String, Integer> sJobRefs = new java.util.HashMap<>();
+        private static void holdService(Run run) {
+            synchronized (sJobRefs) {
+                if (run.serviceHeld) return;
+                run.serviceHeld = true;
+                String name = run.info.getService().getClassName();
+                Integer n = sJobRefs.get(name);
+                sJobRefs.put(name, n == null ? 1 : n + 1);
+            }
+        }
+        private static void releaseService(Run run) {
+            final String name;
+            synchronized (sJobRefs) {
+                if (!run.serviceHeld) return;
+                run.serviceHeld = false;
+                name = run.info.getService().getClassName();
+                Integer n = sJobRefs.get(name);
+                if (n == null || n <= 1) sJobRefs.remove(name);
+                else { sJobRefs.put(name, n - 1); return; }
+            }
+            megler.Services.releaseJob(run.info.getService());
+        }
         private static void start(Run run) {
             android.net.Uri[] uris = null;
             String[] authorities = null;
@@ -379,6 +402,7 @@ public abstract class JobScheduler {
             }
             try {
                 android.app.Service s = megler.Services.service(run.info.getService());
+                if (s != null) holdService(run);
                 JobServiceEngine engine = null;
                 if (s != null && !(s instanceof JobService))
                     engine = JobServiceEngine.of(s.onBind(new android.content.Intent("android.app.job.JobService").setComponent(run.info.getService())));
@@ -407,6 +431,7 @@ public abstract class JobScheduler {
         private static void forget(Run run) {
             synchronized (sJobs) { run.running = false; if (sJobs.get(run.info.getId()) == run) sJobs.remove(run.info.getId()); }
             unwatch(run);
+            releaseService(run);
         }
 
         /** The job of these parameters has ended (jobFinished, or no more work): again, or forgotten. */
@@ -460,6 +485,7 @@ public abstract class JobScheduler {
             }
             if (gone) unwatch(run);
             if (again >= 0) plan(run, again);
+            releaseService(run);
         }
 
         static JobWorkItem dequeue(JobParameters p) {
@@ -482,7 +508,10 @@ public abstract class JobScheduler {
                 handler().post(() -> {
                     try { if (r.engine != null) r.engine.onStopJob(r.params); else r.service.onStopJob(r.params); }
                     catch (Throwable t) { android.util.Log.w("Megler", "job " + r.info.getId() + ": onStopJob failed", t); }
+                    finally { releaseService(r); }
                 });
+            } else {
+                releaseService(run);
             }
         }
     }

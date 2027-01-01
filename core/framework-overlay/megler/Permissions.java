@@ -151,7 +151,7 @@ public final class Permissions {
         if (!asks(permission)) return DENIED;
         String g = groupOf(permission);
         if (g == null) return GRANTED;
-        if (implied(permission) && "notifications".equals(g)) return notifications() ? GRANTED : DENIED;
+        if ("notifications".equals(g)) return notifications() ? GRANTED : DENIED;
         // Granted with the install, unless the user took it away (Android's settings revoke an old app's permission so).
         if (grantedWithInstall() || implied(permission) && "nearby_devices".equals(g)) return state(g) == REFUSED_FOR_GOOD ? DENIED : GRANTED;
         return state(g) == ALLOWED ? GRANTED : DENIED;
@@ -235,27 +235,34 @@ public final class Permissions {
         for (int i = 0; i < permissions.length; i++) {
             String p = permissions[i], g = groupOf(p);
             results[i] = check(p);
-            if (results[i] == DENIED && asks(p) && g != null && !grantedWithInstall() && state(g) != REFUSED_FOR_GOOD) ask.add(g);
+            if (results[i] == DENIED && asks(p) && g != null && !grantedWithInstall() && !"notifications".equals(g) && state(g) != REFUSED_FOR_GOOD) ask.add(g);
         }
         say(permissions, results, ask);
         if (ask.isEmpty()) {
-            answer(activity, () -> activity.meglerPermissionsResult(code, permissions, results, fragment, false));
+            answer(activity, () -> deliver(activity, code, permissions, results, fragment, false));
             return;
         }
         Thread t = new Thread(() -> {
             boolean changed = false;
-            for (String g : ask) {
-                int before = state(g), s = Native.permission(g, true);
-                changed |= s != before;
-                synchronized (sStates) { sStates.put(g, s); }
+            try {
+                for (String g : ask) {
+                    int before = state(g), s;
+                    try { s = Native.permission(g, true); }
+                    catch (RuntimeException e) { android.util.Log.w("Megler", "permissions: asking about " + g + " failed: " + e); continue; }
+                    changed |= s != before;
+                    synchronized (sStates) { sStates.put(g, s); }
+                }
+            } finally {
+                for (int i = 0; i < permissions.length; i++) {
+                    try { results[i] = check(permissions[i]); } catch (RuntimeException e) { results[i] = DENIED; }
+                }
+                say(permissions, results, null);
+                // (Paused around it only where an answer changed: a question put away unanswered, or one Windows could not put,
+                // leaves the app as it was, and an app that asks again in onResume does not ask for ever.)
+                final boolean answered = changed;
+                if (changed) Peers.permissionsChanged(true);
+                answer(activity, () -> deliver(activity, code, permissions, results, fragment, answered));
             }
-            for (int i = 0; i < permissions.length; i++) results[i] = check(permissions[i]);
-            say(permissions, results, null);
-            // (Paused around it only where an answer changed: a question put away unanswered, or one Windows could not put,
-            // leaves the app as it was, and an app that asks again in onResume does not ask for ever.)
-            final boolean answered = changed;
-            if (changed) Peers.permissionsChanged(true);
-            answer(activity, () -> activity.meglerPermissionsResult(code, permissions, results, fragment, answered));
         }, "megler-permissions");
         t.setDaemon(true);
         t.start();
@@ -271,11 +278,43 @@ public final class Permissions {
         final long until = android.os.SystemClock.uptimeMillis() + 2000;
         main().post(new Runnable() {
             @Override public void run() {
-                final android.view.View page = activity.getWindow() == null ? null : activity.getWindow().peekDecorView();
-                if (page != null && page.isLaidOut() || activity.isFinishing() || activity.isDestroyed() || android.os.SystemClock.uptimeMillis() >= until) tell.run();
+                final Activity a = current(activity);
+                final android.view.View page = a.getWindow() == null ? null : a.getWindow().peekDecorView();
+                if (page != null && page.isLaidOut() || a.isFinishing() || a.isDestroyed() || android.os.SystemClock.uptimeMillis() >= until) tell.run();
                 else main().postDelayed(this, 10);
             }
         });
+    }
+    private static final java.util.WeakHashMap<Activity, java.lang.ref.WeakReference<Activity>> sReplaced = new java.util.WeakHashMap<>();
+    /** An activity made again in its place (AppRunner.relaunch): its pending answer is the new one's. */
+    static void replaced(Activity old, Activity now) {
+        if (old == null || now == null || old == now) return;
+        synchronized (sReplaced) { sReplaced.put(old, new java.lang.ref.WeakReference<>(now)); }
+    }
+    private static Activity current(Activity a) {
+        synchronized (sReplaced) {
+            for (int i = 0; i < 100; i++) {
+                java.lang.ref.WeakReference<Activity> r = sReplaced.get(a);
+                Activity n = r == null ? null : r.get();
+                if (n == null || n == a) break;
+                a = n;
+            }
+        }
+        return a;
+    }
+    private static void deliver(Activity activity, int code, String[] permissions, int[] results, Object fragment, boolean answered) {
+        final Activity target = current(activity);
+        Object f = fragment;
+        if (f instanceof android.app.Fragment) {
+            android.app.Fragment old = (android.app.Fragment) f;
+            final String who = old.meglerWho();
+            if (old.getActivity() != target && who != null && target.getFragmentManager() != null) {
+                android.app.Fragment nf = target.meglerFragmentByWho(who);
+                if (nf != null) f = nf;
+            }
+        }
+        synchronized (sReplaced) { sReplaced.remove(activity); }
+        target.meglerPermissionsResult(code, permissions, results, f, answered);
     }
 
     /** In the log: what was asked for and how it stands; with `ask`, which groups the user is asked about. */

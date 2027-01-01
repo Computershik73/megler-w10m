@@ -579,6 +579,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     /** Touch targets: the child each pointer went to. */
     private final View[] mTouchTarget = new View[16];
     private int mTouchTargetBits;   /* bit i: pointer id i has a target, or is this group's own */
+    private long mTouchOrder;
+    private final long[] mTouchAt = new long[16];
     /** Android's: a child that has the touch, and which pointers of it. */
     private static final class TouchTarget {
         public static final int ALL_POINTER_IDS = -1;
@@ -797,6 +799,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (child == mFocused) child.clearFocus();
         if (child == mDefaultFocus) clearDefaultFocus(child);
         if (child == mFocusedInCluster) clearFocusedInCluster(child);
+        cancelTouchTarget(child);
+        meglerHoverChildRemoved(child);
         if (child.hasTransientState()) childHasTransientStateChanged(child, false);
         meglerLeave(child, animate && child.getAnimation() != null);
         onViewRemoved(child);
@@ -865,9 +869,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         try {
             if (had) v.unFocus(null);
             if (v == mFocusedInCluster) clearFocusedInCluster(v);
-            boolean touched = false;
-            for (int i = 0; i < mTouchTarget.length; i++) if (mTouchTarget[i] == v) { mTouchTarget[i] = null; mTouchTargetBits &= ~(1 << i); touched = true; }
-            if (touched) linkTargets();
+            cancelTouchTarget(v);
+            meglerHoverChildRemoved(v);
             meglerLeave(v, v.getAnimation() != null);
             if (index >= 0) removeFromArray(index);
             if (v.hasTransientState()) childHasTransientStateChanged(v, false);
@@ -1174,6 +1177,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
     @Override void dispatchDetachedFromWindow() {
         if (!isAttachedToWindow()) return;
+        meglerCancelTouchTargets();
+        meglerExitHoverTargets();
         // (Each child once, as the group has them now: one whose onDetachedFromWindow takes a sibling out of the group left the
         // child after that sibling attached, its index taken, when they were counted as they went.)
         View[] children = java.util.Arrays.copyOf(mChildren, mChildrenCount);
@@ -1346,7 +1351,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (offset != null) offset.offset(dx, dy);
         boolean seen = true;
         if (mParent == null || mParent.getClipChildren()) seen = f.intersect(0, 0, getWidth(), getHeight());
-        if ((forceParentCheck || seen) && getClipToPadding()) seen = f.intersect(mPaddingLeft, mPaddingTop, getWidth() - mPaddingRight, getHeight() - mPaddingBottom);
+        if ((forceParentCheck || seen) && (mGroupFlags & CLIP_TO_PADDING_MASK) == CLIP_TO_PADDING_MASK) seen = f.intersect(mPaddingLeft, mPaddingTop, getWidth() - mPaddingRight, getHeight() - mPaddingBottom);
         Rect clip = getClipBounds();
         if ((forceParentCheck || seen) && clip != null) seen = f.intersect(clip.left, clip.top, clip.right, clip.bottom);
         r.set((int) Math.floor(f.left), (int) Math.floor(f.top), (int) Math.ceil(f.right), (int) Math.ceil(f.bottom));
@@ -1425,7 +1430,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public boolean onNestedPreFling(View target, float vx, float vy) { return dispatchNestedPreFling(vx, vy); }
     public boolean onNestedPrePerformAccessibilityAction(View target, int action, Bundle args) { return false; }
     public int getNestedScrollAxes() { return mNestedAxes; }
-    public void requestFitSystemWindows() {}
+    public void requestFitSystemWindows() { requestApplyInsets(); }
     public boolean onRequestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent e) { final AccessibilityDelegate d = getAccessibilityDelegate(); return d != null ? d.onRequestSendAccessibilityEvent(this, child, e) : onRequestSendAccessibilityEventInternal(child, e); }
     public boolean onRequestSendAccessibilityEventInternal(View child, android.view.accessibility.AccessibilityEvent e) { return true; }
     @Override public boolean dispatchPopulateAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent e) {
@@ -1737,6 +1742,36 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         t.setAction(action);
         return super.dispatchHoverEvent(t);
     }
+    private void meglerHoverChildRemoved(View v) {
+        if (mMeglerHoverTargets == null || !mMeglerHoverTargets.remove(v)) return;
+        if (mMeglerHoverTargets.isEmpty()) mMeglerHoverTargets = null;
+        final long now = android.os.SystemClock.uptimeMillis();
+        MotionEvent e = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_EXIT, 0, 0, 0);
+        e.setSource(android.view.InputDevice.SOURCE_MOUSE);
+        meglerHoverChild(v, e, MotionEvent.ACTION_HOVER_EXIT);
+        e.recycle();
+    }
+    private void meglerExitHoverTargets() {
+        final java.util.ArrayList<View> was = mMeglerHoverTargets;
+        final boolean self = mMeglerHoveredSelf;
+        mMeglerHoverTargets = null;
+        mMeglerHoveredSelf = false;
+        if (was == null && !self) return;
+        final long now = android.os.SystemClock.uptimeMillis();
+        MotionEvent e = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_EXIT, 0, 0, 0);
+        e.setSource(android.view.InputDevice.SOURCE_MOUSE);
+        if (was != null) for (View c : was) if (c != null) meglerHoverChild(c, e, MotionEvent.ACTION_HOVER_EXIT);
+        if (self) meglerHoverSelf(e, MotionEvent.ACTION_HOVER_EXIT);
+        e.recycle();
+    }
+    private void meglerCancelTouchTargets() {
+        if (mFirstTouchTarget == null && mTouchTargetBits == 0) return;
+        final long now = android.os.SystemClock.uptimeMillis();
+        MotionEvent e = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0, 0, 0);
+        e.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        cancelAllTargets(e);
+        e.recycle();
+    }
     @Override protected boolean dispatchHoverEvent(MotionEvent e) {
         final int action = e.getActionMasked();
         final float x = e.getX(), y = e.getY();
@@ -1884,48 +1919,65 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             return h;
         }
         boolean handled = false;
-        if (am == MotionEvent.ACTION_DOWN || am == MotionEvent.ACTION_POINTER_DOWN) {
+        View newTarget = null;
+        boolean alreadyDispatched = false;
+        if (am == MotionEvent.ACTION_DOWN || (mMotionSplit && am == MotionEvent.ACTION_POINTER_DOWN)) {
             int ai = e.getActionIndex(), id = e.getPointerId(ai);
+            int idBits = mMotionSplit ? 1 << id : -1;
+            if (id >= 0 && id < 16 && mTouchTarget[id] != null) clearPointer(id);
             float x = e.getX(ai), y = e.getY(ai);
-            View target = null;
             // a pointer down where a child already has pointers joins that child (split touches); otherwise the topmost child under it
             View[] order = meglerTouchOrder();
-            for (int i = order.length - 1; i >= 0 && target == null; i--) {
+            for (int i = order.length - 1; i >= 0; i--) {
                 View c = order[i];
                 if (c == null || (c.getVisibility() != VISIBLE && c.getAnimation() == null)) continue;
                 if (!isTransformedTouchPointInView(x, y, c, null)) continue;
-                int bits = bitsOf(c) | (1 << id);
-                if (dispatchToChild(e, c, false, mMotionSplit ? bits : -1)) { target = c; }
+                if (isTargetOf(c)) {
+                    if (id >= 0 && id < 16) addPointer(id, c);
+                    newTarget = c;
+                    break;
+                }
+                boolean took = dispatchToChild(e, c, false, idBits);
                 if (traceTouch()) android.util.Log.d("Touch", touchName(this) + " at " + (int) x + "," + (int) y + ": " + touchName(c) + " "
-                    + c.getLeft() + "," + c.getTop() + " " + c.getWidth() + "x" + c.getHeight() + (target == c ? " took it" : " did not"));
+                    + c.getLeft() + "," + c.getTop() + " " + c.getWidth() + "x" + c.getHeight() + (took ? " took it" : " did not"));
+                if (took) {
+                    if (id >= 0 && id < 16) addPointer(id, c);
+                    newTarget = c;
+                    alreadyDispatched = true;
+                    break;
+                }
             }
-            if (target == null && traceTouch()) android.util.Log.d("Touch", touchName(this) + " at " + (int) x + "," + (int) y + ": no child took it");
-            if (target != null) {
-                if (id < 16) mTouchTarget[id] = target;
-                mTouchTargetBits |= 1 << id;
-                linkTargets();
-                handled = true;
-                // the other pointers already going to that child got this event too (the split event carried them)
-                return true;
+            if (newTarget == null && traceTouch()) android.util.Log.d("Touch", touchName(this) + " at " + (int) x + "," + (int) y + ": no child took it");
+            if (newTarget == null) {
+                if (am == MotionEvent.ACTION_DOWN) {
+                    // nobody below: this group itself
+                    handled = super.dispatchTouchEvent(e);
+                    if (handled) mInterceptedAll = true;
+                    return handled;
+                }
+                // pointer down with no child for it: give it to the child that was there first
+                View tail = leastRecentlyAddedTarget();
+                if (tail != null) {
+                    if (id >= 0 && id < 16) addPointer(id, tail);
+                    newTarget = tail;
+                }
             }
-            if (am == MotionEvent.ACTION_DOWN) {
-                // nobody below: this group itself
-                handled = super.dispatchTouchEvent(e);
-                if (handled) mInterceptedAll = true;
-                return handled;
-            }
-            // pointer down with no child for it: give it to the child that has the first pointer
-            View first = null;
-            for (int i = 0; i < 16; i++) if (mTouchTarget[i] != null) { first = mTouchTarget[i]; break; }
-            if (first != null) { if (id < 16) mTouchTarget[id] = first; mTouchTargetBits |= 1 << id; linkTargets(); return dispatchToChild(e, first, false, mMotionSplit ? bitsOf(first) : -1); }
-            return false;
+        } else if (am == MotionEvent.ACTION_POINTER_DOWN) {
+            // (split touches off: every pointer of the stream is the one child's that took the first down)
+            View tail = leastRecentlyAddedTarget();
+            if (tail != null) { int id = e.getPointerId(e.getActionIndex()); if (id >= 0 && id < 16) addPointer(id, tail); }
         }
-        // moves, ups and cancels: to each child with pointers in the event
+        // moves, ups and cancels: to each child with pointers in the event; a pointer down's new target got it above already
         next:
         for (int i = 0; i < 16; i++) {
             View c = mTouchTarget[i];
             if (c == null) continue;
             for (int k = 0; k < i; k++) if (mTouchTarget[k] == c) continue next;
+            if (alreadyDispatched && c == newTarget) { handled = true; continue; }
+            if (am == MotionEvent.ACTION_CANCEL) {
+                handled |= dispatchToChild(e, c, true, -1);
+                continue;
+            }
             int bits = bitsOf(c);
             if (mMotionSplit) {
                 // only if one of its pointers is in this event
@@ -1933,14 +1985,45 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
                 for (int p = 0; p < e.getPointerCount(); p++) if ((bits & (1 << e.getPointerId(p))) != 0) has = true;
                 if (!has) continue;
             }
-            handled |= dispatchToChild(e, c, am == MotionEvent.ACTION_CANCEL, mMotionSplit ? bits : -1);
+            handled |= dispatchToChild(e, c, false, mMotionSplit ? bits : -1);
         }
         if (am == MotionEvent.ACTION_UP || am == MotionEvent.ACTION_CANCEL) clearTargets();
-        else if (am == MotionEvent.ACTION_POINTER_UP) { int id = e.getPointerId(e.getActionIndex()); if (id < 16) { mTouchTarget[id] = null; mTouchTargetBits &= ~(1 << id); linkTargets(); } }
+        else if (am == MotionEvent.ACTION_POINTER_UP) { int id = e.getPointerId(e.getActionIndex()); if (id >= 0 && id < 16) clearPointer(id); }
         return handled;
     }
+    private boolean isTargetOf(View c) { for (int i = 0; i < 16; i++) if (mTouchTarget[i] == c) return true; return false; }
+    private void addPointer(int id, View c) {
+        long at = 0;
+        for (int i = 0; i < 16; i++) if (mTouchTarget[i] == c && mTouchAt[i] != 0) { at = mTouchAt[i]; break; }
+        mTouchTarget[id] = c;
+        mTouchTargetBits |= 1 << id;
+        mTouchAt[id] = at != 0 ? at : ++mTouchOrder;
+        linkTargets();
+    }
+    private void clearPointer(int id) { mTouchTarget[id] = null; mTouchTargetBits &= ~(1 << id); mTouchAt[id] = 0; linkTargets(); }
+    private View leastRecentlyAddedTarget() {
+        View best = null;
+        long at = Long.MAX_VALUE;
+        for (int i = 0; i < 16; i++) {
+            View c = mTouchTarget[i];
+            if (c == null) continue;
+            if (best == null || mTouchAt[i] < at) { best = c; at = mTouchAt[i]; }
+        }
+        return best;
+    }
     private int bitsOf(View c) { int b = 0; for (int i = 0; i < 16; i++) if (mTouchTarget[i] == c) b |= 1 << i; return b; }
-    private void clearTargets() { java.util.Arrays.fill(mTouchTarget, null); mTouchTargetBits = 0; mFirstTouchTarget = null; }
+    private void clearTargets() { java.util.Arrays.fill(mTouchTarget, null); java.util.Arrays.fill(mTouchAt, 0); mTouchOrder = 0; mTouchTargetBits = 0; mFirstTouchTarget = null; }
+    private void cancelTouchTarget(View view) {
+        boolean had = false;
+        for (int i = 0; i < 16; i++) if (mTouchTarget[i] == view) { mTouchTarget[i] = null; mTouchAt[i] = 0; mTouchTargetBits &= ~(1 << i); had = true; }
+        if (!had) return;
+        linkTargets();
+        final long now = android.os.SystemClock.uptimeMillis();
+        MotionEvent event = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0.0f, 0.0f, 0);
+        event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        view.dispatchTouchEvent(event);
+        event.recycle();
+    }
     private void cancelAllTargets(MotionEvent e) {
         ArrayList<View> done = new ArrayList<>();
         for (int i = 0; i < 16; i++) { View c = mTouchTarget[i]; if (c != null && !done.contains(c)) { done.add(c); dispatchToChild(e, c, true, -1); } }

@@ -51,6 +51,7 @@ public class AlarmManager {
     public static void meglerCanceled(PendingIntent op) {
         synchronized (sAlarms) {
             if (sAlarms.remove(op) != null && sAlarmHandler != null) sAlarmHandler.removeCallbacksAndMessages(op);
+            if (sNextClockOp == op) { sNextClock = null; sNextClockOp = null; }
         }
     }
     private static String what(PendingIntent op) {
@@ -163,9 +164,10 @@ public class AlarmManager {
     public void setInexactRepeating(int type, long at, long interval, PendingIntent op) { schedule(op, delay(type, at), interval); }
     /* The alarm clock: its PendingIntent at its time, as RTC_WAKEUP's; the next one is what getNextAlarmClock says. */
     private static AlarmClockInfo sNextClock;
+    private static PendingIntent sNextClockOp;
     public void setAlarmClock(AlarmClockInfo i, PendingIntent op) {
         if (i == null) return;
-        synchronized (sAlarms) { if (sNextClock == null || i.getTriggerTime() <= sNextClock.getTriggerTime() || sNextClock.getTriggerTime() < System.currentTimeMillis()) sNextClock = i; }
+        synchronized (sAlarms) { if (sNextClock == null || i.getTriggerTime() <= sNextClock.getTriggerTime() || sNextClock.getTriggerTime() < System.currentTimeMillis()) { sNextClock = i; sNextClockOp = op; } }
         schedule(op, delay(RTC_WAKEUP, i.getTriggerTime()), 0);
     }
     public void cancel(PendingIntent op) { meglerCanceled(op); }
@@ -182,6 +184,7 @@ public class AlarmManager {
             if (sAlarmHandler != null) for (PendingIntent op : sAlarms.keySet()) sAlarmHandler.removeCallbacksAndMessages(op);
             sAlarms.clear();
             sNextClock = null;
+            sNextClockOp = null;
         }
         synchronized (sListened) {
             if (sTimer != null) for (Listened a : sListened.values()) sTimer.removeCallbacks(a);

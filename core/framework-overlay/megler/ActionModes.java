@@ -62,7 +62,10 @@ final class ActionModes {
     /** The back key ends the contextual bar before anything else hears of it (DecorView.superDispatchKeyEvent). */
     boolean back(KeyEvent e) {
         if (mPrimary == null) return false;
-        if (e.getAction() == KeyEvent.ACTION_UP) mPrimary.finish();
+        if (e.getAction() == KeyEvent.ACTION_UP) {
+            if (e.isCanceled()) return false;
+            mPrimary.finish();
+        }
         return true;
     }
     void windowFocus(boolean has) {

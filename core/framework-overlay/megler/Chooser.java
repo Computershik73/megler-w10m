@@ -144,6 +144,13 @@ final class Chooser {
         dialog[0].setOnDismissListener(x -> { if (sShown == dialog[0]) sShown = null; });
         sShown = dialog[0];
         dialog[0].show();
+        over.meglerOnDestroyed(() -> new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            if (done[0]) return;
+            done[0] = true;
+            if (dialog[0] != null) { try { if (dialog[0].isShowing()) dialog[0].dismiss(); } catch (RuntimeException e) {} }
+            if (sShown == dialog[0]) sShown = null;
+            closed.run();
+        }));
         if (always) {
             Button once = dialog[0].getButton(AlertDialog.BUTTON_NEGATIVE), ever = dialog[0].getButton(AlertDialog.BUTTON_POSITIVE);
             if (once != null) {

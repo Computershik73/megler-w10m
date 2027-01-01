@@ -45,14 +45,19 @@ public final class MeglerSharedPreferences implements SharedPreferences {
     /** A file several processes use (see the note at the top), the file's time and length as this process last saw them, and the
         changes this process made that are not written yet. */
     private final boolean shared;
+    private final File genFile;
     private long seenTime = -1, seenLength = -1;
+    private String seenGen = "";
+    private long genSeq;
     private final HashMap<String, Object> unwrittenPuts = new HashMap<>();
     private final HashSet<String> unwrittenRemoves = new HashSet<>();
     private boolean unwrittenClear;
+    private long opSeq, clearSeq;
+    private final HashMap<String, Long> putSeq = new HashMap<>(), removeSeq = new HashMap<>();
 
     private boolean loaded;
 
-    public MeglerSharedPreferences(File f) { file = f; shared = sharedFile(f); }
+    public MeglerSharedPreferences(File f) { file = f; genFile = new File(f.getPath() + ".gen"); shared = sharedFile(f); }
 
     private static final HashMap<String, MeglerSharedPreferences> sAll = new HashMap<>();
     private static final HashSet<String> sFolders = new HashSet<>();
@@ -101,10 +106,11 @@ public final class MeglerSharedPreferences implements SharedPreferences {
      * alone went, and its values came back with the next write.)
      */
     public static boolean delete(Context c, String name) {
-        final File file = c.getSharedPreferencesPath(name), next = new File(file.getPath() + ".new");
+        final File file = c.getSharedPreferencesPath(name), next = new File(file.getPath() + ".new"), gen = new File(file.getPath() + ".gen");
         forget(c, name, file);
         file.delete();
         next.delete();
+        gen.delete();
         return !file.exists() && !next.exists();
     }
     /**
@@ -141,10 +147,25 @@ public final class MeglerSharedPreferences implements SharedPreferences {
         String gms = megler.GooglePackages.GMS;
         return (path.startsWith("/data/data/" + gms + "/") || path.startsWith("/data/user/0/" + gms + "/")) && gms.equals(megler.Native.packageName());
     }
+    private String gen() {
+        try (FileInputStream in = new FileInputStream(genFile)) {
+            byte[] b = new byte[64];
+            int n = in.read(b);
+            return n <= 0 ? "" : new String(b, 0, n, "UTF-8");
+        } catch (IOException e) { return ""; }
+    }
+    private void writeGen() {
+        try (FileOutputStream out = new FileOutputStream(genFile)) {
+            out.write((android.os.Process.myPid() + ":" + System.currentTimeMillis() + ":" + (++genSeq)).getBytes("UTF-8"));
+        } catch (IOException e) {
+            android.util.Log.w("Megler", "preferences: " + file.getName() + "'s generation could not be written: " + e);
+        }
+    }
     private void see() {
         if (!shared) return;
         seenTime = file.lastModified();
         seenLength = file.length();
+        seenGen = gen();
     }
     /** Read, the first time; and a shared file another process wrote since: read again, with this process's unwritten changes on top. */
     private synchronized void refresh() {
@@ -154,11 +175,57 @@ public final class MeglerSharedPreferences implements SharedPreferences {
             read(map);
             return;
         }
-        if (!shared || (file.lastModified() == seenTime && file.length() == seenLength)) return;
+        if (!shared) return;
+        long time = file.lastModified(), length = file.length();
+        String gen = gen();
+        if (time == seenTime && length == seenLength && gen.equals(seenGen)) return;
         map.clear();
-        see();
+        seenTime = time;
+        seenLength = length;
+        seenGen = gen;
         read(map);
         overlayUnwritten(map);
+    }
+    /* A lock across processes for a shared file's read-modify-write, as megler.Accounts has for its file: made with O_CREAT|O_EXCL,
+       the layer's file locks being granted whatever they ask; one left by a process that ended goes after 10 s. */
+    private String lockToken;
+    private boolean lock() {
+        File l = new File(file.getPath() + ".lock");
+        l.getParentFile().mkdirs();
+        long until = android.os.SystemClock.uptimeMillis() + 12000;
+        final String token = android.os.Process.myPid() + ":" + System.currentTimeMillis() + ":" + System.nanoTime();
+        for (;;) {
+            try {
+                if (l.createNewFile()) {
+                    lockToken = token;
+                    try (FileOutputStream out = new FileOutputStream(l)) { out.write(token.getBytes("UTF-8")); }
+                    catch (IOException e) { /* the lock is still held by us; release checks the token when it can */ }
+                    return true;
+                }
+            } catch (IOException e) { return false; }
+            long age = System.currentTimeMillis() - l.lastModified();
+            if (age > 10000 || age < -10000) {
+                android.util.Log.w("Megler", "preferences: a lock left by a process that ended is taken away (" + age / 1000 + " s old)");
+                l.delete();
+                continue;
+            }
+            if (android.os.SystemClock.uptimeMillis() > until) {
+                android.util.Log.w("Megler", "preferences: " + file.getName() + "'s lock was not had in 12 s");
+                return false;
+            }
+            try { Thread.sleep(15); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+        }
+    }
+    private void unlock() {
+        String token = lockToken;
+        lockToken = null;
+        if (token == null) return;
+        File l = new File(file.getPath() + ".lock");
+        try (FileInputStream in = new FileInputStream(l)) {
+            byte[] b = new byte[64];
+            int n = in.read(b);
+            if (n > 0 && token.equals(new String(b, 0, n, "UTF-8"))) l.delete();
+        } catch (IOException e) { /* already gone, or another's */ }
     }
     private void overlayUnwritten(HashMap<String, Object> into) {
         if (unwrittenClear) into.clear();
@@ -226,35 +293,51 @@ public final class MeglerSharedPreferences implements SharedPreferences {
     private long changes, written = -1;
     private boolean save() {
         synchronized (writing) {
-            HashMap<String, Object> snapshot;
-            long taken;
-            synchronized (this) {
-                if (!shared && changes == written && file.exists()) return true;
-                file.getParentFile().mkdirs();
-                if (shared) {
-                    // What the file holds now, this process's changes on it: another process's settings stay as it wrote them.
-                    HashMap<String, Object> now = new HashMap<>();
-                    read(now);
-                    overlayUnwritten(now);
-                    map.clear();
-                    map.putAll(now);
+            if (shared && !lock()) return false;
+            try {
+                HashMap<String, Object> snapshot;
+                long taken, takenClear;
+                HashMap<String, Long> takenPuts, takenRemoves;
+                synchronized (this) {
+                    if (changes == written && file.exists()) return true;
+                    file.getParentFile().mkdirs();
+                    if (shared) {
+                        // What the file holds now, this process's changes on it: another process's settings stay as it wrote them.
+                        HashMap<String, Object> now = new HashMap<>();
+                        read(now);
+                        overlayUnwritten(now);
+                        map.clear();
+                        map.putAll(now);
+                    }
+                    snapshot = new HashMap<>(map);
+                    taken = changes;
+                    takenClear = clearSeq;
+                    takenPuts = new HashMap<>(putSeq);
+                    takenRemoves = new HashMap<>(removeSeq);
                 }
-                snapshot = new HashMap<>(map);
-                taken = changes;
-            }
-            File next = shared ? new File(file.getPath() + "." + android.os.Process.myPid() + ".new") : written();
-            if (!write(next, snapshot) || !next.renameTo(file)) { next.delete(); return false; }
-            synchronized (this) {
-                // (Changes made while it was written stay unwritten: the next write puts them on the file.)
-                if (changes == taken) {
-                    unwrittenPuts.clear();
-                    unwrittenRemoves.clear();
-                    unwrittenClear = false;
+                File next = shared ? new File(file.getPath() + "." + android.os.Process.myPid() + ".new") : written();
+                if (!write(next, snapshot) || !next.renameTo(file)) { next.delete(); return false; }
+                if (shared) writeGen();
+                synchronized (this) {
+                    // (Changes made while it was written stay unwritten: the next write puts them on the file.)
+                    if (shared) {
+                        if (clearSeq == takenClear) unwrittenClear = false;
+                        for (Map.Entry<String, Long> e : takenPuts.entrySet()) {
+                            Long cur = putSeq.get(e.getKey());
+                            if (cur != null && cur.equals(e.getValue())) { unwrittenPuts.remove(e.getKey()); putSeq.remove(e.getKey()); }
+                        }
+                        for (Map.Entry<String, Long> e : takenRemoves.entrySet()) {
+                            Long cur = removeSeq.get(e.getKey());
+                            if (cur != null && cur.equals(e.getValue())) { unwrittenRemoves.remove(e.getKey()); removeSeq.remove(e.getKey()); }
+                        }
+                    }
+                    written = taken;
+                    see();
                 }
-                written = taken;
-                see();
+                return true;
+            } finally {
+                if (shared) unlock();
             }
-            return true;
         }
     }
     /* The lines as they go, through a buffer of chars of its own: what esc() and the key's "\\ " make, without a string a line. */
@@ -340,20 +423,44 @@ public final class MeglerSharedPreferences implements SharedPreferences {
             refresh();
             boolean made = clear && !map.isEmpty();
             if (made) map.clear();
-            for (String k : removes) if (map.remove(k) != null) changed.add(k);
+            ArrayList<String> removed = new ArrayList<>();
+            for (String k : removes) if (map.remove(k) != null) { changed.add(k); removed.add(k); }
+            ArrayList<String> put = new ArrayList<>();
             for (Map.Entry<String, Object> e : puts.entrySet()) {
-                Object old = e.getValue() == null ? map.remove(e.getKey()) : map.put(e.getKey(), e.getValue());
-                if (!Objects.equals(old, e.getValue())) changed.add(e.getKey());
+                String k = e.getKey();
+                Object old;
+                if (e.getValue() == null) {
+                    boolean had = map.containsKey(k);
+                    old = map.remove(k);
+                    if (had) { changed.add(k); put.add(k); }
+                } else {
+                    old = map.put(k, e.getValue());
+                    if (!Objects.equals(old, e.getValue())) { changed.add(k); put.add(k); }
+                }
             }
             /* (Changed nothing: the file has it already, and a write of it is left out -- save -- as Android's changesMade.) */
             if (made || !changed.isEmpty()) changes++;
             else saidUnchanged++;
             if (shared) {
-                if (clear) { unwrittenClear = true; unwrittenPuts.clear(); unwrittenRemoves.clear(); }
-                for (String k : removes) { unwrittenPuts.remove(k); unwrittenRemoves.add(k); }
-                for (Map.Entry<String, Object> e : puts.entrySet()) {
-                    if (e.getValue() == null) { unwrittenPuts.remove(e.getKey()); unwrittenRemoves.add(e.getKey()); }
-                    else { unwrittenRemoves.remove(e.getKey()); unwrittenPuts.put(e.getKey(), e.getValue()); }
+                if (clear && made) {
+                    unwrittenClear = true;
+                    clearSeq = ++opSeq;
+                    unwrittenPuts.clear(); putSeq.clear();
+                    unwrittenRemoves.clear(); removeSeq.clear();
+                }
+                for (String k : removed) {
+                    unwrittenPuts.remove(k); putSeq.remove(k);
+                    unwrittenRemoves.add(k); removeSeq.put(k, ++opSeq);
+                }
+                for (String k : put) {
+                    Object v = puts.get(k);
+                    if (v == null) {
+                        unwrittenPuts.remove(k); putSeq.remove(k);
+                        unwrittenRemoves.add(k); removeSeq.put(k, ++opSeq);
+                    } else {
+                        unwrittenRemoves.remove(k); removeSeq.remove(k);
+                        unwrittenPuts.put(k, v); putSeq.put(k, ++opSeq);
+                    }
                 }
             }
         }

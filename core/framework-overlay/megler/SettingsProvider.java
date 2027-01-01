@@ -32,7 +32,8 @@ public final class SettingsProvider extends ContentProvider {
     private static final String[] COLUMNS = { Settings.NameValueTable._ID, Settings.NameValueTable.NAME, Settings.NameValueTable.VALUE };
     /* A query's selection: a name alone, as a parameter or in quotes, with brackets or without. */
     private static final Pattern BY_PARAMETER = Pattern.compile("\\s*(\\(\\s*)?name\\s*=\\s*\\?\\s*(\\)\\s*)?");
-    private static final Pattern BY_NAME = Pattern.compile("\\s*(\\(\\s*)?name\\s*=\\s*['\"].*['\"]\\s*(\\)\\s*)?");
+    private static final Pattern BY_NAME = Pattern.compile("\\s*(\\(\\s*)?name\\s*=\\s*(?:'([^']*)'|\"([^\"]*)\")\\s*(\\)\\s*)?");
+    private static final String NO_MATCH = "\u0000";
 
     private SettingsProvider() {}
     @Override public boolean onCreate() { return true; }
@@ -49,10 +50,10 @@ public final class SettingsProvider extends ContentProvider {
     private static String name(Uri uri, String where, String[] args, boolean all) {
         List<String> parts = uri.getPathSegments();
         if (parts.size() == 1) {
-            if (where != null && BY_PARAMETER.matcher(where).matches() && args != null && args.length == 1) return args[0];
-            if (where != null && BY_NAME.matcher(where).matches()) {
-                int start = Math.max(where.indexOf("'"), where.indexOf("\"")) + 1;
-                return where.substring(start, Math.max(where.lastIndexOf("'"), where.lastIndexOf("\"")));
+            if (where != null && BY_PARAMETER.matcher(where).matches() && args != null && args.length == 1) return args[0] == null ? NO_MATCH : args[0];
+            if (where != null) {
+                java.util.regex.Matcher m = BY_NAME.matcher(where);
+                if (m.matches()) return m.group(2) != null ? m.group(2) : m.group(3);
             }
             if (all && where == null && args == null) return null;
         } else if (parts.size() == 2 && where == null && args == null) {
@@ -83,7 +84,7 @@ public final class SettingsProvider extends ContentProvider {
         for (String c : columns) if (!Arrays.asList(COLUMNS).contains(c)) throw new IllegalArgumentException("Invalid column: " + c);
         MatrixCursor rows = new MatrixCursor(columns);
         int id = 0;
-        for (Map.Entry<String, String> e : name == null ? Settings.meglerAll(table).entrySet() : one(name, get(table, name))) {
+        for (Map.Entry<String, String> e : name == null ? Settings.meglerAll(table).entrySet() : NO_MATCH.equals(name) ? java.util.Collections.<String, String>emptyMap().entrySet() : one(name, get(table, name))) {
             Object[] row = new Object[columns.length];
             id++;
             for (int k = 0; k < columns.length; k++)
@@ -102,11 +103,11 @@ public final class SettingsProvider extends ContentProvider {
     }
     @Override public int update(Uri uri, ContentValues values, String where, String[] args) {
         String table = table(uri), name = name(uri, where, args, false);
-        return put(table, name, values.getAsString("value")) ? 1 : 0;
+        return !NO_MATCH.equals(name) && put(table, name, values.getAsString("value")) ? 1 : 0;
     }
     @Override public int delete(Uri uri, String where, String[] args) {
         String table = table(uri), name = name(uri, where, args, false);
-        return !TextUtils.isEmpty(name) && get(table, name) != null && put(table, name, null) ? 1 : 0;
+        return !NO_MATCH.equals(name) && !TextUtils.isEmpty(name) && get(table, name) != null && put(table, name, null) ? 1 : 0;
     }
     @Override public String getType(Uri uri) {
         String table = table(uri), name = name(uri, null, null, true);

@@ -126,10 +126,10 @@ public final class KeyStoreProvider extends Provider {
 
         @Override protected void engineSetMode(String m) {}
         @Override protected void engineSetPadding(String p) {}
-        @Override protected int engineGetBlockSize() { return mCipher.getBlockSize(); }
-        @Override protected int engineGetOutputSize(int n) { return mCipher.getOutputSize(n); }
+        @Override protected int engineGetBlockSize() { return mCipher == null ? 0 : mCipher.getBlockSize(); }
+        @Override protected int engineGetOutputSize(int n) { return mCipher == null ? 0 : mCipher.getOutputSize(n); }
         @Override protected byte[] engineGetIV() { return null; }
-        @Override protected AlgorithmParameters engineGetParameters() { return mCipher.getParameters(); }
+        @Override protected AlgorithmParameters engineGetParameters() { return mCipher == null ? null : mCipher.getParameters(); }
         @Override protected void engineInit(int op, Key k, SecureRandom r) throws InvalidKeyException {
             mOp = op; mKey = k; mRandom = r;
             mGiven.reset();
@@ -631,7 +631,7 @@ public final class KeyStoreProvider extends Provider {
      */
     private static final HashSet<String> sLost = new HashSet<>();
     private static void lost(Box main, String alias) {
-        if (!alias.matches("[A-Za-z0-9_][A-Za-z0-9_.-]*") || !sLost.add(alias)) return;
+        if (!"mobstore_encrypt".equals(alias) || !sLost.add(alias)) return;
         File keySet = new File(new File(main.file.getParentFile(), "shared_prefs"), alias + ".xml");
         if (!keySet.isFile()) return;
         if (keySet.delete())
@@ -684,26 +684,33 @@ public final class KeyStoreProvider extends Provider {
      * made now as Android makes it, kept from then on in the store the entry is in. Null for a secret key or no entry.
      */
     static synchronized Certificate[] certificates(String alias) {
-        Entry e = find(view(), alias, true);
+        final View v = view();
+        Entry e = find(v, alias, true);
         if (e == null || e.publicKey == null) return null;
         if (e.certificates != null) return e.certificates;
         if (e.chain == null && e.secretOrPrivate instanceof PrivateKey) {
             try {
-                byte[][] made = new byte[][] { selfSigned(e.publicKey, (PrivateKey) e.secretOrPrivate, null) };
-                byte[][][] kept = { made };
-                byte[] key = e.publicKey.getEncoded();
-                if (e.home != null && key != null) change(e.home, keys -> {
-                    // (A shared store was read again: the entry is another object, and may be another key or have a certificate by now.)
-                    Entry now = keys.get(alias);
-                    if (now == null || now.publicKey == null || !Arrays.equals(key, now.publicKey.getEncoded())) return false;
-                    if (now.chain != null) {
-                        kept[0] = now.chain;
-                        return false;
-                    }
-                    now.chain = made;
-                    return true;
-                });
-                e.chain = kept[0];
+                final byte[] key = e.publicKey.getEncoded();
+                final Box[] boxes = { e.home, v.main, v.imports };
+                byte[][] existing = null;
+                if (key != null) for (Box b : boxes) {
+                    if (b == null) continue;
+                    Entry now = keys(b).get(alias);
+                    if (now != null && now.chain != null && now.publicKey != null && Arrays.equals(key, now.publicKey.getEncoded())) { existing = now.chain; break; }
+                }
+                final byte[][] kept = existing != null ? existing : new byte[][] { selfSigned(e.publicKey, (PrivateKey) e.secretOrPrivate, null) };
+                if (key != null) for (Box b : boxes) {
+                    if (b == null) continue;
+                    change(b, keys -> {
+                        // (A shared store was read again: the entry is another object, and may be another key or have a certificate by now.)
+                        Entry now = keys.get(alias);
+                        if (now == null || now.publicKey == null || !Arrays.equals(key, now.publicKey.getEncoded())) return false;
+                        if (now.chain != null) return false;
+                        now.chain = kept;
+                        return true;
+                    });
+                }
+                e.chain = kept;
             } catch (GeneralSecurityException | RuntimeException x) {
                 android.util.Log.w("Megler", "AndroidKeyStore: no certificate for " + alias + ": " + x);
             }
@@ -863,9 +870,11 @@ public final class KeyStoreProvider extends Provider {
             if (mAlias == null) throw new InvalidAlgorithmParameterException("expected a KeyGenParameterSpec");
             mSize = sizeOf(params, mDefaultSize);
         }
-        @Override protected void engineInit(int keysize, SecureRandom random) { mSize = keysize; }
+        @Override protected void engineInit(int keysize, SecureRandom random) { mAlias = null; mSize = keysize; }
         @Override protected SecretKey engineGenerateKey() {
-            byte[] b = new byte[Math.max(1, mSize / 8)];
+            int bytes = Math.max(1, mSize / 8);
+            if ("DESede".equals(mAlgorithm)) bytes = mSize <= 112 ? 16 : 24;
+            byte[] b = new byte[bytes];
             new SecureRandom().nextBytes(b);
             SecretKey k = new SecretKeySpec(b, mAlgorithm);
             if (mAlias != null) { Entry e = new Entry(); e.secretOrPrivate = k; put(mAlias, e); }
@@ -885,7 +894,7 @@ public final class KeyStoreProvider extends Provider {
         private String mAlias; private AlgorithmParameterSpec mSpec; private int mSize;
         private android.security.keystore.KeyGenParameterSpec mKeySpec;
         PairGen(String algorithm) { mAlgorithm = algorithm; mSize = "EC".equals(algorithm) ? 256 : 2048; }
-        @Override public void initialize(int keysize, SecureRandom random) { mSize = keysize; }
+        @Override public void initialize(int keysize, SecureRandom random) { mAlias = null; mKeySpec = null; mSpec = null; mSize = keysize; }
         @Override public void initialize(AlgorithmParameterSpec params, SecureRandom random) throws InvalidAlgorithmParameterException {
             mAlias = aliasOf(params);
             if (mAlias == null) throw new InvalidAlgorithmParameterException("expected a KeyGenParameterSpec");

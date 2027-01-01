@@ -288,6 +288,7 @@ public class Fragment implements ComponentCallbacks2, OnCreateContextMenuListene
 
     // Internal unique name for this fragment;
     String mWho;
+    public final String meglerWho() { return mWho; }
 
     // Construction arguments;
     Bundle mArguments;

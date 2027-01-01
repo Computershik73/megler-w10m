@@ -151,7 +151,10 @@ public class WifiInfo implements android.net.TransportInfo, android.os.Parcelabl
     public void setRetriedTxPacketsRate(double p0) { meglerProps.put("RetriedTxPacketsRate", Double.valueOf(p0)); }
     public void setRssi(int p0) { meglerProps.put("Rssi", Integer.valueOf(p0)); }
     public void setRxLinkSpeedMbps(int p0) { meglerProps.put("RxLinkSpeedMbps", Integer.valueOf(p0)); }
-    public void setSSID(android.net.wifi.WifiSsid p0) { meglerProps.put("SSID", p0); }
+    public void setSSID(android.net.wifi.WifiSsid p0) {
+        meglerProps.put("WifiSsid", p0);
+        meglerProps.put("SSID", p0 == null ? WifiManager.UNKNOWN_SSID : p0.meglerText());
+    }
     public void setScore(int p0) { meglerProps.put("Score", Integer.valueOf(p0)); }
     public void setSubscriptionId(int p0) { meglerProps.put("SubscriptionId", Integer.valueOf(p0)); }
     public void setSuccessfulRxPacketsPerSecond(double p0) { meglerProps.put("SuccessfulRxPacketsPerSecond", Double.valueOf(p0)); }
@@ -173,11 +176,16 @@ public class WifiInfo implements android.net.TransportInfo, android.os.Parcelabl
         public android.net.wifi.WifiInfo.Builder setAffiliatedMloLinks(java.util.List p0) { meglerProps.put("AffiliatedMloLinks", p0); return this; }
         public android.net.wifi.WifiInfo.Builder setApMldMacAddress(android.net.MacAddress p0) { meglerProps.put("ApMldMacAddress", p0); return this; }
         public android.net.wifi.WifiInfo.Builder setApMloLinkId(int p0) { meglerProps.put("ApMloLinkId", Integer.valueOf(p0)); return this; }
-        public android.net.wifi.WifiInfo.Builder setBssid(java.lang.String p0) { meglerProps.put("Bssid", p0); return this; }
+        public android.net.wifi.WifiInfo.Builder setBssid(java.lang.String p0) { meglerProps.put("BSSID", p0); return this; }
         public android.net.wifi.WifiInfo.Builder setCurrentSecurityType(int p0) { meglerProps.put("CurrentSecurityType", Integer.valueOf(p0)); return this; }
         public android.net.wifi.WifiInfo.Builder setNetworkId(int p0) { meglerProps.put("NetworkId", Integer.valueOf(p0)); return this; }
         public android.net.wifi.WifiInfo.Builder setRssi(int p0) { meglerProps.put("Rssi", Integer.valueOf(p0)); return this; }
-        public android.net.wifi.WifiInfo.Builder setSsid(byte[] p0) { meglerProps.put("Ssid", p0); return this; }
+        public android.net.wifi.WifiInfo.Builder setSsid(byte[] p0) {
+            android.net.wifi.WifiSsid s = p0 == null ? null : android.net.wifi.WifiSsid.fromBytes(p0);
+            meglerProps.put("WifiSsid", s);
+            meglerProps.put("SSID", s == null ? WifiManager.UNKNOWN_SSID : s.meglerText());
+            return this;
+        }
         public android.net.wifi.WifiInfo.Builder setSubscriptionId(int p0) { meglerProps.put("SubscriptionId", Integer.valueOf(p0)); return this; }
     }
 }

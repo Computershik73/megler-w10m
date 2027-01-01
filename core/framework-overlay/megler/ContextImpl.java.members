@@ -2,7 +2,9 @@
     // The configuration changed (megler.Screen): the callbacks registered with this context hear it, as those registered with
     // a context's application do on Android -- the original kept them and never called them.
     public void meglerConfigurationChanged(Configuration c) {
-        for (ComponentCallbacks cb : new java.util.ArrayList<>(mCallbacks)) cb.onConfigurationChanged(c);
+        java.util.ArrayList<ComponentCallbacks> all;
+        synchronized (mCallbacks) { all = new java.util.ArrayList<>(mCallbacks); }
+        for (ComponentCallbacks cb : all) cb.onConfigurationChanged(c);
     }
     // The app's own folders on the shared storage other than its files: Android/obb/<package> and Android/media/<package>,
     // made when first asked for, as Android makes them. The original's Context answers both from getExternalFilesDir:
@@ -24,6 +26,8 @@
     // its result receiver (megler.Broadcasts.sendOrdered). Play Store sends its own receivers one as it takes an install up.
     // The user and the app-op do not matter here: there is one user, and every broadcast is the app's own. The options say
     // whether the receivers are told who sent it (BroadcastOptions.setShareIdentityEnabled, megler.Broadcasts.sharedSender).
+    @Override public void sendBroadcast(android.content.Intent i, String perm) { Broadcasts.send(this, i, perm); }
+    @Override public void sendOrderedBroadcast(android.content.Intent i, String perm) { Broadcasts.sendOrdered(this, i, perm, null, null, 0, null, null); }
     @Override public void sendBroadcast(android.content.Intent i, String perm, int appOp) { Broadcasts.send(this, i, perm); }
     @Override public void sendBroadcast(android.content.Intent i, String perm, android.os.Bundle options) { Broadcasts.send(this, i, perm, options); }
     @Override public void sendBroadcastAsUser(android.content.Intent i, android.os.UserHandle u) { Broadcasts.send(this, i); }

@@ -91,12 +91,12 @@ public final class Broadcasts {
     public static void forget(Intent i) {
         synchronized (sKept) { for (int k = sKept.size() - 1; k >= 0; k--) if (sKept.get(k).filterEquals(i)) sKept.remove(k); }
     }
-    public static Intent register(Context context, BroadcastReceiver r, IntentFilter f) { return register(context, r, f, null); }
-    /** A receiver that hears on the thread of `handler` (the main thread when it is null). */
-    public static Intent register(Context context, BroadcastReceiver r, IntentFilter f, Handler handler) {
+    public static Intent register(Context context, BroadcastReceiver r, IntentFilter f) { return register(context, r, f, null, null, 0); }
+    public static Intent register(Context context, BroadcastReceiver r, IntentFilter f, Handler handler) { return register(context, r, f, null, handler, 0); }
+    public static Intent register(Context context, BroadcastReceiver r, IntentFilter f, String permission, Handler handler, int flags) {
         final Handler on = handler != null ? handler : new Handler(Looper.getMainLooper());
         /* With no receiver there is nothing to keep: the call only asks for the sticky intent. (A null in the list was a NullPointerException waiting for the first broadcast its filter matched.) */
-        if (r != null) synchronized (sReceivers) { sReceivers.add(new Object[] { r, f, context, on }); }
+        if (r != null) synchronized (sReceivers) { sReceivers.add(new Object[] { r, f, context, on, permission, flags }); }
         if (r != null && f != null) Ipc.listens(f);
         /* A receiver of the Bluetooth radio's broadcasts: the framework's thread that hears the radio runs from now on (megler.Bluetooth). */
         for (int k = 0; f != null && k < f.countActions(); k++) if (f.getAction(k) != null && f.getAction(k).startsWith("android.bluetooth.")) { Bluetooth.ensure(); break; }
@@ -106,13 +106,14 @@ public final class Broadcasts {
             final Intent b = action.equals(Intent.ACTION_BATTERY_CHANGED) ? battery() : action.equals(ConnectivityManager.CONNECTIVITY_ACTION) ? connectivity()
                            : action.equals(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION) ? wifiState(context)
                            : action.equals(android.media.AudioManager.ACTION_HEADSET_PLUG) ? AudioOutput.headsetPlug() : wifiNetwork();
+            if (!matches(f, b)) continue;
             /* A sticky broadcast reaches the receiver it was registered with as any broadcast does: later, on its thread, if it is still registered then. Each the filter takes; the first is the value. */
             if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
             if (first == null) first = b;
         }
         /* And what the app itself sent to stay (sendStickyBroadcast). */
         if (f != null) for (Intent kept : kept()) {
-            if (f.match(null, kept, false, "Broadcasts") < 0) continue;
+            if (!matches(f, kept)) continue;
             final Intent b = new Intent(kept);
             if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
             if (first == null) first = b;
@@ -150,7 +151,7 @@ public final class Broadcasts {
         if ((power & 32) != 0) send(AppRunner.application(), new Intent(Intent.ACTION_BATTERY_OKAY));
         final Intent b = battery();
         final ArrayList<Object[]> targets = new ArrayList<>();
-        synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && ((IntentFilter) e[1]).hasAction(Intent.ACTION_BATTERY_CHANGED)) targets.add(e); }
+        synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && matches((IntentFilter) e[1], b)) targets.add(e); }
         for (Object[] target : targets) ((Handler) target[3]).post(() -> { BroadcastReceiver r = (BroadcastReceiver) target[0]; if (registered(r)) r.onReceive((Context) target[2], b); });
         if ((power & 4) != 0) send(AppRunner.application(), new Intent(android.os.BatteryManager.ACTION_CHARGING));
         if ((power & 8) != 0) send(AppRunner.application(), new Intent(android.os.BatteryManager.ACTION_DISCHARGING));
@@ -194,7 +195,7 @@ public final class Broadcasts {
      */
     public static void sendSystem(Intent i, int manifestBelow) {
         Context app = AppRunner.application();
-        if (app != null) deliver(app, i, targets(app, i, null, null, false, Manifest.targetSdk < manifestBelow), null);
+        if (app != null) deliver(app, i, targets(null, i, null, null, false, Manifest.targetSdk < manifestBelow), null);
     }
     /** WIFI_STATE_CHANGED_ACTION sent, as the Wi-Fi turns (WifiManager.setWifiEnabled): its state and the one before. */
     public static void wifiStateChanged(int state, int previous) {
@@ -348,7 +349,8 @@ public final class Broadcasts {
             final BroadcastReceiver.PendingResult[] mine = new BroadcastReceiver.PendingResult[1];
             mine[0] = r.meglerBegin(true, code, data, extras, () -> {
                 BroadcastReceiver.PendingResult p = mine[0];
-                next(targets, p.getAbortBroadcast() ? targets.size() : at + 1, i, p.getResultCode(), p.getResultData(), p.getResultExtras(false), last, scheduler, ctx, sender);
+                final boolean abort = p.getAbortBroadcast() && (i.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) == 0;
+                next(targets, abort ? targets.size() : at + 1, i, p.getResultCode(), p.getResultData(), p.getResultExtras(false), last, scheduler, ctx, sender);
             });
             if (sender != null) mine[0].meglerSentFrom((Integer) sender[0], (String) sender[1]);
             try { r.onReceive((Context) target[2], Processes.forLoader(i, r.getClass().getClassLoader())); } finally { r.meglerEnd(mine[0]); }
@@ -363,8 +365,8 @@ public final class Broadcasts {
         /* Receivers registered at run time hear implicit intents only: one that names a component is for that component; and one that
            names a package, only those registered for it. */
         if (i.getComponent() == null)
-            synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && ((IntentFilter) e[1]).hasAction(i.getAction()) && (i.getPackage() == null || i.getPackage().equals(packageOf((Context) e[2]))) && allowed((Context) e[2], permission, also, holdsAlso)) targets.add(e); }
-        if (manifest) for (Manifest.Component c : Manifest.match(Manifest.receivers, i)) {
+            synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && matches((IntentFilter) e[1], i) && (i.getPackage() == null || i.getPackage().equals(packageOf((Context) e[2]))) && senderAllowed(from, e) && allowed((Context) e[2], permission, also, holdsAlso)) targets.add(e); }
+        if (manifest && (i.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0) for (Manifest.Component c : Manifest.match(Manifest.receivers, i)) {
             if (!enabled(ctx, c) || !allowed(ctx, permission, also, holdsAlso)) continue;
             // A receiver assigned to another Android process needs that process's
             // Application. Running it in the main process gives it the wrong one
@@ -381,12 +383,39 @@ public final class Broadcasts {
                 continue;
             }
             // (one of an isolated split's: made by the split's class loader and given the split's context, as handleReceiver does)
-            try { targets.add(new Object[] { c, null, Splits.contextOf(ctx, c), null }); } catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); }
+            final Manifest.Filter mf = Manifest.filterFor(c, i);
+            try { targets.add(new Object[] { c, null, Splits.contextOf(ctx, c), null, mf != null ? mf.priority : 0 }); } catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); }
         }
-        // (A stable sort: the registered ones by their filters' priority, higher first, ahead of the manifest's.)
-        java.util.Collections.sort(targets, (a, b) -> Integer.compare(b[1] != null ? ((IntentFilter) b[1]).getPriority() : Integer.MIN_VALUE,
-                                                                      a[1] != null ? ((IntentFilter) a[1]).getPriority() : Integer.MIN_VALUE));
+        // (A stable sort by each filter's priority, higher first; the registered ones ahead of the manifest's when equal.)
+        java.util.Collections.sort(targets, (a, b) -> Integer.compare(priorityOf(b), priorityOf(a)));
         return targets;
+    }
+    private static int priorityOf(Object[] t) {
+        if (t[1] != null) return ((IntentFilter) t[1]).getPriority();
+        return t.length > 4 && t[4] instanceof Integer ? (Integer) t[4] : 0;
+    }
+    private static boolean matches(IntentFilter f, Intent i) {
+        String type = i.getType();
+        if (type == null && i.getData() != null && "content".equals(i.getData().getScheme())) {
+            try {
+                final Context c = AppRunner.application() != null ? AppRunner.application() : ContextImpl.app();
+                type = c.getContentResolver().getType(i.getData());
+            } catch (Throwable t) { }
+        }
+        return f.match(i.getAction(), type, i.getScheme(), i.getData(), i.getCategories(), "Broadcasts") >= 0;
+    }
+    /** Whether a registered receiver takes a broadcast from from: its broadcast permission is held, and it is not private to another package. */
+    private static boolean senderAllowed(Context from, Object[] e) {
+        if (from == null) return true;
+        if (e.length > 4 && e[4] instanceof String) {
+            final String perm = (String) e[4];
+            if (perm != null && !Phone.holds(from, perm)) return false;
+        }
+        if (e.length > 5 && e[5] instanceof Integer && (((Integer) e[5]) & Context.RECEIVER_NOT_EXPORTED) != 0) {
+            final String sender = packageOf(from), receiver = packageOf((Context) e[2]);
+            if (sender != null && receiver != null && !sender.equals(receiver)) return false;
+        }
+        return true;
     }
     private static boolean allowed(Context c, String permission, String also, boolean holdsAlso) {
         return (permission == null || Phone.holds(c, permission)) && (also == null || Phone.holds(c, also) == holdsAlso);
@@ -395,6 +424,10 @@ public final class Broadcasts {
     private static boolean enabled(Context ctx, Manifest.Component c) {
         int state = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
         try { state = ctx.getPackageManager().getComponentEnabledSetting(new ComponentName(ctx.getPackageName(), c.name)); } catch (Throwable t) { }
-        return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED || state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && c.enabled;
+        if (state != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+        if (c.enabledResource != 0) {
+            try { return ctx.getResources().getBoolean(c.enabledResource); } catch (RuntimeException e) { }
+        }
+        return c.enabled;
     }
 }

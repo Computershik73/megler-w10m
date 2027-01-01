@@ -1008,7 +1008,15 @@ public class Resources {
         TypedValue v = new TypedValue();
         resolvedValue(id, v, true);
         if (v.type >= TypedValue.TYPE_FIRST_INT && v.type <= TypedValue.TYPE_LAST_INT) return v.data;
-        if (v.type == TypedValue.TYPE_ATTRIBUTE && theme != null) { TypedValue r = new TypedValue(); if (theme.resolveAttribute(v.data, r, true)) return r.data; }
+        if (v.type == TypedValue.TYPE_ATTRIBUTE && theme != null) {
+            TypedValue r = new TypedValue();
+            if (theme.resolveAttribute(v.data, r, true)) {
+                if (r.type >= TypedValue.TYPE_FIRST_INT && r.type <= TypedValue.TYPE_LAST_INT) return r.data;
+                if (r.type == TypedValue.TYPE_STRING) return loadColorStateList(r, r.resourceId != 0 ? r.resourceId : id, theme).getDefaultColor();
+                if (r.type == TypedValue.TYPE_REFERENCE && r.data != 0) return getColor(r.data, theme);
+                throw new NotFoundException("Resource ID #0x" + Integer.toHexString(id) + " type #0x" + Integer.toHexString(r.type) + " is not valid");
+            }
+        }
         if (v.type == TypedValue.TYPE_STRING) return loadColorStateList(v, id, theme).getDefaultColor();
         throw new NotFoundException("Resource ID #0x" + Integer.toHexString(id) + " type #0x" + Integer.toHexString(v.type) + " is not valid");
     }
@@ -1018,7 +1026,15 @@ public class Resources {
         TypedValue v = new TypedValue();
         resolvedValue(id, v, true);
         if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT && v.type <= TypedValue.TYPE_LAST_COLOR_INT) return ColorStateList.valueOf(v.data);
-        if (v.type == TypedValue.TYPE_ATTRIBUTE && theme != null) { TypedValue r = new TypedValue(); if (theme.resolveAttribute(v.data, r, true)) return r.type == TypedValue.TYPE_STRING ? loadColorStateList(r, r.resourceId, theme) : ColorStateList.valueOf(r.data); }
+        if (v.type == TypedValue.TYPE_ATTRIBUTE && theme != null) {
+            TypedValue r = new TypedValue();
+            if (theme.resolveAttribute(v.data, r, true)) {
+                if (r.type >= TypedValue.TYPE_FIRST_INT && r.type <= TypedValue.TYPE_LAST_INT) return ColorStateList.valueOf(r.data);
+                if (r.type == TypedValue.TYPE_STRING) return loadColorStateList(r, r.resourceId != 0 ? r.resourceId : id, theme);
+                if (r.type == TypedValue.TYPE_REFERENCE && r.data != 0) return getColorStateList(r.data, theme);
+                throw new NotFoundException("Resource ID #0x" + Integer.toHexString(id) + " type #0x" + Integer.toHexString(r.type) + " is not a color");
+            }
+        }
         return loadColorStateList(v, id, theme);
     }
     /** A colour value: an int, or a colour XML file (a selector). */
