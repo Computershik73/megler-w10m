@@ -212,8 +212,9 @@ final class Meshes {
         bm.eraseColor(0);
         p.setShader(new LinearGradient(0, 0, 20, 0, 0xFFFF0000, 0xFF0000FF, Shader.TileMode.CLAMP));
         drawMesh(c, mesh, null, p);
-        px("warped LinearGradient left (uv=20 -> blue)", bm, 2, 10, 0xFF0000FF, 20);
-        px("warped LinearGradient right (uv=0 -> red)", bm, 18, 10, 0xFFFF0000, 20);
+        // (The pixels' middles: x 2.5 is at uv 17.5 of 20, 0.875 of the way to blue, and x 18.5 at 1.5, 0.075 of it.)
+        px("warped LinearGradient left (uv=17.5)", bm, 2, 10, 0xFF2000DF, 3);
+        px("warped LinearGradient right (uv=1.5)", bm, 18, 10, 0xFFEC0013, 3);
 
         // RuntimeShader on Paint sampled at warped vUv.
         bm.eraseColor(0);
