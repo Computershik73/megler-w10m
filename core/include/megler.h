@@ -1746,6 +1746,23 @@ typedef struct megler_gfx_image {
 
 typedef bool (MEGLER_CB *megler_gfx_write)(void *sink, const void *data, size_t size);
 
+/* A program for shader_program (megler_gfx_host): its text and its uniforms. A uniform: a vector of `rows` numbers, or a matrix of `columns` of them, `count` of these in an array (0: none). */
+typedef struct megler_gfx_uniform {
+    const char *name;
+    const float *values;
+    int rows, columns, count;
+    bool whole;                              /* an int's or a bool's */
+} megler_gfx_uniform;
+
+typedef struct megler_gfx_program {
+    const char *source;
+    const megler_gfx_uniform *uniforms;
+    int count;
+    void (*pixels)(void *data, uint32_t *out, int count, const float *m);
+    void (*done)(void *data);
+    void *data;
+} megler_gfx_program;
+
 typedef struct megler_gfx_host {
     void *user;
 
@@ -1893,6 +1910,15 @@ typedef struct megler_gfx_host {
      */
     void *(MEGLER_CB *gl_memory)(void *user, int width, int height, int alpha, const void **pixels, int *stride);
     void (MEGLER_CB *gl_memory_gone)(void *user, void *memory);
+
+    /*
+     * A shader that is a program of the app's own (Android's RuntimeShader, AGSL), for a shell that has the graphics processor run it; optional. The program's text and its uniforms are the shell's to
+     * copy; it is drawn with, given its matrix and let go of as the other shaders. NULL: not now, or not at all, and the core works its colours out itself and draws them as a bitmap -- a shell may
+     * say so until it has the program made, and is asked again at the next drawing. `pixels`: a row of its colours worked out by the core, premultiplied 0xAARRGGBB, the pixel i's place in the
+     * shader's coordinates (m0 (i + 0.5) + m2, m3 (i + 0.5) + m5), on any thread, for what the shell does not have the graphics processor draw; `done` with it as the shader goes. (With NULL
+     * returned neither is called again.)
+     */
+    void *(MEGLER_CB *shader_program)(void *user, const megler_gfx_program *program);
 } megler_gfx_host;
 
 /*
@@ -1959,6 +1985,36 @@ enum {
 };
 enum { MEGLER_ENTER_DONE = 0, MEGLER_ENTER_NEWLINE, MEGLER_ENTER_GO, MEGLER_ENTER_SEARCH, MEGLER_ENTER_SEND, MEGLER_ENTER_NEXT, MEGLER_ENTER_PREVIOUS };
 enum { MEGLER_TEXT_BACKSPACE = 1, MEGLER_TEXT_ENTER, MEGLER_TEXT_DELETE, MEGLER_TEXT_LEFT, MEGLER_TEXT_RIGHT, MEGLER_TEXT_UP, MEGLER_TEXT_DOWN, MEGLER_TEXT_HOME, MEGLER_TEXT_END };
+
+/*
+ * A shell whose keyboard is an input method with a will of its own -- it composes, corrects, puts capitals and asks what stands before the
+ * cursor, as BlackBerry 10's does -- has what Android's InputConnection has, besides the four functions above and in one queue with them:
+ *
+ *   megler_text_watch       Says that it has one, before the app is run: what a field holds round its cursor is read as things change from then
+ *                         on. `moved` is called as the app or the user moved the cursor of the field, not for what the shell sent itself, on
+ *                         a thread of the app's: it must return at once.
+ *   megler_text_state_read  The field as it is once everything sent before has been dealt with, waiting for that `wait_ms` at the most. False: the
+ *                         app has not come round to it. Any thread but the app's.
+ *   megler_text_edit        An edit of the field numbered `field` (megler_text_state); of another by the time it arrives, it is dropped.
+ *
+ * Characters are whole ones (UTF-32), and places in the text are counted in them from `position`, where the selection starts.
+ */
+enum {
+    MEGLER_EDIT_COMMIT = 1,    /* `utf8` in place of what is composed, or of the selection; the cursor `a` characters from its end (1: right after it; 0 or less: from its start) */
+    MEGLER_EDIT_COMPOSE,       /* the same, and it is what is composed now */
+    MEGLER_EDIT_FINISH,        /* what is composed stays as it is and is composed no longer */
+    MEGLER_EDIT_REGION,        /* the text from `a` to `b` is what is composed now */
+    MEGLER_EDIT_SELECT,        /* the selection from `a` to `b` */
+    MEGLER_EDIT_DELETE         /* `a` characters before the cursor and `b` after it go; what is composed is finished first */
+};
+enum { MEGLER_TEXT_AROUND = 512 };
+typedef struct megler_text_state {
+    int field;                 /* another number for each `show` that begins afresh; 0: there is no field, or one that takes no text */
+    int position;              /* where the selection starts, the cursor where nothing is selected */
+    int caps;                  /* the capitals the field wants at the cursor: 0x1000 all, 0x2000 of a word, 0x4000 of a sentence */
+    int before_n, selected_n, after_n;
+    uint32_t before[MEGLER_TEXT_AROUND], selected[MEGLER_TEXT_AROUND], after[MEGLER_TEXT_AROUND];
+} megler_text_state;
 
 /* Called on the requesting thread, before read_clipboard returns. Zero length means
  * no text. On host failure omit the call so the core can use its local clip. */
@@ -3187,6 +3243,9 @@ MEGLER_API int megler_back_answered(unsigned quiet_ms, unsigned max_ms, unsigned
 /* The touch keyboard's half of text entry, for a Java app: see megler_keyboard_host. Any thread. */
 MEGLER_API void megler_text_commit(const char *utf8);
 MEGLER_API void megler_text_key(int key);
+MEGLER_API void megler_text_edit(int field, int what, const char *utf8, int a, int b);
+MEGLER_API void megler_text_watch(void (MEGLER_CB *moved)(void *user), void *user);
+MEGLER_API bool megler_text_state_read(megler_text_state *out, int wait_ms);
 MEGLER_API void megler_keyboard_closed(void);
 MEGLER_API void megler_keyboard_height(int pixels);
 /* How much of each edge of the surface the phone's bars cover, in pixels, for a Java app: see megler_system_bars_host. Any thread. */

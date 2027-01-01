@@ -242,6 +242,7 @@ typedef struct childst {
 /* A program's code as its copies share it: how many have it, and how long a pixel takes it (mg_agsl_cost). */
 typedef struct acode {
     i32 sharers;
+    char *source;
     float ns_pixel;
 } acode;
 
@@ -2007,6 +2008,7 @@ mg_agsl *mg_agsl_new(const char *src, char *err, size_t cap)
         return NULL;
     }
     s->code->sharers = 1;
+    s->code->source = strdup(src);
     return s;
 }
 
@@ -2050,6 +2052,7 @@ void mg_agsl_free(mg_agsl *s)
     free(s->mem);
     if (mg_atomic_add(&s->code->sharers, -1) == 0) {
         afree(s->ar);
+        free(s->code->source);
         free(s->code);
     }
     free(s);
@@ -2063,6 +2066,25 @@ static uni *uniform_named(const mg_agsl *s, const char *name)
     for (i = 0; s && name && i < s->nu; i++)
         if (!strcmp(s->u[i].name, name)) return &s->u[i];
     return NULL;
+}
+
+const char *mg_agsl_source(const mg_agsl *s) { return s ? s->code->source : NULL; }
+
+int mg_agsl_uniforms(const mg_agsl *s, mg_agsl_uniform *out, int cap)
+{
+    int i;
+    if (!s || s->nchild || s->nu > cap) return -1;
+    for (i = 0; i < s->nu; i++) {
+        const uni *u = &s->u[i];
+        if (u->t.st) return -1;
+        out[i].name = u->name;
+        out[i].values = s->uval + u->off;
+        out[i].rows = u->t.rows;
+        out[i].columns = u->t.cols;
+        out[i].count = u->t.arr;
+        out[i].whole = u->t.base != B_FLOAT;
+    }
+    return s->nu;
 }
 
 static int child_named(const mg_agsl *s, const char *name)

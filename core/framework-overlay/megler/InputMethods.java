@@ -47,6 +47,10 @@
 // thread, as Android calls it: Chromium's, in a WebView, Chrome and every browser made of it, wants it so, and asks the main
 // thread for the text while its own waits. Called on the main thread it ended the app at an Enter typed into a text area
 // (an AssertionError in its beginBatchEdit: My Kyivstar's web page, 0.1.0.989), and answered with the text of some time before.
+//
+// And an input method of the shell's -- one that composes, corrects and asks what stands before the cursor, as BlackBerry 10's --
+// edits as Android's own do (megler.h, megler_text_edit; megler.TextState): its edits come in the keyboard's queue, and after each
+// thing of that queue it is told what the field holds round its cursor. Nothing of this where the shell has none.
 package megler;
 
 import android.view.KeyEvent;
@@ -86,6 +90,13 @@ public final class InputMethods {
     private static String sLeftText;
     private static boolean sRestartAsk;
     private static android.os.Handler sHandler;
+    /* An input method's: how many things of the keyboard's queue were taken; the field's number, another for each asking afresh; what it was last told of the
+       cursor, so that what comes of its own edits is not told as the app's; and what it is composing in a text view, which a setText of the same text loses. */
+    private static int sTaken, sField;
+    private static volatile int sToldStart = -1, sToldEnd = -1;
+    private static boolean sApplying, sMoved;
+    private static int sComposed = -1;
+    private static String sComposing;
     private InputMethods() {}
     private static android.os.Handler handler() { return sHandler != null ? sHandler : (sHandler = new android.os.Handler(android.os.Looper.getMainLooper())); }
     public static View focused() { return sFocused; }
@@ -219,7 +230,16 @@ public final class InputMethods {
         boolean again = up && sConn != null && same && sAskedType == type && sAskedIme == ime && asLeft();
         sAsked = sConn; sAskedView = sFocused; sAskedType = type; sAskedIme = ime;
         if (again) { Native.showKeyboardAgain(type, ime); return; }
+        /* (What an input method was composing stays as it was typed, as Android's restartInput has it: the next thing it puts in would take its place.) */
+        if (sConn != null && TextState.wanted()) {
+            boolean was = sApplying;
+            sApplying = true;
+            finishComposing(sConn);
+            sApplying = was;
+        }
         left();
+        sField++;
+        sComposing = null;
         Native.showKeyboard(true, type, ime);
     }
     /**
@@ -249,23 +269,134 @@ public final class InputMethods {
         String[] items = Native.pollText();
         if (items == null) return;
         for (String it : items) {
+            sTaken++;
             if (it.isEmpty()) continue;
+            if (it.charAt(0) == '?' || it.charAt(0) == 'E') { method(it); continue; }
             ViewRoot.imeKeysNow();
             char k = it.charAt(0);
-            if (k == 'h') { sShown = sExplicit = sForced = false; sAsked = null; sAskedView = null; continue; }   /* the host closed the keyboard */
+            if (k == 'h') { sShown = sExplicit = sForced = false; sAsked = null; sAskedView = null; tellMethod(null); continue; }   /* the host closed the keyboard */
             int state = sConn == null ? 2 : sKeys ? 3 : 1;
             View target = sFocused;
             int before = state == 1 && state != sSaid ? length(target) : -1;
             final InputConnection conn = sConn;
             final EditorInfo info = sInfo;
             final android.os.Handler own = state == 1 ? own(conn) : null;
+            sApplying = true;
             boolean took = own != null ? own.post(() -> apply(conn, info, false, k, it)) : conn != null && apply(conn, info, sKeys, k, it);
+            sApplying = false;
+            tellMethod(null);
             if (state == 1) typed(k, it);
             if (state != sSaid) tell(state, k, it, target, before, took);
         }
         /* The field is as the keyboard left it now (and as the field's own watchers made that), while it is still the one the
            keyboard is up for -- through a new connection too, when the watchers set the text and so restarted it. */
         if (sAsked != null && (sAsked == sConn || (sAskedView != null && sAskedView == sFocused))) left();
+    }
+    /** An edit of an input method's ("E<field> <what> <a> <b>\n<text>"), or its question alone ("?"): done, and it is told what the field holds then. */
+    private static void method(String it) {
+        if (it.charAt(0) == '?') { tellMethod(null); return; }
+        int line = it.indexOf('\n');
+        String[] n = it.substring(1, line).split(" ");
+        final int what = Integer.parseInt(n[1]), a = Integer.parseInt(n[2]), b = Integer.parseInt(n[3]);
+        final String text = it.substring(line + 1);
+        if (Integer.parseInt(n[0]) != sField || sConn == null || sKeys) { tellMethod(null); return; }
+        ViewRoot.imeKeysNow();
+        final InputConnection conn = sConn;
+        final EditorInfo info = sInfo;
+        if (own(conn) != null) { tellMethod(() -> edit(conn, info, what, text, a, b)); return; }
+        sApplying = true;
+        recompose(conn);
+        edit(conn, info, what, text, a, b);
+        sApplying = false;
+        tellMethod(null);
+        if (sSaid != 1) {
+            sSaid = 1;
+            android.util.Log.i("Megler", "keyboard: an input method's edit goes to " + sFocused.getClass().getName() + ", which has the focus and an input connection");
+        }
+    }
+    /** What megler_text_edit says, on the connection's thread. */
+    private static void edit(InputConnection c, EditorInfo info, int what, String text, int a, int b) {
+        c.beginBatchEdit();
+        switch (what) {
+        case 1: c.commitText(text, a); break;
+        case 2: c.setComposingText(text, a); break;
+        case 3: c.finishComposingText(); break;
+        case 4: case 5: {
+            Around r = new Around(c, info, null);
+            int from = TextState.place(a, r.start, r.before, r.selected, r.after), to = TextState.place(b, r.start, r.before, r.selected, r.after);
+            if (what == 4) c.setComposingRegion(from, to);
+            else c.setSelection(from, to);
+            break;
+        }
+        case 6: {
+            c.finishComposingText();
+            int back = a > 0 ? TextState.units(c.getTextBeforeCursor(2 * a, 0), a, true) : 0, on = b > 0 ? TextState.units(c.getTextAfterCursor(2 * b, 0), b, false) : 0;
+            if (back > 0 || on > 0) c.deleteSurroundingText(back, on);
+            break;
+        }
+        }
+        c.endBatchEdit();
+    }
+    /** What a field holds round its cursor, asked of its connection on that one's thread; of a text view itself (`view`), which knows its places. */
+    private static final class Around {
+        int start, end;
+        final String before, selected, after;
+        Around(InputConnection c, EditorInfo info, View view) {
+            before = TextState.before(c.getTextBeforeCursor(TextState.AROUND, 0));
+            selected = TextState.after(c.getSelectedText(0));
+            after = TextState.after(c.getTextAfterCursor(TextState.AROUND, 0));
+            if (view == null && sFocused instanceof android.widget.TextView && c == sConn && own(c) == null) view = sFocused;
+            if (view instanceof android.widget.TextView) {
+                android.widget.TextView t = (android.widget.TextView) view;
+                start = Math.max(0, Math.min(t.getSelectionStart(), t.getSelectionEnd()));
+                end = Math.max(start, Math.max(t.getSelectionStart(), t.getSelectionEnd()));
+            } else {
+                android.view.inputmethod.ExtractedText e = c.getExtractedText(new android.view.inputmethod.ExtractedTextRequest(), 0);
+                start = e != null && e.selectionStart >= 0 ? e.startOffset + Math.min(e.selectionStart, e.selectionEnd) : before.length();
+                end = start + selected.length();
+            }
+        }
+    }
+    /** The shell's input method is told of the field, on the thread of its connection, after `first`; that nothing takes text, where nothing does. */
+    private static void tellMethod(final Runnable first) { tellMethod(first, true); }
+    private static void tellMethod(final Runnable first, final boolean mine) {
+        final int taken = sTaken, field = sField;
+        final InputConnection conn = sConn;
+        final EditorInfo info = sInfo;
+        if (first == null && !TextState.wanted()) return;
+        if (conn == null || sKeys || info == null || info.inputType == 0) { TextState.told(taken, 0, 0, 0, mine, null, null, null); return; }
+        android.os.Handler own = own(conn);
+        if (own == null) { report(conn, info, sFocused, taken, field, mine); return; }
+        if (!own.post(() -> { if (first != null) first.run(); if (TextState.wanted()) report(conn, info, null, taken, field, mine); })) TextState.told(taken, 0, 0, 0, mine, null, null, null);
+    }
+    private static void report(InputConnection c, EditorInfo info, View view, int taken, int field, boolean mine) {
+        Around r = new Around(c, info, view);
+        sToldStart = r.start;
+        sToldEnd = r.end;
+        if (view instanceof android.widget.TextView) composing((android.widget.TextView) view);
+        TextState.told(taken, field, r.start, c.getCursorCapsMode(info.inputType), mine, r.before, r.selected, r.after);
+    }
+    /** What is composed in a text view, noted. */
+    private static void composing(android.widget.TextView t) {
+        CharSequence text = t.getText();
+        int from = text instanceof android.text.Spannable ? android.view.inputmethod.BaseInputConnection.getComposingSpanStart((android.text.Spannable) text) : -1;
+        int to = from < 0 ? -1 : android.view.inputmethod.BaseInputConnection.getComposingSpanEnd((android.text.Spannable) text);
+        sComposing = from >= 0 && to > from ? text.subSequence(from, to).toString() : null;
+        sComposed = from;
+    }
+    /** A field whose app set its own text back (the header: the Google app's does after every letter) composes nothing any more: that it does is set back too, where the text is still there. */
+    private static void recompose(InputConnection c) {
+        if (sComposing == null || !(sFocused instanceof android.widget.TextView)) return;
+        CharSequence text = ((android.widget.TextView) sFocused).getText();
+        if (!(text instanceof android.text.Spannable) || android.view.inputmethod.BaseInputConnection.getComposingSpanStart((android.text.Spannable) text) >= 0) return;
+        int to = sComposed + sComposing.length();
+        if (to <= text.length() && sComposing.contentEquals(text.subSequence(sComposed, to))) c.setComposingRegion(sComposed, to);
+    }
+    /** The cursor of the field being edited is there now (InputMethodManager.updateSelection): told on, unless it comes of what the keyboard sent. */
+    public static void selection(View v, int start, int end) {
+        if (v != sFocused || sConn == null || sKeys || sApplying || sMoved || Math.min(start, end) == sToldStart && Math.max(start, end) == sToldEnd || !TextState.wanted()) return;
+        sMoved = true;
+        handler().post(() -> { sMoved = false; tellMethod(null, false); });
     }
     /** One thing the keyboard sent, as the original's deliverPending handles it, on the connection's thread; false when a commit was refused. */
     private static boolean apply(InputConnection conn, EditorInfo info, boolean keys, char k, String it) {

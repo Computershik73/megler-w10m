@@ -165,11 +165,37 @@ public class RuntimeShader extends android.graphics.Shader {
         }
     }
 
+    private long mProgram, mProgramSerial;
+    private float[] mProgramMatrix;
+
+    /*
+     * The program as a shader the graphics processor runs where it is drawn (megler.Gfx.rsProgram), or 0: a program with inputs, one the shell has not made yet or cannot make. A list keeps the shader
+     * it drew with, whose uniforms stay as they were then: another for each change of them. The glow round Telegram's voice panel is one, 720 x 155 pixels with another time in each frame: run by
+     * the processor it held the main thread for 0.1 to 0.3 s a frame, and the recording's time stood still.
+     */
+    private long meglerProgram() {
+        synchronized (mInputs) { if (!mInputs.isEmpty()) return 0; }
+        final Matrix local = new Matrix();
+        final float[] matrix = getLocalMatrix(local) && !local.isIdentity() ? local.meglerAffine() : null;
+        final long serial = megler.Gfx.rsSerial(mRs);
+        if (mProgram != 0 && serial == mProgramSerial && java.util.Arrays.equals(matrix, mProgramMatrix)) return mProgram;
+        final long made = megler.Gfx.rsProgram(mRs);
+        if (made == 0) return 0;
+        if (matrix != null) megler.Gfx.shMatrix(made, matrix);
+        if (mProgram != 0) megler.Gfx.shFree(mProgram);
+        mProgram = made; mProgramSerial = serial; mProgramMatrix = matrix;
+        return made;
+    }
+
     /*
      * The program run over l, t, r, b of the canvas (NaN: over its clip), clipped, at the canvas's scale; the bitmap shader of
      * that picture, or 0 for nothing to fill (left out).
      */
     private long meglerRun(Canvas c, float l, float t, float r, float b) {
+        if (c.isHardwareAccelerated()) {
+            long program = meglerProgram();
+            if (program != 0) return program;
+        }
         final Region at = new Region();
         if (!at.of(c, l, t, r, b)) return 0;
         final int x0 = at.x, y0 = at.y, w = at.w, h = at.h;
@@ -252,6 +278,8 @@ public class RuntimeShader extends android.graphics.Shader {
             mSolid = 0;
             if (mRun != 0) megler.Gfx.shFree(mRun);
             mRun = 0;
+            if (mProgram != 0) megler.Gfx.shFree(mProgram);
+            mProgram = 0;
             if (mRs != 0) megler.Gfx.rsFree(mRs);
             mRs = 0;
         }

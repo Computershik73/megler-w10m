@@ -279,6 +279,8 @@ final class MeglerEGL implements EGL11 {
     /* a TextureView's frame: read back while its context is current, flipped (GL rows run bottom-up), and posted to the texture */
     private static boolean readBack(Surface su) {
         int w = su.w, h = su.h;
+        long memory = megler.EGLNative.memoryFrame(su.handle);
+        if (memory != 0) { su.texture.meglerPostRgba(memory, w, h, false); return true; }
         if (su.pixels == null || su.pixels.capacity() != w * h * 4) su.pixels = java.nio.ByteBuffer.allocateDirect(w * h * 4).order(java.nio.ByteOrder.nativeOrder());
         su.pixels.clear();
         android.opengl.GLES20.glReadPixels(0, 0, w, h, android.opengl.GLES20.GL_RGBA, android.opengl.GLES20.GL_UNSIGNED_BYTE, su.pixels);
