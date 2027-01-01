@@ -9797,6 +9797,8 @@ static int run_procs(void)
     /* FarService, bound on the main thread in whichever process it is, has its own loader as the thread's context class
        loader, and so has a thread it starts (Bilibili concept's ":ijkservice" loaded the app's scope's class by it, #102). */
     CHECK(wait_line("I/ProcsTest: far-service context loader: own, its thread's own", 0, 120) >= 0);
+    CHECK(wait_line("I/ProcsTest: a library nobody has, in megler.test.procs: null", 0, 120) >= 0);
+    CHECK(wait_line("I/ProcsTest: a library nobody has, in megler.test.procs:far: null", 0, 120) >= 0);
     /*
      * Under ART, the loader of the app's other process (megler.ServiceClassLoader, as Google Play services' is where an app
      * hosts them) is one ART walks itself, a PathClassLoader's way (tools/android9-art/patch-art.py, "svcloader"): a class of
