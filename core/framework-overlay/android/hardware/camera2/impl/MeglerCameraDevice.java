@@ -614,6 +614,9 @@ public final class MeglerCameraDevice extends CameraDevice {
             rot = 0;
             front = false;
         }
+        // (A texture the app draws itself: the picture as the sensor has it, its turn in the texture's matrix, as android.hardware.Camera's.)
+        final int turn = view == null && texture != null && texture.meglerView == null ? rot : 0;
+        if (turn != 0) rot = 0;
         if (fw <= 0 || fh <= 0) return;
         int bw = rot % 180 == 0 ? fw : fh, bh = rot % 180 == 0 ? fh : fw;
         Bitmap b = mShown[mNext];
@@ -625,7 +628,7 @@ public final class MeglerCameraDevice extends CameraDevice {
         if (view != null) {
             posted = view.meglerPostBitmap(b);
         } else if (texture != null) {
-            posted = texture.meglerPostBitmap(b);
+            posted = turn != 0 ? texture.meglerPostBitmap(b, System.nanoTime(), turn) : texture.meglerPostBitmap(b);
         } else if (target.isValid()) {
             Canvas c = target.lockCanvas(null);
             if (c != null) {

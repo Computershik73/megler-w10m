@@ -582,6 +582,20 @@ public class Main extends Activity {
             return offered && one && right && two && made && on && again.allRight && none.jpeg == null && early.contains("takePicture failed")
                     && "shutter raw jpeg".equals(little.order.toString().trim()) && "shutter jpeg".equals(large.order.toString().trim()) && "CameraLooper".equals(little.thread);
         });
+        step("own-drawing", () -> {
+            final SurfaceTexture own = new SurfaceTexture(false);
+            final CountDownLatch came = new CountDownLatch(2);
+            own.setOnFrameAvailableListener(t -> came.countDown(), new android.os.Handler(android.os.Looper.getMainLooper()));
+            back.stopPreview();
+            back.setDisplayOrientation(90);
+            back.setPreviewTexture(own);
+            back.startPreview();
+            Camera.Size z = back.getParameters().getPreviewSize();
+            boolean good = came.await(20, TimeUnit.SECONDS) && upright(own, z.width, z.height);
+            back.stopPreview();
+            own.release();
+            return good;
+        });
         step("release", () -> {
             back.release();
             back.release();
@@ -780,7 +794,7 @@ public class Main extends Activity {
             }
         }, cameraHandler);
         boolean got = images.await(20, TimeUnit.SECONDS);
-        boolean shown = previewed.await(20, TimeUnit.SECONDS) && upright(preview);
+        boolean shown = previewed.await(20, TimeUnit.SECONDS) && upright(preview, 640, 480);
         /* A photo beside them: the reader's own size, which the camera has not for one, so the stream's picture, its middle; and its result by its time. */
         final boolean[] photo = new boolean[1];
         final CountDownLatch taken = new CountDownLatch(2);
@@ -830,28 +844,34 @@ public class Main extends Activity {
     }
 
     /**
-     * Whether a SurfaceTexture's latest picture (this layer's SurfaceTexture.meglerFront, by reflection: the app compiles
-     * against an older SDK) is the stand-in's back camera's turned upright: 480 x 640, its quarters blue, red, white, green.
+     * Whether a SurfaceTexture that the app draws itself has the stand-in's back camera's picture as Android gives it: the buffer as the
+     * sensor has it, wider than high (this layer's SurfaceTexture.meglerFront, by reflection: the app compiles against an older SDK), and
+     * its quarters blue, red, white, green where the texture's matrix turns them upright. WhatsApp tells by that matrix how the width and
+     * the height it knows of the camera lie.
      */
-    private static boolean upright(SurfaceTexture t) {
+    private static boolean upright(SurfaceTexture t, int w, int h) {
         try {
             android.graphics.Bitmap b = (android.graphics.Bitmap) SurfaceTexture.class.getMethod("meglerFront").invoke(t);
-            if (b == null || b.getWidth() != 480 || b.getHeight() != 640) {
-                Log.i(T, "camera2 preview bitmap " + (b == null ? "none" : b.getWidth() + "x" + b.getHeight()));
+            float[] m = new float[16];
+            t.getTransformMatrix(m);
+            if (b == null || b.getWidth() != w || b.getHeight() != h || m[0] != 0 || m[5] != 0) {
+                Log.i(T, "own drawing: bitmap " + (b == null ? "none" : b.getWidth() + "x" + b.getHeight()) + " matrix " + Arrays.toString(m));
                 return false;
             }
             int[] want = { 0xff0000ff, 0xffff0000, 0xffffffff, 0xff00ff00 };
             for (int i = 0; i < 4; i++) {
-                int c = b.getPixel((i % 2) * 240 + 120, (i / 2) * 320 + 160);
+                // (The quarter's middle in the upright picture, its lowest row first, as OpenGL has it; and by the matrix in the buffer.)
+                float u = i % 2 == 0 ? 0.25f : 0.75f, v = i / 2 == 0 ? 0.75f : 0.25f;
+                int c = b.getPixel((int) ((m[0] * u + m[4] * v + m[12]) * w), (int) ((m[1] * u + m[5] * v + m[13]) * h));
                 for (int k = 0; k < 24; k += 8)
                     if (Math.abs((c >> k & 0xff) - (want[i] >> k & 0xff)) > 3) {
-                        Log.i(T, "camera2 preview quarter " + i + " is " + Integer.toHexString(c));
+                        Log.i(T, "own drawing: quarter " + i + " is " + Integer.toHexString(c));
                         return false;
                     }
             }
             return true;
         } catch (ReflectiveOperationException e) {
-            Log.i(T, "camera2 preview: " + e);
+            Log.i(T, "own drawing: " + e);
             return false;
         }
     }
