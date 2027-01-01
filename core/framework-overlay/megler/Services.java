@@ -63,7 +63,8 @@ public final class Services {
         Binding binding;           // null until the main thread has made it
         volatile boolean gone;     // let go of
         boolean told;
-        Client(ServiceConnection conn, boolean creates) { this.conn = conn; this.creates = creates; }
+        final String service;      // the service it was asked for
+        Client(ServiceConnection conn, String service, boolean creates) { this.conn = conn; this.service = service; this.creates = creates; }
     }
     private static final HashMap<String, HashMap<Intent.FilterComparison, Binding>> sBindings = new HashMap<>();
     private static final HashMap<ServiceConnection, java.util.ArrayList<Client>> sClients = new HashMap<>();
@@ -223,6 +224,9 @@ public final class Services {
             if (sStarted.contains(name) || !sRunning.containsKey(name)) return false;
             was = sBindings.get(name);
             if (was != null) for (Binding b : was.values()) for (Client k : b.clients) if (k.creates) return false;
+            // (Nor while a binding of it is asked for and not made yet: it is bound from the moment bindService returns. Alibaba's push library
+            // has its service bind itself in its first onBind, to stay, and lets go of its own binding as that is connected.)
+            for (java.util.ArrayList<Client> all : sClients.values()) for (Client k : all) if (k.creates && k.binding == null && name.equals(k.service)) return false;
             s = sRunning.remove(name);
             sBindings.remove(name);
             sEnding++;
@@ -323,7 +327,8 @@ public final class Services {
         if (c == null && CustomTabs.bind(from, i, conn)) return true;
         if (c == null) return HostedApps.bind(from, i, conn);
         final Intent copy = new Intent(i);
-        final Client k = new Client(conn, (flags & Context.BIND_AUTO_CREATE) != 0);
+        final Client k = new Client(conn, c.name, (flags & Context.BIND_AUTO_CREATE) != 0);
+        if (TRACE) android.util.Log.i("Megler", by("services: " + c.name + " is bound, flags " + flags + ", " + i.getAction() + ", " + conn));
         synchronized (sRunning) {
             java.util.ArrayList<Client> all = sClients.get(conn);
             if (all == null) sClients.put(conn, all = new java.util.ArrayList<>());
@@ -451,7 +456,11 @@ public final class Services {
         destroyIfUnused(b.service, false, "its last binding went, and it is not started");
     }
 
+    /** The flag trace-services: who binds an app's services and who lets them go is said. */
+    private static final boolean TRACE = Native.flag("trace-services");
+
     public static void unbind(ServiceConnection conn) {
+        if (TRACE) android.util.Log.i("Megler", by("services: let go of by " + conn));
         synchronized (sOnExecutor) {
             OnExecutor on = sOnExecutor.remove(conn);
             if (on != null) { on.gone = true; conn = on; }

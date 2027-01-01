@@ -9115,6 +9115,23 @@ public class Main extends Activity {
         @Override public int onStartCommand(android.content.Intent i, int flags, int id) { life.add("start"); return START_NOT_STICKY; }
         @Override public void onDestroy() { life.add("destroyed"); }
     }
+    /** A service that binds itself as it is first bound, by the application's context, and so stays: the way of Alibaba's push library (ACCS). */
+    public static final class Keeps extends android.app.Service {
+        static boolean bound;
+        static final android.content.ServiceConnection own = new android.content.ServiceConnection() {
+            @Override public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) { Lived.life.add("own"); }
+            @Override public void onServiceDisconnected(android.content.ComponentName n) { Lived.life.add("own gone"); }
+        };
+        @Override public android.os.IBinder onBind(android.content.Intent i) {
+            Lived.life.add("kept bind");
+            if (!bound) {
+                bound = true;
+                getApplicationContext().bindService(new android.content.Intent(this, getClass()), own, 1);
+            }
+            return new android.os.Messenger(new android.os.Handler()).getBinder();
+        }
+        @Override public void onDestroy() { Lived.life.add("kept destroyed"); }
+    }
     /** A connection that writes down what it hears, and on which thread. */
     private static final class Hearing implements android.content.ServiceConnection {
         final StringBuffer heard = new StringBuffer();
@@ -9200,6 +9217,17 @@ public class Main extends Activity {
                 was = lived();
                 check.accept("executor-gone:" + was, "unbind one, destroyed".equals(was));
                 own.shutdown();
+                // (Let go of in onServiceConnected itself, as that library does with each of its intents.)
+                final android.content.Intent keeps = new android.content.Intent("megler.test.data.COMMAND").setClassName(getPackageName(), Keeps.class.getName());
+                getApplicationContext().bindService(keeps, new android.content.ServiceConnection() {
+                    @Override public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) { getApplicationContext().unbindService(this); }
+                    @Override public void onServiceDisconnected(android.content.ComponentName n) { }
+                }, 17);
+                was = lived();
+                check.accept("keeps-itself:" + was, was.contains("own") && !was.contains("destroyed"));
+                unbindService(Keeps.own);
+                was = lived();
+                check.accept("keeps-no-more:" + was, was.contains("kept destroyed"));
                 Log.i("DataTest", "service-bindings-lived " + (wrong.length() == 0 ? "ok" : "FAILED" + wrong));
             }, "service-binder").start();
             return true;
