@@ -458,6 +458,8 @@ MG_HOSTAPI void mg_thread_priorities_off(void);
  * have used less (QNX, whose scheduler has no such thing of itself; nothing elsewhere), in milliseconds; 0 0 0 0: none.
  */
 MG_HOSTAPI void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms);
+/* The same, and every thread already placed gets the policy its level has now (a WebView raises them for Chromium's threads). */
+MG_HOSTAPI void mg_thread_budgets_apply(void);
 /* The process' priority is the calling thread's as it is now, and none of its threads has a budget (QNX): what is to stay below everything else that runs, an app's compile. */
 MG_HOSTAPI void mg_thread_base_here(void);
 /* The process' threads, those it has and will have, one priority lower than they were: behind the app in front (megler_run_behind). Once; nothing but on QNX. */
