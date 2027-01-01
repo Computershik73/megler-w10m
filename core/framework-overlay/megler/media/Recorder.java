@@ -241,7 +241,11 @@ public final class Recorder {
             mReader.told(this::drawn);
             mFilmThread = new Thread(() -> film(film, out), "MediaRecorder film");
             mFilmThread.start();
-            if (mVideoSource == MediaRecorder.VideoSource.CAMERA) mCamera.meglerRecords(mReader);
+            if (mVideoSource == MediaRecorder.VideoSource.CAMERA) {
+                /* (An app may stop the preview before unlocking the camera for the recorder, as OpenCamera does: the recorder takes over the preview as Android's does.) */
+                if (!mCamera.previewEnabled()) mCamera.startPreview();
+                mCamera.meglerRecords(mReader);
+            }
             Log.i(TAG, "records a film of " + mWidth + "x" + mHeight + ", " + mPictureRate + " pictures and " + mPictureBits + " bits a second, as " + pictures.mime + (sound == null ? ", without sound" : ""));
             if (sound == null) return;
         }

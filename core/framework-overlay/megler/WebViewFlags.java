@@ -116,8 +116,25 @@ public final class WebViewFlags {
              * the processor's. The flag no-webview-gpu-raster leaves them to it everywhere.
              */
             if (!Native.flag("no-webview-gpu-raster") && "BlackBerry".equals(Native.systemName()) && EGLNative.glesVersion() < 0x30000 && divides()) s.put("enable-gpu-rasterization", "");
-            // (With what flags() has the developer mode put there, whose own switch of that name would come after this one and stand alone.)
-            if (guardless()) s.put("disable-features", (Native.flag("webview-hit-test-opaqueness") ? "" : "HitTestOpaqueness,") + "PartitionAllocBackupRefPtr");
+            /*
+             * Chromium's library prefetcher (base/android/library_loader/library_prefetcher.cc; the feature WebViewPrefetchNativeLibrary) forks
+             * the app's process twice as a WebView starts -- once from the browser's start, once from the renderer's -- each a copy of the whole
+             * process (67 to 88 ms on a Classic, every thread of the app's standing while it is made) and reads the library's pages ahead in
+             * the copy while the parent waits for it. The BlackBerry 10 player's loader has already mapped the library as views of the APK's
+             * file: with the prefetcher off, static.html's first frame came 0.15 s sooner (2.32 to 2.18 s) and the page finished 0.63 s
+             * sooner (3.40 to 2.77 s), anim.html 61.9 against 60.3 frames a second. (With what flags() has the developer mode put there, whose
+             * own switch of that name would come after this one and stand alone.)
+             */
+            final boolean prefetchOff = "BlackBerry".equals(Native.systemName());
+            if (guardless() || prefetchOff) {
+                StringBuilder off = new StringBuilder();
+                if (guardless()) {
+                    if (!Native.flag("webview-hit-test-opaqueness")) off.append("HitTestOpaqueness,");
+                    off.append("PartitionAllocBackupRefPtr");
+                }
+                if (prefetchOff) off.append(off.length() > 0 ? "," : "").append("WebViewPrefetchNativeLibrary");
+                s.put("disable-features", off.toString());
+            }
             /* The app's own switches, in its data folder's flags/webview-flags (one a line: name or name=value), for trying them without a build. */
             final Map<String, String> own = webviewFlags();
             if (own != null) s.putAll(own);
