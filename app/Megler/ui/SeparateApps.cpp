@@ -477,7 +477,8 @@ bool artHere() {
  * (playService::compileAhead, cutOff), is not the app's failure: its .wanted file is left -- as an app that started uncompiled
  * leaves one -- and compileWanted takes it up again once Megler is shown (takeUpCutOff) or at the next start, where Megler was
  * ended meanwhile. Not before gCutOffRests (GetTickCount64), as the app may still run: one that does is asked for its compile
- * once a minute.
+ * once a minute. And the thread of the compiles itself stays for it, CUT_OFF_AGAIN times: WhatsApp opened by its user while Megler
+ * updated it ran by the JIT for hours after, each of its starts 8 to 10 s where it is 2, as nobody had Megler shown again.
  */
 std::atomic<bool> gCutOff{false};
 /// Megler is shown again, its process having slept (shownAgain): an app opened meanwhile may have started with its code not
@@ -486,6 +487,7 @@ std::atomic<bool> gCutOff{false};
 std::atomic<bool> gShownAgain{false};
 std::atomic<ULONGLONG> gCutOffRests{0};
 constexpr ULONGLONG CUT_OFF_REST_MS = 60000;
+constexpr int CUT_OFF_AGAIN = 10;
 
 /// <shared>\aot\<package>.wanted: the app's code is still to be compiled ahead of time -- installed and not compiled yet, its
 /// compile cut off, or started with none (artvm/mg_artvm.c). (The folder is made first.)
@@ -520,7 +522,7 @@ void compileAhead(const std::string& package) {
             shellLog::write(format("separate apps: %s.wanted could not be written (error %lu)", package.c_str(), GetLastError()));
         gCutOffRests = GetTickCount64() + CUT_OFF_REST_MS;
         gCutOff = true;
-        shellLog::write("separate apps: " + package + "'s compile ahead of time was cut off (" + why + "): it is compiled again once Megler is shown; it runs by the JIT until it is");
+        shellLog::write("separate apps: " + package + "'s compile ahead of time was cut off (" + why + "): it is compiled again in a minute, or once Megler is shown; it runs by the JIT until it is");
     } else if (!why.empty()) {
         shellLog::write("separate apps: " + package + "'s code is not compiled ahead of time (" + why + "): it runs by the JIT until it is");
     }
@@ -531,25 +533,34 @@ bool installedLocked(const std::string& package) {
     return std::any_of(gInstalled.begin(), gInstalled.end(), [&](const appPackage::InstalledApp& a) { return a.identity == identity; });
 }
 
+void compileWanted();
+
 /// The queue of compiles, one after another, each once the worker has no job (gToCompile). A thread of its own, which ends with
 /// the last. Megler's own work from its start (shell/ExtendedExecution.h): begun during the installs' own, while Megler is shown.
 void compileQueued() {
-    int done = 0;
+    int done = 0, again = 0;
     extendedExecution::Work work("the compiles ahead of time", [] {
         std::lock_guard<std::mutex> lock(gMutex);
         return gCompiling.package.empty() ? std::string("none under way") : gCompiling.package + format(", %d%%", std::max(0, gCompiling.percent));
     });
     for (;;) {
         std::string package;
+        bool rests = false;
         {
             std::lock_guard<std::mutex> lock(gMutex);
             if (!gWorking && gJobs.empty()) {
                 if (gToCompile.empty()) {
-                    gCompileThread = false;
-                    break;
+                    rests = gCutOff.load() && again < CUT_OFF_AGAIN;
+                    if (!rests) {
+                        gCompileThread = false;
+                        break;
+                    }
+                } else {
+                    package = gToCompile.front();
+                    gToCompile.pop_front();
                 }
-                package = gToCompile.front();
-                gToCompile.pop_front();
+            }
+            if (!package.empty()) {
                 gGeneration++;
                 // (Uninstalled meanwhile: nothing to compile.)
                 if (gListed && gProblem.empty() && !installedLocked(package)) continue;
@@ -558,7 +569,13 @@ void compileQueued() {
             }
         }
         if (package.empty()) {
-            Sleep(200);
+            // (One that was cut off is taken up again here, its app left alone for that minute.)
+            if (rests && GetTickCount64() >= gCutOffRests.load() && gCutOff.exchange(false)) {
+                again++;
+                compileWanted();
+            } else {
+                Sleep(200);
+            }
             continue;
         }
         std::string title = package;
