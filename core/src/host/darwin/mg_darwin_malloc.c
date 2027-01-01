@@ -340,9 +340,19 @@ static size_t own_size(const void *p)
     return 0;
 }
 
+/*
+ * iOS's malloc has its blocks of up to 496 bytes at multiples of 16 and every longer one at a multiple of 512, and iOS's own
+ * code counts on it: ImageIO reads a JPEG's blocks with NEON loads that want 32 (vld1.16 {d16-d19}, [r1 :256]), and with
+ * multiples of 16 alone every second picture or so ended the app with a SIGBUS (WhatsApp's photos on an iPhone 4). 64, a cache
+ * line, is as much as any instruction asks for.
+ */
+#define TINY ((size_t)496)
+#define LINE ((size_t)64)
+
 /* n small bytes of a part's, at a multiple of align. */
 static void *part_take(int part, size_t align, size_t n)
 {
+    if (n > TINY && align < LINE) align = LINE;
     g_part = (unsigned char)(part + 1);
     if (!part) return align <= 16 ? dlmalloc(n) : dlmemalign(align, n);
     return align <= 16 ? mspace_malloc(g_kept[part].part, n) : mspace_memalign(g_kept[part].part, align, n);
@@ -497,7 +507,8 @@ static void *z_realloc(malloc_zone_t *z, void *p, size_t n)
         if (n < BIG) {
             const int part = g_units[(uintptr_t)p >> UNIT_BITS] - 1;
             g_part = (unsigned char)(part + 1);
-            q = part ? mspace_realloc(g_kept[part].part, p, n) : dlrealloc(p, n);
+            /* (Where it is or not at all: one that moves is taken anew, below, as long ones lie.) */
+            if (n <= TINY || !((uintptr_t)p & (LINE - 1))) q = part ? mspace_realloc_in_place(g_kept[part].part, p, n) : dlrealloc_in_place(p, n);
             if (q) {
                 g_in_blocks += (uint32_t)dlmalloc_usable_size(q) - (uint32_t)had;
                 if (g_sites) {
