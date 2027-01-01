@@ -18316,6 +18316,16 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             size_t at = 0, k;
             for (k = 0; k < MG_COUNT(steps); k++) CHECK(mg_app_log_step(log, sizeof(log) - 1, &at, step, sizeof(step)) && !strcmp(step, steps[k]));
             CHECK(!mg_app_log_step(log, sizeof(log) - 1, &at, step, sizeof(step)));
+            /* And what its server answered, by number: of that connection's messages two kinds alone. */
+            {
+                static const char answers[] = "I ConnectionThreadRequestsImpl/on-xmpp-recv type=12\nI ConnectionThreadRequestsImpl/on-xmpp-recv type=245\nI ConnectionThreadRequestsImpl/on-xmpp-recv type=2451\n"
+                                              "I ConnectionThreadRequestsImpl/on-xmpp-recv type=242\nW ConnectionThread/login/failure/reason=403 x\nW ConnectionThread/login/failure/reason=secret\n"
+                                              "I companion/registration/reset\nI ConnectionThreadRequestsImpl/on-xmpp-recv type=24";
+                static const char *const said[] = { "ConnectionThreadRequestsImpl/on-xmpp-recv type=245", "ConnectionThread/login/failure/reason=403", "companion/registration/reset" };
+                at = 0;
+                for (k = 0; k < MG_COUNT(said); k++) CHECK(mg_app_log_step(answers, sizeof(answers) - 1, &at, step, sizeof(step)) && !strcmp(step, said[k]));
+                CHECK(!mg_app_log_step(answers, sizeof(answers) - 1, &at, step, sizeof(step)));
+            }
         }
         /* Chrome's memory for its pages' pictures by the screen: a BlackBerry Passport's square one, a Leap's, a small one and a large one's; no other browser is told, and a flag's word comes last. */
         {

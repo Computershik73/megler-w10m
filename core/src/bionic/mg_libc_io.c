@@ -4027,14 +4027,38 @@ static gssize g_read(int fd, void *buf, size_t n)
  * WhatsApp says of a phone that could not be linked by its QR code that something went wrong, and nothing in Megler's log says what: its own log
  * names every step ("companion/registration/pair-success/invalid state"), in the app's data, where a phone's user does not get at it. Those names, and
  * nothing else of it, are said here too: a user's log of 0.1.0.86 for BlackBerry 10 has such a refusal, and another's one that was well at the third try.
+ *
+ * And what WhatsApp's server answers, by its number alone: "on-xmpp-recv type=245" is its stream error 516, the phone refused once it has signed (two users' logs of
+ * 2026-12-31 and 2027-01-01 had "reset" and no word why), 244 any other end of that connection's; "login/failure/reason=" is the code of a sign-in refused.
  */
+static const char *const k_app_log_codes[] = { "ConnectionThreadRequestsImpl/on-xmpp-recv type=24", "ConnectionThread/login/failure/reason=" };
+
+static size_t app_log_code(const char *log, size_t n, char *out, size_t cap)
+{
+    size_t k, w, i;
+    for (k = 0; k < MG_COUNT(k_app_log_codes); k++) {
+        w = strlen(k_app_log_codes[k]);
+        if (n <= w || memcmp(log, k_app_log_codes[k], w)) continue;
+        if (!k && log[w] != '4' && log[w] != '5') return 0;
+        for (i = w; i < n && i < w + 6 && log[i] >= '0' && log[i] <= '9'; i++) { }
+        if (i == w || i >= cap || (!k && i != w + 1)) return 0;
+        memcpy(out, log, i);
+        out[i] = 0;
+        return i;
+    }
+    return 0;
+}
 
 bool mg_app_log_step(const char *log, size_t n, size_t *at, char *out, size_t cap)
 {
     const size_t w = sizeof(APP_LOG_STEP) - 1;
     size_t i, k = 0;
-    for (i = *at; i + w <= n; i++) {
-        if (log[i] != 'c' || memcmp(log + i, APP_LOG_STEP, w)) continue;
+    for (i = *at; i < n; i++) {
+        if (log[i] == 'C' && (k = app_log_code(log + i, n - i, out, cap)) != 0) {
+            *at = i + k;
+            return true;
+        }
+        if (i + w > n || log[i] != 'c' || memcmp(log + i, APP_LOG_STEP, w)) continue;
         while (i < n && k + 1 < cap && k < 100 && log[i] >= ' ' && log[i] < 127 && log[i] != '=') out[k++] = log[i++];
         out[k] = 0;
         while (i < n && log[i] != '\n') i++;
