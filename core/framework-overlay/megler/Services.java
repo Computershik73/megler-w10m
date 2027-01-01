@@ -203,7 +203,8 @@ public final class Services {
         Manifest.Component c = find(i);
         if (c == null) return HostedApps.stop(i);
         if (!sRunning.containsKey(c.name)) return false;
-        MicroG.onMain(() -> { if (!destroyIfUnused(c.name, true)) changed(); });
+        final String by = by("stopService");
+        MicroG.onMain(() -> { if (!destroyIfUnused(c.name, true, by)) changed(); });
         return true;
     }
     /*
@@ -214,7 +215,7 @@ public final class Services {
      * started from now on. From the same moment it is none of the services running (infos), and it keeps the process as
      * important as a started one until its onDestroy is over, as Android counts a service that is at work. Whether it was.
      */
-    private static boolean destroyIfUnused(String name, boolean stopped) {
+    private static boolean destroyIfUnused(String name, boolean stopped, String by) {
         Service s;
         HashMap<Intent.FilterComparison, Binding> was;
         synchronized (sRunning) {
@@ -226,6 +227,8 @@ public final class Services {
             sBindings.remove(name);
             sEnding++;
         }
+        // (An app's push library ends the process it runs in from its service's onDestroy: whose doing that was is asked of the log then.)
+        android.util.Log.i("Megler", "service " + name + " is destroyed: " + by);
         try {
             if (was != null) {
                 for (Binding b : was.values()) for (Client k : new java.util.ArrayList<>(b.clients)) if (drop(k)) disconnected(k, name, true);
@@ -239,6 +242,18 @@ public final class Services {
         changed();
         return true;
     }
+    /* Who asks: the call, and the nearest code of the app's that led to it. */
+    private static String by(String call) {
+        StringBuilder out = new StringBuilder(call);
+        int n = 0;
+        for (StackTraceElement e : new Throwable().getStackTrace()) {
+            String c = e.getClassName();
+            if (c.startsWith("megler.") || c.startsWith("android.app.") || c.startsWith("android.content.")) continue;
+            out.append(n == 0 ? " by " : " < ").append(c).append('.').append(e.getMethodName());
+            if (++n == 4) break;
+        }
+        return out.toString();
+    }
     /* How many are being destroyed (destroyIfUnused), under sRunning's lock. */
     private static int sEnding;
     /** Service.stopSelfResult: true when the service stops, false when a later start keeps it or it is not running. */
@@ -250,11 +265,11 @@ public final class Services {
         String k = null;
         synchronized (sRunning) { for (java.util.Map.Entry<String, Service> e : sRunning.entrySet()) if (e.getValue() == s) k = e.getKey(); }
         if (k == null) return false;
-        final String name = k;
+        final String name = k, by = by("stopSelf");
         return postStop(sLastStart, name, id, () -> {
             boolean still;
             synchronized (sRunning) { still = sRunning.get(name) == s; }
-            if (still && !destroyIfUnused(name, true)) changed();
+            if (still && !destroyIfUnused(name, true, by)) changed();
         });
     }
     public static boolean bind(Context from, Intent i, ServiceConnection conn) { return bind(from, i, conn, Context.BIND_AUTO_CREATE); }
@@ -433,7 +448,7 @@ public final class Services {
             s = b.bound && b.clients.isEmpty() && of != null && of.containsValue(b) ? sRunning.get(b.service) : null;
         }
         if (s != null) unbound(s, b);
-        destroyIfUnused(b.service, false);
+        destroyIfUnused(b.service, false, "its last binding went, and it is not started");
     }
 
     public static void unbind(ServiceConnection conn) {
