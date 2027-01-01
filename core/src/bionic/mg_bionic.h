@@ -185,6 +185,8 @@ mg_addr mg_bionic_initial_stack(void);
 u64 mg_time_process_start_ns(void);
 /* Its auxiliary vector as /proc/self/auxv has it: tags and values as longs, AT_NULL's pair the last; the number of words. */
 size_t mg_bionic_auxv_words(gulong *out, size_t max);
+/* One processor of /proc/cpuinfo's on ARM, by its number (mg_cpu_arm_id; 0: not known) and whether it divides. */
+void mg_bionic_cpuinfo_arm(char *out, size_t size, int number, u32 id, bool divide);
 /* ARM EABI kernel convention: negative errno in r0, guest errno unchanged. The svc's place is regs[15]. */
 u32 mg_bionic_syscall_raw(const u32 *regs);
 #if MG_GUEST_CODE && !MG_ARCH_ARM32

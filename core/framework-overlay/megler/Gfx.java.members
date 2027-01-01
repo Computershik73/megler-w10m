@@ -88,3 +88,13 @@
     public static native void frameWaitDrawn();
     /** Whether the render thread is still drawing the frame handed over last (no wait). */
     public static native boolean frameDrawing();
+
+    /* Android 14's MeshSpecification, Mesh and Canvas.drawMesh, run by the core's AGSL engine (core/src/drivers/mg_agsl.c). */
+    public static native long msNew(int[] attrs, String[] attrNames, int stride, int[] varyTypes, String[] varyNames, String vs, String fs, int alphaType);
+    public static native void msFree(long ms);
+    public static native long meshNew(long ms, int mode, byte[] verts, int vcount, short[] indices, float[] bounds);
+    public static native void meshFree(long mesh);
+    public static native boolean meshFloats(long mesh, String name, float[] values);
+    public static native boolean meshInts(long mesh, String name, int[] values);
+    public static native boolean meshColor(long mesh, String name, int argb);
+    public static native void cvDrawMesh(long cv, long mesh, int blendMode, int[] paint, long shader, long shaderBm, int tileX, int tileY, boolean filter, long shaderRs, float[] shaderInv);

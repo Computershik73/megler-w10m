@@ -267,6 +267,39 @@ int mg_darwin_malloc_tests_run(mg_test_sink sink, void *user, int *checks)
         say("  40 zones made, packed and destroyed: %.1f MB of addresses more than before", ((double)taken1 - taken0) / 1048576.0);
         CHECK(taken1 < taken0 + (6u << 20));
     }
+    /* Where blocks lie: as iOS's own code counts on it, whose loads of pixels want multiples of 32 in any block of more than
+       496 bytes (ImageIO's, in a JPEG) -- new ones, and ones made longer where they were short. */
+    {
+        enum { N = 600 };
+        static void *b[N];
+        malloc_zone_t *z = malloc_default_zone();
+        u32 s = 5, n, off = 0, moved = 0, batch;
+        void *out[8];
+        int i;
+        for (i = 0; i < N; i++) {
+            n = 497 + next_random(&s) % 65000;
+            b[i] = i % 3 == 0 ? calloc(1, n) : malloc(i % 3 == 1 ? n : 24 + (u32)i % 400);
+            if (i % 3 == 2) {
+                b[i] = realloc(b[i], 400);
+                b[i] = realloc(b[i], n);
+            } else if (i % 5 == 0) {
+                b[i] = realloc(b[i], n + 9000);
+            }
+            if (!b[i] || ((uintptr_t)b[i] & 31)) off++;
+        }
+        for (i = 0; i < N; i += 2) {
+            b[i] = realloc(b[i], 520 + (u32)i);
+            if (!b[i] || ((uintptr_t)b[i] & 31)) moved++;
+        }
+        batch = z->batch_malloc ? z->batch_malloc(z, 2000, out, 8) : 0;
+        for (n = 0; n < batch; n++) {
+            if ((uintptr_t)out[n] & 31) off++;
+            free(out[n]);
+        }
+        for (i = 0; i < N; i++) free(b[i]);
+        CHECK(off == 0);
+        CHECK(moved == 0);
+    }
     /* All of it given back: as many blocks as there were (another thread's few apart). */
     mg_darwin_malloc_held(&in_after, &blocks_after, &taken);
     CHECK(blocks_after < blocks + 200 && in_after < in + (1u << 20));

@@ -1534,11 +1534,9 @@ public final class FileUtils {
             try {
                 int i = 0;
                 while (i < data.length) {
-                    if (sink) {
-                        i += Os.read(fd, data, i, data.length - i);
-                    } else {
-                        i += Os.write(fd, data, i, data.length - i);
-                    }
+                    int n = sink ? Os.read(fd, data, i, data.length - i) : Os.write(fd, data, i, data.length - i);
+                    if (n <= 0) break;
+                    i += n;
                 }
             } catch (IOException | ErrnoException e) {
                 // Ignored

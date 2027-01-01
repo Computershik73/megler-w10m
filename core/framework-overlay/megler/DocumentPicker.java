@@ -138,7 +138,7 @@ public final class DocumentPicker extends Activity {
         if (state != null) selected.addAll(state.getStringArrayList("selected"));
         String initial = state != null ? state.getString("directory", "") : shows != null ? shows : Pickers.initialFolder(i);
         if (!validPath(initial)) initial = "";
-        if (!initial.isEmpty() && !new File(ExternalStorage.top(), initial).isDirectory()) initial = parentOf(initial);
+        while (!initial.isEmpty() && !new File(ExternalStorage.top(), initial).isDirectory()) initial = parentOf(initial);
         open(initial);
     }
 

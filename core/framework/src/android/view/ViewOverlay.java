@@ -39,7 +39,10 @@ public class ViewOverlay {
         for (Drawable d : new ArrayList<>(mDrawables)) d.draw(c);
         if (mGroup.getChildCount() > 0) {
             if (mGroup.getWidth() != mHost.getWidth() || mGroup.getHeight() != mHost.getHeight()) mGroup.layout(0, 0, mHost.getWidth(), mHost.getHeight());
-            for (int i = 0; i < mGroup.getChildCount(); i++) mGroup.getChildAt(i).drawFromParent(c, mGroup);
+            for (int i = 0; i < mGroup.getChildCount(); i++) {
+                final View v = mGroup.getChildAt(i);
+                if (v.getVisibility() == View.VISIBLE || v.getAnimation() != null) v.drawFromParent(c, mGroup);
+            }
         }
     }
     void meglerAttached(megler.ViewRoot root) { if (root != null) mGroup.dispatchAttachedToWindow(root, View.VISIBLE); }

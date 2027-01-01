@@ -142,9 +142,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     private void onBackPressedMegler() {
         if (getWindow().meglerDispatchBack()) return;
-        KeyEvent down = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK), up = new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK);
-        if (!megler.ViewRoot.dispatchKey(down)) onKeyDown(KeyEvent.KEYCODE_BACK, down);
-        if (!megler.ViewRoot.dispatchKey(up)) onKeyUp(KeyEvent.KEYCODE_BACK, up);
+        long t = android.os.SystemClock.uptimeMillis();
+        KeyEvent down = new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0), up = new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0);
+        View decor = getWindow().peekDecorView();
+        KeyEvent.DispatcherState state = decor != null && decor.getKeyDispatcherState() != null ? decor.getKeyDispatcherState() : new KeyEvent.DispatcherState();
+        if (!megler.ViewRoot.dispatchKey(down)) down.dispatch(this, state, this);
+        if (!megler.ViewRoot.dispatchKey(up)) up.dispatch(this, state, this);
     }
 
     // ---- lifecycle
@@ -403,7 +406,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     public boolean onKeyLongPress(int code, KeyEvent e) { return false; }
     public boolean onKeyUp(int code, KeyEvent e) {
-        if (code == KeyEvent.KEYCODE_BACK && !e.isCanceled()) { onBackPressed(); return true; }
+        if (code == KeyEvent.KEYCODE_BACK && e.isTracking() && !e.isCanceled()) { onBackPressed(); return true; }
         return false;
     }
     public boolean onKeyMultiple(int code, int n, KeyEvent e) { return false; }

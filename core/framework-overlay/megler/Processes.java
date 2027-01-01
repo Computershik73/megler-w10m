@@ -1052,14 +1052,44 @@ public final class Processes {
         if (v instanceof android.os.Bundle) return adapt((android.os.Bundle) v, l);
         if (v instanceof android.os.Parcelable) return foreign(v, l) ? adaptParcelable((android.os.Parcelable) v, l) : v;
         if (v instanceof android.os.Parcelable[]) {
-            android.os.Parcelable[] a = (android.os.Parcelable[]) v, c = null;
+            android.os.Parcelable[] a = (android.os.Parcelable[]) v;
+            Class<?> component = a.getClass().getComponentType(), target = component;
+            if (component != null && component != android.os.Parcelable.class && l != null) {
+                ClassLoader own = component.getClassLoader();
+                if (own != null && own != Object.class.getClassLoader() && own != android.app.Activity.class.getClassLoader()) {
+                    boolean same = false;
+                    for (ClassLoader at = l; at != null; at = at.getParent()) if (at == own) { same = true; break; }
+                    if (!same) {
+                        try {
+                            Class<?> local = Class.forName(component.getName(), false, l);
+                            target = android.os.Parcelable.class.isAssignableFrom(local) ? local : android.os.Parcelable.class;
+                        } catch (Throwable t) { target = android.os.Parcelable.class; }
+                    }
+                }
+            }
+            android.os.Parcelable[] items = null;
             for (int k = 0; k < a.length; k++) {
                 Object n = adaptValue(a[k], l);
-                // (A Parcelable[] made again, as Android unparcels one: the original's array is of the sender's class, which the
-                // receiver's objects cannot be stored in -- Chrome's FileDescriptorInfo[] for a child process.)
-                if (n != a[k]) { if (c == null) c = java.util.Arrays.copyOf(a, a.length, android.os.Parcelable[].class); c[k] = (android.os.Parcelable) n; }
+                if (n != a[k]) {
+                    // (Of Parcelable and not a clone, whose type is the sender's class: the receiver's objects cannot be stored in it.)
+                    if (items == null) items = java.util.Arrays.copyOf(a, a.length, android.os.Parcelable[].class);
+                    items[k] = (android.os.Parcelable) n;
+                }
             }
-            return c != null ? c : v;
+            if (items == null && target == component) return v;
+            if (items == null) items = a;
+            Class<?> arrayType = target != null && android.os.Parcelable.class.isAssignableFrom(target) ? target : android.os.Parcelable.class;
+            if (arrayType != android.os.Parcelable.class) {
+                boolean fits = true;
+                for (android.os.Parcelable x : items) if (x != null && !arrayType.isInstance(x)) { fits = false; break; }
+                if (fits) {
+                    android.os.Parcelable[] c = (android.os.Parcelable[]) java.lang.reflect.Array.newInstance(arrayType, items.length);
+                    System.arraycopy(items, 0, c, 0, items.length);
+                    return c;
+                }
+            }
+            if (items == a && component == android.os.Parcelable.class) return v;
+            return java.util.Arrays.copyOf(items, items.length, android.os.Parcelable[].class);
         }
         if (v instanceof java.util.ArrayList) {
             java.util.ArrayList<?> a = (java.util.ArrayList<?>) v;

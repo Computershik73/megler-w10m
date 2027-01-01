@@ -48,6 +48,8 @@ public class App extends Application {
         // The thread's context class loader is its process's own while its Application is created, as each process's main
         // thread has its own on Android: java.util.ServiceLoader loads by it (CCTV News' ":channel" found its provider of the
         // app's own scope "not a subtype" of its own interface).
+        /* (Android's answer for a library nobody has is null, in every process: games tell their kind of build by it.) */
+        Log.i("ProcsTest", "a library nobody has, in " + madeIn + ": " + ((dalvik.system.BaseDexClassLoader) App.class.getClassLoader()).findLibrary("nobody_has_it"));
         Log.i("ProcsTest", "context loader in " + madeIn + ": " + (Thread.currentThread().getContextClassLoader() == App.class.getClassLoader() ? "own" : "other"));
         // Its process's default handler of uncaught exceptions too: the platform's at first, which ends the process, and over it
         // the app's, as a crash reporter puts its own there as the Application is made and passes on to the one it found.

@@ -157,7 +157,7 @@ public final class Recorder {
         if (film && !mp4(mFormat)) no = "a film is written as MP4 or 3GP, not in the format " + mFormat;
         else if (film && !PictureEncoder.limits(mime(), new int[4])) no = "there is no encoder of pictures here";
         else if (film && mVideoSource == MediaRecorder.VideoSource.CAMERA && mCamera == null) no = "no camera was set";
-        else if (film && mSource == 0) no = null;
+        else if (film && mSource == 0) { if (mFile == null) no = "no file"; }
         else if (mSource == 0 || mEncoder == 0) no = "no sound's encoder was set";
         else if (!mp4(mFormat) && mFormat != MediaRecorder.OutputFormat.AAC_ADTS) no = "Megler writes MP4, 3GP and ADTS, not the format " + mFormat;
         else if (mEncoder == MediaRecorder.AudioEncoder.OPUS || mEncoder == MediaRecorder.AudioEncoder.VORBIS) no = "Megler makes AAC, not the encoder " + mEncoder;
@@ -241,7 +241,11 @@ public final class Recorder {
             mReader.told(this::drawn);
             mFilmThread = new Thread(() -> film(film, out), "MediaRecorder film");
             mFilmThread.start();
-            if (mVideoSource == MediaRecorder.VideoSource.CAMERA) mCamera.meglerRecords(mReader);
+            if (mVideoSource == MediaRecorder.VideoSource.CAMERA) {
+                /* (An app may stop the preview before unlocking the camera for the recorder, as OpenCamera does: the recorder takes over the preview as Android's does.) */
+                if (!mCamera.previewEnabled()) mCamera.startPreview();
+                mCamera.meglerRecords(mReader);
+            }
             Log.i(TAG, "records a film of " + mWidth + "x" + mHeight + ", " + mPictureRate + " pictures and " + mPictureBits + " bits a second, as " + pictures.mime + (sound == null ? ", without sound" : ""));
             if (sound == null) return;
         }
@@ -325,7 +329,10 @@ public final class Recorder {
                 if (mp4 != null) mp4.finish(mTurned, mLatitude == NOWHERE || mLongitude == NOWHERE ? null
                         : String.format(java.util.Locale.ROOT, "%+08.4f%+09.4f/", mLatitude / 10000.0, mLongitude / 10000.0));
                 stream.flush();
-            } finally { close(file); file = null; }
+            } finally {
+                try { stream.close(); } catch (IOException ignored) { }
+                close(file); file = null;
+            }
         }
     }
 

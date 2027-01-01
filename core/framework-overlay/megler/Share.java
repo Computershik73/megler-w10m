@@ -77,7 +77,7 @@ public final class Share {
         r.activityInfo = a;
         r.nonLocalizedLabel = a.nonLocalizedLabel;
         r.isDefault = true;
-        r.match = 0x00108000;   /* IntentFilter.MATCH_CATEGORY_TYPE | MATCH_ADJUSTMENT_NORMAL */
+        r.match = 0x00608000;   /* IntentFilter.MATCH_CATEGORY_TYPE | MATCH_ADJUSTMENT_NORMAL */
         return r;
     }
     /** This app's screens and the other apps' that take a share, for the package manager. */
@@ -107,7 +107,15 @@ public final class Share {
             final Intent to = new Intent(i);
             later(over, request, () -> {
                 final Intent carried = forApps(from, to);
-                main(() -> PhoneApps.startWith(from, carried, request));
+                main(() -> {
+                    if (carried == null) {
+                        Log.w(TAG, "the app's files could not be copied for another app");
+                        android.widget.Toast.makeText(over != null ? over : ContextImpl.app(), Words.of("The app's file could not be read"), android.widget.Toast.LENGTH_LONG).show();
+                        canceled(over, request);
+                        return;
+                    }
+                    PhoneApps.startWith(from, carried, request);
+                });
             });
             return true;
         }
@@ -124,15 +132,23 @@ public final class Share {
         final IntentSender sender = told;
         final String head = title != null && title.length() > 0 ? title.toString() : Words.of("Share with");
         main(() -> Chooser.show(over, targets, false, head, Words.of("Windows apps"), Words.of("Mail, messages and others"), (t, always) -> {
-            if (t.windows()) { toWindows(over, what, request); return; }
-            final ComponentName c = new ComponentName(t.pkg, t.cls);
+            final ComponentName c = chosenComponent(t, what);
             if (sender != null) try { sender.sendIntent(over, Activity.RESULT_OK, new Intent().putExtra(Intent.EXTRA_CHOSEN_COMPONENT, c), null, null); }
                 catch (IntentSender.SendIntentException e) { Log.w(TAG, "the app's own word on who was chosen: " + e); }
+            if (t.windows()) { toWindows(over, what, request); return; }
             final Intent to = new Intent(what).setComponent(c);
             if (t.own != null) { AppRunner.startOwn(over, to, request, t.own); return; }
             later(over, request, () -> {
                 final Intent carried = forApps(over, to);
-                main(() -> PhoneApps.startWith(over, carried, request));
+                main(() -> {
+                    if (carried == null) {
+                        Log.w(TAG, "the app's files could not be copied for " + t.pkg + "/" + t.cls);
+                        android.widget.Toast.makeText(over != null ? over : ContextImpl.app(), Words.of("The app's file could not be read"), android.widget.Toast.LENGTH_LONG).show();
+                        canceled(over, request);
+                        return;
+                    }
+                    PhoneApps.startWith(over, carried, request);
+                });
             });
         }, () -> canceled(over, request)));
         return true;
@@ -200,13 +216,23 @@ public final class Share {
         final Intent to = new Intent(i);
         to.setClipData(null);
         to.removeExtra(Intent.EXTRA_STREAM);
-        if (given.isEmpty()) return to;
+        /* (None of its files could be read: its text goes without them; with no text there is nothing to give.) */
+        if (given.isEmpty()) return text(i) != null ? to : null;
         if (Intent.ACTION_SEND.equals(i.getAction())) to.putExtra(Intent.EXTRA_STREAM, given.get(0));
         else to.putParcelableArrayListExtra(Intent.EXTRA_STREAM, given);
         final ClipData clip = new ClipData(null, new String[] { i.getType() == null ? "*/*" : i.getType() }, new ClipData.Item(given.get(0)));
         for (int k = 1; k < given.size(); k++) clip.addItem(new ClipData.Item(given.get(k)));
         to.setClipData(clip);
         return to.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+    }
+    private static ComponentName chosenComponent(Resolver.Target t, Intent i) {
+        if (!t.windows()) return new ComponentName(t.pkg, t.cls);
+        try {
+            final ResolveInfo ri = t.resolveInfo(i, 0);
+            if (ri != null && ri.activityInfo != null && ri.activityInfo.packageName != null && ri.activityInfo.name != null)
+                return new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name);
+        } catch (RuntimeException e) {}
+        return new ComponentName(Resolver.WINDOWS_PACKAGE, "com.android.browser.Browser");
     }
     private static void swept(File root) {
         final File[] old = root.listFiles();
@@ -270,6 +296,9 @@ public final class Share {
     }
     /** A caller that asked for a result hears that there is none, as from Android's sheet left by Back and from most apps that take a share. */
     static void canceled(Activity caller, int request) {
-        if (caller != null && request >= 0) main(() -> { if (!caller.isFinishing() && !caller.isDestroyed()) caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null); });
+        if (caller != null && request >= 0) main(() -> {
+            final Activity now = AppRunner.currentActivity(caller);
+            if (now != null && !now.isFinishing() && !now.isDestroyed()) now.meglerActivityResult(request, Activity.RESULT_CANCELED, null);
+        });
     }
 }

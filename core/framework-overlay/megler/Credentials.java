@@ -428,6 +428,7 @@ public final class Credentials {
         boolean onlyImmediate() { return false; }
 
         void start() {
+            if (cancel != null && cancel.isCanceled()) { end(null); return; }
             StringBuilder asked = new StringBuilder();
             for (Provider p : providers) asked.append(asked.length() == 0 ? "" : ", ").append(p.name.getShortClassName());
             Log.i(TAG, what() + (rpId != null ? " for " + rpId : "") + " of " + app.getPackageName() + (app.getOrigin() != null ? " (" + app.getOrigin() + ")" : "")
@@ -499,16 +500,22 @@ public final class Credentials {
             choose();
         }
 
+        private Activity currentOver() {
+            Activity a = over == null ? null : AppRunner.currentActivity(over);
+            if (a != null && (a.isFinishing() || a.isDestroyed())) a = AppRunner.top();
+            return a != null && !a.isFinishing() && !a.isDestroyed() ? a : null;
+        }
         void choose() {
             if (done) return;
-            if (over == null || over.isFinishing()) { end(cancelled()); return; }
-            boolean night = (over.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
+            final Activity a = currentOver();
+            if (a == null) { end(cancelled()); return; }
+            boolean night = (a.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK)
                             == android.content.res.Configuration.UI_MODE_NIGHT_YES;
             int theme = night ? android.R.style.Theme_DeviceDefault_Dialog_Alert : android.R.style.Theme_DeviceDefault_Light_Dialog_Alert;
             CharSequence[] labels = new CharSequence[entries.size()];
             for (int n = 0; n < labels.length; n++) labels[n] = entries.get(n).label;
             final boolean[] picked = { false };
-            AlertDialog d = new AlertDialog.Builder(over, theme)
+            AlertDialog d = new AlertDialog.Builder(a, theme)
                 .setTitle(title())
                 .setItems(labels, (di, which) -> { picked[0] = true; dialog = null; sShown = null; open(entries.get(which)); })
                 .setNegativeButton(android.R.string.cancel, (di, which) -> { picked[0] = true; dialog = null; sShown = null; end(cancelled()); })
@@ -522,14 +529,15 @@ public final class Credentials {
         /** The entry's screen, for a result, over the app's activity, its request filled in. */
         void open(Entry e) {
             if (done) return;
-            if (over == null || over.isFinishing() || e.intent == null) {
+            final Activity a = currentOver();
+            if (a == null || e.intent == null) {
                 Log.w(TAG, "the entry " + e.label + " cannot be opened: " + (e.intent == null ? "it has no PendingIntent" : "no activity of the app's to open it over"));
                 end(cancelled());
                 return;
             }
             Log.i(TAG, "opens " + e.label + " of " + e.provider.name.flattenToShortString());
             try {
-                over.meglerStartIntentSenderForResult(e.intent.getIntentSender(), fillIn(e), (code, data) -> result(e, code, data));
+                a.meglerStartIntentSenderForResult(e.intent.getIntentSender(), fillIn(e), (code, data) -> result(e, code, data));
             } catch (Throwable x) {
                 Log.w(TAG, "the entry " + e.label + " did not open", x);
                 end(unknown("the provider's screen did not open"));

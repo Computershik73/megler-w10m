@@ -29,7 +29,9 @@ public final class MicroG {
     private final HashMap<String, Running> running = new HashMap<>();
     /* The id of the latest start of each of GmsCore's services here (megler.Services.postStart). */
     private final HashMap<String, Integer> startIds = new HashMap<>();
-    private final Map<ServiceConnection, Binding> bindings = new IdentityHashMap<>();
+    /* Starts asked for and not yet done (under running's lock): a stop before the start reaches the main thread stops it. */
+    private final HashMap<String, Integer> starting = new HashMap<>();
+    private final Map<ServiceConnection, ArrayList<Binding>> bindings = new IdentityHashMap<>();
     private final PackageContext context;
     private Application application;
     /* The Application made and attached (attached), before it is created (application). */
@@ -55,6 +57,7 @@ public final class MicroG {
     private static final class Binding {
         Running running;
         Intent intent;
+        IBinder told;                   /* what its asker was given */
         Binding(Running r, Intent i) { running = r; intent = i; }
     }
     /*
@@ -108,7 +111,7 @@ public final class MicroG {
         if (g == null) return null;
         java.util.ArrayList<Manifest.Component> on = new java.util.ArrayList<>();
         for (Manifest.Component c : g.activities()) if (enabled(c)) on.add(c);
-        return Manifest.resolveIn(on, i);
+        return Manifest.resolveIn(on, i, true);
     }
     /* Whether one of GmsCore's components is enabled: as GmsCore set it while it ran (PackageManager.setComponentEnabledSetting,
        which the app's package manager keeps), else as its manifest says. GmsCore enables a module's activities when it sets
@@ -159,7 +162,6 @@ public final class MicroG {
     }
     private static PackageInfo basicLocked() {
         if (sBasicRead) return sBasic;
-        sBasicRead = true;
         if (!installed()) return null;
         long began = SystemClock.uptimeMillis();
         try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(APK)) {
@@ -197,6 +199,7 @@ public final class MicroG {
             info.signingInfo = new SigningInfo(info.signatures);
             sBasicMicroG = contains(manifest, "org.microg.");
             sBasic = info;
+            sBasicRead = true;
             android.util.Log.i("MicroG", "GmsCore " + info.versionName + (sBasicMicroG ? " (microG's)" : "") + " from its manifest's first tags, in " +
                                          (SystemClock.uptimeMillis() - began) + " ms");
         } catch (Exception e) {
@@ -800,6 +803,7 @@ public final class MicroG {
             r.service.meglerAttach(context); r.service.onCreate();
             r.took = new long[] { theirs - began, loaded - theirs, SystemClock.uptimeMillis() - loaded };
         } catch (Exception | Error t) {
+            if (r != null && r.service != null) try { r.service.meglerEnded(); } catch (Throwable ignored) { }
             synchronized (failedAt) { failedAt.put(e.info.name, android.os.SystemClock.uptimeMillis()); }
             throw t;
         }
@@ -1289,8 +1293,9 @@ public final class MicroG {
         else if (intent.getComponent() != null && g.boundActions.add(e.info.name))
             android.util.Log.i("MicroG", "binding " + e.info.name + " by its name, asked on " + Thread.currentThread().getName());
         synchronized (g.bindings) {
-            if (g.bindings.containsKey(conn)) return true;
-            g.bindings.put(conn, pending);
+            ArrayList<Binding> list = g.bindings.get(conn);
+            if (list == null) { list = new ArrayList<>(); g.bindings.put(conn, list); }
+            list.add(pending);
         }
         Later.answer(elsewhere -> g.give(e, copy, conn, pending, elsewhere));
         return true;
@@ -1299,10 +1304,14 @@ public final class MicroG {
      * A binding made and its asker told: on the main thread or, `elsewhere`, on a thread of theirs while the main one stands in a wait (megler.Later). False there: it was not told, for it went wrong -- a connection that
      * looks which thread it is told on (the measurement library's, "must be called on the main thread"), a service that will not be made there --, and the main thread is to do what is left of it.
      */
+    private boolean pending(ServiceConnection conn, Binding pending) {
+        ArrayList<Binding> list = bindings.get(conn);
+        return list != null && list.contains(pending);
+    }
     private boolean give(Entry e, Intent intent, ServiceConnection conn, Binding pending, boolean elsewhere) {
         final ComponentName name = new ComponentName(GooglePackages.GMS, e.info.name);
         final String key = bindKey(intent);
-        synchronized (bindings) { if (bindings.get(conn) != pending) return true; }
+        synchronized (bindings) { if (!pending(conn, pending)) return true; }
         try {
             final IBinder binder;
             synchronized (making) {
@@ -1318,13 +1327,19 @@ public final class MicroG {
                         r.took = null;
                     }
                     synchronized (bindings) {
-                        if (bindings.get(conn) != pending) { destroyIfUnused(r); return true; }
+                        if (!pending(conn, pending)) { destroyIfUnused(r); return true; }
                         r.clients++; pending.running = r;
                     }
                 }
                 binder = pending.running.binders.get(key);
             }
+            // (Bound again with the same connection: one that has the binder already is not told of it once more, as on Android.)
+            if (binder != null) synchronized (bindings) {
+                final ArrayList<Binding> list = bindings.get(conn);
+                if (list != null) for (Binding b : list) if (b.told == binder) return true;
+            }
             if (binder == null) conn.onNullBinding(name); else conn.onServiceConnected(name, binder);
+            pending.told = binder;
         } catch (Throwable t) {
             if (elsewhere) {
                 if (!(t instanceof NotRestartedYet)) synchronized (failedAt) { failedAt.remove(e.info.name); }
@@ -1332,7 +1347,7 @@ public final class MicroG {
                 return false;
             }
             if (!(t instanceof NotRestartedYet)) android.util.Log.e("MicroG", "Binding " + e.info.name + " failed", t);
-            synchronized (bindings) { if (bindings.get(conn) != pending) return true; }
+            synchronized (bindings) { if (!pending(conn, pending)) return true; }
             conn.onNullBinding(name);
         }
         return true;
@@ -1367,19 +1382,21 @@ public final class MicroG {
         // (Nothing is bound to GmsCore before it was read: Android System WebView's unbinding of its own service had Aurora
         // Store read it whole, 4.5 s on a Lumia 650.)
         MicroG g = loaded(); if (g == null) return false;
-        Binding b;
-        synchronized (g.bindings) { b = g.bindings.remove(conn); }
-        if (b == null) return false;
+        ArrayList<Binding> list;
+        synchronized (g.bindings) { list = g.bindings.remove(conn); }
+        if (list == null || list.isEmpty()) return false;
         // (Under `making`, as a stop below: an answer may be given on a thread of theirs meanwhile (give, `elsewhere`), which finds the service there and is not yet counted among its clients. The last one's
         // going ended it then, and the new client had a dead service's binder.)
         new Handler(Looper.getMainLooper()).post(() -> {
             synchronized (g.making) {
-                if (b.running == null) return;
-                final boolean last;
-                synchronized (g.bindings) { last = --b.running.clients == 0; }
-                if (last) {
-                    b.running.service.onUnbind(b.intent); b.running.binders.clear();
-                    g.destroyIfUnused(b.running);
+                for (Binding b : list) {
+                    if (b.running == null) continue;
+                    final boolean last;
+                    synchronized (g.bindings) { last = --b.running.clients == 0; }
+                    if (last) {
+                        b.running.service.onUnbind(b.intent); b.running.binders.clear();
+                        g.destroyIfUnused(b.running);
+                    }
                 }
             }
         });
@@ -1388,7 +1405,12 @@ public final class MicroG {
     private void destroyIfUnused(Running r) {
         if (!r.started && r.clients == 0) {
             synchronized (running) { running.values().remove(r); }
-            r.service.onDestroy();
+            try { r.service.onDestroy(); }
+            catch (Processes.Exited e) { throw e; }
+            catch (Throwable t) { android.util.Log.e("MicroG", "onDestroy of a service failed", t); }
+            finally {
+                try { r.service.meglerEnded(); } catch (Throwable t) { android.util.Log.e("MicroG", "foreground end of a service failed", t); }
+            }
         }
     }
     /*
@@ -1422,10 +1444,21 @@ public final class MicroG {
             return new ComponentName(GooglePackages.GMS, e.info.name);
         }
         Intent copy = new Intent(intent);
-        Services.postStart(g.startIds, e.info.name, Later::onMain, id -> {
-            try { Running r = g.create(e); r.started = true; r.starts++; r.service.onStartCommand(copy, 0, id); }
-            catch (Throwable t) { if (!(t instanceof NotRestartedYet)) android.util.Log.e("MicroG", "Starting " + e.info.name + " failed", t); }
-        });
+        synchronized (g.running) {
+            Integer n = g.starting.get(e.info.name);
+            g.starting.put(e.info.name, n == null ? 1 : n + 1);
+            Services.postStart(g.startIds, e.info.name, Later::onMain, id -> {
+                try { Running r = g.create(e); r.started = true; r.starts++; r.service.onStartCommand(copy, 0, id); }
+                catch (Throwable t) { if (!(t instanceof NotRestartedYet)) android.util.Log.e("MicroG", "Starting " + e.info.name + " failed", t); }
+                finally {
+                    synchronized (g.running) {
+                        Integer left = g.starting.get(e.info.name);
+                        if (left != null && left <= 1) g.starting.remove(e.info.name);
+                        else if (left != null) g.starting.put(e.info.name, left - 1);
+                    }
+                }
+            });
+        }
         return new ComponentName(GooglePackages.GMS, e.info.name);
     }
     /* Android stops a service on its process's main thread, whichever thread asked, and later, never inside the call that asked
@@ -1438,14 +1471,17 @@ public final class MicroG {
         MicroG g = loaded(); Entry e = g == null ? null : g.find(intent, true);
         if (e == null) return false;
         if (remote()) { Ipc.stop(GooglePackages.GMS, theirs(intent)); return true; }
-        synchronized (g.running) { if (g.running.get(e.info.name) == null) return false; }
-        Later.onMain(() -> {
-            synchronized (g.making) {
-                Running r;
-                synchronized (g.running) { r = g.running.get(e.info.name); }
-                if (r != null) { r.started = false; g.destroyIfUnused(r); }
-            }
-        });
+        synchronized (g.running) {
+            Integer pending = g.starting.get(e.info.name);
+            if ((pending == null || pending <= 0) && g.running.get(e.info.name) == null) return false;
+            Later.onMain(() -> {
+                synchronized (g.making) {
+                    Running r;
+                    synchronized (g.running) { r = g.running.get(e.info.name); }
+                    if (r != null) { r.started = false; g.destroyIfUnused(r); }
+                }
+            });
+        }
         return true;
     }
     /** Service.stopSelfResult for GmsCore's services: 1 when it stops, 0 when a later start keeps it, -1 when it is none of theirs running here. */
@@ -1628,9 +1664,9 @@ public final class MicroG {
         @Override public ComponentName startService(Intent i) { return Services.start(this, i); }
         @Override public boolean stopService(Intent i) { return Services.stop(i); }
         @Override public ComponentName startForegroundService(Intent i) { return Services.start(this, i); }
-        @Override public void sendBroadcast(Intent i) { Broadcasts.send(this, i); }
-        @Override public void sendBroadcast(Intent i, String permission) { Broadcasts.send(this, i); }
-        @Override public void sendOrderedBroadcast(Intent i, String permission) { Broadcasts.send(this, i); }
+        @Override public void sendBroadcast(Intent i) { Broadcasts.sendFrom(this, i, null, null); }
+        @Override public void sendBroadcast(Intent i, String permission) { Broadcasts.sendFrom(this, i, permission, null); }
+        @Override public void sendOrderedBroadcast(Intent i, String permission) { Broadcasts.sendOrderedFrom(this, i, permission, null, null, null, 0, null, null); }
         // Google Play services holds its permissions as a phone's system app does, whatever the app it is in holds: its own
         // checks (the location it uses for itself, the accounts, the text messages its SMS Retriever hears) are its own. The
         // app's context answers for the app (megler.Permissions); this one, a wrapper of it, would have answered for the app too.

@@ -107,10 +107,9 @@ public final class DecorView extends FrameLayout {
         WindowInsetsController c = super.getWindowInsetsController();
         if (c != null) return c;
         if (mPending == null) mPending = new WindowInsetsController() {
-            int behavior;
             public void show(int t) { meglerHideBars(t, false); } public void hide(int t) { meglerHideBars(t, true); }
             public void setSystemBarsAppearance(int a, int m) { meglerSetAppearance(a, m); } public int getSystemBarsAppearance() { return mAppearance; }
-            public void setSystemBarsBehavior(int b) { behavior = b; } public int getSystemBarsBehavior() { return behavior; }
+            public void setSystemBarsBehavior(int b) { meglerSetBehavior(b); } public int getSystemBarsBehavior() { return meglerBehavior(); }
         };
         return mPending;
     }
@@ -119,10 +118,12 @@ public final class DecorView extends FrameLayout {
      * (WindowInsets.Type bits) and its bars' appearance (APPEARANCE_LIGHT_STATUS_BARS). Kept by the decor, which is there
      * before the window is attached; megler.ViewRoot tells the shell (Native.systemBars) at its next frame.
      */
-    private int mHiddenBars, mAppearance;
+    private int mHiddenBars, mAppearance, mBehavior;
     private WindowInsetsController mPending;
     public int meglerHiddenBars() { return mHiddenBars; }
     public int meglerAppearance() { return mAppearance; }
+    public int meglerBehavior() { return mBehavior; }
+    public void meglerSetBehavior(int b) { mBehavior = b; }
     /* (Bars hidden or shown as they are already, and the appearance the window has, change nothing, as Android's
        InsetsController leaves them: here each call made the window's insets new and laid it out again, and a controller that
        says them again as the insets come laid the window out at every frame -- see ViewRoot.systemUiChanged.) */
@@ -580,11 +581,17 @@ public final class DecorView extends FrameLayout {
     private boolean outside(MotionEvent e) { return e.getX() < 0 || e.getY() < 0 || e.getX() >= getWidth() || e.getY() >= getHeight(); }
     /** The window's own input (megler.ViewRoot), put into the queue of a window whose input is taken: true when it went there. */
     boolean meglerQueueInput(android.view.InputEvent e) { return mWindow.meglerTakenInput(e); }
+    private boolean mMenuDown;
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         Window.Callback cb = mWindow.getCallback();
-        if (cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyEvent(e) : super.dispatchKeyEvent(e)) return true;
-        if (e.getKeyCode() != KeyEvent.KEYCODE_MENU || mWindow.isDestroyed()) return false;
-        if (e.getAction() == KeyEvent.ACTION_UP && !e.isCanceled()) mWindow.togglePanel(Window.FEATURE_OPTIONS_PANEL, e);
+        boolean handled = cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyEvent(e) : super.dispatchKeyEvent(e);
+        if (e.getKeyCode() != KeyEvent.KEYCODE_MENU) return handled;
+        final boolean down = mMenuDown;
+        if (e.getAction() == KeyEvent.ACTION_UP) mMenuDown = false;
+        else if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) mMenuDown = !handled;
+        if (handled || mWindow.isDestroyed()) return handled;
+        /* (Taken whether or not the panel opens, as Android's window takes it: one nobody took goes to the activity once more, AppRunner.ViewRootDispatch.) */
+        if (e.getAction() == KeyEvent.ACTION_UP && down && !e.isCanceled()) mWindow.togglePanel(Window.FEATURE_OPTIONS_PANEL, e);
         return true;
     }
     /* (A key with Ctrl, Alt or Meta that no view took as a key: the focused view is asked for it as a shortcut, then the activity.) */

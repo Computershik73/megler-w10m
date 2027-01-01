@@ -4709,6 +4709,250 @@ end:
     mg_java_gl_set_shell(was);
 }
 
+/* A fragment shader's loops that index an array by their counter, written out (mg_egl_loops_written_out); every other text left as it is. */
+static bool loops_are(const char *source, const char *want)
+{
+    char *made = mg_egl_loops_written_out(source);
+    bool ok = want ? made && !strcmp(made, want) : !made;
+    if (!ok) say("  loops of \"%.60s\": %.300s", source, made ? made : "(left)");
+    free(made);
+    return ok;
+}
+
+static void test_loops_written_out(void)
+{
+    char big[2048];
+    say("fragment shaders' loops written out:");
+    /* As ANGLE's translator writes Skia's Gaussian. */
+    CHECK(loops_are("const highp int s1 = 2;\nfor (highp int _u_i = 0; (_u_i < s1); (++_u_i))\n{ s = k[int(clamp(float(_u_i), a, b))]; x_u_i.x = 1.0; }\nend",
+                    "const highp int s1 = 2;\n{ s = k[int(clamp(float(0), a, b))]; x_u_i.x = 1.0; }{ s = k[int(clamp(float(1), a, b))]; x_u_i.x = 1.0; }\nend"));
+    CHECK(loops_are("for(int i=3;i<=4;i++){c+=k[i]*v.i;}", "{c+=k[3]*v.i;}{c+=k[4]*v.i;}"));
+    CHECK(loops_are("#define N 2\nfor (int i = 0; i < N; i += 1) { c += k[2 * i + 1]; }", "#define N 2\n{ c += k[2 * 0 + 1]; }{ c += k[2 * 1 + 1]; }"));
+    /* A loop in a loop, and two one after the other of the same counter. */
+    CHECK(loops_are("for (int i = 0; i < 2; i++) { for (int j = 0; j < 2; j++) { c += k[i + j]; } }",
+                    "{ { c += k[0 + 0]; }{ c += k[0 + 1]; } }{ { c += k[1 + 0]; }{ c += k[1 + 1]; } }"));
+    CHECK(loops_are("for (int i = 0; i < 1; i++) { a[i]; } for (int i = 1; i < 2; i++) { b[i]; }", "{ a[0]; } { b[1]; }"));
+    /* The nearest constant of that name above it, as ANGLE's names are of a block each. */
+    CHECK(loops_are("{const int n = 3;} {const int n = 1; for (int i = 0; i < n; i++) { a[i]; }}", "{const int n = 3;} {const int n = 1; { a[0]; }}"));
+    /* A comment is nothing's. */
+    CHECK(loops_are("/* for */ for (int i = 0; i < 1; i++) { a[i]; } // }", "          { a[0]; }     "));
+    /* Left: no index by the counter, a way out of it, no number known, a counter that goes otherwise, a name taken again, too many turns. */
+    CHECK(loops_are("void main() { gl_FragColor = vec4(1.0); }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) { c += 1.0; }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) { if (a[i] > 1.0) break; }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) { if (a[i] > 1.0) continue; c++; }", NULL));
+    CHECK(loops_are("uniform int n; for (int i = 0; i < n; i++) { a[i]; }", NULL));
+    CHECK(loops_are("int n = 4; for (int i = 0; i < n; i++) { a[i]; }", NULL));
+    CHECK(loops_are("for (int i = 4; i > 0; i--) { a[i]; }", NULL));
+    CHECK(loops_are("for (float i = 0.0; i < 4.0; i++) { a[int(i)]; }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) { a[i]; int i = 2; }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 65; i++) { a[i]; }", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) { a[i];", NULL));
+    CHECK(loops_are("for (int i = 0; i < 4; i++) c += a[i];", NULL));
+    CHECK(loops_are("for", NULL) && loops_are("for (", NULL) && loops_are("", NULL) && loops_are("/* for", NULL));
+    /* As dense as a body can be of the counter: its room holds. */
+    {
+        char *made;
+        size_t i, n = (size_t)snprintf(big, sizeof(big), "for (int i = 990; i < 999; i++) { a[i];");
+        for (i = 0; i < 400; i++) n += (size_t)snprintf(big + n, sizeof(big) - n, "i+");
+        snprintf(big + n, sizeof(big) - n, "i; }");
+        made = mg_egl_loops_written_out(big);
+        CHECK(made && strlen(made) == 9 * (strlen("{ a[999];") + 401 * 3 + 400 + strlen("; }")));
+        free(made);
+    }
+}
+
+/*
+ * The driver of BlackBerry 10's phones, as far as its faults and its programs' binaries go (mg_egl.c, driver_wrap): a scissor
+ * box cut to the framebuffer known when it is given, which a new one becomes once asked about; and programs compiled, linked,
+ * taken as binaries and given back, each counted.
+ */
+static struct {
+    i32 size[4], bound, known, box[4], cut;             /* framebuffers' sides; the box as given, and its side as cut */
+    char source[32][1200], seen[1200];
+    bool compiled[32];
+    u32 shaders, programs, attached[32][4], nattached[32];
+    int compiles, links, puts, gets;
+    i32 status[32];
+    bool refuses;
+} DRV;
+static void MG_GLAPI drv_bind(u32 target, u32 fb) { (void)target; DRV.bound = (i32)fb; }
+static u32 MG_GLAPI drv_status(u32 target) { (void)target; DRV.known = DRV.bound; return 0x8CD5; }
+static void MG_GLAPI drv_scissor(i32 x, i32 y, i32 w, i32 h)
+{
+    DRV.box[0] = x; DRV.box[1] = y; DRV.box[2] = w; DRV.box[3] = h;
+    DRV.cut = w < DRV.size[DRV.known] ? w : DRV.size[DRV.known];
+}
+static void MG_GLAPI drv_geti(u32 what, i32 *out)
+{
+    if (what == 0x0C10) memcpy(out, DRV.box, sizeof(DRV.box));
+    else if (what == 0x87FE) *out = 1;
+    else ((void (MG_GLAPI *)(u32, i32 *))mg_gl_standin("glGetIntegerv"))(what, out);
+}
+static const char *MG_GLAPI drv_string(u32 what) { return what == 0x1F01 ? "Adreno (TM) 225" : what == 0x1F02 ? "OpenGL ES 2.0 2644020" : ((const char *(MG_GLAPI *)(u32))mg_gl_standin("glGetString"))(what); }
+static u32 MG_GLAPI drv_create_shader(u32 type) { DRV.shaders++; DRV.compiled[DRV.shaders] = false; DRV.status[DRV.shaders] = (i32)type; return DRV.shaders; }
+static void MG_GLAPI drv_source(u32 sh, i32 n, const char *const *text, const i32 *length) { (void)n; (void)length; snprintf(DRV.source[sh], sizeof(DRV.source[sh]), "%s", text[0]); }
+static void MG_GLAPI drv_compile(u32 sh) { DRV.compiles++; DRV.compiled[sh] = !strstr(DRV.source[sh], "wrong"); }
+static void MG_GLAPI drv_shader_iv(u32 sh, u32 what, i32 *out) { *out = what == 0x8B4F ? DRV.status[sh] : what == 0x8B81 ? DRV.compiled[sh] : 0; }
+static void MG_GLAPI drv_shader_log(u32 sh, i32 size, i32 *length, char *log) { (void)sh; if (size) log[0] = 0; if (length) *length = 0; }
+static u32 MG_GLAPI drv_create(void) { DRV.programs++; DRV.nattached[DRV.programs] = 0; return DRV.programs + 16; }
+static void MG_GLAPI drv_attach(u32 p, u32 sh) { DRV.attached[p - 16][DRV.nattached[p - 16]++] = sh; }
+static void MG_GLAPI drv_attached(u32 p, i32 most, i32 *n, u32 *out) { (void)most; *n = (i32)DRV.nattached[p - 16]; memcpy(out, DRV.attached[p - 16], (size_t)*n * 4); }
+static void MG_GLAPI drv_attrib(u32 p, u32 at, const char *name) { (void)p; (void)at; (void)name; }
+static void MG_GLAPI drv_link(u32 p)
+{
+    u32 i;
+    DRV.links++;
+    DRV.status[p] = 1;
+    for (i = 0; i < DRV.nattached[p - 16]; i++) if (!DRV.compiled[DRV.attached[p - 16][i]]) DRV.status[p] = 0;
+}
+static void MG_GLAPI drv_program_iv(u32 p, u32 what, i32 *out) { *out = what == 0x8B82 ? DRV.status[p] : what == 0x8741 ? 40 : 0; }
+static void MG_GLAPI drv_get(u32 p, i32 size, i32 *length, u32 *format, void *data) { (void)size; DRV.gets++; memset(data, 0, 40); snprintf((char *)data, 40, "of %.30s", DRV.source[DRV.attached[p - 16][1]]); *length = 40; *format = 0x8740; }
+static void MG_GLAPI drv_put(u32 p, u32 format, const void *data, i32 length) { DRV.puts++; DRV.status[p] = format == 0x8740 && length == 40 && !DRV.refuses; snprintf(DRV.seen, sizeof(DRV.seen), "%.40s", (const char *)data); }
+
+static void *drv_gl(const char *name)
+{
+    static const struct { const char *name; void *fn; } k[] = {
+        { "glBindFramebuffer", (void *)drv_bind }, { "glCheckFramebufferStatus", (void *)drv_status }, { "glScissor", (void *)drv_scissor },
+        { "glGetIntegerv", (void *)drv_geti }, { "glGetString", (void *)drv_string }, { "glCreateShader", (void *)drv_create_shader },
+        { "glShaderSource", (void *)drv_source }, { "glCompileShader", (void *)drv_compile }, { "glGetShaderiv", (void *)drv_shader_iv },
+        { "glGetShaderInfoLog", (void *)drv_shader_log }, { "glCreateProgram", (void *)drv_create }, { "glAttachShader", (void *)drv_attach },
+        { "glGetAttachedShaders", (void *)drv_attached }, { "glBindAttribLocation", (void *)drv_attrib }, { "glLinkProgram", (void *)drv_link },
+        { "glGetProgramiv", (void *)drv_program_iv }, { "glGetProgramBinaryOES", (void *)drv_get }, { "glProgramBinaryOES", (void *)drv_put },
+    };
+    size_t i;
+    for (i = 0; i < MG_COUNT(k); i++) if (!strcmp(k[i].name, name)) return k[i].fn;
+    return mg_gl_standin(name);
+}
+
+/* A program as an app makes it: whether it is linked. `asks`: how each compile went is asked. */
+static bool drv_program(const char *fragment, u32 at, bool asks)
+{
+    u32 (MG_GLAPI *create_shader)(u32) = (u32 (MG_GLAPI *)(u32))mg_egl_resolve("glCreateShader");
+    void (MG_GLAPI *source)(u32, i32, const char *const *, const i32 *) = (void (MG_GLAPI *)(u32, i32, const char *const *, const i32 *))mg_egl_resolve("glShaderSource");
+    void (MG_GLAPI *compile)(u32) = (void (MG_GLAPI *)(u32))mg_egl_resolve("glCompileShader");
+    void (MG_GLAPI *shader_iv)(u32, u32, i32 *) = (void (MG_GLAPI *)(u32, u32, i32 *))mg_egl_resolve("glGetShaderiv");
+    u32 (MG_GLAPI *create)(void) = (u32 (MG_GLAPI *)(void))mg_egl_resolve("glCreateProgram");
+    void (MG_GLAPI *attach)(u32, u32) = (void (MG_GLAPI *)(u32, u32))mg_egl_resolve("glAttachShader");
+    void (MG_GLAPI *attrib)(u32, u32, const char *) = (void (MG_GLAPI *)(u32, u32, const char *))mg_egl_resolve("glBindAttribLocation");
+    void (MG_GLAPI *link)(u32) = (void (MG_GLAPI *)(u32))mg_egl_resolve("glLinkProgram");
+    void (MG_GLAPI *program_iv)(u32, u32, i32 *) = (void (MG_GLAPI *)(u32, u32, i32 *))mg_egl_resolve("glGetProgramiv");
+    const char *text[2] = { "void main() { gl_Position = vec4(0.0); }", fragment };
+    u32 p, i;
+    i32 ok = 0;
+    mg_egl_resolve("glGetShaderInfoLog");
+    p = create();
+    for (i = 0; i < 2; i++) {
+        const u32 sh = create_shader(i ? 0x8B30 : 0x8B31);
+        source(sh, 1, &text[i], NULL);
+        compile(sh);
+        if (asks) {
+            shader_iv(sh, 0x8B81, &ok);
+            if (!ok) return false;
+        }
+        attach(p, sh);
+    }
+    attrib(p, at, "position");
+    link(p);
+    ok = 0;
+    program_iv(p, 0x8B82, &ok);
+    return ok != 0;
+}
+
+static void drv_again(void)
+{
+    mg_egl_driver_again();
+    DRV.shaders = DRV.programs = 0;
+    DRV.compiles = DRV.links = DRV.puts = DRV.gets = 0;
+}
+
+static void test_driver(void)
+{
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    static const char blur[] = "void main() { vec4 c = vec4(0.0); for (int i = 0; i < 2; i++) { c += k[i]; } gl_FragColor = c; }";
+    const char *data = megler_data_dir();
+    char path[700];
+    void *d, *config = NULL, *ctx = NULL;
+    int major = 0, minor = 0, n = 0, found = 0, missed = 0;
+    size_t size = 0;
+    u8 *file, *more;
+    void (MG_GLAPI *bind)(u32, u32), (MG_GLAPI *box)(i32, i32, i32, i32);
+    say("the driver of BlackBerry 10's phones: the scissor box, loops, and programs kept:");
+    memset(&DRV, 0, sizeof(DRV));
+    mg_gl_standin_set_blackberry(true);
+    mg_egl_set_native(true);
+    mg_egl_set_provider(drv_gl);
+    snprintf(path, sizeof(path), "%s/gl-programs/programs.bin", data ? data : ".");
+    mg_path_remove(path, NULL);
+    drv_again();
+    d = ((void *(*)(void *))mg_egl_resolve("eglGetDisplay"))(NULL);
+    CHECK(d && ((unsigned (*)(void *, int *, int *))mg_egl_resolve("eglInitialize"))(d, &major, &minor)
+          && ((unsigned (*)(void *, const int *, void **, int, int *))mg_egl_resolve("eglChooseConfig"))(d, NULL, &config, 1, &n) && n == 1);
+    ctx = ((void *(*)(void *, void *, void *, const int *))mg_egl_resolve("eglCreateContext"))(d, config, NULL, es2);
+    CHECK(ctx && ((unsigned (*)(void *, void *, void *, void *))mg_egl_resolve("eglMakeCurrent"))(d, NULL, NULL, ctx));
+    if (!ctx) goto out;
+    /* A box as wide as was asked in the framebuffer bound, given before it was bound or after. */
+    DRV.size[1] = 64;
+    DRV.size[2] = 256;
+    bind = (void (MG_GLAPI *)(u32, u32))mg_egl_resolve("glBindFramebuffer");
+    box = (void (MG_GLAPI *)(i32, i32, i32, i32))mg_egl_resolve("glScissor");
+    bind(0x8D40, 1);
+    box(0, 0, 200, 180);
+    CHECK(DRV.cut == 64);
+    bind(0x8D40, 2);
+    CHECK(DRV.cut == 200 && DRV.box[2] == 200 && DRV.box[3] == 180);
+    bind(0x8D40, 1);
+    bind(0x8D40, 2);
+    box(0, 0, 100, 90);
+    CHECK(DRV.cut == 100 && DRV.box[3] == 90);
+    /* The first start: compiled, linked, taken; its loop written out. */
+    CHECK(drv_program(blur, 0, false) && DRV.compiles == 2 && DRV.links == 1 && DRV.puts == 0 && DRV.gets == 1);
+    CHECK(strstr(DRV.source[2], "k[1]") && !strstr(DRV.source[2], "for"));
+    /* The same again in this process is there already; another place of its attribute, or another source, is another program. */
+    CHECK(drv_program(blur, 0, false) && DRV.links == 1 && DRV.puts == 1 && DRV.compiles == 2);
+    CHECK(drv_program(blur, 3, false) && DRV.links == 2 && DRV.puts == 1);
+    CHECK(drv_program("void main() { gl_FragColor = vec4(1.0); }", 0, false) && DRV.links == 3 && DRV.puts == 1);
+    /* One that does not compile is told so, asked or not, and is not kept. */
+    CHECK(!drv_program("wrong", 0, true) && !drv_program("wrong", 0, false) && DRV.gets == 3);
+    /* The next start takes them with nothing compiled; asked how a compile went, it is done. */
+    drv_again();
+    CHECK(drv_program(blur, 0, false) && DRV.compiles == 0 && DRV.links == 0 && DRV.puts == 1 && !strncmp(DRV.seen, "of void main()", 14));
+    CHECK(drv_program(blur, 3, true) && DRV.compiles == 2 && DRV.links == 0 && DRV.puts == 2);
+    mg_egl_programs_counts(&found, &missed);
+    CHECK(found == 2 && missed == 0);
+    /* Refused by the driver: compiled, as if it had not been there. */
+    drv_again();
+    DRV.refuses = true;
+    CHECK(drv_program(blur, 0, false) && DRV.puts == 1 && DRV.compiles == 2 && DRV.links == 1);
+    DRV.refuses = false;
+    /* A file cut short keeps what is whole, and is added to. */
+    drv_again();
+    file = mg_file_read_all(path, &size);
+    CHECK(file && size == 3 * (56 + 40));
+    if (file) CHECK(mg_file_write_all(path, file, size - 5));
+    CHECK(drv_program(blur, 0, false) && DRV.puts == 1 && DRV.links == 0);
+    CHECK(drv_program("void main() { gl_FragColor = vec4(1.0); }", 0, false) && DRV.links == 1);
+    drv_again();
+    more = mg_file_read_all(path, &size);
+    CHECK(file && more && size == 3 * (56 + 40) && !memcmp(file, more, size));
+    /* A binary damaged is none. */
+    if (more) {
+        more[60] ^= 8;
+        CHECK(mg_file_write_all(path, more, size));
+    }
+    CHECK(drv_program(blur, 0, false) && DRV.puts == 0 && DRV.links == 1);
+    free(file);
+    free(more);
+out:
+    drv_again();
+    mg_path_remove(path, NULL);
+    ((unsigned (*)(void *, void *, void *, void *))mg_egl_resolve("eglMakeCurrent"))(d, NULL, NULL, NULL);
+    if (ctx) ((unsigned (*)(void *, void *))mg_egl_resolve("eglDestroyContext"))(d, ctx);
+    mg_egl_set_native(false);
+    mg_gl_standin_set_blackberry(false);
+    mg_egl_set_provider(mg_gl_standin);
+}
+
 int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
 {
     t_sink = sink;
@@ -4744,12 +4988,14 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_blackberry();
     test_blackberry_565();
     test_blackberry_fence();
+    test_driver();
     test_texture_formats();
     test_astc_textures();
     test_dec_packed();
     test_etc1_textures();
     test_trace_textures();
     test_dump_shaders();
+    test_loops_written_out();
     test_webview_display();
     mg_egl_webview_own_display(false);
     test_draw_functor();

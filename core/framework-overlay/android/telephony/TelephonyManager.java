@@ -35,6 +35,7 @@ public class TelephonyManager {
             case "310": case "311": case "312": case "313": case "314": case "315": case "316": return "us"; case "302": return "ca"; case "334": return "mx";
             case "460": return "cn"; case "440": case "441": return "jp"; case "450": return "kr"; case "404": case "405": return "in"; case "724": return "br";
             case "505": return "au"; case "655": return "za"; case "602": return "eg";
+            case "452": return "vn"; case "510": return "id"; case "520": return "th"; case "515": return "ph"; case "502": return "my"; case "525": return "sg"; case "456": return "kh"; case "457": return "la"; case "621": return "ng";
             default: return null;
         }
     }
@@ -545,7 +546,7 @@ public class TelephonyManager {
     }
     public static java.lang.String getSimCountryIso(int p0) { return null; }
     public static java.lang.String getSimCountryIsoForPhone(int p0) { return null; }
-    public static int getSimStateForSlotIndex(int p0) { return 0; }
+    public static int getSimStateForSlotIndex(int slot) { return slot == 0 && simReady() ? SIM_STATE_READY : slot == 0 ? SIM_STATE_ABSENT : SIM_STATE_UNKNOWN; }
     public static java.lang.String getTelephonyProperty(int p0, java.lang.String p1, java.lang.String p2) { return null; }
     public static java.lang.String getTelephonyProperty(java.lang.String p0, java.lang.String p1) { return null; }
     public static boolean isNetworkTypeValid(int p0) { return false; }
@@ -739,7 +740,8 @@ public class TelephonyManager {
     public java.util.Collection getSimSlotMapping() { return (megler.Fill.get(meglerFill, "SimSlotMapping") != null ? (java.util.Collection) megler.Fill.get(meglerFill, "SimSlotMapping") : new java.util.ArrayList()); }
     public int getSimSpecificCarrierId() { return -1; }
     public java.lang.CharSequence getSimSpecificCarrierIdName() { return null; }
-    public int getSimState(int p0) { return 0; }
+    /* (The phone has one slot: what is in it is what getSimState() says. It was "unknown", and Telegram's sign-in, which asks slot by slot, found a SIM and no slot that has it.) */
+    public int getSimState(int slot) { return slot == 0 ? getSimState() : SIM_STATE_UNKNOWN; }
     public int getSlotIndex() { return 0; }
     public boolean getSmsReceiveCapableForPhone(int p0, boolean p1) { return false; }
     public boolean getSmsSendCapableForPhone(int p0, boolean p1) { return false; }

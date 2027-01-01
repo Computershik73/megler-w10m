@@ -91,12 +91,12 @@ public final class Broadcasts {
     public static void forget(Intent i) {
         synchronized (sKept) { for (int k = sKept.size() - 1; k >= 0; k--) if (sKept.get(k).filterEquals(i)) sKept.remove(k); }
     }
-    public static Intent register(Context context, BroadcastReceiver r, IntentFilter f) { return register(context, r, f, null); }
-    /** A receiver that hears on the thread of `handler` (the main thread when it is null). */
-    public static Intent register(Context context, BroadcastReceiver r, IntentFilter f, Handler handler) {
+    public static Intent register(Context context, BroadcastReceiver r, IntentFilter f) { return register(context, r, f, null, null, 0); }
+    public static Intent register(Context context, BroadcastReceiver r, IntentFilter f, Handler handler) { return register(context, r, f, null, handler, 0); }
+    public static Intent register(Context context, BroadcastReceiver r, IntentFilter f, String permission, Handler handler, int flags) {
         final Handler on = handler != null ? handler : new Handler(Looper.getMainLooper());
         /* With no receiver there is nothing to keep: the call only asks for the sticky intent. (A null in the list was a NullPointerException waiting for the first broadcast its filter matched.) */
-        if (r != null) synchronized (sReceivers) { sReceivers.add(new Object[] { r, f, context, on }); }
+        if (r != null) synchronized (sReceivers) { sReceivers.add(new Object[] { r, f, context, on, permission, flags }); }
         if (r != null && f != null) Ipc.listens(f);
         /* A receiver of the Bluetooth radio's broadcasts: the framework's thread that hears the radio runs from now on (megler.Bluetooth). */
         for (int k = 0; f != null && k < f.countActions(); k++) if (f.getAction(k) != null && f.getAction(k).startsWith("android.bluetooth.")) { Bluetooth.ensure(); break; }
@@ -106,13 +106,14 @@ public final class Broadcasts {
             final Intent b = action.equals(Intent.ACTION_BATTERY_CHANGED) ? battery() : action.equals(ConnectivityManager.CONNECTIVITY_ACTION) ? connectivity()
                            : action.equals(android.net.wifi.WifiManager.WIFI_STATE_CHANGED_ACTION) ? wifiState(context)
                            : action.equals(android.media.AudioManager.ACTION_HEADSET_PLUG) ? AudioOutput.headsetPlug() : wifiNetwork();
+            if (!matches(f, b, null)) continue;
             /* A sticky broadcast reaches the receiver it was registered with as any broadcast does: later, on its thread, if it is still registered then. Each the filter takes; the first is the value. */
             if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
             if (first == null) first = b;
         }
         /* And what the app itself sent to stay (sendStickyBroadcast). */
         if (f != null) for (Intent kept : kept()) {
-            if (f.match(null, kept, false, "Broadcasts") < 0) continue;
+            if (!matches(f, kept, IntentMatch.typeOf(kept))) continue;
             final Intent b = new Intent(kept);
             if (r != null) on.post(() -> { if (registered(r)) r.onReceive(context, b); });
             if (first == null) first = b;
@@ -150,7 +151,7 @@ public final class Broadcasts {
         if ((power & 32) != 0) send(AppRunner.application(), new Intent(Intent.ACTION_BATTERY_OKAY));
         final Intent b = battery();
         final ArrayList<Object[]> targets = new ArrayList<>();
-        synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && ((IntentFilter) e[1]).hasAction(Intent.ACTION_BATTERY_CHANGED)) targets.add(e); }
+        synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && matches((IntentFilter) e[1], b, null)) targets.add(e); }
         for (Object[] target : targets) ((Handler) target[3]).post(() -> { BroadcastReceiver r = (BroadcastReceiver) target[0]; if (registered(r)) r.onReceive((Context) target[2], b); });
         if ((power & 4) != 0) send(AppRunner.application(), new Intent(android.os.BatteryManager.ACTION_CHARGING));
         if ((power & 8) != 0) send(AppRunner.application(), new Intent(android.os.BatteryManager.ACTION_DISCHARGING));
@@ -185,7 +186,12 @@ public final class Broadcasts {
         return b;
     }
     public static void unregister(BroadcastReceiver r) { synchronized (sReceivers) { for (int i = sReceivers.size() - 1; i >= 0; i--) if (sReceivers.get(i)[0] == r) sReceivers.remove(i); } }
-    public static void send(Context from, Intent i) { send(from, i, null, null, false, null); }
+    /*
+     * Two kinds of senders. What Megler's own code sends (send, sendOrdered, sendSystem) is the system's word or another process's, as Android's own processes send it: a receiver's permission and RECEIVER_NOT_EXPORTED do
+     * not keep it away. A bank's app that waits for its code with SmsRetriever.SEND_PERMISSION would hear nothing, were it asked whether the app itself holds that. What an app or Google Play services' code sends
+     * through its context, or as a PendingIntent's, names that context as the sender (sendFrom, sendOrderedFrom, and send with a result code), and is checked.
+     */
+    public static void send(Context from, Intent i) { send(from, null, i, null, null, false, null, 0); }
     /**
      * A broadcast of the system's own, as Android sends it to an app: to its receivers registered while it runs, and to its
      * manifest's only while it targets an Android older than `manifestBelow` -- 24 for CONNECTIVITY_ACTION (Android 7 sends
@@ -194,7 +200,7 @@ public final class Broadcasts {
      */
     public static void sendSystem(Intent i, int manifestBelow) {
         Context app = AppRunner.application();
-        if (app != null) deliver(app, i, targets(app, i, null, null, false, Manifest.targetSdk < manifestBelow), null);
+        if (app != null) deliver(app, i, targets(app, null, i, null, null, false, Manifest.targetSdk < manifestBelow), null);
     }
     /** WIFI_STATE_CHANGED_ACTION sent, as the Wi-Fi turns (WifiManager.setWifiEnabled): its state and the one before. */
     public static void wifiStateChanged(int state, int previous) {
@@ -204,15 +210,15 @@ public final class Broadcasts {
         send(AppRunner.application(), b);
     }
     /** To the receivers that hold `permission`. */
-    public static void send(Context from, Intent i, String permission) { send(from, i, permission, null, false, null); }
+    public static void send(Context from, Intent i, String permission) { send(from, null, i, permission, null, false, null, 0); }
     /** The same, each of them given a result to begin with (BroadcastReceiver.getResultCode), as PendingIntent.send(code) gives it. */
-    public static void send(Context from, Intent i, String permission, int code) { send(from, i, permission, null, false, null, code); }
-    /** To the receivers that hold `permission`, with the sender's options (BroadcastOptions.toBundle, or null). */
-    public static void send(Context from, Intent i, String permission, Bundle options) { send(from, i, permission, null, false, options); }
+    public static void send(Context from, Intent i, String permission, int code) { send(from, from, i, permission, null, false, null, code); }
+    /** What `from` itself sends, to the receivers that hold `permission` (null: all), with its options (BroadcastOptions.toBundle, or null). */
+    public static void sendFrom(Context from, Intent i, String permission, Bundle options) { send(from, from, i, permission, null, false, options, 0); }
     /** To the receivers that hold `permission` and, with `also` not null, that hold it as well (`holdsAlso`) or do not. */
-    public static void send(Context from, Intent i, String permission, String also, boolean holdsAlso) { send(from, i, permission, also, holdsAlso, null); }
-    private static void send(Context from, Intent i, String permission, String also, boolean holdsAlso, Bundle options) { send(from, i, permission, also, holdsAlso, options, 0); }
-    private static void send(Context from, Intent i, String permission, String also, boolean holdsAlso, Bundle options, int code) {
+    public static void send(Context from, Intent i, String permission, String also, boolean holdsAlso) { send(from, null, i, permission, also, holdsAlso, null, 0); }
+    /* `sender`: whom a receiver may want a permission of; null for the system. */
+    private static void send(Context from, Context sender, Intent i, String permission, String also, boolean holdsAlso, Bundle options, int code) {
         // The old way to have a saved file shown in the gallery (ACTION_MEDIA_SCANNER_SCAN_FILE, which Android's media
         // scanner hears): the media provider indexes it (megler.MediaProvider). The app's own receivers hear it too.
         MediaProvider.broadcast(i);
@@ -220,7 +226,7 @@ public final class Broadcasts {
         EqualizerPanel.broadcast(i);
         // A broadcast for microG's package goes to microG's receivers (megler.MicroG), as Android sends it to that app: its
         // manifest's, and those its code has registered here.
-        if (MicroG.send(from, i)) { deliver(from, i, targets(from, i, permission, also, holdsAlso, false), options, code); return; }
+        if (MicroG.send(from, i)) { deliver(from, i, targets(from, sender, i, permission, also, holdsAlso, false), options, code); return; }
         // And one of the implicit broadcasts Google's system configuration lets through (CHECKIN_COMPLETE) to its receivers too.
         MicroG.sendImplicit(from, i);
         // The Play Store's word to another app of the feature modules that app asked it for goes to that app (megler.PlaySplits).
@@ -230,13 +236,13 @@ public final class Broadcasts {
         if (Ipc.deliverToClient(i)) return;
         // (and Google Play services' process, what it sends to all or to itself, to the apps it serves that listen for it)
         Ipc.toListeners(i);
-        deliver(from, i, targets(from, i, permission, also, holdsAlso, true), options, code);
+        deliver(from, i, targets(from, sender, i, permission, also, holdsAlso, true), options, code);
     }
     /** A broadcast that Google Play services' own process sent to all, or to its own package, whose receivers may be here: their
      *  screens run in the app. The manifest's hear what Android 8 lets reach them. */
     static void heardThere(Intent i) {
         Context app = AppRunner.application() != null ? AppRunner.application() : ContextImpl.app();
-        deliver(app, i, targets(app, i, null, null, false, i.getPackage() == null && (Manifest.targetSdk < 26 || MicroG.implicit(i.getAction()))), null);
+        deliver(app, i, targets(app, null, i, null, null, false, i.getPackage() == null && (Manifest.targetSdk < 26 || MicroG.implicit(i.getAction()))), null);
     }
     /** The package a receiver is registered for: the context's as Android has it, that of the app whose code runs. */
     private static String packageOf(Context c) { return c == null ? Native.packageName() : c.getBasePackageName(); }
@@ -312,18 +318,21 @@ public final class Broadcasts {
      * takes an install up, never heard its answer (package 543).
      */
     public static void sendOrdered(Context from, Intent i, String permission, BroadcastReceiver resultReceiver, Handler scheduler, int code, String data, Bundle extras) {
-        sendOrdered(from, i, permission, null, resultReceiver, scheduler, code, data, extras);
+        sendOrdered(from, null, i, permission, null, resultReceiver, scheduler, code, data, extras);
     }
-    /** The same with the sender's options (BroadcastOptions.toBundle, or null): who sent it is told where they share it. */
-    public static void sendOrdered(Context from, Intent i, String permission, Bundle options, BroadcastReceiver resultReceiver, Handler scheduler, int code, String data, Bundle extras) {
+    /** What `from` itself sends (sendFrom), with its options (BroadcastOptions.toBundle, or null): who sent it is told where they share it. */
+    public static void sendOrderedFrom(Context from, Intent i, String permission, Bundle options, BroadcastReceiver resultReceiver, Handler scheduler, int code, String data, Bundle extras) {
+        sendOrdered(from, from, i, permission, options, resultReceiver, scheduler, code, data, extras);
+    }
+    private static void sendOrdered(Context from, Context sender, Intent i, String permission, Bundle options, BroadcastReceiver resultReceiver, Handler scheduler, int code, String data, Bundle extras) {
         final Context ctx = AppRunner.application() != null ? AppRunner.application() : from;
         ArrayList<Object[]> targets;
-        if (MicroG.send(from, i)) targets = targets(from, i, permission, null, false, false);
+        if (MicroG.send(from, i)) targets = targets(from, sender, i, permission, null, false, false);
         else if (Ipc.deliverToClient(i)) targets = new ArrayList<>();
         else {
             MicroG.sendImplicit(from, i);
             Ipc.toListeners(i);
-            targets = targets(from, i, permission, null, false, true);
+            targets = targets(from, sender, i, permission, null, false, true);
         }
         next(targets, 0, i, code, data, extras, resultReceiver, scheduler, ctx, sharedSender(from, options));
     }
@@ -348,7 +357,8 @@ public final class Broadcasts {
             final BroadcastReceiver.PendingResult[] mine = new BroadcastReceiver.PendingResult[1];
             mine[0] = r.meglerBegin(true, code, data, extras, () -> {
                 BroadcastReceiver.PendingResult p = mine[0];
-                next(targets, p.getAbortBroadcast() ? targets.size() : at + 1, i, p.getResultCode(), p.getResultData(), p.getResultExtras(false), last, scheduler, ctx, sender);
+                final boolean abort = p.getAbortBroadcast() && (i.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) == 0;
+                next(targets, abort ? targets.size() : at + 1, i, p.getResultCode(), p.getResultData(), p.getResultExtras(false), last, scheduler, ctx, sender);
             });
             if (sender != null) mine[0].meglerSentFrom((Integer) sender[0], (String) sender[1]);
             try { r.onReceive((Context) target[2], Processes.forLoader(i, r.getClass().getClassLoader())); } finally { r.meglerEnd(mine[0]); }
@@ -357,14 +367,15 @@ public final class Broadcasts {
 
     /** The receivers a broadcast reaches, each as {receiver, filter or null, context, handler or null}: registered ones first, by their priority; the manifest's only with `manifest`, as
      *  their Manifest.Component, each made when the broadcast is given to it (receiver). */
-    private static ArrayList<Object[]> targets(Context from, Intent i, String permission, String also, boolean holdsAlso, boolean manifest) {
+    private static ArrayList<Object[]> targets(Context from, Context sender, Intent i, String permission, String also, boolean holdsAlso, boolean manifest) {
         final Context ctx = AppRunner.application() != null ? AppRunner.application() : from;
         ArrayList<Object[]> targets = new ArrayList<>();
         /* Receivers registered at run time hear implicit intents only: one that names a component is for that component; and one that
            names a package, only those registered for it. */
+        final String type = i.getComponent() == null ? IntentMatch.typeOf(i) : null;
         if (i.getComponent() == null)
-            synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && ((IntentFilter) e[1]).hasAction(i.getAction()) && (i.getPackage() == null || i.getPackage().equals(packageOf((Context) e[2]))) && allowed((Context) e[2], permission, also, holdsAlso)) targets.add(e); }
-        if (manifest) for (Manifest.Component c : Manifest.match(Manifest.receivers, i)) {
+            synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && matches((IntentFilter) e[1], i, type) && (i.getPackage() == null || i.getPackage().equals(packageOf((Context) e[2]))) && senderAllowed(sender, e) && allowed((Context) e[2], permission, also, holdsAlso)) targets.add(e); }
+        if (manifest && (i.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0) for (Manifest.Component c : Manifest.match(Manifest.receivers, i)) {
             if (!enabled(ctx, c) || !allowed(ctx, permission, also, holdsAlso)) continue;
             // A receiver assigned to another Android process needs that process's
             // Application. Running it in the main process gives it the wrong one
@@ -381,12 +392,33 @@ public final class Broadcasts {
                 continue;
             }
             // (one of an isolated split's: made by the split's class loader and given the split's context, as handleReceiver does)
-            try { targets.add(new Object[] { c, null, Splits.contextOf(ctx, c), null }); } catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); }
+            final Manifest.Filter mf = Manifest.filterFor(c, i);
+            try { targets.add(new Object[] { c, null, Splits.contextOf(ctx, c), null, mf != null ? mf.priority : 0 }); } catch (Throwable t) { android.util.Log.w("Megler", "receiver " + c.name + ": " + t); }
         }
-        // (A stable sort: the registered ones by their filters' priority, higher first, ahead of the manifest's.)
-        java.util.Collections.sort(targets, (a, b) -> Integer.compare(b[1] != null ? ((IntentFilter) b[1]).getPriority() : Integer.MIN_VALUE,
-                                                                      a[1] != null ? ((IntentFilter) a[1]).getPriority() : Integer.MIN_VALUE));
+        // (A stable sort by each filter's priority, higher first; the registered ones ahead of the manifest's when equal.)
+        java.util.Collections.sort(targets, (a, b) -> Integer.compare(priorityOf(b), priorityOf(a)));
         return targets;
+    }
+    private static int priorityOf(Object[] t) {
+        if (t[1] != null) return ((IntentFilter) t[1]).getPriority();
+        return t.length > 4 && t[4] instanceof Integer ? (Integer) t[4] : 0;
+    }
+    /* `type`: the intent's, IntentMatch.typeOf, which may ask a provider, of another process too: not under sReceivers' lock. An intent with no action is nobody's, as Android's resolver has it; IntentFilter.match passes one. */
+    private static boolean matches(IntentFilter f, Intent i, String type) {
+        return i.getAction() != null && f.match(i.getAction(), type, i.getScheme(), i.getData(), i.getCategories(), "Broadcasts") >= 0;
+    }
+    /** Whether a registered receiver takes a broadcast of `from` (null: the system): its broadcast permission is held, and it is not private to another package. */
+    private static boolean senderAllowed(Context from, Object[] e) {
+        if (from == null) return true;
+        if (e.length > 4 && e[4] instanceof String) {
+            final String perm = (String) e[4];
+            if (perm != null && !Phone.holds(from, perm)) return false;
+        }
+        if (e.length > 5 && e[5] instanceof Integer && (((Integer) e[5]) & Context.RECEIVER_NOT_EXPORTED) != 0) {
+            final String sender = packageOf(from), receiver = packageOf((Context) e[2]);
+            if (sender != null && receiver != null && !sender.equals(receiver)) return false;
+        }
+        return true;
     }
     private static boolean allowed(Context c, String permission, String also, boolean holdsAlso) {
         return (permission == null || Phone.holds(c, permission)) && (also == null || Phone.holds(c, also) == holdsAlso);
@@ -395,6 +427,10 @@ public final class Broadcasts {
     private static boolean enabled(Context ctx, Manifest.Component c) {
         int state = PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
         try { state = ctx.getPackageManager().getComponentEnabledSetting(new ComponentName(ctx.getPackageName(), c.name)); } catch (Throwable t) { }
-        return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED || state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && c.enabled;
+        if (state != PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) return state == PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
+        if (c.enabledResource != 0) {
+            try { return ctx.getResources().getBoolean(c.enabledResource); } catch (RuntimeException e) { }
+        }
+        return c.enabled;
     }
 }

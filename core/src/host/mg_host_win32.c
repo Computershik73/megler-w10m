@@ -1930,6 +1930,7 @@ void mg_thread_set_app(mg_thread *t)
 /* (Windows' priorities are kept: the watch of starved threads lifts one kept from running.) */
 void mg_thread_priorities_off(void) { }
 void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms) { (void)normal_ms; (void)background_ms; (void)above_ms; (void)period_ms; }
+void mg_thread_budgets_apply(void) { }
 void mg_thread_base_here(void) { }
 void mg_thread_base_behind(void) { }
 void mg_thread_told(mg_thread *t, const char *name) { (void)t; (void)name; }
@@ -4230,6 +4231,30 @@ int mg_cpu_count(void)
 #if defined(_M_ARM)
 /* (Windows's kernel reads it from the processor's ID_ISAR0 for every process: a word of the shared user data.) */
 bool mg_cpu_arm_divide(void) { return IsProcessorFeaturePresent(PF_ARM_DIVIDE_INSTRUCTION_AVAILABLE) != 0; }
+/*
+ * Windows names the processor's part as its level (GetNativeSystemInfo: 0xC07 a Cortex-A7, a Lumia 650's). One with ARMv8's instructions, as most
+ * phones of Windows 10 Mobile have, is left the Cortex-A53 it has always been told as (0); one without is never told as one: by its part where
+ * that is an ARMv7's, and else as a Cortex-A7, whose code runs on all of them that divide.
+ */
+u32 mg_cpu_arm_id(void)
+{
+    static volatile LONG known = -1;
+    LONG id = known;
+    if (id == -1) {
+        SYSTEM_INFO si;
+        const bool eighth = IsProcessorFeaturePresent(29 /* PF_ARM_V8_INSTRUCTIONS_AVAILABLE */) != 0;
+        u32 part;
+        GetNativeSystemInfo(&si);
+        part = si.wProcessorLevel & 0xFFFu;
+        if (part >= 0xC05 && part <= 0xC0F) id = (LONG)(0x410F0000u | part << 4 | (si.wProcessorRevision & 15u) | (u32)(si.wProcessorRevision >> 8 & 15u) << 20);
+        else if (part == 0x04D || part == 0x06F) id = (LONG)(0x511F0000u | part << 4);     /* Qualcomm's Krait */
+        else id = eighth || !mg_cpu_arm_divide() ? 0 : (LONG)0x410FC075u;
+        if (InterlockedCompareExchange(&known, id, -1) == -1)
+            mg_info("host: the processor as Windows names it: level 0x%X, revision 0x%X, ARMv8's instructions %s; apps are told %s (0x%08X)", (unsigned)si.wProcessorLevel,
+                    (unsigned)si.wProcessorRevision, eighth ? "yes" : "no", id ? "its number" : "a Cortex-A53, or a Cortex-A9 where it does not divide", (unsigned)id);
+    }
+    return (u32)id;
+}
 #endif
 
 void mg_lock_init(mg_lock *l) { InitializeSRWLock((PSRWLOCK)&l->srw); }

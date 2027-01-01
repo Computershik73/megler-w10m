@@ -151,7 +151,11 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
             if (mState != INITIALIZED && mState != STOPPED) throw new IllegalStateException("prepare called in state " + mState);
             mState = PREPARING; gen = mGeneration;
         }
-        open(gen);
+        try { open(gen); }
+        catch (java.io.IOException | RuntimeException e) {
+            synchronized (mLock) { if (gen == mGeneration && mState == PREPARING) mState = ERROR; }
+            throw e;
+        }
         ready(gen);
     }
     /**

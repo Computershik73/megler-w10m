@@ -76,7 +76,7 @@ public class Instrumentation {
     public void callActivityOnPostCreate(Activity activity, Bundle savedInstanceState) { activity.onPostCreate(savedInstanceState); }
     public void callActivityOnPostCreate(Activity activity, Bundle savedInstanceState, android.os.PersistableBundle persistentState) { activity.onPostCreate(savedInstanceState); }
     public void callActivityOnNewIntent(Activity activity, Intent intent) { activity.onNewIntent(intent); }
-    public void callActivityOnNewIntent(Activity activity, Intent intent, android.app.ComponentCaller caller) { activity.onNewIntent(intent); }
+    public void callActivityOnNewIntent(Activity activity, Intent intent, android.app.ComponentCaller caller) { activity.onNewIntent(intent, caller); }
     public void callActivityOnStart(Activity activity) { activity.onStart(); }
     public void callActivityOnRestart(Activity activity) { activity.onRestart(); }
     public void callActivityOnResume(Activity activity) { activity.onResume(); }

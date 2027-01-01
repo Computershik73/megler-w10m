@@ -118,8 +118,19 @@ public final class ServiceClassLoader extends dalvik.system.PathClassLoader {
     // makes a package asked for, as on Android.)
     @Override public String findLibrary(String name) {
         String file = System.mapLibraryName(name);
-        if (libraries != null && new java.io.File(libraries, file).isFile()) return libraries + "/" + file;
+        if (libraries != null) {
+            if (new java.io.File(libraries, file).isFile()) return libraries + "/" + file;
+            if (new java.io.File("/system/lib/" + file).isFile()) return "/system/lib/" + file;
+            // (Null where there is none, as on Android: a path to nothing was the answer, and Mobile Legends, which asks for
+            // libMonoPosixHelper.so to tell its two kinds of build, took itself for the other and never loaded its code.)
+            if (!packed(file)) return null;
+        }
         return apk + "!/lib/" + Abis.PRIMARY + "/" + file;
+    }
+    /** Whether the APK itself has the library: one that could not be written to the app's library folder is run from there. */
+    private boolean packed(String file) {
+        try (java.util.zip.ZipFile z = new java.util.zip.ZipFile(apk)) { return z.getEntry("lib/" + Abis.PRIMARY + "/" + file) != null; }
+        catch (java.io.IOException e) { return true; }
     }
     @Override protected Class<?> findClass(String name) throws ClassNotFoundException { return ART ? super.findClass(name) : findClassNative(name); }
 }

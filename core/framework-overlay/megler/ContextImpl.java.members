@@ -2,7 +2,9 @@
     // The configuration changed (megler.Screen): the callbacks registered with this context hear it, as those registered with
     // a context's application do on Android -- the original kept them and never called them.
     public void meglerConfigurationChanged(Configuration c) {
-        for (ComponentCallbacks cb : new java.util.ArrayList<>(mCallbacks)) cb.onConfigurationChanged(c);
+        java.util.ArrayList<ComponentCallbacks> all;
+        synchronized (mCallbacks) { all = new java.util.ArrayList<>(mCallbacks); }
+        for (ComponentCallbacks cb : all) cb.onConfigurationChanged(c);
     }
     // The app's own folders on the shared storage other than its files: Android/obb/<package> and Android/media/<package>,
     // made when first asked for, as Android makes them. The original's Context answers both from getExternalFilesDir:
@@ -24,36 +26,38 @@
     // its result receiver (megler.Broadcasts.sendOrdered). Play Store sends its own receivers one as it takes an install up.
     // The user and the app-op do not matter here: there is one user, and every broadcast is the app's own. The options say
     // whether the receivers are told who sent it (BroadcastOptions.setShareIdentityEnabled, megler.Broadcasts.sharedSender).
-    @Override public void sendBroadcast(android.content.Intent i, String perm, int appOp) { Broadcasts.send(this, i, perm); }
-    @Override public void sendBroadcast(android.content.Intent i, String perm, android.os.Bundle options) { Broadcasts.send(this, i, perm, options); }
-    @Override public void sendBroadcastAsUser(android.content.Intent i, android.os.UserHandle u) { Broadcasts.send(this, i); }
-    @Override public void sendBroadcastAsUser(android.content.Intent i, android.os.UserHandle u, String perm) { Broadcasts.send(this, i, perm); }
-    @Override public void sendBroadcastAsUser(android.content.Intent i, android.os.UserHandle u, String perm, int appOp) { Broadcasts.send(this, i, perm); }
-    @Override public void sendBroadcastAsUser(android.content.Intent i, android.os.UserHandle u, String perm, android.os.Bundle options) { Broadcasts.send(this, i, perm, options); }
-    @Override public void sendOrderedBroadcast(android.content.Intent i, String perm, android.os.Bundle options) { Broadcasts.sendOrdered(this, i, perm, options, null, null, 0, null, null); }
+    @Override public void sendBroadcast(android.content.Intent i, String perm) { Broadcasts.sendFrom(this, i, perm, null); }
+    @Override public void sendOrderedBroadcast(android.content.Intent i, String perm) { Broadcasts.sendOrderedFrom(this, i, perm, null, null, null, 0, null, null); }
+    @Override public void sendBroadcast(android.content.Intent i, String perm, int appOp) { Broadcasts.sendFrom(this, i, perm, null); }
+    @Override public void sendBroadcast(android.content.Intent i, String perm, android.os.Bundle options) { Broadcasts.sendFrom(this, i, perm, options); }
+    @Override public void sendBroadcastAsUser(android.content.Intent i, android.os.UserHandle u) { Broadcasts.sendFrom(this, i, null, null); }
+    @Override public void sendBroadcastAsUser(android.content.Intent i, android.os.UserHandle u, String perm) { Broadcasts.sendFrom(this, i, perm, null); }
+    @Override public void sendBroadcastAsUser(android.content.Intent i, android.os.UserHandle u, String perm, int appOp) { Broadcasts.sendFrom(this, i, perm, null); }
+    @Override public void sendBroadcastAsUser(android.content.Intent i, android.os.UserHandle u, String perm, android.os.Bundle options) { Broadcasts.sendFrom(this, i, perm, options); }
+    @Override public void sendOrderedBroadcast(android.content.Intent i, String perm, android.os.Bundle options) { Broadcasts.sendOrderedFrom(this, i, perm, options, null, null, 0, null, null); }
     @Override public void sendOrderedBroadcast(android.content.Intent i, String perm, android.content.BroadcastReceiver r, android.os.Handler h, int code, String data, android.os.Bundle extras) {
-        Broadcasts.sendOrdered(this, i, perm, r, h, code, data, extras);
+        Broadcasts.sendOrderedFrom(this, i, perm, null, r, h, code, data, extras);
     }
     @Override public void sendOrderedBroadcast(android.content.Intent i, String perm, android.os.Bundle options, android.content.BroadcastReceiver r, android.os.Handler h, int code, String data, android.os.Bundle extras) {
-        Broadcasts.sendOrdered(this, i, perm, options, r, h, code, data, extras);
+        Broadcasts.sendOrderedFrom(this, i, perm, options, r, h, code, data, extras);
     }
     @Override public void sendOrderedBroadcast(android.content.Intent i, String perm, String appOp, android.content.BroadcastReceiver r, android.os.Handler h, int code, String data, android.os.Bundle extras) {
-        Broadcasts.sendOrdered(this, i, perm, r, h, code, data, extras);
+        Broadcasts.sendOrderedFrom(this, i, perm, null, r, h, code, data, extras);
     }
     @Override public void sendOrderedBroadcast(android.content.Intent i, String perm, int appOp, android.content.BroadcastReceiver r, android.os.Handler h, int code, String data, android.os.Bundle extras) {
-        Broadcasts.sendOrdered(this, i, perm, r, h, code, data, extras);
+        Broadcasts.sendOrderedFrom(this, i, perm, null, r, h, code, data, extras);
     }
     @Override public void sendOrderedBroadcast(android.content.Intent i, int code, String perm, String appOp, android.content.BroadcastReceiver r, android.os.Handler h, String data, android.os.Bundle extras, android.os.Bundle options) {
-        Broadcasts.sendOrdered(this, i, perm, options, r, h, code, data, extras);
+        Broadcasts.sendOrderedFrom(this, i, perm, options, r, h, code, data, extras);
     }
     @Override public void sendOrderedBroadcastAsUser(android.content.Intent i, android.os.UserHandle u, String perm, android.content.BroadcastReceiver r, android.os.Handler h, int code, String data, android.os.Bundle extras) {
-        Broadcasts.sendOrdered(this, i, perm, r, h, code, data, extras);
+        Broadcasts.sendOrderedFrom(this, i, perm, null, r, h, code, data, extras);
     }
     @Override public void sendOrderedBroadcastAsUser(android.content.Intent i, android.os.UserHandle u, String perm, int appOp, android.content.BroadcastReceiver r, android.os.Handler h, int code, String data, android.os.Bundle extras) {
-        Broadcasts.sendOrdered(this, i, perm, r, h, code, data, extras);
+        Broadcasts.sendOrderedFrom(this, i, perm, null, r, h, code, data, extras);
     }
     @Override public void sendOrderedBroadcastAsUser(android.content.Intent i, android.os.UserHandle u, String perm, int appOp, android.os.Bundle options, android.content.BroadcastReceiver r, android.os.Handler h, int code, String data, android.os.Bundle extras) {
-        Broadcasts.sendOrdered(this, i, perm, options, r, h, code, data, extras);
+        Broadcasts.sendOrderedFrom(this, i, perm, options, r, h, code, data, extras);
     }
     // Android 13's Safety Center's manager under its service name (Context.SAFETY_CENTER_SERVICE), as Android 13 and later
     // register it on every phone, the Safety Center itself off on one without it: getSystemService(SafetyCenterManager.class)

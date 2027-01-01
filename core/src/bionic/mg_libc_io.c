@@ -1759,6 +1759,19 @@ static int process_sizes(u64 *resident, u64 *shared)
     return 0;
 }
 
+/*
+ * One processor of /proc/cpuinfo's on ARM: by its own number (mg_cpu_arm_id) where the system says it, else a Cortex-A53, which most phones of Windows 10 Mobile have, or a Surface RT's Cortex-A9,
+ * which has no SDIV.
+ */
+void mg_bionic_cpuinfo_arm(char *out, size_t size, int number, u32 id, bool divide)
+{
+    if (!id) id = divide ? 0x410FD034u : 0x410FC094u;
+    snprintf(out, size, "processor\t: %d\nmodel name\t: ARMv7 Processor rev %u (v7l)\nBogoMIPS\t: 38.40\n"
+                        "Features\t: half thumb fastmult vfp edsp neon vfpv3 tls %s\n"
+                        "CPU implementer\t: 0x%02x\nCPU architecture: 7\nCPU variant\t: 0x%x\nCPU part\t: 0x%03x\nCPU revision\t: %u\n\n",
+             number, (unsigned)(id & 15), divide ? "vfpv4 idiva idivt vfpd32 lpae" : "vfpd32", (unsigned)(id >> 24), (unsigned)(id >> 20 & 15), (unsigned)(id >> 4 & 0xFFF), (unsigned)(id & 15));
+}
+
 static u32 process_rss_kb(void)
 {
     u64 resident, shared;
@@ -1819,12 +1832,11 @@ static char *synthetic(const char *g, size_t *size)
         /* (A processor with no SDIV is a Surface RT's Cortex-A9 (mg_cpu_arm_divide), which has no VFPv4 or LPAE either: an
            app that chose VFPv4's code by them would fault on it, Windows emulating no floating point, and one that chose
            SDIV would be trapped at every division. A phone's, and a Surface 2's Cortex-A15, have all three.) */
-        const bool divide = mg_cpu_arm_divide();
-        for (i = 0; i < cpus; i++)
-            tb_add(&t, "processor\t: %d\nmodel name\t: ARMv7 Processor rev 4 (v7l)\nBogoMIPS\t: 38.40\n"
-                       "Features\t: half thumb fastmult vfp edsp neon vfpv3 tls %s\n"
-                       "CPU implementer\t: 0x41\nCPU architecture: 7\nCPU variant\t: 0x0\nCPU part\t: %s\nCPU revision\t: 4\n\n",
-                   i, divide ? "vfpv4 idiva idivt vfpd32 lpae" : "vfpd32", divide ? "0xd03" : "0xc09");
+        for (i = 0; i < cpus; i++) {
+            char one[400];
+            mg_bionic_cpuinfo_arm(one, sizeof(one), i, mg_cpu_arm_id(), mg_cpu_arm_divide());
+            tb_add(&t, "%s", one);
+        }
         tb_add(&t, "Hardware\t: Qualcomm Technologies, Inc MSM\nRevision\t: 0000\nSerial\t\t: 0000000000000000\n");
 #endif
     } else if (!strcmp(g, "/proc/meminfo")) {
@@ -4034,14 +4046,38 @@ static gssize g_read(int fd, void *buf, size_t n)
  * WhatsApp says of a phone that could not be linked by its QR code that something went wrong, and nothing in Megler's log says what: its own log
  * names every step ("companion/registration/pair-success/invalid state"), in the app's data, where a phone's user does not get at it. Those names, and
  * nothing else of it, are said here too: a user's log of 0.1.0.86 for BlackBerry 10 has such a refusal, and another's one that was well at the third try.
+ *
+ * And what WhatsApp's server answers, by its number alone: "on-xmpp-recv type=245" is its stream error 516, the phone refused once it has signed (two users' logs of
+ * 2026-12-31 and 2027-01-01 had "reset" and no word why), 244 any other end of that connection's; "login/failure/reason=" is the code of a sign-in refused.
  */
+static const char *const k_app_log_codes[] = { "ConnectionThreadRequestsImpl/on-xmpp-recv type=24", "ConnectionThread/login/failure/reason=" };
+
+static size_t app_log_code(const char *log, size_t n, char *out, size_t cap)
+{
+    size_t k, w, i;
+    for (k = 0; k < MG_COUNT(k_app_log_codes); k++) {
+        w = strlen(k_app_log_codes[k]);
+        if (n <= w || memcmp(log, k_app_log_codes[k], w)) continue;
+        if (!k && log[w] != '4' && log[w] != '5') return 0;
+        for (i = w; i < n && i < w + 6 && log[i] >= '0' && log[i] <= '9'; i++) { }
+        if (i == w || i >= cap || (!k && i != w + 1)) return 0;
+        memcpy(out, log, i);
+        out[i] = 0;
+        return i;
+    }
+    return 0;
+}
 
 bool mg_app_log_step(const char *log, size_t n, size_t *at, char *out, size_t cap)
 {
     const size_t w = sizeof(APP_LOG_STEP) - 1;
     size_t i, k = 0;
-    for (i = *at; i + w <= n; i++) {
-        if (log[i] != 'c' || memcmp(log + i, APP_LOG_STEP, w)) continue;
+    for (i = *at; i < n; i++) {
+        if (log[i] == 'C' && (k = app_log_code(log + i, n - i, out, cap)) != 0) {
+            *at = i + k;
+            return true;
+        }
+        if (i + w > n || log[i] != 'c' || memcmp(log + i, APP_LOG_STEP, w)) continue;
         while (i < n && k + 1 < cap && k < 100 && log[i] >= ' ' && log[i] < 127 && log[i] != '=') out[k++] = log[i++];
         out[k] = 0;
         while (i < n && log[i] != '\n') i++;

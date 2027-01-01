@@ -295,8 +295,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mLastNonConfig = null;             /* as Activity.performResume: only onCreate and onStart had it */
         mRetainedFragments = null;
         mCalled = false;
-        instrumentation().callActivityOnResume(this);
         mResumed = true;
+        instrumentation().callActivityOnResume(this);
         mFragments.dispatchResume();
         mFragments.execPendingActions();
         onPostResume();
@@ -307,6 +307,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mParent == null && mVisibleFromClient && !mStartedActivity) {
             makeVisible();
             if (mEnters) { mEnters = false; entered(); }
+        } else if (mParent != null && mWindowsHidden) {
+            mWindowsHidden = false;
+            megler.ViewRoot.ownerStopped(this, false);
         }
         mStartedActivity = false;
     }
@@ -319,7 +322,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     final void meglerPerformPause() {
         each(c -> c.onActivityPrePaused(this));
         mFragments.dispatchPause();                            /* (before the activity, as performPause) */
-        mResumed = false; onPause();
+        onPause();
+        mResumed = false;
         each(c -> c.onActivityPostPaused(this));
     }
     public final void meglerStop() { meglerStop(false); }
@@ -384,8 +388,21 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mDestroyed = true;
         mFragments.dispatchDestroy();
         onDestroy();
+        if (mMeglerDestroyed != null) {
+            final java.util.ArrayList<Runnable> l = mMeglerDestroyed;
+            mMeglerDestroyed = null;
+            for (Runnable r : l) try { r.run(); } catch (RuntimeException e) { android.util.Log.w("Megler", "an activity destroy listener failed", e); }
+        }
         mFragments.doLoaderDestroy();
         each(c -> c.onActivityPostDestroyed(this));
+    }
+    private java.util.ArrayList<Runnable> mMeglerDestroyed;
+    /** Megler: a callback for what an activity still had open when it is destroyed (a dialog over it, a result still awaited). */
+    public final void meglerOnDestroyed(Runnable r) {
+        if (r == null) return;
+        if (mDestroyed) { r.run(); return; }
+        if (mMeglerDestroyed == null) mMeglerDestroyed = new java.util.ArrayList<>();
+        mMeglerDestroyed.add(r);
     }
     /* Whether its windows other than its own are hidden: it was stopped and is not on the screen again (ViewRoot.ownerStopped). */
     private boolean mWindowsHidden;
@@ -503,6 +520,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         mAwaited = a.mAwaited;
         a.mAwaited = null;
         mFragmentRequests = a.mFragmentRequests;
+        mHasCurrentPermissionsRequest = a.mHasCurrentPermissionsRequest;
     }
     public final void meglerActivityResult(int request, int result, Intent data) {
         MeglerResult own = sMeglerRequests.get(request);
@@ -521,7 +539,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
                 return;
             }
         }
-        onActivityResult(request, result, data);
+        onActivityResult(request, result, data, new android.app.ComponentCaller(mToken, null));
     }
     void makeVisible() {
         View decor = getWindow().getDecorView();
@@ -531,9 +549,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     private void onBackPressedMegler() {
         if (getWindow().meglerDispatchBack()) return;
-        KeyEvent down = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK), up = new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK);
-        if (!megler.ViewRoot.dispatchKey(down)) onKeyDown(KeyEvent.KEYCODE_BACK, down);
-        if (!megler.ViewRoot.dispatchKey(up)) onKeyUp(KeyEvent.KEYCODE_BACK, up);
+        long t = android.os.SystemClock.uptimeMillis();
+        KeyEvent down = new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0), up = new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK, 0);
+        View decor = getWindow().peekDecorView();
+        KeyEvent.DispatcherState state = decor != null && decor.getKeyDispatcherState() != null ? decor.getKeyDispatcherState() : new KeyEvent.DispatcherState();
+        if (!megler.ViewRoot.dispatchKey(down)) down.dispatch(this, state, this);
+        if (!megler.ViewRoot.dispatchKey(up)) up.dispatch(this, state, this);
     }
 
     // ---- lifecycle
@@ -615,7 +636,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         }
     }
     protected void onNewIntent(Intent i) {}
-    /** A new intent for this activity (singleTop, or brought back by CLEAR_TOP): as Android, paused around onNewIntent when it is up.
+    /** A new intent for this activity (singleTop, or brought back by CLEAR_TOP): as Android, paused around onNewIntent when it is up (apps take the intent in the onResume that follows).
      *  Objects among its extras of another process of the app's are made again by this one's classes (megler.Processes.forLoader). */
     public void meglerNewIntent(Intent i) {
         i = megler.Processes.forLoader(i, getClass().getClassLoader());
@@ -627,6 +648,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         String was = mReferrer;
         mReferrer = megler.Native.packageName();
         try {
+            // (The form of Android 14 and before: the one an app's own Instrumentation has.)
             instrumentation().callActivityOnNewIntent(this, i);
         } finally {
             mReferrer = was;
@@ -917,6 +939,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     @Override public void startActivities(Intent[] i, Bundle o) { instrumentation().execStartActivities(this, null, mToken, this, i, o); }
     public void startActivityForResult(Intent i, int request) { startActivityForResult(i, request, null); }
     public void startActivityForResult(Intent i, int request, Bundle o) {
+        if (mParent != null) { mParent.startActivityFromChild(this, i, request, o); return; }
         // The referrer this activity gives what it starts, put in the intent as Instrumentation.execStartActivity puts it.
         android.net.Uri referrer = onProvideReferrer();
         if (referrer != null && i != null) i.putExtra(Intent.EXTRA_REFERRER, referrer);
@@ -925,7 +948,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (at_once != null && request >= 0)
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> meglerActivityResult(request, at_once.getResultCode(), at_once.getResultData()));
     }
-    public void startActivityFromChild(Activity child, Intent i, int request) { startActivityForResult(i, request); }
+    public void startActivityFromChild(Activity child, Intent i, int request) { startActivityFromChild(child, i, request, null); }
     public void startActivityFromFragment(Fragment f, Intent i, int request) { meglerFragmentRequest(request, f); startActivityForResult(i, request); }
     public boolean startActivityIfNeeded(Intent i, int request) { return startActivityIfNeeded(i, request, null); }
     /** Not where this very page is what the intent names: it takes it itself then (ActivityStarter, START_FLAG_ONLY_IF_NEEDED). */
@@ -952,7 +975,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             return;
         }
         Intent i = p.meglerFilled(fill);
-        i.setFlags((i.getFlags() & ~mask) | (values & mask));
+        if (!p.isImmutable()) {
+            int safeMask = mask & ~Intent.IMMUTABLE_FLAGS;
+            i.setFlags((i.getFlags() & ~safeMask) | (values & safeMask));
+        }
         startActivityForResult(i, request, o);
     }
     public void finish() {
@@ -1045,7 +1071,8 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         }
         if (perms == null || perms.length == 0) throw new IllegalArgumentException("permission cannot be null or empty");
         mHasCurrentPermissionsRequest = true;
-        megler.Permissions.request(this, perms.clone(), request, fragment);
+        try { megler.Permissions.request(this, perms.clone(), request, fragment); }
+        catch (RuntimeException | Error e) { mHasCurrentPermissionsRequest = false; throw e; }
     }
     /*
      * Megler: what megler.Permissions answered, on the main thread. Where the user's answer changed something (`asked`) the
@@ -1059,7 +1086,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         boolean up = asked && isResumedMegler();
         if (up) meglerPause();
         if (fragment instanceof Fragment) ((Fragment) fragment).onRequestPermissionsResult(request, perms, results);
-        else onRequestPermissionsResult(request, perms, results);
+        else onRequestPermissionsResult(request, perms, results, android.content.Context.DEVICE_ID_DEFAULT);
         if (up) meglerResume();
     }
     public boolean shouldShowRequestPermissionRationale(String p) { return megler.Permissions.shouldShowRationale(p); }
@@ -1091,6 +1118,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final Cursor_ managedQueryMegler() { return null; }
     interface Cursor_ {}
     public FragmentManager getFragmentManager() { return mFragments.getFragmentManager(); }
+    public final Fragment meglerFragmentByWho(String who) { return mFragments.findFragmentByWho(who); }
     public void onAttachFragment(Fragment f) {}
     public LoaderManager getLoaderManager() { return mFragments.getLoaderManager(); }
     /*
@@ -1226,7 +1254,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     public boolean onKeyLongPress(int code, KeyEvent e) { return false; }
     public boolean onKeyUp(int code, KeyEvent e) {
-        if (code == KeyEvent.KEYCODE_BACK && !e.isCanceled()) { onBackPressed(); return true; }
+        if (code == KeyEvent.KEYCODE_BACK && e.isTracking() && !e.isCanceled()) { onBackPressed(); return true; }
         return false;
     }
     public boolean onKeyMultiple(int code, int n, KeyEvent e) { return false; }
@@ -1386,12 +1414,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             public boolean isHandoffFullTaskRecreationAllowed() { return false; }
             public boolean isOverlayWithDecorCaptionEnabled() { return (megler.Fill.get(meglerFill, "OverlayWithDecorCaptionEnabled") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "OverlayWithDecorCaptionEnabled") : false); }
             public boolean isVisibleForAutofill() { return false; }
-            public void onActivityResult(int p0, int p1, android.content.Intent p2, android.app.ComponentCaller p3) {}
+            public void onActivityResult(int request, int result, Intent data, android.app.ComponentCaller caller) { onActivityResult(request, result, data); }
             public void onBackgroundVisibleBehindChanged(boolean p0) {}
             public boolean onCreateThumbnail(android.graphics.Bitmap p0, android.graphics.Canvas p1) { return false; }
             public void onLocalVoiceInteractionStopped() {}
             public void onMovedToDisplay(int p0, android.content.res.Configuration p1) {}
-            public void onNewIntent(android.content.Intent p0, android.app.ComponentCaller p1) {}
+            public void onNewIntent(Intent intent, android.app.ComponentCaller caller) { onNewIntent(intent); }
             public void onNewSceneTransitionInfo(android.app.ActivityOptions.SceneTransitionInfo p0) {}
             public void onPerformDirectAction(java.lang.String p0, android.os.Bundle p1, android.os.CancellationSignal p2, java.util.function.Consumer p3) {}
             public boolean onPictureInPictureRequested() { return false; }
@@ -1399,7 +1427,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             public void onPostCreate(android.os.Bundle p0, android.os.PersistableBundle p1) {}
             public void onProvideAssistContent(android.app.assist.AssistContent p0) {}
             public android.net.Uri onProvideReferrer() { return null; }
-            public void onRequestPermissionsResult(int p0, java.lang.String[] p1, int[] p2, int p3) {}
+            public void onRequestPermissionsResult(int request, String[] perms, int[] results, int deviceId) { onRequestPermissionsResult(request, perms, results); }
             public void onRestoreInstanceState(android.os.Bundle p0, android.os.PersistableBundle p1) {}
             public void onStateNotSaved() {}
             public void onVisibleBehindCanceled() {}
@@ -1469,7 +1497,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
                 // the phone has one user
                 startActivityForResult(p0, p2, p3);
             }
-            public void startActivityFromChild(android.app.Activity p0, android.content.Intent p1, int p2, android.os.Bundle p3) { startActivityForResult(p1, p2, p3); }
+            public void startActivityFromChild(Activity child, Intent i, int request, Bundle o) {
+                if (child == null) { startActivityForResult(i, request, o); return; }
+                final Instrumentation.ActivityResult at_once = (mInstrumentation != null ? mInstrumentation : instrumentation()).execStartActivity(this, null, mToken, child, i, request, o);
+                if (at_once != null && request >= 0)
+                    new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> child.meglerActivityResult(request, at_once.getResultCode(), at_once.getResultData()));
+            }
             public void startActivityFromFragment(android.app.Fragment p0, android.content.Intent p1, int p2, android.os.Bundle p3) { meglerFragmentRequest(p2, p0); startActivityForResult(p1, p2, p3); }
             public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4) { startIntentSender(p0, p1, p2, p3, p4, null); }
             public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4, android.os.Bundle p5) {

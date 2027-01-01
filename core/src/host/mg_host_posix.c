@@ -2155,6 +2155,15 @@ void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int perio
     if (period_ms > 0) g_budget_period_ms = period_ms;
 }
 
+void mg_thread_budgets_apply(void)
+{
+    mg_thread *t;
+    if (g_prio_off) return;
+    pthread_rwlock_rdlock(&g_list_lock);
+    for (t = g_list; t; t = t->list_next) if (t->placed) prio_give(t->t, t->level, t->by_app);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
 void mg_thread_base_here(void)
 {
     struct sched_param p;
@@ -2431,6 +2440,7 @@ bool mg_thread_set_priority(mg_thread *t, int level)
 }
 void mg_thread_priorities_off(void) { }
 void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms) { (void)normal_ms; (void)background_ms; (void)above_ms; (void)period_ms; }
+void mg_thread_budgets_apply(void) { }
 void mg_thread_base_here(void) { }
 void mg_thread_base_behind(void) { }
 int mg_thread_lift_begin(void) { return -1; }
@@ -3352,10 +3362,12 @@ bool mg_cpu_arm_divide(void)
     const u32 part = (u32)c->cpu >> 4 & 0xFFFu;
     return (c->flags & ARM_CPU_FLAG_IDIV) || (u32)c->cpu >> 24 != 0x41 || !(part == 0xC05 || part == 0xC08 || part == 0xC09);
 }
+u32 mg_cpu_arm_id(void) { return (u32)SYSPAGE_ENTRY(cpuinfo)->cpu; }
 #elif defined(__arm__)
 #include <sys/auxv.h>
 /* HWCAP_IDIVT, which qemu-arm sets as the processor it plays has it: not for -cpu cortex-a9, a Surface RT's. */
 bool mg_cpu_arm_divide(void) { return (getauxval(AT_HWCAP) & (1ul << 18)) != 0; }
+u32 mg_cpu_arm_id(void) { return 0; }
 #endif
 
 void mg_lock_init(mg_lock *l) { pthread_mutex_init(&l->m, NULL); }

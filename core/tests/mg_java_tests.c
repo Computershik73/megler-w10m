@@ -2282,11 +2282,15 @@ static MEGLER_CB int system_permission(void *user, const char *group, bool ask)
         /* (Every other app is let have what it asks for; what was asked of the user is noted all the same: gms-host's Google
            Location Accuracy, which no app has an answer kept for until the user is asked.) */
         if (!strcmp(group, "location_accuracy") && !ask) return MEGLER_PERMISSION_UNDECIDED;
-        /* MG_JAVA_ASK: a group the user has not been asked about yet, and allows once asked (tools/gms-process-apps.sh). */
+        /* MG_JAVA_ASK: a group the user has not been asked about yet, and allows once asked (tools/gms-process-apps.sh), after MG_JAVA_ASK_MS milliseconds: a user who does not answer. */
         {
             static volatile bool asked;
             const char *undecided = getenv("MG_JAVA_ASK");
-            if (undecided && !strcmp(undecided, group) && !(asked |= ask)) return MEGLER_PERMISSION_UNDECIDED;
+            if (undecided && !strcmp(undecided, group)) {
+                const char *ms = getenv("MG_JAVA_ASK_MS");
+                if (ask && !asked && ms) mg_sleep_ns((u64)atoi(ms) * 1000000ull);
+                if (!(asked |= ask)) return MEGLER_PERMISSION_UNDECIDED;
+            }
         }
         if (ask) {
             size_t n = strlen(g_permissions_asked);
@@ -2801,6 +2805,16 @@ static bool start(const char *apk, const char *android_root)
     cfg.gms_apk_path = gms_apk(&cfg.gms_splits_dir);
     if (g_script_count && (!strcmp(g_script[0], "messages") || !strcmp(g_script[0], "boot"))) gms_settled(cfg.gms_apk_path, g_script[0][0] == 'm');
     cfg.gsf_apk_path = getenv("MG_JAVA_GSF_APK");
+    /* (A phone with a SIM in it: "<operator>,<MCC and MNC>".) */
+    if (g_any_app && getenv("MG_JAVA_SIM") && *getenv("MG_JAVA_SIM")) {
+        static char sim[80];
+        megler_cellular c = { .sim_ready = true, .network_type = 10 };
+        char *comma;
+        snprintf(sim, sizeof(sim), "%s", getenv("MG_JAVA_SIM"));
+        if ((comma = strchr(sim, ',')) != NULL) *comma = 0, c.mcc_mnc = comma + 1;
+        c.operator_name = sim;
+        megler_set_cellular(&c);
+    }
     cfg.splits_dir = g_splits_dir;
     cfg.android_root = android_root;
     if (g_webview_app) {
@@ -4223,6 +4237,114 @@ static void clipboard_holds(const u16 *text, i32 len)
     CB.len = len;
 }
 
+/* An input method of the shell's (megler.h, megler_text_edit), played by the test in the "typing" screen's fields: it asks, composes, corrects and takes away, in whole characters. */
+static volatile i32 g_moved;
+static void MEGLER_CB method_moved(void *user) { (void)user; mg_atomic_add(&g_moved, 1); }
+
+/* The field as it is said to be: where the selection starts, how much is before, in and after it. */
+static bool field_is(megler_text_state *s, int position, int before, int selected, int after)
+{
+    const bool ok = megler_text_state_read(s, 20000);
+    if (ok && s->field && s->position == position && s->before_n == before && s->selected_n == selected && s->after_n == after) return true;
+    say("  the field is said to be: %s, field %d, at %d, %d before, %d selected, %d after", ok ? "known" : "not known", ok ? s->field : 0, ok ? s->position : 0, ok ? s->before_n : 0, ok ? s->selected_n : 0,
+        ok ? s->after_n : 0);
+    return false;
+}
+
+static void method_in_fields(const int name[4], const int echo[4], const int secret[4], int *at)
+{
+    static megler_text_state s;
+    i32 shown, moved;
+    int field;
+    say("an input method in the fields: composed, corrected, asked");
+    CHECK(!megler_text_state_read(&s, 0) || !s.field);
+    megler_text_watch(method_moved, NULL);
+    CHECK(field_is(&s, 1, 1, 0, 8) && s.before[0] == '#' && s.after[0] == 0x436 && s.after[7] == '?' && s.caps == 0);
+    field = s.field;
+    megler_text_edit(field, MEGLER_EDIT_SELECT, NULL, 0, 9);
+    CHECK(field_is(&s, 0, 0, 9, 0) && s.selected[1] == 0x436);
+    megler_text_edit(field, MEGLER_EDIT_COMMIT, "", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"\" cursor=0", at, 30);
+    /* A word as it is typed, and what it is corrected to. */
+    megler_text_edit(field, MEGLER_EDIT_COMPOSE, "he", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"he\" cursor=2", at, 30);
+    megler_text_edit(field, MEGLER_EDIT_COMPOSE, "hel", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"hel\" cursor=3", at, 30);
+    CHECK(field_is(&s, 3, 3, 0, 0) && s.before[2] == 'l');
+    megler_text_edit(field, MEGLER_EDIT_COMMIT, "Hello ", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"Hello \" cursor=6", at, 30);
+    /* An emoji is one character, and one goes. */
+    megler_text_edit(field, MEGLER_EDIT_COMPOSE, "\xF0\x9F\x98\x80z", 1, 0);
+    megler_text_edit(field, MEGLER_EDIT_FINISH, NULL, 0, 0);
+    expect_line("I/DemoTest: typing: name=\"Hello \xF0\x9F\x98\x80z\" cursor=9", at, 30);
+    CHECK(field_is(&s, 8, 8, 0, 0) && s.before[6] == 0x1F600);
+    megler_text_edit(field, MEGLER_EDIT_SELECT, NULL, 7, 7);
+    CHECK(field_is(&s, 7, 7, 0, 1) && s.after[0] == 'z');
+    megler_text_edit(field, MEGLER_EDIT_DELETE, NULL, 1, 1);
+    expect_line("I/DemoTest: typing: name=\"Hello \" cursor=6", at, 30);
+    megler_text_edit(field, MEGLER_EDIT_DELETE, NULL, 0, 5);
+    CHECK(field_is(&s, 6, 6, 0, 0));
+    /* A word gone back to. */
+    megler_text_edit(field, MEGLER_EDIT_REGION, NULL, 0, 5);
+    megler_text_edit(field, MEGLER_EDIT_COMMIT, "Howdy", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"Howdy \" cursor=5", at, 30);
+    CHECK(field_is(&s, 5, 5, 0, 1));
+    /* What is composed goes on while the keyboard types as ever. */
+    megler_text_commit("!");
+    expect_line("I/DemoTest: typing: name=\"Howdy! \" cursor=6", at, 30);
+    CHECK(field_is(&s, 6, 6, 0, 1));
+    mg_sleep_ns(200000000ull);
+    CHECK(g_moved == 0);
+    /* The cursor moved by a key is not the method's doing. */
+    moved = g_moved;
+    megler_text_key(MEGLER_TEXT_LEFT);
+    {
+        int i;
+        for (i = 0; i < 1500 && g_moved == moved && running(); i++) mg_sleep_ns(10000000ull);
+    }
+    CHECK(g_moved == moved + 1 && field_is(&s, 5, 5, 0, 2));
+    /* A word not finished as the user touches another place stays as it was typed, and what comes next goes in there. */
+    megler_text_edit(field, MEGLER_EDIT_SELECT, NULL, 7, 7);
+    megler_text_edit(field, MEGLER_EDIT_COMPOSE, "yo", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"Howdy! yo\" cursor=9", at, 30);
+    settle();
+    shown = K.shown;
+    tap(name[0] + 3, name[1] + name[3] / 2);
+    CHECK(shown_times(shown + 1));
+    settle();
+    CHECK(megler_text_state_read(&s, 20000) && s.field && s.field != field && s.position == 0 && s.after_n == 9);
+    megler_text_edit(s.field, MEGLER_EDIT_COMMIT, "-", 1, 0);
+    expect_line("I/DemoTest: typing: name=\"-Howdy! yo\" cursor=1", at, 30);
+    settle();
+    /* Another field: what was meant for the one before does not come there. This one's app sets its text back after each letter, and what is composed is composed on. */
+    shown = K.shown;
+    tap(echo[0] + 60, echo[1] + echo[3] / 2);
+    CHECK(shown_times(shown + 1));
+    settle();
+    megler_text_edit(field, MEGLER_EDIT_COMMIT, "zzz", 1, 0);
+    CHECK(megler_text_state_read(&s, 20000) && s.field && s.field != field && s.before_n + s.after_n == 3);
+    megler_text_edit(s.field, MEGLER_EDIT_SELECT, NULL, 3, 3);
+    megler_text_edit(s.field, MEGLER_EDIT_COMPOSE, "d", 1, 0);
+    expect_line("I/DemoTest: typing: echo set back \"abcd\" cursor=4", at, 30);
+    settle();
+    megler_text_edit(s.field, MEGLER_EDIT_COMPOSE, "de", 1, 0);
+    expect_line("I/DemoTest: typing: echo set back \"abcde\" cursor=5", at, 30);
+    settle();
+    megler_text_edit(s.field, MEGLER_EDIT_COMMIT, "DEF", 1, 0);
+    expect_line("I/DemoTest: typing: echo set back \"abcDEF\" cursor=6", at, 30);
+    settle();
+    megler_text_watch(NULL, NULL);
+    /* The first field as it was. */
+    shown = K.shown;
+    tap(name[0] + 60, name[1] + name[3] / 2);
+    CHECK(shown_times(shown + 1));
+    settle();
+    ctrl_key(29);
+    megler_text_commit("#\xD0\xB6HeXll!?");
+    expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!?\" cursor=9", at, 30);
+    (void)secret;
+}
+
 /*
  * The row "typing" of the demos list opens a screen with four text fields and a box of one digit (core/tests/app/demos,
  * Typing). The test is the keyboard: a touch of a field must ask for it, with the field's kind; what it then sends must
@@ -4441,6 +4563,7 @@ static void type_into_fields(const int row[4], int *at)
     settle();
     megler_text_commit("#");
     expect_line("I/DemoTest: typing: name=\"#\xD0\xB6HeXll!?\" cursor=1", at, 30);
+    method_in_fields(name, echo, secret, at);
     /*
      * The clipboard with a keyboard's Ctrl held (issue #109): Ctrl+A and Ctrl+C give the field's text to the host's clipboard,
      * as UTF-16; Ctrl+V pastes another app's text from there over the selection, an emoji's surrogate pair whole, and types
@@ -6994,7 +7117,7 @@ static int run_data(void)
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
                                          "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "typed-object", "parcel-descriptors", "asset-streams", "provider-streams", "cursor-window-parcel", "bitmap-heap-buffer", "notification-parcel", "pfd-pipe",
                                          /* (receiver-made-late: a manifest's receiver made as its broadcast is given to it, on the main thread: Facebook Lite's second start.) */
-                                         "theme-selfref", "dialog-panel", "queue-next", "proc-apart", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "receiver-made-late", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "preferences-types", "system-update-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "microphone-muted", "microphone-numbered", "recording-refused", "biometric", "lock-screens", "process-ends-as-it-starts", "process-ends-in-its-service", "process-for-a-busy-app", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "added-apks", "choice-of-languages", "choice-by-number", "choice-of-several", "choice-by-density", "choice-when-turned", "resources-of-others", "languages-named", "colour-of-lightness", "attribute-by-number", "cut-table-language", "value-cookies", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-families", "locale-kept", "font-of-apk", "typeface-path", "device-provisioned", "global-switches", "settings-by-address", "time-zones", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "insets-decor", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "accounts-seen", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "runtime-library-file", "shared-memory", "bundle-stream", "never-null", "own-renderer", "view-told", "view-told-plain", "view-told-bubble", "transition-groups", "fit-system-windows", "own-strength", "animated-pictures", "shaders-and-points", "photo-turned", "picture-by-descriptor", "provider-by-bundle", "asks-phone", "intents-and-filters", "constants-given", "own-fonts-family", "own-fonts-axes", "own-fonts-views", "own-fonts-mapped", "fonts-of-a-provider", "movie", "pdf-pages", "pdfium", "sound-effects", "apk-optimization",
+                                         "theme-selfref", "dialog-panel", "queue-next", "proc-apart", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "receiver-made-late", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "job-conditions", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "preferences-types", "system-update-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "microphone-muted", "microphone-numbered", "recording-refused", "biometric", "lock-screens", "process-ends-as-it-starts", "process-ends-in-its-service", "process-for-a-busy-app", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "boot-loader-framework", "asked-answers", "shortcuts", "back-callbacks", "asset-manager-manifest", "added-apks", "choice-of-languages", "choice-by-number", "choice-of-several", "choice-by-density", "choice-when-turned", "resources-of-others", "languages-named", "colour-of-lightness", "attribute-by-number", "cut-table-language", "value-cookies", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "java-atomics", "java-io", "java-time", "java-streams", "java-others", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-families", "locale-kept", "font-of-apk", "typeface-path", "device-provisioned", "global-switches", "settings-by-address", "time-zones", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "insets-decor", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "accounts-seen", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "resources-table", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "apk-signers", "archive-components", "own-words", "archive-label-icon", "web-addresses", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "component-state-google", "downloads-removed", "media-own-file", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "runtime-library-file", "shared-memory", "bundle-stream", "never-null", "own-renderer", "view-told", "view-told-plain", "view-told-bubble", "transition-groups", "fit-system-windows", "own-strength", "animated-pictures", "shaders-and-points", "photo-turned", "picture-by-descriptor", "provider-by-bundle", "asks-phone", "intents-and-filters", "constants-given", "own-fonts-family", "own-fonts-axes", "own-fonts-views", "own-fonts-mapped", "fonts-of-a-provider", "movie", "pdf-pages", "pdfium", "sound-effects", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -7424,7 +7547,7 @@ static int run_data(void)
                                          /* And members of Android's classes that real apps name: PdfDocument, a cutout's
                                             bounds, Android 13's BoringLayout, Android 12's focal gradient ... */
                                          "named-members", "picture-regions", "shapes", "colour-filters", "tints", "text-measures", "animations", "vectors", "states",
-                                         "list-positions", "outlines", "render-effects", "shadows", "resource-addresses", "nine-patches", "quarter-turns", "bitmap-copies",
+                                         "list-positions", "outlines", "render-effects", "meshes", "shadows", "resource-addresses", "nine-patches", "quarter-turns", "bitmap-copies",
                                          "drawable-paints", "text-moves", "focus-rules", "text-lines", "text-directions", "text-scrolls", "text-fields", "ripple-drawn", "animation-matrix", "scrolled-first", "scroll-bars", "fading-edges", "running-line", "late-frames", "text-told", "words-taken", "backspace-whole", "paint-has-glyph", "texts", "text-long-line", "text-drawn", "links-made", "drawable-same", "menus-inflated", "layout-turns", "layers-nested", "seek-bar", "picture-bars", "progress-moves", "switch-slides", "page-kept", "pictures-told", "values-equal", "films-read", "film-muxed", "sounds-read", "sounds-decoded", "opus-decoded", "opus-found", "opus-played", "photos-told", "scripts-run",
                                          /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
                                             react-native-splash-screen). */
@@ -8527,7 +8650,8 @@ static int run_jit(void)
             const int at = find_line("hot: the main thread (ART), ", i);
             unsigned n = 0, s = 0;
             CHECK(at > i && at < i + 40 && sscanf(strstr(g_lines[at], "hot: the main thread (ART), "), "hot: the main thread (ART), %u samples in %u s:", &n, &s) == 2);
-            CHECK(n > 0 && find_line("cpu: startup: the first frame ", 0) < at);
+            /* (The two are said by threads of their own, in either order.) */
+            CHECK(n > 0 && find_line("cpu: startup: the first frame ", 0) >= 0);
             say("  the start: %u samples in %u s", n, s);
         }
         for (i = 0; i < g_nlines; i++) {
@@ -9059,7 +9183,7 @@ static bool camera_shown(const int r[4], const int want[4], int seconds)
 static int run_camera(void)
 {
     static const char *const steps[] = { "permission", "features", "info", "open", "busy", "parameters", "orientation", "buffers" };
-    static const char *const after[] = { "preview", "autofocus", "torch", "callback", "one-shot", "stop", "picture", "release", "camera2", "flashlight" };
+    static const char *const after[] = { "preview", "autofocus", "torch", "callback", "one-shot", "stop", "picture", "own-drawing", "release", "camera2", "flashlight" };
     /* Top left, top right, bottom left, bottom right: the back camera's quarters turned 90 degrees; the front's mirrored, then turned 90. */
     static const int back[4] = { CQ_B, CQ_R, CQ_W, CQ_G }, front[4] = { CQ_W, CQ_G, CQ_B, CQ_R };
     mg_camera_standin_counts k;
@@ -9681,6 +9805,8 @@ static int run_procs(void)
     /* FarService, bound on the main thread in whichever process it is, has its own loader as the thread's context class
        loader, and so has a thread it starts (Bilibili concept's ":ijkservice" loaded the app's scope's class by it, #102). */
     CHECK(wait_line("I/ProcsTest: far-service context loader: own, its thread's own", 0, 120) >= 0);
+    CHECK(wait_line("I/ProcsTest: a library nobody has, in megler.test.procs: null", 0, 120) >= 0);
+    CHECK(wait_line("I/ProcsTest: a library nobody has, in megler.test.procs:far: null", 0, 120) >= 0);
     /*
      * Under ART, the loader of the app's other process (megler.ServiceClassLoader, as Google Play services' is where an app
      * hosts them) is one ART walks itself, a PathClassLoader's way (tools/android9-art/patch-art.py, "svcloader"): a class of

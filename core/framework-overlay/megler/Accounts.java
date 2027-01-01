@@ -70,42 +70,74 @@ public final class Accounts {
         final long looked = sLooked;
         if (!now && sTime != -1 && looked != 0 && android.os.SystemClock.uptimeMillis() - looked < LOOK_AGAIN_MS) return false;
         File f = file();
-        long time = f.lastModified(), length = f.length();
-        sLooked = android.os.SystemClock.uptimeMillis();
-        if (time == sTime && length == sLength) return false;
-        sTime = time;
-        sLength = length;
-        ArrayList<Entry> read = new ArrayList<>();
-        if (f.isFile()) {
-            try (FileInputStream in = new FileInputStream(f)) {
-                byte[] b = new byte[(int) Math.max(0, length)];
-                int n = 0, got;
-                while (n < b.length && (got = in.read(b, n, b.length - n)) > 0) n += got;
-                JSONArray list = new JSONObject(new String(b, 0, n, "UTF-8")).optJSONArray("accounts");
-                for (int i = 0; list != null && i < list.length(); i++) {
-                    JSONObject o = list.getJSONObject(i);
-                    Entry e = new Entry();
-                    e.name = o.getString("name");
-                    e.type = o.getString("type");
-                    e.password = o.has("password") ? o.getString("password") : null;
-                    e.previousName = o.has("previousName") ? o.getString("previousName") : null;
-                    map(o.optJSONObject("data"), e.data);
-                    map(o.optJSONObject("tokens"), e.tokens);
-                    final JSONObject seen = o.optJSONObject("visibility");
-                    if (seen != null) for (Iterator<String> k = seen.keys(); k.hasNext(); ) { String of = k.next(); e.visibility.put(of, seen.getInt(of)); }
-                    e.signedIn = o.optLong("signedIn", -1);
-                    read.add(e);
-                }
-            } catch (Exception ex) {
-                android.util.Log.w("Megler", "accounts: " + f + " cannot be read: " + ex);
+        final File mark = new File(f.getParentFile(), GOOGLE_SIGNED_OUT);
+        boolean marked = mark.exists();
+        boolean lockedHere = false;
+        if (marked && !sLocked) { acquireLock(); lockedHere = sLocked; }
+        try {
+            marked = mark.exists();
+            long time = f.lastModified(), length = f.length();
+            if (!marked && time == sTime && length == sLength) {
+                sLooked = android.os.SystemClock.uptimeMillis();
                 return false;
             }
+            ArrayList<Entry> read = new ArrayList<>();
+            if (f.isFile()) {
+                try (FileInputStream in = new FileInputStream(f)) {
+                    byte[] b = new byte[(int) Math.max(0, length)];
+                    int n = 0, got;
+                    while (n < b.length && (got = in.read(b, n, b.length - n)) > 0) n += got;
+                    JSONArray list = new JSONObject(new String(b, 0, n, "UTF-8")).optJSONArray("accounts");
+                    for (int i = 0; list != null && i < list.length(); i++) {
+                        JSONObject o = list.getJSONObject(i);
+                        Entry e = new Entry();
+                        e.name = o.getString("name");
+                        e.type = o.getString("type");
+                        e.password = o.has("password") ? o.getString("password") : null;
+                        e.previousName = o.has("previousName") ? o.getString("previousName") : null;
+                        map(o.optJSONObject("data"), e.data);
+                        map(o.optJSONObject("tokens"), e.tokens);
+                        final JSONObject seen = o.optJSONObject("visibility");
+                        if (seen != null) for (Iterator<String> k = seen.keys(); k.hasNext(); ) { String of = k.next(); e.visibility.put(of, seen.getInt(of)); }
+                        e.signedIn = o.optLong("signedIn", -1);
+                        read.add(e);
+                    }
+                } catch (Exception ex) {
+                    android.util.Log.w("Megler", "accounts: " + f + " cannot be read: " + ex);
+                    return false;
+                }
+            }
+            if (marked && sLocked) {
+                int n = 0;
+                for (Iterator<Entry> i = read.iterator(); i.hasNext(); ) {
+                    if (!"com.google".equals(i.next().type)) continue;
+                    i.remove();
+                    n++;
+                }
+                if (n > 0) {
+                    ArrayList<Entry> old = new ArrayList<>(sEntries);
+                    sEntries.clear();
+                    sEntries.addAll(read);
+                    if (!write()) {
+                        sEntries.clear();
+                        sEntries.addAll(old);
+                        sTime = -1;
+                        return false;
+                    }
+                }
+                mark.delete();
+                android.util.Log.i("Megler", "accounts: Google Play services' data was cleared: " + n + " Google account(s) signed out with it");
+            }
+            sEntries.clear();
+            sEntries.addAll(read);
+            sTime = f.lastModified();
+            sLength = f.length();
+            sLooked = android.os.SystemClock.uptimeMillis();
+            if (sTold == null) { sTold = current(); sToldPasswords = passwords(); }
+            return true;
+        } finally {
+            if (lockedHere) releaseLock();
         }
-        sEntries.clear();
-        sEntries.addAll(read);
-        signOutIfDataCleared(f);
-        if (sTold == null) { sTold = current(); sToldPasswords = passwords(); }
-        return true;
     }
     /*
      * Google's own Play services keep each Google account's sign-in (its long-lived token) in their private files, and the
@@ -121,19 +153,7 @@ public final class Accounts {
      * itself, its password, and its accounts are in a file of their own: the core leaves no mark for it.)
      */
     private static final String GOOGLE_SIGNED_OUT = "google-signed-out";
-    private static void signOutIfDataCleared(File f) {
-        File mark = new File(f.getParentFile(), GOOGLE_SIGNED_OUT);
-        if (!mark.exists()) return;
-        int n = 0;
-        for (Iterator<Entry> i = sEntries.iterator(); i.hasNext(); ) {
-            if (!"com.google".equals(i.next().type)) continue;
-            i.remove();
-            n++;
-        }
-        if (n > 0 && !write()) return;
-        mark.delete();
-        android.util.Log.i("Megler", "accounts: Google Play services' data was cleared: " + n + " Google account(s) signed out with it");
-    }
+
     private static void map(JSONObject o, Map<String, String> into) throws org.json.JSONException {
         if (o == null) return;
         for (Iterator<String> k = o.keys(); k.hasNext(); ) {
@@ -142,14 +162,16 @@ public final class Accounts {
         }
     }
     /** Writes the accounts out, and says they changed. */
-    private static void save() {
-        write();
-        changed();
+    private static boolean save() {
+        boolean ok = write();
+        if (ok) changed();
+        return ok;
     }
     /** Writes the accounts out: false when their file could not be written. */
     private static boolean write() {
-        File f = file(), next = new File(f.getPath() + ".new");
+        File f = file(), next = new File(f.getParentFile(), "accounts." + android.os.Process.myPid() + ".new");
         f.getParentFile().mkdirs();
+        if (sLocked) sweep(f.getParentFile());
         try {
             JSONArray list = new JSONArray();
             for (Entry e : sEntries) {
@@ -178,6 +200,11 @@ public final class Accounts {
             return false;
         }
     }
+    /* What processes that ended as they wrote have left: passwords and tokens are in it, and nobody would take it away. */
+    private static void sweep(File dir) {
+        final File[] left = dir.listFiles((d, name) -> name.startsWith("accounts.") && name.endsWith(".new"));
+        if (left != null) for (File x : left) if (Math.abs(System.currentTimeMillis() - x.lastModified()) > 60000) x.delete();
+    }
     private static Entry find(Account a) {
         refresh();
         for (Entry e : sEntries) if (e.is(a)) return e;
@@ -195,13 +222,24 @@ public final class Accounts {
      * sign in again (the BlackBerry Leap, 0.1.0.29). A lock left by a process that ended while it held it goes after 10 s.
      */
     private static boolean sLocked;
-    private static void begin() {
+    private static String lockToken;
+    private static void acquireLock() {
+        if (sLocked) return;
         File l = new File(file().getParentFile(), "accounts.lock");
         l.getParentFile().mkdirs();
-        long until = android.os.SystemClock.uptimeMillis() + 5000;
-        sLocked = false;
+        final String token = android.os.Process.myPid() + ":" + System.currentTimeMillis() + ":" + System.nanoTime();
+        long until = android.os.SystemClock.uptimeMillis() + 12000;
+        lockToken = null;
         for (;;) {
-            try { if (l.createNewFile()) { sLocked = true; break; } } catch (java.io.IOException e) { break; }
+            try {
+                if (l.createNewFile()) {
+                    sLocked = true;
+                    lockToken = token;
+                    try (FileOutputStream out = new FileOutputStream(l)) { out.write(token.getBytes("UTF-8")); }
+                    catch (java.io.IOException e) { /* the lock is still held by us; release checks the token when it can */ }
+                    return;
+                }
+            } catch (java.io.IOException e) { return; }
             long age = System.currentTimeMillis() - l.lastModified();
             if (age > 10000 || age < -10000) {
                 android.util.Log.w("Megler", "accounts: a lock left by a process that ended is taken away (" + age / 1000 + " s old)");
@@ -209,17 +247,32 @@ public final class Accounts {
                 continue;
             }
             if (android.os.SystemClock.uptimeMillis() > until) {
-                android.util.Log.w("Megler", "accounts: the accounts' lock was not had in 5 s; changed without it");
-                break;
+                android.util.Log.w("Megler", "accounts: the accounts' lock was not had in 12 s; changed without it");
+                return;
             }
-            try { Thread.sleep(15); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            try { Thread.sleep(15); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return; }
         }
+    }
+    private static void releaseLock() {
+        if (!sLocked) return;
+        final String token = lockToken;
+        lockToken = null;
+        sLocked = false;
+        if (token == null) return;
+        File l = new File(file().getParentFile(), "accounts.lock");
+        try (FileInputStream in = new FileInputStream(l)) {
+            byte[] b = new byte[64];
+            int n = in.read(b);
+            if (n > 0 && token.equals(new String(b, 0, n, "UTF-8"))) l.delete();
+        } catch (java.io.IOException e) { /* already gone, or another's */ }
+    }
+    private static void begin() {
+        acquireLock();
         sTime = -1;
         refresh();
     }
     private static void end() {
-        if (sLocked) new File(file().getParentFile(), "accounts.lock").delete();
-        sLocked = false;
+        releaseLock();
     }
 
     // ---- the accounts
@@ -240,8 +293,11 @@ public final class Accounts {
         try {
             final Entry e = find(a);
             if (e == null) return false;
-            e.visibility.put(pkg, visibility);
-            save();
+            Integer old = e.visibility.put(pkg, visibility);
+            if (!save()) {
+                if (old == null) e.visibility.remove(pkg); else e.visibility.put(pkg, old);
+                return false;
+            }
         } finally { end(); }
         return true;
     }
@@ -252,8 +308,9 @@ public final class Accounts {
         try {
             final Entry e = find(a);
             if (e == null) return false;
+            long old = e.signedIn;
             e.signedIn = System.currentTimeMillis();
-            save();
+            if (!save()) { e.signedIn = old; return false; }
         } finally { end(); }
         return true;
     }
@@ -271,7 +328,7 @@ public final class Accounts {
             if (userData != null) for (String k : userData.keySet()) e.data.put(k, userData.getString(k));
             if (visibility != null) e.visibility.putAll(visibility);
             sEntries.add(e);
-            save();
+            if (!save()) { sEntries.remove(e); return false; }
         } finally { end(); }
         android.util.Log.i("Megler", "accounts: added " + a.type + " account" + (password == null ? " (no password)" : ""));
         return true;
@@ -281,8 +338,9 @@ public final class Accounts {
         try {
             Entry e = find(a);
             if (e == null) return false;
-            sEntries.remove(e);
-            save();
+            int at = sEntries.indexOf(e);
+            sEntries.remove(at);
+            if (!save()) { sEntries.add(at, e); return false; }
         } finally { end(); }
         android.util.Log.i("Megler", "accounts: removed " + a.type + " account", new Throwable("removed by"));
         return true;
@@ -292,10 +350,16 @@ public final class Accounts {
         try {
             Entry e = find(a);
             if (e == null || newName == null || find(new Account(newName, a.type)) != null) return null;
+            String oldName = e.name, oldPrev = e.previousName;
+            LinkedHashMap<String, String> oldTokens = new LinkedHashMap<>(e.tokens);
             e.previousName = e.name;
             e.name = newName;
             e.tokens.clear();
-            save();
+            if (!save()) {
+                e.name = oldName; e.previousName = oldPrev;
+                e.tokens.clear(); e.tokens.putAll(oldTokens);
+                return null;
+            }
         } finally { end(); }
         return new Account(newName, a.type);
     }
@@ -309,9 +373,11 @@ public final class Accounts {
             /* (A password taken away is said with who took it: what made Play Store ask to sign in again, if it is not a lost write.) */
             if (password == null && e.password != null)
                 android.util.Log.w("Megler", "accounts: the password of a " + a.type + " account is cleared", new Throwable("cleared by"));
+            String oldPassword = e.password;
+            LinkedHashMap<String, String> oldTokens = new LinkedHashMap<>(e.tokens);
             e.password = password;
             e.tokens.clear();
-            save();
+            if (!save()) { e.password = oldPassword; e.tokens.clear(); e.tokens.putAll(oldTokens); }
         } finally { end(); }
     }
     public static synchronized String userData(Account a, String key) { Entry e = find(a); return e == null ? null : e.data.get(key); }
@@ -321,8 +387,8 @@ public final class Accounts {
         try {
             Entry e = find(a);
             if (e == null) return;
-            if (value == null) e.data.remove(key); else e.data.put(key, value);
-            save();
+            String old = value == null ? e.data.remove(key) : e.data.put(key, value);
+            if (!save()) { if (old == null) e.data.remove(key); else e.data.put(key, old); }
         } finally { end(); }
     }
     public static synchronized String token(Account a, String type) { Entry e = find(a); return e == null ? null : e.tokens.get(type); }
@@ -332,8 +398,8 @@ public final class Accounts {
         try {
             Entry e = find(a);
             if (e == null) return;
-            if (token == null) e.tokens.remove(type); else e.tokens.put(type, token);
-            save();
+            String old = token == null ? e.tokens.remove(type) : e.tokens.put(type, token);
+            if (!save()) { if (old == null) e.tokens.remove(type); else e.tokens.put(type, old); }
         } finally { end(); }
     }
     /** Forgets a token wherever accounts of the type keep it. */

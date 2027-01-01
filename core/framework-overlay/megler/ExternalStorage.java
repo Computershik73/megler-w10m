@@ -71,10 +71,14 @@ public final class ExternalStorage extends DocumentsProvider {
     public static String relativeOf(String id) {
         if (id == null || !id.startsWith(ROOT + ":")) return null;
         String rel = id.substring(ROOT.length() + 1);
-        while (rel.startsWith("/")) rel = rel.substring(1);
-        while (rel.endsWith("/")) rel = rel.substring(0, rel.length() - 1);
-        for (String part : rel.split("/")) if (part.equals("..")) return null;
-        return rel;
+        StringBuilder clean = new StringBuilder();
+        for (String part : rel.split("/")) {
+            if (part.isEmpty() || part.equals(".")) continue;
+            if (part.equals("..")) return null;
+            if (clean.length() > 0) clean.append('/');
+            clean.append(part);
+        }
+        return clean.toString();
     }
 
     private static File fileOf(String id) throws FileNotFoundException {
@@ -230,12 +234,19 @@ public final class ExternalStorage extends DocumentsProvider {
     }
 
     @Override public String renameDocument(String documentId, String displayName) throws FileNotFoundException {
+        String rel = relativeOf(documentId);
+        if (rel == null || rel.isEmpty()) throw new IllegalArgumentException("Cannot rename the storage root");
         File f = fileOf(documentId);
         if (!f.exists()) throw new FileNotFoundException("Missing file for " + documentId);
-        File to = unique(f.getParentFile(), f.isDirectory() ? Document.MIME_TYPE_DIR : mimeOf(f), displayName);
+        String name = displayName == null ? "" : displayName.replace('/', '_');
+        if (name.isEmpty() || name.equals(".") || name.equals("..")) throw new FileNotFoundException("Invalid display name: " + displayName);
+        if (name.equals(f.getName())) return null;
+        // (A name that is taken has " (1)" after it, as Android's. The same in other letters' case is the file itself on a storage that tells none apart, but for a file listed by that very name.)
+        String[] there = name.equalsIgnoreCase(f.getName()) ? f.getParentFile().list() : null;
+        File to = there != null && !java.util.Arrays.asList(there).contains(name) ? new File(f.getParentFile(), name)
+                : unique(f.getParentFile(), f.isDirectory() ? Document.MIME_TYPE_DIR : "application/octet-stream", name);
         if (!f.renameTo(to)) throw new IllegalStateException("Failed to rename to " + to.getName());
-        String id = idOf(to);
-        return id.equals(documentId) ? null : id;
+        return idOf(to);
     }
 
     @Override public void deleteDocument(String documentId) throws FileNotFoundException {
@@ -255,9 +266,22 @@ public final class ExternalStorage extends DocumentsProvider {
     }
 
     @Override public String moveDocument(String sourceDocumentId, String sourceParentDocumentId, String targetParentDocumentId) throws FileNotFoundException {
+        String rel = relativeOf(sourceDocumentId);
+        if (rel == null || rel.isEmpty()) throw new IllegalArgumentException("Cannot move the storage root");
         File from = fileOf(sourceDocumentId), into = fileOf(targetParentDocumentId);
         if (!from.exists()) throw new FileNotFoundException("Missing file for " + sourceDocumentId);
+        if (!into.isDirectory()) throw new FileNotFoundException("Target parent is not a directory: " + targetParentDocumentId);
         File to = new File(into, from.getName());
+        if (to.equals(from)) return sourceDocumentId;
+        if (from.isDirectory()) {
+            try {
+                String source = from.getCanonicalPath(), target = to.getCanonicalPath();
+                if (target.equals(source) || target.startsWith(source + File.separator))
+                    throw new IllegalArgumentException("Cannot move a folder into itself: " + sourceDocumentId);
+            } catch (IOException e) {
+                throw new IllegalStateException("Failed to move " + sourceDocumentId + ": " + e);
+            }
+        }
         if (to.exists() || !from.renameTo(to)) throw new IllegalStateException("Failed to move to " + targetParentDocumentId);
         return idOf(to);
     }
@@ -265,10 +289,21 @@ public final class ExternalStorage extends DocumentsProvider {
     @Override public String copyDocument(String sourceDocumentId, String targetParentDocumentId) throws FileNotFoundException {
         File from = fileOf(sourceDocumentId), into = fileOf(targetParentDocumentId);
         if (!from.exists()) throw new FileNotFoundException("Missing file for " + sourceDocumentId);
+        if (!into.isDirectory()) throw new FileNotFoundException("Target parent is not a directory: " + targetParentDocumentId);
         File to = unique(into, from.isDirectory() ? Document.MIME_TYPE_DIR : mimeOf(from), from.getName());
+        if (from.isDirectory()) {
+            try {
+                String source = from.getCanonicalPath(), target = to.getCanonicalPath();
+                if (target.equals(source) || target.startsWith(source + File.separator))
+                    throw new IllegalArgumentException("Cannot copy a folder into itself: " + sourceDocumentId);
+            } catch (IOException e) {
+                throw new IllegalStateException("Failed to copy " + sourceDocumentId + ": " + e);
+            }
+        }
         try {
             copyTree(from, to);
         } catch (IOException e) {
+            deleteTree(to);
             throw new IllegalStateException("Failed to copy " + sourceDocumentId + ": " + e);
         }
         return idOf(to);

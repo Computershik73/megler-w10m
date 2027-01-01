@@ -79,10 +79,18 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
     public <T> ParcelFileDescriptor openPipeHelper(final Uri u, final String mime, final Bundle o, final T args, final PipeDataWriter<T> w) throws java.io.FileNotFoundException {
         final ParcelFileDescriptor[] pipe;
         try { pipe = ParcelFileDescriptor.createPipe(); } catch (java.io.IOException e) { throw new java.io.FileNotFoundException("failure making pipe"); }
-        android.os.AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> {
-            w.writeDataToPipe(pipe[1], u, mime, o, args);
-            try { pipe[1].close(); } catch (java.io.IOException e) { android.util.Log.w("ContentProvider", "Failure closing pipe", e); }
-        });
+        try {
+            android.os.AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> {
+                try { w.writeDataToPipe(pipe[1], u, mime, o, args); }
+                finally {
+                    try { pipe[1].close(); } catch (java.io.IOException e) { android.util.Log.w("ContentProvider", "Failure closing pipe", e); }
+                }
+            });
+        } catch (RuntimeException e) {
+            try { pipe[1].close(); } catch (java.io.IOException ignored) {}
+            try { pipe[0].close(); } catch (java.io.IOException ignored) {}
+            throw e;
+        }
         return pipe[0];
     }
     public String[] getStreamTypes(Uri u, String filter) { return null; }

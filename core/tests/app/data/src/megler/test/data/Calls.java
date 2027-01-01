@@ -98,6 +98,8 @@ final class Calls {
         if (a.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) is(bad, "without the permission", null, s);
         else {
             final boolean sim = t.getSimState() == TelephonyManager.SIM_STATE_READY;
+            is(bad, "the slot's SIM", t.getSimState(), t.getSimState(0));
+            is(bad, "no second slot", TelephonyManager.SIM_STATE_UNKNOWN, t.getSimState(1));
             is(bad, "in service", sim ? ServiceState.STATE_IN_SERVICE : ServiceState.STATE_OUT_OF_SERVICE, s.getState());
             is(bad, "whose", sim ? t.getNetworkOperatorName() + " " + t.getNetworkOperator() : "null null", s.getOperatorAlphaLong() + " " + s.getOperatorNumeric());
             is(bad, "roaming", t.isNetworkRoaming(), s.getRoaming());

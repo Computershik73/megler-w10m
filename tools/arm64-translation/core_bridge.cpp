@@ -1039,7 +1039,7 @@ void CoreBridge::bindHost(GuestImports& imports) {
                       "mg_thread_wait_of", "mg_thread_interrupt_on", "mg_thread_wakes",
                       "mg_cpu_current", "mg_thread_set_app",
                       // What QNX's strict priorities need: each app thread's level, name and time. And no file is mapped over the caller's own pages.
-                      "mg_thread_set_priority_of_app", "mg_thread_told", "mg_thread_budgets",
+                      "mg_thread_set_priority_of_app", "mg_thread_told", "mg_thread_budgets", "mg_thread_budgets_apply",
                       "mg_thread_base_here", "mg_thread_base_behind", "mg_file_map_own",
                       // Memory given back is closed until it is touched, as on Windows.
                       "mg_mem_touch_fills",

@@ -1,5 +1,6 @@
 #include "mg_egl.h"
 
+#include <ctype.h>
 #include <stdio.h>
 
 #include "../artvm/mg_artvm.h"
@@ -1454,6 +1455,8 @@ static volatile bool g_blob_started;
 static mg_lock g_blob_start_lock = MG_LOCK_INIT;
 static EGLDisplay display(void);
 
+static bool programs_ahead(void);          /* the same for the phone's own OpenGL ES: "the driver's programs kept on disk", below */
+
 static void blob_cache_offer(EGLDisplay d)
 {
     fn_set_blob_funcs set;
@@ -2843,6 +2846,7 @@ static EGLContext g_eglCreateContext(EGLDisplay d, EGLConfig config, EGLContext 
         return NULL;
     }
     if (!g_blob_started) blob_cache_offer(d);
+    programs_ahead();
     /* (After the program cache is offered: the try's program is kept with the app's.) */
     attribs = es1_on_es2(d, attribs, es2, MG_COUNT(es2));
     with = context_config(d, config, attribs, no_config_here(d));
@@ -7011,6 +7015,775 @@ static void *image_target_wrap(const char *name, void *host)
     return host;
 }
 
+/* ------------------------------------------- loops of a fragment shader's written out (the driver of Adreno 2xx)
+ *
+ * BlackBerry 10's OpenGL ES on an Adreno 225 reads the wrong element, now and then and in another place each time, of a
+ * uniform array that a fragment shader indexes by its loop's counter. Skia blurs that way (offsetsAndKernel[i]), and the
+ * shadows of a page's round boxes, rasterized by the graphics processor, had broken pixels at their corners. With each turn
+ * of the loop written out and the counter's number in its place they are the processor's own. OpenGL ES 2 has such loops
+ * only as can be written out (the GLSL ES 1.00 specification, appendix A): a counter that starts, ends and steps by constants.
+ */
+static bool glsl_word_char(char c) { return isalnum((unsigned char)c) || c == '_'; }
+
+static const char *glsl_space(const char *p)
+{
+    while (isspace((unsigned char)*p)) p++;
+    return p;
+}
+
+/* Past `word`, a whole word at p (after spaces), or NULL. */
+static const char *glsl_past(const char *p, const char *word)
+{
+    size_t n = strlen(word);
+    p = glsl_space(p);
+    if (strncmp(p, word, n) || (glsl_word_char(word[n - 1]) && glsl_word_char(p[n]))) return NULL;
+    return p + n;
+}
+
+/* `word` as a whole word in [p, end), not a member's name; NULL when there is none. */
+static const char *glsl_find(const char *p, const char *end, const char *word)
+{
+    size_t n = strlen(word);
+    const char *start = p;
+    for (; p + n <= end; p++)
+        if (!strncmp(p, word, n) && !glsl_word_char(p[n]) && (p == start || (!glsl_word_char(p[-1]) && p[-1] != '.'))) return p;
+    return NULL;
+}
+
+/* A whole number, or the name of one: a const int, or a #define, above `at`. */
+static const char *glsl_number(const char *source, const char *at, int *value)
+{
+    char name[64], *e;
+    const char *p = glsl_space(at), *q, *last = NULL;
+    size_t n = 0;
+    if (isdigit((unsigned char)*p)) {
+        *value = (int)strtol(p, &e, 10);
+        return glsl_word_char(*e) || *e == '.' ? NULL : e;
+    }
+    while (glsl_word_char(p[n]) && n + 1 < sizeof(name)) { name[n] = p[n]; n++; }
+    name[n] = 0;
+    if (!n) return NULL;
+    for (q = source; (q = glsl_find(q, at, name)) != NULL; q += n) {
+        const char *b = q, *v = glsl_past(q + n, "=");
+        while (b > source && isspace((unsigned char)b[-1])) b--;
+        if (v && b - source >= 3 && !strncmp(b - 3, "int", 3)) {
+            while (b > source && b[-1] != ';' && b[-1] != '{' && b[-1] != '}' && b[-1] != '\n') b--;
+            if (!glsl_find(b, q, "const")) return NULL;                 /* a variable: what it is by then is not known here */
+        } else if (b - source >= 7 && !strncmp(b - 7, "#define", 7)) {
+            v = q + n;
+        } else {
+            if (v) return NULL;
+            continue;
+        }
+        v = glsl_space(v);
+        if (!isdigit((unsigned char)*v)) return NULL;
+        *value = (int)strtol(v, &e, 10);
+        if (glsl_word_char(*e) || *e == '.') return NULL;
+        last = p + n;
+    }
+    return last;
+}
+
+typedef struct glsl_loop {
+    char name[64];
+    int from, to;                       /* the counter's first number, and the one it ends before */
+    const char *body, *after;           /* its { , and past its } */
+} glsl_loop;
+
+static bool glsl_loop_at(const char *source, const char *p, glsl_loop *l)
+{
+    static const char *const k_no[] = { "break", "continue" };
+    const char *q, *e;
+    bool with_last = false, indexed = false;
+    int depth = 0, square = 0;
+    size_t n = 0, i;
+    if (!(p = glsl_past(p, "for")) || !(p = glsl_past(p, "("))) return false;
+    for (i = 0; i < 3; i++) {
+        static const char *const k_precision[] = { "highp", "mediump", "lowp" };
+        if ((q = glsl_past(p, k_precision[i])) != NULL) p = q;
+    }
+    if (!(p = glsl_past(p, "int"))) return false;
+    p = glsl_space(p);
+    while (glsl_word_char(p[n]) && n + 1 < sizeof(l->name)) { l->name[n] = p[n]; n++; }
+    l->name[n] = 0;
+    if (!n || !(p = glsl_past(p + n, "=")) || !(p = glsl_number(source, p, &l->from)) || !(p = glsl_past(p, ";"))) return false;
+    q = glsl_past(p, "(");
+    if (q) p = q;
+    if (!(p = glsl_past(p, l->name)) || !(p = glsl_past(p, "<"))) return false;
+    if (*p == '=') { with_last = true; p++; }
+    if (!(p = glsl_number(source, p, &l->to))) return false;
+    if (with_last) l->to++;
+    if (q && !(p = glsl_past(p, ")"))) return false;
+    if (!(p = glsl_past(p, ";"))) return false;
+    q = glsl_past(p, "(");
+    if (q) p = q;
+    if ((e = glsl_past(p, "++")) != NULL) p = glsl_past(e, l->name);
+    else if ((e = glsl_past(p, l->name)) != NULL) {
+        p = glsl_past(e, "++");
+        if (!p && (e = glsl_past(e, "+=")) != NULL) p = glsl_past(e, "1");
+    } else return false;
+    if (!p || (q && !(p = glsl_past(p, ")"))) || !(p = glsl_past(p, ")"))) return false;
+    l->body = p = glsl_space(p);
+    if (*p != '{') return false;
+    for (; *p; p++) {
+        if (*p == '#') return false;
+        if (*p == '{') depth++;
+        else if (*p == '}' && !--depth) break;
+        else if (*p == '[') square++;
+        else if (*p == ']') square--;
+        else if (square > 0 && !strncmp(p, l->name, n) && !glsl_word_char(p[n]) && !glsl_word_char(p[-1])) indexed = true;
+    }
+    if (!*p || !indexed) return false;
+    l->after = p + 1;
+    for (i = 0; i < 2; i++)
+        if (glsl_find(l->body, l->after, k_no[i])) return false;
+    /* (Another variable of that name inside: which of them a word is would have to be known.) */
+    for (q = l->body; (q = glsl_find(q, l->after, l->name)) != NULL; q += n) {
+        for (e = q; e > l->body && isspace((unsigned char)e[-1]); e--) {}
+        if (e < q && glsl_word_char(e[-1]) && !(e - l->body >= 6 && !strncmp(e - 6, "return", 6))) return false;
+    }
+    return l->to > l->from && l->to - l->from <= 64;
+}
+
+/* A fragment shader's source with such loops written out: a new string (free), or NULL when it has none. */
+char *mg_egl_loops_written_out(const char *source)
+{
+    enum { MOST = 128 * 1024 };
+    size_t len = strlen(source);
+    char *s, *p, *made;
+    glsl_loop l;
+    bool any = false;
+    if (len > MOST || !strstr(source, "for") || !(s = (char *)malloc(len + 1))) return NULL;
+    memcpy(s, source, len + 1);
+    /* Comments go first (their line ends stay): a word in one is nothing's. */
+    for (p = s; *p; p++) {
+        if (p[0] == '/' && p[1] == '/') while (*p && *p != '\n') *p++ = ' ';
+        else if (p[0] == '/' && p[1] == '*') {
+            while (*p && !(p[0] == '*' && p[1] == '/')) { if (*p != '\n') *p = ' '; p++; }
+            if (*p) p[0] = p[1] = ' ';
+        }
+        if (!*p) break;
+    }
+    for (p = s; (p = (char *)glsl_find(p, s + strlen(s), "for")) != NULL;) {
+        size_t before = (size_t)(p - s), body, out, room, n;
+        int i;
+        if (!glsl_loop_at(s, p, &l)) { p += 3; continue; }
+        body = (size_t)(l.after - l.body);
+        n = strlen(l.name);
+        /* (A number of the counter's has two digits at most past its name's one letter.) */
+        room = before + (size_t)(l.to - l.from) * (body * 2 + 16) + strlen(l.after) + 1;
+        if (l.to > 999 || room > MOST * 4 || !(made = (char *)malloc(room))) break;
+        memcpy(made, s, before);
+        out = before;
+        for (i = l.from; i < l.to; i++) {
+            const char *q = l.body, *w;
+            while ((w = glsl_find(q, l.after, l.name)) != NULL) {
+                memcpy(made + out, q, (size_t)(w - q));
+                out += (size_t)(w - q);
+                out += (size_t)snprintf(made + out, room - out, "%d", i);
+                q = w + n;
+            }
+            memcpy(made + out, q, (size_t)(l.after - q));
+            out += (size_t)(l.after - q);
+        }
+        strcpy(made + out, l.after);
+        free(s);
+        s = made;
+        p = s + before;                 /* (and what is inside, a loop in a loop) */
+        any = true;
+    }
+    if (any) return s;
+    free(s);
+    return NULL;
+}
+
+/* ------------------------------------------------------------- the driver's programs kept on disk
+ *
+ * What ANGLE's cache is to Windows (blob_cache_offer), for the phone's own OpenGL ES, whose EGL keeps nothing: on an Adreno
+ * 225 a program of a browser's takes 33 ms to be compiled and linked and 0.2 ms to be taken from its binary
+ * (GL_OES_get_program_binary; probe/progbin.c), and a page drawn by the graphics processor asks for fifty. Each program
+ * linked is kept in the app's data, gl-programs/programs.bin, by its shaders' sources, its attributes' places and the
+ * driver; written by a thread of its own. A shader is compiled only when a program of it is not there, or the app asks how it went.
+ * The flag no-program-cache: every program compiled at each start.
+ */
+typedef struct made_name {
+    u32 textures, name;                 /* whose names (live_textures) and which; 0: free */
+    bool program;
+    bool known;                         /* h says all there is to it */
+    bool deferred;                      /* a shader the app had compiled and the driver has not yet */
+    u64 h[2];
+} made_name;
+enum { MADE_NAMES = 8192, PROGRAMS_MAX = 8 << 20 };
+static made_name *g_made;
+static u32 g_nmade;
+static mg_lock g_made_lock = MG_LOCK_INIT;
+static int g_programs = -1;             /* whether they are kept */
+static char g_programs_dir[600];
+static u64 g_programs_driver[2];
+static volatile i32 g_programs_found, g_programs_missed, g_programs_kept;
+
+static void (*h_made_source)(u32, i32, const char *const *, const i32 *);
+static void (*h_made_compile)(u32);
+static void (*h_made_link)(u32);
+static u32 (*h_made_create)(void);
+static void (*h_made_attrib)(u32, u32, const char *);
+static void (*h_made_shader_iv)(u32, u32, i32 *);
+static void (*h_made_shader_log)(u32, i32, i32 *, char *);
+static void (*h_made_feedback)(u32, i32, const char *const *, u32);
+static void (*h_made_parameter)(u32, u32, i32);
+typedef struct made_functions {
+    void (*attached)(u32, i32, i32 *, u32 *);
+    void (*program_iv)(u32, u32, i32 *);
+    void (*get)(u32, i32, i32 *, u32 *, void *);
+    void (*put)(u32, u32, const void *, i32);
+    u32 (*error)(void);
+} made_functions;
+static made_functions g_mf;
+
+static void two_hashes(u64 h[2], const void *data, size_t size)
+{
+    const u8 *p = (const u8 *)data;
+    size_t i;
+    for (i = 0; i < size; i++) {
+        h[0] = (h[0] ^ p[i]) * 1099511628211ull;
+        h[1] = (h[1] + p[i] + 1) * 0x9E3779B97F4A7C15ull;
+        h[1] ^= h[1] >> 29;
+    }
+}
+
+static bool programs_ahead(void);
+
+static bool programs_kept(void)
+{
+    if (g_programs < 0) {
+        const char *(*get)(u32) = A(const char *(*)(u32), "glGetString");
+        const char *renderer = get ? get(GL_RENDERER) : NULL, *version = renderer ? get(0x1F02 /* GL_VERSION */) : NULL;
+        i32 formats = 0;
+        void (*geti)(u32, i32 *) = A(void (*)(u32, i32 *), "glGetIntegerv");
+        if (!renderer || !version) return false;            /* (no context current: asked again) */
+        const bool ahead = programs_ahead();
+        mg_lock_acquire(&g_made_lock);
+        if (g_programs < 0) {
+            int on = 0;
+            g_mf.attached = A(void (*)(u32, i32, i32 *, u32 *), "glGetAttachedShaders");
+            g_mf.program_iv = A(void (*)(u32, u32, i32 *), "glGetProgramiv");
+            g_mf.get = A(void (*)(u32, i32, i32 *, u32 *, void *), "glGetProgramBinaryOES");
+            g_mf.put = A(void (*)(u32, u32, const void *, i32), "glProgramBinaryOES");
+            g_mf.error = A(u32 (*)(void), "glGetError");
+            if (geti && g_mf.get && g_mf.put) geti(0x87FE /* GL_NUM_PROGRAM_BINARY_FORMATS_OES */, &formats);
+            if (formats > 0 && g_mf.attached && g_mf.program_iv && g_mf.error && ahead && !gl_errors_wanted()) {
+                if (!g_made) g_made = (made_name *)calloc(MADE_NAMES, sizeof(*g_made));
+                on = g_made != NULL;
+            }
+            g_programs_driver[0] = 1469598103934665603ull;
+            g_programs_driver[1] = 1;
+            two_hashes(g_programs_driver, renderer, strlen(renderer) + 1);
+            two_hashes(g_programs_driver, version, strlen(version) + 1);
+            if (on) mg_info("gl: programs linked are kept in %s (the flag no-program-cache: not)", g_programs_dir);
+            g_programs = on;
+        }
+        mg_lock_release(&g_made_lock);
+    }
+    return g_programs > 0;
+}
+
+/* What is known of a name of the context current; made anew where `fresh`. NULL: not kept. Under g_made_lock. */
+static made_name *made_of(u32 name, bool program, bool fresh)
+{
+    const u32 textures = live_textures(t_turn.ctx);
+    u32 at = (textures * 2654435761u + name * 2u + program) % MADE_NAMES, i;
+    if (!textures || !name || !g_made) return NULL;
+    for (i = 0; i < MADE_NAMES; i++, at = (at + 1) % MADE_NAMES) {
+        made_name *m = &g_made[at];
+        if (m->name == name && m->textures == textures && m->program == program) {
+            if (fresh) m->known = m->deferred = false, m->h[0] = m->h[1] = 0;
+            return m;
+        }
+        if (m->name) continue;
+        if (!fresh || g_nmade > MADE_NAMES * 3 / 4) return NULL;
+        g_nmade++;
+        m->textures = textures;
+        m->name = name;
+        m->program = program;
+        return m;
+    }
+    return NULL;
+}
+
+/* A shader whose compile was put off, compiled. */
+static void made_compiled(u32 shader)
+{
+    made_name *m;
+    bool now = false;
+    if (g_programs <= 0) return;
+    mg_lock_acquire(&g_made_lock);
+    m = made_of(shader, false, false);
+    if (m && m->deferred) now = true, m->deferred = false;
+    mg_lock_release(&g_made_lock);
+    if (now) h_made_compile(shader);
+}
+
+static void made_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
+{
+    if (programs_kept() && count >= 0 && strings && h_made_shader_iv && h_made_compile) {
+        u64 h[2] = { 1469598103934665603ull, 7 };
+        i32 type = 0, i;
+        made_name *m;
+        made_compiled(shader);                              /* (what was asked to be compiled was the source before this) */
+        h_made_shader_iv(shader, 0x8B4F /* GL_SHADER_TYPE */, &type);
+        two_hashes(h, &type, sizeof(type));
+        for (i = 0; i < count; i++)
+            if (strings[i]) two_hashes(h, strings[i], lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]));
+        mg_lock_acquire(&g_made_lock);
+        m = made_of(shader, false, true);
+        if (m && type) m->known = true, m->h[0] = h[0], m->h[1] = h[1];
+        mg_lock_release(&g_made_lock);
+    }
+    h_made_source(shader, count, strings, lengths);
+}
+
+static void w_made_compile(u32 shader)
+{
+    made_name *m;
+    bool later = false;
+    if (programs_kept() && h_made_shader_iv && h_made_shader_log && h_made_link) {
+        mg_lock_acquire(&g_made_lock);
+        m = made_of(shader, false, false);
+        if (m && m->known) later = m->deferred = true;
+        mg_lock_release(&g_made_lock);
+    }
+    if (!later) h_made_compile(shader);
+}
+
+static void w_made_shader_iv(u32 shader, u32 what, i32 *out)
+{
+    if (what == 0x8B81 /* GL_COMPILE_STATUS */ || what == 0x8B84 /* GL_INFO_LOG_LENGTH */) made_compiled(shader);
+    h_made_shader_iv(shader, what, out);
+}
+
+static void w_made_shader_log(u32 shader, i32 size, i32 *length, char *log)
+{
+    made_compiled(shader);
+    h_made_shader_log(shader, size, length, log);
+}
+
+static u32 w_made_create(void)
+{
+    const u32 p = h_made_create();
+    if (p && programs_kept()) {
+        made_name *m;
+        mg_lock_acquire(&g_made_lock);
+        m = made_of(p, true, true);
+        if (m) m->known = true;
+        mg_lock_release(&g_made_lock);
+    }
+    return p;
+}
+
+static void made_add(u32 program, const void *data, size_t size, bool all)
+{
+    made_name *m;
+    if (g_programs <= 0) return;
+    mg_lock_acquire(&g_made_lock);
+    m = made_of(program, true, false);
+    if (m && !all) m->known = false;
+    if (m && all) {
+        u64 h[2] = { 1469598103934665603ull, 11 };
+        two_hashes(h, data, size);
+        m->h[0] += h[0];                                    /* (in whatever order they are said) */
+        m->h[1] += h[1];
+    }
+    mg_lock_release(&g_made_lock);
+}
+
+static void w_made_attrib(u32 program, u32 index, const char *name)
+{
+    char what[300];
+    if (name) made_add(program, what, (size_t)snprintf(what, sizeof(what), "%u %.250s", (unsigned)index, name), strlen(name) <= 250);
+    h_made_attrib(program, index, name);
+}
+
+/* (A program linked otherwise than these say: not kept.) */
+static void w_made_feedback(u32 program, i32 count, const char *const *names, u32 mode)
+{
+    made_add(program, NULL, 0, false);
+    h_made_feedback(program, count, names, mode);
+}
+
+static void w_made_parameter(u32 program, u32 what, i32 value)
+{
+    if (what != 0x8257 /* GL_PROGRAM_BINARY_RETRIEVABLE_HINT */) made_add(program, NULL, 0, false);
+    h_made_parameter(program, what, value);
+}
+
+/*
+ * The file: programs one after another, each "MGPB", its binary's format and size, 0, the key (32 bytes), the binary's sum
+ * (8) and the binary. It is read whole, by a thread that starts as the first context is made (a file for each program cost
+ * 10 ms apiece while an app starts), and added to. What is after a piece that is not whole goes. At most PROGRAMS_MAX, which
+ * are in memory too: past that nothing is added, and the next start begins anew.
+ */
+typedef struct made_program {
+    struct made_program *next;          /* to be written */
+    u64 key[4];
+    const u8 *data;
+    u32 size, format;
+} made_program;
+enum { MADE_HEAD = 56 };
+static made_program **g_kept_programs;
+static u32 g_nkept_programs, g_kept_programs_cap;
+static made_program *g_made_first, **g_made_last = &g_made_first;
+static bool g_made_writes;
+static int g_programs_read;             /* 0: not begun, 1: being read, 2: read */
+static mg_cond g_programs_cond;
+static size_t g_programs_bytes;
+
+/* (Under g_made_lock.) */
+static void program_known(made_program *m)
+{
+    if (g_nkept_programs == g_kept_programs_cap) {
+        const u32 cap = g_kept_programs_cap ? g_kept_programs_cap * 2 : 128;
+        made_program **more = (made_program **)realloc(g_kept_programs, cap * sizeof(*more));
+        if (!more) return;
+        g_kept_programs = more;
+        g_kept_programs_cap = cap;
+    }
+    g_kept_programs[g_nkept_programs++] = m;
+}
+
+static void MG_HOSTCB programs_read(void *arg)
+{
+    size_t size = 0, at = 0;
+    char path[720], next[740];
+    u8 *data;
+    int n = 0;
+    (void)arg;
+    snprintf(path, sizeof(path), "%s/programs.bin", g_programs_dir);
+    data = mg_file_read_all(path, &size);
+    if (data && size > PROGRAMS_MAX - PROGRAMS_MAX / 16) {
+        mg_info("gl: the programs kept reached %u KB: begun anew", (unsigned)(size >> 10));
+        mg_path_remove(path, NULL);
+        free(data);
+        data = NULL;
+        size = 0;
+    }
+    mg_lock_acquire(&g_made_lock);
+    while (data && size - at >= MADE_HEAD) {
+        const u8 *h = data + at;
+        u64 sum[2] = { 1469598103934665603ull, 5 };
+        made_program *m;
+        u32 bytes;
+        memcpy(&bytes, h + 8, 4);
+        if (memcmp(h, "MGPB", 4) || !bytes || bytes > size - at - MADE_HEAD) break;
+        two_hashes(sum, h + MADE_HEAD, bytes);
+        if (memcmp(h + 48, &sum[1], 8) || !(m = (made_program *)calloc(1, sizeof(*m)))) break;
+        memcpy(m->key, h + 16, 32);
+        memcpy(&m->format, h + 4, 4);
+        m->size = bytes;
+        m->data = h + MADE_HEAD;
+        program_known(m);
+        n++;
+        at += MADE_HEAD + bytes;
+    }
+    g_programs_bytes = at;
+    mg_lock_release(&g_made_lock);
+    if (at < size) {
+        mg_info("gl: the file of the programs kept is whole to %u of its %u bytes: the rest goes", (unsigned)at, (unsigned)size);
+        snprintf(next, sizeof(next), "%s.new", path);
+        if (!at || !mg_file_write_all(next, data, at) || !mg_path_rename(next, path, NULL)) mg_path_remove(path, NULL), g_programs_bytes = 0;
+    }
+    mg_lock_acquire(&g_made_lock);
+    g_programs_read = 2;
+    mg_cond_broadcast(&g_programs_cond);
+    mg_lock_release(&g_made_lock);
+    if (n) mg_info("gl: %d programs kept, %u KB, read", n, (unsigned)(at >> 10));
+}
+
+/* The programs kept, read ahead: as the first context is made. False: they are not kept here. */
+static bool programs_ahead(void)
+{
+    const char *data = megler_data_dir();
+    bool on;
+    if (!g_native_egl || !data || !*data) return false;
+    mg_lock_acquire(&g_made_lock);
+    if (!g_programs_read && !mg_flag("no-program-cache")) {
+        snprintf(g_programs_dir, sizeof(g_programs_dir), "%s/gl-programs", data);
+        if (mg_path_mkdirs(g_programs_dir)) {
+            mg_thread *t;
+            mg_cond_init(&g_programs_cond);
+            g_programs_read = 1;
+            t = mg_thread_start(programs_read, NULL, 128 * 1024, "programs kept");
+            if (t) mg_thread_detach(t);
+            else g_programs_read = 0;
+        }
+    }
+    on = g_programs_read != 0;
+    mg_lock_release(&g_made_lock);
+    return on;
+}
+
+static void MG_HOSTCB made_writes(void *arg)
+{
+    char path[720];
+    mg_file *f = NULL;
+    (void)arg;
+    mg_thread_set_priority(NULL, -1);
+    snprintf(path, sizeof(path), "%s/programs.bin", g_programs_dir);
+    for (;;) {
+        made_program *m;
+        u8 *piece;
+        mg_lock_acquire(&g_made_lock);
+        m = g_made_first;
+        if (m) {
+            g_made_first = m->next;
+            if (!g_made_first) g_made_last = &g_made_first;
+        } else {
+            g_made_writes = false;
+        }
+        mg_lock_release(&g_made_lock);
+        if (!m) break;
+        if (g_programs_bytes + MADE_HEAD + m->size > PROGRAMS_MAX) continue;
+        if (!f) f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_APPEND, NULL);
+        piece = f ? (u8 *)calloc(1, MADE_HEAD + (size_t)m->size) : NULL;
+        if (piece) {
+            u64 sum[2] = { 1469598103934665603ull, 5 };
+            two_hashes(sum, m->data, m->size);
+            memcpy(piece, "MGPB", 4);
+            memcpy(piece + 4, &m->format, 4);
+            memcpy(piece + 8, &m->size, 4);
+            memcpy(piece + 16, m->key, 32);
+            memcpy(piece + 48, &sum[1], 8);
+            memcpy(piece + MADE_HEAD, m->data, m->size);
+            /* (In one write: another process of the app's may add its own.) */
+            if (mg_file_write(f, piece, MADE_HEAD + (size_t)m->size, NULL) == (i64)(MADE_HEAD + (size_t)m->size)) {
+                g_programs_bytes += MADE_HEAD + (size_t)m->size;
+                mg_atomic_add(&g_programs_kept, 1);
+            }
+            free(piece);
+        }
+    }
+    if (f) mg_file_close(f);
+}
+
+static void w_made_link(u32 program)
+{
+    u32 ids[8];
+    u64 key[4];
+    i32 n = 0, i, ok = 0;
+    bool known = false;
+    made_name *m;
+    const made_program *had = NULL;
+    if (g_programs <= 0) {
+        h_made_link(program);
+        return;
+    }
+    g_mf.attached(program, (i32)MG_COUNT(ids), &n, ids);
+    memcpy(key, g_programs_driver, sizeof(g_programs_driver));
+    mg_lock_acquire(&g_made_lock);
+    m = made_of(program, true, false);
+    if (m && m->known && n > 0 && n < (i32)MG_COUNT(ids)) {
+        known = true;
+        key[2] = m->h[0];
+        key[3] = m->h[1];
+        for (i = 0; i < n; i++) {
+            const made_name *sh = made_of(ids[i], false, false);
+            if (!sh || !sh->known) { known = false; break; }
+            key[2] += sh->h[0];
+            key[3] += sh->h[1];
+        }
+    }
+    while (known && g_programs_read == 1) mg_cond_wait(&g_programs_cond, &g_made_lock);
+    for (i = 0; known && !had && i < (i32)g_nkept_programs; i++)
+        if (!memcmp(g_kept_programs[i]->key, key, sizeof(key))) had = g_kept_programs[i];
+    mg_lock_release(&g_made_lock);
+    if (had) {
+        g_mf.put(program, had->format, had->data, (i32)had->size);
+        g_mf.program_iv(program, 0x8B82 /* GL_LINK_STATUS */, &ok);
+        if (ok) {
+            const i32 found = mg_atomic_add(&g_programs_found, 1);
+            if (found == 1 || found == 25 || found == 100 || found == 400)
+                mg_info("gl: %d programs taken as they were kept, %d compiled and linked", (int)found, (int)g_programs_missed);
+            return;
+        }
+        g_mf.error();                   /* (the refusal's, not the app's) */
+        mg_note_once("gl: a program kept was refused by the driver: compiled again");
+    }
+    for (i = 0; i < n && i < (i32)MG_COUNT(ids); i++) made_compiled(ids[i]);
+    h_made_link(program);
+    if (known && !had) {
+        i32 length = 0, got = 0;
+        const i32 missed = mg_atomic_add(&g_programs_missed, 1);
+        u32 format = 0;
+        made_program *f;
+        if (missed == 1 || missed == 25 || missed == 100 || missed == 400)
+            mg_info("gl: %d programs compiled and linked, %d taken as they were kept", (int)missed, (int)g_programs_found);
+        g_mf.program_iv(program, 0x8B82, &ok);
+        if (ok) g_mf.program_iv(program, 0x8741 /* GL_PROGRAM_BINARY_LENGTH_OES */, &length);
+        if (length > 0 && length < (1 << 20) && (f = (made_program *)calloc(1, sizeof(*f) + (size_t)length)) != NULL) {
+            g_mf.get(program, length, &got, &format, f + 1);
+            if (got > 0 && got <= length) {
+                bool start;
+                memcpy(f->key, key, sizeof(key));
+                f->data = (const u8 *)(f + 1);
+                f->size = (u32)got;
+                f->format = format;
+                mg_lock_acquire(&g_made_lock);
+                program_known(f);
+                *g_made_last = f;
+                g_made_last = &f->next;
+                start = !g_made_writes;
+                g_made_writes = true;
+                mg_lock_release(&g_made_lock);
+                if (start) {
+                    mg_thread *t = mg_thread_start(made_writes, NULL, 128 * 1024, "programs kept");
+                    if (t) mg_thread_detach(t);
+                    else g_made_writes = false;
+                }
+            } else {
+                g_mf.error();
+                free(f);
+            }
+        }
+    }
+}
+
+int mg_egl_programs_counts(int *found, int *missed)
+{
+    if (found) *found = (int)g_programs_found;
+    if (missed) *missed = (int)g_programs_missed;
+    return (int)g_programs_kept;
+}
+
+static int g_loops = -1;                 /* whether this graphics processor is one of those: known once a context is current */
+
+static void w_loops_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
+{
+    char *whole = NULL, *made = NULL;
+    size_t n = 0;
+    i32 i, type = 0;
+    if (g_loops < 0) {
+        const char *(*get)(u32) = A(const char *(*)(u32), "glGetString");
+        const char *renderer = get ? get(GL_RENDERER) : NULL;
+        if (renderer) {
+            g_loops = !strncmp(renderer, "Adreno (TM) 2", 13) && !mg_flag("no-shader-loops") ? 1 : 0;
+            if (g_loops) mg_info("gl: %s reads a uniform array wrong by a loop's counter: the loops of fragment shaders are written out (the flag no-shader-loops leaves them)", renderer);
+        }
+    }
+    if (g_loops > 0 && count > 0 && strings) {
+        void (*get_shader)(u32, u32, i32 *) = A(void (*)(u32, u32, i32 *), "glGetShaderiv");
+        if (get_shader) get_shader(shader, 0x8B4F /* GL_SHADER_TYPE */, &type);
+    }
+    if (type == 0x8B30 /* GL_FRAGMENT_SHADER */) {
+        for (i = 0; i < count; i++) n += !strings[i] ? 0 : lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+        whole = (char *)malloc(n + 1);
+        for (n = 0, i = 0; whole && i < count; i++) {
+            size_t part = !strings[i] ? 0 : lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+            if (part) memcpy(whole + n, strings[i], part);
+            n += part;
+        }
+        if (whole) { whole[n] = 0; made = mg_egl_loops_written_out(whole); }
+        free(whole);
+    }
+    if (made) {
+        const char *one = made;
+        mg_note_once("gl: a fragment shader's loop over a uniform array was written out");
+        made_source(shader, 1, &one, NULL);
+        free(made);
+        return;
+    }
+    made_source(shader, count, strings, lengths);
+}
+
+/*
+ * The same driver's scissor box is cut to the size of the framebuffer drawn to before, whatever is bound since: it takes the
+ * size where glScissor is called, and knows a new framebuffer's only once it has been drawn to or asked about
+ * (probe/scissor.c: a box of 200x180 in a texture of 256x256, after one of 64x64, drew 64x64, in every order of glViewport
+ * and glScissor). Skia draws a blur into small textures and the last pass, in a box, into a large one: most of it was
+ * missing. So the framebuffer is asked about as it is bound, or given another texture, and the box said again.
+ */
+static void (*h_bind_framebuffer)(u32, u32);
+static void (*h_framebuffer_texture)(u32, u32, u32, u32, i32);
+static void (*h_framebuffer_renderbuffer)(u32, u32, u32, u32);
+
+static void box_again(u32 target)
+{
+    static u32 (*status)(u32);
+    static void (*get)(u32, i32 *);
+    static void (*scissor)(i32, i32, i32, i32);
+    static void *of;                    /* (whose they are: the tests give another OpenGL ES) */
+    i32 box[4] = { 0, 0, -1, -1 };
+    if (of != (void *)h_bind_framebuffer || !scissor) {
+        status = A(u32 (*)(u32), "glCheckFramebufferStatus");
+        get = A(void (*)(u32, i32 *), "glGetIntegerv");
+        scissor = A(void (*)(i32, i32, i32, i32), "glScissor");
+        of = (void *)h_bind_framebuffer;
+    }
+    if (!status || !get || !scissor) return;
+    status(target);
+    get(0x0C10 /* GL_SCISSOR_BOX */, box);
+    if (box[2] >= 0 && box[3] >= 0) scissor(box[0], box[1], box[2], box[3]);
+}
+
+static void w_bind_framebuffer(u32 target, u32 framebuffer)
+{
+    h_bind_framebuffer(target, framebuffer);
+    box_again(target);
+}
+
+static void w_framebuffer_texture(u32 target, u32 attachment, u32 textarget, u32 texture, i32 level)
+{
+    h_framebuffer_texture(target, attachment, textarget, texture, level);
+    box_again(target);
+}
+
+static void w_framebuffer_renderbuffer(u32 target, u32 attachment, u32 renderbuffertarget, u32 renderbuffer)
+{
+    h_framebuffer_renderbuffer(target, attachment, renderbuffertarget, renderbuffer);
+    box_again(target);
+}
+
+/* The functions of the phone's own OpenGL ES that its driver's faults are kept from by; `host` itself for any other. */
+static void *driver_wrap(const char *name, void *host)
+{
+    static const struct { const char *name; void *wrapper; void **host; } k[] = {
+        { "glShaderSource", (void *)w_loops_source, (void **)&h_made_source },
+        { "glBindFramebuffer", (void *)w_bind_framebuffer, (void **)&h_bind_framebuffer },
+        { "glFramebufferTexture2D", (void *)w_framebuffer_texture, (void **)&h_framebuffer_texture },
+        { "glFramebufferRenderbuffer", (void *)w_framebuffer_renderbuffer, (void **)&h_framebuffer_renderbuffer },
+        { "glCompileShader", (void *)w_made_compile, (void **)&h_made_compile },
+        { "glLinkProgram", (void *)w_made_link, (void **)&h_made_link },
+        { "glCreateProgram", (void *)w_made_create, (void **)&h_made_create },
+        { "glBindAttribLocation", (void *)w_made_attrib, (void **)&h_made_attrib },
+        { "glGetShaderiv", (void *)w_made_shader_iv, (void **)&h_made_shader_iv },
+        { "glGetShaderInfoLog", (void *)w_made_shader_log, (void **)&h_made_shader_log },
+        { "glTransformFeedbackVaryings", (void *)w_made_feedback, (void **)&h_made_feedback },
+        { "glProgramParameteri", (void *)w_made_parameter, (void **)&h_made_parameter },
+    };
+    size_t i;
+    if (!host || !g_native_egl) return host;
+    for (i = 0; i < MG_COUNT(k); i++)
+        if (!strcmp(k[i].name, name)) {
+            if (i >= 1 && i <= 3 && mg_flag("no-scissor-again")) return host;
+            *k[i].host = host;
+            return k[i].wrapper;
+        }
+    return host;
+}
+
+/* As a new process finds it (tests): what was still to be written is written first. */
+void mg_egl_driver_again(void)
+{
+    int i;
+    for (i = 0; i < 2000 && (g_made_writes || g_programs_read == 1); i++) mg_sleep_ns(1000000);
+    mg_lock_acquire(&g_made_lock);
+    g_loops = g_programs = -1;
+    g_programs_read = 0;
+    g_nkept_programs = g_nmade = 0;
+    g_programs_bytes = 0;
+    g_programs_found = g_programs_missed = g_programs_kept = 0;
+    if (g_made) memset(g_made, 0, MADE_NAMES * sizeof(*g_made));
+    mg_lock_release(&g_made_lock);
+}
+
 typedef EGLBoolean (*fn_destroy_image)(EGLDisplay, void *);
 
 static EGLBoolean g_eglDestroyImageKHR(EGLDisplay d, void *image)
@@ -7753,7 +8526,7 @@ static volatile i32 g_binary_refused, g_binary_foreign;
 /* (The flag trace-textures' lines of parameters, and trace-draws, below: read again with dump-shaders.) */
 static int g_trace_params = -1;
 static volatile i32 g_param_lines;
-static int g_trace_draws = -1, g_dump_draws = -1, g_vtf_fetch = -1;
+static int g_trace_draws = -1, g_dump_draws = -1, g_vtf_fetch = -1, g_skia_dash_fix = -1;
 static volatile i32 g_draw_lines;
 static u16 g_draws_seen[8192];
 
@@ -7769,6 +8542,7 @@ void mg_egl_dump_shaders_again(void)
     g_trace_draws = -1;
     g_dump_draws = -1;
     g_vtf_fetch = -1;
+    g_skia_dash_fix = -1;
     g_draw_lines = 0;
     memset(g_draws_seen, 0, sizeof(g_draws_seen));
 }
@@ -8506,6 +9280,17 @@ static bool vtf_fetch_wanted(void)
 }
 
 /*
+ * Skia's ButtCapDashedCircleOp fragment shader calls atan(y, x), which crashes the Adreno 200/225
+ * shader compiler at link (sc-a2xx.so __link_shaders, null IRInst). The flag no-skia-dash-fix turns
+ * off replacing that atan call with a polynomial atan2 while keeping the rest of the shader as it is.
+ */
+static bool skia_dash_fix_wanted(void)
+{
+    if (g_skia_dash_fix < 0) g_skia_dash_fix = mg_flag("no-skia-dash-fix") ? 0 : 1;
+    return g_skia_dash_fix > 0 && g_native_egl;     /* (that driver alone: ANGLE and Mesa have an atan of their own) */
+}
+
+/*
  * The flag vtf-fetch: a vertex shader's textureLod given to ANGLE as a texel fetch (mg_egl_vtf_fetch), its whole source
  * joined first; said once a shader. Where the shader is not a vertex shader, has no textureLod, or the rewriting fails, the
  * app's source as it is.
@@ -8544,6 +9329,81 @@ static bool vtf_fetch_source(u32 shader, i32 count, const char *const *strings, 
     return true;
 }
 
+/*
+ * Replace only the atan(y, x) call in Skia's GPU-raster ButtCapDashedCircleOp fragment shader with
+ * an equivalent polynomial atan2; the Adreno 200/225 compiler crashes linking the original. The
+ * rest of the shader, including Skia's dash wrap-around logic, is kept unchanged.
+ */
+static bool skia_dash_fix(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
+{
+    static const char call[] = "atan(circleEdge.y, circleEdge.x)";
+    static const char new_call[] = "skia_atan2(circleEdge.y, circleEdge.x)";
+    static const char helper[] =
+        "highp float skia_atan2(highp float y, highp float x) {\n"
+        "  highp float ax = abs(x);\n"
+        "  highp float ay = abs(y);\n"
+        "  highp float t = min(ax, ay) / (max(ax, ay) + 0.000001);\n"
+        "  highp float t2 = t * t;\n"
+        "  highp float a = t * (0.9998660 + t2 * (-0.3302995 + t2 * (0.1801410 + t2 * (-0.0851330 + t2 * 0.0208351))));\n"
+        "  highp float ang = (ay > ax) ? (1.5707963268 - a) : a;\n"
+        "  ang = (x < 0.0) ? (3.1415926536 - ang) : ang;\n"
+        "  ang = (y < 0.0) ? (6.2831853072 - ang) : ang;\n"
+        "  return ang;\n"
+        "}\n";
+    size_t total = 0, at = 0, n, prefix, out_at, tail, call_len = sizeof(call) - 1, new_len = sizeof(new_call) - 1, helper_len = sizeof(helper) - 1;
+    char *all, *out;
+    const char *main_at, *hit, *p;
+    i32 i;
+    if (!skia_dash_fix_wanted() || count <= 0 || !strings) return false;
+    for (i = 0; i < count; i++)
+        if (strings[i]) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+    all = (char *)malloc(total + 1);
+    if (!all) return false;
+    for (i = 0; i < count; i++) {
+        if (!strings[i]) continue;
+        n = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
+        memcpy(all + at, strings[i], n);
+        at += n;
+    }
+    all[at] = 0;
+    main_at = strstr(all, "void main()");
+    hit = strstr(all, call);
+    if (!strstr(all, "coverage_from_dash_edge") || !main_at || !hit || hit < main_at) {
+        free(all);
+        return false;
+    }
+    prefix = (size_t)(main_at - all);
+    out = (char *)malloc(total + helper_len + new_len - call_len + 1);
+    if (!out) {
+        free(all);
+        return false;
+    }
+    memcpy(out, all, prefix);
+    memcpy(out + prefix, helper, helper_len);
+    out_at = prefix + helper_len;
+    p = main_at;
+    while ((hit = strstr(p, call))) {
+        size_t chunk = (size_t)(hit - p);
+        memcpy(out + out_at, p, chunk);
+        out_at += chunk;
+        memcpy(out + out_at, new_call, new_len);
+        out_at += new_len;
+        p = hit + call_len;
+    }
+    tail = (size_t)((all + total) - p);
+    memcpy(out + out_at, p, tail);
+    out_at += tail;
+    out[out_at] = 0;
+    {
+        const char *one = out;
+        h_shader_source(shader, 1, &one, NULL);
+    }
+    mg_info("gl: Skia dashed-circle fragment shader: atan(y, x) replaced by a polynomial atan2 (the flag no-skia-dash-fix turns it off)");
+    free(out);
+    free(all);
+    return true;
+}
+
 static void w_shader_source(u32 shader, i32 count, const char *const *strings, const i32 *lengths)
 {
     size_t total = 0, at = 0, n;
@@ -8551,7 +9411,7 @@ static void w_shader_source(u32 shader, i32 count, const char *const *strings, c
     char *all, *dir, *path;
     mg_stat st;
     i32 i;
-    if (!(vtf_fetch_wanted() && vtf_fetch_source(shader, count, strings, lengths))) h_shader_source(shader, count, strings, lengths);
+    if (!(skia_dash_fix(shader, count, strings, lengths) || (vtf_fetch_wanted() && vtf_fetch_source(shader, count, strings, lengths)))) h_shader_source(shader, count, strings, lengths);
     if (count <= 0 || !strings || !dump_shaders_wanted()) return;
     for (i = 0; i < count; i++)
         if (strings[i]) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
@@ -8777,8 +9637,8 @@ static void *resolve(const char *name)
         if (!h_tex_parameteri) h_tex_parameteri = (fn_param_i)angle(name);
         return h_tex_parameteri ? (void *)w_tex_parameteri : NULL;
     }
-    if ((dump_shaders_wanted() || vtf_fetch_wanted()) && !strcmp(name, "glShaderSource")) {
-        if (!h_shader_source) h_shader_source = (fn_shader_source)angle(name);
+    if ((dump_shaders_wanted() || vtf_fetch_wanted() || skia_dash_fix_wanted()) && !strcmp(name, "glShaderSource")) {
+        h_shader_source = (fn_shader_source)driver_wrap(name, angle(name));
         return h_shader_source ? (void *)w_shader_source : NULL;
     }
     if (dump_shaders_wanted() && !strcmp(name, "glAttachShader")) {
@@ -8799,11 +9659,11 @@ static void *resolve(const char *name)
         }
     }
     if ((gl_errors_wanted() || shader_time_wanted()) && !strcmp(name, "glCompileShader")) {
-        if (!h_compile_shader) h_compile_shader = (fn_gl_uint)angle(name);
+        if (!h_compile_shader) h_compile_shader = (fn_gl_uint)driver_wrap(name, angle(name));
         return h_compile_shader ? (void *)w_compile_shader : NULL;
     }
     if ((gl_errors_wanted() || shader_time_wanted()) && !strcmp(name, "glLinkProgram")) {
-        if (!h_link_program) h_link_program = (fn_gl_uint)angle(name);
+        if (!h_link_program) h_link_program = (fn_gl_uint)driver_wrap(name, angle(name));
         return h_link_program ? (void *)w_link_program : NULL;
     }
     /* (What the WebView's Chromium is told of the extensions on a display of OpenGL ES 2: w_get_string.) */
@@ -8836,7 +9696,7 @@ static void *resolve(const char *name)
         return g_adapters[i].wrapper;
     }
 #endif
-    return mg_gltex_wrap(name, image_target_wrap(name, angle(name)));
+    return mg_gltex_wrap(name, driver_wrap(name, image_target_wrap(name, angle(name))));
 }
 
 /* ------------------------------------------------- tracing the app's GL calls
@@ -9052,7 +9912,7 @@ void *mg_egl_host(const char *name)
     /* The EGL functions above take no floats: the same ones guests get. */
     if (name[0] == 'e') return turn_thunk(name, resolve(name), true);
     if (!mg_gltex_hosted()) mg_gltex_set_host(angle);
-    return turn_thunk(name, mg_gltex_wrap(name, image_target_wrap(name, angle(name))), true);
+    return turn_thunk(name, mg_gltex_wrap(name, driver_wrap(name, image_target_wrap(name, angle(name)))), true);
 }
 
 /*

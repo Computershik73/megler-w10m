@@ -141,6 +141,8 @@
 #define DL_MAGIC 0x31534c44u
 #define RN_MAGIC 0x31444e52u
 #define FX_MAGIC 0x31584645u
+#define MS_MAGIC 0x3150534du
+#define MH_MAGIC 0x3148534du
 
 typedef struct gcanvas gcanvas;
 typedef struct gdlist gdlist;
@@ -155,6 +157,7 @@ typedef struct gbitmap {
     u8 *formed;                        /* its pixels in two bytes or one each for native code that locks them so (mg_java_gfx_lock_form); kept for the next lock */
     size_t formed_size;
     i32 form, form_locks;              /* how many bytes a pixel, and how many hold it */
+    struct gshader *shaders;           /* the shaders made of it, which do not keep it (gshader.bm), under g_lock */
     i32 refs;                          /* display lists that draw it: it outlives the Java's bmFree until the last goes */
     bool released;                     /* the Java has freed it (bmFree), and only lists keep it */
     i32 presenting;                    /* its canvas is being shown, outside g_lock (present_bitmap): g_presented */
@@ -252,6 +255,14 @@ static void *pointer(i64 h) { return (void *)(mg_addr)h; }
  * (Shader.setLocalMatrix), and the Java can free it while a list still
  * draws with it; a list keeps it alive and remembers the matrix it had.
  */
+enum { SH_OTHER = 0, SH_LINEAR = 1, SH_RADIAL = 2, SH_SWEEP = 3, SH_BITMAP = 4 };
+
+typedef struct gstops {
+    u32 *colors;
+    float *positions;
+    i32 count;
+} gstops;
+
 typedef struct gshader {
     u32 magic;
     void *host;
@@ -259,6 +270,15 @@ typedef struct gshader {
     bool has_m;                        /* m is its local matrix (shMatrix); without, it has none */
     bool released;                     /* the Java is done with it (shFree) */
     i32 refs;                          /* display lists that draw with it */
+    int kind, tile;                    /* SH_*, for evaluating a paint's shader over a custom mesh (cvDrawMesh) */
+    float pts[4];
+    gstops stops;
+    /*
+     * The bitmap it was made of, for a mesh alone, or NULL once that is gone: known here and not kept, as the shell's shader has the pixels
+     * of its own. Kept, every picture an app rounds with a BitmapShader stayed after its recycle() until the collector came by.
+     */
+    gbitmap *bm;
+    struct gshader *bm_next;
 } gshader;
 
 static gshader *sh_new(void *host)
@@ -279,9 +299,30 @@ static gshader *sh_of(i64 h)
 
 static void *sh_host(const gshader *s) { return s ? s->host : NULL; }
 
+/* (Under g_lock.) The bitmap's shaders know it no longer: it goes. */
+static void bm_shaders_forget(gbitmap *b)
+{
+    gshader *s, *next;
+    for (s = b->shaders; s; s = next) {
+        next = s->bm_next;
+        s->bm = NULL;
+        s->bm_next = NULL;
+    }
+    b->shaders = NULL;
+}
+
 static void sh_destroy(gshader *s)
 {
     if (HAS(shader_free)) GFX(G.shader_free(G.user, s->host));
+    free(s->stops.colors);
+    free(s->stops.positions);
+    mg_lock_acquire(&g_lock);
+    if (s->bm) {
+        gshader **link = &s->bm->shaders;
+        while (*link && *link != s) link = &(*link)->bm_next;
+        if (*link) *link = s->bm_next;
+    }
+    mg_lock_release(&g_lock);
     s->magic = 0;
     free(s);
 }
@@ -745,6 +786,7 @@ static void bm_free(gbitmap *b)
     kept = b->refs > 0;
     b->released = true;
     if (!kept) {
+        bm_shaders_forget(b);
         g_bytes -= (u64)b->stride * (u64)b->h;
         g_count--;
     }
@@ -766,6 +808,7 @@ static void bm_unref(gbitmap *b)
     mg_lock_acquire(&g_lock);
     last = --b->refs == 0 && b->released;
     if (last) {
+        bm_shaders_forget(b);
         g_bytes -= (u64)b->stride * (u64)b->h;
         g_count--;
     }
@@ -1792,7 +1835,7 @@ typedef struct dl_head {
 
 enum {
     DL_SAVE = 1, DL_SAVE_LAYER, DL_RESTORE, DL_MATRIX, DL_CLIP_RECT, DL_CLIP_PATH, DL_COLOR, DL_RECT, DL_RRECT, DL_OVAL, DL_PATH, DL_LINES,
-    DL_BITMAP, DL_BITMAP_M, DL_TEXT, DL_NODE, DL_LIST, DL_TEXTURE, DL_SHADOW
+    DL_BITMAP, DL_BITMAP_M, DL_TEXT, DL_NODE, DL_LIST, DL_TEXTURE, DL_SHADOW, DL_MESH
 };
 
 /* A shader as a call drew with it: the shader, and the local matrix it had then. */
@@ -1886,6 +1929,22 @@ typedef struct dl_shadow {
     mg_shade_box cut;
 } dl_shadow;
 
+typedef struct gmesh_shot gmesh_shot;
+
+typedef struct dl_mesh {
+    dl_head h;
+    gmesh_shot *shot;
+    i32 mesh_blend;
+    gpaint p;
+    gshot s;
+    gbitmap *bm;
+    u32 bm_version;
+    i32 tile_x, tile_y, filter;
+    mg_agsl *paint_rs;
+    i32 has_inv;
+    float inv[6];
+} dl_mesh;
+
 /* How deep nodes and lists may be drawn inside each other: deeper is taken for a list that draws itself. */
 #define DL_DEPTH 200
 
@@ -1933,6 +1992,7 @@ static void rn_ref(gnode *n)
 
 static void rn_unref(gnode *n);
 static void fx_unref(geffect *e);
+static void mshot_unref(gmesh_shot *s);
 
 /* The last owner is gone: what the list refers to is let go of, and the list goes. */
 static void dl_unref(gdlist *l)
@@ -1968,6 +2028,14 @@ static void dl_unref(gdlist *l)
         case DL_NODE: rn_unref(((const dl_node *)h)->node); break;
         case DL_SHADOW: rn_unref(((const dl_shadow *)h)->node); break;
         case DL_LIST: dl_unref(((const dl_list *)h)->list); break;
+        case DL_MESH: {
+            const dl_mesh *o = (const dl_mesh *)h;
+            mshot_unref(o->shot);
+            if (o->s.sh) sh_unref(o->s.sh);
+            if (o->bm) bm_unref(o->bm);
+            if (o->paint_rs) mg_agsl_free(o->paint_rs);
+            break;
+        }
         default: break;
         }
     }
@@ -4148,6 +4216,8 @@ static MG_NOINLINE void play_layer(gcanvas *v, const dl_layer *o)
                p.filter_mode >= 0 || p.filter_matrix ? &p : NULL);
 }
 
+static void play_mesh(gcanvas *v, const dl_mesh *o);
+
 /*
  * A list drawn on a canvas: every call again, on this canvas, from the
  * matrix and clip it has now. It is drawn inside a save of its own, as
@@ -4201,6 +4271,7 @@ static void list_play(gcanvas *v, gdlist *l, int depth)
         case DL_SHADOW: shadow_play(v, (const dl_shadow *)h); break;
         case DL_LIST: list_play(v, ((const dl_list *)h)->list, depth + 1); break;
         case DL_TEXTURE: draw_texture(v, ((const dl_texture *)h)->id, ((const dl_texture *)h)->dst, ((const dl_texture *)h)->alpha); break;
+        case DL_MESH: play_mesh(v, (const dl_mesh *)h); break;
         default: break;
         }
     }
@@ -5476,8 +5547,14 @@ static void walk_damage(const float *r) { box_add(&W.damage, r); }
 /* A call that draws a picture whose pixels were written since it was recorded. */
 static bool picture_written(const dl_head *h)
 {
-    const dl_bitmap *o = (const dl_bitmap *)(const void *)h;
-    return (h->kind == DL_BITMAP || h->kind == DL_BITMAP_M) && o->b && o->b->version != o->version;
+    if (h->kind == DL_MESH) {
+        const dl_mesh *m = (const dl_mesh *)(const void *)h;
+        return m->bm && m->bm->version != m->bm_version;
+    }
+    {
+        const dl_bitmap *o = (const dl_bitmap *)(const void *)h;
+        return (h->kind == DL_BITMAP || h->kind == DL_BITMAP_M) && o->b && o->b->version != o->version;
+    }
 }
 
 /* The box round a built path's points, its curves' control points with them, so no smaller than the path. False: no point. */
@@ -5627,6 +5704,13 @@ static int op_local(const dl_head *h, float *out)
     case DL_TEXTURE:
         rect_sorted(((const dl_texture *)(const void *)h)->dst, out);
         return 1;
+    case DL_MESH: {
+        const dl_mesh *o = (const dl_mesh *)(const void *)h;
+        const float *mb = o->shot ? (const float *)(const void *)o->shot : NULL;
+        if (!mb) return 0;
+        rect_sorted(mb, out);
+        return 1;
+    }
     default:
         return 0;
     }
@@ -7154,12 +7238,6 @@ N(G_tfWeight)
 
 /* ----------------------------------------------------------- Gfx: shaders */
 
-typedef struct gstops {
-    u32 *colors;
-    float *positions;
-    i32 count;
-} gstops;
-
 /*
  * Android premultiplies a gradient's colours before it goes from one to the next (Shader.cpp's kInterpolateColorsInPremul_Flag,
  * for the linear, the radial and the sweep alike); the shells go between them as they stand and premultiply afterwards
@@ -7248,19 +7326,29 @@ static void stops_free(gstops *s)
 /* Shader.TileMode as the Java numbers it: 0 CLAMP (and DECAL), 1 REPEAT, 2 MIRROR. */
 static int tile_number(i32 tile) { return tile == 1 || tile == 2 ? (int)tile : MEGLER_GFX_TILE_CLAMP; }
 
-/* A shader handle as the Java keeps it: the shell's shader inside one of this file's (gshader, by the canvases' section). */
-static i64 shader_handle(void *host) { return handle(sh_new(host)); }
-
 /* (x0, y0, x1, y1, int[] colors, float[] positions, int tile) -> long */
 N(G_shLinear)
 {
     gstops s;
     void *made;
+    gshader *sh;
+    int tile = tile_number(c->args[6].i);
     if (!HAS(shader_linear)) return;
     stops_of(c->args[4].l, c->args[5].l, &s);
-    GFX(made = G.shader_linear(G.user, c->args[0].f, c->args[1].f, c->args[2].f, c->args[3].f, s.colors, s.positions, s.count, tile_number(c->args[6].i)));
-    c->ret.j = shader_handle(made);
-    stops_free(&s);
+    GFX(made = G.shader_linear(G.user, c->args[0].f, c->args[1].f, c->args[2].f, c->args[3].f, s.colors, s.positions, s.count, tile));
+    sh = sh_new(made);
+    if (sh) {
+        sh->kind = SH_LINEAR;
+        sh->tile = tile;
+        sh->pts[0] = c->args[0].f;
+        sh->pts[1] = c->args[1].f;
+        sh->pts[2] = c->args[2].f;
+        sh->pts[3] = c->args[3].f;
+        sh->stops = s;
+        c->ret.j = handle(sh);
+    } else {
+        stops_free(&s);
+    }
 }
 
 /* (cx, cy, r, int[] colors, float[] positions, int tile) -> long */
@@ -7268,11 +7356,23 @@ N(G_shRadial)
 {
     gstops s;
     void *made;
+    gshader *sh;
+    int tile = tile_number(c->args[5].i);
     if (!HAS(shader_radial)) return;
     stops_of(c->args[3].l, c->args[4].l, &s);
-    GFX(made = G.shader_radial(G.user, c->args[0].f, c->args[1].f, c->args[2].f, s.colors, s.positions, s.count, tile_number(c->args[5].i)));
-    c->ret.j = shader_handle(made);
-    stops_free(&s);
+    GFX(made = G.shader_radial(G.user, c->args[0].f, c->args[1].f, c->args[2].f, s.colors, s.positions, s.count, tile));
+    sh = sh_new(made);
+    if (sh) {
+        sh->kind = SH_RADIAL;
+        sh->tile = tile;
+        sh->pts[0] = c->args[0].f;
+        sh->pts[1] = c->args[1].f;
+        sh->pts[2] = c->args[2].f;
+        sh->stops = s;
+        c->ret.j = handle(sh);
+    } else {
+        stops_free(&s);
+    }
 }
 
 /* (cx, cy, int[] colors, float[] positions) -> long */
@@ -7280,11 +7380,21 @@ N(G_shSweep)
 {
     gstops s;
     void *made;
+    gshader *sh;
     if (!HAS(shader_sweep)) return;
     stops_of(c->args[2].l, c->args[3].l, &s);
     GFX(made = G.shader_sweep(G.user, c->args[0].f, c->args[1].f, s.colors, s.positions, s.count));
-    c->ret.j = shader_handle(made);
-    stops_free(&s);
+    sh = sh_new(made);
+    if (sh) {
+        sh->kind = SH_SWEEP;
+        sh->tile = MEGLER_GFX_TILE_CLAMP;
+        sh->pts[0] = c->args[0].f;
+        sh->pts[1] = c->args[1].f;
+        sh->stops = s;
+        c->ret.j = handle(sh);
+    } else {
+        stops_free(&s);
+    }
 }
 
 /* (long bm, int tile) -> long: the bitmap as it is now. The Java passes the x tile mode for both directions. */
@@ -7293,11 +7403,23 @@ N(G_shBitmap)
     gbitmap *b = bm_of(c->args[0].j);
     megler_gfx_image image;
     void *made;
+    gshader *sh;
+    int tile = tile_number(c->args[1].i);
     if (!b || !HAS(shader_bitmap)) return;
     bm_settle(b);
     image_of(b, &image);
-    GFX(made = G.shader_bitmap(G.user, &image, tile_number(c->args[1].i)));
-    c->ret.j = shader_handle(made);
+    GFX(made = G.shader_bitmap(G.user, &image, tile));
+    sh = sh_new(made);
+    if (sh) {
+        sh->kind = SH_BITMAP;
+        sh->tile = tile;
+        mg_lock_acquire(&g_lock);
+        sh->bm = b;
+        sh->bm_next = b->shaders;
+        b->shaders = sh;
+        mg_lock_release(&g_lock);
+        c->ret.j = handle(sh);
+    }
 }
 
 /* (long shader, float[6] or null): Shader.setLocalMatrix. Kept here as well, for the lists that drew with the matrix before. */
@@ -7455,6 +7577,38 @@ N(G_rsRender)
     bm_changed(b);
 }
 
+static void rs_pixels(void *data, uint32_t *out, int count, const float *m) { mg_agsl_render((mg_agsl *)data, (u32 *)out, count, 1, count * 4, m); }
+static void rs_done(void *data) { mg_agsl_free((mg_agsl *)data); }
+
+/* (long rs) -> long: the program as a shader of the shell's, run by the graphics processor with its uniforms as they are now (megler_gfx_host.shader_program); 0: it is run here. */
+N(G_rsProgram)
+{
+    mg_agsl *s = rs_of(c->args[0].j), *own;
+    mg_agsl_uniform u[48];
+    megler_gfx_uniform of[48];
+    megler_gfx_program p;
+    void *made;
+    int i, n;
+    if (!s || !HAS(shader_program) || (n = mg_agsl_uniforms(s, u, 48)) < 0 || !mg_agsl_source(s) || !(own = mg_agsl_copy(s))) return;
+    for (i = 0; i < n; i++) {
+        of[i].name = u[i].name;
+        of[i].values = u[i].values;
+        of[i].rows = u[i].rows;
+        of[i].columns = u[i].columns;
+        of[i].count = u[i].count;
+        of[i].whole = u[i].whole;
+    }
+    p.source = mg_agsl_source(s);
+    p.uniforms = of;
+    p.count = n;
+    p.pixels = rs_pixels;
+    p.done = rs_done;
+    p.data = own;
+    GFX(made = G.shader_program(G.user, &p));
+    if (made) c->ret.j = handle(sh_new(made));
+    else mg_agsl_free(own);
+}
+
 /* ----------------------------------------------------- Gfx: RenderEffects */
 
 /*
@@ -7541,6 +7695,659 @@ N(G_rnEffect)
     if (old != e) n->ver++;
     mg_lock_release(&g_lock);
     fx_unref(old);
+}
+
+/* ----------------------------------------------------- Gfx: custom meshes */
+
+/* (bounds[4] is first in gmesh_shot so op_local can read it without the rest of the definition above.) */
+struct gmesh_shot {
+    float bounds[4];
+    i32 refs;
+    mg_agsl_mesh *mesh;
+};
+
+typedef struct gmesh_spec {
+    u32 magic;
+    mg_agsl_mesh_spec *sp;
+} gmesh_spec;
+
+typedef struct gmesh {
+    u32 magic;
+    mg_agsl_mesh *mesh;
+    float bounds[4];
+    u64 shot_serial;
+    gmesh_shot *shot;
+} gmesh;
+
+static mg_lock g_mesh_run = MG_LOCK_NAMED("a Mesh's AGSL program");
+
+static gmesh_spec *ms_of(i64 h)
+{
+    gmesh_spec *s = (gmesh_spec *)pointer(h);
+    return s && s->magic == MS_MAGIC ? s : NULL;
+}
+
+static gmesh *mesh_of(i64 h)
+{
+    gmesh *m = (gmesh *)pointer(h);
+    return m && m->magic == MH_MAGIC ? m : NULL;
+}
+
+static void mshot_unref(gmesh_shot *s)
+{
+    bool last;
+    if (!s) return;
+    mg_lock_acquire(&g_lock);
+    last = --s->refs == 0;
+    mg_lock_release(&g_lock);
+    if (last) {
+        mg_agsl_mesh_free(s->mesh);
+        free(s);
+    }
+}
+
+static gmesh_shot *mesh_snapshot(gmesh *m)
+{
+    gmesh_shot *s;
+    u64 ser;
+    mg_lock_acquire(&g_lock);
+    ser = mg_agsl_mesh_serial(m->mesh);
+    if (!m->shot || m->shot_serial != ser) {
+        mg_agsl_mesh *copy = mg_agsl_mesh_copy(m->mesh);
+        if (!copy) {
+            mg_lock_release(&g_lock);
+            return NULL;
+        }
+        if (m->shot && --m->shot->refs == 0) {
+            mg_agsl_mesh_free(m->shot->mesh);
+            free(m->shot);
+        }
+        s = (gmesh_shot *)mg_alloc(sizeof(*s));
+        memcpy(s->bounds, m->bounds, sizeof(s->bounds));
+        s->refs = 1;
+        s->mesh = copy;
+        m->shot = s;
+        m->shot_serial = ser;
+    }
+    s = m->shot;
+    s->refs++;
+    mg_lock_release(&g_lock);
+    return s;
+}
+
+typedef struct gshot_sampler {
+    const gshot *s;
+    bool has_inv;
+    float inv[6];
+} gshot_sampler;
+
+static int mesh_tile_coord(int i, int n, int mode)
+{
+    if (i >= 0 && i < n) return i;
+    if (mode == MEGLER_GFX_TILE_REPEAT) {
+        i %= n;
+        return i < 0 ? i + n : i;
+    }
+    if (mode == MEGLER_GFX_TILE_MIRROR) {
+        int p = 2 * n;
+        i %= p;
+        if (i < 0) i += p;
+        return i < n ? i : p - 1 - i;
+    }
+    return i < 0 ? 0 : n - 1;
+}
+
+static void mesh_stops_sample(const gstops *st, float t, int tile, float *rgba)
+{
+    int i;
+    u32 c0, c1;
+    float p0, p1, f, a0, r0, g0, b0, a1, r1, g1, b1;
+    if (!st || st->count <= 0 || !isfinite(t)) {
+        rgba[0] = rgba[1] = rgba[2] = rgba[3] = 0;
+        return;
+    }
+    if (tile == MEGLER_GFX_TILE_REPEAT) {
+        t = t - floorf(t);
+    } else if (tile == MEGLER_GFX_TILE_MIRROR) {
+        t = t - 2.0f * floorf(t * 0.5f);
+        if (t > 1.0f) t = 2.0f - t;
+    } else {
+        t = clamp01(t);
+    }
+    if (t <= st->positions[0]) {
+        c0 = c1 = premultiplied(st->colors[0]);
+        f = 0;
+    } else if (t >= st->positions[st->count - 1]) {
+        c0 = c1 = premultiplied(st->colors[st->count - 1]);
+        f = 0;
+    } else {
+        for (i = 0; i + 1 < st->count - 1 && t > st->positions[i + 1]; i++) {}
+        p0 = st->positions[i];
+        p1 = st->positions[i + 1];
+        c0 = premultiplied(st->colors[i]);
+        c1 = premultiplied(st->colors[i + 1]);
+        f = p1 > p0 ? (t - p0) / (p1 - p0) : 1.0f;
+    }
+    a0 = (float)(c0 >> 24) * (1.0f / 255.0f);
+    r0 = (float)((c0 >> 16) & 255) * (1.0f / 255.0f);
+    g0 = (float)((c0 >> 8) & 255) * (1.0f / 255.0f);
+    b0 = (float)(c0 & 255) * (1.0f / 255.0f);
+    if (f <= 0.0f) {
+        rgba[0] = r0; rgba[1] = g0; rgba[2] = b0; rgba[3] = a0;
+        return;
+    }
+    a1 = (float)(c1 >> 24) * (1.0f / 255.0f);
+    r1 = (float)((c1 >> 16) & 255) * (1.0f / 255.0f);
+    g1 = (float)((c1 >> 8) & 255) * (1.0f / 255.0f);
+    b1 = (float)(c1 & 255) * (1.0f / 255.0f);
+    rgba[0] = r0 + (r1 - r0) * f;
+    rgba[1] = g0 + (g1 - g0) * f;
+    rgba[2] = b0 + (b1 - b0) * f;
+    rgba[3] = a0 + (a1 - a0) * f;
+}
+
+static void mesh_sample_gshot(void *user, float x, float y, float *rgba)
+{
+    const gshot_sampler *ctx = (const gshot_sampler *)user;
+    const gshader *sh = ctx->s ? ctx->s->sh : NULL;
+    if (!sh || !isfinite(x) || !isfinite(y)) {
+        rgba[0] = rgba[1] = rgba[2] = rgba[3] = 0;
+        return;
+    }
+    if (ctx->has_inv) {
+        float nx = ctx->inv[0] * x + ctx->inv[1] * y + ctx->inv[2];
+        y = ctx->inv[3] * x + ctx->inv[4] * y + ctx->inv[5];
+        x = nx;
+    }
+    if (sh->kind == SH_LINEAR) {
+        float dx = sh->pts[2] - sh->pts[0], dy = sh->pts[3] - sh->pts[1], len2 = dx * dx + dy * dy;
+        float t = len2 > 1e-12f ? ((x - sh->pts[0]) * dx + (y - sh->pts[1]) * dy) / len2 : 1.0f;
+        mesh_stops_sample(&sh->stops, t, sh->tile, rgba);
+    } else if (sh->kind == SH_RADIAL) {
+        float dx = x - sh->pts[0], dy = y - sh->pts[1];
+        float t = sh->pts[2] > 1e-6f ? sqrtf(dx * dx + dy * dy) / sh->pts[2] : 1.0f;
+        mesh_stops_sample(&sh->stops, t, sh->tile, rgba);
+    } else if (sh->kind == SH_SWEEP) {
+        float t = atan2f(y - sh->pts[1], x - sh->pts[0]) * (1.0f / 6.283185307f);
+        if (t < 0.0f) t += 1.0f;
+        mesh_stops_sample(&sh->stops, t, MEGLER_GFX_TILE_CLAMP, rgba);
+    } else if (sh->kind == SH_BITMAP && sh->bm && !sh->bm->rgba_locks && sh->bm->w > 0 && sh->bm->h > 0) {
+        const gbitmap *b = sh->bm;
+        float fx = floorf(x - 0.5f), fy = floorf(y - 0.5f), wx = (x - 0.5f) - fx, wy = (y - 0.5f) - fy;
+        int ix = (int)fx, iy = (int)fy, sx, sy, c;
+        float q[4][4];
+        for (sy = 0; sy < 2; sy++)
+            for (sx = 0; sx < 2; sx++) {
+                int tx = mesh_tile_coord(ix + sx, b->w, sh->tile), ty_c = mesh_tile_coord(iy + sy, b->h, sh->tile);
+                u32 v = bm_row(b, ty_c)[tx];
+                int k = sy * 2 + sx;
+                q[k][0] = (float)((v >> 16) & 255) * (1.0f / 255.0f);
+                q[k][1] = (float)((v >> 8) & 255) * (1.0f / 255.0f);
+                q[k][2] = (float)(v & 255) * (1.0f / 255.0f);
+                q[k][3] = (float)(v >> 24) * (1.0f / 255.0f);
+            }
+        for (c = 0; c < 4; c++)
+            rgba[c] = (q[0][c] * (1.0f - wx) + q[1][c] * wx) * (1.0f - wy) + (q[2][c] * (1.0f - wx) + q[3][c] * wx) * wy;
+    } else {
+        rgba[0] = rgba[1] = rgba[2] = rgba[3] = 0;
+    }
+}
+
+static u32 mesh_post_filter(void *user, u32 premul_px)
+{
+    const gpaint *p = (const gpaint *)user;
+    u32 c = unpremultiplied(premul_px);
+    if (p->p.filter_matrix) c = matrixed(p->p.filter_matrix, c);
+    else if (p->p.filter_mode >= 0) c = filtered(p->filter_full >= 0 ? p->filter_full : p->p.filter_mode, p->p.filter_color, c);
+    return premultiplied(c);
+}
+
+static bool mesh_blend_needs_cov(int blend)
+{
+    return blend == MEGLER_GFX_BLEND_CLEAR || blend == MEGLER_GFX_BLEND_SRC || blend == MEGLER_GFX_BLEND_SRC_IN ||
+           blend == MEGLER_GFX_BLEND_DST_IN || blend == MEGLER_GFX_BLEND_SRC_OUT || blend == MEGLER_GFX_BLEND_DST_ATOP ||
+           blend == MEGLER_GFX_BLEND_MODULATE;
+}
+
+static MG_NOINLINE void draw_mesh_impl(gcanvas *v, mg_agsl_mesh *mesh, const float *bounds, int mesh_blend, const gpaint *p,
+                                       const gshot *s, gbitmap *bm, int tile_x, int tile_y, bool filter,
+                                       mg_agsl *paint_rs, const float *inv)
+{
+    const float *M, *clip;
+    float sb[4], bbox[4], tbox[4], fwd[6], src[4], dst[4], l, t, r, b, step = 1.0f;
+    static const float ident_m[6] = { 1, 0, 0, 0, 1, 0 };
+    i32 x0, y0, w, h, d0;
+    gbitmap *out;
+    u8 *cov = NULL;
+    mg_agsl_mesh_paint mp;
+    gshot_sampler sctx;
+    bool aborted = false, ok;
+    if (!v || !mesh || cv_state(v)->empty || p->p.blend == MEGLER_GFX_BLEND_DST) return;
+    M = cv_state(v)->m;
+    clip = cv_state(v)->clip;
+    rect_sorted(bounds, sb);
+    if (!(sb[2] > sb[0]) || !(sb[3] > sb[1])) return;
+    matrix_box(M, sb[0], sb[1], sb[2], sb[3], bbox);
+    if (!rects_meet(bbox, clip)) return;
+
+    if (bm && !bm->rgba_locks) bm_settle(bm);
+    if (s && s->sh && s->sh->kind == SH_BITMAP && s->sh->bm && !s->sh->bm->rgba_locks) bm_settle(s->sh->bm);
+
+    mg_lock_acquire(&g_mesh_run);
+    ok = mg_agsl_mesh_box(mesh, M, tbox, &aborted);
+    mg_lock_release(&g_mesh_run);
+    if (!ok) {
+        if (aborted) mg_note_once("gfx: a Mesh's vertex AGSL program ran away (a loop of too many turns): left out");
+        return;
+    }
+    l = tbox[0] > clip[0] ? tbox[0] : clip[0];
+    t = tbox[1] > clip[1] ? tbox[1] : clip[1];
+    r = tbox[2] < clip[2] ? tbox[2] : clip[2];
+    b = tbox[3] < clip[3] ? tbox[3] : clip[3];
+    if (!(r > l) || !(b > t)) return;
+    while ((double)(r - l) * step * (double)(b - t) * step > (4 << 20) && step > 0.05f) step *= 0.7f;
+    x0 = whole(floor((double)l * step)) - (step < 1.0f);
+    y0 = whole(floor((double)t * step)) - (step < 1.0f);
+    w = whole(ceil((double)r * step)) + (step < 1.0f) - x0;
+    h = whole(ceil((double)b * step)) + (step < 1.0f) - y0;
+    if (w <= 0 || h <= 0 || (double)w * h > (16 << 20)) return;
+
+    out = bm_new(w, h);
+    if (!out) return;
+    if (mesh_blend_needs_cov(p->p.blend)) {
+        cov = (u8 *)calloc((size_t)w * (size_t)h, 1);
+        if (!cov) {
+            bm_free(out);
+            return;
+        }
+    }
+
+    fwd[0] = M[0] * step; fwd[1] = M[1] * step; fwd[2] = M[2] * step - (float)x0;
+    fwd[3] = M[3] * step; fwd[4] = M[4] * step; fwd[5] = M[5] * step - (float)y0;
+    memset(&mp, 0, sizeof(mp));
+    mp.alpha = (float)(p->p.color >> 24) * (1.0f / 255.0f);
+    mp.blend_fn = mg_gfx_blend_pixel;
+    mp.blend_mode = blend_known(mesh_blend);
+    if (p->p.filter_mode >= 0 || p->p.filter_matrix) {
+        mp.post_fn = mesh_post_filter;
+        mp.post_user = (void *)(uintptr_t)p;
+    }
+    if (paint_rs) {
+        mp.kind = MG_AGSL_PAINT_AGSL;
+        mp.agsl = paint_rs;
+        mp.inv = inv;
+    } else if (bm && !bm->rgba_locks) {
+        mp.kind = MG_AGSL_PAINT_IMAGE;
+        mp.px = (const u32 *)(const void *)bm->px;
+        mp.w = bm->w;
+        mp.h = bm->h;
+        mp.stride = bm->stride;
+        mp.tile_x = tile_x;
+        mp.tile_y = tile_y;
+        mp.filter = filter;
+        mp.inv = inv;
+    } else if (s && s->sh) {
+        memset(&sctx, 0, sizeof(sctx));
+        sctx.s = s;
+        if (s->has_m && matrix_invert(s->m, sctx.inv)) sctx.has_inv = true;
+        mp.kind = MG_AGSL_PAINT_CALLBACK;
+        mp.sample = mesh_sample_gshot;
+        mp.sample_user = &sctx;
+    } else {
+        mp.kind = MG_AGSL_PAINT_SOLID;
+        mp.color = p->undrawable ? 0 : p->p.color;
+    }
+
+    mg_lock_acquire(&g_mesh_run);
+    ok = mg_agsl_mesh_render(mesh, (u32 *)(void *)out->px, cov, w, h, out->stride, fwd, &mp);
+    mg_lock_release(&g_mesh_run);
+    if (!ok) {
+        mg_note_once("gfx: a Mesh's fragment AGSL program ran away (a loop of too many turns, or inputs nested too deep): left out");
+        free(cov);
+        bm_free(out);
+        return;
+    }
+    bm_changed(out);
+
+    src[0] = src[1] = 0;
+    src[2] = (float)w;
+    src[3] = (float)h;
+    dst[0] = (float)x0 / step;
+    dst[1] = (float)y0 / step;
+    dst[2] = (float)(x0 + w) / step;
+    dst[3] = (float)(y0 + h) / step;
+
+    d0 = v->depth;
+    cv_save(v, NULL, false, 255, MEGLER_GFX_BLEND_SRC_OVER, NULL);
+    cv_matrix(v, ident_m, true, NULL);
+    if (!cov) {
+        gpaint blit;
+        paint_unpack(NULL, 0, &blit);
+        blit.p.blend = p->p.blend;
+        blit.p.flags = step < 1.0f ? MEGLER_GFX_FILTER_BITMAP : 0;
+        draw_bitmap(v, out, src, dst, &blit, NULL);
+    } else if (p->p.blend == MEGLER_GFX_BLEND_CLEAR || p->p.blend == MEGLER_GFX_BLEND_SRC) {
+        gbitmap *mask = bm_new(w, h);
+        if (mask) {
+            i32 mx, my;
+            gpaint erase_p, put_p;
+            for (my = 0; my < h; my++) {
+                u32 *mrow = bm_row(mask, my);
+                const u8 *crow = cov + (size_t)my * (size_t)w;
+                for (mx = 0; mx < w; mx++) mrow[mx] = crow[mx] ? 0xFFFFFFFFu : 0u;
+            }
+            bm_changed(mask);
+            paint_unpack(NULL, 0, &erase_p);
+            erase_p.p.blend = MEGLER_GFX_BLEND_DST_OUT;
+            erase_p.p.flags = step < 1.0f ? MEGLER_GFX_FILTER_BITMAP : 0;
+            draw_bitmap(v, mask, src, dst, &erase_p, NULL);
+            bm_free(mask);
+            if (p->p.blend == MEGLER_GFX_BLEND_SRC) {
+                paint_unpack(NULL, 0, &put_p);
+                put_p.p.blend = MEGLER_GFX_BLEND_SRC_OVER;
+                put_p.p.flags = step < 1.0f ? MEGLER_GFX_FILTER_BITMAP : 0;
+                draw_bitmap(v, out, src, dst, &put_p, NULL);
+            }
+        }
+    } else if (v->bm && step == 1.0f) {
+        i32 mx, my;
+        bm_settle(v->bm);
+        for (my = 0; my < h; my++) {
+            i32 dy = y0 + my;
+            const u32 *srow;
+            const u8 *crow;
+            u32 *drow;
+            if (dy < 0 || dy >= v->bm->h) continue;
+            srow = bm_row(out, my);
+            crow = cov + (size_t)my * (size_t)w;
+            drow = bm_row(v->bm, dy);
+            for (mx = 0; mx < w; mx++) {
+                i32 dx = x0 + mx;
+                float sf[4], df[4], of[4];
+                u32 spx, dpx;
+                int k;
+                if (dx < 0 || dx >= v->bm->w || !crow[mx]) continue;
+                spx = srow[mx];
+                dpx = drow[dx];
+                for (k = 0; k < 4; k++) {
+                    sf[k] = (float)((spx >> (24 - 8 * k)) & 255) * (1.0f / 255.0f);
+                    df[k] = (float)((dpx >> (24 - 8 * k)) & 255) * (1.0f / 255.0f);
+                }
+                mg_gfx_blend_pixel(p->p.blend, sf, df, of);
+                drow[dx] = ((u32)(clamp01(of[0]) * 255.0f + 0.5f) << 24) |
+                           ((u32)(clamp01(of[1]) * 255.0f + 0.5f) << 16) |
+                           ((u32)(clamp01(of[2]) * 255.0f + 0.5f) << 8) |
+                           (u32)(clamp01(of[3]) * 255.0f + 0.5f);
+            }
+        }
+        bm_changed(v->bm);
+    } else {
+        gpaint blit;
+        paint_unpack(NULL, 0, &blit);
+        blit.p.blend = p->p.blend;
+        blit.p.flags = step < 1.0f ? MEGLER_GFX_FILTER_BITMAP : 0;
+        draw_bitmap(v, out, src, dst, &blit, NULL);
+    }
+    while (v->depth > d0) cv_restore(v);
+    free(cov);
+    bm_free(out);
+}
+
+static void play_mesh(gcanvas *v, const dl_mesh *o)
+{
+    gpaint p;
+    if (!o->shot) return;
+    p = op_paint(&o->h, &o->p);
+    if (o->bm) bitmap_drawn(o->bm, o->bm_version);
+    draw_mesh_impl(v, o->shot->mesh, o->shot->bounds, o->mesh_blend, &p, &o->s, o->bm, o->tile_x, o->tile_y,
+                   o->filter != 0, o->paint_rs, o->has_inv ? o->inv : NULL);
+}
+
+/* (int[] attrs, String[] attrNames, int stride, int[] varyTypes, String[] varyNames, String vs, String fs, int alphaType) -> long */
+N(G_msNew)
+{
+    mg_jobj *ja = c->args[0].l, *jan = c->args[1].l, *jv = c->args[3].l, *jvn = c->args[4].l;
+    const char *vs = c->args[5].l ? mg_dvm_string_utf8(c->args[5].l) : NULL;
+    const char *fs = c->args[6].l ? mg_dvm_string_utf8(c->args[6].l) : NULL;
+    i32 na, nv, i;
+    const i32 *ad, *vd;
+    mg_agsl_attr attrs[16];
+    mg_agsl_varying varys[16];
+    mg_agsl_mesh_spec *sp;
+    gmesh_spec *ms;
+    char err[240];
+    if (!ja || !jan || !jv || !jvn || jan->kind != MG_J_OBJ_ARRAY || jvn->kind != MG_J_OBJ_ARRAY || !vs || !fs) {
+        mg_dvm_throw("java/lang/IllegalArgumentException", "null MeshSpecification parameter");
+        return;
+    }
+    na = (i32)jan->u.oarr.len;
+    nv = (i32)jvn->u.oarr.len;
+    if (na < 1 || na > 8 || (i32)length_of(ja) != na * 2) {
+        mg_dvm_throw("java/lang/IllegalArgumentException", "attribute count must be 1..8");
+        return;
+    }
+    if (nv < 0 || nv > 6 || (i32)length_of(jv) != nv) {
+        mg_dvm_throw("java/lang/IllegalArgumentException", "varying count must be 0..6");
+        return;
+    }
+    ad = (const i32 *)elements(ja, 'I', (u32)(na * 2));
+    vd = nv > 0 ? (const i32 *)elements(jv, 'I', (u32)nv) : NULL;
+    if (!ad || (nv > 0 && !vd)) {
+        mg_dvm_throw("java/lang/IllegalArgumentException", "invalid attribute or varying array");
+        return;
+    }
+    for (i = 0; i < na; i++) {
+        attrs[i].type = ad[i * 2];
+        attrs[i].offset = ad[i * 2 + 1];
+        attrs[i].name = jan->u.oarr.v[i] ? mg_dvm_string_utf8(jan->u.oarr.v[i]) : NULL;
+    }
+    for (i = 0; i < nv; i++) {
+        varys[i].type = vd[i];
+        varys[i].name = jvn->u.oarr.v[i] ? mg_dvm_string_utf8(jvn->u.oarr.v[i]) : NULL;
+    }
+    sp = mg_agsl_mesh_spec_new(attrs, na, c->args[2].i, varys, nv, vs, fs, c->args[7].i, err, sizeof(err));
+    if (!sp) {
+        mg_dvm_throw("java/lang/IllegalArgumentException", err[0] ? err : "invalid MeshSpecification");
+        return;
+    }
+    ms = (gmesh_spec *)mg_alloc(sizeof(*ms));
+    ms->magic = MS_MAGIC;
+    ms->sp = sp;
+    c->ret.j = handle(ms);
+}
+
+N(G_msFree)
+{
+    gmesh_spec *ms = ms_of(c->args[0].j);
+    if (!ms) return;
+    ms->magic = 0;
+    mg_agsl_mesh_spec_unref(ms->sp);
+    free(ms);
+}
+
+/* (long ms, int mode, byte[] verts, int vcount, short[] indices, float[4] bounds) -> long */
+N(G_meshNew)
+{
+    gmesh_spec *ms = ms_of(c->args[0].j);
+    mg_jobj *jverts = c->args[2].l, *jidx = c->args[4].l;
+    const float *bounds = (const float *)elements(c->args[5].l, 'F', 4);
+    u32 vbytes = length_of(jverts), icount = length_of(jidx);
+    const void *verts = vbytes > 0 ? elements(jverts, 'B', vbytes) : NULL;
+    const u16 *indices = jidx ? (icount > 0 ? (const u16 *)elements(jidx, 'S', icount) : (const u16 *)"") : NULL;
+    mg_agsl_mesh *am;
+    gmesh *m;
+    char err[240];
+    int i;
+    if (!ms || !bounds) {
+        mg_dvm_throw("java/lang/IllegalArgumentException", "invalid MeshSpecification or bounds");
+        return;
+    }
+    for (i = 0; i < 4; i++)
+        if (!isfinite(bounds[i])) {
+            mg_dvm_throw("java/lang/IllegalArgumentException", "non-finite mesh bounds");
+            return;
+        }
+    am = mg_agsl_mesh_new(ms->sp, c->args[1].i, verts, (size_t)vbytes, c->args[3].i,
+                          jidx ? indices : NULL, jidx ? (int)icount : 0, err, sizeof(err));
+    if (!am) {
+        mg_dvm_throw("java/lang/IllegalArgumentException", err[0] ? err : "invalid Mesh");
+        return;
+    }
+    m = (gmesh *)mg_alloc(sizeof(*m));
+    m->magic = MH_MAGIC;
+    m->mesh = am;
+    memcpy(m->bounds, bounds, sizeof(m->bounds));
+    c->ret.j = handle(m);
+}
+
+N(G_meshFree)
+{
+    gmesh *m = mesh_of(c->args[0].j);
+    gmesh_shot *shot;
+    if (!m) return;
+    mg_lock_acquire(&g_lock);
+    m->magic = 0;
+    shot = m->shot;
+    m->shot = NULL;
+    mg_lock_release(&g_lock);
+    mshot_unref(shot);
+    mg_agsl_mesh_free(m->mesh);
+    free(m);
+}
+
+static void mesh_drop_shot_locked(gmesh *m)
+{
+    if (m->shot && m->shot_serial != mg_agsl_mesh_serial(m->mesh)) {
+        gmesh_shot *old = m->shot;
+        m->shot = NULL;
+        if (--old->refs == 0) {
+            mg_agsl_mesh_free(old->mesh);
+            free(old);
+        }
+    }
+}
+
+/* (long mesh, String name, float[] values) -> boolean */
+N(G_meshFloats)
+{
+    gmesh *m = mesh_of(c->args[0].j);
+    const char *name = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    u32 n = length_of(c->args[2].l);
+    const float *v = n > 0 ? (const float *)elements(c->args[2].l, 'F', n) : NULL;
+    bool ok = false;
+    if (!m || !name || !v) return;
+    mg_lock_acquire(&g_lock);
+    mg_lock_acquire(&g_mesh_run);
+    ok = mg_agsl_mesh_set_floats(m->mesh, name, v, (int)n);
+    mg_lock_release(&g_mesh_run);
+    if (ok) mesh_drop_shot_locked(m);
+    mg_lock_release(&g_lock);
+    c->ret.z = ok;
+}
+
+/* (long mesh, String name, int[] values) -> boolean */
+N(G_meshInts)
+{
+    gmesh *m = mesh_of(c->args[0].j);
+    const char *name = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    u32 n = length_of(c->args[2].l);
+    const i32 *v = n > 0 ? (const i32 *)elements(c->args[2].l, 'I', n) : NULL;
+    bool ok = false;
+    if (!m || !name || !v) return;
+    mg_lock_acquire(&g_lock);
+    mg_lock_acquire(&g_mesh_run);
+    ok = mg_agsl_mesh_set_ints(m->mesh, name, v, (int)n);
+    mg_lock_release(&g_mesh_run);
+    if (ok) mesh_drop_shot_locked(m);
+    mg_lock_release(&g_lock);
+    c->ret.z = ok;
+}
+
+/* (long mesh, String name, int argb) -> boolean */
+N(G_meshColor)
+{
+    gmesh *m = mesh_of(c->args[0].j);
+    const char *name = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    bool ok = false;
+    if (!m || !name) return;
+    mg_lock_acquire(&g_lock);
+    mg_lock_acquire(&g_mesh_run);
+    ok = mg_agsl_mesh_set_color(m->mesh, name, (u32)c->args[2].i);
+    mg_lock_release(&g_mesh_run);
+    if (ok) mesh_drop_shot_locked(m);
+    mg_lock_release(&g_lock);
+    c->ret.z = ok;
+}
+
+/* (long cv, long mesh, int blendMode, int[] paint, long shader, long shaderBm, int tileX, int tileY, boolean filter, long shaderRs, float[] shaderInv) */
+N(G_cvDrawMesh)
+{
+    gcanvas *v = cv_of(c->args[0].j);
+    gmesh *m = mesh_of(c->args[1].j);
+    int mesh_blend = blend_known(c->args[2].i);
+    gpaint p;
+    gshader *sh = sh_of(c->args[4].j);
+    gbitmap *bm = bm_of(c->args[5].j);
+    int tile_x = c->args[6].i, tile_y = c->args[7].i;
+    bool filter = c->args[8].z != 0;
+    mg_agsl *rs = rs_of(c->args[9].j);
+    const float *inv = rs_inverse(c->args[10].l);
+    float own[6];
+    bool held = false;
+    if (!v || !m) return;
+    paint_of(c->args[3].l, &p);
+    if (p.p.blend == MEGLER_GFX_BLEND_DST) return;
+    /* A shader of the picture of a program, or of several shaders: its bitmap, held while it is drawn, as a BitmapShader's comes from the Java. */
+    if (!bm && sh && sh->kind == SH_BITMAP) {
+        mg_lock_acquire(&g_lock);
+        bm = sh->bm;
+        if (bm) bm->refs++;
+        mg_lock_release(&g_lock);
+        held = bm != NULL;
+        tile_x = tile_y = sh->tile;
+        filter = true;
+        if (held && sh->has_m && matrix_invert(sh->m, own)) inv = own;
+        sh = NULL;
+    }
+    if (v->rec) {
+        gmesh_shot *shot = mesh_snapshot(m);
+        dl_mesh *o;
+        if (!shot) {
+            if (held) bm_unref(bm);
+            return;
+        }
+        o = (dl_mesh *)dl_put_paint(v->rec, DL_MESH, sizeof(*o), 0, p.p.filter_matrix);
+        o->shot = shot;
+        o->mesh_blend = mesh_blend;
+        op_paint_keep(&o->p, &p);
+        shot_of(sh, &o->s);
+        if (bm) {
+            bm_ref(bm);
+            o->bm = bm;
+            o->bm_version = bm->version;
+            o->tile_x = tile_x;
+            o->tile_y = tile_y;
+            o->filter = filter ? 1 : 0;
+        }
+        if (rs) o->paint_rs = mg_agsl_copy(rs);
+        if (inv) {
+            o->has_inv = 1;
+            memcpy(o->inv, inv, sizeof(o->inv));
+        }
+        if (held) bm_unref(bm);
+        return;
+    }
+    {
+        gshot s;
+        memset(&s, 0, sizeof(s));
+        if (sh) {
+            s.sh = sh;
+            s.has_m = sh->has_m;
+            memcpy(s.m, sh->m, sizeof(s.m));
+        }
+        draw_mesh_impl(v, m->mesh, m->bounds, mesh_blend, &p, &s, bm, tile_x, tile_y, filter, rs, inv);
+        if (held) bm_unref(bm);
+    }
 }
 
 /* ------------------------------------------------------------- Gfx: paths */
@@ -8089,6 +8896,15 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "rsChildShader", "(JLjava/lang/String;J[F)Z", G_rsChildShader },
     { "megler/Gfx", "rsSerial", "(J)J", G_rsSerial },
     { "megler/Gfx", "rsRender", "(JJ[F)Z", G_rsRender },
+    { "megler/Gfx", "rsProgram", "(J)J", G_rsProgram },
+    { "megler/Gfx", "msNew", "([I[Ljava/lang/String;I[I[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)J", G_msNew },
+    { "megler/Gfx", "msFree", "(J)V", G_msFree },
+    { "megler/Gfx", "meshNew", "(JI[BI[S[F)J", G_meshNew },
+    { "megler/Gfx", "meshFree", "(J)V", G_meshFree },
+    { "megler/Gfx", "meshFloats", "(JLjava/lang/String;[F)Z", G_meshFloats },
+    { "megler/Gfx", "meshInts", "(JLjava/lang/String;[I)Z", G_meshInts },
+    { "megler/Gfx", "meshColor", "(JLjava/lang/String;I)Z", G_meshColor },
+    { "megler/Gfx", "cvDrawMesh", "(JJI[IJJIIZJ[F)V", G_cvDrawMesh },
     { "megler/Gfx", "pathBounds", "([FI[F)V", G_pathBounds },
     { "megler/Gfx", "pathSegments", "([FI)[F", G_pathSegments },
     { "megler/Gfx", "pathContains", "([FIIFF)Z", G_pathContains },

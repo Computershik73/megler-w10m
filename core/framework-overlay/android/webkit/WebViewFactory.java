@@ -204,7 +204,7 @@ public final class WebViewFactory {
     }
 
     /** Megler: a WebView is supported when the Android root has the WebView package. */
-    static boolean isWebViewSupported() {
+    public static boolean isWebViewSupported() {
         // No lock; this is a benign race as Boolean's state is final.
         if (sWebViewSupported == null) {
             sWebViewSupported = new File(WEBVIEW_APK).isFile();

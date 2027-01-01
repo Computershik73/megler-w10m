@@ -100,26 +100,63 @@ public final class Downloads extends ContentProvider {
        names (by _id, by notificationclass), or all. */
     private ArrayList<Row> rows(Uri uri, String selection, String[] args) {
         ArrayList<Row> l = new ArrayList<>();
+        java.util.List<String> seg = uri.getPathSegments();
         Long only = null;
-        if (uri.getPathSegments().size() > 1) try { only = Long.parseLong(uri.getLastPathSegment()); } catch (NumberFormatException e) {}
-        String sel = selection == null ? "" : selection.replace(" ", "");
-        java.util.HashSet<Long> ids = null;
-        String cls = null;
-        if (args != null && sel.contains("_id")) {
-            ids = new java.util.HashSet<>();
-            for (String a : args) try { ids.add(Long.parseLong(a)); } catch (NumberFormatException e) {}
-            if (ids.isEmpty()) ids = null;
+        if (seg.size() > 1) {
+            if (seg.size() != 2) return l;
+            try { only = Long.parseLong(seg.get(1)); } catch (NumberFormatException e) { return l; }
         }
-        if (args != null && args.length > 0 && sel.startsWith("notificationclass=?")) cls = args[0];
+        String sel = selection == null ? "" : selection.trim();
+        // (Each a choice of one or more: DownloadManager names several downloads as "(_id = ? OR _id = ? )".)
+        ArrayList<ArrayList<String[]>> terms = new ArrayList<>();
+        int argAt = 0;
+        if (!sel.isEmpty()) {
+            final String[] all = sel.split("(?i)\\s+AND\\s+");
+            for (String raw : all) {
+                String t = raw.trim();
+                final boolean whole = all.length == 1 || t.startsWith("(");
+                while (t.startsWith("(") && t.endsWith(")")) t = t.substring(1, t.length() - 1).trim();
+                final String[] either = t.split("(?i)\\s+OR\\s+");
+                if (either.length > 1 && !whole) return l;
+                ArrayList<String[]> choice = new ArrayList<>();
+                for (String one : either) {
+                    java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?i)([A-Za-z_][A-Za-z0-9_]*)\\s*=\\s*(\\?|'[^']*'|\"[^\"]*\"|[^\\s]+)").matcher(one.trim());
+                    if (!m.matches()) return l;
+                    String col = m.group(1).toLowerCase(java.util.Locale.ROOT), val = m.group(2);
+                    if (val.equals("?")) {
+                        if (args == null || argAt >= args.length) return l;
+                        val = args[argAt++];
+                    } else if (val.length() >= 2 && (val.charAt(0) == '\'' || val.charAt(0) == '"')) {
+                        val = val.substring(1, val.length() - 1);
+                    }
+                    if (!col.equals("_id") && !col.equals("status") && !col.equals("notificationclass")) return l;
+                    choice.add(new String[] { col, val });
+                }
+                terms.add(choice);
+            }
+            if (args != null && argAt != args.length) return l;
+        } else if (args != null && args.length > 0) return l;
         synchronized (mRows) {
             for (Row r : mRows.values()) {
                 if (only != null && r.id != only) continue;
-                if (ids != null && !ids.contains(r.id)) continue;
-                if (cls != null && !cls.equals(r.values.getAsString("notificationclass"))) continue;
-                l.add(r);
+                boolean ok = true;
+                for (ArrayList<String[]> choice : terms) {
+                    ok = false;
+                    for (String[] term : choice) if (ok = is(r, term[0], term[1])) break;
+                    if (!ok) break;
+                }
+                if (ok) l.add(r);
             }
         }
         return l;
+    }
+
+    private static boolean is(Row r, String col, String val) {
+        try {
+            if (col.equals("_id")) return r.id == Long.parseLong(val);
+            if (col.equals("status")) return r.status == Integer.parseInt(val);
+        } catch (NumberFormatException e) { return false; }
+        return java.util.Objects.equals(val, r.values.getAsString("notificationclass"));
     }
 
     @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args, String order) {
@@ -421,6 +458,6 @@ public final class Downloads extends ContentProvider {
         Intent done = new Intent("android.intent.action.DOWNLOAD_COMPLETE").putExtra("extra_download_id", r.id);
         if (pkg != null && cls != null) done.setClassName(pkg, cls);
         else done.setPackage(pkg != null ? pkg : Native.packageName());
-        try { ContextImpl.app().sendBroadcast(done); } catch (Throwable t) { android.util.Log.w("Megler", "downloads: " + r.id + "'s end could not be told: " + t); }
+        try { Broadcasts.send(ContextImpl.app(), done); } catch (Throwable t) { android.util.Log.w("Megler", "downloads: " + r.id + "'s end could not be told: " + t); }
     }
 }

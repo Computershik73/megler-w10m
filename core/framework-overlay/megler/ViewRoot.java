@@ -115,6 +115,7 @@ public final class ViewRoot implements ViewParent {
     private static int[] sInsets = { 0, 0, 0, 0 };     /* left, top, right, bottom: the notch / status bar and home indicator areas */
     private static int sImeBottom;
     private static ViewRoot sTouchTarget;
+    private static ViewRoot sHovered;
 
     final View mView;
     WindowManager.LayoutParams mLp;
@@ -277,6 +278,7 @@ public final class ViewRoot implements ViewParent {
         /* The keyboard is there for every window alike, and as soon as it is asked for: the phone brings it a moment later, and on one that types by its own keys nothing comes that has a height. An app that
            puts it away where it is not there (Facebook's sign-in) would do so in between. */
         i.meglerIme(ime > 0 || InputMethods.shown(), apart);
+        i.meglerBarsVisible(hiddenBars());
         /* The frame they are relative to (WindowInsets.getFrame): the screen for an activity's window, which fills it; another
            window's own size once it has been laid out, the screen's before. */
         return full && !at.isEmpty() ? i.meglerFrame(at.width(), at.height()) : full || mW <= 0 || mH <= 0 ? i.meglerFrame(screenW(), screenH()) : i.meglerFrame(mW, mH);
@@ -379,6 +381,9 @@ public final class ViewRoot implements ViewParent {
     }
     public void remove() {
         if (mRemoved) return;
+        if (sHovered == this) hoverGone(this);
+        cancelTouch(this);
+        if (mRemoved) return;                   /* (the app removed it as it heard of the cancel) */
         final Leaving going = mAttachPending ? null : leaving();
         mRemoved = true;
         fullRedraw("a window removed: " + windowName());
@@ -458,6 +463,7 @@ public final class ViewRoot implements ViewParent {
         if (!stopped) inPlace(a);
         for (ViewRoot r : its) r.hide(stopped);
         if (sTouchTarget != null && sTouchTarget.mOwnerStopped) sTouchTarget = null;
+        if (sHovered != null && sHovered.mOwnerStopped) sHovered = null;
         PhoneSettings.windowsChanged();
         refocus();
         fullRedraw("an activity's windows hidden or shown again");
@@ -490,6 +496,10 @@ public final class ViewRoot implements ViewParent {
         if (!away) layoutComes();
     }
     private void hide(boolean hidden) {
+        if (hidden) {
+            if (sHovered == this) hoverGone(this);
+            cancelTouch(this);
+        }
         mOwnerStopped = hidden;
         if (hidden) {
             if (mImeAnimation != null) mImeAnimation.end();
@@ -539,6 +549,7 @@ public final class ViewRoot implements ViewParent {
         }
         if (!any) return;
         if (sTouchTarget != null && sTouchTarget.mOwnerStopped) sTouchTarget = null;
+        if (sHovered != null && sHovered.mOwnerStopped) sHovered = null;
         refocus();
         fullRedraw("a finished activity's windows hidden");
         overlays();
@@ -1005,27 +1016,34 @@ public final class ViewRoot implements ViewParent {
     }
     public void visibleDisplayFrame(Rect r) { r.set(sInsets[0], sInsets[1], screenW() - sInsets[2], screenH() - Math.max(sInsets[3], sImeBottom)); }
     public WindowInsetsController insetsController() {
-        if (mInsetsController == null) mInsetsController = new WindowInsetsController() {
-            int appearance, behavior;
-            public void show(int types) {
-                if ((types & WindowInsets.Type.ime()) != 0) {
-                    if (mFocusSaid) InputMethods.show(mFocused != null ? mFocused : mView);
-                    else mImeAwaited = true;
+        if (mInsetsController == null) {
+            final int a0 = mView instanceof DecorView ? ((DecorView) mView).meglerAppearance() : 0;
+            final int b0 = mView instanceof DecorView ? ((DecorView) mView).meglerBehavior() : 0;
+            mInsetsController = new WindowInsetsController() {
+                int appearance = a0, behavior = b0;
+                public void show(int types) {
+                    if ((types & WindowInsets.Type.ime()) != 0) {
+                        if (mFocusSaid) InputMethods.show(mFocused != null ? mFocused : mView);
+                        else mImeAwaited = true;
+                    }
+                    if (mView instanceof DecorView) ((DecorView) mView).meglerHideBars(types, false);
                 }
-                if (mView instanceof DecorView) ((DecorView) mView).meglerHideBars(types, false);
-            }
-            public void hide(int types) {
-                if ((types & WindowInsets.Type.ime()) != 0) { mImeAwaited = false; InputMethods.hide(mToken, 0); }
-                if (mView instanceof DecorView) ((DecorView) mView).meglerHideBars(types, true);
-            }
-            public void setSystemBarsAppearance(int a, int mask) {
-                appearance = (appearance & ~mask) | (a & mask);
-                if (mView instanceof DecorView) ((DecorView) mView).meglerSetAppearance(a, mask);
-            }
-            public int getSystemBarsAppearance() { return appearance; }
-            public void setSystemBarsBehavior(int b) { behavior = b; }
-            public int getSystemBarsBehavior() { return behavior; }
-        };
+                public void hide(int types) {
+                    if ((types & WindowInsets.Type.ime()) != 0) { mImeAwaited = false; InputMethods.hide(mToken, 0); }
+                    if (mView instanceof DecorView) ((DecorView) mView).meglerHideBars(types, true);
+                }
+                public void setSystemBarsAppearance(int a, int mask) {
+                    appearance = (appearance & ~mask) | (a & mask);
+                    if (mView instanceof DecorView) ((DecorView) mView).meglerSetAppearance(a, mask);
+                }
+                public int getSystemBarsAppearance() { return appearance; }
+                public void setSystemBarsBehavior(int b) {
+                    behavior = b;
+                    if (mView instanceof DecorView) ((DecorView) mView).meglerSetBehavior(b);
+                }
+                public int getSystemBarsBehavior() { return behavior; }
+            };
+        }
         return mInsetsController;
     }
 
@@ -1470,7 +1488,10 @@ public final class ViewRoot implements ViewParent {
             if (!r.mRemoved && r.mLp.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION && r.mView instanceof DecorView) top = r;
         }
         for (int i = 0, n = roots.size(); i < n; i++) { final ViewRoot r = roots.get(i); if (!r.mRemoved) r.tellBars(r.hiddenBars()); }
-        if (top == null) return;
+        if (top == null) {
+            if (sBars != 0) { sBars = 0; Native.systemBars(0); }
+            return;
+        }
         DecorView decor = (DecorView) top.mView;
         int sys = top.mSystemUi, bars = top.hiddenBars();
         if ((sys & View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR) != 0 || (decor.meglerAppearance() & WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS) != 0) bars |= 4;
@@ -1701,6 +1722,16 @@ public final class ViewRoot implements ViewParent {
             }
             mX = out.left; mLaidY = out.top; mY = mLaidY - mPan; mW = w; mH = h;
             mInLayout = true;
+            if (mWindowInsets != null) {
+                final android.util.Size frame = mWindowInsets.getFrame();
+                final int wt = mLp.type;
+                final boolean fullWindow = wt == WindowManager.LayoutParams.TYPE_BASE_APPLICATION || wt == WindowManager.LayoutParams.TYPE_APPLICATION;
+                final int fw = fullWindow ? sw : w, fh = fullWindow ? sh : h;
+                if (frame.getWidth() != fw || frame.getHeight() != fh) {
+                    mWindowInsets = computeInsets();
+                    mView.dispatchApplyWindowInsets(mWindowInsets);
+                }
+            }
             mView.layout(0, 0, w, h);
             layoutRequestedDuringLayout(ws, hs, w, h);
         } finally { mInLayout = mMeasures = false; mHandlingLayoutInLayoutRequest = false; }
@@ -2223,6 +2254,33 @@ public final class ViewRoot implements ViewParent {
     static float touchY() { return sTouchY; }
     /** Whether a finger or a button is down, on some window. */
     static boolean touched() { return sTouchTarget != null && !sTouchTarget.mRemoved; }
+    /** The window that had this one's touch hears that it is cancelled. */
+    private static void cancelTouch(ViewRoot r) {
+        if (r == null || sTouchTarget != r) return;
+        sTouchTarget = null;
+        final long now = android.os.SystemClock.uptimeMillis();
+        final MotionEvent c = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, sTouchX - r.mX, sTouchY - r.mY, 0);
+        c.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        r.mView.dispatchTouchEvent(c);
+        c.recycle();
+    }
+    /** The window that had the mouse's hover hears that the pointer left it. */
+    private static void hoverExit(ViewRoot r) {
+        if (r == null) return;
+        final long now = android.os.SystemClock.uptimeMillis();
+        final MotionEvent e = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_EXIT, 0, 0, 0);
+        e.setSource(android.view.InputDevice.SOURCE_MOUSE);
+        MotionEvent l = MotionEvent.obtain(e);
+        l.offsetLocation(-r.mX, -r.mY);
+        if (!r.mRemoved) r.mView.dispatchGenericMotionEvent(l);
+        l.recycle();
+        e.recycle();
+    }
+    private static void hoverGone(ViewRoot r) {
+        if (sHovered != r) return;
+        sHovered = null;
+        hoverExit(r);
+    }
     /** The finger is another's from now on: the window that had its touch hears that it is cancelled. */
     static void takeTouch() {
         final ViewRoot r = sTouchTarget;
@@ -2265,8 +2323,24 @@ public final class ViewRoot implements ViewParent {
         sTouchX = e.getRawX();
         sTouchY = e.getRawY();
         if (Drag.touch(e)) return true;
-        if (am == MotionEvent.ACTION_DOWN) View.meglerTooltipGoes(null);
-        if (am == MotionEvent.ACTION_DOWN || sTouchTarget == null || sTouchTarget.mRemoved) {
+        if (am == MotionEvent.ACTION_DOWN) {
+            View.meglerTooltipGoes(null);
+            if (sTouchTarget != null) {
+                // a new finger down while one is going on: the window that had it is told it is cancelled, as Android's input dispatcher does
+                if (!sTouchTarget.mRemoved) {
+                    MotionEvent c = MotionEvent.obtain(e);
+                    c.setAction(MotionEvent.ACTION_CANCEL);
+                    c.offsetLocation(-sTouchTarget.mX, -sTouchTarget.mY);
+                    if (!sTouchTarget.queueInput(c)) sTouchTarget.mView.dispatchTouchEvent(c);
+                }
+                sTouchTarget = null;
+            }
+        } else if (sTouchTarget == null || sTouchTarget.mRemoved) {
+            // (A move or up whose window is gone is nobody's: it is not given to a window that never saw the down.)
+            sTouchTarget = null;
+            return false;
+        }
+        if (am == MotionEvent.ACTION_DOWN) {
             sTouchTarget = null;
             float x = e.getRawX(), y = e.getRawY();
             for (int i = sRoots.size() - 1; i >= 0; i--) {
@@ -2289,7 +2363,7 @@ public final class ViewRoot implements ViewParent {
                     r.mView.dispatchTouchEvent(o);
                 }
             }
-            if (am != MotionEvent.ACTION_DOWN && sTouchTarget == null) return false;
+            if (sTouchTarget == null) return false;
         }
         ViewRoot r = sTouchTarget;
         if (r == null) return false;
@@ -2336,6 +2410,10 @@ public final class ViewRoot implements ViewParent {
     private boolean key(KeyEvent e) {
         final int code = e.getKeyCode();
         final boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (code == KeyEvent.KEYCODE_BACK && mView instanceof DecorView) {
+            final android.view.Window w = ((DecorView) mView).getWindowMegler();
+            if (w != null && w.meglerDispatchBackKey(e)) return true;
+        }
         if (sTouchMode && (down || e.getAction() == KeyEvent.ACTION_MULTIPLE) && (e.getFlags() & KeyEvent.FLAG_KEEP_TOUCH_MODE) == 0) {
             if (e.hasNoModifiers() && movesFocus(code)) { if (ensureTouchMode(false)) return true; }
             else if (e.getUnicodeChar() > 0) ensureTouchMode(false);
@@ -2485,8 +2563,14 @@ public final class ViewRoot implements ViewParent {
      */
     public static boolean dispatchGeneric(MotionEvent e) {
         ViewRoot r = null;
-        if (e.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER)) {
+        final boolean pointer = e.isFromSource(android.view.InputDevice.SOURCE_CLASS_POINTER);
+        if (pointer) {
             r = pointed(e.getRawX(), e.getRawY());
+            if (r != sHovered) {
+                final ViewRoot old = sHovered;
+                sHovered = r;
+                if (old != null) hoverExit(old);
+            }
             if (r != null && e.getActionMasked() == MotionEvent.ACTION_SCROLL) r.ensureTouchMode(true);
         } else for (int i = sRoots.size() - 1; r == null && i >= 0; i--) {
             final ViewRoot w = sRoots.get(i);
@@ -2495,7 +2579,9 @@ public final class ViewRoot implements ViewParent {
         if (r == null) return false;
         MotionEvent l = MotionEvent.obtain(e);
         l.offsetLocation(-r.mX, -r.mY);
-        return r.queueInput(l) || r.mView.dispatchGenericMotionEvent(l);
+        final boolean handled = r.queueInput(l) || r.mView.dispatchGenericMotionEvent(l);
+        if (pointer && e.getActionMasked() == MotionEvent.ACTION_HOVER_EXIT && sHovered == r) sHovered = null;
+        return handled;
     }
     private static android.app.Activity activityOf(android.content.Context c) {
         while (c instanceof android.content.ContextWrapper) {

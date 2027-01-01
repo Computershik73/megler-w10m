@@ -26,6 +26,13 @@ public final class WindowManagerGlobal {
         }
     }
 
+    /**
+     * The window manager's service, for an app of the platform's own (megler.PlatformInterfaces): null for any other, as
+     * ActivityManager.getService. Android's Settings asks it for the screen's density, and ended at its page "Display" once this
+     * class took the place of Android 9's own, which has it.
+     */
+    public static IWindowManager getWindowManagerService() { return (IWindowManager) megler.PlatformInterfaces.service("window"); }
+
     /** Each window's root by the name Android gives it: "<its title>/android.view.ViewRootImpl@<number>". */
     public String[] getViewRootNames() {
         synchronized (mLock) {

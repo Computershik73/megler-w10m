@@ -176,7 +176,7 @@ final class ActionBars {
             final long now = android.os.SystemClock.uptimeMillis();
             for (int action : new int[] { KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP }) getWindow().getDecorView().dispatchKeyEvent(new KeyEvent(now, now, action, KeyEvent.KEYCODE_MENU, 0));
             mHandler.postDelayed(() -> {
-                getWindow().getDecorView().dispatchKeyEvent(new KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU, 0));
+                for (int action : new int[] { KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP }) getWindow().getDecorView().dispatchKeyEvent(new KeyEvent(now, now, action, KeyEvent.KEYCODE_MENU, 0));
                 startActivity(new android.content.Intent(this, Over.class));
                 finish();
             }, 300);

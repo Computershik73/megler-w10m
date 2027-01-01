@@ -759,13 +759,18 @@ public class Camera {
             if (view != null && !view.meglerFrameDrawn()) return;
             int size = megler.CameraNative.frameSize(h), fw = size >>> 16, fh = size & 0xffff, rot = mDisplayOrientation;
             if (fw <= 0 || fh <= 0) return;
+            // A texture the app draws itself has the picture as the sensor has it, and by how much it is to be turned in its matrix
+            // (SurfaceTexture.getTransformMatrix), as Android's buffers have: WhatsApp tells its drawing the camera's own width and height and
+            // the matrix, and given the picture turned already it drew one's own picture in a call 16:9 too wide.
+            final int turn = view == null && texture != null && texture.meglerView == null ? ((rot % 360) + 360) % 360 : 0;
+            if (turn != 0) rot = 0;
             Bitmap b = bitmap(rot % 180 == 0 ? fw : fh, rot % 180 == 0 ? fh : fw);
             if (!megler.CameraNative.render(h, b, rot, mFront)) return;
             boolean posted;
             if (view != null) {
                 posted = view.meglerPostBitmap(b);
             } else if (texture != null) {
-                posted = texture.meglerPostBitmap(b);
+                posted = turn != 0 ? texture.meglerPostBitmap(b, System.nanoTime(), turn) : texture.meglerPostBitmap(b);
             } else {
                 // Any other surface: the picture drawn into its canvas, scaled.
                 Canvas c = holder != null ? holder.lockCanvas() : surface.lockCanvas(null);

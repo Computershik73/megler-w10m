@@ -353,9 +353,7 @@ public class DatabaseUtils {
                             // Boolean values in bind args.
                             res.append(((Boolean) arg).booleanValue() ? 1 : 0);
                         } else {
-                            res.append('\'');
-                            res.append(arg.toString());
-                            res.append('\'');
+                            appendEscapedSQLString(res, arg.toString());
                         }
                         break;
                 }
