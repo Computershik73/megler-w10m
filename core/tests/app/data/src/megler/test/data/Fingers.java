@@ -95,7 +95,7 @@ final class Fingers {
         // Taken away from it: it is told so by the event, which is a move again for who took it.
         v.said.setLength(0);
         final FrameLayout takes = new FrameLayout(a) { @Override public boolean onInterceptTouchEvent(MotionEvent t) { return t.getActionMasked() == MotionEvent.ACTION_MOVE; } @Override public boolean onTouchEvent(MotionEvent t) { v.said.append(" | ").append(t.getActionMasked()); return true; } };
-        mid.removeView(v);
+        mid.removeView(v);      // (touched as it goes: a cancel at 0,0, as ViewGroup.removeViewInternal sends on Android)
         takes.addView(v, new FrameLayout.LayoutParams(50, 50));
         takes.measure(s, s);
         takes.layout(0, 0, 300, 300);

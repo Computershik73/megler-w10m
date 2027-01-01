@@ -9186,7 +9186,7 @@ static bool vtf_fetch_wanted(void)
 static bool skia_dash_fix_wanted(void)
 {
     if (g_skia_dash_fix < 0) g_skia_dash_fix = mg_flag("no-skia-dash-fix") ? 0 : 1;
-    return g_skia_dash_fix > 0;
+    return g_skia_dash_fix > 0 && g_native_egl;     /* (that driver alone: ANGLE and Mesa have an atan of their own) */
 }
 
 /*
@@ -9537,7 +9537,7 @@ static void *resolve(const char *name)
         return h_tex_parameteri ? (void *)w_tex_parameteri : NULL;
     }
     if ((dump_shaders_wanted() || vtf_fetch_wanted() || skia_dash_fix_wanted()) && !strcmp(name, "glShaderSource")) {
-        if (!h_shader_source) h_shader_source = (fn_shader_source)driver_wrap(name, angle(name));
+        h_shader_source = (fn_shader_source)driver_wrap(name, angle(name));
         return h_shader_source ? (void *)w_shader_source : NULL;
     }
     if (dump_shaders_wanted() && !strcmp(name, "glAttachShader")) {

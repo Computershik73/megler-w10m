@@ -1071,7 +1071,8 @@ public final class Processes {
             for (int k = 0; k < a.length; k++) {
                 Object n = adaptValue(a[k], l);
                 if (n != a[k]) {
-                    if (items == null) items = a.clone();
+                    // (Of Parcelable and not a clone, whose type is the sender's class: the receiver's objects cannot be stored in it.)
+                    if (items == null) items = java.util.Arrays.copyOf(a, a.length, android.os.Parcelable[].class);
                     items[k] = (android.os.Parcelable) n;
                 }
             }

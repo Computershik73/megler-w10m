@@ -10530,7 +10530,7 @@ public class Main extends Activity {
         });
         step("touch-uncopied", () -> {
             detail = Fingers.down(this);
-            return "true true 42.040.0; 0:19/13 34, 2:27/23 42 after 25; 0:5.0/5.0 5.0, 3:6.0/6.0 6.0 | 2 2; 1true 39 38 106.0".equals(detail);
+            return "true true 42.040.0; 0:19/13 34, 2:27/23 42 after 25; 3:0.0/0.0 0.0, 0:5.0/5.0 5.0, 3:6.0/6.0 6.0 | 2 2; 1true 39 38 106.0".equals(detail);
         });
         step("codec-no-surface", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau"), a = Stream.read(getAssets(), "aac.mgau");
