@@ -214,7 +214,7 @@ public final class ContextImpl extends Context {
     @Override public void startActivities(Intent[] i, android.os.Bundle options) {
         android.app.ActivityThread.meglerInstrumentation().execStartActivities(this, null, null, (android.app.Activity) null, i, options);
     }
-    @Override public void sendBroadcast(Intent i) { Broadcasts.send(this, i); }
+    @Override public void sendBroadcast(Intent i) { Broadcasts.sendFrom(this, i, null, null); }
     @Override public Intent registerReceiver(BroadcastReceiver r, IntentFilter f) { return Broadcasts.register(this, r, f); }
     @Override public void unregisterReceiver(BroadcastReceiver r) { Broadcasts.unregister(r); }
     @Override public ComponentName startService(Intent s) { return Services.start(this, s); }

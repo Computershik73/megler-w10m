@@ -65,6 +65,7 @@ public final class Notifications {
         boolean shown;             // the phone has it
         String told;               // with these words and buttons
         Runnable over;             // its time is over (setTimeoutAfter)
+        boolean quiet;             // left by a service, not news: a phone had it all along
         Posted(String tag, int id, Notification n, int importance, boolean sound) {
             this.tag = tag; this.id = id; this.n = n; this.importance = importance; this.sound = sound;
             key = key(tag, id);
@@ -175,7 +176,7 @@ public final class Notifications {
             if (p == null) return;
             p.n.flags &= ~Notification.FLAG_FOREGROUND_SERVICE;
             if (remove) remove(p);
-            else show(p);
+            else { p.quiet = true; show(p); }
         }
     }
 
@@ -248,12 +249,12 @@ public final class Notifications {
 
     private static int how(Posted p) {
         Notification n = p.n;
-        boolean rings = n.fullScreenIntent != null && p.importance >= NotificationManager.IMPORTANCE_HIGH;
+        boolean rings = !p.quiet && n.fullScreenIntent != null && p.importance >= NotificationManager.IMPORTANCE_HIGH;
         int look = n.isStyle(Notification.MessagingStyle.class) || n.isStyle(Notification.CallStyle.class) ? ROUND : 0;
         if (rings && Notification.CATEGORY_CALL.equals(n.category)) return look | CALL;
         if (rings && Notification.CATEGORY_ALARM.equals(n.category)) return look | ALARM;
         if (p.service() || n.isOngoingEvent() || media(n) || progress(n) || covered(p)) return NOT;
-        if (p.importance <= NotificationManager.IMPORTANCE_LOW || p.shown && (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0 || n.suppressAlertingDueToGrouping()) return look | QUIET;
+        if (p.quiet || p.importance <= NotificationManager.IMPORTANCE_LOW || p.shown && (n.flags & Notification.FLAG_ONLY_ALERT_ONCE) != 0 || n.suppressAlertingDueToGrouping()) return look | QUIET;
         if (p.importance < NotificationManager.IMPORTANCE_HIGH && !AppRunner.pausedByHost()) return look | QUIET | (p.sound ? HEARD : 0);
         return p.sound ? look : look | SILENT;
     }

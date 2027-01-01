@@ -241,8 +241,10 @@ public final class ExternalStorage extends DocumentsProvider {
         String name = displayName == null ? "" : displayName.replace('/', '_');
         if (name.isEmpty() || name.equals(".") || name.equals("..")) throw new FileNotFoundException("Invalid display name: " + displayName);
         if (name.equals(f.getName())) return null;
-        File to = new File(f.getParentFile(), name);
-        if (to.exists()) throw new IllegalStateException("Failed to rename to " + to.getName());
+        // (A name that is taken has " (1)" after it, as Android's. The same in other letters' case is the file itself on a storage that tells none apart, but for a file listed by that very name.)
+        String[] there = name.equalsIgnoreCase(f.getName()) ? f.getParentFile().list() : null;
+        File to = there != null && !java.util.Arrays.asList(there).contains(name) ? new File(f.getParentFile(), name)
+                : unique(f.getParentFile(), f.isDirectory() ? Document.MIME_TYPE_DIR : "application/octet-stream", name);
         if (!f.renameTo(to)) throw new IllegalStateException("Failed to rename to " + to.getName());
         return idOf(to);
     }

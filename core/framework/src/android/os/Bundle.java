@@ -52,7 +52,10 @@ public final class Bundle extends BaseBundle implements Cloneable, Parcelable {
         Parcelable[] a = (Parcelable[]) v;
         if (c == null) return (T[]) a;
         T[] out = (T[]) java.lang.reflect.Array.newInstance(c, a.length);
-        for (int i = 0; i < a.length; i++) out[i] = c.cast(a[i]);
+        for (int i = 0; i < a.length; i++) {
+            if (a[i] != null && !c.isInstance(a[i])) return null;   // (as Android's: of another class is none)
+            out[i] = c.cast(a[i]);
+        }
         return out;
     }
     public void putParcelableArrayList(String k, ArrayList<? extends Parcelable> v) { map.put(k, v); }

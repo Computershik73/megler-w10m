@@ -631,7 +631,7 @@ public final class KeyStoreProvider extends Provider {
      */
     private static final HashSet<String> sLost = new HashSet<>();
     private static void lost(Box main, String alias) {
-        if (!"mobstore_encrypt".equals(alias) || !sLost.add(alias)) return;
+        if (!alias.matches("[A-Za-z0-9_][A-Za-z0-9_.-]*") || !sLost.add(alias)) return;
         File keySet = new File(new File(main.file.getParentFile(), "shared_prefs"), alias + ".xml");
         if (!keySet.isFile()) return;
         if (keySet.delete())

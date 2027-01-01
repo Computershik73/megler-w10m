@@ -131,10 +131,11 @@ public class PackageManager {
         return a;
     }
     /** An activity of the app's own as this tells of it (megler.Resolver's too). */
-    public static ActivityInfo meglerActivityInfo(megler.Manifest.Component c) { return activity(c); }
-    private static ActivityInfo ownActivity(megler.Manifest.Component c) { ActivityInfo a = activity(c); a.enabled = enabledNow(c); return a; }
-    private static ServiceInfo ownService(megler.Manifest.Component c) { ServiceInfo s = service(c); s.enabled = enabledNow(c); return s; }
-    private static ProviderInfo ownProvider(megler.Manifest.Component c) { ProviderInfo p = provider(c); p.enabled = enabledNow(c); return p; }
+    public static ActivityInfo meglerActivityInfo(megler.Manifest.Component c) { return ownActivity(c); }
+    /* (ComponentInfo.enabled is the manifest's word, as on Android; what the app set since is getComponentEnabledSetting's.) */
+    private static ActivityInfo ownActivity(megler.Manifest.Component c) { ActivityInfo a = activity(c); a.enabled = enabledInManifest(c); return a; }
+    private static ServiceInfo ownService(megler.Manifest.Component c) { ServiceInfo s = service(c); s.enabled = enabledInManifest(c); return s; }
+    private static ProviderInfo ownProvider(megler.Manifest.Component c) { ProviderInfo p = provider(c); p.enabled = enabledInManifest(c); return p; }
     /** An activity of Google Play services that runs here (megler.MicroG.activity), as its package describes it. */
     private static ActivityInfo hosted(megler.Manifest.Component c) {
         ActivityInfo a = activity(c);
@@ -865,7 +866,13 @@ public class PackageManager {
     public void setComponentEnabledSetting(ComponentName c, int state, int flags) {
         if (c == null) throw new IllegalArgumentException("ComponentName must not be null");
         if (!has(c.getPackageName())) throw unknown("component", c.getPackageName(), c.toString());
-        if (!mine(c.getPackageName())) throw new SecurityException("Attempt to change component state; pid=" + android.os.Process.myPid() + ", uid=" + android.os.Process.myUid() + ", package=" + c.getPackageName());
+        if (!mine(c.getPackageName())) {
+            // (Google Play services' code in this process asks this package manager about components of their own, which it turns on as it sets a module up: megler.MicroG.enabled reads them here.)
+            if (!megler.GooglePackages.is(c.getPackageName()))
+                throw new SecurityException("Attempt to change component state; pid=" + android.os.Process.myPid() + ", uid=" + android.os.Process.myUid() + ", package=" + c.getPackageName());
+            keepState(c.flattenToString(), state);
+            return;
+        }
         final String cls = ownClass(c);
         if (!hasComponent(cls)) throw unknown("component", c.getPackageName(), c.toString());
         keepState(new ComponentName(c.getPackageName(), cls).flattenToString(), state);
@@ -926,11 +933,14 @@ public class PackageManager {
             synchronized (PackageManager.class) { v = states().getProperty(new ComponentName(megler.Native.packageName(), m.name).flattenToString()); }
             int state = v == null ? COMPONENT_ENABLED_STATE_DEFAULT : Integer.parseInt(v);
             if (state != COMPONENT_ENABLED_STATE_DEFAULT) return state == COMPONENT_ENABLED_STATE_ENABLED;
-            if (m.enabledResource != 0) {
-                try { return megler.ContextImpl.app().getResources().getBoolean(m.enabledResource); } catch (RuntimeException e) {}
-            }
-            return m.enabled;
+            return enabledInManifest(m);
         } catch (RuntimeException e) { return m.enabled; }
+    }
+    private static boolean enabledInManifest(megler.Manifest.Component m) {
+        if (m.enabledResource != 0) {
+            try { return megler.ContextImpl.app().getResources().getBoolean(m.enabledResource); } catch (RuntimeException e) {}
+        }
+        return m.enabled;
     }
     /* (The app's own word on itself, kept as those on its components are; that it is off is not acted on, as it runs.) */
     public void setApplicationEnabledSetting(String pkg, int state, int flags) {

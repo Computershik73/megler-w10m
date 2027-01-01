@@ -48,6 +48,7 @@ public final class MeglerSharedPreferences implements SharedPreferences {
     private final File genFile;
     private long seenTime = -1, seenLength = -1;
     private String seenGen = "";
+    private long genLooked;
     private long genSeq;
     private final HashMap<String, Object> unwrittenPuts = new HashMap<>();
     private final HashSet<String> unwrittenRemoves = new HashSet<>();
@@ -147,37 +148,52 @@ public final class MeglerSharedPreferences implements SharedPreferences {
         String gms = megler.GooglePackages.GMS;
         return (path.startsWith("/data/data/" + gms + "/") || path.startsWith("/data/user/0/" + gms + "/")) && gms.equals(megler.Native.packageName());
     }
+    /*
+     * A word of its own beside the file, another at each write: a file's time is in seconds on BlackBerry 10, and a write within the same one may leave its length as it was. (Its number, st_ino, tells nothing: the layer makes
+     * that of the path.) Each getter asks, and the phone's flash is slow to open a file: what was seen a moment ago is good for that moment, as megler.Accounts has it.
+     */
+    private static final int LOOK_AGAIN_MS = 300;
+    private String genNow() {
+        final long now = android.os.SystemClock.uptimeMillis();
+        if (genLooked != 0 && now - genLooked < LOOK_AGAIN_MS) return seenGen;
+        genLooked = now;
+        return gen();
+    }
     private String gen() {
+        if (!genFile.isFile()) return "";
         try (FileInputStream in = new FileInputStream(genFile)) {
             byte[] b = new byte[64];
             int n = in.read(b);
             return n <= 0 ? "" : new String(b, 0, n, "UTF-8");
         } catch (IOException e) { return ""; }
     }
-    private void writeGen() {
+    private String writeGen() {
+        final String gen = android.os.Process.myPid() + ":" + System.currentTimeMillis() + ":" + (++genSeq);
         try (FileOutputStream out = new FileOutputStream(genFile)) {
-            out.write((android.os.Process.myPid() + ":" + System.currentTimeMillis() + ":" + (++genSeq)).getBytes("UTF-8"));
+            out.write(gen.getBytes("UTF-8"));
         } catch (IOException e) {
             android.util.Log.w("Megler", "preferences: " + file.getName() + "'s generation could not be written: " + e);
         }
+        return gen;
     }
-    private void see() {
+    private void see(String gen) {
         if (!shared) return;
         seenTime = file.lastModified();
         seenLength = file.length();
-        seenGen = gen();
+        seenGen = gen;
+        genLooked = android.os.SystemClock.uptimeMillis();
     }
     /** Read, the first time; and a shared file another process wrote since: read again, with this process's unwritten changes on top. */
     private synchronized void refresh() {
         if (!loaded) {
             loaded = true;
-            see();
+            see(shared ? gen() : "");
             read(map);
             return;
         }
         if (!shared) return;
         long time = file.lastModified(), length = file.length();
-        String gen = gen();
+        String gen = genNow();
         if (time == seenTime && length == seenLength && gen.equals(seenGen)) return;
         map.clear();
         seenTime = time;
@@ -187,12 +203,15 @@ public final class MeglerSharedPreferences implements SharedPreferences {
         overlayUnwritten(map);
     }
     /* A lock across processes for a shared file's read-modify-write, as megler.Accounts has for its file: made with O_CREAT|O_EXCL,
-       the layer's file locks being granted whatever they ask; one left by a process that ended goes after 10 s. */
+       the layer's file locks being granted whatever they ask; one left by a process that ended goes after 10 s. False where it is not
+       to be had in 2 s, and the file is written without it, as it was before there was one: an app's change is not lost for a lock, nor
+       its main thread kept longer. A lock waited for in vain once is not waited for again. */
     private String lockToken;
+    private long waitedFor;
     private boolean lock() {
         File l = new File(file.getPath() + ".lock");
         l.getParentFile().mkdirs();
-        long until = android.os.SystemClock.uptimeMillis() + 12000;
+        long until = android.os.SystemClock.uptimeMillis() + 2000;
         final String token = android.os.Process.myPid() + ":" + System.currentTimeMillis() + ":" + System.nanoTime();
         for (;;) {
             try {
@@ -203,14 +222,17 @@ public final class MeglerSharedPreferences implements SharedPreferences {
                     return true;
                 }
             } catch (IOException e) { return false; }
-            long age = System.currentTimeMillis() - l.lastModified();
-            if (age > 10000 || age < -10000) {
+            final long made = l.lastModified();
+            long age = System.currentTimeMillis() - made;
+            if (made != 0 && (age > 10000 || age < -10000)) {
                 android.util.Log.w("Megler", "preferences: a lock left by a process that ended is taken away (" + age / 1000 + " s old)");
                 l.delete();
                 continue;
             }
+            if (made != 0 && made == waitedFor) return false;
             if (android.os.SystemClock.uptimeMillis() > until) {
-                android.util.Log.w("Megler", "preferences: " + file.getName() + "'s lock was not had in 12 s");
+                waitedFor = made;
+                android.util.Log.w("Megler", "preferences: " + file.getName() + "'s lock was not had in 2 s: written without it");
                 return false;
             }
             try { Thread.sleep(15); } catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
@@ -293,7 +315,7 @@ public final class MeglerSharedPreferences implements SharedPreferences {
     private long changes, written = -1;
     private boolean save() {
         synchronized (writing) {
-            if (shared && !lock()) return false;
+            final boolean locked = shared && lock();
             try {
                 HashMap<String, Object> snapshot;
                 long taken, takenClear;
@@ -317,7 +339,7 @@ public final class MeglerSharedPreferences implements SharedPreferences {
                 }
                 File next = shared ? new File(file.getPath() + "." + android.os.Process.myPid() + ".new") : written();
                 if (!write(next, snapshot) || !next.renameTo(file)) { next.delete(); return false; }
-                if (shared) writeGen();
+                final String gen = shared ? writeGen() : "";
                 synchronized (this) {
                     // (Changes made while it was written stay unwritten: the next write puts them on the file.)
                     if (shared) {
@@ -332,11 +354,11 @@ public final class MeglerSharedPreferences implements SharedPreferences {
                         }
                     }
                     written = taken;
-                    see();
+                    see(gen);
                 }
                 return true;
             } finally {
-                if (shared) unlock();
+                if (locked) unlock();
             }
         }
     }

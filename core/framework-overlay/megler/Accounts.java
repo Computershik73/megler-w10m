@@ -77,7 +77,7 @@ public final class Accounts {
         try {
             marked = mark.exists();
             long time = f.lastModified(), length = f.length();
-            if (!now && !marked && time == sTime && length == sLength) {
+            if (!marked && time == sTime && length == sLength) {
                 sLooked = android.os.SystemClock.uptimeMillis();
                 return false;
             }
@@ -171,6 +171,7 @@ public final class Accounts {
     private static boolean write() {
         File f = file(), next = new File(f.getParentFile(), "accounts." + android.os.Process.myPid() + ".new");
         f.getParentFile().mkdirs();
+        if (sLocked) sweep(f.getParentFile());
         try {
             JSONArray list = new JSONArray();
             for (Entry e : sEntries) {
@@ -198,6 +199,11 @@ public final class Accounts {
             next.delete();
             return false;
         }
+    }
+    /* What processes that ended as they wrote have left: passwords and tokens are in it, and nobody would take it away. */
+    private static void sweep(File dir) {
+        final File[] left = dir.listFiles((d, name) -> name.startsWith("accounts.") && name.endsWith(".new"));
+        if (left != null) for (File x : left) if (Math.abs(System.currentTimeMillis() - x.lastModified()) > 60000) x.delete();
     }
     private static Entry find(Account a) {
         refresh();

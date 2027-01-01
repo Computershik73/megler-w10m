@@ -1665,23 +1665,19 @@ public final class MediaProvider extends ContentProvider {
     /* An insert that names its file (_data), as an app did before Android 10 for a file it wrote itself: that file indexed,
        the app its owner; one not there yet made, empty, for the app to write. */
     private Row insertPath(Target t, String path, ContentValues in) {
-        if (!allowedDataPath(path)) throw new IllegalArgumentException("Invalid file path: " + path);
+        // (Nothing of where the file is or whose is asked: the index is this app's alone, and one without the storage permission writes its pictures itself and names them here.)
         File f = new File(path);
-        if (f.exists() && !f.isFile()) throw new IllegalArgumentException("Not a file: " + path);
         final boolean existed = f.exists();
         boolean created = false, stored = false;
         try {
             if (!existed) {
                 File parent = f.getParentFile();
                 if (parent != null) parent.mkdirs();
-                try { if (!f.createNewFile()) throw new IllegalStateException("Failed to create " + f); }
-                catch (IOException e) { throw new IllegalStateException("Failed to create " + f + ": " + e); }
-                created = true;
+                try { created = f.createNewFile(); } catch (IOException e) { throw new IllegalStateException("Failed to create " + f + ": " + e); }
             }
             long id = DatabaseUtils.longForQuery(db(), "SELECT COALESCE(MAX(_id), -1) FROM files WHERE _data = ?", new String[] { path });
             ContentValues v;
             if (id < 0) {
-                if (existed && !legacyWrite()) throw new SecurityException(Native.packageName() + " has no access to " + path);
                 v = describe(f.getPath(), f.length(), seconds(f), Native.packageName(), System.currentTimeMillis());
                 requestedType(v, in);
                 copyAllowed(in, v);
@@ -1690,16 +1686,13 @@ public final class MediaProvider extends ContentProvider {
                 if (id < 0) throw new IllegalStateException("Failed to insert " + f);
                 stored = true;
             } else {
-                String owner = DatabaseUtils.stringForQuery(db(), "SELECT owner_package_name FROM files WHERE _id = " + id, null);
-                if (owner != null && !owner.equals(Native.packageName())) throw new SecurityException(Native.packageName() + " does not own " + path);
                 v = new ContentValues();
-                if (owner == null) {
-                    if (!legacyWrite()) throw new SecurityException(Native.packageName() + " has no access to " + path);
-                    v.put("owner_package_name", Native.packageName());
-                }
+                v.put("owner_package_name", Native.packageName());
                 requestedType(v, in);
                 copyAllowed(in, v);
-                if (v.getAsInteger("media_type") != null && v.getAsInteger("media_type") == MediaFiles.AUDIO) audioKeys(v, f.getPath());
+                // (Of what the row has and what is given now: the names it has stay.)
+                Integer type = v.getAsInteger("media_type");
+                if ((type != null ? type : rowById(id).mediaType) == MediaFiles.AUDIO) updateAudioKeys(v, id, f.getPath());
                 v.put("generation_modified", nextGeneration());
                 db().update("files", v, "_id = " + id, null);
                 stored = true;
@@ -1823,9 +1816,10 @@ public final class MediaProvider extends ContentProvider {
                     Log.w(TAG, "media: " + r.path + " could not be moved to " + to);
                     return false;
                 }
+                // (Not when it was taken: a move does not change that, and the app may say it in the same update.)
                 ContentValues d = describe(to.getPath(), to.length(), seconds(to), r.owner, -1);
                 for (String k : new String[] { "_data", "_display_name", "title", "relative_path", "bucket_id", "bucket_display_name", "is_download",
-                                               "megler_folder", "mime_type", "media_type", "_size", "megler_mtime", "megler_meta", "date_modified", "datetaken" })
+                                               "megler_folder", "mime_type", "media_type", "_size", "megler_mtime", "megler_meta", "date_modified" })
                     putValue(v, k, d.get(k));
                 requestedType(v, values);
                 f = to;
@@ -1843,24 +1837,21 @@ public final class MediaProvider extends ContentProvider {
             }
         }
         if (values.containsKey("_data") && values.getAsString("_data") != null && !v.containsKey("_data")) {
-            String path = canonical(values.getAsString("_data"));
-            if (allowedDataPath(path)) {
-                File to = new File(path);
-                boolean free = DatabaseUtils.longForQuery(db(), "SELECT COUNT(*) FROM files WHERE _data = ? AND _id != " + r.id,
-                        new String[] { to.getPath() }) == 0;
-                boolean moved = false;
-                if (free && !to.getPath().equalsIgnoreCase(f.getPath())) {
-                    if (to.exists()) moved = legacyWrite() && to.isFile() && !f.exists();
-                    else moved = f.isFile() && f.renameTo(to);
-                }
-                if (moved) {
-                    ContentValues d = describe(to.getPath(), to.length(), seconds(to), r.owner, -1);
-                    for (String k : new String[] { "_data", "_display_name", "title", "relative_path", "bucket_id", "bucket_display_name", "is_download",
-                                                   "megler_folder", "mime_type", "media_type", "_size", "megler_mtime", "megler_meta", "date_modified", "datetaken" })
-                        putValue(v, k, d.get(k));
-                    requestedType(v, values);
-                    f = to;
-                }
+            File to = new File(canonical(values.getAsString("_data")));
+            boolean free = DatabaseUtils.longForQuery(db(), "SELECT COUNT(*) FROM files WHERE _data = ? AND _id != " + r.id,
+                    new String[] { to.getPath() }) == 0;
+            boolean moved = false;
+            if (free && !to.getPath().equalsIgnoreCase(f.getPath())) {
+                if (to.exists()) moved = to.isFile();   // (the app moved or copied it itself)
+                else moved = f.isFile() && f.renameTo(to);
+            }
+            if (moved) {
+                ContentValues d = describe(to.getPath(), to.length(), seconds(to), r.owner, -1);
+                for (String k : new String[] { "_data", "_display_name", "title", "relative_path", "bucket_id", "bucket_display_name", "is_download",
+                                               "megler_folder", "mime_type", "media_type", "_size", "megler_mtime", "megler_meta", "date_modified" })
+                    putValue(v, k, d.get(k));
+                requestedType(v, values);
+                f = to;
             }
         }
         final int finalType = v.getAsInteger("media_type") != null ? v.getAsInteger("media_type") : r.mediaType;

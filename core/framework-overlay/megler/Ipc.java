@@ -457,14 +457,8 @@ public final class Ipc {
                     byte[] m = Native.ipcReceive(ch, slot);
                     if (m == null || m.length == 0) { died(); throw new DeadObjectException("the process of " + peerPackage + " has ended"); }
                     if (m[0] == REPLY || m[0] == ACK) {
-                        if (m[0] == REPLY && reply != null) {
-                            try { readParcel(m, 5, reply, as ? null : Thread.currentThread().getContextClassLoader(), as); }
-                            catch (RuntimeException e) {
-                                Log.e(TAG, "a reply from " + peerPackage + " cannot be read: the channel is closed", e);
-                                died();
-                                throw new DeadObjectException("the reply of " + peerPackage + " cannot be read");
-                            }
-                        }
+                        // (One that cannot be read is its caller's alone: it came whole, and the channel goes on.)
+                        if (m[0] == REPLY && reply != null) readParcel(m, 5, reply, as ? null : Thread.currentThread().getContextClassLoader(), as);
                         return m;
                     }
                     served(slot, m);
@@ -1643,7 +1637,8 @@ public final class Ipc {
             Intent i = (Intent) data.readValue(null);
             if (i == null) return true;
             Context app = AppRunner.application() != null ? AppRunner.application() : ContextImpl.app();
-            sMain.post(() -> app.sendBroadcast(i));
+            // (Theirs, not the app's: a receiver may want a permission of who sends it, as SmsRetriever.SEND_PERMISSION.)
+            sMain.post(() -> Broadcasts.send(app, i));
             Log.i(TAG, "a broadcast from the process of " + conn.peerPackage + " for this app: " + i);
             return true;
         }

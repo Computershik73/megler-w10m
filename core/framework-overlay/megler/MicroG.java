@@ -57,6 +57,7 @@ public final class MicroG {
     private static final class Binding {
         Running running;
         Intent intent;
+        IBinder told;                   /* what its asker was given */
         Binding(Running r, Intent i) { running = r; intent = i; }
     }
     /*
@@ -1332,7 +1333,13 @@ public final class MicroG {
                 }
                 binder = pending.running.binders.get(key);
             }
+            // (Bound again with the same connection: one that has the binder already is not told of it once more, as on Android.)
+            if (binder != null) synchronized (bindings) {
+                final ArrayList<Binding> list = bindings.get(conn);
+                if (list != null) for (Binding b : list) if (b.told == binder) return true;
+            }
             if (binder == null) conn.onNullBinding(name); else conn.onServiceConnected(name, binder);
+            pending.told = binder;
         } catch (Throwable t) {
             if (elsewhere) {
                 if (!(t instanceof NotRestartedYet)) synchronized (failedAt) { failedAt.remove(e.info.name); }
@@ -1657,9 +1664,9 @@ public final class MicroG {
         @Override public ComponentName startService(Intent i) { return Services.start(this, i); }
         @Override public boolean stopService(Intent i) { return Services.stop(i); }
         @Override public ComponentName startForegroundService(Intent i) { return Services.start(this, i); }
-        @Override public void sendBroadcast(Intent i) { Broadcasts.send(this, i); }
-        @Override public void sendBroadcast(Intent i, String permission) { Broadcasts.send(this, i, permission); }
-        @Override public void sendOrderedBroadcast(Intent i, String permission) { Broadcasts.sendOrdered(this, i, permission, null, null, 0, null, null); }
+        @Override public void sendBroadcast(Intent i) { Broadcasts.sendFrom(this, i, null, null); }
+        @Override public void sendBroadcast(Intent i, String permission) { Broadcasts.sendFrom(this, i, permission, null); }
+        @Override public void sendOrderedBroadcast(Intent i, String permission) { Broadcasts.sendOrderedFrom(this, i, permission, null, null, null, 0, null, null); }
         // Google Play services holds its permissions as a phone's system app does, whatever the app it is in holds: its own
         // checks (the location it uses for itself, the accounts, the text messages its SMS Retriever hears) are its own. The
         // app's context answers for the app (megler.Permissions); this one, a wrapper of it, would have answered for the app too.

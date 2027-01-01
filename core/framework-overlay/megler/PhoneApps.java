@@ -130,6 +130,8 @@ public final class PhoneApps {
     private static java.util.List<App> sApps = new java.util.ArrayList<>();
     private static long sReadAt = -1;
     private static final java.util.HashMap<String, android.graphics.Bitmap> sIcons = new java.util.HashMap<>();
+    /* The ones there was no picture for, and when that was asked (under sIcons' lock). */
+    private static final java.util.HashMap<String, Long> sNoIcons = new java.util.HashMap<>();
     /* The activities read for each app, with the version they were read at: read again for another version. */
     private static final java.util.HashMap<String, Object[]> sActivities = new java.util.HashMap<>();
     /* The services read for each app: { the version they were read at, the list, when }. Most apps have none, and an intent
@@ -212,7 +214,7 @@ public final class PhoneApps {
             if (app == null) return;
             for (Intent i : told) {
                 android.util.Log.i("Megler", "phone apps: " + i.getAction() + " " + i.getData().getSchemeSpecificPart());
-                app.sendBroadcast(i);
+                Broadcasts.send(app, i);   // (the system's word, not the app's)
             }
         });
     }
@@ -402,6 +404,20 @@ public final class PhoneApps {
         return null;
     }
 
+    /* The picture kept under `key`, else what the shell gives now. That there is none is good for a minute: a launcher asks at each of its rows. */
+    private static android.graphics.Bitmap picture(String key, java.util.function.Supplier<byte[]> of) {
+        synchronized (sIcons) {
+            android.graphics.Bitmap b = sIcons.get(key);
+            Long none = sNoIcons.get(key);
+            final long now = android.os.SystemClock.uptimeMillis();
+            if (b != null || none != null && now - none < 60000) return b;
+            byte[] png = of.get();
+            b = png == null ? null : android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+            if (b != null) sIcons.put(key, b); else sNoIcons.put(key, now);
+            return b;
+        }
+    }
+
     /* An app's icon or resource icons are forgotten when it is installed, updated or removed. */
     private static void forgetIcons(String packageName) {
         synchronized (sIcons) {
@@ -409,6 +425,7 @@ public final class PhoneApps {
                 String k = i.next();
                 if (k.equals(packageName) || k.startsWith(packageName + "#")) i.remove();
             }
+            sNoIcons.keySet().removeIf(k -> k.equals(packageName) || k.startsWith(packageName + "#"));
         }
     }
 
@@ -417,15 +434,7 @@ public final class PhoneApps {
         if (find(packageName) == null) return null;
         if (id != 0) {
             String key = packageName + "#" + Integer.toHexString(id);
-            android.graphics.Bitmap b;
-            synchronized (sIcons) {
-                b = sIcons.get(key);
-                if (b == null) {
-                    byte[] png = Native.appResIcon(packageName, id);
-                    b = png == null ? null : android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
-                    if (b != null) sIcons.put(key, b);
-                }
-            }
+            android.graphics.Bitmap b = picture(key, () -> Native.appResIcon(packageName, id));
             if (b != null) return new android.graphics.drawable.BitmapDrawable(ContextImpl.app().getResources(), b);
         }
         return icon(packageName);
@@ -434,15 +443,7 @@ public final class PhoneApps {
     /** The app's icon, or null. */
     public static android.graphics.drawable.Drawable icon(String packageName) {
         if (find(packageName) == null) return null;
-        android.graphics.Bitmap b;
-        synchronized (sIcons) {
-            b = sIcons.get(packageName);
-            if (b == null) {
-                byte[] png = Native.appIcon(packageName);
-                b = png == null ? null : android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
-                if (b != null) sIcons.put(packageName, b);
-            }
-        }
+        android.graphics.Bitmap b = picture(packageName, () -> Native.appIcon(packageName));
         return b == null ? null : new android.graphics.drawable.BitmapDrawable(ContextImpl.app().getResources(), b);
     }
 

@@ -83,6 +83,7 @@ public final class NsdManager {
         }
     }
     private static Object release(Object listener) { synchronized (sActive) { return sActive.remove(listener); } }
+    private static boolean claimed(Object listener) { synchronized (sActive) { return sActive.containsKey(listener); } }
 
     // ---- discovery
     public void discoverServices(String serviceType, int protocolType, DiscoveryListener listener) {
@@ -146,7 +147,7 @@ public final class NsdManager {
         x.executor.execute(() -> listener.onResolutionStopped(x.asked));
     }
     public void registerServiceInfoCallback(NsdServiceInfo info, java.util.concurrent.Executor executor, ServiceInfoCallback callback) {
-        // (Android 14's updates of a resolved service: resolved once here, its updates not followed.)
+        // (Android 14's updates of a resolved service: resolved once here, its updates not followed. The callback stays registered after it, as on Android: an app takes it back when it is done.)
         if (info == null || callback == null) throw new IllegalArgumentException("NsdServiceInfo and callback cannot be null");
         final java.util.concurrent.Executor run = megler.Mdns.executor(executor);
         String type = megler.Mdns.typeName(info.getServiceType());
@@ -155,7 +156,7 @@ public final class NsdManager {
             return;
         }
         megler.Mdns.Resolution r = new megler.Mdns.Resolution(info, type, new ResolveListener() {
-            @Override public void onServiceResolved(NsdServiceInfo i) { if (release(callback) != null) callback.onServiceUpdated(i); }
+            @Override public void onServiceResolved(NsdServiceInfo i) { if (claimed(callback)) callback.onServiceUpdated(i); }
             @Override public void onResolveFailed(NsdServiceInfo i, int code) { if (release(callback) != null) callback.onServiceInfoCallbackRegistrationFailed(code); }
         }, run);
         claim(callback, r);

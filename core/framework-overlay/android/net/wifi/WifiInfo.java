@@ -153,7 +153,7 @@ public class WifiInfo implements android.net.TransportInfo, android.os.Parcelabl
     public void setRxLinkSpeedMbps(int p0) { meglerProps.put("RxLinkSpeedMbps", Integer.valueOf(p0)); }
     public void setSSID(android.net.wifi.WifiSsid p0) {
         meglerProps.put("WifiSsid", p0);
-        meglerProps.put("SSID", p0 == null ? WifiManager.UNKNOWN_SSID : p0.meglerText());
+        meglerProps.put("SSID", p0 == null ? WifiManager.UNKNOWN_SSID : p0.toString());   /* (text in quotes, other octets in hex: getSSID's form) */
     }
     public void setScore(int p0) { meglerProps.put("Score", Integer.valueOf(p0)); }
     public void setSubscriptionId(int p0) { meglerProps.put("SubscriptionId", Integer.valueOf(p0)); }
@@ -183,7 +183,7 @@ public class WifiInfo implements android.net.TransportInfo, android.os.Parcelabl
         public android.net.wifi.WifiInfo.Builder setSsid(byte[] p0) {
             android.net.wifi.WifiSsid s = p0 == null ? null : android.net.wifi.WifiSsid.fromBytes(p0);
             meglerProps.put("WifiSsid", s);
-            meglerProps.put("SSID", s == null ? WifiManager.UNKNOWN_SSID : s.meglerText());
+            meglerProps.put("SSID", s == null ? WifiManager.UNKNOWN_SSID : s.toString());
             return this;
         }
         public android.net.wifi.WifiInfo.Builder setSubscriptionId(int p0) { meglerProps.put("SubscriptionId", Integer.valueOf(p0)); return this; }
