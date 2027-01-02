@@ -107,6 +107,8 @@ struct ApkReport {
     std::vector<std::string> permissions;
     std::vector<int> permissionMaxSdk;
     bool smsRetriever = false;
+    /// Its own URL schemes (mg_apk_info.link_schemes).
+    std::vector<std::string> linkSchemes;
 
     static ApkReport parse(const std::string& json);
     /// Whether its manifest asks for `permission` on the Android Megler says it is (14: a permission whose maxSdkVersion is

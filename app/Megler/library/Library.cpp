@@ -97,6 +97,7 @@ ApkReport ApkReport::parse(const std::string& json) {
                 r.permissionMaxSdk.push_back(item.ValueType() == JsonValueType::Number ? int(item.GetNumber()) : 0);
         r.permissionMaxSdk.resize(r.permissions.size(), 0);
         r.smsRetriever = boolOf(o, L"smsRetriever");
+        r.linkSchemes = stringsOf(o, L"linkSchemes");
         if (o.HasKey(L"libraries") && o.GetNamedValue(L"libraries").ValueType() == JsonValueType::Array) {
             for (IJsonValue const& item : o.GetNamedArray(L"libraries")) {
                 if (item.ValueType() != JsonValueType::Object) continue;
