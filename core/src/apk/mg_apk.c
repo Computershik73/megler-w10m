@@ -375,7 +375,7 @@ typedef struct attr {
 } attr;
 
 /* How good an activity is to start the app with, of its base's and its feature splits' alike: the best is taken, of equal ones the first. */
-typedef enum { ENTRY_NONE, ENTRY_DISABLED, ENTRY_MAIN, ENTRY_DEVTOOLS, ENTRY_LAUNCHER } launch_rank;
+typedef enum { ENTRY_NONE, ENTRY_DISABLED, ENTRY_MAIN, ENTRY_DEVTOOLS, ENTRY_LEANBACK, ENTRY_LAUNCHER } launch_rank;
 
 typedef struct manifest_ctx {
     mg_apk_info *info;
@@ -383,7 +383,7 @@ typedef struct manifest_ctx {
     /* where the parser is */
     bool in_application, in_activity, in_filter;
     char cur_activity[200], cur_lib[96], cur_func[96];
-    bool cur_main, cur_launcher;
+    bool cur_main, cur_launcher, cur_leanback;
     launch_rank rank;
     bool cur_disabled;                 /* android:enabled="false": the launcher does not show it, so it is not how the app starts */
     char disabled_activity[200];       /* ...unless every launcher entry is: then the first of them is taken after all */
@@ -515,7 +515,7 @@ static void start_element(manifest_ctx *c, const char *tag, const attr *attrs, i
         }
     } else if (c->in_application && (!strcmp(tag, "activity") || !strcmp(tag, "activity-alias"))) {
         c->in_activity = true;
-        c->cur_main = c->cur_launcher = false;
+        c->cur_main = c->cur_launcher = c->cur_leanback = false;
         c->cur_lib[0] = c->cur_func[0] = 0;
         c->act_nmeta = 0;
         c->cur_activity[0] = 0;
@@ -552,8 +552,8 @@ static void start_element(manifest_ctx *c, const char *tag, const attr *attrs, i
         c->in_filter = true;
     } else if (c->in_filter && c->in_activity && name) {
         if (!strcmp(tag, "action") && !strcmp(name->text, "android.intent.action.MAIN")) c->cur_main = true;
-        if (!strcmp(tag, "category") && (!strcmp(name->text, "android.intent.category.LAUNCHER") || !strcmp(name->text, "android.intent.category.LEANBACK_LAUNCHER")))
-            c->cur_launcher = true;
+        if (!strcmp(tag, "category") && !strcmp(name->text, "android.intent.category.LAUNCHER")) c->cur_launcher = true;
+        if (!strcmp(tag, "category") && !strcmp(name->text, "android.intent.category.LEANBACK_LAUNCHER")) c->cur_leanback = true;
     } else if (!strcmp(tag, "meta-data") && name) {
         char text[200];
         if (value && value->type == 0x03) mg_strlcpy(text, value->text, sizeof(text));
@@ -586,13 +586,14 @@ static void end_element(manifest_ctx *c, const char *tag)
             c->rank = ENTRY_DISABLED;
         }
     } else if (!strcmp(tag, "activity") || !strcmp(tag, "activity-alias")) {
-        if (c->cur_main && c->cur_launcher && c->cur_disabled && !c->disabled_activity[0]) {
+        if (c->cur_main && (c->cur_launcher || c->cur_leanback) && c->cur_disabled && !c->disabled_activity[0]) {
             mg_strlcpy(c->disabled_activity, c->cur_activity, sizeof(c->disabled_activity));
             c->disabled_orientation = c->cur_orientation;
         }
-        launch_rank rank = c->cur_launcher ? ENTRY_LAUNCHER : ENTRY_MAIN;
+        launch_rank rank = c->cur_launcher ? ENTRY_LAUNCHER : c->cur_leanback ? ENTRY_LEANBACK : ENTRY_MAIN;
         /* The first activity that is both MAIN and LAUNCHER is the app; failing that, the first MAIN one. (Chrome's base shows the WebView's developer page
-           to the launcher too, version 101: that one only where Chrome has nothing better.) */
+           to the launcher too, version 101: that one only where Chrome has nothing better.) A phone LAUNCHER outranks a TV-only LEANBACK_LAUNCHER, so an
+           app that ships both (TIDAL's com.aspiro.wamp.tv.TvLauncherActivity alongside its phone launcher) starts on the phone, not in its Android TV UI. */
         if (c->cur_launcher && !strcmp(info->package, "com.android.chrome") && !strcmp(c->cur_activity, "org.chromium.android_webview.devui.MainActivity"))
             rank = ENTRY_DEVTOOLS;
         if (c->cur_main && !c->cur_disabled && c->cur_activity[0] && rank > c->rank) {
