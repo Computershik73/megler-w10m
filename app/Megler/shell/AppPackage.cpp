@@ -837,8 +837,15 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
     const int capabilities = r.capabilities();
     shellLog::write("app package: " + r.package + " declares " + i18n::english([&] { return describeCapabilities(capabilities); }) + " to Windows, from " +
                     (r.permissionsKnown ? std::to_string(r.permissions.size()) + " permissions of its manifest" : std::string("a report that names no permissions")));
+    std::vector<const char*> schemes;
+    std::string schemeList;
+    for (const std::string& scheme : r.linkSchemes) {
+        schemes.push_back(scheme.c_str());
+        schemeList += (schemeList.empty() ? "" : ", ") + scheme;
+    }
+    if (!schemes.empty()) shellLog::write("app package: " + r.package + "'s manifest names the URL schemes " + schemeList);
     char* manifest = megler_appx_app_manifest(meglerManifest.c_str(), r.package.c_str(), label.c_str(), logos.empty() ? nullptr : "transparent",
-                                            nullptr, capabilities, err, sizeof(err));
+                                            nullptr, capabilities, schemes.data(), int(schemes.size()), err, sizeof(err));
     if (!manifest) return fail(std::string("The manifest could not be made: ") + err);
     // Megler's manifest carries Megler's version: the app's package has one of its own (appPackageVersion).
     const std::string manifestText = withIdentityVersion(manifest, made.version);

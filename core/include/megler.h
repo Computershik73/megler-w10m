@@ -3719,10 +3719,12 @@ enum {
 MEGLER_API unsigned megler_appx_capabilities(const char *const *permissions, int count, bool sms_retriever);
 /* That package's manifest, made from Megler's (the text of its AppxManifest.xml): the identity name, phone product id and
    shown names changed, the tile's and the splash screen's background colours when given ("#rrggbb" or "transparent";
-   NULL keeps Megler's), its capabilities those of `capabilities` (megler_appx_capabilities; -1 keeps all of Megler's), all
-   else Megler's. A string to free with megler_free, or NULL (err says why). */
+   NULL keeps Megler's), its capabilities those of `capabilities` (megler_appx_capabilities; -1 keeps all of Megler's), a
+   windows.protocol for each of `schemes` (the report's linkSchemes) that may be taken, all else Megler's. A string to free
+   with megler_free, or NULL (err says why). */
 MEGLER_API char *megler_appx_app_manifest(const char *megler_manifest, const char *android_package, const char *label, const char *tile_color,
-                             const char *splash_color, int capabilities, char *err, size_t errlen);
+                             const char *splash_color, int capabilities, const char *const *schemes, int nschemes, char *err,
+                             size_t errlen);
 /* That package's resources.pri, from the one Megler carries made for a placeholder name as long (appx-template\resources.pri,
    whose resources.txt says the placeholder and the two tails; tools/build-appx.sh): into `out`, as large as `pri`. False
    (err says why) when the template is not such a file. */

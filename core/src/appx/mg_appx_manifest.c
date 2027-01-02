@@ -16,7 +16,8 @@
  *   - the association of APKs with Megler (an Extension of the category windows.fileTypeAssociation), taken out: an APK
  *     opened on the phone is Megler's to install, and with every app's package claiming it Windows would ask which one.
  *     Its megler: links stay, by which a package of Megler's starts another (Launcher.LaunchUriAsync with that package as
- *     the target).
+ *     the target);
+ *   - the app's URL schemes, added after megler: (link_scheme_taken).
  * The version is Megler's here; the shell gives the package one of its own, "<major>.<minor>.<Megler's build>.<n>"
  * (app/Megler/shell/PackageVersions.h), so that a package made by a newer Megler updates one made by an older, and one
  * made again by the same Megler (the app updated in it) updates the one it made before.
@@ -391,8 +392,74 @@ static char *choose_capabilities(char *xml, unsigned caps)
     return out;
 }
 
+static bool is_lower(char c) { return c >= 'a' && c <= 'z'; }
+static bool is_digit(char c) { return c >= '0' && c <= '9'; }
+static bool is_blank(char c) { return c == ' ' || c == '\t'; }
+
+/* A lower-case RFC 3986 scheme that is not Megler's, Windows' or shared by a kind of app. */
+static bool link_scheme_taken(const char *s)
+{
+    static const char *const shared[] = { "http", "https", "file", "content", "ftp", "data", "javascript", "about", "mailto",
+                                          "tel", "sms", "smsto", "mms", "mmsto", "voicemail", "sip", "sips", "callto", "geo",
+                                          "market", "webcal", "magnet" };
+    size_t i, n = strlen(s);
+    if (n < 2 || n > 127 || !is_lower(s[0])) return false;
+    for (i = 1; i < n; i++)
+        if (!is_lower(s[i]) && !is_digit(s[i]) && !strchr("+.-", s[i])) return false;
+    for (i = 0; i < MG_COUNT(shared); i++)
+        if (!strcmp(s, shared[i])) return false;
+    return strncmp(s, "megler", 6) != 0 && strncmp(s, "ms-", 3) != 0;
+}
+
+static bool listed_before(const char *const *schemes, int at)
+{
+    int i;
+    for (i = 0; i < at; i++)
+        if (!strcmp(schemes[i], schemes[at])) return true;
+    return false;
+}
+
+/* Adds a windows.protocol per taken scheme after megler:, which stays first (appPackage::linkScheme). NULL when there
+   is none to follow or no memory. */
+static char *add_link_schemes(char *xml, const char *const *schemes, int count)
+{
+    static const char start_tag[] = "<uap:Extension Category=\"windows.protocol\">", end_tag[] = "</uap:Extension>";
+    static const char entry[] = "%s%s%s%s%s  <uap:Protocol Name=\"%s\" />%s%s%s";
+    char *first, *at, *out, *o, indent[32];
+    const char *eol;
+    size_t pre, width = 0, each, room;
+    int i;
+    for (i = 0; i < count && !link_scheme_taken(schemes[i]); i++) { }
+    if (i >= count) return xml;
+    first = strstr(xml, start_tag);
+    at = first ? strstr(first, end_tag) : NULL;
+    if (!at) return NULL;
+    at += sizeof(end_tag) - 1;
+    while (first - width > xml && width < sizeof(indent) - 1 && is_blank(first[-1 - (ptrdiff_t)width])) width++;
+    memcpy(indent, first - width, width);
+    indent[width] = 0;
+    eol = strstr(xml, "\r\n") ? "\r\n" : "\n";
+    each = sizeof(entry) + sizeof(start_tag) + sizeof(end_tag) + 3 * (strlen(eol) + width) + 127;
+    room = strlen(xml) + (size_t)count * each + 1;
+    out = (char *)malloc(room);
+    if (!out) return NULL;
+    pre = (size_t)(at - xml);
+    memcpy(out, xml, pre);
+    o = out + pre;
+    for (i = 0; i < count; i++) {
+        if (!link_scheme_taken(schemes[i]) || listed_before(schemes, i)) continue;
+        o += sprintf(o, entry, eol, indent, start_tag,
+                     eol, indent, schemes[i],
+                     eol, indent, end_tag);
+    }
+    strcpy(o, at);
+    free(xml);
+    return out;
+}
+
 char *mg_appx_app_manifest(const char *megler, const char *android_package, const char *label, const char *tile_color,
-                           const char *splash_color, int capabilities, char *err, size_t errlen)
+                           const char *splash_color, int capabilities, const char *const *schemes, int nschemes, char *err,
+                           size_t errlen)
 {
     char name[64], guid[40], shown[1600], shortname[260];
     u64 h1, h2;
@@ -429,6 +496,7 @@ char *mg_appx_app_manifest(const char *megler, const char *android_package, cons
     if (tile_color) STEP(set_attr(xml, "<uap:VisualElements", "BackgroundColor", tile_color), "VisualElements BackgroundColor");
     if (splash_color) STEP(set_attr(xml, "<uap:SplashScreen", "BackgroundColor", splash_color), "the splash screen's BackgroundColor");
     STEP(cut_element(xml, "<uap:Extension Category=\"windows.fileTypeAssociation\"", "</uap:Extension>"), "the file type association's end");
+    STEP(add_link_schemes(xml, schemes, nschemes), "windows.protocol extension to follow");
     if (capabilities >= 0) STEP(choose_capabilities(xml, (unsigned)capabilities), "end to its capabilities");
 #undef STEP
     return xml;

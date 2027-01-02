@@ -660,6 +660,15 @@ rest, and an app's App Permissions (its page's Permissions, its App Settings, an
 its own package's Settings) list them as Android's App info does and change them:
 Allow, Ask every time, Don't allow, for any group.
 
+**The app's URL schemes.** A package declares a `windows.protocol`, after
+`megler`, for each scheme of the app's `VIEW`, `BROWSABLE`, `DEFAULT` filters on
+exported, enabled activities with no permission (the report's `linkSchemes`).
+Not declared: `http`, `https`, `file`, `content`, `ftp`, `data`, `javascript`,
+`about`, `mailto`, `tel`, `sms`, `smsto`, `mms`, `mmsto`, `voicemail`, `sip`,
+`sips`, `callto`, `geo`, `market`, `webcal`, `magnet`, any beginning `megler` or
+`ms-`, and any not a lower-case URL scheme. Two packages with one scheme:
+Windows should ask which to open (not tried).
+
 **The phone's folders** (`ui/SharedFolders.cpp`). Music, Pictures, Movies and
 DCIM come from the libraries' capabilities, which a package declares as above:
 an app that asks for no storage has the shared storage's own folders there
