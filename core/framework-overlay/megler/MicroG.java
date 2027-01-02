@@ -111,7 +111,9 @@ public final class MicroG {
         if (g == null) return null;
         java.util.ArrayList<Manifest.Component> on = new java.util.ArrayList<>();
         for (Manifest.Component c : g.activities()) if (enabled(c)) on.add(c);
-        return Manifest.resolveIn(on, i, true);
+        // (With or without the category DEFAULT: GmsCore looks for the next screen of its sign-in, PRE_ADD_ACCOUNT, by queryIntentActivities with no
+        // flags, and that activity's filter has the action alone. Asked for DEFAULT nobody could sign in to Google anew, 0.1.0.1074.)
+        return Manifest.resolveIn(on, i);
     }
     /* Whether one of GmsCore's components is enabled: as GmsCore set it while it ran (PackageManager.setComponentEnabledSetting,
        which the app's package manager keeps), else as its manifest says. GmsCore enables a module's activities when it sets
