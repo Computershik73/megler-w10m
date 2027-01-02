@@ -183,6 +183,8 @@ public:
     /// megler:run?package= (an app a launcher starts), megler:relaunch?package= (an app's own package that ends to be started
     /// again: started once its process has ended, shell/Relaunch.h).
     void openLink(winrt::Windows::Foundation::Uri const& uri);
+    /// Hands a link of the app's own scheme to the app.
+    void openAppLink(winrt::Windows::Foundation::Uri const& uri);
 
     // Lifecycle (from App)
     void suspending();

@@ -12584,7 +12584,7 @@ static void test_appx_manifest(void)
     CHECK(mg_appx_app_identity("com.example.a.very.long.package.name.of.some.app.that.goes.on", name, sizeof(name)) && strlen(name) == 50);
     CHECK(mg_appx_app_identity("com.example.a.very.long.package.name.of.some.app.that.goes.on", name2, sizeof(name2)) && !strcmp(name, name2));
     CHECK(!mg_appx_app_identity("com.example/../x", name, sizeof(name)));
-    m = mg_appx_app_manifest(megler, "com.instagram.android", "Insta & <gram> \"x\"", NULL, NULL, -1, err, sizeof(err));
+    m = mg_appx_app_manifest(megler, "com.instagram.android", "Insta & <gram> \"x\"", NULL, NULL, -1, NULL, 0, err, sizeof(err));
     CHECK(m != NULL);
     if (!m) return;
     CHECK(strstr(m, "Name=\"MeglerApp.com.instagram.android.") != NULL);
@@ -12595,20 +12595,20 @@ static void test_appx_manifest(void)
     CHECK(strstr(m, "ShortName=\"Insta &amp; &lt;gram&gt; &quot;x&quot;\"") != NULL);
     CHECK(strstr(m, "EntryPoint=\"Megler.App\"") != NULL && strstr(m, "Description=\"Android games\"") != NULL);
     /* The same package again: the same product id; another: another. */
-    m2 = mg_appx_app_manifest(megler, "com.instagram.android", "Instagram", "transparent", "#102030", -1, err, sizeof(err));
+    m2 = mg_appx_app_manifest(megler, "com.instagram.android", "Instagram", "transparent", "#102030", -1, NULL, 0, err, sizeof(err));
     CHECK(m2 && !strncmp(strstr(m, "PhoneProductId=\""), strstr(m2, "PhoneProductId=\""), 54));
     /* The colours given, the tile's and the splash screen's; none given, Megler's. */
     CHECK(m2 && strstr(m2, "BackgroundColor=\"transparent\">") != NULL && strstr(m2, "Image=\"s.png\" BackgroundColor=\"#102030\"") != NULL);
     CHECK(strstr(m, "BackgroundColor=\"#000000\">") != NULL && strstr(m, "Image=\"s.png\" BackgroundColor=\"#000000\"") != NULL);
     free(m2);
-    m2 = mg_appx_app_manifest(megler, "com.whatsapp", "WhatsApp", NULL, NULL, -1, err, sizeof(err));
+    m2 = mg_appx_app_manifest(megler, "com.whatsapp", "WhatsApp", NULL, NULL, -1, NULL, 0, err, sizeof(err));
     CHECK(m2 && strncmp(strstr(m, "PhoneProductId=\""), strstr(m2, "PhoneProductId=\""), 54));
     free(m2);
     /* A short name of forty characters at most, a sequence of UTF-8 never cut. */
     m2 = mg_appx_app_manifest(megler, "ru.example", "\xD0\x9E\xD1\x87\xD0\xB5\xD0\xBD\xD1\x8C \xD0\xB4\xD0\xBB\xD0\xB8\xD0\xBD\xD0\xBD\xD0\xBE\xD0\xB5 "
                                                   "\xD0\xBD\xD0\xB0\xD0\xB7\xD0\xB2\xD0\xB0\xD0\xBD\xD0\xB8\xD0\xB5 \xD0\xBF\xD1\x80\xD0\xB8\xD0\xBB\xD0\xBE\xD0\xB6\xD0\xB5\xD0\xBD\xD0\xB8\xD1\x8F "
                                                   "\xD0\xB4\xD0\xBB\xD1\x8F \xD0\xBF\xD1\x80\xD0\xBE\xD0\xB2\xD0\xB5\xD1\x80\xD0\xBA\xD0\xB8 \xF0\x9F\x98\x80\xF0\x9F\x98\x80",
-                              NULL, NULL, -1, err, sizeof(err));
+                              NULL, NULL, -1, NULL, 0, err, sizeof(err));
     if (m2) {
         const char *s = strstr(m2, "ShortName=\"") + 11, *e = strchr(s, '"');
         size_t chars = 0;
@@ -12617,7 +12617,7 @@ static void test_appx_manifest(void)
     }
     CHECK(m2 != NULL);
     free(m2);
-    CHECK(mg_appx_app_manifest("<Package/>", "com.example", "x", NULL, NULL, -1, err, sizeof(err)) == NULL && strstr(err, "Identity") != NULL);
+    CHECK(mg_appx_app_manifest("<Package/>", "com.example", "x", NULL, NULL, -1, NULL, 0, err, sizeof(err)) == NULL && strstr(err, "Identity") != NULL);
     /* Megler's association of APKs is not the app's; its megler: links are. */
     CHECK(strstr(m, "windows.fileTypeAssociation") == NULL && strstr(m, "<uap:FileTypeAssociation") == NULL);
     CHECK(strstr(m, "<uap:Extension Category=\"windows.protocol\">\r\n          <uap:Protocol Name=\"megler\" />") != NULL);
@@ -12658,7 +12658,7 @@ static void test_appx_manifest(void)
     CHECK_INT((int)mg_appx_capabilities(calls, 2, false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_NETWORK | MG_APPX_CAP_MICROPHONE);
     /* NFC: proximity, which Windows' ProximityDevice (tags' NDEF messages) wants. */
     CHECK_INT((int)mg_appx_capabilities(nfc, (int)MG_COUNT(nfc), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_NETWORK | MG_APPX_CAP_NFC);
-    m = mg_appx_app_manifest(megler, "com.example.camera", "Camera", NULL, NULL, (int)mg_appx_capabilities(permissions, (int)MG_COUNT(permissions), false),
+    m = mg_appx_app_manifest(megler, "com.example.camera", "Camera", NULL, NULL, (int)mg_appx_capabilities(permissions, (int)MG_COUNT(permissions), false), NULL, 0,
                              err, sizeof(err));
     CHECK(m != NULL);
     if (!m) return;
@@ -12678,40 +12678,63 @@ static void test_appx_manifest(void)
     CHECK(strstr(m, "Name=\"MeglerApp.com.example.camera.") != NULL && strstr(m, "<DisplayName>Camera</DisplayName>") != NULL);
     free(m);
     /* An app of Bluetooth LE (MeshCore's): the bluetooth device capability, in Megler's place for it. */
-    m = mg_appx_app_manifest(megler, "com.meshcore.mcoadvanced", "MCO A", NULL, NULL, (int)mg_appx_capabilities(bluetooth, (int)MG_COUNT(bluetooth), false), err,
+    m = mg_appx_app_manifest(megler, "com.meshcore.mcoadvanced", "MCO A", NULL, NULL, (int)mg_appx_capabilities(bluetooth, (int)MG_COUNT(bluetooth), false), NULL, 0, err,
                              sizeof(err));
     CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"bluetooth\" />\r\n"
                          "    <DeviceCapability Name=\"bluetooth.rfcomm\">") != NULL && !strstr(m, "DeviceCapability Name=\"webcam\""));
     free(m);
     /* An app that asks Google Play services for the location (Transit's): the location, and wiFiControl in Megler's place for it. */
-    m = mg_appx_app_manifest(megler, "com.thetransitapp.droid", "Transit", NULL, NULL, (int)mg_appx_capabilities(transit, (int)MG_COUNT(transit), false), err,
+    m = mg_appx_app_manifest(megler, "com.thetransitapp.droid", "Transit", NULL, NULL, (int)mg_appx_capabilities(transit, (int)MG_COUNT(transit), false), NULL, 0, err,
                              sizeof(err));
     CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"location\" />\r\n"
                          "    <DeviceCapability Name=\"wiFiControl\" />\r\n    <DeviceCapability Name=\"bluetooth.rfcomm\">") != NULL &&
           !strstr(m, "Name=\"bluetooth\""));
     free(m);
     /* An app of calls (imo Lite's): voipCall in Megler's place for it, among the libraries', and the microphone. */
-    m = mg_appx_app_manifest(megler, "com.imo.android.imoimlite", "imo Lite", NULL, NULL, (int)mg_appx_capabilities(calls, (int)MG_COUNT(calls), false), err,
+    m = mg_appx_app_manifest(megler, "com.imo.android.imoimlite", "imo Lite", NULL, NULL, (int)mg_appx_capabilities(calls, (int)MG_COUNT(calls), false), NULL, 0, err,
                              sizeof(err));
     CHECK(m && strstr(m, "    <uap:Capability Name=\"picturesLibrary\" />\r\n    <uap:Capability Name=\"voipCall\" />\r\n"
                          "    <uap3:Capability Name=\"backgroundMediaPlayback\" />\r\n") != NULL &&
           strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"microphone\" />\r\n") != NULL);
     free(m);
     /* A payment app (Mir Pay's): proximity in Megler's place for it, none of the radios'. */
-    m = mg_appx_app_manifest(megler, "ru.nspk.mirpay", "Mir Pay", NULL, NULL, (int)mg_appx_capabilities(nfc, (int)MG_COUNT(nfc), false), err, sizeof(err));
+    m = mg_appx_app_manifest(megler, "ru.nspk.mirpay", "Mir Pay", NULL, NULL, (int)mg_appx_capabilities(nfc, (int)MG_COUNT(nfc), false), NULL, 0, err, sizeof(err));
     CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"proximity\" />\r\n"
                          "    <DeviceCapability Name=\"bluetooth.rfcomm\">") != NULL &&
           !strstr(m, "wiFiControl") && !strstr(m, "Name=\"bluetooth\""));
     free(m);
     /* An app that asks for nothing Windows guards: the pictures library and Megler's own alone, no network. */
-    m = mg_appx_app_manifest(megler, "com.example.calculator", "Calculator", NULL, NULL, (int)mg_appx_capabilities(NULL, 0, false), err, sizeof(err));
+    m = mg_appx_app_manifest(megler, "com.example.calculator", "Calculator", NULL, NULL, (int)mg_appx_capabilities(NULL, 0, false), NULL, 0, err, sizeof(err));
     CHECK(m && strstr(m, "  <Capabilities>\r\n    <uap:Capability Name=\"picturesLibrary\" />\r\n    <uap3:Capability Name=\"backgroundMediaPlayback\" />\r\n") &&
           !strstr(m, "internetClient") && !strstr(m, "DeviceCapability Name=\"webcam\""));
     free(m);
     /* A block that does not end is no manifest to make one from. */
     CHECK(mg_appx_app_manifest("<Identity Name=\"M\" /><mp:PhoneIdentity PhoneProductId=\"x\" /><DisplayName>M</DisplayName>"
                                "<uap:VisualElements DisplayName=\"M\"><uap:DefaultTile ShortName=\"M\"/><Capabilities><Capability Name=\"x\" />",
-                               "com.example", "x", NULL, NULL, 0, err, sizeof(err)) == NULL && strstr(err, "capabilities") != NULL);
+                               "com.example", "x", NULL, NULL, 0, NULL, 0, err, sizeof(err)) == NULL && strstr(err, "capabilities") != NULL);
+}
+
+/* Schemes are added after megler:, once each; shared, Megler's and malformed ones are not. */
+static void test_appx_link_schemes(void)
+{
+    static const char megler[] = "<Identity Name=\"M\" /><mp:PhoneIdentity PhoneProductId=\"x\" /><DisplayName>M</DisplayName>"
+                                 "<uap:VisualElements DisplayName=\"M\"><uap:DefaultTile ShortName=\"M\"/></uap:VisualElements>\r\n"
+                                 "      <Extensions>\r\n        <uap:Extension Category=\"windows.protocol\">\r\n"
+                                 "          <uap:Protocol Name=\"megler\" />\r\n        </uap:Extension>\r\n      </Extensions>\r\n";
+    static const char *const schemes[] = { "mihon", "https", "app.mihon", "mihon", "Upper", "a\"/><x", "x", "meglerx", "ms-settings",
+                                           "mailto" };
+    static const char *const shared[] = { "http", "geo", "sip", "callto", "webcal", "magnet" };
+    char err[200];
+    char *m = mg_appx_app_manifest(megler, "com.example", "x", NULL, NULL, -1, schemes, (int)MG_COUNT(schemes), err, sizeof(err));
+    say("an app's URL schemes in its package's manifest");
+    CHECK(m && strstr(m, "<uap:Protocol Name=\"megler\" />\r\n        </uap:Extension>\r\n"
+                         "        <uap:Extension Category=\"windows.protocol\">\r\n          <uap:Protocol Name=\"mihon\" />\r\n"
+                         "        </uap:Extension>\r\n        <uap:Extension Category=\"windows.protocol\">\r\n"
+                         "          <uap:Protocol Name=\"app.mihon\" />\r\n        </uap:Extension>\r\n      </Extensions>") != NULL);
+    free(m);
+    m = mg_appx_app_manifest(megler, "com.example", "x", NULL, NULL, -1, shared, (int)MG_COUNT(shared), err, sizeof(err));
+    CHECK(m && strstr(m, "Name=\"http\"") == NULL && strstr(m, "Name=\"geo\"") == NULL);
+    free(m);
 }
 
 /* resources.pri made for another name (core/src/appx/mg_appx_pri.c): a file of the same shape -- the name twice in UTF-16,
@@ -25241,6 +25264,18 @@ static void test_requests(void)
     CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "4"));
     for (i = 0; mg_java_request_take(name, sizeof(name)); i++) { }
     CHECK_INT(i, 15);
+    /* Taken whole or not at all. */
+    {
+        char link[MEGLER_REQUEST_MAX + 1], taken[MEGLER_REQUEST_MAX];
+        memset(link, 'x', sizeof(link));
+        memcpy(link, MEGLER_LINK_PREFIX, sizeof(MEGLER_LINK_PREFIX) - 1);
+        link[MEGLER_REQUEST_MAX] = 0;
+        megler_start_activity(link);
+        CHECK(!mg_java_request_take(taken, sizeof(taken)));
+        link[MEGLER_REQUEST_MAX - 1] = 0;
+        megler_start_activity(link);
+        CHECK(mg_java_request_take(taken, sizeof(taken)) && !strcmp(taken, link));
+    }
 }
 
 static void test_ipc(const char *scratch)
@@ -26364,6 +26399,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("threads_by_name", test_threads_by_name());
     GROUP("thread_record", test_thread_record());
     GROUP("appx_manifest", test_appx_manifest());
+    GROUP("appx_link_schemes", test_appx_link_schemes());
     GROUP("appx_pri", test_appx_pri());
     GROUP("arsc", test_arsc(libdir));
     GROUP("kuser", test_kuser());

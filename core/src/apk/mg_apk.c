@@ -361,6 +361,8 @@ static bool arsc_raw(const arsc *a, u32 id, u8 *type, u32 *data, char *text, siz
 #define ATTR_TARGET_SDK 0x01010270u
 #define ATTR_MAX_SDK 0x01010271u
 #define ATTR_PERMISSION 0x01010006u
+#define ATTR_EXPORTED 0x01010010u
+#define ATTR_SCHEME 0x01010027u
 #define ATTR_ISOLATED_SPLITS 0x0101054bu
 #define ATTR_IS_FEATURE_SPLIT 0x0101055bu
 #define ATTR_IS_SPLIT_REQUIRED 0x01010591u
@@ -382,6 +384,11 @@ typedef struct manifest_ctx {
     const arsc *res;
     /* where the parser is */
     bool in_application, in_activity, in_filter;
+    bool cur_exported;                 /* android:exported; true when unsaid */
+    bool cur_guarded;                  /* has android:permission */
+    bool filter_view, filter_browsable, filter_default;
+    char filter_schemes[MG_APK_MAX_LINK_SCHEMES][MG_APK_LINK_SCHEME_ROOM];
+    int nfilter_schemes;
     char cur_activity[200], cur_lib[96], cur_func[96];
     bool cur_main, cur_launcher;
     launch_rank rank;
@@ -455,6 +462,42 @@ static void add_permission(mg_apk_info *info, const char *name, int max_sdk)
 #define SMS_RETRIEVED_ACTION "com.google.android.gms.auth.api.phone.SMS_RETRIEVED"
 #define SMS_RETRIEVER_SENDER "com.google.android.gms.auth.api.phone.permission.SEND"
 
+/* No spaces or control characters: safe to log. */
+static bool printable_word(const char *s)
+{
+    for (; *s; s++)
+        if ((unsigned char)*s <= ' ' || *s == 0x7f) return false;
+    return true;
+}
+
+static void add_link_scheme(char list[][MG_APK_LINK_SCHEME_ROOM], int *n, const char *scheme)
+{
+    int i;
+    /* Never cut: that would be another scheme. */
+    if (!scheme[0] || strlen(scheme) >= MG_APK_LINK_SCHEME_ROOM || !printable_word(scheme)) return;
+    if (!strcmp(scheme, "http") || !strcmp(scheme, "https")) return;
+    for (i = 0; i < *n; i++)
+        if (!strcmp(list[i], scheme)) return;
+    if (*n < MG_APK_MAX_LINK_SCHEMES) mg_strlcpy(list[(*n)++], scheme, MG_APK_LINK_SCHEME_ROOM);
+}
+
+/* android:scheme of a filter's <data>, literal or string resource. */
+static void filter_data(manifest_ctx *c, const attr *attrs, int nattrs)
+{
+    int i;
+    for (i = 0; i < nattrs; i++) {
+        char text[200];
+        if (attrs[i].id != ATTR_SCHEME) continue;
+        text[0] = 0;
+        if (attrs[i].type == 0x03) {
+            mg_strlcpy(text, attrs[i].text, sizeof(text));
+        } else if (attrs[i].type == 0x01) {
+            if (!arsc_string(c->res, attrs[i].data, false, text, sizeof(text), NULL)) text[0] = 0;
+        }
+        add_link_scheme(c->filter_schemes, &c->nfilter_schemes, text);
+    }
+}
+
 static void start_element(manifest_ctx *c, const char *tag, const attr *attrs, int nattrs)
 {
     mg_apk_info *info = c->info;
@@ -521,10 +564,14 @@ static void start_element(manifest_ctx *c, const char *tag, const attr *attrs, i
         c->cur_activity[0] = 0;
         c->cur_orientation = MG_APK_UNSPECIFIED;
         c->cur_disabled = false;
+        c->cur_exported = true;
+        c->cur_guarded = false;
         if (name) full_class_name(info, name->text, c->cur_activity, sizeof(c->cur_activity));
         for (i = 0; i < nattrs; i++) {
             if (attrs[i].id == ATTR_SCREEN_ORIENTATION) c->cur_orientation = orientation_of((i32)attrs[i].data);
             if (attrs[i].id == ATTR_ENABLED && attrs[i].type == 0x12) c->cur_disabled = attrs[i].data == 0;
+            if (attrs[i].id == ATTR_EXPORTED && attrs[i].type == 0x12) c->cur_exported = attrs[i].data != 0;
+            if (attrs[i].id == ATTR_PERMISSION) c->cur_guarded = true;
             if (attrs[i].id == ATTR_TARGET_ACTIVITY && !strcmp(tag, "activity-alias")) {
                 /*
                  * An alias is another name for an activity, with intent filters of its own: an app with a choice of
@@ -550,7 +597,14 @@ static void start_element(manifest_ctx *c, const char *tag, const attr *attrs, i
             mg_strlcpy(info->uses_libraries[info->nuses_libraries++], name->text, sizeof(info->uses_libraries[0]));
     } else if (!strcmp(tag, "intent-filter")) {
         c->in_filter = true;
+        c->filter_view = c->filter_browsable = c->filter_default = false;
+        c->nfilter_schemes = 0;
+    } else if (c->in_filter && c->in_activity && !strcmp(tag, "data")) {
+        filter_data(c, attrs, nattrs);
     } else if (c->in_filter && c->in_activity && name) {
+        if (!strcmp(tag, "action") && !strcmp(name->text, "android.intent.action.VIEW")) c->filter_view = true;
+        if (!strcmp(tag, "category") && !strcmp(name->text, "android.intent.category.BROWSABLE")) c->filter_browsable = true;
+        if (!strcmp(tag, "category") && !strcmp(name->text, "android.intent.category.DEFAULT")) c->filter_default = true;
         if (!strcmp(tag, "action") && !strcmp(name->text, "android.intent.action.MAIN")) c->cur_main = true;
         if (!strcmp(tag, "category") && (!strcmp(name->text, "android.intent.category.LAUNCHER") || !strcmp(name->text, "android.intent.category.LEANBACK_LAUNCHER")))
             c->cur_launcher = true;
@@ -573,12 +627,22 @@ static void start_element(manifest_ctx *c, const char *tag, const attr *attrs, i
     }
 }
 
+/* As megler.AppRunner.linkTarget. */
+static bool filter_opens_links(const manifest_ctx *c)
+{
+    return c->in_filter && c->in_activity && c->filter_view && c->filter_browsable && c->filter_default && c->cur_exported &&
+           !c->cur_guarded && !c->cur_disabled;
+}
+
 static void end_element(manifest_ctx *c, const char *tag)
 {
     mg_apk_info *info = c->info;
     int i;
-    if (!strcmp(tag, "intent-filter")) c->in_filter = false;
-    else if (!strcmp(tag, "application")) {
+    if (!strcmp(tag, "intent-filter")) {
+        if (filter_opens_links(c))
+            for (i = 0; i < c->nfilter_schemes; i++) add_link_scheme(info->link_schemes, &info->nlink_schemes, c->filter_schemes[i]);
+        c->in_filter = false;
+    } else if (!strcmp(tag, "application")) {
         c->in_application = false;
         if (!info->activity[0] && c->disabled_activity[0]) {
             mg_strlcpy(info->activity, c->disabled_activity, sizeof(info->activity));
@@ -1407,6 +1471,7 @@ bool mg_apk_read_app(const char *apk_path, const char *const *splits, int nsplit
             continue;
         }
         info->declares_gamepad |= part->declares_gamepad;
+        for (int s = 0; s < part->nlink_schemes; s++) add_link_scheme(info->link_schemes, &info->nlink_schemes, part->link_schemes[s]);
         info->split_feature[info->nsplits] = part->feature_split;
         info->split_given[info->nsplits] = k;
         mg_strlcpy(info->splits[info->nsplits++], part->split, sizeof(info->splits[0]));
@@ -1811,6 +1876,13 @@ static char *report(const char *apk_path, char *const *splits, int nsplits, cons
     mg_jint(&j, info->min_sdk);
     mg_jkey(&j, "targetSdk", false);
     mg_jint(&j, info->target_sdk);
+    mg_jkey(&j, "linkSchemes", false);
+    mg_jraw(&j, "[");
+    for (i = 0; i < info->nlink_schemes; i++) {
+        if (i) mg_jraw(&j, ",");
+        mg_jstr(&j, info->link_schemes[i]);
+    }
+    mg_jraw(&j, "]");
     /* The permissions the manifest asks for, and the last Android each is asked on (0: every one), place for place. */
     mg_jkey(&j, "permissions", false);
     mg_jraw(&j, "[");
@@ -2122,9 +2194,7 @@ bool megler_apk_icon(const char *apk_path, uint8_t **data, size_t *size) { retur
 
 /* ------------------------------------------------- the activities and the services, for another app */
 
-#define ATTR_EXPORTED 0x01010010u
 #define ATTR_MIME_TYPE 0x01010026u
-#define ATTR_SCHEME 0x01010027u
 #define ATTR_HOST 0x01010028u
 #define ATTR_PORT 0x01010029u
 #define ATTR_PATH 0x0101002au

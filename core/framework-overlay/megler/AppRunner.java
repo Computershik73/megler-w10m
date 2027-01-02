@@ -566,7 +566,7 @@ public final class AppRunner {
         } else if (asked != null) {
             final int launched = sLaunched;
             sAnotherTask = kept == null && !sAskedInNewTask;
-            AppResults.requested(asked.getComponent().getClassName());
+            noteRequested(request, asked);
             try { startActivity(app, asked, -1, null); }
             catch (RuntimeException e) { android.util.Log.w("Megler", "the activity another app asked for was not started; the app starts as from its launcher", e); }
             sHandler.post(() -> {
@@ -1165,7 +1165,7 @@ public final class AppRunner {
         if (Ipc.requested(request) || Notifications.requested(request)) return;
         Intent i = requested(request);
         if (i == null) return;
-        AppResults.requested(i.getComponent().getClassName());
+        noteRequested(request, i);
         startActivity(sApp != null ? sApp : ContextImpl.app(), i, -1, null);
     }
     /*
@@ -1201,7 +1201,40 @@ public final class AppRunner {
         return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER) || request.startsWith(Ipc.MARKER) || request.startsWith(Notifications.MARKER)
             || request.startsWith(Push.MARKER);
     }
+
+    /** megler.h's MEGLER_LINK_PREFIX. */
+    static final String LINK = "megler.link:";
+    private static Intent viewIntent(String request) {
+        android.net.Uri uri = android.net.Uri.parse(request.substring(LINK.length()));
+        return new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE);
+    }
+    /* The first exported, enabled activity with no permission whose DEFAULT filter takes the intent, or null. */
+    private static Manifest.Component linkTarget(Intent intent) {
+        Manifest.read();
+        java.util.ArrayList<Manifest.Component> open = new java.util.ArrayList<>();
+        for (Manifest.Component c : Manifest.activities)
+            if (c.exported && c.permission == null && android.content.pm.PackageManager.enabledNow(c)) open.add(c);
+        return Manifest.resolveIn(open, intent, true);
+    }
+    /* Names the activity, so startActivity does not send the link back to Windows. Links are not logged. */
+    private static Intent linkIntent(String request) {
+        Intent i = viewIntent(request);
+        String scheme = i.getData().getScheme();
+        Manifest.Component c = linkTarget(i);
+        if (c == null) {
+            android.util.Log.w("Megler", "no activity of this app takes the " + scheme + ": link");
+            return null;
+        }
+        android.util.Log.i("Megler", "a " + scheme + ": link opens " + c.name);
+        sAskedInNewTask = true;
+        return i.setComponent(new ComponentName(Native.packageName(), c.name)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+    /* A link expects no result (megler.AppResults). */
+    private static void noteRequested(String request, Intent started) {
+        if (!request.startsWith(LINK)) AppResults.requested(started.getComponent().getClassName());
+    }
     private static Manifest.Component askedFor(String request) {
+        if (request.startsWith(LINK)) return linkTarget(viewIntent(request));
         int at = request.indexOf('~');
         Manifest.Component c = Manifest.activity(at < 0 ? request : request.substring(0, at));
         return c != null && c.exported && android.content.pm.PackageManager.enabledNow(c) ? c : null;
@@ -1215,6 +1248,7 @@ public final class AppRunner {
     }
     private static volatile boolean sSigningIn;
     private static Intent requested(String request) {
+        if (request.startsWith(LINK)) return linkIntent(request);
         Object[] asked = PhoneApps.asked(request, classLoader());
         String cls = (String) asked[0];
         // (A screen of Megler's own that other apps may ask for: megler.SystemScreens.)

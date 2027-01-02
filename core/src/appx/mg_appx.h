@@ -55,9 +55,11 @@ MG_HOSTAPI unsigned mg_appx_capabilities(const char *const *permissions, int cou
 /* The manifest of that package, made from Megler's own (`megler`, the text of its AppxManifest.xml): its identity name,
    phone product id and shown names changed, and the tile's and the splash screen's background colours when given
    ("#rrggbb" or "transparent"; NULL keeps Megler's), its capabilities those of `capabilities` (MG_APPX_CAP_*) and Megler's
-   own (-1 keeps all of Megler's), all else Megler's. A new string, or NULL (err says why). Any host. */
+   own (-1 keeps all of Megler's), a protocol added for each of the app's URL schemes (`schemes`) that may be taken, all
+   else Megler's. A new string, or NULL (err says why). Any host. */
 MG_HOSTAPI char *mg_appx_app_manifest(const char *megler, const char *android_package, const char *label, const char *tile_color,
-                           const char *splash_color, int capabilities, char *err, size_t errlen);
+                           const char *splash_color, int capabilities, const char *const *schemes, int nschemes, char *err,
+                           size_t errlen);
 /* The resources.pri of a package named `name`, made from one made for `placeholder` (as long) whose schema checksum
    covers the name, lower-cased, followed by `tail1` and `tail2` bytes (mg_appx_pri.c): into `out`, as large as `pri`.
    False (err says why) unless the placeholder is there twice. Any host. */

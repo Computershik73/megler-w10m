@@ -24,6 +24,9 @@ enum { MG_APK_UNSPECIFIED = 0, MG_APK_LANDSCAPE, MG_APK_PORTRAIT };
 #define MG_APK_MAX_SPLITS 96
 /* As many of the permissions a manifest asks for as are kept: Google Play services asks for some two hundred, an app for fifty. */
 #define MG_APK_MAX_PERMISSIONS 256
+/* URL schemes kept, and the room for each. */
+#define MG_APK_MAX_LINK_SCHEMES 16
+#define MG_APK_LINK_SCHEME_ROOM 128
 
 typedef struct mg_apk_info {
     char error[200];               /* why the APK could not be read at all */
@@ -62,6 +65,12 @@ typedef struct mg_apk_info {
     char permissions[MG_APK_MAX_PERMISSIONS][96];
     int permission_max_sdk[MG_APK_MAX_PERMISSIONS];
     int npermissions;
+    /*
+     * Schemes of the VIEW, BROWSABLE, DEFAULT filters of exported, enabled activities with no permission; no http or
+     * https (core/src/appx/mg_appx_manifest.c declares them).
+     */
+    char link_schemes[MG_APK_MAX_LINK_SCHEMES][MG_APK_LINK_SCHEME_ROOM];
+    int nlink_schemes;
     /*
      * Whether the manifest has a receiver of Google Play services' SMS Retriever: its action SMS_RETRIEVED, or the permission
      * only Google Play services holds as the receiver's. Such an app is handed the text message with its code by Google Play

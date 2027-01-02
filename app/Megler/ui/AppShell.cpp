@@ -1538,7 +1538,28 @@ void AppShell::tellAskedInstalls() {
     }
 }
 
+void AppShell::openAppLink(winrt::Windows::Foundation::Uri const& uri) {
+    // The path and query may hold a sign-in code: only scheme and host are logged.
+    const std::string said = narrow(std::wstring(uri.SchemeName())) + "://" + narrow(std::wstring(uri.Host()));
+    if (!appPackage::isSingleApp()) {
+        shellLog::write("app: the link " + said + " is for no app here: this is not an app's own package");
+        return;
+    }
+    const std::string request = MEGLER_LINK_PREFIX + narrow(std::wstring(uri.RawUri()));
+    if (request.size() >= MEGLER_REQUEST_MAX) {
+        shellLog::write(format("app: the link %s is too long to hand to the app (%zu bytes): dropped", said.c_str(), request.size()));
+        return;
+    }
+    shellLog::write("app: the link " + said + " handed to the app");
+    megler_start_activity(request.c_str());
+}
+
 void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
+    // Not a megler: link, so the Android app's. Any web page can open one: it runs no Megler command.
+    if (std::wstring(uri.SchemeName()) != appPackage::linkScheme()) {
+        openAppLink(uri);
+        return;
+    }
     std::wstring what = std::wstring(uri.Path());
     if (what.empty()) what = std::wstring(uri.Host());
     while (!what.empty() && what.front() == L'/') what.erase(what.begin());
@@ -1579,10 +1600,12 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
         if (!package.empty()) uninstallApp(package, "An app of the phone's own");
     } else if (what == L"run") {
         const std::string package = value(L"package");
+        std::string activity = value(L"activity");
+        // (A link is not taken as an activity.)
+        if (activity.find(MEGLER_LINK_PREFIX) != std::string::npos) activity.clear();
         // An app's own package is in front now, which is all a launcher wants of it. Another app may want one of its
         // activities (Play Store, microG's sign-in): the app starts it, now or once it runs (megler_start_activity).
         if (appPackage::isSingleApp()) {
-            const std::string activity = value(L"activity");
             if (!activity.empty() && package == appPackage::single().package) megler_start_activity(activity.c_str());
             return;
         }
@@ -1599,7 +1622,7 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
         }
         if (!playStoreCanStart(found->report.package)) return;
         // (The activity the asking app wants, a picture's receiver say, is the first one of the run, in place of its launcher's.)
-        if (const std::string activity = value(L"activity"); !activity.empty()) megler_start_activity(activity.c_str());
+        if (!activity.empty()) megler_start_activity(activity.c_str());
         if (selectedTab_ != 0) selectTab(0);
         push(makePlayerScreen(*this, found->id));
     } else if (what == L"library") {

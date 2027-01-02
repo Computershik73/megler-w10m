@@ -7011,6 +7011,17 @@ static void app_results(int *at)
                 "Main started; Main resumed; Main paused; Main stopped; Main started; Main resumed; ", at, 30);
 }
 
+/* A link as long as a sign-in's reaches the activity whose filter takes it. */
+static void app_link(int *at)
+{
+    char link[1200], code[1001];
+    memset(code, 'c', sizeof(code) - 1);
+    code[sizeof(code) - 1] = 0;
+    snprintf(link, sizeof(link), MEGLER_LINK_PREFIX "data-link://signed-in?code=%s", code);
+    megler_start_activity(link);
+    expect_line("I/DataTest: app-link action=android.intent.action.VIEW browsable=true host=signed-in code=1000", at, 30);
+}
+
 /*
  * How important the app is to the system, as it asks it of itself (megler.Importance; its Main.Sight): in front, then its window
  * hidden, there with a service started, in the foreground and stopped, and shown again.
@@ -8292,6 +8303,7 @@ static int run_data(void)
     system_requests();
     links_requests();
     app_results(&at);
+    app_link(&at);
     importance_out_of_sight(&at);
     jobs_of_a_resting_phone(&at);
     /*
