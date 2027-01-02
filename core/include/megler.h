@@ -3295,8 +3295,9 @@ MEGLER_API void megler_stop(void);
  * activity and exports it; asked before the app runs, it is the app's first activity, in place of its launcher one, as
  * Android starts a process for the activity asked for. The name is handed on as launch_app got it: after the class it may
  * carry '~' and the name of the file the asking app wrote its whole Intent into (megler.PhoneApps), which the app asked
- * reads; at most 199 bytes in all. Any thread; the latest ask wins.
+ * reads. A name of MEGLER_REQUEST_MAX bytes or more is not taken. Any thread; the latest ask wins.
  */
+#define MEGLER_REQUEST_MAX 2100
 MEGLER_API void megler_start_activity(const char *activity_class);
 /*
  * The app's own code compiled ahead of time, and nothing more of the app run (ART only: docs/ART-PLAN.md), as

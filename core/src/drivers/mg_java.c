@@ -1444,7 +1444,7 @@ static void media_volume_news(void)
  * services started for three apps at once took one's channel up and left the others waiting for a minute.
  */
 #define REQUESTS_MOST 16
-static char g_requests[REQUESTS_MOST][200];
+static char g_requests[REQUESTS_MOST][MEGLER_REQUEST_MAX];
 static int g_nrequests;                      /* the oldest first */
 static volatile i32 g_activity_requested;    /* there is one */
 static mg_lock g_requested_lock = MG_LOCK_INIT;
@@ -1484,6 +1484,11 @@ void mg_java_start_activity(const char *activity_class)
 {
     int i;
     if (!activity_class || !activity_class[0]) return;
+    /* Never cut. */
+    if (strlen(activity_class) >= MEGLER_REQUEST_MAX) {
+        mg_warn("java: a request of %u bytes is too long to take", (unsigned)strlen(activity_class));
+        return;
+    }
     mg_lock_acquire(&g_requested_lock);
     for (i = g_nrequests - 1; i >= 0; i--)
         if (out_of_sight(activity_class) ? !strcmp(g_requests[i], activity_class) : !out_of_sight(g_requests[i])) request_drop(i);
@@ -1497,7 +1502,7 @@ void mg_java_start_activity(const char *activity_class)
 
 static void requested_activity(void)
 {
-    char name[200];
+    char name[MEGLER_REQUEST_MAX];
     mg_jvalue arg;
     if (!mg_java_request_take(name, sizeof(name))) return;
     arg.j = 0;
@@ -2541,7 +2546,7 @@ N(Native_launchApp)
  */
 N(Native_requestedActivity)
 {
-    char name[200];
+    char name[MEGLER_REQUEST_MAX];
     c->ret.l = NULL;
     if (!mg_java_request_take(name, sizeof(name))) return;
     c->ret.l = mg_dvm_new_string(name);

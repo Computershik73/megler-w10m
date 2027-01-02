@@ -25241,6 +25241,17 @@ static void test_requests(void)
     CHECK(mg_java_request_take(name, sizeof(name)) && !strcmp(name, MEGLER_BACKGROUND_PREFIX "4"));
     for (i = 0; mg_java_request_take(name, sizeof(name)); i++) { }
     CHECK_INT(i, 15);
+    /* Taken whole or not at all. */
+    {
+        char link[MEGLER_REQUEST_MAX + 1], taken[MEGLER_REQUEST_MAX];
+        memset(link, 'x', sizeof(link));
+        link[MEGLER_REQUEST_MAX] = 0;
+        megler_start_activity(link);
+        CHECK(!mg_java_request_take(taken, sizeof(taken)));
+        link[MEGLER_REQUEST_MAX - 1] = 0;
+        megler_start_activity(link);
+        CHECK(mg_java_request_take(taken, sizeof(taken)) && !strcmp(taken, link));
+    }
 }
 
 static void test_ipc(const char *scratch)
