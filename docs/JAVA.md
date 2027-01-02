@@ -6402,6 +6402,15 @@ link, `geo:`, `market:`, `mailto:`, a file of a type) is resolved by
   `ACTION_CHOOSER` (what it holds is), Android's Settings screens, an intent
   without action, and the launcher's.
 
+**Links from Windows.** A link of the app's own URL scheme activates its package
+(docs/PER-APP-PACKAGES.md, "The app's URL schemes"). `openLink`
+(`ui/AppShell.cpp`) takes only `megler:` links as Megler's commands and hands
+any other to the app as `megler.link:` and the link, under 2100 bytes in all; a
+longer one is dropped. `AppRunner` starts the first exported, enabled activity
+with no permission whose `DEFAULT` filter takes the `VIEW`, `BROWSABLE` intent.
+Logs name only the scheme and host. Sign-ins at MyAnimeList and MoeList worked
+on an ARM64 PC.
+
 The choices live in `defaults.ini` of the apps folder (`<shared>\phone-apps`),
 which every package reads (`Native.appsFile`, `Native.writeAppsFile`):
 `megler.Defaults` in the apps, `library/DefaultApps.cpp` in the shell.

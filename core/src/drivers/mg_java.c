@@ -1480,6 +1480,12 @@ bool mg_java_request_take(char *name, size_t size)
     return any;
 }
 
+/* Links are not logged: they may hold a sign-in code. */
+static bool is_link(const char *request)
+{
+    return !strncmp(request, MEGLER_LINK_PREFIX, sizeof(MEGLER_LINK_PREFIX) - 1);
+}
+
 void mg_java_start_activity(const char *activity_class)
 {
     int i;
@@ -1497,7 +1503,8 @@ void mg_java_start_activity(const char *activity_class)
     mg_atomic_xchg(&g_activity_requested, 1);
     mg_lock_release(&g_requested_lock);
     main_wake();
-    mg_info("java: another app asks for the activity %s", activity_class);
+    if (is_link(activity_class)) mg_info("java: a link opens the app");
+    else mg_info("java: another app asks for the activity %s", activity_class);
 }
 
 static void requested_activity(void)
@@ -1508,7 +1515,7 @@ static void requested_activity(void)
     arg.j = 0;
     arg.l = mg_dvm_new_string(name);
     if (!mg_dvm_call_static("megler/AppRunner", "startRequested", "(Ljava/lang/String;)V", &arg, NULL)) {
-        mg_warn("java: the activity %s another app asked for was not started: %s", name,
+        mg_warn("java: the request for %s was not started: %s", is_link(name) ? "a link" : name,
                 mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.AppRunner.startRequested did not run");
         mg_dvm_clear_pending();
     }

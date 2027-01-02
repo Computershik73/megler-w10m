@@ -25245,6 +25245,7 @@ static void test_requests(void)
     {
         char link[MEGLER_REQUEST_MAX + 1], taken[MEGLER_REQUEST_MAX];
         memset(link, 'x', sizeof(link));
+        memcpy(link, MEGLER_LINK_PREFIX, sizeof(MEGLER_LINK_PREFIX) - 1);
         link[MEGLER_REQUEST_MAX] = 0;
         megler_start_activity(link);
         CHECK(!mg_java_request_take(taken, sizeof(taken)));

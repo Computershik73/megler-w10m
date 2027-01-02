@@ -11373,6 +11373,19 @@ public class Main extends Activity {
         });
     }
 
+    /** Target of app_link (mg_java_tests.c). */
+    public static class Opened extends Activity {
+        @Override
+        protected void onCreate(Bundle state) {
+            super.onCreate(state);
+            android.net.Uri link = getIntent().getData();
+            Log.i("DataTest", "app-link action=" + getIntent().getAction() + " browsable="
+                    + getIntent().hasCategory(android.content.Intent.CATEGORY_BROWSABLE) + " host=" + link.getHost()
+                    + " code=" + link.getQueryParameter("code").length());
+            finish();
+        }
+    }
+
     /**
      * The result of an activity one app starts in another for one (megler.AppResults), both sides in this app. The C side asks
      * for Answer as another app asks (megler_start_activity); Answer writes the note that com.example.other waits for it, as
